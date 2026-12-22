@@ -14,6 +14,8 @@ import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
 import { getWailsAppModule } from "../../utils/wailsAppModule";
 import { tailText } from "../../i18n/mnTail"
 
+const veRegisteredDateFormatter = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+
 // --- Types ---
 
 export interface VirtualEmployeeEntry {
@@ -997,7 +999,7 @@ export function VirtualEmployeeTab({ onStartConversation, theme, lang, listVirtu
                             <div className="vet-info-row">
                                 <span style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted, minWidth: 72, flexShrink: 0 }}>{tailText(lang ?? "", "Registered", "\u6ce8\u518c\u65f6\u95f4")}</span>
                                 <span style={{ fontSize: 13, color: theme.text }}>
-                                    {(() => { try { const d = new Date(viewInfoVE.ve.registered_at!); return isNaN(d.getTime()) ? viewInfoVE.ve.registered_at : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); } catch { return viewInfoVE.ve.registered_at; } })()}
+                                    {(() => { try { const d = new Date(viewInfoVE.ve.registered_at!); return isNaN(d.getTime()) ? viewInfoVE.ve.registered_at : veRegisteredDateFormatter.format(d); } catch { return viewInfoVE.ve.registered_at; } })()}
                                 </span>
                             </div>
                             )}

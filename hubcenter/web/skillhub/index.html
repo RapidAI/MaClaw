@@ -285,7 +285,7 @@
       var q = document.getElementById('searchInput').value.trim();
       setLoading();
       fetch('/api/v1/skills/search?page=' + currentPage + '&q=' + encodeURIComponent(q))
-        .then(function(res) { return res.json(); })
+        .then(function(res) { if (!res.ok) throw new Error(res.statusText || ('HTTP ' + res.status)); return res.json(); })
         .then(function(data) {
           var items = data.skills || [];
           var total = Number(data.total || 0);

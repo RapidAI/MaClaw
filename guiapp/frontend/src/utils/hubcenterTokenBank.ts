@@ -609,11 +609,23 @@ export function formatCredits(micro: number | string | null | undefined, maxFrac
     return trimmed === '' || trimmed === '-' ? '0' : trimmed;
 }
 
+const creditGroupFormatters = new Map<number, Intl.NumberFormat>();
+function getCreditGroupFormatter(maxFractionDigits: number): Intl.NumberFormat {
+    const digits = Math.max(0, Math.min(6, Math.trunc(maxFractionDigits)));
+    let fmt = creditGroupFormatters.get(digits);
+    if (!fmt) {
+        fmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: digits });
+        creditGroupFormatters.set(digits, fmt);
+    }
+    return fmt;
+}
+
 /** Same as formatCredits but with thousands separators, for headline figures. */
 export function formatCreditsGrouped(micro: number | string | null | undefined, maxFractionDigits = 2): string {
     const credits = numeric(micro) / MICROCREDITS_PER_CREDIT;
-    const rounded = Number(credits.toFixed(Math.max(0, Math.min(6, maxFractionDigits))));
-    return rounded.toLocaleString(undefined, { maximumFractionDigits: maxFractionDigits });
+    const digits = Math.max(0, Math.min(6, Math.trunc(maxFractionDigits)));
+    const rounded = Number(credits.toFixed(digits));
+    return getCreditGroupFormatter(digits).format(rounded);
 }
 
 /**

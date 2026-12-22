@@ -29,21 +29,35 @@ func (s *RefundService) ProcessRefund(ctx context.Context, purchaseRecordID, adm
 		if suite.Status == "refunded" {
 			return ErrAlreadyRefunded
 		}
-		// Claim the refund atomically before crediting to prevent concurrent
-		// requests from issuing duplicate reimbursements.
-		res, claimErr := s.store.db.ExecContext(ctx, `UPDATE sm_suite_purchases SET status='refunded' WHERE id=? AND status<>'refunded'`, purchaseRecordID)
+		now := fmtTime(time.Now())
+		tx, txErr := s.store.BeginImmediate(ctx)
+		if txErr != nil {
+			return txErr
+		}
+		defer tx.Rollback()
+		res, claimErr := tx.ExecContext(ctx, `UPDATE sm_suite_purchases SET status='refunded' WHERE id=? AND status<>'refunded'`, purchaseRecordID)
 		if claimErr != nil {
 			return claimErr
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrAlreadyRefunded
 		}
-		if suite.AmountPaid > 0 && s.creditsSvc != nil {
-			if err := s.creditsSvc.Credit(ctx, suite.BuyerID, suite.AmountPaid, true, suite.SuiteID, purchaseRecordID, "refund skill suite"); err != nil {
-				_, _ = s.store.db.ExecContext(ctx, `UPDATE sm_suite_purchases SET status='active' WHERE id=? AND status='refunded'`, purchaseRecordID)
-				return err
+		if suite.AmountPaid > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET credits = credits + ?, updated_at = ? WHERE id = ?`, suite.AmountPaid, now, suite.BuyerID); err != nil {
+				return fmt.Errorf("refund suite buyer: %w", err)
+			}
+			var buyerBalance int64
+			if err := tx.QueryRowContext(ctx, `SELECT credits FROM sm_users WHERE id = ?`, suite.BuyerID).Scan(&buyerBalance); err != nil {
+				return fmt.Errorf("query suite buyer balance: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sm_credits_transactions (id, user_id, type, amount, balance, skill_id, purchase_id, description, created_at) VALUES (?, ?, 'refund', ?, ?, ?, ?, ?, ?)`, generateID(), suite.BuyerID, suite.AmountPaid, buyerBalance, suite.SuiteID, purchaseRecordID, "refund skill suite", now); err != nil {
+				return fmt.Errorf("record suite buyer refund tx: %w", err)
 			}
 		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.store.emitSync(ctx)
 		_ = s.store.RecordSuiteAuditEvent(ctx, suite.SuiteID, "refund", adminEmail, purchaseRecordID, suite.MemberSkillIDs)
 		return nil
 	}
@@ -62,7 +76,7 @@ func (s *RefundService) ProcessRefund(ctx context.Context, purchaseRecordID, adm
 		return ErrAlreadyRefunded
 	}
 	now := fmtTime(time.Now())
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -75,14 +89,31 @@ func (s *RefundService) ProcessRefund(ctx context.Context, purchaseRecordID, adm
 		return fmt.Errorf("query seller balance: %w", err)
 	}
 	deductAmount := pr.SellerEarning
-	if sellerSettled >= deductAmount {
-		if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET settled_credits = settled_credits - ?, updated_at = ? WHERE id = ?`, deductAmount, now, pr.SellerID); err != nil {
-			return fmt.Errorf("deduct seller settled: %w", err)
+	if pr.KeyStatus == "pending_key" {
+		if sellerPending >= deductAmount {
+			if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET pending_settlement = pending_settlement - ?, updated_at = ? WHERE id = ?`, deductAmount, now, pr.SellerID); err != nil {
+				return fmt.Errorf("deduct pending settlement: %w", err)
+			}
+			deductAmount = 0
+		} else {
+			if sellerPending > 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET pending_settlement = 0, updated_at = ? WHERE id = ?`, now, pr.SellerID); err != nil {
+					return fmt.Errorf("clear pending settlement: %w", err)
+				}
+				deductAmount -= sellerPending
+			}
 		}
-	} else {
-		shortfall := deductAmount - sellerSettled
-		if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET settled_credits = 0, debt = debt + ?, updated_at = ? WHERE id = ?`, shortfall, now, pr.SellerID); err != nil {
-			return fmt.Errorf("deduct seller with debt: %w", err)
+	}
+	if deductAmount > 0 {
+		if sellerSettled >= deductAmount {
+			if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET settled_credits = settled_credits - ?, updated_at = ? WHERE id = ?`, deductAmount, now, pr.SellerID); err != nil {
+				return fmt.Errorf("deduct seller settled: %w", err)
+			}
+		} else {
+			shortfall := deductAmount - sellerSettled
+			if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET settled_credits = 0, debt = debt + ?, updated_at = ? WHERE id = ?`, shortfall, now, pr.SellerID); err != nil {
+				return fmt.Errorf("deduct seller with debt: %w", err)
+			}
 		}
 	}
 	var buyerBalance int64
@@ -120,15 +151,14 @@ func (s *RefundService) ProcessRefund(ctx context.Context, purchaseRecordID, adm
 		if _, err := tx.ExecContext(ctx, `UPDATE sm_pending_key_orders SET status = 'cancelled', updated_at = ? WHERE purchase_record_id = ? AND status = 'pending_key'`, now, pr.ID); err != nil {
 			return fmt.Errorf("cancel pending key order: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET pending_settlement = CASE WHEN pending_settlement >= ? THEN pending_settlement - ? ELSE 0 END, updated_at = ? WHERE id = ?`, pr.SellerEarning, pr.SellerEarning, now, pr.SellerID); err != nil {
-			return fmt.Errorf("deduct pending settlement: %w", err)
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.store.emitSync(ctx)
-	_ = s.mailer.Send(ctx, []string{pr.BuyerEmail}, "SkillMarket 退款通知", fmt.Sprintf("您购买的 Skill（ID: %s）已退款，%d Credits 已退还到您的账户。原因：%s", pr.SkillID, pr.AmountPaid, reason))
+	if s.mailer != nil {
+		_ = s.mailer.Send(ctx, []string{pr.BuyerEmail}, "SkillMarket 退款通知", fmt.Sprintf("您购买的 Skill（ID: %s）已退款，%d Credits 已退还到您的账户。原因：%s", pr.SkillID, pr.AmountPaid, reason))
+	}
 	return nil
 }
 
@@ -154,7 +184,7 @@ func (s *RefundService) processPetStoreRefund(ctx context.Context, purchaseID, r
 	}
 	sellerEarning := amountPaid - amountPaid*PetStorePlatformFeePct/100
 	now := fmtTime(time.Now())
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -204,7 +234,9 @@ func (s *RefundService) processPetStoreRefund(ctx context.Context, purchaseID, r
 		return err
 	}
 	s.store.emitSync(ctx)
-	_ = s.mailer.Send(ctx, []string{buyerEmail}, "Pet Store 退款通知", fmt.Sprintf("您购买的宠物包「%s」（ID: %s）已退款，%d Credits 已退还到您的账户。原因：%s", packName, packID, amountPaid, reason))
+	if s.mailer != nil {
+		_ = s.mailer.Send(ctx, []string{buyerEmail}, "Pet Store 退款通知", fmt.Sprintf("您购买的宠物包「%s」（ID: %s）已退款，%d Credits 已退还到您的账户。原因：%s", packName, packID, amountPaid, reason))
+	}
 	return nil
 }
 
@@ -217,6 +249,9 @@ func isMissingPetStoreTable(err error) bool {
 func (s *RefundService) ListPurchases(ctx context.Context, buyerEmail, skillID string, offset, limit int) ([]PurchaseRecord, int, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	where := "1=1"
 	var args []any
@@ -249,6 +284,9 @@ func (s *RefundService) ListPurchases(ctx context.Context, buyerEmail, skillID s
 		}
 		r.CreatedAt = parseTime(ca)
 		records = append(records, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
 	// Pet store entitlements live in their own ledger. Surface them in the same
 	// admin listing so moderation can find and refund them; their pack ID takes

@@ -38,7 +38,7 @@ func (c *SkillMarketAuthClient) Register(ctx context.Context, baseURL, email, pa
 		"email":    strings.TrimSpace(email),
 		"password": password,
 	})
-	resp, err := c.doPost(ctx, baseURL+"/api/v1/auth/register", payload)
+	resp, err := c.doPost(ctx, normalizeSkillMarketBaseURL(baseURL)+"/api/v1/auth/register", payload)
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (c *SkillMarketAuthClient) Login(ctx context.Context, baseURL, email, passw
 		"email":    strings.TrimSpace(email),
 		"password": password,
 	})
-	resp, err := c.doPost(ctx, baseURL+"/api/v1/auth/login", payload)
+	resp, err := c.doPost(ctx, normalizeSkillMarketBaseURL(baseURL)+"/api/v1/auth/login", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (c *SkillMarketAuthClient) Login(ctx context.Context, baseURL, email, passw
 		return nil, c.parseError(resp)
 	}
 	var result SkillMarketAuthResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode login response: %w", err)
 	}
 	return &result, nil
@@ -76,7 +76,7 @@ func (c *SkillMarketAuthClient) SendLookup(ctx context.Context, baseURL, email s
 	payload, _ := json.Marshal(map[string]string{
 		"email": strings.TrimSpace(email),
 	})
-	resp, err := c.doPost(ctx, baseURL+"/api/v1/auth/lookup", payload)
+	resp, err := c.doPost(ctx, normalizeSkillMarketBaseURL(baseURL)+"/api/v1/auth/lookup", payload)
 	if err != nil {
 		return err
 	}
@@ -89,7 +89,7 @@ func (c *SkillMarketAuthClient) SendLookup(ctx context.Context, baseURL, email s
 
 // VerifyIdentity exchanges a verification token (from email link) for a session token.
 func (c *SkillMarketAuthClient) VerifyIdentity(ctx context.Context, baseURL, verifyToken string) (*SkillMarketAuthResult, error) {
-	endpoint := baseURL + "/api/v1/auth/verify-identity?token=" + url.QueryEscape(verifyToken)
+	endpoint := normalizeSkillMarketBaseURL(baseURL) + "/api/v1/auth/verify-identity?token=" + url.QueryEscape(verifyToken)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -103,7 +103,7 @@ func (c *SkillMarketAuthClient) VerifyIdentity(ctx context.Context, baseURL, ver
 		return nil, c.parseError(resp)
 	}
 	var result SkillMarketAuthResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode verify response: %w", err)
 	}
 	return &result, nil
@@ -115,7 +115,7 @@ func (c *SkillMarketAuthClient) ValidateToken(ctx context.Context, baseURL, toke
 	if strings.TrimSpace(token) == "" {
 		return false, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/auth/session", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalizeSkillMarketBaseURL(baseURL)+"/api/v1/auth/session", nil)
 	if err != nil {
 		return false, err
 	}
@@ -147,7 +147,7 @@ func (c *SkillMarketAuthClient) MachineLogin(ctx context.Context, baseURL, hubID
 		"machine_id":   strings.TrimSpace(machineID),
 		"viewer_token": strings.TrimSpace(viewerToken),
 	})
-	resp, err := c.doPost(ctx, baseURL+"/api/v1/auth/machine-login", payload)
+	resp, err := c.doPost(ctx, normalizeSkillMarketBaseURL(baseURL)+"/api/v1/auth/machine-login", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (c *SkillMarketAuthClient) MachineLogin(ctx context.Context, baseURL, hubID
 		return nil, c.parseError(resp)
 	}
 	var result SkillMarketAuthResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode machine-login response: %w", err)
 	}
 	return &result, nil
@@ -203,6 +203,10 @@ func (e *SkillMarketTokenExpiredError) Error() string {
 		"  maclaw-tui skillmarket login --email %s --password <密码>\n"+
 		"  或使用邮件验证: maclaw-tui skillmarket lookup --email %s",
 		e.Email, e.Email)
+}
+
+func normalizeSkillMarketBaseURL(baseURL string) string {
+	return strings.TrimRight(strings.TrimSpace(baseURL), "/")
 }
 
 func (c *SkillMarketAuthClient) doPost(ctx context.Context, url string, body []byte) (*http.Response, error) {

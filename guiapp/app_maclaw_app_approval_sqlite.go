@@ -219,9 +219,21 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 			reordered = true
 		}
 	}
+	var deleteStmt *sql.Stmt
+	defer func() {
+		if deleteStmt != nil {
+			_ = deleteStmt.Close()
+		}
+	}()
 	for id := range existing {
 		if _, ok := kept[id]; !ok {
-			if _, err := tx.Exec(`DELETE FROM app_approval_instances WHERE instance_id=?`, id); err != nil {
+			if deleteStmt == nil {
+				deleteStmt, err = tx.Prepare(`DELETE FROM app_approval_instances WHERE instance_id=?`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := deleteStmt.Exec(id); err != nil {
 				return err
 			}
 			delete(existing, id)
@@ -232,6 +244,12 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 			return err
 		}
 	}
+	var repositionStmt *sql.Stmt
+	defer func() {
+		if repositionStmt != nil {
+			_ = repositionStmt.Close()
+		}
+	}()
 	for position, instance := range registry.Instances {
 		if strings.TrimSpace(instance.InstanceID) == "" {
 			continue
@@ -243,7 +261,13 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 		stored, exists := existing[instance.InstanceID]
 		if exists && stored.signature == signature {
 			if reordered {
-				if _, err := tx.Exec(`UPDATE app_approval_instances SET position=? WHERE instance_id=?`, position, instance.InstanceID); err != nil {
+				if repositionStmt == nil {
+					repositionStmt, err = tx.Prepare(`UPDATE app_approval_instances SET position=? WHERE instance_id=?`)
+					if err != nil {
+						return err
+					}
+				}
+				if _, err := repositionStmt.Exec(position, instance.InstanceID); err != nil {
 					return err
 				}
 				existing[instance.InstanceID] = storedSignature{signature: signature, position: position}
@@ -262,11 +286,17 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 	if schema == "" {
 		schema = "maclaw.app.approvals.v1"
 	}
-	for key, value := range map[string]string{"schema": schema, "updated_at": registry.UpdatedAt} {
-		if _, err := tx.Exec(`INSERT INTO app_approval_meta(key, value) VALUES(?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
-			return err
-		}
+	metaStmt, err := tx.Prepare(`INSERT INTO app_approval_meta(key, value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+	if err != nil {
+		return err
+	}
+	defer metaStmt.Close()
+	if _, err := metaStmt.Exec("schema", schema); err != nil {
+		return err
+	}
+	if _, err := metaStmt.Exec("updated_at", registry.UpdatedAt); err != nil {
+		return err
 	}
 	return nil
 }

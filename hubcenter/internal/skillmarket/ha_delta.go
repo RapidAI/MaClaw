@@ -219,10 +219,15 @@ func filterSnapshotDeltaRows[T any](rows []T, keys map[string]struct{}, keyOf fu
 		seen[key] = struct{}{}
 		kept = append(kept, row)
 	}
+	var missing []string
 	for key := range keys {
 		if _, ok := seen[key]; !ok {
-			*deletes = append(*deletes, SnapshotDelete{Table: table, Key: key})
+			missing = append(missing, key)
 		}
+	}
+	sort.Strings(missing)
+	for _, key := range missing {
+		*deletes = append(*deletes, SnapshotDelete{Table: table, Key: key})
 	}
 	return kept
 }

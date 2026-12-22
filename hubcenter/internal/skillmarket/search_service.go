@@ -120,7 +120,7 @@ func (s *SearchService) IndexSkillWithProduct(ctx context.Context, id, name, des
 	tagsStr := strings.Join(tags, " ")
 	productKind := strings.TrimSpace(product.ProductKind)
 	isMaclawApp := product.IsMaclawApp || strings.EqualFold(productKind, "maclaw_app_skill")
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,9 @@ func (s *SearchService) IndexSkillWithProduct(ctx context.Context, id, name, des
 	}
 
 	// 删除旧 FTS 记录再插入新的
-	_, _ = tx.ExecContext(ctx, `DELETE FROM sm_skill_fts WHERE skill_id = ?`, id)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sm_skill_fts WHERE skill_id = ?`, id); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO sm_skill_fts (skill_id, name, description, tags) VALUES (?, ?, ?, ?)`,
 		id, name, description, tagsStr)
 	if err != nil {
@@ -167,9 +169,18 @@ func boolToSearchIndexInt(value bool) int {
 
 // RemoveSkill 从索引中移除 Skill。
 func (s *SearchService) RemoveSkill(ctx context.Context, id string) error {
-	_, _ = s.store.db.ExecContext(ctx, `DELETE FROM sm_skill_fts WHERE skill_id = ?`, id)
-	_, err := s.store.db.ExecContext(ctx, `DELETE FROM sm_skill_index WHERE skill_id = ?`, id)
-	return err
+	tx, err := s.store.BeginImmediate(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sm_skill_fts WHERE skill_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sm_skill_index WHERE skill_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ReIndexSkill 从 SkillStore 重新读取 Skill 元数据并更新搜索索引。
@@ -298,10 +309,12 @@ func (s *SearchService) Search(ctx context.Context, query string, tags []string,
 			args := []any{ftsQuery, escapedLike, escapedLike, escapedLike, ftsQuery}
 
 			if len(tags) > 0 {
-				for _, t := range tags {
-					baseQuery += " WHERE tags LIKE ? ESCAPE '\\'"
+				tagClauses := make([]string, len(tags))
+				for i, t := range tags {
+					tagClauses[i] = "tags LIKE ? ESCAPE '\\'"
 					args = append(args, "%"+escapeLIKE(t)+"%")
 				}
+				baseQuery += " WHERE " + strings.Join(tagClauses, " AND ")
 			}
 			baseQuery += " ORDER BY rank LIMIT ?"
 			args = append(args, topN)
@@ -343,6 +356,9 @@ func (s *SearchService) Search(ctx context.Context, query string, tags []string,
 		}
 		r.Score = ftsRank*-0.5 + r.AvgRating*0.2 + math.Log(float64(r.DownloadCount)+1)*0.2
 		results = append(results, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	sort.Slice(results, func(i, j int) bool {
@@ -452,6 +468,13 @@ func (s *SearchService) maclawAppManifestPreview(skillID, entry string) map[stri
 }
 
 func sanitizeMaclawAppManifestPreview(value any) any {
+	return sanitizeMaclawAppManifestPreviewDepth(value, 0)
+}
+
+func sanitizeMaclawAppManifestPreviewDepth(value any, depth int) any {
+	if depth > 16 {
+		return "..."
+	}
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
@@ -459,7 +482,7 @@ func sanitizeMaclawAppManifestPreview(value any) any {
 			if isMaclawAppManifestPreviewSensitiveKey(key) {
 				continue
 			}
-			out[key] = sanitizeMaclawAppManifestPreview(item)
+			out[key] = sanitizeMaclawAppManifestPreviewDepth(item, depth+1)
 		}
 		return out
 	case []any:
@@ -468,12 +491,13 @@ func sanitizeMaclawAppManifestPreview(value any) any {
 		}
 		out := make([]any, 0, len(v))
 		for _, item := range v {
-			out = append(out, sanitizeMaclawAppManifestPreview(item))
+			out = append(out, sanitizeMaclawAppManifestPreviewDepth(item, depth+1))
 		}
 		return out
 	case string:
-		if len(v) > 2048 {
-			return v[:2048] + "..."
+		runes := []rune(v)
+		if len(runes) > 2048 {
+			return string(runes[:2048]) + "..."
 		}
 		return v
 	default:
@@ -500,6 +524,9 @@ func cloneHubMaclawAppTestEvidence(e *skill.MaclawAppTestEvidence) *skill.Maclaw
 
 // RebuildIndex 从 SkillStore 全量重建 FTS 索引。
 func (s *SearchService) RebuildIndex(ctx context.Context) error {
+	if s == nil || s.skillStore == nil {
+		return nil
+	}
 	// 清空现有索引
 	_, _ = s.store.db.ExecContext(ctx, `DELETE FROM sm_skill_fts`)
 	_, _ = s.store.db.ExecContext(ctx, `DELETE FROM sm_skill_index`)
@@ -507,27 +534,31 @@ func (s *SearchService) RebuildIndex(ctx context.Context) error {
 	// 从 SkillStore 获取所有 visible Skill
 	result := s.skillStore.Search("", nil, 1)
 	total := result.Total
-	if total == 0 {
+	if total == 0 || len(result.Skills) == 0 {
 		return nil
 	}
 
-	// 分页遍历所有 Skill（pageSize=40 来自 skill.SkillStore）
-	const skillPageSize = 40
+	seen := 0
 	page := 1
 	for {
-		result = s.skillStore.Search("", nil, page)
 		if len(result.Skills) == 0 {
 			break
 		}
 		for _, m := range result.Skills {
-			if err := s.IndexSkillWithProduct(ctx, m.ID, m.Name, m.Description, m.Tags, m.AvgRating, m.Downloads, 0, "published", m.CreatedAt, m.Version, m.Author, skillSearchIndexProductOptions{ProductKind: m.ProductKind, IsMaclawApp: m.IsMaclawApp}); err != nil {
+			status := strings.TrimSpace(m.Status)
+			if status == "" {
+				status = "published"
+			}
+			if err := s.IndexSkillWithProduct(ctx, m.ID, m.Name, m.Description, m.Tags, m.AvgRating, m.Downloads, int64(m.Price), status, m.CreatedAt, m.Version, m.Author, skillSearchIndexProductOptions{ProductKind: m.ProductKind, IsMaclawApp: m.IsMaclawApp}); err != nil {
 				log.Printf("[skillmarket] rebuild index: skill %s error: %v", m.ID, err)
 			}
 		}
-		if page*skillPageSize >= total {
+		seen += len(result.Skills)
+		if seen >= total {
 			break
 		}
 		page++
+		result = s.skillStore.Search("", nil, page)
 	}
 	return nil
 }

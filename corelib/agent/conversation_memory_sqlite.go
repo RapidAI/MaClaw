@@ -391,12 +391,24 @@ ON CONFLICT(session_id) DO UPDATE SET
 		}
 		return orders, err
 	}
-	for _, id := range plan.deletes {
-		if err := deleteConversationFTSEntryTx(tx, userID, id); err != nil {
+	ftsStmts, err := prepareConversationFTSStmts(tx, len(plan.upserts) > 0)
+	if err != nil {
+		return nil, err
+	}
+	defer ftsStmts.Close()
+	if len(plan.deletes) > 0 {
+		delStmt, err := tx.Prepare(`DELETE FROM conversation_entries WHERE session_id=? AND node_id=?`)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`DELETE FROM conversation_entries WHERE session_id=? AND node_id=?`, userID, id); err != nil {
-			return nil, err
+		defer delStmt.Close()
+		for _, id := range plan.deletes {
+			if err := ftsStmts.delete(userID, id); err != nil {
+				return nil, err
+			}
+			if _, err := delStmt.Exec(userID, id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	baselineOrder := cloneEntryOrders(orders)
@@ -442,6 +454,20 @@ ON CONFLICT(session_id) DO UPDATE SET
 	for _, id := range plan.deletes {
 		delete(baselineOrder, id)
 	}
+	upsertStmt, err := tx.Prepare(`
+INSERT INTO conversation_entries(session_id, node_id, parent_id, branch_info_json,
+    entry_json, entry_order, created_at_ns, updated_at_ns, role, tool_name, tool_call_id, content_text, ts_ns)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(session_id,node_id) DO UPDATE SET
+    parent_id=excluded.parent_id, branch_info_json=excluded.branch_info_json,
+    entry_json=excluded.entry_json, entry_order=excluded.entry_order,
+    updated_at_ns=excluded.updated_at_ns,
+    role=excluded.role, tool_name=excluded.tool_name, tool_call_id=excluded.tool_call_id,
+    content_text=excluded.content_text, ts_ns=excluded.ts_ns`)
+	if err != nil {
+		return nil, err
+	}
+	defer upsertStmt.Close()
 	for _, entry := range plan.upserts {
 		order, ok := baselineOrder[entry.id]
 		if !ok {
@@ -453,22 +479,16 @@ ON CONFLICT(session_id) DO UPDATE SET
 		if created == 0 {
 			created = now
 		}
-		branchInfo, _ := json.Marshal(map[string]interface{}{"root": entry.parentID == ""})
-		if _, err := tx.Exec(`
-INSERT INTO conversation_entries(session_id, node_id, parent_id, branch_info_json,
-    entry_json, entry_order, created_at_ns, updated_at_ns, role, tool_name, tool_call_id, content_text, ts_ns)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(session_id,node_id) DO UPDATE SET
-    parent_id=excluded.parent_id, branch_info_json=excluded.branch_info_json,
-    entry_json=excluded.entry_json, entry_order=excluded.entry_order,
-    updated_at_ns=excluded.updated_at_ns,
-    role=excluded.role, tool_name=excluded.tool_name, tool_call_id=excluded.tool_call_id,
-    content_text=excluded.content_text, ts_ns=excluded.ts_ns`,
-			userID, entry.id, entry.parentID, string(branchInfo), entry.payload, order, created, now,
+		branchInfo := `{"root":false}`
+		if entry.parentID == "" {
+			branchInfo = `{"root":true}`
+		}
+		if _, err := upsertStmt.Exec(
+			userID, entry.id, entry.parentID, branchInfo, entry.payload, order, created, now,
 			entry.role, entry.toolName, entry.toolCallID, entry.contentText, entry.tsNS); err != nil {
 			return nil, err
 		}
-		if err := upsertConversationFTSEntryTx(tx, userID, entry.id, strings.ToLower(entry.role), strings.ToLower(entry.toolName), strings.ToLower(entry.contentText)); err != nil {
+		if err := ftsStmts.upsert(userID, entry.id, strings.ToLower(entry.role), strings.ToLower(entry.toolName), strings.ToLower(entry.contentText)); err != nil {
 			return nil, err
 		}
 	}
@@ -1009,25 +1029,47 @@ func (cm *ConversationMemory) updateCompactionEntrySQLite(userID, compactionID, 
 		return false, nil
 	}
 	now := time.Now().UnixNano()
+	var updateStmt *sql.Stmt
+	if replace {
+		updateStmt, err = tx.Prepare(`UPDATE conversation_entries
+			SET entry_json=?, role=?, tool_name=?, tool_call_id=?, content_text=?, ts_ns=?, updated_at_ns=?
+			WHERE session_id=? AND node_id=?`)
+	} else {
+		updateStmt, err = tx.Prepare(`UPDATE conversation_entries SET entry_json=?, updated_at_ns=?
+			WHERE session_id=? AND node_id=?`)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer updateStmt.Close()
+	var ftsStmts *conversationFTSStmts
+	defer func() {
+		if ftsStmts != nil {
+			ftsStmts.Close()
+		}
+	}()
 	for _, item := range updates {
 		if replace {
 			tsNS := item.entry.Timestamp * int64(time.Millisecond)
-			if _, err := tx.Exec(`UPDATE conversation_entries
-				SET entry_json=?, role=?, tool_name=?, tool_call_id=?, content_text=?, ts_ns=?, updated_at_ns=?
-				WHERE session_id=? AND node_id=?`,
+			if _, err := updateStmt.Exec(
 				item.payload, item.entry.Role, item.entry.ToolName, item.entry.ToolCallID,
 				item.searchText, tsNS, now, userID, item.nodeID); err != nil {
 				return false, err
 			}
 			if item.searchChanged {
-				if err := upsertConversationFTSEntryTx(tx, userID, item.nodeID,
+				if ftsStmts == nil {
+					ftsStmts, err = prepareConversationFTSStmts(tx, true)
+					if err != nil {
+						return false, err
+					}
+				}
+				if err := ftsStmts.upsert(userID, item.nodeID,
 					strings.ToLower(item.entry.Role), strings.ToLower(item.entry.ToolName), strings.ToLower(item.searchText)); err != nil {
 					return false, err
 				}
 			}
 		} else {
-			if _, err := tx.Exec(`UPDATE conversation_entries SET entry_json=?, updated_at_ns=?
-				WHERE session_id=? AND node_id=?`, item.payload, now, userID, item.nodeID); err != nil {
+			if _, err := updateStmt.Exec(item.payload, now, userID, item.nodeID); err != nil {
 				return false, err
 			}
 		}
@@ -1520,6 +1562,95 @@ func ensureConversationSearchSchema(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+type conversationFTSStmts struct {
+	selectRowid *sql.Stmt
+	deleteFTS   *sql.Stmt
+	deleteMap   *sql.Stmt
+	insertFTS   *sql.Stmt
+	upsertMap   *sql.Stmt
+}
+
+func (s *conversationFTSStmts) Close() {
+	if s == nil {
+		return
+	}
+	if s.selectRowid != nil {
+		_ = s.selectRowid.Close()
+	}
+	if s.deleteFTS != nil {
+		_ = s.deleteFTS.Close()
+	}
+	if s.deleteMap != nil {
+		_ = s.deleteMap.Close()
+	}
+	if s.insertFTS != nil {
+		_ = s.insertFTS.Close()
+	}
+	if s.upsertMap != nil {
+		_ = s.upsertMap.Close()
+	}
+}
+
+func prepareConversationFTSStmts(tx *sql.Tx, forUpsert bool) (*conversationFTSStmts, error) {
+	s := &conversationFTSStmts{}
+	var err error
+	if s.selectRowid, err = tx.Prepare(`SELECT fts_rowid FROM conversation_entries_fts_rowid WHERE session_id=? AND node_id=?`); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if s.deleteFTS, err = tx.Prepare(`DELETE FROM conversation_entries_fts WHERE rowid=?`); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if s.deleteMap, err = tx.Prepare(`DELETE FROM conversation_entries_fts_rowid WHERE session_id=? AND node_id=?`); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if forUpsert {
+		if s.insertFTS, err = tx.Prepare(`INSERT INTO conversation_entries_fts(session_id, node_id, role, tool_name, content_text) VALUES(?,?,?,?,?)`); err != nil {
+			s.Close()
+			return nil, err
+		}
+		if s.upsertMap, err = tx.Prepare(`INSERT OR REPLACE INTO conversation_entries_fts_rowid(session_id, node_id, fts_rowid) VALUES(?,?,?)`); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *conversationFTSStmts) delete(sessionID, nodeID string) error {
+	var ftsRowid int64
+	err := s.selectRowid.QueryRow(sessionID, nodeID).Scan(&ftsRowid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := s.deleteFTS.Exec(ftsRowid); err != nil {
+		return err
+	}
+	_, err = s.deleteMap.Exec(sessionID, nodeID)
+	return err
+}
+
+func (s *conversationFTSStmts) upsert(sessionID, nodeID, role, toolName, contentText string) error {
+	if err := s.delete(sessionID, nodeID); err != nil {
+		return err
+	}
+	res, err := s.insertFTS.Exec(sessionID, nodeID, role, toolName, contentText)
+	if err != nil {
+		return err
+	}
+	ftsRowid, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = s.upsertMap.Exec(sessionID, nodeID, ftsRowid)
+	return err
 }
 
 func deleteConversationFTSEntryTx(tx *sql.Tx, sessionID, nodeID string) error {

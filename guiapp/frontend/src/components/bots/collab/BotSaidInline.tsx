@@ -1,6 +1,6 @@
 import { BotAvatar } from '../BotAvatar';
 import type { BotAppearance } from '../botAppearance';
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { BotFileArtifactCard } from '../BotFileArtifactCard';
 import { visibleDesktopText } from '../desktopHandoff';
 import { BotMessageBody, botMessageIsStructured } from '../botMessageBody';
@@ -112,7 +112,7 @@ export function processNoteSummary(text: string): string {
 }
 
 /** A process note is one collapsed row. It is not a chat bubble. */
-export function DesktopBotProcessNote({ id, text, lang = 'zh-Hans' }: { id: string; text: string; lang?: string }) {
+export const DesktopBotProcessNote = memo(function DesktopBotProcessNote({ id, text, lang = 'zh-Hans' }: { id: string; text: string; lang?: string }) {
     const summary = processNoteSummary(text) || (lang.startsWith('zh') ? '过程' : 'Progress');
     return (
         <details className="desktop-bot-chat__process" data-message-kind="process" data-testid={`desktop-bot-process-${id}`}>
@@ -120,14 +120,14 @@ export function DesktopBotProcessNote({ id, text, lang = 'zh-Hans' }: { id: stri
             <pre className="desktop-bot-chat__process-body">{text}</pre>
         </details>
     );
-}
+});
 
 /** Working-row variant: a quiet count chip, not the note text. The latest
     note already shows in the status line beside it (desktop_status_line.go
     appends desktopLatestProcess), so a text summary there duplicated that
     line and, unstyled, wrapped into a paragraph that squeezed the status
     line out of the row (2026-12-12). The full log stays behind the click. */
-export function DesktopBotProcessChip({ id, text, count, lang = 'zh-Hans' }: { id: string; text: string; count: number; lang?: string }) {
+export const DesktopBotProcessChip = memo(function DesktopBotProcessChip({ id, text, count, lang = 'zh-Hans' }: { id: string; text: string; count: number; lang?: string }) {
     const label = lang.startsWith('zh') ? `过程 (${count})` : `Process (${count})`;
     return (
         <details className="desktop-bot-chat__process-chip" data-message-kind="process" data-testid={`desktop-bot-process-${id}`}>
@@ -135,7 +135,7 @@ export function DesktopBotProcessChip({ id, text, count, lang = 'zh-Hans' }: { i
             <pre className="desktop-bot-chat__process-chip-body">{text}</pre>
         </details>
     );
-}
+});
 
 function SaidPicture({ noteId, name, loadFile, onOpenShot, openLabel, onReady, onFail }: {
     noteId: string;

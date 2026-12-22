@@ -90,13 +90,18 @@ function registrationPhoneFromConfig(remoteMobile: unknown, remoteEmail: unknown
     return '';
 }
 
+const aboutDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+const aboutTokenNumberFormatter = new Intl.NumberFormat();
+
 function formatMobileAuthQRExpiresAt(value: string): string {
     const raw = String(value || '').trim();
     if (!raw) return '';
     const parsed = Date.parse(raw);
     if (Number.isNaN(parsed)) return raw;
     try {
-        return new Date(parsed).toLocaleString();
+        return aboutDateTimeFormatter.format(new Date(parsed));
     } catch {
         return raw;
     }
@@ -556,7 +561,7 @@ export function AboutPanel({
     // Format tokens: add thousand separators
     const formatTokens = (tokens: number): string => {
         if (tokens <= 0) return '-';
-        return tokens.toLocaleString();
+        return aboutTokenNumberFormatter.format(tokens);
     };
 
     const formatRank = (rank: number, total: number): string => {

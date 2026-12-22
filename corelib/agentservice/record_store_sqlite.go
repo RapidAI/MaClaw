@@ -137,9 +137,17 @@ func (s *SQLiteRecordStore) SaveStructuredRecord(record StructuredRecord) error 
 	if _, err = tx.Exec(`DELETE FROM structured_record_tags WHERE record_id = ?`, record.ID); err != nil {
 		return err
 	}
-	for _, tag := range record.Tags {
-		if _, err = tx.Exec(`INSERT OR IGNORE INTO structured_record_tags(record_id, tag, tag_norm) VALUES(?, ?, ?)`, record.ID, tag, strings.ToLower(strings.TrimSpace(tag))); err != nil {
+	if len(record.Tags) > 0 {
+		var tagStmt *sql.Stmt
+		tagStmt, err = tx.Prepare(`INSERT OR IGNORE INTO structured_record_tags(record_id, tag, tag_norm) VALUES(?, ?, ?)`)
+		if err != nil {
 			return err
+		}
+		defer tagStmt.Close()
+		for _, tag := range record.Tags {
+			if _, err = tagStmt.Exec(record.ID, tag, strings.ToLower(strings.TrimSpace(tag))); err != nil {
+				return err
+			}
 		}
 	}
 	if err = deleteStructuredRecordFTSTx(tx, record.ID); err != nil {
@@ -226,11 +234,8 @@ func (s *SQLiteRecordStore) ListStructuredRecords(tenantID, userID string, in Li
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	for i := range records {
-		records[i].Tags, err = s.recordTags(records[i].ID)
-		if err != nil {
-			return nil, err
-		}
+	if err := s.attachRecordTagsBatch(records); err != nil {
+		return nil, err
 	}
 	return records, nil
 }
@@ -295,6 +300,52 @@ func (s *SQLiteRecordStore) recordTags(recordID string) ([]string, error) {
 		tags = append(tags, tag)
 	}
 	return tags, rows.Err()
+}
+
+func (s *SQLiteRecordStore) attachRecordTagsBatch(records []StructuredRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	byID := make(map[string][]string, len(records))
+	const chunk = 200
+	for start := 0; start < len(records); start += chunk {
+		end := start + chunk
+		if end > len(records) {
+			end = len(records)
+		}
+		args := make([]any, 0, end-start)
+		for i := start; i < end; i++ {
+			args = append(args, records[i].ID)
+		}
+		query := `SELECT record_id, tag FROM structured_record_tags WHERE record_id IN (?` + strings.Repeat(`,?`, len(args)-1) + `) ORDER BY record_id, tag`
+		rows, err := s.db.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var recordID, tag string
+			if err := rows.Scan(&recordID, &tag); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			byID[recordID] = append(byID[recordID], tag)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	for i := range records {
+		if tags := byID[records[i].ID]; tags != nil {
+			records[i].Tags = tags
+		} else {
+			records[i].Tags = []string{}
+		}
+	}
+	return nil
 }
 
 type recordScanner interface {

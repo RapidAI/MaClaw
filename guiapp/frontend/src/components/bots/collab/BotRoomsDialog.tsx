@@ -3,6 +3,7 @@ import { useSafeBackdropDismiss } from '../../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../../hooks/useModalFocusTrap';
 import { isChineseLang, intlLocale } from '../../../i18n/langSelect';
 import { tailText } from '../../../i18n/mnTail';
+import { startVisibleInterval } from '../../../utils/visibleInterval';
 import {
     answeredSinceLast, applyMention, ATTENTION_LABEL, attentionOf, botName, defaultCollabApi, mentionCandidates, mentionQuery,
     type Attention, type BotRef, type CollabApi, type Room, type SaidItem,
@@ -326,22 +327,28 @@ function RoomChat({ room, bots, api, pollMs, lang }: { room: Room; bots: BotRef[
 
     useEffect(() => {
         let live = true;
+        let inFlight = false;
         const tick = async () => {
+            if (!live || inFlight) return;
+            inFlight = true;
             try {
                 const s = (await api.said(room.id)) || [];
                 // The room log is append-only: same length + same last id means
                 // nothing new, so skip the state write instead of re-rendering
                 // the whole transcript every poll.
                 if (live) setItems(prev => {
+                    if (prev.length === 0 && s.length === 0) return prev;
                     const last = prev.length - 1;
                     if (last >= 0 && prev.length === s.length && prev[last]?.id === s[last]?.id) return prev;
                     return s;
                 });
-            } catch { /* keep the last view */ }
+            } catch { /* keep the last view */ } finally {
+                inFlight = false;
+            }
         };
         void tick();
-        const timer = window.setInterval(() => { void tick(); }, pollMs);
-        return () => { live = false; window.clearInterval(timer); };
+        const stop = startVisibleInterval(() => { void tick(); }, pollMs);
+        return () => { live = false; stop(); };
     }, [api, room.id, pollMs]);
 
     // The composer takes focus when a chat opens, like every chat surface.

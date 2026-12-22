@@ -9,6 +9,20 @@ import './VirtualRepositoryWorkspace.css';
 import { tailText } from '../../i18n/mnTail'
 import { normalizeLang } from '../../i18n/langSelect'
 
+const vrepoDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+	year: 'numeric',
+	month: 'numeric',
+	day: 'numeric',
+	hour: 'numeric',
+	minute: '2-digit',
+	second: '2-digit',
+});
+
+const formatVRepoDateTime = (raw: string): string => {
+	const d = new Date(raw);
+	return Number.isNaN(d.getTime()) ? String(d) : vrepoDateTimeFormatter.format(d);
+};
+
 type RepoKind = 'git' | 'svn' | 'local';
 
 type Binding = {
@@ -1158,7 +1172,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 		const detail = localizeVRepoError(backgroundSyncDetail, isZh);
 		const sep = (typeof isZh === 'string' ? (normalizeLang(isZh) === 'zh-Hans' || normalizeLang(isZh) === 'zh-Hant') : !!isZh) ? '：' : ': ';
 		if (backgroundSyncPhase === 'retry_wait') {
-			const when = backgroundSyncNextRetryAt ? (() => { try { return new Date(backgroundSyncNextRetryAt).toLocaleString(); } catch { return backgroundSyncNextRetryAt; } })() : '';
+			const when = backgroundSyncNextRetryAt ? (() => { try { return formatVRepoDateTime(backgroundSyncNextRetryAt); } catch { return backgroundSyncNextRetryAt; } })() : '';
 			const base = detail ? `${text.backgroundSyncRetry}${sep}${detail}` : text.backgroundSyncRetry;
 			return when ? `${base} · ${when}` : base;
 		}
@@ -1422,7 +1436,7 @@ export function VirtualRepositoryWorkspace({ isZh, onBack, onOpenCodingTask }: {
 				applyBackgroundSyncStatus({ pending: false, phase: 'idle' });
 				if (result?.status === 'success') {
 					setSyncStatus('success');
-					setSyncMessage(result?.last_synced_at ? `${text.syncSuccess} · ${new Date(result.last_synced_at).toLocaleString()}` : text.syncSuccess);
+					setSyncMessage(result?.last_synced_at ? `${text.syncSuccess} · ${formatVRepoDateTime(result.last_synced_at)}` : text.syncSuccess);
 					await loadRecent();
 					// Remote mappings arrive through Hub sync; refresh them too.
 					if (repo?.id) void loadMachineMappings(repo.id);

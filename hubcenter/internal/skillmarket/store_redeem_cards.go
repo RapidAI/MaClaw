@@ -38,6 +38,12 @@ const creditRedeemCardColumns = `id, code, credits, status, exported_at, exporte
 	redeemed_by_user_id, redeemed_by_email, redeemed_at, revoked_by, revoked_at`
 
 func (s *Store) ListCreditRedeemCards(ctx context.Context, status string, offset, limit int) ([]CreditRedeemCard, int, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	query := `SELECT ` + creditRedeemCardColumns + ` FROM sm_credit_redeem_cards`
 	countQuery := `SELECT COUNT(*) FROM sm_credit_redeem_cards`
 	args := []any{}

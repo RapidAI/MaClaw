@@ -156,6 +156,12 @@ func ensureAIAssistantUIMessageSignatures(db *sql.DB) error {
 	if _, err := tx.Exec(`ALTER TABLE ai_assistant_ui_messages ADD COLUMN signature TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	var updateSigStmt *sql.Stmt
+	defer func() {
+		if updateSigStmt != nil {
+			_ = updateSigStmt.Close()
+		}
+	}()
 	for _, location := range []int{aiAssistantUIHotLocation, aiAssistantUIArchiveLocation} {
 		messages, err := loadAIAssistantUIMessageRows(tx, location)
 		if err != nil {
@@ -166,7 +172,13 @@ func ensureAIAssistantUIMessageSignatures(db *sql.DB) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET signature=? WHERE location=? AND position=?`, signature, location, position); err != nil {
+			if updateSigStmt == nil {
+				updateSigStmt, err = tx.Prepare(`UPDATE ai_assistant_ui_messages SET signature=? WHERE location=? AND position=?`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := updateSigStmt.Exec(signature, location, position); err != nil {
 				return err
 			}
 		}

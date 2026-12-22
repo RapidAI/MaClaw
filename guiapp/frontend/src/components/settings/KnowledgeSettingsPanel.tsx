@@ -5017,11 +5017,15 @@ function knowledgeFolderWatchNotice(t: (en: string, zhHans: string, zhHant?: str
     return message;
 }
 
+const knowledgeFolderWatchDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+
 function knowledgeFolderWatchTime(value?: string) {
     if (!value) return '';
     const date = new Date(value);
     if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return '';
-    return date.toLocaleString();
+    return knowledgeFolderWatchDateFormatter.format(date);
 }
 
 function knowledgeFolderWatchFileParts(path?: string) {

@@ -22,12 +22,16 @@ func (s *RatingService) SubmitRating(ctx context.Context, skillID, email string,
 	if score < -2 || score > 2 {
 		return false, fmt.Errorf("score must be between -2 and +2")
 	}
-	if email == uploaderEmail {
+	normEmail := normalizeEmail(email)
+	if normEmail == "" {
+		return false, ErrEmailRequired
+	}
+	if normEmail == normalizeEmail(uploaderEmail) {
 		return false, fmt.Errorf("cannot rate your own skill")
 	}
 	r := &Rating{
 		SkillID: skillID,
-		Email:   email,
+		Email:   normEmail,
 		Score:   score,
 	}
 	if err := s.store.UpsertRating(ctx, r); err != nil {

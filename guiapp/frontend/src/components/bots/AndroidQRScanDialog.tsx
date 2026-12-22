@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { EVENT_ANDROID_QR_SCAN } from '../../constants/events';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import {
     AckAndroidQRScan,
     FetchAndroidQRScreen,
@@ -68,19 +69,30 @@ export function AndroidQRScanDialog() {
     useEffect(() => {
         if (!req || req.direction !== 'to_gui' || !req.bot_id) return;
         let stop = false;
+        let inFlight = false;
+        let lastRaw = '';
         const pull = async () => {
+            if (inFlight) return;
+            inFlight = true;
             try {
                 const shot = await FetchAndroidQRScreen(req.bot_id || '');
                 if (stop) return;
                 const raw = String(shot?.image_base64 || shot?.ImageBase64 || '');
-                if (raw) setScreen(`data:image/png;base64,${raw}`);
+                if (raw && raw !== lastRaw) {
+                    lastRaw = raw;
+                    setScreen(`data:image/png;base64,${raw}`);
+                }
             } catch (err) {
                 if (!stop) setError(err instanceof Error ? err.message : '无法取得机器人画面');
+            } finally {
+                inFlight = false;
             }
         };
-        void pull();
-        const timer = window.setInterval(() => { void pull(); }, 1200);
-        return () => { stop = true; window.clearInterval(timer); };
+        if (typeof document === 'undefined' || !document.hidden) {
+            void pull();
+        }
+        const stopPoll = startVisibleInterval(() => { void pull(); }, 1200);
+        return () => { stop = true; stopPoll(); };
     }, [req]);
 
     useEffect(() => {

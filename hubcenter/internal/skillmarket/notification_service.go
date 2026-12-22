@@ -69,6 +69,9 @@ func (s *NotificationService) StartSequence(ctx context.Context, notifType, targ
 	if existing > 0 {
 		return nil
 	}
+	if s.mailer == nil {
+		return fmt.Errorf("send first notification: mailer not configured")
+	}
 	if err := s.mailer.Send(ctx, []string{targetEmail}, subject, body); err != nil {
 		return fmt.Errorf("send first notification: %w", err)
 	}
@@ -84,11 +87,14 @@ func (s *NotificationService) StartSequence(ctx context.Context, notifType, targ
 
 func (s *NotificationService) StopSequence(ctx context.Context, notifType, triggerCtx string) error {
 	now := fmtTime(time.Now())
-	_, err := s.store.db.ExecContext(ctx, `UPDATE sm_notification_sequences SET is_active = 0, updated_at = ? WHERE notification_type = ? AND trigger_context = ? AND is_active = 1`, now, notifType, triggerCtx)
-	if err == nil {
+	res, err := s.store.db.ExecContext(ctx, `UPDATE sm_notification_sequences SET is_active = 0, updated_at = ? WHERE notification_type = ? AND trigger_context = ? AND is_active = 1`, now, notifType, triggerCtx)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
 		s.store.emitSync(ctx)
 	}
-	return err
+	return nil
 }
 
 func (s *NotificationService) ProcessPendingNotifications(ctx context.Context) error {
@@ -112,12 +118,18 @@ func (s *NotificationService) ProcessPendingNotifications(ctx context.Context) e
 		}
 		items = append(items, p)
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	changed := false
 	for _, p := range items {
 		if p.sentCount >= maxNotifications {
 			_, _ = s.store.db.ExecContext(ctx, `UPDATE sm_notification_sequences SET is_active = 0, updated_at = ? WHERE id = ?`, nowStr, p.id)
 			changed = true
+			continue
+		}
+		if s.mailer == nil {
 			continue
 		}
 		if err := s.mailer.Send(ctx, []string{p.email}, p.subject, p.body); err != nil {
@@ -127,7 +139,7 @@ func (s *NotificationService) ProcessPendingNotifications(ctx context.Context) e
 		if newCount >= maxNotifications {
 			_, _ = s.store.db.ExecContext(ctx, `UPDATE sm_notification_sequences SET sent_count = ?, is_active = 0, updated_at = ? WHERE id = ?`, newCount, nowStr, p.id)
 		} else {
-			nextInterval := time.Duration(math.Pow(2, float64(newCount-1))) * time.Hour
+			nextInterval := CalcInterval(newCount + 1)
 			nextSend := now.Add(nextInterval)
 			_, _ = s.store.db.ExecContext(ctx, `UPDATE sm_notification_sequences SET sent_count = ?, next_send_at = ?, updated_at = ? WHERE id = ?`, newCount, fmtTime(nextSend), nowStr, p.id)
 		}
@@ -143,5 +155,9 @@ func CalcInterval(n int) time.Duration {
 	if n < 2 {
 		return 0
 	}
-	return time.Duration(math.Pow(2, float64(n-2))) * time.Hour
+	exp := n - 2
+	if exp > 16 {
+		exp = 16
+	}
+	return time.Duration(math.Pow(2, float64(exp))) * time.Hour
 }

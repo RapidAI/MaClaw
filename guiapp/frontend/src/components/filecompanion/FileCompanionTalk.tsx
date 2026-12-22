@@ -590,10 +590,14 @@ function authorMark(name: string): string {
     return trimmed ? [...trimmed][0] : "·";
 }
 
+const talkClockFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+});
+
 function talkClock(at: string): string {
     const parsed = Date.parse(at);
     if (!at || !Number.isFinite(parsed)) return "";
-    return new Date(parsed).toLocaleString();
+    return talkClockFormatter.format(new Date(parsed));
 }
 
 export function FileCompanionTalkPane({

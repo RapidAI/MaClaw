@@ -505,9 +505,18 @@ func (r *SQLiteDynamicCapabilityRegistry) RevokeMCPServerContracts(p Principal, 
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close MCP contract revocation rows: %w", err)
 	}
-	for _, bindingKey := range keys {
-		if _, err := tx.Exec(`DELETE FROM dynamic_capability_contracts WHERE tenant_id = ? AND user_id = ? AND provider_kind = 'mcp' AND binding_key = ?`, dynamicContractScopeValue(p.TenantID), dynamicContractScopeValue(p.UserID), bindingKey); err != nil {
-			return fmt.Errorf("revoke MCP contract: %w", err)
+	if len(keys) > 0 {
+		tenantID := dynamicContractScopeValue(p.TenantID)
+		userID := dynamicContractScopeValue(p.UserID)
+		delStmt, err := tx.Prepare(`DELETE FROM dynamic_capability_contracts WHERE tenant_id = ? AND user_id = ? AND provider_kind = 'mcp' AND binding_key = ?`)
+		if err != nil {
+			return fmt.Errorf("prepare MCP contract revocation: %w", err)
+		}
+		defer delStmt.Close()
+		for _, bindingKey := range keys {
+			if _, err := delStmt.Exec(tenantID, userID, bindingKey); err != nil {
+				return fmt.Errorf("revoke MCP contract: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

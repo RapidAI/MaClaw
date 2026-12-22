@@ -102,6 +102,9 @@ func (s *CreditsService) RedeemCard(ctx context.Context, userID, email, code str
 	if status != "active" {
 		return 0, ErrRedeemCardNotActive
 	}
+	if credits <= 0 {
+		return 0, ErrRedeemCardUnavailable
+	}
 	u, err := s.store.GetUserByIDForUpdate(ctx, tx, userID)
 	if err != nil {
 		return 0, err
@@ -174,6 +177,7 @@ func (s *CreditsService) ExportUnusedRedeemCards(ctx context.Context, onlyUnexpo
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	cards := make([]CreditRedeemCard, 0)
 	for rows.Next() {
 		card, err := s.store.scanCreditRedeemCard(rows)
@@ -183,7 +187,6 @@ func (s *CreditsService) ExportUnusedRedeemCards(ctx context.Context, onlyUnexpo
 		cards = append(cards, *card)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return nil, err
 	}
 	if err := rows.Close(); err != nil {

@@ -8241,12 +8241,12 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             }
         };
         void load(creditEpoch > 0);
-        const timer = window.setInterval(() => {
-            if (!document.hidden) void load(false);
+        const stopPoll = startVisibleInterval(() => {
+            void load(false);
         }, 20_000);
         return () => {
             cancelled = true;
-            window.clearInterval(timer);
+            stopPoll();
         };
     }, [userId, creditEpoch]);
 

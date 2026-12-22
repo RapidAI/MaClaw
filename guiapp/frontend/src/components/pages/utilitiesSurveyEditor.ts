@@ -1,6 +1,15 @@
 import { tailText } from "../../i18n/mnTail"
 /** Pure helpers for multi-question survey draft editing (unit-tested). */
 
+const surveyDeadlineFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
+
 export type EditorOption = { id: string; label: string };
 export type EditorQuestion = {
     id: string;
@@ -779,7 +788,7 @@ export function buildSurveyShareSummary(input: ShareSummaryInput, isZh: boolean 
     }
     if (input.deadline) {
         const d = new Date(input.deadline);
-        const ds = Number.isNaN(d.getTime()) ? input.deadline : d.toLocaleString();
+        const ds = Number.isNaN(d.getTime()) ? input.deadline : surveyDeadlineFormatter.format(d);
         meta.push((tailText((typeof isZh === "string" ? isZh : (isZh ? "zh-Hans" : "en")), 'deadline ', '截止 ')) + ds);
     }
     lines.push(meta.join(' · '));

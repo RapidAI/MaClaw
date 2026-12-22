@@ -13,6 +13,15 @@ type InvitationData = {
   duration_days?: number; invitees?: Invitee[]; total?: number; page?: number; error?: string;
 };
 
+const inviteeRegisteredDateFormatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+function formatInviteeRegisteredAt(value?: string): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '-' : inviteeRegisteredDateFormatter.format(date);
+}
+
 export function HubInvitationDialog({ open, onClose, lang }: { open: boolean; onClose: () => void; lang: string }) {
   const t = (en: string, simplified: string, traditional = simplified) => localizeText(lang, en, simplified, traditional);
   const td = (en: string, simplified: string, mn: string, traditional = simplified) => (
@@ -260,7 +269,7 @@ export function HubInvitationDialog({ open, onClose, lang }: { open: boolean; on
                 {(data.invitees || []).map((invitee, index) => (
                   <article key={invitee.user_id || index} className="hub-invitation-dialog__invitee">
                     <strong title={invitee.contact || invitee.user_id}>{invitee.contact || invitee.user_id}</strong>
-                    <span>{t('Registered: ', '受邀注册：')}{invitee.registered_at ? new Date(invitee.registered_at).toLocaleString() : '-'}</span>
+                    <span>{t('Registered: ', '受邀注册：')}{formatInviteeRegisteredAt(invitee.registered_at)}</span>
                   </article>
                 ))}
               </div>

@@ -70,12 +70,15 @@ func (s *Store) UpdateSubmissionStatus(ctx context.Context, id, status, errorMsg
 
 // CountRecentSubmissions 缁熻鎸囧畾 email 鍦ㄦ渶杩?withinHours 灏忔椂鍐呯殑鏈夋晥鎻愪氦鏁帮紙鎺掗櫎 failed锛夈€?
 func (s *Store) CountRecentSubmissions(ctx context.Context, email string, withinHours int) (int, error) {
+	if withinHours <= 0 {
+		withinHours = 1
+	}
 	since := time.Now().Add(-time.Duration(withinHours) * time.Hour).Format(timeFmt)
 	var count int
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sm_submissions
-		WHERE email = ? AND created_at >= ? AND status IN ('pending','processing','success')`,
-		email, since,
+		WHERE email = ? COLLATE NOCASE AND created_at >= ? AND status IN ('pending','processing','success')`,
+		normalizeEmail(email), since,
 	).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("count recent submissions: %w", err)
@@ -83,14 +86,14 @@ func (s *Store) CountRecentSubmissions(ctx context.Context, email string, within
 	return count, nil
 }
 
-// CountRecentDailySubmissions 缁熻鎸囧畾 email 鍦ㄤ粖澶╋紙UTC锛夌殑鏈夋晥鎻愪氦鏁般€?
+// CountRecentDailySubmissions 统计指定 email 在今天（UTC）的有效提交数。
 func (s *Store) CountRecentDailySubmissions(ctx context.Context, email string) (int, error) {
 	today := time.Now().UTC().Truncate(24 * time.Hour).Format(timeFmt)
 	var count int
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sm_submissions
-		WHERE email = ? AND created_at >= ? AND status IN ('pending','processing','success')`,
-		email, today,
+		WHERE email = ? COLLATE NOCASE AND created_at >= ? AND status IN ('pending','processing','success')`,
+		normalizeEmail(email), today,
 	).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("count daily submissions: %w", err)

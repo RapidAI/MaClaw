@@ -30,6 +30,10 @@ import { contactedProfileForExecution, contactedProfileModel, contactedProfilePr
 import { capabilityBandName, capabilityModelMenuLabel, capabilityMultiplierFor, orderCapabilityModels } from '../../utils/capabilityModelLabel';
 import { presetProviderDisplayName } from '../remote/presetProviderLabel';
 
+const sidebarQRExpiryFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+
 export type LLMProfileStatusSummary = {
     profile: 'assistant' | 'coding';
     provider_name?: string;
@@ -854,7 +858,7 @@ export const SidebarSystemStatus = ({
         const parsed = Date.parse(mobileQRExpiresAt);
         if (Number.isNaN(parsed)) return mobileQRExpiresAt;
         try {
-            return new Date(parsed).toLocaleString();
+            return sidebarQRExpiryFormatter.format(new Date(parsed));
         } catch {
             return mobileQRExpiresAt;
         }

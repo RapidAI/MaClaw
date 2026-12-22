@@ -279,11 +279,6 @@ func (s *SQLiteStore) ensureRowColumns(ctx context.Context) error {
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	for _, patch := range patches {
-		if _, err := s.db.ExecContext(ctx, `UPDATE as_runs SET session_id=?, user_message_id=? WHERE k=?`, patch.session, patch.message, patch.key); err != nil {
-			return err
-		}
-	}
 	rows, err = s.db.QueryContext(ctx, `SELECT scope, seq, v FROM as_run_events WHERE tenant_id='' OR user_id='' OR run_id=''`)
 	if err != nil {
 		return err
@@ -312,12 +307,39 @@ func (s *SQLiteStore) ensureRowColumns(ctx context.Context) error {
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	for _, patch := range eventPatches {
-		if _, err := s.db.ExecContext(ctx, `UPDATE as_run_events SET tenant_id=?, user_id=?, run_id=? WHERE scope=? AND seq=?`, patch.tenant, patch.user, patch.runID, patch.scope, patch.seq); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if len(patches) > 0 {
+		runStmt, err := tx.PrepareContext(ctx, `UPDATE as_runs SET session_id=?, user_message_id=? WHERE k=?`)
+		if err != nil {
 			return err
 		}
+		defer runStmt.Close()
+		for _, patch := range patches {
+			if _, err := runStmt.ExecContext(ctx, patch.session, patch.message, patch.key); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE as_meta SET scope_backfill=1 WHERE id=1`); err != nil {
+	if len(eventPatches) > 0 {
+		eventStmt, err := tx.PrepareContext(ctx, `UPDATE as_run_events SET tenant_id=?, user_id=?, run_id=? WHERE scope=? AND seq=?`)
+		if err != nil {
+			return err
+		}
+		defer eventStmt.Close()
+		for _, patch := range eventPatches {
+			if _, err := eventStmt.ExecContext(ctx, patch.tenant, patch.user, patch.runID, patch.scope, patch.seq); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE as_meta SET scope_backfill=1 WHERE id=1`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	return s.ensureHotpathBackfill(ctx)
@@ -359,11 +381,6 @@ func (s *SQLiteStore) ensureHotpathBackfill(ctx context.Context) error {
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	for _, patch := range creds {
-		if _, err := s.db.ExecContext(ctx, `UPDATE as_credentials SET credential_id=? WHERE k=?`, patch.id, patch.key); err != nil {
-			return err
-		}
-	}
 	rows, err = s.db.QueryContext(ctx, `SELECT k, v FROM as_sessions WHERE client_session_key=''`)
 	if err != nil {
 		return err
@@ -388,11 +405,6 @@ func (s *SQLiteStore) ensureHotpathBackfill(ctx context.Context) error {
 	}
 	if err := closeRows(rows); err != nil {
 		return err
-	}
-	for _, patch := range sessions {
-		if _, err := s.db.ExecContext(ctx, `UPDATE as_sessions SET client_session_key=? WHERE k=?`, patch.clientKey, patch.key); err != nil {
-			return err
-		}
 	}
 	rows, err = s.db.QueryContext(ctx, `SELECT session_id, idx, v FROM as_messages WHERE client_message_id=''`)
 	if err != nil {
@@ -424,13 +436,51 @@ func (s *SQLiteStore) ensureHotpathBackfill(ctx context.Context) error {
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	for _, patch := range messages {
-		if _, err := s.db.ExecContext(ctx, `UPDATE as_messages SET client_message_id=? WHERE session_id=? AND idx=?`, patch.clientID, patch.sessionID, patch.idx); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if len(creds) > 0 {
+		credStmt, err := tx.PrepareContext(ctx, `UPDATE as_credentials SET credential_id=? WHERE k=?`)
+		if err != nil {
 			return err
 		}
+		defer credStmt.Close()
+		for _, patch := range creds {
+			if _, err := credStmt.ExecContext(ctx, patch.id, patch.key); err != nil {
+				return err
+			}
+		}
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE as_meta SET hotpath_backfill=1 WHERE id=1`)
-	return err
+	if len(sessions) > 0 {
+		sessionStmt, err := tx.PrepareContext(ctx, `UPDATE as_sessions SET client_session_key=? WHERE k=?`)
+		if err != nil {
+			return err
+		}
+		defer sessionStmt.Close()
+		for _, patch := range sessions {
+			if _, err := sessionStmt.ExecContext(ctx, patch.clientKey, patch.key); err != nil {
+				return err
+			}
+		}
+	}
+	if len(messages) > 0 {
+		msgStmt, err := tx.PrepareContext(ctx, `UPDATE as_messages SET client_message_id=? WHERE session_id=? AND idx=?`)
+		if err != nil {
+			return err
+		}
+		defer msgStmt.Close()
+		for _, patch := range messages {
+			if _, err := msgStmt.ExecContext(ctx, patch.clientID, patch.sessionID, patch.idx); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE as_meta SET hotpath_backfill=1 WHERE id=1`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // initializeRows imports a legacy blob (or historical store.json) and verifies

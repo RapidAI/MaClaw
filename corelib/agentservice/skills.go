@@ -576,6 +576,9 @@ func (s *Service) InstallSkill(ctx context.Context, p Principal, in SkillInstall
 		if err != nil {
 			return nil, err
 		}
+		if isEphemeralSkillDownloadDir(entry.SkillDir) {
+			defer os.RemoveAll(entry.SkillDir)
+		}
 		if strings.TrimSpace(in.SkillHubURL) == "" {
 			s.rememberUserHubCenterSelection(p, usedBaseURL, baseURLs)
 		}
@@ -600,6 +603,9 @@ func (s *Service) InstallSkill(ctx context.Context, p Principal, in SkillInstall
 		entry, usedBaseURL, err := s.downloadSkillMarketEntryCandidates(ctx, p, cfg, baseURLs, strings.TrimSpace(in.SkillID), email)
 		if err != nil {
 			return nil, err
+		}
+		if isEphemeralSkillDownloadDir(entry.SkillDir) {
+			defer os.RemoveAll(entry.SkillDir)
 		}
 		if strings.TrimSpace(in.SkillMarketURL) == "" {
 			s.rememberUserHubCenterSelection(p, usedBaseURL, baseURLs)
@@ -2021,13 +2027,27 @@ func restoreSkillDirFromArchive(skillDir string, archive []byte) error {
 	if err := unzipBytes(archive, tmpDir); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(skillDir); err != nil {
+	_ = os.Chmod(tmpDir, 0o755)
+	backupDir := filepath.Join(parent, fmt.Sprintf(".skill-rollback-prev-%d", time.Now().UnixNano()))
+	hadPrev := false
+	if _, statErr := os.Stat(skillDir); statErr == nil {
+		if err := skill.RetryDirectoryRename(skillDir, backupDir); err != nil {
+			return err
+		}
+		hadPrev = true
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if err := skill.RetryDirectoryRename(tmpDir, skillDir); err != nil {
+		if hadPrev {
+			_ = skill.RetryDirectoryRename(backupDir, skillDir)
+		}
 		return err
 	}
-	if err := secureMkdirAll(skillDir); err != nil {
-		return err
+	if hadPrev {
+		_ = os.RemoveAll(backupDir)
 	}
-	return copyDirContents(tmpDir, skillDir)
+	return nil
 }
 
 func normalizeSkillSearchSources(sources []string) []string {
@@ -2811,6 +2831,9 @@ func copyDirContents(src, dst string) error {
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o755)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

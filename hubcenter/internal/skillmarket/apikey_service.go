@@ -84,7 +84,7 @@ func (s *APIKeyPoolService) migrate() error {
 }
 
 func (s *APIKeyPoolService) UploadKeys(ctx context.Context, skillID, envName string, keys []string) (int, error) {
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.BeginImmediate(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -108,12 +108,14 @@ func (s *APIKeyPoolService) UploadKeys(ctx context.Context, skillID, envName str
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	s.store.emitSync(ctx)
+	if count > 0 {
+		s.store.emitSync(ctx)
+	}
 	return count, nil
 }
 
 func (s *APIKeyPoolService) AssignKey(ctx context.Context, skillID, buyerEmail, envName string) (*APIKey, error) {
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.BeginImmediate(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +127,12 @@ func (s *APIKeyPoolService) AssignKey(ctx context.Context, skillID, buyerEmail, 
 		return nil, fmt.Errorf("no available key for skill %s env %s", skillID, envName)
 	}
 	now := fmtTime(time.Now())
-	if _, err = tx.ExecContext(ctx, `UPDATE sm_api_keys SET status = 'assigned', buyer_email = ?, assigned_at = ? WHERE id = ?`, buyerEmail, now, k.ID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE sm_api_keys SET status = 'assigned', buyer_email = ?, assigned_at = ? WHERE id = ? AND status = 'available'`, buyerEmail, now, k.ID)
+	if err != nil {
 		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, fmt.Errorf("no available key for skill %s env %s", skillID, envName)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -141,6 +147,9 @@ func (s *APIKeyPoolService) AssignKey(ctx context.Context, skillID, buyerEmail, 
 }
 
 func (s *APIKeyPoolService) DecryptAssignedKey(k *APIKey) (string, error) {
+	if k == nil {
+		return "", fmt.Errorf("api key is nil")
+	}
 	return s.decryptKey(k.EncryptedKey)
 }
 
@@ -169,21 +178,64 @@ func (s *APIKeyPoolService) FulfillPendingOrders(ctx context.Context, skillID st
 		}
 		orders = append(orders, o)
 	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
 	fulfilled := 0
-	now := fmtTime(time.Now())
 	for _, o := range orders {
-		key, err := s.AssignKey(ctx, skillID, o.buyerEmail, o.envName)
+		ok, err := s.fulfillSinglePendingOrder(ctx, skillID, o.id, o.purchaseRecordID, o.buyerEmail, o.envName)
 		if err != nil {
-			break
+			return fulfilled, err
 		}
-		_, _ = s.store.db.ExecContext(ctx, `UPDATE sm_pending_key_orders SET status = 'key_delivered', updated_at = ? WHERE id = ?`, now, o.id)
-		_, _ = s.store.db.ExecContext(ctx, `UPDATE sm_purchase_records SET key_status = 'key_delivered', api_key_id = ? WHERE id = ?`, key.ID, o.purchaseRecordID)
-		fulfilled++
+		if ok {
+			fulfilled++
+		}
 	}
 	if fulfilled > 0 {
 		s.store.emitSync(ctx)
 	}
 	return fulfilled, nil
+}
+
+// fulfillSinglePendingOrder atomically claims the pending order, assigns an
+// available key for its env_name, and updates the purchase record inside one
+// IMMEDIATE write transaction so cancelled/already-delivered orders never leak keys.
+func (s *APIKeyPoolService) fulfillSinglePendingOrder(ctx context.Context, skillID, orderID, purchaseRecordID, buyerEmail, envName string) (bool, error) {
+	tx, err := s.store.BeginImmediate(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	now := fmtTime(time.Now())
+	claimRes, err := tx.ExecContext(ctx, `UPDATE sm_pending_key_orders SET status = 'key_delivered', updated_at = ? WHERE id = ? AND status = 'pending_key'`, now, orderID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := claimRes.RowsAffected(); n == 0 {
+		return false, nil
+	}
+
+	var keyID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM sm_api_keys WHERE skill_id = ? AND status = 'available' AND env_name = ? LIMIT 1`, skillID, envName).Scan(&keyID); err != nil {
+		// No key available for this env_name right now; roll back and allow
+		// other pending orders (potentially for a different env_name) to proceed.
+		return false, nil
+	}
+	assignRes, err := tx.ExecContext(ctx, `UPDATE sm_api_keys SET status = 'assigned', buyer_email = ?, assigned_at = ? WHERE id = ? AND status = 'available'`, buyerEmail, now, keyID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := assignRes.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sm_purchase_records SET key_status = 'key_delivered', api_key_id = ? WHERE id = ?`, keyID, purchaseRecordID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *APIKeyPoolService) GetStockStatus(ctx context.Context, skillID string) string {

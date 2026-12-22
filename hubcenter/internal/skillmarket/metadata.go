@@ -131,6 +131,9 @@ func ParseSkillYAML(data []byte) (*SkillMetadata, error) {
 // FormatSkillYAML 将 SkillMetadata 格式化为 YAML 文本。
 // Extra 中的未识别字段会被保留输出。
 func FormatSkillYAML(meta *SkillMetadata) ([]byte, error) {
+	if meta == nil {
+		return nil, fmt.Errorf("format skill.yaml: metadata is nil")
+	}
 	// 先序列化已知字段到 map
 	data, err := yaml.Marshal(meta)
 	if err != nil {
@@ -151,7 +154,9 @@ func FormatSkillYAML(meta *SkillMetadata) ([]byte, error) {
 		known = make(map[string]any)
 	}
 	for k, v := range meta.Extra {
-		known[k] = v
+		if _, exists := known[k]; !exists {
+			known[k] = v
+		}
 	}
 	merged, err := yaml.Marshal(known)
 	if err != nil {
@@ -162,6 +167,9 @@ func FormatSkillYAML(meta *SkillMetadata) ([]byte, error) {
 
 // ValidateMetadata 检查 SkillMetadata 的必填字段。
 func ValidateMetadata(meta *SkillMetadata) []string {
+	if meta == nil {
+		return []string{"metadata is required"}
+	}
 	var errs []string
 	if meta.Name == "" {
 		errs = append(errs, "name is required")

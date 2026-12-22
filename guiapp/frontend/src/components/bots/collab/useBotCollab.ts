@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { defaultCollabApi, FEATURES_OFF, type Assignment, type CollabApi, type CollabFeatures, type SaidItem } from './botCollab';
+import { startVisibleInterval } from '../../../utils/visibleInterval';
 
 export const COLLAB_POLL_MS = 5000;
 
@@ -70,19 +71,10 @@ export function useBotCollab(active: boolean, api: CollabApi = defaultCollabApi,
             }
         };
         void tick();
-        const timer = window.setInterval(() => { void tick(); }, pollMs);
-        const onVisibilityChange = () => {
-            if (typeof document !== 'undefined' && !document.hidden) void tick();
-        };
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', onVisibilityChange);
-        }
+        const stop = startVisibleInterval(() => { void tick(); }, pollMs);
         return () => {
             live = false;
-            window.clearInterval(timer);
-            if (typeof document !== 'undefined') {
-                document.removeEventListener('visibilitychange', onVisibilityChange);
-            }
+            stop();
         };
     }, [active, api, pollMs]);
 

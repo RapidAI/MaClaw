@@ -95,13 +95,15 @@ func (a *AuthService) Register(ctx context.Context, email, password string) (*Sk
 	// Check if already exists
 	existing, err := a.store.GetUserByEmail(ctx, email)
 	if err == nil {
-		// If already exists and has password, reject
-		hash, _ := a.store.GetPasswordHash(ctx, existing.ID)
-		if hash != "" {
-			if existing.Status != "verified" {
-				return existing, a.sendActivationEmail(ctx, existing.ID, existing.Email)
-			}
+		if existing.Status == "verified" {
 			return nil, fmt.Errorf("account already exists")
+		}
+		hash, hashErr := a.store.GetPasswordHash(ctx, existing.ID)
+		if hashErr != nil && !errors.Is(hashErr, ErrNotFound) {
+			return nil, hashErr
+		}
+		if hash != "" {
+			return existing, a.sendActivationEmail(ctx, existing.ID, existing.Email)
 		}
 		// Existing unverified account without password — set password and send activation
 		hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
@@ -151,20 +153,15 @@ func (a *AuthService) Register(ctx context.Context, email, password string) (*Sk
 
 // Activate activates an account via token from activation email.
 func (a *AuthService) Activate(ctx context.Context, token string) (*Session, error) {
-	at, err := a.store.GetAuthToken(ctx, token)
+	at, err := a.store.ConsumeAuthToken(ctx, token, "activation")
 	if err != nil {
-		return nil, ErrTokenExpired
-	}
-	if at.TokenType != "activation" || time.Now().After(at.ExpiresAt) {
-		_ = a.store.DeleteAuthToken(ctx, token)
-		return nil, ErrTokenExpired
+		return nil, err
 	}
 
 	// Activate user
 	if err := a.store.UpdateUserStatus(ctx, at.UserID, "verified", "email"); err != nil {
 		return nil, err
 	}
-	_ = a.store.DeleteAuthToken(ctx, token)
 
 	// Create session
 	user, err := a.store.GetUserByID(ctx, at.UserID)
@@ -222,7 +219,7 @@ func (a *AuthService) SendIdentityVerification(ctx context.Context, email string
 			"Hello,\r\n\r\nSomeone requested to log in with this email on SkillMarket, but no account exists yet.\r\n\r\nIf this was you, please register here:\r\n%s\r\n\r\nIf you did not request this, please ignore this email.\r\n",
 			regLink,
 		)
-		return a.mailer.Send(ctx, []string{email}, subject, body)
+		return a.sendMail(ctx, []string{email}, subject, body)
 	}
 
 	if user.Status != "verified" {
@@ -250,20 +247,15 @@ func (a *AuthService) SendIdentityVerification(ctx context.Context, email string
 		"Hello,\r\n\r\nYou requested to access your SkillMarket account.\r\n\r\nClick the link below to verify your identity and log in:\r\n%s\r\n\r\nThis link expires in 15 minutes.\r\n\r\nIf you did not request this, please ignore this email.\r\n",
 		link,
 	)
-	return a.mailer.Send(ctx, []string{email}, subject, body)
+	return a.sendMail(ctx, []string{email}, subject, body)
 }
 
 // VerifyIdentity verifies identity token and creates session.
 func (a *AuthService) VerifyIdentity(ctx context.Context, token string) (*Session, error) {
-	at, err := a.store.GetAuthToken(ctx, token)
+	at, err := a.store.ConsumeAuthToken(ctx, token, "identity")
 	if err != nil {
-		return nil, ErrTokenExpired
+		return nil, err
 	}
-	if at.TokenType != "identity" || time.Now().After(at.ExpiresAt) {
-		_ = a.store.DeleteAuthToken(ctx, token)
-		return nil, ErrTokenExpired
-	}
-	_ = a.store.DeleteAuthToken(ctx, token)
 
 	user, err := a.store.GetUserByID(ctx, at.UserID)
 	if err != nil {
@@ -361,7 +353,7 @@ func (a *AuthService) SendPasswordReset(ctx context.Context, email string) error
 		"Hello,\r\n\r\nYou requested to reset your SkillMarket password.\r\n\r\nClick the link below to set a new password:\r\n%s\r\n\r\nThis link expires in 30 minutes.\r\n\r\nIf you did not request this, please ignore this email.\r\n",
 		link,
 	)
-	return a.mailer.Send(ctx, []string{email}, subject, body)
+	return a.sendMail(ctx, []string{email}, subject, body)
 }
 
 // CurrentUser returns the authenticated SkillMarket user for a session token.
@@ -443,15 +435,10 @@ func (a *AuthService) ResetPassword(ctx context.Context, token, newPassword stri
 	if len(newPassword) > 72 {
 		return nil, fmt.Errorf("password too long (max 72 characters)")
 	}
-	at, err := a.store.GetAuthToken(ctx, token)
+	at, err := a.store.ConsumeAuthToken(ctx, token, "password_reset")
 	if err != nil {
-		return nil, ErrTokenExpired
+		return nil, err
 	}
-	if at.TokenType != "password_reset" || time.Now().After(at.ExpiresAt) {
-		_ = a.store.DeleteAuthToken(ctx, token)
-		return nil, ErrTokenExpired
-	}
-	_ = a.store.DeleteAuthToken(ctx, token)
 
 	hashed, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost)
 	if err != nil {
@@ -468,6 +455,13 @@ func (a *AuthService) ResetPassword(ctx context.Context, token, newPassword stri
 }
 
 // ── internal helpers ────────────────────────────────────────────────────
+
+func (a *AuthService) sendMail(ctx context.Context, to []string, subject, body string) error {
+	if a.mailer == nil {
+		return fmt.Errorf("mail delivery is not configured")
+	}
+	return a.mailer.Send(ctx, to, subject, body)
+}
 
 func (a *AuthService) sendActivationEmail(ctx context.Context, userID, email string) error {
 	token := generateToken()
@@ -489,7 +483,7 @@ func (a *AuthService) sendActivationEmail(ctx context.Context, userID, email str
 		"Hello,\r\n\r\nThank you for registering on SkillMarket.\r\n\r\nClick the link below to activate your account:\r\n%s\r\n\r\nThis link expires in 24 hours.\r\n\r\nIf you did not register, please ignore this email.\r\n",
 		link,
 	)
-	return a.mailer.Send(ctx, []string{email}, subject, body)
+	return a.sendMail(ctx, []string{email}, subject, body)
 }
 
 func (a *AuthService) createSession(ctx context.Context, user *SkillMarketUser) (*Session, error) {

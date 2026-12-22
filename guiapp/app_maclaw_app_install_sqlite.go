@@ -208,9 +208,21 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 			reordered = true
 		}
 	}
+	var deleteStmt *sql.Stmt
+	defer func() {
+		if deleteStmt != nil {
+			_ = deleteStmt.Close()
+		}
+	}()
 	for id := range existing {
 		if _, ok := kept[id]; !ok {
-			if _, err := tx.Exec(`DELETE FROM app_install_records WHERE app_id=?`, id); err != nil {
+			if deleteStmt == nil {
+				deleteStmt, err = tx.Prepare(`DELETE FROM app_install_records WHERE app_id=?`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := deleteStmt.Exec(id); err != nil {
 				return err
 			}
 			delete(existing, id)
@@ -221,6 +233,12 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 			return err
 		}
 	}
+	var repositionStmt *sql.Stmt
+	defer func() {
+		if repositionStmt != nil {
+			_ = repositionStmt.Close()
+		}
+	}()
 	for position, record := range registry.Installs {
 		if strings.TrimSpace(record.AppID) == "" {
 			continue
@@ -232,7 +250,13 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 		stored, exists := existing[record.AppID]
 		if exists && stored.signature == signature {
 			if reordered {
-				if _, err := tx.Exec(`UPDATE app_install_records SET position=? WHERE app_id=?`, position, record.AppID); err != nil {
+				if repositionStmt == nil {
+					repositionStmt, err = tx.Prepare(`UPDATE app_install_records SET position=? WHERE app_id=?`)
+					if err != nil {
+						return err
+					}
+				}
+				if _, err := repositionStmt.Exec(position, record.AppID); err != nil {
 					return err
 				}
 				existing[record.AppID] = storedSignature{signature: signature, position: position}
@@ -251,11 +275,17 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 	if schema == "" {
 		schema = "maclaw.app.installs.v1"
 	}
-	for key, value := range map[string]string{"schema": schema, "updated_at": registry.UpdatedAt} {
-		if _, err := tx.Exec(`INSERT INTO app_install_meta(key, value) VALUES(?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
-			return err
-		}
+	metaStmt, err := tx.Prepare(`INSERT INTO app_install_meta(key, value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+	if err != nil {
+		return err
+	}
+	defer metaStmt.Close()
+	if _, err := metaStmt.Exec("schema", schema); err != nil {
+		return err
+	}
+	if _, err := metaStmt.Exec("updated_at", registry.UpdatedAt); err != nil {
+		return err
 	}
 	return nil
 }

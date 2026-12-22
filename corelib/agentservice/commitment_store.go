@@ -1351,20 +1351,33 @@ func (s *SQLiteStore) ClaimDueWakeups(ctx context.Context, workerID string, now 
 		return nil, err
 	}
 	rows.Close()
-	out := []Wakeup{}
-	for _, id := range ids {
-		res, err := tx.ExecContext(ctx, `UPDATE wakeups SET status='claimed',claimed_by=?,claimed_at=? WHERE id=? AND status='pending'`, workerID, now.Unix(), id)
+	out := make([]Wakeup, 0, len(ids))
+	if len(ids) > 0 {
+		claimStmt, err := tx.PrepareContext(ctx, `UPDATE wakeups SET status='claimed',claimed_by=?,claimed_at=? WHERE id=? AND status='pending'`)
 		if err != nil {
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			continue
-		}
-		w, err := scanWakeup(tx.QueryRowContext(ctx, selectWakeupSQL+` WHERE id=?`, id))
+		defer claimStmt.Close()
+		selectStmt, err := tx.PrepareContext(ctx, selectWakeupSQL+` WHERE id=?`)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, w)
+		defer selectStmt.Close()
+		nowUnix := now.Unix()
+		for _, id := range ids {
+			res, err := claimStmt.ExecContext(ctx, workerID, nowUnix, id)
+			if err != nil {
+				return nil, err
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				continue
+			}
+			w, err := scanWakeup(selectStmt.QueryRowContext(ctx, id))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, w)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

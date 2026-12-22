@@ -29,6 +29,9 @@ func NewLeaderboardService(skillStore *skill.SkillStore) *LeaderboardService {
 
 // GetTop 返回排行榜。sortBy: "rating" | "downloads" | "newest"，limit 1~50。
 func (s *LeaderboardService) GetTop(sortBy string, limit int) []LeaderboardEntry {
+	if s == nil || s.skillStore == nil {
+		return nil
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -39,23 +42,28 @@ func (s *LeaderboardService) GetTop(sortBy string, limit int) []LeaderboardEntry
 	// 获取所有 visible Skill
 	result := s.skillStore.Search("", nil, 1)
 	total := result.Total
-	if total == 0 {
+	if total == 0 || len(result.Skills) == 0 {
 		return nil
 	}
 
 	var all []skill.HubSkillMeta
+	seen := 0
 	page := 1
 	for {
-		result = s.skillStore.Search("", nil, page)
+		if len(result.Skills) == 0 {
+			break
+		}
 		for _, m := range result.Skills {
 			if m.Visible {
 				all = append(all, m)
 			}
 		}
-		if page*40 >= total {
+		seen += len(result.Skills)
+		if seen >= total {
 			break
 		}
 		page++
+		result = s.skillStore.Search("", nil, page)
 	}
 
 	switch sortBy {

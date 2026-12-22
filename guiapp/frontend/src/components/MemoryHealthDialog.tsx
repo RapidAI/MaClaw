@@ -2,6 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { GetMemoryHealth } from '../../wailsjs/go/main/App';
 import { useSafeBackdropDismiss } from '../hooks/useSafeBackdropDismiss';
 
+const memoryHealthDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+
+const formatDate = (iso?: string) => {
+    if (!iso) return '-';
+    try {
+        const date = new Date(iso);
+        return Number.isNaN(date.getTime()) ? iso : memoryHealthDateFormatter.format(date);
+    } catch {
+        return iso;
+    }
+};
+
 interface HealthReport {
     active_entries: number;
     max_capacity: number;
@@ -45,14 +59,7 @@ export function MemoryHealthDialog({ open, onClose, t }: Props) {
 
     if (!open) return null;
 
-    const formatDate = (iso?: string) => {
-        if (!iso) return '-';
-        try {
-            return new Date(iso).toLocaleString();
-        } catch {
-            return iso;
-        }
-    };
+
 
     const capacityColor = (pct: number) => {
         if (pct >= 90) return 'var(--theme-danger, #dc1f25)';

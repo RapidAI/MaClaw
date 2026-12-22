@@ -18,7 +18,7 @@ func (s *Store) CreateProblemReport(ctx context.Context, report *ProblemReport) 
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -88,6 +88,12 @@ func (s *Store) EnsureProblemReportDownloadToken(ctx context.Context, id string)
 }
 
 func (s *Store) ListProblemReports(ctx context.Context, reporterUserID, status string, offset, limit int) ([]ProblemReport, int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	where, args := " WHERE 1=1", []any{}
 	if reporterUserID != "" {
 		where += " AND reporter_user_id = ?"
@@ -141,7 +147,7 @@ const (
 // time together, then emits one HA snapshot. An empty key revokes the
 // current credential; the stamp lets that revoke win over an older key.
 func (s *Store) SetProblemReportAgentAPIKey(ctx context.Context, key string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -222,7 +228,7 @@ func (s *Store) ResolveUnrepairedProblemReport(ctx context.Context, id, status, 
 }
 
 func (s *Store) DeleteProblemReport(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -242,7 +248,8 @@ func (s *Store) DeleteProblemReport(ctx context.Context, id string) error {
 }
 
 func (s *Store) ArchiveUnprocessedProblemReports(ctx context.Context, before time.Time) (int64, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE sm_problem_reports SET status='archived', admin_note=CASE WHEN admin_note='' THEN 'Automatically archived after 100 days without handling.' ELSE admin_note END, archived_at=?, updated_at=? WHERE status='pending' AND created_at < ?`, before.UTC().Format(timeFmt), time.Now().UTC().Format(timeFmt), before.UTC().Format(timeFmt))
+	now := time.Now().UTC().Format(timeFmt)
+	result, err := s.db.ExecContext(ctx, `UPDATE sm_problem_reports SET status='archived', admin_note=CASE WHEN admin_note='' THEN 'Automatically archived after 100 days without handling.' ELSE admin_note END, archived_at=?, updated_at=? WHERE status='pending' AND created_at < ?`, now, now, before.UTC().Format(timeFmt))
 	if err != nil {
 		return 0, err
 	}

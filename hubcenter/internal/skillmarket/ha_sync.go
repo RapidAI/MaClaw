@@ -271,7 +271,7 @@ func (s *Store) CountSnapshotRecords(ctx context.Context) (int64, error) {
 	for _, table := range tables {
 		var count int64
 		if err := s.readDB.QueryRowContext(ctx, "SELECT COUNT(1) FROM "+table).Scan(&count); err != nil {
-			if err == sql.ErrNoRows {
+			if err == sql.ErrNoRows || isMissingTableError(err) {
 				continue
 			}
 			return 0, fmt.Errorf("count %s: %w", table, err)
@@ -344,7 +344,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 	if s == nil || snap == nil {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}
@@ -871,10 +871,11 @@ func migrateSnapshotUserReferences(ctx context.Context, tx *sql.Tx, fromID, toID
 		col   string
 	}{
 		{"sm_credits_transactions", "user_id"},
+		{"sm_credit_redeem_cards", "redeemed_by_user_id"},
 		{"sm_submissions", "user_id"},
 		{"sm_purchase_records", "buyer_id"},
 		{"sm_purchase_records", "seller_id"},
-		{"sm_uploader_tiers", "user_id"},
+		{"sm_problem_reports", "reporter_user_id"},
 		{"sm_auth_tokens", "user_id"},
 		{"sm_sessions", "user_id"},
 	}
@@ -882,6 +883,26 @@ func migrateSnapshotUserReferences(ctx context.Context, tx *sql.Tx, fromID, toID
 		if _, err := tx.ExecContext(ctx, `UPDATE `+update.table+` SET `+update.col+` = ? WHERE `+update.col+` = ?`, toID, fromID); err != nil {
 			return err
 		}
+	}
+	// sm_uploader_tiers has user_id as PRIMARY KEY; preserve toID's existing tier row if present.
+	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE sm_uploader_tiers SET user_id = ? WHERE user_id = ?`, toID, fromID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sm_uploader_tiers WHERE user_id = ?`, fromID); err != nil {
+		return err
+	}
+	// sm_suite_purchases has a partial unique index on (suite_id, buyer_id) WHERE status = 'active'.
+	// Migrate non-conflicting rows and drop any duplicate active purchase on fromID.
+	if _, err := tx.ExecContext(ctx, `UPDATE sm_suite_purchases SET buyer_id = ?
+		WHERE buyer_id = ?
+		AND NOT (status = 'active' AND EXISTS (
+			SELECT 1 FROM sm_suite_purchases s2
+			WHERE s2.suite_id = sm_suite_purchases.suite_id AND s2.buyer_id = ? AND s2.status = 'active'
+		))`, toID, fromID, toID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sm_suite_purchases WHERE buyer_id = ?`, fromID); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1268,7 +1289,10 @@ func (s *Store) dumpSessionRevocations(ctx context.Context) ([]SessionRevocation
 func (s *Store) dumpAPIKeys(ctx context.Context) ([]APIKey, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT id, skill_id, env_name, encrypted_key, status, buyer_email, assigned_at, created_at FROM sm_api_keys ORDER BY created_at, id`)
 	if err != nil {
-		return nil, nil
+		if isMissingTableError(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer rows.Close()
 	var out []APIKey
@@ -1288,7 +1312,10 @@ func (s *Store) dumpAPIKeys(ctx context.Context) ([]APIKey, error) {
 func (s *Store) dumpPendingKeyOrders(ctx context.Context) ([]PendingKeyOrder, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT id, purchase_record_id, skill_id, buyer_email, env_name, status, created_at, updated_at FROM sm_pending_key_orders ORDER BY created_at, id`)
 	if err != nil {
-		return nil, nil
+		if isMissingTableError(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer rows.Close()
 	var out []PendingKeyOrder
@@ -1308,7 +1335,10 @@ func (s *Store) dumpPendingKeyOrders(ctx context.Context) ([]PendingKeyOrder, er
 func (s *Store) dumpNotificationSequences(ctx context.Context) ([]NotificationSequence, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT id, notification_type, target_email, trigger_context, subject, body, sent_count, next_send_at, is_active, created_at, updated_at FROM sm_notification_sequences ORDER BY created_at, id`)
 	if err != nil {
-		return nil, nil
+		if isMissingTableError(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer rows.Close()
 	var out []NotificationSequence
@@ -1367,6 +1397,10 @@ func (s *Store) dumpProblemReportTombstones(ctx context.Context) ([]ProblemRepor
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func isMissingTableError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such table")
 }
 
 func boolToInt(v bool) int {

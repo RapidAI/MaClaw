@@ -590,7 +590,7 @@ const ERROR_MESSAGES = {
   'mail delivery is not configured': { zh: '\u90ae\u4ef6\u53d1\u9001\u672a\u914d\u7f6e\uff0c\u8bf7\u8054\u7cfb\u7ba1\u7406\u5458', en: 'Mail delivery is not configured. Please contact the administrator.', mn: "Имэйл илгээх тохиргоо алга. Админтай холбогдоно уу."},
 };
 function t(key) { var row = I18N[key]; if (!row) return key; return window.HubCenterI18n.pick(row, LANG) || key; }
-function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function(ch) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]; }); }
 function enhanceButtonTypes(root=document) { root.querySelectorAll('button:not([type])').forEach(button => { button.type = 'button'; }); }
 
 function setLanguage(lang) {
@@ -961,8 +961,8 @@ async function redeemCredits() {
 }
 
 async function withdraw() {
-  const amount = parseInt(document.getElementById('credits-amount').value);
-  if (!amount) return;
+  const amount = parseInt(document.getElementById('credits-amount').value, 10);
+  if (!amount || amount <= 0) return;
   try {
     const r = await fetch(API + '/api/v1/credits/account/withdraw', {
       method:'POST', headers: authHeaders(),
@@ -997,16 +997,16 @@ async function loadMySkills() {
     const rows = [];
     list.forEach(s => {
       const statusLabel = statusText(s.status || 'published');
-      const rating = (s.avg_rating || 0).toFixed(1);
-      const dl = s.download_count || s.downloads || 0;
-      const encodedID = encodeURIComponent(s.id || '');
+      const rating = Number(s.avg_rating || 0).toFixed(1);
+      const dl = Number(s.download_count || s.downloads || 0);
+      const encodedID = encodeURIComponent(s.id || '').replace(/'/g, '%27');
       rows.push(`<tr>
         <th scope="row">${esc(s.name)}</th>
         <td>${esc(s.version || '-')}</td>
         <td>${esc(statusLabel)}</td>
         <td>${rating}</td>
         <td>${dl}</td>
-        <td><button class="btn btn-outline" type="button" aria-label="${esc(t('action.copy') + ' ' + (s.name || ''))}" onclick="copyText(decodeActionValue('${encodedID}'),'msg.copied')">${t('action.copy')}</button> <button class="btn btn-danger" type="button" aria-label="${esc(t('sk.withdraw') + ' ' + (s.name || ''))}" onclick="withdrawSkill(decodeActionValue('${encodedID}'))">${t('sk.withdraw')}</button></td>
+        <td><button class="btn btn-outline" type="button" aria-label="${esc(t('action.copy') + ' ' + (s.name || ''))}" onclick="copyText(decodeActionValue('${encodedID}'),'msg.copied')">${esc(t('action.copy'))}</button> <button class="btn btn-danger" type="button" aria-label="${esc(t('sk.withdraw') + ' ' + (s.name || ''))}" onclick="withdrawSkill(decodeActionValue('${encodedID}'))">${esc(t('sk.withdraw'))}</button></td>
       </tr>`);
     });
     tbody.innerHTML = rows.join('');
@@ -1017,10 +1017,10 @@ async function loadAPIKeyStatus() {
   const skillID = document.getElementById('apikey-skill-id').value.trim();
   if (!skillID) return;
   try {
-    const r = await fetch(API+'/api/v1/skillmarket/'+skillID+'/apikeys/status',{headers:authHeaders()});
+    const r = await fetch(API+'/api/v1/skillmarket/'+encodeURIComponent(skillID)+'/apikeys/status',{headers:authHeaders()});
     if(!r.ok) throw await readErrorBody(r);
     const d = await r.json();
-    document.getElementById('apikey-status').innerHTML = `<div class="msg msg-ok">${t('apikey.stock')}: ${esc(statusText(d.stock_status||'-'))} | ${t('apikey.available')}: ${d.available||0} | ${t('apikey.assigned')}: ${d.assigned||0}</div>`;
+    document.getElementById('apikey-status').innerHTML = `<div class="msg msg-ok">${esc(t('apikey.stock'))}: ${esc(statusText(d.stock_status||'-'))} | ${esc(t('apikey.available'))}: ${Number(d.available||0)} | ${esc(t('apikey.assigned'))}: ${Number(d.assigned||0)}</div>`;
   } catch(e){showMsg('apikey-msg',parseApiError(e),true);}
 }
 
@@ -1029,7 +1029,7 @@ async function uploadAPIKeys() {
   const keys = document.getElementById('apikey-bulk').value.trim();
   if (!skillID || !keys) return;
   try {
-    const r = await fetch(API+'/api/v1/skillmarket/'+skillID+'/apikeys/upload',{method:'POST',headers:authHeaders(),body:JSON.stringify({email:currentEmail,keys:keys.split('\n').filter(k=>k.trim())})});
+    const r = await fetch(API+'/api/v1/skillmarket/'+encodeURIComponent(skillID)+'/apikeys/upload',{method:'POST',headers:authHeaders(),body:JSON.stringify({email:currentEmail,keys:keys.split('\n').filter(k=>k.trim())})});
     if(!r.ok) throw await readErrorBody(r);
     showMsg('apikey-msg',t('msg.apikey.ok'),false);
     loadAPIKeyStatus();

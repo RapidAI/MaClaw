@@ -231,45 +231,29 @@ func (b *sqliteBackend) UpdateEntry(entry *Entry) error {
 }
 
 func (b *sqliteBackend) UpdateEntries(entries []*Entry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	ftsTexts := make([]string, len(entries))
-	for i, entry := range entries {
-		if entry != nil && strings.TrimSpace(entry.ID) != "" && entry.IsActive() {
-			ftsTexts[i] = sqliteFTSText(*entry)
-		}
-	}
-	tx, err := b.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	for i, entry := range entries {
-		version, err := sqliteNextVersionTx(tx)
-		if err != nil {
-			return err
-		}
-		entry.Version = version
-		if err := sqliteSaveEntryTx(tx, entry); err != nil {
-			return err
-		}
-		if err := sqliteUpsertFTSWithTextTx(tx, entry, ftsTexts[i]); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return b.UpdateEntriesAndDeleteIDs(entries, nil)
 }
 
 func (b *sqliteBackend) UpdateEntriesAndDeleteIDs(entries []*Entry, deleteIDs []string) error {
-	if len(entries) == 0 && len(deleteIDs) == 0 {
+	var trimmedDeleteIDs []string
+	if len(deleteIDs) > 0 {
+		trimmedDeleteIDs = make([]string, 0, len(deleteIDs))
+		for _, id := range deleteIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				trimmedDeleteIDs = append(trimmedDeleteIDs, id)
+			}
+		}
+	}
+	totalOps := len(entries) + len(trimmedDeleteIDs)
+	if totalOps == 0 {
 		return nil
 	}
 	ftsTexts := make([]string, len(entries))
+	needsFTSInsert := false
 	for i, entry := range entries {
 		if entry != nil && strings.TrimSpace(entry.ID) != "" && entry.IsActive() {
 			ftsTexts[i] = sqliteFTSText(*entry)
+			needsFTSInsert = true
 		}
 	}
 	tx, err := b.db.Begin()
@@ -278,34 +262,49 @@ func (b *sqliteBackend) UpdateEntriesAndDeleteIDs(entries []*Entry, deleteIDs []
 	}
 	defer tx.Rollback()
 
-	for i, entry := range entries {
-		version, err := sqliteNextVersionTx(tx)
+	nextVersion, err := sqliteReserveVersionsTx(tx, totalOps)
+	if err != nil {
+		return err
+	}
+	ftsStmts, err := prepareSQLiteMemoryFTSStmts(tx, needsFTSInsert)
+	if err != nil {
+		return err
+	}
+	defer ftsStmts.Close()
+
+	if len(entries) > 0 {
+		saveStmt, err := tx.Prepare(sqliteSaveEntrySQL)
 		if err != nil {
 			return err
 		}
-		entry.Version = version
-		if err := sqliteSaveEntryTx(tx, entry); err != nil {
-			return err
-		}
-		if err := sqliteUpsertFTSWithTextTx(tx, entry, ftsTexts[i]); err != nil {
-			return err
+		defer saveStmt.Close()
+		for i, entry := range entries {
+			entry.Version = nextVersion
+			nextVersion++
+			if err := sqliteExecSaveEntryStmt(saveStmt, entry); err != nil {
+				return err
+			}
+			if err := ftsStmts.upsert(entry, ftsTexts[i]); err != nil {
+				return err
+			}
 		}
 	}
-	for _, id := range deleteIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		version, err := sqliteNextVersionTx(tx)
+	if len(trimmedDeleteIDs) > 0 {
+		delStmt, err := tx.Prepare(`UPDATE memories SET deleted_at = ?, version = ? WHERE id = ?`)
 		if err != nil {
 			return err
 		}
+		defer delStmt.Close()
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		if _, err := tx.Exec(`UPDATE memories SET deleted_at = ?, version = ? WHERE id = ?`, now, version, id); err != nil {
-			return err
-		}
-		if err := sqliteDeleteFTSTx(tx, id); err != nil {
-			return err
+		for _, id := range trimmedDeleteIDs {
+			version := nextVersion
+			nextVersion++
+			if _, err := delStmt.Exec(now, version, id); err != nil {
+				return err
+			}
+			if err := ftsStmts.delete(id); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -556,6 +555,108 @@ func sqliteUpsertFTSTx(tx *sql.Tx, entry *Entry) error {
 	return sqliteUpsertFTSWithTextTx(tx, entry, ftsText)
 }
 
+type sqliteMemoryFTSStmts struct {
+	selectRowid *sql.Stmt
+	deleteFTS   *sql.Stmt
+	deleteMap   *sql.Stmt
+	insertFTS   *sql.Stmt
+	upsertMap   *sql.Stmt
+}
+
+func (s *sqliteMemoryFTSStmts) Close() {
+	if s == nil {
+		return
+	}
+	if s.selectRowid != nil {
+		_ = s.selectRowid.Close()
+	}
+	if s.deleteFTS != nil {
+		_ = s.deleteFTS.Close()
+	}
+	if s.deleteMap != nil {
+		_ = s.deleteMap.Close()
+	}
+	if s.insertFTS != nil {
+		_ = s.insertFTS.Close()
+	}
+	if s.upsertMap != nil {
+		_ = s.upsertMap.Close()
+	}
+}
+
+func prepareSQLiteMemoryFTSStmts(tx *sql.Tx, forInsert bool) (*sqliteMemoryFTSStmts, error) {
+	s := &sqliteMemoryFTSStmts{}
+	var err error
+	if s.selectRowid, err = tx.Prepare(`SELECT fts_rowid FROM memories_fts_rowid WHERE id = ?`); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("sqlite_backend: prepare fts rowid lookup: %w", err)
+	}
+	if s.deleteFTS, err = tx.Prepare(`DELETE FROM memories_fts WHERE rowid = ?`); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("sqlite_backend: prepare fts delete: %w", err)
+	}
+	if s.deleteMap, err = tx.Prepare(`DELETE FROM memories_fts_rowid WHERE id = ?`); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("sqlite_backend: prepare fts rowid delete: %w", err)
+	}
+	if forInsert {
+		if s.insertFTS, err = tx.Prepare(`INSERT INTO memories_fts(id, text) VALUES (?, ?)`); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("sqlite_backend: prepare fts insert: %w", err)
+		}
+		if s.upsertMap, err = tx.Prepare(`INSERT OR REPLACE INTO memories_fts_rowid(id, fts_rowid) VALUES (?, ?)`); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("sqlite_backend: prepare fts rowid upsert: %w", err)
+		}
+	}
+	return s, nil
+}
+
+func (s *sqliteMemoryFTSStmts) delete(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	var ftsRowid int64
+	err := s.selectRowid.QueryRow(id).Scan(&ftsRowid)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("sqlite_backend: fts rowid lookup: %w", err)
+	}
+	if _, err := s.deleteFTS.Exec(ftsRowid); err != nil {
+		return fmt.Errorf("sqlite_backend: fts delete: %w", err)
+	}
+	if _, err := s.deleteMap.Exec(id); err != nil {
+		return fmt.Errorf("sqlite_backend: fts rowid delete: %w", err)
+	}
+	return nil
+}
+
+func (s *sqliteMemoryFTSStmts) upsert(entry *Entry, ftsText string) error {
+	if entry == nil || strings.TrimSpace(entry.ID) == "" {
+		return nil
+	}
+	if err := s.delete(entry.ID); err != nil {
+		return err
+	}
+	if !entry.IsActive() {
+		return nil
+	}
+	res, err := s.insertFTS.Exec(entry.ID, ftsText)
+	if err != nil {
+		return fmt.Errorf("sqlite_backend: fts upsert: %w", err)
+	}
+	ftsRowid, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("sqlite_backend: fts last insert id: %w", err)
+	}
+	if _, err := s.upsertMap.Exec(entry.ID, ftsRowid); err != nil {
+		return fmt.Errorf("sqlite_backend: fts rowid upsert: %w", err)
+	}
+	return nil
+}
+
 func sqliteUpsertFTSWithTextTx(tx *sql.Tx, entry *Entry, ftsText string) error {
 	if entry == nil || strings.TrimSpace(entry.ID) == "" {
 		return nil
@@ -712,33 +813,63 @@ func (b *sqliteBackend) nextVersion() (int64, error) {
 }
 
 func sqliteNextVersionTx(tx *sql.Tx) (int64, error) {
-	var val int64
-	err := tx.QueryRow(`UPDATE memory_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'max_version' RETURNING CAST(value AS INTEGER)`).Scan(&val)
-	if err == nil {
-		return val, nil
+	return sqliteReserveVersionsTx(tx, 1)
+}
+
+func sqliteReserveVersionsTx(tx *sql.Tx, count int) (int64, error) {
+	if count <= 0 {
+		return 0, nil
 	}
-	if _, err := tx.Exec(`UPDATE memory_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'max_version'`); err != nil {
+	var endVal int64
+	err := tx.QueryRow(`UPDATE memory_meta SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT) WHERE key = 'max_version' RETURNING CAST(value AS INTEGER)`, count).Scan(&endVal)
+	if err == nil {
+		return endVal - int64(count) + 1, nil
+	}
+	if _, err := tx.Exec(`UPDATE memory_meta SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT) WHERE key = 'max_version'`, count); err != nil {
 		return 0, err
 	}
 	var valStr string
 	if err := tx.QueryRow(`SELECT value FROM memory_meta WHERE key = 'max_version'`).Scan(&valStr); err != nil {
 		return 0, err
 	}
-	fmt.Sscanf(valStr, "%d", &val)
-	return val, nil
+	fmt.Sscanf(valStr, "%d", &endVal)
+	return endVal - int64(count) + 1, nil
 }
+
+const sqliteSaveEntrySQL = `INSERT OR REPLACE INTO memories
+	(id, content, compact_form, content_hash, category, owner_id, tags, entities,
+	 embedding, strength, access_count, scope, source_type, source_url, title,
+	 stale, dormant, superseded, pinned, level, version, created_at, updated_at, extra)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
 func sqliteSaveEntryTx(tx *sql.Tx, entry *Entry) error {
 	tagsJSON, _ := json.Marshal(entry.Tags)
 	entitiesJSON, _ := json.Marshal(entry.Entities)
 	extraJSON := marshalExtra(entry)
 	embBlob := encodeEmbedding(entry.Embedding)
-	const q = `INSERT OR REPLACE INTO memories
-		(id, content, compact_form, content_hash, category, owner_id, tags, entities,
-		 embedding, strength, access_count, scope, source_type, source_url, title,
-		 stale, dormant, superseded, pinned, level, version, created_at, updated_at, extra)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-	_, err := tx.Exec(q,
+	_, err := tx.Exec(sqliteSaveEntrySQL,
+		entry.ID, entry.Content, entry.CompactForm, entry.ContentHash,
+		string(entry.Category), entry.OwnerID,
+		string(tagsJSON), string(entitiesJSON), embBlob,
+		entry.Strength, entry.AccessCount, string(entry.Scope),
+		entry.SourceType, entry.SourceURL, entry.Title,
+		boolToInt(entry.Stale),
+		boolToInt(entry.Status == StatusDormant),
+		boolToInt(entry.Status == StatusSuperseded),
+		boolToInt(entry.Pinned), int(entry.Level), entry.Version,
+		entry.CreatedAt.UTC().Format(time.RFC3339Nano),
+		entry.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		string(extraJSON),
+	)
+	return err
+}
+
+func sqliteExecSaveEntryStmt(stmt *sql.Stmt, entry *Entry) error {
+	tagsJSON, _ := json.Marshal(entry.Tags)
+	entitiesJSON, _ := json.Marshal(entry.Entities)
+	extraJSON := marshalExtra(entry)
+	embBlob := encodeEmbedding(entry.Embedding)
+	_, err := stmt.Exec(
 		entry.ID, entry.Content, entry.CompactForm, entry.ContentHash,
 		string(entry.Category), entry.OwnerID,
 		string(tagsJSON), string(entitiesJSON), embBlob,

@@ -72,6 +72,8 @@ import { TokenBankShareDialog } from './TokenBankShareDialog';
 import { isTokenBankShareableProvider, tokenBankShareCredential, TokenBankShareableProviders } from './TokenBankShareableProviders';
 import { listProviderModelsForShare, probeProviderModelForShare, type LLMProvider } from './remote/LLMConfigPanelShared';
 
+const tbkIntFormatter = new Intl.NumberFormat();
+
 type TokenBankPanelProps = {
     lang: string;
     showToastMessage?: (message: string) => void;
@@ -1670,9 +1672,9 @@ export const TokenBankPanel = ({ lang, showToastMessage, initialClaimCode, initi
                                 </span>
                                 <span>
                                     {t(
-                                        `${usage.calls} calls · in ${Math.trunc(usage.input_tokens).toLocaleString()} · out ${Math.trunc(usage.output_tokens).toLocaleString()}`,
-                                        `${usage.calls} 次 · 输入 ${Math.trunc(usage.input_tokens).toLocaleString()} · 输出 ${Math.trunc(usage.output_tokens).toLocaleString()}`,
-                                        `${usage.calls} 次 · 輸入 ${Math.trunc(usage.input_tokens).toLocaleString()} · 輸出 ${Math.trunc(usage.output_tokens).toLocaleString()}`,
+                                        `${usage.calls} calls · in ${tbkIntFormatter.format(Math.trunc(usage.input_tokens))} · out ${tbkIntFormatter.format(Math.trunc(usage.output_tokens))}`,
+                                        `${usage.calls} 次 · 输入 ${tbkIntFormatter.format(Math.trunc(usage.input_tokens))} · 输出 ${tbkIntFormatter.format(Math.trunc(usage.output_tokens))}`,
+                                        `${usage.calls} 次 · 輸入 ${tbkIntFormatter.format(Math.trunc(usage.input_tokens))} · 輸出 ${tbkIntFormatter.format(Math.trunc(usage.output_tokens))}`,
                                     )}
                                 </span>
                                 {usage.clamped_calls > 0 ? (
@@ -2236,7 +2238,7 @@ export const TokenBankPanel = ({ lang, showToastMessage, initialClaimCode, initi
                                             <span>
                                                 {t('Consumed', '消耗', '消耗')}: {formatCreditsGrouped(share.range_gross_micro, 2)}
                                                 {' · '}
-                                                {Math.trunc(share.range_tokens).toLocaleString()} tokens
+                                                {tbkIntFormatter.format(Math.trunc(share.range_tokens))} tokens
                                             </span>
                                         ) : null}
                                     </div>

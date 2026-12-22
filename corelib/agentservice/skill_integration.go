@@ -96,7 +96,8 @@ func (s *boundSkillCallSurface) replace(adapters map[string]boundSkillAdapter) {
 	}
 	clone := make(map[string]boundSkillAdapter, len(adapters))
 	for name, adapter := range adapters {
-		clone[name] = boundSkillAdapter{Binding: adapter.Binding, Parameters: cloneMCPJSONValue(adapter.Parameters).(map[string]interface{})}
+		params, _ := cloneMCPJSONValue(adapter.Parameters).(map[string]interface{})
+		clone[name] = boundSkillAdapter{Binding: adapter.Binding, Parameters: params}
 	}
 	s.mu.Lock()
 	s.adapters = clone
@@ -893,8 +894,8 @@ func (c *coreAgentCallbacks) skillList() agent.ToolExecutionResult {
 	b.WriteString(fmt.Sprintf("Installed skills (%d):\n", len(entries)))
 	for _, e := range entries {
 		desc := e.Description
-		if len(desc) > 80 {
-			desc = desc[:80] + "..."
+		if runes := []rune(desc); len(runes) > 80 {
+			desc = string(runes[:80]) + "..."
 		}
 		b.WriteString(fmt.Sprintf("  - %s: %s\n", e.Name, desc))
 	}

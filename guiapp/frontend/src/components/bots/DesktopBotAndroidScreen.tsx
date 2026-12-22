@@ -518,7 +518,14 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 tokenRef.current = token;
                 setStale(staleAnswer);
                 setFrame(url);
-                setInfo(nextInfo);
+                setInfo(prev => (
+                    prev &&
+                    prev.deviceName === nextInfo.deviceName &&
+                    prev.width === nextInfo.width &&
+                    prev.height === nextInfo.height
+                        ? prev
+                        : nextInfo
+                ));
             } catch {
                 noteMiss();
             } finally {

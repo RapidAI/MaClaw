@@ -18,6 +18,7 @@ const transactionsPageSize = 100;
 const text = (lang: string, en: string, zhHans: string, zhHant?: string) => localizeText(lang, en, zhHans, zhHant || zhHans);
 
 const ASSET_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+const ASSET_NUMBER_FORMATTER = new Intl.NumberFormat();
 
 const formatDate = (value: string | undefined, lang: string) => {
     if (!value) return '–';
@@ -121,7 +122,7 @@ export const AssetManagementPanel = ({ lang }: Props) => {
             <section className="asset-balance-row" aria-busy={loading}>
                 <div>
                     <span>{text(lang, 'Available Credits', '可用 Credits', '可用 Credits')}</span>
-                    <strong>{credits === null ? '–' : credits.toLocaleString()}</strong>
+                    <strong>{credits === null ? '–' : ASSET_NUMBER_FORMATTER.format(credits)}</strong>
                 </div>
                 <p>{text(lang, 'One balance across the Skill Market, Pet Store, and AI Expert Market.', 'Skill 市场、宠物商店与 AI 专家市场共用同一余额。', 'Skill 市場、寵物商店與 AI 專家市場共用同一餘額。')}</p>
             </section>
@@ -150,7 +151,7 @@ export const AssetManagementPanel = ({ lang }: Props) => {
                     {loading ? <div className="hint">{text(lang, 'Loading Credits history…', '正在加载 Credits 明细…', '正在載入 Credits 明細…')}</div> : visibleTransactions.length === 0 ? <div className="hint">{text(lang, 'No records yet.', '暂无记录。', '暫無記錄。')}</div> : visibleTransactions.map((transaction) => (
                         <article className="asset-transaction" key={transaction.id}>
                             <div><strong>{transaction.description || transaction.type}</strong><span>{formatDate(transaction.created_at, lang)}</span></div>
-                            <div><b data-positive={transaction.amount > 0}>{transaction.amount > 0 ? '+' : ''}{Number(transaction.amount || 0).toLocaleString()}</b><span>{text(lang, 'Balance', '余额', '餘額')} {Number(transaction.balance || 0).toLocaleString()}</span></div>
+                            <div><b data-positive={transaction.amount > 0}>{transaction.amount > 0 ? '+' : ''}{ASSET_NUMBER_FORMATTER.format(Number(transaction.amount || 0))}</b><span>{text(lang, 'Balance', '余额', '餘額')} {ASSET_NUMBER_FORMATTER.format(Number(transaction.balance || 0))}</span></div>
                         </article>
                     ))}
                 </div>

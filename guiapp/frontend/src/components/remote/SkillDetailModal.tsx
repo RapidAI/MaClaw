@@ -4,6 +4,16 @@ import { useModalEscapeClose } from "./useModalEscapeClose";
 
 type LocalizeText = (en: string, zhHans: string, zhHant: string) => string;
 
+const skillDetailDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+});
+
+function formatDateTime(raw?: string): string {
+    if (!raw) return "—";
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? "—" : skillDetailDateFormatter.format(parsed);
+}
+
 export interface SkillDetailSkill {
     name: string;
     description: string;
@@ -81,11 +91,7 @@ export function SkillDetailModal({
     const cleanVersion = displayHubVersion(skill.hub_version);
     const versionBadge = cleanVersion ? (/^[vV]/.test(cleanVersion) ? cleanVersion : `v${cleanVersion}`) : "";
     const monogram = Array.from((skill.name || "S").trim()).slice(0, 2).join("").toUpperCase() || "S";
-    const formatDateTime = (raw?: string) => {
-        if (!raw) return "—";
-        const parsed = new Date(raw);
-        return Number.isNaN(parsed.getTime()) ? "—" : parsed.toLocaleString();
-    };
+
     const statusToneClass =
         normalizedStatus === "active"
             ? "sk-pill--active"

@@ -33,6 +33,9 @@ func NewUserService(store *Store, mailer *mail.Service) *UserService {
 // 已存在则直接返回。
 func (s *UserService) EnsureAccount(ctx context.Context, email string) (*SkillMarketUser, error) {
 	email = normalizeEmail(email)
+	if email == "" {
+		return nil, ErrEmailRequired
+	}
 	u, err := s.store.GetUserByEmail(ctx, email)
 	if err == nil {
 		return u, nil
@@ -89,10 +92,12 @@ func (s *UserService) ensureAccountWithID(ctx context.Context, userID, email str
 	if userID == "" {
 		return s.EnsureAccount(ctx, email)
 	}
-	if existing, err := s.store.GetUserByEmail(ctx, email); err == nil {
-		return s.adoptOrRejectBoundEmail(existing, userID, claimVerifiedContact)
-	} else if !errors.Is(err, ErrNotFound) {
-		return nil, err
+	if email != "" {
+		if existing, err := s.store.GetUserByEmail(ctx, email); err == nil {
+			return s.adoptOrRejectBoundEmail(existing, userID, claimVerifiedContact)
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
 	}
 	now := time.Now()
 	stubTime := time.Unix(0, 0).UTC()

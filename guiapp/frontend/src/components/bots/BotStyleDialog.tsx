@@ -22,6 +22,14 @@ const defaultApi: BotStyleApi = {
 const SOUL_MAX = 3000;
 const MEMORY_MAX = 2000;
 const PART_MAX = 1500;
+const botStyleHistoryDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+function formatBotStyleHistoryTime(value?: string): string {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : botStyleHistoryDateFormatter.format(date);
+}
 
 function labelsFor(lang: string) {
     const t = (en: string, zh: string) => tailText(lang, en, zh);
@@ -197,7 +205,7 @@ export function BotStyleDialog({ botId, botTitle, lang, onClose, api = defaultAp
                                             {[...view.history].reverse().map(h => (
                                                 <li key={h.version}>
                                                     <span className="bot-style-dialog__version">v{h.version}</span>
-                                                    <span className="bot-style-dialog__history-time">{h.updated_at ? new Date(h.updated_at).toLocaleString() : ''}</span>
+                                                    <span className="bot-style-dialog__history-time">{formatBotStyleHistoryTime(h.updated_at)}</span>
                                                     <button type="button" className="bot-style-dialog__restore"
                                                         data-testid={`bot-style-restore-${h.version}`} disabled={saving}
                                                         onClick={() => { void run(() => api.rollback(botId, h.version)); }}>{t.restore}</button>

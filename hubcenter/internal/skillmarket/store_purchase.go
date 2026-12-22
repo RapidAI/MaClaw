@@ -126,6 +126,12 @@ func (s *Store) listPurchases(ctx context.Context, col, val string, offset, limi
 }
 
 func (s *Store) listPurchasesWhere(ctx context.Context, where string, args []any, offset, limit int) ([]PurchaseRecord, int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	var total int
 	countArgs := append([]any{}, args...)
 	if err := s.readDB.QueryRowContext(ctx,

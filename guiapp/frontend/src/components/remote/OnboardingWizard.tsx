@@ -12,6 +12,7 @@ import { localizeModelNote } from "../../config/providerCatalog";
 import { useDialog } from '../CustomDialog';
 import { localizeHubServiceReason, localizeHubServiceRedeemError, mnApproxAfter, mnDurationUnit } from "../../utils/hubServiceI18n";
 import { normalizeLang } from "../../i18n/langSelect";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { HubRegisterButtonContent } from "./HubConnectionStatus";
 import { OnboardingOfflineModeOption } from "./OnboardingOfflineModeOption";
 import { OfflineModeNoticeDialog } from "./OfflineModeNoticeDialog";
@@ -576,7 +577,10 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     useEffect(() => {
         if (!regDone || !hubConnecting || offlineMode) return;
         let cancelled = false;
+        let inFlight = false;
         const poll = async () => {
+            if (inFlight) return;
+            inFlight = true;
             try {
                 const status = await GetRemoteConnectionStatus();
                 if (!cancelled && status?.connected) {
@@ -600,13 +604,17 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                 }
             } catch {
                 // Ignore transient polling errors.
+            } finally {
+                inFlight = false;
             }
         };
-        poll();
-        const id = setInterval(poll, 1500);
+        if (typeof document === 'undefined' || !document.hidden) {
+            void poll();
+        }
+        const stopPoll = startVisibleInterval(() => { void poll(); }, 1500);
         return () => {
             cancelled = true;
-            clearInterval(id);
+            stopPoll();
         };
     }, [regDone, hubConnecting, offlineMode, t, applyHubServiceStatus]);
 

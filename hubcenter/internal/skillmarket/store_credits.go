@@ -18,6 +18,12 @@ func (s *Store) CreateTransaction(ctx context.Context, tx *CreditsTransaction) e
 }
 
 func (s *Store) ListTransactionsByUser(ctx context.Context, userID string, offset, limit int) ([]CreditsTransaction, int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	var total int
 	if err := s.readDB.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sm_credits_transactions WHERE user_id = ?`, userID,

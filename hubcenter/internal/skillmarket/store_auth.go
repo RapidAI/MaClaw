@@ -112,6 +112,51 @@ func (s *Store) DeleteAuthToken(ctx context.Context, token string) error {
 	return err
 }
 
+// ConsumeAuthToken atomically validates and deletes a one-time auth token
+// inside an IMMEDIATE write transaction so concurrent requests cannot replay
+// the same activation, identity, or password-reset token.
+func (s *Store) ConsumeAuthToken(ctx context.Context, token, expectedType string) (*AuthToken, error) {
+	tx, err := s.BeginImmediate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var t AuthToken
+	var expiresAt, createdAt string
+	err = tx.QueryRowContext(ctx,
+		`SELECT token, user_id, token_type, expires_at, created_at FROM sm_auth_tokens WHERE token = ?`, token).
+		Scan(&t.Token, &t.UserID, &t.TokenType, &expiresAt, &createdAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrTokenExpired
+		}
+		return nil, err
+	}
+	t.ExpiresAt = parseTime(expiresAt)
+	t.CreatedAt = parseTime(createdAt)
+
+	expired := time.Now().After(t.ExpiresAt)
+	if t.TokenType != expectedType || expired {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM sm_auth_tokens WHERE token = ?`, token)
+		_ = tx.Commit()
+		s.emitSync(ctx)
+		return nil, ErrTokenExpired
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM sm_auth_tokens WHERE token = ?`, token)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrTokenExpired
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.emitSync(ctx)
+	return &t, nil
+}
+
 // DeleteExpiredAuthTokens cleans up expired tokens.
 func (s *Store) DeleteExpiredAuthTokens(ctx context.Context) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM sm_auth_tokens WHERE expires_at < ?`, fmtTime(time.Now()))
@@ -201,7 +246,7 @@ func (s *Store) DeleteAndRevokeSession(ctx context.Context, token string, expire
 	if expiresAt.IsZero() || expiresAt.Before(now) {
 		expiresAt = now
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.BeginImmediate(ctx)
 	if err != nil {
 		return err
 	}

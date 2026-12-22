@@ -35,6 +35,12 @@ type LocalizeText = (en: string, zhHans: string, zhHant: string) => string;
 type ShowToast = (message: string, duration?: number) => void;
 
 
+const remoteExpiryDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+});
+
 const removedRemoteToolNames = new Set(["cursor", "gemini"]);
 
 const atomicPatchFields = new Set([
@@ -519,7 +525,7 @@ export function useRemotePanel(params: UseRemotePanelParams) {
                 if (expiresAtMatch) {
                     const expiresDate = new Date(expiresAtMatch[1]);
                     if (!isNaN(expiresDate.getTime())) {
-                        expiredMsg += `（过期时间：${expiresDate.toLocaleDateString()}）`;
+                        expiredMsg += `（过期时间：${remoteExpiryDateFormatter.format(expiresDate)}）`;
                     }
                 }
                 setInvitationCodeError(expiredMsg);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
     healthTone,
     type MCPSecretStatus,
@@ -80,7 +80,7 @@ function sourceLabel(source: MCPServerView["source"], translate: (key: string) =
     }
 }
 
-export function MCPRemoteServerRow({
+function MCPRemoteServerRowInner({
     server,
     busy,
     expandedServerID,
@@ -347,3 +347,5 @@ export function MCPRemoteServerRow({
         </div>
     );
 }
+
+export const MCPRemoteServerRow = memo(MCPRemoteServerRowInner);

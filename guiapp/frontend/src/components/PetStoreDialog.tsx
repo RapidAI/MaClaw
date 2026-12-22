@@ -59,15 +59,27 @@ const isPetStoreSignInError = (err: unknown) => errText(err).toLowerCase().inclu
 const storeLoadErrorText = (lang: Lang, err: unknown) => isHubCenterMissingError(err)
     ? t(lang, '未配置 HubCenter，宠物市场不可用。请先在设置中连接 HubCenter，然后重试。', 'HubCenter is not configured, so the Pet Store is unavailable. Connect to HubCenter in Settings, then retry.')
     : petStoreErrorText(lang, err);
+const PET_NUMBER_FORMATTER = new Intl.NumberFormat();
+const PET_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
 const number = (value: unknown) => {
     const numericValue = Number(value);
-    return Number.isFinite(numericValue) ? numericValue.toLocaleString() : '—';
+    return Number.isFinite(numericValue) ? PET_NUMBER_FORMATTER.format(numericValue) : '—';
 };
 const date = (value: unknown, lang: Lang) => {
     if (!value) return '—';
     const parsed = new Date(String(value));
     if (Number.isNaN(parsed.getTime())) return '—';
-    return parsed.toLocaleDateString(localeFor(lang));
+    const locale = localeFor(lang);
+    let formatter = PET_DATE_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {
+            year: 'numeric',
+            month: 'numeric',
+            day: 'numeric',
+        });
+        PET_DATE_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(parsed);
 };
 const isoDate = (value: Date) => value.toISOString().slice(0, 10);
 const todayISO = () => isoDate(new Date());

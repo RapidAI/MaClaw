@@ -219,13 +219,23 @@ func (s *answerCacheStore) importLegacy() {
 	if len(fresh) > answerCacheMaxEntries {
 		fresh = fresh[:answerCacheMaxEntries]
 	}
-	for _, item := range fresh {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO answer_cache(cache_key, answer, question, scope_fingerprint, created_at, expires_at) VALUES(?,?,?,?,?,?)`,
-			item.key, item.entry.Answer, item.entry.Question, item.entry.ScopeFingerprint, item.entry.CreatedAt.UnixNano(), item.entry.ExpiresAt.UnixNano()); err != nil {
+	if len(fresh) > 0 {
+		insertStmt, err := tx.Prepare(`INSERT OR IGNORE INTO answer_cache(cache_key, answer, question, scope_fingerprint, created_at, expires_at) VALUES(?,?,?,?,?,?)`)
+		if err != nil {
 			_ = tx.Rollback()
 			log.Printf("[answer-cache] import failed path=%q err=%v", s.path, err)
 			return
 		}
+		for _, item := range fresh {
+			if _, err := insertStmt.Exec(
+				item.key, item.entry.Answer, item.entry.Question, item.entry.ScopeFingerprint, item.entry.CreatedAt.UnixNano(), item.entry.ExpiresAt.UnixNano()); err != nil {
+				_ = insertStmt.Close()
+				_ = tx.Rollback()
+				log.Printf("[answer-cache] import failed path=%q err=%v", s.path, err)
+				return
+			}
+		}
+		_ = insertStmt.Close()
 	}
 	if _, err := tx.Exec(`INSERT INTO answer_cache_meta(key, value) VALUES('legacy_json_imported', '1') ON CONFLICT(key) DO NOTHING`); err != nil {
 		_ = tx.Rollback()

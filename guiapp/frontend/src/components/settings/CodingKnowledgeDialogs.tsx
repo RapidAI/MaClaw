@@ -3,6 +3,13 @@ import { localizeText } from '../../i18n';
 import type { ExperienceDraft } from './codingKnowledgeHelpers';
 
 const textForLang = localizeText;
+const codingKnowledgeDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+function formatCodingKnowledgeDateTime(value: string): string {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : codingKnowledgeDateTimeFormatter.format(date);
+}
 
 export function CodingKnowledgeEditorDialog({
     lang,
@@ -61,7 +68,7 @@ export function CodingKnowledgeAuditDialog({
             <h4>{textForLang(lang, 'Experience audit', '\u7ecf\u9a8c\u5ba1\u8ba1', '\u7d93\u9a57\u7a3d\u6838')}</h4>
             <p>{experience.title}</p>
             <p>{textForLang(lang, 'Origin', '\u6765\u6e90', '\u4f86\u6e90')}: {experience.created_by || textForLang(lang, 'legacy', '\u65e7\u8bb0\u5f55', '\u820a\u8a18\u9304')}</p>
-            <p>{textForLang(lang, 'Last reviewed', '\u6700\u8fd1\u5ba1\u6838', '\u6700\u8fd1\u5be9\u6838')}: {experience.last_reviewed_at ? new Date(experience.last_reviewed_at).toLocaleString() : textForLang(lang, 'Not reviewed', '\u672a\u5ba1\u6838', '\u672a\u5be9\u6838')}</p>
+            <p>{textForLang(lang, 'Last reviewed', '\u6700\u8fd1\u5ba1\u6838', '\u6700\u8fd1\u5be9\u6838')}: {experience.last_reviewed_at ? formatCodingKnowledgeDateTime(experience.last_reviewed_at) : textForLang(lang, 'Not reviewed', '\u672a\u5ba1\u6838', '\u672a\u5be9\u6838')}</p>
             {events.length === 0 ? (
                 <p>{textForLang(lang, 'No lifecycle events recorded.', '\u5c1a\u65e0\u751f\u547d\u5468\u671f\u8bb0\u5f55\u3002', '\u5c1a\u7121\u751f\u547d\u9031\u671f\u8a18\u9304\u3002')}</p>
             ) : (
@@ -71,7 +78,7 @@ export function CodingKnowledgeAuditDialog({
                             <strong>{event.action}</strong>
                             {event.reason ? ` \u2014 ${event.reason}` : ''}
                             {event.related_id ? ` (${event.related_id})` : ''}
-                            {event.occurred_at ? ` \u00b7 ${new Date(event.occurred_at).toLocaleString()}` : ''}
+                            {event.occurred_at ? ` \u00b7 ${formatCodingKnowledgeDateTime(event.occurred_at)}` : ''}
                         </li>
                     ))}
                 </ul>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -102,21 +103,56 @@ func (s *Store) GetSkillIDOwner(ctx context.Context, skillID string) (*SkillIDOw
 // Returns an error if the skill_id is already registered to a different user.
 func (s *Store) RegisterSkillIDOwnership(ctx context.Context, skillID, userID, email string) error {
 	now := time.Now().Format(timeFmt)
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.BeginImmediate(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO sm_skill_id_ownership (skill_id, user_id, email, registered_at)
 		 VALUES (?, ?, ?, ?)
 		 ON CONFLICT(skill_id) DO NOTHING`,
 		skillID, userID, email, now)
-	if err == nil {
-		s.emitSync(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
+		var existingUserID string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT user_id FROM sm_skill_id_ownership WHERE skill_id = ?`, skillID,
+		).Scan(&existingUserID); err != nil {
+			return err
+		}
+		if existingUserID != userID {
+			return fmt.Errorf("skill_id %q is already registered to another user", skillID)
+		}
+		return tx.Commit()
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.emitSync(ctx)
+	return nil
 }
 
 // RegisterSkillIDOwnershipIfAbsent registers ownership only if not already registered.
 // Used during migration — does not overwrite existing bindings.
 func (s *Store) RegisterSkillIDOwnershipIfAbsent(ctx context.Context, skillID, userID, email string) error {
-	return s.RegisterSkillIDOwnership(ctx, skillID, userID, email)
+	now := time.Now().Format(timeFmt)
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO sm_skill_id_ownership (skill_id, user_id, email, registered_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(skill_id) DO NOTHING`,
+		skillID, userID, email, now)
+	if err != nil {
+		return err
+	}
+	if rows, _ := res.RowsAffected(); rows > 0 {
+		s.emitSync(ctx)
+	}
+	return nil
 }
 
 // TransferSkillIDOwnership transfers ownership from one user to another (admin operation).
@@ -187,7 +223,7 @@ func (s *Store) ListSkillIDsByUser(ctx context.Context, userID string) ([]SkillI
 		var o SkillIDOwnership
 		var registeredAt string
 		if err := rows.Scan(&o.SkillID, &o.UserID, &o.Email, &registeredAt); err != nil {
-			continue
+			return nil, err
 		}
 		o.RegisteredAt = parseTime(registeredAt)
 		result = append(result, o)

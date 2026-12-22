@@ -41,7 +41,8 @@ const contactLabel = (value: unknown) => {
     if (body.startsWith('86') && /^1[3-9]\d{9}$/.test(body.slice(2))) return body.slice(2);
     return body;
 };
-const number = (value: unknown) => Number(value || 0).toLocaleString();
+const EXPERT_NUMBER_FORMATTER = new Intl.NumberFormat();
+const number = (value: unknown) => EXPERT_NUMBER_FORMATTER.format(Number(value || 0));
 
 function ExpertMarketPager({ lang, label, page, pageCount, busy = false, onPage }: {
     lang: Lang;

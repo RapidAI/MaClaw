@@ -614,6 +614,14 @@ func (r *SQLiteJobRepository) Delete(ctx context.Context, expected []agentruntim
 		}
 		defer func() { _ = tx.Rollback() }()
 		seen := make(map[string]struct{}, len(expected))
+		var delStmt *sql.Stmt
+		if len(expected) > 0 {
+			delStmt, err = tx.PrepareContext(ctx, `DELETE FROM async_jobs WHERE job_id=? AND version=?`)
+			if err != nil {
+				return err
+			}
+			defer delStmt.Close()
+		}
 		for _, item := range expected {
 			if strings.TrimSpace(item.ID) == "" || item.Version == 0 {
 				return agentruntime.ErrJobRepositoryVersionConflict
@@ -622,7 +630,7 @@ func (r *SQLiteJobRepository) Delete(ctx context.Context, expected []agentruntim
 				return agentruntime.ErrJobRepositoryVersionConflict
 			}
 			seen[item.ID] = struct{}{}
-			result, err := tx.ExecContext(ctx, `DELETE FROM async_jobs WHERE job_id=? AND version=?`, item.ID, item.Version)
+			result, err := delStmt.ExecContext(ctx, item.ID, item.Version)
 			if err != nil {
 				return err
 			}
