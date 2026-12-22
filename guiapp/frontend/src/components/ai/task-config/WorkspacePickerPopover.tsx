@@ -131,6 +131,10 @@ export interface WorkspacePickerPopoverProps {
     onRenameCloud?: (id: string, name: string) => void | Promise<void>;
     /** 已指定专家 → 云端/远程位置置灰（专家任务不携带工作空间，§7）。 */
     expertWorkspaceLocked?: boolean;
+    /** 位置 = 云端 + 编程：仅显示「云端默认」和「GitHub / GitLab」。 */
+    cloudCodingOnly?: boolean;
+    /** 点击「GitHub / GitLab」打开导入/连接仓库弹窗。 */
+    onOpenGit?: () => void;
     onClose: () => void;
 }
 
@@ -155,6 +159,8 @@ export function WorkspacePickerPopover({
     onCreateCloud,
     onRenameCloud,
     expertWorkspaceLocked = false,
+    cloudCodingOnly = false,
+    onOpenGit,
     onClose,
 }: WorkspacePickerPopoverProps) {
     const [pane, setPane] = useState<Pane>('main');
@@ -190,6 +196,7 @@ export function WorkspacePickerPopover({
         : "";
     const cloudBadge = workspace.kind === 'cloud' ? (workspace.cloudName || "") : "";
     const remoteBadge = workspace.kind === 'remote' ? (workspace.remote?.host || "") : "";
+    const gitBadge = workspace.kind === 'git' ? (workspace.git?.repo || "") : "";
 
     const browse = async () => {
         if (!onBrowseLocal || browsing) return;
@@ -458,28 +465,54 @@ export function WorkspacePickerPopover({
                     <>
                         {head(tailText(lang ?? "", "Search workspace", "搜索工作空间"), "workspace-search")}
                         <div style={popoverListStyle()}>
-                            {renderRow("local", "folder", tailText(lang ?? "", "Local folder", "本地目录"), tailText(lang ?? "", "Default / recent / browse", "默认目录 / 最近目录 / 浏览"), {
-                                selected: workspace.kind === 'local',
-                                badge: localBadge,
-                                onPick: () => setPane('local'),
-                                testId: "workspace-row-local",
-                            })}
-                            {renderRow("cloud", "cloud", tailText(lang ?? "", "Cloud workspace", "云端工作区"), tailText(lang ?? "", "Pick or create a cloud workspace", "选择或新建云端工作区"), {
-                                selected: workspace.kind === 'cloud',
-                                disabled: cloudRowDisabled,
-                                disabledHint: cloudRowHint,
-                                badge: cloudBadge,
-                                onPick: () => setPane('cloud'),
-                                testId: "workspace-row-cloud",
-                            })}
-                            {renderRow("remote", "server", tailText(lang ?? "", "Remote server", "远程服务器"), tailText(lang ?? "", "SSH connection with host and work directory", "SSH 连接，指定主机与工作目录"), {
-                                selected: workspace.kind === 'remote',
-                                badge: remoteBadge,
-                                disabled: expertWorkspaceLocked,
-                                disabledHint: expertWorkspaceHint,
-                                onPick: () => setPane('remote'),
-                                testId: "workspace-row-remote",
-                            })}
+                            {cloudCodingOnly ? (
+                                <>
+                                    {renderRow("cloud-default", "cloud", tailText(lang ?? "", "Cloud default", "云端默认"), tailText(lang ?? "", "Use the cloud task default workspace", "使用云端任务默认工作区"), {
+                                        selected: workspace.kind !== 'git',
+                                        onPick: () => onSelectLocal(""),
+                                        testId: "workspace-row-cloud-default",
+                                    })}
+                                    {renderRow("git", "git", "GitHub / GitLab", tailText(lang ?? "", "Connect a repository and check it out in the cloud", "连接仓库并检出到云端任务工作区"), {
+                                        selected: workspace.kind === 'git',
+                                        badge: gitBadge,
+                                        onPick: () => onOpenGit?.(),
+                                        testId: "workspace-row-git",
+                                    })}
+                                </>
+                            ) : (
+                                <>
+                                    {renderRow("local", "folder", tailText(lang ?? "", "Local folder", "本地目录"), tailText(lang ?? "", "Default / recent / browse", "默认目录 / 最近目录 / 浏览"), {
+                                        selected: workspace.kind === 'local',
+                                        badge: localBadge,
+                                        onPick: () => setPane('local'),
+                                        testId: "workspace-row-local",
+                                    })}
+                                    {renderRow("cloud", "cloud", tailText(lang ?? "", "Cloud workspace", "云端工作区"), tailText(lang ?? "", "Pick or create a cloud workspace", "选择或新建云端工作区"), {
+                                        selected: workspace.kind === 'cloud',
+                                        disabled: cloudRowDisabled,
+                                        disabledHint: cloudRowHint,
+                                        badge: cloudBadge,
+                                        onPick: () => setPane('cloud'),
+                                        testId: "workspace-row-cloud",
+                                    })}
+                                    {renderRow("remote", "server", tailText(lang ?? "", "Remote server", "远程服务器"), tailText(lang ?? "", "SSH connection with host and work directory", "SSH 连接，指定主机与工作目录"), {
+                                        selected: workspace.kind === 'remote',
+                                        badge: remoteBadge,
+                                        disabled: expertWorkspaceLocked,
+                                        disabledHint: expertWorkspaceHint,
+                                        onPick: () => setPane('remote'),
+                                        testId: "workspace-row-remote",
+                                    })}
+                                    {taskType === 'coding' && renderRow("git", "git", "GitHub / GitLab", tailText(lang ?? "", "Import a repository to a local worktree", "连接仓库并检出到本地独立工作区"), {
+                                        selected: workspace.kind === 'git',
+                                        badge: gitBadge,
+                                        disabled: expertWorkspaceLocked,
+                                        disabledHint: expertWorkspaceHint,
+                                        onPick: () => onOpenGit?.(),
+                                        testId: "workspace-row-git",
+                                    })}
+                                </>
+                            )}
                         </div>
                     </>
                 )}

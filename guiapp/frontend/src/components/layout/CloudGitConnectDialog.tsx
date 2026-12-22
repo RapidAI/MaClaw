@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localizeText } from '../../i18n';
+import { BrowserOpenURL } from '../../../wailsjs/runtime';
 import { noteCloudGitConnected, refreshCloudGit } from './cloudAgentAssistant';
 import { GitRepoCreatePanel, GitPlatformCredentialView, GitRepoCreated } from './GitRepoCreatePanel';
 import { noRepoScopeNote } from '../../utils/githubScopes';
@@ -43,6 +44,25 @@ export type GitConnectView = {
     ref?: string;
     dir?: string;
     token?: string;
+};
+
+export type GitWorkspaceSelection = {
+    service: 'github' | 'gitlab';
+    origin: string;
+    repo: string;
+    ref?: string;
+    dir?: string;
+    destDir?: string;
+    authorName?: string;
+    authorEmail?: string;
+    source?: 'account' | 'credential';
+    credentialId?: string;
+};
+
+type GitHubDeviceCode = {
+    user_code?: string;
+    verification_uri?: string;
+    verification_uri_complete?: string;
 };
 
 const defaultOrigin = (service: string) => service === 'gitlab' ? 'https://gitlab.com' : 'https://github.com';
@@ -106,9 +126,55 @@ function repoViews(raw: unknown): RepoView[] {
  * source="account" to maclawsrv. Manual token/origin remains available as the
  * escape hatch, but it is no longer the primary interface.
  */
-export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '', initialView, onClose, onConnected }: { lang: string; instanceId?: string; projectPath?: string; initialView?: GitConnectView; onClose: () => void; onConnected?: (repo: string, view?: GitConnectView) => void }) {
+export function CloudGitConnectDialog({
+    lang,
+    instanceId = '',
+    projectPath = '',
+    initialView,
+    mode = 'bind',
+    selectPlace = 'local',
+    initialDestDir = '',
+    onBrowseDestDir,
+    onSelect,
+    onClose,
+    onConnected,
+}: {
+    lang: string;
+    instanceId?: string;
+    projectPath?: string;
+    initialView?: GitConnectView;
+    mode?: 'bind' | 'select';
+    selectPlace?: 'local' | 'cloud';
+    initialDestDir?: string;
+    onBrowseDestDir?: () => void | Promise<string | null | undefined>;
+    onSelect?: (selection: GitWorkspaceSelection) => void;
+    onClose: () => void;
+    onConnected?: (repo: string, view?: GitConnectView) => void;
+}) {
     const seeded = gitStateFromView(initialView);
     const [git, setGit] = useState(seeded);
+    const isSelect = mode === 'select';
+    const isSelectLocal = isSelect && selectPlace === 'local';
+    const [destDir, setDestDir] = useState(initialDestDir);
+    const [loginOpen, setLoginOpen] = useState(false);
+    const [ghDevice, setGhDevice] = useState<GitHubDeviceCode | null>(null);
+    const [ghLoginBusy, setGhLoginBusy] = useState(false);
+    const [ghCodeCopied, setGhCodeCopied] = useState(false);
+    const [glSelfHosted, setGlSelfHosted] = useState(false);
+    const [glOrigin, setGlOrigin] = useState('https://gitlab.com');
+    const [glToken, setGlToken] = useState('');
+    const [glLoginBusy, setGlLoginBusy] = useState(false);
+    const [loginError, setLoginError] = useState('');
+    const ghPendingRef = useRef(false);
+    useEffect(() => {
+        ghPendingRef.current = ghDevice != null;
+    }, [ghDevice]);
+    useEffect(() => () => {
+        if (ghPendingRef.current) {
+            const cancel = appBinding('CancelGitHubOAuth');
+            if (cancel) void cancel();
+        }
+    }, []);
     // A saved task origin must survive the settings-account load, which would
     // otherwise replace a self-hosted GitLab root with github.com or gitlab.com.
     const pinnedOrigin = useRef(initialView?.connected ? seeded.origin : '');
@@ -160,8 +226,9 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     const text = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     const isGitLab = git.service === 'gitlab';
     const provider = isGitLab ? 'GitLab' : 'GitHub';
-    const isTask = !!projectPath.trim();
-    const targetID = isTask ? projectPath.trim() : instanceId.trim();
+    const isTask = !isSelect && !!projectPath.trim();
+    const showDirField = isTask || isSelectLocal;
+    const targetID = isSelect ? '' : (isTask ? projectPath.trim() : instanceId.trim());
     const targetIDRef = useRef(targetID);
     targetIDRef.current = targetID;
 
@@ -419,6 +486,15 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
 
     const switchService = (service: string) => {
         if (service === git.service) return;
+        if (ghPendingRef.current) {
+            const cancel = appBinding('CancelGitHubOAuth');
+            if (cancel) void cancel();
+            ghPendingRef.current = false;
+            setGhDevice(null);
+            setGhLoginBusy(false);
+        }
+        setLoginError('');
+        setLoginOpen(false);
         gitEditGeneration.current += 1;
         deferredBinding.current = null;
         setError('');
@@ -440,6 +516,91 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
 
     // Deep-link into Settings → GitHub & GitLab and let the user sign in
     // there; the dialog closes so reopening starts a fresh account read.
+    // Inline sign-in keeps the user inside the dialog so opening Settings
+    // never abandons an in-progress new-task draft.
+    const startInlineGitHubLogin = () => {
+        const start = appBinding('StartGitHubOAuth');
+        const wait = appBinding('WaitGitHubOAuth');
+        if (!start || !wait) {
+            goToSettings();
+            return;
+        }
+        setGhLoginBusy(true);
+        setLoginError('');
+        setGhCodeCopied(false);
+        void (async () => {
+            try {
+                const info = await start() as GitHubDeviceCode;
+                setGhDevice(info || {});
+                await wait();
+                setGhDevice(null);
+                setLoginOpen(false);
+                delete repoCache.current.github;
+                setRepoReloadNonce((n) => n + 1);
+            } catch (err) {
+                const message = err instanceof Error ? err.message : String(err || '');
+                if (!/取消|cancel/i.test(message)) {
+                    setLoginError(message || text('GitHub login failed', 'GitHub 登录失败', 'GitHub 登入失敗'));
+                }
+                setGhDevice(null);
+            } finally {
+                setGhLoginBusy(false);
+            }
+        })();
+    };
+
+    const cancelInlineGitHubLogin = () => {
+        const cancel = appBinding('CancelGitHubOAuth');
+        if (cancel) void cancel();
+        setGhDevice(null);
+        setGhLoginBusy(false);
+    };
+
+    const copyInlineDeviceCode = async () => {
+        if (!ghDevice?.user_code) return;
+        try {
+            await navigator.clipboard.writeText(ghDevice.user_code);
+            setGhCodeCopied(true);
+        } catch {
+            // Clipboard may be blocked; code stays visible for manual copy.
+        }
+    };
+
+    const openInlineGitLabTokenPage = () => {
+        const openPage = appBinding('OpenGitLabTokenPage');
+        if (!openPage) {
+            goToSettings();
+            return;
+        }
+        setLoginError('');
+        void openPage(glOrigin).catch((err) => {
+            setLoginError(err instanceof Error ? err.message : String(err || text('Could not open the token page', '无法打开令牌页面', '無法開啟權杖頁面')));
+        });
+    };
+
+    const connectInlineGitLab = async () => {
+        const connect = appBinding('ConnectGitLab');
+        if (!connect) {
+            goToSettings();
+            return;
+        }
+        setGlLoginBusy(true);
+        setLoginError('');
+        try {
+            const status = await connect(glOrigin, glToken) as AccountView;
+            setGlToken('');
+            setLoginOpen(false);
+            const resolvedOrigin = originFor('gitlab', String(status?.origin || glOrigin));
+            setGit((prev) => prev.service === 'gitlab' ? { ...prev, origin: resolvedOrigin, source: 'account' } : prev);
+            delete repoCache.current.gitlab;
+            setRepoReloadNonce((n) => n + 1);
+        } catch (err) {
+            setLoginError(err instanceof Error ? err.message : String(err || text('GitLab connect failed', 'GitLab 连接失败', 'GitLab 連接失敗')));
+        } finally {
+            setGlLoginBusy(false);
+        }
+    };
+
     const goToSettings = () => {
         openSettingsTab('github');
         closeDialog();
@@ -639,12 +800,30 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     const retryReady = !!retryCredential && retryCredential.service === git.service && retryCredential.repo === git.repo.trim() && retryCredential.credentialId !== '';
     // The target id gates here (not inside submit) so a missing task/instance
     // disables the button instead of clicking through to a silent no-op.
-    const canSubmit = repoMode === 'pick' && !operationBusy && !!targetID && !!git.repo.trim() && (isTask
-        ? (accountReady || !git.source || manualReady || retryReady)
-        : ((accountReady && authorReady) || manualReady || retryReady));
+    const canSubmit = isSelect
+        ? (repoMode === 'pick' && !operationBusy && !!git.repo.trim())
+        : (repoMode === 'pick' && !operationBusy && !!targetID && !!git.repo.trim() && (isTask
+            ? (accountReady || !git.source || manualReady || retryReady)
+            : ((accountReady && authorReady) || manualReady || retryReady)));
     const selectedRepo = repos.find((repo) => repo.name === git.repo.trim());
 
     const submit = async () => {
+        if (isSelect) {
+            if (!canSubmit) return;
+            const service = git.service === 'gitlab' ? 'gitlab' : 'github';
+            onSelect?.({
+                service,
+                origin: originFor(service, git.origin),
+                repo: git.repo.trim(),
+                ...(git.ref.trim() ? { ref: git.ref.trim() } : {}),
+                ...(isSelectLocal && git.dir.trim() ? { dir: git.dir.trim() } : {}),
+                ...(isSelectLocal && destDir.trim() ? { destDir: destDir.trim() } : {}),
+                ...(git.authorName.trim() ? { authorName: git.authorName.trim() } : {}),
+                ...(git.authorEmail.trim() ? { authorEmail: git.authorEmail.trim() } : {}),
+            });
+            dismissDialog();
+            return;
+        }
         const connect = appBinding(isTask ? 'ConnectTaskGit' : 'ConnectCloudAgentGit');
         if (!connect || !targetID || !canSubmit) return;
         // canSubmit is pick-mode-only, so a form submit while the create panel
@@ -712,18 +891,35 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     // list with the repository prefilled and the credential reference kept
     // (retryCredential) so 连接 retries the bind without recreating anything.
     const submitCreate = async (created: GitRepoCreated) => {
-        const connect = appBinding(isTask ? 'ConnectTaskGit' : 'ConnectCloudAgentGit');
         const createdService = created.service === 'gitlab' ? 'gitlab' : (created.service === 'github' ? 'github' : '');
+        if (!createdService) return;
+        const origin = createdService === 'gitlab'
+            ? originFor('gitlab', created.origin || git.origin)
+            : 'https://github.com';
+        if (isSelect) {
+            const credentialBind = !!created.credentialId;
+            onSelect?.({
+                service: createdService,
+                origin,
+                repo: created.fullName,
+                ...(isSelectLocal && git.dir.trim() ? { dir: git.dir.trim() } : {}),
+                ...(isSelectLocal && destDir.trim() ? { destDir: destDir.trim() } : {}),
+                ...(git.authorName.trim() ? { authorName: git.authorName.trim() } : {}),
+                ...(git.authorEmail.trim() ? { authorEmail: git.authorEmail.trim() } : {}),
+                source: credentialBind ? 'credential' : 'account',
+                ...(credentialBind ? { credentialId: created.credentialId } : {}),
+            });
+            dismissDialog();
+            return;
+        }
+        const connect = appBinding(isTask ? 'ConnectTaskGit' : 'ConnectCloudAgentGit');
         // Bind the platform that actually created the repository. A drifted
         // dialog toggle must not drop the bind or record it as the other one.
-        if (!connect || !targetID || !createdService) return;
+        if (!connect || !targetID) return;
         // The repository now exists. A binding read that started before this
         // create still believes the form is untouched and would put the
         // previously saved repository back over the one just created.
         gitEditGeneration.current += 1;
-        const origin = createdService === 'gitlab'
-            ? originFor('gitlab', created.origin || git.origin)
-            : 'https://github.com';
         // The create panel already picked the identity: a stored credential,
         // or the settings account when that id is empty. The manual token
         // field is hidden in this mode, so a token typed beforehand must not
@@ -825,10 +1021,16 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
             <div ref={dialogRef} className="cgc-dialog">
                 <header className="cgc-header">
                     <div className="cgc-title-block">
-                        <h2 id="cloud-git-connect-title">{text('Connect repository', '连接代码库', '連接代碼庫')}</h2>
-                        <p>{isTask
-                            ? text('Choose a GitHub/GitLab repository to show in this task header.', '选择 GitHub/GitLab 仓库，绑定后会显示在任务顶部。', '選擇 GitHub/GitLab 倉庫，綁定後會顯示在任務頂部。')
-                            : text('Choose a repository. The connected account is used automatically.', '选择仓库即可连接，系统将自动使用已登录账号。', '選擇倉庫即可連接，系統將自動使用已登入帳號。')}</p>
+                        <h2 id="cloud-git-connect-title">{isSelect
+                            ? text('Import from GitHub / GitLab', '从 GitHub / GitLab 导入', '從 GitHub / GitLab 匯入')
+                            : text('Connect repository', '连接代码库', '連接代碼庫')}</h2>
+                        <p>{isSelect
+                            ? (isSelectLocal
+                                ? text('Pick a repository. It will be checked out locally when you create the task.', '选择仓库后，创建任务时会自动拉取到本地独立工作区。', '選擇倉庫後，建立任務時會自動拉取到本機獨立工作區。')
+                                : text('Pick a repository. It will be checked out into the cloud task workspace.', '选择仓库后，创建云端任务时会自动拉取到任务工作区。', '選擇倉庫後，建立雲端任務時會自動拉取到任務工作區。'))
+                            : isTask
+                                ? text('Choose a GitHub/GitLab repository to show in this task header.', '选择 GitHub/GitLab 仓库，绑定后会显示在任务顶部。', '選擇 GitHub/GitLab 倉庫，綁定後會顯示在任務頂部。')
+                                : text('Choose a repository. The connected account is used automatically.', '选择仓库即可连接，系统将自动使用已登录账号。', '選擇倉庫即可連接，系統將自動使用已登入帳號。')}</p>
                     </div>
                     <button type="button" className="cgc-close" aria-label={text('Close', '关闭', '關閉')} disabled={operationBusy} onClick={closeDialog}>×</button>
                 </header>
@@ -877,14 +1079,108 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                                     <strong>{accountState === 'error' ? text('Account permission incomplete', '账号权限不完整', '帳號權限不完整') : text('No connected account', '未连接账号', '未連接帳號')}</strong>
                                     <span>{accountMessage}</span>
                                 </span>
-                                <button type="button" className="cgc-account-action" onClick={goToSettings}>
-                                    {accountState === 'error'
-                                        ? text('Reconnect at Settings', '去设置重新登录', '去設定重新登入')
-                                        : text('Sign in at Settings', '去设置登录', '去設定登入')}
+                                <button
+                                    type="button"
+                                    className="cgc-account-action"
+                                    data-testid="cloud-git-inline-login-toggle"
+                                    onClick={() => {
+                                        if (isSelect) {
+                                            setLoginOpen((open) => !open);
+                                            setLoginError('');
+                                        } else {
+                                            goToSettings();
+                                        }
+                                    }}
+                                >
+                                    {isSelect
+                                        ? (loginOpen
+                                            ? text('Hide sign-in', '收起登录', '收起登入')
+                                            : accountState === 'error'
+                                                ? text('Reconnect', '重新登录', '重新登入')
+                                                : text(`Connect ${provider}`, `连接 ${provider}`, `連接 ${provider}`))
+                                        : accountState === 'error'
+                                            ? text('Reconnect at Settings', '去设置重新登录', '去設定重新登入')
+                                            : text('Sign in at Settings', '去设置登录', '去設定登入')}
                                 </button>
                             </>
                         )}
                     </section>
+
+                    {isSelect && loginOpen && accountState !== 'ready' ? (
+                        <section className="cgc-section cgc-advanced-panel" data-testid="cloud-git-inline-login-panel">
+                            {loginError ? <p role="alert" className="cgc-alert cgc-alert--error">{loginError}</p> : null}
+                            {!isGitLab ? (
+                                ghDevice ? (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                        <span>{text('Enter this code on GitHub to finish signing in:', '在打开的 GitHub 页面输入以下设备码完成登录：', '在開啟的 GitHub 頁面輸入以下裝置碼完成登入：')}</span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                            <strong data-testid="cloud-git-device-code" style={{ fontSize: 18, letterSpacing: 2 }}>{ghDevice.user_code}</strong>
+                                            <button type="button" className="cgc-secondary" onClick={() => void copyInlineDeviceCode()}>
+                                                {ghCodeCopied ? text('Copied', '已复制', '已複製') : text('Copy code', '复制验证码', '複製驗證碼')}
+                                            </button>
+                                            {(ghDevice.verification_uri_complete || ghDevice.verification_uri) ? (
+                                                <button
+                                                    type="button"
+                                                    className="cgc-secondary"
+                                                    onClick={() => BrowserOpenURL(String(ghDevice.verification_uri_complete || ghDevice.verification_uri))}
+                                                >
+                                                    {text('Open GitHub', '打开授权页', '開啟授權頁')}
+                                                </button>
+                                            ) : null}
+                                            <button type="button" className="cgc-secondary" onClick={cancelInlineGitHubLogin}>
+                                                {text('Cancel', '取消', '取消')}
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                                        <span>{text('Sign in with GitHub device flow without leaving this task.', '直接在此完成 GitHub 设备码登录，不会丢失当前任务草稿。', '直接在此完成 GitHub 裝置碼登入，不會遺失目前任務草稿。')}</span>
+                                        <button type="button" className="cgc-primary" disabled={ghLoginBusy} onClick={startInlineGitHubLogin} data-testid="cloud-git-inline-github-start">
+                                            {ghLoginBusy ? text('Starting…', '启动中…', '啟動中…') : text('Sign in with GitHub', '登录 GitHub', '登入 GitHub')}
+                                        </button>
+                                    </div>
+                                )
+                            ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                    <div className="cgc-segmented" role="group" aria-label={text('GitLab instance', 'GitLab 实例', 'GitLab 實例')}>
+                                        <button type="button" aria-pressed={!glSelfHosted} disabled={glLoginBusy} onClick={() => { setGlSelfHosted(false); setGlOrigin('https://gitlab.com'); }}>gitlab.com</button>
+                                        <button type="button" aria-pressed={glSelfHosted} disabled={glLoginBusy} onClick={() => { setGlSelfHosted(true); setGlOrigin(''); }}>{text('Self-hosted', '自建实例', '自建實例')}</button>
+                                    </div>
+                                    {glSelfHosted ? (
+                                        <label className="cgc-manual-field">
+                                            <span>{text('GitLab URL', 'GitLab 地址', 'GitLab 位址')}</span>
+                                            <input
+                                                type="text"
+                                                value={glOrigin}
+                                                disabled={glLoginBusy}
+                                                placeholder="https://gitlab.company.com"
+                                                onChange={(event) => setGlOrigin(event.target.value)}
+                                            />
+                                        </label>
+                                    ) : null}
+                                    <label className="cgc-manual-field">
+                                        <span>{text('Personal access token', '访问令牌 (PAT)', '存取權杖 (PAT)')}</span>
+                                        <input
+                                            type="password"
+                                            value={glToken}
+                                            disabled={glLoginBusy}
+                                            placeholder="glpat-..."
+                                            onChange={(event) => setGlToken(event.target.value)}
+                                            data-testid="cloud-git-inline-gitlab-token"
+                                        />
+                                    </label>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                        <button type="button" className="cgc-secondary" disabled={glLoginBusy} onClick={openInlineGitLabTokenPage}>
+                                            {text('Open token page', '打开令牌页', '開啟權杖頁')}
+                                        </button>
+                                        <button type="button" className="cgc-primary" disabled={glLoginBusy || !glToken.trim() || !glOrigin.trim()} onClick={() => void connectInlineGitLab()} data-testid="cloud-git-inline-gitlab-connect">
+                                            {glLoginBusy ? text('Connecting…', '连接中…', '連接中…') : text('Connect GitLab', '连接 GitLab', '連接 GitLab')}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </section>
+                    ) : null}
 
                     {error ? <p role="alert" className="cgc-alert cgc-alert--error">{error}</p> : null}
 
@@ -1006,7 +1302,60 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                         ) : null}
                     </section>
 
-                    {isTask ? (
+                    {isSelect && repoMode === 'pick' ? (
+                        <section className="cgc-section" data-testid="cloud-git-ref-section">
+                            <label className="cgc-label" htmlFor="cloud-git-ref-input">{text('Branch / tag (optional)', '分支 / 标签（可选）', '分支 / 標籤（可選）')}</label>
+                            <input
+                                id="cloud-git-ref-input"
+                                className="cgc-dir-input"
+                                aria-label={text('Branch / tag', '分支 / 标签', '分支 / 標籤')}
+                                data-testid="cloud-git-ref"
+                                value={git.ref}
+                                disabled={operationBusy}
+                                placeholder={selectedRepo?.default_branch || 'main'}
+                                autoComplete="off"
+                                spellCheck={false}
+                                onChange={(event) => setGit((prev) => ({ ...prev, ref: event.target.value }))}
+                            />
+                        </section>
+                    ) : null}
+
+                    {isSelectLocal && repoMode === 'pick' ? (
+                        <section className="cgc-section" data-testid="cloud-git-dest-section">
+                            <label className="cgc-label" htmlFor="cloud-git-dest-input">{text('Local checkout directory (optional)', '本地检出目录（可选）', '本機檢出目錄（可選）')}</label>
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                <input
+                                    id="cloud-git-dest-input"
+                                    className="cgc-dir-input"
+                                    style={{ flex: 1, minWidth: 0 }}
+                                    aria-label={text('Local checkout directory', '本地检出目录', '本機檢出目錄')}
+                                    data-testid="cloud-git-dest"
+                                    value={destDir}
+                                    disabled={operationBusy}
+                                    placeholder={text('Leave empty to use shared cache + isolated worktree', '留空自动使用主仓库缓存 + 独立 worktree', '留空自動使用主倉庫快取 + 獨立 worktree')}
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    onChange={(event) => setDestDir(event.target.value)}
+                                />
+                                {onBrowseDestDir ? (
+                                    <button
+                                        type="button"
+                                        className="cgc-secondary"
+                                        disabled={operationBusy}
+                                        onClick={() => {
+                                            void Promise.resolve(onBrowseDestDir()).then((picked) => {
+                                                if (picked) setDestDir(String(picked).trim());
+                                            });
+                                        }}
+                                    >
+                                        {text('Browse…', '浏览…', '瀏覽…')}
+                                    </button>
+                                ) : null}
+                            </div>
+                        </section>
+                    ) : null}
+
+                    {showDirField ? (
                         <section className="cgc-section" data-testid="cloud-git-dir-section">
                             <label className="cgc-label" htmlFor="cloud-git-dir-input">{text('Subdirectory', '子目录', '子目錄')}</label>
                             <input
@@ -1056,14 +1405,20 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                     ) : null}
 
                     <footer className="cgc-footer">
-                        <span>{isTask
-                            ? text('The repository link appears in the task header. Credentials are not stored in task metadata.', '仓库链接会显示在任务顶部；凭据不会保存到任务元数据中。', '倉庫連結會顯示在任務頂部；憑據不會保存到任務中繼資料中。')
-                            : text('After connecting, the agent can commit and push with git_commit / git_push.', '连接后，agent 可使用 git_commit / git_push 提交和推送。', '連接後，agent 可使用 git_commit / git_push 提交和推送。')}</span>
+                        <span>{isSelect
+                            ? (isSelectLocal
+                                ? text('Default checkout isolates each task with git worktree to prevent conflicts.', '默认采用主仓库缓存 + git worktree 隔离，不同任务并发互不冲突。', '預設採用主倉庫快取 + git worktree 隔離，不同任務並發互不衝突。')
+                                : text('The repository will be cloned into the cloud task workspace after creation.', '创建云端任务后，代码将拉取到云端服务器任务工作区。', '建立雲端任務後，程式碼將拉取到雲端伺服器任務工作區。'))
+                            : isTask
+                                ? text('The repository link appears in the task header. Credentials are not stored in task metadata.', '仓库链接会显示在任务顶部；凭据不会保存到任务元数据中。', '倉庫連結會顯示在任務頂部；憑據不會保存到任務中繼資料中。')
+                                : text('After connecting, the agent can commit and push with git_commit / git_push.', '连接后，agent 可使用 git_commit / git_push 提交和推送。', '連接後，agent 可使用 git_commit / git_push 提交和推送。')}</span>
                         <div className="cgc-actions">
                             <button type="button" className="cgc-secondary" disabled={operationBusy} onClick={closeDialog}>{text('Cancel', '取消', '取消')}</button>
                             {repoMode === 'pick' ? (
                                 <button type="submit" className="cgc-primary" disabled={!canSubmit}>
-                                    {busy ? text('Connecting…', '连接中…', '連接中…') : text('Connect', '连接', '連接')}
+                                    {isSelect
+                                        ? text('Use repository', '使用此仓库', '使用此倉庫')
+                                        : busy ? text('Connecting…', '连接中…', '連接中…') : text('Connect', '连接', '連接')}
                                 </button>
                             ) : null}
                         </div>

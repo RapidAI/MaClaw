@@ -18,7 +18,20 @@ import { tailText } from "../../../i18n/mnTail"
 /** 「自动判断」哨兵值：发送后由系统语义拦截匹配工作流。 */
 export const WORKFLOW_AUTO = 'auto';
 
-export type WorkspaceKind = 'local' | 'cloud' | 'remote';
+export type WorkspaceKind = 'local' | 'cloud' | 'remote' | 'git';
+
+export interface GitWorkspaceTarget {
+    service: 'github' | 'gitlab';
+    origin: string;
+    repo: string;
+    ref?: string;
+    dir?: string;
+    destDir?: string;
+    authorName?: string;
+    authorEmail?: string;
+    source?: 'account' | 'credential';
+    credentialId?: string;
+}
 
 export interface RemoteTarget {
     host: string;
@@ -35,6 +48,7 @@ export interface WorkspaceTarget {
     cloudWorkspaceId?: string;
     cloudName?: string;
     remote?: RemoteTarget;
+    git?: GitWorkspaceTarget;
 }
 
 export type TaskType = 'chat' | 'coding';
@@ -385,7 +399,11 @@ export function withRemoteWorkspace(draft: TaskDraft, remote: RemoteTarget): Tas
     return withWorkspace(draft, { kind: 'remote', remote });
 }
 
-/** 切换任务类型；编程类型下云端位置自动退回本地默认（§7.2）。 */
+export function withGitWorkspace(draft: TaskDraft, git: GitWorkspaceTarget): TaskDraft {
+    return withWorkspace(draft, { kind: 'git', git });
+}
+
+/** 切换任务类型；编程类型下云端工作区退回本地默认，会话类型下 GitHub/GitLab 退回本地默认。 */
 export function withTaskType(draft: TaskDraft, taskType: TaskType): TaskDraft {
     return normalizeDraftForTaskType({ ...draft, taskType });
 }
@@ -398,9 +416,12 @@ export function withUserChosenTaskType(draft: TaskDraft, taskType: TaskType): Ta
     return { ...withTaskType(draft, taskType), taskTypeExplicit: true };
 }
 
-/** 编程类型下云端位置不可用；从云端退回本地默认。 */
+/** 编程类型下云端工作区不可用；会话类型下 GitHub/GitLab 不可用。 */
 export function normalizeDraftForTaskType(draft: TaskDraft): TaskDraft {
     if (draft.taskType === 'coding' && draft.workspace.kind === 'cloud') {
+        return withWorkspace(draft, { kind: 'local' });
+    }
+    if (draft.taskType === 'chat' && draft.workspace.kind === 'git') {
         return withWorkspace(draft, { kind: 'local' });
     }
     return draft;
@@ -427,6 +448,11 @@ export function codingDirectoryRequired(draft: TaskDraft): boolean {
 /** 工作空间 chip 上显示的摘要值。 */
 export function workspaceSummaryLabel(draft: TaskDraft, isZh: boolean | string = true): string {
     const ws = draft.workspace;
+    if (ws.kind === 'git') {
+        const repo = ws.git?.repo || '';
+        const ref = ws.git?.ref ? `@${ws.git.ref}` : '';
+        return repo ? `${repo}${ref}` : 'GitHub / GitLab';
+    }
     if (ws.kind === 'local') {
         if (ws.localPath) return ws.localPath;
         return needsLocalPath(draft)

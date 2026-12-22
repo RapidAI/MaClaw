@@ -29,6 +29,11 @@
     color: #7c3aed;
 }
 
+.mc-workspace-kind--git {
+    background: #fff4e5;
+    color: #b45309;
+}
+
 [data-ai-theme='dark'] .mc-workspace-kind--local {
     background: color-mix(in srgb, var(--theme-primary) 16%, transparent);
     color: color-mix(in srgb, var(--theme-primary) 78%, var(--theme-text-secondary));
@@ -42,4 +47,9 @@
 [data-ai-theme='dark'] .mc-workspace-kind--remote {
     background: rgba(124, 58, 237, 0.18);
     color: #c4b5fd;
+}
+
+[data-ai-theme='dark'] .mc-workspace-kind--git {
+    background: rgba(217, 119, 6, 0.18);
+    color: #fcd34d;
 }

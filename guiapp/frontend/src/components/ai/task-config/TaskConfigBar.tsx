@@ -20,6 +20,7 @@ import {
     withMachineWorkDir,
     withTaskPlace,
     withRemoteWorkspace,
+    withGitWorkspace,
     withLatexTemplate,
     withTaskModel,
     withTaskCodingModel,
@@ -47,6 +48,7 @@ import { WorkflowPickerPopover } from "./WorkflowPickerPopover";
 import type { CloudWorkspaceOption } from "./WorkspacePickerPopover";
 import { WorkspacePickerPopover } from "./WorkspacePickerPopover";
 import { RemoteDirPickerPopover, type RemoteDirListing } from "./RemoteDirPickerPopover";
+import { CloudGitConnectDialog, type GitWorkspaceSelection } from "../../layout/CloudGitConnectDialog";
 import { WorkspaceTypeBadge } from "./WorkspaceTypeBadge";
 import { TaskModelPickerPopover } from "./TaskModelPickerPopover";
 import { assignmentForTaskType, codingUsesAssignment, effectiveCodingAssignment, newTaskModelChipValue, withCodingAssignment, type TaskModelCatalog } from "./taskModelChoice";
@@ -247,11 +249,12 @@ export function TaskConfigBar({
     const cloudPlace = useCloudTaskPlace();
     const showMachineChip = (remoteMachines != null && remoteMachines.length > 0) || cloudPlace.enabled;
     const cloudPlaceSelected = draft.place === 'cloud' && !draft.machine?.grantId;
-    // 弹层开着时位置经外部路径切到云端（如跟随云端页签的草稿预填）：
-    // 工作空间 chip 已变只读，还开着的弹层必须关掉，否则还能改一个不可见的值。
+    const cloudCodingWorkspaceEditable = cloudPlaceSelected && draft.taskType === 'coding';
+    const [gitDialogOpen, setGitDialogOpen] = useState(false);
+    // 弹层开着时位置经外部路径切到云端会话（非编程）：工作空间 chip 已变只读，关掉弹层。
     useEffect(() => {
-        if (cloudPlaceSelected) setMenu(current => (current === 'workspace' ? null : current));
-    }, [cloudPlaceSelected]);
+        if (cloudPlaceSelected && !cloudCodingWorkspaceEditable) setMenu(current => (current === 'workspace' ? null : current));
+    }, [cloudPlaceSelected, cloudCodingWorkspaceEditable]);
     // 专家任务不携带工作空间（§7）：指定专家时云端/远程位置锁定。
     const expertWorkspaceLocked = !workspaceKindsForExpert(draft).includes('cloud');
     const showLatexTemplate = expertNeedsSetup(draft);
@@ -499,8 +502,8 @@ export function TaskConfigBar({
                     })}
                     {renderChip('workspace', "task-config-chip-workspace", tailText(lang ?? "", "Workspace", "工作空间"), remoteMachineLocked ? (
                         draft.machine?.workDir || tailText(lang ?? "", "Default on that computer", "对方电脑默认")
-                    ) : cloudPlaceSelected ? (
-                        <WorkspaceTypeBadge kind="cloud" label={tailText(lang ?? "", "Cloud", "云端")} />
+                    ) : cloudPlaceSelected && draft.workspace.kind !== 'git' ? (
+                        <WorkspaceTypeBadge kind="cloud" label={cloudCodingWorkspaceEditable ? tailText(lang ?? "", "Cloud default", "云端默认") : tailText(lang ?? "", "Cloud", "云端")} />
                     ) : (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" }}>
                             <WorkspaceTypeBadge
@@ -509,7 +512,9 @@ export function TaskConfigBar({
                                     ? (tailText(lang ?? "", "Local", "本地"))
                                     : draft.workspace.kind === 'cloud'
                                         ? (tailText(lang ?? "", "Cloud", "云端"))
-                                        : (tailText(lang ?? "", "Remote", "远程"))}
+                                        : draft.workspace.kind === 'git'
+                                            ? (draft.workspace.git?.service === 'gitlab' ? 'GitLab' : 'GitHub')
+                                            : (tailText(lang ?? "", "Remote", "远程"))}
                             />
                             {draft.workspace.kind === 'local' && !draft.workspace.localPath && !localPathMissing && (
                                 <TaskConfigIcon name="home" size={leadIconSize} style={leadIconStyle} />
@@ -517,16 +522,16 @@ export function TaskConfigBar({
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{workspaceLabel}</span>
                         </span>
                     ), {
-                        active: remoteMachineLocked ? !!draft.machine?.workDir : cloudPlaceSelected ? false : (draft.workspace.kind !== 'local' || localPathMissing),
+                        active: remoteMachineLocked ? !!draft.machine?.workDir : cloudPlaceSelected ? draft.workspace.kind === 'git' : (draft.workspace.kind !== 'local' || localPathMissing),
                         warning: !remoteMachineLocked && !cloudPlaceSelected && localPathMissing,
                         locked: remoteMachineLocked && !onListRemoteDirs,
-                        noMenu: (remoteMachineLocked && !onListRemoteDirs) || cloudPlaceSelected,
-                        displayOnly: cloudPlaceSelected,
+                        noMenu: (remoteMachineLocked && !onListRemoteDirs) || (cloudPlaceSelected && !cloudCodingWorkspaceEditable),
+                        displayOnly: cloudPlaceSelected && !cloudCodingWorkspaceEditable,
                         title: remoteMachineLocked
                             ? (onListRemoteDirs
                                 ? tailText(lang ?? "", "Choose a working directory on that computer", "选择对方电脑上的工作目录")
                                 : REMOTE_LOCKED_TITLE)
-                            : cloudPlaceSelected
+                            : cloudPlaceSelected && !cloudCodingWorkspaceEditable
                                 ? cloudWorkspaceTitle
                                 : localPathMissing
                                     ? (tailText(lang ?? "", "Coding tasks need a local directory", "编程任务需要选择本地目录"))
@@ -707,7 +712,34 @@ export function TaskConfigBar({
                     onCreateCloud={onCreateCloud}
                     onRenameCloud={onRenameCloud}
                     expertWorkspaceLocked={expertWorkspaceLocked}
+                    cloudCodingOnly={cloudCodingWorkspaceEditable}
+                    onOpenGit={() => {
+                        setMenu(null);
+                        setGitDialogOpen(true);
+                    }}
                     onClose={() => closeMenu('workspace')}
+                />
+            )}
+            {gitDialogOpen && (
+                <CloudGitConnectDialog
+                    lang={lang || (isZh ? "zh-Hans" : "en")}
+                    mode="select"
+                    selectPlace={cloudPlaceSelected ? 'cloud' : 'local'}
+                    initialView={draft.workspace.kind === 'git' && draft.workspace.git ? {
+                        connected: true,
+                        service: draft.workspace.git.service,
+                        origin: draft.workspace.git.origin,
+                        repo: draft.workspace.git.repo,
+                        ref: draft.workspace.git.ref,
+                        dir: draft.workspace.git.dir,
+                    } : undefined}
+                    initialDestDir={draft.workspace.kind === 'git' ? (draft.workspace.git?.destDir || '') : ''}
+                    onBrowseDestDir={onBrowseLocal}
+                    onSelect={(selection: GitWorkspaceSelection) => {
+                        onChange(withGitWorkspace(draft, selection));
+                        setGitDialogOpen(false);
+                    }}
+                    onClose={() => setGitDialogOpen(false)}
                 />
             )}
             {shownMenu === 'window' && (

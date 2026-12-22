@@ -10,10 +10,11 @@ import "./WorkspaceTypeBadge.css";
  * 颜色放在 CSS 里，不能写进 inline style，否则盖过 [data-ai-theme='dark']。
  * 文案一律由调用方按语言传入（label 必填），组件内不写死语言。
  */
-const KIND_ICON: Record<WorkspaceKind, "folder" | "cloud" | "server"> = {
+const KIND_ICON: Record<WorkspaceKind, "folder" | "cloud" | "server" | "git"> = {
     local: "folder",
     cloud: "cloud",
     remote: "server",
+    git: "git",
 };
 
 export interface WorkspaceTypeBadgeProps {

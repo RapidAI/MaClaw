@@ -11,7 +11,7 @@
  */
 import { describeTaskTitle } from "../describeTaskTitle";
 import { isLatexExpertId, LATEX_BLANK_TEMPLATE_ID } from "../../../utils/latexTemplates";
-import { codingDirectoryRequired, isDraftDefault, taskCodingModelPinned, taskModelPinned, WORKFLOW_AUTO, type RemoteTarget, type TaskDraft } from "./taskDraft";
+import { codingDirectoryRequired, isDraftDefault, taskCodingModelPinned, taskModelPinned, WORKFLOW_AUTO, type GitWorkspaceTarget, type RemoteTarget, type TaskDraft } from "./taskDraft";
 import { tailText } from "../../../i18n/mnTail"
 
 /** 与 wailsjs main.TaskCreateOptions 字段对齐（普通对象，直接可序列化）。 */
@@ -145,6 +145,9 @@ export function draftToTaskCreateOptions(text: string, draft: TaskDraft): Unifie
             },
         };
     }
+    if (workspace.kind === "git") {
+        return { ...base, mode: "coding_dev", workingDir: "" };
+    }
     const localPath = (workspace.localPath || "").trim();
     if (draft.taskType === "coding") {
         return { ...base, mode: "coding_dev", workingDir: localPath };
@@ -226,7 +229,13 @@ export interface TaskConfigSendBindings {
         workflowParams?: Record<string, string>;
         /** AI 专家 id — 由绑定侧解析出 persona 后随 cloud_create_task 下发。 */
         expertId?: string;
+        /** 云端编程任务选择的 GitHub/GitLab 仓库（创建实例后调用 ConnectCloudAgentGit）。 */
+        gitWorkspace?: GitWorkspaceTarget;
     }) => Promise<{ id?: string; warning?: string } | void>;
+    /** 本地编程任务从 GitHub/GitLab 拉取代码到工作区（主仓库缓存 + git worktree）。 */
+    prepareGitWorkspace?: (git: GitWorkspaceTarget) => Promise<{ workDir: string; warning?: string }>;
+    /** 创建本地编程任务后记录仓库关联元数据（不含令牌）。 */
+    connectTaskGit?: (projectPath: string, git: GitWorkspaceTarget) => Promise<unknown>;
 }
 
 export type TaskConfigSendResult =
@@ -299,6 +308,9 @@ export async function runTaskConfigSend(args: {
                 workflowTemplateId: opts.workflowTemplateId,
                 workflowParams: opts.params,
                 expertId: opts.expertId,
+                ...(draft.taskType === 'coding' && draft.workspace.kind === 'git' && draft.workspace.git
+                    ? { gitWorkspace: draft.workspace.git }
+                    : {}),
             });
             return { ok: true, ...(created?.warning ? { warning: created.warning } : {}) };
         } catch (err) {
@@ -332,16 +344,40 @@ export async function runTaskConfigSend(args: {
     let projectPath = "";
     let warning = "";
     let ownConversation = false;
+    const gitTarget = draft.taskType === "coding" && draft.workspace.kind === "git" ? draft.workspace.git : undefined;
+    if (gitTarget) {
+        if (!bindings.prepareGitWorkspace) {
+            return { ok: false, error: tailText(lang, "Repository checkout is unavailable", "仓库拉取功能不可用") };
+        }
+        try {
+            const checkedOut = await bindings.prepareGitWorkspace(gitTarget);
+            const workDir = (checkedOut?.workDir || "").trim();
+            if (!workDir) {
+                return { ok: false, error: tailText(lang, "Repository checkout did not return a directory", "仓库拉取未返回工作目录") };
+            }
+            opts.workingDir = workDir;
+            if (checkedOut?.warning) warning = checkedOut.warning.trim();
+        } catch (err) {
+            return { ok: false, error: errorMessage(err) || tailText(lang, "Failed to check out repository", "仓库拉取失败") };
+        }
+    }
     try {
         const created = await bindings.createTaskUnified(opts);
         projectPath = (created.projectPath || "").trim();
-        warning = (created.warning || "").trim();
+        warning = [warning, (created.warning || "").trim()].filter(Boolean).join(" ");
         ownConversation = created.ownConversation === true;
     } catch (err) {
         return { ok: false, error: errorMessage(err) || (tailText(lang, "Failed to create task", "创建任务失败")) };
     }
     if (!projectPath) {
         return { ok: false, error: tailText(lang, "Failed to create task: no task path returned", "创建任务失败：未返回任务路径") };
+    }
+    if (gitTarget && bindings.connectTaskGit) {
+        try {
+            await bindings.connectTaskGit(projectPath, gitTarget);
+        } catch (err) {
+            console.warn("[task-config] ConnectTaskGit failed", err);
+        }
     }
     const agentMode = launchAgentMode(opts);
     if ((opts.mode === "coding_dev" || pluginAuthorLocalCoding(opts)) && bindings.ensureCodingArmed) {

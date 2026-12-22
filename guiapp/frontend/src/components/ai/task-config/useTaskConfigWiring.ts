@@ -109,6 +109,14 @@ function remoteControlOpBinding(): RemoteControlOpBinding | null {
     return typeof fn === 'function' ? (fn as RemoteControlOpBinding) : null;
 }
 
+type PrepareTaskGitWorkspaceBinding = (req: Record<string, unknown>) => Promise<{ work_dir?: string; warning?: string }>;
+type ConnectTaskGitBinding = (projectPath: string, body: Record<string, unknown>) => Promise<unknown>;
+
+function appMethodBinding<T>(name: string): T | null {
+    const fn = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App?.[name];
+    return typeof fn === 'function' ? (fn as T) : null;
+}
+
 /**
  * Everything the panel must hand in. Field names match the panel's own scope
  * one-to-one so the call site stays a plain shorthand object literal.
@@ -848,7 +856,35 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
                         return { projectPath, warning };
                     },
                     openRemoteMachineTask: ({ grantId, projectPath }) => remoteOpenTask(grantId, projectPath),
-                    createCloudAgentTask: ({ name, kind, text, workflowTemplateId, workflowParams, expertId }) => startCloudAgentFromNewTask(name, kind, text, lang || "zh-Hans", { workflowTemplateId, workflowParams, expertId }),
+                    createCloudAgentTask: ({ name, kind, text, workflowTemplateId, workflowParams, expertId, gitWorkspace }) => startCloudAgentFromNewTask(name, kind, text, lang || "zh-Hans", { workflowTemplateId, workflowParams, expertId, gitWorkspace }),
+                    prepareGitWorkspace: async (git) => {
+                        const prepare = appMethodBinding<PrepareTaskGitWorkspaceBinding>("PrepareTaskGitWorkspace");
+                        if (!prepare) {
+                            throw new Error(tailText(lang ?? "", "Repository checkout is unavailable", "仓库拉取功能不可用"));
+                        }
+                        const res = await prepare({
+                            service: git.service,
+                            origin: git.origin,
+                            repo: git.repo,
+                            ref: git.ref || "",
+                            dir: git.dir || "",
+                            dest_dir: git.destDir || "",
+                        });
+                        return { workDir: String(res?.work_dir || "").trim(), warning: String(res?.warning || "").trim() || undefined };
+                    },
+                    connectTaskGit: async (projectPath, git) => {
+                        const connect = appMethodBinding<ConnectTaskGitBinding>("ConnectTaskGit");
+                        if (!connect) return;
+                        await connect(projectPath, {
+                            service: git.service,
+                            origin: git.origin,
+                            repo: git.repo,
+                            ref: git.ref || "",
+                            dir: git.dir || "",
+                            source: git.source === "credential" && git.credentialId ? "credential" : "account",
+                            ...(git.source === "credential" && git.credentialId ? { credential_id: git.credentialId } : {}),
+                        });
+                    },
                     materializeLatexDocument: async ({ projectPath, templateId, templateName, userText }) => {
                         let failure = "";
                         const document = await createLatexDocumentForTask(projectPath, templateId, "", lang || "zh-Hans", (message) => {

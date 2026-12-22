@@ -1429,10 +1429,22 @@ export async function openCloudAgent(item: CloudAgentListItem, lang: string): Pr
  * desktop's store to the name + persona the instance replays every turn;
  * workflow fields land on cloud_create_task untouched.
  */
+export type CloudTaskGitWorkspace = {
+    service: 'github' | 'gitlab';
+    origin: string;
+    repo: string;
+    ref?: string;
+    authorName?: string;
+    authorEmail?: string;
+    source?: 'account' | 'credential';
+    credentialId?: string;
+};
+
 export type CloudTaskSetup = {
     workflowTemplateId?: string;
     workflowParams?: Record<string, string>;
     expertId?: string;
+    gitWorkspace?: CloudTaskGitWorkspace;
 };
 
 /** expert id → {name, system_prompt} via the CloudAgentExpertProfile binding. */
@@ -1465,6 +1477,44 @@ export async function startCloudAgentFromNewTask(name: string, kind: 'session' |
     if (!item) {
         throw new Error(localizeText(lang, 'The cloud task was not created', '云端任务没有创建', '雲端任務沒有建立'));
     }
+    // Bind and check out the selected GitHub/GitLab repository on the cloud
+    // coding instance before opening it and sending the first instruction.
+    let gitWarning = '';
+    let connectedGitView: { repo: string; service: string; origin: string } | null = null;
+    const gitWorkspace = setup?.gitWorkspace;
+    if (kind === 'coding' && gitWorkspace?.repo?.trim()) {
+        const connectGit = binding('ConnectCloudAgentGit');
+        if (!connectGit) {
+            gitWarning = localizeText(lang, 'Repository binding is unavailable', '仓库连接功能不可用', '倉庫連接功能不可用');
+        } else {
+            try {
+                const credentialBind = gitWorkspace.source === 'credential' && !!gitWorkspace.credentialId;
+                const view = await connectGit(item.id, {
+                    service: gitWorkspace.service,
+                    origin: gitWorkspace.origin,
+                    repo: gitWorkspace.repo.trim(),
+                    ref: gitWorkspace.ref?.trim() || undefined,
+                    author_name: gitWorkspace.authorName?.trim() || '',
+                    author_email: gitWorkspace.authorEmail?.trim() || '',
+                    source: credentialBind ? 'credential' : 'account',
+                    ...(credentialBind ? { credential_id: gitWorkspace.credentialId } : {}),
+                }) as { repo?: string; service?: string; origin?: string } | null;
+                connectedGitView = {
+                    repo: String(view?.repo || gitWorkspace.repo.trim()).trim(),
+                    service: String(view?.service || gitWorkspace.service).trim(),
+                    origin: String(view?.origin || gitWorkspace.origin).trim(),
+                };
+            } catch (err) {
+                const message = err instanceof Error ? err.message : String(err || '');
+                gitWarning = localizeText(
+                    lang,
+                    `Repository checkout failed: ${message}`,
+                    `云端仓库连接/拉取失败：${message}`,
+                    `雲端倉庫連接/拉取失敗：${message}`,
+                );
+            }
+        }
+    }
     // Resolve the picked expert before the open races the first send — the
     // profile rides cloud_create_task once, not every message.
     const workflowTemplateId = (setup?.workflowTemplateId || '').trim();
@@ -1478,6 +1528,9 @@ export async function startCloudAgentFromNewTask(name: string, kind: 'session' |
     } : null;
     requestCloudAgentListRefresh();
     await openCloudAgent(item, lang);
+    if (connectedGitView) {
+        noteCloudGitConnected(item.id, connectedGitView);
+    }
     if (owner && owner.item.id === item.id) owner.taskSetup = taskSetup;
     // The instance already exists. A later open or send failure must not look
     // like "nothing was created", or a scheduled launch will create another one.
@@ -1485,7 +1538,7 @@ export async function startCloudAgentFromNewTask(name: string, kind: 'session' |
         const message = owner && owner.item.id === item.id ? owner.error : '';
         return {
             id: item.id,
-            warning: message || localizeText(lang, 'Cloud control is unavailable', '云端控制不可用', '雲端控制不可用'),
+            warning: [gitWarning, message || localizeText(lang, 'Cloud control is unavailable', '云端控制不可用', '雲端控制不可用')].filter(Boolean).join(' '),
         };
     }
     const ok = await sendCloud(owner.generation, text);
@@ -1493,10 +1546,10 @@ export async function startCloudAgentFromNewTask(name: string, kind: 'session' |
         const message = owner && owner.item.id === item.id ? owner.error : '';
         return {
             id: item.id,
-            warning: message || localizeText(lang, 'The cloud task was created, but the first instruction was not sent', '云端任务已创建，但首条指令未发出', '雲端任務已建立，但第一則指令沒有送出'),
+            warning: [gitWarning, message || localizeText(lang, 'The cloud task was created, but the first instruction was not sent', '云端任务已创建，但首条指令未发出', '雲端任務已建立，但第一則指令沒有送出')].filter(Boolean).join(' '),
         };
     }
-    return { id: item.id };
+    return { id: item.id, ...(gitWarning ? { warning: gitWarning } : {}) };
 }
 
 /**
