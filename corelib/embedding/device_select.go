@@ -155,6 +155,11 @@ func (d *qwen3NPUDevice) release() {
 // up. Each entry either succeeds or records why it declined (GPUReason /
 // NPUReason), so Accel() can explain the choice afterwards.
 func (q *Qwen3Embedder) initBackends() {
+	// Nil during probes/self-checks: hot-path logging costs one atomic load and
+	// does nothing until backend selection has finished. Previous state's
+	// summary ticker (if any) is stopped here too.
+	q.stopEmbedAccelLog()
+	defer q.startEmbedAccelLog()
 	q.accelOn.Store(HWAccelPreferred())
 	for _, dev := range EmbedDeviceChain() {
 		switch dev {

@@ -1,6 +1,9 @@
 package guiapp
 
 import (
+	"bytes"
+	"log"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding"
@@ -37,6 +40,22 @@ func TestEmbedAccelUsesLiveInstanceViaInterface(t *testing.T) {
 	}
 	if info := app.GetEmbedAccelInfo(); info.Device != "q8p:test:2pass" {
 		t.Fatalf("badge must come from the live instance, got %+v", info)
+	}
+}
+
+func TestSharedEmbedderLogsReadyBackendForDiagnostics(t *testing.T) {
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prevOut)
+
+	app := &App{}
+	emb := &accelTestEmbedder{}
+	if _, err := app.sharedEmbeddingEmbedder("m.gguf", func(string) (embedding.Embedder, error) { return emb, nil }); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := buf.String(); !strings.Contains(got, "[embedding-accel] shared embedder ready: backend=") {
+		t.Fatalf("expected ready backend summary log, got %q", got)
 	}
 }
 

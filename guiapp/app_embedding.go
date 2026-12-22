@@ -959,6 +959,9 @@ func (a *App) sharedEmbeddingEmbedder(modelPath string, load func(string) (embed
 	if emb == nil || embedding.IsNoop(emb) {
 		return emb, nil
 	}
+	info := lazy.Accel()
+	log.Printf("[embedding-accel] shared embedder ready: backend=%s device=%q gpu_available=%v chain=%v reason=%q",
+		info.Backend, info.Device, info.GPUAvailable, info.Chain, info.Reason)
 	a.intentEmbedder = lazy
 	a.intentEmbedderPath = modelPath
 	return lazy, nil

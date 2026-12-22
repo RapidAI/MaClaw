@@ -241,6 +241,7 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 			}
 			return nil, false
 		}
+		q.noteEmbedAccelGPU(len(seqs), "NPU")
 		return q.poolVectors(hid), true
 	}
 	if vg := q.vkGPU.Load(); vg != nil {
@@ -261,6 +262,7 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 		if !q.runVulkan("Vulkan forward", vg, func() error { return vg.forward(q, seqs, hid) }) {
 			return nil, false
 		}
+		q.noteEmbedAccelGPU(len(seqs), "VULKAN-GPU")
 		return q.poolVectors(hid), true
 	}
 	g := q.gpu.Load()
@@ -277,6 +279,7 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 		}
 		return nil, false
 	}
+	q.noteEmbedAccelGPU(len(seqs), "METAL-GPU")
 	return q.poolVectors(hid), true
 }
 

@@ -435,5 +435,6 @@ func (q *Qwen3Embedder) forwardPacked(segs []packedSegment, s *qwen3Scratch, max
 		copy(out, tmp)
 		outs[i] = out
 	}
+	q.noteEmbedAccelCPUPacked(segs)
 	return outs, nil
 }

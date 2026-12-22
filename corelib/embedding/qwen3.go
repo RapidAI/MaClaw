@@ -128,6 +128,7 @@ type Qwen3Embedder struct {
 	// and vkGPU is ever non-nil (Metal is darwin-only, Vulkan is win/linux).
 	vkGPU       atomic.Pointer[qwen3VKGPU]
 	vkSpeedProf atomic.Pointer[vkSpeedProfile] // per-sequence speed profile; nil = allow up to hard caps
+	embedLog    atomic.Pointer[embedAccelLogState]
 
 	// NPU backend (device_select.go); nil unless a provider was registered, the
 	// hardware was present and the numeric self-check passed. It sits ahead of
@@ -732,6 +733,7 @@ func (q *Qwen3Embedder) Close() {
 		return
 	}
 	q.closedFlag = true
+	q.stopEmbedAccelLog()
 	q.inflight.close()
 	q.mu.Lock()
 	mf := q.mmap
@@ -991,6 +993,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 		last := x[(seq-1)*dim : seq*dim]
 		out := normed[:dim]
 		tensor.RMSNorm(out, last, q.outputNorm, eps)
+		q.noteEmbedAccelCPUSingle(len(ids))
 		return out, nil
 	}
 	// MatMulQ8N has a slow generic path for 4 <= M < 8 rows (the dequant-
@@ -1060,6 +1063,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 	last := x[(seq-1)*dim : seq*dim]
 	out := normed[:dim]
 	tensor.RMSNorm(out, last, q.outputNorm, eps)
+	q.noteEmbedAccelCPUSingle(len(ids))
 	return out, nil
 }
 

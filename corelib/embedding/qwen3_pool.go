@@ -45,6 +45,7 @@ func (q *Qwen3Embedder) pooledGPU(g *qwen3VKGPU, ids []int) (last, mean []float3
 	if !q.runVulkan("Vulkan pooled forward", g, func() error { return g.forwardPooled(q, ids, hidL, hidM) }) {
 		return nil, nil, false
 	}
+	q.noteEmbedAccelGPU(1, "VULKAN-GPU")
 	return q.finishVector(hidL), q.finishVector(hidM), true
 }
 
