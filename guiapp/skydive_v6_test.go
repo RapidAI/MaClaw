@@ -2879,3 +2879,59 @@ func TestSkydiveVADResetFailureClearsStaleStream(t *testing.T) {
 		t.Fatal("failed reset kept the previous VAD stream")
 	}
 }
+
+func TestSkydivePartialCoalescesDuringObserve(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	obsStarted := make(chan struct{})
+	obsRelease := make(chan struct{})
+	var obsCalls atomic.Int64
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		if obsCalls.Add(1) == 1 {
+			close(obsStarted)
+			<-obsRelease
+		}
+		return "seen-screen", "", 0, 0
+	}
+	var modelCalls atomic.Int64
+	var gotPromptText string
+	var promptMu sync.Mutex
+	skydiveAskModel = func(_ context.Context, _ *App, _ string, observeText string, _ string, _ int, _ int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		promptMu.Lock()
+		gotPromptText = observeText
+		promptMu.Unlock()
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if err := app.SkydiveHearPartial("打开记"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-obsStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("observe did not start")
+	}
+	// Partials arriving faster than observe must coalesce onto the finished
+	// observation instead of discarding it and re-observing.
+	for _, next := range []string{"打开记事", "打开记事本", "打开记事本并新建"} {
+		if err := app.SkydiveHearPartial(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(obsRelease)
+	skydiveWaitFor(t, 3*time.Second, func() bool {
+		return modelCalls.Load() >= 1 && skydiveIdleForTest()
+	}, "coalesced partial never reached the model")
+	if got := obsCalls.Load(); got != 1 {
+		t.Fatalf("observe called %d times, want 1 (reused fresh observation)", got)
+	}
+	if got := modelCalls.Load(); got != 1 {
+		t.Fatalf("model called %d times, want 1", got)
+	}
+	promptMu.Lock()
+	text := gotPromptText
+	promptMu.Unlock()
+	if !strings.Contains(text, "打开记事本并新建") {
+		t.Fatalf("model did not receive newest coalesced partial; got=%q", text)
+	}
+}

@@ -116,6 +116,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 	}
 	if skydiveRT.partialCount >= skydivePartialMax {
 		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: skydiveReasonPartialBudget})
 		skydiveSetReason(skydiveReasonPartialBudget)
 		return nil
 	}
@@ -272,17 +273,45 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
 		}
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "observe_refused"})
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {
 		return
 	}
+	// Latest-state coalescing: while the slow observe ran (screenshot + OCR +
+	// UIA), newer partials may have arrived and bumped partialGen. Discarding
+	// the fresh observation livelocks whenever partials arrive faster than
+	// observe. Reuse the observation with the newest queued partial instead;
+	// if finish/cancel already cleared partialHas, exit cleanly so the newer
+	// decision runs immediately.
 	skydiveRT.mu.Lock()
-	if skydiveRT.partialGen != gen || skydiveRT.epoch != epoch || !skydiveRT.armed || skydiveRT.cancelSeq != cancelSeq {
+	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.cancelSeq != cancelSeq || skydivePausedLocked(skydiveNowFn()) {
 		skydiveRT.mu.Unlock()
 		return
 	}
-	skydiveRT.mu.Unlock()
+	if skydiveRT.partialGen != gen {
+		if skydiveRT.partialHas && strings.TrimSpace(skydiveRT.partialText) != "" {
+			nextText := strings.TrimSpace(skydiveRT.partialText)
+			if skydiveRT.partialLastActed != "" && len([]rune(nextText)) <= len([]rune(skydiveRT.partialLastActed)) {
+				skydiveRT.partialHas = false
+				skydiveRT.mu.Unlock()
+				skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "coalesced_short"})
+				return
+			}
+			text = nextText
+			gen = skydiveRT.partialGen
+			skydiveRT.partialHas = false
+			skydiveRT.mu.Unlock()
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: skydiveSourcePartial, Reason: "observe_reused"})
+		} else {
+			skydiveRT.mu.Unlock()
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "preempted"})
+			return
+		}
+	} else {
+		skydiveRT.mu.Unlock()
+	}
 	actorGen, ctx, cancel := skydiveBeginActorSince(epoch, cancelSeq)
 	if ctx == nil {
 		return

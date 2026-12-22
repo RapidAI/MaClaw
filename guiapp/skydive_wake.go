@@ -929,6 +929,7 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 // consecutive-failure backoff circuit breaker.
 func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source, prompt, observeText, image string, visionW, visionH int) ([]skydiveToolCall, error) {
 	if skydiveBackoffBlocked() {
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: source, Reason: skydiveReasonBackoff})
 		return []skydiveToolCall{{Tool: "none"}}, errSkydiveBackoff
 	}
 	timeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutWake)
@@ -968,9 +969,23 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 		elapsed = 0
 	}
 	drop := skydiveCurrentImageDropReason()
+	modelReason := ""
+	if err != nil {
+		switch {
+		case errors.Is(err, context.Canceled):
+			modelReason = "canceled"
+		case errors.Is(err, context.DeadlineExceeded):
+			modelReason = "timeout"
+		case errors.Is(err, errSkydiveBackoff):
+			modelReason = skydiveReasonBackoff
+		default:
+			modelReason = "error"
+		}
+	}
 	skydiveDiagRecord(skydiveDiagEntry{
 		Phase:         "model",
 		Source:        source,
+		Reason:        modelReason,
 		ModelMs:       elapsed.Milliseconds(),
 		ImageIncluded: image != "" && drop == "",
 		DropReason:    drop,
@@ -1199,6 +1214,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
 		}
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: "observe_refused"})
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {
@@ -1216,6 +1232,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	skydiveRT.mu.Lock()
 	if skydiveRT.cancelSeq != voiceSeq || skydiveRT.partialHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
 		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: "preempted"})
 		return
 	}
 	skydiveRT.mu.Unlock()
@@ -1394,6 +1411,7 @@ func skydiveMarkPendingWakeSince(epoch uint64, cancelSeq uint64, a *App) {
 func skydiveEnterScreen(epoch uint64, cancelSeq uint64, a *App) (func(), bool) {
 	release, msg := desktopScreenInputGate.beginSkydiveChat()
 	if msg != "" || release == nil {
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: "screen", Reason: skydiveReasonChatBusy})
 		skydiveSetReason(skydiveReasonChatBusy)
 		skydiveMarkPendingWakeSince(epoch, cancelSeq, a)
 		return nil, false
@@ -1461,6 +1479,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
 		}
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "observe_refused"})
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {
@@ -1477,6 +1496,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	}
 	if skydiveRT.partialHas || skydiveRT.partialWorker {
 		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "preempted"})
 		skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
 		return
 	}
