@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -1152,12 +1153,14 @@ func skydiveVoicePrompt(text string) string {
 // partial or a newer actor never marks pendingWake: the partial (or the next
 // utterance) owns the next decision, and the screen-busy pendingWake is set
 // by skydiveEnterScreen itself.
+var skydiveRoundSeq atomic.Uint64
+
 // skydiveBeginRound announces a Skydive foreground round and returns its
 // matching closer. Every opened round MUST emit ai-assistant-response on
 // every exit path; otherwise the frontend leaves an orphaned round whose
 // 1800s inactivity watchdog eventually fires with "请求超时（1800秒无响应），请重试。".
 func skydiveBeginRound(a *App, key string) (string, func()) {
-	requestID := fmt.Sprintf("skydive-%d", time.Now().UnixNano())
+	requestID := fmt.Sprintf("skydive-%d-%d", time.Now().UnixNano(), skydiveRoundSeq.Add(1))
 	skydiveRT.mu.Lock()
 	skydiveRT.roundRequestID = requestID
 	skydiveRT.mu.Unlock()

@@ -59,6 +59,14 @@ func TestNotifyTaskResponseTrayRouting(t *testing.T) {
 		}
 	})
 
+	t.Run("skydive round close stays quiet", func(t *testing.T) {
+		reset()
+		a.notifyTaskResponseTray(&IMAgentResponse{RequestID: "skydive-123-1", SessionKey: desktopUserID})
+		if len(*notifs) != 0 || *flashes != 0 {
+			t.Fatalf("skydive round close notified: %+v flashes=%d", *notifs, *flashes)
+		}
+	})
+
 	t.Run("confirmation", func(t *testing.T) {
 		reset()
 		a.notifyTaskResponseTray(&IMAgentResponse{Confirmation: &IMResponseConfirmation{Summary: "确认删除？"}})

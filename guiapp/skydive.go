@@ -724,6 +724,58 @@ func skydiveResetPartials() {
 	skydiveRT.mu.Unlock()
 }
 
+// skydiveResolveSessionKey keeps Skydive out of dedicated coding workbench
+// tabs. Arming Skydive while a coding tab is focused must never write
+// "Skydive" bubbles or escalations into that coding session's transcript;
+// route those sessions to the general desktop assistant session instead.
+func skydiveResolveSessionKey(a *App, sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if key == "" || key == desktopUserID || a == nil {
+		return key
+	}
+	if skydiveIsCodingWorkbenchSession(a, key) {
+		return desktopUserID
+	}
+	return key
+}
+
+func skydiveIsCodingWorkbenchSession(a *App, sessionKey string) bool {
+	key := strings.TrimSpace(sessionKey)
+	if key == "" {
+		return false
+	}
+	if strings.HasPrefix(key, acpAssistantSessionOwnerPrefix) {
+		return true
+	}
+	if a == nil {
+		return false
+	}
+	projectPath := projectPathFromSessionOwnerID(key)
+	// The frontend passes forward-slash normalized keys (desktop-user:C:/...)
+	// while imHandler's sticky coding map keys by OS-normalized paths.
+	canonicalOwner := ""
+	if projectPath != "" {
+		if c := desktopUserID + ":" + projectPath; c != key {
+			canonicalOwner = c
+		}
+	}
+	if a.isDesktopCodingWorkbenchSession(key, projectPath) {
+		return true
+	}
+	if canonicalOwner != "" && a.isDesktopCodingWorkbenchSession(canonicalOwner, projectPath) {
+		return true
+	}
+	if hubClient := a.hubClient(); hubClient != nil && hubClient.imHandler != nil && hubClient.imHandler != a.imHandler {
+		if hubClient.imHandler.isPureCodingWorkbenchSession(key) {
+			return true
+		}
+		if canonicalOwner != "" && hubClient.imHandler.isPureCodingWorkbenchSession(canonicalOwner) {
+			return true
+		}
+	}
+	return false
+}
+
 // SkydiveArm turns the live loop on. It does not take the process lease,
 // does not bind the global computer-use owner, and does not create a session
 // in order to skip a pause or a stop.
@@ -779,9 +831,10 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRegisterTextInputShortcut(textInputShortcutChord)
 	paintShortcutChord := skydivePaintShortcutChordFor(a)
 	skydiveRegisterPaintShortcut(paintShortcutChord)
+	resolvedSessionKey := skydiveResolveSessionKey(a, sessionKey)
 	skydiveRT.mu.Lock()
 	if skydiveRT.armed {
-		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+		skydiveRT.sessionKey = resolvedSessionKey
 		// The chords were re-registered above; keep the tracked values
 		// in step so disarm unregisters what is actually held.
 		skydiveRT.stopShortcutAvailable = stopShortcutOK
@@ -803,7 +856,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.epoch++
 	epoch := skydiveRT.epoch
 	skydiveRT.armed = true
-	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+	skydiveRT.sessionKey = resolvedSessionKey
 	skydiveRT.utterance = ""
 	skydiveRT.utteranceAt = time.Time{}
 	skydiveRT.goal = ""

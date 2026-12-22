@@ -946,6 +946,66 @@ func TestSkydiveEarlyReturnClosesForegroundRound(t *testing.T) {
 	}
 }
 
+func TestSkydiveArmDetachesFromCodingWorkbenchSession(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+	log := newSkydiveEventLog()
+	app := &App{ctx: context.Background(), testEmit: log.emit}
+	h := &IMMessageHandler{app: app}
+	app.imHandler = h
+
+	codingDir := filepath.Join(t.TempDir(), "sdk-task")
+	canonicalOwner := desktopUserID + ":" + codingDir
+	panelKey := desktopUserID + ":" + filepath.ToSlash(codingDir)
+	h.rearmStickyLocalCodingEnvironment(canonicalOwner, codingDir)
+
+	st, err := app.SkydiveArm(panelKey, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st["session_key"] != desktopUserID {
+		t.Fatalf("coding workbench session leaked into SkydiveArm: got %v want %q", st["session_key"], desktopUserID)
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "屏幕文字", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Say: "点了按钮"}, nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	skydiveRunWake(app)
+
+	for _, name := range []string{"ai-assistant-foreground-round-started", "ai-assistant-token", "ai-assistant-response"} {
+		payloads := log.all(name)
+		if len(payloads) == 0 {
+			t.Fatalf("missing %s event: %v", name, log.names)
+		}
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(payloads[0]), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev["session_key"] != desktopUserID {
+			t.Fatalf("%s targeted coding session %v instead of %q", name, ev["session_key"], desktopUserID)
+		}
+	}
+
+	// ACP coding tabs must also stay isolated from Skydive bubbles.
+	stACP, err := app.SkydiveArm(acpAssistantSessionOwnerPrefix+"codex-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stACP["session_key"] != desktopUserID {
+		t.Fatalf("ACP coding session leaked into SkydiveArm: got %v want %q", stACP["session_key"], desktopUserID)
+	}
+
+	// Re-arming onto a regular non-coding session still binds to it.
+	st2, err := app.SkydiveArm("sess-regular", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2["session_key"] != "sess-regular" {
+		t.Fatalf("regular session_key=%v want sess-regular", st2["session_key"])
+	}
+}
+
 func TestSkydiveEmptyModelConfigCountsAsFailure(t *testing.T) {
 	skydiveV6Arm(t)
 	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
