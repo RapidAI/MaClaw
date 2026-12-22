@@ -340,10 +340,25 @@ func TestStrictToolListManagedTurnLoadsNeedsAndNeverSuggestsUnlistedCall(t *test
 	if !cb.semanticGrantNamed(target) {
 		t.Fatalf("tools_search needs did not load %q on strict non-discovery surface:\n%s", target, page)
 	}
-	for _, banned := range []string{"直接调用一次请愿", "单独调用一次", "直接调用一次来申请"} {
+	for _, banned := range []string{"直接调用一次请愿", "单独调用一次", "直接调用一次来申请", "参数不变"} {
 		if strings.Contains(page, banned) {
-			t.Fatalf("tools_search page still teaches unlisted direct call (%q):\n%s", banned, page)
+			t.Fatalf("tools_search needs page still carries misleading instruction (%q):\n%s", banned, page)
 		}
+	}
+	if !strings.Contains(page, "按它的 schema") {
+		t.Fatalf("loaded needs page missing schema-driven call instruction:\n%s", page)
+	}
+
+	// Generic acks rewrite while custom/URL/write_file notes stay intact.
+	grantNote := semanticPetitionGrantedMessage("bash")
+	sshCustom := "工具 ssh 已由主机授权并加入当前工具面，请立即重新发起调用：必须带 action 参数"
+	skillBody := "这是某个 skill 的正文说明，请按步骤执行"
+	mixed := rewriteNeedsLoadGrantAcks(strings.Join([]string{grantNote, sshCustom, skillBody}, "\n"))
+	if strings.Contains(mixed, "（参数不变）") || !strings.Contains(mixed, "按它的 schema") {
+		t.Fatalf("generic grant note was not rewritten: %s", mixed)
+	}
+	if !strings.Contains(mixed, sshCustom) || !strings.Contains(mixed, skillBody) {
+		t.Fatalf("custom ssh note or skill body was clobbered: %s", mixed)
 	}
 
 	unmatched := semanticToolsSearchUnmatchedDecision(cb)

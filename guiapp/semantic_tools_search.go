@@ -3,6 +3,7 @@ package guiapp
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -726,6 +727,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		decision.closing = cb.discoveryUnboundFollowUp(note)
 		loadedNotes = ""
 	} else if loadedNotes != "" {
+		loadedNotes = rewriteNeedsLoadGrantAcks(loadedNotes)
 		if decision.text != "" && !strings.HasSuffix(decision.text, "\n") {
 			decision.text += "\n"
 		}
@@ -944,6 +946,28 @@ func semanticToolsSearchRenderRow(entry semanticToolsSearchEntry, status string,
 		status = "[可请愿]"
 	}
 	return fmt.Sprintf("- %s — %s %s", entry.name, semanticToolsSearchOneLine(entry.summary), status)
+}
+
+var semanticNeedsLoadGrantAckRE = regexp.MustCompile(`工具 ([^\s]+) 已由主机授权并加入当前工具面，请立即重新发起对 ([^\s]+) 的调用（参数不变）。`)
+
+// rewriteNeedsLoadGrantAcks replaces generic direct-petition acks remaining in a
+// needs page's loadedNotes with a schema-driven call instruction. A needs load
+// made no tool call to repeat, so "参数不变" only misleads the model into
+// resending tools_search's arguments or empty {}. Guided skill bodies, custom
+// ssh hints, and the URL/write_file-specific substitutions (already replaced
+// before this runs) do not match the generic pattern and stay intact.
+func rewriteNeedsLoadGrantAcks(text string) string {
+	if !strings.Contains(text, "请立即重新发起对 ") || !strings.Contains(text, "（参数不变）") {
+		return text
+	}
+	return semanticNeedsLoadGrantAckRE.ReplaceAllStringFunc(text, func(m string) string {
+		sub := semanticNeedsLoadGrantAckRE.FindStringSubmatch(m)
+		if len(sub) < 3 || sub[1] == "" {
+			return m
+		}
+		name := sub[1]
+		return "工具 " + name + " 已授权并加入当前工具面（下一请求的函数列表里可见）。下一请求按它的 schema 填写本次任务需要的参数后调用 " + sub[2] + "，不要照搬 tools_search 的参数。"
+	})
 }
 
 // semanticToolsSearchRowStatusForAction keeps a planned row from ordering a
