@@ -291,7 +291,7 @@ func renderAgentInstructionDocs(docs []loadedAgentInstructionFile, taskQuery str
 	}
 	joined := strings.TrimSpace(strings.Join(parts, "\n\n"))
 	if utf8.RuneCountInString(joined) > totalMaxRunes {
-		joined = truncateRunesForSubAgent(joined, totalMaxRunes)
+		joined = truncateAgentDocRunes(joined, totalMaxRunes)
 	}
 	return strings.TrimSpace(joined), sources
 }
@@ -340,7 +340,7 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 		return doc.Text
 	}
 	if maxRunes < 320 {
-		return truncateRunesForSubAgent(doc.Text, maxRunes)
+		return truncateAgentDocRunes(doc.Text, maxRunes)
 	}
 
 	totalLines := len(doc.Lines)
@@ -359,7 +359,7 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 	usedRunes := utf8.RuneCountInString(b.String())
 	avail := maxRunes - usedRunes
 	if avail < 200 {
-		return truncateRunesForSubAgent(doc.Text, maxRunes)
+		return truncateAgentDocRunes(doc.Text, maxRunes)
 	}
 
 	// Head excerpt: ~30% of available budget (clamped to 600..1200 runes).
@@ -379,7 +379,7 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 		}
 	}
 
-	headText := truncateRunesForSubAgent(doc.Text, headBudget)
+	headText := truncateAgentDocRunes(doc.Text, headBudget)
 	headCoveredLines := countCoveredPrefixLines(doc.Lines, headText)
 	b.WriteString(headText)
 
@@ -390,7 +390,7 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 				headCoveredLines+1, totalLines, totalLines, doc.RelPath,
 			))
 		}
-		return strings.TrimSpace(b.String())
+		return truncateAgentDocRunes(strings.TrimSpace(b.String()), maxRunes)
 	}
 
 	// Optional task-relevant section recall (only when taskQuery is provided).
@@ -404,7 +404,8 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 			recallBudget = 1400
 		}
 		if recallBudget >= 350 {
-			recalled := selectTaskRelevantAgentSections(doc, taskQuery, headCoveredLines, 2)
+			tokens := extractAgentQueryTokens(taskQuery)
+			recalled := selectTaskRelevantAgentSectionsWithTokens(doc, tokens, headCoveredLines, 2)
 			if len(recalled) > 0 {
 				b.WriteString("\n\n#### 与当前任务相关的章节（已自动召回）\n")
 				perSection := recallBudget / len(recalled)
@@ -412,19 +413,17 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 					perSection = 260
 				}
 				for _, sec := range recalled {
-					secBody := extractAgentSectionText(doc.Lines, sec.StartLine, sec.EndLine)
-					if secBody == "" {
-						continue
-					}
-					recalledSet[sec.StartLine] = true
+					// Keep each recalled excerpt inside perSection so total recall stays bounded.
 					header := fmt.Sprintf("\n##### %s (L%d-L%d)\n", sec.Title, sec.StartLine, sec.EndLine)
 					bodyBudget := perSection - utf8.RuneCountInString(header)
 					if bodyBudget < 120 {
 						bodyBudget = 120
 					}
-					if utf8.RuneCountInString(secBody) > bodyBudget {
-						secBody = truncateRunesForSubAgent(secBody, bodyBudget)
+					secBody := excerptAgentSectionBody(doc.Lines, sec, bodyBudget, tokens)
+					if secBody == "" {
+						continue
 					}
+					recalledSet[sec.StartLine] = true
 					b.WriteString(header)
 					b.WriteString(secBody)
 				}
@@ -435,11 +434,19 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 	// Build section TOC with exact line ranges within the remaining budget.
 	tocSections := selectTOCSections(doc.Sections)
 	if len(tocSections) == 0 {
-		return strings.TrimSpace(b.String())
+		return truncateAgentDocRunes(strings.TrimSpace(b.String()), maxRunes)
 	}
 
 	b.WriteString("\n\n#### 章节索引（按需用 read_file 读取对应行号）\n")
-	footerReserve := 110
+	makeOverflowNote := func(nextLine, remaining int) string {
+		return fmt.Sprintf(
+			"…（其余 %d 个章节，覆盖 L%d-L%d，请用 ripgrep 搜索 %s 定位后按行号 read_file 读取）",
+			remaining, nextLine, totalLines, doc.RelPath,
+		)
+	}
+	// remaining never grows and nextLine gains at most a few digits as shown grows.
+	footerReserve := utf8.RuneCountInString(makeOverflowNote(totalLines, len(tocSections))) + 4
+	usedRunes = utf8.RuneCountInString(b.String())
 	shown := 0
 	for _, sec := range tocSections {
 		indent := ""
@@ -453,33 +460,38 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 			mark = " [见上方]"
 		}
 		entry := fmt.Sprintf("%s- %s (L%d-L%d)%s\n", indent, sec.Title, sec.StartLine, sec.EndLine, mark)
-		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(entry)+footerReserve > maxRunes {
+		entryRunes := utf8.RuneCountInString(entry)
+		if usedRunes+entryRunes+footerReserve > maxRunes {
 			break
 		}
 		b.WriteString(entry)
+		usedRunes += entryRunes
 		shown++
 	}
 	if shown < len(tocSections) {
-		nextStart := tocSections[shown].StartLine
-		b.WriteString(fmt.Sprintf(
-			"…（其余 %d 个章节，覆盖 L%d-L%d，请用 ripgrep 搜索 %s 定位后按行号 read_file 读取）",
-			len(tocSections)-shown, nextStart, totalLines, doc.RelPath,
-		))
+		b.WriteString(makeOverflowNote(tocSections[shown].StartLine, len(tocSections)-shown))
 	}
-	return strings.TrimSpace(b.String())
+	return truncateAgentDocRunes(strings.TrimSpace(b.String()), maxRunes)
 }
 
 func selectTOCSections(sections []agentMarkdownSection) []agentMarkdownSection {
 	if len(sections) == 0 {
 		return nil
 	}
-	// Prefer top-level (# and ##) sections when there are enough of them so the
-	// directory stays compact on huge handbooks; include ### when top-level is sparse.
-	var top []agentMarkdownSection
+	// Prefer ## sections when there are enough of them: a single file-wide #
+	// title spans the whole file and adds no distinguishing topic. Include #
+	// and ### only when ## sections are sparse.
+	var level2, top []agentMarkdownSection
 	for _, s := range sections {
+		if s.Level == 2 {
+			level2 = append(level2, s)
+		}
 		if s.Level <= 2 {
 			top = append(top, s)
 		}
+	}
+	if len(level2) >= 4 {
+		return level2
 	}
 	if len(top) >= 4 {
 		return top
@@ -525,15 +537,197 @@ func extractAgentSectionText(lines []string, startLine, endLine int) string {
 	return strings.TrimSpace(strings.Join(lines[from:endLine], "\n"))
 }
 
+// truncateAgentDocRunes truncates s to at most maxRunes runes (hard ceiling),
+// preferring a paragraph or line boundary while reserving marker space.
+func truncateAgentDocRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	const marker = "\n…（已截断）"
+	markerRunes := utf8.RuneCountInString(marker)
+	if maxRunes <= markerRunes+8 {
+		return string(runes[:maxRunes])
+	}
+	bodyMax := maxRunes - markerRunes
+	cutoff := string(runes[:bodyMax])
+	if idx := strings.LastIndex(cutoff, "\n\n"); idx > len(cutoff)/2 {
+		cutoff = cutoff[:idx]
+	} else if idx := strings.LastIndex(cutoff, "\n"); idx > len(cutoff)/2 {
+		cutoff = cutoff[:idx]
+	}
+	return cutoff + marker
+}
+
+func isASCIIAgentToken(tok string) bool {
+	for i := 0; i < len(tok); i++ {
+		if tok[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func agentTokenStrong(tok string) bool {
+	return utf8.RuneCountInString(tok) >= 6 || strings.ContainsAny(tok, "._-/")
+}
+
+func agentTokenWeight(tok string, inTitle bool) int {
+	if !isASCIIAgentToken(tok) {
+		if inTitle {
+			return 4
+		}
+		return 1
+	}
+	if inTitle {
+		if agentTokenStrong(tok) {
+			return 8
+		}
+		return 6
+	}
+	if agentTokenStrong(tok) {
+		return 4
+	}
+	return 2
+}
+
+// excerptAgentSectionBody returns the section body, or a line-bounded window
+// centered on the lines that best match tokens when the section is too large
+// to inline. Omission markers plus window line numbers let the model read more.
+func excerptAgentSectionBody(lines []string, sec agentMarkdownSection, maxRunes int, tokens []string) string {
+	if maxRunes <= 0 || len(lines) == 0 || sec.StartLine < 1 || sec.StartLine > len(lines) {
+		return ""
+	}
+	endLine := sec.EndLine
+	if endLine > len(lines) {
+		endLine = len(lines)
+	}
+	if endLine < sec.StartLine {
+		endLine = sec.StartLine
+	}
+	fromIdx := sec.StartLine - 1
+	if endLine > sec.StartLine {
+		fromIdx = sec.StartLine
+	}
+	if fromIdx >= endLine {
+		return ""
+	}
+	bodyStartLine := fromIdx + 1
+	body := append([]string(nil), lines[fromIdx:endLine]...)
+	for len(body) > 0 && strings.TrimSpace(body[0]) == "" {
+		body = body[1:]
+		bodyStartLine++
+	}
+	for len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "" {
+		body = body[:len(body)-1]
+	}
+	if len(body) == 0 {
+		return ""
+	}
+	full := strings.Join(body, "\n")
+	if utf8.RuneCountInString(full) <= maxRunes {
+		return strings.TrimSpace(full)
+	}
+
+	titleLower := strings.ToLower(sec.Title)
+	bestIdx, bestScore := 0, 0
+	for i, line := range body {
+		lower := strings.ToLower(line)
+		s := 0
+		for _, tok := range tokens {
+			if strings.Contains(lower, tok) {
+				// Down-weight words already in the section heading so the window
+				// centers on task-specific terms rather than repeated title words.
+				if strings.Contains(titleLower, tok) {
+					s++
+					continue
+				}
+				s += agentTokenWeight(tok, false)
+			}
+		}
+		if s > bestScore {
+			bestScore = s
+			bestIdx = i
+		}
+	}
+
+	// Reserve space for leading/trailing ellipsis and the window line-range tag.
+	const reserve = 44
+	innerBudget := maxRunes - reserve
+	if innerBudget < 80 {
+		innerBudget = maxRunes / 2
+	}
+	lo, hi := bestIdx, bestIdx+1
+	used := utf8.RuneCountInString(body[bestIdx])
+	if used > innerBudget {
+		return truncateAgentDocRunes(body[bestIdx], maxRunes)
+	}
+	preferLeft := bestIdx > 0
+	for {
+		grew := false
+		if preferLeft && lo > 0 {
+			cost := utf8.RuneCountInString(body[lo-1]) + 1
+			if used+cost <= innerBudget {
+				lo--
+				used += cost
+				grew = true
+			}
+		} else if hi < len(body) {
+			cost := utf8.RuneCountInString(body[hi]) + 1
+			if used+cost <= innerBudget {
+				hi++
+				used += cost
+				grew = true
+			}
+		}
+		// Try the opposite direction too when the preferred side was full.
+		if !grew {
+			if preferLeft && hi < len(body) {
+				cost := utf8.RuneCountInString(body[hi]) + 1
+				if used+cost <= innerBudget {
+					hi++
+					used += cost
+					grew = true
+				}
+			} else if !preferLeft && lo > 0 {
+				cost := utf8.RuneCountInString(body[lo-1]) + 1
+				if used+cost <= innerBudget {
+					lo--
+					used += cost
+					grew = true
+				}
+			}
+		}
+		if !grew {
+			break
+		}
+		preferLeft = !preferLeft
+	}
+
+	var out strings.Builder
+	out.WriteString(fmt.Sprintf("[片段 L%d-L%d]\n", bodyStartLine+lo, bodyStartLine+hi-1))
+	if lo > 0 {
+		out.WriteString("…\n")
+	}
+	out.WriteString(strings.Join(body[lo:hi], "\n"))
+	if hi < len(body) {
+		out.WriteString("\n…")
+	}
+	return truncateAgentDocRunes(strings.TrimSpace(out.String()), maxRunes)
+}
+
 // selectTaskRelevantAgentSections scores non-head sections against taskQuery
 // using structural token overlap (identifiers, file names, CJK bigrams).
 // Purely deterministic, language-agnostic, no word lists.
 func selectTaskRelevantAgentSections(doc loadedAgentInstructionFile, taskQuery string, headCoveredLines int, maxCount int) []agentMarkdownSection {
-	if maxCount <= 0 || len(doc.Sections) == 0 {
-		return nil
-	}
-	tokens := extractAgentQueryTokens(taskQuery)
-	if len(tokens) == 0 {
+	return selectTaskRelevantAgentSectionsWithTokens(doc, extractAgentQueryTokens(taskQuery), headCoveredLines, maxCount)
+}
+
+func selectTaskRelevantAgentSectionsWithTokens(doc loadedAgentInstructionFile, tokens []string, headCoveredLines int, maxCount int) []agentMarkdownSection {
+	if maxCount <= 0 || len(doc.Sections) == 0 || len(tokens) == 0 {
 		return nil
 	}
 
@@ -544,47 +738,61 @@ func selectTaskRelevantAgentSections(doc loadedAgentInstructionFile, taskQuery s
 	}
 	var hits []scored
 	for i, sec := range candidates {
-		// Skip sections already fully included in the head excerpt.
-		if sec.EndLine <= headCoveredLines {
+		// Skip any section whose heading already sits inside the head excerpt.
+		if sec.StartLine <= headCoveredLines {
 			continue
 		}
-		// Avoid scoring a container heading (e.g. a file-wide `# Root` on line 1)
-		// against all of its child sections' text; only inspect its own lines
-		// before the next sibling/child heading.
+		// Avoid scoring a container heading against all of its child sections'
+		// text; only inspect its own lines before the next child heading.
 		bodyEnd := sec.EndLine
-		hasChild := false
 		if i+1 < len(candidates) && candidates[i+1].StartLine > sec.StartLine && candidates[i+1].StartLine <= sec.EndLine {
 			bodyEnd = candidates[i+1].StartLine - 1
-			hasChild = true
-		}
-		if sec.StartLine <= headCoveredLines && hasChild {
-			continue
 		}
 		titleLower := strings.ToLower(sec.Title)
 		bodyLower := strings.ToLower(extractAgentSectionText(doc.Lines, sec.StartLine, bodyEnd))
 		score := 0
-		matchedDistinct := 0
+		asciiTitleHits := 0
+		cjkTitleHits := 0
+		cjkHits := 0
+		strongBodyHits := 0
 		for _, tok := range tokens {
 			inTitle := strings.Contains(titleLower, tok)
 			inBody := !inTitle && strings.Contains(bodyLower, tok)
+			if !inTitle && !inBody {
+				continue
+			}
+			score += agentTokenWeight(tok, inTitle)
 			if inTitle {
-				weight := 4
-				if len(tok) >= 6 || strings.ContainsAny(tok, "._-/") {
-					weight = 6
+				if isASCIIAgentToken(tok) {
+					asciiTitleHits++
+				} else {
+					cjkTitleHits++
 				}
-				score += weight
-				matchedDistinct++
-			} else if inBody {
-				weight := 1
-				if len(tok) >= 8 || strings.ContainsAny(tok, "._-/") {
-					weight = 3
+			} else {
+				if !isASCIIAgentToken(tok) {
+					cjkHits++
+				} else if agentTokenStrong(tok) {
+					strongBodyHits++
 				}
-				score += weight
-				matchedDistinct++
 			}
 		}
-		// Require a meaningful match so unrelated tasks do not pull random sections.
-		if score >= 4 && (matchedDistinct >= 2 || score >= 6) {
+		// Title matches are topical evidence. Body-only matches must carry
+		// either multiple strong identifiers or several distinct CJK bigrams
+		// so incidental keyword mentions in a long section do not get inlined.
+		relevant := false
+		switch {
+		case asciiTitleHits >= 1:
+			relevant = score >= 6
+		case cjkTitleHits >= 2:
+			relevant = true
+		case cjkTitleHits >= 1 && cjkHits >= 2:
+			relevant = true
+		case strongBodyHits >= 2 || (strongBodyHits >= 1 && score >= 8):
+			relevant = true
+		case cjkHits >= 4:
+			relevant = true
+		}
+		if relevant {
 			hits = append(hits, scored{sec: sec, score: score})
 		}
 	}
@@ -608,24 +816,37 @@ func selectTaskRelevantAgentSections(doc loadedAgentInstructionFile, taskQuery s
 }
 
 // extractAgentQueryTokens extracts structural search tokens from a task query:
-// ASCII identifiers/filenames (>=3 runes) and CJK bigrams, capped for speed.
+// ASCII identifiers/filenames (>=3 runes) and CJK bigrams. ASCII and CJK quotas
+// are separate so a long Chinese description cannot crowd file names out.
 func extractAgentQueryTokens(query string) []string {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil
 	}
-	seen := make(map[string]struct{}, 32)
-	var out []string
-	add := func(tok string) {
+	const maxASCIITokens = 40
+	const maxCJKTokens = 24
+	seen := make(map[string]struct{}, 48)
+	var asciiOut, cjkOut []string
+	addASCII := func(tok string) {
 		tok = strings.ToLower(strings.TrimSpace(tok))
-		if tok == "" || len(out) >= 48 {
+		if tok == "" || len(asciiOut) >= maxASCIITokens {
 			return
 		}
 		if _, ok := seen[tok]; ok {
 			return
 		}
 		seen[tok] = struct{}{}
-		out = append(out, tok)
+		asciiOut = append(asciiOut, tok)
+	}
+	addCJK := func(tok string) {
+		if tok == "" || len(cjkOut) >= maxCJKTokens {
+			return
+		}
+		if _, ok := seen[tok]; ok {
+			return
+		}
+		seen[tok] = struct{}{}
+		cjkOut = append(cjkOut, tok)
 	}
 
 	var asciiBuf []rune
@@ -637,17 +858,17 @@ func extractAgentQueryTokens(query string) []string {
 		word := strings.Trim(string(asciiBuf), "._-/")
 		asciiBuf = asciiBuf[:0]
 		if len([]rune(word)) >= 3 {
-			add(word)
+			addASCII(word)
 			// Also split path/identifier parts (e.g. "guiapp/skydive_asr.go" -> "skydive", "asr")
 			// and CamelCase segments (e.g. "SkydiveArm" -> "skydive", "arm").
 			for _, part := range strings.FieldsFunc(word, func(r rune) bool {
 				return r == '/' || r == '\\' || r == '_' || r == '-' || r == '.'
 			}) {
 				if len([]rune(part)) >= 3 {
-					add(part)
+					addASCII(part)
 					for _, seg := range splitCamelCaseParts(part) {
 						if len([]rune(seg)) >= 3 {
-							add(seg)
+							addASCII(seg)
 						}
 					}
 				}
@@ -655,13 +876,10 @@ func extractAgentQueryTokens(query string) []string {
 		}
 	}
 	flushCJK := func() {
-		if len(cjkBuf) < 2 {
-			cjkBuf = cjkBuf[:0]
-			return
-		}
-		// Emit non-overlapping/sliding 2-rune CJK bigrams (capped).
-		for i := 0; i+1 < len(cjkBuf) && len(out) < 48; i++ {
-			add(string(cjkBuf[i : i+2]))
+		if len(cjkBuf) >= 2 {
+			for i := 0; i+1 < len(cjkBuf) && len(cjkOut) < maxCJKTokens; i++ {
+				addCJK(string(cjkBuf[i : i+2]))
+			}
 		}
 		cjkBuf = cjkBuf[:0]
 	}
@@ -681,7 +899,7 @@ func extractAgentQueryTokens(query string) []string {
 	}
 	flushASCII()
 	flushCJK()
-	return out
+	return append(asciiOut, cjkOut...)
 }
 
 func splitCamelCaseParts(s string) []string {

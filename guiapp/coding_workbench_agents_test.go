@@ -174,3 +174,136 @@ func TestLoadCodingWorkbenchProjectInstructionsPlainTextWithoutHeadings(t *testi
 		t.Fatalf("rendered runes = %d, exceeds budget %d", got, codingWorkbenchProjectInstructionsMaxRunes)
 	}
 }
+
+func TestProjectInstructionsChannelDiskAuthoritativeAndGoalContinuation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "AGENTS.md")
+	if err := os.WriteFile(path, []byte("# Rules\n\nAlways keep the disk rule marker.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// No ProjectInstructions entry in prevOutputs: still rendered from projectPath.
+	if body := codingProjectInstructionsChannelBody(dir, "rules", nil); !strings.Contains(body, "Always keep the disk rule marker.") {
+		t.Fatalf("expected disk instructions even without prevOutputs entry, got %q", body)
+	}
+
+	// Goal continuation tasks carry project rules without re-attaching prior deliverables.
+	cb := &codingSubAgentCallbacks{
+		task:     &TaskItem{Index: 1, Title: "[系统续接] 实现下一步", Description: "[系统续接] 实现下一步"},
+		subagent: &CodingSubAgent{projectPath: dir},
+		prevOutputs: []string{
+			"Session continuity: this is turn 2.",
+			codingPreviousTurnResultPrefix + "OLD_DELIVERABLE_SHOULD_STAY_DROPPED",
+		},
+	}
+	msg := cb.buildTaskUserMessage()
+	if !strings.Contains(msg, "Always keep the disk rule marker.") {
+		t.Fatalf("goal continuation user message missing project instructions:\n%s", msg)
+	}
+	if strings.Contains(msg, "OLD_DELIVERABLE_SHOULD_STAY_DROPPED") {
+		t.Fatalf("goal continuation user message must not re-attach prior deliverable:\n%s", msg)
+	}
+
+	// Removing the file must not resurrect a stale prevOutputs copy.
+	stalePrev := []string{formatProjectInstructionsForContext("STALE_RULE_NOT_ON_DISK", []string{"AGENTS.md"})}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if body := codingProjectInstructionsChannelBody(dir, "rules", stalePrev); body != "" {
+		t.Fatalf("deleted on-disk AGENTS.md must not fall back to stale prevOutputs, got %q", body)
+	}
+}
+
+func TestExtractAgentQueryTokensFileNamesSurviveLongChineseText(t *testing.T) {
+	query := strings.Repeat("修复一个软件模块里面的下载与配置问题，顺便检查状态是否正常。", 12) + " guiapp/quartzrender_pipeline.go"
+	tokens := extractAgentQueryTokens(query)
+	found := false
+	for _, tok := range tokens {
+		if tok == "quartzrender" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected filename token quartzrender to survive CJK token cap, tokens=%v", tokens)
+	}
+}
+
+func TestSelectTaskRelevantAgentSectionsRejectsSingleGenericCJKBigram(t *testing.T) {
+	doc := loadedAgentInstructionFile{
+		Text:       "## 配置管理总则\n\n一些通用的配置约定。\n\n## 网络下载策略\n\n下载超时与重试约定。\n",
+		HasHeading: true,
+	}
+	doc.Lines = strings.Split(doc.Text, "\n")
+	doc.RuneCount = utf8.RuneCountInString(doc.Text)
+	doc.Sections = parseAgentMarkdownSections(doc.Lines)
+
+	// A single generic CJK bigram ("配置") matching one title must not trigger recall.
+	got := selectTaskRelevantAgentSections(doc, "帮我看看配置", 0, 2)
+	if len(got) != 0 {
+		t.Fatalf("single generic CJK bigram must not recall a section, got %+v", got)
+	}
+
+	// Distinct matching bigrams across title and body still recall the right section.
+	got = selectTaskRelevantAgentSections(doc, "下载超时与重试约定", 0, 2)
+	if len(got) == 0 || got[0].Title != "网络下载策略" {
+		t.Fatalf("expected 网络下载策略 recall for 下载+超时/重试, got %+v", got)
+	}
+}
+
+func TestExcerptAgentSectionBodyCentersOnDeepMatch(t *testing.T) {
+	lines := []string{"## Deep Section"}
+	for i := 1; i <= 90; i++ {
+		lines = append(lines, fmt.Sprintf("Filler paragraph %02d with unrelated background prose about release checklists and reviews.", i))
+	}
+	lines = append(lines, "CRITICAL_RULE_DEEP_ANCHOR: always validate quartz signature before publish.")
+	lines = append(lines, "Trailing detail that follows the anchor line.")
+
+	sec := agentMarkdownSection{Level: 2, Title: "Deep Section", StartLine: 1, EndLine: len(lines)}
+	tokens := extractAgentQueryTokens("quartz signature publish")
+	body := excerptAgentSectionBody(lines, sec, 260, tokens)
+	if !strings.Contains(body, "CRITICAL_RULE_DEEP_ANCHOR") {
+		t.Fatalf("expected excerpt to include deep match line, got:\n%s", body)
+	}
+	if !strings.Contains(body, "Trailing detail") {
+		t.Fatalf("expected excerpt to include surrounding context after the match, got:\n%s", body)
+	}
+	if got := utf8.RuneCountInString(body); got > 260 {
+		t.Fatalf("excerpt runes = %d, exceeds 260 budget", got)
+	}
+	if !strings.Contains(body, "[片段 L") {
+		t.Fatalf("expected window line-range tag in excerpt, got:\n%s", body)
+	}
+}
+
+func TestAgentDocProgressiveStrictRuneBudget(t *testing.T) {
+	// Adversarial boundary newlines must never push truncation past maxRunes.
+	for maxRunes := 1; maxRunes <= 200; maxRunes++ {
+		s := strings.Repeat("abcde\n", 100)
+		if got := truncateAgentDocRunes(s, maxRunes); utf8.RuneCountInString(got) > maxRunes {
+			t.Fatalf("truncateAgentDocRunes(%d) exceeded cap", maxRunes)
+		}
+	}
+
+	// Multi-doc tight budget must stay under the total ceiling for any task query.
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("# Top Rule\nTop invariant stays visible.\n\n")
+	for i := 1; i <= 60; i++ {
+		b.WriteString(fmt.Sprintf("## Section %02d\n%s\n\n", i, strings.Repeat("content body text with words. ", 80)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CODEX.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int{400, 800, 2000, 4500} {
+		got, _ := renderAgentInstructionDocs(loadAgentInstructionDocsFromDisk(dir), "Section content", budget)
+		if runes := utf8.RuneCountInString(got); runes > budget {
+			t.Fatalf("renderAgentInstructionDocs budget %d exceeded: got %d runes", budget, runes)
+		}
+	}
+}

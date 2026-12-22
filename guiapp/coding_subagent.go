@@ -13164,6 +13164,16 @@ func codingDropProjectInstructionsEntries(prevOutputs []string) []string {
 }
 
 func codingProjectInstructionsChannelBody(projectPath, taskQuery string, prevOutputs []string) string {
+	// With a known project path, disk is authoritative: render the task-aware
+	// progressive view even when prevOutputs lacks the entry, and do not fall
+	// back to a stale prevOutputs copy when the files were removed on disk.
+	if strings.TrimSpace(projectPath) != "" {
+		content, sources := renderCodingWorkbenchProjectInstructionsForTask(projectPath, taskQuery)
+		if formatted := formatProjectInstructionsForContext(content, sources); formatted != "" {
+			return formatted
+		}
+		return ""
+	}
 	var fallback string
 	for _, item := range prevOutputs {
 		if codingPrevOutputIsProjectInstructions(item) {
@@ -13174,18 +13184,8 @@ func codingProjectInstructionsChannelBody(projectPath, taskQuery string, prevOut
 	if fallback == "" {
 		return ""
 	}
-	// When projectPath has instructions on disk, render the task-aware
-	// progressive view (inlines relevant sections + line-numbered TOC for long
-	// files; verbatim for short files). Otherwise keep the prevOutputs payload.
-	if strings.TrimSpace(projectPath) != "" {
-		if content, sources := renderCodingWorkbenchProjectInstructionsForTask(projectPath, taskQuery); content != "" {
-			if formatted := formatProjectInstructionsForContext(content, sources); formatted != "" {
-				return formatted
-			}
-		}
-	}
 	if utf8.RuneCountInString(fallback) > codingWorkbenchTaskProjectInstructionsMaxRunes {
-		return truncateRunesForSubAgent(fallback, codingWorkbenchTaskProjectInstructionsMaxRunes)
+		return truncateAgentDocRunes(fallback, codingWorkbenchTaskProjectInstructionsMaxRunes)
 	}
 	return fallback
 }
@@ -13209,11 +13209,12 @@ func codingTaskProjectInstructionQuery(task *TaskItem, reqCtx string) string {
 		if s := strings.TrimSpace(task.Title); s != "" {
 			parts = append(parts, s)
 		}
-		if s := strings.TrimSpace(task.Description); s != "" {
-			parts = append(parts, s)
-		}
+		// File paths are the strongest structural signal for section recall.
 		if len(task.Files) > 0 {
 			parts = append(parts, strings.Join(task.Files, " "))
+		}
+		if s := strings.TrimSpace(task.Description); s != "" {
+			parts = append(parts, s)
 		}
 	}
 	if s := strings.TrimSpace(reqCtx); s != "" {
@@ -13251,10 +13252,11 @@ const (
 // The previous-turn result and the current understanding are the contract for
 // a later step. Completed-step results are the measurements those steps just
 // produced. Continuity lines, file lists, project instructions, the session
-// plan, and the active execution plan are filler. The session plan is
-// rendered from this same slice, so a later step loses it only when a
-// measurement needs the slot. The active plan is also removed before every
-// executor call.
+// plan, and the active execution plan are filler. Project instructions are
+// re-rendered from disk through appendCodingProjectInstructions, so trimming
+// their prevOutputs copy loses nothing. The session plan is rendered from
+// this same slice, so a later step loses it only when a measurement needs
+// the slot. The active plan is also removed before every executor call.
 func codingPrevOutputTrimClass(item string) int {
 	switch {
 	case strings.HasPrefix(item, codingPreviousTurnResultPrefix),
@@ -19214,7 +19216,17 @@ func (c *codingSubAgentCallbacks) ShouldStop() bool {
 func (c *codingSubAgentCallbacks) buildTaskUserMessage() string {
 	var b strings.Builder
 	if msg := goalContinuationTaskUserMessage(c.task, c.reqCtx); msg != "" {
-		return msg
+		projectPath := ""
+		if c.subagent != nil {
+			projectPath = c.subagent.projectPath
+		}
+		if projectPath == "" {
+			return msg
+		}
+		var out strings.Builder
+		out.WriteString(msg)
+		appendCodingProjectInstructions(&out, projectPath, codingTaskProjectInstructionQuery(c.task, c.reqCtx), c.prevOutputs)
+		return out.String()
 	}
 	if codingTaskLooksInquiry(c.task) {
 		b.WriteString(fmt.Sprintf("请回答下面的仓库/代码问题。先做必要的只读检索，再给出简洁、可核查的结论；不要修改文件、不要写测试、不要创建实现任务。\\n\\n## 问题\\n%s\\n\\n", compactSubAgentTaskDescription(c.task.Description)))
@@ -20755,8 +20767,8 @@ func codingTaskDiagramText(task *TaskItem) string {
 	return strings.Join([]string{task.Title, task.Description, strings.Join(task.AcceptanceCriteria, "\n")}, "\n")
 }
 
-// codingBulletItemText clips one continuity bullet. File lists and project
-// instructions keep the recovery marker: it means the rest is on disk.
+// codingBulletItemText clips one continuity bullet. File lists keep the
+// recovery marker: it means the rest is on disk.
 // The previous user request and the previous-turn result are not files.
 // A marker on either bullet tells the model to recover the cut text.
 // The previous ask keeps its head. The previous delivery keeps its ending,
