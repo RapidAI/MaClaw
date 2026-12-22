@@ -4,8 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -228,6 +232,36 @@ func TestExtractAgentQueryTokensFileNamesSurviveLongChineseText(t *testing.T) {
 	}
 }
 
+func buildHugeTokenQuery() string {
+	var hb strings.Builder
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&hb, "identtok%02d ", i)
+	}
+	hb.WriteString("测试配置下载超时缓存策略并发锁回收机制状态同步增量索引文件描述安全审计权限控制任务队列路由分配")
+	tail := strings.Repeat(" tailuniquetoken1234567890 abcdefghijklmnopqrstuvwxyz", 40000)
+	return hb.String() + tail
+}
+
+func TestExtractAgentQueryTokensHugeQueryStopsAtQuotas(t *testing.T) {
+	q := buildHugeTokenQuery()
+	allocs := testing.AllocsPerRun(5, func() {
+		_ = extractAgentQueryTokens(q)
+	})
+	// Without early-stop, the 80k-word tail causes >100k split/slice allocations.
+	if allocs > 250 {
+		t.Fatalf("extractAgentQueryTokens kept scanning past full quotas: %.0f allocs/run", allocs)
+	}
+}
+
+func BenchmarkExtractAgentQueryTokensHugeQuery(b *testing.B) {
+	q := buildHugeTokenQuery()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = extractAgentQueryTokens(q)
+	}
+}
+
 func TestSelectTaskRelevantAgentSectionsRejectsSingleGenericCJKBigram(t *testing.T) {
 	doc := loadedAgentInstructionFile{
 		Text:       "## 配置管理总则\n\n一些通用的配置约定。\n\n## 网络下载策略\n\n下载超时与重试约定。\n",
@@ -397,6 +431,174 @@ func TestSelectTaskRelevantAgentSectionsNoParentChildOverlap(t *testing.T) {
 				t.Fatalf("recalled overlapping sections: %+v and %+v", a, b)
 			}
 		}
+	}
+}
+
+func TestAgentDocProgressiveConcreteReadFileExampleAndLRUCache(t *testing.T) {
+	// Progressive output carries a concrete numeric read_file example (no "..." args).
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("# Doc\n\nhead rule\n")
+	for i := 1; i <= 60; i++ {
+		b.WriteString(fmt.Sprintf("## Section %d\n\n%s\n\n", i, strings.Repeat("body line with details ", 40)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content, _ := loadCodingWorkbenchProjectInstructions(dir)
+	if strings.Contains(content, "start_line=...") || strings.Contains(content, "end_line=...") {
+		t.Fatalf("guidance must not contain literal ... argument placeholders:\n%s", content[:600])
+	}
+	if !strings.Contains(content, `read_file(path="AGENTS.md", start_line=`) {
+		t.Fatalf("expected concrete read_file example in output:\n%s", content)
+	}
+
+	// Straddling long section: example must start strictly past head and keep start <= end.
+	straddleLines := []string{"## Sec A"}
+	for i := 0; i < 400; i++ {
+		straddleLines = append(straddleLines, strings.Repeat("filler text line ", 5))
+	}
+	straddleLines = append(straddleLines, "## Sec B", "body")
+	straddleText := strings.Join(straddleLines, "\n")
+	sdoc := loadedAgentInstructionFile{
+		RelPath: "AGENTS.md", Text: straddleText, Lines: straddleLines,
+		ByteSize: len(straddleText), RuneCount: utf8.RuneCountInString(straddleText),
+	}
+	sdoc.Sections = parseAgentMarkdownSections(straddleLines)
+	sdoc.HasHeading = true
+	sout := renderSingleAgentDocProgressive(sdoc, "", 1400)
+	m := regexp.MustCompile(`read_file\(path="AGENTS\.md", start_line=(\d+), end_line=(\d+)\)`).FindStringSubmatch(sout)
+	if len(m) != 3 {
+		t.Fatalf("expected concrete read_file example in straddling output:\n%s", sout)
+	}
+	s0, _ := strconv.Atoi(m[1])
+	e0, _ := strconv.Atoi(m[2])
+	if s0 < 1 || e0 < s0 || e0-s0 > 199 {
+		t.Fatalf("invalid example range %d..%d", s0, e0)
+	}
+	if !strings.Contains(sout, "- Sec A (L1-L") {
+		t.Fatalf("expected Sec A in TOC: %s", sout)
+	}
+
+	// Cache: overwriting an existing key at capacity must not evict another entry,
+	// and a cache hit refreshes cachedAt (LRU touch).
+	agentsInstructionsCacheMu.Lock()
+	saved := make(map[string]agentsInstructionsCacheEntry, len(agentsInstructionsCache))
+	for k, v := range agentsInstructionsCache {
+		saved[k] = v
+	}
+	agentsInstructionsCache = map[string]agentsInstructionsCacheEntry{}
+	agentsInstructionsCacheMu.Unlock()
+	defer func() {
+		agentsInstructionsCacheMu.Lock()
+		agentsInstructionsCache = saved
+		agentsInstructionsCacheMu.Unlock()
+	}()
+
+	base := time.Now()
+	for i := 0; i < agentsInstructionsCacheMaxEntries; i++ {
+		key := fmt.Sprintf("proj-%d", i)
+		agentsInstructionsCacheMu.Lock()
+		storeAgentsInstructionsCacheLocked(key, agentsInstructionsCacheEntry{sig: "old", cachedAt: base.Add(time.Duration(i) * time.Second)})
+		agentsInstructionsCacheMu.Unlock()
+	}
+	agentsInstructionsCacheMu.Lock()
+	storeAgentsInstructionsCacheLocked("proj-1", agentsInstructionsCacheEntry{sig: "new", cachedAt: base})
+	_, oldestStillThere := agentsInstructionsCache["proj-0"]
+	gotLen := len(agentsInstructionsCache)
+	agentsInstructionsCacheMu.Unlock()
+	if !oldestStillThere || gotLen != agentsInstructionsCacheMaxEntries {
+		t.Fatalf("overwriting existing key evicted another entry: hasProj0=%v len=%d", oldestStillThere, gotLen)
+	}
+
+	// LRU touch on loadCachedAgentInstructionDocs hit: give proj dir the oldest timestamp in cache.
+	sig := agentsInstructionsSig(dir)
+	oldStamp := base.Add(-time.Hour)
+	agentsInstructionsCacheMu.Lock()
+	agentsInstructionsCache[dir] = agentsInstructionsCacheEntry{sig: sig, cachedAt: oldStamp}
+	agentsInstructionsCacheMu.Unlock()
+	_ = loadCachedAgentInstructionDocs(dir)
+	agentsInstructionsCacheMu.Lock()
+	touched := agentsInstructionsCache[dir].cachedAt
+	agentsInstructionsCacheMu.Unlock()
+	if !touched.After(oldStamp) {
+		t.Fatalf("cache hit did not refresh cachedAt (got %v, old %v)", touched, oldStamp)
+	}
+}
+
+func TestAgentDocProgressiveCapsLongTOCTitles(t *testing.T) {
+	longTitle := strings.Repeat("超长标题词", 80) // 400 runes
+	var b strings.Builder
+	b.WriteString("# Doc\n\n")
+	for i := 0; i < 60; i++ {
+		b.WriteString(fmt.Sprintf("## 填充章节 %d\n\n%s\n\n", i, strings.Repeat("普通规则正文填充内容，保持文档足够长以走渐进式路径。", 40)))
+	}
+	b.WriteString("## " + longTitle + "\n\nbody of long title section\n\n")
+	b.WriteString("## Trailing Section After Giant\n\nbody\n")
+	text := b.String()
+	doc := loadedAgentInstructionFile{
+		RelPath:   "AGENTS.md",
+		Text:      strings.TrimSpace(text),
+		Lines:     strings.Split(strings.TrimSpace(text), "\n"),
+		ByteSize:  len(text),
+		RuneCount: utf8.RuneCountInString(strings.TrimSpace(text)),
+	}
+	doc.Sections = parseAgentMarkdownSections(doc.Lines)
+	doc.HasHeading = len(doc.Sections) > 0
+
+	out := renderSingleAgentDocProgressive(doc, "", codingWorkbenchProjectInstructionsMaxRunes)
+	if runes := utf8.RuneCountInString(out); runes > codingWorkbenchProjectInstructionsMaxRunes {
+		t.Fatalf("progressive output %d runes exceeds budget", runes)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "- ") && utf8.RuneCountInString(line) > 160 {
+			t.Fatalf("TOC entry not capped at 120-rune title (%d runes): %s...", utf8.RuneCountInString(line), line[:40])
+		}
+	}
+}
+
+func TestReadFirstExistingAgentDocBOMEncodingAndExactLineCount(t *testing.T) {
+	// UTF-8 BOM + trailing newline: line count and heading match read_file (2 lines).
+	dir1 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir1, "AGENTS.md"), append([]byte{0xEF, 0xBB, 0xBF}, []byte("# Root Title\nbody line\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, ok := readFirstExistingAgentDoc(dir1, []string{"AGENTS.md"})
+	if !ok {
+		t.Fatal("expected UTF-8 BOM AGENTS.md to load")
+	}
+	if len(doc.Lines) != 2 || len(doc.Sections) != 1 || doc.Sections[0].Title != "Root Title" || doc.Sections[0].EndLine != 2 {
+		t.Fatalf("unexpected doc lines/sections: lines=%d sections=%+v", len(doc.Lines), doc.Sections)
+	}
+
+	// UTF-16LE BOM (Windows Notepad Unicode) must decode instead of failing binary check.
+	dir2 := t.TempDir()
+	utf16LE := func(s string) []byte {
+		u := utf16.Encode([]rune(s))
+		out := []byte{0xFF, 0xFE}
+		for _, c := range u {
+			out = append(out, byte(c), byte(c>>8))
+		}
+		return out
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "AGENTS.md"), utf16LE("# UTF16 规则\r\nUse utf16 rule marker.\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc2, ok := readFirstExistingAgentDoc(dir2, []string{"AGENTS.md"})
+	if !ok {
+		t.Fatal("expected UTF-16LE AGENTS.md to decode and load")
+	}
+	if !strings.Contains(doc2.Text, "Use utf16 rule marker.") || len(doc2.Lines) != 2 {
+		t.Fatalf("unexpected UTF-16 decoded content: lines=%d text=%q", len(doc2.Lines), doc2.Text)
+	}
+
+	// Real binary content without text BOM is still skipped.
+	dir3 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir3, "AGENTS.md"), []byte{0x00, 0x01, 0x02, 'h', 'i', 0x00}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readFirstExistingAgentDoc(dir3, []string{"AGENTS.md"}); ok {
+		t.Fatal("binary file without BOM must be skipped")
 	}
 }
 

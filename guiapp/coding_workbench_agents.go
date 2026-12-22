@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -119,8 +120,8 @@ func readFirstExistingAgentDoc(projectPath string, names []string) (loadedAgentI
 		if err != nil || len(data) == 0 || len(data) > codingWorkbenchMaxAgentFileBytes {
 			continue
 		}
-		raw := string(data)
-		if looksBinaryText(raw) {
+		raw, ok := decodeAgentDocBytes(data)
+		if !ok {
 			continue
 		}
 		normalized := strings.ReplaceAll(raw, "\r\n", "\n")
@@ -129,7 +130,12 @@ func readFirstExistingAgentDoc(projectPath string, names []string) (loadedAgentI
 		if trimmed == "" {
 			continue
 		}
+		// Match read_file's SplitTextLines trailing-newline convention so
+		// totalLines and section EndLine never exceed read_file's last line.
 		lines := strings.Split(normalized, "\n")
+		if len(lines) > 1 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
 		sections := parseAgentMarkdownSections(lines)
 		return loadedAgentInstructionFile{
 			RelPath:    filepath.ToSlash(name),
@@ -142,6 +148,39 @@ func readFirstExistingAgentDoc(projectPath string, names []string) (loadedAgentI
 		}, true
 	}
 	return loadedAgentInstructionFile{}, false
+}
+
+// decodeAgentDocBytes strips a UTF-8 BOM or decodes UTF-16LE/BE BOM text files
+// (Windows Notepad "Unicode" saves UTF-16LE, whose NUL bytes would otherwise
+// fail the binary-file check) and rejects real binary content.
+func decodeAgentDocBytes(data []byte) (string, bool) {
+	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+		data = data[3:]
+	} else if len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)) {
+		littleEndian := data[0] == 0xFF
+		body := data[2:]
+		if len(body)%2 != 0 {
+			return "", false
+		}
+		u16 := make([]uint16, len(body)/2)
+		for i := range u16 {
+			if littleEndian {
+				u16[i] = uint16(body[2*i]) | uint16(body[2*i+1])<<8
+			} else {
+				u16[i] = uint16(body[2*i])<<8 | uint16(body[2*i+1])
+			}
+		}
+		decoded := string(utf16.Decode(u16))
+		if looksBinaryText(decoded) {
+			return "", false
+		}
+		return decoded, true
+	}
+	raw := string(data)
+	if looksBinaryText(raw) {
+		return "", false
+	}
+	return raw, true
 }
 
 // parseAgentMarkdownSections extracts ATX Markdown headings (levels 1..3) with
@@ -383,7 +422,7 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf(
-		"[长指令文件已按需索引：%s 共 %d 行 / %d KB。以下提供头部正文与章节行号索引；涉及相关模块或未展开规则前，请用 read_file(path=%q, start_line=..., end_line=...) 或 ripgrep 查阅完整内容。]\n\n",
+		"[长指令文件已按需索引：%s 共 %d 行 / %d KB。以下提供头部正文与章节行号索引；涉及相关模块或未展开规则前，请按下方 read_file 行区间示例或 ripgrep 查阅 %s 完整内容。]\n\n",
 		doc.RelPath, totalLines, sizeKB, doc.RelPath,
 	))
 
@@ -469,7 +508,26 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 		return truncateAgentDocRunes(strings.TrimSpace(b.String()), maxRunes)
 	}
 
-	b.WriteString("\n\n#### 章节索引（按需用 read_file 读取对应行号）\n")
+	// Give one concrete, copy-safe read_file call example for an unexpanded
+	// range so models never copy literal "..." placeholders into arguments.
+	exSec := tocSections[0]
+	for _, sec := range tocSections {
+		if sec.EndLine > headCoveredLines {
+			exSec = sec
+			break
+		}
+	}
+	// Start strictly in the unexpanded region; cap exEnd relative to exStart
+	// so a long section straddling the head boundary never yields end < start.
+	exStart := exSec.StartLine
+	if exStart <= headCoveredLines {
+		exStart = headCoveredLines + 1
+	}
+	exEnd := exSec.EndLine
+	if exEnd > exStart+199 {
+		exEnd = exStart + 199
+	}
+	b.WriteString(fmt.Sprintf("\n\n#### 章节索引（按需读取；示例 read_file(path=%q, start_line=%d, end_line=%d)）\n", doc.RelPath, exStart, exEnd))
 	makeOverflowNote := func(nextLine, remaining int) string {
 		return fmt.Sprintf(
 			"…（其余 %d 个章节，覆盖 L%d-L%d，请用 ripgrep 搜索 %s 定位后按行号 read_file 读取）",
@@ -491,7 +549,8 @@ func renderSingleAgentDocProgressive(doc loadedAgentInstructionFile, taskQuery s
 		} else if sec.EndLine <= headCoveredLines {
 			mark = " [见上方]"
 		}
-		entry := fmt.Sprintf("%s- %s (L%d-L%d)%s\n", indent, sec.Title, sec.StartLine, sec.EndLine, mark)
+		title := truncateAgentDocRunes(sec.Title, 120)
+		entry := fmt.Sprintf("%s- %s (L%d-L%d)%s\n", indent, title, sec.StartLine, sec.EndLine, mark)
 		entryRunes := utf8.RuneCountInString(entry)
 		if usedRunes+entryRunes+footerReserve > maxRunes {
 			break
@@ -899,6 +958,10 @@ func extractAgentQueryTokens(query string) []string {
 		if len(asciiBuf) == 0 {
 			return
 		}
+		if len(asciiOut) >= maxASCIITokens {
+			asciiBuf = asciiBuf[:0]
+			return
+		}
 		word := strings.Trim(string(asciiBuf), "._-/")
 		asciiBuf = asciiBuf[:0]
 		if len([]rune(word)) >= 3 {
@@ -929,6 +992,11 @@ func extractAgentQueryTokens(query string) []string {
 	}
 
 	for _, r := range query {
+		// Stop scanning as soon as both token budgets are full: a multi-KB
+		// reqCtx tail cannot contribute any more tokens anyway.
+		if len(asciiOut) >= maxASCIITokens && len(cjkOut) >= maxCJKTokens {
+			break
+		}
 		switch {
 		case r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' || r == '/'):
 			flushCJK()
@@ -1033,6 +1101,8 @@ func loadCachedAgentInstructionDocs(projectPath string) []loadedAgentInstruction
 	sig := agentsInstructionsSig(projectPath)
 	agentsInstructionsCacheMu.Lock()
 	if ent, ok := agentsInstructionsCache[projectPath]; ok && ent.sig == sig {
+		ent.cachedAt = time.Now()
+		agentsInstructionsCache[projectPath] = ent
 		docs := ent.docs
 		agentsInstructionsCacheMu.Unlock()
 		return docs
@@ -1054,7 +1124,7 @@ func loadCachedAgentInstructionDocs(projectPath string) []loadedAgentInstruction
 }
 
 func storeAgentsInstructionsCacheLocked(projectPath string, ent agentsInstructionsCacheEntry) {
-	if len(agentsInstructionsCache) >= agentsInstructionsCacheMaxEntries {
+	if _, exists := agentsInstructionsCache[projectPath]; !exists && len(agentsInstructionsCache) >= agentsInstructionsCacheMaxEntries {
 		oldestKey := ""
 		var oldest time.Time
 		for key, cached := range agentsInstructionsCache {
@@ -1110,6 +1180,8 @@ func (h *IMMessageHandler) ensureStickyProjectInstructions(userID, projectPath s
 	cacheHit := false
 	agentsInstructionsCacheMu.Lock()
 	if ent, ok := agentsInstructionsCache[projectPath]; ok && ent.sig == sig {
+		ent.cachedAt = time.Now()
+		agentsInstructionsCache[projectPath] = ent
 		content, sources = ent.content, ent.sources
 		cacheHit = true
 	}
