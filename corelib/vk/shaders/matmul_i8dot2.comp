@@ -1,0 +1,103 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_integer_dot_product : require
+
+// Fused two-pass int8-dot matmul (no single/two runtime branch): each 32-K
+// weight block is loaded once and dotted with both activation terms.
+
+layout(local_size_x = 16) in;
+layout(local_size_y = 16) in;
+
+struct MMParams { int M; int N; int K; int accum; int lda; int ldc; int wOff; int sOff; };
+
+layout(std430, binding = 0) readonly buffer BufA { uint aq1[]; };
+layout(std430, binding = 1) buffer BufB { float b[]; };
+layout(std430, binding = 2) readonly buffer ActS1 { float as1[]; };
+layout(std430, binding = 3) readonly buffer Wq { uint wq4[]; };
+layout(std430, binding = 4) readonly buffer Ws { float ws[]; };
+layout(std430, binding = 5) readonly buffer ActA2 { uint aq2[]; };
+layout(std430, binding = 6) readonly buffer ActS2 { float as2[]; };
+layout(std430, binding = 7) readonly buffer Pos { int positions[]; };
+
+layout(push_constant) uniform PC { MMParams mm; } pc;
+
+shared uint Aq1[32][9];
+shared uint Aq2[32][9];
+shared uint WqS[32][9];
+shared float SA1[32];
+shared float SA2[32];
+shared float SW[32];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint t = ly * 16u + lx;
+    int row0 = int(gl_WorkGroupID.x) * 32;
+    int col0 = int(gl_WorkGroupID.y) * 32;
+    int nb = pc.mm.K / 32;
+    int kw = pc.mm.K / 4;
+    int wWord = pc.mm.wOff / 4;
+    int aRow = int(t) / 8;
+    int aK = int(t) % 8;
+    int aRowBase = (row0 + aRow) * kw;
+    int wRowBase = wWord + (col0 + aRow) * kw;
+    int rowScaleBase = (row0 + int(t)) * nb;
+    int wScaleBase = (col0 + int(t)) * nb;
+    int outR = int(ly) * 2;
+    int outC = int(lx) * 2;
+    float acc[2][2];
+    for (int r = 0; r < 2; r++) for (int c = 0; c < 2; c++) acc[r][c] = 0.0;
+
+    for (int blk = 0; blk < nb; blk++) {
+        int gm = row0 + aRow;
+        if (gm < pc.mm.M) {
+            int wordIdx = aRowBase + blk * 8 + aK;
+            Aq1[aRow][aK] = aq1[wordIdx];
+            Aq2[aRow][aK] = aq2[wordIdx];
+        } else { Aq1[aRow][aK] = 0u; Aq2[aRow][aK] = 0u; }
+        int gn = col0 + aRow;
+        WqS[aRow][aK] = gn < pc.mm.N ? wq4[wRowBase + blk * 8 + aK] : 0u;
+        if (t < 32u) {
+            int sr = row0 + int(t);
+            int sc = col0 + int(t);
+            SA1[t] = sr < pc.mm.M ? as1[rowScaleBase + blk] : 0.0;
+            SA2[t] = sr < pc.mm.M ? as2[rowScaleBase + blk] : 0.0;
+            SW[t] = sc < pc.mm.N ? ws[pc.mm.sOff + wScaleBase + blk] : 0.0;
+        }
+        barrier();
+        int i00 = 0, i01 = 0, i10 = 0, i11 = 0;
+        int j00 = 0, j01 = 0, j10 = 0, j11 = 0;
+        for (int j = 0; j < 8; j++) {
+            int w0 = int(WqS[outC][j]);
+            int w1 = int(WqS[outC + 1][j]);
+            int a10 = int(Aq1[outR][j]);
+            int a11 = int(Aq1[outR + 1][j]);
+            int a20 = int(Aq2[outR][j]);
+            int a21 = int(Aq2[outR + 1][j]);
+            i00 += dotPacked4x8EXT(a10, w0);
+            i01 += dotPacked4x8EXT(a10, w1);
+            i10 += dotPacked4x8EXT(a11, w0);
+            i11 += dotPacked4x8EXT(a11, w1);
+            j00 += dotPacked4x8EXT(a20, w0);
+            j01 += dotPacked4x8EXT(a20, w1);
+            j10 += dotPacked4x8EXT(a21, w0);
+            j11 += dotPacked4x8EXT(a21, w1);
+        }
+        acc[0][0] += float(i00) * (SA1[outR] * SW[outC]) + float(j00) * (SA2[outR] * SW[outC]);
+        acc[0][1] += float(i01) * (SA1[outR] * SW[outC + 1]) + float(j01) * (SA2[outR] * SW[outC + 1]);
+        acc[1][0] += float(i10) * (SA1[outR + 1] * SW[outC]) + float(j10) * (SA2[outR + 1] * SW[outC]);
+        acc[1][1] += float(i11) * (SA1[outR + 1] * SW[outC + 1]) + float(j11) * (SA2[outR + 1] * SW[outC + 1]);
+        barrier();
+    }
+
+    for (int r = 0; r < 2; r++) {
+        int gm = row0 + outR + r;
+        if (gm >= pc.mm.M) continue;
+        for (int c = 0; c < 2; c++) {
+            int gn2 = col0 + outC + c;
+            if (gn2 >= pc.mm.N) continue;
+            int idx = gm * pc.mm.ldc + gn2;
+            if (pc.mm.accum == 1) b[idx] += acc[r][c]; else b[idx] = acc[r][c];
+        }
+    }
+}

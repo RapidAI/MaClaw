@@ -65,13 +65,24 @@ type packedSegment struct {
 // means "not applicable, use the worker-pool schedule", true means the
 // packed forward ran and err (if any) is its result.
 func (q *Qwen3Embedder) tryEmbedBatchPacked(texts []string) (results [][]float32, taken bool, err error) {
+	return q.tryEmbedBatchPackedGated(texts, false)
+}
+
+func (q *Qwen3Embedder) tryEmbedBatchPackedPrefix(texts []string) (results [][]float32, taken bool, err error) {
+	if !q.prefixCPURouteBackendOK() {
+		return nil, false, nil
+	}
+	return q.tryEmbedBatchPackedGated(texts, true)
+}
+
+func (q *Qwen3Embedder) tryEmbedBatchPackedGated(texts []string, requireCachedPrefix bool) (results [][]float32, taken bool, err error) {
 	if q == nil || q.tokenizer == nil {
 		return nil, true, ErrEmbedderClosed
 	}
 	if !qwen3PackedBatch || !q.q8p || len(texts) < 2 {
 		return nil, false, nil
 	}
-	if q.gpu.Load() != nil || q.vkGPU.Load() != nil || q.npu.Load() != nil {
+	if !requireCachedPrefix && (q.gpu.Load() != nil || q.vkGPU.Load() != nil || q.npu.Load() != nil) {
 		// embedBatchGPU already had its chance in EmbedBatch; a GPU present
 		// but a failed batch submit keeps the per-text path, as before.
 		return nil, false, nil
@@ -94,6 +105,7 @@ func (q *Qwen3Embedder) tryEmbedBatchPacked(texts []string) (results [][]float32
 	defer q.inflight.release()
 	segs := make([]packedSegment, len(texts))
 	totalRows, sumLen, maxLen := 0, 0, 0
+	allPrefix := true
 	for i, text := range texts {
 		ids := q.Tokenize(text)
 		if len(ids) == 0 {
@@ -103,6 +115,8 @@ func (q *Qwen3Embedder) tryEmbedBatchPacked(texts []string) (results [][]float32
 		p := 0
 		if pre != nil {
 			p = pre.n
+		} else {
+			allPrefix = false
 		}
 		segs[i] = packedSegment{ids: ids, pre: pre, p: p, seq: len(ids) - p, row0: totalRows}
 		if segs[i].seq > qwen3PackedMaxSeg {
@@ -113,6 +127,9 @@ func (q *Qwen3Embedder) tryEmbedBatchPacked(texts []string) (results [][]float32
 		if len(ids) > maxLen {
 			maxLen = len(ids)
 		}
+	}
+	if requireCachedPrefix && !allPrefix {
+		return nil, false, nil
 	}
 	if totalRows > qwen3PackedMaxRows || sumLen > 512 {
 		// sumLen carries the prefix rows too: cap it so the scratch stays

@@ -2,6 +2,7 @@ package vk
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -34,6 +35,40 @@ type physicalDeviceMemoryProperties struct {
 		size  uint64
 		flags uint32
 	}
+}
+
+type deviceExtensionProperties struct {
+	extensionName [256]byte
+	specVersion   uint32
+}
+
+type shaderIntegerDotProductFeatures struct {
+	sType                   int32
+	_                       int32
+	pNext                   uintptr
+	shaderIntegerDotProduct uint32
+	_                       uint32
+}
+
+func deviceExtensionSupported(inst, gipaPtr, phys uintptr, name string) bool {
+	enumExt := resolve(inst, gipaPtr, "vkEnumerateDeviceExtensionProperties")
+	if enumExt == 0 {
+		return false
+	}
+	var count uint32
+	if call(enumExt, phys, 0, uintptr(unsafe.Pointer(&count)), 0) != 0 || count == 0 {
+		return false
+	}
+	props := make([]deviceExtensionProperties, count)
+	if call(enumExt, phys, 0, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&props[0]))) != 0 {
+		return false
+	}
+	for i := 0; i < int(count) && i < len(props); i++ {
+		if cString(props[i].extensionName[:]) == name {
+			return true
+		}
+	}
+	return false
 }
 
 type queueFamilyProperties struct {
@@ -232,10 +267,37 @@ func newDeviceOnInstance(inst uintptr, minHeap uint64) (*Device, error) {
 		queueCreateInfoCount: 1,
 		pQueueCreateInfos:    uintptr(unsafe.Pointer(&qci)),
 	}
+	int8Dot := os.Getenv("MACLAW_VK_INT8_DOT") != "0" &&
+		deviceExtensionSupported(inst, gipaPtr, best, "VK_KHR_shader_integer_dot_product")
+	var dotFeat shaderIntegerDotProductFeatures
+	var extName []byte
+	var extPtrs []uintptr
+	if int8Dot {
+		dotFeat = shaderIntegerDotProductFeatures{
+			sType:                   1000280000,
+			shaderIntegerDotProduct: 1,
+		}
+		extName = cstr("VK_KHR_shader_integer_dot_product")
+		extPtrs = []uintptr{uintptr(unsafe.Pointer(&extName[0]))}
+		dci.pNext = uintptr(unsafe.Pointer(&dotFeat))
+		dci.enabledExtensionCount = 1
+		dci.ppEnabledExtensionNames = uintptr(unsafe.Pointer(&extPtrs[0]))
+	}
 	createDevice := resolve(inst, gipaPtr, "vkCreateDevice")
 	var dev uintptr
-	if err := check(call(createDevice, best, uintptr(unsafe.Pointer(&dci)), 0, uintptr(unsafe.Pointer(&dev))), "vkCreateDevice"); err != nil {
-		return nil, err
+	createErr := check(call(createDevice, best, uintptr(unsafe.Pointer(&dci)), 0, uintptr(unsafe.Pointer(&dev))), "vkCreateDevice")
+	if createErr != nil && int8Dot {
+		int8Dot = false
+		dci.pNext = 0
+		dci.enabledExtensionCount = 0
+		dci.ppEnabledExtensionNames = 0
+		createErr = check(call(createDevice, best, uintptr(unsafe.Pointer(&dci)), 0, uintptr(unsafe.Pointer(&dev))), "vkCreateDevice")
+	}
+	runtime.KeepAlive(dotFeat)
+	runtime.KeepAlive(extName)
+	runtime.KeepAlive(extPtrs)
+	if createErr != nil {
+		return nil, createErr
 	}
 	getQueue := resolve(inst, gipaPtr, "vkGetDeviceQueue")
 	var queue uintptr
@@ -249,6 +311,7 @@ func newDeviceOnInstance(inst uintptr, minHeap uint64) (*Device, error) {
 			Type:       int(props.deviceType),
 			APIVersion: props.apiVersion,
 			IsCPU:      props.deviceType == physicalDeviceTypeCPU,
+			Int8Dot:    int8Dot,
 		},
 	}
 	if err := d.resolveDeviceFns(inst, gipaPtr); err != nil {

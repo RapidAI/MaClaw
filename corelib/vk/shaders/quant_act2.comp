@@ -1,0 +1,66 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+
+layout(local_size_x = 64) in;
+struct QuantParams { int M; int K; int p0; int p1; };
+layout(std430, binding = 0) readonly buffer BufA { float a[]; };
+layout(std430, binding = 1) buffer OutA1 { uint aq1[]; };
+layout(std430, binding = 2) buffer OutS1 { float as1[]; };
+layout(std430, binding = 3) readonly buffer Wq { uint wq4[]; };
+layout(std430, binding = 4) readonly buffer Ws { float ws[]; };
+layout(std430, binding = 5) buffer OutA2 { uint aq2[]; };
+layout(std430, binding = 6) buffer OutS2 { float as2[]; };
+layout(std430, binding = 7) readonly buffer Pos { int positions[]; };
+layout(push_constant) uniform PC { QuantParams q; } pc;
+
+float signedByte(uint word, int idx) {
+    uint b = (word >> (8 * idx)) & 0xFFu;
+    int v = int(b);
+    return float(v >= 128 ? v - 256 : v);
+}
+uint pack4(float v0, float v1, float v2, float v3, float id) {
+    int q0 = clamp(int(round(v0 * id)), -127, 127);
+    int q1 = clamp(int(round(v1 * id)), -127, 127);
+    int q2 = clamp(int(round(v2 * id)), -127, 127);
+    int q3 = clamp(int(round(v3 * id)), -127, 127);
+    return (uint(q0) & 0xFFu) | ((uint(q1) & 0xFFu) << 8u) | ((uint(q2) & 0xFFu) << 16u) | ((uint(q3) & 0xFFu) << 24u);
+}
+void main() {
+    uint blockIdx = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    int nb = pc.q.K / 32;
+    int row = int(blockIdx) / nb;
+    int col = int(blockIdx) % nb;
+    if (row >= pc.q.M) return;
+    int base = row * pc.q.K + col * 32;
+    int wordBase = base / 4;
+    int scaleIdx = row * nb + col;
+    float amax1 = 0.0;
+    for (int i = 0; i < 32; i++) amax1 = max(amax1, abs(a[base + i]));
+    float d1 = amax1 / 127.0;
+    float id1 = 127.0 / max(amax1, 1e-30);
+    uint words1[8];
+    for (int j = 0; j < 8; j++) {
+        int i = j * 4;
+        uint w = pack4(a[base + i], a[base + i + 1], a[base + i + 2], a[base + i + 3], id1);
+        words1[j] = w;
+        aq1[wordBase + j] = w;
+    }
+    as1[scaleIdx] = d1;
+    if (pc.q.p0 != 0) return; // p0 != 0: single-pass projection, skip residual term
+    float amax2 = 0.0;
+    for (int i = 0; i < 32; i++) {
+        float r = a[base + i] - signedByte(words1[i / 4], i % 4) * d1;
+        amax2 = max(amax2, abs(r));
+    }
+    float d2 = amax2 / 127.0;
+    float id2 = 127.0 / max(amax2, 1e-30);
+    for (int j = 0; j < 8; j++) {
+        int i = j * 4;
+        float r0 = a[base + i] - signedByte(words1[j], 0) * d1;
+        float r1 = a[base + i + 1] - signedByte(words1[j], 1) * d1;
+        float r2 = a[base + i + 2] - signedByte(words1[j], 2) * d1;
+        float r3 = a[base + i + 3] - signedByte(words1[j], 3) * d1;
+        aq2[wordBase + j] = pack4(r0, r1, r2, r3, id2);
+    }
+    as2[scaleIdx] = d2;
+}

@@ -88,25 +88,26 @@ func (q *Qwen3Embedder) EmbedPooledWithRole(text string, role Role) (last, mean 
 	if len(ids) == 0 {
 		return nil, nil, fmt.Errorf("qwen3: empty token sequence")
 	}
-	// The GPU computes the whole sequence and pools all rows, which is the same
-	// mean the CPU split (cached prefix sum + suffix) produces. Long sequences
-	// stay on the CPU, like every other GPU call.
-	//
-	// Wall time here is worse than the CPU path (embdoctor on the reference
-	// machine: 100 ms vs 67 ms) because the CPU caches the prefix sum and only
-	// forwards the suffix while the GPU redoes the whole sequence. It still runs
-	// on the GPU on purpose: the Layer 2 intent path fires on every message and
-	// the CPU path occupies four cores for 67 ms each time. MACLAW_VULKAN=0 is
-	// the escape hatch when latency matters more than CPU load.
-	if g := q.vkGPU.Load(); g != nil && len(ids) <= qwen3VKMaxSeqTokens {
-		if last, mean, ok := q.pooledGPU(g, ids); ok {
-			return last, mean, nil
+	// GPU-first by default to keep the CPU free; the CPU prefix-cache route for
+	// short suffixes only runs when explicitly opted in via
+	// MACLAW_QWEN3_PREFIX_CPU_ROUTE=1. Longer sequences and GPU failures still
+	// fall back to CPU (warming its prefix cache lazily below).
+	maxWorkers := EmbedThreads()
+	if q.prefixCPURouteBackendOK() && maxWorkers >= qwen3PrefixCPUMinWorkers {
+		q.ensurePrefix(role)
+	}
+	pre := q.matchPrefix(ids)
+	if !q.preferCPUForPrefix(pre, len(ids), maxWorkers) {
+		if g := q.vkGPU.Load(); g != nil && len(ids) <= qwen3VKMaxSeqTokens {
+			if last, mean, ok := q.pooledGPU(g, ids); ok {
+				return last, mean, nil
+			}
 		}
 	}
-	// Only the CPU path below consults the prefix cache, so warm it here rather
-	// than before the GPU attempt (which would be a wasted CPU forward).
-	q.ensurePrefix(role)
-	pre := q.matchPrefix(ids)
+	if pre == nil {
+		q.ensurePrefix(role)
+		pre = q.matchPrefix(ids)
+	}
 	if pre != nil && pre.rowSum == nil {
 		pre = nil
 	}
@@ -114,7 +115,7 @@ func (q *Qwen3Embedder) EmbedPooledWithRole(text string, role Role) (last, mean 
 	defer q.putScratch(s)
 	dim := q.hp.Dim
 	sum := make([]float32, dim)
-	h, err := q.forwardPool(ids, pre, nil, s, EmbedThreads(), sum, nil)
+	h, err := q.forwardPool(ids, pre, nil, s, maxWorkers, sum, nil)
 	if err != nil {
 		return nil, nil, err
 	}

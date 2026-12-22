@@ -51,6 +51,8 @@ type qwen3VKGPU struct {
 	gu, g       *vk.Buffer // gate/up, fused silu output
 	pos         *vk.Buffer // per-row positions, then segment bases
 	normAll     *vk.Buffer // output-normed state of every row (mean pooling)
+	aq1, aq2    *vk.Buffer // packed int8 words: initial activation and residual
+	as1, as2    *vk.Buffer // per-32-block scales for the two activation terms
 
 	layers  []qwen3VKLayer
 	maxPos  int
@@ -220,9 +222,8 @@ func (q *Qwen3Embedder) initVulkan() bool {
 // qwen3VKBatchRows caps how many rows one Vulkan forward packs.
 //
 // The weights (495 MB) dominate the GPU footprint, but activations grow linearly
-// with rows (~70 KB each), so an unbounded bulk import would reserve hundreds of
-// MB for a forward that is weight-bandwidth-bound anyway. 512 rows keeps the
-// activation arena near 35 MB with no measurable throughput loss.
+// with rows (~78.8 KiB each including two-term int8-dot scratch). 512 rows keeps
+// the activation arena near 41.3 MB.
 func qwen3VKBatchRows() int { return qwen3VKMaxRows }
 
 // qwen3VKActBytes is the activation footprint for rowsRows rows, matching
@@ -234,12 +235,44 @@ func qwen3VKActBytes(hp Qwen3HParams, rows int) uint64 {
 // qwen3VKRowFloats is the activation footprint of one row, in float32 slots.
 // One definition for both the device-selection headroom and the reported
 // footprint: the two had already drifted apart once (a missing buffer).
+const (
+	// qwen3VKInt8DotMinRows gates the int8-dot matmul itself (below it float wins).
+	qwen3VKInt8DotMinRows = 40
+	vkProjQKV             = 1
+	vkProjO               = 2
+	vkProjGU              = 4
+	vkProjDown            = 8
+)
+
+// Default single-sequence mix mask: QKV (1) + gate/up (4) single-pass, Wo and
+// FFN-down two-pass. Packed batches never use it (all-two vectors stay unchanged).
+// MACLAW_VK_SINGLE_PASS overrides the single-sequence mask (0 = all two-pass).
+var qwen3VKSinglePassMask = parseVKSinglePassMask(os.Getenv("MACLAW_VK_SINGLE_PASS"), vkProjQKV|vkProjGU)
+
+func parseVKSinglePassMask(v string, def int) int {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > 15 {
+		return def
+	}
+	return n
+}
+
+func qwen3VKMaxActK(hp Qwen3HParams) int {
+	return max(hp.Dim, hp.QDim, hp.FFDim)
+}
+
 func qwen3VKRowFloats(hp Qwen3HParams) int {
+	maxK := qwen3VKMaxActK(hp)
 	return 3*hp.Dim + // x, nrmBuf, normAll
 		2*hp.QDim + // qkv Q, attention out
 		2*hp.KVDim + // qkv K/V
 		3*hp.FFDim + // gate, up, fused silu
-		2 // positions + segment bases
+		2 + // positions + segment bases
+		2*(maxK/4+maxK/32) // two int8 activation terms + their block scales
 }
 
 // qwen3VKWeightSizes returns the exact arena sizes: int8 payload elements, f32
@@ -421,13 +454,19 @@ func newQwen3VKGPU(q *Qwen3Embedder) (g *qwen3VKGPU, err error) {
 
 	// Compile every kernel once; pipelines are reused for the whole session.
 	// Bindings are declared per shader (see the .comp sources).
-	for name, nb := range map[string]int{
+	pipeSpecs := map[string]int{
 		"matmul":       vkShaderBindings,
 		"rmsnorm_rows": vkShaderBindings,
 		"qk_norm_rope": vkShaderBindings,
 		"attention":    vkShaderBindings,
 		"silu_mul":     vkShaderBindings,
-	} {
+	}
+	if g.dev.Info.Int8Dot {
+		pipeSpecs["quant_act2"] = vkShaderBindings
+		pipeSpecs["matmul_i8dot2"] = vkShaderBindings
+		pipeSpecs["matmul_i8dot1"] = vkShaderBindings
+	}
+	for name, nb := range pipeSpecs {
 		spv, ok := vk.ShaderSPIRV(name)
 		if !ok {
 			g.release()
@@ -563,21 +602,10 @@ var qwen3VKMaxRows = func() int {
 	return 512
 }()
 
-// qwen3VKMaxSeqTokens is the longest single sequence the GPU handles.
-//
-// Past roughly 200 tokens the GPU falls behind the CPU: the 32-row matmul tile
-// makes every 32 extra rows re-read the whole weight blob, and attention grows
-// quadratically. Measured on the reference hardware (p50, 4 embed threads):
-//
-//	 33 tok: cpu  96 ms / gpu  36 ms (2.67x)
-//	 65 tok: cpu 207 ms / gpu 169 ms (1.22x)
-//	131 tok: cpu 481 ms / gpu 452 ms (1.06x)
-//	200 tok: cpu 730 ms / gpu 756 ms (0.97x)
-//	380 tok: cpu 1045 ms / gpu 1754 ms (0.60x)
-//
-// The cap sits at 192, just before the crossover: up to there the GPU is at
-// least as fast and burns a fraction of the CPU, which is the point of the
-// backend. Longer texts stay on the CPU so latency does not get worse.
+// qwen3VKMaxSeqTokens is the longest single sequence the GPU handles. The
+// 192-token cap also bounds the fast-exp attention approximation's drift
+// (measured GPU/CPU cos ~0.9915 at 192 tokens on the reference model); the
+// tiled attention speedup intentionally leaves it unchanged.
 // MACLAW_QWEN3_VULKAN_MAX_TOKENS overrides the cap.
 var qwen3VKMaxSeqTokens = func() int {
 	if v, err := strconv.Atoi(os.Getenv("MACLAW_QWEN3_VULKAN_MAX_TOKENS")); err == nil && v > 0 {
@@ -616,6 +644,11 @@ func (g *qwen3VKGPU) allocRows(n int) error {
 	g.g = alloc(n * hp.FFDim)
 	g.pos = alloc(2 * n) // [positions][segment bases]
 	g.normAll = alloc(n * hp.Dim)
+	maxK := qwen3VKMaxActK(hp)
+	g.aq1 = alloc(maxK * n / 4)
+	g.as1 = alloc(maxK / 32 * n)
+	g.aq2 = alloc(maxK * n / 4)
+	g.as2 = alloc(maxK / 32 * n)
 	if err != nil {
 		return err
 	}
@@ -647,7 +680,7 @@ func (g *qwen3VKGPU) release() {
 	for _, p := range g.pipes {
 		p.Release()
 	}
-	for _, b := range []*vk.Buffer{g.wq, g.ws, g.nrm, g.cos, g.sin, g.x, g.nrmBuf, g.qkv, g.att, g.gu, g.g, g.pos} {
+	for _, b := range []*vk.Buffer{g.wq, g.ws, g.nrm, g.cos, g.sin, g.x, g.nrmBuf, g.qkv, g.att, g.gu, g.g, g.pos, g.normAll, g.aq1, g.as1, g.aq2, g.as2} {
 		if b != nil {
 			b.Release()
 		}
@@ -737,17 +770,44 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		e.SetPipeline(p)
 	}
 	// mm dispatches C[M,N] (=|+=) A . W^T over one workgroup tile per 32x32.
-	mm := func(a *vk.Buffer, w vkMat, c *vk.Buffer, accum bool) {
+	// Packed batches keep all-two vectors unchanged; only single sequences use the mix.
+	mixMask := qwen3VKSinglePassMask
+	if len(seqs) > 1 {
+		mixMask = 0
+	}
+	mm := func(a *vk.Buffer, w vkMat, c *vk.Buffer, accum bool, projBit int) {
 		p := vkMMParams{M: m32, N: int32(w.N), K: int32(w.K), Lda: int32(w.K), Ldc: int32(w.N),
 			WOff: int32(w.qOff), SOff: int32(w.sOff / 4)}
 		if accum {
 			p.Accum = 1
 		}
-		use("matmul", a, c, g.nrm)
+		if g.dev.Info.Int8Dot && total >= qwen3VKInt8DotMinRows {
+			single := mixMask&projBit != 0
+			qpl := g.pipes["quant_act2"]
+			qpl.Bind(a, g.aq1, g.as1, g.wq, g.ws, g.aq2, g.as2, g.pos)
+			e.SetPipeline(qpl)
+			skipResidual := int32(0)
+			matmulKernel := "matmul_i8dot2"
+			if single {
+				skipResidual = 1
+				matmulKernel = "matmul_i8dot1"
+			}
+			qparams := [4]int32{int32(total), int32(w.K), skipResidual, 0}
+			e.SetBytes(unsafe.Pointer(&qparams[0]), 16, 0)
+			blocks := total * (w.K / 32)
+			e.Dispatch((blocks+63)/64, 1, 1, 64, 1, 1)
+			e.Barrier()
+			ipl := g.pipes[matmulKernel]
+			ipl.Bind(g.aq1, c, g.as1, g.wq, g.ws, g.aq2, g.as2, g.pos)
+			e.SetPipeline(ipl)
+		} else {
+			use("matmul", a, c, g.nrm)
+		}
 		e.SetBytes(unsafePtr(&p), 32, 0)
-		e.Dispatch((w.N+31)/32, (total+31)/32, 1, 16, 16, 1)
+		e.Dispatch((total+31)/32, (w.N+31)/32, 1, 16, 16, 1)
 		e.Barrier()
 	}
+
 	// norm dispatches out = RMSNorm(x) * nrm[wOff:wOff+dim].
 	norm := func(wOff int) {
 		p := vkNormParams{M: m32, D: int32(dim), Eps: hp.RMSNormEps, Ld: int32(dim), WOff: int32(wOff)}
@@ -761,7 +821,7 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		l := &g.layers[li]
 
 		norm(l.attnNorm)
-		mm(g.nrmBuf, l.qkv, g.qkv, false)
+		mm(g.nrmBuf, l.qkv, g.qkv, false, vkProjQKV)
 
 		rp := vkRopeParams{M: m32, NH: int32(hp.NHeads), NKV: int32(hp.NKVHeads), HD: int32(hp.HeadDim),
 			Eps: hp.RMSNormEps, Ld: int32(ld), QOff: 0, KOff: int32(hp.QDim),
@@ -780,10 +840,10 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		e.Dispatch(total, hp.NHeads, 1, hp.HeadDim, 1, 1)
 		e.Barrier()
 
-		mm(g.att, l.o, g.x, true)
+		mm(g.att, l.o, g.x, true, vkProjO)
 
 		norm(l.ffNorm)
-		mm(g.nrmBuf, l.gu, g.gu, false)
+		mm(g.nrmBuf, l.gu, g.gu, false, vkProjGU)
 
 		sp := vkSiluParams{M: m32, F: int32(hp.FFDim), Ld: int32(2 * hp.FFDim)}
 		use("silu_mul", g.gu, g.g, g.nrm)
@@ -791,7 +851,7 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		e.Dispatch((hp.FFDim+255)/256, total, 1, 256, 1, 1)
 		e.Barrier()
 
-		mm(g.g, l.down, g.x, true)
+		mm(g.g, l.down, g.x, true, vkProjDown)
 	}
 
 	if poolSink != nil {

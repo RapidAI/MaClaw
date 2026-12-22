@@ -27,7 +27,8 @@ below decides per machine.
 - **No cgo.** Every entry point is resolved by `syscall.LoadDLL` (Windows) or
   `purego.Dlopen` (Linux), so `CGO_ENABLED=0` builds keep working.
 - **No sidecar process.** The forward runs in-process.
-- **Operator fusion.** Six kernels cover the 28-layer forward (see below).
+- **Operator fusion.** Five base kernels cover the 28-layer forward, with two
+  optional int8-dot matmul kernels on supported devices (see below).
 
 ## Layout
 
@@ -47,6 +48,9 @@ below decides per machine.
 | kernel | replaces | notes |
 |---|---|---|
 | `matmul` | QKV / Wo / gate+up / down projection | tiled int8 dequant GEMM, optional residual accumulate |
+| `quant_act2` | two-term activation quantisation | one dispatch writes initial Q8 and residual Q8 blocks |
+| `matmul_i8dot2` | two-pass projections on supported GPUs (Wo / down by default, all four for packed batches) | one weight load per block, two signed `dotPacked4x8EXT` terms, no runtime branch |
+| `matmul_i8dot1` | single-pass projections on supported GPUs (QKV / gate+up by default) | one weight load per block, one `dotPacked4x8EXT` pass per sub-block, explicit `fma`, no residual reads |
 | `rmsnorm_rows` | pre-attention and pre-FFN norm | one workgroup per row, cooperative reduction |
 | `qk_norm_rope` | per-head Q/K RMSNorm + NeoX RoPE | in place on the packed QKV buffer |
 | `attention` | causal GQA attention | one workgroup per (row, head), online softmax, one read of K/V |
@@ -72,14 +76,104 @@ and refuses the GPU below cosine 0.999. Observed on the reference hardware:
 Batch isolation is exact: the same text embedded alone and packed with others
 gives cosine 1.000000, so the causal mask and segment handling are right.
 
-Activation maths is float32 with int8 weights dequantised in-kernel (per-32
-scale), like the Metal backend. SiLU and softmax use the Schraudolph exp
-approximation to stay close to the CPU kernels' `fastExp`.
+Default activation maths is float32 with int8 weights dequantised in-kernel
+(per-32 scale), like the Metal backend. SiLU and softmax use the Schraudolph exp
+approximation to stay close to the CPU kernels' `fastExp`. On devices with
+`VK_KHR_shader_integer_dot_product`, projections with ≥40 total rows can use
+the int8-dot path described below.
+
+## Optional int8 dot matmul
+
+When `vk.Device` finds `VK_KHR_shader_integer_dot_product` (and
+`MACLAW_VK_INT8_DOT` is not `0`), it enables both the device extension and its
+`shaderIntegerDotProduct` feature. If device creation rejects that extension
+chain, creation is retried without it. The three int8-dot pipelines
+(`quant_act2`, `matmul_i8dot2`, `matmul_i8dot1`) are only compiled when
+`DeviceInfo.Int8Dot` is true.
+
+The int8 path can run one or two activation Q8 terms per projection. Two-term
+projections use the residual `quantise(a-q1*d1)` produced in the same
+`quant_act2` dispatch and dispatch `matmul_i8dot2`, which loads each 32-K weight
+block once per workgroup for both terms. A single-term projection sets
+`quant_act2` `p0 != 0` (skipping residual quantisation) and dispatches the
+dedicated `matmul_i8dot1` kernel with no residual buffers or runtime branch. Each projection runs on int8-dot only
+when the forward has at least 40 total rows (the measured crossover); below 40
+rows the original float kernel runs bit-for-bit unchanged. Startup self-check
+still enforces cos ≥ 0.999 before the backend is adopted.
+
+For **single-sequence forwards** (including single-input `forwardPooled`),
+which projections get a second term is controlled by a 4-bit mask: QKV = 1,
+Wo = 2, gate/up = 4, FFN-down = 8. **Default is `5` (QKV + gate/up single-pass;
+Wo + down keep two residual terms)**. `MACLAW_VK_SINGLE_PASS` overrides this
+single-sequence mask at process start (`0` = all four projections two-pass,
+`15` = all four single-pass); values outside 0..15 are ignored. **Packed
+batches (`len(seqs) > 1`) always use all-two-pass**, so packed batch
+vectors and batch paths stay unchanged.
+
+Measured same-process A/B on Radeon 780M (interleaved `g.forward`, median):
+
+| input | float path | fused int8 path | speedup |
+|---|---:|---:|---:|
+| 40-token single | 55.24 ms | 39.01 ms | 1.42x |
+| 64-token single | 58.10 ms | 44.39 ms | 1.31x |
+| 128-token single | 113.20 ms | 81.17 ms | 1.39x |
+| 192-token single | 178.92 ms | 126.84 ms | 1.41x |
+| 8 short segments (~64 rows) | 80.12 ms | 52.14 ms | 1.54x |
+| 8 segments of 32 rows (256 rows) | 241.53 ms | 152.64 ms | 1.58x |
+| pooled last+mean, 96 tokens | 96.65 ms | 73.43 ms | 1.32x |
+
+The cosine between float and fused-int8 outputs is **0.9999998–1.0000000** on
+these inputs, and repeated int8 forwards are bit-identical. The four
+quantisation buffers cost ~3.54 MB on the default 512-row arena (arena total
+~41.3 MB). The float fallback also keeps the cache-friendlier X=M/Y=N workgroup
+scheduling.
+
+The table above used the all-two-pass baseline (`MACLAW_VK_SINGLE_PASS=0`,
+cos vs float 0.9999998–1.0000000). The default mixed mask was chosen by scanning
+all 16 masks: full single-pass (15) was fast but dropped worst validation cos
+to 0.9885, while mask 5 kept 0.99963 and won over masks 1/3/8 on speed. Measured
+interleaved speedups **of mask 5 over all-two int8** on Radeon 780M (not over
+the float kernel):
+
+| input | all-two int8 | default mix | speedup vs all-two |
+|---|---:|---:|---:|
+| 40-token single | 50.06 ms | 42.52 ms | 1.18x |
+| 64-token single | 52.53 ms | 45.68 ms | 1.15x |
+| 96-token single | 72.97 ms | 63.33 ms | 1.15x |
+| 128-token single | 103.18 ms | 88.73 ms | 1.16x |
+| 192-token single | 161.26 ms | 138.23 ms | 1.17x |
+| pooled last+mean, 96 tokens | 82.44 ms | 74.00 ms | 1.11x |
+
+In that run, mask 5 vs all-two cosines were 0.99980–0.99991. Because only
+single-sequence calls use the mix and packed batches always use all-two,
+packed batch vectors are unchanged; a single mix vs an all-two vector has
+cos ~0.9998–0.9999, and determinism within a path is bit-exact.
+
+Splitting the single-term path out of `matmul_i8dot2` into dedicated
+`matmul_i8dot1` (removing the per-word `single` ternaries and zero residual
+terms from the inner loop) and using explicit `fma` in its scale accumulation
+gave a further speedup over the earlier branchy mask-5 kernel in interleaved
+same-process A/B on Radeon 780M:
+
+| single input | branchy mask-5 | split mask-5 | speedup vs branchy mask-5 |
+|---|---:|---:|---:|
+| 40 tokens | 36.72 ms | 32.98 ms | 1.11x |
+| 64 tokens | 44.08 ms | 40.33 ms | 1.09x |
+| 96 tokens | 57.74 ms | 52.06 ms | 1.11x |
+| 128 tokens | 74.72 ms | 64.75 ms | 1.15x |
+| 192 tokens | 115.54 ms | 96.82 ms | 1.19x |
+
+The explicit `fma` matters numerically: without it the driver JIT's contraction
+drifted by 1 ULP per matmul and, after 28 layers, one validation sequence fell
+to 0.99866 float cosine. With `fma`, validation cosines vs float are
+0.99961–0.99985 (`TestVulkanInt8DotPathMatchesFloat` gate is 0.9995), repeated
+int8 forwards remain bit-identical, and packed batches stay bit-identical to
+the all-two-pass vectors.
 
 ## Pooling
 
 `EmbedPooledWithRole` (last-token + mean, used by the Layer 2 intent heads on
-every message) also runs on the GPU. The extra dispatch normalises every row
+every message) can run on the GPU. The extra dispatch normalises every row
 with the output-norm weight and the mean is summed on the CPU, which is the same
 value the CPU path builds from a cached prefix sum plus the suffix.
 

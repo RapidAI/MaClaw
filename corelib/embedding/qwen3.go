@@ -563,13 +563,15 @@ func (q *Qwen3Embedder) embed(ctx context.Context, text string, maxWorkers int) 
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if v, ok := q.embedGPU([][]int{ids}); ok {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return v[0], nil
-	}
 	pre := q.matchPrefix(ids)
+	if !q.preferCPUForPrefix(pre, len(ids), maxWorkers) {
+		if v, ok := q.embedGPU([][]int{ids}); ok {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return v[0], nil
+		}
+	}
 	s := q.getScratch(len(ids) + 8) // +8: room for the 8-row matmul padding after a prefix
 	defer q.putScratch(s)
 	h, err := q.forwardPool(ids, pre, nil, s, maxWorkers, nil, ctx)
@@ -604,6 +606,11 @@ func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 			results[i] = v
 		}
 		return results, nil
+	}
+	// Opt-in latency route (MACLAW_QWEN3_PREFIX_CPU_ROUTE=1): short cached-prefix
+	// batches on the packed CPU path. Default is GPU-first to leave CPU free.
+	if res, taken, err := q.tryEmbedBatchPackedPrefix(texts); taken {
+		return res, err
 	}
 	// Both GPU backends share embedBatchGPU, which packs many texts into one
 	// forward. Dispatch on either: a Vulkan batch that fell through here would

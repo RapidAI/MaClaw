@@ -730,7 +730,7 @@ func TestVKActFootprintMatchesBuffers(t *testing.T) {
 	if g == nil {
 		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
 	}
-	actual := g.x.Size + g.nrmBuf.Size + g.qkv.Size + g.att.Size + g.gu.Size + g.g.Size + g.pos.Size + g.normAll.Size
+	actual := g.x.Size + g.nrmBuf.Size + g.qkv.Size + g.att.Size + g.gu.Size + g.g.Size + g.pos.Size + g.normAll.Size + g.aq1.Size + g.as1.Size + g.aq2.Size + g.as2.Size
 	t.Logf("ActBytes=%d actual buffers=%d (rows=%d)", g.ActBytes(), actual, g.capRows)
 	if g.ActBytes() != actual {
 		t.Fatalf("ActBytes %d != sum of activation buffers %d", g.ActBytes(), actual)
@@ -762,5 +762,224 @@ func TestVKWeightSizesMatchBuffers(t *testing.T) {
 	}
 	if got, want := g.WeightBytes, qBytes+sFloats*4+normFloats*4; got != want {
 		t.Errorf("WeightBytes %d != %d", got, want)
+	}
+}
+
+// Cross-row-gate paths (packed int8 vs short single float) are compared by cosine; same-path determinism is bit-exact.
+// TestVulkanAttentionMultiTileBoundaries exercises the 16-key attention tiles
+// at their partial-tile boundaries and checks packed segment isolation.
+func TestVulkanAttentionMultiTileBoundaries(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0")
+	path := vkTestModel(t)
+	q, err := NewQwen3Embedder(path, 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer q.Close()
+	g := q.vkGPU.Load()
+	if g == nil {
+		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
+	}
+	base := q.Tokenize(strings.Repeat("alpha beta gamma delta epsilon zeta eta theta. ", 40))
+	wants := []int{16, 17, 32, 33, 64, 129, 191}
+	seqs := make([][]int, len(wants))
+	packedOut := make([][]float32, len(wants))
+	for i, n := range wants {
+		seqs[i] = append([]int(nil), base[:n]...)
+		packedOut[i] = make([]float32, q.hp.Dim)
+	}
+	if err := g.forward(q, seqs, packedOut); err != nil {
+		t.Fatalf("packed forward: %v", err)
+	}
+	for i, n := range wants {
+		single := [][]float32{make([]float32, q.hp.Dim)}
+		if err := g.forward(q, seqs[i:i+1], single); err != nil {
+			t.Fatalf("single forward %d: %v", n, err)
+		}
+		gp0 := make([]float32, q.hp.Dim)
+		tensor.RMSNorm(gp0, single[0], q.outputNorm, q.hp.RMSNormEps)
+		gp1 := make([]float32, q.hp.Dim)
+		tensor.RMSNorm(gp1, packedOut[i], q.outputNorm, q.hp.RMSNormEps)
+		if c := cosineF32(gp0, gp1); c < 0.9995 {
+			t.Fatalf("packed/single isolation cos at %d tokens = %.8f", n, c)
+		}
+		s := q.getScratch(n + 8)
+		ref, err := q.forwardFrom(seqs[i], nil, nil, s, 1)
+		q.putScratch(s)
+		if err != nil {
+			t.Fatalf("cpu forward %d: %v", n, err)
+		}
+		gn := make([]float32, q.hp.Dim)
+		tensor.RMSNorm(gn, packedOut[i], q.outputNorm, q.hp.RMSNormEps)
+		cos := cosineF32(gn, ref)
+		minCos := 0.99
+		if n <= 32 {
+			minCos = 0.999
+		} else if n <= 64 {
+			minCos = 0.998
+		}
+		t.Logf("tokens=%3d cos=%.8f (floor %.3f)", n, cos, minCos)
+		if cos < minCos {
+			t.Fatalf("tokens %d: cos %.8f < %.3f", n, cos, minCos)
+		}
+	}
+}
+
+func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0")
+	t.Setenv("MACLAW_VK_INT8_DOT", "1")
+	path := vkTestModel(t)
+	q, err := NewQwen3Embedder(path, 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer q.Close()
+	g := q.vkGPU.Load()
+	if g == nil {
+		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
+	}
+	if !g.dev.Info.Int8Dot {
+		t.Skip("device does not enable VK_KHR_shader_integer_dot_product")
+	}
+	savedMask := qwen3VKSinglePassMask
+	defer func() { g.dev.Info.Int8Dot = true; qwen3VKSinglePassMask = savedMask }()
+
+	lastNorm := func(raw []float32) []float32 {
+		v := make([]float32, q.hp.Dim)
+		tensor.RMSNorm(v, raw, q.outputNorm, q.hp.RMSNormEps)
+		return q.finishVector(v)
+	}
+	base := q.Tokenize(strings.Repeat("alpha beta gamma delta epsilon zeta eta theta. ", 40))
+	seq := func(n int) []int { return append([]int(nil), base[:n]...) }
+
+	cases := [][]int{{40}, {96}, {180}, {24, 24}, {16, 16, 16}}
+	seqCases := make([][][]int, len(cases))
+	floatRefs := make([][][]float32, len(cases))
+	g.dev.Info.Int8Dot = false
+	for ci, lens := range cases {
+		seqs := make([][]int, len(lens))
+		fOut := make([][]float32, len(lens))
+		for i, n := range lens {
+			seqs[i] = seq(n)
+			fOut[i] = make([]float32, q.hp.Dim)
+		}
+		if err := g.forward(q, seqs, fOut); err != nil {
+			t.Fatalf("float forward %v: %v", lens, err)
+		}
+		seqCases[ci], floatRefs[ci] = seqs, fOut
+	}
+	g.dev.Info.Int8Dot = true
+
+	// Cover both the mixed default (5 = QKV+GU single) and all two-pass (0).
+	for _, mask := range []int{0, 5} {
+		qwen3VKSinglePassMask = mask
+		for ci, lens := range cases {
+			seqs := seqCases[ci]
+			iOut := make([][]float32, len(lens))
+			for i := range iOut {
+				iOut[i] = make([]float32, q.hp.Dim)
+			}
+			if err := g.forward(q, seqs, iOut); err != nil {
+				t.Fatalf("mask %d int8 forward %v: %v", mask, lens, err)
+			}
+			again := make([][]float32, len(lens))
+			for i := range again {
+				again[i] = make([]float32, q.hp.Dim)
+			}
+			if err := g.forward(q, seqs, again); err != nil {
+				t.Fatalf("second int8 forward: %v", err)
+			}
+			for i := range lens {
+				one := [][]float32{make([]float32, q.hp.Dim)}
+				if err := g.forward(q, seqs[i:i+1], one); err != nil {
+					t.Fatal(err)
+				}
+				// Packed and single may take different branches of the row/projection
+				// gates; cross-path contract is cosine, determinism is bit-exact.
+				if c := dot(lastNorm(one[0]), lastNorm(iOut[i])); c < 0.9995 {
+					t.Fatalf("mask %d lens=%v row=%d: packed/single cos %.8f < 0.9995", mask, lens, i, c)
+				}
+				cos := dot(lastNorm(iOut[i]), lastNorm(floatRefs[ci][i]))
+				t.Logf("mask=%d lens=%v row=%d cos(int8,float)=%.7f", mask, lens, i, cos)
+				if cos < 0.9995 {
+					t.Fatalf("mask %d lens=%v row=%d: int8/float cos %.7f < 0.9995", mask, lens, i, cos)
+				}
+				for j := range iOut[i] {
+					if again[i][j] != iOut[i][j] {
+						t.Fatalf("mask %d: int8 path is nondeterministic", mask)
+					}
+				}
+			}
+		}
+	}
+
+	qwen3VKSinglePassMask = 5
+	short := [][]int{seq(16)}
+	g.dev.Info.Int8Dot = false
+	f0 := [][]float32{make([]float32, q.hp.Dim)}
+	if err := g.forward(q, short, f0); err != nil {
+		t.Fatal(err)
+	}
+	g.dev.Info.Int8Dot = true
+	i0 := [][]float32{make([]float32, q.hp.Dim)}
+	if err := g.forward(q, short, i0); err != nil {
+		t.Fatal(err)
+	}
+	for j := range f0[0] {
+		if f0[0][j] != i0[0][j] {
+			t.Fatalf("below-threshold batch did not stay on float kernel (component %d)", j)
+		}
+	}
+
+	for _, mask := range []int{0, 5} {
+		qwen3VKSinglePassMask = mask
+		for _, n := range []int{40, 96} {
+			ids := seq(n)
+			fl, fm := make([]float32, q.hp.Dim), make([]float32, q.hp.Dim)
+			il, im := make([]float32, q.hp.Dim), make([]float32, q.hp.Dim)
+			g.dev.Info.Int8Dot = false
+			if err := g.forwardPooled(q, ids, fl, fm); err != nil {
+				t.Fatal(err)
+			}
+			g.dev.Info.Int8Dot = true
+			if err := g.forwardPooled(q, ids, il, im); err != nil {
+				t.Fatal(err)
+			}
+			if c := dot(q.finishVector(fl), q.finishVector(il)); c < 0.9995 {
+				t.Fatalf("mask %d pooled last cos at %d tokens = %.7f", mask, n, c)
+			}
+			if c := dot(q.finishVector(fm), q.finishVector(im)); c < 0.9995 {
+				t.Fatalf("mask %d pooled mean cos at %d tokens = %.7f", mask, n, c)
+			}
+		}
+	}
+}
+
+func TestVulkanSinglePassMaskEnv(t *testing.T) {
+	const def = 5
+	cases := map[string]int{
+		"": 5, "0": 0, "3": 3, "15": 15, " 9 ": 9, "-1": def, "16": def, "bad": def,
+	}
+	for in, want := range cases {
+		if got := parseVKSinglePassMask(in, def); got != want {
+			t.Errorf("parseVKSinglePassMask(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestVulkanInt8DotOptOut(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0")
+	t.Setenv("MACLAW_VK_INT8_DOT", "0")
+	q, err := NewQwen3Embedder(vkTestModel(t), 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer q.Close()
+	g := q.vkGPU.Load()
+	if g == nil {
+		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
+	}
+	if g.dev.Info.Int8Dot {
+		t.Fatal("MACLAW_VK_INT8_DOT=0 did not disable integer dot product")
 	}
 }

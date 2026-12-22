@@ -8,7 +8,8 @@
 // per 32-wide quantisation block).
 //
 // Tile: 32x32 outputs per workgroup, 256 threads (16x16), each thread owning
-// 2 rows x 2 columns.
+// 2 rows x 2 columns. Dispatch: x = M tiles, y = N panels (weights for one
+// N panel stay hot while consecutive M tiles run).
 //
 // Weight traffic is (M/32) x the weight size because each workgroup re-reads
 // its weight slice per 32-row M-tile. Packing several M-tiles into one
@@ -59,8 +60,11 @@ void main() {
     uint lx = gl_LocalInvocationID.x;   // 0..15
     uint ly = gl_LocalInvocationID.y;   // 0..15
     uint t = ly * 16u + lx;
-    int row0 = int(gl_WorkGroupID.y) * TM;
-    int col0 = int(gl_WorkGroupID.x) * TN;
+    // Workgroup X is the M tile and Y is the N panel: adjacent workgroups
+    // share one weight panel across consecutive M tiles, so weights are
+    // re-read from cache instead of once per M sweep.
+    int row0 = int(gl_WorkGroupID.x) * TM;
+    int col0 = int(gl_WorkGroupID.y) * TN;
     int nb = pc.mm.K / 32;
 
     // Tile staging indices: one float4 of A and one uint (4 int8) of W per thread.

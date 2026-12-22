@@ -20,6 +20,9 @@ OUT = os.path.join(os.path.dirname(HERE), "shaders_gen.go")
 # kernel name -> source file
 SHADERS = [
     ("matmul", "matmul.comp"),
+    ("quant_act2", "quant_act2.comp"),
+    ("matmul_i8dot2", "matmul_i8dot2.comp"),
+    ("matmul_i8dot1", "matmul_i8dot1.comp"),
     ("rmsnorm_rows", "rmsnorm_rows.comp"),
     ("qk_norm_rope", "qk_norm_rope.comp"),
     ("attention", "attention.comp"),

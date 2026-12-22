@@ -1,12 +1,13 @@
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 
-// Causal GQA attention, one workgroup per (row, head).
+// Causal GQA attention, one workgroup per (row, head), 128 threads.
 //
-// Thread d owns output element d of this head. The query vector is staged in
-// shared memory, then every key/value row up to the current position is
-// streamed once with an online softmax (running max + running sum), so keys
-// are read a single time.
+// A 16-key tile computes each Q·K dot once: eight threads cover one key's 128
+// dimensions, summing 16 values each. Adjacent lanes read consecutive K floats,
+// so every 8-lane group reads a full 32-byte sector instead of each thread
+// redundantly computing the whole dot. Scores are shared; each thread then owns
+// one output dimension and applies the online softmax to its own V element.
 //
 // Dispatch: grid = (M rows, nH heads), local_size_x = hd (128).
 
@@ -22,7 +23,6 @@ struct AttnParams {
     int segOff;   // offset of the per-row segment base array inside positions[]
 };
 
-
 layout(std430, binding = 0) buffer BufA { float a[]; };
 layout(std430, binding = 1) buffer BufB { float b[]; };
 layout(std430, binding = 2) readonly buffer Wq { int8_t wq[]; };
@@ -35,6 +35,8 @@ layout(std430, binding = 7) readonly buffer Pos { int positions[]; };
 layout(push_constant) uniform PC { AttnParams p; } pc;
 
 shared float qv[128];
+shared float part[128];
+shared float scores[16];
 
 float fast_exp(float x) {
     if (x < -88.0) return 0.0;
@@ -45,7 +47,7 @@ float fast_exp(float x) {
 void main() {
     uint r = gl_WorkGroupID.x;
     uint h = gl_WorkGroupID.y;
-    uint d = gl_LocalInvocationID.x;
+    uint tid = gl_LocalInvocationID.x;
     if (int(r) >= pc.p.M) return;
 
     int hd = pc.p.hd;
@@ -53,33 +55,56 @@ void main() {
     int kvh = int(h) / group;
 
     int qBase = int(r) * pc.p.ld + pc.p.qOff + int(h) * hd;
-    qv[d] = a[qBase + int(d)];
+    qv[tid] = a[qBase + int(tid)];
     barrier();
 
-    // Keys 0..pos of this row's segment are visible (causal). Both the row's
-    // position and its segment base come from the positions buffer, so one
-    // dispatch covers every sequence in the batch.
     int pos = positions[int(r)];
     int segBase = positions[pc.p.segOff + int(r)];
-    int kBase = pc.p.kOff + kvh * hd;
-    int vBase = pc.p.vOff + kvh * hd;
+    int kOff = pc.p.kOff + kvh * hd;
+    int vOff = pc.p.vOff + kvh * hd;
+
+    int keySlot = int(tid) / 8;      // 0..15 within the current key tile
+    int lane = int(tid) % 8;         // 0..7 within this key's eight threads
+    int partBase = keySlot * 8;
 
     float m = -3.4028235e38;
     float s = 0.0;
     float acc = 0.0;
-    for (int t = 0; t <= pos; t++) {
-        int rowBase = (segBase + t) * pc.p.ld;
-        float dot = 0.0;
-        for (int i = 0; i < hd; i++) dot += qv[i] * a[rowBase + kBase + i];
-        float sc = dot * pc.p.scale;
-        // Online softmax update.
-        float mNew = max(m, sc);
-        float e = fast_exp(sc - mNew);
-        float corr = fast_exp(m - mNew);
-        s = s * corr + e;
-        acc = acc * corr + e * a[rowBase + vBase + int(d)];
-        m = mNew;
+
+    for (int base = 0; base <= pos; base += 16) {
+        int key = base + keySlot;
+        float partial = 0.0;
+        if (key <= pos) {
+            int rowBase = (segBase + key) * pc.p.ld + kOff;
+            for (int j = 0; j < 16; j++) {
+                int i = lane + j * 8;
+                partial += qv[i] * a[rowBase + i];
+            }
+        }
+        part[tid] = partial;
+        barrier();
+
+        if (lane == 0) {
+            float dot = 0.0;
+            for (int r2 = 0; r2 < 8; r2++) dot += part[partBase + r2];
+            scores[keySlot] = dot * pc.p.scale;
+        }
+        barrier();
+
+        for (int j = 0; j < 16; j++) {
+            int t = base + j;
+            if (t > pos) continue;
+            float sc = scores[j];
+            float mNew = max(m, sc);
+            float e = fast_exp(sc - mNew);
+            float corr = fast_exp(m - mNew);
+            s = s * corr + e;
+            int vRow = (segBase + t) * pc.p.ld + vOff;
+            acc = acc * corr + e * a[vRow + int(tid)];
+            m = mNew;
+        }
     }
+
     float inv = 1.0 / s;
-    b[int(r) * pc.p.oLd + pc.p.oOff + int(h) * hd + int(d)] = acc * inv;
+    b[int(r) * pc.p.oLd + pc.p.oOff + int(h) * hd + int(tid)] = acc * inv;
 }

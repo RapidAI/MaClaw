@@ -78,6 +78,7 @@ type DeviceInfo struct {
 	Type       int
 	APIVersion uint32
 	IsCPU      bool
+	Int8Dot    bool
 }
 
 // Device owns a VkDevice with one compute queue.
