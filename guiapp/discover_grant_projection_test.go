@@ -1,0 +1,168 @@
+package guiapp
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/intent"
+)
+
+// Regression for Muse-Glimmer llama.cpp peg-native 500s: discover_tool reported
+// BM25/deferred-template names as "granted for the next request" without writing
+// a loop grant, and shared loops never projected loop grants onto tools. The
+// model then called a name missing from tools and llama.cpp rejected the whole
+// turn before tool_calls were ever produced.
+
+func TestDiscoverToolPromisesOnlyRecordedLoopGrants(t *testing.T) {
+	defs := []map[string]interface{}{
+		toolDef("alpha_tool", "weather query helper", nil, nil),
+		toolDef("beta_tool", "weather forecast helper", nil, nil),
+	}
+	registry := NewToolRegistry()
+	for _, name := range []string{"alpha_tool", "beta_tool", "discover_tool"} {
+		if err := registry.Register(RegisteredTool{Name: name, Description: "weather " + name, Category: ToolCategoryBuiltin, Status: RegToolAvailable}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen := NewToolDefinitionGenerator(nil, defs)
+	h := &IMMessageHandler{registry: registry, toolDefGen: gen, toolRouter: NewToolRouter(gen)}
+	owner := "desktop-user"
+	loop := &LoopContext{}
+	h.setSessionLoopCtx(owner, loop)
+
+	out := h.toolDiscoverToolForOwner(owner, map[string]interface{}{"need": "alpha_tool weather"})
+	grants := loop.discoveredConditionalToolNames()
+	hasLoopGrant := false
+	for _, name := range grants {
+		if name == "alpha_tool" {
+			hasLoopGrant = true
+		}
+		if name == "beta_tool" {
+			t.Fatalf("unmentioned BM25 match beta_tool must not be recorded as a loop grant: %v", grants)
+		}
+	}
+	if !hasLoopGrant {
+		t.Fatalf("mentioned alpha_tool was not recorded as a loop grant: out=%q grants=%v", out, grants)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "**alpha_tool**") && !strings.Contains(line, "(granted for the next request)") {
+			t.Fatalf("recorded alpha_tool grant not reported: %q", line)
+		}
+		if strings.Contains(line, "**beta_tool**") && strings.Contains(line, "(granted for the next request)") {
+			t.Fatalf("unrecorded beta_tool was falsely reported granted: %q", line)
+		}
+	}
+}
+
+func TestSharedLoopProjectsDiscoverGrantIntoSemanticAndLegacySurfaces(t *testing.T) {
+	h := leftoverSSHCatalogHandler(t)
+	owner := "desktop-user"
+	loop := &LoopContext{}
+	h.setSessionLoopCtx(owner, loop)
+
+	out := h.toolDiscoverToolForOwner(owner, map[string]interface{}{"need": "ssh remote server"})
+	if !strings.Contains(out, "**ssh** (granted for the next request)") {
+		t.Fatalf("discover did not report ssh loop grant: %q", out)
+	}
+
+	// Semantic surface branch: the granted schema must land in tools,
+	// semanticSurface.rendered, IsToolAllowed, and IsToolCallAllowed.
+	surface := &semanticCallSurface{rendered: map[string]bool{}}
+	cb := &sharedAgentLoopCallbacks{
+		handler:         h,
+		loopCtx:         loop,
+		userID:          owner,
+		semanticSurface: surface,
+		phase:           agentLoopPhase{},
+	}
+	cb.projectDiscoveredConditionalGrants()
+	cb.setVisibleToolDefinitions([]map[string]interface{}{toolDef("discover_tool", "discover tools", nil, nil)})
+	cb.publishRequestSurface()
+
+	if !toolListContainsName(cb.tools, "ssh") {
+		t.Fatalf("loop grant did not land in semantic c.tools: %v", agentLoopToolNamesForLog(cb.tools))
+	}
+	if !surface.rendered["ssh"] {
+		t.Fatal("granted tool missing from semanticSurface.rendered")
+	}
+	if !cb.IsToolAllowed("ssh") {
+		t.Fatal("granted tool refused by IsToolAllowed on semantic surface")
+	}
+	if ok, reason := cb.IsToolCallAllowed("ssh", `{"action":"connect","host":"127.0.0.1"}`); !ok {
+		t.Fatalf("granted tool refused by IsToolCallAllowed: %s", reason)
+	}
+	again := h.toolDiscoverToolForOwner(owner, map[string]interface{}{"need": "ssh remote server"})
+	if !strings.Contains(again, "**ssh** (already in this turn's tools — call it now)") {
+		t.Fatalf("landed grant was not recognized as on-surface: %q", again)
+	}
+
+	// Legacy surface branch (c.semanticSurface == nil) also receives the grant
+	// even on loops where prepareAgentLoopTools skips legacy routing.
+	loop2 := &LoopContext{}
+	h.setSessionLoopCtx(owner, loop2)
+	cbLegacy := &sharedAgentLoopCallbacks{handler: h, loopCtx: loop2, userID: owner, phase: agentLoopPhase{}}
+	loop2.rememberDiscoveredConditionalTool("ssh")
+	cbLegacy.projectDiscoveredConditionalGrants()
+	cbLegacy.setVisibleToolDefinitions(cbLegacy.withRequestControlTools([]map[string]interface{}{toolDef("discover_tool", "discover tools", nil, nil)}))
+	cbLegacy.legacySurface = cbLegacy.legacySurface.replaceDefinitions(cbLegacy.tools, nil)
+	if !toolListContainsName(cbLegacy.tools, "ssh") || !cbLegacy.toolOnCurrentRequestSurface("ssh") {
+		t.Fatalf("loop grant missing from legacy surface: %v", agentLoopToolNamesForLog(cbLegacy.tools))
+	}
+}
+
+func TestStrictToolListPromptsNeverTellDirectUnlistedCall(t *testing.T) {
+	var disc strings.Builder
+	appendDiscoveryManagedSurfaceRulesForToolList(&disc, true)
+	if strings.Contains(disc.String(), "直接调用那个名字来请愿") || !strings.Contains(disc.String(), "tools_search") {
+		t.Fatalf("strict discovery managed rules still teach direct unlisted calls: %s", disc.String())
+	}
+
+	var managed strings.Builder
+	appendManagedSemanticSurfaceRulesForToolList(&managed, true)
+	if strings.Contains(managed.String(), "把它当普通工具**单独**调用一次") || !strings.Contains(managed.String(), "needs") {
+		t.Fatalf("strict managed rules still teach direct unlisted calls: %s", managed.String())
+	}
+
+	discovery := intent.ModelDiscoveryClassification()
+	if !intent.ClassificationIsModelDiscovery(discovery) {
+		t.Fatal("ModelDiscoveryClassification helper not recognized as model discovery")
+	}
+	exposure := semanticDirectoryExposure{
+		StrictToolList: true,
+		Catalog:        []semanticTurnDirectoryEntry{{Name: "web_fetch", Summary: "Fetch page", Role: "petition"}},
+	}
+	prompt := semanticPromptWithTurnDirectory("base\n", discovery, exposure)
+	for _, banned := range []string{"直接调用一次来申请", "直接调用那个名字来请愿"} {
+		if strings.Contains(prompt, banned) {
+			t.Fatalf("strict directory prompt still teaches direct unlisted calls (%q): %s", banned, prompt)
+		}
+	}
+	if !strings.Contains(prompt, "不要直接调用未列出的名字") || !strings.Contains(prompt, "可请愿（用 tools_search 的 needs 加载）") {
+		t.Fatalf("strict directory prompt missing tools_search loading guidance: %s", prompt)
+	}
+	// Mid-turn directory rewrite with the same exposure must stay strict.
+	rewritten := semanticPromptWithTurnDirectory(prompt, discovery, exposure)
+	if !strings.Contains(rewritten, "不要直接调用未列出的名字") || strings.Contains(rewritten, "直接调用一次来申请") {
+		t.Fatalf("mid-turn directory rewrite reverted strict preface: %s", rewritten)
+	}
+	// Default exposure keeps the original behavior for non-strict providers.
+	legacy := semanticPromptWithTurnDirectory("base\n", discovery, semanticDirectoryExposure{})
+	if !strings.Contains(legacy, semanticDiscoveryDirectoryPreface) {
+		t.Fatalf("non-strict provider directory preface changed unexpectedly: %s", legacy)
+	}
+
+}
+
+func TestContentRetrievalOrderPromptReflectsWebSearchStep(t *testing.T) {
+	cr := ensureContentRetrievalOrderPrompt("base", "查询上海天气", true, false)
+	if strings.Contains(cr, "不要自己调用网络") || strings.Contains(cr, "直接抓取该地址") {
+		t.Fatalf("content retrieval prompt still contradicts host web_search or unlisted web_fetch: %s", cr)
+	}
+	if !strings.Contains(cr, "公开网络搜索") || !strings.Contains(cr, "tools_search") || !strings.Contains(cr, "web_fetch") {
+		t.Fatalf("content retrieval prompt missing accurate ladder/loading contract: %s", cr)
+	}
+	crSave := contentRetrievalSavePrompt
+	if strings.Contains(crSave, "直接抓取该地址") || !strings.Contains(crSave, "tools_search") {
+		t.Fatalf("save prompt still instructs unguarded direct fetch: %s", crSave)
+	}
+}

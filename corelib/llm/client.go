@@ -173,7 +173,8 @@ func buildOpenAIChatRequestBody(
 	// checkpoints ride the Mistral chat schema instead: an inbound
 	// reasoning_content answers 422 for that message, so the second turn of
 	// any thinking conversation must not replay it.
-	messages = sanitizeOpenAIChatMessagesForSDKCompatibility(messages, corelib.IsDeepSeekThinking(cfg) && !corelib.IsMistralAIAPIEndpoint(cfg))
+	keepReasoningContent := (corelib.IsDeepSeekThinking(cfg) && !corelib.IsMistralAIAPIEndpoint(cfg)) || LlamaCppPreserveReasoningContent(cfg)
+	messages = sanitizeOpenAIChatMessagesForSDKCompatibility(messages, keepReasoningContent)
 	messages = sanitizeEmptyToolCalls(messages)
 	messages = sanitizeInvalidToolCallArguments(messages)
 	messages = sanitizeOrphanedToolCalls(messages, cfg.NeedsConservativeOpenAICompatSanitization() || corelib.IsGLMCodingPlanOpenAICompat(cfg))

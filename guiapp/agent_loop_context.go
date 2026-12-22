@@ -145,6 +145,9 @@ type LoopContext struct {
 	// mode, plan phase) removed after the grant landed — discover_tool
 	// reports either honestly instead of promising the next request.
 	unlandedGrantNames map[string]bool
+	// sharedDiscoveryOverlay marks a loop whose shared callbacks project
+	// recorded discover_tool grants onto the request surface itself.
+	sharedDiscoveryOverlay bool
 	// exposedToolNames is the last closed surface rendered for this loop.
 	// Discovery status is relative to this set, not the global core catalog.
 	exposedToolNames []string
@@ -1673,6 +1676,24 @@ func (c *LoopContext) skillPreferenceWasReleased() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.skillPreferenceReleased
+}
+
+func (c *LoopContext) noteSharedDiscoveryOverlay() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.sharedDiscoveryOverlay = true
+	c.mu.Unlock()
+}
+
+func (c *LoopContext) sharedDiscoveryOverlayEnabled() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sharedDiscoveryOverlay
 }
 
 func (c *LoopContext) noteSurfaceGrantContract(contract surfaceGrantContract) {

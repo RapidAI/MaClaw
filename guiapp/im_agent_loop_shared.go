@@ -2331,6 +2331,9 @@ type sharedAgentLoopCallbacks struct {
 	// governed MIS candidate, the legacy ssh rescue on surface-less turns,
 	// continuation readers, and vision-fallthrough petitions.
 	legacyPetitionTools map[string]bool
+	// discoveryOverlayDefs holds the resolved schemas projected for loop-scoped
+	// discover_tool grants, rendered through the legacyPetitionTools channel.
+	discoveryOverlayDefs map[string]map[string]interface{}
 	// sqlDataReads counts query/read_table payloads that returned rows this
 	// turn. sqlReadCoveredPlan is the plan those reads have already been
 	// applied to. A later petition publishes a child plan and drops the
@@ -4341,6 +4344,7 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 		}
 		definitions = c.withRequestControlTools(definitions)
 		definitions = c.appendDataOntologyTools(definitions)
+		c.projectDiscoveredConditionalGrants()
 		c.setVisibleToolDefinitions(definitions)
 		// Installed MCP tools are part of the request, not a discovery
 		// follow-up. A managed plan that did not select one still lists it.
@@ -4383,6 +4387,7 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 	// surface-less fallback turn): the rebuild above starts from the policy
 	// surface, and without this the re-issued call after a granted petition
 	// would be denied again on the successor request.
+	c.projectDiscoveredConditionalGrants()
 	c.setVisibleToolDefinitions(c.withRequestControlTools(toolSet.Tools))
 	// Installed MCP tools are listed on this request. Discovery is not
 	// required, and a bind recorded earlier in the turn is included.
@@ -4413,7 +4418,68 @@ func (c *sharedAgentLoopCallbacks) publishRequestSurface() {
 	if c == nil || c.loopCtx == nil {
 		return
 	}
+	c.loopCtx.noteSurfaceGrantContract(surfaceGrantContractForPhase(c.loopCtx, c.phase))
 	c.loopCtx.setExposedToolNames(agentLoopToolNamesForLog(c.tools))
+}
+
+// projectDiscoveredConditionalGrants lands loop-scoped discover_tool grants on
+// the next shared request through the legacyPetitionTools overlay channel. That
+// channel owns both rendering (appendLegacyPetitionedDatabaseTools ->
+// semanticSurface.rendered / legacySurface) and execution admission
+// (IsToolAllowed / IsToolCallAllowed / ExecuteTool via
+// executeToolWithoutSemanticSurface), so a name discover_tool promises is both
+// present in tools and callable. Policy-refused names are skipped here and show
+// up in unlandedGrantNames after the build instead of being promised forever.
+func (c *sharedAgentLoopCallbacks) projectDiscoveredConditionalGrants() {
+	if c == nil || c.handler == nil || c.loopCtx == nil || c.foregroundHandoffOnly() || c.sessionTurnDeniesTools() {
+		return
+	}
+	grants := discoveryGrantNamesForPhase(c.loopCtx, c.phase)
+	if len(grants) == 0 {
+		return
+	}
+	group := c.groupPolicy()
+	type namedDef struct {
+		name string
+		def  map[string]interface{}
+	}
+	candidates := make([]map[string]interface{}, 0, len(grants))
+	meta := make([]namedDef, 0, len(grants))
+	for _, name := range grants {
+		def := c.handler.discoveryGrantDefinitionByName(name)
+		if def == nil {
+			continue
+		}
+		candidates = append(candidates, def)
+		meta = append(meta, namedDef{name: name, def: def})
+	}
+	allowed := c.handler.filterPolicyRejectedSurfaceTools(candidates)
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, def := range allowed {
+		if name := strings.TrimSpace(extractToolName(def)); name != "" {
+			allowedSet[name] = true
+		}
+	}
+	for _, item := range meta {
+		if !allowedSet[item.name] {
+			continue
+		}
+		if group != nil && !group.allowsTool(item.name) {
+			continue
+		}
+		if !c.workflowVisiblePolicyAdmits(item.name) {
+			continue
+		}
+		if c.legacyPetitionTools == nil {
+			c.legacyPetitionTools = map[string]bool{}
+		}
+		if c.discoveryOverlayDefs == nil {
+			c.discoveryOverlayDefs = map[string]map[string]interface{}{}
+		}
+		c.legacyPetitionTools[item.name] = true
+		c.discoveryOverlayDefs[item.name] = item.def
+	}
+	c.loopCtx.noteSharedDiscoveryOverlay()
 }
 
 // PetitionToolCall implements agent.ToolCallPetitioner for the governed
@@ -5747,6 +5813,10 @@ func (c *sharedAgentLoopCallbacks) appendLegacyPetitionedDatabaseTools(definitio
 	}
 	for name := range c.legacyPetitionTools {
 		if present[name] {
+			continue
+		}
+		if def := c.discoveryOverlayDefs[name]; def != nil {
+			definitions = append(definitions, cloneMISInterfaceMap(def))
 			continue
 		}
 		// Continuation readers render the narrowed read-only contract; an

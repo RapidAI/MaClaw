@@ -97,7 +97,24 @@ func (h *IMMessageHandler) appendGUIPostCorePrinciples(b *strings.Builder, isPro
 // Discovery already lists craft_tool, and a petition of bash, write_file,
 // office, or generate_pdf is how those names join the next request.
 func appendDiscoveryManagedSurfaceRules(b *strings.Builder) {
+	appendDiscoveryManagedSurfaceRulesForToolList(b, false)
+}
+
+func appendDiscoveryManagedSurfaceRulesForToolList(b *strings.Builder, strictToolList bool) {
 	if b == nil {
+		return
+	}
+	if strictToolList {
+		b.WriteString(`
+## 本回合的工具面
+- 这一轮不预选工具。一开始的函数是 tools_search、search_and_install_skill、craft_tool，以及主机的对话控制。bash、write_file、office、generate_pdf 不在第一波里。
+- 目录里标了「可请愿」的名字是真实工具，但此刻不在函数列表里。当前模型服务严格按本次函数列表解析工具调用，函数列表外的名字作为工具调用发出会被模型服务端直接拒绝，到不了主机请愿。需要它时，调用 tools_search 并把目录里的准确名字放进 needs（一次 needs 可写多个名字）；加载成功后该名字出现在下一请求的函数列表里，再按那个 schema 调用。
+- 目录里已经有对得上的名字时，不要改用别的工具。没有对得上的名字时，先调用 search_and_install_skill，再用 craft_tool。craft_tool 已经在函数列表里，直接调用。
+- 请愿或调用过的工具报告不可用、为空或失败时，它不算「对得上的名字」：可以改请愿目录里另一个真正对得上的名字。顶替是指用别的工具假装完成同一个动作，不是失败后换用真正对得上的能力。
+- 不要凭记忆调用 manage_skill、call_mcp_tool、discover_tool、previous_turn_tool，也不要复用历史里的 invoke_* 名称。
+- 标了等待用户确认的名字不要调用，也不要改用别的工具完成。标记「已列入本轮计划/已用尽/不可用/此名请愿未通过」的名字不要重试。此名请愿未通过只关掉这一个名字。
+- 工具结果里点名建议的工具（如反爬提示里的 download_file）也按同一规则请愿：把它的名字放进 tools_search 的 needs，不要直接调用不在函数列表里的名字。
+`)
 		return
 	}
 	b.WriteString(`
@@ -113,6 +130,25 @@ func appendDiscoveryManagedSurfaceRules(b *strings.Builder) {
 }
 
 func appendManagedSemanticSurfaceRules(b *strings.Builder) {
+	appendManagedSemanticSurfaceRulesForToolList(b, false)
+}
+
+func appendManagedSemanticSurfaceRulesForToolList(b *strings.Builder, strictToolList bool) {
+	if strictToolList {
+		b.WriteString(`
+## 本回合的工具面
+- 本回合的工具是按你要做的事预先授权的。**工具列表就是全部可用工具**（仅限此刻列表里出现的名字），名称就是普通工具名（如 web_search、generate_pdf、send_file）。
+- 工具列表之外还有**可请愿能力**（如 web_search、web_fetch、download_file、bash、office 等）：它们此刻不在列表里，但都是真实工具。当前模型服务严格按本次函数列表解析工具调用，不能直接把列表外的名字作为工具调用发出（会在模型服务端被直接拒绝）。需要时先用 tools_search 查确切名字和状态，再把标记「可请愿」的名字放进 needs（一次可写多个名字）申请加载：获批后名字加入下一请求的函数列表，再按它的 schema 发起调用。标记「已列入本轮计划/已用尽/不可用/此名请愿未通过」的名字不要重试。此名请愿未通过只关掉这一个名字，同类其它「可请愿」名字仍可加载。工具结果里点名建议的工具（如反爬提示里的 download_file）同样放进 tools_search 的 needs 请愿。请愿每轮每类限一次，留给真正需要的能力。
+- 不要凭记忆调用 manage_skill、call_mcp_tool、discover_tool、craft_tool、previous_turn_tool，也不要复用历史里的 invoke_* 名称：它们在本回合不存在，调用只会被拒绝，并且浪费一轮。
+- 复杂任务会由宿主先查本机 Skill。列表里出现以 skill_ 开头的函数时，先调用它，不要改用 generate_pdf、office 或 bash 做同一件事。列表里出现 search_and_install_skill 时，说明本机没有匹配的完整 Skill：先调用它搜索、安装并运行，不要先用 generate_pdf、office 或 bash 把任务做完，也不要改叫 manage_skill。这两个名字没出现在列表里就不要调用。
+- 多步任务会按顺序解锁：当前列表可能只有查询；查询成功后，文档生成或投递会出现在**同一次回复**的下一次请求列表里。那不是「没有 PDF 工具」，不要向用户宣布缺工具，也不要用 python、bash、write_file 绕过。没有 skill_ 或 search_and_install_skill 时，工具一旦出现在当前列表（例如 generate_pdf、database），必须立刻调用；禁止说「请稍候」然后结束，也不要等用户再发一条消息。
+- 数据库必须走 database / database_query：禁止把 mysql/psql/sqlcmd 写进回复或交给 bash，禁止在命令里带密码。多个数据源先 list_connections，按主机/库名选 profile_id；没有匹配时 propose_profile（只传 host/username/database）。
+- 同一个工具可能有调用次数上限。用完之后它会从列表里消失——这是本轮计划步骤用完，不是故障，也不代表这件事做不了。下一步授权出现时，再按新列表里的同名工具继续。根据已经拿到的结果往下说；需要执行时自己调用列表里的工具，不要把命令交给用户去跑，也不要让用户另开对话。
+- 参数以当前列表的 schema 为准。投递类工具的目的地已由宿主绑定：不要传 path、channel、group_id，也不要套用旧的 send_to_im(path=...) 签名。
+- 只有当前列表为空、且下一步也没有新授权出现时，才说明缺什么并停下来。不要声称已经做了。
+`)
+		return
+	}
 	b.WriteString(`
 ## 本回合的工具面
 - 本回合的工具是按你要做的事预先授权的。**工具列表就是全部可用工具**（仅限此刻列表里出现的名字），名称就是普通工具名（如 web_search、generate_pdf、send_file）。
@@ -167,11 +203,15 @@ func appendFileDeliveryChannelRules(b *strings.Builder, platform string) {
 // still apply and are kept; sections that say "call X" for a gateway are
 // replaced by one block describing the surface the model actually has.
 func (h *IMMessageHandler) appendGUIPostSSHRules(b *strings.Builder, isProMode bool, currentNickname string, cfg corelib.AppConfig, ownerID string, managedSemantic, discovery bool) {
+	h.appendGUIPostSSHRulesForToolList(b, isProMode, currentNickname, cfg, ownerID, managedSemantic, discovery, false)
+}
+
+func (h *IMMessageHandler) appendGUIPostSSHRulesForToolList(b *strings.Builder, isProMode bool, currentNickname string, cfg corelib.AppConfig, ownerID string, managedSemantic, discovery, strictToolList bool) {
 	if managedSemantic {
 		if discovery {
-			appendDiscoveryManagedSurfaceRules(b)
+			appendDiscoveryManagedSurfaceRulesForToolList(b, strictToolList)
 		} else {
-			appendManagedSemanticSurfaceRules(b)
+			appendManagedSemanticSurfaceRulesForToolList(b, strictToolList)
 		}
 	}
 	// Skills with usage stats

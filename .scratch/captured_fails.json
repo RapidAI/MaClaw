@@ -1,0 +1,22 @@
+[
+  {
+    "err": {
+      "code": 500,
+      "message": "The model produced output that does not match the expected peg-native format",
+      "type": "server_error"
+    },
+    "reasoning": "",
+    "content": "",
+    "tool_calls": []
+  },
+  {
+    "err": {
+      "code": 500,
+      "message": "The model produced output that does not match the expected peg-native format",
+      "type": "server_error"
+    },
+    "reasoning": "",
+    "content": "",
+    "tool_calls": []
+  }
+]

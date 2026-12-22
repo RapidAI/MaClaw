@@ -506,9 +506,10 @@ func (h *IMMessageHandler) buildSystemPromptBaseWithExperienceContextLang(respon
 	// PostSSHRules: inject GUI-specific SSH guidance + skills + MCP + device status etc.
 	deps.PostSSHRules = func(b *strings.Builder) {
 		discoverySurface := loopCtx != nil && loopCtx.Runtime.SemanticIntent != nil && intent.ClassificationIsModelDiscovery(*loopCtx.Runtime.SemanticIntent)
-		h.appendGUIPostSSHRules(b, isProMode, currentNickname, cfg, promptUserID, loopContextIsSemanticManaged(loopCtx), discoverySurface)
+		strictToolList := llm.LlamaCppStrictToolListParser(h.resolveAgentLoopLLMConfig(loopCtx))
+		h.appendGUIPostSSHRulesForToolList(b, isProMode, currentNickname, cfg, promptUserID, loopContextIsSemanticManaged(loopCtx), discoverySurface, strictToolList)
 		if loopCtx != nil && loopCtx.Runtime.SemanticIntent != nil {
-			appendSemanticTurnDirectoryRules(b, *loopCtx.Runtime.SemanticIntent)
+			writeSemanticTurnDirectory(b, *loopCtx.Runtime.SemanticIntent, semanticDirectoryExposure{StrictToolList: strictToolList})
 		}
 	}
 

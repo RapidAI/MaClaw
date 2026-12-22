@@ -11,6 +11,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/progress"
 )
 
@@ -337,6 +338,7 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 		// The entry prompt was built before late-tree adoption. Project the
 		// directory from the classification this surface was planned with.
 		exposure := semanticSurfaceExposure(semanticSurface)
+		exposure.StrictToolList = llm.LlamaCppStrictToolListParser(h.resolveAgentLoopLLMConfig(opts.Context))
 		exposure.Wait = semanticDirectoryWaitNotes(&sharedAgentLoopCallbacks{semanticSurface: semanticSurface})
 		systemPrompt = semanticPromptWithTurnDirectory(systemPrompt, semanticSurface.replan.Classification, exposure)
 	}

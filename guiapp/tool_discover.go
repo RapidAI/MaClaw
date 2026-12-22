@@ -167,34 +167,29 @@ func (h *IMMessageHandler) toolDiscoverToolForOwner(ownerID string, args map[str
 	}
 	tool.RecordDiscoverToolCall(true)
 
-	// One locked read for every reporting input: the rendered surface, the
-	// recorded grants, the last build's contract, and the unlanded ledger.
-	// Grants recorded below are covered by `activated`, so a snapshot taken
-	// before activation loses nothing.
-	snap := loopCtx.surfaceGrantSnapshot()
-	onSurface := snap.exposed
-	if onSurface == nil {
-		onSurface = map[string]bool{}
-	}
-
-	activated := make(map[string]bool)
+	priorOnSurface := loopCtx.exposedToolNameSet()
+	// Activate deferred templates as before, but back every activation on a
+	// live loop with a loop-scoped grant so "granted for the next request" lands
+	// through the guaranteed loop-grant projection rather than relying on the
+	// global generator list surviving closed-surface filters.
+	activatedNow := make(map[string]bool)
 	if h.toolDefGen != nil {
 		for _, item := range ranked {
 			if h.toolDefGen.ActivateDeferredTool(item.name) {
-				activated[item.name] = true
+				activatedNow[item.name] = true
 			}
 		}
 	}
-	// Grant only names the query actually mentioned so a broad BM25 hit cannot
-	// unlock screenshot/browser alongside a named host tool. Names already on
-	// this turn's surface do not need a grant. The grant is loop-scoped and is
-	// rendered on the next closed surface.
+	grantedNow := make(map[string]bool)
 	for _, item := range ranked {
-		if _, isMCP := mcpMatches[item.name]; isMCP || onSurface[item.name] {
+		if _, isMCP := mcpMatches[item.name]; isMCP || priorOnSurface[item.name] {
 			continue
 		}
-		if mentioned[item.name] && h.grantDiscoveredSurfaceTool(ownerID, item.name) {
-			activated[item.name] = true
+		if !mentioned[item.name] && !activatedNow[item.name] {
+			continue
+		}
+		if h.grantDiscoveredSurfaceTool(ownerID, item.name) {
+			grantedNow[item.name] = true
 		}
 	}
 	// Installed MCP tools are not legacy adapter names. Record the ones this
@@ -222,11 +217,20 @@ func (h *IMMessageHandler) toolDiscoverToolForOwner(ownerID string, args map[str
 			}
 		}
 	}
-	if len(activated) > 0 {
+	if len(activatedNow) > 0 || len(grantedNow) > 0 {
 		h.toolsMu.Lock()
 		h.cachedTools = nil
 		h.toolsCacheTime = time.Time{}
 		h.toolsMu.Unlock()
+	}
+
+	// Read one consistent snapshot AFTER recording this call's grants: the
+	// reported grant ledger must include the grants just written, while
+	// exposed and unlanded still describe the last published surface.
+	snap := loopCtx.surfaceGrantSnapshot()
+	onSurface := snap.exposed
+	if onSurface == nil {
+		onSurface = map[string]bool{}
 	}
 
 	var b strings.Builder
@@ -267,11 +271,13 @@ func (h *IMMessageHandler) toolDiscoverToolForOwner(ownerID string, args map[str
 			desc = string(runes[:120]) + "..."
 		}
 		verdict := grantContract.verdict(item.name)
-		// A name re-discovered while its recorded grant is still pending keeps
-		// the same promise — activated covers only this call's new grants.
-		promised := activated[item.name] || recordedGrants[item.name]
+		// On a live loop only a grant recorded in this loop's grant ledger is
+		// promised (activated deferred templates are recorded above). Without
+		// a loop the direct generator path activates Generate() directly.
+		promised := recordedGrants[item.name] || (loopCtx == nil && activatedNow[item.name])
 		deferred := promised && !onSurface[item.name] && verdict == surfaceGrantHoldForSearch
-		blocked := h.surfaceNameRejected(item.name) || verdict == surfaceGrantRefuse ||
+		unrenderable := loopCtx.sharedDiscoveryOverlayEnabled() && h.discoveryGrantDefinitionByName(item.name) == nil
+		blocked := h.surfaceNameRejected(item.name) || verdict == surfaceGrantRefuse || unrenderable ||
 			(promised && !deferred && snap.unlanded[item.name])
 		if blocked {
 			anyBlocked = true
@@ -529,6 +535,44 @@ func finalizeDiscoveryRanking(mentioned map[string]bool, ranked []discoveredTool
 		out = append(out, item)
 	}
 	return out
+}
+
+// discoveryGrantDefinitionByName resolves a host definition for a loop grant
+// from the same sources discover_tool indexes (registry available tools and
+// generator active/deferred definitions), so a promised name has a real schema
+// to place on the next request.
+func (h *IMMessageHandler) discoveryGrantDefinitionByName(name string) map[string]interface{} {
+	name = strings.TrimSpace(name)
+	if h == nil || name == "" {
+		return nil
+	}
+	if h.registry != nil {
+		if reg, ok := h.registry.Get(name); ok && reg != nil && reg.Status == RegToolAvailable {
+			if out := stripExecutionContractMetadataForLLM([]map[string]interface{}{registeredToolToDef(*reg)}); len(out) > 0 {
+				return out[0]
+			}
+		}
+	}
+	if h.toolDefGen != nil {
+		for _, list := range [][]map[string]interface{}{h.toolDefGen.Generate(), h.toolDefGen.GenerateDeferred()} {
+			for _, def := range list {
+				if strings.EqualFold(strings.TrimSpace(extractToolName(def)), name) {
+					if out := stripExecutionContractMetadataForLLM([]map[string]interface{}{def}); len(out) > 0 {
+						return out[0]
+					}
+				}
+			}
+		}
+	}
+	live, _ := h.unmanagedLegacyHostDefinitions()
+	for _, def := range live {
+		if strings.EqualFold(strings.TrimSpace(extractToolName(def)), name) {
+			if out := stripExecutionContractMetadataForLLM([]map[string]interface{}{def}); len(out) > 0 {
+				return out[0]
+			}
+		}
+	}
+	return nil
 }
 
 func (h *IMMessageHandler) grantDiscoveredSurfaceTool(ownerID, name string) bool {

@@ -26,9 +26,9 @@ import (
 
 const contentRetrievalOrderMark = "【内容检索】"
 
-const contentRetrievalOrderPrompt = "\n【内容检索】查找已有事实时，宿主已经先查记忆，再查知识库，结果在前面的工具返回里。用这些结果作答。不要把检索写成正文。记忆与知识库不一致时，以知识库为准，不要问用户选哪一份。不要自己调用网络，用前面的工具返回作答。不要用 craft_tool、本机文件或 ssh 代替这两次检索。若某次返回写明这一步没有完成，再用 memory_recall 或 knowledge_search 重试那一步。如果目标是保存新内容，不要先做这两次检索：调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
+const contentRetrievalOrderPrompt = "\n【内容检索】查找已有事实时，宿主已经先查记忆，再查知识库，前两步没有所需事实时也已代查公开网络搜索，结果都在前面的工具返回里（前面实际完成了哪几步就用哪几步）。用这些结果作答。不要把检索写成正文。记忆与知识库不一致时，以知识库为准，不要问用户选哪一份。不要重复调用已经完成的检索步骤。前面的结果不足以回答、需要读取网页正文时：若 web_fetch 在当前函数列表里可直接调用；若不在函数列表里，先用 tools_search 把 web_fetch 放进 needs 加载到下一请求再抓取相关页面，不要直接调用不在函数列表里的工具。不要用 craft_tool、本机文件或 ssh 代替这些检索。若某次返回写明这一步没有完成，再用 memory_recall 或 knowledge_search 重试那一步。如果目标是保存新内容，不要先做这些检索：调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。\n"
 
-const contentRetrievalSavePrompt = "\n【内容检索】目标是保存新内容，不要先做记忆和知识库检索。调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
+const contentRetrievalSavePrompt = "\n【内容检索】目标是保存新内容，不要先做记忆和知识库检索。调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 需要抓取时：web_fetch 在当前函数列表里就直接调用，不在列表里就先放进 tools_search 的 needs 加载。\n"
 
 const contentRetrievalNeedMemory = "内容检索先调用 memory_recall，query 用用户的原话。顺序是先记忆，再知识库，后网络。记忆与知识库不一致时，以知识库为准。不要用 craft_tool、本机文件、ssh 或网络代替。"
 

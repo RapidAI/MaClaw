@@ -7,6 +7,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -394,6 +395,8 @@ const semanticTurnDirectoryHeading = "## 本回合能力目录\n"
 const semanticTurnDirectoryClose = "[本回合能力目录结束]"
 const semanticDiscoveryDirectoryPreface = "本轮不预选工具。标了「可请愿」的名字，直接调用一次来申请。没有对应名字时，先 search_and_install_skill，再用 craft_tool。不要用另一种工具顶替；工具报告不可用或失败后，改请愿目录里真正对得上的名字不算顶替。文字问题直接回答。\n"
 
+const semanticDiscoveryDirectoryStrictPreface = "本轮不预选工具。标了「可请愿」的名字不在当前函数列表里：当前模型服务严格按函数列表解析工具调用，需先用 tools_search 把准确名字放进 needs 申请加载，不要直接调用未列出的名字（会在模型服务端被拒绝，到不了主机请愿）。加载成功后它们出现在下一请求的函数列表里。没有对应名字时，先 search_and_install_skill，再用 craft_tool。不要用另一种工具顶替；工具报告不可用或失败后，改请愿目录里真正对得上的名字不算顶替。文字问题直接回答。\n"
+
 func appendSemanticTurnDirectoryRules(b *strings.Builder, result intent.ClassificationResult) {
 	if b == nil {
 		return
@@ -404,6 +407,7 @@ func appendSemanticTurnDirectoryRules(b *strings.Builder, result intent.Classifi
 // semanticDirectoryExposure is the live surface state the directory sentence
 // is allowed to describe. A spent grant must not stay worded as callable.
 type semanticDirectoryExposure struct {
+	StrictToolList         bool
 	Granted                map[string]bool
 	Planned                map[string]bool
 	Retired                map[string]bool
@@ -639,7 +643,11 @@ func writeSemanticTurnDirectory(b *strings.Builder, result intent.Classification
 	b.WriteString("\n")
 	b.WriteString(semanticTurnDirectoryHeading)
 	if intent.ClassificationIsModelDiscovery(result) {
-		b.WriteString(semanticDiscoveryDirectoryPreface)
+		if exposure.StrictToolList {
+			b.WriteString(semanticDiscoveryDirectoryStrictPreface)
+		} else {
+			b.WriteString(semanticDiscoveryDirectoryPreface)
+		}
 	}
 	if len(entries) == 0 {
 		b.WriteString("- 本回合没有 bash，也没有 write_file。不要调用它们。\n")
@@ -679,7 +687,11 @@ func writeSemanticTurnDirectory(b *strings.Builder, result intent.Classification
 			case exposure.Unavailable[entry.Name] != "":
 				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, entry.Summary, exposure.Unavailable[entry.Name])
 			default:
-				fmt.Fprintf(b, "- %s — %s 可请愿，不在当前函数列表里。\n", entry.Name, entry.Summary)
+				if exposure.StrictToolList {
+					fmt.Fprintf(b, "- %s — %s 可请愿（用 tools_search 的 needs 加载），不在当前函数列表里。\n", entry.Name, entry.Summary)
+				} else {
+					fmt.Fprintf(b, "- %s — %s 可请愿，不在当前函数列表里。\n", entry.Name, entry.Summary)
+				}
 			}
 		}
 	}
@@ -1104,7 +1116,11 @@ func writeDiscoveryCatalogRows(b *strings.Builder, entries []semanticTurnDirecto
 			fmt.Fprintf(b, "- %s — %s 已在当前函数列表里。\n", name, summary)
 			continue
 		}
-		fmt.Fprintf(b, "- %s — %s 可请愿，不在当前函数列表里。\n", name, summary)
+		if exposure.StrictToolList {
+			fmt.Fprintf(b, "- %s — %s 可请愿（用 tools_search 的 needs 加载），不在当前函数列表里。\n", name, summary)
+		} else {
+			fmt.Fprintf(b, "- %s — %s 可请愿，不在当前函数列表里。\n", name, summary)
+		}
 	}
 }
 
@@ -1113,6 +1129,7 @@ func (c *sharedAgentLoopCallbacks) semanticDirectoryExposure() semanticDirectory
 		return semanticDirectoryExposure{}
 	}
 	exposure := semanticSurfaceExposure(c.semanticSurface)
+	exposure.StrictToolList = llm.LlamaCppStrictToolListParser(c.llmCfg)
 	// server__tool is listed only when this request will actually send that
 	// definition. A managed or sidecar grant left behind after a failed
 	// render, a spent call, or an authorizer drop is not a callable name.
