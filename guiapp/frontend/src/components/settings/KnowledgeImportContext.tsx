@@ -4,7 +4,6 @@ import {
     useContext,
     useEffect,
     useMemo,
-    useRef,
     useState,
     type ReactNode,
 } from 'react';
@@ -18,6 +17,7 @@ import {
     KnowledgeImportFloatingBar,
     isKnowledgeImportJobActive,
     isKnowledgeImportJobTerminal,
+    mergeKnowledgeImportJobSnapshot,
     mergeKnowledgeImportProgress,
     type ImportJob,
     type KnowledgeImportTFunc,
@@ -72,12 +72,24 @@ export function KnowledgeImportProvider({ children }: { children: ReactNode }) {
     const [job, setJob] = useState<ImportJob | null>(null);
     const [dialogOpen, setDialogOpen] = useState(false);
     const [dismissedJobId, setDismissedJobId] = useState('');
-    const jobIdRef = useRef<string>('');
-    jobIdRef.current = String(job?.id || '').trim();
 
     const publishJob = useCallback((next: ImportJob | null) => {
-        setJob(next);
-        if (next?.id && next.id === dismissedJobId) {
+        if (!next) {
+            setJob(prev => {
+                if (prev?.id && isKnowledgeImportJobTerminal(prev)) {
+                    setDismissedJobId(String(prev.id));
+                }
+                return null;
+            });
+            return;
+        }
+        setJob(prev => {
+            if (prev?.id && next.id && String(prev.id) === String(next.id)) {
+                return mergeKnowledgeImportJobSnapshot(prev, next);
+            }
+            return next;
+        });
+        if (next.id && next.id === dismissedJobId) {
             setDismissedJobId('');
         }
     }, [dismissedJobId]);
@@ -131,7 +143,7 @@ export function KnowledgeImportProvider({ children }: { children: ReactNode }) {
                     if (!j || cancelled) return;
                     setJob(prev => {
                         if (String(prev?.id || '') !== id) return prev;
-                        return j as ImportJob;
+                        return mergeKnowledgeImportJobSnapshot(prev, j as ImportJob);
                     });
                 })
                 .catch(() => {});

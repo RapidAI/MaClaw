@@ -78,20 +78,163 @@ export function isKnowledgeImportJobTerminal(job: ImportJob | null | undefined):
     return st === 'completed' || st === 'failed';
 }
 
+function importJobStatusRank(status?: string): number {
+    switch (String(status || '').toLowerCase()) {
+        case 'failed': return 5;
+        case 'completed': return 4;
+        case 'indexing': return 3;
+        case 'running': return 2;
+        case 'queued':
+        case 'pending': return 1;
+        default: return 0;
+    }
+}
+
+function indexingStepRank(step?: string): number {
+    switch (String(step || '').toLowerCase()) {
+        case 'embedding': return 3;
+        case 'linking': return 2;
+        case 'post_index': return 1;
+        default: return 0;
+    }
+}
+
+function importJobsEquivalent(a: ImportJob, b: ImportJob): boolean {
+    if (String(a.id || '') !== String(b.id || '')) return false;
+    if (String(a.status || '') !== String(b.status || '')) return false;
+    if (String(a.error || '') !== String(b.error || '')) return false;
+    const ar = a.result;
+    const br = b.result;
+    if (!ar && !br) return true;
+    if (!ar || !br) return false;
+    return (
+        String(ar.status || '') === String(br.status || '') &&
+        (ar.total_files || 0) === (br.total_files || 0) &&
+        (ar.processed_files || 0) === (br.processed_files || 0) &&
+        (ar.imported_files || 0) === (br.imported_files || 0) &&
+        (ar.skipped_files || 0) === (br.skipped_files || 0) &&
+        (ar.failed_files || 0) === (br.failed_files || 0) &&
+        String(ar.current_file || '') === String(br.current_file || '') &&
+        String(ar.current_step || '') === String(br.current_step || '') &&
+        (ar.step_progress || 0) === (br.step_progress || 0) &&
+        (ar.current_step_num || 0) === (br.current_step_num || 0) &&
+        (ar.total_steps || 0) === (br.total_steps || 0) &&
+        String(ar.last_item_path || '') === String(br.last_item_path || '') &&
+        String(ar.last_item_status || '') === String(br.last_item_status || '') &&
+        String(ar.last_item_reason || '') === String(br.last_item_reason || '') &&
+        (ar.failed_items?.length || 0) === (br.failed_items?.length || 0)
+    );
+}
+
+function isStaleSamePhaseUpdate(
+    prev: ImportJob,
+    nextStatus: string,
+    nextResult: ImportResult | undefined,
+): boolean {
+    const st = String(prev.status || '').toLowerCase();
+    if (st !== nextStatus) return false;
+    if (st === 'running' || st === 'queued' || st === 'pending') {
+        const prevProcessed = prev.result?.processed_files || 0;
+        const nextProcessed = nextResult?.processed_files || 0;
+        if (nextProcessed < prevProcessed) return true;
+        if (nextProcessed === prevProcessed) {
+            const prevFile = String(prev.result?.current_file || '');
+            const nextFile = String(nextResult?.current_file || '');
+            if (prevFile && nextFile === prevFile) {
+                const prevStepNum = prev.result?.current_step_num || 0;
+                const nextStepNum = nextResult?.current_step_num || 0;
+                if (prevStepNum > 0 && nextStepNum > 0 && nextStepNum < prevStepNum) return true;
+                if (
+                    String(prev.result?.current_step || '') === String(nextResult?.current_step || '') &&
+                    (nextResult?.step_progress || 0) < (prev.result?.step_progress || 0)
+                ) {
+                    return true;
+                }
+            }
+        }
+    } else if (st === 'indexing') {
+        const prevIdx = indexingStepRank(prev.result?.current_step);
+        const nextIdx = indexingStepRank(nextResult?.current_step);
+        if (prevIdx > 0 && nextIdx > 0 && nextIdx < prevIdx) return true;
+        if (
+            prevIdx > 0 &&
+            nextIdx === prevIdx &&
+            (nextResult?.step_progress || 0) < (prev.result?.step_progress || 0)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Monotonically merge a polled or externally synced ImportJob snapshot into prev.
+ * Prevents stale polls or out-of-order snapshots from regressing status/progress,
+ * and returns `prev` by reference when nothing material changed.
+ */
+export function mergeKnowledgeImportJobSnapshot(
+    prev: ImportJob | null,
+    incoming: ImportJob | null | undefined,
+): ImportJob | null {
+    if (!incoming) return prev;
+    if (!prev) return incoming;
+    if (prev === incoming) return prev;
+
+    const prevId = String(prev.id || '').trim();
+    const nextId = String(incoming.id || '').trim();
+    if (prevId && nextId && prevId !== nextId) return incoming;
+
+    const prevRank = importJobStatusRank(prev.status);
+    const nextRank = importJobStatusRank(incoming.status);
+    if (nextRank > 0 && prevRank > 0 && nextRank < prevRank) {
+        return prev;
+    }
+    const nextStatus = String(incoming.status || prev.status || '').toLowerCase();
+    if (nextRank === prevRank && isStaleSamePhaseUpdate(prev, nextStatus, incoming.result)) {
+        return prev;
+    }
+
+    const mergedResult: ImportResult = { ...(prev.result || {}), ...(incoming.result || {}) };
+    if ((incoming.result?.processed_files || 0) > (prev.result?.processed_files || 0)) {
+        if (incoming.result?.current_step === undefined) mergedResult.current_step = '';
+        if (incoming.result?.step_progress === undefined) mergedResult.step_progress = 0;
+        if (incoming.result?.current_step_num === undefined) mergedResult.current_step_num = 0;
+        if (incoming.result?.total_steps === undefined) mergedResult.total_steps = 0;
+    }
+    if (nextStatus === 'indexing' && incoming.result?.current_file === undefined) {
+        mergedResult.current_file = '';
+    }
+    if ((nextStatus === 'completed' || nextStatus === 'failed') && !incoming.result?.current_step) {
+        if (incoming.result?.current_file === undefined) mergedResult.current_file = '';
+        mergedResult.current_step = '';
+        mergedResult.step_progress = 0;
+        mergedResult.current_step_num = 0;
+        mergedResult.total_steps = 0;
+    }
+    const merged: ImportJob = {
+        ...prev,
+        ...incoming,
+        id: incoming.id || prev.id,
+        status: incoming.status || prev.status,
+        error: incoming.error || prev.error,
+        result: mergedResult,
+    };
+    return importJobsEquivalent(prev, merged) ? prev : merged;
+}
+
 /** Merge a progress event payload into an ImportJob (shared by dialog + global host). */
 export function mergeKnowledgeImportProgress(prev: ImportJob | null, data: any): ImportJob {
     const base: ImportJob = prev || { id: data?.job_id };
-    const prevStatus = String(base.status || '').toLowerCase();
-    const nextStatus = String(data?.status || base.status || '').toLowerCase();
-    // Never regress terminal -> indexing/running, and never overwrite failed with completed.
-    let status = data?.status || base.status;
-    if (
-        (prevStatus === 'completed' || prevStatus === 'failed') &&
-        (nextStatus === 'indexing' || nextStatus === 'running' || nextStatus === 'queued' || nextStatus === 'pending')
-    ) {
-        status = base.status;
-    } else if (prevStatus === 'failed' && nextStatus === 'completed') {
-        status = base.status;
+    const prevRank = importJobStatusRank(base.status);
+    const nextRank = importJobStatusRank(data?.status || base.status);
+    // Never regress terminal -> active, failed -> completed, or indexing -> running.
+    if (prev && prevRank > 0 && nextRank > 0 && nextRank < prevRank) {
+        return prev;
+    }
+    const status = data?.status || base.status;
+    const nextStatus = String(status || '').toLowerCase();
+    if (prev && nextRank === prevRank && isStaleSamePhaseUpdate(prev, nextStatus, data)) {
+        return prev;
     }
 
     const mergedResult = { ...(base.result || {}), ...data };
@@ -118,13 +261,14 @@ export function mergeKnowledgeImportProgress(prev: ImportJob | null, data: any):
             mergedResult.total_steps = 0;
         }
     }
-    return {
+    const merged: ImportJob = {
         ...base,
         id: data?.job_id || base.id,
         status,
         error: data?.error || base.error,
         result: mergedResult,
     };
+    return prev && importJobsEquivalent(prev, merged) ? prev : merged;
 }
 
 type LogEntry = {
@@ -194,33 +338,45 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
         });
     }, [allExts]);
 
-    // Notify parent of job updates
+    // Notify parent explicitly on dialog-initiated state changes (never from a
+    // reactive [job] effect, which would ping-pong with restoreJob updates).
     const onJobUpdateRef = useRef(onJobUpdate);
     onJobUpdateRef.current = onJobUpdate;
-    useEffect(() => { onJobUpdateRef.current?.(job); }, [job]);
+    const jobRef = useRef<ImportJob | null>(job);
+    jobRef.current = job;
+
+    const commitLocalJob = (next: ImportJob | null, notifyParent = true) => {
+        jobRef.current = next;
+        setJob(next);
+        if (notifyParent) {
+            onJobUpdateRef.current?.(next);
+        }
+    };
 
     // Hydrate after settings remount (global float Expand / leave-and-return).
     const hydratedJobIdRef = useRef('');
     useEffect(() => {
         if (!open) return;
         const restoreId = String(restoreJob?.id || '').trim();
-        if (!restoreId || job?.id) return;
+        if (!restoreId || jobRef.current?.id) return;
         if (hydratedJobIdRef.current === restoreId) return;
         hydratedJobIdRef.current = restoreId;
         let cancelled = false;
         void KnowledgeImportJobStatus(restoreId)
             .then(j => {
-                if (cancelled || !j) {
-                    if (!cancelled && restoreJob) {
-                        setJob(restoreJob);
+                if (cancelled || jobRef.current?.id) return;
+                if (!j) {
+                    if (restoreJob) {
+                        commitLocalJob(restoreJob, false);
                         setStep(isKnowledgeImportJobTerminal(restoreJob) ? 'done' : 'progress');
                     }
                     return;
                 }
-                setJob(j as ImportJob);
-                setStep(isKnowledgeImportJobTerminal(j as ImportJob) ? 'done' : 'progress');
+                const merged = mergeKnowledgeImportJobSnapshot(restoreJob || null, j as ImportJob) || (j as ImportJob);
+                commitLocalJob(merged, false);
+                setStep(isKnowledgeImportJobTerminal(merged) ? 'done' : 'progress');
                 // Seed failed items into the log when available on the job result.
-                const failed = (j as ImportJob)?.result?.failed_items;
+                const failed = merged?.result?.failed_items;
                 if (Array.isArray(failed) && failed.length) {
                     setLogEntries(failed
                         .filter(item => item?.file_path)
@@ -232,8 +388,8 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
                 }
             })
             .catch(() => {
-                if (!cancelled && restoreJob) {
-                    setJob(restoreJob);
+                if (!cancelled && !jobRef.current?.id && restoreJob) {
+                    commitLocalJob(restoreJob, false);
                     setStep(isKnowledgeImportJobTerminal(restoreJob) ? 'done' : 'progress');
                 }
             });
@@ -245,7 +401,16 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
         if (!job?.id) return;
         const cleanup = EventsOn('knowledge:import-progress', (data: any) => {
             if (data.job_id !== job.id) return;
-            setJob(prev => mergeKnowledgeImportProgress(prev, data));
+            const prevJob = jobRef.current;
+            const prevRank = importJobStatusRank(prevJob?.status);
+            const incomingRank = importJobStatusRank(data?.status || prevJob?.status);
+            if (prevJob && prevRank > 0 && incomingRank > 0 && incomingRank < prevRank) {
+                return;
+            }
+            const merged = mergeKnowledgeImportProgress(prevJob, data);
+            if (merged !== prevJob) {
+                commitLocalJob(merged, true);
+            }
             if (data.last_item_path && data.last_item_status) {
                 setLogEntries(prev => {
                     const next = [...prev, {
@@ -273,9 +438,10 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
                     return next.length > 500 ? next.slice(-500) : next;
                 });
             }
-            if (data.status === 'completed' || data.status === 'failed') {
+            const effectiveStatus = String(merged.status || '').toLowerCase();
+            if (effectiveStatus === 'completed' || effectiveStatus === 'failed') {
                 setStep('done');
-            } else if (data.status === 'indexing') {
+            } else if (effectiveStatus === 'indexing') {
                 // Files finished; stay on progress to show background index phase.
                 setStep('progress');
             }
@@ -284,13 +450,16 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
     }, [job?.id]);
 
     // The global provider owns polling; consume its snapshots without starting
-    // a second request loop in the dialog.
+    // a second request loop in the dialog. One-way only (no onJobUpdate echo).
     useEffect(() => {
         if (!restoreJob) return;
         const restoreId = String(restoreJob.id || '').trim();
-        if (!restoreId || (job?.id && String(job.id) !== restoreId) || restoreJob === job) return;
-        setJob(restoreJob);
-        setStep(isKnowledgeImportJobTerminal(restoreJob) ? 'done' : 'progress');
+        const currentId = String(jobRef.current?.id || '').trim();
+        if (!restoreId || !currentId || currentId !== restoreId || restoreJob === jobRef.current) return;
+        const merged = mergeKnowledgeImportJobSnapshot(jobRef.current, restoreJob);
+        if (!merged || merged === jobRef.current) return;
+        commitLocalJob(merged, false);
+        setStep(isKnowledgeImportJobTerminal(merged) ? 'done' : 'progress');
     }, [restoreJob]);
 
     const handleClose = () => {
@@ -303,8 +472,9 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
             return;
         }
         // Reset state on close (done/choose/configure)
+        hydratedJobIdRef.current = '';
         setStep('choose');
-        setJob(null);
+        commitLocalJob(null, true);
         setLogEntries([]);
         setScanResult(null);
         setSelectedPath('');
@@ -429,16 +599,16 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
         if (!id) return;
         try {
             await KnowledgeCancelImportIndexing(id);
-            setJob(prev => {
-                if (!prev) return prev;
+            const prev = jobRef.current;
+            if (prev) {
                 const failed = (prev.result?.failed_files || 0) > 0;
                 const terminal = failed ? 'failed' : 'completed';
-                return {
+                commitLocalJob({
                     ...prev,
                     status: terminal,
                     result: { ...(prev.result || {}), current_step: '', step_progress: 0, status: terminal },
-                };
-            });
+                }, true);
+            }
             setStep('done');
         } catch (err: any) {
             setError(err?.message || String(err));
@@ -452,22 +622,24 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
         try {
             if (importMode === 'directory') {
                 const j = await KnowledgeStartImportDirectory(buildPayload());
-                setJob(j);
+                commitLocalJob(j, true);
             } else {
                 const j = await KnowledgeStartImportFiles(buildPayload(), selectedFiles);
-                setJob(j);
+                commitLocalJob(j, true);
             }
         } catch (err: any) {
             setError(err?.message || String(err));
-            setJob(prev => prev ? { ...prev, status: 'failed' } : { status: 'failed' });
+            const failedJob = jobRef.current ? { ...jobRef.current, status: 'failed' } : { status: 'failed' };
+            commitLocalJob(failedJob, true);
             setStep('done');
         }
     };
 
     const handleRetry = () => {
+        hydratedJobIdRef.current = '';
         setError('');
         setLogEntries([]);
-        setJob(null);
+        commitLocalJob(null, true);
         void handleStartImport();
     };
 
@@ -513,7 +685,7 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
                         <button className="knowledge-import-icon-button" aria-label={t('Back', '返回')} onClick={() => setStep('choose')}>←</button>
                     )}
                     {step === 'done' && (
-                        <button className="knowledge-import-icon-button" aria-label={t('Back', '返回')} onClick={() => { setStep('choose'); setJob(null); setLogEntries([]); }}>←</button>
+                        <button className="knowledge-import-icon-button" aria-label={t('Back', '返回')} onClick={() => { hydratedJobIdRef.current = ''; setStep('choose'); commitLocalJob(null, true); setLogEntries([]); }}>←</button>
                     )}
                     <div className="knowledge-import-title-wrap">
                         <h3 id="knowledge-import-title" className="knowledge-import-title">

@@ -4,6 +4,7 @@ import {
     isKnowledgeImportJobTerminal,
     knowledgeImportSupportedFormatsHint,
     knowledgeImportSupportedFormatsHintZhHans,
+    mergeKnowledgeImportJobSnapshot,
     mergeKnowledgeImportProgress,
 } from '../KnowledgeImportDialog';
 
@@ -138,5 +139,133 @@ describe('knowledge import job helpers', () => {
         expect(next.id).toBe('kjob_new');
         expect(next.status).toBe('running');
         expect(next.result?.total_files).toBe(3);
+    });
+
+    it('does not regress indexing back to running on late progress events', () => {
+        const prev = {
+            id: 'kjob_1',
+            status: 'indexing',
+            result: { processed_files: 1, imported_files: 1, total_files: 1, current_step: 'linking', step_progress: 30 },
+        };
+        const next = mergeKnowledgeImportProgress(prev, {
+            job_id: 'kjob_1',
+            status: 'running',
+            processed_files: 0,
+            imported_files: 0,
+            total_files: 1,
+            current_step: 'saving',
+            step_progress: 20,
+        });
+        expect(next).toBe(prev);
+    });
+
+    it('monotonically merges polled snapshots without regressing status or step progress', () => {
+        const current = {
+            id: 'kjob_1',
+            status: 'running',
+            result: {
+                total_files: 1,
+                processed_files: 0,
+                current_file: 'DeepSeek_V4.pdf',
+                current_step: 'saving',
+                step_progress: 60,
+            },
+        };
+        const stalePoll = {
+            id: 'kjob_1',
+            status: 'running',
+            result: {
+                total_files: 1,
+                processed_files: 0,
+                current_file: 'DeepSeek_V4.pdf',
+                current_step: 'saving',
+                step_progress: 20,
+            },
+        };
+        expect(mergeKnowledgeImportJobSnapshot(current, stalePoll)).toBe(current);
+
+        const equivalent = {
+            ...current,
+            result: { ...current.result },
+        };
+        expect(mergeKnowledgeImportJobSnapshot(current, equivalent)).toBe(current);
+
+        const done = {
+            id: 'kjob_1',
+            status: 'completed',
+            result: {
+                total_files: 1,
+                processed_files: 1,
+                imported_files: 1,
+            },
+        };
+        const mergedDone = mergeKnowledgeImportJobSnapshot(current, done);
+        expect(mergedDone?.status).toBe('completed');
+        expect(mergedDone?.result?.current_file).toBe('');
+        expect(mergedDone?.result?.current_step).toBe('');
+        expect(mergeKnowledgeImportJobSnapshot(mergedDone, stalePoll)).toBe(mergedDone);
+    });
+
+    it('clears omitted step fields when a polled snapshot advances processed_files or enters indexing', () => {
+        const running = {
+            id: 'kjob_1',
+            status: 'running',
+            result: {
+                total_files: 2,
+                processed_files: 0,
+                current_file: 'a.pdf',
+                current_step: 'saving',
+                step_progress: 40,
+                current_step_num: 2,
+                total_steps: 5,
+            },
+        };
+        const nextFilePoll = {
+            id: 'kjob_1',
+            status: 'running',
+            result: {
+                total_files: 2,
+                processed_files: 1,
+                current_file: 'b.pdf',
+            },
+        };
+        const advanced = mergeKnowledgeImportJobSnapshot(running, nextFilePoll);
+        expect(advanced?.result?.current_step).toBe('');
+        expect(advanced?.result?.step_progress).toBe(0);
+
+        const indexingPoll = {
+            id: 'kjob_1',
+            status: 'indexing',
+            result: {
+                total_files: 2,
+                processed_files: 2,
+                current_step: 'linking',
+                step_progress: 10,
+            },
+        };
+        const indexing = mergeKnowledgeImportJobSnapshot(advanced, indexingPoll);
+        expect(indexing?.result?.current_file).toBe('');
+        expect(indexing?.result?.current_step).toBe('linking');
+    });
+
+    it('ignores stale same-phase progress events that move indexing or file progress backwards', () => {
+        const prev = {
+            id: 'kjob_1',
+            status: 'indexing',
+            result: {
+                total_files: 1,
+                processed_files: 1,
+                current_step: 'embedding',
+                step_progress: 60,
+            },
+        };
+        expect(mergeKnowledgeImportProgress(prev, {
+            job_id: 'kjob_1',
+            status: 'indexing',
+            total_files: 1,
+            processed_files: 1,
+            current_step: 'linking',
+            step_progress: 90,
+        })).toBe(prev);
     });
 });

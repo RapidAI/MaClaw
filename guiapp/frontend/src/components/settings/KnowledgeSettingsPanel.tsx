@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localizeText } from '../../i18n';
 import { EventsOn } from '../../../wailsjs/runtime';
-import { KnowledgeImportDialog } from './KnowledgeImportDialog';
+import { KnowledgeImportDialog, mergeKnowledgeImportJobSnapshot } from './KnowledgeImportDialog';
 import { KnowledgeDataOntologyPanel } from './KnowledgeDataOntologyPanel';
 import { KNOWLEDGE_IMPORT_EXPAND_EVENT, consumeKnowledgeImportExpandFlag, useKnowledgeImportOptional } from './KnowledgeImportContext';
 import { consumePendingKnowledgeSearch, KNOWLEDGE_SEARCH_EVENT, peekPendingKnowledgeSearch, type KnowledgeSearchOpenDetail } from '../../utils/knowledgeSearchNavigation';
@@ -1873,9 +1873,10 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
     };
 
     // Keep global float hidden while the dialog is open; reopen on Expand from any page.
+    const setGlobalImportDialogOpen = knowledgeImportGlobal?.setDialogOpen;
     useEffect(() => {
-        knowledgeImportGlobal?.setDialogOpen(showImportDialog);
-    }, [showImportDialog, knowledgeImportGlobal]);
+        setGlobalImportDialogOpen?.(showImportDialog);
+    }, [showImportDialog, setGlobalImportDialogOpen]);
 
     useEffect(() => {
         const openDialog = () => setShowImportDialog(true);
@@ -3351,7 +3352,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
     useEffect(() => {
         const snapshot = knowledgeImportGlobal?.job;
         if (!snapshot?.id) return;
-        setImportJob(prev => prev === snapshot ? prev : snapshot);
+        setImportJob(prev => mergeKnowledgeImportJobSnapshot(prev, snapshot) || snapshot);
     }, [knowledgeImportGlobal?.job]);
 
     const refreshedImportJobRef = useRef('');
@@ -4667,10 +4668,11 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                 knowledgeImportGlobal?.setDialogOpen(false);
             }}
             onJobUpdate={job => {
-                if (job) setImportJob(job);
+                if (job) setImportJob(prev => mergeKnowledgeImportJobSnapshot(prev, job) || job);
+                else if (!knowledgeImportGlobal) setImportJob(null);
                 knowledgeImportGlobal?.publishJob(job);
             }}
-            restoreJob={knowledgeImportGlobal?.job || importJob}
+            restoreJob={knowledgeImportGlobal ? knowledgeImportGlobal.job : importJob}
             supportedExts={capabilities?.default_include_exts}
             t={t}
             lang={lang || 'en'}
