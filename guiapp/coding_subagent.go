@@ -2400,7 +2400,9 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 		if acc := strings.TrimSpace(c.designCtx); acc != "" {
 			prompt += "\n\n# Acceptance\n" + acc
 		}
-		if related := strings.TrimSpace(strings.Join(c.prevOutputs, "\n")); related != "" {
+		// Project instructions are appended through the dedicated task-aware
+		// user channel in buildTaskUserMessage; do not also dump them here.
+		if related := strings.TrimSpace(strings.Join(codingDropProjectInstructionsEntries(c.prevOutputs), "\n")); related != "" {
 			prompt += "\n\n# Related\n" + related
 		}
 		if path := strings.TrimSpace(c.subagent.projectPath); path != "" {

@@ -165,6 +165,12 @@ func parseAgentMarkdownSections(lines []string) []agentMarkdownSection {
 			fenceLen = n
 			continue
 		}
+		// Indented code blocks (>=4 spaces or a leading tab) are not headings,
+		// but still allow indented fences above to suppress code contents.
+		leadingSpaces := len(line) - len(strings.TrimLeft(line, " "))
+		if strings.HasPrefix(line, "\t") || leadingSpaces >= 4 {
+			continue
+		}
 
 		level, title := parseATXHeading(trimmed)
 		if level > 0 && level <= 3 && title != "" {
@@ -312,24 +318,50 @@ func allocateAgentDocBudgets(docs []loadedAgentInstructionFile, totalMaxRunes in
 		usable = 200
 	}
 
+	// Give shorter files their full verbatim size first when doing so leaves
+	// every remaining long file at least 600 runes for progressive indexing;
+	// otherwise a 3000-rune file next to a 50KB one would lose its tail to the
+	// head+TOC wrapper. Split the leftover equally among unassigned files.
+	const minProgressiveReserve = 600
+	assigned := make([]bool, n)
 	remaining := usable
-	longIdx := make([]int, 0, n)
-	fair := usable / n
-	for i, doc := range docs {
-		if doc.RuneCount <= fair {
-			budgets[i] = doc.RuneCount
-			remaining -= doc.RuneCount
-		} else {
-			longIdx = append(longIdx, i)
+	rest := n
+	for {
+		pick := -1
+		for i, doc := range docs {
+			if assigned[i] {
+				continue
+			}
+			if pick == -1 || doc.RuneCount < docs[pick].RuneCount {
+				pick = i
+			}
 		}
+		if pick == -1 {
+			break
+		}
+		nextRest := rest - 1
+		reserve := nextRest * minProgressiveReserve
+		if reserve > remaining {
+			reserve = remaining
+		}
+		if docs[pick].RuneCount <= remaining-reserve {
+			budgets[pick] = docs[pick].RuneCount
+			assigned[pick] = true
+			remaining -= budgets[pick]
+			rest = nextRest
+			continue
+		}
+		break
 	}
-	if len(longIdx) > 0 {
-		share := remaining / len(longIdx)
-		if share < 200 {
-			share = 200
+	if rest > 0 {
+		share := remaining / rest
+		if share < 1 {
+			share = 1
 		}
-		for _, idx := range longIdx {
-			budgets[idx] = share
+		for i := range docs {
+			if !assigned[i] {
+				budgets[i] = share
+			}
 		}
 	}
 	return budgets
@@ -805,12 +837,24 @@ func selectTaskRelevantAgentSectionsWithTokens(doc loadedAgentInstructionFile, t
 		}
 		return hits[i].sec.StartLine < hits[j].sec.StartLine
 	})
-	if len(hits) > maxCount {
-		hits = hits[:maxCount]
-	}
-	out := make([]agentMarkdownSection, 0, len(hits))
+	// Pick highest-scoring non-overlapping ranges so a sparse-heading doc
+	// does not inline both a parent section and its child body twice.
+	out := make([]agentMarkdownSection, 0, maxCount)
 	for _, h := range hits {
+		overlap := false
+		for _, chosen := range out {
+			if h.sec.StartLine <= chosen.EndLine && chosen.StartLine <= h.sec.EndLine {
+				overlap = true
+				break
+			}
+		}
+		if overlap {
+			continue
+		}
 		out = append(out, h.sec)
+		if len(out) >= maxCount {
+			break
+		}
 	}
 	return out
 }

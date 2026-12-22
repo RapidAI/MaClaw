@@ -307,3 +307,118 @@ func TestAgentDocProgressiveStrictRuneBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentDocBudgetShortFileVerbatimBesideLongFile(t *testing.T) {
+	dir := t.TempDir()
+	shortBody := "# Short Rules\n\n" + strings.Repeat("Short convention line with details.\n", 80) + "SHORT_UNIQUE_LAST_RULE"
+	if runes := utf8.RuneCountInString(shortBody); runes < 2800 || runes > 3500 {
+		t.Fatalf("short fixture runes = %d, want ~3000", runes)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(shortBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var longB strings.Builder
+	longB.WriteString("# Long Rules\n\n")
+	for i := 1; i <= 80; i++ {
+		longB.WriteString(fmt.Sprintf("## Long Section %02d\n\n%s\n\n", i, strings.Repeat("Long rule body detail sentence. ", 40)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte(longB.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	docs := loadAgentInstructionDocsFromDisk(dir)
+	if len(docs) != 2 {
+		t.Fatalf("expected 2 docs, got %d", len(docs))
+	}
+	got, _ := renderAgentInstructionDocs(docs, "", codingWorkbenchProjectInstructionsMaxRunes)
+	if !strings.Contains(got, "SHORT_UNIQUE_LAST_RULE") {
+		t.Fatalf("expected 3000-rune short file to stay verbatim beside long CLAUDE.md, got tail:\n%s", got[len(got)-600:])
+	}
+	if strings.Contains(got, "长指令文件已按需索引：AGENTS.md") {
+		t.Fatalf("short AGENTS.md should not be switched to progressive index:\n%s", got[:400])
+	}
+	if runes := utf8.RuneCountInString(got); runes > codingWorkbenchProjectInstructionsMaxRunes {
+		t.Fatalf("combined render %d runes exceeds budget", runes)
+	}
+}
+
+func TestParseAgentMarkdownSectionsSkipsIndentedCodeBlocks(t *testing.T) {
+	lines := strings.Split(strings.Join([]string{
+		"# Root",
+		"intro",
+		"",
+		"    # Four-space indented code comment, not a heading",
+		"\t# Tab-indented code comment, not a heading",
+		"   ## Indented Real Heading",
+		"body",
+		"   ```bash",
+		"   # Comment inside indented fence",
+		"   ```",
+		"## Next Section",
+		"end",
+	}, "\n"), "\n")
+	secs := parseAgentMarkdownSections(lines)
+	var titles []string
+	for _, s := range secs {
+		titles = append(titles, s.Title)
+	}
+	joined := strings.Join(titles, "|")
+	if strings.Contains(joined, "code comment") || strings.Contains(joined, "inside indented fence") {
+		t.Fatalf("code-block pseudo heading indexed: %v", titles)
+	}
+	if len(secs) != 3 || secs[1].Title != "Indented Real Heading" || secs[1].StartLine != 6 || secs[1].EndLine != 10 {
+		t.Fatalf("unexpected sections: %+v", secs)
+	}
+}
+
+func TestSelectTaskRelevantAgentSectionsNoParentChildOverlap(t *testing.T) {
+	text := strings.Join([]string{
+		"## Alpha",
+		"",
+		"tokenalpha sharedrule invariant intro lines",
+		"",
+		"### Beta",
+		"",
+		"tokenalpha sharedrule invariant child body",
+		"",
+		"## Delta",
+		"",
+		"plain text",
+	}, "\n")
+	doc := loadedAgentInstructionFile{Text: text, Lines: strings.Split(text, "\n"), HasHeading: true}
+	doc.RuneCount = utf8.RuneCountInString(text)
+	doc.Sections = parseAgentMarkdownSections(doc.Lines)
+
+	got := selectTaskRelevantAgentSections(doc, "tokenalpha sharedrule invariant", 0, 2)
+	for i := range got {
+		for j := i + 1; j < len(got); j++ {
+			a, b := got[i], got[j]
+			if a.StartLine <= b.EndLine && b.StartLine <= a.EndLine {
+				t.Fatalf("recalled overlapping sections: %+v and %+v", a, b)
+			}
+		}
+	}
+}
+
+func TestHorizonSystemPromptDoesNotDuplicateProjectInstructions(t *testing.T) {
+	dir := t.TempDir()
+	body := "# Rules\n\nHORIZON_UNIQUE_RULE_BODY\n"
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content, sources := loadCodingWorkbenchProjectInstructions(dir)
+	prev := []string{"Session continuity: this is turn 2.", formatProjectInstructionsForContext(content, sources)}
+	cb := &codingSubAgentCallbacks{
+		task:        &TaskItem{Index: 1, Title: "实现功能", Description: "修改代码"},
+		subagent:    &CodingSubAgent{projectPath: dir, horizonPosture: true},
+		prevOutputs: prev,
+	}
+	sys := cb.BuildSystemPrompt("user task", true)
+	if strings.Contains(sys, "HORIZON_UNIQUE_RULE_BODY") {
+		t.Fatalf("horizon system prompt should not duplicate project instructions:\n%s", sys)
+	}
+	usr := cb.buildTaskUserMessage()
+	if !strings.Contains(usr, "HORIZON_UNIQUE_RULE_BODY") {
+		t.Fatalf("task user message must carry project instructions:\n%s", usr)
+	}
+}
