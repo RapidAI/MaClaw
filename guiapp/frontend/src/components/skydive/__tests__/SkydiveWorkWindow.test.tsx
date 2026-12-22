@@ -66,10 +66,66 @@ describe('SkydiveWorkWindow', () => {
         });
         expect(screen.getByTestId('skydive-work-card-compact')).toBeDefined();
         expect(screen.getByTestId('skydive-work-compact-hint').textContent).toContain('停止');
-        // The full card content (partial text, captions) is folded away.
+        // The compact fold keeps the operator informed: the heard sentence
+        // renders on the live line, not only in the full card.
+        expect(screen.getByTestId('skydive-work-compact-text').textContent).toContain('把这份表格另存到桌面');
+        expect(screen.getByText('聆听中')).toBeDefined();
+        // The full card markers (transcript block, caption) stay folded away.
         expect(screen.queryByTestId('skydive-work-partial')).toBeNull();
         expect(workRoot().classList.contains('skydive-work--compact')).toBe(true);
     });
+
+    it('mini-bar live line carries the streamed caption while acting', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'acting', work_card_compact: true });
+            emit('ai-assistant-token', { request_id: 'skydive-1', text: '正在点击导出按钮' });
+        });
+        expect(screen.getByTestId('skydive-work-compact-text').textContent).toContain('正在点击导出按钮');
+        expect(screen.getByText('执行中')).toBeDefined();
+    });
+
+    it('mini-bar parks a confirm on the amber lane with a countdown chip', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', {
+                seq: 2, armed: true, phase: 'on', work_card_compact: true,
+                pending_confirm: { tool: 'computer_key', summary: '按 enter 键', expires_at: Math.floor(Date.now() / 1000) + 9 },
+            });
+        });
+        const text = screen.getByTestId('skydive-work-compact-text');
+        expect(text.getAttribute('data-tone')).toBe('confirm');
+        expect(text.textContent).toContain('按 enter 键');
+        expect(text.textContent).toContain('「确认」');
+        expect(text.textContent).toContain('「算了」');
+        const chip = document.querySelector('.skydive-work__card--compact .skydive-panel__chip') as HTMLElement | null;
+        expect(chip?.getAttribute('data-confirm')).toBe('true');
+        expect(chip?.textContent).toContain('待确认');
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: true, phase: 'on', work_card_compact: true });
+        });
+        // The bump clears the park; the live line returns to the transcript.
+        expect(document.querySelector("[data-testid='skydive-work-compact-text']")?.getAttribute('data-tone')).toBe('normal');
+    });
+
+    it('mini-bar confirm chip omits the countdown when no expiry was sent', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            // Older payloads may carry pending_confirm without expires_at; a
+            // bare 「待确认」 must not render as the dangling 「待确认 s」.
+            emit('skydive:status', {
+                seq: 2, armed: true, phase: 'on', work_card_compact: true,
+                pending_confirm: { tool: 'computer_key', summary: '按 enter 键' },
+            });
+        });
+        const chip = document.querySelector('.skydive-work__card--compact .skydive-panel__chip') as HTMLElement | null;
+        expect(chip?.textContent).toBe('待确认');
+        expect(screen.getByTestId('skydive-work-compact-text').textContent).toContain('按 enter 键');
+    });
+
     it('renders the listening state with the partial text from events', async () => {
         render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
         await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());

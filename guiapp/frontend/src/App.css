@@ -37020,18 +37020,6 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .skydive-panel__setting textarea {
   resize: vertical;
 }
-.skydive-work__card--compact {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  box-sizing: border-box;
-  height: 100%;
-}
-.skydive-work__compact-hint {
-  font-size: 12px;
-  color: var(--theme-text-secondary, #6b7280);
-}
 .skydive-panel__position-option.is-active {
   border-color: var(--theme-primary, #2563eb);
   color: var(--theme-primary-strong, var(--theme-primary));
@@ -37276,6 +37264,101 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   line-height: 1.5;
   color: var(--theme-text-secondary);
   text-align: center;
+}
+/* G5 mini-bar: the compact fold of the work card (380x64 DIP window, see
+   skydiveWorkCompactWidth/Height). The waveform is the strip's live identity
+   on the left; the right column stacks the status rail (state chip + stop
+   hint) over ONE live line — the heard sentence while listening, the streamed
+   action caption while acting, the parked-confirm summary (the amber
+   needs-action lane the full card uses) or the painting notice when either
+   is live. The line ellipsizes: every state must fit the fixed strip, and
+   the tail a cut would take (how to confirm) is deliberately last.
+   ORDER IS LOAD-BEARING: this block must sit AFTER the .skydive-work__card
+   section above — the compact card also carries that class, and the
+   full-card padding / .skydive-work__card .skydive-wave rules would
+   otherwise win the equal-specificity tie and crush the two rows out of
+   the 64px strip (that shipped once: the rail row clipped 6px top and
+   bottom). */
+.skydive-work__card--compact {
+  /* The base .skydive-panel is a column; the strip is a row — the wave
+     column left, the status rail + live line right. */
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px 8px 10px;
+  box-sizing: border-box;
+  height: 100%;
+}
+.skydive-work__mini-wave {
+  flex: 0 0 72px;
+  align-self: stretch;
+  display: flex;
+}
+.skydive-work__card--compact .skydive-wave {
+  flex: 1 1 auto;
+  height: auto;
+  padding: 6px 4px;
+  gap: 2px;
+  border-radius: var(--radius-md, 8px);
+}
+.skydive-work__mini-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+.skydive-work__mini-rail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.skydive-work__card--compact .skydive-panel__chip {
+  margin-left: 0;
+  flex: 0 0 auto;
+  padding: 1px 9px;
+  font-size: 11.5px;
+}
+/* Parked confirm: the chip joins the amber lane (the base `on`/`acting`
+   chip rules are equal-specificity, so this later rule wins). The ink
+   mixes toward the theme's own text color — plain amber misses 4.5:1 on the
+   wash in light schemes and goes muddy in dark ones. */
+.skydive-work__card--compact .skydive-panel__chip[data-confirm='true'] {
+  color: color-mix(in srgb, var(--theme-warning, #b45309) 60%, var(--theme-text-primary));
+  background: color-mix(in srgb, var(--theme-warning, #b45309) 16%, transparent);
+}
+.skydive-work__compact-hint {
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--theme-text-secondary, #6b7280);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skydive-work__mini-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--theme-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skydive-work__mini-text[data-tone='confirm'] {
+  /* 2px vertical, not 3px: the padded row must leave headroom in the 48px
+     strip interior — at 3px the confirm body had 1.2px of slack, one
+     line-height nudge away from clipping. */
+  padding: 2px 9px;
+  border-radius: var(--radius-md, 8px);
+  background: color-mix(in srgb, var(--theme-warning, #b45309) 10%, transparent);
+  font-weight: 600;
+}
+.skydive-work__mini-text[data-tone='painting'] {
+  color: var(--theme-text-secondary, #6b7280);
 }
 /* Rail-side toast for errors that land while the panel is closed: a fixed
    card beside the rail, positioned inline by the component at measured

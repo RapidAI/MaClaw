@@ -100,6 +100,42 @@ function actingWindow() {
     ), true)
 }
 
+// G5 mini-bar mirrors (380x64, .skv-win--mini): the compact fold keeps ONE
+// live line under the status rail. Static DOM mirrors of the SkydiveWorkWindow
+// compact branch — same production class names.
+function miniWindow(state: string, chip: string, opts: { text: string; tone?: 'confirm' | 'painting'; hint?: string; confirm?: boolean }) {
+    return (
+        <div className="skv-win skv-win--mini">
+            <div className="skydive-work skydive-work--compact" data-state={state}>
+                <div className="skydive-panel skydive-work__card skydive-work__card--compact" data-testid="skydive-work-card-compact">
+                    <div className="skydive-work__mini-wave" aria-hidden="true">
+                        <SkydiveWaveform levels={speechLevels} bars={16} />
+                    </div>
+                    <div className="skydive-work__mini-body">
+                        <div className="skydive-work__mini-rail">
+                            <span className="skydive-panel__chip" data-state={state} data-confirm={opts.confirm ? 'true' : undefined}>{chip}</span>
+                            <span className="skydive-work__compact-hint">{opts.hint ?? '说「停止」 · Ctrl+Shift+M'}</span>
+                        </div>
+                        <p className="skydive-work__mini-text" data-tone={opts.tone ?? 'normal'}>{opts.text}</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+const miniListening = () => miniWindow('on', '聆听中', {
+    text: '把这份表格另存到桌面，然后告诉我保存到了哪里',
+})
+const miniActing = () => miniWindow('acting', '执行中', {
+    text: '正在点击工具栏的「另存为」按钮，等待保存对话框弹出',
+})
+const miniConfirm = () => miniWindow('on', '待确认 7s', {
+    text: '按 enter 键 · 说「确认」或「算了」取消',
+    tone: 'confirm',
+    confirm: true,
+})
+
 const root = createRoot(rootEl)
 root.render(
     // #App is only the theme-token carrier here; product #App layout rules do
@@ -108,7 +144,7 @@ root.render(
         <div className="skv-stage">
             <p className="skv-note">
                 Skydive 工作卡窗口预览{isDark ? '（暗色主题）' : ''}。每格都是真实窗口矩形
-                （440×340 DIP，skydive_work_window.go 的 skydiveWorkCardWidth/Height），
+                （完整卡 440×340，迷你条 380×64，均见 skydive_work_window.go 的常量），
                 上面垫了亮、暗两种桌面，用来验证边框在任意背景上都读得出来。
                 最高的状态是「聆听中 + 双行识别 + 双行动作条」，窗口高度必须容得下它。
             </p>
@@ -129,6 +165,23 @@ root.render(
                     <div className="skv-row">
                         {listeningWithCaptionWindow()}
                         {actingWindow()}
+                    </div>
+                </div>
+            </div>
+            <div className="skv-row">
+                <div className="skv-desk skv-desk--sheet">
+                    <div className="skv-row">
+                        {miniListening()}
+                        {miniActing()}
+                        {miniConfirm()}
+                    </div>
+                </div>
+            </div>
+            <div className="skv-row">
+                <div className="skv-desk skv-desk--terminal">
+                    <div className="skv-row">
+                        {miniListening()}
+                        {miniConfirm()}
                     </div>
                 </div>
             </div>

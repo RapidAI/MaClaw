@@ -39,9 +39,12 @@ const (
 	skydiveWorkCardWidth  = 440
 	skydiveWorkCardHeight = 340
 	// G5 mini-bar: the compact fold of the work card, shown instead
-	// of the full card when the L0 preference asks for it.
-	skydiveWorkCompactWidth  = 320
-	skydiveWorkCompactHeight = 56
+	// of the full card when the L0 preference asks for it. 380x64
+	// carries the two-row layout (status rail + one live line beside
+	// the 72px wave column) — the mini fold still shows what was
+	// heard / what Skydive is doing, ellipsized to one line.
+	skydiveWorkCompactWidth  = 380
+	skydiveWorkCompactHeight = 64
 
 	// skydiveWorkPrewarmDelay postpones the startup warm-up slightly after the
 	// main React bundle loads so it does not compete with the main window's

@@ -665,7 +665,7 @@ export function SkydiveRailButton() {
                             </div>
                             <label className="skydive-panel__compact" data-testid="skydive-work-compact">
                                 <input type="checkbox" checked={workCompact} onChange={event => setWorkCompact(event.target.checked)} />
-                                迷你条（仅波形、状态与停止提示）
+                                迷你条（波形、状态与实时回显）
                             </label>
                             <div className="skydive-panel__settings" data-testid="skydive-settings">
                                 <div className="skydive-panel__setting">

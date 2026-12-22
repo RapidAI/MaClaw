@@ -19,8 +19,10 @@
       .skv-row { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
       .skv-win { display: flex; flex-direction: column; gap: 8px; }
       /* The real window rectangle: 440x340 DIP (skydiveWorkCardWidth/Height).
-         Keep in sync with those constants. */
+         Keep in sync with those constants. The mini-bar fold is its own real
+         rectangle: 380x64 DIP (skydiveWorkCompactWidth/Height). */
       .skv-win .skydive-work { width: 440px; height: 340px; }
+      .skv-win--mini .skydive-work { width: 380px; height: 64px; }
       .skv-desk { padding: 22px; border-radius: 10px; }
       .skv-desk--sheet { background: #ffffff; border: 1px solid #d8dde3; }
       .skv-desk--terminal { background: #101418; border: 1px solid #2a3138; }

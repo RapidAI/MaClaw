@@ -20,6 +20,10 @@ import { SkydiveMark } from '../layout/SidebarNavIcons';
 
 const WAVE_LEVEL_MIN_INTERVAL_MS = 80;
 
+/** The mini-bar's trace is a slimmer window of the same ring: 16 bars fill
+ *  the 72px wave column without turning to mush at 2px per bar. */
+const SKYDIVE_MINI_WAVE_BARS = 16;
+
 /** Panel-internal copy, mirroring the rail panel's chip states. The work
  *  card has no idle/consent states: it exists only while Skydive works. */
 function skydiveWorkCopy(phase: SkydiveState['phase']): { chip: string; desc: string } {
@@ -200,14 +204,51 @@ export default function SkydiveWorkWindow() {
 
     const copy = skydiveWorkCopy(phase);
 
-    // G5 mini-bar: waveform + chip + stop hint only, at 320x56.
+    // G5 mini-bar: waveform + status rail + ONE live line, at 380x64. The
+    // compact fold keeps the operator informed instead of blind: the live
+    // line carries the heard sentence while listening, the streamed action
+    // caption while acting, and the parked-confirm summary (amber, the full
+    // card's needs-action lane) or the painting notice when either is live —
+    // those two must not be invisible just because the card is small. The
+    // line ellipsizes; the tail a cut would take (how to confirm) is last.
     if (skydive.workCardCompact && pressed) {
+        const confirmSeconds = pendingConfirm?.expires_at
+            ? Math.max(0, Math.ceil(pendingConfirm.expires_at * 1000 - Date.now()) / 1000).toFixed(0)
+            : '';
+        let miniText: string;
+        let miniTone: 'normal' | 'confirm' | 'painting' = 'normal';
+        if (pendingConfirm) {
+            // The amber chip already says 待确认 + countdown; the live line
+            // spends its ~20 visible runes on WHAT is parked and HOW to
+            // answer, so an ellipsis never eats the response phrase.
+            miniText = `${pendingConfirm.summary || pendingConfirm.tool || '这个操作'} · 说「确认」或「算了」取消`;
+            miniTone = 'confirm';
+        } else if (skydive.painting) {
+            miniText = '绘画模式：已暂停派发，Esc 退出后恢复';
+            miniTone = 'painting';
+        } else if (phase === 'acting') {
+            miniText = caption || copy.desc;
+        } else {
+            miniText = partial || '…';
+        }
+        const stopHint = skydive.stopShortcutAvailable
+            ? `说「停止」 · ${skydive.stopShortcutChord || 'Ctrl+Shift+M'}`
+            : '说「停止」或回侧栏关闭';
         return (
             <div className="skydive-work skydive-work--compact" data-state={phase}>
                 <div className="skydive-panel skydive-work__card skydive-work__card--compact" data-testid="skydive-work-card-compact" tabIndex={-1}>
-                    <SkydiveWaveform levels={levels} />
-                    <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
-                    <span className="skydive-work__compact-hint" data-testid="skydive-work-compact-hint">说「停止」</span>
+                    <div className="skydive-work__mini-wave" aria-hidden="true">
+                        <SkydiveWaveform levels={levels} bars={SKYDIVE_MINI_WAVE_BARS} />
+                    </div>
+                    <div className="skydive-work__mini-body">
+                        <div className="skydive-work__mini-rail">
+                            <span className="skydive-panel__chip" data-state={phase} data-confirm={pendingConfirm ? 'true' : undefined}>
+                                {pendingConfirm ? `待确认${confirmSeconds ? ` ${confirmSeconds}s` : ''}` : copy.chip}
+                            </span>
+                            <span className="skydive-work__compact-hint" data-testid="skydive-work-compact-hint">{stopHint}</span>
+                        </div>
+                        <p className="skydive-work__mini-text" data-testid="skydive-work-compact-text" data-tone={miniTone}>{miniText}</p>
+                    </div>
                 </div>
             </div>
         );

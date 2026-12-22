@@ -8,8 +8,8 @@ func TestSkydiveWorkCardSize(t *testing.T) {
 	if w, h := skydiveWorkCardSize(false); w != 440 || h != 340 {
 		t.Fatalf("full size = %dx%d, want 440x340", w, h)
 	}
-	if w, h := skydiveWorkCardSize(true); w != 320 || h != 56 {
-		t.Fatalf("compact size = %dx%d, want 320x56", w, h)
+	if w, h := skydiveWorkCardSize(true); w != 380 || h != 64 {
+		t.Fatalf("compact size = %dx%d, want 380x64", w, h)
 	}
 }
 
@@ -55,7 +55,7 @@ func TestSkydiveWorkApplySizeDedupes(t *testing.T) {
 	}
 	_ = (&App{}).SkydiveSetWorkCardCompact(true)
 	skydiveWorkApplySize(win)
-	if calls != 2 || gotW != 320 || gotH != 56 {
-		t.Fatalf("compact apply: calls=%d size=%dx%d, want 2 calls 320x56", calls, gotW, gotH)
+	if calls != 2 || gotW != 380 || gotH != 64 {
+		t.Fatalf("compact apply: calls=%d size=%dx%d, want 2 calls 380x64", calls, gotW, gotH)
 	}
 }
