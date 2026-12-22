@@ -1,6 +1,10 @@
 package guiapp
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -32,6 +36,19 @@ func TestCodingSubAgentBudgetRefusesAMutationFreeWave(t *testing.T) {
 
 	if again := cb.ExtendIterationBudget(308, 258); again != 0 {
 		t.Fatalf("second stalled extension = %d, want 0", again)
+	}
+	prompt, errText := cb.IterationRefusalReport(308, 258)
+	if prompt == "" {
+		t.Fatalf("refused stalled wave must return a closing report prompt")
+	}
+	if !codingLoopMutationStalled(errText) {
+		t.Fatalf("refused stalled wave errText = %q, want mutation stalled prefix", errText)
+	}
+	if codingLoopIterationExhausted(errText) {
+		t.Fatalf("mutation stalled error %q must not look like ordinary iteration exhaustion", errText)
+	}
+	if note := codingMutationStalledParagraph(errText); note == "" || note == codingIterationLimitParagraph() {
+		t.Fatalf("unexpected stall paragraph: %q", note)
 	}
 }
 
@@ -114,6 +131,9 @@ func TestRemoteCodingBudgetMirrorGateOnRootWorkerWaves(t *testing.T) {
 	if again := cb.ExtendIterationBudget(308, 258); again != 0 {
 		t.Fatalf("remote second stalled extension = %d, want 0", again)
 	}
+	if prompt, errText := cb.IterationRefusalReport(308, 258); prompt == "" || !codingLoopMutationStalled(errText) {
+		t.Fatalf("remote refused stalled wave report = (%q, %q), want non-empty prompt and mutation stalled error", prompt, errText)
+	}
 
 	// A mutating wave continues on the normal refill and advances the
 	// watermark: only work done since the boundary is judged next time.
@@ -135,5 +155,102 @@ func TestRemoteCodingBudgetMirrorGateOnRootWorkerWaves(t *testing.T) {
 		if extra := exempt.ExtendIterationBudget(300, 250); extra != exempt.GetMaxIterations() {
 			t.Fatalf("exempt remote wave extension = %d, want the normal refill", extra)
 		}
+	}
+}
+
+func TestCodingSubAgentStallPromptsFollowResponseLanguage(t *testing.T) {
+	if got := codingSubAgentWrapUpDirectiveForLang("en", 80); !strings.Contains(got, "[System] 80 consecutive iterations") {
+		t.Fatalf("en wrap-up directive = %q", got)
+	}
+	if got := codingSubAgentWrapUpDirectiveForLang("zh-Hant", 80); !strings.Contains(got, "[系統] 已連續 80 次迭代") {
+		t.Fatalf("zh-Hant wrap-up directive = %q", got)
+	}
+	if got := codingSubAgentStallReportPromptForLang("en", 88); !strings.Contains(got, "All tools are disabled") {
+		t.Fatalf("en stall report prompt = %q", got)
+	}
+	if got := codingSubAgentStallReportPromptForLang("zh-Hant", 88); !strings.Contains(got, "目前已停用所有工具") {
+		t.Fatalf("zh-Hant stall report prompt = %q", got)
+	}
+}
+
+func TestCodingSubAgentEarlyStallCeilingTriggersAt80OnlyWhenUnmutated(t *testing.T) {
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir()},
+		task:     &TaskItem{Index: 3, Title: "implement", Kind: v2.TaskKindImplement},
+	}
+	if _, apply := cb.TurnIterationCeiling(79); apply {
+		t.Fatalf("ceiling must not fire before %d", codingSubAgentMutationStallCheckIterations)
+	}
+	if n, apply := cb.TurnIterationCeiling(80); !apply || n != 80 {
+		t.Fatalf("ceiling at 80 = (%d, %v), want (80, true)", n, apply)
+	}
+	// Mutating the workspace disables the early ceiling for the wave.
+	cb.trackFile("src/main.go")
+	if _, apply := cb.TurnIterationCeiling(80); apply {
+		t.Fatalf("ceiling must not fire after a workspace mutation")
+	}
+
+	// Read-only kinds and nested children stay exempt.
+	for _, exempt := range []*codingSubAgentCallbacks{
+		{subagent: &CodingSubAgent{projectPath: t.TempDir()}, task: &TaskItem{Index: 1, Kind: v2.TaskKindExplore}},
+		{subagent: &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1}, task: &TaskItem{Index: 2, Kind: v2.TaskKindImplement}},
+	} {
+		if _, apply := exempt.TurnIterationCeiling(80); apply {
+			t.Fatalf("exempt callback must not trigger early stall ceiling")
+		}
+	}
+}
+
+func TestCodingSubAgentMutationGateDetectsBashGitWrites(t *testing.T) {
+	dir := t.TempDir()
+	// Windows creates .git/objects files read-only; make them writable before
+	// TempDir cleanup runs so RemoveAll succeeds.
+	t.Cleanup(func() {
+		_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info != nil && !info.IsDir() {
+				_ = os.Chmod(p, 0o666)
+			}
+			return nil
+		})
+	})
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	target := filepath.Join(dir, "main.txt")
+	if err := os.WriteFile(target, []byte("v1\n"), 0o644); err != nil {
+		t.Fatalf("write initial file: %v", err)
+	}
+	runGit("add", "main.txt")
+	runGit("commit", "-m", "init")
+
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: dir},
+		task:     &TaskItem{Index: 1, Title: "implement", Kind: v2.TaskKindImplement},
+	}
+	cb.ensureWaveGitBaseline()
+	// No bash write -> wave boundary treats it as stalled and grants wrap-up.
+	if extra := cb.ExtendIterationBudget(80, 10); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("read-only bash wave extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+	}
+
+	// Simulate a bash command mutating the tracked file directly (no edit_file).
+	cb2 := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: dir},
+		task:     &TaskItem{Index: 2, Title: "implement", Kind: v2.TaskKindImplement},
+	}
+	cb2.ensureWaveGitBaseline()
+	if err := os.WriteFile(target, []byte("v2\n"), 0o644); err != nil {
+		t.Fatalf("simulate bash write: %v", err)
+	}
+	if extra := cb2.ExtendIterationBudget(80, 10); extra != codingSubAgentPerTaskMaxIterations {
+		t.Fatalf("bash-mutating wave extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
 	}
 }

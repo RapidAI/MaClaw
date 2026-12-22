@@ -119,3 +119,112 @@ func TestRunLoopExtensionGuidanceRidesTheGrantedWave(t *testing.T) {
 		t.Fatalf("guidance must be the last message of the granted request, got %+v", lastReq.Messages)
 	}
 }
+
+type refusalReportCallbacks struct {
+	mockCallbacks
+	prompt  string
+	errText string
+	calls   int
+}
+
+func (r *refusalReportCallbacks) ExtendIterationBudget(int, int) int {
+	r.calls++
+	return 0
+}
+
+func (r *refusalReportCallbacks) IterationRefusalReport(used, toolCalls int) (string, string) {
+	return r.prompt, r.errText
+}
+
+// When ExtendIterationBudget refuses further waves and the host implements
+// IterationRefusalReportSource, RunLoop executes one final tool-less LLM call
+// and returns both the closing report text and the host's refusal error.
+func TestRunLoopRefusalReportRunsOneToolLessClosingCall(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	callCounter.Store(0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		idx := len(bodies)
+		mu.Unlock()
+		message := map[string]interface{}{"role": "assistant", "content": ""}
+		finishReason := "tool_calls"
+		if idx <= 2 {
+			message["tool_calls"] = []map[string]interface{}{
+				{
+					"id":   fmt.Sprintf("call_%d", callCounter.Add(1)),
+					"type": "function",
+					"function": map[string]interface{}{
+						"name":      "bash",
+						"arguments": `{"command":"echo probe"}`,
+					},
+				},
+			}
+		} else {
+			message["content"] = "verified facts and blocker summary"
+			finishReason = "stop"
+		}
+		resp := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{
+					"message":       message,
+					"finish_reason": finishReason,
+				},
+			},
+			"usage": map[string]interface{}{
+				"prompt_tokens":     10,
+				"completion_tokens": 5,
+				"total_tokens":      15,
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	cb := &refusalReportCallbacks{
+		mockCallbacks: mockCallbacks{
+			config: corelib.MaclawLLMConfig{
+				URL:   server.URL,
+				Model: "test",
+				Key:   "test-key",
+			},
+			maxIter:    2,
+			sysPrompt:  "test",
+			toolResult: "ok",
+		},
+		prompt:  "[系统] 工具已禁用，请汇报卡点。",
+		errText: "mutation stalled: no workspace mutation in 2 iterations",
+	}
+
+	result := RunLoop(cb, "fix bug", nil, nil)
+	if cb.calls != 1 {
+		t.Fatalf("ExtendIterationBudget calls=%d, want 1", cb.calls)
+	}
+	if result.Text != "verified facts and blocker summary" {
+		t.Fatalf("text=%q, want closing report text", result.Text)
+	}
+	if result.Error != cb.errText {
+		t.Fatalf("error=%q, want %q", result.Error, cb.errText)
+	}
+	if len(bodies) != 3 {
+		t.Fatalf("model calls=%d, want 3 (2 loop + 1 tool-less closing report)", len(bodies))
+	}
+	var closingReq map[string]interface{}
+	if err := json.Unmarshal([]byte(bodies[2]), &closingReq); err != nil {
+		t.Fatalf("decode closing request: %v", err)
+	}
+	if tools, hasTools := closingReq["tools"]; hasTools && tools != nil {
+		if list, ok := tools.([]interface{}); ok && len(list) > 0 {
+			t.Fatalf("closing report request must not offer tools, got %v", tools)
+		}
+	}
+	if !strings.Contains(bodies[2], cb.prompt) {
+		t.Fatalf("closing report request must carry refusal prompt: %s", bodies[2])
+	}
+	if result.Usage.InputTokens != 30 || result.Usage.OutputTokens != 15 {
+		t.Fatalf("usage=(in=%d out=%d), want (30, 15) including closing report call", result.Usage.InputTokens, result.Usage.OutputTokens)
+	}
+}

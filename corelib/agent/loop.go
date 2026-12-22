@@ -122,6 +122,16 @@ type IterationExtensionGuidanceSource interface {
 	IterationExtensionGuidance() string
 }
 
+// IterationRefusalReportSource lets a host respond when ExtendIterationBudget
+// refuses to grant another wave. A non-empty prompt triggers one final
+// tool-less LLM call so the model outputs verified facts and blockers instead
+// of exiting with empty text. A non-empty errText replaces the generic
+// "max iterations reached" error so the UI and continuation logic see the real
+// refusal cause (for example a mutation-stall pause).
+type IterationRefusalReportSource interface {
+	IterationRefusalReport(usedIterations, toolCalls int) (prompt, errText string)
+}
+
 // TurnIterationCeilingSource lets a host replace this turn's iteration
 // ceiling. The value is the ceiling itself, not another wave to add.
 // iteration is how many rounds this loop has already started. ok is false
@@ -2193,6 +2203,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		MaxParallel: 3,
 	}
 	llmRequestAttempts := 0
+	budgetRefused := false
 	freeReplans := 0
 	malformedReprompts := 0
 	storedFactNudges := 0
@@ -2250,6 +2261,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				if cb.ShouldStop() {
 					return finish(LoopResult{Error: "cancelled", Iterations: iteration, ToolCalls: totalToolCalls})
 				}
+				budgetRefused = true
 				break
 			}
 			maxIter += extra
@@ -5488,6 +5500,79 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 	}
 
 	log.Printf("[agent-loop] max iterations (%d) reached", maxIter)
+	if budgetRefused && !cb.ShouldStop() {
+		if reporter, ok := cb.(IterationRefusalReportSource); ok {
+			prompt, stopErr := reporter.IterationRefusalReport(maxIter, totalToolCalls)
+			prompt = strings.TrimSpace(prompt)
+			stopErr = strings.TrimSpace(stopErr)
+			if prompt != "" || stopErr != "" {
+				reportText := ""
+				if prompt != "" && !cb.ShouldStop() {
+					reportConv := make([]interface{}, len(conversation)+1)
+					copy(reportConv, conversation)
+					reportConv[len(conversation)] = map[string]interface{}{
+						"role":    "user",
+						"content": prompt,
+					}
+					reportCtx, finishReport, ctxErr := llmRequestContextForLoop(cb, maxIter)
+					if ctxErr != nil {
+						log.Printf("[agent-loop] refusal closing report skipped: %v", ctxErr)
+					} else {
+						reqCtx, cancelReq := llmRequestContextWithTimeout(reportCtx, cfg)
+						reqCtx = llm.WithTransparentRequestRetriesDisabled(reqCtx)
+						reportPolicy := toolSurfaceInvocationPolicyForConfig(cfg)
+						reportClient := httpClient
+						if lifecycle, lcErr := newToolSurfaceReceiptHTTPClientWithLifecycleEvents(
+							httpClient,
+							nil,
+							reportPolicy,
+							ToolSurfacePlanEvidence{},
+							lifecycleToolSurfaceReceiptObserver{receipts: moaReceiptObserver, events: moaEventObserver},
+							moaEventObserver,
+						); lcErr == nil {
+							reportClient = lifecycle.client
+						}
+						resp, reportErr := doLLMRequestWithTools(reqCtx, cfg, reportConv, nil, reportPolicy, reportClient)
+						cancelReq()
+						finishReport(reportErr)
+						if reportErr != nil {
+							log.Printf("[agent-loop] refusal closing report failed: %v", reportErr)
+							if cb.ShouldStop() {
+								return finish(LoopResult{Error: "cancelled", Iterations: maxIter, ToolCalls: totalToolCalls})
+							}
+						} else if resp != nil {
+							if resp.Usage != nil {
+								round := TurnUsageFromLLM(cfg, resp.Usage)
+								if resp.LocalCacheHit {
+									round.CreditsDeducted = 0
+									round.CreditsReported = false
+								}
+								usage.Add(round)
+								if rec, ok := cb.(LLMUsageRecorder); ok && (round.InputTokens > 0 || round.OutputTokens > 0) {
+									model := cfg.Model
+									if model == "" {
+										model = usage.Model
+									}
+									if detail, ok := rec.(LLMUsageDetailReporter); ok {
+										detail.OnLLMUsageDetail(round)
+									}
+									rec.OnLLMUsage(model, round.InputTokens, round.OutputTokens)
+								}
+							}
+							if len(resp.Choices) > 0 {
+								reportText = strings.TrimSpace(StripThinkingTags(resp.Choices[0].Message.Content))
+							}
+						}
+					}
+				}
+				finalErr := "max iterations reached"
+				if stopErr != "" {
+					finalErr = stopErr
+				}
+				return finish(LoopResult{Text: reportText, Error: finalErr, Iterations: maxIter, ToolCalls: totalToolCalls})
+			}
+		}
+	}
 	// The last text beside these calls is an unchecked claim. Give a desktop
 	// host the same review the other terminal paths get: when it replaces the
 	// draft, the turn ends on the host's checked statement instead of a bare

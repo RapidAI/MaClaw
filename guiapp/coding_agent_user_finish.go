@@ -164,6 +164,13 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 			}
 			return codingGoalStepContinuesParagraph()
 		}
+		if codingLoopMutationStalled(result.Error) {
+			note := codingMutationStalledParagraph(result.Error)
+			if summary != "" && !codingAgentSummaryIsIterationFallback(summary) && !codingAgentSummaryLooksSuccessful(summary) {
+				return summary + "\n\n" + note
+			}
+			return note
+		}
 		if codingLoopIterationExhausted(result.Error) {
 			limit := codingIterationLimitParagraph()
 			if summary != "" && !codingAgentSummaryIsIterationFallback(summary) && !codingAgentSummaryLooksSuccessful(summary) {
@@ -723,6 +730,47 @@ func codingIterationLimitParagraph() string {
 		"This round hit the iteration limit. Send another message to continue.",
 		"这一轮到了迭代上限。再发一条消息可以接着做。",
 		"這一輪到了迭代上限。再發一條消息可以接著做。",
+	)
+}
+
+func codingLoopMutationStalled(errText string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(errText)), codingMutationStalledErrorPrefix)
+}
+
+func codingMutationStalledIterations(errText string) int {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	const marker = "no workspace mutation in "
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return 0
+	}
+	rest := lower[idx+len(marker):]
+	n := 0
+	for i := 0; i < len(rest); i++ {
+		ch := rest[i]
+		if ch < '0' || ch > '9' {
+			break
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}
+
+func codingMutationStalledParagraph(errText string) string {
+	if n := codingMutationStalledIterations(errText); n > 0 {
+		return fmt.Sprintf(
+			codingExecText(
+				"Stopped after %d iterations with no file changes; automatic continuation was paused by the stall guard. Narrow the scope or confirm the next decision before continuing.",
+				"已连续 %d 次迭代未修改任何文件，自动续轮已被停滞保护暂停。请缩小修改范围或确认下一步决策后再继续。",
+				"已連續 %d 次迭代未修改任何檔案，自動續輪已被停滯保護暫停。請縮小修改範圍或確認下一步決策後再繼續。",
+			),
+			n,
+		)
+	}
+	return codingExecText(
+		"Stopped because no files were changed; automatic continuation was paused by the stall guard. Narrow the scope or confirm the next decision before continuing.",
+		"由于连续未修改任何文件，自动续轮已被停滞保护暂停。请缩小修改范围或确认下一步决策后再继续。",
+		"由於連續未修改任何檔案，自動續輪已被停滯保護暫停。請縮小修改範圍或確認下一步決策後再繼續。",
 	)
 }
 

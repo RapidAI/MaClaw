@@ -2595,6 +2595,7 @@ type remoteCodingCallbacks struct {
 	waveEditWatermark        int
 	waveEditSeqWatermark     uint64
 	wrapUpWaveGranted        bool
+	refusedByMutationStall   bool
 	pendingExtensionGuidance string
 	// knownExisting records probed paths: true if a read/write proved the file
 	// exists, false if a lookup proved it is absent. A missing key means
@@ -2822,11 +2823,12 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if stalled {
 		if !wrapUp {
 			log.Printf("[remote-coding] wave refused: no workspace mutation in %d iterations and the wrap-up wave was already spent (wave %d)", used, c.iterationExtensions+1)
+			c.refusedByMutationStall = true
 			return 0
 		}
 		log.Printf("[remote-coding] wave %d produced no workspace mutation in %d iterations; granting one wrap-up wave with a change-or-report directive", c.iterationExtensions+1, used)
 		c.wrapUpWaveGranted = true
-		c.pendingExtensionGuidance = codingSubAgentWrapUpDirective(used)
+		c.pendingExtensionGuidance = codingSubAgentWrapUpDirectiveForLang(c.remoteResponseLanguage(), used)
 		extra = codingSubAgentWrapUpWaveIterations
 	} else {
 		c.noteRemoteWaveMutated()
@@ -2880,6 +2882,15 @@ func (c *remoteCodingCallbacks) IterationExtensionGuidance() string {
 	note := c.pendingExtensionGuidance
 	c.pendingExtensionGuidance = ""
 	return strings.TrimSpace(note)
+}
+
+// IterationRefusalReport supplies the one-shot tool-less closing prompt and
+// distinct error code when the remote mutation-stall gate refuses further waves.
+func (c *remoteCodingCallbacks) IterationRefusalReport(used, _ int) (prompt, errText string) {
+	if c == nil || !c.refusedByMutationStall {
+		return "", ""
+	}
+	return codingSubAgentStallReportPromptForLang(c.remoteResponseLanguage(), used), formatCodingMutationStalledError(used)
 }
 
 func (c *remoteCodingCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {

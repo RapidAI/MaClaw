@@ -1413,6 +1413,17 @@ type codingSubAgentCallbacks struct {
 	// wave; the next stalled boundary refuses the refill outright, so a model
 	// that ignores the wrap-up directive cannot re-enter the same spin.
 	wrapUpWaveGranted bool
+	// refusedByMutationStall marks that ExtendIterationBudget refused a refill
+	// because the wrap-up wave was already spent with zero workspace mutations.
+	refusedByMutationStall bool
+	// bashRanInWave / waveGitBaseline track whether a bash command may have
+	// changed the git working tree without going through write_file/edit_file.
+	// Only checked at wave boundaries (not per command), so read-only loops
+	// pay at most one git call per wave.
+	bashRanInWave          bool
+	hasWaveGitBaseline     bool
+	gitBaselineUnavailable bool
+	waveGitBaseline        string
 	// pendingExtensionGuidance holds the wrap-up directive until the loop asks
 	// for it right after granting the wave (IterationExtensionGuidanceSource).
 	pendingExtensionGuidance string
@@ -2081,12 +2092,16 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 	if stalled {
 		if !wrapUp {
 			log.Printf("[coding-subagent] wave refused: no workspace mutation in %d iterations and the wrap-up wave was already spent (wave %d)", used, c.iterationExtensions+1)
+			c.mu.Lock()
+			c.refusedByMutationStall = true
+			c.mu.Unlock()
 			return 0
 		}
 		log.Printf("[coding-subagent] wave %d produced no workspace mutation in %d iterations; granting one wrap-up wave with a change-or-report directive", c.iterationExtensions+1, used)
+		lang := c.codingResponseLanguage()
 		c.mu.Lock()
 		c.wrapUpWaveGranted = true
-		c.pendingExtensionGuidance = codingSubAgentWrapUpDirective(used)
+		c.pendingExtensionGuidance = codingSubAgentWrapUpDirectiveForLang(lang, used)
 		c.mu.Unlock()
 		// The wrap-up wave only needs room to make one minimal change or to
 		// write the final report, not another full run.
@@ -2104,12 +2119,100 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 // change plus its verification, or the closing report.
 const codingSubAgentWrapUpWaveIterations = 8
 
+// codingSubAgentMutationStallCheckIterations bounds how long an implement task
+// can run with zero observed mutations before triggering the wave-boundary
+// stall check (instead of waiting for a 300-iteration loop cap).
+const codingSubAgentMutationStallCheckIterations = 80
+
+// TurnIterationCeiling forces an early wave-boundary check at
+// codingSubAgentMutationStallCheckIterations when a root implement task has
+// recorded zero mutations so far. Because applyTurnIterationCeiling returns
+// stop=false when iteration == ceiling, the loop falls straight into
+// ExtendIterationBudget: a bash-mutated workspace gets a normal refill, while
+// a pure read-only spin enters the wrap-up wave immediately instead of
+// burning 300 iterations first.
+func (c *codingSubAgentCallbacks) TurnIterationCeiling(iteration int) (int, bool) {
+	if c == nil || c.subagent == nil || iteration != codingSubAgentMutationStallCheckIterations {
+		return 0, false
+	}
+	if c.subagent.nestDepth > 0 || c.subagent.horizonPosture {
+		return 0, false
+	}
+	if !codingTaskGateExpectsMutation(c.task) {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.wrapUpWaveGranted || c.refusedByMutationStall {
+		return 0, false
+	}
+	if c.mutationEventCount != c.waveMutationWatermark {
+		return 0, false
+	}
+	return codingSubAgentMutationStallCheckIterations, true
+}
+
 // codingSubAgentWrapUpDirective is the user-lane note that rides the wrap-up
 // wave. It names the measured fact (iterations with no write) and the two
 // acceptable exits, so the model cannot read the refill as permission to
 // keep exploring.
 func codingSubAgentWrapUpDirective(usedIterations int) string {
-	return fmt.Sprintf("[系统] 已连续 %d 次迭代只做了读取/搜索，没有修改任何文件。立即停止继续探查：如果任务需要改动，现在就做最小修改并验证；如果确认无法推进，直接输出最终说明（已核实的事实、遇到的卡点、需要用户决定的事项）。不要再发起新的探索性调用。", usedIterations)
+	return codingSubAgentWrapUpDirectiveForLang(codingExecCurrentLang(), usedIterations)
+}
+
+func codingSubAgentWrapUpDirectiveForLang(lang string, usedIterations int) string {
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] %d consecutive iterations performed only reads/searches with no file changes. Stop exploring immediately: if the task needs an edit, make the minimal change and verify now; if you confirm it cannot proceed, output the final explanation directly (verified facts, blockers, decisions needed). Do not issue more exploratory calls.",
+			"[系统] 已连续 %d 次迭代只做了读取/搜索，没有修改任何文件。立即停止继续探查：如果任务需要改动，现在就做最小修改并验证；如果确认无法推进，直接输出最终说明（已核实的事实、遇到的卡点、需要用户决定的事项）。不要再发起新的探索性调用。",
+			"[系統] 已連續 %d 次迭代只做了讀取/搜尋，沒有修改任何檔案。立即停止繼續探查：如果任務需要改動，現在就做最小修改並驗證；如果確認無法推進，直接輸出最終說明（已核實的事實、遇到的卡點、需要使用者決定的事項）。不要再發起新的探索性呼叫。",
+		),
+		usedIterations,
+	)
+}
+
+// codingMutationStalledErrorPrefix marks a loop stopped by the mutation-stall
+// gate so the finish formatter and goal continuation distinguish it from an
+// ordinary iteration-budget exhaustion.
+const codingMutationStalledErrorPrefix = "mutation stalled"
+
+func formatCodingMutationStalledError(usedIterations int) string {
+	if usedIterations > 0 {
+		return fmt.Sprintf("%s: no workspace mutation in %d iterations", codingMutationStalledErrorPrefix, usedIterations)
+	}
+	return codingMutationStalledErrorPrefix + ": no workspace mutation"
+}
+
+func codingSubAgentStallReportPrompt(usedIterations int) string {
+	return codingSubAgentStallReportPromptForLang(codingExecCurrentLang(), usedIterations)
+}
+
+func codingSubAgentStallReportPromptForLang(lang string, usedIterations int) string {
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] %d consecutive iterations made no file changes, so the stall guard paused automatic continuation. All tools are disabled for this final reply. Concisely report: (1) verified facts; (2) blockers preventing edits or progress; (3) decisions needed from the user. Do not claim any edit was completed.",
+			"[系统] 已连续 %d 次迭代未修改任何文件，停滞保护已暂停自动续轮。当前已禁用所有工具，请直接输出简洁的最终说明：(1) 已核实的事实；(2) 未能修改文件或推进的卡点；(3) 需要用户决定的事项。不要声称已完成任何修改。",
+			"[系統] 已連續 %d 次迭代未修改任何檔案，停滯保護已暫停自動續輪。目前已停用所有工具，請直接輸出簡潔的最終說明：(1) 已核實的事實；(2) 未能修改檔案或推進的卡點；(3) 需要使用者決定的事項。不要聲稱已完成任何修改。",
+		),
+		usedIterations,
+	)
+}
+
+// IterationRefusalReport supplies the one-shot tool-less closing prompt and
+// distinct error code when the mutation-stall gate refuses further waves.
+func (c *codingSubAgentCallbacks) IterationRefusalReport(used, _ int) (prompt, errText string) {
+	if c == nil {
+		return "", ""
+	}
+	c.mu.Lock()
+	refused := c.refusedByMutationStall
+	c.mu.Unlock()
+	if !refused {
+		return "", ""
+	}
+	return codingSubAgentStallReportPromptForLang(c.codingResponseLanguage(), used), formatCodingMutationStalledError(used)
 }
 
 // codingTaskGateExpectsMutation reports whether the task contract expects
@@ -2143,15 +2246,31 @@ func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
 		return false, false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.subagent != nil && c.subagent.nestDepth > 0 {
+		c.mu.Unlock()
 		return false, false
 	}
 	if !codingTaskGateExpectsMutation(c.task) {
+		c.mu.Unlock()
 		return false, false
 	}
 	stalled = c.mutationEventCount == c.waveMutationWatermark
-	return stalled, stalled && !c.wrapUpWaveGranted
+	wrapUp = stalled && !c.wrapUpWaveGranted
+	checkGit := stalled && c.bashRanInWave && c.hasWaveGitBaseline
+	baseline := c.waveGitBaseline
+	projPath := c.projectPath()
+	c.mu.Unlock()
+	if checkGit && projPath != "" {
+		if current, ok := captureCodingWorkspaceGitFingerprint(projPath); ok && current != baseline {
+			c.mu.Lock()
+			c.waveGitBaseline = current
+			c.bashRanInWave = false
+			c.mutationEventCount++
+			c.mu.Unlock()
+			return false, false
+		}
+	}
+	return stalled, wrapUp
 }
 
 // noteWaveMutated advances the watermark after a wave that wrote something,
@@ -2163,6 +2282,64 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.waveMutationWatermark = c.mutationEventCount
+	c.bashRanInWave = false
+	c.hasWaveGitBaseline = false
+	c.waveGitBaseline = ""
+}
+
+// captureCodingWorkspaceGitFingerprint hashes `git status --porcelain` and
+// `git diff --no-ext-diff --no-color --no-textconv` in projectPath so
+// bash-driven edits (python, sed, git apply, etc.) are detected at wave
+// boundaries without brittle command-string regexes. The diff streams straight
+// into the hash to avoid buffering large dirty diffs, and any error or timeout
+// returns ok=false so a partial hash can never masquerade as a mutation.
+func captureCodingWorkspaceGitFingerprint(projectPath string) (string, bool) {
+	projectPath = strings.TrimSpace(projectPath)
+	if projectPath == "" {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	gitBin := passthroughRuntimeProgram("git")
+	h := sha256.New()
+	statusCmd := exec.CommandContext(ctx, gitBin, "-C", projectPath, "status", "--porcelain")
+	statusCmd.Stdout = h
+	if err := statusCmd.Run(); err != nil {
+		return "", false
+	}
+	h.Write([]byte{0})
+	diffCmd := exec.CommandContext(ctx, gitBin, "-C", projectPath, "diff", "--no-ext-diff", "--no-color", "--no-textconv")
+	diffCmd.Stdout = h
+	if err := diffCmd.Run(); err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), true
+}
+
+func (c *codingSubAgentCallbacks) ensureWaveGitBaseline() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.bashRanInWave = true
+	if c.hasWaveGitBaseline || c.gitBaselineUnavailable {
+		c.mu.Unlock()
+		return
+	}
+	projPath := c.projectPath()
+	c.mu.Unlock()
+	if fp, ok := captureCodingWorkspaceGitFingerprint(projPath); ok {
+		c.mu.Lock()
+		if !c.hasWaveGitBaseline {
+			c.hasWaveGitBaseline = true
+			c.waveGitBaseline = fp
+		}
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Lock()
+	c.gitBaselineUnavailable = true
+	c.mu.Unlock()
 }
 
 // IterationExtensionGuidance hands the loop the wrap-up directive right after
@@ -3536,6 +3713,7 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		}
 		// Avoid raw bash heartbeat rows in chat; tool_started/tool_finished events
 		// already keep the AI assistant panel updated while the command runs.
+		c.ensureWaveGitBaseline()
 		ctx, cancel := c.toolContext()
 		defer cancel()
 		commandResult := executeCodingBashWithContext(ctx, bashArgs, nil)
@@ -21255,12 +21433,12 @@ func buildCodingGoalToolDefinition() map[string]interface{} {
 					"acceptance_criteria": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Verifiable completion conditions (plan)"},
 					"verification_plan": map[string]interface{}{
 						"type":        "array",
-						"description": "Optional host-run verification commands (plan). One entry per acceptance criterion that can be checked by running something. The host runs the command itself and reads the exit code.",
+						"description": "Optional host-run verification commands (plan, max 8 checks). One entry per acceptance criterion that can be checked by running something. The host runs the command itself and reads the exit code.",
 						"items": map[string]interface{}{
 							"type": "object",
 							"properties": map[string]interface{}{
 								"criterion": map[string]interface{}{"type": "string", "description": "The acceptance criterion this command verifies. Must match one acceptance_criteria entry exactly."},
-								"command":   map[string]interface{}{"type": "string", "description": "A non-destructive measurement command the host runs itself in the project directory, with no user present: no ssh/scp/sftp/rsync, no database clients (mysql/psql/sqlcmd), no browser automation or broad browser process kills, no recursive deletes or shell file writes (cp/mv/touch/mkdir/redirection), and no bash-only syntax on Windows. A command the host refuses voids the whole plan."},
+								"command":   map[string]interface{}{"type": "string", "description": "A non-destructive measurement command (max 400 runes) the host runs itself in the project directory, with no user present: no ssh/scp/sftp/rsync, no database clients (mysql/psql/sqlcmd), no browser automation or broad browser process kills, no recursive deletes or shell file writes (cp/mv/touch/mkdir/redirection), and no bash-only syntax on Windows. A command the host refuses voids the whole plan."},
 							},
 							"required": []string{"criterion", "command"},
 						},
