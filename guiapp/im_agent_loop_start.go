@@ -344,6 +344,9 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 	}
 	if semanticSurface != nil {
 		systemPrompt = ensureTurnGrantPromptFence(systemPrompt, turnGrantClassification(semanticSurface))
+		if llm.LlamaCppStrictToolListParser(h.resolveAgentLoopLLMConfig(opts.Context)) {
+			systemPrompt = rewriteManagedRulesForStrictToolList(systemPrompt)
+		}
 		systemPrompt = ensureContentRetrievalOrderPrompt(systemPrompt, opts.UserText, semanticSurfaceIsModelDiscovery(semanticSurface), ctx != nil && ctx.LansengerGroupPermissions != nil)
 	}
 	if ctx != nil && ctx.semanticSessionCeilingSpent && !fileCompanionShareDiscussionUserID(opts.UserID) {

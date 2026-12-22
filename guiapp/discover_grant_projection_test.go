@@ -397,11 +397,24 @@ func TestRealManagedAndDiscoveryPromptsRewriteAfterLateLlamaCppLearning(t *testi
 			t.Fatalf("sub path base URL %s not learned via response fingerprint", subCfg.URL)
 		}
 
-		// Mid-turn path: BuildSystemPrompt rewrites the already-built prompt.
-		cb := &sharedAgentLoopCallbacks{systemPrompt: before, llmCfg: subCfg}
+		// Mid-turn path: BuildSystemPrompt rewrites the already-built prompt
+		// (including the appended full Governed tools grant fence).
+		withFence := ensureTurnGrantPromptFence(before, cls)
+		if intent.ClassificationIsModelDiscovery(cls) {
+			// Discovery uses modelDiscoveryGrantPromptFence (already needs-only).
+			if !strings.Contains(withFence, "Governed tools:") && strings.Contains(withFence, "may be called once even though unlisted") {
+				t.Fatal("unexpected unlisted direct call in discovery fence")
+			}
+		} else if !strings.Contains(withFence, "may be called once even though unlisted") {
+			t.Fatalf("non-discovery full fence fixture missing unlisted petition clause")
+		}
+		cb := &sharedAgentLoopCallbacks{systemPrompt: withFence, llmCfg: subCfg}
 		rewritten := cb.BuildSystemPrompt("帮我查资料整理文档", false)
 		if strings.Contains(rewritten, "直接调用那个名字来请愿") || strings.Contains(rewritten, "把它当普通工具**单独**调用一次") {
 			t.Fatalf("mid-turn rewritten prompt still teaches unlisted direct call (cls=%v):\n%s", cls.Primary, rewritten)
+		}
+		if strings.Contains(rewritten, "may be called once even though unlisted") || strings.Contains(rewritten, "An untried petitionable name is available: call it") {
+			t.Fatalf("mid-turn rewritten prompt still contains direct-call grant fence (cls=%v)", cls.Primary)
 		}
 		if !strings.Contains(rewritten, "当前模型服务严格按本次函数列表解析工具调用") && !strings.Contains(rewritten, "当前模型服务严格按函数列表解析工具调用") {
 			t.Fatalf("mid-turn rewritten prompt missing strict guidance (cls=%v):\n%s", cls.Primary, rewritten)

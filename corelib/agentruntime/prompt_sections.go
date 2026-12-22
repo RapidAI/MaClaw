@@ -180,6 +180,37 @@ func EnsureSemanticGrantPromptFence(prompt string) string {
 	return prompt + SemanticGrantPromptFence
 }
 
+// SemanticGrantStrictToolListPromptFence is the full governed-turn contract for
+// model endpoints whose tool parser only accepts names declared in the request's
+// function list (llama.cpp PEG). A direct call to an unlisted petitionable name
+// fails server-side before the host's petition handler can run, so petitionable
+// names load through tools_search needs instead.
+const SemanticGrantStrictToolListPromptFence = "\nGoverned tools: the live tool list is the ground truth — call a listed name when the task needs it. A name that stays listed can be called again in this same turn. After a successful call a name may briefly leave the list and reappear for a later step in this same turn; lookup tools (search, fetch) are expected to be used several times. Call ONE tool per response: the list is a state machine, not a static catalog — every result changes what is listed next, so a batched second call races the first call's outcome and is rejected. Unlisted capability? Query tools_search for the exact name; a name it marks 可请愿 (petitionable) — for example web_search, web_fetch, bash, or office — must be loaded by putting that exact name into tools_search needs instead of calling it directly: this model server only parses tool calls whose names are in the current function list, so an unlisted call is rejected before the host sees it. Once loaded it appears in the next request's function list; call it then by its schema. A name it marks planned or unavailable stays invalid. A name marked 等待用户确认 is waiting for the user; do not call it and do not perform that action with another tool. Later steps such as PDF or image render unlock after the current step succeeds, in this same reply; when a render or delivery tool is listed, call it immediately and do not say please wait. send_file takes no arguments and attaches the published file to this chat. That call is not an external send and does not wait for approval. If you stop, the host still attaches the file. Do not tell the user a planned tool is missing; it appears on a later request in this same reply. A capability tools_search does not list is absent: say so, and do not substitute another listed tool. An untried petitionable name can be loaded through tools_search needs instead of explaining the tool list. Do not narrate tool limits, call counts, or a used-up quota (额度) to the user. If the task still needs a listed tool, call it in this turn. When the task is done, answer. Just do the work or state plainly what could not be done. Do not invent previous_turn_tool or reuse leftover invoke_* names. Do not fetch a search-engine page. If auto_extract is truncated=true, that is a host budget cut, not a parse failure — do not tell the user the document could not be extracted; continue with a listed office/read_document using next_offset, or answer from the injected prefix and # tail:. If auto_extract error_class is encrypted, malformed, source_changed, input_too_large, or output_too_large, that file is closed: do not bash, pip, python, or another OCR engine on it. A listed ocr_recognize is the built-in PP-OCRv6 for an oversized scan; call it instead of installing one.\n"
+
+// EnsureSemanticGrantPromptFenceForToolList appends the full grant fence chosen
+// for the parser's strictness, upgrading an existing non-strict full fence when
+// strictToolList is true. Light fences are already list-only and stay untouched.
+func EnsureSemanticGrantPromptFenceForToolList(prompt string, strictToolList bool) string {
+	if !strictToolList {
+		return EnsureSemanticGrantPromptFence(prompt)
+	}
+	if strings.Contains(prompt, "Governed tools:") {
+		return RewriteSemanticGrantPromptFenceForStrictToolList(prompt)
+	}
+	return prompt + SemanticGrantStrictToolListPromptFence
+}
+
+// RewriteSemanticGrantPromptFenceForStrictToolList swaps a full non-strict grant
+// fence for its strict-list variant. Trailing newlines are excluded from the
+// match so callers that trim outer whitespace still match.
+func RewriteSemanticGrantPromptFenceForStrictToolList(prompt string) string {
+	from := strings.TrimRight(SemanticGrantPromptFence, "\n")
+	if strings.Contains(prompt, from) {
+		return strings.Replace(prompt, from, strings.TrimRight(SemanticGrantStrictToolListPromptFence, "\n"), 1)
+	}
+	return prompt
+}
+
 // BuildAssistantBindingPrompt renders the transport-neutral portion of an
 // assistant/bot binding. The binding is trusted metadata supplied by the host;
 // keeping its projection in agentruntime prevents GUI and headless transports

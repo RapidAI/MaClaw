@@ -231,6 +231,32 @@ func TestEnsureLightSemanticGrantPromptFenceIsBoundedAndIdempotent(t *testing.T)
 	}
 }
 
+func TestSemanticGrantPromptFenceStrictToolListRewrite(t *testing.T) {
+	nonStrict := EnsureSemanticGrantPromptFence("base")
+	if !strings.Contains(nonStrict, "may be called once even though unlisted") {
+		t.Fatalf("non-strict fence fixture changed unexpectedly: %s", nonStrict)
+	}
+	strict := EnsureSemanticGrantPromptFenceForToolList(nonStrict, true)
+	if strings.Contains(strict, "may be called once even though unlisted") || strings.Contains(strict, "An untried petitionable name is available: call it") {
+		t.Fatalf("strict rewrite kept unlisted direct-call wording: %s", strict)
+	}
+	if !strings.Contains(strict, "tools_search needs") || !strings.Contains(strict, "do not call it directly") && !strings.Contains(strict, "instead of calling it directly") {
+		t.Fatalf("strict fence missing tools_search needs loading guidance: %s", strict)
+	}
+	if got := EnsureSemanticGrantPromptFenceForToolList(strict, true); got != strict {
+		t.Fatal("strict Ensure...ForToolList is not idempotent")
+	}
+	freshStrict := EnsureSemanticGrantPromptFenceForToolList("base", true)
+	if freshStrict != strings.TrimRight(strict, "\n")+"\n" && freshStrict != strict {
+		t.Fatalf("fresh strict build differs from rewritten strict: %q vs %q", freshStrict, strict)
+	}
+	// Light fence is already list-only and must not be replaced.
+	light := EnsureLightSemanticGrantPromptFence("base")
+	if got := EnsureSemanticGrantPromptFenceForToolList(light, true); got != light {
+		t.Fatal("strict tool list flag rewrote light fence")
+	}
+}
+
 func TestDisplayReasoningPrefersResultThenAssistantHistory(t *testing.T) {
 	if got := DisplayReasoning(agent.LoopResult{Reasoning: " result ", HistoryDelta: []agent.ConversationEntry{{Role: "assistant", ReasoningContent: "history"}}}); got != "result" {
 		t.Fatalf("DisplayReasoning result = %q, want result", got)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/experience/lifecycle"
 )
 
@@ -224,7 +225,7 @@ func rewriteManagedRulesForStrictToolList(prompt string) string {
 	if strings.Contains(prompt, nonMan.String()) {
 		prompt = strings.Replace(prompt, nonMan.String(), strictMan.String(), 1)
 	}
-	return prompt
+	return agentruntime.RewriteSemanticGrantPromptFenceForStrictToolList(prompt)
 }
 
 func (h *IMMessageHandler) appendGUIPostSSHRulesForToolList(b *strings.Builder, isProMode bool, currentNickname string, cfg corelib.AppConfig, ownerID string, managedSemantic, discovery, strictToolList bool) {
