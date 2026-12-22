@@ -1,6 +1,10 @@
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 
+// Writes activation int8 words (aq1, and aq2 when p0==0) in 32x32 tile-panel
+// layout (1024 contiguous bytes per 32-row M-panel x 32-K block, matching the
+// linear block reads in matmul_i8dot1/2). Scales as1/as2 stay row-major.
+
 layout(local_size_x = 64) in;
 struct QuantParams { int M; int K; int p0; int p1; };
 layout(std430, binding = 0) readonly buffer BufA { float a[]; };

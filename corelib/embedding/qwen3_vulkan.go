@@ -285,12 +285,17 @@ func qwen3VKActBytes(hp Qwen3HParams, rows int) uint64 {
 // One definition for both the device-selection headroom and the reported
 // footprint: the two had already drifted apart once (a missing buffer).
 const (
-	// qwen3VKInt8DotMinRows gates the int8-dot matmul itself (below it float wins).
-	qwen3VKInt8DotMinRows = 40
-	vkProjQKV             = 1
-	vkProjO               = 2
-	vkProjGU              = 4
-	vkProjDown            = 8
+	// qwen3VKInt8DotMinRows gates the two-pass int8-dot matmul. Re-measured after
+	// weight and activation panel packing: all-two-pass int8 beats float by
+	// ~1.2-1.36x from 2 rows up (cos ~1.0); 1-row forwards stay on float.
+	qwen3VKInt8DotMinRows = 2
+	// qwen3VKSinglePassMixMinRows gates the single-pass mask-5 mix (default 5)
+	// for single sequences; packed batches always use all-two-pass.
+	qwen3VKSinglePassMixMinRows = 20
+	vkProjQKV                   = 1
+	vkProjO                     = 2
+	vkProjGU                    = 4
+	vkProjDown                  = 8
 )
 
 // Default single-sequence mix mask: QKV (1) + gate/up (4) single-pass, Wo and
@@ -840,9 +845,10 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		e.SetPipeline(p)
 	}
 	// mm dispatches C[M,N] (=|+=) A . W^T over one workgroup tile per 32x32.
-	// Packed batches keep all-two vectors unchanged; only single sequences use the mix.
+	// Packed batches and <20-row forwards use all-two int8 (or float at 1 row);
+	// single sequences with total >= 20 use the single-pass mix.
 	mixMask := qwen3VKSinglePassMask
-	if len(seqs) > 1 {
+	if len(seqs) > 1 || total < qwen3VKSinglePassMixMinRows {
 		mixMask = 0
 	}
 	mm := func(a *vk.Buffer, w vkMat, c *vk.Buffer, accum bool, projBit int) {

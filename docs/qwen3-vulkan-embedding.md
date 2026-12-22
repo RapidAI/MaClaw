@@ -67,10 +67,19 @@ each (32-row N-panel, 32-K block) pair owns **1024 contiguous bytes** (`32` rows
 row-major. In every `wq`-reading kernel (`matmul`, `matmul_i8dot1`, `matmul_i8dot2`)
 the per-block global load therefore reads contiguous cache lines at linear offset
 `wPanelBase + blk*256 + t` instead of 32-byte fragments separated by `K` bytes.
-Packing stays exact `N×K` bytes (`N` is a multiple of 32 for all Qwen3 projections)
-and is bit-for-bit transparent: vectors are unchanged. Measured same-process
-interleaved `g.forward` A/B on Radeon 780M: single-sequence 16/32/40/64/96-token
-medians improved by 1.13x/1.13x/1.18x/1.16x/1.07x.
+Packing stays exact `N×K` bytes (`N` is a multiple of 32 for all Qwen3 projections).
+
+The int8 activation buffers `aq1`/`aq2` written by `quant_act2` use the **same
+32×32 tile panel layout** (per M-panel of 32 rows, block offset `aPanelBase +
+blk*256 + t`), with `quant_act2` emitting two `uvec4` stores per block instead of
+eight strided scalar `uint` stores (L1 is write-through on RDNA, so fewer, wider
+stores cut L2 store transactions). The arena row capacity is rounded up to a
+multiple of 32 (`capRows`) so whole panels always fit. Activation and scale values
+are bit-for-bit identical to row-major layout, so vectors stay bit-identical.
+Measured same-process interleaved `g.forward` A/B on Radeon 780M: `wq` panel
+packing improved 16–96-token medians by 1.13x/1.13x/1.18x/1.16x/1.07x; adding
+`aq` panel packing then lifted default-mix 64/96/128/192-token medians by another
+1.03x/1.04x/1.06x/1.07x (and packed all-two batches by ~1.08–1.09x over pre-aq-pack).
 
 ## Numerics
 
@@ -90,7 +99,7 @@ gives cosine 1.000000, so the causal mask and segment handling are right.
 Default activation maths is float32 with int8 weights dequantised in-kernel
 (per-32 scale), like the Metal backend. SiLU and softmax use the Schraudolph exp
 approximation to stay close to the CPU kernels' `fastExp`. On devices with
-`VK_KHR_shader_integer_dot_product`, projections with ≥40 total rows can use
+`VK_KHR_shader_integer_dot_product`, projections with ≥2 total rows can use
 the int8-dot path described below.
 
 ## Optional int8 dot matmul
@@ -108,8 +117,14 @@ projections use the residual `quantise(a-q1*d1)` produced in the same
 block once per workgroup for both terms. A single-term projection sets
 `quant_act2` `p0 != 0` (skipping residual quantisation) and dispatches the
 dedicated `matmul_i8dot1` kernel with no residual buffers or runtime branch. Each projection runs on int8-dot only
-when the forward has at least 40 total rows (the measured crossover); below 40
-rows the original float kernel runs bit-for-bit unchanged. Startup self-check
+when the forward has at least 2 total rows (`qwen3VKInt8DotMinRows`, re-measured
+after panel-packed weights and activations). Below 20 total rows both single and
+packed use the all-two-pass int8 kernel (`matmul_i8dot2`, ~1.2–1.36x faster than
+float with cos ~1.0). Single sequences from 20 total rows up follow the default
+single-sequence mask (`qwen3VKSinglePassMixMinRows = 20`; default mask 5, QKV +
+gate/up single-pass, ~1.5–1.6x faster than float in the 20–39 band); packed
+batches always use all-two-pass. Single-row (`total = 1`) forwards run the
+original float kernel bit-for-bit unchanged. Startup self-check
 still enforces cos ≥ 0.999 before the backend is adopted.
 
 For **single-sequence forwards** (including single-input `forwardPooled`),

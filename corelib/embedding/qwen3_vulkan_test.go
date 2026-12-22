@@ -852,7 +852,7 @@ func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
 	base := q.Tokenize(strings.Repeat("alpha beta gamma delta epsilon zeta eta theta. ", 40))
 	seq := func(n int) []int { return append([]int(nil), base[:n]...) }
 
-	cases := [][]int{{40}, {96}, {180}, {24, 24}, {16, 16, 16}}
+	cases := [][]int{{2}, {4}, {8}, {16}, {20}, {32}, {40}, {96}, {180}, {24, 24}, {16, 16, 16}}
 	seqCases := make([][][]int, len(cases))
 	floatRefs := make([][][]float32, len(cases))
 	g.dev.Info.Int8Dot = false
@@ -914,7 +914,7 @@ func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
 	}
 
 	qwen3VKSinglePassMask = 5
-	short := [][]int{seq(16)}
+	short := [][]int{seq(qwen3VKInt8DotMinRows - 1)}
 	g.dev.Info.Int8Dot = false
 	f0 := [][]float32{make([]float32, q.hp.Dim)}
 	if err := g.forward(q, short, f0); err != nil {
