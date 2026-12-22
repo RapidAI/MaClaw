@@ -17,6 +17,11 @@ build/windows/installer/tmp
 # small extracted logs/zips; never track the raw conversation db.
 .scratch/*/ai_assistant_conversation.db
 .scratch/*/ai_assistant_conversation.db-*
+# any new diagnostic db under .scratch (class, not just the one file name):
+# tracked small dbs stay tracked; new/untracked ones are kept out of the repo.
+.scratch/**/*.db
+.scratch/**/*.db-wal
+.scratch/**/*.db-shm
 nul
 .codex_tmp/
 .venv*/
