@@ -1926,8 +1926,8 @@ func TestFreshInstallEnablesDiagnosticSwitches(t *testing.T) {
 	if !cfg.LogDetailEnabled || !cfg.LLMTrajectoryLogging {
 		t.Fatalf("fresh install log=%v trajectory=%v, want both on", cfg.LogDetailEnabled, cfg.LLMTrajectoryLogging)
 	}
-	if cfg.BugReportEnabled {
-		t.Fatal("fresh install started the bug-report session")
+	if !cfg.BugReportEnabled {
+		t.Fatal("fresh install did not enable the bug-report session by default")
 	}
 	if !corelib.IsLogDetailEnabled() {
 		t.Fatal("fresh install left the log detail gate off")

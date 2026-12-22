@@ -794,10 +794,15 @@ type AppConfig struct {
 	TrayTaskCompletionNotify *bool `json:"tray_task_completion_notify,omitempty"`
 	// LLM trajectory logging.
 	LLMTrajectoryLogging bool `json:"llm_trajectory_logging,omitempty"`
-	// BugReportEnabled is a temporary diagnostic collection mode. When enabled,
+	// BugReportEnabled is a bounded diagnostic collection session. When enabled,
 	// the desktop client remembers and forces trajectory/detail logging, then
 	// restores the original values when the mode is disabled.
-	BugReportEnabled            bool `json:"bug_report_enabled,omitempty"`
+	//
+	// Default on (2026-12-22): no omitempty so an explicit false persists across
+	// restarts (a saved false is written, not omitted); a missing key keeps the
+	// seeded true from AppConfigDefaults. The About panel's 故障报告 toggle reads
+	// this field, so it renders on by default.
+	BugReportEnabled            bool `json:"bug_report_enabled"`
 	BugReportPreviousTrajectory bool `json:"bug_report_previous_trajectory,omitempty"`
 	BugReportPreviousLogDetail  bool `json:"bug_report_previous_log_detail,omitempty"`
 	// MemoryRecallLogEnabled enables detailed memory recall logging to a
@@ -2291,6 +2296,9 @@ func AppConfigDefaults() AppConfig {
 		OfficeReadEmitMarkdown:     boolPtrValue(false),
 		ASREnabled:                 true,
 		OCREnabled:                 true,
+		// 故障报告 session defaults on (2026-12-22): the About panel toggle
+		// renders on; an explicit off persists (the field has no omitempty).
+		BugReportEnabled:           true,
 		OCRModelTier:               DefaultOCRModelTier,
 		FormulaEnabled:             true,
 		LatexTinyTeXEnabled:        true,

@@ -1,5 +1,26 @@
 # Build & test notes (guiapp)
 
+## 故障报告默认开启 (corelib/app_config + guiapp)
+
+- `bug_report_enabled` 默认开启 (2026-12-22): 关于面板「故障报告」开关绑定
+  该字段，现在默认 ON。字段是普通 `bool`、**不带 omitempty**（与
+  `asr_enabled`/`check_update_on_startup` 同一口径），`AppConfigDefaults` seed
+  显式 `true`：缺失键读回 `true`；显式 `false` 会写盘并在重启后保持。带
+  omitempty 时 off 从不落盘，读回又被默认翻回 on，off 永远存不住——这正是
+  当初 off 存不住、也无需迁移的原因。
+- 开启的副作用不变：`SetBugReportEnabled(true)`（guiapp/app.go）清
+  logs/trajectories 并强制 `llm_trajectory_logging`+`log_detail_enabled`
+  on、把原值记进 `bug_report_previous_*`；关闭时还原。日常重置的簿记
+  （`bugreport_gui.go` / `app.go`）在会话开着且还原点落后时把
+  `bug_report_previous_*` 补成 `true`，所以后来关掉不会把诊断开关带回 off。
+- **不要把默认改回 off**：这是 owner 2026-12-22 的决定。改回 omitempty 或
+  去掉 seed 会让「关掉再重启」又变回 on，等于 off 存不住。
+- 测试：`guiapp/app_config_test.go` `TestFreshInstallEnablesDiagnosticSwitches`
+  钉住「新装默认 on」；`TestSetBugReportEnabled*` /
+  `TestMaybeClearDiagnosticsForNewDay*` 覆盖开/关过渡与还原（均显式写 config，
+  不受默认值影响）。前端 `App.tsx` 开关 `checked={config?.bug_report_enabled ??
+  true}`：缺键读 on，显式 false 仍读 off。
+
 ## 技能自进化默认开启 + 轨迹学习质量门 (guiapp)
 
 - `skill_evolution_enabled` 默认开启 (2026-12-19): `IsSkillEvolutionEnabled`
@@ -11348,3 +11369,23 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   修复弧的回归钉：必败核验拒 complete → 拒绝文案点名修订出口 → 修订换
   可执行等价命令并点名撤回的标准 → 宿主实测新命令通过收尾）、
   `TestToolGoalPlanParseErrorSaysThePlanWasNotSaved`（corelib/agent）。
+
+## Qwen3 Vulkan 嵌入路由与单/批量精度契约 (corelib/embedding)
+
+- **采用后默认全走 GPU**（2026-12-22）：启动采用门（数值自检 cos ≥ 0.999 且至少
+  一个长度档 `cpuTime/gpuTime >= 0.5`，`MACLAW_QWEN3_VULKAN_MIN_RATIO`）通过后，
+  `vkSeqOnGPU` 默认对所有序列返回 true —— 包括短档实测墙钟比 CPU 略慢的查询，
+  目的是把 CPU 空出来给别的应用。只有 192 token 数值硬顶
+  （`qwen3VKMaxSeqTokens` / `MACLAW_QWEN3_VULKAN_MAX_TOKENS`：GPU online softmax
+  用 Schraudolph fast-exp 的 `corr` 连乘 rescale 而 CPU 用全局 max 两趟 softmax，
+  近似 exp 不满足指数可乘性、连乘误差不抵消，叠加 28 层与 int8 量化阈值放大——
+  实测 256 token cos 0.984、384 token 0.932，未改 shader 前不可放开到 256+）与运行时
+  真故障回退 CPU。`MACLAW_QWEN3_TIER_CPU_ROUTE=1` 才按档把 below-floor 短序列
+  分回 CPU。不要把 `vkSeqOnGPU` 默认改回查 `prof.seqOK(n)`。
+- **默认 mask 必须为 0（全 `matmul_i8dot2` 2-pass）**：单条 1-pass（`matmul_i8dot1`）
+  与打包 2-pass 的向量余弦实测只有 ~0.9997，违反「单发 vs 批量 cos ≥ 0.9999」
+  （`TestQwen3EmbedBasics`）和打包/单条逐位相等（`TestVulkanDeterministic`）
+  契约，也会偏离启动自检的 2-pass 口径。`MACLAW_VK_SINGLE_PASS`（如 `5`）只作
+  显式单条延迟优先的 opt-in，且 packed batch 永远忽略它。
+- 测试：`TestVKSeqOnGPURoutingModes`、`TestQwen3DefaultRoutesAllWithinCapToGPU`
+  （均在 `qwen3_vk_fallback_test.go`）。

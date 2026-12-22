@@ -7146,7 +7146,7 @@ ${instruction}`;
                                 <button type="button" className="btn-link about-action-button problem-report-dialog__reset" disabled={problemBusy} onClick={resetProblemReportSession}>
                                     {problemBusy ? t('loading') : t('problemReportReset')}
                                 </button>
-                                <label className="switch"><input type="checkbox" checked={Boolean(config?.bug_report_enabled)} disabled={problemBusy} onChange={async (event) => {
+                                <label className="switch"><input type="checkbox" checked={config?.bug_report_enabled ?? true} disabled={problemBusy} onChange={async (event) => {
                                 setProblemBusy(true);
                                 setProblemMessage('');
                                 try {

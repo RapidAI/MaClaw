@@ -220,6 +220,21 @@ func (a *App) companionRuntime() *fileCompanionRuntime {
 	return st
 }
 
+// fileCompanionActive reports whether a file-companion window has been started
+// in this process. The companion shares the main process's log and trajectory
+// sinks, so consumers that would discard captured diagnostics (the About
+// daily reset) check this first. A nil runtime (never started) is inactive;
+// the latched started flag is read under the runtime's own mutex.
+func (a *App) fileCompanionActive() bool {
+	if a == nil {
+		return false
+	}
+	st := a.companionRuntime()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.started
+}
+
 // fileCompanionFileLock serializes reads and writes of one open file.
 // The grant object is replaced on every open, so the lock cannot live on it.
 func (a *App) fileCompanionFileLock(canonical string) func() {

@@ -106,6 +106,14 @@ func (a *App) maybeClearDiagnosticsForNewDay(now time.Time) bool {
 	if a == nil {
 		return false
 	}
+	// A live file-companion window shares this process's sinks and may be
+	// mid-capture. Wiping now would burn the day's evidence, so the reset
+	// yields to it: no clear, no stamp. The companion's own boot path never
+	// runs this reset, so it stays deferred to the next day's first full
+	// main startup, which re-arms the day stamp fresh.
+	if a.fileCompanionActive() {
+		return false
+	}
 	today := now.In(time.Local).Format("2006-01-02")
 	base := a.getMaclawBaseDir()
 	path := filepath.Join(base, diagnosticsDayStampFile)
