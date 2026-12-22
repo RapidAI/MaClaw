@@ -1404,6 +1404,12 @@ type codingSubAgentCallbacks struct {
 	// sequence numbers already used for diff audit are per-lane and not
 	// comparable across read-only stretches.
 	mutationEventCount uint64
+	// lastLoopIteration is the latest round index observed in TurnIterationCeiling;
+	// lastMutationLoopIteration is that counter when the last write happened.
+	// Together they measure consecutive read-only rounds rather than reporting
+	// the whole turn's round count as "no file changes".
+	lastLoopIteration         int
+	lastMutationLoopIteration int
 	// waveMutationWatermark is mutationEventCount at the last budget boundary
 	// (loop start or a granted extension). A boundary crossed with the
 	// watermark unchanged means the whole wave wrote nothing.
@@ -2101,7 +2107,8 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 		lang := c.codingResponseLanguage()
 		c.mu.Lock()
 		c.wrapUpWaveGranted = true
-		c.pendingExtensionGuidance = codingSubAgentWrapUpDirectiveForLang(lang, used)
+		idle := c.mutationIdleIterationsLocked(used)
+		c.pendingExtensionGuidance = codingSubAgentWrapUpDirectiveForLang(lang, idle)
 		c.mu.Unlock()
 		// The wrap-up wave only needs room to make one minimal change or to
 		// write the final report, not another full run.
@@ -2132,7 +2139,13 @@ const codingSubAgentMutationStallCheckIterations = 80
 // a pure read-only spin enters the wrap-up wave immediately instead of
 // burning 300 iterations first.
 func (c *codingSubAgentCallbacks) TurnIterationCeiling(iteration int) (int, bool) {
-	if c == nil || c.subagent == nil || iteration != codingSubAgentMutationStallCheckIterations {
+	if c == nil || c.subagent == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	c.lastLoopIteration = iteration
+	c.mu.Unlock()
+	if iteration != codingSubAgentMutationStallCheckIterations {
 		return 0, false
 	}
 	if c.subagent.nestDepth > 0 || c.subagent.horizonPosture {
@@ -2202,17 +2215,37 @@ func codingSubAgentStallReportPromptForLang(lang string, usedIterations int) str
 
 // IterationRefusalReport supplies the one-shot tool-less closing prompt and
 // distinct error code when the mutation-stall gate refuses further waves.
+// mutationIdleIterationsLocked converts a total turn round count into the
+// consecutive read-only rounds since the last observed write. Falls back to
+// used when per-round tracking was not observed (e.g. direct unit calls).
+func (c *codingSubAgentCallbacks) mutationIdleIterationsLocked(used int) int {
+	if used <= 0 {
+		return used
+	}
+	if c.lastLoopIteration > 0 {
+		idle := c.lastLoopIteration
+		if c.lastMutationLoopIteration > 0 {
+			idle = c.lastLoopIteration - c.lastMutationLoopIteration
+		}
+		if idle > 0 && idle <= used {
+			return idle
+		}
+	}
+	return used
+}
+
 func (c *codingSubAgentCallbacks) IterationRefusalReport(used, _ int) (prompt, errText string) {
 	if c == nil {
 		return "", ""
 	}
 	c.mu.Lock()
 	refused := c.refusedByMutationStall
+	idle := c.mutationIdleIterationsLocked(used)
 	c.mu.Unlock()
 	if !refused {
 		return "", ""
 	}
-	return codingSubAgentStallReportPromptForLang(c.codingResponseLanguage(), used), formatCodingMutationStalledError(used)
+	return codingSubAgentStallReportPromptForLang(c.codingResponseLanguage(), idle), formatCodingMutationStalledError(idle)
 }
 
 // codingTaskGateExpectsMutation reports whether the task contract expects
@@ -2266,6 +2299,7 @@ func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
 			c.waveGitBaseline = current
 			c.bashRanInWave = false
 			c.mutationEventCount++
+			c.lastMutationLoopIteration = c.lastLoopIteration
 			c.mu.Unlock()
 			return false, false
 		}
@@ -6663,6 +6697,7 @@ func (c *codingSubAgentCallbacks) trackFile(path string) {
 	}
 	c.lastEditSeq = seq
 	c.mutationEventCount++
+	c.lastMutationLoopIteration = c.lastLoopIteration
 	count := len(c.filesModified)
 	c.mu.Unlock()
 	c.emitDiffUpdatedEvent(displayPath, count)
@@ -6684,6 +6719,7 @@ func (c *codingSubAgentCallbacks) trackCreatedFile(path string) {
 		c.filesWrittenCanonical[canonicalKey] = true
 	}
 	c.mutationEventCount++
+	c.lastMutationLoopIteration = c.lastLoopIteration
 }
 
 func (c *codingSubAgentCallbacks) noteObservedFileSymbols(path, source string) {

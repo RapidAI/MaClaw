@@ -52,6 +52,40 @@ func TestCodingSubAgentBudgetRefusesAMutationFreeWave(t *testing.T) {
 	}
 }
 
+func TestMutationStallCountsIdleRoundsNotTotalTurnRounds(t *testing.T) {
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir()},
+		task:     &TaskItem{Index: 3, Title: "修复可处理的已知问题", Kind: v2.TaskKindImplement},
+	}
+	// Model wrote files through round 366, then did 322 read-only rounds.
+	for _, r := range []int{80, 160, 240, 320, 366} {
+		cb.TurnIterationCeiling(r)
+	}
+	cb.trackFile("src/main.go")
+	if extra := cb.ExtendIterationBudget(366, 300); extra <= 0 {
+		t.Fatalf("mutating wave boundary should refill, got %d", extra)
+	}
+	for _, r := range []int{400, 480, 560, 640, 688} {
+		cb.TurnIterationCeiling(r)
+	}
+	if extra := cb.ExtendIterationBudget(688, 600); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("expected wrap-up wave, got %d", extra)
+	}
+	if d := cb.IterationExtensionGuidance(); !strings.Contains(d, "322") {
+		t.Fatalf("wrap-up directive should cite 322 idle rounds, got %q", d)
+	}
+	if again := cb.ExtendIterationBudget(696, 608); again != 0 {
+		t.Fatalf("wrap-up already spent, want refusal, got %d", again)
+	}
+	prompt, errText := cb.IterationRefusalReport(696, 608)
+	if got := codingMutationStalledIterations(errText); got != 322 {
+		t.Fatalf("stall error idle rounds = %d (%q), want 322", got, errText)
+	}
+	if !strings.Contains(prompt, "322") {
+		t.Fatalf("stall report prompt should cite 322 idle rounds, got %q", prompt)
+	}
+}
+
 // A wave that wrote something keeps the normal refill, and the next boundary
 // judges only the work done since that wave.
 func TestCodingSubAgentBudgetContinuesAfterAMutatingWave(t *testing.T) {
