@@ -486,7 +486,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 
 	r.Register(ToolEntry{
 		Name:        "goal",
-		Description: "Manage a persistent long-running goal (action: create/plan/step/complete/fail/get). Create a goal only when explicitly requested by the user; do not infer goals from ordinary tasks. The first continuation must plan; later turns execute one step at a time until complete or failed. plan also revises a running goal: an acceptance criterion that is structurally impossible as written is restated as an executable equivalent (same intent; resubmit the whole plan with the other criteria intact) instead of failing a deliverable that is done.",
+		Description: "Manage a persistent long-running goal (action: create/plan/step/complete/fail/get). Create a goal only when explicitly requested by the user; do not infer goals from ordinary tasks. The first continuation must plan; later turns execute one step at a time until complete or failed. plan also revises a running goal: an acceptance criterion that is structurally impossible as written is restated as an executable equivalent (same intent; resubmit the whole plan with the other criteria and steps intact) instead of failing a deliverable that is done.",
 		Properties: map[string]interface{}{
 			"action": map[string]interface{}{
 				"type":        "string",
@@ -515,12 +515,12 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"acceptance_criteria": map[string]interface{}{"type": "array", "description": "Verifiable completion conditions (required for plan)", "items": map[string]string{"type": "string"}},
 			"verification_plan": map[string]interface{}{
 				"type":        "array",
-				"description": "Optional host-run verification commands (plan). One entry per acceptance criterion that can be checked by running something. The host runs the command itself and reads the exit code, so a command that fails keeps the goal open.",
+				"description": "Optional host-run verification commands (plan, max 8 checks). One entry per acceptance criterion that can be checked by running something. The host runs the command itself and reads the exit code, so a command that fails keeps the goal open.",
 				"items": map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
 						"criterion": map[string]string{"type": "string", "description": "The acceptance criterion this command verifies. Must match one acceptance_criteria entry exactly."},
-						"command":   map[string]string{"type": "string", "description": "A non-destructive measurement command the host runs itself in the project directory, with no user present: no ssh/scp/sftp/rsync, no database clients (mysql/psql/sqlcmd), no browser automation or broad browser process kills, no recursive deletes or shell file writes (cp/mv/touch/mkdir/redirection), and no bash-only syntax on Windows. A command the host refuses voids the whole plan."},
+						"command":   map[string]string{"type": "string", "description": "A non-destructive measurement command (max 400 runes) the host runs itself in the project directory, with no user present: no ssh/scp/sftp/rsync, no database clients (mysql/psql/sqlcmd), no browser automation or broad browser process kills, no recursive deletes or shell file writes (cp/mv/touch/mkdir/redirection), and no bash-only syntax on Windows. A command the host refuses voids the whole plan."},
 					},
 					"required": []string{"criterion", "command"},
 				},

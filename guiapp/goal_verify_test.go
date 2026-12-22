@@ -438,6 +438,29 @@ func TestGoalPlanParseErrorSaysThePlanWasNotSaved(t *testing.T) {
 	}
 }
 
+func TestGoalPlanUnknownCriterionSaysThePlanWasNotSaved(t *testing.T) {
+	h := &IMMessageHandler{goalStore: goal.NewStore("")}
+	userID := "desktop-user"
+	if _, err := h.getGoalStore().Set(userID, "让构建通过"); err != nil {
+		t.Fatal(err)
+	}
+	refused := h.goalPlanForUser(userID, map[string]interface{}{
+		"understanding":       "修订验收命令",
+		"steps":               []interface{}{map[string]interface{}{"title": "验证构建"}},
+		"acceptance_criteria": []interface{}{"所有模块测试通过"},
+		"verification_plan": []interface{}{
+			map[string]interface{}{"criterion": "旧标准文案", "command": "go test ./mod"},
+		},
+	})
+	if !strings.HasPrefix(refused, "错误") || !strings.Contains(refused, "本次计划未保存") {
+		t.Fatalf("the mismatch refusal must say nothing saved: %q", refused)
+	}
+	g := h.getGoalStore().Get(userID)
+	if g == nil || len(g.Steps) != 0 {
+		t.Fatalf("a mismatch-refused plan must not store its steps: %#v", g)
+	}
+}
+
 // TestGoalPlanRecoveryAfterARefusedVerificationCommand is the way out of a
 // refused verification plan: the model re-submits the plan without the check
 // and the goal proceeds. Without this the goal would have no steps at all,

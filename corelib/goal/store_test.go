@@ -1230,4 +1230,8 @@ func TestCriteriaDiffNoteNamesTheRemovedCriteria(t *testing.T) {
 	if dup != "" {
 		t.Fatalf("duplicate old rows must not read as removals: %q", dup)
 	}
+	blank := CriteriaDiffNote([]string{"构建通过", "   ", "映射表 96 行"}, []string{"构建通过", ""}, "")
+	if !strings.Contains(blank, "从 2 条改为 1 条") || !strings.Contains(blank, "映射表 96 行") {
+		t.Fatalf("blank entries must not inflate criteria counts: %q", blank)
+	}
 }

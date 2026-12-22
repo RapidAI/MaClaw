@@ -136,6 +136,27 @@ func TestToolGoalPlanParseErrorSaysThePlanWasNotSaved(t *testing.T) {
 	}
 }
 
+func TestToolGoalPlanUnknownCriterionSaysThePlanWasNotSaved(t *testing.T) {
+	store := goal.NewStore("")
+	ToolGoalWithHost(store, GoalHost{}, map[string]interface{}{"action": "create", "objective": "让构建通过"})
+	refused := ToolGoalWithHost(store, GoalHost{}, map[string]interface{}{
+		"action":              "plan",
+		"understanding":       "修订验收命令",
+		"steps":               []interface{}{map[string]interface{}{"title": "验证构建"}},
+		"acceptance_criteria": []interface{}{"所有模块测试通过"},
+		"verification_plan": []interface{}{
+			map[string]interface{}{"criterion": "旧标准文案", "command": "go test ./mod"},
+		},
+	})
+	if !strings.HasPrefix(refused, "错误") || !strings.Contains(refused, "本次计划未保存") {
+		t.Fatalf("the mismatch refusal must say nothing saved: %q", refused)
+	}
+	g := store.Get("default")
+	if g == nil || len(g.Steps) != 0 {
+		t.Fatalf("a mismatch-refused plan must not store its steps: %#v", g)
+	}
+}
+
 // goalBudgetRunner records the deadline the host gave it.
 type goalBudgetRunner struct {
 	sawDeadline bool

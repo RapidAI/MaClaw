@@ -253,13 +253,13 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 	return report
 }
 
-// goalPlanParseRefusal explains a verification_plan that did not parse. The
-// parse failure voids the whole submission -- steps and criteria included --
-// but the error itself only names verification_plan, so a model that just
-// submitted a full plan can believe the rest saved and start executing
-// against a goal that still has no steps. The refusal says so, the same way
-// the policy-refusal path does (2026-12-22 rune-go incident: an over-length
-// command burned a whole planning round on this).
+// goalPlanParseRefusal explains a verification_plan that did not parse or did
+// not match acceptance_criteria. The failure voids the whole submission --
+// steps and criteria included -- but the error itself only names
+// verification_plan, so a model that just submitted a full plan can believe
+// the rest saved and start executing against a goal that still has no steps.
+// The refusal says so, the same way the policy-refusal path does (2026-12-22
+// rune-go incident: an over-length command burned a whole planning round on this).
 func goalPlanParseRefusal(err error, lang string) string {
 	return askUserHintPick(lang, "Error: ", "错误: ", "錯誤: ") + err.Error() +
 		askUserHintPick(lang,
@@ -315,6 +315,9 @@ func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interf
 				"換一條宿主能執行的驗證命令，或者不聲明 verification_plan、只提交 steps 與 acceptance_criteria。")
 	}
 	if err := store.SavePlanWithVerification(userID, g.GoalID, understanding, steps, criteria, checks); err != nil {
+		if strings.Contains(err.Error(), "verification_plan") {
+			return goalPlanParseRefusal(err, lang)
+		}
 		return "错误: " + err.Error()
 	}
 	updated := store.Get(userID)

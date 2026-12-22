@@ -191,6 +191,10 @@ func toolGoalPlan(store *goal.Store, args map[string]interface{}, policy goal.Co
 			"换一条宿主能执行的验证命令，或者不声明 verification_plan、只提交 steps 与 acceptance_criteria。"
 	}
 	if err := store.SavePlanWithVerification("default", g.GoalID, understanding, steps, criteria, checks); err != nil {
+		if strings.Contains(err.Error(), "verification_plan") {
+			return "错误: " + err.Error() +
+				"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请修正 verification_plan 后重新提交 goal(action=\"plan\")。"
+		}
 		return "错误: " + err.Error()
 	}
 	updated := store.Get("default")
