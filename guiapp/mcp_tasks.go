@@ -1917,6 +1917,12 @@ func (a *App) mcpRetrySteps(ctx context.Context, projectPath string, rawIDs []st
 func (a *App) mcpGetTask(ctx context.Context, projectPath, runID string) (mcpTaskView, error) {
 	path := normalizeProjectSessionPath(projectPath)
 	runID = strings.TrimSpace(runID)
+	// An empty or blank task id is a caller mistake, not "no such task":
+	// the model called without an id it had, so answer with task_id_empty
+	// and point it at list_tasks instead of a task_not_found it cannot act on.
+	if strings.TrimSpace(projectPath) == "" {
+		return mcpTaskView{}, mcpErr(mcpCodeTaskIDEmpty, "任务 id（project_path）为空：请先调用 list_tasks 获取最近的任务列表，再用其中的 project_path 查询具体任务", "", runID)
+	}
 	if a == nil || path == "" {
 		return mcpTaskView{}, mcpErr(mcpCodeTaskNotFound, "没有找到这个任务", path, runID)
 	}

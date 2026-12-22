@@ -27,6 +27,7 @@ const (
 	mcpCodeArtifactStale      = "artifact_stale"
 	mcpCodeWorkingDirRequired = "working_dir_required"
 	mcpCodeStepNotFound       = "step_not_found"
+	mcpCodeTaskIDEmpty        = "task_id_empty"
 	mcpCodeRequestFailed      = "request_failed"
 
 	mcpRequestStateAccepted  = "accepted"
