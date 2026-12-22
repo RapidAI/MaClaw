@@ -22,7 +22,7 @@
 21 tool_result '.maclaw-tmp\r\nmain.py\r\nplaceholder\r\nREADME.md\r\ntests\r\ntodo.py'
 22 assistant ''
 23 tool '{"arguments": "{\\"command\\": \\"where python & where py & where python3\\"}", "name": "bash"}'
-24 tool_result 'C:\\Users\\ma139\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe\r\nC:\\Users\\ma139\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe\r\n\n��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��ļ�'
+24 tool_result 'C:\\Users\\ma139\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe\r\nC:\\Users\\ma139\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe\r\n\n??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??ļ?'
 25 assistant ''
 26 tool '{"arguments": "{\\"command\\": \\"dir /b \\\\\\"C:\\\\\\\\Python*\\\\\\" 2>nul & dir /b \\\\\\"C:\\\\\\\\Program Files\\\\\\\\Python*\\\\\\" 2>nul & dir /b \\\\\\"C:\\\\\\\\Users\\\\\\\\ma'
 27 tool_result 'Error: 这一步是修改工作区文件，调用 write_file。替换已有文件中的一段时参数是 path、old_string 和 new_string。新建或覆盖整文件时参数是 path 和 content。不要用 bash 写文件，也不要沿用这条命令的参数。'
@@ -35,7 +35,7 @@
 34 tool '{"arguments": "{\\"command\\": \\"echo %PATH%\\"}", "name": "bash"}'
 35 tool '{"arguments": "{\\"command\\": \\"py -0p\\"}", "name": "bash"}'
 36 tool_result 'C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\;C:\\WINDOWS\\System32\\OpenSSH\\;C:\\Program Files\\node'
-37 tool_result "'py' �����ڲ����ⲿ���\ue8ecҲ���ǿ����еĳ���\r\n���������ļ���\nexit status 1"
+37 tool_result "'py' ?????ڲ????ⲿ???\ue8ecҲ???ǿ????еĳ???\r\n?????????ļ???\nexit status 1"
 38 assistant ''
 39 tool '{"arguments": "{\\"command\\": \\"\\\\\\"D:\\\\\\\\Anaconda3\\\\\\\\envs\\\\\\\\tensorflow\\\\\\\\python.exe\\\\\\" --version\\"}", "name": "bash"}'
 40 tool '{"arguments": "{\\"command\\": \\"dir /b \\\\\\"D:\\\\\\\\Anaconda3\\\\\\"\\"}", "name": "bash"}'
@@ -52,7 +52,7 @@
 51 assistant ''
 52 tool '{"arguments": "{\\"command\\": \\"where conda & where uv & where pyenv & where python3.11 & where python3.12 & where pip\\"}", "name": "bash"}'
 53 tool '{"arguments": "{\\"command\\": \\"dir /b /s *.exe 2>nul\\"}", "name": "bash"}'
-54 tool_result '��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��ļ���\r\n��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��ļ���\r\n��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��ļ���\r\n��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��ļ���\r\n��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��ļ���\r\n��Ϣ: ���ṩ��ģʽ�\u07b7��ҵ��'
+54 tool_result '??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??ļ???\r\n??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??ļ???\r\n??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??ļ???\r\n??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??ļ???\r\n??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??ļ???\r\n??Ϣ: ???ṩ??ģʽ?\u07b7??ҵ??'
 55 tool_result 'Error: 这一步是修改工作区文件，调用 write_file。替换已有文件中的一段时参数是 path、old_string 和 new_string。新建或覆盖整文件时参数是 path 和 content。不要用 bash 写文件，也不要沿用这条命令的参数。'
 56 assistant ''
 57 tool '{"arguments": "{\\"command\\": \\"dir /b /s /a\\"}", "name": "bash"}'

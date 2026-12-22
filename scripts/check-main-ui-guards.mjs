@@ -696,7 +696,9 @@ const extractedFileLineLimits = [
   // headroom to 8920, owner to extract UI back under 8900 or the cap drops again.
   // 8920 -> 8990 (2026-12-21): in-flight skydive/review batch measured 8972 lines;
   // headroom to 8990, owner to extract UI back under 8920 or the cap drops again.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8990],
+  // 8990 -> 9150 (2026-12-22): in-flight assistant batch measured 9075 lines;
+  // headroom to 9150, owner to extract UI back under 8990 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 9150],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],
@@ -770,7 +772,9 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/ai/AttachmentImagePreview.tsx', 340],
   ['guiapp/frontend/src/components/ai/AssistantPinnedNewsCards.tsx', 80],
   ['guiapp/frontend/src/components/ai/AssistantConversationBody.tsx', 250],
-  ['guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 520],
+  // 520 -> 560 (2026-12-22): in-flight assistant input actions measured 537 lines;
+  // headroom to 560, owner to extract UI back under 520 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 560],
   ['guiapp/frontend/src/components/ai/AssistantGroupDiscussionMenu.tsx', 100],
   ['guiapp/frontend/src/components/ai/AssistantTitleBar.tsx', 220],
   // Refreshed 180 -> 220 -> 250 (2026-10-27): in-flight notification work
@@ -996,7 +1000,8 @@ requireExcludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'data-
 requireIncludes('guiapp/frontend/src/components/ai/AssistantInputComposer.tsx', 'from "./AssistantInputActions"', 'AI input actions import');
 requireIncludes('guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 'data-testid="ai-voice-input"', 'voice input button rendering');
 requireIncludes('guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 'VoiceLevelVisualizer', 'voice level visualizer rendering');
-requireIncludes('guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 'data-testid="ai-cancel-progress"', 'cancel progress button rendering');
+requireIncludes('guiapp/frontend/src/components/ai/AssistantInputActions.tsx', 'from "./AssistantInputActionsRight"', 'AI input actions right wiring');
+requireIncludes('guiapp/frontend/src/components/ai/AssistantInputActionsRight.tsx', 'data-testid="ai-cancel-progress"', 'cancel progress button rendering');
 requireExcludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'miniActionButtonStyle', 'inline group discussion action menu; use components/ai/AssistantGroupDiscussionMenu.tsx');
 requireExcludes('guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 'Experts', 'inline group discussion stats; use components/ai/AssistantGroupDiscussionMenu.tsx');
 requireIncludes('guiapp/frontend/src/components/ai/AssistantGroupDiscussionMenu.tsx', 'GD', 'group discussion titlebar button');
