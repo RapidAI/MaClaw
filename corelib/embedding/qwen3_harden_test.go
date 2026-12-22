@@ -172,6 +172,9 @@ func TestPreferredLowMemoryGuard(t *testing.T) {
 	if !errors.Is(err, ErrLowMemory) || !IsNoop(res.Embedder) || spy.qwenCalls != 0 {
 		t.Fatalf("guard: res=%+v err=%v calls=%d", res, err, spy.qwenCalls)
 	}
+	if err == nil || !strings.Contains(err.Error(), EmbedMinFreeMBEnv) || !strings.Contains(err.Error(), EmbedMemGuardEnv+"=0") {
+		t.Fatalf("guard error should mention both MIN_FREE_MB and GUARD overrides: %v", err)
+	}
 	// Unknown availability (macOS) never blocks.
 	ResetQwen3LoadBackoff()
 	availableMemoryFn = func() (uint64, bool) { return 0, false }

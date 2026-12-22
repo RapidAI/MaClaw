@@ -989,19 +989,32 @@ func (a *App) logEmbedAccelStatus(reason string) {
 
 // GetEmbedAccelInfo prefers the live GUI embedder instance pin (About badge SoT).
 func (a *App) GetEmbedAccelInfo() embedding.AccelInfo {
+	var info embedding.AccelInfo
 	if a == nil {
-		return embedding.CurrentAccelInfo()
+		info = embedding.CurrentAccelInfo()
+	} else {
+		a.embeddingMu.Lock()
+		defer a.embeddingMu.Unlock()
+		// Interface, not a concrete model type, so the badge reports the live
+		// Qwen3 instance rather than the global NPU detection.
+		if g, ok := a.intentEmbedder.(embedding.AccelEmbedder); ok && g != nil && !embedding.IsNoop(a.intentEmbedder) {
+			info = g.Accel()
+		} else {
+			info = embedding.CurrentAccelInfo()
+		}
 	}
-	a.embeddingMu.Lock()
-	defer a.embeddingMu.Unlock()
-	// Interface, not a concrete model type, so the badge reports the live
-	// Qwen3 instance rather than the global NPU detection.
-	if g, ok := a.intentEmbedder.(embedding.AccelEmbedder); ok && g != nil && !embedding.IsNoop(a.intentEmbedder) {
-		return g.Accel()
-	}
-	info := embedding.CurrentAccelInfo()
 	if info.Backend == "" {
 		info.Backend = embedding.BackendCPUSIMD
+	}
+	if info.Chain == nil {
+		// NPU-only global detect info (including an unloaded LazyEmbedder
+		// falling back to CurrentAccelInfo): fill the real chain and replace
+		// the NPU-only reason so an unloaded model never looks like NPU policy
+		// blocked the GPU.
+		info.Chain = embedding.EmbedDeviceChain()
+		if info.Backend != embedding.BackendAMDNPU && strings.Contains(info.Reason, "NPU/XDNA") {
+			info.Reason = "embedder weights not loaded"
+		}
 	}
 	// CurrentAccelInfo is NPU-only: on a Vulkan-only machine (or macOS Metal)
 	// it would report GPUAvailable=false and grey out the hardware-acceleration

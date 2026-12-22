@@ -11373,12 +11373,15 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
 ## Qwen3 Vulkan 嵌入路由与精度契约 (corelib/embedding + corelib/vk)
 
 - **采用后默认全走 GPU**（2026-12-22）：启动采用门（数值自检 cos ≥ 0.999 且至少
-  一个长度档过速度门：`cpuTime/gpuTime >= 0.5`（`MACLAW_QWEN3_VULKAN_MIN_RATIO`）
-  **或** 单序列 GPU 实测毫秒 ≤ 绝对预算 `qwen3VKAbsMaxGPUMs`——默认公式
-  `80 + 0.8*segLen` ms，`MACLAW_QWEN3_VULKAN_ABS_MAX_MS` 设 >0 用固定毫秒上限、
-  设 0 关闭绝对通道退回纯 ratio；负 ratio 探针失败哨兵永不通过）通过后，
-  绝对通道是为了防止强 CPU 把 `cpu/gpu` 比值压低导致永远启用不了 GPU；
-  桶的 `gpuMs` 为 0（未测/手造桶）不走绝对通道，阈值变化已计入 `vulkanModelKey`。
+  一个长度档过速度门 `bucketSpeedOK`）通过后，采用后默认全走 GPU。速度门口径：
+  显式设置 `MACLAW_QWEN3_VULKAN_MIN_RATIO` 时优先走纯比值 `ratio >= minRatio`
+  （`0`=非哨兵即过、`999`=强制拒，测试与手动调参契约）；未设 `MIN_RATIO`（生产
+  默认）时，**实测桶（`gpuMs > 0`）必须满足绝对延迟预算 `qwen3VKAbsMaxGPUMs`**
+  （默认公式 `80 + 0.8*segLen` ms/序列；`MACLAW_QWEN3_VULKAN_ABS_MAX_MS` 设 >0 用
+  固定毫秒上限，设 0 退回默认 `minRatio` 纯比值）——默认预算双向防呆：强 CPU 不会
+  把比值压低而误拒可用 GPU；慢 CPU 也不会把比值抬高而让 K1000M 这类单序列 480ms
+  的老卡混入后 TDR。未测 `gpuMs` 的合成桶只看 `ratio`；负 ratio 探针失败哨兵永不
+  通过；`vulkanModelKey` 用 `qwen3VKMinRatioKey()` 区分显式/默认 `MIN_RATIO`。
   `vkSeqOnGPU` 默认对所有序列返回 true —— 包括短档实测墙钟比 CPU 略慢的查询，
   目的是把 CPU 空出来给别的应用。只有 token / arena 行数硬顶
   （`qwen3VKMaxSeqTokens` / `MACLAW_QWEN3_VULKAN_MAX_TOKENS` 默认取
@@ -11404,7 +11407,12 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   这也是默认 token 上限能从 192 提到 512 的依据。
 - **路由超限不退休后端**：`g.run` 对超长/超 arena 行数/空批返回包装了
   `errVKRouteLimit` 的错误，`runVulkan` 用 `errors.Is` 识别后只返回 false 让该输入走
-  CPU，不 CAS 摘除 `vkGPU`、不删 probe 缓存；只有真设备错误/panic 才退休后端。
+  CPU，不 CAS 摘除 `vkGPU`、不写 probe 缓存；只有真设备错误/panic 才退休后端。
+  **真故障退休时要写 `vkProbeCache` 负缓存**（`vulkanVerdict{accepted:false, reason,
+  gate{Backend:vulkan, Accepted:false, Reason}}`），不能只删通过项：否则 `LazyEmbedder`
+  30 分钟空闲卸载后重建新 `Qwen3Embedder` 会重新探针并再次采用同一张坏卡（反复撞
+  `DEVICE_LOST`）。进程内后续重建直接命中负缓存在 `newQwen3VKGPU` 之前拒用，稳定走
+  CPU；只有手动关→开硬件加速走 `ResetVulkanProbe` 清缓存才显式重试一次。
 - **GPU 默认路径不预建 CPU 前缀 KV 缓存**：`prefixCacheEnabledForBackend()` 只在纯 CPU
   嵌入器或显式 `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1`（且过 `prefixCPURouteBackendOK`）时
   返回 true；`EmbedWithRole` / `EmbedWithRoleContext` / `EmbedBatchWithRole` 都必须先过

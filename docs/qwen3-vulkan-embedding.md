@@ -271,11 +271,19 @@ rather than four:
    (`vulkan_speed_profile.go`, `vkSpeedProfile`; targets deduplicated when
    clamped by a custom token cap, with the short point as fallback for tiny caps
    `< 4`) and sorts them into token-length buckets (boundaries at midpoints
-   between measured lengths). A bucket passes the speed gate iff `cpuTime /
-   gpuTime >= 0.5` (GPU speed at least half of CPU) **or** its measured
-   per-sequence GPU wall time fits an absolute budget (`qwen3VKAbsMaxGPUMs`,
-   default `80 + 0.8 * segLen` ms per sequence; `MACLAW_QWEN3_VULKAN_ABS_MAX_MS`
-   overrides with a flat ms ceiling, `0` disables the absolute fallback).
+   between measured lengths). A measured bucket passes the speed gate iff its
+   measured per-sequence GPU wall time fits an absolute budget
+   (`qwen3VKAbsMaxGPUMs`, default `80 + 0.8 * segLen` ms per sequence;
+   `MACLAW_QWEN3_VULKAN_ABS_MAX_MS` overrides with a flat ms ceiling). Setting
+   `MACLAW_QWEN3_VULKAN_MIN_RATIO` explicitly opts into pure ratio gating
+   (`ratio >= minRatio`, `0` = any non-sentinel bucket) and takes precedence
+   over the budget; without it, setting `ABS_MAX_MS=0` also falls back to the
+   default `minRatio` (`0.5`). Making the absolute budget a
+   mandatory ceiling (rather than an OR-branch after ratio) handles both
+   failure directions: a fast CPU cannot keep `ratio` below `minRatio` and veto
+   a usable GPU, and a slow legacy GPU (e.g. Quadro K1000M at ~0.48s per 13-token
+   sequence) cannot slip in with a high `ratio` earned only against a very slow
+   CPU (~3.5s) — it is refused up front and stays stably on CPU.
    The absolute path exists because on a machine with a very fast CPU the ratio
    `cpuTime / gpuTime` can stay below `0.5` on every bucket even when the GPU is
    itself fast enough to offload work and free the CPU — CPU cores run
@@ -313,7 +321,12 @@ those errors cancel identically: measured cos is **1.0000000 from 32 through 512
 tokens**, with GPU still 1.15x-1.63x faster than CPU. Over-cap sequences simply
 run on CPU and never retire the healthy backend (`errVKRouteLimit` in `runVulkan`
 skips retirement for length/arena refusals; only real forward errors/panics retire
-it).
+it). When a real runtime failure retires Vulkan, `runVulkan` also caches a
+process-lifetime **refusal** verdict in `vkProbeCache` for that `vulkanModelKey`,
+so later embedder rebuilds (such as `LazyEmbedder` reloading after the 30-minute
+idle unload) decline from cache without re-uploading 472 MB weights or re-running
+the probe — CPU fallback stays stable for the process. An explicit off -> on
+toggle (`ApplyAccel` -> `ResetVulkanProbe`) clears the refusal and re-probes once.
 
 On a Ryzen 7 8745HS + Radeon 780M measured with this profile (default 0.5
 threshold), a typical cold probe yielded roughly: `~17 tokens: 0.36x CPU`,
@@ -387,8 +400,8 @@ the CPU-side guard.
 | var | effect |
 |---|---|
 | `MACLAW_QWEN3_VULKAN=0` | disable the Vulkan backend entirely |
-| `MACLAW_QWEN3_VULKAN_MIN_RATIO` | speed gate threshold (default `0.5`; `0` accepts any GPU that passed the numeric check) |
-| `MACLAW_QWEN3_VULKAN_ABS_MAX_MS` | absolute per-sequence GPU ms budget for startup adoption when CPU is too strong for the ratio gate (default formula `80 + 0.8 * segLen` ms; `>0` = flat ms ceiling; `0` = disable absolute fallback and require ratio only) |
+| `MACLAW_QWEN3_VULKAN_MIN_RATIO` | explicit speed-gate ratio override (unset by default: measured buckets use the absolute GPU ms budget `MACLAW_QWEN3_VULKAN_ABS_MAX_MS`; set explicitly to e.g. `0.5` for pure `cpu/gpu` ratio gating, `0` accepts any non-sentinel GPU that passed the numeric check, `999` forces refusal) |
+| `MACLAW_QWEN3_VULKAN_ABS_MAX_MS` | per-sequence absolute GPU ms ceiling used to adopt measured speed buckets (default formula `80 + 0.8 * segLen` ms; `>0` = flat ms ceiling; `0` = disable budget and use `MACLAW_QWEN3_VULKAN_MIN_RATIO` only) |
 | `MACLAW_QWEN3_VULKAN_MAX_ROWS` | activation arena / batch row cap (default `1024`, min `32`) |
 | `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default = `min(MACLAW_QWEN3_VULKAN_MAX_ROWS, 1024)` = `1024` for the default `1024`-row arena; sequences above either cap run on CPU without retiring Vulkan) |
 | `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1` | opt into the latency-first cached-prefix CPU route for short role queries (default off: GPU-first to keep CPU free) |

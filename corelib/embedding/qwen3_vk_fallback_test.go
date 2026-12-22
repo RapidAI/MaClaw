@@ -17,6 +17,7 @@ func syncVKTeardown(t *testing.T) {
 }
 
 func TestRunVulkanErrorReleasesAndExplainsFallback(t *testing.T) {
+	t.Cleanup(ResetVulkanProbe)
 	syncVKTeardown(t)
 	defer SetDetectOverrideForTest(CurrentAccelInfo())
 	q := &Qwen3Embedder{}
@@ -64,6 +65,7 @@ func TestRunVulkanErrorReleasesAndExplainsFallback(t *testing.T) {
 }
 
 func TestRunVulkanConcurrentRetirementIsRaceFree(t *testing.T) {
+	t.Cleanup(ResetVulkanProbe)
 	syncVKTeardown(t)
 	q := &Qwen3Embedder{}
 	q.hp.Dim = 4
@@ -95,6 +97,7 @@ type vkTestErr struct{ msg string }
 func (e *vkTestErr) Error() string { return e.msg }
 
 func TestRunVulkanCatchesPanics(t *testing.T) {
+	t.Cleanup(ResetVulkanProbe)
 	syncVKTeardown(t)
 	defer SetDetectOverrideForTest(CurrentAccelInfo())
 	q := &Qwen3Embedder{}
@@ -115,6 +118,7 @@ func TestRunVulkanCatchesPanics(t *testing.T) {
 }
 
 func TestEmbedGPUAndPooledGPURetireFailingBackend(t *testing.T) {
+	t.Cleanup(ResetVulkanProbe)
 	syncVKTeardown(t)
 	defer SetDetectOverrideForTest(CurrentAccelInfo())
 	// vg.dev is nil: run() passes the length/row checks and fails at g.dev.Err()
@@ -168,7 +172,13 @@ func TestEmbedBatchGPUMixedLongAndShortTexts(t *testing.T) {
 		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
 	}
 
-	longUnit := strings.Repeat("我们需要仔细核对服务器上的配置和最近一周的日志记录。", 20)
+	longUnit := ""
+	for i := 0; i <= qwen3VKMaxSeqTokens+10; i++ {
+		longUnit += "我们需要仔细核对服务器上的配置和最近一周的日志记录。"
+		if len(q.Tokenize(longUnit)) > qwen3VKMaxSeqTokens {
+			break
+		}
+	}
 	texts := []string{
 		"北京天气",
 		longUnit,
@@ -370,7 +380,12 @@ func TestCrossOSGPUPinRecordsRefusalReason(t *testing.T) {
 	}
 }
 
-func TestRunVulkanFailureInvalidatesOnlyItsCachedAcceptance(t *testing.T) {
+func TestRunVulkanFailureCachesRefusalForStableCPUFallback(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN", "")
+	t.Setenv(EmbedMemGuardEnv, "0")
+	prevPref, prevPrefSet := hwAccelPref.Load(), hwAccelPrefSet.Load()
+	SetHWAccelPreferred(true)
+	t.Cleanup(func() { hwAccelPref.Store(prevPref); hwAccelPrefSet.Store(prevPrefSet) })
 	syncVKTeardown(t)
 	defer func() {
 		ResetVulkanProbe()
@@ -395,14 +410,40 @@ func TestRunVulkanFailureInvalidatesOnlyItsCachedAcceptance(t *testing.T) {
 	}
 
 	vkProbeMu.Lock()
-	_, minePresent := vkProbeCache[key]
+	mineEntry, minePresent := vkProbeCache[key]
 	otherEntry, otherPresent := vkProbeCache[otherKey]
 	vkProbeMu.Unlock()
-	if minePresent {
-		t.Fatal("runtime failure must evict this model's cached acceptance")
+	if !minePresent || mineEntry.accepted {
+		t.Fatal("runtime failure must cache a negative verdict for stable CPU fallback")
+	}
+	if mineEntry.reason == "" || mineEntry.gate.Backend != BackendVulkan || mineEntry.gate.Accepted {
+		t.Fatalf("cached refusal must carry reason and keep Backend=vulkan for gate reporting: %+v", mineEntry)
 	}
 	if !otherPresent || !otherEntry.accepted {
-		t.Fatal("runtime failure must not evict a different model's cached verdict")
+		t.Fatal("runtime failure must not touch a different model's cached verdict")
+	}
+
+	// A brand-new embedder with the same model key (e.g. LazyEmbedder idle reload)
+	// must decline from cache WITHOUT running a new probe or building a device.
+	q2 := &Qwen3Embedder{}
+	q2.hp.Dim = 4
+	runsBefore := VulkanProbeAttempts()
+	if q2.initVulkan() {
+		t.Fatal("reloaded embedder must not re-adopt Vulkan after runtime failure")
+	}
+	if q2.GPUReason() != mineEntry.reason {
+		t.Fatalf("reloaded refusal reason = %q, want cached %q", q2.GPUReason(), mineEntry.reason)
+	}
+	if VulkanProbeAttempts() != runsBefore {
+		t.Fatal("cached refusal must not re-run the Vulkan timing probe on reload")
+	}
+	// Explicit ResetVulkanProbe (manual off->on toggle) clears the refusal.
+	ResetVulkanProbe()
+	vkProbeMu.Lock()
+	_, stillCached := vkProbeCache[key]
+	vkProbeMu.Unlock()
+	if stillCached {
+		t.Fatal("ResetVulkanProbe must clear runtime-failure refusal for explicit retry")
 	}
 }
 
@@ -676,6 +717,7 @@ func TestComputeCPUBatchItemsMatchesSingleEmbed(t *testing.T) {
 }
 
 func TestRunVulkanTeardownIsAsyncAndNonBlocking(t *testing.T) {
+	t.Cleanup(ResetVulkanProbe)
 	prevRun, prevShutdown := vkTeardownRunFn, vkShutdownRunFn
 	var captured func()
 	shutdownCalls := 0
@@ -820,6 +862,7 @@ func TestVKSpeedProfileDedupesClampedTargetsAndHandlesTinyCap(t *testing.T) {
 }
 
 func TestBuildVKSpeedProfileMergesGPUMsConservatively(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "")
 	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "50")
 	prof := buildVKSpeedProfile(0.5, []vkRowBucket{
 		{rows: 64, segLen: 60, ratio: 0.9, minCos: 0.9999, gpuMs: 30},
@@ -837,7 +880,63 @@ func TestBuildVKSpeedProfileMergesGPUMsConservatively(t *testing.T) {
 	}
 }
 
+func TestVKExplicitMinRatioOverridesAbsoluteBudget(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "")
+	// Default (unset) budget mode: 24ms passes despite low ratio 0.2.
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "")
+	lowRatioFast := []vkRowBucket{{rows: 16, segLen: 16, ratio: 0.2, minCos: 0.9999, gpuMs: 24}}
+	if !buildVKSpeedProfile(0.5, lowRatioFast).anyPassingBucket() {
+		t.Fatal("default budget mode should accept 24ms GPU even at ratio 0.2")
+	}
+	keyDefault := vulkanModelKey(&Qwen3Embedder{})
+
+	// Explicit MIN_RATIO=0.5 switches to pure ratio mode: ratio 0.2 fails.
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
+	if buildVKSpeedProfile(0.5, lowRatioFast).anyPassingBucket() {
+		t.Fatal("explicit MIN_RATIO=0.5 must reject ratio 0.2 even when gpuMs is within budget")
+	}
+	if vulkanModelKey(&Qwen3Embedder{}) == keyDefault {
+		t.Fatal("explicit MIN_RATIO=0.5 must not share cache key with unset budget mode")
+	}
+
+	// Explicit MIN_RATIO=0 accepts any non-sentinel bucket that passes cosine.
+	overBudget := []vkRowBucket{{rows: 16, segLen: 16, ratio: 0.01, minCos: 0.9999, gpuMs: 900}}
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0")
+	pZero := buildVKSpeedProfile(0, overBudget)
+	if !pZero.seqOK(16) {
+		t.Fatal("explicit MIN_RATIO=0 must accept numeric-passing bucket even above budget")
+	}
+
+	// Explicit MIN_RATIO=999 forces refusal even for a 10ms fast GPU.
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "999")
+	veryFast := []vkRowBucket{{rows: 16, segLen: 16, ratio: 2.0, minCos: 0.9999, gpuMs: 10}}
+	if buildVKSpeedProfile(999, veryFast).anyPassingBucket() {
+		t.Fatal("explicit MIN_RATIO=999 must force speed refusal")
+	}
+}
+
+func TestVKSpeedProfileRejectsSlowGPUEvenWhenCPURatioHigh(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "")
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "")
+	// Quadro K1000M report shape: ratio 3.71x vs a 3.5s CPU, but gpuMs ~480ms.
+	slow := buildVKSpeedProfile(0.5, []vkRowBucket{
+		{rows: 20, segLen: 13, ratio: 3.71, minCos: 1.0, gpuMs: 479.7},
+	})
+	if slow.anyPassingBucket() || slow.seqOK(13) {
+		t.Fatal("GPU taking ~480ms/seq must be refused even when ratio is 3.71x")
+	}
+	// Fast GPU with low ratio (very strong CPU) is still adopted.
+	fast := buildVKSpeedProfile(0.5, []vkRowBucket{
+		{rows: 16, segLen: 16, ratio: 0.2, minCos: 1.0, gpuMs: 24},
+		{rows: 64, segLen: 64, ratio: 0.3, minCos: 1.0, gpuMs: 41},
+	})
+	if !fast.anyPassingBucket() {
+		t.Fatal("GPU within absolute budget must be adopted regardless of low ratio")
+	}
+}
+
 func TestVKSpeedProfileAbsoluteBudgetSurvivesStrongCPU(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "")
 	strongCPUPoints := []vkRowBucket{
 		{rows: 16, segLen: 16, ratio: 0.25, minCos: 0.9999, gpuMs: 24},
 		{rows: 64, segLen: 64, ratio: 0.30, minCos: 0.9999, gpuMs: 40},

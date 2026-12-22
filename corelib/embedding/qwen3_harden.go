@@ -171,7 +171,7 @@ func CheckModelMemory(path string) error {
 	if !ok || avail >= need {
 		return nil
 	}
-	return fmt.Errorf("%w: need ~%d MB, available %d MB (set %s=0 to override)", ErrLowMemory, need>>20, avail>>20, EmbedMemGuardEnv)
+	return fmt.Errorf("%w: need ~%d MB, available %d MB (set MACLAW_EMBED_MIN_FREE_MB=<mb> to lower headroom, or set %s=0 to override; overriding when RAM is tight risks swap stalls)", ErrLowMemory, need>>20, avail>>20, EmbedMemGuardEnv)
 }
 
 // ---------------------------------------------------------------- retry

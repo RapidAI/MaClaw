@@ -88,11 +88,33 @@ func (p *vkSpeedProfile) bucketForRows(rows int) *vkRowBucket {
 	return &p.buckets[len(p.buckets)-1]
 }
 
+// qwen3VKMinSpeedRatioExplicit returns minRatio only when the operator/test
+// explicitly set a valid MACLAW_QWEN3_VULKAN_MIN_RATIO in the environment.
+func qwen3VKMinSpeedRatioExplicit() (float64, bool) {
+	if v := strings.TrimSpace(os.Getenv("MACLAW_QWEN3_VULKAN_MIN_RATIO")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+// qwen3VKMinRatioKey distinguishes default budget mode from explicit-ratio mode
+// in the cached probe verdict key (both can have minRatio = 0.5).
+func qwen3VKMinRatioKey() string {
+	if f, ok := qwen3VKMinSpeedRatioExplicit(); ok {
+		return "e" + strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return "d"
+}
+
 // qwen3VKAbsMaxGPUMs is the per-sequence absolute GPU latency budget (ms) for
-// a bucket: a GPU within this budget is fast enough to offload work away from
-// the CPU even when a very fast CPU keeps cpuTime/gpuTime below minRatio.
+// a measured bucket: a bucket is speed-eligible iff its per-sequence GPU time
+// fits this budget. This works in both directions — a legacy GPU that only
+// beats a crawling CPU on ratio (e.g. ~0.5s per sequence) is refused, while a
+// fast GPU under a very strong CPU (low cpu/gpu ratio) is still adopted.
 // MACLAW_QWEN3_VULKAN_ABS_MAX_MS overrides it with a flat ms ceiling (>0);
-// =0 disables the absolute-speed fallback so only ratio >= minRatio adopts.
+// =0 disables the budget and falls back to ratio >= minRatio only.
 func qwen3VKAbsMaxGPUMs(segLen int) float64 {
 	if v := strings.TrimSpace(os.Getenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS")); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
@@ -102,17 +124,24 @@ func qwen3VKAbsMaxGPUMs(segLen int) float64 {
 	return 80.0 + 0.8*float64(max(1, segLen))
 }
 
-// bucketSpeedOK reports whether bucket b clears the speed side of the gate:
-// relative speed vs CPU OR absolute GPU speed, never a failed-point sentinel.
+// bucketSpeedOK reports whether bucket b clears the speed side of the gate,
+// never letting a failed-point sentinel (negative ratio) through. When
+// MACLAW_QWEN3_VULKAN_MIN_RATIO is explicitly set it wins with pure-ratio
+// semantics (0 = any non-sentinel bucket; 999 = refuse). Otherwise (default)
+// measured buckets must meet the absolute GPU latency budget, and unmeasured
+// synthetic buckets (gpuMs == 0) fall back to minRatio.
 func (p *vkSpeedProfile) bucketSpeedOK(b *vkRowBucket) bool {
 	if b.ratio < 0 {
 		return false
 	}
-	if b.ratio >= p.minRatio {
-		return true
+	if minR, ok := qwen3VKMinSpeedRatioExplicit(); ok {
+		return b.ratio >= minR
 	}
 	budget := qwen3VKAbsMaxGPUMs(b.segLen)
-	return budget > 0 && b.gpuMs > 0 && b.gpuMs <= budget
+	if budget > 0 && b.gpuMs > 0 {
+		return b.gpuMs <= budget
+	}
+	return b.ratio >= p.minRatio
 }
 
 // seqOK reports whether a sequence of n tokens lands in a bucket that meets
@@ -287,11 +316,12 @@ var vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens in
 // after the short probe passed numeric correctness. Strong GPUs (short ratio
 // >= 1.5) get one bucket covering all lengths up to the hard caps at zero extra
 // probe cost. Weak or borderline GPUs are measured on single sequences near 16,
-// 64 and 160 tokens (deduplicated when clamped by a custom token cap). A bucket
-// passes the speed gate iff its ratio >= minRatio (default 0.5 = GPU at least
-// half of CPU speed) OR its measured per-sequence GPU ms fits the absolute
-// budget (qwen3VKAbsMaxGPUMs, so a very fast CPU cannot veto a usable GPU), and
-// its cosine meets the context-length floor. If an optional extra
+// 64 and 160 tokens (deduplicated when clamped by a custom token cap). A measured
+// bucket passes the speed gate iff its per-sequence GPU time fits the absolute
+// budget (qwen3VKAbsMaxGPUMs; ratio-independent so neither a very slow CPU nor a
+// very fast CPU distorts adoption) — or ratio >= minRatio when the budget is
+// disabled (ABS_MAX_MS=0) or gpuMs was not measured — and its cosine meets the
+// context-length floor. If an optional extra
 // point fails (e.g. transient forward timeout at 160 tokens), that length band
 // is pinned to CPU with a negative-ratio sentinel rather than discarding the
 // whole backend. Only a completely empty target set (tiny custom cap < 4)

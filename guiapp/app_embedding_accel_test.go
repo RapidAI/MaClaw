@@ -99,4 +99,44 @@ func TestGetEmbedAccelInfoReportsVulkanBeforeModelLoad(t *testing.T) {
 	if info.Device != "Fake Radeon GPU" {
 		t.Fatalf("Device = %q, want physical device name from hardware probe", info.Device)
 	}
+	if len(info.Chain) == 0 {
+		t.Fatalf("Chain must be populated before model load, got %+v", info)
+	}
+	if strings.Contains(info.Reason, "NPU/XDNA") {
+		t.Fatalf("unloaded Reason must not blame NPU-only detect string: %q", info.Reason)
+	}
+}
+
+type unloadedNPUAccelTestEmbedder struct {
+	appEmbeddingTestEmbedder
+}
+
+func (e *unloadedNPUAccelTestEmbedder) Accel() embedding.AccelInfo {
+	return embedding.AccelInfo{Backend: embedding.BackendCPUSIMD, Device: "Intel iGPU", Reason: "no NPU/XDNA"}
+}
+func (e *unloadedNPUAccelTestEmbedder) ApplyAccel(bool) {}
+
+func TestGetEmbedAccelInfoNilAppHasChainAndNeutralReason(t *testing.T) {
+	var app *App
+	info := app.GetEmbedAccelInfo()
+	if info.Backend == "" || len(info.Chain) == 0 {
+		t.Fatalf("nil App fallback must return Backend and non-empty Chain: %+v", info)
+	}
+	if info.Backend != embedding.BackendAMDNPU && strings.Contains(info.Reason, "NPU/XDNA") {
+		t.Fatalf("nil App unloaded reason must not say no NPU/XDNA: %q", info.Reason)
+	}
+}
+
+func TestGetEmbedAccelInfoNormalizesUnloadedLazyFallback(t *testing.T) {
+	app := &App{intentEmbedder: &unloadedNPUAccelTestEmbedder{}}
+	info := app.GetEmbedAccelInfo()
+	if len(info.Chain) == 0 {
+		t.Fatalf("LazyEmbedder-style unloaded Chain=[] must be filled: %+v", info)
+	}
+	if strings.Contains(info.Reason, "NPU/XDNA") {
+		t.Fatalf("unloaded Lazy reason must not report no NPU/XDNA: %q", info.Reason)
+	}
+	if info.Backend != embedding.BackendCPUSIMD {
+		t.Fatalf("unloaded backend must stay cpu-simd, got %q", info.Backend)
+	}
 }

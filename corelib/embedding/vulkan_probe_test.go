@@ -117,8 +117,9 @@ func TestVulkanAcceptanceVerdictReusedAcrossEmbedders(t *testing.T) {
 		t.Fatalf("cached GPUGate = %+v, want accepted with ratio %.3f", g2, gate1.Ratio)
 	}
 
-	// Simulate a runtime failure on q2: the cached acceptance is invalidated so
-	// the next embedder re-measures instead of blindly adopting a dead GPU.
+	// Simulate a runtime failure on q2: Vulkan is pinned to CPU for the process
+	// via a cached refusal, so later embedders (or idle-reload rebuilds) do NOT
+	// re-probe and re-adopt a failing device.
 	if ok := q2.runVulkan("test injection", q2.vkGPU.Load(), func() error { return errInjectedVKLoss }); ok {
 		t.Fatal("injected failure must return ok=false")
 	}
@@ -130,7 +131,28 @@ func TestVulkanAcceptanceVerdictReusedAcrossEmbedders(t *testing.T) {
 		t.Fatalf("load q3: %v", err)
 	}
 	defer q3.Close()
+	if q3.vkGPU.Load() != nil {
+		t.Fatal("after runtime failure a new embedder must stay on CPU, not adopt Vulkan")
+	}
+	if got := VulkanProbeAttempts(); got != attempts1 {
+		t.Fatalf("after runtime failure cached refusal must avoid re-probing, got %d attempts (want %d)", got, attempts1)
+	}
+	if v, err := q3.Embed("cpu fallback still works"); err != nil || len(v) != q3.dim {
+		t.Fatalf("CPU fallback embed after cached refusal failed: len=%d err=%v", len(v), err)
+	}
+
+	// Explicit operator retry (ResetVulkanProbe, as ApplyAccel off->on does)
+	// clears the refusal and performs exactly one fresh probe.
+	ResetVulkanProbe()
+	q4, err := NewQwen3Embedder(path, 0)
+	if err != nil {
+		t.Fatalf("load q4: %v", err)
+	}
+	defer q4.Close()
+	if q4.vkGPU.Load() == nil {
+		t.Fatalf("explicit ResetVulkanProbe must allow fresh Vulkan adoption: %s", q4.GPUReason())
+	}
 	if got := VulkanProbeAttempts(); got != attempts1+1 {
-		t.Fatalf("after runtime failure the next load must probe fresh once, got %d attempts (want %d)", got, attempts1+1)
+		t.Fatalf("explicit reset should run exactly one fresh probe, got %d attempts (want %d)", got, attempts1+1)
 	}
 }

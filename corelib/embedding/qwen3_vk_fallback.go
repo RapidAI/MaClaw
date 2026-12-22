@@ -22,6 +22,10 @@ var (
 // It records GPUReason and GPUGate.Reason while keeping GPUGate.Backend (so
 // GPUAvailable stays true and the hardware-acceleration switch remains usable
 // for a retry), then releases weights, arena, pipelines and device asynchronously.
+// It also caches a process-lifetime refusal verdict in vkProbeCache so a later
+// embedder rebuild (e.g. LazyEmbedder after 30min idle unload) stays on CPU
+// instead of re-uploading weights and re-probing the failing GPU behind the
+// operator's back. Only an explicit toggle retry (ResetVulkanProbe) re-probes.
 func (q *Qwen3Embedder) runVulkan(scope string, vg *qwen3VKGPU, fn func() error) bool {
 	if vg == nil {
 		return false
@@ -40,13 +44,19 @@ func (q *Qwen3Embedder) runVulkan(scope string, vg *qwen3VKGPU, fn func() error)
 			gate.Reason = reason
 			q.setGPUGate(gate)
 		}
-		// Drop a cached acceptance so the next embedder/reload measures the
-		// machine afresh instead of adopting a device that just failed at runtime.
+		// Pin this model to CPU for the rest of the process: later embedder
+		// instances (idle reload, memory-store reload) reuse the negative cache
+		// entry and decline before newQwen3VKGPU / probe. Manual off->on toggle
+		// calls ResetVulkanProbe and therefore still retries explicitly.
 		key := vulkanModelKey(q)
-		vkProbeMu.Lock()
-		if v, ok := vkProbeCache[key]; ok && v.accepted {
-			delete(vkProbeCache, key)
+		gate := q.GPUGateInfo()
+		if gate.Backend == "" {
+			gate.Backend = BackendVulkan
 		}
+		gate.Accepted = false
+		gate.Reason = reason
+		vkProbeMu.Lock()
+		vkProbeCache[key] = vulkanVerdict{accepted: false, reason: reason, gate: gate}
 		vkProbeMu.Unlock()
 		// shutdown (not release) takes g.mu after any concurrent forward that
 		// started before the CAS. A late caller that already loaded vg fails

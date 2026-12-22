@@ -239,7 +239,7 @@ func (q *Qwen3Embedder) initVulkan() bool {
 	}
 	if !prof.anyPassingBucket() {
 		g.release()
-		reason := fmt.Sprintf("gpu too slow across row buckets (%s; need >= %.2fx CPU or within abs GPU ms budget)", prof.describe(), qwen3VKMinSpeedRatio())
+		reason := fmt.Sprintf("gpu too slow across row buckets (%s; speed gate unmet)", prof.describe())
 		q.setGPUGate(GPUGate{Backend: BackendVulkan, Ratio: ratio, CPUMs: ms(cpuDur), GPUMs: ms(gpuDur),
 			MinRatio: qwen3VKMinSpeedRatio(), CosFloor: qwen3VKSelfCheckMinCos, MinCos: worstAll,
 			Reason: reason})
