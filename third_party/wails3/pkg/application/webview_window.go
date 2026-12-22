@@ -550,6 +550,28 @@ func (w *WebviewWindow) Show() Window {
 	return w
 }
 
+// ShowNoActivate shows the window without activating it or stealing keyboard
+// focus where the platform supports it. The WebView controller is made visible
+// along with the window container, unlike a bare native ShowWindow call.
+func (w *WebviewWindow) ShowNoActivate() Window {
+	if globalApplication.impl == nil {
+		return w
+	}
+	w.options.Hidden = false
+	if w.impl == nil || w.isDestroyed() {
+		InvokeSync(w.Run)
+		if w.impl == nil {
+			return w
+		}
+	}
+	if impl, ok := w.impl.(interface{ showNoActivate() }); ok {
+		InvokeSync(impl.showNoActivate)
+	} else {
+		InvokeSync(w.impl.show)
+	}
+	return w
+}
+
 // Hide hides the window.
 func (w *WebviewWindow) Hide() Window {
 	w.options.Hidden = true

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,6 +66,9 @@ var (
 	// the operator already stopped is never resurrected around a
 	// screenshot.
 	skydiveWorkCardShown bool
+	// skydiveWorkCardNativeShown mirrors the card's on-screen state without
+	// taking skydiveWorkMu (skydiveStatusLocked reads it while holding skydiveRT.mu).
+	skydiveWorkCardNativeShown atomic.Bool
 	// skydiveWorkCardWanted is the funnel's latest INTENT, written
 	// synchronously with the status stream. Deduping on shown instead
 	// raced a fast stop→re-arm: the hide task queued but had not run, the
@@ -79,23 +83,14 @@ var (
 	skydiveWorkPolishedOnce bool
 )
 
-// Capture seam, mirroring skydiveHideCircle: nativeScreenshot photographs
-// topmost windows, so a visible work card would feed its own pixels into
-// the model's screen observation. (The card is click-through — WS_EX_TRANSPARENT
-// in skydive_work_window_windows.go — so it never intercepts the physical
-// clicks Skydive dispatches.) Default no-ops keep non-Windows builds and
-// tests honest; the Windows impl wires the synchronous ShowWindow pair.
-var (
-	skydiveShowWorkCard   = func() {}
-	skydiveHideWorkCard   = func() {}
-	skydivePolishWorkCard = func(_ uintptr) {}
-)
+var skydivePolishWorkCard = func(_ uintptr) {}
 
 // Wails window seams. A test's dummy window must not reach the wails
 // globals (Show reads globalApplication and would dereference a nil app),
-// so the funnel goes through these indirections.
+// so the funnel goes through these indirections. ShowNoActivate both makes
+// the WebView controller visible and keeps keyboard focus on the operated app.
 var (
-	skydiveWorkShowWindowFn = func(win *application.WebviewWindow) { win.Show() }
+	skydiveWorkShowWindowFn = func(win *application.WebviewWindow) { win.ShowNoActivate() }
 	skydiveWorkHideWindowFn = func(win *application.WebviewWindow) { win.Hide() }
 	// skydiveWorkCreateFn is the creation step itself. Production wraps the
 	// wails manager (its NewWithOptions InvokeSyncs the main thread and takes
@@ -485,6 +480,14 @@ func (a *App) skydiveWorkWindowSyncStatus(st map[string]any) {
 	}
 	phase, _ := st["phase"].(string)
 	visible := skydiveWorkPhaseVisible(phase)
+	if !visible {
+		// The card window stops reporting capture-readiness immediately; the
+		// native hide still runs serialized behind any queued show. Restoring
+		// the main window directly here guarantees a stop is never stranded
+		// behind a slow card creation task.
+		skydiveWorkCardNativeShown.Store(false)
+		a.restoreMainWindowAfterSkydive()
+	}
 	skydiveWorkMu.Lock()
 	if skydiveWorkCardWanted == visible {
 		skydiveWorkMu.Unlock()
@@ -538,7 +541,10 @@ func (a *App) showSkydiveWorkCardTask() {
 		skydiveWorkMu.Unlock()
 		return
 	}
-	if !skydiveWorkSetShown(true) {
+	skydiveWorkMu.Lock()
+	wanted := skydiveWorkCardWanted
+	skydiveWorkMu.Unlock()
+	if !wanted {
 		skydiveWorkMu.Lock()
 		skydiveWorkCardPending = false
 		skydiveWorkMu.Unlock()
@@ -549,11 +555,11 @@ func (a *App) showSkydiveWorkCardTask() {
 	skydiveWorkMu.Unlock()
 	skydiveWorkApplySize(win)
 	placeSkydiveWorkWindow()
-	skydiveShowWorkCard()
-	// Show the wails-level state once so Hide/Close bookkeeping stays
-	// coherent; the native SW_SHOWNA above did the visible work without
-	// stealing focus.
+	skydiveWorkSetShown(true)
 	skydiveWorkShowWindowFn(win)
+	// Publish work_card_shown=true now that the card is really on screen; the
+	// card's React side claims the microphone only after seeing this flag.
+	skydivePublishStatusForApp(a)
 }
 
 func hideSkydiveWorkCardTask() {
@@ -570,6 +576,7 @@ func hideSkydiveWorkCardTask() {
 // skydiveWorkSetShown writes the logical visibility under the mutex and
 // reports whether it changed.
 func skydiveWorkSetShown(shown bool) bool {
+	skydiveWorkCardNativeShown.Store(shown)
 	skydiveWorkMu.Lock()
 	defer skydiveWorkMu.Unlock()
 	if skydiveWorkCardShown == shown {
@@ -695,28 +702,20 @@ func skydiveWatchMainWindowForWorkCard(win *application.WebviewWindow) {
 	win.OnWindowEvent(events.Common.WindowDidResize, recenter)
 }
 
-// skydiveHideWorkCardForScreenWork hides the card around a screen capture
-// when it is visible, remembering that fact so the restore cannot resurrect
-// a card the operator already stopped. (Only the capture exclusion calls
-// this now: the click-through card cannot intercept physical input.)
-func skydiveHideWorkCardForScreenWork() {
-	skydiveWorkMu.Lock()
-	shown := skydiveWorkCardShown
-	skydiveWorkMu.Unlock()
-	if shown {
-		skydiveHideWorkCard()
-	}
-}
+// skydiveWorkCardScreenRectFn returns the on-screen card rectangle in screen
+// coordinates (physical pixels on Windows). Capture exclusion never hides the
+// card; fallback CAPTUREBLT captures mask this rectangle in the image instead.
+var skydiveWorkCardScreenRectFn = skydiveWorkNativeScreenRect
 
-// skydiveRestoreWorkCardAfterScreenWork puts the card back after the
-// capture.
-func skydiveRestoreWorkCardAfterScreenWork() {
-	skydiveWorkMu.Lock()
-	shown := skydiveWorkCardShown
-	skydiveWorkMu.Unlock()
-	if shown {
-		skydiveShowWorkCard()
+func skydiveWorkCardScreenRect() (skydiveRect, bool) {
+	if !skydiveWorkCardNativeShown.Load() {
+		return skydiveRect{}, false
 	}
+	x, y, w, h, ok := skydiveWorkCardScreenRectFn()
+	if !ok || w <= 0 || h <= 0 {
+		return skydiveRect{}, false
+	}
+	return skydiveRect{X: x, Y: y, W: w, H: h}, true
 }
 
 // injectSkydiveWorkBootFlag marks the shell for the card window: the bundle

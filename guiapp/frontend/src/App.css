@@ -37178,6 +37178,14 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   font-size: 13.5px;
   letter-spacing: 0.02em;
 }
+/* Persistent HUD: no breathing chip or opacity fade-in on phase/caption
+   changes — both read as the card itself flashing to the operator. */
+.skydive-work__card .skydive-panel__chip[data-state='on']::before {
+  animation: none;
+}
+.skydive-work__card .skydive-panel__stage > * {
+  animation: none;
+}
 /* The stage opens up: the rail panel's boxed hero (a card inside the card)
    becomes an open column on the card surface — whitespace carries the
    hierarchy, the waveform keeps its well as the only data chrome. flex:1

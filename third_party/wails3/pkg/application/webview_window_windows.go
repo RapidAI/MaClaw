@@ -1673,6 +1673,33 @@ func (w *windowsWebviewWindow) show() {
 	}
 }
 
+func (w *windowsWebviewWindow) showNoActivate() {
+	w32.SetWindowPos(w.hwnd, w32.HWND_TOPMOST, 0, 0, 0, 0,
+		uint(w32.SWP_NOMOVE|w32.SWP_NOSIZE|w32.SWP_NOACTIVATE|w32.SWP_SHOWWINDOW))
+	w32.ShowWindow(w.hwnd, w32.SW_SHOWNA)
+	w.windowShown = true
+	w.showRequested = true
+	w.updateContentProtection()
+	if w.chromium != nil {
+		if w.webviewNavigationCompleted {
+			_ = w.chromium.Show()
+			if w.visibilityTimeout != nil {
+				w.visibilityTimeout.Stop()
+				w.visibilityTimeout = nil
+			}
+		} else if w.visibilityTimeout == nil {
+			w.visibilityTimeout = time.AfterFunc(3*time.Second, func() {
+				InvokeAsync(func() {
+					if !w.webviewNavigationCompleted && w.chromium != nil {
+						_ = w.chromium.Show()
+					}
+					w.visibilityTimeout = nil
+				})
+			})
+		}
+	}
+}
+
 func (w *windowsWebviewWindow) hide() {
 	w32.ShowWindow(w.hwnd, w32.SW_HIDE)
 	w.windowShown = false

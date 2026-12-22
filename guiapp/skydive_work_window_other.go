@@ -8,8 +8,6 @@ package guiapp
 // with the ordinary wails Show and is never hidden around captures.
 
 func init() {
-	skydiveShowWorkCard = func() {}
-	skydiveHideWorkCard = func() {}
 	skydivePolishWorkCard = func(uintptr) {}
 }
 
@@ -17,3 +15,5 @@ func init() {
 // (skydive_work_window_windows.go). The shared test calls it on every
 // platform, so the stub reports 0 — "no card window" — off Windows.
 func skydiveWorkCardHWND() uintptr { return 0 }
+
+func skydiveWorkNativeScreenRect() (x, y, w, h int, ok bool) { return 0, 0, 0, 0, false }

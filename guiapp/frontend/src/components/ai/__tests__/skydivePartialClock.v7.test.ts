@@ -140,6 +140,29 @@ describe('Skydive capture liveness ladder', () => {
         expect(String(onFatal.mock.calls[0][0])).toContain('不能采集麦克风');
     });
 
+    it('fires onReady once the audio graph and partial timer are live', async () => {
+        vi.useFakeTimers();
+        const stage: FakeStage = { processors, workletNodes };
+        installFakeAudio(16000, stage, true);
+        installBindings();
+        const { stream } = fakeStream();
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn().mockResolvedValue(stream) },
+        });
+        const onReady = vi.fn();
+        const onFatal = vi.fn();
+        const cleanup = startSkydivePartialCapture({ onReady, onFatal });
+        expect(onReady).not.toHaveBeenCalled();
+        await settle();
+        expect(onFatal).not.toHaveBeenCalled();
+        expect(workletNodes.length).toBe(1);
+        expect(onReady).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(onReady).toHaveBeenCalledTimes(1);
+        cleanup();
+    });
+
     it('hands the mic to the ScriptProcessor when a worklet attaches but never delivers', async () => {
         vi.useFakeTimers();
         const stage: FakeStage = { processors, workletNodes };

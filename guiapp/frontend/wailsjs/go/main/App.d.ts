@@ -359,6 +359,14 @@ export function SkydiveArm(sessionKey: string, voiceListening: boolean): Promise
 
 export function SkydivePrewarmWorkWindow(): Promise<void>;
 
+export function SkydiveClaimWorkCardMic(): Promise<number>;
+
+export function SkydiveReleaseWorkCardMic(token: number): Promise<void>;
+
+export function SkydiveWorkCardMicLive(token: number): Promise<boolean>;
+
+export function SkydiveWorkCardMicFailed(message: string): Promise<Record<string, any>>;
+
 export function SkydiveResetMemory(): Promise<void>;
 
 export function SkydiveSetWorkCardCompact(compact: boolean): Promise<void>;

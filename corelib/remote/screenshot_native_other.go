@@ -19,3 +19,13 @@ func NativeScreenshotRect(x, y, w, h int) (string, error) {
 func NativeScreenshotVirtual() (string, error) {
 	return "", fmt.Errorf("native screenshot not supported on this platform")
 }
+
+// NativeScreenshotRectNoLayered is not available on non-Windows platforms.
+func NativeScreenshotRectNoLayered(x, y, w, h int) (string, error) {
+	return "", fmt.Errorf("native screenshot not supported on this platform")
+}
+
+// NativeScreenshotVirtualNoLayered is not available on non-Windows platforms.
+func NativeScreenshotVirtualNoLayered() (string, error) {
+	return "", fmt.Errorf("native screenshot not supported on this platform")
+}

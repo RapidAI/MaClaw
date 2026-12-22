@@ -609,6 +609,8 @@ export interface SkydivePartialCaptureOptions {
     onCancelMark?: () => void;
     /** Per-chunk microphone loudness (RMS) for the live waveform. */
     onLevel?: (rms: number) => void;
+    /** Fires once the audio graph and partial timer are attached and live. */
+    onReady?: () => void;
     /** Test seam mirroring SkydivePartialClockOptions.partialMinMs. */
     partialMinMs?: number;
 }
@@ -1110,6 +1112,11 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             lastChunkAt = Date.now();
             armStallWatchdog();
             armFirstChunkWatchdog();
+            try {
+                options.onReady?.();
+            } catch {
+                // A readiness observer must not break the live capture graph.
+            }
         } catch (err) {
             fail(new Error(errorReason(err) || '麦克风不可用，Skydive 已关闭'));
         }

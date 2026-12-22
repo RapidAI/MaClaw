@@ -11102,22 +11102,19 @@ bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用
 
 ## Skydive 工作卡片窗口 (guiapp, 2026-12-20)
 
-Skydive 的工作对象是**别的程序的前台窗口**：开启后操作者切到 Excel/记事本说话，
-MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标圆圈一个反馈。
-工作卡片是一个小的无边框**置顶窗口**（`skydive_work_window.go`，名 `skydive-work`，
-440×340 DIP），以主窗口为中心居中，镜像面板的工作态（chip/波形/你说的/字幕/停止提示），
-操作者切到别的程序也能看到。闲置与同意态不建窗口——侧栏面板拥有它们。
+Skydive 的工作对象是**别的程序的前台窗口**：开启进入工作态后，MaClaw 主窗口隐藏，
+只留常驻置顶的工作卡片界面（`skydive_work_window.go`，名 `skydive-work`，440×340 DIP；
+G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提示，并按 G3 位置偏好摆放。
+闲置与同意态不建/不显示卡片——侧栏面板拥有它们。
 
 - **卡片是纯 HUD，全点击穿透**：`WS_EX_LAYERED | WS_EX_TRANSPARENT |
-  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`（`skydivePolishWorkCard`，layered 属性
-  钉 alpha=255 保证可见），显示走 `ShowWindow(SW_SHOWNA)`
-  （`skydiveShowWorkCard`）而不是 wails `Show()`（会激活）。与光标圆圈
-  （`skydiveExTransparent`）同一契约：卡片悬在目标应用或工作台作曲器正上方，
-  可交互的卡片会把打向下方的点击全部吃掉——点到「停止」细条还会**静默停掉
-  会话**（2026-12-20 二次 review 修出）。卡片因此**不渲染任何交互控件**
-  （停止 = 语音「停止」短语或侧栏面板，卡片提示行写明）；物理分发缝
-  （`skydiveRunToolWithEntered`）也随之不需要——穿透后不存在拦截，只留截屏缝
-  防像素污染。
+  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`（`skydivePolishWorkCard`，layered 属性
+  钉 alpha=255 保证可见），显示只走 `win.ShowNoActivate()`（wails3 本地补丁方法，
+  内部 `SetWindowPos(HWND_TOPMOST, …|SWP_NOACTIVATE|SWP_SHOWWINDOW)` + `SW_SHOWNA` +
+  `chromium.Show()` 且**不 MoveFocus**），**不要再叠加 wails `win.Show()`**——后者是
+  `SW_SHOW`，会激活卡片抢目标窗口焦点。与光标圆圈（`skydiveExTransparent`）同一契约：
+  可交互的卡片会把打向下方的点击全部吃掉。卡片因此**不渲染任何交互控件**
+  （停止 = 语音「停止」短语、全局停止快捷键或系统托盘/恢复后的侧栏面板）。
 - **居中跟随主窗口**：居中对象是**整个 `main` 窗口的矩形**，不是中间的内容
   列（几何中心落在聊天区是左轨+侧栏的自然结果，不等于"按内容列居中"）。
   wails3 的 Position/Size 在 Windows 上全是 DIP，直接做算术（`skydiveWorkOrigin`，
@@ -11144,17 +11141,50 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   窗口弹出来是一块空白灰卡。测试里的哑窗口不能碰 wails 全局（`Show` 读
   `globalApplication` 会空指针），wails 调用走 `skydiveWorkShowWindowFn/
   HideWindowFn` 缝；`skydiveWorkCardShown` 只由执行的任务在锁内写。
-- **截屏时必须隐藏**（`skydiveHideWorkCardForScreenWork`/
-  `skydiveRestoreWorkCardAfterScreenWork`，挂在 `captureComputerUseScreen`
-  里圆圈的同一条缝）：nativeScreenshot 把置顶窗口也拍进去，卡片像素会混进
-  模型看到的「目标窗口画面」。hide 记住 `skydiveWorkCardShown`，restore 不
-  复活已经停止的卡片。
-- **卡片不拥有麦克风**：主窗口 rail 按钮继续持有采集（AudioWorklet/ScriptProcessor
-  的音频线程回调不受前台窗口被遮挡影响），电平经 `skydive:levels` 事件广播
-  （80ms 节流沿用），部分转写经 `skydive:partial`（`SkydiveHearPartial` 的
-  defer 里发——EventsEmit 绝不持 `skydiveRT.mu`）。status payload 新增
-  `utterance`（最新听到的句子），卡片挂载在聆听中途也能立刻有字。
-  字幕沿用 `ai-assistant-token` 的 `skydive-` 请求道，事件总线是全窗口广播。
+- **截屏绝不隐藏工作卡**（2026-12-23 改，推翻 12-20 的抓屏 hide/show 与 12-22 的
+  「full scope 藏卡片」）：模型观察与 effect 抓图每次都调 `captureComputerUseScreen`，
+  旧 full scope 把卡片 `SW_HIDE` 再 `SW_SHOWNA` 仍会周期性闪。现在
+  `skydiveCaptureExclusion` 的 full scope **只藏圆环/指针标签/画板**（`cardHeld` 已删），
+  卡片全程留在屏幕上。模型截图在卡片显示时先走
+  `captureComputerUseScreenNoLayered` → `remote.NativeScreenshotRectNoLayered` /
+  `NativeScreenshotVirtualNoLayered`（纯 `BitBlt(srcCopy)` 不带 `CAPTUREBLT`，Windows
+  会跳过所有 layered 窗口并采到下面的目标窗口像素；**绝不回落 PrintWindow 合成**），
+  因此卡片不用隐藏，模型也看不到卡片遮挡内容；该原生路径失败/空白才回落 CAPTUREBLT +
+  full scope，并用 `maskWorkCardInCapture`（矩形来自 `skydiveWorkCardScreenRect` →
+  `GetWindowRect` 物理像素，经 `MapScreenToCapture` 映射到图片像素）在图片内填中性灰块。
+- **工作卡持有麦克风，首块音频就绪后才隐藏主窗口**（`skydive_work_mic.go`，2026-12-23）：
+  若把麦克风留在主窗口再 `a.hideMainWindow()`，wails `Hide()` 会调 `chromium.Hide()`
+  把 WebView2 controller 设为不可见并触发后台定时器节流（250ms 部分识别切片会变慢），
+  所以不能靠隐藏主窗口继续采集。握手顺序：
+  ① arm 时 `mic_owner='rail'`，rail 照旧先采集（卡片未就绪/创建失败也有可用麦克风）；
+  ② `showSkydiveWorkCardTask` 真正显示卡片后发布带 `work_card_shown=true` 的 status，
+  卡片组件据此调 `SkydiveClaimWorkCardMic()` 拿**单调递增 token**（每次 claim 都递增，
+  防止旧异步清理释放新 claim）；后端把 `mic_owner` 改成 `'work_card'` 并发 status，
+  rail 的采集 effect 依赖 `[active, skydive.micOwner]`，cleanup 停掉 rail 流后卡片才在
+  claim Promise resolve 后调 `startSkydivePartialCapture`——同一时刻只有一个采集流；
+  ③ 音频图与 partial timer 挂好后 `startSkydivePartialCapture` 新增 `onReady` 回调触发，
+  卡片调 `SkydiveWorkCardMicLive(token)`（校验当前 token），Go 端只在这一次调用
+  `a.hideMainWindowForSkydive()`（正常 `a.hideMainWindow()`，更新 `mainWindowHidden` 与托盘
+  状态，不弹桌面宠物）；重复 live 不重复隐藏。
+  **恢复与兜底**：`skydiveWorkWindowSyncStatus` 在非 on/acting 意图时**同步**调
+  `restoreMainWindowAfterSkydive()`（不等可能排在慢窗口创建后的串行 hide 任务），卡片原生
+  hide 仍在队列里执行。只有 `skydiveHidMainWindow=true` 且 `mainWindowHidden` 仍为 true 才
+  调 `a.revealMainWindow()`：arm 前就已隐藏的主窗口不抢过来、不替你重新弹出；工作中用户
+  用托盘/宠物手动恢复了主窗口，停止时不重复弹也不抢焦点；`startupSuperseded` 或 ctx 已取消
+  （退出中 disarm）绝不恢复主窗口。卡片采集中途意外释放（组件卸载/`SkydiveReleaseWorkCardMic`
+  匹配当前 token）且会话仍 armed 时，`mic_owner` 退回 `'rail'` 并恢复主窗口让 rail 接手采集。
+  **token 与错误**：`SkydiveReleaseWorkCardMic(token)` / `SkydiveWorkCardMicLive(token)` 只认
+  `skydiveRT.workCardMicToken` 相等的请求；disarm 重置 `micOwner='rail'` 并递增 token 使迟到
+  live 失效。卡片 `onFatal` 调 `SkydiveWorkCardMicFailed(msg)`（`fail()` 本身只回调 `onFatal`
+  不自行 disarm）→ 写入 `skydiveRT.micError` 并以 `mic_failed` disarm；status 带 `mic_error`，
+  rail `applyStatus` 收到非空 `mic_error` 的 off 状态时设置 `toast`/`lastError`/`setPanelOpen(true)`，
+  主窗口恢复后持久错误条直接可见（下次 arm 清空）。卡片采集的非致命 `onError` 只显示在卡片
+  错误行/紧凑条 amber 行，不打断会话。
+- **卡片去视觉闪烁**：`.skydive-work__card` 覆写
+  `.skydive-panel__chip[data-state='on']::before { animation: none }` 与
+  `.skydive-panel__stage > * { animation: none }`（只关卡片工作态的呼吸点与淡入上浮，
+  侧栏同意/闲置面板原样式不动）；`ShowNoActivate` 在已显示时不会被重复调用（`on`→`acting`
+  意图同为 true 去重），`on`→`acting` 不重启采集、不重显窗口。
 - **boot 标记注入与伴读窗口同一个坑**：`injectSkydiveWorkBootFlag` 的幂等守卫
   必须匹配 ASSIGNMENT（`skydiveWorkBootFlagMarker` =
   `window.__MACLAW_SKYDIVE_WORK__=true</script>`），绝不是裸 token——
@@ -11217,14 +11247,10 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   layered），根本没有东西要藏。修法：`skydiveCaptureExclusionEnterThumbnail`
   只快照圆环矩形（给 diff mask 兜底）、**不隐藏任何 overlay**（圆环也不藏，
   避免点击预览期间被 diff tick 藏一下又显示出来）——`skydiveReadForeground`
-  用它；`skydiveCaptureExclusionEnter` 保留为 **full scope**（藏圆环+卡片），
-  给 `captureComputerUseScreen`（`CAPTUREBLT`/PrintWindow 会拍到 layered 窗口，
-  含 diff 的 PNG fallback 与 effect 抓图）——它不再以 `skydiveBound()` 为门
-  （diff fallback/effect 不在绑定 owner 里，之前会漏藏）。排除结构体给
-  圆环与卡片各记 `circleHeld`/`cardHeld`：full scope 嵌在 thumbnail scope 里
-  时由 full scope 藏两项，只有最外层 Leave 恢复；只有 thumbnail scope 时
-  Leave 绝不调用圆环/卡片 show。**不要把卡片 hiding 挪回
-  `skydiveReadForeground`**，也不要让 thumbnail scope 去 restore。
+  用它；`skydiveCaptureExclusionEnter` 保留为 **full scope** 给临时指示件
+  （圆环/标签/画板）。**注意：2026-12-23 起 full scope 不再隐藏工作卡**（卡片隐藏改由
+  非层式全尺寸截图 + 兜底图片遮罩解决，见上节），不要再把卡片加回 full/thumbnail scope
+  或 `skydiveReadForeground` 的 hide/show。
 - **启动慢 = 卡片窗口在 arm 时才现建**：`ensureSkydiveWorkWindow` 的
   `NewWithOptions` 在主线程 `InvokeSync`（慢机要几秒），卡片窗口还要再加载
   一遍整包并等 `WindowRuntimeReady`；前端在 `pressed` 变真时已把侧栏面板
@@ -11261,7 +11287,11 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   `source`（capture 行才看得出 mic-open/worklet/script-processor 阶段名）。
 - 测试：`skydive_capture_exclusion_test.go`
   （`TestSkydiveReadForegroundKeepsWorkCardVisibleForThumbnail`、
-  full/thumbnail 嵌套恢复顺序）、
+  `TestSkydiveCaptureExclusionFullScopeNeverHidesWorkCard`、嵌套恢复顺序）、
+  `skydive_work_mic_test.go`（live 才隐藏主窗口/停止恢复/预隐藏与手动恢复/关机不弹/
+  token 防串/失败 `mic_error`/图片遮罩）与
+  `SkydiveWorkWindow.test.tsx` / `skydiveRailButton.test.tsx`（卡片 claim/onReady/释放/
+  延迟 claim 竞态/fatal 绑定、rail 让出与接回/持久错误条、CSS 去动画 pin）、
   `skydive_work_window_test.go` 的
   `TestSkydivePrewarmCreatesHiddenCardWindowOnce`、
   `frontend_startup_restart_test.go` 的主资产计数排除卡片窗口、
@@ -11288,8 +11318,9 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   武装首块 watchdog——旧计数不清，停滞交接后的首块判定会 no-op，第二条死路
   要等下一个 stall tick 才暴露；stall watchdog 覆盖交接后新块流起来的停滞。
 - **没有静默 no-op**：`mediaDevices`/绑定缺失、流为 null、AudioContext
-  挂起（先 `resume()`，仍挂起才致命）全部走 `onFatal` → rail
-  `SkydiveMicFailed`。麦克风打开之后的每个 await 都有 `SKYDIVE_STAGE_TIMEOUT_MS`
+  挂起（先 `resume()`，仍挂起才致命）全部走 `onFatal` → rail 回退采集调
+  `SkydiveMicFailed`，常驻工作卡采集调 `SkydiveWorkCardMicFailed(msg)`（带 `mic_error`
+  进 status，见工作卡片一节）。麦克风打开之后的每个 await 都有 `SKYDIVE_STAGE_TIMEOUT_MS`
   （3s）界（config 绑定、worklet 模块加载、resume）——8s 超时只护
   `getUserMedia`，而绑定 POST 在主线程服务，首开时卡片窗口创建占主线程几秒，
   无界 await 会让麦克风开着但图永不挂上。`addModule` 超时后落回

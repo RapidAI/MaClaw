@@ -145,10 +145,9 @@ export function SkydiveRailButton() {
     const [mouseSpeed, setMouseSpeed] = useState<SkydiveMouseSpeed>('normal');
     const [customInstructions, setCustomInstructions] = useState('');
     const [customInstructionsCommitted, setCustomInstructionsCommitted] = useState('');
-    // The last fatal capture/arm failure, kept while Skydive is off. The
-    // transient toast auto-clears and lives in the main window — which sits
-    // BEHIND the operated app for the whole session — so the reason a session
-    // stopped by itself must survive here until the panel is read.
+    // The last fatal capture/arm failure, kept while Skydive is off. During
+    // work the main window is hidden behind the work card, so a fatal stop
+    // reason must survive on this strip when the main window is restored.
     const [lastError, setLastError] = useState('');
     const [pending, setPending] = useState<'' | 'arm' | 'disarm'>('');
     const lastLevelAtRef = useRef(0);
@@ -164,6 +163,15 @@ export function SkydiveRailButton() {
         if (!payload || typeof payload !== 'object') return;
         const status = payload as SkydiveStatusPayload;
         setSkydive(prev => reduceSkydiveStatus(prev, status));
+        // A fatal microphone failure reported by the work-card window lands
+        // on the restored main window's persistent error strip, not only in a
+        // transient toast.
+        const micError = typeof status.mic_error === 'string' ? status.mic_error.trim() : '';
+        if (micError && (status.armed === false || status.phase === 'off')) {
+            setToast(micError);
+            setLastError(micError);
+            setPanelOpen(true);
+        }
     }, []);
 
     useEffect(() => {
@@ -255,9 +263,8 @@ export function SkydiveRailButton() {
         const now = Date.now();
         if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
         lastLevelAtRef.current = now;
-        // The work-card window has no microphone of its own — the main
-        // window owns the capture — so it draws its trace from this
-        // broadcast on the same event bus.
+        // Fallback rail capture (used until the shown work card claims the mic):
+        // mirror levels to the card on the shared event bus.
         if (typeof EventsEmit === 'function') {
             try { EventsEmit('skydive:levels', rms); } catch { /* event bus unavailable */ }
         }
@@ -286,8 +293,12 @@ export function SkydiveRailButton() {
         }
     }, [active, skydive.stopShortcutAvailable]);
 
+    // Rail owns the mic by default (and whenever the card is unavailable) so
+    // arming never waits on card readiness. Once the shown work card claims
+    // capture (mic_owner='work_card'), this effect's cleanup stops the rail
+    // capture before the card opens its own stream — no double capture.
     useEffect(() => {
-        if (!active) return;
+        if (!active || skydive.micOwner === 'work_card') return;
         return startSkydivePartialCapture({
             onLevel: handleLevel,
             onError: (err) => {
@@ -316,7 +327,7 @@ export function SkydiveRailButton() {
                 }
             },
         });
-    }, [active, applyStatus]);
+    }, [active, skydive.micOwner, applyStatus]);
 
     // The floating work card is the single working interface: it stays
     // frontmost over the target app's window, so the rail panel — which

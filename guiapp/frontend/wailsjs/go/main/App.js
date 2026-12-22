@@ -726,6 +726,22 @@ export function SkydivePrewarmWorkWindow() {
   return window['go']['main']['App']['SkydivePrewarmWorkWindow']();
 }
 
+export function SkydiveClaimWorkCardMic() {
+  return window['go']['main']['App']['SkydiveClaimWorkCardMic']();
+}
+
+export function SkydiveReleaseWorkCardMic(token) {
+  return window['go']['main']['App']['SkydiveReleaseWorkCardMic'](token);
+}
+
+export function SkydiveWorkCardMicLive(token) {
+  return window['go']['main']['App']['SkydiveWorkCardMicLive'](token);
+}
+
+export function SkydiveWorkCardMicFailed(message) {
+  return window['go']['main']['App']['SkydiveWorkCardMicFailed'](message);
+}
+
 export function SkydiveResetMemory() {
   return window['go']['main']['App']['SkydiveResetMemory']();
 }

@@ -182,6 +182,10 @@ func NativeScreenshotRect(x, y, w, h int) (string, error) {
 }
 
 func gdiNativeScreenshotRect(x, y, w, h int) (string, error) {
+	return gdiNativeScreenshotRectROP(x, y, w, h, uintptr(srcCopy|captureBlt))
+}
+
+func gdiNativeScreenshotRectROP(x, y, w, h int, rop uintptr) (string, error) {
 	if w < 1 || h < 1 {
 		return "", fmt.Errorf("invalid screenshot rect %d,%d %dx%d", x, y, w, h)
 	}
@@ -210,7 +214,6 @@ func gdiNativeScreenshotRect(x, y, w, h int) (string, error) {
 	old, _, _ := procSelectObject.Call(memDC, hBitmap)
 	defer procSelectObject.Call(memDC, old)
 
-	rop := uintptr(srcCopy | captureBlt)
 	ret, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(w), uintptr(h), hDC, uintptr(int32(x)), uintptr(int32(y)), rop)
 	if ret == 0 {
 		return "", fmt.Errorf("BitBlt failed")
@@ -260,4 +263,25 @@ func NativeScreenshotVirtual() (string, error) {
 		return NativeScreenshot()
 	}
 	return NativeScreenshotRect(int(int32(vx)), int(int32(vy)), int(vw), int(vh))
+}
+
+// NativeScreenshotRectNoLayered captures a virtual-desktop rectangle with a
+// plain BitBlt (no CAPTUREBLT), which excludes WS_EX_LAYERED overlay windows
+// and photographs the windows underneath them. Unlike NativeScreenshotRect it
+// never falls back to a PrintWindow composite, which would include overlays.
+func NativeScreenshotRectNoLayered(x, y, w, h int) (string, error) {
+	return gdiNativeScreenshotRectROP(x, y, w, h, uintptr(srcCopy))
+}
+
+// NativeScreenshotVirtualNoLayered is the virtual-desktop counterpart of
+// NativeScreenshotRectNoLayered.
+func NativeScreenshotVirtualNoLayered() (string, error) {
+	vx, _, _ := procGetSystemMetrics.Call(uintptr(smXVirtualScreen))
+	vy, _, _ := procGetSystemMetrics.Call(uintptr(smYVirtualScreen))
+	vw, _, _ := procGetSystemMetrics.Call(uintptr(smCXVirtualScreen))
+	vh, _, _ := procGetSystemMetrics.Call(uintptr(smCYVirtualScreen))
+	if vw == 0 || vh == 0 {
+		return "", fmt.Errorf("virtual screen size unavailable")
+	}
+	return NativeScreenshotRectNoLayered(int(int32(vx)), int(int32(vy)), int(vw), int(vh))
 }

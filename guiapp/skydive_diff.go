@@ -186,9 +186,8 @@ func skydiveResetActingForTest() {
 // a backstop if the overlay is ever visible in the frame) and hides nothing.
 //
 // If the thumbnail fails and skydiveCaptureFrame falls back to the PNG path,
-// captureComputerUseScreen enters the FULL exclusion itself and hides the
-// overlays for that capture, because CAPTUREBLT and PrintWindow do include
-// layered windows.
+// captureComputerUseScreen keeps the work card visible: it tries non-layered
+// GDI first and masks the card rectangle on a CAPTUREBLT fallback.
 func skydiveReadForeground() (skydiveFrame, error) {
 	circle, circleOK := skydiveCaptureExclusionEnterThumbnail()
 	defer skydiveCaptureExclusionLeave()

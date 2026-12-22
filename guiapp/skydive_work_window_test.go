@@ -96,6 +96,8 @@ func skydiveWorkTestResetState(t *testing.T, win *application.WebviewWindow, rea
 	skydiveWorkCardReady = ready
 	skydiveWorkCardPending = false
 	skydiveWorkMu.Unlock()
+	skydiveWorkCardNativeShown.Store(false)
+	skydiveHidMainWindow.Store(false)
 	t.Cleanup(func() {
 		skydiveWorkMu.Lock()
 		skydiveWorkWin = nil
@@ -104,19 +106,18 @@ func skydiveWorkTestResetState(t *testing.T, win *application.WebviewWindow, rea
 		skydiveWorkCardReady = false
 		skydiveWorkCardPending = false
 		skydiveWorkMu.Unlock()
+		skydiveWorkCardNativeShown.Store(false)
+		skydiveHidMainWindow.Store(false)
 	})
 }
 
 func TestSkydiveWorkWindowSyncShowsAndHidesOnPhase(t *testing.T) {
-	prevShow, prevHide := skydiveShowWorkCard, skydiveHideWorkCard
 	prevShowFn, prevHideFn := skydiveWorkShowWindowFn, skydiveWorkHideWindowFn
 	t.Cleanup(func() {
-		skydiveShowWorkCard, skydiveHideWorkCard = prevShow, prevHide
 		skydiveWorkShowWindowFn, skydiveWorkHideWindowFn = prevShowFn, prevHideFn
 	})
 
-	var nativeShows, wailsShows, wailsHides atomic.Int32
-	skydiveShowWorkCard = func() { nativeShows.Add(1) }
+	var wailsShows, wailsHides atomic.Int32
 	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { wailsShows.Add(1) }
 	skydiveWorkHideWindowFn = func(*application.WebviewWindow) { wailsHides.Add(1) }
 	skydiveWorkTestResetState(t, &application.WebviewWindow{}, true)
@@ -125,9 +126,6 @@ func TestSkydiveWorkWindowSyncShowsAndHidesOnPhase(t *testing.T) {
 	app := &App{}
 	app.skydiveWorkWindowSyncStatus(map[string]any{"phase": "on"})
 	waitForSkydiveWorkCounter(t, &wailsShows, 1)
-	if n := nativeShows.Load(); n != 1 {
-		t.Fatalf("native show calls = %d, want 1", n)
-	}
 	skydiveWorkMu.Lock()
 	shown := skydiveWorkCardShown
 	skydiveWorkMu.Unlock()
@@ -159,10 +157,8 @@ func TestSkydiveWorkWindowSyncShowsAndHidesOnPhase(t *testing.T) {
 // (skydiveWorkCardWanted), never on the shown flag — quiet listening emits
 // no further status to bring a wrongly-hidden card back.
 func TestSkydiveWorkFunnelSurvivesFastStopRearm(t *testing.T) {
-	prevShow, prevHide := skydiveShowWorkCard, skydiveHideWorkCard
 	prevShowFn, prevHideFn := skydiveWorkShowWindowFn, skydiveWorkHideWindowFn
 	t.Cleanup(func() {
-		skydiveShowWorkCard, skydiveHideWorkCard = prevShow, prevHide
 		skydiveWorkShowWindowFn, skydiveWorkHideWindowFn = prevShowFn, prevHideFn
 	})
 
@@ -196,23 +192,18 @@ func TestSkydiveWorkFunnelSurvivesFastStopRearm(t *testing.T) {
 // seconds; the disarm status de-duped away because shown was still false)
 // must not pop the card into an idle session.
 func TestSkydiveWorkShowTaskBailsWhenDisarmed(t *testing.T) {
-	prevShow, prevHide := skydiveShowWorkCard, skydiveHideWorkCard
 	prevShowFn := skydiveWorkShowWindowFn
-	t.Cleanup(func() {
-		skydiveShowWorkCard, skydiveHideWorkCard = prevShow, prevHide
-		skydiveWorkShowWindowFn = prevShowFn
-	})
+	t.Cleanup(func() { skydiveWorkShowWindowFn = prevShowFn })
 
-	var nativeShows, wailsShows atomic.Int32
-	skydiveShowWorkCard = func() { nativeShows.Add(1) }
+	var wailsShows atomic.Int32
 	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { wailsShows.Add(1) }
 	skydiveWorkTestResetState(t, &application.WebviewWindow{}, true)
 	skydiveWorkTestArm(t, false)
 
 	app := &App{}
 	app.showSkydiveWorkCardTask()
-	if n := nativeShows.Load(); n != 0 {
-		t.Fatalf("native shows = %d, want 0 (skydive is off)", n)
+	if n := wailsShows.Load(); n != 0 {
+		t.Fatalf("shows = %d, want 0 (skydive is off)", n)
 	}
 	skydiveWorkMu.Lock()
 	shown, pending := skydiveWorkCardShown, skydiveWorkCardPending
@@ -225,13 +216,10 @@ func TestSkydiveWorkShowTaskBailsWhenDisarmed(t *testing.T) {
 // A card created before the webview painted waits for runtime-ready: the
 // pending show flushes from the ready callback.
 func TestSkydiveWorkShowWaitsForRuntimeReady(t *testing.T) {
-	prevShow, prevShowFn := skydiveShowWorkCard, skydiveWorkShowWindowFn
-	t.Cleanup(func() {
-		skydiveShowWorkCard, skydiveWorkShowWindowFn = prevShow, prevShowFn
-	})
+	prevShowFn := skydiveWorkShowWindowFn
+	t.Cleanup(func() { skydiveWorkShowWindowFn = prevShowFn })
 
-	var nativeShows, wailsShows atomic.Int32
-	skydiveShowWorkCard = func() { nativeShows.Add(1) }
+	var wailsShows atomic.Int32
 	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { wailsShows.Add(1) }
 	skydiveWorkTestResetState(t, &application.WebviewWindow{}, false)
 	skydiveWorkTestArm(t, true)
@@ -244,8 +232,8 @@ func TestSkydiveWorkShowWaitsForRuntimeReady(t *testing.T) {
 		defer skydiveWorkMu.Unlock()
 		return skydiveWorkCardPending
 	})
-	if n := nativeShows.Load(); n != 0 {
-		t.Fatalf("native shows = %d before ready, want 0", n)
+	if n := wailsShows.Load(); n != 0 {
+		t.Fatalf("shows = %d before ready, want 0", n)
 	}
 
 	// The webview finished: the ready path re-runs the show task (this is
@@ -255,9 +243,6 @@ func TestSkydiveWorkShowWaitsForRuntimeReady(t *testing.T) {
 	skydiveWorkMu.Unlock()
 	app.showSkydiveWorkCardTask()
 	waitForSkydiveWorkCounter(t, &wailsShows, 1)
-	if n := nativeShows.Load(); n != 1 {
-		t.Fatalf("native shows = %d after ready, want 1", n)
-	}
 	skydiveWorkMu.Lock()
 	shown, pending := skydiveWorkCardShown, skydiveWorkCardPending
 	skydiveWorkMu.Unlock()
@@ -266,36 +251,20 @@ func TestSkydiveWorkShowWaitsForRuntimeReady(t *testing.T) {
 	}
 }
 
-// The screen-work seam (captures and physical input dispatches) hides the
-// card only when it is visible, so a card the operator stopped mid-action is
-// never resurrected by a restore.
-func TestSkydiveCaptureSeamRestoresOnlyAShownCard(t *testing.T) {
-	prevShow, prevHide := skydiveShowWorkCard, skydiveHideWorkCard
-	t.Cleanup(func() { skydiveShowWorkCard, skydiveHideWorkCard = prevShow, prevHide })
+func TestSkydiveWorkCardScreenRectOnlyWhenNativeShown(t *testing.T) {
+	prevRectFn := skydiveWorkCardScreenRectFn
+	t.Cleanup(func() { skydiveWorkCardScreenRectFn = prevRectFn })
+	skydiveWorkCardScreenRectFn = func() (int, int, int, int, bool) { return 10, 20, 440, 340, true }
 
-	var hidden, shown atomic.Int32
-	skydiveShowWorkCard = func() { shown.Add(1) }
-	skydiveHideWorkCard = func() { hidden.Add(1) }
-
-	skydiveWorkMu.Lock()
-	skydiveWorkCardShown = false
-	skydiveWorkMu.Unlock()
-	skydiveHideWorkCardForScreenWork()
-	skydiveRestoreWorkCardAfterScreenWork()
-	if hidden.Load() != 0 || shown.Load() != 0 {
-		t.Fatalf("hidden=%d shown=%d, want both 0 (card was not visible)", hidden.Load(), shown.Load())
+	skydiveWorkCardNativeShown.Store(false)
+	if _, ok := skydiveWorkCardScreenRect(); ok {
+		t.Fatal("hidden card reported a screen rect")
 	}
-
-	skydiveWorkMu.Lock()
-	skydiveWorkCardShown = true
-	skydiveWorkMu.Unlock()
-	skydiveHideWorkCardForScreenWork()
-	if hidden.Load() != 1 {
-		t.Fatalf("hidden = %d, want 1", hidden.Load())
-	}
-	skydiveRestoreWorkCardAfterScreenWork()
-	if shown.Load() != 1 {
-		t.Fatalf("shown = %d, want 1", shown.Load())
+	skydiveWorkCardNativeShown.Store(true)
+	t.Cleanup(func() { skydiveWorkCardNativeShown.Store(false) })
+	r, ok := skydiveWorkCardScreenRect()
+	if !ok || r.X != 10 || r.Y != 20 || r.W != 440 || r.H != 340 {
+		t.Fatalf("shown card rect = %+v ok=%v", r, ok)
 	}
 }
 
@@ -515,10 +484,10 @@ func TestSkydiveWorkWindowCreationDoesNotBlockStatusSync(t *testing.T) {
 // window when the startup warm-up and the panel-open binding both run.
 func TestSkydivePrewarmCreatesHiddenCardWindowOnce(t *testing.T) {
 	prevCreate := skydiveWorkCreateFn
-	prevShow, prevShowFn := skydiveShowWorkCard, skydiveWorkShowWindowFn
+	prevShowFn := skydiveWorkShowWindowFn
 	t.Cleanup(func() {
 		skydiveWorkCreateFn = prevCreate
-		skydiveShowWorkCard, skydiveWorkShowWindowFn = prevShow, prevShowFn
+		skydiveWorkShowWindowFn = prevShowFn
 	})
 	var created atomic.Int32
 	var readyCB func(*application.WindowEvent)
@@ -528,8 +497,7 @@ func TestSkydivePrewarmCreatesHiddenCardWindowOnce(t *testing.T) {
 			readyCB = cb
 		}
 	}
-	var shows, wailsShows atomic.Int32
-	skydiveShowWorkCard = func() { shows.Add(1) }
+	var wailsShows atomic.Int32
 	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { wailsShows.Add(1) }
 	skydiveWorkTestResetState(t, nil, false)
 	skydiveWorkTestArm(t, true)
@@ -562,8 +530,8 @@ func TestSkydivePrewarmCreatesHiddenCardWindowOnce(t *testing.T) {
 	if got := created.Load(); got != 1 {
 		t.Fatalf("windows created = %d, want 1", got)
 	}
-	if shows.Load() != 0 || wailsShows.Load() != 0 {
-		t.Fatalf("prewarm showed the card: native=%d wails=%d", shows.Load(), wailsShows.Load())
+	if wailsShows.Load() != 0 {
+		t.Fatalf("prewarm showed the card: wails=%d", wailsShows.Load())
 	}
 	skydiveWorkMu.Lock()
 	shown, ready := skydiveWorkCardShown, skydiveWorkCardReady
@@ -581,8 +549,8 @@ func TestSkydivePrewarmCreatesHiddenCardWindowOnce(t *testing.T) {
 		defer skydiveWorkMu.Unlock()
 		return skydiveWorkCardReady
 	})
-	if shows.Load() != 0 || wailsShows.Load() != 0 {
-		t.Fatalf("runtime-ready showed an unarmed card: native=%d wails=%d", shows.Load(), wailsShows.Load())
+	if wailsShows.Load() != 0 {
+		t.Fatalf("runtime-ready showed an unarmed card: wails=%d", wailsShows.Load())
 	}
 
 	// A companion-only/hidden main window must not warm the card.
@@ -609,10 +577,10 @@ func TestSkydivePrewarmCreatesHiddenCardWindowOnce(t *testing.T) {
 // the timer share prewarmSkydiveWorkWindow.
 func TestScheduleSkydiveWorkPrewarmCreatesTheHiddenCard(t *testing.T) {
 	prevCreate := skydiveWorkCreateFn
-	prevShow, prevShowFn := skydiveShowWorkCard, skydiveWorkShowWindowFn
+	prevShowFn := skydiveWorkShowWindowFn
 	t.Cleanup(func() {
 		skydiveWorkCreateFn = prevCreate
-		skydiveShowWorkCard, skydiveWorkShowWindowFn = prevShow, prevShowFn
+		skydiveWorkShowWindowFn = prevShowFn
 	})
 	var created atomic.Int32
 	skydiveWorkCreateFn = func(application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent))) {
@@ -620,7 +588,6 @@ func TestScheduleSkydiveWorkPrewarmCreatesTheHiddenCard(t *testing.T) {
 		return &application.WebviewWindow{}, func(func(*application.WindowEvent)) {}
 	}
 	var shows atomic.Int32
-	skydiveShowWorkCard = func() { shows.Add(1) }
 	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { shows.Add(1) }
 	skydiveWorkTestResetState(t, nil, false)
 	skydiveWorkTestArm(t, true)

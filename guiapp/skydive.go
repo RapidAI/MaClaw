@@ -287,11 +287,15 @@ type skydiveRuntime struct {
 	pendingForget     bool
 	pendingEpoch      uint64
 
-	statusSeq   uint64
-	reason      string
-	pendingWake bool
-	wakeRunning bool
-	wakeEpoch   uint64
+	statusSeq        uint64
+	reason           string
+	micOwner         string
+	workCardMicToken uint64
+	workCardMicLive  bool
+	micError         string
+	pendingWake      bool
+	wakeRunning      bool
+	wakeEpoch        uint64
 	// wakeCancelSeq is the control cancel sequence the running wake was
 	// claimed at. A cancel-mark phrase or a soft pause that lands before the
 	// worker starts (or while it observes) bumps cancelSeq, so the stale wake
@@ -659,6 +663,9 @@ func skydiveStatusLocked() map[string]any {
 		"painting": skydiveRT.painting,
 		// G5: mini-bar preference, read by the work card.
 		"work_card_compact": skydiveWorkCompactGet(),
+		"mic_owner":         skydiveMicOwnerLocked(),
+		"work_card_shown":   skydiveWorkCardNativeShown.Load(),
+		"mic_error":         skydiveRT.micError,
 	}
 	// The parked confirmation, when one is waiting. The key is omitted
 	// entirely when nothing is parked (a typed nil map would read as
@@ -695,10 +702,17 @@ func skydiveEmitStatusPayload(st map[string]any, app *App) {
 // skydivePublishStatus bumps the status sequence and emits skydive:status.
 // It must be called without skydiveRT.mu held.
 func skydivePublishStatus() map[string]any {
+	return skydivePublishStatusForApp(nil)
+}
+
+func skydivePublishStatusForApp(target *App) map[string]any {
 	skydiveRT.mu.Lock()
 	st := skydiveBumpStatusLocked()
 	app := skydiveRT.app
 	skydiveRT.mu.Unlock()
+	if target != nil {
+		app = target
+	}
 	skydiveEmitStatusPayload(st, app)
 	return st
 }
@@ -981,6 +995,9 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.pendingEpoch = 0
 	skydiveRT.actorGen++
 	skydiveRT.reason = ""
+	skydiveRT.micOwner = skydiveMicOwnerRail
+	skydiveRT.workCardMicLive = false
+	skydiveRT.micError = ""
 	skydiveRT.pendingWake = false
 	skydiveRT.wakeRunning = false
 	skydiveRT.wakeEpoch = epoch
@@ -1055,6 +1072,12 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.pendingWake = false
 	skydiveRT.voicePartialGen = 0
 	skydiveRT.reason = reason
+	skydiveRT.micOwner = skydiveMicOwnerRail
+	skydiveRT.workCardMicLive = false
+	skydiveRT.workCardMicToken++
+	if reason != skydiveReasonMicFailed {
+		skydiveRT.micError = ""
+	}
 	skydiveActingUntil.Store(0)
 	skydiveResetPartialsLocked()
 	skydiveRT.modelFailures = 0

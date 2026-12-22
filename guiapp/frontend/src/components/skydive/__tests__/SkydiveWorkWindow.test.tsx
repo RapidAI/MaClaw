@@ -1,4 +1,5 @@
 import { StrictMode } from 'react';
+import { readFileSync } from 'node:fs';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,8 +19,22 @@ const mockState = vi.hoisted(() => {
             };
         }),
         SkydiveStatus: vi.fn(),
+        startCapture: vi.fn(),
+        captureCleanup: vi.fn(),
+        lastCaptureOptions: null as null | {
+            onLevel?: (rms: number) => void;
+            onPartial?: (text: string) => void;
+            onCancelMark?: () => void;
+            onError?: (err: unknown) => void;
+            onFatal?: (err: unknown) => void;
+            onReady?: () => void;
+        },
     };
 });
+
+vi.mock('../../ai/skydivePartialClock', () => ({
+    startSkydivePartialCapture: mockState.startCapture,
+}));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
     SkydiveStatus: mockState.SkydiveStatus,
@@ -50,11 +65,26 @@ beforeEach(() => {
     mockState.EventsOn.mockClear();
     mockState.SkydiveStatus.mockReset();
     mockState.SkydiveStatus.mockResolvedValue({ ...SKYDIVE_INITIAL_STATE, seq: 1 });
+    mockState.captureCleanup.mockReset();
+    mockState.lastCaptureOptions = null;
+    mockState.startCapture.mockReset().mockImplementation((options: unknown) => {
+        mockState.lastCaptureOptions = options as typeof mockState.lastCaptureOptions;
+        return mockState.captureCleanup;
+    });
+    Reflect.deleteProperty(window, 'go');
 });
 
 afterEach(() => {
     cleanup();
+    Reflect.deleteProperty(window, 'go');
 });
+
+function installWorkMicBindings(app: Record<string, unknown>) {
+    Object.defineProperty(window, 'go', {
+        configurable: true,
+        value: { main: { App: app } },
+    });
+}
 
 describe('SkydiveWorkWindow', () => {
     it('renders the G5 mini-bar when work_card_compact is set', async () => {
@@ -326,5 +356,116 @@ describe('SkydiveWorkWindow', () => {
             emit('skydive:status', { seq: 3, armed: true, phase: 'on' });
         });
         expect(screen.queryByTestId('skydive-work-pending-confirm')).toBeNull();
+    });
+
+    it('claims the mic only once the native card is shown, reports live onReady and releases on stop', async () => {
+        const claim = vi.fn().mockResolvedValue(31);
+        const live = vi.fn().mockResolvedValue(true);
+        const release = vi.fn().mockResolvedValue(undefined);
+        installWorkMicBindings({
+            SkydiveClaimWorkCardMic: claim,
+            SkydiveWorkCardMicLive: live,
+            SkydiveReleaseWorkCardMic: release,
+            SkydiveWorkCardMicFailed: vi.fn(),
+        });
+        render(<SkydiveWorkWindow />);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on', work_card_shown: false });
+        });
+        expect(claim).not.toHaveBeenCalled();
+        expect(mockState.startCapture).not.toHaveBeenCalled();
+
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: true, phase: 'on', work_card_shown: true });
+        });
+        await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
+        expect(claim).toHaveBeenCalledTimes(1);
+        expect(live).not.toHaveBeenCalled();
+
+        act(() => { mockState.lastCaptureOptions?.onReady?.(); });
+        await waitFor(() => expect(live).toHaveBeenCalledWith(31));
+
+        // on→acting keeps the same capture stream open.
+        act(() => {
+            emit('skydive:status', { seq: 4, armed: true, phase: 'acting', work_card_shown: true });
+        });
+        expect(mockState.startCapture).toHaveBeenCalledTimes(1);
+        expect(mockState.captureCleanup).not.toHaveBeenCalled();
+        expect(release).not.toHaveBeenCalled();
+
+        act(() => {
+            emit('skydive:status', { seq: 5, armed: false, phase: 'off', work_card_shown: false });
+        });
+        expect(mockState.captureCleanup).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledWith(31);
+    });
+
+    it('a claim resolving after session stop releases its token without opening a mic', async () => {
+        let resolveFirst: ((token: number) => void) | undefined;
+        let resolveSecond: ((token: number) => void) | undefined;
+        const claim = vi.fn()
+            .mockImplementationOnce(() => new Promise<number>(r => { resolveFirst = r; }))
+            .mockImplementationOnce(() => new Promise<number>(r => { resolveSecond = r; }));
+        const release = vi.fn().mockResolvedValue(undefined);
+        const live = vi.fn().mockResolvedValue(true);
+        installWorkMicBindings({
+            SkydiveClaimWorkCardMic: claim,
+            SkydiveReleaseWorkCardMic: release,
+            SkydiveWorkCardMicLive: live,
+        });
+        render(<SkydiveWorkWindow />);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on', work_card_shown: true });
+        });
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: false, phase: 'off', work_card_shown: false });
+        });
+        act(() => {
+            emit('skydive:status', { seq: 4, armed: true, phase: 'on', work_card_shown: true });
+        });;
+        expect(claim).toHaveBeenCalledTimes(2);
+        // The newer claim resolves first and owns the capture; the stale one
+        // resolves afterwards and releases its own (stale) token only.
+        await act(async () => { resolveSecond?.(202); await Promise.resolve(); });
+        await act(async () => { resolveFirst?.(201); await Promise.resolve(); });
+        expect(mockState.startCapture).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledWith(201);
+        expect(release).not.toHaveBeenCalledWith(202);
+        act(() => { mockState.lastCaptureOptions?.onReady?.(); });
+        await waitFor(() => expect(live).toHaveBeenCalledWith(202));
+    });
+
+    it('reports a fatal card mic failure once through SkydiveWorkCardMicFailed and shows non-fatal errors', async () => {
+        const failed = vi.fn().mockResolvedValue({ armed: false, phase: 'off' });
+        installWorkMicBindings({
+            SkydiveClaimWorkCardMic: vi.fn().mockResolvedValue(77),
+            SkydiveReleaseWorkCardMic: vi.fn(),
+            SkydiveWorkCardMicLive: vi.fn(),
+            SkydiveWorkCardMicFailed: failed,
+        });
+        render(<SkydiveWorkWindow />);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on', work_card_shown: true });
+        });
+        await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
+        act(() => { mockState.lastCaptureOptions?.onError?.(new Error('识别服务暂时抖动')); });
+        expect(screen.getByTestId('skydive-work-capture-error').textContent).toContain('暂时抖动');
+        expect(failed).not.toHaveBeenCalled();
+        act(() => {
+            mockState.lastCaptureOptions?.onFatal?.(new Error('麦克风没有音频数据'));
+            mockState.lastCaptureOptions?.onFatal?.(new Error('麦克风没有音频数据'));
+        });
+        expect(failed).toHaveBeenCalledTimes(1);
+        expect(failed).toHaveBeenCalledWith('麦克风没有音频数据');
+        expect(screen.getByTestId('skydive-work-capture-error').textContent).toContain('没有音频数据');
+    });
+
+    it('keeps the work card free of blinking chip and fade-in stage animations', () => {
+        const css = readFileSync('src/styles/partials/110-mc-app-shell.css', 'utf8');
+        expect(css).toContain(".skydive-work__card .skydive-panel__chip[data-state='on']::before {\n  animation: none;\n}");
+        expect(css).toContain('.skydive-work__card .skydive-panel__stage > * {\n  animation: none;\n}');
     });
 });

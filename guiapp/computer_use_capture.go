@@ -77,18 +77,87 @@ type computerUseCapture struct {
 }
 
 func captureComputerUseScreen(screenIdx int, windowHint string, cropFocused bool) (computerUseCapture, error) {
-	// Hide the circle and the work card for the capture through the
-	// refcounted FULL exclusion: this path uses CAPTUREBLT/PrintWindow, which
-	// photograph WS_EX_LAYERED windows too. It is NOT gated on skydiveBound():
-	// the diff loop's PNG fallback (inside skydiveReadForeground) and the
-	// effect check run outside a bound tool call and still must not capture
-	// the overlays. This path can run nested inside the thumbnail scope (which
-	// leaves the card visible) or inside another full capture; the exclusion's
-	// depth and card flag make the card hide at the first full scope and
-	// restore only once the outermost capture has left. Hidden state is
-	// remembered so a card stopped mid-action is not resurrected.
+	// While the Skydive work card is on screen, capture WITHOUT hiding it:
+	// non-CAPTUREBLT GDI BitBlt excludes WS_EX_LAYERED windows and photographs
+	// the app underneath the card. Hiding/showing the card on every observation
+	// made the always-on-top HUD visibly blink. Only when that native path is
+	// unavailable or blank do we fall back to CAPTUREBLT — and even then the
+	// card stays on screen (its rectangle is masked in the image).
+	if skydiveWorkCardNativeShown.Load() {
+		if c, ok := captureComputerUseScreenNoLayered(screenIdx, windowHint, cropFocused); ok {
+			return c, nil
+		}
+	}
+	// Full exclusion for the transient indicators (circle/label/canvas), never
+	// the work card. Not gated on skydiveBound(): effect/diff fallback captures
+	// run outside a bound tool call too.
 	skydiveCaptureExclusionEnter()
 	defer skydiveCaptureExclusionLeave()
+	c, err := captureComputerUseScreenInner(screenIdx, windowHint, cropFocused)
+	if err != nil {
+		return c, err
+	}
+	if skydiveWorkCardNativeShown.Load() {
+		if masked, ok := maskWorkCardInCapture(c.PNG, c.Meta); ok {
+			c.PNG = masked
+		}
+	}
+	return c, nil
+}
+
+func captureComputerUseScreenNoLayered(screenIdx int, windowHint string, cropFocused bool) (computerUseCapture, bool) {
+	if runtime.GOOS != "windows" {
+		return computerUseCapture{}, false
+	}
+	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
+	if cropOK {
+		title := strings.TrimSpace(crop.Title)
+		fg := strings.TrimSpace(cuForegroundTitle())
+		if title != "" && !computeruse.CropIsForeground(title, fg) {
+			return computerUseCapture{}, false
+		}
+		if png, err := remote.NativeScreenshotRectNoLayered(crop.X, crop.Y, crop.Width, crop.Height); err == nil && png != "" && !remote.IsBlankImage(png) {
+			w, h := 0, 0
+			if iw, ih, ok := decodeImageSizeB64(png); ok {
+				w, h = iw, ih
+			}
+			meta := computeruse.ScreenMeta{ScreenIndex: screenIdx, CropTitle: crop.Title}
+			computeruse.ApplyDisplayGeometry(&meta, crop.X, crop.Y, crop.Width, crop.Height, w, h)
+			return computerUseCapture{PNG: png, Meta: meta, Width: w, Height: h}, true
+		}
+	}
+	png, err := captureDesktopScreenshotNoLayered(screenIdx)
+	if err != nil || png == "" || remote.IsBlankImage(png) {
+		return computerUseCapture{}, false
+	}
+	w, h := 0, 0
+	if iw, ih, ok := decodeImageSizeB64(png); ok {
+		w, h = iw, ih
+	}
+	meta := screenMetaFromCapture(screenIdx, w, h)
+	if cropOK {
+		if cropped, ok := cropCaptureToWindow(png, meta, crop); ok {
+			return cropped, true
+		}
+	}
+	return computerUseCapture{PNG: png, Meta: meta, Width: w, Height: h}, true
+}
+
+func captureDesktopScreenshotNoLayered(screenIndex int) (string, error) {
+	if screenIndex < 0 {
+		return remote.NativeScreenshotVirtualNoLayered()
+	}
+	displays, err := remote.EnumDisplays()
+	if err == nil && screenIndex >= 0 && screenIndex < len(displays) {
+		d := displays[screenIndex]
+		if d.Width > 0 && d.Height > 0 {
+			return remote.NativeScreenshotRectNoLayered(d.X, d.Y, d.Width, d.Height)
+		}
+	}
+	return remote.NativeScreenshotVirtualNoLayered()
+}
+
+func captureComputerUseScreenInner(screenIdx int, windowHint string, cropFocused bool) (computerUseCapture, error) {
 	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
 	if cropOK {
 		// NativeScreenshotRect photographs whatever is painted at the window

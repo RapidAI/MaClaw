@@ -4,18 +4,17 @@ package guiapp
 
 import (
 	"syscall"
+	"unsafe"
 )
 
-// The work card must behave like the skydive circle at the window-manager
-// level: topmost, never activated, and hidden synchronously around screen
-// captures. Skydive's whole contract is operating the FOREGROUND window —
-// if the card took keyboard focus (win.Show would do that), the operator's
-// next voice click would land in the card instead of the operated app.
+// The work card is a click-through HUD at the window-manager level: topmost,
+// never activated, and NEVER hidden around screen captures (non-CAPTUREBLT
+// GDI captures exclude WS_EX_LAYERED windows and fallback captures mask the
+// card rectangle). Skydive's whole contract is operating the FOREGROUND window —
+// if the card took keyboard focus, the operator's next voice click would land
+// in the card instead of the operated app.
 
 const (
-	skydiveWorkSwHide   = 0
-	skydiveWorkSwShowNA = 8
-
 	// skydiveWorkGwlExStyle is GWL_EXSTYLE (-20). A signed conversion to
 	// uintptr does not compile.
 	skydiveWorkGwlExStyle    = ^uintptr(19)
@@ -23,6 +22,7 @@ const (
 	skydiveWorkExToolwin     = 0x00000080 // WS_EX_TOOLWINDOW
 	skydiveWorkExTransparent = 0x00000020 // WS_EX_TRANSPARENT
 	skydiveWorkExLayered     = 0x00080000 // WS_EX_LAYERED
+	skydiveWorkExTopmost     = 0x00000008 // WS_EX_TOPMOST
 
 	// SetWindowPos flags that flush the cached window style after
 	// SetWindowLongPtr changes. The card's WS_EX_LAYERED bit is what keeps
@@ -33,7 +33,6 @@ const (
 
 var (
 	skydiveWorkUser32               = syscall.NewLazyDLL("user32.dll")
-	procSkydiveWorkShowWindow       = skydiveWorkUser32.NewProc("ShowWindow")
 	procSkydiveWorkSetWindowLongPtr = skydiveWorkUser32.NewProc("SetWindowLongPtrW")
 	procSkydiveWorkGetWindowLongPtr = skydiveWorkUser32.NewProc("GetWindowLongPtrW")
 	procSkydiveWorkSetWindowPos     = skydiveWorkUser32.NewProc("SetWindowPos")
@@ -44,8 +43,6 @@ var (
 )
 
 func init() {
-	skydiveShowWorkCard = skydiveShowWorkCardWindow
-	skydiveHideWorkCard = skydiveHideWorkCardWindowNative
 	skydivePolishWorkCard = skydivePolishWorkCardWindow
 }
 
@@ -61,7 +58,7 @@ func skydivePolishWorkCardWindow(hwnd uintptr) {
 		return
 	}
 	cur, _, _ := procSkydiveWorkGetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle)
-	want := uintptr(skydiveWorkExNoActivate | skydiveWorkExToolwin | skydiveWorkExTransparent | skydiveWorkExLayered)
+	want := uintptr(skydiveWorkExNoActivate | skydiveWorkExToolwin | skydiveWorkExTransparent | skydiveWorkExLayered | skydiveWorkExTopmost)
 	procSkydiveWorkSetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle, cur|want)
 	// SetWindowLongPtr documents that cached window data changes only land
 	// after SetWindowPos(SWP_FRAMECHANGED); flush it so the layered bit is in
@@ -71,21 +68,17 @@ func skydivePolishWorkCardWindow(hwnd uintptr) {
 	procSkydiveWorkSetLayeredAttrs.Call(hwnd, 0, 255, lwaAlpha)
 }
 
-// skydiveShowWorkCardWindow shows without activation (SW_SHOWNA).
-func skydiveShowWorkCardWindow() {
+func skydiveWorkNativeScreenRect() (x, y, w, h int, ok bool) {
 	hwnd := skydiveWorkCardHWND()
 	if hwnd == 0 {
-		return
+		return 0, 0, 0, 0, false
 	}
-	procSkydiveWorkShowWindow.Call(hwnd, skydiveWorkSwShowNA)
-}
-
-func skydiveHideWorkCardWindowNative() {
-	hwnd := skydiveWorkCardHWND()
-	if hwnd == 0 {
-		return
+	var rect skydiveWindowRect
+	ret, _, _ := procSkydiveGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+	if ret == 0 || rect.Right <= rect.Left || rect.Bottom <= rect.Top {
+		return 0, 0, 0, 0, false
 	}
-	procSkydiveWorkShowWindow.Call(hwnd, skydiveWorkSwHide)
+	return int(rect.Left), int(rect.Top), int(rect.Right - rect.Left), int(rect.Bottom - rect.Top), true
 }
 
 func skydiveWorkCardHWND() uintptr {
