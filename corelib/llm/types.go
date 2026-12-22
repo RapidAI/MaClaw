@@ -23,6 +23,9 @@ type Response struct {
 	Choices       []Choice `json:"choices"`
 	Usage         *Usage   `json:"usage,omitempty"`
 	LocalCacheHit bool     `json:"-"`
+	// SystemFingerprint is the provider's build stamp (llama.cpp b<ver>-<sha>),
+	// in-process only so it never enters request or cache payloads.
+	SystemFingerprint string `json:"-"`
 }
 
 type Choice struct {

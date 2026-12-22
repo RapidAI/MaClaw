@@ -248,6 +248,7 @@ func (h *IMMessageHandler) toolDiscoverToolForOwner(ownerID string, args map[str
 	anyBlocked := false
 	anyDeferred := false
 	anyLegacy := false
+	sharedOverlayActive := loopCtx.sharedDiscoveryOverlayEnabled()
 	for i, item := range ranked {
 		if mcp, ok := mcpMatches[item.name]; ok {
 			desc := mcp.description
@@ -276,9 +277,9 @@ func (h *IMMessageHandler) toolDiscoverToolForOwner(ownerID string, args map[str
 		// a loop the direct generator path activates Generate() directly.
 		promised := recordedGrants[item.name] || (loopCtx == nil && activatedNow[item.name])
 		deferred := promised && !onSurface[item.name] && verdict == surfaceGrantHoldForSearch
-		unrenderable := loopCtx.sharedDiscoveryOverlayEnabled() && h.discoveryGrantDefinitionByName(item.name) == nil
-		blocked := h.surfaceNameRejected(item.name) || verdict == surfaceGrantRefuse || unrenderable ||
-			(promised && !deferred && snap.unlanded[item.name])
+		blocked := h.surfaceNameRejected(item.name) || verdict == surfaceGrantRefuse ||
+			(promised && !deferred && (snap.unlanded[item.name] ||
+				(sharedOverlayActive && h.discoveryGrantDefinitionByName(item.name) == nil)))
 		if blocked {
 			anyBlocked = true
 		}

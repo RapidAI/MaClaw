@@ -1,8 +1,10 @@
 package llm
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,80 +12,133 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 )
 
-func resetLlamaCppCapsCacheForTest(t *testing.T) {
+func resetLlamaCppCapsStateForTest(t *testing.T) {
 	t.Helper()
+	llamaCppKnownServers = sync.Map{}
 	llamaCppPropsCache = sync.Map{}
-	t.Cleanup(func() { llamaCppPropsCache = sync.Map{} })
+	t.Cleanup(func() {
+		llamaCppKnownServers = sync.Map{}
+		llamaCppPropsCache = sync.Map{}
+	})
 }
 
-func TestLlamaCppPropsCapsProbeAndReasoningReplay(t *testing.T) {
-	resetLlamaCppCapsCacheForTest(t)
+func TestLlamaCppPassiveDiscoveryNeverProbesUnknownEndpoints(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
 	var propsHits atomic.Int32
+	var chatHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/props" {
-			http.NotFound(w, r)
+		if r.URL.Path == "/props" {
+			propsHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"build_info":"b13493-test","chat_template_caps":{"supports_preserve_reasoning":true}}`))
 			return
 		}
-		propsHits.Add(1)
+		chatHits.Add(1)
+		var req map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("non-chat request hit catch-all model handler: %v", err)
+			http.Error(w, "bad body", 400)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"build_info":"b13493-test","model_path":"Muse-Glimmer.gguf","total_slots":4,"chat_template":"<|start|><atem:function_calls>","chat_template_caps":{"supports_preserve_reasoning":true}}`))
+		_, _ = w.Write([]byte(`{"id":"r1","model":"glimmer","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "glimmer", Protocol: "openai"}
+	// Before any llama.cpp response has been seen, neither prompt-time strict
+	// lookup nor request-build reasoning lookup may hit /props.
+	if LlamaCppStrictToolListParser(cfg) || LlamaCppPreserveReasoningContent(cfg) {
+		t.Fatal("unknown endpoint classified as llama.cpp before any response")
+	}
+	_ = buildOpenAIChatRequestBody(cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, OpenAIChatRequestOptions{})
+	if propsHits.Load() != 0 {
+		t.Fatalf("/props was probed before endpoint confirmed llama.cpp: hits=%d", propsHits.Load())
+	}
+
+	resp, err := DoOpenAIRequestWithOptions(t.Context(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), OpenAIChatRequestOptions{})
+	if err != nil || resp == nil {
+		t.Fatalf("chat request failed: %v", err)
+	}
+	// This mock did not emit a llama.cpp system_fingerprint: still never probed.
+	if propsHits.Load() != 0 || LlamaCppStrictToolListParser(cfg) {
+		t.Fatal("mock without llama.cpp fingerprint triggered /props or strict classification")
+	}
+	if chatHits.Load() != 1 {
+		t.Fatalf("chat hits = %d", chatHits.Load())
+	}
+}
+
+func TestLlamaCppFingerprintLearnedFromNonStreamAndPreservesReasoning(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
+	var propsHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/props" {
+			propsHits.Add(1)
+			_, _ = w.Write([]byte(`{"build_info":"b13493-test","chat_template_caps":{"supports_preserve_reasoning":true}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"r1","model":"Muse.gguf","system_fingerprint":"b13493-f0f7823a7","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
 	}))
 	defer srv.Close()
 
 	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "glimmer_1_5"}
-	if !LlamaCppStrictToolListParser(cfg) || !LlamaCppPreserveReasoningContent(cfg) {
-		t.Fatal("llama.cpp /props caps were not recognized")
+	if _, err := DoOpenAIRequestWithOptions(t.Context(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), OpenAIChatRequestOptions{}); err != nil {
+		t.Fatal(err)
 	}
+	if !LlamaCppStrictToolListParser(cfg) {
+		t.Fatal("endpoint not recognized after llama.cpp system_fingerprint response")
+	}
+	// strict lookup alone must not fetch /props
+	if propsHits.Load() != 0 {
+		t.Fatalf("strict lookup fetched /props unnecessarily: %d", propsHits.Load())
+	}
+
 	messages := []interface{}{
 		map[string]interface{}{"role": "user", "content": "查天气"},
-		map[string]interface{}{"role": "assistant", "content": "好的", "reasoning_content": "先查一下工具", "tool_calls": []interface{}{map[string]interface{}{"id": "c1", "type": "function", "function": map[string]interface{}{"name": "web_search", "arguments": `{"query":"x"}`}}}},
-		map[string]interface{}{"role": "tool", "tool_call_id": "c1", "content": "result"},
+		map[string]interface{}{"role": "assistant", "content": "好的", "reasoning_content": "先查一下工具"},
 	}
 	body := buildOpenAIChatRequestBody(cfg, messages, OpenAIChatRequestOptions{Stream: true})
-	outMsgs, _ := body["messages"].([]interface{})
-	if len(outMsgs) != 3 {
-		t.Fatalf("messages = %v", body["messages"])
-	}
-	assistant, _ := outMsgs[1].(map[string]interface{})
+	assistant := body["messages"].([]interface{})[1].(map[string]interface{})
 	if got := assistant["reasoning_content"]; got != "先查一下工具" {
 		t.Fatalf("assistant reasoning_content = %v, want preserved for supports_preserve_reasoning template", got)
 	}
-
-	// Repeated calls hit the cached /props result, not the network again.
 	for i := 0; i < 3; i++ {
-		_ = LlamaCppStrictToolListParser(cfg)
 		_ = LlamaCppPreserveReasoningContent(cfg)
 	}
-	if got := propsHits.Load(); got != 1 {
-		t.Fatalf("/props requests = %d, want 1 cached probe", got)
+	if propsHits.Load() != 1 {
+		t.Fatalf("/props fetches = %d, want 1 cached fetch", propsHits.Load())
 	}
 
-	if LlamaCppPreserveReasoningContent(corelib.MaclawLLMConfig{URL: srv.URL + "/v1", ThinkingMode: "disabled"}) {
-		t.Fatal("explicit ThinkingMode=disabled must not replay reasoning_content")
+	// Non-llama build fingerprint format must not match.
+	if _, _, ok := llamaCppEndpointEligible(corelib.MaclawLLMConfig{URL: "https://hub.mypapers.top/api/llm/v1", HubManaged: true}); ok {
+		t.Fatal("Hub-managed endpoint must be excluded")
 	}
-	if _, ok := llamaCppPropsProbeEligible(corelib.MaclawLLMConfig{URL: "https://hub.mypapers.top/api/llm/v1", HubManaged: true}); ok {
-		t.Fatal("Hub-managed endpoint must not be probed for llama.cpp /props")
+	noteLlamaCppServerFingerprint("http://other.local:8080/v1", "fp_cloudhash")
+	other := corelib.MaclawLLMConfig{URL: "http://other.local:8080/v1"}
+	if LlamaCppStrictToolListParser(other) {
+		t.Fatal("cloud fp_ fingerprint misclassified as llama.cpp")
 	}
 }
 
-func TestLlamaCppNonLlamaPropsNotTreatedAsStrict(t *testing.T) {
-	resetLlamaCppCapsCacheForTest(t)
+func TestLlamaCppFingerprintCapturedInStreamResponse(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"r1\",\"system_fingerprint\":\"b13493-abcdef123456\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"id\":\"r1\",\"system_fingerprint\":\"b13493-abcdef123456\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
 	}))
 	defer srv.Close()
-	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "other"}
-	if LlamaCppStrictToolListParser(cfg) || LlamaCppPreserveReasoningContent(cfg) {
-		t.Fatal("non-llama /props JSON must not classify endpoint as llama.cpp")
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "glimmer_1_5"}
+	res, err := DoOpenAIRequestStreamWithOptions(t.Context(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+	if err != nil || res == nil {
+		t.Fatalf("stream failed: res=%v err=%v", res, err)
 	}
-	body := buildOpenAIChatRequestBody(cfg, []interface{}{
-		map[string]interface{}{"role": "assistant", "content": "ok", "reasoning_content": "drop me"},
-	}, OpenAIChatRequestOptions{})
-	msgs := body["messages"].([]interface{})
-	m := msgs[0].(map[string]interface{})
-	if _, exists := m["reasoning_content"]; exists {
-		t.Fatalf("generic endpoint must keep stripping reasoning_content, got %v", m)
+	if res.SystemFingerprint != "b13493-abcdef123456" {
+		t.Fatalf("stream SystemFingerprint = %q", res.SystemFingerprint)
+	}
+	if !strings.HasPrefix(res.SystemFingerprint, "b13493") || !LlamaCppStrictToolListParser(cfg) {
+		t.Fatal("stream response did not register llama.cpp endpoint")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -13,16 +14,21 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 )
 
-// llamaCppPropsCaps describes the chat-template capabilities an llama.cpp
-// llama-server reports at /props. Its PEG/grammar chat parsers build tool-call
-// branches from the request's declared tools: a tool call to an undeclared name
-// is rejected by the server (peg-native 500) before the client's tool-call or
-// petition handler can ever see it. Templates advertising
-// supports_preserve_reasoning expect replayed reasoning_content in history.
+// llama.cpp llama-server stamps every chat completion with a build-style
+// system_fingerprint ("b<build>-<commit>"). Its PEG/grammar chat parsers build
+// tool-call branches from the request's declared tools: a tool call to an
+// undeclared name is rejected server-side (peg-native 500) before the client's
+// tool-call or petition handler can see it. Templates advertising
+// supports_preserve_reasoning also expect replayed reasoning_content in history.
+//
+// Endpoints are learned passively from responses the client already requested;
+// we never send an unsolicited /props probe to an arbitrary OpenAI endpoint
+// (custom gateways and httptest mocks often treat every request as a chat POST).
+// Only a confirmed llama.cpp endpoint is queried once, cached, for its template
+// capabilities.
+
 type llamaCppPropsCaps struct {
-	isLlamaCpp        bool
 	preserveReasoning bool
-	strictToolList    bool
 }
 
 type llamaCppPropsCacheEntry struct {
@@ -30,31 +36,36 @@ type llamaCppPropsCacheEntry struct {
 	expires time.Time
 }
 
-var llamaCppPropsCache sync.Map // props URL -> llamaCppPropsCacheEntry
-
 var (
+	llamaCppKnownServers sync.Map // canonical base URL -> struct{}
+	llamaCppPropsCache   sync.Map // props URL -> llamaCppPropsCacheEntry
+	llamaCppPropsMu      sync.Mutex
+
 	llamaCppPropsProbeFn = probeLlamaCppPropsHTTP
 	llamaCppPropsNowFn   = time.Now
+
+	llamaCppBuildStampRE = regexp.MustCompile(`(?i)^b[0-9]+-[0-9a-f]{6,}$`)
 )
 
 const (
 	llamaCppPropsOKTTL   = 30 * time.Minute
-	llamaCppPropsFailTTL = 2 * time.Minute
+	llamaCppPropsFailTTL = 5 * time.Minute
 )
 
-func llamaCppPropsProbeEligible(cfg corelib.MaclawLLMConfig) (string, bool) {
+func llamaCppEndpointEligible(cfg corelib.MaclawLLMConfig) (string, string, bool) {
 	proto := strings.ToLower(strings.TrimSpace(cfg.Protocol))
 	if proto != "" && proto != "openai" {
-		return "", false
+		return "", "", false
 	}
 	if cfg.HubManaged || cfg.IsFirstPartyHubLLM() || corelib.IsMaclawOfficialHubLLMURL(cfg.URL) || cfg.IsResponsesAPI() || cfg.IsResponsesWebSocket() {
-		return "", false
+		return "", "", false
 	}
+	baseKey := llamaCppBaseURLKey(cfg.URL)
 	propsURL := llamaCppPropsURL(cfg.URL)
-	return propsURL, propsURL != ""
+	return baseKey, propsURL, baseKey != "" && propsURL != ""
 }
 
-func llamaCppPropsURL(rawURL string) string {
+func llamaCppBaseURLKey(rawURL string) string {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return ""
@@ -67,17 +78,53 @@ func llamaCppPropsURL(rawURL string) string {
 	p = strings.TrimSuffix(p, "/chat/completions")
 	p = strings.TrimSuffix(p, "/v1")
 	p = strings.TrimRight(p, "/")
-	u.Path = p + "/props"
+	u.Path = p
 	u.RawQuery = ""
 	u.Fragment = ""
-	return u.String()
+	return strings.TrimRight(u.String(), "/")
+}
+
+func llamaCppPropsURL(rawURL string) string {
+	base := llamaCppBaseURLKey(rawURL)
+	if base == "" {
+		return ""
+	}
+	return base + "/props"
+}
+
+func noteLlamaCppServerRawBody(rawBaseURL string, body []byte) {
+	if len(body) == 0 || !strings.Contains(string(body), `"system_fingerprint"`) {
+		return
+	}
+	var probe struct {
+		SystemFingerprint string `json:"system_fingerprint"`
+	}
+	if json.Unmarshal(body, &probe) == nil {
+		noteLlamaCppServerFingerprint(rawBaseURL, probe.SystemFingerprint)
+	}
+}
+
+func noteLlamaCppServerFingerprint(rawBaseURL, fingerprint string) {
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" || !llamaCppBuildStampRE.MatchString(fingerprint) {
+		return
+	}
+	if key := llamaCppBaseURLKey(rawBaseURL); key != "" {
+		llamaCppKnownServers.Store(key, struct{}{})
+	}
 }
 
 func llamaCppPropsCapsFor(cfg corelib.MaclawLLMConfig) llamaCppPropsCaps {
-	propsURL, ok := llamaCppPropsProbeEligible(cfg)
-	if !ok {
+	_, propsURL, eligible := llamaCppEndpointEligible(cfg)
+	if !eligible {
 		return llamaCppPropsCaps{}
 	}
+	// Strict tool-list parsing is already established by the passive response
+	// fingerprint. /props is only for optional template reasoning replay.
+	return llamaCppTemplatePropsForURL(propsURL)
+}
+
+func llamaCppTemplatePropsForURL(propsURL string) llamaCppPropsCaps {
 	now := llamaCppPropsNowFn()
 	if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
 		entry := raw.(llamaCppPropsCacheEntry)
@@ -85,9 +132,19 @@ func llamaCppPropsCapsFor(cfg corelib.MaclawLLMConfig) llamaCppPropsCaps {
 			return entry.caps
 		}
 	}
+
+	llamaCppPropsMu.Lock()
+	defer llamaCppPropsMu.Unlock()
+	if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
+		entry := raw.(llamaCppPropsCacheEntry)
+		if llamaCppPropsNowFn().Before(entry.expires) {
+			return entry.caps
+		}
+	}
+
 	caps, err := llamaCppPropsProbeFn(propsURL)
 	ttl := llamaCppPropsOKTTL
-	if err != nil || !caps.isLlamaCpp {
+	if err != nil {
 		caps = llamaCppPropsCaps{}
 		ttl = llamaCppPropsFailTTL
 	}
@@ -110,42 +167,41 @@ func probeLlamaCppPropsHTTP(propsURL string) (llamaCppPropsCaps, error) {
 		return llamaCppPropsCaps{}, err
 	}
 	var probe struct {
-		BuildInfo       string         `json:"build_info"`
-		ModelPath       string         `json:"model_path"`
-		TotalSlots      int            `json:"total_slots"`
-		ChatTemplate    string         `json:"chat_template"`
-		TemplateCapsMap map[string]any `json:"chat_template_caps"`
+		TemplateCaps map[string]interface{} `json:"chat_template_caps"`
 	}
 	if json.Unmarshal(body, &probe) != nil {
 		return llamaCppPropsCaps{}, fmt.Errorf("llama.cpp /props invalid json")
 	}
-	isLlamaCpp := strings.TrimSpace(probe.BuildInfo) != "" ||
-		(strings.TrimSpace(probe.ModelPath) != "" && probe.ChatTemplate != "" && probe.TotalSlots > 0)
-	if !isLlamaCpp {
-		return llamaCppPropsCaps{}, nil
+	preserve, _ := probe.TemplateCaps["supports_preserve_reasoning"].(bool)
+	return llamaCppPropsCaps{preserveReasoning: preserve}, nil
+}
+
+func llamaCppServerKnown(cfg corelib.MaclawLLMConfig) bool {
+	baseKey, _, eligible := llamaCppEndpointEligible(cfg)
+	if !eligible {
+		return false
 	}
-	preserve, _ := probe.TemplateCapsMap["supports_preserve_reasoning"].(bool)
-	return llamaCppPropsCaps{
-		isLlamaCpp:        true,
-		preserveReasoning: preserve,
-		strictToolList:    true,
-	}, nil
+	_, ok := llamaCppKnownServers.Load(baseKey)
+	return ok
 }
 
-// LlamaCppStrictToolListParser reports that this endpoint is an llama.cpp
-// chat-completions server whose tool-call grammar/PEG parser only accepts
-// function names declared in the request's tools array. Direct-calling an
-// unlisted petitionable tool name cannot reach host PetitionToolCall there.
+// LlamaCppStrictToolListParser reports that this endpoint is a confirmed
+// llama.cpp chat-completions server whose PEG tool-call parser only accepts
+// function names declared in the request's tools array. In-memory lookup only;
+// never triggers a network request.
 func LlamaCppStrictToolListParser(cfg corelib.MaclawLLMConfig) bool {
-	return llamaCppPropsCapsFor(cfg).strictToolList
+	return llamaCppServerKnown(cfg)
 }
 
-// LlamaCppPreserveReasoningContent reports that the llama.cpp server template
-// explicitly advertises supports_preserve_reasoning and consumes replayed
-// reasoning_content on history assistant messages.
+// LlamaCppPreserveReasoningContent reports that a confirmed llama.cpp server
+// template advertises supports_preserve_reasoning. Returns false without any
+// network probe until llama.cpp has already answered a chat request here.
 func LlamaCppPreserveReasoningContent(cfg corelib.MaclawLLMConfig) bool {
 	switch strings.ToLower(strings.TrimSpace(cfg.ThinkingMode)) {
 	case "disabled", "off", "none":
+		return false
+	}
+	if !llamaCppServerKnown(cfg) {
 		return false
 	}
 	return llamaCppPropsCapsFor(cfg).preserveReasoning

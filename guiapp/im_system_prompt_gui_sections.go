@@ -206,6 +206,27 @@ func (h *IMMessageHandler) appendGUIPostSSHRules(b *strings.Builder, isProMode b
 	h.appendGUIPostSSHRulesForToolList(b, isProMode, currentNickname, cfg, ownerID, managedSemantic, discovery, false)
 }
 
+// rewriteManagedRulesForStrictToolList swaps the direct-call petition blocks
+// for their tools_search loading variants once an llama.cpp strict-list endpoint
+// is learned mid-turn. Exact whole-block replacement makes it idempotent.
+func rewriteManagedRulesForStrictToolList(prompt string) string {
+	if strings.TrimSpace(prompt) == "" {
+		return prompt
+	}
+	var nonDisc, strictDisc, nonMan, strictMan strings.Builder
+	appendDiscoveryManagedSurfaceRulesForToolList(&nonDisc, false)
+	appendDiscoveryManagedSurfaceRulesForToolList(&strictDisc, true)
+	appendManagedSemanticSurfaceRulesForToolList(&nonMan, false)
+	appendManagedSemanticSurfaceRulesForToolList(&strictMan, true)
+	if strings.Contains(prompt, nonDisc.String()) {
+		prompt = strings.Replace(prompt, nonDisc.String(), strictDisc.String(), 1)
+	}
+	if strings.Contains(prompt, nonMan.String()) {
+		prompt = strings.Replace(prompt, nonMan.String(), strictMan.String(), 1)
+	}
+	return prompt
+}
+
 func (h *IMMessageHandler) appendGUIPostSSHRulesForToolList(b *strings.Builder, isProMode bool, currentNickname string, cfg corelib.AppConfig, ownerID string, managedSemantic, discovery, strictToolList bool) {
 	if managedSemantic {
 		if discovery {

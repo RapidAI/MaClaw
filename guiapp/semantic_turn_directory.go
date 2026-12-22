@@ -447,8 +447,9 @@ func semanticSurfaceExposure(surface *semanticCallSurface) semanticDirectoryExpo
 // must not call that "本轮授权已用尽": that sentence is what sends the
 // model to a script after the governed tool has left the function list.
 const (
-	semanticRepeatContinueDiscovery = "可请愿。下一调用接着当前会话，不在当前函数列表里。"
-	semanticRepeatContinueCall      = "下一调用接着当前会话，直接调用这个名字。"
+	semanticRepeatContinueDiscovery       = "可请愿。下一调用接着当前会话，不在当前函数列表里。"
+	semanticRepeatContinueStrictDiscovery = "可请愿（先用 tools_search 的 needs 加载），不在当前函数列表里。"
+	semanticRepeatContinueCall            = "下一调用接着当前会话，直接调用这个名字。"
 )
 
 type retiredRepeatState int
@@ -666,6 +667,9 @@ func writeSemanticTurnDirectory(b *strings.Builder, result intent.Classification
 				sentence := semanticRepeatContinueCall
 				if intent.ClassificationIsModelDiscovery(result) {
 					sentence = semanticRepeatContinueDiscovery
+					if exposure.StrictToolList {
+						sentence = semanticRepeatContinueStrictDiscovery
+					}
 				}
 				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, entry.Summary, sentence)
 			case exposure.Retired[entry.Name] && exposure.UnsettledRepeat[entry.Name]:

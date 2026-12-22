@@ -4173,7 +4173,14 @@ func (c *sharedAgentLoopCallbacks) BuildSystemPrompt(userText string, isFirstTur
 	_ = userText
 	_ = isFirstTurn
 	c.ensureAdoptedProcedureDocs()
+	if c.strictToolListModelParser() {
+		return rewriteManagedRulesForStrictToolList(c.systemPrompt)
+	}
 	return c.systemPrompt
+}
+
+func (c *sharedAgentLoopCallbacks) strictToolListModelParser() bool {
+	return c != nil && llm.LlamaCppStrictToolListParser(c.llmCfg)
 }
 
 func (c *sharedAgentLoopCallbacks) BuildTools(userText string) []map[string]interface{} {
@@ -4430,28 +4437,24 @@ func (c *sharedAgentLoopCallbacks) publishRequestSurface() {
 // executeToolWithoutSemanticSurface), so a name discover_tool promises is both
 // present in tools and callable. Policy-refused names are skipped here and show
 // up in unlandedGrantNames after the build instead of being promised forever.
+// Once projected, names stay for the loop like every legacyPetitionTools entry.
 func (c *sharedAgentLoopCallbacks) projectDiscoveredConditionalGrants() {
 	if c == nil || c.handler == nil || c.loopCtx == nil || c.foregroundHandoffOnly() || c.sessionTurnDeniesTools() {
 		return
 	}
 	grants := discoveryGrantNamesForPhase(c.loopCtx, c.phase)
-	if len(grants) == 0 {
-		return
-	}
 	group := c.groupPolicy()
-	type namedDef struct {
-		name string
-		def  map[string]interface{}
-	}
+	defsByName := make(map[string]map[string]interface{}, len(grants))
 	candidates := make([]map[string]interface{}, 0, len(grants))
-	meta := make([]namedDef, 0, len(grants))
+	meta := make([]string, 0, len(grants))
 	for _, name := range grants {
 		def := c.handler.discoveryGrantDefinitionByName(name)
 		if def == nil {
 			continue
 		}
 		candidates = append(candidates, def)
-		meta = append(meta, namedDef{name: name, def: def})
+		defsByName[name] = def
+		meta = append(meta, name)
 	}
 	allowed := c.handler.filterPolicyRejectedSurfaceTools(candidates)
 	allowedSet := make(map[string]bool, len(allowed))
@@ -4460,14 +4463,14 @@ func (c *sharedAgentLoopCallbacks) projectDiscoveredConditionalGrants() {
 			allowedSet[name] = true
 		}
 	}
-	for _, item := range meta {
-		if !allowedSet[item.name] {
+	for _, name := range meta {
+		if !allowedSet[name] {
 			continue
 		}
-		if group != nil && !group.allowsTool(item.name) {
+		if group != nil && !group.allowsTool(name) {
 			continue
 		}
-		if !c.workflowVisiblePolicyAdmits(item.name) {
+		if !c.workflowVisiblePolicyAdmits(name) {
 			continue
 		}
 		if c.legacyPetitionTools == nil {
@@ -4476,8 +4479,8 @@ func (c *sharedAgentLoopCallbacks) projectDiscoveredConditionalGrants() {
 		if c.discoveryOverlayDefs == nil {
 			c.discoveryOverlayDefs = map[string]map[string]interface{}{}
 		}
-		c.legacyPetitionTools[item.name] = true
-		c.discoveryOverlayDefs[item.name] = item.def
+		c.legacyPetitionTools[name] = true
+		c.discoveryOverlayDefs[name] = defsByName[name]
 	}
 	c.loopCtx.noteSharedDiscoveryOverlay()
 }

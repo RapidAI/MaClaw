@@ -99,7 +99,11 @@ func openAISDKChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body 
 	if !json.Valid(body) {
 		return nil, 0, nil, fmt.Errorf("parse openai stream request body: invalid JSON")
 	}
-	return openAIHTTPChatStream(ctx, cfg, body, client, onToken, onReasoning)
+	resp, status, raw, err := openAIHTTPChatStream(ctx, cfg, body, client, onToken, onReasoning)
+	if resp != nil {
+		noteLlamaCppServerFingerprint(cfg.URL, resp.SystemFingerprint)
+	}
+	return resp, status, raw, err
 }
 
 func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body []byte, client *http.Client, onToken TokenCallback, onReasoning TokenCallback) (*Response, int, []byte, error) {

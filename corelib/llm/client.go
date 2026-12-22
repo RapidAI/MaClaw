@@ -3210,6 +3210,7 @@ func doOpenAIRequestRawWithOptions(ctx context.Context, cfg corelib.MaclawLLMCon
 	if err != nil {
 		return nil, body, err
 	}
+	noteLlamaCppServerRawBody(cfg.URL, body)
 	return result, body, nil
 }
 
@@ -3309,9 +3310,10 @@ type sseChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *Usage          `json:"usage,omitempty"`
-	Error json.RawMessage `json:"error,omitempty"`
-	Code  json.RawMessage `json:"code,omitempty"`
+	Usage             *Usage          `json:"usage,omitempty"`
+	Error             json.RawMessage `json:"error,omitempty"`
+	Code              json.RawMessage `json:"code,omitempty"`
+	SystemFingerprint string          `json:"system_fingerprint,omitempty"`
 	// Type is the frame-level error type. A gateway that refuses a
 	// generated tool call may carry the tool-output marker there instead of
 	// in the code. jsonString tolerates a non-string type: a failed

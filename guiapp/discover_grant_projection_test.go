@@ -166,3 +166,35 @@ func TestContentRetrievalOrderPromptReflectsWebSearchStep(t *testing.T) {
 		t.Fatalf("save prompt still instructs unguarded direct fetch: %s", crSave)
 	}
 }
+
+func TestDiscoveryGrantProjectionStaysMonotonicAndStrictBlocksRewrite(t *testing.T) {
+	var raw strings.Builder
+	appendDiscoveryManagedSurfaceRulesForToolList(&raw, false)
+	appendManagedSemanticSurfaceRulesForToolList(&raw, false)
+	rewritten := rewriteManagedRulesForStrictToolList(raw.String())
+	if strings.Contains(rewritten, "直接调用那个名字来请愿") || !strings.Contains(rewritten, "当前模型服务严格按本次函数列表解析工具调用") {
+		t.Fatalf("rewrite did not install strict surface rules: %s", rewritten)
+	}
+	if again := rewriteManagedRulesForStrictToolList(rewritten); again != rewritten {
+		t.Fatal("strict rewrite is not idempotent")
+	}
+
+	h := leftoverSSHCatalogHandler(t)
+	owner := "desktop-user"
+	loop := &LoopContext{}
+	loop.rememberDiscoveredConditionalTool("ssh")
+	h.setSessionLoopCtx(owner, loop)
+	cb := &sharedAgentLoopCallbacks{handler: h, loopCtx: loop, userID: owner}
+	cb.projectDiscoveredConditionalGrants()
+	if !cb.legacyPetitionTools["ssh"] {
+		t.Fatal("ssh loop grant was not projected initially")
+	}
+	// Once projected onto legacyPetitionTools, the grant stays monotonic for the
+	// loop (matching legacyPetitionTools admission), so surface and execution
+	// admission never disagree mid-turn.
+	cb.phase = agentLoopPhase{ForceSkillPreference: true, SkillMode: skillPreferenceRemoteRequired}
+	cb.projectDiscoveredConditionalGrants()
+	if !cb.legacyPetitionTools["ssh"] || !cb.IsToolAllowed("ssh") {
+		t.Fatal("projected grant flipped between overlay and admission")
+	}
+}

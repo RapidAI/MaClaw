@@ -1242,6 +1242,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	var finishReason string
 	var usage *Usage
 	var responseID string
+	var systemFingerprint string
 	var thoughtSignature string
 	var contentTokenFilter *modelProtocolTokenStreamFilter
 	var visibleOut TokenCallback
@@ -1338,6 +1339,9 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 			if upstreamErr := upstreamModelErrorFromPayload(payload); upstreamErr != nil {
 				return nil, upstreamErr
 			}
+		}
+		if systemFingerprint == "" && chunk.SystemFingerprint != "" {
+			systemFingerprint = chunk.SystemFingerprint
 		}
 		if id := strings.TrimSpace(chunk.ID); id != "" {
 			if responseID == "" {
@@ -1558,9 +1562,10 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	finishReason, truncatedTools, truncatedToolArgs := filterStreamTruncatedToolCalls(&msg, finishReason)
 
 	response := &Response{
-		ResponseID: responseID,
-		Choices:    []Choice{{Message: msg, FinishReason: finishReason, TruncatedToolNames: truncatedTools, TruncatedToolArgs: truncatedToolArgs}},
-		Usage:      usage,
+		ResponseID:        responseID,
+		Choices:           []Choice{{Message: msg, FinishReason: finishReason, TruncatedToolNames: truncatedTools, TruncatedToolArgs: truncatedToolArgs}},
+		Usage:             usage,
+		SystemFingerprint: systemFingerprint,
 	}
 	if strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.ReasoningContent) == "" && len(msg.ToolCalls) == 0 && !legacyFunctionCallSeen {
 		log.Printf("[LLM-stream] upstream empty completion finish=%q payload=%s", finishReason, truncateUpstreamError(string(lastPayloadBuf)))
