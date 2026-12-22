@@ -198,3 +198,97 @@ func TestDiscoveryGrantProjectionStaysMonotonicAndStrictBlocksRewrite(t *testing
 		t.Fatal("projected grant flipped between overlay and admission")
 	}
 }
+
+// Legacy run_skill is registered with an empty description/schema for handler
+// compatibility only; DynamicToolBuilder.BuildAll deliberately skips it. Offering
+// or synthesizing a closed empty-properties schema for it makes llama.cpp reject
+// any call carrying arguments (muse-spark arg_rules empty). The real skill-run
+// surface is manage_skill(action="run").
+func TestDiscoverToolSkipsSchemaLessRunSkillAlias(t *testing.T) {
+	registry := NewToolRegistry()
+	for _, tool := range []RegisteredTool{
+		{Name: "run_skill", Description: "", Category: ToolCategoryBuiltin, Status: RegToolAvailable},
+		{
+			Name:        "manage_skill",
+			Description: "manage installed skills",
+			Category:    ToolCategoryBuiltin,
+			Status:      RegToolAvailable,
+			InputSchema: map[string]interface{}{"action": map[string]interface{}{"type": "string"}},
+			Required:    []string{"action"},
+		},
+		{Name: "discover_tool", Description: "discover tools", Category: ToolCategoryBuiltin, Status: RegToolAvailable},
+	} {
+		if err := registry.Register(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defs := []map[string]interface{}{
+		toolDef("discover_tool", "discover tools", nil, nil),
+	}
+	gen := NewToolDefinitionGenerator(nil, defs)
+	h := &IMMessageHandler{registry: registry, toolDefGen: gen, toolRouter: NewToolRouter(gen)}
+	owner := "desktop-user"
+	loop := &LoopContext{}
+	h.setSessionLoopCtx(owner, loop)
+
+	out := h.toolDiscoverToolForOwner(owner, map[string]interface{}{"need": "run_skill run skill manage_skill"})
+	for _, name := range loop.discoveredConditionalToolNames() {
+		if name == "run_skill" {
+			t.Fatalf("schema-less run_skill alias was granted a loop grant: %v", name)
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "**run_skill**") {
+			t.Fatalf("schema-less run_skill alias still listed in discovery output: %q", line)
+		}
+	}
+	if def := h.discoveryGrantDefinitionByName("run_skill"); def != nil {
+		t.Fatalf("discoveryGrantDefinitionByName synthesized a stub for run_skill: %v", def)
+	}
+
+	if def := h.discoveryGrantDefinitionByName("manage_skill"); def == nil {
+		t.Fatal("manage_skill definition missing from discoveryGrantDefinitionByName")
+	}
+	loop.rememberDiscoveredConditionalTool("manage_skill")
+	cb := &sharedAgentLoopCallbacks{handler: h, loopCtx: loop, userID: owner, phase: agentLoopPhase{}}
+	cb.projectDiscoveredConditionalGrants()
+	rendered := cb.appendLegacyPetitionedDatabaseTools(nil)
+	var msDef map[string]interface{}
+	for _, def := range rendered {
+		if extractToolName(def) == "manage_skill" {
+			msDef = def
+		}
+	}
+	if msDef == nil {
+		t.Fatalf("projected manage_skill not rendered by appendLegacyPetitionedDatabaseTools: %v", rendered)
+	}
+	fn, _ := msDef["function"].(map[string]interface{})
+	params, _ := fn["parameters"].(map[string]interface{})
+	props, _ := params["properties"].(map[string]interface{})
+	for _, key := range []string{"action", "name", "args"} {
+		if props[key] == nil {
+			t.Fatalf("narrowed manage_skill schema missing property %q: %v", key, params)
+		}
+	}
+}
+
+func TestSemanticDirectoryExposureMarksDiscoveryOverlayGranted(t *testing.T) {
+	surface := &semanticCallSurface{
+		replan:   &semanticReplanInput{Classification: intent.ModelDiscoveryClassification()},
+		rendered: map[string]bool{},
+	}
+	overlayDef := toolDef("manage_skill", "run skill", map[string]interface{}{
+		"action": map[string]interface{}{"type": "string"},
+	}, []string{"action"})
+	cb := &sharedAgentLoopCallbacks{
+		loopCtx:                &LoopContext{},
+		semanticSurface:        surface,
+		tools:                  []map[string]interface{}{overlayDef, toolDef("tools_search", "search tools", nil, nil)},
+		discoveryOverlayDefs:   map[string]map[string]interface{}{"manage_skill": overlayDef},
+		discoveryCatalogLoaded: true,
+	}
+	exposure := cb.semanticDirectoryExposure()
+	if !exposure.Granted["manage_skill"] {
+		t.Fatalf("projected discoveryOverlayDefs entry rendered on tools was not marked granted: %+v", exposure.Granted)
+	}
+}

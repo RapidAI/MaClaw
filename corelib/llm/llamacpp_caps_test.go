@@ -15,10 +15,12 @@ import (
 
 func resetLlamaCppCapsStateForTest(t *testing.T) {
 	t.Helper()
+	llamaCppPropsWG.Wait()
 	llamaCppKnownServers = sync.Map{}
 	llamaCppPropsCache = sync.Map{}
 	llamaCppPropsInflight = sync.Map{}
 	t.Cleanup(func() {
+		llamaCppPropsWG.Wait()
 		llamaCppKnownServers = sync.Map{}
 		llamaCppPropsCache = sync.Map{}
 		llamaCppPropsInflight = sync.Map{}

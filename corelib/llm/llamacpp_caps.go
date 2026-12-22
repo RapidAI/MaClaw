@@ -40,6 +40,7 @@ var (
 	llamaCppKnownServers  sync.Map // canonical base URL -> struct{}
 	llamaCppPropsCache    sync.Map // props URL -> llamaCppPropsCacheEntry
 	llamaCppPropsInflight sync.Map // props URL -> struct{} while a refresh runs
+	llamaCppPropsWG       sync.WaitGroup
 
 	llamaCppPropsProbeFn = probeLlamaCppPropsHTTP
 	llamaCppPropsNowFn   = time.Now
@@ -136,7 +137,9 @@ func llamaCppTemplatePropsForURL(propsURL string) llamaCppPropsCaps {
 		}
 	}
 	if _, loaded := llamaCppPropsInflight.LoadOrStore(propsURL, struct{}{}); !loaded {
+		llamaCppPropsWG.Add(1)
 		go func() {
+			defer llamaCppPropsWG.Done()
 			defer llamaCppPropsInflight.Delete(propsURL)
 			caps, err := llamaCppPropsProbeFn(propsURL)
 			ttl := llamaCppPropsOKTTL
