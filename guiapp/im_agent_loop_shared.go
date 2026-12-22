@@ -1975,7 +1975,7 @@ func (c *sharedAgentLoopCallbacks) recordSemanticLookupEvidence(selection tool.P
 		return
 	}
 	result = strings.TrimSpace(result)
-	if result == "" || selection.FitProof.MatchedCapability != "information.search.web" {
+	if result == "" || !tool.IsWebLookupCapability(selection.FitProof.MatchedCapability) {
 		return
 	}
 	if hostLookupEvidenceUntrusted(result) {
@@ -1984,7 +1984,7 @@ func (c *sharedAgentLoopCallbacks) recordSemanticLookupEvidence(selection tool.P
 	c.semanticLookupEvidence = result
 }
 
-// recordCompletedSemanticLookupEvidence stores a finished web-search body.
+// recordCompletedSemanticLookupEvidence stores a finished web lookup body.
 // Builtin, MCP, and Skill selections all complete through
 // executeBoundSemanticSelectionCanonicalWithContext, but only a terminal
 // success is evidence. A failure, an unknown transport, or a receipt that
@@ -2364,8 +2364,9 @@ type sharedAgentLoopCallbacks struct {
 	// skipHostAutoFileDelivery is set for ask_user / record_audio pauses so a
 	// published PDF is not sent while the turn is still waiting on the user.
 	skipHostAutoFileDelivery bool
-	// semanticLookupEvidence is the last successful web-search body in this
-	// turn. Host-owned generate_pdf uses it when the model stops after search.
+	// semanticLookupEvidence is the last successful web lookup body (search or
+	// fetch) in this turn. Host-owned generate_pdf and live-data render use it
+	// when the model stops after a lookup.
 	semanticLookupEvidence string
 	// turnPublishedPDF is set only when document.generate.file publishes a
 	// PDF artifact this turn, whether the model called it or the host flush
@@ -3673,8 +3674,12 @@ type predecessorNames struct {
 // generate_pdf is the second kind: delivery must not be told that send_file
 // itself appears on the next request.
 func (c *sharedAgentLoopCallbacks) predecessorNamesFor(capability tool.CapabilityID) predecessorNames {
+	return c.predecessorNamesForTarget(semanticPetitionTarget{Capability: capability}, "")
+}
+
+func (c *sharedAgentLoopCallbacks) predecessorNamesForTarget(target semanticPetitionTarget, selfName string) predecessorNames {
 	var out predecessorNames
-	if c == nil || c.semanticSurface == nil || capability == "" {
+	if c == nil || c.semanticSurface == nil || target.Capability == "" {
 		return out
 	}
 	surface := c.semanticSurface
@@ -3690,7 +3695,10 @@ func (c *sharedAgentLoopCallbacks) predecessorNamesFor(capability tool.Capabilit
 	}
 	seenNow := map[string]struct{}{}
 	seenNext := map[string]struct{}{}
-	self := stablePetitionName(capability)
+	self := strings.TrimSpace(selfName)
+	if self == "" {
+		self = stablePetitionName(target.Capability)
+	}
 	noteNext := func(name string) {
 		if name == "" || name == self {
 			return
@@ -3734,7 +3742,7 @@ func (c *sharedAgentLoopCallbacks) predecessorNamesFor(capability tool.Capabilit
 		}
 	}
 	for _, selection := range surface.plan.Selections {
-		if selection.FitProof.MatchedCapability != capability || surface.completed[selection.ID] {
+		if !semanticSelectionMatchesPetitionTarget(selection, target) || surface.completed[selection.ID] {
 			continue
 		}
 		walk(selection, 0)
@@ -3816,13 +3824,17 @@ const (
 )
 
 func (c *sharedAgentLoopCallbacks) plannedSuccessorDenial(name string, capability tool.CapabilityID) string {
-	switch c.plannedSuccessorWait(capability) {
+	return c.plannedSuccessorDenialForTarget(name, semanticPetitionTargetFor(name, capability))
+}
+
+func (c *sharedAgentLoopCallbacks) plannedSuccessorDenialForTarget(name string, target semanticPetitionTarget) string {
+	switch c.plannedSuccessorWaitForTarget(target) {
 	case successorWaitHeld:
 		return plannedToolHeldForNextRequestMessage(name)
 	case successorWaitImmediate:
-		return plannedToolNotYetListedMessage(name, c.predecessorNamesFor(capability).callNow)
+		return plannedToolNotYetListedMessage(name, c.predecessorNamesForTarget(target, name).callNow)
 	case successorWaitLater:
-		names := c.predecessorNamesFor(capability)
+		names := c.predecessorNamesForTarget(target, name)
 		return plannedToolListedAfterEarlierStepsMessage(name, names.callNow, names.nextRequest)
 	default:
 		return ""
@@ -3833,7 +3845,11 @@ func (c *sharedAgentLoopCallbacks) plannedSuccessorDenial(name string, capabilit
 // from one still behind another unfinished selection. Confirmation and any
 // other non-selection requirement keep the generic absence denial.
 func (c *sharedAgentLoopCallbacks) plannedSuccessorWait(capability tool.CapabilityID) successorWait {
-	if c == nil || c.semanticSurface == nil || capability == "" {
+	return c.plannedSuccessorWaitForTarget(semanticPetitionTarget{Capability: capability})
+}
+
+func (c *sharedAgentLoopCallbacks) plannedSuccessorWaitForTarget(target semanticPetitionTarget) successorWait {
+	if c == nil || c.semanticSurface == nil || target.Capability == "" {
 		return successorWaitNone
 	}
 	surface := c.semanticSurface
@@ -3849,7 +3865,7 @@ func (c *sharedAgentLoopCallbacks) plannedSuccessorWait(capability tool.Capabili
 	}
 	wait := successorWaitNone
 	for _, selection := range surface.plan.Selections {
-		if selection.FitProof.MatchedCapability != capability || surface.completed[selection.ID] {
+		if !semanticSelectionMatchesPetitionTarget(selection, target) || surface.completed[selection.ID] {
 			continue
 		}
 		next := successorWaitNone
@@ -4717,18 +4733,19 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 	if !ok {
 		return false, ""
 	}
+	target := semanticPetitionTargetFor(name, capability)
 	// A name already in the plan is not an expansion — including baseline
 	// workspace tools (bash, read_file, write_file) that stay listed for the
 	// whole turn. Re-planning it fails the strict-superset validator and used
 	// to burn the turn's one effectful rescue when memory or another lookup
 	// had already spent that budget. If the selection is ready, issue it;
 	// if not, deny without spending the expansion budget.
-	if semanticPlanHasCapability(surface.plan, capability) {
+	if semanticPlanHasPetitionTarget(surface.plan, target) {
 		// Already signed, including a weather card's render step. That step is
 		// not light-safe on purpose: the light profile keeps the model on the
 		// lookup while the host issues the card. Leaving light here would turn
 		// a premature send_file into a full agent.
-		granted, message := c.exposeAlreadyPlannedPetition(name, capability)
+		granted, message := c.exposeAlreadyPlannedPetition(name, target)
 		// A live grant under another name is this planned read. Overlaying
 		// database_query runs the SQL outside that selection, so the required
 		// business.data.read stays pending after the workbook is delivered.
@@ -4787,6 +4804,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 	}
 	requestCtx, cancel := semanticRoutingContext(c.loopCtx)
 	defer cancel()
+	if discoveryBudget {
+		requestCtx = withSemanticPetitionTarget(requestCtx, target)
+	}
 	// Search can already be complete while its batch is still open. The
 	// child publish would otherwise issue generate_pdf into this same
 	// assistant message. Skip it here; the batch commit refreshes it.
@@ -4837,7 +4857,7 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 	// Expansion can add the capability while a required predecessor still
 	// withholds its grant. Saying the tool is already on the surface makes
 	// the model re-call a name the next request does not list.
-	if exposed, message := c.exposedPetitionGrant(name, capability); exposed {
+	if exposed, message := c.exposedPetitionGrant(name, target); exposed {
 		if capability == tool.CapabilityShellExecuteRemoteHost {
 			// §B4 observability: the trajectory records this model-visible message;
 			// the [ssh-rescue:...] token makes the rescuing layer machine-readable.
@@ -4854,13 +4874,13 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 }
 
 // exposedPetitionGrant reports whether this request's surface actually carries
-// the petitioned name. A live alias for the same capability counts: the model
-// must re-call the name that will be listed, not a spelling that stayed off.
-func (c *sharedAgentLoopCallbacks) exposedPetitionGrant(name string, capability tool.CapabilityID) (bool, string) {
+// the petitioned name. A live grant on the petitioned target selection counts:
+// the model must re-call the name that will be listed, not a spelling that stayed off.
+func (c *sharedAgentLoopCallbacks) exposedPetitionGrant(name string, target semanticPetitionTarget) (bool, string) {
 	if c.semanticGrantNamed(name) {
 		return true, semanticPetitionGrantedMessage(name)
 	}
-	if resolved := semanticLiveGrantNameForCapability(c.semanticSurface, capability); resolved != "" {
+	if resolved := semanticLiveGrantNameForPetitionTarget(c.semanticSurface, target); resolved != "" {
 		return true, semanticPetitionGrantedMessage(resolved)
 	}
 	return false, ""
@@ -5895,8 +5915,8 @@ func (h *IMMessageHandler) continuationHostDefinitionByName(name string) map[str
 // exposeAlreadyPlannedPetition issues a selection that is already in the plan
 // but not on the current surface. A held search batch still skips host-owned
 // generate so flash models cannot run it in the same assistant message.
-func (c *sharedAgentLoopCallbacks) exposeAlreadyPlannedPetition(name string, capability tool.CapabilityID) (bool, string) {
-	if c == nil || c.semanticSurface == nil || capability == "" {
+func (c *sharedAgentLoopCallbacks) exposeAlreadyPlannedPetition(name string, target semanticPetitionTarget) (bool, string) {
+	if c == nil || c.semanticSurface == nil || target.Capability == "" {
 		return false, ""
 	}
 	var err error
@@ -5915,7 +5935,7 @@ func (c *sharedAgentLoopCallbacks) exposeAlreadyPlannedPetition(name string, cap
 	if _, ok := c.semanticSurface.grants[name]; ok {
 		return true, semanticPetitionGrantedMessage(name)
 	}
-	if resolved := semanticLiveGrantNameForCapability(c.semanticSurface, capability); resolved != "" {
+	if resolved := semanticLiveGrantNameForPetitionTarget(c.semanticSurface, target); resolved != "" {
 		return true, semanticPetitionGrantedMessage(resolved)
 	}
 	return false, ""

@@ -272,10 +272,12 @@ func closeOpenOnTrust(state *WorkingState, toolName, focusLabel, settledID strin
 		}
 		openTool := strings.TrimSpace(open.Tool)
 		if !strings.EqualFold(openTool, toolName) {
-			if family == "" || workingStateToolFamily(openTool) != family {
-				continue
-			}
-			if family == "file-write" && !sameWorkingStateFocusLabel(open.Label, focusLabel) {
+			openFamily := workingStateToolFamily(openTool)
+			if family != "" && openFamily == family {
+				if family == "file-write" && !sameWorkingStateFocusLabel(open.Label, focusLabel) {
+					continue
+				}
+			} else if !openClosesByOtherRecoveryTool(*open, family, openFamily) {
 				continue
 			}
 		}
@@ -307,6 +309,24 @@ func sameWorkingStateFocusLabel(openLabel, focusLabel string) bool {
 		return true
 	}
 	return strings.HasSuffix(a, "/"+b) || strings.HasSuffix(b, "/"+a)
+}
+
+// openClosesByOtherRecoveryTool reports whether a recovery open (diagnose /
+// reroute / empiric) is settled by a successful tool outside its own name and
+// family. openForAction tells the model these opens settle by changing scope,
+// params, or tool; without this rule a dynamic skill failure (skill_weather)
+// stays open after a script or skill of another name already answered the goal,
+// and the one-shot done-check pushes the model into unsolicited work. User-reply
+// opens and file/read-family opens keep their narrower closure domain.
+func openClosesByOtherRecoveryTool(open OpenItem, trustFamily, openFamily string) bool {
+	settleBy := strings.TrimSpace(open.SettleBy)
+	if settleBy == "" || settleBy == openSettleByUserReply {
+		return false
+	}
+	if trustFamily != "" || openFamily != "" {
+		return false
+	}
+	return true
 }
 
 // workingStateToolFamily groups tool names whose success settles the same kind
@@ -406,7 +426,11 @@ func ApplyControlAction(state *WorkingState, action ControlAction, sig RoundSign
 			}
 		}
 		closeOpenOnTrust(state, sig.ToolName, sig.FocusLabel, settledID)
-		state.Next = nextContinue(state, sig.ToolName, sig.FocusLabel)
+		if UnclosedOpenCount(state) > 0 {
+			state.Next = nextOpenSettleHint(state)
+		} else {
+			state.Next = nextContinue(state, sig.ToolName, sig.FocusLabel)
+		}
 		return nil
 	}
 	if action == ActionSeekUser && sig.OpenCount >= 2 {
@@ -518,6 +542,11 @@ func AppendNextHint(prefix string, state *WorkingState) string {
 		return prefix
 	}
 	next := strings.TrimSpace(state.Next)
+	if UnclosedOpenCount(state) > 0 {
+		if openNext := nextOpenSettleHint(state); openNext != "" {
+			next = openNext
+		}
+	}
 	if next == "" {
 		return prefix
 	}
@@ -525,6 +554,33 @@ func AppendNextHint(prefix string, state *WorkingState) string {
 		return "下一步：" + next
 	}
 	return strings.TrimRight(prefix, "\n") + "\n下一步：" + next
+}
+
+func nextOpenSettleHint(state *WorkingState) string {
+	if state == nil {
+		return ""
+	}
+	for _, open := range state.Open {
+		if strings.TrimSpace(open.ClosedBy) != "" {
+			continue
+		}
+		switch strings.TrimSpace(open.SettleBy) {
+		case openSettleByUserReply:
+			return nextSeekUser()
+		case "将改范围":
+			return nextForAction(ActionRetryDiagnose, RoundSignal{ToolName: open.Tool}, state.Goal)
+		case "换参或换工具":
+			return nextForAction(ActionReroute, RoundSignal{ToolName: open.Tool}, state.Goal)
+		case "有限候选并核验":
+			return nextForAction(ActionEmpiric, RoundSignal{ToolName: open.Tool}, state.Goal)
+		default:
+			if strings.TrimSpace(state.Goal) != "" {
+				return "继续完成 " + state.Goal
+			}
+			return "继续当前任务"
+		}
+	}
+	return ""
 }
 
 func pointNextAtLabel(state *WorkingState, label string) {

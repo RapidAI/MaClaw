@@ -1174,10 +1174,11 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 			listed = append(listed, name)
 		case strings.Contains(status, "已列入本轮计划"):
 			seen[name] = true
+			target := semanticPetitionTargetFor(name, entry.capability)
 			planned = append(planned, semanticToolsSearchPlanned{
 				entry: entry,
-				names: cb.predecessorNamesFor(entry.capability),
-				wait:  cb.plannedSuccessorWait(entry.capability),
+				names: cb.predecessorNamesForTarget(target, name),
+				wait:  cb.plannedSuccessorWaitForTarget(target),
 			})
 		}
 	}

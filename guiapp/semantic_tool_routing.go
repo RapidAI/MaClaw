@@ -6009,6 +6009,141 @@ func semanticPetitionLabelForCapability(capability tool.CapabilityID) (intent.In
 	return agentservice.PetitionLabelForCapability(capability, imSemanticIntentRuleSet)
 }
 
+type semanticPetitionTarget struct {
+	Name       string
+	Capability tool.CapabilityID
+	Label      intent.IntentLabel
+}
+
+func semanticPetitionTargetFor(name string, capability tool.CapabilityID) semanticPetitionTarget {
+	name = strings.TrimSpace(name)
+	label, _ := semanticPetitionLabelForCapability(capability)
+	return semanticPetitionTarget{Name: name, Capability: capability, Label: label}
+}
+
+type semanticPetitionTargetContextKey struct{}
+
+func withSemanticPetitionTarget(ctx context.Context, target semanticPetitionTarget) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(string(target.Capability)) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, semanticPetitionTargetContextKey{}, target)
+}
+
+func semanticPetitionTargetFromContext(ctx context.Context) (semanticPetitionTarget, bool) {
+	if ctx == nil {
+		return semanticPetitionTarget{}, false
+	}
+	target, ok := ctx.Value(semanticPetitionTargetContextKey{}).(semanticPetitionTarget)
+	if !ok || strings.TrimSpace(string(target.Capability)) == "" {
+		return semanticPetitionTarget{}, false
+	}
+	return target, true
+}
+
+func semanticPetitionTargetTemplates(target semanticPetitionTarget) []agentservice.IntentCapabilityNeedTemplate {
+	templates := imSemanticIntentRuleSet[target.Label]
+	matched := make([]agentservice.IntentCapabilityNeedTemplate, 0, len(templates))
+	for _, tmpl := range templates {
+		if tmpl.Capability == target.Capability {
+			matched = append(matched, tmpl)
+		}
+	}
+	return matched
+}
+
+func semanticSelectionPlansToolName(selection tool.PlannedSelection, name string) bool {
+	name = strings.TrimSpace(name)
+	adapter := strings.TrimSpace(selection.AdapterName)
+	if name == "" || adapter == "" {
+		return false
+	}
+	return adapter == name || semanticStableRenderedName(adapter) == name
+}
+
+func semanticSelectionMatchesPetitionTarget(selection tool.PlannedSelection, target semanticPetitionTarget) bool {
+	if target.Capability == "" || selection.FitProof.MatchedCapability != target.Capability {
+		return false
+	}
+	if strings.TrimSpace(target.Name) != "" && strings.TrimSpace(selection.AdapterName) != "" {
+		return semanticSelectionPlansToolName(selection, target.Name)
+	}
+	if len(selection.FitProof.QualifierBindings) == 0 {
+		return true
+	}
+	templates := semanticPetitionTargetTemplates(target)
+	if len(templates) == 0 {
+		return true
+	}
+	for _, tmpl := range templates {
+		if tool.QualifiersEqual(selection.FitProof.QualifierBindings, tmpl.Qualifiers) {
+			return true
+		}
+	}
+	return false
+}
+
+func semanticPlanHasPetitionTarget(plan tool.ToolPlan, target semanticPetitionTarget) bool {
+	for _, selection := range plan.Selections {
+		if semanticSelectionMatchesPetitionTarget(selection, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func semanticLiveGrantNameForPetitionTarget(surface *semanticCallSurface, target semanticPetitionTarget) string {
+	if surface == nil {
+		return ""
+	}
+	for _, selection := range surface.plan.Selections {
+		if !semanticSelectionMatchesPetitionTarget(selection, target) {
+			continue
+		}
+		for name, grant := range surface.grants {
+			if grant.SelectionID == selection.ID {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// relaxUnpetitionedDiscoveryPetitionSiblings clears the task-level Required bit
+// on non-target legs added by a discovery petition's label template. A discovery
+// petition loads a tool the model named; the label template may also carry
+// sibling means and delivery legs. Those legs stay in the plan (producer→deliver
+// release and template companions keep their flow), and Requires edges still
+// order real prerequisites, but an unrequested sibling is Optional rather than a
+// required_effect_unsettled obligation. Parent selections and the petitioned
+// target keep their own obligation bit.
+func relaxUnpetitionedDiscoveryPetitionSiblings(plan *tool.ToolPlan, parent tool.ToolPlan, target semanticPetitionTarget) {
+	if plan == nil {
+		return
+	}
+	parentIDs := make(map[string]bool, len(parent.Selections))
+	parentNeedIDs := make(map[string]bool, len(parent.Selections))
+	for _, sel := range parent.Selections {
+		if sel.ID != "" {
+			parentIDs[sel.ID] = true
+		}
+		if sel.NeedID != "" {
+			parentNeedIDs[sel.NeedID] = true
+		}
+	}
+	for i := range plan.Selections {
+		sel := &plan.Selections[i]
+		isParent := (sel.ID != "" && parentIDs[sel.ID]) || (sel.NeedID != "" && parentNeedIDs[sel.NeedID])
+		if isParent || semanticSelectionMatchesPetitionTarget(*sel, target) {
+			continue
+		}
+		sel.Optional = true
+	}
+}
+
 func semanticPetitionPreferredLabel(candidates []intent.IntentLabel) (intent.IntentLabel, bool) {
 	return agentservice.PetitionPreferredLabel(candidates)
 }
@@ -6155,6 +6290,14 @@ func (h *IMMessageHandler) petitionExpandSemanticCallSurface(requestCtx context.
 	// any authority the parent already signed. Copy those parent nodes back
 	// whole before the superset check, which otherwise rejects the whole expansion.
 	prepared.plan = agentservice.PreservePetitionParentAuthority(surface.plan, prepared.plan, imSemanticIntentRuleSet[label])
+	if target, ok := semanticPetitionTargetFromContext(requestCtx); ok && semanticSurfaceIsModelDiscovery(surface) && !correctsRoute {
+		relaxUnpetitionedDiscoveryPetitionSiblings(&prepared.plan, surface.plan, target)
+		scopePlan, scopeResult := validateSemanticToolScope(prepared.plan, prepared.definitions, prepared.rootTaskID, surface.scope.SessionID, prepared.turnID)
+		if !scopeResult.Valid {
+			return nil, nil, semanticScopeSurfaceError(scopePlan, scopeResult)
+		}
+		prepared.scopePlan = scopePlan
+	}
 	if correctsRoute {
 		prepared.plan = correction.apply(prepared.plan)
 		if err := validateSemanticPetitionRouteCorrection(surface.plan, prepared.plan, label, correction); err != nil {

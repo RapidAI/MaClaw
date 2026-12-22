@@ -829,17 +829,18 @@ func semanticPlannedWaitNote(c *sharedAgentLoopCallbacks, name string, capabilit
 	if c == nil || capability == "" {
 		return ""
 	}
-	switch c.plannedSuccessorWait(capability) {
+	target := semanticPetitionTargetFor(name, capability)
+	switch c.plannedSuccessorWaitForTarget(target) {
 	case successorWaitHeld:
 		return "已列入本轮计划。本响应的其它工具调用结束后，下一请求会出现。不要直接调用，也不要请愿。"
 	case successorWaitImmediate:
-		now := c.predecessorNamesFor(capability).callNow
+		now := c.predecessorNamesForTarget(target, name).callNow
 		if len(now) == 0 {
 			return ""
 		}
 		return "已列入本轮计划，先调用 " + strings.Join(now, "、") + "。成功后下一请求会出现。不要直接调用，也不要请愿。"
 	case successorWaitLater:
-		names := c.predecessorNamesFor(capability)
+		names := c.predecessorNamesForTarget(target, name)
 		switch {
 		case len(names.callNow) > 0 && len(names.nextRequest) > 0:
 			return "已列入本轮计划，先调用 " + strings.Join(names.callNow, "、") + "。之后会出现 " + strings.Join(names.nextRequest, "、") + "。不要直接调用，也不要请愿。"
