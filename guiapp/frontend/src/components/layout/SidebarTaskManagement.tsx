@@ -10,6 +10,7 @@ import { relativeTimeLabel } from './taskRelativeTime';
 import { getBubaoUnreadCount, subscribeBubaoUnread } from './bubaoUnread';
 import { dismissBubaoCover } from './bubaoCover';
 import { openSettingsTab } from '../../utils/settingsNavigation';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { restoreCloudWorkspaceTasksShared, invalidateCloudWorkspaceTaskRestore } from '../../utils/cloudWorkspaceTaskRestore';
 import { ProjectSearchIcon } from '../ai/ProjectSearchIcon';
 import { listedTaskTitle } from '../ai/describeTaskTitle';
@@ -112,6 +113,8 @@ export type TaskContextMenu = {
     lastActivity?: string;
     /** The row's status-mark label (e.g. 进行中), captured when the menu opened. */
     statusLabel?: string;
+    /** Semantic status kind from the task row, so custom workflow labels keep accurate tone. */
+    statusKind?: string;
 } | null;
 
 type WorkdirFolderContextMenu = {
@@ -1854,6 +1857,14 @@ function buildTaskContextMenuItems(opts: {
 // Must sit above existing fixed dropdowns/overlays that use z-index 99999.
 const TASK_CREATE_DIALOG_Z_INDEX = 100000;
 
+// .sidebar is a flex item with z-index:100, so it forms its own stacking
+// context; portaling context menus into #App lets them paint above the
+// workbench cover (z-index 9999, 12001 when maximized) while keeping #App
+// theme/skin tokens intact.
+const getContextMenuPortalTarget = (): HTMLElement | null => (
+    typeof document === 'undefined' ? null : (document.getElementById('App') || document.body)
+);
+
 const getPortalThemeMode = (themeMode?: 'light' | 'dark') => (
     themeMode || document.getElementById('App')?.getAttribute('data-ai-theme') || undefined
 );
@@ -1865,6 +1876,82 @@ const getPortalDarkScheme = () => (
 const getPortalLightScheme = () => (
     document.getElementById('App')?.getAttribute('data-ai-light-scheme') || undefined
 );
+
+const SidebarContextMenuPortal = ({ testId, x, y, items, onClose, themeMode }: {
+    testId: string;
+    x: number;
+    y: number;
+    items: TaskContextMenuItem[];
+    onClose: () => void;
+    themeMode?: 'light' | 'dark';
+}) => {
+    if (items.length === 0) return null;
+    const portalTarget = getContextMenuPortalTarget();
+    const needsBodyThemeAttrs = typeof document !== 'undefined' && portalTarget === document.body;
+    const content = <>
+        <div
+            className="stsm-menu-scrim"
+            onClick={onClose}
+            onContextMenu={event => { event.preventDefault(); onClose(); }}
+        />
+        <div
+            data-testid={testId}
+            data-stsm-context-menu="true"
+            data-ai-theme={needsBodyThemeAttrs ? getPortalThemeMode(themeMode) : undefined}
+            data-ai-dark-scheme={needsBodyThemeAttrs ? getPortalDarkScheme() : undefined}
+            data-ai-light-scheme={needsBodyThemeAttrs ? getPortalLightScheme() : undefined}
+            role="menu"
+            onContextMenu={event => event.preventDefault()}
+            style={{ position: 'fixed', ...contextMenuPosition(x, y, items.length), zIndex: Z.panelTop, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', background: 'var(--theme-page-bg)', border: '1px solid var(--theme-border)', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.18)', padding: '4px 0', minWidth: '168px', userSelect: 'none' }}
+        >
+            {items.map(item => (
+                <div
+                    key={item.testId || item.label}
+                    data-testid={item.testId}
+                    data-disabled={item.disabled ? 'true' : undefined}
+                    role="menuitem"
+                    aria-disabled={item.disabled || undefined}
+                    title={item.title}
+                    onMouseDown={event => {
+                        // Rename mounts an inline field after this menu unmounts.
+                        // A focus move on mousedown blurs that field in the same
+                        // turn, and an unchanged name looks like a dead click.
+                        event.preventDefault();
+                    }}
+                    onClick={() => {
+                        if (item.disabled) return;
+                        void item.action();
+                    }}
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '7px 12px',
+                        cursor: item.disabled ? 'not-allowed' : 'pointer',
+                        fontSize: '0.78rem',
+                        color: item.disabled
+                            ? 'var(--theme-text-muted)'
+                            : item.danger
+                                ? 'var(--theme-danger, #dc1f25)'
+                                : 'var(--theme-text-primary)',
+                        opacity: item.disabled ? 0.55 : 1,
+                    }}
+                    onMouseEnter={e => {
+                        if (item.disabled) return;
+                        e.currentTarget.style.background = item.danger
+                            ? 'color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent)'
+                            : 'color-mix(in srgb, var(--theme-text-primary) 8%, transparent)';
+                    }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                >
+                    <span className="stsm-menu-icon" data-danger={item.danger ? 'true' : undefined} aria-hidden="true"><TaskContextMenuIcon name={item.icon} /></span>
+                    <span>{item.label}</span>
+                </div>
+            ))}
+        </div>
+    </>;
+    return portalTarget ? createPortal(content, portalTarget) : content;
+};
 
 const normalizeTaskCommandInput = (value?: string | null) => {
     // Preserve newlines (multi-line task commands), only collapse horizontal whitespace per line
@@ -2740,16 +2827,11 @@ export const SidebarTaskManagement = memo(({
         // The first fetch can race Hub login or hit a restart; one rejection
         // used to hide the 云端 place for the whole session. Poll like the
         // remote-control bar so a transient miss self-heals.
-        const timer = window.setInterval(() => {
-            if (!document.hidden) load();
-        }, 30000);
-        const onVisible = () => { if (!document.hidden) load(); };
-        document.addEventListener('visibilitychange', onVisible);
+        const stopPolling = startVisibleInterval(load, 30000);
         return () => {
             cancelled = true;
             releaseOwner();
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', onVisible);
+            stopPolling();
         };
     }, [cloudListEpoch]);
     useEffect(() => onCloudAgentListRefresh(() => {
@@ -5032,63 +5114,34 @@ export const SidebarTaskManagement = memo(({
     }, [cloudOverviewOpen]);
 
     useEffect(() => {
-        if (!taskContextMenu) return;
-        const close = () => setTaskContextMenu(null);
+        if (!taskContextMenu && !cloudContextMenu && !workdirContextMenu) return;
+        const close = () => {
+            if (taskContextMenu) setTaskContextMenu(null);
+            if (cloudContextMenu) setCloudContextMenu(null);
+            if (workdirContextMenu) setWorkdirContextMenu(null);
+        };
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             event.stopPropagation();
             close();
         };
-        window.addEventListener('keydown', onKeyDown, true);
         // The menu is position:fixed to the click point. Scrolling the task
-        // list or resizing the window would leave it floating off the row.
-        window.addEventListener('scroll', close, true);
-        window.addEventListener('resize', close);
-        return () => {
-            window.removeEventListener('keydown', onKeyDown, true);
-            window.removeEventListener('scroll', close, true);
-            window.removeEventListener('resize', close);
-        };
-    }, [setTaskContextMenu, taskContextMenu]);
-
-    useEffect(() => {
-        if (!cloudContextMenu) return;
-        const close = () => setCloudContextMenu(null);
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-            event.preventDefault();
-            event.stopPropagation();
+        // list or resizing the window would leave it floating off the row,
+        // but scrolling inside a tall menu on a short window must keep it open.
+        const onScroll = (event: Event) => {
+            if (event.target instanceof Element && event.target.closest('[data-stsm-context-menu="true"]')) return;
             close();
         };
         window.addEventListener('keydown', onKeyDown, true);
-        window.addEventListener('scroll', close, true);
+        window.addEventListener('scroll', onScroll, true);
         window.addEventListener('resize', close);
         return () => {
             window.removeEventListener('keydown', onKeyDown, true);
-            window.removeEventListener('scroll', close, true);
+            window.removeEventListener('scroll', onScroll, true);
             window.removeEventListener('resize', close);
         };
-    }, [cloudContextMenu]);
-
-    useEffect(() => {
-        if (!workdirContextMenu) return;
-        const close = () => setWorkdirContextMenu(null);
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-            event.preventDefault();
-            event.stopPropagation();
-            close();
-        };
-        window.addEventListener('keydown', onKeyDown, true);
-        window.addEventListener('scroll', close, true);
-        window.addEventListener('resize', close);
-        return () => {
-            window.removeEventListener('keydown', onKeyDown, true);
-            window.removeEventListener('scroll', close, true);
-            window.removeEventListener('resize', close);
-        };
-    }, [workdirContextMenu]);
+    }, [cloudContextMenu, setTaskContextMenu, taskContextMenu, workdirContextMenu]);
 
     useEffect(() => {
         if (!cloudCreateSelected) return;
@@ -6857,6 +6910,7 @@ export const SidebarTaskManagement = memo(({
                     createdAt: proj.created_at,
                     lastActivity: proj.last_activity,
                     statusLabel: statusMarkLabel,
+                    statusKind,
                 });
             };
             const taskActionsLabel = textForLang(lang, 'Task actions', '任务操作', '任務操作');
@@ -7879,128 +7933,35 @@ export const SidebarTaskManagement = memo(({
                     workingDir: task.workingDir,
                     executionDir: task.executionDir,
                     statusLabel: task.statusLabel,
+                    statusKind: task.statusKind,
                     createdAt: task.createdAt,
                     lastActivity: task.lastActivity,
                 }),
             });
-            if (items.length === 0) return null;
-            return <>
-            <div
-                className="stsm-menu-scrim"
-                onClick={() => setTaskContextMenu(null)}
-                onContextMenu={event => { event.preventDefault(); setTaskContextMenu(null); }}
-            />
-            <div
-                data-testid="task-context-menu"
-                role="menu"
-                onContextMenu={event => event.preventDefault()}
-                style={{ position: 'fixed', ...contextMenuPosition(menu.x, menu.y, items.length), zIndex: Z.overlay, background: 'var(--theme-page-bg)', border: '1px solid var(--theme-border)', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.18)', padding: '4px 0', minWidth: '168px', userSelect: 'none' }}
-            >
-                {items.map(item => (
-                    <div
-                        key={item.label}
-                        data-testid={item.testId}
-                        data-disabled={item.disabled ? 'true' : undefined}
-                        role="menuitem"
-                        aria-disabled={item.disabled || undefined}
-                        title={item.title}
-                        onMouseDown={event => {
-                            // Rename mounts an inline field after this menu unmounts.
-                            // A focus move on mousedown blurs that field in the same
-                            // turn, and an unchanged name looks like a dead click.
-                            event.preventDefault();
-                        }}
-                        onClick={() => {
-                            if (item.disabled) return;
-                            void item.action();
-                        }}
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '7px 12px',
-                            cursor: item.disabled ? 'not-allowed' : 'pointer',
-                            fontSize: '0.78rem',
-                            color: item.disabled
-                                ? 'var(--theme-text-muted)'
-                                : item.danger
-                                    ? 'var(--theme-danger, #dc1f25)'
-                                    : 'var(--theme-text-primary)',
-                            opacity: item.disabled ? 0.55 : 1,
-                        }}
-                        onMouseEnter={e => {
-                            if (item.disabled) return;
-                            e.currentTarget.style.background = item.danger
-                                ? 'color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent)'
-                                : 'color-mix(in srgb, var(--theme-text-primary) 8%, transparent)';
-                        }}
-                        onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-                    >
-                        <span className="stsm-menu-icon" data-danger={item.danger ? 'true' : undefined} aria-hidden="true"><TaskContextMenuIcon name={item.icon} /></span>
-                        <span>{item.label}</span>
-                    </div>
-                ))}
-            </div>
-            </>;
+            return (
+                <SidebarContextMenuPortal
+                    testId="task-context-menu"
+                    x={menu.x}
+                    y={menu.y}
+                    items={items}
+                    onClose={() => setTaskContextMenu(null)}
+                    themeMode={themeMode}
+                />
+            );
         })()}
 
         {cloudContextMenu && (() => {
             const menu = cloudContextMenu;
-            const items = buildCloudContextMenuItems(menu.item);
-            if (items.length === 0) return null;
-            return <>
-            <div
-                className="stsm-menu-scrim"
-                onClick={() => setCloudContextMenu(null)}
-                onContextMenu={event => { event.preventDefault(); setCloudContextMenu(null); }}
-            />
-            <div
-                data-testid="cloud-agent-context-menu"
-                role="menu"
-                onContextMenu={event => event.preventDefault()}
-                style={{ position: 'fixed', ...contextMenuPosition(menu.x, menu.y, items.length), zIndex: Z.overlay, background: 'var(--theme-page-bg)', border: '1px solid var(--theme-border)', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.18)', padding: '4px 0', minWidth: '168px', userSelect: 'none' }}
-            >
-                {items.map(item => (
-                    <div
-                        key={item.testId || item.label}
-                        data-testid={item.testId}
-                        data-disabled={item.disabled ? 'true' : undefined}
-                        role="menuitem"
-                        aria-disabled={item.disabled || undefined}
-                        title={item.title}
-                        onMouseDown={event => event.preventDefault()}
-                        onClick={() => {
-                            if (item.disabled) return;
-                            void item.action();
-                        }}
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '7px 12px',
-                            cursor: item.disabled ? 'not-allowed' : 'pointer',
-                            fontSize: '0.78rem',
-                            color: item.disabled
-                                ? 'var(--theme-text-muted)'
-                                : item.danger
-                                    ? 'var(--theme-danger, #dc1f25)'
-                                    : 'var(--theme-text-primary)',
-                            opacity: item.disabled ? 0.55 : 1,
-                        }}
-                        onMouseEnter={e => {
-                            if (item.disabled) return;
-                            e.currentTarget.style.background = item.danger
-                                ? 'color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent)'
-                                : 'color-mix(in srgb, var(--theme-text-primary) 8%, transparent)';
-                        }}
-                        onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-                    >
-                        <span className="stsm-menu-icon" data-danger={item.danger ? 'true' : undefined} aria-hidden="true"><TaskContextMenuIcon name={item.icon} /></span>
-                        <span>{item.label}</span>
-                    </div>
-                ))}
-            </div>
-            </>;
+            return (
+                <SidebarContextMenuPortal
+                    testId="cloud-agent-context-menu"
+                    x={menu.x}
+                    y={menu.y}
+                    items={buildCloudContextMenuItems(menu.item)}
+                    onClose={() => setCloudContextMenu(null)}
+                    themeMode={themeMode}
+                />
+            );
         })()}
 
         {workdirContextMenu && (() => {
@@ -8031,36 +7992,16 @@ export const SidebarTaskManagement = memo(({
                     action: () => pinWorkdirFolder(menu.kind, menu.directoryKey),
                 },
             ];
-            if (items.length === 0) return null;
-            return <>
-            <div
-                className="stsm-menu-scrim"
-                onClick={() => setWorkdirContextMenu(null)}
-                onContextMenu={event => { event.preventDefault(); setWorkdirContextMenu(null); }}
-            />
-            <div
-                data-testid="task-workdir-context-menu"
-                role="menu"
-                onContextMenu={event => event.preventDefault()}
-                style={{ position: 'fixed', ...contextMenuPosition(menu.x, menu.y, items.length), zIndex: Z.overlay, background: 'var(--theme-page-bg)', border: '1px solid var(--theme-border)', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.18)', padding: '4px 0', minWidth: '168px', userSelect: 'none' }}
-            >
-                {items.map(item => (
-                    <div
-                        key={item.testId || item.label}
-                        data-testid={item.testId}
-                        role="menuitem"
-                        title={item.title}
-                        onClick={() => { void item.action(); }}
-                        style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '7px 12px', cursor: 'pointer', fontSize: '0.78rem', color: 'var(--theme-text-primary)' }}
-                        onMouseEnter={e => { e.currentTarget.style.background = 'color-mix(in srgb, var(--theme-text-primary) 8%, transparent)'; }}
-                        onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-                    >
-                        <span className="stsm-menu-icon" aria-hidden="true"><TaskContextMenuIcon name={item.icon} /></span>
-                        <span>{item.label}</span>
-                    </div>
-                ))}
-            </div>
-            </>;
+            return (
+                <SidebarContextMenuPortal
+                    testId="task-workdir-context-menu"
+                    x={menu.x}
+                    y={menu.y}
+                    items={items}
+                    onClose={() => setWorkdirContextMenu(null)}
+                    themeMode={themeMode}
+                />
+            );
         })()}
 
         {editRemoteOpen && createPortal(
