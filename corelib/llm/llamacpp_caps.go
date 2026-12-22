@@ -99,7 +99,7 @@ func llamaCppPropsURL(rawURL string) string {
 // on HTTP 500 bodies and SSE error frames that carry no system_fingerprint.
 const llamaCppPEGFormatErrorMarker = "output that does not match the expected peg"
 
-func noteLlamaCppServerPayload(rawBaseURL string, body []byte) {
+func noteLlamaCppServerPayload(rawBaseURL string, body []byte, httpErrorStatus bool) {
 	body = bytes.TrimSpace(body)
 	if bytes.HasPrefix(body, []byte("data:")) {
 		body = bytes.TrimSpace(body[len("data:"):])
@@ -124,8 +124,19 @@ func noteLlamaCppServerPayload(rawBaseURL string, body []byte) {
 			learned = llamaCppBuildStampRE.MatchString(fp)
 		}
 	}
-	if !learned && bytes.Contains(body, []byte(llamaCppPEGFormatErrorMarker)) {
+	// Match the PEG parser's own error object, never ordinary assistant prose
+	// quoting the error message in a delta.content string. Non-200 HTTP bodies
+	// are error payloads by definition.
+	if !learned && httpErrorStatus && bytes.Contains(body, []byte(llamaCppPEGFormatErrorMarker)) {
 		learned = true
+	}
+	if !learned && bytes.Contains(body, []byte(llamaCppPEGFormatErrorMarker)) {
+		var errProbe struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(body, &errProbe) == nil && len(errProbe.Error) > 0 && string(errProbe.Error) != "null" {
+			learned = true
+		}
 	}
 	if learned {
 		markLlamaCppServerKnown(key)
@@ -189,7 +200,7 @@ func (o *llamaCppStreamObserver) Read(p []byte) (int, error) {
 		}
 		line := o.buf[:idx]
 		if bytes.Contains(line, []byte(`"system_fingerprint"`)) || bytes.Contains(line, []byte(llamaCppPEGFormatErrorMarker)) {
-			noteLlamaCppServerPayload(o.rawURL, line)
+			noteLlamaCppServerPayload(o.rawURL, line, false)
 		}
 		o.buf = o.buf[idx+1:]
 	}

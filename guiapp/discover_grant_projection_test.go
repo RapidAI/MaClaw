@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/experience/lifecycle"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
@@ -352,5 +353,64 @@ func TestStrictToolListManagedTurnLoadsNeedsAndNeverSuggestsUnlistedCall(t *test
 	nearMiss := semanticToolsSearchNearMissDecision([]string{"web_fetc"}, true)
 	if strings.Contains(nearMiss.text, "直接调用一次") {
 		t.Fatalf("strict near-miss decision still suggests direct call: %q", nearMiss.text)
+	}
+}
+
+func TestRealManagedAndDiscoveryPromptsRewriteAfterLateLlamaCppLearning(t *testing.T) {
+	t.Setenv("USERPROFILE", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"r1","model":"muse","system_fingerprint":"b13493-f0f7823a7","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	classifications := []intent.ClassificationResult{
+		intent.ModelDiscoveryClassification(),
+		{Primary: intent.LabelDocumentGenerate, Confidence: 0.95},
+	}
+	for i, cls := range classifications {
+		loopCtx := &LoopContext{
+			UserID:  "u",
+			Runtime: RuntimeContext{SemanticIntent: &cls, Execution: ExecutionProfile{Reason: shortContinuationReason}},
+		}
+		if !loopContextIsSemanticManaged(loopCtx) {
+			t.Fatalf("classification %v is not managed in this fixture", cls.Primary)
+		}
+		subCfg := corelib.MaclawLLMConfig{URL: fmt.Sprintf("%s/sub%d/v1", srv.URL, i), Model: "muse", Protocol: "openai"}
+		h := &IMMessageHandler{standaloneConfig: &StandaloneConfig{LLMConfigFunc: func() corelib.MaclawLLMConfig { return subCfg }}}
+		before := h.buildSystemPromptBaseWithExperienceContextLang("zh-Hans", false, lifecycle.EventContext{}, loopCtx, "帮我查资料整理文档")
+		if strings.Contains(before, "当前模型服务严格按本次函数列表解析工具调用") || strings.Contains(before, "当前模型服务严格按函数列表解析工具调用") {
+			t.Fatalf("unlearned endpoint prompt already strict for %v", cls.Primary)
+		}
+		wantDirectPhrase := "把它当普通工具**单独**调用一次"
+		if intent.ClassificationIsModelDiscovery(cls) {
+			wantDirectPhrase = "直接调用那个名字来请愿"
+		}
+		if !strings.Contains(before, wantDirectPhrase) {
+			t.Fatalf("pre-learn fixture prompt lacks expected non-strict block (%q)", wantDirectPhrase)
+		}
+
+		if _, err := llm.DoOpenAIRequestWithOptions(t.Context(), subCfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), llm.OpenAIChatRequestOptions{}); err != nil {
+			t.Fatalf("learn endpoint %s: %v", subCfg.URL, err)
+		}
+		if !llm.LlamaCppStrictToolListParser(subCfg) {
+			t.Fatalf("sub path base URL %s not learned via response fingerprint", subCfg.URL)
+		}
+
+		// Mid-turn path: BuildSystemPrompt rewrites the already-built prompt.
+		cb := &sharedAgentLoopCallbacks{systemPrompt: before, llmCfg: subCfg}
+		rewritten := cb.BuildSystemPrompt("帮我查资料整理文档", false)
+		if strings.Contains(rewritten, "直接调用那个名字来请愿") || strings.Contains(rewritten, "把它当普通工具**单独**调用一次") {
+			t.Fatalf("mid-turn rewritten prompt still teaches unlisted direct call (cls=%v):\n%s", cls.Primary, rewritten)
+		}
+		if !strings.Contains(rewritten, "当前模型服务严格按本次函数列表解析工具调用") && !strings.Contains(rewritten, "当前模型服务严格按函数列表解析工具调用") {
+			t.Fatalf("mid-turn rewritten prompt missing strict guidance (cls=%v):\n%s", cls.Primary, rewritten)
+		}
+
+		// Fresh prompt build after learning is strict from build time too.
+		after := h.buildSystemPromptBaseWithExperienceContextLang("zh-Hans", false, lifecycle.EventContext{}, loopCtx, "帮我查资料整理文档")
+		if strings.Contains(after, "直接调用那个名字来请愿") || strings.Contains(after, "把它当普通工具**单独**调用一次") {
+			t.Fatalf("post-learn rebuilt prompt still non-strict (cls=%v)", cls.Primary)
+		}
 	}
 }

@@ -148,7 +148,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if status != http.StatusOK {
 		raw, _ := readAllWithStreamLiveness(resp.Body, 512*1024)
-		noteLlamaCppServerPayload(cfg.URL, raw)
+		noteLlamaCppServerPayload(cfg.URL, raw, true)
 		if resp, ferr := openCodeFreeClientFallback(ctx, cfg, body, status, raw); ferr != nil || resp != nil {
 			if ferr != nil {
 				var httpErr *HTTPStatusError
@@ -170,7 +170,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 		if readErr != nil {
 			return nil, status, raw, normalizeStreamSetupError(headerDeadline, readErr)
 		}
-		noteLlamaCppServerPayload(cfg.URL, raw)
+		noteLlamaCppServerPayload(cfg.URL, raw, false)
 		if json.Valid(raw) {
 			result, err := ParseNonStreamOpenAIResponseBody(raw)
 			if err != nil {

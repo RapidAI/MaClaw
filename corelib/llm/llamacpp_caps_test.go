@@ -300,3 +300,59 @@ func TestLlamaCppPEGErrorOnHTTP500MarksStrictToolListWithoutPriorSuccess(t *test
 		srv.Close()
 	}
 }
+
+func TestLlamaCppPEGMarkerInAssistantProseDoesNotPoisonEndpoint(t *testing.T) {
+	const prose = "报错原文是 output that does not match the expected peg-native format，意思是解析失败。"
+
+	// Non-stream 200 assistant message quoting the error text.
+	resetLlamaCppCapsStateForTest(t)
+	srvJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "r1", "model": "deepseek",
+			"choices": []map[string]interface{}{{"index": 0, "finish_reason": "stop", "message": map[string]interface{}{"role": "assistant", "content": prose}}},
+		})
+	}))
+	cfgJSON := corelib.MaclawLLMConfig{URL: srvJSON.URL + "/v1", Model: "deepseek", Protocol: "openai"}
+	if _, err := DoOpenAIRequestWithOptions(t.Context(), cfgJSON, []interface{}{map[string]interface{}{"role": "user", "content": "解释这个报错"}}, nil, srvJSON.Client(), OpenAIChatRequestOptions{}); err != nil {
+		t.Fatalf("non-stream prose request: %v", err)
+	}
+	if LlamaCppStrictToolListParser(cfgJSON) {
+		t.Fatal("assistant prose quoting PEG error falsely marked endpoint as llama.cpp")
+	}
+	srvJSON.Close()
+
+	// SSE delta.content quoting the error text, no system_fingerprint.
+	resetLlamaCppCapsStateForTest(t)
+	srvSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		payload, _ := json.Marshal(map[string]interface{}{
+			"id":      "r1",
+			"choices": []map[string]interface{}{{"index": 0, "delta": map[string]interface{}{"content": prose}}},
+		})
+		_, _ = w.Write([]byte("data: " + string(payload) + "\n\ndata: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	cfgSSE := corelib.MaclawLLMConfig{URL: srvSSE.URL + "/v1", Model: "deepseek", Protocol: "openai"}
+	if _, err := DoOpenAIRequestStreamWithOptions(t.Context(), cfgSSE, []interface{}{map[string]interface{}{"role": "user", "content": "解释这个报错"}}, nil, srvSSE.Client(), nil, nil, OpenAIChatRequestOptions{}); err != nil {
+		t.Fatalf("stream prose request: %v", err)
+	}
+	if LlamaCppStrictToolListParser(cfgSSE) {
+		t.Fatal("SSE assistant prose quoting PEG error falsely marked endpoint as llama.cpp")
+	}
+	srvSSE.Close()
+
+	// Genuine SSE error object frame carrying PEG text and no fingerprint DOES mark it.
+	srvErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"error\":{\"message\":\"The model produced output that does not match the expected peg-native format\",\"type\":\"server_error\"}}\n\n"))
+	}))
+	defer srvErr.Close()
+	cfgErr := corelib.MaclawLLMConfig{URL: srvErr.URL + "/v1", Model: "muse", Protocol: "openai"}
+	_, err := DoOpenAIRequestStreamWithOptions(t.Context(), cfgErr, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srvErr.Client(), nil, nil, OpenAIChatRequestOptions{})
+	if err == nil {
+		t.Fatal("expected SSE error frame to fail request")
+	}
+	if !LlamaCppStrictToolListParser(cfgErr) {
+		t.Fatal("SSE error object with PEG marker should mark llama.cpp endpoint")
+	}
+}

@@ -3154,7 +3154,7 @@ func doOpenAIRequestRawWithOptions(ctx context.Context, cfg corelib.MaclawLLMCon
 			return nil, nil, fmt.Errorf("[%s] %w", endpoint, err)
 		}
 	}
-	noteLlamaCppServerPayload(cfg.URL, body)
+	noteLlamaCppServerPayload(cfg.URL, body, statusCode != http.StatusOK)
 	requestSummary := ""
 	if statusCode != http.StatusOK {
 		requestSummary = " request=" + SummarizeOpenAIChatRequestBody(reqBody)
@@ -3178,7 +3178,7 @@ func doOpenAIRequestRawWithOptions(ctx context.Context, cfg corelib.MaclawLLMCon
 			}
 			compactStartedAt := time.Now()
 			body, statusCode, err = openAISDKChatRaw(ctx, cfg, reqBody, client)
-			noteLlamaCppServerPayload(cfg.URL, body)
+			noteLlamaCppServerPayload(cfg.URL, body, statusCode != http.StatusOK)
 			if err != nil {
 				log.Printf("[LLM] retry_compact_messages done %s model=%s configured_model=%s status=error http_status=%d elapsed=%s err=%v %s", endpoint, upstreamModel, cfg.Model, statusCode, time.Since(compactStartedAt).Round(time.Millisecond), err, traceFields)
 				if statusCode == 0 || llmTransportContextError(ctx, err) || llmIncompleteSuccessBody(statusCode, body, err) {
