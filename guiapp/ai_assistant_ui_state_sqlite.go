@@ -364,20 +364,42 @@ func writeAIAssistantUIStateTxWithCache(tx *sql.Tx, state AIAssistantUIState, ca
 		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompts`); err != nil {
 			return nil, err
 		}
-		for position, prompt := range state.Prompts {
-			if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_prompts(position, prompt) VALUES(?,?)`, position, prompt); err != nil {
+		if len(state.Prompts) > 0 {
+			promptStmt, err := tx.Prepare(`INSERT INTO ai_assistant_ui_prompts(position, prompt) VALUES(?,?)`)
+			if err != nil {
 				return nil, err
 			}
-			attachments := normalizeAIAssistantPromptAttachments(promptAttachmentRow(state.PromptAttachments, position))
-			for attachmentPosition, attachment := range attachments {
-				isImage := 0
-				if attachment.IsImage {
-					isImage = 1
+			defer promptStmt.Close()
+			var attachStmt *sql.Stmt
+			defer func() {
+				if attachStmt != nil {
+					_ = attachStmt.Close()
 				}
-				if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_prompt_attachments(
-					prompt_position, attachment_position, file_path, file_name, extension, is_image)
-					VALUES(?,?,?,?,?,?)`, position, attachmentPosition, attachment.FilePath, attachment.FileName, attachment.Extension, isImage); err != nil {
+			}()
+			for position, prompt := range state.Prompts {
+				if _, err := promptStmt.Exec(position, prompt); err != nil {
 					return nil, err
+				}
+				attachments := normalizeAIAssistantPromptAttachments(promptAttachmentRow(state.PromptAttachments, position))
+				if len(attachments) == 0 {
+					continue
+				}
+				if attachStmt == nil {
+					attachStmt, err = tx.Prepare(`INSERT INTO ai_assistant_ui_prompt_attachments(
+						prompt_position, attachment_position, file_path, file_name, extension, is_image)
+						VALUES(?,?,?,?,?,?)`)
+					if err != nil {
+						return nil, err
+					}
+				}
+				for attachmentPosition, attachment := range attachments {
+					isImage := 0
+					if attachment.IsImage {
+						isImage = 1
+					}
+					if _, err := attachStmt.Exec(position, attachmentPosition, attachment.FilePath, attachment.FileName, attachment.Extension, isImage); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -567,99 +589,86 @@ func cloneAIAssistantUIValueForCache(value interface{}) interface{} {
 	}
 }
 
-func writeAIAssistantUIStableRows(tx *sql.Tx, location int, existing map[string]aiAssistantUIStoredMessage, outgoing []aiAssistantUIOutgoingMessage) error {
-	outgoingIndexes := make(map[string]int, len(outgoing))
-	for index, item := range outgoing {
-		id, _ := item.message["id"].(string)
-		outgoingIndexes[id] = index
-	}
-	for id, stored := range existing {
-		itemIndex, ok := outgoingIndexes[id]
-		if ok && outgoing[itemIndex].signature == stored.signature {
-			continue
-		}
-		if err := deleteAIAssistantUIMessageRow(tx, location, stored.position); err != nil {
-			return err
-		}
-	}
-	for position, item := range outgoing {
-		id, _ := item.message["id"].(string)
-		stored, ok := existing[id]
-		if ok && stored.signature == item.signature {
-			continue
-		}
-		if err := insertAIAssistantUIMessageRow(tx, location, position, item.message, item.signature); err != nil {
-			return err
-		}
-	}
-	return nil
+type aiAssistantUIRowWriter struct {
+	tx                 *sql.Tx
+	insertMsgStmt      *sql.Stmt
+	insertFieldStmt    *sql.Stmt
+	deleteMsgStmt      *sql.Stmt
+	deleteFieldStmt    *sql.Stmt
+	updateMsgPosStmt   *sql.Stmt
+	updateFieldPosStmt *sql.Stmt
 }
 
-func writeAIAssistantUIReorderedRows(tx *sql.Tx, location int, existing map[string]aiAssistantUIStoredMessage, outgoing []aiAssistantUIOutgoingMessage) error {
-	if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position=-position-1 WHERE location=?`, location); err != nil {
-		return err
-	}
-	outgoingIndexes := make(map[string]int, len(outgoing))
-	for index, item := range outgoing {
-		id, _ := item.message["id"].(string)
-		outgoingIndexes[id] = index
-	}
-	for id, stored := range existing {
-		itemIndex, ok := outgoingIndexes[id]
-		if ok && outgoing[itemIndex].signature == stored.signature {
-			continue
-		}
-		if err := deleteAIAssistantUIMessageRow(tx, location, -stored.position-1); err != nil {
-			return err
+func (w *aiAssistantUIRowWriter) close() {
+	for _, stmt := range []*sql.Stmt{
+		w.insertMsgStmt,
+		w.insertFieldStmt,
+		w.deleteMsgStmt,
+		w.deleteFieldStmt,
+		w.updateMsgPosStmt,
+		w.updateFieldPosStmt,
+	} {
+		if stmt != nil {
+			_ = stmt.Close()
 		}
 	}
-	for position, item := range outgoing {
-		id, _ := item.message["id"].(string)
-		stored, ok := existing[id]
-		if ok && stored.signature == item.signature {
-			oldPosition := -stored.position - 1
-			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position=? WHERE location=? AND position=?`, position, location, oldPosition); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields SET message_position=? WHERE location=? AND message_position=?`, position, location, oldPosition); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := insertAIAssistantUIMessageRow(tx, location, position, item.message, item.signature); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
-func deleteAIAssistantUIMessageRow(tx *sql.Tx, location, position int) error {
-	if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_message_fields WHERE location=? AND message_position=?`, location, position); err != nil {
+func (w *aiAssistantUIRowWriter) deleteRow(location, position int) error {
+	var err error
+	if w.deleteFieldStmt == nil {
+		w.deleteFieldStmt, err = w.tx.Prepare(`DELETE FROM ai_assistant_ui_message_fields WHERE location=? AND message_position=?`)
+		if err != nil {
+			return err
+		}
+	}
+	if w.deleteMsgStmt == nil {
+		w.deleteMsgStmt, err = w.tx.Prepare(`DELETE FROM ai_assistant_ui_messages WHERE location=? AND position=?`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.deleteFieldStmt.Exec(location, position); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM ai_assistant_ui_messages WHERE location=? AND position=?`, location, position)
+	_, err = w.deleteMsgStmt.Exec(location, position)
 	return err
 }
 
-func rewriteAIAssistantUIMessageRows(tx *sql.Tx, location int, messages []map[string]interface{}) error {
-	if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_message_fields WHERE location=?`, location); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_messages WHERE location=?`, location); err != nil {
-		return err
-	}
-	for position, message := range messages {
-		if err := insertAIAssistantUIMessageRow(tx, location, position, message, ""); err != nil {
+func (w *aiAssistantUIRowWriter) updatePosition(location, oldPosition, newPosition int) error {
+	var err error
+	if w.updateMsgPosStmt == nil {
+		w.updateMsgPosStmt, err = w.tx.Prepare(`UPDATE ai_assistant_ui_messages SET position=? WHERE location=? AND position=?`)
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	if w.updateFieldPosStmt == nil {
+		w.updateFieldPosStmt, err = w.tx.Prepare(`UPDATE ai_assistant_ui_message_fields SET message_position=? WHERE location=? AND message_position=?`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.updateMsgPosStmt.Exec(newPosition, location, oldPosition); err != nil {
+		return err
+	}
+	_, err = w.updateFieldPosStmt.Exec(newPosition, location, oldPosition)
+	return err
 }
 
-func insertAIAssistantUIMessageRow(tx *sql.Tx, location, position int, message map[string]interface{}, signature string) error {
+func (w *aiAssistantUIRowWriter) insertRow(location, position int, message map[string]interface{}, signature string) error {
 	if signature == "" {
 		var err error
 		signature, err = aiAssistantUIMessageSignature(message)
+		if err != nil {
+			return err
+		}
+	}
+	var err error
+	if w.insertMsgStmt == nil {
+		w.insertMsgStmt, err = w.tx.Prepare(`INSERT INTO ai_assistant_ui_messages(
+			location, position, message_id, signature, role, content, session_key, timestamp_ms, is_local)
+			VALUES(?,?,?,?,?,?,?,?,?)`)
 		if err != nil {
 			return err
 		}
@@ -681,9 +690,7 @@ func insertAIAssistantUIMessageRow(tx *sql.Tx, location, position int, message m
 	if conversationViewIsLocal(message) {
 		isLocal = 1
 	}
-	if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_messages(
-		location, position, message_id, signature, role, content, session_key, timestamp_ms, is_local)
-		VALUES(?,?,?,?,?,?,?,?,?)`, location, position, messageID, signature, role, content, sessionKey, timestamp, isLocal); err != nil {
+	if _, err := w.insertMsgStmt.Exec(location, position, messageID, signature, role, content, sessionKey, timestamp, isLocal); err != nil {
 		return err
 	}
 	for key, value := range message {
@@ -695,16 +702,119 @@ func insertAIAssistantUIMessageRow(tx *sql.Tx, location, position int, message m
 		if err != nil {
 			return fmt.Errorf("encode AI assistant message field %q: %w", key, err)
 		}
-		for _, field := range fields {
-			field.Path = sqliteMapFieldPath("", key) + field.Path
-			if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_message_fields(
+		if len(fields) > 0 && w.insertFieldStmt == nil {
+			w.insertFieldStmt, err = w.tx.Prepare(`INSERT INTO ai_assistant_ui_message_fields(
 				location, message_position, field_path, value_type, value_text, value_number, value_bool)
-				VALUES(?,?,?,?,?,?,?)`, location, position, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
+				VALUES(?,?,?,?,?,?,?)`)
+			if err != nil {
+				return err
+			}
+		}
+		prefix := sqliteMapFieldPath("", key)
+		for _, field := range fields {
+			field.Path = prefix + field.Path
+			if _, err := w.insertFieldStmt.Exec(location, position, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func writeAIAssistantUIStableRows(tx *sql.Tx, location int, existing map[string]aiAssistantUIStoredMessage, outgoing []aiAssistantUIOutgoingMessage) error {
+	writer := aiAssistantUIRowWriter{tx: tx}
+	defer writer.close()
+	outgoingIndexes := make(map[string]int, len(outgoing))
+	for index, item := range outgoing {
+		id, _ := item.message["id"].(string)
+		outgoingIndexes[id] = index
+	}
+	for id, stored := range existing {
+		itemIndex, ok := outgoingIndexes[id]
+		if ok && outgoing[itemIndex].signature == stored.signature {
+			continue
+		}
+		if err := writer.deleteRow(location, stored.position); err != nil {
+			return err
+		}
+	}
+	for position, item := range outgoing {
+		id, _ := item.message["id"].(string)
+		stored, ok := existing[id]
+		if ok && stored.signature == item.signature {
+			continue
+		}
+		if err := writer.insertRow(location, position, item.message, item.signature); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeAIAssistantUIReorderedRows(tx *sql.Tx, location int, existing map[string]aiAssistantUIStoredMessage, outgoing []aiAssistantUIOutgoingMessage) error {
+	if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position=-position-1 WHERE location=?`, location); err != nil {
+		return err
+	}
+	writer := aiAssistantUIRowWriter{tx: tx}
+	defer writer.close()
+	outgoingIndexes := make(map[string]int, len(outgoing))
+	for index, item := range outgoing {
+		id, _ := item.message["id"].(string)
+		outgoingIndexes[id] = index
+	}
+	for id, stored := range existing {
+		itemIndex, ok := outgoingIndexes[id]
+		if ok && outgoing[itemIndex].signature == stored.signature {
+			continue
+		}
+		if err := writer.deleteRow(location, -stored.position-1); err != nil {
+			return err
+		}
+	}
+	for position, item := range outgoing {
+		id, _ := item.message["id"].(string)
+		stored, ok := existing[id]
+		if ok && stored.signature == item.signature {
+			oldPosition := -stored.position - 1
+			if err := writer.updatePosition(location, oldPosition, position); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := writer.insertRow(location, position, item.message, item.signature); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteAIAssistantUIMessageRow(tx *sql.Tx, location, position int) error {
+	writer := aiAssistantUIRowWriter{tx: tx}
+	defer writer.close()
+	return writer.deleteRow(location, position)
+}
+
+func rewriteAIAssistantUIMessageRows(tx *sql.Tx, location int, messages []map[string]interface{}) error {
+	if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_message_fields WHERE location=?`, location); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_messages WHERE location=?`, location); err != nil {
+		return err
+	}
+	writer := aiAssistantUIRowWriter{tx: tx}
+	defer writer.close()
+	for position, message := range messages {
+		if err := writer.insertRow(location, position, message, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertAIAssistantUIMessageRow(tx *sql.Tx, location, position int, message map[string]interface{}, signature string) error {
+	writer := aiAssistantUIRowWriter{tx: tx}
+	defer writer.close()
+	return writer.insertRow(location, position, message, signature)
 }
 
 func sqliteMessageNumber(value interface{}) (float64, bool) {
@@ -799,13 +909,33 @@ func loadAIAssistantUIMessageRows(db aiAssistantUIQueryer, location int) ([]map[
 		return nil, err
 	}
 	_ = rows.Close()
+	if len(positions) == 0 {
+		return []map[string]interface{}{}, nil
+	}
 	fieldRows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
 		FROM ai_assistant_ui_message_fields WHERE location=? ORDER BY message_position, field_path`, location)
 	if err != nil {
 		return nil, err
 	}
 	defer fieldRows.Close()
-	fieldsByPosition := make(map[int][]sqliteValueField)
+	var currentPos int
+	hasCurrent := false
+	currentFields := make([]sqliteValueField, 0, 32)
+	flushCurrent := func() error {
+		if !hasCurrent || len(currentFields) == 0 {
+			return nil
+		}
+		if message := messages[currentPos]; message != nil {
+			fields, uErr := unflattenSQLiteValueFields(currentFields)
+			if uErr != nil {
+				return uErr
+			}
+			for key, value := range fields {
+				message[key] = value
+			}
+		}
+		return nil
+	}
 	for fieldRows.Next() {
 		var position int
 		var field sqliteValueField
@@ -815,27 +945,28 @@ func loadAIAssistantUIMessageRows(db aiAssistantUIQueryer, location int) ([]map[
 		if err := fieldRows.Scan(&position, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
 			return nil, err
 		}
+		if hasCurrent && position != currentPos {
+			if err := flushCurrent(); err != nil {
+				return nil, err
+			}
+			currentFields = currentFields[:0]
+		}
+		currentPos = position
+		hasCurrent = true
 		field.Text = text.String
 		field.Number = number.Float64
 		field.Bool = boolean.Valid && boolean.Bool
-		fieldsByPosition[position] = append(fieldsByPosition[position], field)
+		currentFields = append(currentFields, field)
 	}
 	if err := fieldRows.Err(); err != nil {
 		return nil, err
 	}
+	if err := flushCurrent(); err != nil {
+		return nil, err
+	}
 	out := make([]map[string]interface{}, 0, len(positions))
 	for _, position := range positions {
-		message := messages[position]
-		if len(fieldsByPosition[position]) > 0 {
-			fields, err := unflattenSQLiteValueFields(fieldsByPosition[position])
-			if err != nil {
-				return nil, err
-			}
-			for key, value := range fields {
-				message[key] = value
-			}
-		}
-		out = append(out, message)
+		out = append(out, messages[position])
 	}
 	return out, nil
 }

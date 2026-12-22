@@ -373,14 +373,15 @@ func skillTriggerRepair(app *TUIApp, args map[string]interface{}) string {
 	if entry == nil {
 		return fmt.Sprintf(`{"ok":false,"error":"skill %q not found"}`, name)
 	}
-	// Work on a copy so concurrent list views stay stable.
-	cp := *entry
-	cp.Steps = append([]corelib.NLSkillStep(nil), entry.Steps...)
-	cp.RepairHistory = append([]corelib.SkillRepairRecord(nil), entry.RepairHistory...)
+	// Deep-copy so concurrent list views and Step.Params maps stay race-free.
+	cp := skill.CloneNLSkillEntry(entry)
+	if cp == nil {
+		return fmt.Sprintf(`{"ok":false,"error":"skill %q unavailable"}`, name)
+	}
 
-	eligible := skill.ShouldAttemptRepair(&cp)
+	eligible := skill.ShouldAttemptRepair(cp)
 	forced := false
-	if !eligible && force && skill.CanForceAttemptRepair(&cp) {
+	if !eligible && force && skill.CanForceAttemptRepair(cp) {
 		eligible = true
 		forced = true
 	}
@@ -389,7 +390,9 @@ func skillTriggerRepair(app *TUIApp, args map[string]interface{}) string {
 		switch {
 		case cp.LastError == "":
 			reason = "no LastError recorded; run the skill first"
-		case skill.IsFileBackedSkill(cp):
+		case skill.IsAgentGuidedWorkflowSkill(cp):
+			reason = "agent-guided workflows require interactive orchestration and cannot be auto-repaired"
+		case skill.IsFileBackedSkill(*cp):
 			reason = "file-backed skills require a reviewed patch flow"
 		case cp.RepairAttemptCount >= skill.SelfRepairMaxAttempts:
 			reason = fmt.Sprintf("repair attempt limit reached (%d)", skill.SelfRepairMaxAttempts)
@@ -404,9 +407,9 @@ func skillTriggerRepair(app *TUIApp, args map[string]interface{}) string {
 		return string(data)
 	}
 
-	cfg := app.appConfig
+	cfg := app.snapshotAppConfig()
 	store := commands.NewFileConfigStore(commands.ResolveDataDir())
-	if !commands.CanStartTUISkillRepair(&cp, cfg) && !forced {
+	if !commands.CanStartTUISkillRepair(cp, cfg) && !forced {
 		// CanStart also requires LLM; re-check LLM only.
 		if !commands.NewTUISkillRepairerFromAppConfig(cfg).IsConfigured() {
 			data, _ := json.MarshalIndent(map[string]interface{}{
@@ -423,9 +426,11 @@ func skillTriggerRepair(app *TUIApp, args map[string]interface{}) string {
 	}
 
 	if wait {
-		commands.PerformTUISkillRepairWithForce(&cp, cfg, store, forced)
+		repairCtx, repairCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer repairCancel()
+		commands.PerformTUISkillRepairWithContext(repairCtx, cp, nil, cfg, store, forced)
 		if refreshed, err := store.LoadConfig(); err == nil {
-			app.appConfig = refreshed
+			app.updateAppConfigSnapshot(refreshed)
 		}
 		payload := map[string]interface{}{
 			"ok": true, "skill": cp.Name, "forced": forced, "waited": true,
@@ -440,8 +445,12 @@ func skillTriggerRepair(app *TUIApp, args map[string]interface{}) string {
 	}
 
 	if forced {
-		go commands.PerformTUISkillRepairWithForce(&cp, cfg, store, true)
-	} else if !commands.MaybeRepairSkillTUI(&cp, cfg, store) {
+		go func() {
+			repairCtx, repairCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer repairCancel()
+			commands.PerformTUISkillRepairWithContext(repairCtx, cp, nil, cfg, store, true)
+		}()
+	} else if !commands.MaybeRepairSkillTUI(cp, cfg, store) {
 		data, _ := json.MarshalIndent(map[string]interface{}{
 			"ok": false, "skill": cp.Name, "error": "could not start self-repair",
 		}, "", "  ")
@@ -456,21 +465,23 @@ func skillTriggerRepair(app *TUIApp, args map[string]interface{}) string {
 
 // skillEvolutionStatus returns JSON diagnostics for the TUI EvolutionPipeline.
 func skillEvolutionStatus(app *TUIApp) string {
+	cfgSnap := app.snapshotAppConfig()
 	payload := map[string]interface{}{
 		"ok":               true,
 		"non_executing":    true,
 		"boundary":         "read-only skill evolution pipeline status",
 		"session_disabled": commands.SkillEvolutionSessionDisabled(),
 		"env_disabled":     commands.SkillEvolutionEnvDisabled(),
-		"config_enabled":   app != nil && app.appConfig.IsSkillEvolutionEnabled(),
-		"config_disabled":  app != nil && !app.appConfig.IsSkillEvolutionEnabled(),
-		"disabled":         commands.SkillEvolutionDisabled() || (app != nil && !app.appConfig.IsSkillEvolutionEnabled()),
+		"config_enabled":   app != nil && cfgSnap.IsSkillEvolutionEnabled(),
+		"config_disabled":  app != nil && !cfgSnap.IsSkillEvolutionEnabled(),
+		"disabled":         commands.SkillEvolutionDisabled() || (app != nil && !cfgSnap.IsSkillEvolutionEnabled()),
 		"pipeline_started": false,
 	}
 	if app != nil {
 		// Prefer freshest config for config_enabled / cooldown.
 		if refreshed, err := commands.NewFileConfigStore(commands.ResolveDataDir()).LoadConfig(); err == nil {
-			app.appConfig = refreshed
+			cfgSnap = refreshed
+			app.updateAppConfigSnapshot(refreshed)
 			payload["config_enabled"] = refreshed.IsSkillEvolutionEnabled()
 			payload["config_disabled"] = !refreshed.IsSkillEvolutionEnabled()
 			payload["disabled"] = commands.SkillEvolutionDisabled() || !refreshed.IsSkillEvolutionEnabled()
@@ -493,7 +504,7 @@ func skillEvolutionStatus(app *TUIApp) string {
 			payload["has_optimizer"] = st.HasOptimizer
 			payload["has_promoter"] = st.HasPromoter
 		}
-		if hours := app.appConfig.SkillEvolutionRepairCooldownHours; hours > 0 {
+		if hours := cfgSnap.SkillEvolutionRepairCooldownHours; hours > 0 {
 			payload["repair_cooldown_hours"] = hours
 		} else {
 			payload["repair_cooldown_hours"] = 1

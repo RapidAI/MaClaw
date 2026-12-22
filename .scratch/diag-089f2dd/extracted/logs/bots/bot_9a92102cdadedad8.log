@@ -1,0 +1,36 @@
+2026-12-21T07:00:33.5550163+08:00 stage=gui.enqueue bot=bot_9a92102cdadedad8 request_id=desktop-bot-mxwg8voj-d4ada41aa037 user=u_1787477927156542948_22 instance=bot_9a92102cdadedad8 phase="" text_len=67 err=none
+2026-12-21T07:00:33.6046524+08:00 stage=gui.relay_begin bot=bot_9a92102cdadedad8 request_id=desktop-bot-mxwg8voj-d4ada41aa037 phase="" text_len=67 err=none
+2026-12-21T07:00:36.0409487+08:00 stage=gui.hub bot=bot_9a92102cdadedad8 method=POST path=/api/v1/bots/bot_9a92102cdadedad8/messages hub=hub.mypapers.top status=202 dur_ms=2394 err=none
+2026-12-21T07:00:36.0483497+08:00 stage=gui.admit bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 phase="" err=none
+2026-12-21T07:00:36.2359959+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=1 err=none
+2026-12-21T07:00:37.4029064+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=2 err=none
+2026-12-21T07:00:40.1067641+08:00 stage=localrelay.list bot=bot_9a92102cdadedad8 op=list run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=15 path=C:\Users\ma139\MaClaw err=none
+2026-12-21T07:00:41.0455137+08:00 stage=localrelay.list bot=bot_9a92102cdadedad8 op=list run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=23 path="C:\\Users\\ma139\\MaClaw\\Bot 4" err=none
+2026-12-21T07:00:46.8302553+08:00 stage=localrelay.write_text bot=bot_9a92102cdadedad8 op=write_text run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=512 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo" err=none
+2026-12-21T07:00:48.880782+08:00 stage=localrelay.check_acp bot=bot_9a92102cdadedad8 op=check_acp run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=24 acp_target=maclaw err=none
+2026-12-21T07:00:53.0284011+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=17 err=none
+2026-12-21T07:01:08.4236139+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=32 err=none
+2026-12-21T07:01:23.6970768+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=47 err=none
+2026-12-21T07:01:38.9783385+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=62 err=none
+2026-12-21T07:01:54.5469568+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=77 err=none
+2026-12-21T07:02:09.9576897+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=92 err=none
+2026-12-21T07:02:25.4360633+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=107 err=none
+2026-12-21T07:02:32.9971628+08:00 stage=localrelay.list bot=bot_9a92102cdadedad8 op=list run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=60 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo" err=none
+2026-12-21T07:02:34.2031805+08:00 stage=localrelay.read_text bot=bot_9a92102cdadedad8 op=read_text run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=9 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\README.md" err=none
+2026-12-21T07:02:38.1514041+08:00 stage=localrelay.read_text bot=bot_9a92102cdadedad8 op=read_text run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=62 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\main.py" err=none
+2026-12-21T07:02:38.3887276+08:00 stage=localrelay.read_text bot=bot_9a92102cdadedad8 op=read_text run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=4 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\todo.py" err=none
+2026-12-21T07:02:38.6355909+08:00 stage=localrelay.read_text bot=bot_9a92102cdadedad8 op=read_text run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=6 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\tests\\test_todo.py" err=none
+2026-12-21T07:02:40.5578808+08:00 stage=localrelay.check_read bot=bot_9a92102cdadedad8 op=check_read run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=3 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\main.py" err=none
+2026-12-21T07:02:40.8469842+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=122 err=none
+2026-12-21T07:02:41.2763057+08:00 stage=localrelay.read bot=bot_9a92102cdadedad8 op=read run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=85 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\main.py" err=none
+2026-12-21T07:02:41.8883195+08:00 stage=localrelay.check_read bot=bot_9a92102cdadedad8 op=check_read run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=5 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\todo.py" err=none
+2026-12-21T07:02:42.5707646+08:00 stage=localrelay.read bot=bot_9a92102cdadedad8 op=read run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=12 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\todo.py" err=none
+2026-12-21T07:02:43.2489904+08:00 stage=localrelay.check_read bot=bot_9a92102cdadedad8 op=check_read run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=4 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\tests\\test_todo.py" err=none
+2026-12-21T07:02:43.8518345+08:00 stage=localrelay.read bot=bot_9a92102cdadedad8 op=read run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=11 path="C:\\Users\\ma139\\MaClaw\\Bot 4\\hydrogen-demo\\tests\\test_todo.py" err=none
+2026-12-21T07:02:56.282091+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=137 err=none
+2026-12-21T07:03:00.6156596+08:00 stage=localrelay.acp bot=bot_9a92102cdadedad8 op=acp run=run_a93bff7c-72b1-4397-ad14-4d55f614559b ms=131698 acp_target=maclaw err=none
+2026-12-21T07:03:11.6528473+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=202 status=running polls=152 err=none
+2026-12-21T07:03:19.7867824+08:00 stage=gui.run_poll bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b http=200 status="" text_len=1128 images=0 files=0 handoff=false attention="" polls=160 err=none
+2026-12-21T07:03:19.8409801+08:00 stage=gui.relay_end bot=bot_9a92102cdadedad8 request_id=desktop-bot-mxwg8voj-d4ada41aa037 phase="" text_len=1128 images=0 shots=0 files=0 local_files=0 handoff=false user_control=false attention="" ask=false dur_ms=166237 err=none
+2026-12-21T07:03:20.0567775+08:00 stage=gui.fe_delivery_ack_send bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b err=none
+2026-12-21T07:03:20.1209835+08:00 stage=gui.delivery_ack bot=bot_9a92102cdadedad8 run=run_a93bff7c-72b1-4397-ad14-4d55f614559b err=none

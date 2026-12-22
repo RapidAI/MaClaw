@@ -44,6 +44,13 @@ func restoreSkillDirTUI(skillDir, snapshotDir string) error {
 	if strings.TrimSpace(skillDir) == "" || strings.TrimSpace(snapshotDir) == "" {
 		return fmt.Errorf("skill and snapshot directories are required")
 	}
+	snapInfo, err := os.Lstat(filepath.Clean(snapshotDir))
+	if err != nil {
+		return fmt.Errorf("inspect snapshot directory: %w", err)
+	}
+	if !snapInfo.IsDir() || snapInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("snapshot directory must be a real directory")
+	}
 	if err := os.RemoveAll(skillDir); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -246,10 +247,11 @@ func packageRelativePathFromAbs(skillDir, path string) string {
 		return ""
 	}
 	rel, err := filepath.Rel(skillAbs, pathAbs)
-	if err != nil || rel == "." || strings.HasPrefix(filepath.ToSlash(rel), "../") {
+	relSlash := filepath.ToSlash(rel)
+	if err != nil || relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "../") {
 		return ""
 	}
-	return filepath.ToSlash(rel)
+	return relSlash
 }
 
 func missingPackageLocalRef(skillDir, ref, workingDir string) (string, bool) {
@@ -299,7 +301,7 @@ func invalidPackageLocalRef(ref string) (string, bool) {
 	if cleanRef == "" {
 		return "", false
 	}
-	if packagePathIsAbs(ref) || packagePathIsAbs(cleanRef) || strings.HasPrefix(cleanRef, "../") {
+	if packagePathIsAbs(ref) || packagePathIsAbs(cleanRef) || cleanRef == ".." || strings.HasPrefix(cleanRef, "../") {
 		return cleanRef, true
 	}
 	return "", false
@@ -314,7 +316,7 @@ func packageStepWorkingDir(skillDir string, step corelib.NLSkillStep) (string, s
 	if wd == "" {
 		return "", ""
 	}
-	if strings.HasPrefix(wd, "../") || packagePathIsAbs(wd) {
+	if wd == ".." || strings.HasPrefix(wd, "../") || packagePathIsAbs(wd) {
 		return "", wd
 	}
 	return wd, ""
@@ -322,7 +324,7 @@ func packageStepWorkingDir(skillDir string, step corelib.NLSkillStep) (string, s
 
 func packageLocalRefCandidates(ref, workingDir string) []string {
 	ref = normalizePackageRelativePath(ref)
-	if ref == "" || packagePathIsAbs(ref) || strings.HasPrefix(ref, "../") {
+	if ref == "" || packagePathIsAbs(ref) || ref == ".." || strings.HasPrefix(ref, "../") {
 		return nil
 	}
 	candidates := []string{ref}
@@ -336,12 +338,17 @@ func packageLocalPathRefsFromParams(params map[string]interface{}) []string {
 	if len(params) == 0 {
 		return nil
 	}
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 	var refs []string
-	for key, raw := range params {
+	for _, key := range keys {
 		if packageOutputPathKey(key) || !packagePathKey(key) {
 			continue
 		}
-		refs = append(refs, packageLocalPathRefsFromPathValue(raw)...)
+		refs = append(refs, packageLocalPathRefsFromPathValue(params[key])...)
 	}
 	return refs
 }
@@ -350,12 +357,17 @@ func packageLocalPathRefsFromStringMap(params map[string]string) []string {
 	if len(params) == 0 {
 		return nil
 	}
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 	var refs []string
-	for key, value := range params {
+	for _, key := range keys {
 		if packageOutputPathKey(key) || !packagePathKey(key) {
 			continue
 		}
-		refs = append(refs, packageLocalPathRefsFromPathValue(value)...)
+		refs = append(refs, packageLocalPathRefsFromPathValue(params[key])...)
 	}
 	return refs
 }

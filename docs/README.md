@@ -13,6 +13,7 @@ This directory contains architecture notes, design records, and operational guid
 
 - [Skydive 实时桌面](skydive-live-desktop-plan-zh.md)：MBot 下方的乒乓开关。按下后边说边操作前台窗口，再按一次停止。第二十二轮：ctl 步骤的占用检查只在入口做一次，注入前要再查；模型返回后验收已开始就不点击。
 - [Skydive 评审与优化计划（对照 MiniSkydive）](skydive-review-improvement-plan-zh.md)：对照 MiG-NJU/MiniSkydive 的评审结论与分阶段计划（Phase A voice 语源/去重/气泡，B 差分/ASR/有界记忆，C 结构化核对/escalate/诊断/急停，D 需产品决策项；2026-12-19 六轮计划评审修订）。
+- [Skydive UI 设计](skydive-ui-design-zh.md)：不隐藏主界面；入口与治理在 GUI 内、执行反馈在独立置顶工作卡、落点在屏幕叠加层三层分工；v6 经五轮独立评审修订（确认态通道、截屏排除登记、停止快捷键决策等）。
 
 ## LLM 服务商调度
 

@@ -70,7 +70,7 @@ func RecordCraftSuccess(skill *corelib.NLSkillEntry, stepIndex int, scriptPath, 
 	// Signature mismatch → code structure changed → reset streak.
 	if candidate.Signature != "" && candidate.Signature != sig {
 		log.Printf("[solidify] skill=%s step=%d signature changed (%s → %s), resetting streak",
-			skill.Name, stepIndex, candidate.Signature[:8], sig[:8])
+			skill.Name, stepIndex, shortSolidifySignature(candidate.Signature), shortSolidifySignature(sig))
 		candidate.SuccessCount = 0
 	}
 
@@ -85,14 +85,24 @@ func RecordCraftSuccess(skill *corelib.NLSkillEntry, stepIndex int, scriptPath, 
 	}
 
 	log.Printf("[solidify] skill=%s step=%d success_count=%d/%d sig=%s",
-		skill.Name, stepIndex, candidate.SuccessCount, SolidificationThreshold, sig[:8])
+		skill.Name, stepIndex, candidate.SuccessCount, SolidificationThreshold, shortSolidifySignature(sig))
 
 	return true
+}
+
+func shortSolidifySignature(sig string) string {
+	if len(sig) > 8 {
+		return sig[:8]
+	}
+	return sig
 }
 
 // TrySolidify checks if any craft_tool steps are ready for promotion.
 // Returns true if the skill was modified.
 func TrySolidify(skill *corelib.NLSkillEntry) bool {
+	if skill == nil {
+		return false
+	}
 	modified := false
 	for _, candidate := range skill.SolidificationCandidates {
 		if candidate.SuccessCount < SolidificationThreshold {
@@ -111,13 +121,14 @@ func TrySolidify(skill *corelib.NLSkillEntry) bool {
 			continue
 		}
 
-		originalStep := *step
+		originalStep := cloneNLSkillStep(*step)
+		originalStep.FallbackStep = nil
 		step.FallbackStep = &originalStep
 		step.Action = "bash"
 		step.Params = map[string]interface{}{"command": bashCmd}
 
 		log.Printf("[solidify] PROMOTED skill=%s step=%d: craft_tool → bash (sig=%s, %d consecutive)",
-			skill.Name, candidate.StepIndex, candidate.Signature[:8], candidate.SuccessCount)
+			skill.Name, candidate.StepIndex, shortSolidifySignature(candidate.Signature), candidate.SuccessCount)
 		modified = true
 	}
 	return modified
@@ -145,6 +156,9 @@ func RevertSolidification(skill *corelib.NLSkillEntry, stepIndex int) bool {
 
 // ResetCandidate resets the solidification candidate for a step.
 func ResetCandidate(skill *corelib.NLSkillEntry, stepIndex int) {
+	if skill == nil {
+		return
+	}
 	for i := range skill.SolidificationCandidates {
 		if skill.SolidificationCandidates[i].StepIndex == stepIndex {
 			skill.SolidificationCandidates[i].SuccessCount = 0
@@ -225,11 +239,12 @@ func normalizeScript(script, language string) string {
 // --- Command building ---
 
 func buildSolidifiedCommand(candidate corelib.SolidificationCandidate) string {
-	if candidate.ScriptPath == "" {
+	rawPath := strings.TrimSpace(candidate.ScriptPath)
+	if rawPath == "" {
 		return ""
 	}
 
-	scriptPath := filepath.ToSlash(candidate.ScriptPath)
+	scriptPath := filepath.ToSlash(rawPath)
 	quoted := scriptPath
 	if strings.ContainsAny(scriptPath, " \t") {
 		quoted = fmt.Sprintf(`"%s"`, scriptPath)

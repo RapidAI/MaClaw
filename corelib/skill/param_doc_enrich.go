@@ -459,9 +459,7 @@ func EnrichParamsFromDoc(params []corelib.NLSkillParam, doc string) []corelib.NL
 		if strings.TrimSpace(out[i].Description) == "" && hint.Description != "" {
 			out[i].Description = hint.Description
 		}
-		if strings.TrimSpace(out[i].Type) == "" && hint.Type != "" && hint.Type != "string" {
-			out[i].Type = hint.Type
-		} else if strings.TrimSpace(out[i].Type) == "" && hint.Type != "" {
+		if strings.TrimSpace(out[i].Type) == "" && hint.Type != "" {
 			out[i].Type = hint.Type
 		}
 		if hint.HasRequired && !out[i].Required {
@@ -484,6 +482,11 @@ func EnrichParamsFromSkillDir(params []corelib.NLSkillParam, skillDir string) []
 	}
 	path, err := findSkillMarkdownDocPath(skillDir)
 	if err != nil {
+		return params
+	}
+	const maxParamDocBytes = 512 * 1024
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxParamDocBytes {
 		return params
 	}
 	data, err := os.ReadFile(path)

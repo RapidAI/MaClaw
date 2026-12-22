@@ -1203,3 +1203,31 @@ func TestWriteStampOrderSurvivesReload(t *testing.T) {
 		t.Fatalf("reloaded back %+v front %+v", gotBack, gotFront)
 	}
 }
+
+// TestCriteriaDiffNoteNamesTheRemovedCriteria pins the anti-weakening anchor.
+// A re-plan replaces the whole criteria set; a model that resubmits only the
+// criterion it meant to revise would silently drop the rest, and the goal
+// would close on the weaker contract. The saved response names the removals
+// where they happen. A revision that keeps every criterion stays silent.
+func TestCriteriaDiffNoteNamesTheRemovedCriteria(t *testing.T) {
+	old := []string{"构建通过", "映射表 96 行", "全文无未移植"}
+	note := CriteriaDiffNote(old, []string{"构建通过"}, "")
+	if note == "" {
+		t.Fatal("a re-plan that drops two criteria must name them")
+	}
+	for _, want := range []string{"映射表 96 行", "全文无未移植", "从 3 条改为 1 条"} {
+		if !strings.Contains(note, want) {
+			t.Fatalf("note %q must name %q", note, want)
+		}
+	}
+	if again := CriteriaDiffNote(old, old, ""); again != "" {
+		t.Fatalf("an unchanged set must stay silent: %q", again)
+	}
+	if first := CriteriaDiffNote(nil, []string{"构建通过"}, ""); first != "" {
+		t.Fatalf("a first plan has nothing to diff: %q", first)
+	}
+	dup := CriteriaDiffNote([]string{"构建通过", "构建通过"}, []string{"构建通过"}, "")
+	if dup != "" {
+		t.Fatalf("duplicate old rows must not read as removals: %q", dup)
+	}
+}

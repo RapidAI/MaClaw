@@ -65,9 +65,36 @@ func decayStrength(e Entry, now time.Time) float64 {
 	return e.Strength * math.Exp(-decayLambda*hours)
 }
 
+// isProtectedFromDecay reports whether an entry is exempt from forgetting-curve
+// decay (pinned entries, protected categories such as self_identity, and
+// durable task-management entries).
+func isProtectedFromDecay(e *Entry) bool {
+	if e == nil {
+		return true
+	}
+	return e.Pinned || e.Category.IsProtected() || IsDurableTaskManagementEntry(e)
+}
+
 // isDormant returns true if the entry's current strength is below the
 // dormant threshold.
 func isDormant(e Entry, now time.Time) bool {
+	return decayStrength(e, now) < dormantThreshold
+}
+
+// isEffectivelyDormant reports whether an entry should be treated as dormant
+// during live recall even before the periodic maintenance pipeline marks it.
+// Entries with uninitialized Strength (<= 0) or zero UpdatedAt are not treated
+// as decayed here so legacy/synthetic records are not dropped unexpectedly.
+func isEffectivelyDormant(e Entry, now time.Time) bool {
+	if isProtectedFromDecay(&e) {
+		return false
+	}
+	if e.Status == StatusDormant {
+		return true
+	}
+	if e.Strength <= 0 || e.UpdatedAt.IsZero() {
+		return false
+	}
 	return decayStrength(e, now) < dormantThreshold
 }
 
@@ -94,7 +121,7 @@ func boostStrength(e *Entry, now time.Time) {
 func batchDecayAndMark(entries []Entry, now time.Time) int {
 	count := 0
 	for i := range entries {
-		if entries[i].Category.IsProtected() || IsDurableTaskManagementEntry(&entries[i]) {
+		if isProtectedFromDecay(&entries[i]) {
 			continue
 		}
 		if entries[i].Status == StatusSuperseded {
@@ -113,7 +140,7 @@ func batchDecayAndMark(entries []Entry, now time.Time) int {
 func dormantDecayUpdates(entries []Entry, now time.Time) []Entry {
 	updates := make([]Entry, 0)
 	for i := range entries {
-		if entries[i].Category.IsProtected() || IsDurableTaskManagementEntry(&entries[i]) || entries[i].Status == StatusSuperseded {
+		if isProtectedFromDecay(&entries[i]) || entries[i].Status == StatusSuperseded {
 			continue
 		}
 		cur := decayStrength(entries[i], now)

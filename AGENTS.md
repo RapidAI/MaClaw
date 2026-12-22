@@ -11142,6 +11142,75 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   `SkydiveWorkWindow.test.tsx`（seq 门控、取消标记清转写/字幕）、
   `skydiveRailButton.test.tsx` 的电平广播 pin 与「工作即关面板」契约。
 
+## Skydive 工作卡闪烁 + 启动慢 (guiapp, 2026-12-22)
+
+2026-12-22 现场报告：Skydive 启动慢，启动后卡片「界面不停地闪（消失又出现，
+反复）」，诊断里成串 `diff` 与一条 `session_end disarmed`。两个机制性原因：
+
+- **闪烁 = diff 每拍把卡片藏了又取**：diff/effect 抓图
+  （`skydiveReadForeground`）每 120–400ms 一次，旧代码进
+  `skydiveCaptureExclusionEnter()`（只认最外层）把圆环和工作卡一起
+  `ShowWindow(SW_HIDE)`、抓完 `SW_SHOWNA`——卡片整轮可见于是被每秒 2–8 次
+  地藏→取→藏→取。可快速抓图是 `captureComputerUseThumb` 的 GDI 位图：
+  **BitBlt 不带 `CAPTUREBLT` 本来就不含 WS_EX_LAYERED 窗口**（圆环与卡片都是
+  layered），根本没有东西要藏。修法：`skydiveCaptureExclusionEnterThumbnail`
+  只快照圆环矩形（给 diff mask 兜底）、**不隐藏任何 overlay**（圆环也不藏，
+  避免点击预览期间被 diff tick 藏一下又显示出来）——`skydiveReadForeground`
+  用它；`skydiveCaptureExclusionEnter` 保留为 **full scope**（藏圆环+卡片），
+  给 `captureComputerUseScreen`（`CAPTUREBLT`/PrintWindow 会拍到 layered 窗口，
+  含 diff 的 PNG fallback 与 effect 抓图）——它不再以 `skydiveBound()` 为门
+  （diff fallback/effect 不在绑定 owner 里，之前会漏藏）。排除结构体给
+  圆环与卡片各记 `circleHeld`/`cardHeld`：full scope 嵌在 thumbnail scope 里
+  时由 full scope 藏两项，只有最外层 Leave 恢复；只有 thumbnail scope 时
+  Leave 绝不调用圆环/卡片 show。**不要把卡片 hiding 挪回
+  `skydiveReadForeground`**，也不要让 thumbnail scope 去 restore。
+- **启动慢 = 卡片窗口在 arm 时才现建**：`ensureSkydiveWorkWindow` 的
+  `NewWithOptions` 在主线程 `InvokeSync`（慢机要几秒），卡片窗口还要再加载
+  一遍整包并等 `WindowRuntimeReady`；前端在 `pressed` 变真时已把侧栏面板
+  关掉，于是中间几秒什么界面都没有。修法：`prewarmSkydiveWorkWindow` 在
+  `markFrontendReactReady` 后延时 1.5s 后台预热（`scheduleSkydiveWorkPrewarm`），
+  打开侧栏面板时经 `SkydivePrewarmWorkWindow` 绑定再预热一次（幂等，已有窗口
+  即返回）；arm 时只是显示已就绪窗口。arm 预检 `skydiveProbeForeground` 先走
+  同一条 GDI thumb 快路径（不再同步 PNG 编码/PrintWindow 兜底），不可用再落回
+  `captureComputerUseScreen`。预热的卡片窗口在 `skydiveWorkCreateFn` 测试缝下
+  可验证；`prewarmSkydiveWorkWindow` 在 `mainWindowHidden` 或
+  `startupSuperseded`（退出在预热延迟内开始时）跳过。
+- **预热窗口的 boot ping 必须当辅助窗口**：`recordAudioAssetMiddleware` 原来
+  只把 `file-companion` 排除在 `/maclaw-boot/ping` 与
+  `frontendMainAssetRequests` 之外，`skydive-work` 的页面加载会被当成主窗口
+  进度（甚至提前置位主窗口 readiness）。新增 `auxiliaryWindowName` 统一覆盖
+  `file-companion`、`skydive-work`、`skydive-text-input`、`skydive-label`、
+  `skydive-paint-canvas` 五个共享主 bundle 的辅助窗口；它们的
+  html/react/input ping 不再 flip 主窗口标志，也不计主窗口资产。
+- **disarm 后旧 loop 不得再记 diff**：capture 期间 disarm/re-arm 会让
+  `skydiveRuntimeEpochValid(epoch)` 失效，但旧代码在 `skydiveReadForeground()`
+  返回后没有再查一次 epoch，慢抓图收尾时会把 diff 记进新会话（现场那条
+  `session_end disarmed` 后 0.43s 的 `diff`）。`skydiveLoop` 在 capture 返回后
+  重查 epoch，失效直接 `return`。
+- **卡片真正 layered 是这条修法的前提**：`skydivePolishWorkCardWindow`
+  在 `SetWindowLongPtr` 加 `WS_EX_LAYERED` 后调用
+  `SetWindowPos(SWP_FRAMECHANGED|NOMOVE|NOSIZE|NOZORDER|NOACTIVATE)` 刷新缓存
+  样式，否则层式位未必在首次显示前生效、卡片像素会混进不带 `CAPTUREBLT` 的
+  缩略图 diff。
+- **诊断面板不再把零值画成失败**：Go 快照对每条都输出 `result_ok`/
+  `model_ms`/`diff_ratio` 零值；`SkydiveDiagnosticsPanel` 只在 `fresh_frame`、
+  `effect`、无 `reason` 的 `commit` 结果条目（或 `result_ok === true`）上渲染
+  ok/fail，`model_ms`/`diff_ratio` 为 0 时不画 `0ms`/`diff 0.000`——之前
+  diff、session_end、capture 行全带 `fail`，看起来像全坏了。行内补渲染
+  `source`（capture 行才看得出 mic-open/worklet/script-processor 阶段名）。
+- 测试：`skydive_capture_exclusion_test.go`
+  （`TestSkydiveReadForegroundKeepsWorkCardVisibleForThumbnail`、
+  full/thumbnail 嵌套恢复顺序）、
+  `skydive_work_window_test.go` 的
+  `TestSkydivePrewarmCreatesHiddenCardWindowOnce`、
+  `frontend_startup_restart_test.go` 的主资产计数排除卡片窗口、
+  `file_companion_process_test.go` 的卡片 boot ping 不置位主 readiness、
+  `skydive_v6_test.go` 的
+  `TestSkydiveLoopDoesNotRecordDiffAfterDisarmDuringCapture`、
+  `skydiveRailButton.test.tsx` 的「面板打开预热工作卡」。
+  `SkydiveWorkWindow` 预热后仍是 `phase off` 初始渲染，恢复显示仍由
+  `showSkydiveWorkCardTask` 负责（arm status 先于 show 任务发出）。
+
 ## Skydive 采集失败契约：绝不允许聆听中但聋的会话 (guiapp, 2026-12-20)
 
 2026-12-20 现场报告：开启后波形不显示、指令不识别——后端一直 armed、卡片一直
@@ -11181,3 +11250,61 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   双路径无块致命、静音命名）、`skydiveRailButton.test.tsx` 的持久条、
   `TestSkydiveWorkWindowCreationDoesNotBlockStatusSync` 与
   `TestSkydiveWorkShowTaskReleasesIntentWhenCreationFails`。
+
+## 目标收尾的三岔口：结构性无法满足的验收标准走 plan 修订 (guiapp + corelib/goal, 2026-12-22)
+
+- 2026-12-22 rune-go 事故：85 轮 / 1.57 亿 token 的移植目标在 2/2 步骤全部
+  完成、4 条验收标准满足 3 条后，模型主动 `goal(action="fail")`。第 4 条
+  「在工作区执行 go test ./... 退出码为 0」带的宿主验证命令在本项目里
+  **结构性必然失败**：`D:\workprj\rune-go` 是 go.work 工作区（96 个模块、
+  根目录无 go.mod），根目录不是模块时 Go 工具链对 `./...` 报
+  `directory prefix . does not contain modules listed in go.work`；另外
+  这台机器 bash 工具的 PATH 里没有 go（工作用的是项目内 `.tools/go`）。
+  模型已用逐模块等价命令验证 96 个模块全过（exit 0），但机制文案只给了
+  complete/fail 两条路，于是把已完成的交付物亲手标成失败。
+- **机制口径：验收标准按字面无法满足 ≠ 目标无法收尾——它是错误的标准，
+  机制自己的出路是 plan 修订**。修订保持验收意图不变，把该条标准与对应
+  验证命令改写成项目里可执行的等价形式，再按新计划核对并 complete。
+  **plan 是整份重投**：所有修订文案都必须说「其余标准与步骤原样保留」——
+  SavePlanWithVerification 整组替换 acceptance_criteria，模型只重投要改的
+  那一条会把其余已满足的标准静默丢掉，目标随后在弱化的契约上收尾。
+  绝不允许为了过关把标准改空；修订是全程可见的（understanding 落库 +
+  emitGoalStateChanged）。撤回标准时计划已保存的应答会点名移除了哪些
+  （`goal.CriteriaDiffNote`，guiapp/corelib 两个 plan 入口同接）——信息性
+  不拦截，因为整条撤回错误标准本来就是合法修订。`SavePlanWithVerification`
+  的 rounds 结转是有意的防刷轮守卫，不要为「修订后再核验」放开它。
+- 六处契约文案都必须点名这条出路（缺一处，模型在那一幕就只剩 fail 或
+  空转）：`EnterVerifyPhase` 的 complete 拒绝消息
+  （corelib/goal/verify_host.go，首行保持「错误: 不能完成目标」——分类器
+  只读第一行）、`buildGoalVerifyPrompt`（guiapp/goal_verify.go）、
+  `buildGoalExecutePrompt` 的「所有步骤已完成」收尾块、
+  `goalContinuationPhaseSection` 的 verify 与 execute 两段「宿主目标阶段」
+  （guiapp/goal_continuation.go——这两段是每一轮续接的系统提示，模型先读到
+  它们，段落里的二元 complete/fail 分岔会压过后面用户消息里的修订出口）、
+  以及 goal 工具自身的 description 三处（guiapp
+  `buildCodingGoalToolDefinition`、`tool_registry_builtin.go`、corelib
+  `tool_register_core.go`——原文「Use fail when a step cannot continue」
+  把 fail 写成了正常的收尾，与上述出口相抵）。
+  文案里给具体例子（工作区根目录不是模块时 go test ./... 必然失败），例子
+  锚得住模型的判断。
+- `verification_plan command is too long` 的报错带上上限
+  （`max %d runes`），且 verification_plan **解析失败**与安全策略拒绝一样要
+  说明「本次计划未保存（steps 与 acceptance_criteria 一并作废）」——解析
+  报错只点名 verification_plan，模型会以为 steps 存上了而直接开跑（事故里
+  这条盲报错让模型整轮重试才存上计划）。两个 plan 入口（guiapp
+  `goalPlanForUser` 走 `goalPlanParseRefusal`、corelib `toolGoalPlan`）同改。
+- 不要去「修」核验命令的结构性失败面：宿主核验命令是模型声明的，模型
+  知道自己项目的环境（它刚刚用哪条命令跑通就声明哪条），宿主不自动注入
+  工具链；PowerShell 的 command-not-found 以 exit 1 落地，按语言关键词去
+  分类它是被明令禁止的词表做法。
+- 测试：`TestEnterVerifyPhaseNamesThePlanRevisionPath`、
+  `TestParseVerificationPlanLengthErrorStatesTheCap`、
+  `TestCriteriaDiffNoteNamesTheRemovedCriteria`（corelib/goal）、
+  `TestGoalVerifyPromptNamesTheRevisionPathForStructuralGaps`、
+  `TestGoalEndgamePromptNamesTheRevisionPathForStructuralCriteria`、
+  `TestGoalPhaseSectionsNameTheRevisionPath`、
+  `TestGoalPlanParseErrorSaysThePlanWasNotSaved`、
+  `TestGoalStructuralCriterionRevisionHealsTheGoal`（guiapp——事故完整
+  修复弧的回归钉：必败核验拒 complete → 拒绝文案点名修订出口 → 修订换
+  可执行等价命令并点名撤回的标准 → 宿主实测新命令通过收尾）、
+  `TestToolGoalPlanParseErrorSaysThePlanWasNotSaved`（corelib/agent）。

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -13,9 +14,10 @@ import (
 // sharedEvolution is a process-wide EvolutionPipeline for CLI/headless skill
 // runs that do not have a TUIApp instance (e.g. `maclaw-tui skill run`).
 var (
-	sharedEvolutionMu   sync.Mutex
-	sharedEvolution     *skill.EvolutionPipeline
-	sharedEvolutionOnce sync.Once
+	sharedEvolutionMu         sync.Mutex
+	sharedEvolutionMutationMu sync.Mutex
+	sharedEvolution           *skill.EvolutionPipeline
+	sharedEvolutionOnce       sync.Once
 
 	// sessionEvolutionDisabled is an in-process opt-out (nlskill evolution disable).
 	// Cleared only when the process exits or evolution enable is called.
@@ -127,7 +129,7 @@ func NotifySharedSkillEvolution(cfg corelib.AppConfig, store ConfigStore, entry 
 	if p == nil {
 		return
 	}
-	p.RepairCooldown = skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours)
+	p.SetRepairCooldown(skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours))
 	p.NotifySkillExecution(entry.Name, entry, &skill.SkillExecutionResultCompat{
 		Success:       success,
 		OutputQuality: "basic",
@@ -154,6 +156,7 @@ func ensureSharedEvolutionPipeline(cfg corelib.AppConfig, store ConfigStore) *sk
 		pipeline.EnableOptimizer = true
 		pipeline.RepairCooldown = skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours)
 		pipeline.Versioner = &skill.Versioner{}
+		pipeline.MutationMutex = &sharedEvolutionMutationMu
 		pipeline.Gate = skill.NewRepairGate(skill.RepairGateConfig{}, skill.NewDefaultSandboxExecutor())
 
 		if trackerPath := coretool.DefaultUsageTrackerPath(); trackerPath != "" {
@@ -182,16 +185,22 @@ func ensureSharedEvolutionPipeline(cfg corelib.AppConfig, store ConfigStore) *sk
 		llmAdapter := &sharedEvolutionLLM{store: store, fallback: cfg}
 		pipeline.LLM = llmAdapter
 		pipeline.Optimizer = skill.NewSkillOptimizer(pipeline.LLM, pipeline.Gate, pipeline.Versioner)
+		pipeline.FinalAuditor = func(event string, data map[string]string) error {
+			return skill.RecordEvolutionEventStrict(event, data, "cli")
+		}
 		pipeline.EventEmitter = func(event string, data map[string]string) {
-			skill.RecordEvolutionEvent(event, data, "cli")
+			if err := skill.RecordEvolutionEventStrict(event, data, "cli"); err != nil {
+				log.Printf("[cli-evolution] audit write failed event=%s: %v", event, err)
+				switch event {
+				case skill.EventSkillRepaired, skill.EventSkillOptimized, skill.EventSkillAutoDiscovered:
+					return
+				}
+			}
 			log.Printf("[cli-evolution] event=%s data=%v", event, data)
 		}
-		pipeline.RepairHook = func(entry *corelib.NLSkillEntry, runArgs map[string]string) {
-			if entry == nil {
-				return
-			}
-			PerformTUISkillRepair(entry, llmAdapter.loadCfg(), store)
-		}
+		// Leave RepairHook / RepairHookWithContext unset so EvolutionPipeline's
+		// built-in tryRepair runs RepairGate sandbox verification, SkillCommitter
+		// persistence, FinalAuditor, and RecordRepairAttemptFailure.
 
 		pipeline.Start()
 		sharedEvolutionMu.Lock()
@@ -222,8 +231,18 @@ func (a *sharedEvolutionLLM) loadCfg() corelib.AppConfig {
 	return corelib.AppConfig{}
 }
 
+var _ skill.ContextualLLMRepairer = (*sharedEvolutionLLM)(nil)
+
 func (a *sharedEvolutionLLM) ChatCall(messages []map[string]string) (string, error) {
-	return NewTUISkillRepairerFromAppConfig(a.loadCfg()).ChatCall(messages)
+	return a.ChatCallContext(context.Background(), messages)
+}
+
+func (a *sharedEvolutionLLM) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
+	repairer := NewTUISkillRepairerFromAppConfig(a.loadCfg())
+	if contextual, ok := repairer.(skill.ContextualLLMRepairer); ok {
+		return contextual.ChatCallContext(ctx, messages)
+	}
+	return repairer.ChatCall(messages)
 }
 
 func (a *sharedEvolutionLLM) IsConfigured() bool {

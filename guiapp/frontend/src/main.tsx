@@ -5,6 +5,9 @@ import './style.css'
 import './App.css'
 import { readFileCompanionBootFlag, applyCompanionBootTheme, publishStoredUIAppearance } from './components/filecompanion/fileCompanionBootFlag'
 import { readSkydiveWorkBootFlag } from './components/skydive/skydiveWorkBootFlag'
+import { readSkydiveTextInputBootFlag } from './components/skydive/skydiveTextInputBootFlag'
+import { readSkydiveLabelBootFlag } from './components/skydive/skydiveLabelBootFlag'
+import { readSkydivePaintBootFlag } from './components/skydive/skydivePaintBootFlag'
 import { hydrateCompanionReaderState } from './components/filecompanion/companionReaderState'
 import { applyHostPlatformAttributes } from './utils/hostPlatform'
 import { DialogProvider } from './components/CustomDialog'
@@ -18,11 +21,17 @@ import { normalizeLang } from './i18n/langSelect'
 const App = React.lazy(() => import('./App'))
 const FileCompanionWindow = React.lazy(() => import('./components/filecompanion/FileCompanionWindow'))
 const SkydiveWorkWindow = React.lazy(() => import('./components/skydive/SkydiveWorkWindow'))
+const SkydiveTextInputWindow = React.lazy(() => import('./components/skydive/SkydiveTextInputWindow'))
+const SkydiveLabelWindow = React.lazy(() => import('./components/skydive/SkydiveLabelWindow'))
+const SkydivePaintCanvas = React.lazy(() => import('./components/skydive/SkydivePaintCanvas'))
 const isFileCompanionWindow = readFileCompanionBootFlag()
 // The Skydive work card shares the bundle; its boot flag picks the compact
 // always-on-top surface instead of the workbench.
 const isSkydiveWorkWindow = readSkydiveWorkBootFlag()
-const isAuxiliaryWindow = isFileCompanionWindow || isSkydiveWorkWindow
+const isSkydiveTextInputWindow = readSkydiveTextInputBootFlag()
+const isSkydiveLabelWindow = readSkydiveLabelBootFlag()
+const isSkydivePaintWindow = readSkydivePaintBootFlag()
+const isAuxiliaryWindow = isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || isSkydiveLabelWindow || isSkydivePaintWindow
 // macOS windows use native AppKit traffic lights; stamp the host before any
 // React paint so CSS can hide the Windows-style caption buttons and reserve
 // the traffic-light gutter in every top bar.
@@ -34,7 +43,7 @@ applyHostPlatformAttributes()
 // boot publishes no config write of its own. The main window publishes the
 // same stored choice now, before its own bundle loads, so a companion opened
 // during that gap does not keep the previous file.
-if (isFileCompanionWindow || isSkydiveWorkWindow) applyCompanionBootTheme()
+if (isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || isSkydiveLabelWindow || isSkydivePaintWindow) applyCompanionBootTheme()
 else publishStoredUIAppearance()
 
 installWindowDragHandler()
@@ -163,6 +172,9 @@ function renderApp() {
                             }>
                                 {isFileCompanionWindow
                                     ? <FileCompanionWindow />
+                                    : isSkydiveTextInputWindow ? <SkydiveTextInputWindow />
+                                    : isSkydiveLabelWindow ? <SkydiveLabelWindow />
+                                    : isSkydivePaintWindow ? <SkydivePaintCanvas />
                                     : isSkydiveWorkWindow ? <SkydiveWorkWindow /> : <App />}
                             </React.Suspense>
                         </DialogProvider>

@@ -265,20 +265,35 @@ func loadAIAssistantUIMessageRowsAtPositions(db aiAssistantUIQueryer, location i
 			return nil, err
 		}
 		_ = rows.Close()
-
-		fieldArgs := make([]any, 0, len(chunk)+1)
-		fieldArgs = append(fieldArgs, location)
-		for _, position := range chunk {
-			fieldArgs = append(fieldArgs, position)
+		if len(positionsInChunk) == 0 {
+			continue
 		}
+
 		fieldRows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
 			FROM ai_assistant_ui_message_fields
 			WHERE location=? AND message_position IN (`+placeholders+`)
-			ORDER BY message_position, field_path`, fieldArgs...)
+			ORDER BY message_position, field_path`, args...)
 		if err != nil {
 			return nil, err
 		}
-		fieldsByPosition := make(map[int][]sqliteValueField)
+		var currentPos int
+		hasCurrent := false
+		currentFields := make([]sqliteValueField, 0, 32)
+		flushCurrent := func() error {
+			if !hasCurrent || len(currentFields) == 0 {
+				return nil
+			}
+			if message := messages[currentPos]; message != nil {
+				fields, uErr := unflattenSQLiteValueFields(currentFields)
+				if uErr != nil {
+					return uErr
+				}
+				for key, value := range fields {
+					message[key] = value
+				}
+			}
+			return nil
+		}
 		for fieldRows.Next() {
 			var position int
 			var field sqliteValueField
@@ -289,28 +304,30 @@ func loadAIAssistantUIMessageRowsAtPositions(db aiAssistantUIQueryer, location i
 				_ = fieldRows.Close()
 				return nil, err
 			}
+			if hasCurrent && position != currentPos {
+				if err := flushCurrent(); err != nil {
+					_ = fieldRows.Close()
+					return nil, err
+				}
+				currentFields = currentFields[:0]
+			}
+			currentPos = position
+			hasCurrent = true
 			field.Text = text.String
 			field.Number = number.Float64
 			field.Bool = boolean.Valid && boolean.Bool
-			fieldsByPosition[position] = append(fieldsByPosition[position], field)
+			currentFields = append(currentFields, field)
 		}
 		if err := fieldRows.Err(); err != nil {
 			_ = fieldRows.Close()
 			return nil, err
 		}
 		_ = fieldRows.Close()
+		if err := flushCurrent(); err != nil {
+			return nil, err
+		}
 		for _, position := range positionsInChunk {
-			message := messages[position]
-			if len(fieldsByPosition[position]) > 0 {
-				fields, err := unflattenSQLiteValueFields(fieldsByPosition[position])
-				if err != nil {
-					return nil, err
-				}
-				for key, value := range fields {
-					message[key] = value
-				}
-			}
-			out[position] = message
+			out[position] = messages[position]
 		}
 	}
 	return out, nil
@@ -400,6 +417,20 @@ func loadAIAssistantUIHotTimelinesAtPositions(db aiAssistantUIQueryer, positions
 		unique = append(unique, position)
 	}
 	const chunkSize = 300
+	var currentFields []sqliteValueField
+	flushPosition := func(position int, fields []sqliteValueField) error {
+		if len(fields) == 0 {
+			return nil
+		}
+		values, err := unflattenSQLiteValueFields(fields)
+		if err != nil {
+			return err
+		}
+		if timeline := codingTimelineValue(values); timeline != nil {
+			out[position] = timeline
+		}
+		return nil
+	}
 	for start := 0; start < len(unique); start += chunkSize {
 		end := start + chunkSize
 		if end > len(unique) {
@@ -416,11 +447,13 @@ func loadAIAssistantUIHotTimelinesAtPositions(db aiAssistantUIQueryer, positions
 		rows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
 			FROM ai_assistant_ui_message_fields
 			WHERE location=? AND message_position IN (`+placeholders+`)
-			  AND field_path >= ? AND field_path < ?`, args...)
+			  AND field_path >= ? AND field_path < ?
+			ORDER BY message_position, field_path`, args...)
 		if err != nil {
 			return nil, err
 		}
-		fieldsByPosition := make(map[int][]sqliteValueField)
+		currentFields = currentFields[:0]
+		currentPos := -1
 		for rows.Next() {
 			var position int
 			var field sqliteValueField
@@ -431,24 +464,26 @@ func loadAIAssistantUIHotTimelinesAtPositions(db aiAssistantUIQueryer, positions
 				_ = rows.Close()
 				return nil, err
 			}
+			if len(currentFields) > 0 && position != currentPos {
+				if err := flushPosition(currentPos, currentFields); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				currentFields = currentFields[:0]
+			}
+			currentPos = position
 			field.Text = text.String
 			field.Number = number.Float64
 			field.Bool = boolean.Valid && boolean.Bool
-			fieldsByPosition[position] = append(fieldsByPosition[position], field)
+			currentFields = append(currentFields, field)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
 		_ = rows.Close()
-		for position, fields := range fieldsByPosition {
-			values, err := unflattenSQLiteValueFields(fields)
-			if err != nil {
-				return nil, err
-			}
-			if timeline := codingTimelineValue(values); timeline != nil {
-				out[position] = timeline
-			}
+		if err := flushPosition(currentPos, currentFields); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
@@ -623,6 +658,8 @@ func (a *App) writeAIAssistantUIArchiveRecordsLocked(db *sql.DB, meta []aiAssist
 			uniform = false
 		}
 	}
+	writer := aiAssistantUIRowWriter{tx: tx}
+	defer writer.close()
 	if anyShift {
 		if uniform {
 			// The common trim/appended-prefix case shifts every retained row by
@@ -670,12 +707,7 @@ func (a *App) writeAIAssistantUIArchiveRecordsLocked(db *sql.DB, meta []aiAssist
 				oldPosition := oldByID[id].Position
 				newPosition := newIndex[id]
 				negative := -oldPosition - 1
-				if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields SET message_position=? WHERE location=? AND message_position=?`,
-					newPosition, aiAssistantUIArchiveLocation, negative); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position=? WHERE location=? AND position=?`,
-					newPosition, aiAssistantUIArchiveLocation, negative); err != nil {
+				if err := writer.updatePosition(aiAssistantUIArchiveLocation, negative, newPosition); err != nil {
 					return err
 				}
 			}
@@ -695,7 +727,7 @@ func (a *App) writeAIAssistantUIArchiveRecordsLocked(db *sql.DB, meta []aiAssist
 				return err
 			}
 		}
-		if err := insertAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, position, record.message, signature); err != nil {
+		if err := writer.insertRow(aiAssistantUIArchiveLocation, position, record.message, signature); err != nil {
 			return err
 		}
 	}

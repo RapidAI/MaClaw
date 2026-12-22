@@ -508,6 +508,137 @@ func TestSkydiveWorkWindowCreationDoesNotBlockStatusSync(t *testing.T) {
 	}
 }
 
+// Opening the Skydive rail panel (or the startup warm-up) creates the hidden
+// card window ahead of arming, so the first arm does not pay Wails' window
+// creation (main-thread InvokeSync, seconds) plus the card bundle boot before
+// the card can appear. Warming is not a show and must not create a second
+// window when the startup warm-up and the panel-open binding both run.
+func TestSkydivePrewarmCreatesHiddenCardWindowOnce(t *testing.T) {
+	prevCreate := skydiveWorkCreateFn
+	prevShow, prevShowFn := skydiveShowWorkCard, skydiveWorkShowWindowFn
+	t.Cleanup(func() {
+		skydiveWorkCreateFn = prevCreate
+		skydiveShowWorkCard, skydiveWorkShowWindowFn = prevShow, prevShowFn
+	})
+	var created atomic.Int32
+	var readyCB func(*application.WindowEvent)
+	skydiveWorkCreateFn = func(application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent))) {
+		created.Add(1)
+		return &application.WebviewWindow{}, func(cb func(*application.WindowEvent)) {
+			readyCB = cb
+		}
+	}
+	var shows, wailsShows atomic.Int32
+	skydiveShowWorkCard = func() { shows.Add(1) }
+	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { wailsShows.Add(1) }
+	skydiveWorkTestResetState(t, nil, false)
+	skydiveWorkTestArm(t, true)
+
+	// drain waits for every queued card op (including the prewarm task's
+	// ready-listener registration) to run before the test reads state.
+	drain := func() {
+		t.Helper()
+		done := make(chan struct{})
+		skydiveWorkEnqueue(func() { close(done) })
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("skydive work queue did not drain")
+		}
+	}
+
+	app := &App{}
+	app.SkydivePrewarmWorkWindow()
+	waitForSkydiveWorkFlag(t, func() bool {
+		skydiveWorkMu.Lock()
+		defer skydiveWorkMu.Unlock()
+		return skydiveWorkWin != nil
+	})
+	drain()
+	// A second warm-up (startup warm-up + panel open) must be a no-op: the
+	// window already exists and is not created twice.
+	app.SkydivePrewarmWorkWindow()
+	drain()
+	if got := created.Load(); got != 1 {
+		t.Fatalf("windows created = %d, want 1", got)
+	}
+	if shows.Load() != 0 || wailsShows.Load() != 0 {
+		t.Fatalf("prewarm showed the card: native=%d wails=%d", shows.Load(), wailsShows.Load())
+	}
+	skydiveWorkMu.Lock()
+	shown, ready := skydiveWorkCardShown, skydiveWorkCardReady
+	skydiveWorkMu.Unlock()
+	if shown || ready {
+		t.Fatalf("prewarmed card state shown=%v ready=%v, want false until runtime-ready", shown, ready)
+	}
+	// Runtime-ready flips readiness without a show (nothing was pending).
+	if readyCB == nil {
+		t.Fatal("prewarm did not register a runtime-ready listener")
+	}
+	readyCB(nil)
+	waitForSkydiveWorkFlag(t, func() bool {
+		skydiveWorkMu.Lock()
+		defer skydiveWorkMu.Unlock()
+		return skydiveWorkCardReady
+	})
+	if shows.Load() != 0 || wailsShows.Load() != 0 {
+		t.Fatalf("runtime-ready showed an unarmed card: native=%d wails=%d", shows.Load(), wailsShows.Load())
+	}
+
+	// A companion-only/hidden main window must not warm the card.
+	app.mainWindowHidden.Store(true)
+	app.SkydivePrewarmWorkWindow()
+	drain()
+	if got := created.Load(); got != 1 {
+		t.Fatalf("hidden-main prewarm created a window: %d", got)
+	}
+
+	// A shutdown that starts inside the prewarm delay must not create a
+	// window while the Wails event loop is going away.
+	app.mainWindowHidden.Store(false)
+	app.startupSuperseded.Store(true)
+	app.SkydivePrewarmWorkWindow()
+	drain()
+	if got := created.Load(); got != 1 {
+		t.Fatalf("shutdown prewarm created a window: %d", got)
+	}
+}
+
+// The startup warm-up path (markFrontendReactReady → scheduleSkydiveWorkPrewarm)
+// must create the hidden card without showing it; the panel-open binding and
+// the timer share prewarmSkydiveWorkWindow.
+func TestScheduleSkydiveWorkPrewarmCreatesTheHiddenCard(t *testing.T) {
+	prevCreate := skydiveWorkCreateFn
+	prevShow, prevShowFn := skydiveShowWorkCard, skydiveWorkShowWindowFn
+	t.Cleanup(func() {
+		skydiveWorkCreateFn = prevCreate
+		skydiveShowWorkCard, skydiveWorkShowWindowFn = prevShow, prevShowFn
+	})
+	var created atomic.Int32
+	skydiveWorkCreateFn = func(application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent))) {
+		created.Add(1)
+		return &application.WebviewWindow{}, func(func(*application.WindowEvent)) {}
+	}
+	var shows atomic.Int32
+	skydiveShowWorkCard = func() { shows.Add(1) }
+	skydiveWorkShowWindowFn = func(*application.WebviewWindow) { shows.Add(1) }
+	skydiveWorkTestResetState(t, nil, false)
+	skydiveWorkTestArm(t, true)
+
+	app := &App{}
+	app.scheduleSkydiveWorkPrewarm(0)
+	waitForSkydiveWorkFlag(t, func() bool { return created.Load() == 1 })
+	skydiveWorkMu.Lock()
+	win, shown := skydiveWorkWin, skydiveWorkCardShown
+	skydiveWorkMu.Unlock()
+	if win == nil {
+		t.Fatal("scheduled prewarm did not publish the window")
+	}
+	if shown || shows.Load() != 0 {
+		t.Fatalf("scheduled prewarm showed the card: shown=%v shows=%d", shown, shows.Load())
+	}
+}
+
 // A failed creation must not strand the intent: skydiveWorkCardWanted stuck
 // true with no window made the funnel dedup away every later show for the
 // whole session (the card never appeared, silently). The show task logs and

@@ -193,12 +193,15 @@ func migrateConversationStateRelationalSchema(db *sql.DB) error {
 		_ = tx.Rollback()
 		return err
 	}
+	writer := conversationRelationalWriter{q: tx}
 	for _, item := range msgs {
-		if err := upsertConversationMessageRelational(tx, item.tabID, item.msgID, item.payload); err != nil {
+		if err := writer.upsert(item.tabID, item.msgID, item.payload, ""); err != nil {
+			writer.close()
 			_ = tx.Rollback()
 			return err
 		}
 	}
+	writer.close()
 	return tx.Commit()
 }
 
@@ -317,7 +320,22 @@ func loadConversationStateRow(q conversationSQL, tabID string) (conversationStat
 	return row, true, rows.Err()
 }
 
-func upsertConversationMessageRelational(q conversationSQL, tabID, msgID, raw string) error {
+type conversationRelationalWriter struct {
+	q                conversationSQL
+	upsertMsgStmt    *sql.Stmt
+	deleteFieldsStmt *sql.Stmt
+	insertFieldStmt  *sql.Stmt
+}
+
+func (w *conversationRelationalWriter) close() {
+	for _, stmt := range []*sql.Stmt{w.upsertMsgStmt, w.deleteFieldsStmt, w.insertFieldStmt} {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}
+}
+
+func (w *conversationRelationalWriter) upsert(tabID, msgID, raw, precomputedHash string) error {
 	var decoded interface{}
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		return fmt.Errorf("decode conversation message %q for relational storage: %w", msgID, err)
@@ -326,34 +344,55 @@ func upsertConversationMessageRelational(q conversationSQL, tabID, msgID, raw st
 	if err != nil {
 		return err
 	}
-	hash := conversationPayloadHash(raw)
-	if _, err := q.Exec(`INSERT INTO tab_conversation_messages(tab_id, message_id, payload_hash) VALUES(?,?,?)
-		ON CONFLICT(tab_id, message_id) DO UPDATE SET payload_hash = excluded.payload_hash`,
-		tabID, msgID, hash); err != nil {
+	hash := precomputedHash
+	if hash == "" {
+		hash = conversationPayloadHash(raw)
+	}
+	if w.upsertMsgStmt == nil {
+		w.upsertMsgStmt, err = w.q.Prepare(`INSERT INTO tab_conversation_messages(tab_id, message_id, payload_hash) VALUES(?,?,?)
+			ON CONFLICT(tab_id, message_id) DO UPDATE SET payload_hash = excluded.payload_hash`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.upsertMsgStmt.Exec(tabID, msgID, hash); err != nil {
 		return err
 	}
-	if _, err := q.Exec(`DELETE FROM tab_conversation_message_fields WHERE tab_id = ? AND message_id = ?`, tabID, msgID); err != nil {
+	if w.deleteFieldsStmt == nil {
+		w.deleteFieldsStmt, err = w.q.Prepare(`DELETE FROM tab_conversation_message_fields WHERE tab_id = ? AND message_id = ?`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.deleteFieldsStmt.Exec(tabID, msgID); err != nil {
 		return err
 	}
 	if len(fields) == 0 {
 		return nil
 	}
-	stmt, err := q.Prepare(`INSERT INTO tab_conversation_message_fields(tab_id, message_id, field_path, value_type, value_text, value_number, value_bool)
-		VALUES(?,?,?,?,?,?,?)`)
-	if err != nil {
-		return err
+	if w.insertFieldStmt == nil {
+		w.insertFieldStmt, err = w.q.Prepare(`INSERT INTO tab_conversation_message_fields(tab_id, message_id, field_path, value_type, value_text, value_number, value_bool)
+			VALUES(?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
 	}
-	defer stmt.Close()
 	for _, f := range fields {
 		boolInt := 0
 		if f.Bool {
 			boolInt = 1
 		}
-		if _, err := stmt.Exec(tabID, msgID, f.Path, f.Kind, f.Text, f.Number, boolInt); err != nil {
+		if _, err := w.insertFieldStmt.Exec(tabID, msgID, f.Path, f.Kind, f.Text, f.Number, boolInt); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func upsertConversationMessageRelational(q conversationSQL, tabID, msgID, raw string) error {
+	writer := conversationRelationalWriter{q: q}
+	defer writer.close()
+	return writer.upsert(tabID, msgID, raw, "")
 }
 
 func loadConversationPayloadHashes(q conversationSQL, tabID string, ids []string) (map[string]string, error) {
@@ -432,7 +471,24 @@ func loadConversationValueMap(q conversationSQL, tabID string, ids []string) (ma
 		if err != nil {
 			return nil, err
 		}
-		byMsg := make(map[string][]sqliteValueField, len(chunk))
+		var currentID string
+		hasCurrent := false
+		currentFields := make([]sqliteValueField, 0, 32)
+		flushCurrent := func() error {
+			if !hasCurrent || len(currentFields) == 0 {
+				return nil
+			}
+			if len(currentFields) == 1 && currentFields[0].Path == "" {
+				result[currentID] = sqliteValueFromField(currentFields[0])
+				return nil
+			}
+			m, uErr := unflattenSQLiteValueFields(currentFields)
+			if uErr != nil {
+				return fmt.Errorf("reconstruct conversation message %q: %w", currentID, uErr)
+			}
+			result[currentID] = m
+			return nil
+		}
 		for rows.Next() {
 			var msgID string
 			var f sqliteValueField
@@ -441,25 +497,25 @@ func loadConversationValueMap(q conversationSQL, tabID string, ids []string) (ma
 				_ = rows.Close()
 				return nil, err
 			}
+			if hasCurrent && msgID != currentID {
+				if err := flushCurrent(); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				currentFields = currentFields[:0]
+			}
+			currentID = msgID
+			hasCurrent = true
 			f.Bool = boolInt != 0
-			byMsg[msgID] = append(byMsg[msgID], f)
+			currentFields = append(currentFields, f)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
 		_ = rows.Close()
-
-		for msgID, fields := range byMsg {
-			if len(fields) == 1 && fields[0].Path == "" {
-				result[msgID] = sqliteValueFromField(fields[0])
-			} else {
-				m, err := unflattenSQLiteValueFields(fields)
-				if err != nil {
-					return nil, fmt.Errorf("reconstruct conversation message %q: %w", msgID, err)
-				}
-				result[msgID] = m
-			}
+		if err := flushCurrent(); err != nil {
+			return nil, err
 		}
 	}
 	return result, nil
@@ -562,6 +618,18 @@ func replaceConversationOrderTx(q conversationSQL, tabID string, hotIDs, archive
 		return err
 	}
 	return replaceConversationBucketOrderTx(q, tabID, conversationBucketArchive, archiveIDs)
+}
+
+func conversationStringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func writeConversationStateRowSelective(q conversationSQL, tabID string, writeHot bool, hotIDs []string, writeArchive bool, archiveIDs []string, version int64, updatedAt time.Time) error {
@@ -692,12 +760,18 @@ func applyConversationStateWriteTx(tx *sql.Tx, tabID string, w conversationState
 			return 0, err
 		}
 	}
+	writer := conversationRelationalWriter{q: tx}
+	defer writer.close()
 	for _, key := range writeKeys {
 		raw := upserts[key]
-		if w.DiffUpserts && existingHashes[key] != "" && existingHashes[key] == conversationPayloadHash(raw) {
-			continue
+		hash := ""
+		if w.DiffUpserts {
+			hash = conversationPayloadHash(raw)
+			if existingHashes[key] != "" && existingHashes[key] == hash {
+				continue
+			}
 		}
-		if err := upsertConversationMessageRelational(tx, tabID, key, raw); err != nil {
+		if err := writer.upsert(tabID, key, raw, hash); err != nil {
 			return 0, err
 		}
 	}
@@ -721,7 +795,9 @@ func applyConversationStateWriteTx(tx *sql.Tx, tabID string, w conversationState
 	}
 	newVersion := baseVersion + 1
 	now := time.Now()
-	if err := writeConversationStateRowSelective(tx, tabID, !stateExists || w.ReplaceHot, hotIDs, !stateExists || w.ReplaceArchive, archiveIDs, newVersion, now); err != nil {
+	writeHotOrder := !stateExists || (w.ReplaceHot && !conversationStringSlicesEqual(cur.HotIDs, hotIDs))
+	writeArchiveOrder := !stateExists || (w.ReplaceArchive && !conversationStringSlicesEqual(cur.ArchiveIDs, archiveIDs))
+	if err := writeConversationStateRowSelective(tx, tabID, writeHotOrder, hotIDs, writeArchiveOrder, archiveIDs, newVersion, now); err != nil {
 		return 0, err
 	}
 	// The normalized state is now authoritative; drop any legacy SQLite blob
@@ -792,12 +868,27 @@ func (p *ProjectTabSessionPersist) ConversationState(tabID string) (hotIDs, arch
 }
 
 func (p *ProjectTabSessionPersist) ConversationVersion(tabID string) (int64, error) {
-	_, _, version, exists, err := p.ConversationState(tabID)
+	if p == nil {
+		return 0, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	var version int64
+	err := p.withSessionDB(func(db *sql.DB) error {
+		qErr := db.QueryRow(`SELECT version FROM tab_conversation_state WHERE tab_id = ?`, tabID).Scan(&version)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			version = 0
+			return nil
+		}
+		return qErr
+	})
 	if err != nil {
 		return 0, err
-	}
-	if !exists {
-		return 0, nil
 	}
 	return version, nil
 }
@@ -1004,6 +1095,127 @@ func (p *ProjectTabSessionPersist) SessionProjectPaths(tabIDs []string) (map[str
 		return nil
 	})
 	return result, err
+}
+
+// LoadConversationPayloadHashes reads stored SHA-256 payload hashes for the given
+// storage keys directly from tab_conversation_messages without scanning field rows.
+func (p *ProjectTabSessionPersist) LoadConversationPayloadHashes(tabID string, keys []string) (map[string]string, error) {
+	if p == nil || len(keys) == 0 {
+		return map[string]string{}, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	var hashes map[string]string
+	err := p.withSessionDB(func(db *sql.DB) error {
+		var loadErr error
+		hashes, loadErr = loadConversationPayloadHashes(db, tabID, keys)
+		return loadErr
+	})
+	if hashes == nil {
+		hashes = map[string]string{}
+	}
+	return hashes, err
+}
+
+// FindConversationCodingTimelineKeys returns the subset of keys (preserving input
+// order) that have a non-empty codingTimeline field in tab_conversation_message_fields.
+// Uses the (tab_id, message_id, field_path) primary key for direct B-tree range seeks.
+func (p *ProjectTabSessionPersist) FindConversationCodingTimelineKeys(tabID string, keys []string) ([]string, error) {
+	if p == nil || len(keys) == 0 {
+		return nil, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	const timelinePrefix = "/m14:codingTimeline"
+	const timelineChildStart = "/m14:codingTimeline/"
+	const timelineChildEnd = "/m14:codingTimeline0"
+	matched := make(map[string]struct{})
+	err := p.withSessionDB(func(db *sql.DB) error {
+		const chunkSize = 300
+		for start := 0; start < len(keys); start += chunkSize {
+			end := start + chunkSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+			args := make([]any, 0, len(chunk)+4)
+			args = append(args, tabID)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			args = append(args, timelineChildStart, timelineChildEnd, timelinePrefix)
+			rows, qErr := db.Query(`SELECT DISTINCT message_id
+				FROM tab_conversation_message_fields
+				WHERE tab_id = ? AND message_id IN (`+placeholders+`)
+				  AND ((field_path >= ? AND field_path < ?) OR (field_path = ? AND value_type NOT IN ('z', 'a', 'm')))`, args...)
+			if qErr != nil {
+				return qErr
+			}
+			for rows.Next() {
+				var msgID string
+				if scanErr := rows.Scan(&msgID); scanErr != nil {
+					_ = rows.Close()
+					return scanErr
+				}
+				matched[msgID] = struct{}{}
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				_ = rows.Close()
+				return rowsErr
+			}
+			_ = rows.Close()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(matched) == 0 {
+		return nil, nil
+	}
+	ordered := make([]string, 0, len(matched))
+	for _, key := range keys {
+		if _, ok := matched[key]; ok {
+			ordered = append(ordered, key)
+		}
+	}
+	return ordered, nil
+}
+
+// LoadConversationValues reads decoded message values for the given storage keys
+// without an intermediate JSON marshal/unmarshal round-trip.
+func (p *ProjectTabSessionPersist) LoadConversationValues(tabID string, keys []string) (map[string]interface{}, error) {
+	if p == nil || len(keys) == 0 {
+		return map[string]interface{}{}, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	var values map[string]interface{}
+	err := p.withSessionDB(func(db *sql.DB) error {
+		var loadErr error
+		values, loadErr = loadConversationValueMap(db, tabID, keys)
+		return loadErr
+	})
+	if values == nil {
+		values = map[string]interface{}{}
+	}
+	return values, err
 }
 
 // LoadConversationPayloads reads canonical payload JSON for the given storage keys.

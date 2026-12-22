@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -155,6 +156,9 @@ func commandValueString(raw interface{}) (string, bool) {
 	case []interface{}:
 		parts := make([]string, 0, len(v))
 		for _, item := range v {
+			if item == nil {
+				continue
+			}
 			if s := strings.TrimSpace(fmt.Sprintf("%v", item)); s != "" {
 				parts = append(parts, s)
 			}
@@ -196,6 +200,9 @@ func commandArgsString(raw interface{}) (string, bool) {
 	case []interface{}:
 		parts := make([]string, 0, len(v))
 		for _, item := range v {
+			if item == nil {
+				continue
+			}
 			if s := strings.TrimSpace(fmt.Sprintf("%v", item)); s != "" {
 				parts = append(parts, s)
 			}
@@ -334,7 +341,7 @@ func hasNonEmptyParam(params map[string]interface{}, key string) bool {
 
 func firstStringParam(params map[string]interface{}, keys ...string) string {
 	for _, key := range keys {
-		if v, ok := params[key]; ok {
+		if v, ok := params[key]; ok && v != nil {
 			if s := strings.TrimSpace(fmt.Sprintf("%v", v)); s != "" {
 				return s
 			}
@@ -350,12 +357,17 @@ func normalizeNumericParam(raw interface{}) (float64, bool) {
 	case int64:
 		return float64(v), true
 	case float64:
-		return v, true
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return v, true
+		}
 	case float32:
-		return float64(v), true
+		f := float64(v)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
+		}
 	case string:
 		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err == nil {
+		if err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 			return parsed, true
 		}
 	}
@@ -422,6 +434,9 @@ func normalizeStringMapParam(params map[string]interface{}, key string) {
 	case []interface{}:
 		items := make([]string, 0, len(v))
 		for _, item := range v {
+			if item == nil {
+				continue
+			}
 			items = append(items, fmt.Sprintf("%v", item))
 		}
 		if converted := envAssignmentsToMap(items); len(converted) > 0 {
@@ -521,6 +536,9 @@ func shellArgsParam(raw interface{}) string {
 	case []interface{}:
 		parts := make([]string, 0, len(v))
 		for _, item := range v {
+			if item == nil {
+				continue
+			}
 			if s := strings.TrimSpace(fmt.Sprintf("%v", item)); s != "" {
 				parts = append(parts, QuoteForShell(s))
 			}

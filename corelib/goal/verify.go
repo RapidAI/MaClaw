@@ -440,7 +440,10 @@ func ParseVerificationPlan(raw interface{}) ([]VerificationCheck, error) {
 			return nil, fmt.Errorf("verification_plan entries need both criterion and command")
 		}
 		if len([]rune(command)) > MaxVerificationCommandRunes {
-			return nil, fmt.Errorf("verification_plan command is too long")
+			// The cap is part of the message: a blind "too long" cost the
+			// model a whole round in the field (it had to guess how short to
+			// make the command before the plan would save).
+			return nil, fmt.Errorf("verification_plan command is too long (max %d runes)", MaxVerificationCommandRunes)
 		}
 		if seen[criterion] {
 			// Two commands for one criterion leave the grading ambiguous, and

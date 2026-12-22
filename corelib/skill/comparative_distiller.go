@@ -2,6 +2,8 @@ package skill
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -164,7 +166,12 @@ func comparativeDraftID(taskType string) string {
 	}
 	slug = strings.Trim(b.String(), "-")
 	if slug == "" {
-		slug = "general"
+		if normalized := strings.ToLower(strings.TrimSpace(taskType)); normalized != "" {
+			sum := sha256.Sum256([]byte(normalized))
+			slug = "u-" + hex.EncodeToString(sum[:4])
+		} else {
+			slug = "general"
+		}
 	}
 	return "comparative_draft:" + slug
 }

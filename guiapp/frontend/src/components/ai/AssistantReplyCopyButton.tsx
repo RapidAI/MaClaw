@@ -40,7 +40,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
  * Top-right control on AI reply bubbles: copy the full reply text.
  * Shown only when there is non-empty content (hidden while empty streaming placeholder).
  */
-export function AssistantReplyCopyButton({
+export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyButton({
     text,
     resolveText,
     theme: t,
@@ -58,9 +58,6 @@ export function AssistantReplyCopyButton({
     const [hovered, setHovered] = React.useState(false);
     const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const mountedRef = React.useRef(true);
-    const copyLabel = localizeText(lang, "Copy reply", "复制回复", "複製回覆");
-    const copiedLabel = localizeText(lang, "Copied", "已复制", "已複製");
-    const failedLabel = localizeText(lang, "Copy failed", "复制失败", "複製失敗");
 
     React.useEffect(() => {
         mountedRef.current = true;
@@ -73,9 +70,13 @@ export function AssistantReplyCopyButton({
     // Hooks must run unconditionally; hide after hooks when there is nothing to copy.
     const body = String(text ?? "");
     const hasBody = body.trim().length > 0;
-    const title = state === "ok" ? copiedLabel : state === "err" ? failedLabel : copyLabel;
-
     if (!hasBody) return null;
+
+    const title = state === "ok"
+        ? localizeText(lang, "Copied", "已复制", "已複製")
+        : state === "err"
+            ? localizeText(lang, "Copy failed", "复制失败", "複製失敗")
+            : localizeText(lang, "Copy reply", "复制回复", "複製回覆");
 
     const emphasize = hovered || state === "ok" || state === "err";
 
@@ -145,4 +146,4 @@ export function AssistantReplyCopyButton({
                 : <IconClipboard size={12} color="currentColor" />}
         </button>
     );
-}
+});

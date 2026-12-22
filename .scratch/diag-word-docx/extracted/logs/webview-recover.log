@@ -1,0 +1,27 @@
+19:37:24.771 [perf] [startup] ensure-embedding-engine err=none took=1ms at=1.501s
+19:37:24.787 [perf] [initCoreInfra] step=load-config took=1ms at=1ms
+19:37:24.799 [perf] [initCoreInfra] step=deploy-builtin-skills took=11ms at=12ms
+19:37:24.842 [perf] [initCoreInfra] step=reload-styles took=44ms at=55ms
+19:37:24.842 [perf] [initCoreInfra] step=registries-and-skill-scanner took=1ms at=56ms
+19:37:24.856 [perf] [initCoreInfra] step=tool-definitions took=14ms at=70ms
+19:37:24.856 [perf] [initCoreInfra] step=new-tool-router took=1ms at=70ms
+19:37:24.862 [perf] [initCoreInfra] step=set-skill-provider took=5ms at=75ms
+19:37:24.977 [perf] [initCoreInfra] step=new-usage-tracker took=116ms at=191ms
+19:37:25.093 emit env-check-done reactReady=true
+19:37:25.093 emit env-check-done reactReady=true
+19:37:25.094 promote past env-check splash reason=emit reactReady=true
+19:37:25.528 [perf] mem-store step=open-store took=674ms
+19:37:25.546 [perf] [initCoreInfra] step=set-usage-tracker took=568ms at=759ms
+19:37:25.546 [perf] [initCoreInfra] step=fingerprint-providers took=2ms at=760ms
+19:37:25.598 [perf] [initCoreInfra] step=new-goal-store took=51ms at=811ms
+19:37:25.600 [perf] [initCoreInfra] step=goal-continuation took=3ms at=814ms
+19:37:25.600 [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=814ms
+19:37:25.601 [perf] [initCoreInfra] step=config-manager took=1ms at=815ms
+19:37:25.601 [perf] [initCoreInfra] step=remaining took=0s at=815ms
+19:37:25.630 [perf] im-handler step=confirmation-store took=26ms
+19:37:27.298 [perf] im-handler step=construct took=1.668s
+19:37:27.395 [perf] ensureIMHandler build=1.694s wire=97ms
+19:37:27.485 [perf] mark=startup-done at=4.529s
+19:37:32.136 [perf] mark=interactive at=9.18s
+19:37:32.137 [perf] summary stages=startup-done=4.529s,html-ready=1.406s,react-ready=1.442s,dom-ready=1.42s,first-paint=1.615s,interactive=9.18s
+19:38:57.486 [perf] steady-state memory heap=261MiB sys=395MiB objects=569510 goroutines=110 gc=27

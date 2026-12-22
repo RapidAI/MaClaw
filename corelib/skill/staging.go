@@ -8,8 +8,10 @@ package skill
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -105,6 +107,7 @@ func CommitStagingToDir(stagingDir, skillName, finalRoot string) (string, error)
 
 	// If target already exists, backup to .prev instead of deleting.
 	// This preserves user-added config files, API keys, custom scripts, etc.
+	backedUp := false
 	if _, statErr := os.Stat(finalDir); statErr == nil {
 		// A stale backup is recovery evidence, not disposable cache data. Do not
 		// delete it implicitly: doing so could destroy the only copy of a prior
@@ -116,19 +119,31 @@ func CommitStagingToDir(stagingDir, skillName, finalRoot string) (string, error)
 			// recoverable update into irreversible data loss.
 			return "", fmt.Errorf("commit staging: cannot move existing %s to backup: %w", filepath.Base(finalDir), renameErr)
 		}
+		backedUp = true
 	} else {
 		if !os.IsNotExist(statErr) {
 			return "", fmt.Errorf("commit staging: inspect target %s: %w", filepath.Base(finalDir), statErr)
 		}
 	}
 
+	restoreBackup := func(cause error) error {
+		_ = os.RemoveAll(finalDir)
+		if !backedUp {
+			return cause
+		}
+		if restoreErr := os.Rename(backupDir, finalDir); restoreErr != nil {
+			return fmt.Errorf("%w (and failed to restore backup %s: %v)", cause, filepath.Base(backupDir), restoreErr)
+		}
+		return cause
+	}
+
 	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
-		return "", fmt.Errorf("create parent dir: %w", err)
+		return "", restoreBackup(fmt.Errorf("create parent dir: %w", err))
 	}
 
 	if err := os.Rename(stagingDir, finalDir); err != nil {
 		if cpErr := copyDir(stagingDir, finalDir); cpErr != nil {
-			return "", fmt.Errorf("commit staging: rename failed (%v), copy failed (%v)", err, cpErr)
+			return "", restoreBackup(fmt.Errorf("commit staging: rename failed (%v), copy failed (%v)", err, cpErr))
 		}
 		_ = os.RemoveAll(stagingDir)
 	}
@@ -246,12 +261,14 @@ func ReadFileContent(path string, maxBytes int) string {
 	if maxBytes <= 0 {
 		maxBytes = 8192
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
-	if len(data) > maxBytes {
-		data = data[:maxBytes]
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+	if err != nil {
+		return ""
 	}
 	checkLen := 512
 	if len(data) < checkLen {
@@ -402,8 +419,13 @@ Assess the actual behavior of commands, scripts, files, metadata, and documented
 		sb.WriteString("<steps>\n")
 		for i, step := range steps {
 			sb.WriteString(fmt.Sprintf("Step %d: action=%s\n", i+1, step.Action))
-			for k, v := range step.Params {
-				sb.WriteString(fmt.Sprintf("  %s: %v\n", k, v))
+			paramKeys := make([]string, 0, len(step.Params))
+			for k := range step.Params {
+				paramKeys = append(paramKeys, k)
+			}
+			sort.Strings(paramKeys)
+			for _, k := range paramKeys {
+				sb.WriteString(fmt.Sprintf("  %s: %v\n", k, step.Params[k]))
 			}
 		}
 		sb.WriteString("</steps>\n\n")
@@ -420,8 +442,13 @@ Assess the actual behavior of commands, scripts, files, metadata, and documented
 	sb.WriteString("</file_manifest>\n\n")
 
 	if len(fileContents) > 0 {
-		for path, content := range fileContents {
-			sb.WriteString(fmt.Sprintf("<file path=\"%s\">\n%s\n</file>\n\n", path, content))
+		paths := make([]string, 0, len(fileContents))
+		for path := range fileContents {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		for _, path := range paths {
+			sb.WriteString(fmt.Sprintf("<file path=\"%s\">\n%s\n</file>\n\n", path, fileContents[path]))
 		}
 	}
 

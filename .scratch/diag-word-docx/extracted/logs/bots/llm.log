@@ -1,0 +1,14 @@
+2026-12-21T19:42:27.4153482+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=9 err=none
+2026-12-21T19:47:27.4249281+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=18 err=none
+2026-12-21T19:52:27.4253984+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=18 err=none
+2026-12-21T19:57:27.5256571+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=110 err=none
+2026-12-21T20:02:27.4489617+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=24 err=none
+2026-12-21T20:07:27.4854505+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=31 err=none
+2026-12-21T20:12:27.5069625+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=66 err=none
+2026-12-21T20:17:27.4245946+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=12 err=none
+2026-12-21T20:22:27.4164641+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=11 err=none
+2026-12-21T20:27:27.4248726+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=15 err=none
+2026-12-21T20:32:27.417348+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=11 err=none
+2026-12-21T20:37:27.4155587+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=10 err=none
+2026-12-21T20:42:27.4163535+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=11 err=none
+2026-12-21T20:47:27.4337822+08:00 stage=gui.hub bot=llm method=GET path=/api/v1/bots/llm hub=hub.mypapers.top status=200 dur_ms=28 err=none

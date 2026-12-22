@@ -88,7 +88,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 		skydiveRT.mu.Unlock()
 		return errors.New("skydive is off")
 	}
-	if skydivePausedLocked(skydiveNowFn()) {
+	if skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		skydiveRT.mu.Unlock()
 		return nil
 	}
@@ -174,7 +174,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 func (a *App) skydivePartialWorker(epoch uint64) {
 	for {
 		skydiveRT.mu.Lock()
-		if skydiveRT.armed && skydiveRT.epoch == epoch && skydivePausedLocked(skydiveNowFn()) {
+		if skydiveRT.armed && skydiveRT.epoch == epoch && skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 			skydiveRT.partialHas = false
 			if skydiveRT.partialWorkerEpoch == epoch {
 				skydiveRT.partialWorker = false
@@ -189,7 +189,7 @@ func (a *App) skydivePartialWorker(epoch uint64) {
 			now := skydiveNowFn()
 			fresh := skydiveRT.armed && skydiveRT.epoch == epoch && skydiveUtteranceFreshLocked(now)
 			rerun := skydiveRT.armed && skydiveRT.epoch == epoch && skydiveRT.pendingWake &&
-				!skydivePausedLocked(now) && !skydiveBackoffBlockedLocked(now) && fresh && !skydiveScreenBusy()
+				!skydiveDecisionSuppressedLocked(now) && !skydiveBackoffBlockedLocked(now) && fresh && !skydiveScreenBusy()
 			if rerun {
 				skydiveRT.pendingWake = false
 				skydiveRT.wakeRunning = true
@@ -359,7 +359,7 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		skydiveRT.mu.Unlock()
 		return nil
 	}
-	if skydivePausedLocked(skydiveNowFn()) {
+	if skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		// A dropped utterance during a pause must not refresh utteranceAt:
 		// resuming relies on new speech, not on a stale sentence.
 		skydiveResetPartialsLocked()

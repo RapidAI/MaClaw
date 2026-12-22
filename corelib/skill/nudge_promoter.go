@@ -1,6 +1,7 @@
 package skill
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -104,8 +105,19 @@ func (p *NudgePromoter) IsPromotable(candidate tool.ToolSkillNudgeCandidate) boo
 // This is designed to run asynchronously (in a goroutine) after the main
 // agent loop has returned a response to the user.
 func (p *NudgePromoter) TryPromote(candidate tool.ToolSkillNudgeCandidate) (*PromotionResult, error) {
+	return p.TryPromoteContext(context.Background(), candidate)
+}
+
+// TryPromoteContext is the context-aware variant of TryPromote.
+func (p *NudgePromoter) TryPromoteContext(ctx context.Context, candidate tool.ToolSkillNudgeCandidate) (*PromotionResult, error) {
 	if p == nil {
 		return nil, fmt.Errorf("NudgePromoter is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	threshold := defaultPromotionThreshold(p.Threshold)
@@ -139,9 +151,12 @@ func (p *NudgePromoter) TryPromote(candidate tool.ToolSkillNudgeCandidate) (*Pro
 		skillName, candidate.ToolSequence, candidate.Evidence, candidate.SuccessRate)
 
 	// Step 2: LLM generates skill.yaml content.
-	yamlContent, err := p.generateSkillYAML(candidate, skillName)
+	yamlContent, err := p.generateSkillYAML(ctx, candidate, skillName)
 	if err != nil {
 		return nil, fmt.Errorf("generate skill YAML: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	// Pin the registry identity and lifecycle state in the durable definition.
 	// Otherwise a restart that scans the directory without the config overlay
@@ -226,18 +241,51 @@ func (p *NudgePromoter) TryPromote(candidate tool.ToolSkillNudgeCandidate) (*Pro
 	{
 		entry.Description = parsed.Description
 		entry.RequiredArgs = parsed.RequiredArgs
+		if len(parsed.Params) > 0 {
+			params := make([]corelib.NLSkillParam, len(parsed.Params))
+			for i, prm := range parsed.Params {
+				params[i] = corelib.NLSkillParam{
+					Name:        prm.Name,
+					Description: prm.Description,
+					Type:        prm.Type,
+					Aliases:     append([]string(nil), prm.Aliases...),
+					CLIFlag:     prm.CLIFlag,
+					Default:     prm.Default,
+					Required:    prm.Required,
+				}
+			}
+			entry.Params = params
+		}
 		if len(parsed.Steps) > 0 {
 			steps := make([]corelib.NLSkillStep, len(parsed.Steps))
 			for i, s := range parsed.Steps {
 				steps[i] = corelib.NLSkillStep{
-					Action:  s.Action,
-					Params:  s.Params,
-					Label:   s.Label,
-					OnError: s.OnError,
-					When:    s.When,
+					Action:    s.Action,
+					Params:    s.Params,
+					Name:      s.Name,
+					Condition: s.Condition,
+					Label:     s.Label,
+					OnError:   s.OnError,
+					When:      s.When,
 				}
 				if s.Capture != nil {
 					steps[i].Capture = s.Capture
+				}
+				if s.Poll != nil {
+					steps[i].Poll = &corelib.StepPollConfig{
+						Interval:    s.Poll.Interval,
+						MaxAttempts: s.Poll.MaxAttempts,
+						UntilMatch:  s.Poll.UntilMatch,
+						UntilStatus: s.Poll.UntilStatus,
+					}
+				}
+				if s.Loop != nil {
+					steps[i].Loop = &corelib.StepLoopConfig{
+						MaxIterations: s.Loop.MaxIterations,
+						UntilStep:     s.Loop.UntilStep,
+						UntilMatch:    s.Loop.UntilMatch,
+						OnFailStep:    s.Loop.OnFailStep,
+					}
 				}
 			}
 			entry.Steps = steps
@@ -439,34 +487,45 @@ func validateGeneratedSkillParams(def *SkillYAMLFile) error {
 		}
 	}
 	placeholders := map[string]bool{}
-	var visit func(interface{})
-	visit = func(value interface{}) {
-		switch v := value.(type) {
-		case string:
-			for _, key := range ExtractPlaceholderKeys(v) {
-				if !validGeneratedParamName(key) {
-					return
+	captured := map[string]bool{}
+	collectPlaceholders := func(value interface{}, into map[string]bool) {
+		var visit func(interface{})
+		visit = func(v interface{}) {
+			switch typed := v.(type) {
+			case string:
+				for _, key := range ExtractPlaceholderKeys(typed) {
+					if !validGeneratedParamName(key) {
+						continue
+					}
+					into[strings.ToLower(strings.TrimSpace(key))] = true
 				}
-				placeholders[strings.ToLower(strings.TrimSpace(key))] = true
-			}
-		case map[string]interface{}:
-			for _, child := range v {
-				visit(child)
-			}
-		case []interface{}:
-			for _, child := range v {
-				visit(child)
+			case map[string]interface{}:
+				for _, child := range typed {
+					visit(child)
+				}
+			case []interface{}:
+				for _, child := range typed {
+					visit(child)
+				}
 			}
 		}
+		visit(value)
 	}
 	for _, step := range def.Steps {
-		visit(step.Params)
-		visit(step.When)
-		visit(step.Condition)
-	}
-	for key := range placeholders {
-		if !declared[key] {
-			return fmt.Errorf("placeholder %q is not declared in required_args or params", key)
+		stepPlaceholders := map[string]bool{}
+		collectPlaceholders(step.Params, stepPlaceholders)
+		collectPlaceholders(step.When, stepPlaceholders)
+		collectPlaceholders(step.Condition, stepPlaceholders)
+		for key := range stepPlaceholders {
+			placeholders[key] = true
+			if !declared[key] && !captured[key] {
+				return fmt.Errorf("placeholder %q is not declared in required_args or params", key)
+			}
+		}
+		for capName := range step.Capture {
+			if validGeneratedParamName(capName) {
+				captured[strings.ToLower(strings.TrimSpace(capName))] = true
+			}
 		}
 	}
 	// A required declaration must be consumable by the generated definition.
@@ -526,7 +585,7 @@ steps:
       var_name: "regex_pattern"
     on_error: "stop"  # or "skip" or "continue"`
 
-func (p *NudgePromoter) generateSkillYAML(candidate tool.ToolSkillNudgeCandidate, skillName string) (string, error) {
+func (p *NudgePromoter) generateSkillYAML(ctx context.Context, candidate tool.ToolSkillNudgeCandidate, skillName string) (string, error) {
 	prompt := fmt.Sprintf(`Generate a skill.yaml for the following observed pattern:
 
 Skill name: %s
@@ -546,11 +605,24 @@ and produce the observed tool sequence as its steps.`,
 		candidate.SuccessRate*100,
 	)
 
-	resp, err := p.LLM.ChatCall([]map[string]string{
+	messages := []map[string]string{
 		{"role": "system", "content": nudgePromoterSystemPrompt},
 		{"role": "user", "content": prompt},
-	})
+	}
+	var resp string
+	var err error
+	if contextual, ok := p.LLM.(ContextualLLMRepairer); ok {
+		resp, err = contextual.ChatCallContext(ctx, messages)
+	} else {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		resp, err = p.LLM.ChatCall(messages)
+	}
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 
@@ -599,11 +671,14 @@ func generatePromotedSkillName(candidate tool.ToolSkillNudgeCandidate) string {
 	if len(parts) == 0 {
 		parts = append(parts, "auto-skill")
 	}
-	name := strings.Join(parts, "-")
+	name := strings.Trim(strings.Join(parts, "-"), "-_")
 	if len(name) > 40 {
-		name = name[:40]
+		name = strings.TrimRight(name[:40], "-_")
 	}
-	return strings.TrimRight(name, "-")
+	if name == "" {
+		return "auto-skill"
+	}
+	return name
 }
 
 func sanitizeSkillNamePart(s string) string {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type CompositionEvent } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type CompositionEvent } from "react";
 import { buildHistoryImageCountIndex, imageCountsForMatches } from "./promptHistory";
 import { AssistantAttachmentsStrip } from "./AssistantAttachmentsStrip";
 import { AssistantInputActionsLeft, AssistantInputActionsRight } from "./AssistantInputActions";
@@ -15,7 +15,7 @@ import { COMPOSER_SHORTCUT_HINT_FONT, COMPOSER_SHORTCUT_MEASURE_HOST_STYLE, COMP
 
 const EMPTY_SUBMITTED_PROMPTS: string[] = [];
 
-export function AssistantInputComposer(props: AssistantInputComposerProps) {
+export const AssistantInputComposer = memo(function AssistantInputComposer(props: AssistantInputComposerProps) {
     const {
         active = true, attachButtonTestId, browseFile, canSend, cancelPending, cancelSession, cancelTitle, clearSelectedFile, composeAction,
         exitHistoryBrowsing, finishVoicePointer, handleCancel, handleClearInput, handleDragOver, handleDrop, handlePaste,
@@ -313,4 +313,4 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
             </div>
         </div>
     );
-}
+});

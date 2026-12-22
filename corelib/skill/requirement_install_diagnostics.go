@@ -73,6 +73,32 @@ func ClassifyInstallError(output string) InstallErrorDiagnosis {
 		}
 	}
 
+	// Disk full (check before build_failed so subprocess OSError/ENOSPC is not shadowed)
+	if containsAnyInstallDiag(lower,
+		"no space left on device",
+		"enospc",
+		"disk quota exceeded",
+	) {
+		return InstallErrorDiagnosis{
+			Category:   InstallErrDiskFull,
+			Suggestion: "磁盘空间不足。请清理磁盘后重试。",
+		}
+	}
+
+	// Permission denied (check before build_failed so pip/distutils PermissionError is not shadowed)
+	if containsAnyInstallDiag(lower,
+		"permission denied",
+		"permissionerror",
+		"eacces",
+		"access denied",
+		"eperm",
+	) {
+		return InstallErrorDiagnosis{
+			Category:   InstallErrPermission,
+			Suggestion: "权限不足。建议使用 --user 安装（pip install --user）或在 virtualenv 中安装。",
+		}
+	}
+
 	// Build failed (C extension compilation)
 	if containsAnyInstallDiag(lower,
 		"error: subprocess-exited-with-error",
@@ -92,32 +118,6 @@ func ClassifyInstallError(output string) InstallErrorDiagnosis {
 		return InstallErrorDiagnosis{
 			Category:   InstallErrBuildFailed,
 			Suggestion: "编译 C 扩展失败。Windows: 安装 Visual Studio Build Tools (https://visualstudio.microsoft.com/visual-cpp-build-tools/)。Linux: sudo apt install build-essential python3-dev。macOS: xcode-select --install。",
-		}
-	}
-
-	// Permission denied
-	if containsAnyInstallDiag(lower,
-		"permission denied",
-		"permissionerror",
-		"eacces",
-		"access denied",
-		"eperm",
-	) {
-		return InstallErrorDiagnosis{
-			Category:   InstallErrPermission,
-			Suggestion: "权限不足。建议使用 --user 安装（pip install --user）或在 virtualenv 中安装。",
-		}
-	}
-
-	// Disk full
-	if containsAnyInstallDiag(lower,
-		"no space left on device",
-		"enospc",
-		"disk quota exceeded",
-	) {
-		return InstallErrorDiagnosis{
-			Category:   InstallErrDiskFull,
-			Suggestion: "磁盘空间不足。请清理磁盘后重试。",
 		}
 	}
 

@@ -38,12 +38,25 @@ const (
 	// balanced air, never a scrollbar).
 	skydiveWorkCardWidth  = 440
 	skydiveWorkCardHeight = 340
+	// G5 mini-bar: the compact fold of the work card, shown instead
+	// of the full card when the L0 preference asks for it.
+	skydiveWorkCompactWidth  = 320
+	skydiveWorkCompactHeight = 56
+
+	// skydiveWorkPrewarmDelay postpones the startup warm-up slightly after the
+	// main React bundle loads so it does not compete with the main window's
+	// first paint/env-check; opening the Skydive panel warms the card
+	// immediately (SkydivePrewarmWorkWindow) if the operator gets there first.
+	skydiveWorkPrewarmDelay = 1500 * time.Millisecond
 )
 
 var (
-	skydiveWorkMu   sync.Mutex
-	skydiveWorkWin  *application.WebviewWindow
-	skydiveWorkHWND uintptr
+	skydiveWorkCompactMu      sync.Mutex
+	skydiveWorkCompact        bool
+	skydiveWorkCompactApplied *bool
+	skydiveWorkMu             sync.Mutex
+	skydiveWorkWin            *application.WebviewWindow
+	skydiveWorkHWND           uintptr
 	// skydiveWorkCardShown is the LOGICAL visibility, written only by the
 	// executed show/hide tasks: the capture seam restores from it, so a card
 	// the operator already stopped is never resurrected around a
@@ -93,6 +106,143 @@ var (
 // skydiveWorkOrigin centers a card of cardW×cardH over a main window at
 // mainX,mainY sized mainW×mainH, clamped so the card never leaves the main
 // window's screen edge.
+// G3 placement modes, chosen in the L0 panel before arming and
+// fixed for the session (the mode is read once at show time).
+const (
+	skydiveWorkPositionCenter   = "center"
+	skydiveWorkPositionFollow   = "follow"
+	skydiveWorkPositionTopRight = "top_right"
+)
+
+var (
+	skydiveWorkPositionMu   sync.Mutex
+	skydiveWorkPositionMode = skydiveWorkPositionCenter
+)
+
+// SkydiveSetWorkCardPositionMode is the L0 panel's binding for the G3
+// placement preference. Unknown modes are rejected so a stale frontend
+// cannot silently pin the card somewhere unintended.
+func (a *App) SkydiveSetWorkCardPositionMode(mode string) error {
+	switch mode {
+	case skydiveWorkPositionCenter, skydiveWorkPositionFollow, skydiveWorkPositionTopRight:
+	default:
+		return errors.New("unknown skydive work-card position mode: " + mode)
+	}
+	skydiveWorkPositionMu.Lock()
+	skydiveWorkPositionMode = mode
+	skydiveWorkPositionMu.Unlock()
+	return nil
+}
+
+// skydiveWorkCardSize is the card's DIP size for a compactness
+// preference: full card or the G5 mini-bar.
+func skydiveWorkCardSize(compact bool) (w, h int) {
+	if compact {
+		return skydiveWorkCompactWidth, skydiveWorkCompactHeight
+	}
+	return skydiveWorkCardWidth, skydiveWorkCardHeight
+}
+
+// SkydiveSetWorkCardCompact is the L0 panel's binding for the G5
+// mini-bar preference. It takes effect on the next show (the card is
+// resized when the preference differs from the applied size).
+func (a *App) SkydiveSetWorkCardCompact(compact bool) error {
+	skydiveWorkCompactMu.Lock()
+	skydiveWorkCompact = compact
+	skydiveWorkCompactMu.Unlock()
+	return nil
+}
+
+func skydiveWorkCompactGet() bool {
+	skydiveWorkCompactMu.Lock()
+	defer skydiveWorkCompactMu.Unlock()
+	return skydiveWorkCompact
+}
+
+// skydiveWorkApplySizeFn resizes the card window; a seam so tests do
+// not reach the wails globals.
+var skydiveWorkApplySizeFn = func(win *application.WebviewWindow, w, h int) { win.SetSize(w, h) }
+
+// skydiveWorkApplySize resizes the card when the compact preference
+// differs from the size last applied.
+func skydiveWorkApplySize(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	want := skydiveWorkCompactGet()
+	skydiveWorkCompactMu.Lock()
+	applied := skydiveWorkCompactApplied
+	skydiveWorkCompactApplied = &want
+	skydiveWorkCompactMu.Unlock()
+	if applied != nil && *applied == want {
+		return
+	}
+	w, h := skydiveWorkCardSize(want)
+	skydiveWorkApplySizeFn(win, w, h)
+}
+
+func skydiveWorkPositionModeGet() string {
+	skydiveWorkPositionMu.Lock()
+	defer skydiveWorkPositionMu.Unlock()
+	return skydiveWorkPositionMode
+}
+
+// skydiveForegroundRectFn / skydivePrimaryScreenSizeFn are the G3
+// platform seams: the foreground rect (physical pixels) and the
+// primary screen size in DIP (wails3 positions are DIP). Tests stub
+// both; production reads GetWindowRect and the primary monitor.
+var (
+	skydiveForegroundRectFn    = skydiveForegroundWindowRect
+	skydivePrimaryScreenSizeFn = func() (w, h int, scale float64, ok bool) {
+		if runningWails3App == nil {
+			return 0, 0, 1, false
+		}
+		screens := runningWails3App.Screen.GetAll()
+		if len(screens) == 0 || screens[0].Size.Width <= 0 || screens[0].Size.Height <= 0 {
+			return 0, 0, 1, false
+		}
+		if screens[0].ScaleFactor <= 0 {
+			return screens[0].Size.Width, screens[0].Size.Height, 1, true
+		}
+		return screens[0].Size.Width, screens[0].Size.Height, float64(screens[0].ScaleFactor), true
+	}
+)
+
+// skydiveWorkPlacement decides where the card goes for a mode from the
+// available rects. It is pure: the caller supplies the foreground
+// rect (nil when the probe failed), the primary screen size, and the
+// main window rect. "follow" and "top_right" fall back to centering
+// over the main window when their own input is unavailable, so a
+// failed probe never strands the card off-screen. mainW/mainH <= 0
+// reports ok=false (the caller keeps the card where it was).
+func skydiveWorkPlacement(mode string, fg *skydiveRect, screenW, screenH int, mainX, mainY, mainW, mainH, cardW, cardH int) (x, y int, ok bool) {
+	if mainW <= 0 || mainH <= 0 {
+		return 0, 0, false
+	}
+	switch mode {
+	case skydiveWorkPositionFollow:
+		if fg != nil && fg.W > 0 && fg.H > 0 {
+			fx, fy := skydiveWorkOrigin(fg.X, fg.Y, fg.W, fg.H, cardW, cardH)
+			return fx, fy, true
+		}
+	case skydiveWorkPositionTopRight:
+		if screenW > cardW && screenH > cardH {
+			const margin = 16
+			x := screenW - cardW - margin
+			y := margin
+			if x < 0 {
+				x = 0
+			}
+			if y+cardH > screenH {
+				y = screenH - cardH
+			}
+			return x, y, true
+		}
+	}
+	cx, cy := skydiveWorkOrigin(mainX, mainY, mainW, mainH, cardW, cardH)
+	return cx, cy, true
+}
+
 func skydiveWorkOrigin(mainX, mainY, mainW, mainH, cardW, cardH int) (int, int) {
 	x := mainX + (mainW-cardW)/2
 	y := mainY + (mainH-cardH)/2
@@ -182,11 +332,12 @@ func (a *App) ensureSkydiveWorkWindow() error {
 			}
 		}
 	}
+	cardW, cardH := skydiveWorkCardSize(skydiveWorkCompactGet())
 	winOpts := application.WebviewWindowOptions{
 		Name:        skydiveWorkWindowName,
 		Title:       brand.Current().DisplayName + " Skydive",
-		Width:       skydiveWorkCardWidth,
-		Height:      skydiveWorkCardHeight,
+		Width:       cardW,
+		Height:      cardH,
 		Frameless:   true,
 		Hidden:      true,
 		AlwaysOnTop: true,
@@ -239,6 +390,60 @@ func (a *App) ensureSkydiveWorkWindow() error {
 		})
 	}
 	return nil
+}
+
+// prewarmSkydiveWorkWindow creates the hidden work-card window ahead of the
+// first arm. On-demand creation made the arm wait for Wails' window creation
+// (main-thread InvokeSync; seconds on slower machines) plus the card's whole
+// bundle boot before the card could show — the operator pressed the arm
+// button, the rail panel closed, and nothing was visible for seconds. Warming
+// after the main UI is up and when the Skydive panel opens leaves the arm
+// path showing an already loaded window. Safe to call repeatedly:
+// ensureSkydiveWorkWindow returns immediately once the window exists.
+func (a *App) prewarmSkydiveWorkWindow() {
+	// A hidden main window (companion-only launch) has no Skydive UI yet, and
+	// a shutdown that started inside the prewarm delay must not create a
+	// window while the Wails event loop is going away.
+	if a == nil || a.mainWindowHidden.Load() || a.startupSuperseded.Load() {
+		return
+	}
+	if testing.Testing() && skydiveWorkCreateFn == nil {
+		return
+	}
+	skydiveWorkMu.Lock()
+	exists := skydiveWorkWin != nil
+	skydiveWorkMu.Unlock()
+	if exists {
+		return
+	}
+	skydiveWorkEnqueue(func() {
+		if err := a.ensureSkydiveWorkWindow(); err != nil {
+			log.Printf("[skydive-work] prewarm failed: %v", err)
+		}
+	})
+}
+
+// scheduleSkydiveWorkPrewarm runs the startup warm-up after the main UI has
+// loaded, off the first-paint/env-check path. delay <= 0 warms immediately.
+func (a *App) scheduleSkydiveWorkPrewarm(delay time.Duration) {
+	if a == nil || (testing.Testing() && skydiveWorkCreateFn == nil) {
+		return
+	}
+	if delay <= 0 {
+		go a.prewarmSkydiveWorkWindow()
+		return
+	}
+	go func() {
+		time.Sleep(delay)
+		a.prewarmSkydiveWorkWindow()
+	}()
+}
+
+// SkydivePrewarmWorkWindow is the rail panel's warm-up binding: opening the
+// panel asks for the card window before the operator presses the arm button.
+// It also covers a session started before the app's startup warm-up landed.
+func (a *App) SkydivePrewarmWorkWindow() {
+	a.prewarmSkydiveWorkWindow()
 }
 
 // skydiveWorkPolishLocked applies the no-activate/no-taskbar style to the
@@ -331,7 +536,8 @@ func (a *App) showSkydiveWorkCardTask() {
 	skydiveWorkMu.Lock()
 	skydiveWorkCardPending = false
 	skydiveWorkMu.Unlock()
-	centerSkydiveWorkWindowOverMain()
+	skydiveWorkApplySize(win)
+	placeSkydiveWorkWindow()
 	skydiveShowWorkCard()
 	// Show the wails-level state once so Hide/Close bookkeeping stays
 	// coherent; the native SW_SHOWNA above did the visible work without
@@ -360,6 +566,49 @@ func skydiveWorkSetShown(shown bool) bool {
 	}
 	skydiveWorkCardShown = shown
 	return true
+}
+
+// placeSkydiveWorkWindow positions the card per the G3 mode chosen
+// before the arm. It reads the live rects through the seams and
+// delegates the decision to skydiveWorkPlacement. A minimized main
+// window keeps the card where it was.
+func placeSkydiveWorkWindow() {
+	skydiveWorkMu.Lock()
+	win := skydiveWorkWin
+	skydiveWorkMu.Unlock()
+	if win == nil {
+		return
+	}
+	mainWin := currentWails3MainWindow()
+	if mainWin == nil || mainWin.IsMinimised() {
+		return
+	}
+	mx, my := mainWin.Position()
+	mw, mh := mainWin.Size()
+	if mw <= 0 || mh <= 0 {
+		return
+	}
+	mode := skydiveWorkPositionModeGet()
+	var fg *skydiveRect
+	if mode == skydiveWorkPositionFollow {
+		if fx, fy, fw, fh, ok := skydiveForegroundRectFn(); ok {
+			_, _, scale, _ := skydivePrimaryScreenSizeFn()
+			if scale <= 0 {
+				scale = 1
+			}
+			fg = &skydiveRect{X: int(float64(fx) / scale), Y: int(float64(fy) / scale), W: int(float64(fw) / scale), H: int(float64(fh) / scale)}
+		}
+	}
+	screenW, screenH, _, screenOK := skydivePrimaryScreenSizeFn()
+	if !screenOK {
+		screenW, screenH = 0, 0
+	}
+	cardW, cardH := skydiveWorkCardSize(skydiveWorkCompactGet())
+	x, y, ok := skydiveWorkPlacement(mode, fg, screenW, screenH, mx, my, mw, mh, cardW, cardH)
+	if !ok {
+		return
+	}
+	win.SetPosition(x, y)
 }
 
 // centerSkydiveWorkWindowOverMain re-centers the card over the ENTIRE main
@@ -428,7 +677,7 @@ func skydiveWatchMainWindowForWorkCard(win *application.WebviewWindow) {
 			debounceMu.Lock()
 			debounceTimer = nil
 			debounceMu.Unlock()
-			skydiveWorkEnqueue(centerSkydiveWorkWindowOverMain)
+			skydiveWorkEnqueue(placeSkydiveWorkWindow)
 		})
 	}
 	win.OnWindowEvent(events.Common.WindowDidMove, recenter)

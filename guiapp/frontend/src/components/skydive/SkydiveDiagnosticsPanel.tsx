@@ -18,6 +18,18 @@ interface SkydiveDiagEntry {
     decode_count?: number;
 }
 
+/** Only these entries carry a real result. The Go snapshot emits result_ok
+ *  as a plain bool for every entry, so rendering `false` as `fail` on diff /
+ *  session_end / capture rows would paint the whole ring red with "fail"
+ *  when nothing failed. */
+function entryHasResult(e: SkydiveDiagEntry): boolean {
+    if (e.result_ok === true) return true;
+    if (e.phase === 'fresh_frame' || e.phase === 'effect') return true;
+    // The beat-outcome commit row (skydiveRecordBeatOutcome) has no reason;
+    // commit rows with a reason are gate refusals/no-ops, not tool results.
+    return e.phase === 'commit' && !e.reason;
+}
+
 type LoadDiagnostics = () => Promise<unknown>;
 
 const defaultLoad: LoadDiagnostics = () => Promise.resolve(SkydiveDiagnostics());
@@ -62,11 +74,12 @@ export function SkydiveDiagnosticsPanel({ load = defaultLoad }: { load?: LoadDia
                         <li key={`${e.ts ?? ''}-${i}`} data-testid="skydive-diagnostics-row">
                             <span>{e.ts ?? ''}</span>{' '}
                             <span>{e.phase ?? ''}</span>{' '}
+                            <span>{e.source ?? ''}</span>{' '}
                             <span>{e.reason ?? ''}</span>{' '}
                             <span>{e.tool ?? ''}</span>{' '}
-                            <span>{typeof e.model_ms === 'number' ? `${e.model_ms}ms` : ''}</span>{' '}
-                            <span>{typeof e.diff_ratio === 'number' ? `diff ${e.diff_ratio.toFixed(3)}` : ''}</span>{' '}
-                            <span>{e.result_ok === true ? 'ok' : e.result_ok === false ? 'fail' : ''}</span>{' '}
+                            <span>{typeof e.model_ms === 'number' && e.model_ms > 0 ? `${e.model_ms}ms` : ''}</span>{' '}
+                            <span>{typeof e.diff_ratio === 'number' && e.diff_ratio > 0 ? `diff ${e.diff_ratio.toFixed(3)}` : ''}</span>{' '}
+                            <span>{entryHasResult(e) && typeof e.result_ok === 'boolean' ? (e.result_ok ? 'ok' : 'fail') : ''}</span>{' '}
                             <span>{e.effect ?? ''}</span>{' '}
                             <span>{e.endpoint_source ?? ''}</span>
                         </li>

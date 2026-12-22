@@ -271,12 +271,7 @@ func governanceDraftPriority(action SkillMaintenanceAction) float64 {
 }
 
 func governanceDraftBoundaryScore(entryBoundary lifecycle.Boundary, queryBoundary lifecycle.Boundary) float64 {
-	if strings.TrimSpace(entryBoundary.ProjectPath) == "" || strings.TrimSpace(queryBoundary.ProjectPath) == "" {
-		return 0
-	}
-	left := strings.ToLower(strings.TrimSpace(entryBoundary.ProjectPath))
-	right := strings.ToLower(strings.TrimSpace(queryBoundary.ProjectPath))
-	if left == right || strings.Contains(left, right) || strings.Contains(right, left) {
+	if projectPathBoundaryMatches(entryBoundary.ProjectPath, queryBoundary.ProjectPath) {
 		return 0.5
 	}
 	return 0

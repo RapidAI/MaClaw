@@ -181,34 +181,41 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
     // Closed ticks and a freshly opened rail show the latest command.
     // Scrolling up keeps that place when older rows arrive.
     const stickEndRef = useRef(true);
-    useLayoutEffect(() => {
+    const hasTurns = turns.length > 0;
+    const syncRailLayout = () => {
         const list = listRef.current;
         if (!list) return;
-        // The first measure can be 0 while the transcript is hidden (the new-task
-        // wizard). Stick again when the rail actually gets a height.
-        const stickToEnd = () => {
-            if (stickEndRef.current) list.scrollTop = list.scrollHeight;
-            // Width and height changes move the active tick. Measure again.
-            placeLocatorCurrent(navRef.current, list, openRef.current ? activeIdRef.current : null);
-            // A fresh placement resets the top to the center; re-clamp so a
-            // resize during hover cannot push the card out of the column.
-            const nav = navRef.current;
-            const card = cardRef.current;
-            if (nav && card) {
-                const center = parseFloat(nav.style.getPropertyValue("--csl-current-top")) || 0;
-                clampLocatorCardTop(nav, card, center);
-            }
-        };
-        stickToEnd();
-        if (typeof ResizeObserver !== "function") return;
-        const observer = new ResizeObserver(stickToEnd);
+        if (stickEndRef.current) list.scrollTop = list.scrollHeight;
+        // Width and height changes move the active tick. Measure again.
+        placeLocatorCurrent(navRef.current, list, openRef.current ? activeIdRef.current : null);
+        // A fresh placement resets the top to the center; re-clamp so a
+        // resize during hover cannot push the card out of the column.
+        const nav = navRef.current;
+        const card = cardRef.current;
+        if (nav && card) {
+            const center = parseFloat(nav.style.getPropertyValue("--csl-current-top")) || 0;
+            clampLocatorCardTop(nav, card, center);
+        }
+    };
+    // Keep ResizeObserver stable across hover toggles and turn updates.
+    useLayoutEffect(() => {
+        if (!hasTurns || typeof ResizeObserver !== "function") return;
+        const list = listRef.current;
+        if (!list) return;
+        const observer = new ResizeObserver(syncRailLayout);
         observer.observe(list);
         // The tick column does not change width when the preview opens.
         // The topic line still has to shrink to the new column.
         const column = navRef.current?.parentElement;
         if (column) observer.observe(column);
         return () => observer.disconnect();
-    }, [open, turns]);
+    }, [hasTurns]);
+    useLayoutEffect(() => {
+        if (!hasTurns) return;
+        // The first measure can be 0 while the transcript is hidden (the new-task
+        // wizard). Stick again when the rail actually gets a height.
+        syncRailLayout();
+    }, [hasTurns, open, turns]);
     // Ticks already on screen can wait for hover. An empty rail has nothing
     // to hover, so that is the only case that asks for older commands up front.
     useEffect(() => {
@@ -227,6 +234,7 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
     // The card renders after the center placement; clamp its top edge once
     // its real height exists. Content changes (excerpt/details) re-measure.
     useLayoutEffect(() => {
+        if (!open || !activeId) return;
         const nav = navRef.current;
         const card = cardRef.current;
         if (!nav || !card) return;

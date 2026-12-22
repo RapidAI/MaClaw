@@ -24,7 +24,7 @@ import type { CodingAgentTimelineItem } from "./useAIAssistant";
  * The row uses the coding trail's own markup, so a session call and a
  * coding call read the same.
  */
-function SessionProcessCallRowView({ row }: { row: SessionProcessCallRow }): React.ReactElement {
+const SessionProcessCallRowView = React.memo(function SessionProcessCallRowView({ row }: { row: SessionProcessCallRow }): React.ReactElement {
     return (
         <div className="caps-process-detail" data-testid="assistant-process-call" data-process-kind={row.kind || undefined}>
             <span className="caps-process-icon" aria-hidden="true">
@@ -46,7 +46,7 @@ function SessionProcessCallRowView({ row }: { row: SessionProcessCallRow }): Rea
             ) : null}
         </div>
     );
-}
+});
 
 /**
  * A settled turn has no goal and no progress: the text it keeps is the
@@ -108,6 +108,8 @@ function sessionThoughtItem(id: string, content: string): CodingAgentTimelineIte
     };
 }
 
+const EMPTY_LIVE_SESSION_THOUGHT_ITEM: CodingAgentTimelineItem = sessionThoughtItem("session-thought-live", "");
+
 /**
  * The session agent's turn, in the shape the coding trail uses: the goal
  * first, then the operations behind it (its thinking as one block per pure
@@ -121,7 +123,7 @@ function sessionThoughtItem(id: string, content: string): CodingAgentTimelineIte
  * the phase a call starts paints on its own, and a stack of identical
  * 思考过程 rows repeats the same thing N times.
  */
-export function SessionAgentProcessBlock({
+export const SessionAgentProcessBlock = React.memo(function SessionAgentProcessBlock({
     words,
     reasoning,
     thoughtItems,
@@ -193,6 +195,14 @@ export function SessionAgentProcessBlock({
     // on the call fields instead of being rebuilt (and their details
     // JSON-parsed again) on every flush.
     const callCache = React.useRef<SessionProcessCallCache | null>(null);
+    const thoughtItemCacheRef = React.useRef<Map<string, CodingAgentTimelineItem>>(new Map());
+    const summaryPartsCacheRef = React.useRef<{
+        counts: CodingProcessRoundCounts;
+        lang: string;
+        livePrefix: string | undefined;
+        livePrefixKind: ReturnType<typeof assistantLiveActivityIconKind>;
+        parts: ReturnType<typeof codingAgentRoundSummaryParts>;
+    } | null>(null);
     // While the turn runs it has a goal: what the model said it was about
     // to do. The goal is the model's own words when it wrote any, and its
     // first thought when it went straight to a tool call — a turn like that
@@ -287,15 +297,33 @@ export function SessionAgentProcessBlock({
         counts = sessionProcessCounts(calls, phases.length);
         callCacheEntry.counts.set(phases.length, counts);
     }
-    const summaryParts = codingAgentRoundSummaryParts(counts, lang, {
-        // While the live thought row paints, it wears this activity verbatim
-        // as its header — prefixing the same words in front of the counts
-        // reads as one run-on line (2026-12-18 operator report). A turn whose
-        // thought grows on the goal line paints no row, so the closing line
-        // stays its live mark.
-        livePrefix: live && open && !liveThoughtIsRow ? activity : undefined,
-        livePrefixKind: activityKind,
-    });
+    // While the live thought row paints, it wears this activity verbatim
+    // as its header — prefixing the same words in front of the counts
+    // reads as one run-on line (2026-12-18 operator report). A turn whose
+    // thought grows on the goal line paints no row, so the closing line
+    // stays its live mark.
+    const liveSummaryPrefix = live && open && !liveThoughtIsRow ? activity : undefined;
+    let summaryPartsCache = summaryPartsCacheRef.current;
+    if (
+        !summaryPartsCache
+        || summaryPartsCache.counts !== counts
+        || summaryPartsCache.lang !== lang
+        || summaryPartsCache.livePrefix !== liveSummaryPrefix
+        || summaryPartsCache.livePrefixKind !== activityKind
+    ) {
+        summaryPartsCache = {
+            counts,
+            lang,
+            livePrefix: liveSummaryPrefix,
+            livePrefixKind: activityKind,
+            parts: codingAgentRoundSummaryParts(counts, lang, {
+                livePrefix: liveSummaryPrefix,
+                livePrefixKind: activityKind,
+            }),
+        };
+        summaryPartsCacheRef.current = summaryPartsCache;
+    }
+    const summaryParts = summaryPartsCache.parts;
     if (!goal && !body && !phases.length && !rows.length && summaryParts.length === 0) return null;
     return (
         <div className="mc-session-process" data-testid="assistant-process">
@@ -338,10 +366,16 @@ export function SessionAgentProcessBlock({
                     // A phase the goal consumed is not it: the live thought then
                     // grows on the goal line, and the painted row is history.
                     const stayOpen = live && isLast && !thoughtLive && !plan.liveRowOnGoal;
+                    const phaseContent = phase.paragraphs.join("\n\n");
+                    let thoughtItem = thoughtItemCacheRef.current.get(phase.id);
+                    if (!thoughtItem || thoughtItem.content !== phaseContent) {
+                        thoughtItem = sessionThoughtItem(phase.id, phaseContent);
+                        thoughtItemCacheRef.current.set(phase.id, thoughtItem);
+                    }
                     nodes.push(
                         <CodingAgentThinkingTimelineItem
                             key={phase.id}
-                            item={sessionThoughtItem(phase.id, phase.paragraphs.join("\n\n"))}
+                            item={thoughtItem}
                             theme={theme}
                             lang={lang}
                             liveLabel={rowLive ? activity : undefined}
@@ -367,7 +401,7 @@ export function SessionAgentProcessBlock({
             {thoughtLive && phases.length === 0 && !plan.liveRowOnGoal ? (
                 <CodingAgentThinkingTimelineItem
                     key="session-thought-live"
-                    item={sessionThoughtItem("session-thought-live", "")}
+                    item={EMPTY_LIVE_SESSION_THOUGHT_ITEM}
                     theme={theme}
                     lang={lang}
                     liveLabel={activity}
@@ -392,4 +426,4 @@ export function SessionAgentProcessBlock({
             ) : null}
         </div>
     );
-}
+});

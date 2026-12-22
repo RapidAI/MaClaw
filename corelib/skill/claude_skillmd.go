@@ -168,28 +168,50 @@ func buildClaudeSkillSteps(skillDir string, meta claudeSkillMeta) []corelib.NLSk
 }
 
 // resolveClaudeScriptPath finds the actual script file for a Claude tool definition.
+// All resolved paths are verified to stay within skillDir and be regular non-symlink files.
 func resolveClaudeScriptPath(skillDir string, t claudeToolDef) string {
-	// 1. Explicit script path in tool definition.
-	if t.Script != "" {
-		full := filepath.Join(skillDir, t.Script)
-		if _, err := os.Stat(full); err == nil {
+	skillDir = strings.TrimSpace(skillDir)
+	if skillDir == "" {
+		return ""
+	}
+	cleanRoot := filepath.Clean(skillDir)
+	isSafeRegularFile := func(candidate string) bool {
+		cleanCand := filepath.Clean(candidate)
+		rel, err := filepath.Rel(cleanRoot, cleanCand)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return false
+		}
+		info, err := os.Lstat(cleanCand)
+		return err == nil && info.Mode().IsRegular()
+	}
+
+	// 1. Explicit script path in tool definition (must be relative and inside skillDir).
+	if script := strings.TrimSpace(t.Script); script != "" && !filepath.IsAbs(script) {
+		full := filepath.Join(cleanRoot, script)
+		if isSafeRegularFile(full) {
 			return full
 		}
 	}
 
+	// Reject path separators in tool names before inferring script filenames.
+	toolName := strings.TrimSpace(t.Name)
+	if toolName == "" || strings.ContainsAny(toolName, `/\`) {
+		return ""
+	}
+
 	// 2. Infer from tool name: replace underscores with hyphens, try common extensions.
-	scriptName := strings.ReplaceAll(t.Name, "_", "-")
+	scriptName := strings.ReplaceAll(toolName, "_", "-")
 	for _, ext := range []string{".py", ".ts", ".js", ".sh"} {
-		candidate := filepath.Join(skillDir, "scripts", scriptName+ext)
-		if _, err := os.Stat(candidate); err == nil {
+		candidate := filepath.Join(cleanRoot, "scripts", scriptName+ext)
+		if isSafeRegularFile(candidate) {
 			return candidate
 		}
 	}
 
 	// 3. Try exact tool name with extensions.
 	for _, ext := range []string{".py", ".ts", ".js", ".sh"} {
-		candidate := filepath.Join(skillDir, "scripts", t.Name+ext)
-		if _, err := os.Stat(candidate); err == nil {
+		candidate := filepath.Join(cleanRoot, "scripts", toolName+ext)
+		if isSafeRegularFile(candidate) {
 			return candidate
 		}
 	}

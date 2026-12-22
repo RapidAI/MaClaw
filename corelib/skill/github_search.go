@@ -233,8 +233,17 @@ func (gs *GitHubSearcher) ImportFromCandidate(c GitHubSkillCandidate) (*corelib.
 		return gs.parseCandidateData(data, c)
 	}
 
+	repoFullName := strings.TrimSpace(c.RepoFullName)
+	if repoFullName == "" {
+		return nil, fmt.Errorf("download GitHub skill file: %w", err)
+	}
+	branch := strings.TrimSpace(c.Branch)
+	if branch == "" {
+		branch = "main"
+	}
+
 	// Fallback: try common skill definition file paths.
-	baseURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/", c.RepoFullName, c.Branch)
+	baseURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/", repoFullName, branch)
 	fallbackPaths := []struct {
 		path    string
 		defType string
@@ -254,6 +263,7 @@ func (gs *GitHubSearcher) ImportFromCandidate(c GitHubSkillCandidate) (*corelib.
 			continue
 		}
 		fc := c
+		fc.Branch = branch
 		fc.RawURL = fbURL
 		fc.FilePath = fb.path
 		fc.DefinitionType = fb.defType
@@ -329,6 +339,7 @@ func (gs *GitHubSearcher) scanRepoTree(owner, repo, branch, subPath, sourceURL s
 		return nil, err
 	}
 
+	subPath = strings.Trim(strings.TrimSpace(subPath), "/")
 	var results []corelib.NLSkillEntry
 	for _, entry := range tree.Tree {
 		if entry.Type != "blob" {
@@ -338,7 +349,7 @@ func (gs *GitHubSearcher) scanRepoTree(owner, repo, branch, subPath, sourceURL s
 		if definitionType == "" {
 			continue
 		}
-		if subPath != "" && !strings.HasPrefix(entry.Path, subPath) {
+		if subPath != "" && entry.Path != subPath && !strings.HasPrefix(entry.Path, subPath+"/") {
 			continue
 		}
 
@@ -593,17 +604,24 @@ func sanitizeGitHubQuery(q string) string {
 }
 
 func (gs *GitHubSearcher) httpGet(reqURL string) ([]byte, error) {
+	if gs == nil {
+		return nil, fmt.Errorf("github searcher is nil")
+	}
 	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "MaClaw-SkillSearcher/1.0")
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
-	if gs.token != "" {
+	if gs.token != "" && isGitHubAuthHost(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+gs.token)
 	}
 
-	resp, err := gs.client.Do(req)
+	client := gs.client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -620,6 +638,18 @@ func (gs *GitHubSearcher) httpGet(reqURL string) ([]byte, error) {
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, reqURL)
 	}
 	return readLimitedGitHubBody(resp.Body, githubHTTPGetMaxBytes)
+}
+
+func isGitHubAuthHost(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.github.com", "github.com", "raw.githubusercontent.com":
+		return true
+	default:
+		return false
+	}
 }
 
 func readLimitedGitHubBody(body io.Reader, maxBytes int64) ([]byte, error) {

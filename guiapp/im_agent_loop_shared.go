@@ -617,7 +617,7 @@ func (h *IMMessageHandler) executeSharedTurn(
 	loopStats.tools = loopResult.ToolCalls
 	loopStats.iters = loopResult.Iterations
 	if h.app != nil {
-		accumulateLoopResultUsage(h.app, cb.llmCfg, loopResult)
+		accumulateLoopResultUsageForProject(h.app, cb.llmCfg, projectPathFromUserID(userID), loopResult)
 	}
 	// Merge history delta for multi-turn continuity (includes multimodal user content).
 	outHistory := history

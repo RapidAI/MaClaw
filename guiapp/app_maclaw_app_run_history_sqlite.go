@@ -307,17 +307,25 @@ func writeMaclawAppRunHistoryRow(tx *sql.Tx, entry maclawAppRunHistoryEntry) err
 	if entry.ApprovalInstance != nil {
 		nested["ApprovalInstance"] = entry.ApprovalInstance
 	}
-	for key, value := range nested {
-		fields, err := flattenSQLiteValueFields(value)
+	if len(nested) > 0 {
+		insertFieldStmt, err := tx.Prepare(`INSERT INTO app_run_history_fields(
+			run_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`)
 		if err != nil {
 			return err
 		}
-		for _, field := range fields {
-			field.Path = sqliteMapFieldPath("", key) + field.Path
-			if _, err := tx.Exec(`INSERT INTO app_run_history_fields(
-				run_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`,
-				entry.RunID, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
+		defer insertFieldStmt.Close()
+		for key, value := range nested {
+			fields, err := flattenSQLiteValueFields(value)
+			if err != nil {
 				return err
+			}
+			keyPrefix := sqliteMapFieldPath("", key)
+			for _, field := range fields {
+				field.Path = keyPrefix + field.Path
+				if _, err := insertFieldStmt.Exec(
+					entry.RunID, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -375,38 +383,24 @@ func loadMaclawAppRunHistoryEntries(q maclawAppRunHistoryQueryer, where string, 
 	} else if where != "" {
 		fieldQuery += ` WHERE run_id IN (SELECT run_id FROM app_run_history` + where + `)`
 	}
+	fieldQuery += ` ORDER BY run_id, field_path`
 	fieldRows, err := q.Query(fieldQuery, fieldArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer fieldRows.Close()
-	fieldsByRun := make(map[string][]sqliteValueField)
-	for fieldRows.Next() {
-		var runID string
-		var field sqliteValueField
-		var text sql.NullString
-		var number sql.NullFloat64
-		var boolean sql.NullBool
-		if err := fieldRows.Scan(&runID, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
-			return nil, err
+	flushRunFields := func(runID string, fields []sqliteValueField) error {
+		if len(fields) == 0 {
+			return nil
 		}
-		field.Text = text.String
-		field.Number = number.Float64
-		field.Bool = boolean.Valid && boolean.Bool
-		fieldsByRun[strings.ToLower(runID)] = append(fieldsByRun[strings.ToLower(runID)], field)
-	}
-	if err := fieldRows.Err(); err != nil {
-		return nil, err
-	}
-	for runID, fields := range fieldsByRun {
-		index, ok := indexByRunID[runID]
+		index, ok := indexByRunID[strings.ToLower(runID)]
 		if !ok {
-			continue
+			return nil
 		}
 		entry := &entries[index]
 		values, err := unflattenSQLiteValueFields(fields)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for key, value := range values {
 			switch key {
@@ -424,6 +418,36 @@ func loadMaclawAppRunHistoryEntries(q maclawAppRunHistoryQueryer, where string, 
 				entry.ApprovalInstance, _ = value.(map[string]any)
 			}
 		}
+		return nil
+	}
+	var currentRunID string
+	var currentFields []sqliteValueField
+	for fieldRows.Next() {
+		var runID string
+		var field sqliteValueField
+		var text sql.NullString
+		var number sql.NullFloat64
+		var boolean sql.NullBool
+		if err := fieldRows.Scan(&runID, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
+			return nil, err
+		}
+		if len(currentFields) > 0 && runID != currentRunID {
+			if err := flushRunFields(currentRunID, currentFields); err != nil {
+				return nil, err
+			}
+			currentFields = currentFields[:0]
+		}
+		currentRunID = runID
+		field.Text = text.String
+		field.Number = number.Float64
+		field.Bool = boolean.Valid && boolean.Bool
+		currentFields = append(currentFields, field)
+	}
+	if err := fieldRows.Err(); err != nil {
+		return nil, err
+	}
+	if err := flushRunFields(currentRunID, currentFields); err != nil {
+		return nil, err
 	}
 	return entries, nil
 }

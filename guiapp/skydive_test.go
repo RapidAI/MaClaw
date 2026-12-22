@@ -1227,8 +1227,10 @@ func TestSkydivePartialWhitelist(t *testing.T) {
 	}
 }
 
-func TestSkydiveCircleIsHiddenAroundTheCrop(t *testing.T) {
-	var order []string
+func TestSkydiveThumbnailCropLeavesLayeredCircleAlone(t *testing.T) {
+	// A non-CAPTUREBLT BitBlt excludes the WS_EX_LAYERED circle, so the
+	// thumbnail read keeps it visible (hiding/re-showing it could flash a
+	// placed circle mid-click). Its screen rect still masks the diff grid.
 	prevHide := skydiveHideCircle
 	prevShow := skydiveShowCircle
 	prevCapture := skydiveCaptureFrame
@@ -1237,20 +1239,43 @@ func TestSkydiveCircleIsHiddenAroundTheCrop(t *testing.T) {
 		skydiveShowCircle = prevShow
 		skydiveCaptureFrame = prevCapture
 	})
-	shown := true
-	skydiveHideCircle = func() { shown = false; order = append(order, "hide") }
-	skydiveShowCircle = func() { shown = true; order = append(order, "show") }
+	var hides, shows int
+	skydiveHideCircle = func() { hides++ }
+	skydiveShowCircle = func() { shows++ }
 	skydiveCaptureFrame = func() (skydiveFrame, error) {
-		if shown {
-			t.Fatal("circle was visible during capture")
+		if hides != 0 || shows != 0 {
+			t.Error("thumbnail crop touched the circle")
 		}
-		order = append(order, "capture")
 		return skydiveFrame{pixels: []byte{1, 2, 3}}, nil
 	}
 	frame, err := skydiveReadForeground()
 	if err != nil || len(frame.pixels) != 3 {
 		t.Fatal(err)
 	}
+	if hides != 0 || shows != 0 {
+		t.Fatalf("thumbnail crop hides=%d shows=%d, want 0/0", hides, shows)
+	}
+}
+
+func TestSkydiveFullCaptureHidesCircleAroundTheCrop(t *testing.T) {
+	// PNG/PrintWindow captures (CAPTUREBLT) do include layered windows, so
+	// the full scope hides the circle before the capture and restores it after.
+	var order []string
+	prevHide := skydiveHideCircle
+	prevShow := skydiveShowCircle
+	t.Cleanup(func() {
+		skydiveHideCircle = prevHide
+		skydiveShowCircle = prevShow
+	})
+	shown := true
+	skydiveHideCircle = func() { shown = false; order = append(order, "hide") }
+	skydiveShowCircle = func() { shown = true; order = append(order, "show") }
+	_, _ = skydiveCaptureExclusionEnter()
+	if shown {
+		t.Fatal("circle was visible inside the full capture scope")
+	}
+	order = append(order, "capture")
+	skydiveCaptureExclusionLeave()
 	if strings.Join(order, ",") != "hide,capture,show" {
 		t.Fatalf("order=%v", order)
 	}
@@ -1505,6 +1530,9 @@ func TestSkydiveCircleIsLayeredAndDoesNotWake(t *testing.T) {
 	if !skydiveDiffWakes(base, painted, time.Second, false) {
 		t.Fatal("a visible circle would wake")
 	}
+	// The thumbnail capture never hides the WS_EX_LAYERED circle (BitBlt
+	// without CAPTUREBLT excludes it); the diff mask snaps the circle's screen
+	// rect, so a frame whose only change is inside the circle never wakes.
 	prevCapture := skydiveCaptureFrame
 	prevHide := skydiveHideCircle
 	prevShow := skydiveShowCircle
@@ -1512,22 +1540,37 @@ func TestSkydiveCircleIsLayeredAndDoesNotWake(t *testing.T) {
 		skydiveCaptureFrame = prevCapture
 		skydiveHideCircle = prevHide
 		skydiveShowCircle = prevShow
+		skydiveClearLanding()
 	})
-	hidden := false
-	skydiveHideCircle = func() { hidden = true }
-	skydiveShowCircle = func() { hidden = false }
+	var hides, shows int
+	skydiveShowCircle = func() { shows++ }
+	skydiveHideCircle = func() { hides++ }
+	// Plant the click-preview placement without going through
+	// skydivePreviewClick (which also marks the action time).
+	skydiveLandingMu.Lock()
+	skydiveLandingSet = false
+	skydiveLandingX, skydiveLandingY = 400, 300
+	skydiveCirclePlaced = true
+	skydiveLandingMu.Unlock()
+	meta := computeruse.ScreenMeta{Width: 800, Height: 600, OriginX: 0, OriginY: 0, CropTitle: "Notepad"}
+	// The circle is centered at (400,300) on an 800x600 crop; flip the grid
+	// cell that holds the circle centre.
+	inCircle := append([]byte(nil), base...)
+	cx := 400 * skydiveDiffGridW / 800
+	cy := 300 * skydiveDiffGridH / 600
+	inCircle[cy*skydiveDiffGridW+cx] = 255
 	skydiveCaptureFrame = func() (skydiveFrame, error) {
-		if !hidden {
-			return skydiveFrame{pixels: painted}, nil
-		}
-		return skydiveFrame{pixels: append([]byte(nil), base...)}, nil
+		return skydiveFrame{pixels: inCircle, meta: meta}, nil
 	}
 	frame, err := skydiveReadForeground()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if skydiveDiffWakes(base, frame.pixels, time.Second, false) {
-		t.Fatal("the hidden circle woke the diff")
+	if hides != 0 || shows != 0 {
+		t.Fatalf("thumbnail read hid/re-showed the circle: hides=%d shows=%d, want 0/0", hides, shows)
+	}
+	if wake, ratio, _ := skydiveDiffFrames(skydiveFrame{pixels: base, meta: meta}, frame, time.Second, false, false); wake || ratio != 0 {
+		t.Fatalf("masked circle cell woke the diff: wake=%v ratio=%v", wake, ratio)
 	}
 }
 

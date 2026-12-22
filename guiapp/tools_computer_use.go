@@ -1838,7 +1838,11 @@ func cuPostActionSettle() {
 	if testing.Testing() {
 		return
 	}
-	time.Sleep(80 * time.Millisecond)
+	settle := 80 * time.Millisecond
+	if skydiveBound() {
+		settle = skydiveMouseSpeedSettle(skydiveMouseSpeedFor(skydiveCurrentApp()))
+	}
+	time.Sleep(settle)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		return
 	}
@@ -2256,6 +2260,11 @@ func cuHandleClick(args map[string]interface{}) string {
 	}
 	if skydiveBound() {
 		skydivePreviewClick(x, y)
+		markName := ""
+		if mark != nil {
+			markName = mark.Name
+		}
+		skydiveShowPointerLabel(x, y, skydiveClickLabelText(markName))
 	}
 	var err error
 	strategy := "pixel"

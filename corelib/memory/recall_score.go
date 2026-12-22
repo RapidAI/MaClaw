@@ -109,7 +109,7 @@ func (s *Store) scoreRecallCandidatesLocked(signals recallSignals, category Cate
 	}
 	var raw []rawCandidate
 	for _, e := range s.entries {
-		if !e.IsActive() {
+		if !e.IsActive() || isEffectivelyDormant(e, signals.now) {
 			continue
 		}
 		if opts.strictProject && projectLower != "" {

@@ -514,6 +514,39 @@ func TestCompanionBootPingsDoNotMarkMainReadiness(t *testing.T) {
 	}
 }
 
+func TestSkydiveWorkCardBootPingsDoNotMarkMainReadiness(t *testing.T) {
+	// Skydive's auxiliary windows (prewarmed card, typed-command input, pointer
+	// label, paint canvas) boot the same bundle and ping the boot endpoints.
+	// Those pings must not flip the main window's readiness flags or replay
+	// main-only startup work.
+	app := &App{}
+	handler := recordAudioAssetMiddleware(app, http.NotFoundHandler())
+	beforeInput := frontendLastInputAt.Load()
+	for _, name := range []string{
+		skydiveWorkWindowName,
+		skydiveTextInputWindowName,
+		skydiveLabelWindowName,
+		skydivePaintWindowName,
+	} {
+		for _, query := range []string{"stage=html", "stage=react", "stage=input&ts=123"} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/maclaw-boot/ping?"+query, nil)
+			req.Header.Set("x-wails-window-name", name)
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("%s %s status = %d", name, query, rec.Code)
+			}
+		}
+	}
+	if app.frontendHTMLReady.Load() || app.frontendReactReady.Load() {
+		t.Fatalf("skydive auxiliary pings marked main readiness: html=%v react=%v",
+			app.frontendHTMLReady.Load(), app.frontendReactReady.Load())
+	}
+	if got := frontendLastInputAt.Load(); got != beforeInput {
+		t.Fatalf("skydive auxiliary input ping recorded main input: %d -> %d", beforeInput, got)
+	}
+}
+
 func TestShowFileCompanionOpensWindowWithoutAPath(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	shown := 0

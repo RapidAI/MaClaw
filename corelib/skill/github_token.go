@@ -14,6 +14,7 @@ package skill
 import (
 	"encoding/base64"
 	"os"
+	"strings"
 	"sync/atomic"
 )
 
@@ -48,10 +49,10 @@ func connectedAccountToken() string {
 // Priority: GITHUB_TOKEN env var > connected GitHub account > built-in default token.
 // Returns empty string if none is available.
 func ResolveGitHubToken() string {
-	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
+	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
 		return token
 	}
-	if token := connectedAccountToken(); token != "" {
+	if token := strings.TrimSpace(connectedAccountToken()); token != "" {
 		return token
 	}
 	return decodeBuiltinToken()

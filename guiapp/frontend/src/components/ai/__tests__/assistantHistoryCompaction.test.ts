@@ -162,6 +162,11 @@ describe('compactSettledTurnHistory', () => {
         expect(compactSettledTurnHistory(messages)).toBe(messages);
         const empty: ChatMessage[] = [];
         expect(compactSettledTurnHistory(empty)).toBe(empty);
+        // Re-running compaction on an already-compacted tool turn must keep
+        // reference equality so settled render caches stay warm.
+        const compacted = compactSettledTurnHistory([assistantRow({ ...TOOL_TURN }), ...fillerRounds(4, 4)]);
+        expect(compacted[0].compactedToolTurn).toBe(true);
+        expect(compactSettledTurnHistory(compacted)).toBe(compacted);
     });
 
     it('protects every row of the newest round when a round spans multiple rows', () => {

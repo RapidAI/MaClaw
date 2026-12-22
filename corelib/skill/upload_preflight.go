@@ -377,8 +377,8 @@ func IsSkillRuntimePackageDir(name string) bool {
 		"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache",
 		"node_modules",
 		".venv", "venv", ".tox", ".eggs",
-		// Skill-local store directory (runtime state, not package content).
-		".state",
+		// Skill-local store & repair-draft directories (runtime state, not package content).
+		".state", RepairDraftsDirName,
 		// Local install / build debris should never ship in a market package.
 		".npm", ".yarn", ".pnpm-store",
 		// macOS zip clutter.

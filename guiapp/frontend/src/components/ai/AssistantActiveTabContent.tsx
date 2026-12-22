@@ -36,12 +36,16 @@ type AssistantActiveTabContentProps = {
  * with independent state). This component only handles VE and group tab types.
  */
 export const AssistantActiveTabContent = memo(function AssistantActiveTabContent({ activeTab, tabs, isLocalTabActive, isProjectTabActive, coverActive, lang, theme, getTabState, saveTabState, onAddParticipantToTab, conversationChrome }: AssistantActiveTabContentProps) {
-    const contentTabs = useMemo(() => {
-        const sourceTabs = tabs && tabs.length > 0 ? tabs : [activeTab];
-        return sourceTabs.filter(tab =>
+    const sourceTabs = useMemo(
+        () => (tabs && tabs.length > 0 ? tabs : [activeTab]),
+        [activeTab, tabs],
+    );
+    const contentTabs = useMemo(
+        () => sourceTabs.filter(tab =>
             isPersistentConversationTab(tab) || (tab.id === activeTab.id && tab.type === "group")
-        );
-    }, [activeTab, tabs]);
+        ),
+        [activeTab.id, sourceTabs],
+    );
     if (contentTabs.length === 0) return null;
 
     return (
@@ -57,7 +61,7 @@ export const AssistantActiveTabContent = memo(function AssistantActiveTabContent
                     saveTabState={saveTabState}
                     onAddParticipantToTab={onAddParticipantToTab}
                     conversationChrome={conversationChrome}
-                    tabs={tabs && tabs.length > 0 ? tabs : [activeTab]}
+                    tabs={sourceTabs}
                 />
             ))}
         </>
@@ -98,7 +102,7 @@ const readableParticipantName = (name: string | undefined, id: string, index: nu
     return friendlyParticipantName(index, lang);
 };
 
-function AssistantTabContentPane({ tab, active, lang, theme, getTabState, saveTabState, onAddParticipantToTab, conversationChrome, tabs }: AssistantTabContentPaneProps) {
+const AssistantTabContentPane = memo(function AssistantTabContentPane({ tab, active, lang, theme, getTabState, saveTabState, onAddParticipantToTab, conversationChrome, tabs }: AssistantTabContentPaneProps) {
     let content: React.ReactNode = null;
 
     if (tab.type === "ve" && tab.veId) {
@@ -177,7 +181,7 @@ function AssistantTabContentPane({ tab, active, lang, theme, getTabState, saveTa
             {content}
         </div>
     );
-}
+});
 
 // --- Shared Hook: useVEStatePersistence ---
 // Manages VEConversationView state persistence on unmount (tab close or removal).
@@ -282,6 +286,11 @@ function UnifiedVEGroupWrapper({ tab, theme, lang, getTabState, saveTabState, on
         setExternalMentionInsert({ name: displayName, timestamp: Date.now() });
     }, [lang]);
 
+    const handleAddParticipant = useCallback(
+        (veId: string, veName: string) => onAddParticipantToTab?.(tab, veId, veName),
+        [onAddParticipantToTab, tab],
+    );
+
     // Memoize participant list for GroupParticipantPanel display
     const primaryVEName = participantNameForIdentity(tab.participantNames, tab.veId || "") || tab.title;
     const panelParticipants: Participant[] = useMemo(() =>
@@ -356,7 +365,7 @@ function UnifiedVEGroupWrapper({ tab, theme, lang, getTabState, saveTabState, on
                     sessionId={savedSessionId}
                     active={active}
                     readOnly={!!tab.readOnly}
-                    onAddParticipant={onAddParticipantToTab ? ((veId, veName) => onAddParticipantToTab(tab, veId, veName)) : undefined}
+                    onAddParticipant={onAddParticipantToTab ? handleAddParticipant : undefined}
                     onTalkTo={handleTalkTo}
                 />
             )}

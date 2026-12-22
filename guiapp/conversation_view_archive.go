@@ -468,20 +468,11 @@ func (a *App) LoadAIAssistantUIMessageDetail(scope string, id string) map[string
 		if a == nil || tabID == "" {
 			return nil
 		}
-		rows, err := a.ensureProjectTabSessionPersist().LoadConversationViewArchive(tabID)
+		msg, err := a.ensureProjectTabSessionPersist().LoadConversationViewArchiveMessage(tabID, id)
 		if err != nil {
 			return nil
 		}
-		for _, raw := range rows {
-			if conversationMessageID(raw) != id {
-				continue
-			}
-			if mapped := conversationViewMap(raw); mapped != nil {
-				return mapped
-			}
-			return nil
-		}
-		return nil
+		return msg
 	default:
 		return nil
 	}

@@ -1424,8 +1424,8 @@ func (s *Store) recallForProjectLocked(query string, bm25Scores map[string]float
 	var candidates []candidate
 
 	for _, e := range s.entries {
-		// Skip inactive entries.
-		if !e.IsActive() {
+		// Skip inactive and effectively dormant entries.
+		if !e.IsActive() || isEffectivelyDormant(e, now) {
 			continue
 		}
 		if !recallProjectEntryAllowed(e, projectLower) {
@@ -1606,6 +1606,9 @@ func (s *Store) TouchAccess(ids []string) {
 			updated.AccessCount++
 			// Boost forgetting curve strength so recalled memories don't decay.
 			boostStrength(&updated, now)
+			if updated.Status == StatusDormant && !isDormantMemoryCandidate(updated) {
+				updated.Status = StatusActive
+			}
 			updates = append(updates, updated)
 		}
 	}
@@ -1672,7 +1675,7 @@ func (s *Store) categorySummary(cat Category, maxRunes int, ownerID string, stri
 	var parts []summaryPart
 	now := time.Now()
 	for _, e := range s.entries {
-		if !e.IsActive() || !recallCategoryMatches(e.Category, cat) {
+		if !e.IsActive() || isEffectivelyDormant(e, now) || !recallCategoryMatches(e.Category, cat) {
 			continue
 		}
 		if ownerID != "" {
@@ -2224,10 +2227,11 @@ func (s *Store) graphExpand(candidates []recallScored, seedCount int) []recallSc
 		seedNeighbors[sid] = s.graph.neighborsOf(sid)
 	}
 
+	now := time.Now()
 	for i := range s.entries {
 		neighborID := s.entries[i].ID
 		expandWeight, ok := expanded[neighborID]
-		if !ok || existing[neighborID] || !s.entries[i].IsActive() {
+		if !ok || existing[neighborID] || !s.entries[i].IsActive() || isEffectivelyDormant(s.entries[i], now) {
 			continue
 		}
 		e := s.entries[i]
@@ -3922,6 +3926,12 @@ func (s *Store) ReviveArchivedEntries(ids []string) ([]Entry, error) {
 		revived[i].UpdatedAt = now
 		normalizeEntryTimestamp(&revived[i], now)
 		revived[i].AccessCount = 1
+		if revived[i].Status == StatusDormant && !isDormantMemoryCandidate(revived[i]) {
+			revived[i].Status = StatusActive
+		}
+		if !isDormantMemoryCandidate(revived[i]) && revived[i].Strength < 1.0 {
+			revived[i].Strength = 1.0
+		}
 	}
 	if len(revived) == 0 {
 		return nil, nil
@@ -5277,9 +5287,10 @@ func (s *Store) RecallWithBFS(query string, category Category, projectPath strin
 	for _, id := range expandedIDs {
 		expandedIDSet[id] = true
 	}
+	now := time.Now()
 	var bfsEntries []Entry
 	for _, e := range s.entries {
-		if !expandedIDSet[e.ID] || !recallDynamicEntryAllowed(e, category, projectLower, filterOwner) {
+		if !expandedIDSet[e.ID] || !e.IsActive() || isEffectivelyDormant(e, now) || !recallDynamicEntryAllowed(e, category, projectLower, filterOwner) {
 			continue
 		}
 		bfsEntries = append(bfsEntries, e)
@@ -5355,10 +5366,16 @@ func (s *Store) setPinnedByID(id string, pinned bool) error {
 	if !found {
 		return fmt.Errorf("entry %q not found", id)
 	}
-	if updated.Pinned == pinned {
+	if updated.Pinned == pinned && (!pinned || updated.Status != StatusDormant || isDormantMemoryCandidate(updated)) {
 		return nil
 	}
 	updated.Pinned = pinned
+	if pinned && updated.Status == StatusDormant && !isDormantMemoryCandidate(updated) {
+		updated.Status = StatusActive
+		if updated.Strength < 1.0 {
+			updated.Strength = 1.0
+		}
+	}
 	return s.updateMetadataEntriesByID([]Entry{updated})
 }
 
@@ -5658,7 +5675,8 @@ func (s *Store) evictLRU() {
 }
 
 // splitEvictableByPriority keeps the room highest-priority rows.
-// Lower AccessCount leaves first. Equal counts evict the older UpdatedAt.
+// Inactive entries (dormant/superseded) leave before active ones; then lower
+// AccessCount leaves first, and equal counts evict the older UpdatedAt.
 func splitEvictableByPriority(evictable []Entry, room int) (keep, drop []Entry) {
 	if room < 0 {
 		room = 0
@@ -5672,6 +5690,9 @@ func splitEvictableByPriority(evictable []Entry, room int) (keep, drop []Entry) 
 	}
 	sort.SliceStable(indices, func(a, b int) bool {
 		ea, eb := evictable[indices[a]], evictable[indices[b]]
+		if ea.IsActive() != eb.IsActive() {
+			return !ea.IsActive()
+		}
 		if ea.AccessCount != eb.AccessCount {
 			return ea.AccessCount < eb.AccessCount
 		}

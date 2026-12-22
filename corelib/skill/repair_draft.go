@@ -41,6 +41,9 @@ var statRepairDraftPath = os.Stat
 // WriteRepairDraft persists draft under <skillDir>/.evolution-drafts/ and
 // returns the draft file name (not the full path) for event payloads.
 func WriteRepairDraft(skillDir string, draft RepairDraft) (string, error) {
+	if strings.TrimSpace(skillDir) == "" {
+		return "", fmt.Errorf("skillDir is required")
+	}
 	dir := filepath.Join(skillDir, RepairDraftsDirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -86,6 +89,9 @@ func WriteRepairDraft(skillDir string, draft RepairDraft) (string, error) {
 // draft — any *.json file counts as pending. The suffix check is
 // case-insensitive, matching the GUI draft listing.
 func HasPendingRepairDraft(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false

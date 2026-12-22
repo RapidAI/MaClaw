@@ -668,7 +668,11 @@ func loadGroupDiscussionMessagesRelational(ctx context.Context, db *sql.DB, disc
 	}
 
 	minPos, maxPos := positions[0], positions[len(positions)-1]
-	fieldsByPos := make(map[int][]sqliteValueField, len(positions))
+	indexByPos := make(map[int]int, len(positions))
+	for i, pos := range positions {
+		indexByPos[pos] = i
+	}
+	out := make([]a2a.Message, len(positions))
 	fieldRows, err := db.QueryContext(ctx, `SELECT message_position, field_path, value_type, value_text, value_number, value_bool
 		FROM group_discussion_message_fields
 		WHERE discussion_id = ? AND scope = ? AND message_position >= ? AND message_position <= ?
@@ -676,6 +680,32 @@ func loadGroupDiscussionMessagesRelational(ctx context.Context, db *sql.DB, disc
 	if err != nil {
 		return nil, err
 	}
+	defer fieldRows.Close()
+	flushPos := func(pos int, fields []sqliteValueField) error {
+		if len(fields) == 0 {
+			return nil
+		}
+		idx, ok := indexByPos[pos]
+		if !ok {
+			return nil
+		}
+		obj, err := unflattenSQLiteValueFields(fields)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(obj)
+		if err != nil {
+			return err
+		}
+		var msg a2a.Message
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return err
+		}
+		out[idx] = msg
+		return nil
+	}
+	var currentPos int
+	var currentFields []sqliteValueField
 	for fieldRows.Next() {
 		var pos int
 		var f sqliteValueField
@@ -683,9 +713,15 @@ func loadGroupDiscussionMessagesRelational(ctx context.Context, db *sql.DB, disc
 		var numVal sql.NullFloat64
 		var boolVal sql.NullInt64
 		if err := fieldRows.Scan(&pos, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); err != nil {
-			_ = fieldRows.Close()
 			return nil, err
 		}
+		if len(currentFields) > 0 && pos != currentPos {
+			if err := flushPos(currentPos, currentFields); err != nil {
+				return nil, err
+			}
+			currentFields = currentFields[:0]
+		}
+		currentPos = pos
 		if textVal.Valid {
 			f.Text = textVal.String
 		}
@@ -695,33 +731,13 @@ func loadGroupDiscussionMessagesRelational(ctx context.Context, db *sql.DB, disc
 		if boolVal.Valid {
 			f.Bool = boolVal.Int64 != 0
 		}
-		fieldsByPos[pos] = append(fieldsByPos[pos], f)
+		currentFields = append(currentFields, f)
 	}
-	_ = fieldRows.Close()
 	if err := fieldRows.Err(); err != nil {
 		return nil, err
 	}
-
-	out := make([]a2a.Message, 0, len(positions))
-	for _, pos := range positions {
-		fields := fieldsByPos[pos]
-		if len(fields) == 0 {
-			out = append(out, a2a.Message{})
-			continue
-		}
-		obj, err := unflattenSQLiteValueFields(fields)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := json.Marshal(obj)
-		if err != nil {
-			return nil, err
-		}
-		var msg a2a.Message
-		if err := json.Unmarshal(raw, &msg); err != nil {
-			return nil, err
-		}
-		out = append(out, msg)
+	if err := flushPos(currentPos, currentFields); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

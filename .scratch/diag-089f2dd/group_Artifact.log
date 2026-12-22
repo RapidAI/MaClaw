@@ -1,0 +1,633 @@
+=== RUN   TestSearchProjectsIncludesSceneSourceArtifacts
+2026/12/21 22:44:59 [mem] ensureMemoryStore:start heap=11MiB sys=31MiB stack=0MiB objects=45761 goroutines=6 gc=5
+2026/12/21 22:44:59 [boot] err=none [perf] mem-store step=open-store took=95ms
+2026/12/21 22:44:59 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:44:59 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=11MiB sys=31MiB stack=0MiB objects=47186 goroutines=11 gc=5
+2026/12/21 22:44:59 [mem] ensureMemoryStore:ready heap=11MiB sys=31MiB stack=0MiB objects=47190 goroutines=11 gc=5
+2026/12/21 22:44:59 [config] LoadConfig:start
+2026/12/21 22:44:59 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSearchProjectsIncludesSceneSourceArtifacts2723156623\\001\\.maclaw\\config.json"
+2026/12/21 22:44:59 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:44:59 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:44:59 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:44:59 Load the gse dictionary: "C:/Users/ma139/go/pkg/mod/github.com/go-ego/gse@v1.0.2/data/dict/zh/s_1.txt" 
+2026/12/21 22:45:00 Load the gse dictionary: "C:/Users/ma139/go/pkg/mod/github.com/go-ego/gse@v1.0.2/data/dict/zh/t_1.txt" 
+2026/12/21 22:45:01 Gse dictionary loaded finished.
+2026/12/21 22:45:01 [bm25] dictionary loaded err=none took=1.655s
+2026/12/21 22:45:01 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+--- PASS: TestSearchProjectsIncludesSceneSourceArtifacts (1.86s)
+=== RUN   TestGetProjectSceneReturnsSourceBackedArtifacts
+2026/12/21 22:45:01 [mem] ensureMemoryStore:start heap=251MiB sys=337MiB stack=0MiB objects=3064061 goroutines=6 gc=13
+2026/12/21 22:45:03 [boot] err=none [perf] mem-store step=open-store took=1.746s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:45:03 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=252MiB sys=337MiB stack=0MiB objects=3064894 goroutines=11 gc=13
+2026/12/21 22:45:03 [mem] ensureMemoryStore:ready heap=252MiB sys=337MiB stack=0MiB objects=3064897 goroutines=11 gc=13
+2026/12/21 22:45:03 [config] LoadConfig:start
+2026/12/21 22:45:03 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestGetProjectSceneReturnsSourceBackedArtifacts2978760821\\001\\.maclaw\\config.json"
+2026/12/21 22:45:03 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:03 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+--- PASS: TestGetProjectSceneReturnsSourceBackedArtifacts (1.86s)
+=== RUN   TestRecentTaskSearchAndSceneUseWorkingDirArtifacts
+2026/12/21 22:45:03 [mem] ensureMemoryStore:start heap=252MiB sys=337MiB stack=0MiB objects=3068599 goroutines=6 gc=13
+2026/12/21 22:45:03 [boot] err=none [perf] mem-store step=open-store took=109ms
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:45:03 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=252MiB sys=337MiB stack=0MiB objects=3069419 goroutines=11 gc=13
+2026/12/21 22:45:03 [mem] ensureMemoryStore:ready heap=252MiB sys=337MiB stack=0MiB objects=3069423 goroutines=11 gc=13
+2026/12/21 22:45:03 [config] LoadConfig:start
+2026/12/21 22:45:03 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRecentTaskSearchAndSceneUseWorkingDirArtifacts1146138611\\001\\.maclaw\\config.json"
+2026/12/21 22:45:03 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:03 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/21 22:45:03 [project_search] async task flush complete project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRecentTaskSearchAndSceneUseWorkingDirArtifacts1146138611\\001\\.maclaw\\data\\tasks\\working-dir-scene-task-1797864303535837500" elapsed=0s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=5 delay=10m0s
+--- PASS: TestRecentTaskSearchAndSceneUseWorkingDirArtifacts (0.28s)
+=== RUN   TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts
+2026/12/21 22:45:03 [mem] ensureMemoryStore:start heap=254MiB sys=337MiB stack=0MiB objects=3076843 goroutines=6 gc=13
+2026/12/21 22:45:03 [boot] err=none [perf] mem-store step=open-store took=151ms
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:45:03 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=254MiB sys=337MiB stack=0MiB objects=3077654 goroutines=11 gc=13
+2026/12/21 22:45:03 [mem] ensureMemoryStore:ready heap=254MiB sys=337MiB stack=0MiB objects=3077657 goroutines=11 gc=13
+2026/12/21 22:45:03 [config] LoadConfig:start
+2026/12/21 22:45:03 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts817593998\\001\\.maclaw\\config.json"
+2026/12/21 22:45:03 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:03 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:45:03 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/21 22:45:03 [project_search] async task flush complete project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts817593998\\001\\.maclaw\\data\\tasks\\artifact-filter-task-1797864303891905600" elapsed=0s
+2026/12/21 22:45:04 [initCoreInfra] step=registries-and-skill-scanner took=1ms at=1ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=registries-and-skill-scanner took=1ms at=1ms
+2026/12/21 22:45:04 [initCoreInfra] toolDefGenerator built in 1.0804ms
+2026/12/21 22:45:04 [initCoreInfra] step=tool-definitions took=1ms at=2ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=tool-definitions took=1ms at=2ms
+2026/12/21 22:45:04 [initCoreInfra] step=new-tool-router took=1ms at=2ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=new-tool-router took=1ms at=2ms
+2026/12/21 22:45:04 [initCoreInfra] step=set-skill-provider took=0s at=2ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=set-skill-provider took=0s at=2ms
+2026/12/21 22:45:04 [initCoreInfra] step=new-usage-tracker took=139ms at=141ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=new-usage-tracker took=139ms at=141ms
+2026/12/21 22:45:04 [initCoreInfra] step=set-usage-tracker took=0s at=141ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=set-usage-tracker took=0s at=141ms
+2026/12/21 22:45:04 [initCoreInfra] step=fingerprint-providers took=1ms at=142ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=fingerprint-providers took=1ms at=142ms
+2026/12/21 22:45:04 [initCoreInfra] step=new-goal-store took=157ms at=298ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=new-goal-store took=157ms at=298ms
+2026/12/21 22:45:04 [initCoreInfra] step=goal-continuation took=1ms at=299ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=goal-continuation took=1ms at=299ms
+2026/12/21 22:45:04 [initCoreInfra] step=shared-context-and-selector took=0s at=299ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=299ms
+2026/12/21 22:45:04 [initCoreInfra] step=config-manager took=0s at=299ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=config-manager took=0s at=299ms
+2026/12/21 22:45:04 [initCoreInfra] step=remaining took=0s at=299ms
+2026/12/21 22:45:04 [boot] err=none [perf] [initCoreInfra] step=remaining took=0s at=299ms
+2026/12/21 22:45:04 [initCoreInfra] done in 298.726ms
+2026/12/21 22:45:04 [ensureRemoteInfra] first-time init done in 298.726ms
+2026/12/21 22:45:04 [mem] initInteractionInfra:start heap=256MiB sys=337MiB stack=0MiB objects=3090183 goroutines=14 gc=13
+2026/12/21 22:45:04 [initInteractionInfra] critical path done in 0s
+2026/12/21 22:45:04 [mem] initInteractionInfra:critical-done heap=256MiB sys=337MiB stack=0MiB objects=3090188 goroutines=14 gc=13
+2026/12/21 22:45:04 [AI assistant] hubClient missing; preparing local/degraded Hub client
+2026/12/21 22:45:04 [mem] prepareHubClientSync:start heap=256MiB sys=337MiB stack=0MiB objects=3090191 goroutines=14 gc=13
+2026/12/21 22:45:04 [prepareHubClientSync] ensureInteractionInfra done in 0s
+2026/12/21 22:45:04 [paths] ai_conversation_memory mode=memory test_home="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts817593998\\001" missing_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts817593998\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/21 22:45:04 [conversation_memory] detached session user="desktop-pet" path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts817593998\\001\\.maclaw\\data\\pet_companion_conversation.json"
+2026/12/21 22:45:04 [paths] ai_confirmation_store path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts817593998\\001\\.maclaw\\data\\ai_assistant_confirmation.json"
+2026/12/21 22:45:04 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:04 [newIMMessageHandler] database tool schema sha256:336788cd04deee8b49739c535f3de0ec5d7b5a34a22a789ae169ef26cdf4c7a7
+2026/12/21 22:45:04 [NewIMMessageHandler] constructed in 12.4569ms
+2026/12/21 22:45:04 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:04 [computer-use] OmniParser weights not found — observe will rely on a11y/OCR only
+2026/12/21 22:45:04 [computer-use] tools registered (text-primary, OmniParser=false OCR=available-on-demand)
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_verify" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_wait_until" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_script" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_windows" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [agent-qos] schedule_memory_pipeline seq=5 delay=10m0s
+2026/12/21 22:45:04 [boot] err=none [perf] ensureIMHandler build=12ms wire=5ms
+2026/12/21 22:45:04 [prepareHubClientSync] ensureIMHandler (pre-init) done in 17.8789ms
+2026/12/21 22:45:04 [mem] prepareHubClientSync:done heap=263MiB sys=337MiB stack=0MiB objects=3132200 goroutines=21 gc=13
+2026/12/21 22:45:04 [prepareHubClientSync] total=18.419ms
+2026/12/21 22:45:04 [agent-qos] schedule_memory_pipeline seq=6 delay=10m0s
+2026/12/21 22:45:04 [agent-qos] schedule_memory_pipeline seq=7 delay=10m0s
+2026/12/21 22:45:04 [agent-qos] schedule_memory_pipeline seq=8 delay=10m0s
+2026/12/21 22:45:04 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:04 [newIMMessageHandler] database tool schema sha256:336788cd04deee8b49739c535f3de0ec5d7b5a34a22a789ae169ef26cdf4c7a7
+2026/12/21 22:45:04 [NewIMMessageHandler] constructed in 5.3116ms
+2026/12/21 22:45:04 [AI assistant] hubClient missing; preparing local/degraded Hub client
+2026/12/21 22:45:04 [mem] prepareHubClientSync:start heap=267MiB sys=337MiB stack=0MiB objects=3159660 goroutines=22 gc=13
+2026/12/21 22:45:04 [prepareHubClientSync] ensureInteractionInfra done in 0s
+2026/12/21 22:45:04 [computer-use] OmniParser weights not found — observe will rely on a11y/OCR only
+2026/12/21 22:45:04 [computer-use] reusing warmed OCR sidecar instance
+2026/12/21 22:45:04 [computer-use] tools registered (text-primary, OmniParser=false OCR=available-on-demand)
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_verify" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_wait_until" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_script" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [legacy-adapter] registered "computer_windows" without a reviewed provision; unmanaged turns will drop it
+2026/12/21 22:45:04 [agent-qos] schedule_memory_pipeline seq=9 delay=10m0s
+2026/12/21 22:45:04 [boot] err=none [perf] ensureIMHandler build=0s wire=4ms
+2026/12/21 22:45:04 [prepareHubClientSync] ensureIMHandler (pre-init) done in 4.9269ms
+2026/12/21 22:45:04 [mem] prepareHubClientSync:done heap=270MiB sys=337MiB stack=0MiB objects=3176650 goroutines=22 gc=13
+2026/12/21 22:45:04 [prepareHubClientSync] total=4.9269ms
+2026/12/21 22:45:04 [agent-qos] schedule_memory_pipeline seq=10 delay=10m0s
+2026/12/21 22:45:04 [config] PatchConfig:done caller="hub_update_cache.go:127 guiapp.(*guiHubCenterPersister).SaveHubCenterURLs"
+--- PASS: TestRemoteControlTaskDetailFiltersNonDownloadableArtifacts (1.03s)
+=== RUN   TestSkillArtifactRegistryFingerprintCacheStaysBounded
+--- PASS: TestSkillArtifactRegistryFingerprintCacheStaysBounded (0.01s)
+=== RUN   TestDataMigrationArtifactsUseWindowsCaseSemantics
+--- PASS: TestDataMigrationArtifactsUseWindowsCaseSemantics (0.00s)
+=== RUN   TestGenericDataMigrationExcludesCodingAuthorizationSQLiteArtifacts
+2026/12/21 22:45:04 [DataMigration] found 1 files (0 MB) to migrate
+2026/12/21 22:45:04 [DataMigration] copied 1 files in 19.1763ms
+--- PASS: TestGenericDataMigrationExcludesCodingAuthorizationSQLiteArtifacts (0.08s)
+=== RUN   TestRecoverCodingAuthorizationMigrationRejectsUnexpectedManagedArtifact
+--- PASS: TestRecoverCodingAuthorizationMigrationRejectsUnexpectedManagedArtifact (0.02s)
+=== RUN   TestUpdateTaskActualArtifactsRecordsFailedOutputs
+--- PASS: TestUpdateTaskActualArtifactsRecordsFailedOutputs (0.00s)
+=== RUN   TestRunCurrentTaskRetainsPartialArtifactsDuringRetry
+2026/12/21 22:45:04 [task-orchestrator] activated with 1 tasks, tool=, project=/project
+2026/12/21 22:45:04 [subagent-runner] delegating T1 to SubAgent: Task A
+2026/12/21 22:45:04 [subagent-runner] T1 failed without automatic replay: tests failed
+--- PASS: TestRunCurrentTaskRetainsPartialArtifactsDuringRetry (0.00s)
+=== RUN   TestRunCurrentTaskFailureDoesNotAutoReplayPartialArtifacts
+2026/12/21 22:45:04 [task-orchestrator] activated with 1 tasks, tool=, project=/project
+2026/12/21 22:45:04 [subagent-runner] delegating T1 to SubAgent: Task A
+2026/12/21 22:45:04 [subagent-runner] T1 failed without automatic replay: tests failed
+--- PASS: TestRunCurrentTaskFailureDoesNotAutoReplayPartialArtifacts (0.00s)
+=== RUN   TestCurrentTaskRetryOutputsIncludesPartialArtifacts
+--- PASS: TestCurrentTaskRetryOutputsIncludesPartialArtifacts (0.00s)
+=== RUN   TestCurrentTaskRetryOutputsCapsPartialArtifacts
+--- PASS: TestCurrentTaskRetryOutputsCapsPartialArtifacts (0.00s)
+=== RUN   TestRemoteCodingSubAgentKeepsVerifiedExistingArtifactSuccessful
+2026/12/21 22:45:04 [remote-coding] accepting verified no-change completion despite terminal loop failure: max iterations reached after the final check
+2026/12/21 22:45:04 [remote-subagent] shell command failed: tool=ssh_bash outcome=failed seq=2 session="" project="" task="" workdir="/repo" command="cat missing.txt" result="cat: missing.txt: No such file or directory"
+--- PASS: TestRemoteCodingSubAgentKeepsVerifiedExistingArtifactSuccessful (0.00s)
+=== RUN   TestListAndPruneComputerUseLogArtifacts
+2026/12/21 22:45:04 [config] LoadConfig:start
+2026/12/21 22:45:04 [config] LoadConfig:path="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\config.json"
+2026/12/21 22:45:04 [config] LoadConfig:done total=4.2674ms config_path="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw" effective_data_dir="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\data" ai_conversation="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\data\\ai_assistant_conversation.json"
+    computer_use_warmup_test.go:532: prune: deleted_n=2 freed=18 scanned=2
+--- PASS: TestListAndPruneComputerUseLogArtifacts (0.01s)
+=== RUN   TestOpenComputerUseLogArtifactRejectsOutside
+--- PASS: TestOpenComputerUseLogArtifactRejectsOutside (0.00s)
+=== RUN   TestOpenComputerUseLogArtifactAllowsUnderLogs
+    computer_use_warmup_test.go:692: open artifact: map[string]interface {}{"error":"", "ok":true, "path":"D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\logs\\computer-use-diag-open-test.json"}
+--- PASS: TestOpenComputerUseLogArtifactAllowsUnderLogs (0.00s)
+=== RUN   TestCuIsComputerUseLogArtifactName
+--- PASS: TestCuIsComputerUseLogArtifactName (0.00s)
+=== RUN   TestDeleteComputerUseLogArtifact
+--- PASS: TestDeleteComputerUseLogArtifact (0.00s)
+=== RUN   TestBatchDeleteComputerUseLogArtifacts
+--- PASS: TestBatchDeleteComputerUseLogArtifacts (0.00s)
+=== RUN   TestListComputerUseLogArtifactsKindFilter
+--- PASS: TestListComputerUseLogArtifactsKindFilter (0.00s)
+=== RUN   TestDesktopBotArtifactSizes
+--- PASS: TestDesktopBotArtifactSizes (0.00s)
+=== RUN   TestArtifactAndProducedDocumentKeepTheirHostOutcomes
+--- PASS: TestArtifactAndProducedDocumentKeepTheirHostOutcomes (0.00s)
+=== RUN   TestAttachSharedLoopArtifactsKeepsChatTaskHandoffBesideFiles
+--- PASS: TestAttachSharedLoopArtifactsKeepsChatTaskHandoffBesideFiles (0.00s)
+=== RUN   TestAttachSharedLoopArtifactsKeepsFileDeliveryResponseSource
+--- PASS: TestAttachSharedLoopArtifactsKeepsFileDeliveryResponseSource (0.00s)
+=== RUN   TestAttachSharedLoopArtifactsMaterializesDesktopSemanticFile
+--- PASS: TestAttachSharedLoopArtifactsMaterializesDesktopSemanticFile (0.00s)
+=== RUN   TestAttachSharedLoopArtifactsKeepsDesktopVoiceBesideDocument
+--- PASS: TestAttachSharedLoopArtifactsKeepsDesktopVoiceBesideDocument (0.01s)
+=== RUN   TestAttachSharedLoopArtifactsMaterializesDesktopFileAlongsideExistingPath
+--- PASS: TestAttachSharedLoopArtifactsMaterializesDesktopFileAlongsideExistingPath (0.00s)
+=== RUN   TestAttachSharedLoopArtifactsPrefersScreenshotResponseSource
+--- PASS: TestAttachSharedLoopArtifactsPrefersScreenshotResponseSource (0.00s)
+=== RUN   TestAttachSharedLoopArtifactsKeepsPendingSemanticDependantHeld
+--- PASS: TestAttachSharedLoopArtifactsKeepsPendingSemanticDependantHeld (0.00s)
+=== RUN   TestSemanticArtifactFileNamePrefersRefNameWithMIMEFallback
+--- PASS: TestSemanticArtifactFileNamePrefersRefNameWithMIMEFallback (0.00s)
+=== RUN   TestArtifactWorkflowPhaseDoesNotExposeProjectMutationTools
+--- PASS: TestArtifactWorkflowPhaseDoesNotExposeProjectMutationTools (0.00s)
+=== RUN   TestPresentationPPTGenerationPhaseUsesArtifactToolPolicy
+    im_agent_loop_workflow_filter_test.go:627: ppt_generation phase should not expose manage_skill, got map[string]bool{"bash":true, "craft_tool":true, "generate_pdf":true, "list_directory":true, "manage_skill":true, "office":true, "search_and_install_skill":true, "send_file":true, "write_file":true}
+--- FAIL: TestPresentationPPTGenerationPhaseUsesArtifactToolPolicy (0.01s)
+=== RUN   TestAttachVoiceArtifactDoesNotChangeFileDeliverySource
+--- PASS: TestAttachVoiceArtifactDoesNotChangeFileDeliverySource (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourceInfersFileDelivery
+--- PASS: TestNormalizeArtifactResponseSourceInfersFileDelivery (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourceInfersScreenshot
+--- PASS: TestNormalizeArtifactResponseSourceInfersScreenshot (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourceOverridesAgentLoopArtifactSource
+--- PASS: TestNormalizeArtifactResponseSourceOverridesAgentLoopArtifactSource (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourceKeepsChatTaskHandoff
+--- PASS: TestNormalizeArtifactResponseSourceKeepsChatTaskHandoff (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourcePreservesNonAgentLoopExplicitSource
+--- PASS: TestNormalizeArtifactResponseSourcePreservesNonAgentLoopExplicitSource (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourceCanonicalizesKnownSource
+=== RUN   TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/underscore
+=== RUN   TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/kebab
+=== RUN   TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/camel
+=== RUN   TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/agent_loop
+=== RUN   TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/ask_user
+--- PASS: TestNormalizeArtifactResponseSourceCanonicalizesKnownSource (0.00s)
+    --- PASS: TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/underscore (0.00s)
+    --- PASS: TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/kebab (0.00s)
+    --- PASS: TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/camel (0.00s)
+    --- PASS: TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/agent_loop (0.00s)
+    --- PASS: TestNormalizeArtifactResponseSourceCanonicalizesKnownSource/ask_user (0.00s)
+=== RUN   TestNormalizeArtifactResponseSourceLeavesPlainTextUnchanged
+--- PASS: TestNormalizeArtifactResponseSourceLeavesPlainTextUnchanged (0.00s)
+=== RUN   TestPopulateDesktopFileArtifactResponseMarksFileDeliverySource
+--- PASS: TestPopulateDesktopFileArtifactResponseMarksFileDeliverySource (0.00s)
+=== RUN   TestPopulateFileArtifactResponseOnWeixinChannelWithoutSender
+--- PASS: TestPopulateFileArtifactResponseOnWeixinChannelWithoutSender (0.00s)
+=== RUN   TestBuildFileArtifactStatusTextChannelVsDesktop
+--- PASS: TestBuildFileArtifactStatusTextChannelVsDesktop (0.00s)
+=== RUN   TestHandleAgentLoopFileArtifactsEmptyMessageOnWeixinGetsChannelStatus
+2026/12/21 22:45:04 [post-conversation-scheduler] enqueue user=user request_id="" history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation-scheduler] start user=user request_id="" wait=0s history_len=0 deferred=0
+--- PASS: TestHandleAgentLoopFileArtifactsEmptyMessageOnWeixinGetsChannelStatus (0.00s)
+=== RUN   TestHandleAgentLoopFileArtifactsStripsLegacyCaptionOnWeixin
+2026/12/21 22:45:04 [post-conversation] start user=user request_id="" history_len=0
+2026/12/21 22:45:04 [post-conversation] stage=transcript user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=online_extraction user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation-scheduler] enqueue user=user request_id="" history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation] stage=sediment user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation-scheduler] start user=user request_id="" wait=0s history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation] done user=user request_id="" duration=0s cancelled=false history_len=0
+2026/12/21 22:45:04 [post-conversation] start user=user request_id="" history_len=0
+2026/12/21 22:45:04 [post-conversation] stage=transcript user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=online_extraction user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [perf] stage=post_conversation request_id="" user="user" elapsed=0s cancelled="false" history_len="0" deferred="0"
+--- PASS: TestHandleAgentLoopFileArtifactsStripsLegacyCaptionOnWeixin (0.00s)
+2026/12/21 22:45:04 [post-conversation-scheduler] finish user=user request_id="" cancelled=false total=0s
+2026/12/21 22:45:04 [post-conversation] stage=sediment user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] done user=user request_id="" duration=0s cancelled=false history_len=0
+=== RUN   TestHandleAgentLoopFileArtifactsEmptyDataOnWeixin
+2026/12/21 22:45:04 [perf] stage=post_conversation request_id="" user="user" elapsed=0s cancelled="false" history_len="0" deferred="0"
+2026/12/21 22:45:04 [post-conversation-scheduler] finish user=user request_id="" cancelled=false total=0s
+2026/12/21 22:45:04 [post-conversation-scheduler] enqueue user=user request_id="" history_len=0 deferred=0
+--- PASS: TestHandleAgentLoopFileArtifactsEmptyDataOnWeixin (0.00s)
+2026/12/21 22:45:04 [post-conversation-scheduler] start user=user request_id="" wait=0s history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation] start user=user request_id="" history_len=0
+2026/12/21 22:45:04 [post-conversation] stage=transcript user=user request_id="" duration=0s cancelled=false
+=== RUN   TestHandleAgentLoopFileArtifactsMultiFileOnWeixinUsesLocalPathsOnly
+2026/12/21 22:45:04 [post-conversation] stage=online_extraction user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=sediment user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] done user=user request_id="" duration=0s cancelled=false history_len=0
+2026/12/21 22:45:04 [perf] stage=post_conversation request_id="" user="user" elapsed=0s cancelled="false" history_len="0" deferred="0"
+2026/12/21 22:45:04 [post-conversation-scheduler] finish user=user request_id="" cancelled=false total=0s
+2026/12/21 22:45:04 [post-conversation-scheduler] enqueue user=user request_id="" history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation-scheduler] start user=user request_id="" wait=0s history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation] start user=user request_id="" history_len=0
+2026/12/21 22:45:04 [post-conversation] stage=transcript user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=online_extraction user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=sediment user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] done user=user request_id="" duration=0s cancelled=false history_len=0
+2026/12/21 22:45:04 [perf] stage=post_conversation request_id="" user="user" elapsed=0s cancelled="false" history_len="0" deferred="0"
+2026/12/21 22:45:04 [post-conversation-scheduler] finish user=user request_id="" cancelled=false total=0s
+--- PASS: TestHandleAgentLoopFileArtifactsMultiFileOnWeixinUsesLocalPathsOnly (0.00s)
+=== RUN   TestPopulateDesktopFileArtifactResponseForwardsToIM
+2026/12/21 22:45:04 [IMMessageHandler] IM forward OK name=shot.png mime=image/png caption="请查收"
+--- PASS: TestPopulateDesktopFileArtifactResponseForwardsToIM (0.00s)
+=== RUN   TestPopulateDesktopFileArtifactResponseForwardErrorSurfaces
+2026/12/21 22:45:04 [IMMessageHandler] IM forward failed for shot.png: 没有可用的微信会话：请先在微信里给机器人发一条消息，再重试发送文件
+--- PASS: TestPopulateDesktopFileArtifactResponseForwardErrorSurfaces (0.00s)
+=== RUN   TestPopulateDesktopFileArtifactResponseUsesStructuredDeliveryMessage
+--- PASS: TestPopulateDesktopFileArtifactResponseUsesStructuredDeliveryMessage (0.00s)
+=== RUN   TestHandleAgentLoopFileArtifactsMarksNonDesktopFileDeliverySource
+2026/12/21 22:45:04 [post-conversation-scheduler] enqueue user=user request_id="" history_len=0 deferred=0
+--- PASS: TestHandleAgentLoopFileArtifactsMarksNonDesktopFileDeliverySource (0.00s)
+2026/12/21 22:45:04 [post-conversation-scheduler] start user=user request_id="" wait=0s history_len=0 deferred=0
+=== RUN   TestHandleAgentLoopFileArtifactsUsesStructuredDeliveryMessage
+2026/12/21 22:45:04 [post-conversation] start user=user request_id="" history_len=0
+2026/12/21 22:45:04 [post-conversation] stage=transcript user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=online_extraction user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=sediment user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] done user=user request_id="" duration=0s cancelled=false history_len=0
+2026/12/21 22:45:04 [perf] stage=post_conversation request_id="" user="user" elapsed=0s cancelled="false" history_len="0" deferred="0"
+2026/12/21 22:45:04 [post-conversation-scheduler] enqueue user=user request_id="" history_len=0 deferred=0
+2026/12/21 22:45:04 [post-conversation-scheduler] start user=user request_id="" wait=0s history_len=0 deferred=0
+--- PASS: TestHandleAgentLoopFileArtifactsUsesStructuredDeliveryMessage (0.00s)
+2026/12/21 22:45:04 [post-conversation-scheduler] finish user=user request_id="" cancelled=false total=0s
+2026/12/21 22:45:04 [post-conversation] start user=user request_id="" history_len=0
+2026/12/21 22:45:04 [post-conversation] stage=transcript user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=online_extraction user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] stage=sediment user=user request_id="" duration=0s cancelled=false
+2026/12/21 22:45:04 [post-conversation] done user=user request_id="" duration=0s cancelled=false history_len=0
+2026/12/21 22:45:04 [perf] stage=post_conversation request_id="" user="user" elapsed=0s cancelled="false" history_len="0" deferred="0"
+2026/12/21 22:45:04 [post-conversation-scheduler] finish user=user request_id="" cancelled=false total=0s
+=== RUN   TestParentExecutionOmitsArtifactBoundCatalog
+--- PASS: TestParentExecutionOmitsArtifactBoundCatalog (0.00s)
+=== RUN   TestLookupCarryDoesNotMintArtifactBoundNeeds
+--- PASS: TestLookupCarryDoesNotMintArtifactBoundNeeds (0.00s)
+=== RUN   TestToolSendToIMPreservesExactTargetInArtifact
+--- PASS: TestToolSendToIMPreservesExactTargetInArtifact (0.18s)
+=== RUN   TestVEGroupExecutorPlatformMaterializesDesktopArtifacts
+--- PASS: TestVEGroupExecutorPlatformMaterializesDesktopArtifacts (0.00s)
+=== RUN   TestWorkflowV2ArtifactDeliveredRequiresPPTX
+--- PASS: TestWorkflowV2ArtifactDeliveredRequiresPPTX (0.00s)
+=== RUN   TestPopulateDesktopFileArtifactUsesLocalizedCaption
+2026/12/21 22:45:05 [IMMessageHandler] IM forward OK name=屏幕截图.png mime=image/png caption="请查收图片"
+--- PASS: TestPopulateDesktopFileArtifactUsesLocalizedCaption (0.00s)
+=== RUN   TestToolRunSkill_RealXhMdToPdfVerifiesArtifact
+    im_tools_misc_run_skill_test.go:744: xh-md-to-pdf skill not installed: GetFileAttributesEx D:\workprj\aicoder\.scratch\diag-089f2dd\testhome\.maclaw\data\skills\xh-md-to-pdf\SKILL.md: The system cannot find the path specified.
+--- SKIP: TestToolRunSkill_RealXhMdToPdfVerifiesArtifact (0.00s)
+=== RUN   TestLansengerProfileArtifactsUsePrivateDirectories
+--- PASS: TestLansengerProfileArtifactsUsePrivateDirectories (0.02s)
+=== RUN   TestInboundMCPArtifactCursorAcceptsBackslash
+--- PASS: TestInboundMCPArtifactCursorAcceptsBackslash (0.01s)
+=== RUN   TestInboundMCPArtifactPageAndExpectedSHA
+--- PASS: TestInboundMCPArtifactPageAndExpectedSHA (0.01s)
+=== RUN   TestInboundMCPArtifactsStayInTheWorkDir
+    mcp_host_test.go:2946: symlink skipped: symlink C:\Users\ma139\AppData\Local\Temp\TestInboundMCPArtifactsStayInTheWorkDir3242260687\002 C:\Users\ma139\AppData\Local\Temp\TestInboundMCPArtifactsStayInTheWorkDir3242260687\001\linked: A required privilege is not held by the client.
+--- PASS: TestInboundMCPArtifactsStayInTheWorkDir (0.01s)
+=== RUN   TestInboundMCPPackArtifactsReturnsManifestAndHash
+--- PASS: TestInboundMCPPackArtifactsReturnsManifestAndHash (0.01s)
+=== RUN   TestMultiBotDeliveryFilesBecomeArtifacts
+2026/12/21 22:45:05 [multibot] event artifact bot=bot_2 run=
+--- PASS: TestMultiBotDeliveryFilesBecomeArtifacts (0.02s)
+=== RUN   TestBubaoProfileSedimentWritesTheArtifactShapeIntoDeliveryPreferences
+--- PASS: TestBubaoProfileSedimentWritesTheArtifactShapeIntoDeliveryPreferences (0.28s)
+=== RUN   TestProperty9_LoadProjectContext_TaskArtifactPopulatesRecentProgress
+--- PASS: TestProperty9_LoadProjectContext_TaskArtifactPopulatesRecentProgress (0.07s)
+=== RUN   TestProperty9_LoadProjectContext_FilePathTagsPopulateKeyArtifacts
+--- PASS: TestProperty9_LoadProjectContext_FilePathTagsPopulateKeyArtifacts (0.09s)
+=== RUN   TestLoadProjectContextIncludesSceneRecentArtifacts
+--- PASS: TestLoadProjectContextIncludesSceneRecentArtifacts (0.07s)
+=== RUN   TestSituationReportWithoutRuntimeOwnerDoesNotExposeDesktopArtifacts
+--- PASS: TestSituationReportWithoutRuntimeOwnerDoesNotExposeDesktopArtifacts (0.08s)
+=== RUN   TestSpeechArtifactPayloadIsNotASend
+--- PASS: TestSpeechArtifactPayloadIsNotASend (0.00s)
+=== RUN   TestIMSemanticDocumentGeneratePublishesArtifactWithoutFileBase64
+2026/12/21 22:45:05 [tool-call] name="generate_pdf" args_len=50 summary={"keys":["content","title"]}
+--- PASS: TestIMSemanticDocumentGeneratePublishesArtifactWithoutFileBase64 (0.03s)
+=== RUN   TestAppSemanticCoordinatorEncryptsArtifactsAndSweepsOnOpen
+--- PASS: TestAppSemanticCoordinatorEncryptsArtifactsAndSweepsOnOpen (1.34s)
+=== RUN   TestAppSemanticArtifactStorePersistsAcrossRestart
+--- PASS: TestAppSemanticArtifactStorePersistsAcrossRestart (1.90s)
+=== RUN   TestLiveDataVisualPlansClosedArtifactPipeline
+    semantic_live_data_visual_test.go:136: plan=[]tool.PlannedSelection{tool.PlannedSelection{ID:"selection:need:information.search.web:a21b0f4bd8bc", NeedID:"need:information.search.web:a21b0f4bd8bc", AdapterName:"semantic_search_trusted_web", Provider:tool.ProviderBinding{Kind:"builtin", ProviderID:"im", ImplementationID:"trusted-web-search-v1", SchemaDigest:"1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", CatalogGeneration:0x1}, ParameterAuthorization:tool.ParameterAuthorization{Digest:"10798ac8d2df2a3150d204e10be2e4fb12cc89650fb68e3a6d3b4b38e1914e26", CanonicalizerVer:"semantic-parameters-v1", AllowedFields:[]string{"query"}, AllowedTargets:[]string(nil), AllowedArtifactIDs:[]string(nil)}, Effects:[]tool.EffectClass{"read_only"}, FitProof:tool.FitProof{NeedID:"need:information.search.web:a21b0f4bd8bc", ProviderBindingID:"builtin:im:trusted-web-search-v1:1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", MatchedCapability:"information.search.web", QualifierBindings:map[string]string{"freshness":"current"}, SnapshotGeneration:0x1, Digest:"84c64af3b5c7a832e558f9fee8e68d912e6613f3305920289ae4b8fdaf9588da"}, RequiresConfirm:false, ConfirmationID:"", Phase:"execution", Requires:[]string(nil), Consumes:[]tool.ArtifactContract(nil), Produces:[]tool.ArtifactContract(nil), ArtifactDependencies:[]tool.ArtifactDependency(nil), EvidenceIDs:[]string{"intent:live_data"}, Optional:false, Continuation:false}, tool.PlannedSelection{ID:"selection:need:information.search.web:a21b0f4bd8bc#02", NeedID:"need:information.search.web:a21b0f4bd8bc#02", AdapterName:"semantic_search_trusted_web", Provider:tool.ProviderBinding{Kind:"builtin", ProviderID:"im", ImplementationID:"trusted-web-search-v1", SchemaDigest:"1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", CatalogGeneration:0x1}, ParameterAuthorization:tool.ParameterAuthorization{Digest:"10798ac8d2df2a3150d204e10be2e4fb12cc89650fb68e3a6d3b4b38e1914e26", CanonicalizerVer:"semantic-parameters-v1", AllowedFields:[]string{"query"}, AllowedTargets:[]string(nil), AllowedArtifactIDs:[]string(nil)}, Effects:[]tool.EffectClass{"read_only"}, FitProof:tool.FitProof{NeedID:"need:information.search.web:a21b0f4bd8bc#02", ProviderBindingID:"builtin:im:trusted-web-search-v1:1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", MatchedCapability:"information.search.web", QualifierBindings:map[string]string{"freshness":"current"}, SnapshotGeneration:0x1, Digest:"6de0d9ac075da2963ede391a7edac295e8f253f3418fcbe81cb5b30f72ab6f6e"}, RequiresConfirm:false, ConfirmationID:"", Phase:"execution", Requires:[]string(nil), Consumes:[]tool.ArtifactContract(nil), Produces:[]tool.ArtifactContract(nil), ArtifactDependencies:[]tool.ArtifactDependency(nil), EvidenceIDs:[]string{"intent:archetype_bundle"}, Optional:true, Continuation:false}, tool.PlannedSelection{ID:"selection:need:information.search.web:a21b0f4bd8bc#03", NeedID:"need:information.search.web:a21b0f4bd8bc#03", AdapterName:"semantic_search_trusted_web", Provider:tool.ProviderBinding{Kind:"builtin", ProviderID:"im", ImplementationID:"trusted-web-search-v1", SchemaDigest:"1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", CatalogGeneration:0x1}, ParameterAuthorization:tool.ParameterAuthorization{Digest:"10798ac8d2df2a3150d204e10be2e4fb12cc89650fb68e3a6d3b4b38e1914e26", CanonicalizerVer:"semantic-parameters-v1", AllowedFields:[]string{"query"}, AllowedTargets:[]string(nil), AllowedArtifactIDs:[]string(nil)}, Effects:[]tool.EffectClass{"read_only"}, FitProof:tool.FitProof{NeedID:"need:information.search.web:a21b0f4bd8bc#03", ProviderBindingID:"builtin:im:trusted-web-search-v1:1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", MatchedCapability:"information.search.web", QualifierBindings:map[string]string{"freshness":"current"}, SnapshotGeneration:0x1, Digest:"04bdc561837998214e1f6b55034b6c1cec8d2ac31b26aea178a61a908a6e50f0"}, RequiresConfirm:false, ConfirmationID:"", Phase:"execution", Requires:[]string(nil), Consumes:[]tool.ArtifactContract(nil), Produces:[]tool.ArtifactContract(nil), ArtifactDependencies:[]tool.ArtifactDependency(nil), EvidenceIDs:[]string{"intent:archetype_bundle"}, Optional:true, Continuation:false}, tool.PlannedSelection{ID:"selection:need:information.search.web:a21b0f4bd8bc#04", NeedID:"need:information.search.web:a21b0f4bd8bc#04", AdapterName:"semantic_search_trusted_web", Provider:tool.ProviderBinding{Kind:"builtin", ProviderID:"im", ImplementationID:"trusted-web-search-v1", SchemaDigest:"1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", CatalogGeneration:0x1}, ParameterAuthorization:tool.ParameterAuthorization{Digest:"10798ac8d2df2a3150d204e10be2e4fb12cc89650fb68e3a6d3b4b38e1914e26", CanonicalizerVer:"semantic-parameters-v1", AllowedFields:[]string{"query"}, AllowedTargets:[]string(nil), AllowedArtifactIDs:[]string(nil)}, Effects:[]tool.EffectClass{"read_only"}, FitProof:tool.FitProof{NeedID:"need:information.search.web:a21b0f4bd8bc#04", ProviderBindingID:"builtin:im:trusted-web-search-v1:1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", MatchedCapability:"information.search.web", QualifierBindings:map[string]string{"freshness":"current"}, SnapshotGeneration:0x1, Digest:"1f426add111c511ac0e1a083f455d7f3a219a9079d7911d9c9630a826dad7f87"}, RequiresConfirm:false, ConfirmationID:"", Phase:"execution", Requires:[]string(nil), Consumes:[]tool.ArtifactContract(nil), Produces:[]tool.ArtifactContract(nil), ArtifactDependencies:[]tool.ArtifactDependency(nil), EvidenceIDs:[]string{"intent:archetype_bundle"}, Optional:true, Continuation:false}, tool.PlannedSelection{ID:"selection:need:information.search.web:a21b0f4bd8bc#05", NeedID:"need:information.search.web:a21b0f4bd8bc#05", AdapterName:"semantic_search_trusted_web", Provider:tool.ProviderBinding{Kind:"builtin", ProviderID:"im", ImplementationID:"trusted-web-search-v1", SchemaDigest:"1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", CatalogGeneration:0x1}, ParameterAuthorization:tool.ParameterAuthorization{Digest:"10798ac8d2df2a3150d204e10be2e4fb12cc89650fb68e3a6d3b4b38e1914e26", CanonicalizerVer:"semantic-parameters-v1", AllowedFields:[]string{"query"}, AllowedTargets:[]string(nil), AllowedArtifactIDs:[]string(nil)}, Effects:[]tool.EffectClass{"read_only"}, FitProof:tool.FitProof{NeedID:"need:information.search.web:a21b0f4bd8bc#05", ProviderBindingID:"builtin:im:trusted-web-search-v1:1ee961803299febacffb5f7471d7471fe2bc4fe4bb44bbf7a1f0128682403257", MatchedCapability:"information.search.web", QualifierBindings:map[string]string{"freshness":"current"}, SnapshotGeneration:0x1, Digest:"14ed1e97eedb9256087d6204833d1c1f43078d21b15bb9002606c8b05bba30fa"}, RequiresConfirm:false, ConfirmationID:"", Phase:"execution", Requires:[]string(nil), Consumes:[]tool.ArtifactContract(nil), Produces:[]tool.ArtifactContract(nil), ArtifactDependencies:[]tool.ArtifactDependency(nil), EvidenceIDs:[]string{"intent:archetype_bundle"}, Optional:true, Continuation:false}}
+--- FAIL: TestLiveDataVisualPlansClosedArtifactPipeline (0.02s)
+=== RUN   TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes
+2026/12/21 22:45:08 [config] LoadConfig:start
+2026/12/21 22:45:08 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes3089360487\\001\\.maclaw\\config.json"
+2026/12/21 22:45:08 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:09 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:45:09 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes3089360487\\002\\workspace"
+2026/12/21 22:45:09 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes (0.53s)
+=== RUN   TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes
+2026/12/21 22:45:09 [config] LoadConfig:start
+2026/12/21 22:45:09 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes655379527\\001\\.maclaw\\config.json"
+2026/12/21 22:45:09 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:09 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:45:09 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes655379527\\002\\workspace"
+2026/12/21 22:45:09 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes (0.60s)
+=== RUN   TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact
+2026/12/21 22:45:10 [config] LoadConfig:start
+2026/12/21 22:45:10 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact149429813\\001\\.maclaw\\config.json"
+2026/12/21 22:45:10 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:10 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:45:10 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact149429813\\002\\workspace"
+2026/12/21 22:45:10 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact (0.62s)
+=== RUN   TestTrustedOfficeWriteRegistersProducedArtifactForDelivery
+2026/12/21 22:45:10 [config] LoadConfig:start
+2026/12/21 22:45:10 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteRegistersProducedArtifactForDelivery113894084\\001\\.maclaw\\config.json"
+2026/12/21 22:45:10 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:10 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:45:10 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteRegistersProducedArtifactForDelivery113894084\\002\\个人介绍"
+--- PASS: TestTrustedOfficeWriteRegistersProducedArtifactForDelivery (0.07s)
+=== RUN   TestResidueRenewsDeliveryForANewOfficeArtifact
+--- PASS: TestResidueRenewsDeliveryForANewOfficeArtifact (0.00s)
+=== RUN   TestIMSemanticAttachmentDeliveryUsesBoundFileArtifact
+--- PASS: TestIMSemanticAttachmentDeliveryUsesBoundFileArtifact (0.05s)
+=== RUN   TestIMSemanticAttachmentDeliveryRejectsForgedBoundArtifact
+--- PASS: TestIMSemanticAttachmentDeliveryRejectsForgedBoundArtifact (0.01s)
+=== RUN   TestIMSemanticDocumentReadConsumesOnlyBoundArtifact
+--- PASS: TestIMSemanticDocumentReadConsumesOnlyBoundArtifact (0.03s)
+=== RUN   TestIMSemanticDocumentReadRejectsTamperedArtifactBinding
+--- PASS: TestIMSemanticDocumentReadRejectsTamperedArtifactBinding (0.02s)
+=== RUN   TestSemanticScreenshotRequiresArtifactDeliverySelection
+2026/12/21 22:45:10 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:45:10 [UnifiedIntentClassifier] result: text_len=34 primary=screenshot conf=0.98 layer=3 reason=tree-after-embedding: screenshot (0.980)
+2026/12/21 22:45:10 [tool-runtime] tool="screenshot" owner="" explicit_runtime=false platform="lansenger"
+2026/12/21 22:45:10 [tool-call] name="screenshot" args_len=2 summary={"keys":["_runtime_platform"]}
+--- PASS: TestSemanticScreenshotRequiresArtifactDeliverySelection (0.01s)
+=== RUN   TestSemanticDeliveryConsumesOnlyItsPlannedProducerArtifact
+2026/12/21 22:45:10 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:45:10 [UnifiedIntentClassifier] result: text_len=23 primary=screenshot conf=0.98 layer=3 reason=tree-after-embedding: screenshot (0.980)
+2026/12/21 22:45:10 [tool-runtime] tool="screenshot" owner="" explicit_runtime=false platform="lansenger"
+2026/12/21 22:45:10 [tool-call] name="screenshot" args_len=2 summary={"keys":["_runtime_platform"]}
+--- PASS: TestSemanticDeliveryConsumesOnlyItsPlannedProducerArtifact (0.02s)
+=== RUN   TestSkillArtifactRegistryRegistersAndLooksUpArtifacts
+--- PASS: TestSkillArtifactRegistryRegistersAndLooksUpArtifacts (0.62s)
+=== RUN   TestSkillArtifactRegistrySkipsIncompleteArtifacts
+--- PASS: TestSkillArtifactRegistrySkipsIncompleteArtifacts (1.26s)
+=== RUN   TestSkillArtifactRegistryRejectsMissingPath
+--- PASS: TestSkillArtifactRegistryRejectsMissingPath (0.54s)
+=== RUN   TestSkillArtifactRegistryCleanupRemovesMissingAndExpired
+--- PASS: TestSkillArtifactRegistryCleanupRemovesMissingAndExpired (0.34s)
+=== RUN   TestSkillArtifactRegistryCleanupRemovesOnlyExpiredAppOutputFiles
+--- PASS: TestSkillArtifactRegistryCleanupRemovesOnlyExpiredAppOutputFiles (0.46s)
+=== RUN   TestSkillArtifactRegistryListFiltersOwner
+--- PASS: TestSkillArtifactRegistryListFiltersOwner (0.52s)
+=== RUN   TestSkillArtifactRegistryKeepsRemoteOnlyArtifacts
+--- PASS: TestSkillArtifactRegistryKeepsRemoteOnlyArtifacts (1.79s)
+=== RUN   TestSkillArtifactRegistryUpdatesRemoteCache
+--- PASS: TestSkillArtifactRegistryUpdatesRemoteCache (0.56s)
+=== RUN   TestSkillArtifactRegistryShortIDCacheUpdateInvalidatesFingerprint
+--- PASS: TestSkillArtifactRegistryShortIDCacheUpdateInvalidatesFingerprint (5.37s)
+=== RUN   TestSkillArtifactRegistryConcurrentWritesKeepFingerprintInSync
+--- PASS: TestSkillArtifactRegistryConcurrentWritesKeepFingerprintInSync (20.87s)
+=== RUN   TestSkillArtifactDownloadRemoteOnlyArtifact
+--- PASS: TestSkillArtifactDownloadRemoteOnlyArtifact (0.27s)
+=== RUN   TestSkillArtifactDownloadSeparatesSameNamedArtifacts
+--- PASS: TestSkillArtifactDownloadSeparatesSameNamedArtifacts (0.39s)
+=== RUN   TestSkillArtifactDownloadRejectsChecksumMismatch
+--- PASS: TestSkillArtifactDownloadRejectsChecksumMismatch (0.24s)
+=== RUN   TestSkillArtifactDownloadRejectsInvalidRemoteURLAndOwnerMismatch
+--- PASS: TestSkillArtifactDownloadRejectsInvalidRemoteURLAndOwnerMismatch (0.28s)
+=== RUN   TestSkillArtifactDownloadRejectsInvalidRedirect
+--- PASS: TestSkillArtifactDownloadRejectsInvalidRedirect (0.21s)
+=== RUN   TestSkillArtifactDownloadRejectsPrivateRemoteHosts
+--- PASS: TestSkillArtifactDownloadRejectsPrivateRemoteHosts (0.00s)
+=== RUN   TestCopyDirContentsExcludesRuntimeArtifacts
+--- PASS: TestCopyDirContentsExcludesRuntimeArtifacts (0.04s)
+=== RUN   TestSummarizeSkillRun_VerificationPassedSkipsArtifactVerification
+--- PASS: TestSummarizeSkillRun_VerificationPassedSkipsArtifactVerification (0.00s)
+=== RUN   TestSummarizeSkillRun_VerifiesExpectedOutputArtifact
+--- PASS: TestSummarizeSkillRun_VerifiesExpectedOutputArtifact (0.00s)
+=== RUN   TestFinalizeRunOutcomeTreatsVerifiedArtifactAsSuccess
+--- PASS: TestFinalizeRunOutcomeTreatsVerifiedArtifactAsSuccess (0.00s)
+=== RUN   TestSummarizeSkillRun_UsesDetectedArtifactWhenExpectedOutputMissing
+--- PASS: TestSummarizeSkillRun_UsesDetectedArtifactWhenExpectedOutputMissing (0.00s)
+=== RUN   TestSummarizeSkillRun_UsesDetectedArtifactPathWithSpaces
+--- PASS: TestSummarizeSkillRun_UsesDetectedArtifactPathWithSpaces (0.00s)
+=== RUN   TestMaterializeStdoutToExpectedOutputCopiesJSONArtifactFile
+2026/12/21 22:45:44 [skill-runner] materialized artifact file to expected output: C:/Users/ma139/AppData/Local/Temp/TestMaterializeStdoutToExpectedOutputCopiesJSONArtifactFile3835232937/001/paper.zh.dual.pdf -> C:\Users\ma139\AppData\Local\Temp\TestMaterializeStdoutToExpectedOutputCopiesJSONArtifactFile3835232937\001\paper_output.pdf
+--- PASS: TestMaterializeStdoutToExpectedOutputCopiesJSONArtifactFile (0.02s)
+=== RUN   TestMaterializeStdoutToExpectedOutputFindsTrailingJSONArtifactFile
+2026/12/21 22:45:44 [skill-runner] materialized artifact file to expected output: C:/Users/ma139/AppData/Local/Temp/TestMaterializeStdoutToExpectedOutputFindsTrailingJSONArtifactFi1033264308/001/paper.zh.dual.pdf -> C:\Users\ma139\AppData\Local\Temp\TestMaterializeStdoutToExpectedOutputFindsTrailingJSONArtifactFi1033264308\001\paper_output.pdf
+--- PASS: TestMaterializeStdoutToExpectedOutputFindsTrailingJSONArtifactFile (0.02s)
+=== RUN   TestSelectArtifactFileFromJSONOutputAllowsTextAfterJSON
+--- PASS: TestSelectArtifactFileFromJSONOutputAllowsTextAfterJSON (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputHandlesBracesInJSONString
+--- PASS: TestSelectArtifactFileFromJSONOutputHandlesBracesInJSONString (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsArtifactObjectPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsArtifactObjectPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsArtifactStringPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsArtifactStringPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputPrefersExplicitArtifactOverFiles
+--- PASS: TestSelectArtifactFileFromJSONOutputPrefersExplicitArtifactOverFiles (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsOutputPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsOutputPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputDoesNotFallbackToInputWhenExplicitOutputMismatches
+--- PASS: TestSelectArtifactFileFromJSONOutputDoesNotFallbackToInputWhenExplicitOutputMismatches (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputDoesNotFallbackToInputWhenExplicitOutputMissing
+--- PASS: TestSelectArtifactFileFromJSONOutputDoesNotFallbackToInputWhenExplicitOutputMissing (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsNestedResultOutputPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsNestedResultOutputPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsFileObjectPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsFileObjectPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputKeepsObjectCandidateWithNonStringPath
+--- PASS: TestSelectArtifactFileFromJSONOutputKeepsObjectCandidateWithNonStringPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputIgnoresUnrelatedPathObject
+--- PASS: TestSelectArtifactFileFromJSONOutputIgnoresUnrelatedPathObject (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsArtifactsArrayPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsArtifactsArrayPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsOutputsArrayPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsOutputsArrayPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsFilesObjectArrayPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsFilesObjectArrayPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsMixedFilesArrayPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsMixedFilesArrayPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsTopLevelArrayPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsTopLevelArrayPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsTrailingTopLevelArrayStringPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsTrailingTopLevelArrayStringPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputReadsTrailingTopLevelArrayObjectPath
+--- PASS: TestSelectArtifactFileFromJSONOutputReadsTrailingTopLevelArrayObjectPath (0.00s)
+=== RUN   TestSelectArtifactFileFromJSONOutputRejectsMismatchedExtension
+--- PASS: TestSelectArtifactFileFromJSONOutputRejectsMismatchedExtension (0.00s)
+=== RUN   TestMaterializeStdoutToExpectedOutputDoesNotCopyTextArtifactAsPDF
+--- PASS: TestMaterializeStdoutToExpectedOutputDoesNotCopyTextArtifactAsPDF (0.00s)
+=== RUN   TestPrepareSkillRunWorkspaceIncludesRuntimeArtifacts
+2026/12/21 22:45:44 [skill-runner] run=run-runtime skill="runtime-skill" workspace prepared elapsed=17ms source_dir=C:\Users\ma139\AppData\Local\Temp\TestPrepareSkillRunWorkspaceIncludesRuntimeArtifacts4168962874\001\skill-src workspace=C:\Users\ma139\AppData\Local\Temp\maclaw-skill-runs\runtime-skill-2575717664
+--- PASS: TestPrepareSkillRunWorkspaceIncludesRuntimeArtifacts (0.02s)
+=== RUN   TestShouldRetainSkillRunWorkspaceStatusForWorkspaceArtifact
+--- PASS: TestShouldRetainSkillRunWorkspaceStatusForWorkspaceArtifact (0.00s)
+=== RUN   TestLooksLikeArtifactPathRecognizesLegacyOfficeFormats
+--- PASS: TestLooksLikeArtifactPathRecognizesLegacyOfficeFormats (0.00s)
+=== RUN   TestSummarizeSkillRunMarksExpectedArtifactMissing
+--- PASS: TestSummarizeSkillRunMarksExpectedArtifactMissing (0.00s)
+=== RUN   TestResolveSkillRunArtifactPathUsesArtifactIDAndFallback
+--- PASS: TestResolveSkillRunArtifactPathUsesArtifactIDAndFallback (0.00s)
+=== RUN   TestSkillRunExpectsArtifactFromContract
+--- PASS: TestSkillRunExpectsArtifactFromContract (0.00s)
+=== RUN   TestSkillRunExpectsArtifactUsesSelectedExecutionSteps
+--- PASS: TestSkillRunExpectsArtifactUsesSelectedExecutionSteps (0.00s)
+=== RUN   TestSkillRunExpectsArtifactSelectedStepsDoNotUseGlobalContract
+--- PASS: TestSkillRunExpectsArtifactSelectedStepsDoNotUseGlobalContract (0.00s)
+=== RUN   TestDetectArtifactPathFromTextAcceptsNonPDFArtifacts
+--- PASS: TestDetectArtifactPathFromTextAcceptsNonPDFArtifacts (0.00s)
+=== RUN   TestSkillContentHashIgnoresRuntimeArtifacts
+--- PASS: TestSkillContentHashIgnoresRuntimeArtifacts (0.02s)
+=== RUN   TestSkillContentHashIncludesExplicitRuntimeArtifactReference
+--- PASS: TestSkillContentHashIncludesExplicitRuntimeArtifactReference (0.03s)
+=== RUN   TestReadShareCopyNoticeWhenPullLeavesNoArtifacts
+--- PASS: TestReadShareCopyNoticeWhenPullLeavesNoArtifacts (0.00s)
+=== RUN   TestTDDAndFixPromptsLabelActualArtifacts
+2026/12/21 22:45:44 [task-orchestrator] activated with 1 tasks, tool=, project=/project
+--- PASS: TestTDDAndFixPromptsLabelActualArtifacts (0.00s)
+=== RUN   TestConnectTaskGitDoesNotCopyProjectSedimentTagsToArtifact
+2026/12/21 22:45:44 [mem] ensureMemoryStore:start heap=244MiB sys=384MiB stack=1MiB objects=3040355 goroutines=55 gc=14
+2026/12/21 22:45:44 [boot] err=none [perf] mem-store step=open-store took=79ms
+2026/12/21 22:45:44 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:45:44 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=244MiB sys=384MiB stack=1MiB objects=3041159 goroutines=60 gc=14
+2026/12/21 22:45:44 [mem] ensureMemoryStore:ready heap=244MiB sys=384MiB stack=1MiB objects=3041161 goroutines=60 gc=14
+2026/12/21 22:45:44 [config] LoadConfig:start
+2026/12/21 22:45:44 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestConnectTaskGitDoesNotCopyProjectSedimentTagsToArtifact1541385831\\001\\.maclaw\\config.json"
+2026/12/21 22:45:45 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:45 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+--- PASS: TestConnectTaskGitDoesNotCopyProjectSedimentTagsToArtifact (0.19s)
+=== RUN   TestConnectTaskGitRejectsTaskDeletionWithoutResurrectingArtifact
+2026/12/21 22:45:45 [mem] ensureMemoryStore:start heap=245MiB sys=384MiB stack=1MiB objects=3046641 goroutines=55 gc=14
+2026/12/21 22:45:45 [boot] err=none [perf] mem-store step=open-store took=88ms
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:45:45 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=245MiB sys=384MiB stack=1MiB objects=3047446 goroutines=60 gc=14
+2026/12/21 22:45:45 [mem] ensureMemoryStore:ready heap=245MiB sys=384MiB stack=1MiB objects=3047448 goroutines=60 gc=14
+2026/12/21 22:45:45 [config] LoadConfig:start
+2026/12/21 22:45:45 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestConnectTaskGitRejectsTaskDeletionWithoutResurrectingArtifact3999286465\\001\\.maclaw\\config.json"
+2026/12/21 22:45:45 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:45:45 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:45:45 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/21 22:45:45 [project_search] DeleteTask requested path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestConnectTaskGitRejectsTaskDeletionWithoutResurrectingArtifact3999286465\\001\\.maclaw\\data\\tasks\\deleting-coding-1797864345219506000"
+2026/12/21 22:45:45 [project_search] cancel project task loop skipped project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestConnectTaskGitRejectsTaskDeletionWithoutResurrectingArtifact3999286465\\001\\.maclaw\\data\\tasks\\deleting-coding-1797864345219506000" reason=no_active_loop
+--- PASS: TestConnectTaskGitRejectsTaskDeletionWithoutResurrectingArtifact (0.41s)
+=== RUN   TestBuildCraftUserPrompt_AddsArtifactRepairHints
+--- PASS: TestBuildCraftUserPrompt_AddsArtifactRepairHints (0.00s)
+=== RUN   TestBuildCraftSystemPrompt_AddsArtifactRepairGuards
+--- PASS: TestBuildCraftSystemPrompt_AddsArtifactRepairGuards (0.00s)
+=== RUN   TestVerifyCraftExecutionResolvesRelativeArtifactInWorkingDir
+--- PASS: TestVerifyCraftExecutionResolvesRelativeArtifactInWorkingDir (0.01s)
+=== RUN   TestDetectCraftArtifactPathIgnoresPrefixCase
+--- PASS: TestDetectCraftArtifactPathIgnoresPrefixCase (0.00s)
+=== RUN   TestResolveCraftArtifactPathStaysInWorkingDir
+--- PASS: TestResolveCraftArtifactPathStaysInWorkingDir (0.01s)
+=== RUN   TestArtifactSaver_SavesTaskArtifact
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "requirements" (41 runes, entry=1797864345552128300-57cb4ad5cc99fed1 created=true updated=false touched=false)
+--- PASS: TestArtifactSaver_SavesTaskArtifact (0.07s)
+=== RUN   TestArtifactSaver_DeduplicatesByContentHash
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "tech_design" (24 runes, entry=1797864345630851400-89f5c83fb7698f23 created=true updated=false touched=false)
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "tech_design" (24 runes, entry=1797864345630851400-89f5c83fb7698f23 created=false updated=true touched=false)
+--- PASS: TestArtifactSaver_DeduplicatesByContentHash (0.08s)
+=== RUN   TestArtifactSaver_UpdatesExistingByPhaseTag
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "requirements" (11 runes, entry=1797864345725942000-d14f382b258f8af6 created=true updated=false touched=false)
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "requirements" (17 runes, entry=1797864345725942000-d14f382b258f8af6 created=false updated=true touched=false)
+--- PASS: TestArtifactSaver_UpdatesExistingByPhaseTag (0.09s)
+=== RUN   TestArtifactSaver_SkipsEmptyContent
+--- PASS: TestArtifactSaver_SkipsEmptyContent (0.09s)
+=== RUN   TestArtifactSaver_NilStoreNoError
+--- PASS: TestArtifactSaver_NilStoreNoError (0.00s)
+=== RUN   TestArtifactSaver_ProactiveRecallIncludesTaskArtifact
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "requirements" (41 runes, entry=1797864345893554300-17abcc12157683b3 created=true updated=false touched=false)
+--- PASS: TestArtifactSaver_ProactiveRecallIncludesTaskArtifact (0.09s)
+=== RUN   TestArtifactSaver_SavePhaseOutputIntegration
+2026/12/21 22:45:45 [artifact_saver] saved task_artifact for phase "requirements" (800 runes, entry=1797864345973100700-6ddbb00cc1dcfcce created=true updated=false touched=false)
+--- PASS: TestArtifactSaver_SavePhaseOutputIntegration (0.09s)
+=== RUN   TestArtifactSaver_SaveArtifactFullWritesSourceRef
+2026/12/21 22:45:46 [artifact_saver] saved task_artifact for phase "requirements" (800 runes, entry=1797864346070046700-f5c37f9661ae0d2e created=true updated=false touched=false)
+--- PASS: TestArtifactSaver_SaveArtifactFullWritesSourceRef (0.11s)
+=== RUN   TestArtifactSaver_ReplacesPhaseSourceRefOnUpdate
+2026/12/21 22:45:46 [artifact_saver] saved task_artifact for phase "requirements" (10 runes, entry=1797864346175859800-cfc00a5836db5d57 created=true updated=false touched=false)
+2026/12/21 22:45:46 [artifact_saver] saved task_artifact for phase "requirements" (10 runes, entry=1797864346175859800-cfc00a5836db5d57 created=false updated=true touched=false)
+--- PASS: TestArtifactSaver_ReplacesPhaseSourceRefOnUpdate (0.09s)
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_temp_js_script
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_project_dir_js_script
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_pptx_output
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_src_dir_blocks
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/bash_is_allowed
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/list_directory_is_allowed
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/edit_file_is_blocked
+=== RUN   TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/ssh_is_blocked
+--- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_temp_js_script (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_project_dir_js_script (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_pptx_output (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/write_file_to_src_dir_blocks (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/bash_is_allowed (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/list_directory_is_allowed (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/edit_file_is_blocked (0.00s)
+    --- PASS: TestValidateWorkflowArtifactPhaseToolCall_AllowsArtifactScripts/ssh_is_blocked (0.00s)
+=== RUN   TestWorkflowV2ArtifactPhaseUserRequestForbidsRediscovery
+--- PASS: TestWorkflowV2ArtifactPhaseUserRequestForbidsRediscovery (0.00s)
+=== RUN   TestWorkflowV2ArtifactPhaseModificationRemainsArtifactRequest
+--- PASS: TestWorkflowV2ArtifactPhaseModificationRemainsArtifactRequest (0.00s)
+FAIL
+FAIL	github.com/RapidAI/CodeClaw/guiapp	50.165s
+FAIL

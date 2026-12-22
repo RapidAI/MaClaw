@@ -92,7 +92,7 @@ func (s *Store) RecallExhaustive(query string, category Category, projectPath st
 	var raw []rawCandidate
 
 	for _, e := range s.entries {
-		if !e.IsActive() {
+		if !e.IsActive() || isEffectivelyDormant(e, now) {
 			continue
 		}
 		// Apply same filtering as RecallDynamic: OwnerID isolation, category

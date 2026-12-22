@@ -311,6 +311,12 @@ func writeMaclawAppInstallRecord(tx *sql.Tx, record maclawAppInstallRecord, posi
 	if err != nil {
 		return err
 	}
+	var insertFieldStmt *sql.Stmt
+	defer func() {
+		if insertFieldStmt != nil {
+			_ = insertFieldStmt.Close()
+		}
+	}()
 	for key, fieldValue := range value {
 		if maclawAppInstallMainFields[key] {
 			continue
@@ -319,10 +325,20 @@ func writeMaclawAppInstallRecord(tx *sql.Tx, record maclawAppInstallRecord, posi
 		if err != nil {
 			return err
 		}
+		if len(fields) == 0 {
+			continue
+		}
+		if insertFieldStmt == nil {
+			insertFieldStmt, err = tx.Prepare(`INSERT INTO app_install_fields(
+				app_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`)
+			if err != nil {
+				return err
+			}
+		}
+		keyPrefix := sqliteMapFieldPath("", key)
 		for _, field := range fields {
-			field.Path = sqliteMapFieldPath("", key) + field.Path
-			if _, err := tx.Exec(`INSERT INTO app_install_fields(
-				app_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`,
+			field.Path = keyPrefix + field.Path
+			if _, err := insertFieldStmt.Exec(
 				record.AppID, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
 				return err
 			}
@@ -359,37 +375,58 @@ func loadMaclawAppInstallRegistry(db *sql.DB) (maclawAppInstallRegistry, error) 
 		return registry, err
 	}
 	_ = rows.Close()
-	fieldRows, err := db.Query(`SELECT app_id, field_path, value_type, value_text, value_number, value_bool
-		FROM app_install_fields ORDER BY app_id, field_path`)
-	if err != nil {
-		return registry, err
-	}
-	defer fieldRows.Close()
-	fieldsByID := map[string][]sqliteValueField{}
-	for fieldRows.Next() {
-		var id string
-		var field sqliteValueField
-		var text sql.NullString
-		var number sql.NullFloat64
-		var boolean sql.NullBool
-		if err := fieldRows.Scan(&id, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
-			return registry, err
-		}
-		field.Text = text.String
-		field.Number = number.Float64
-		field.Bool = boolean.Valid && boolean.Bool
-		fieldsByID[id] = append(fieldsByID[id], field)
-	}
-	if err := fieldRows.Err(); err != nil {
-		return registry, err
-	}
-	for id, fields := range fieldsByID {
-		values, err := unflattenSQLiteValueFields(fields)
+	if len(positions) > 0 {
+		fieldRows, err := db.Query(`SELECT app_id, field_path, value_type, value_text, value_number, value_bool
+			FROM app_install_fields ORDER BY app_id, field_path`)
 		if err != nil {
 			return registry, err
 		}
-		for key, value := range values {
-			valuesByID[id][key] = value
+		defer fieldRows.Close()
+		flushFields := func(id string, fields []sqliteValueField) error {
+			if len(fields) == 0 {
+				return nil
+			}
+			target, ok := valuesByID[id]
+			if !ok {
+				return nil
+			}
+			values, err := unflattenSQLiteValueFields(fields)
+			if err != nil {
+				return err
+			}
+			for key, value := range values {
+				target[key] = value
+			}
+			return nil
+		}
+		var currentID string
+		var currentFields []sqliteValueField
+		for fieldRows.Next() {
+			var id string
+			var field sqliteValueField
+			var text sql.NullString
+			var number sql.NullFloat64
+			var boolean sql.NullBool
+			if err := fieldRows.Scan(&id, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
+				return registry, err
+			}
+			if len(currentFields) > 0 && id != currentID {
+				if err := flushFields(currentID, currentFields); err != nil {
+					return registry, err
+				}
+				currentFields = currentFields[:0]
+			}
+			currentID = id
+			field.Text = text.String
+			field.Number = number.Float64
+			field.Bool = boolean.Valid && boolean.Bool
+			currentFields = append(currentFields, field)
+		}
+		if err := fieldRows.Err(); err != nil {
+			return registry, err
+		}
+		if err := flushFields(currentID, currentFields); err != nil {
+			return registry, err
 		}
 	}
 	for _, id := range positions {

@@ -121,9 +121,11 @@ export const InputHistoryAutocomplete = memo(function InputHistoryAutocomplete({
                 const active = index === safeIndex;
                 const optionId = `${listboxId}-option-${index}`;
                 const imageCount = imageCounts?.[index] || 0;
-                const imageLabel = imageCount === 1
-                    ? (tailText(lang ?? "", "image", "含图片"))
-                    : (tailText(lang ?? "", `${imageCount} images`, `${imageCount} 张图片`));
+                const imageLabel = imageCount > 0
+                    ? (imageCount === 1
+                        ? tailText(lang ?? "", "image", "含图片")
+                        : tailText(lang ?? "", `${imageCount} images`, `${imageCount} 张图片`))
+                    : "";
                 return (
                     <button
                         key={`${index}-${item.slice(0, 48)}`}

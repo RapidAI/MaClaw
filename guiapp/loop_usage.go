@@ -11,6 +11,13 @@ import (
 // provider usage stats (sidebar / GetLLMTokenUsage) and process-local doctor
 // last/process usage snapshots.
 func accumulateLoopResultUsage(app *App, cfg corelib.MaclawLLMConfig, result agent.LoopResult) {
+	accumulateLoopResultUsageForProject(app, cfg, "", result)
+}
+
+// accumulateLoopResultUsageForProject records RunLoop token accounting against
+// both the provider aggregate and the owning task's lifetime counter when
+// projectPath is known.
+func accumulateLoopResultUsageForProject(app *App, cfg corelib.MaclawLLMConfig, projectPath string, result agent.LoopResult) {
 	u := result.Usage
 	if u.Empty() {
 		return
@@ -20,6 +27,9 @@ func accumulateLoopResultUsage(app *App, cfg corelib.MaclawLLMConfig, result age
 	recordLoopUsage(u)
 	if app == nil {
 		return
+	}
+	if taskPath := normalizeProjectSessionPath(projectPath); taskPath != "" {
+		app.AccumulateLLMTaskTokenUsageWithCache(taskPath, u.InputTokens, u.OutputTokens, u.CachedTokens, u.CacheWriteTokens, u.Requests)
 	}
 	provider := maclawLLMUsageProviderName(app, cfg)
 	if provider == "" {
@@ -37,6 +47,15 @@ func accumulateLoopResultUsage(app *App, cfg corelib.MaclawLLMConfig, result age
 	// loop's route decision is the source of truth after a coding reasoning or
 	// vision route replaces the base profile model.
 	app.AccumulateLLMProfileTokenUsageWithCache(finalLLMConfigForLoopUsage(cfg, result), u.InputTokens, u.OutputTokens, u.CachedTokens, u.CacheWriteTokens)
+}
+
+func firstNonEmptyTaskPath(candidates ...string) string {
+	for _, c := range candidates {
+		if trimmed := normalizeProjectSessionPath(c); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func finalLLMConfigForLoopUsage(base corelib.MaclawLLMConfig, result agent.LoopResult) corelib.MaclawLLMConfig {

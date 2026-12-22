@@ -1069,8 +1069,12 @@ func (mc *Compressor) RunGC(ctx context.Context, ownerID ...string) (*GCResult, 
 		}
 	}
 
-	// Sort evictable by LRU: lowest AccessCount first, then oldest UpdatedAt.
+	// Sort evictable: inactive (dormant/superseded) entries leave first, then
+	// LRU by lowest AccessCount and oldest UpdatedAt.
 	sort.SliceStable(evictable, func(i, j int) bool {
+		if evictable[i].IsActive() != evictable[j].IsActive() {
+			return !evictable[i].IsActive()
+		}
 		if evictable[i].AccessCount != evictable[j].AccessCount {
 			return evictable[i].AccessCount < evictable[j].AccessCount
 		}

@@ -175,7 +175,12 @@ func toolGoalPlan(store *goal.Store, args map[string]interface{}, policy goal.Co
 	// deliverable alone, a goal with one is graded on what the host measured.
 	checks, err := goal.ParseVerificationPlan(args["verification_plan"])
 	if err != nil {
-		return "错误: " + err.Error()
+		// A parse failure voids the whole submission -- steps and criteria
+		// included -- but the error only names verification_plan. Saying the
+		// plan was not saved keeps the model from executing against a goal
+		// that still has no steps.
+		return "错误: " + err.Error() +
+			"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请修正 verification_plan 后重新提交 goal(action=\"plan\")。"
 	}
 	// A declared check this host will not run must not be stored as if it
 	// would: the model would believe the work was verified, and the host
@@ -189,7 +194,17 @@ func toolGoalPlan(store *goal.Store, args map[string]interface{}, policy goal.Co
 		return "错误: " + err.Error()
 	}
 	updated := store.Get("default")
-	return formatGoalPlanSaved(updated)
+	report := formatGoalPlanSaved(updated)
+	// g is the pre-save goal, so its criteria are what this re-plan replaced.
+	// A re-plan resubmits the whole set; naming the removals makes an
+	// accidental weakening visible where it happens instead of at the
+	// closeout the weakened contract no longer guards.
+	if updated != nil {
+		if note := goal.CriteriaDiffNote(g.AcceptanceCriteria, updated.AcceptanceCriteria, ""); note != "" {
+			report += "\n" + note
+		}
+	}
+	return report
 }
 
 func toolGoalStep(store *goal.Store, args map[string]interface{}) string {

@@ -121,9 +121,14 @@ func (o *SkillOptimizer) ShouldOptimize(skill *corelib.NLSkillEntry, recentRecor
 	if IsAgentGuidedWorkflowSkill(skill) {
 		return false
 	}
+	// Steps with poll/loop cannot be safely round-tripped by optimizer prompts
+	// or WriteBackOptimizedSteps; reject them before spending LLM calls.
+	if StepsHavePollLoop(skill.Steps) {
+		return false
+	}
 
 	// Guard against division by zero (should not happen given MinUsageCount check).
-	if skill.UsageCount == 0 {
+	if skill.UsageCount <= 0 {
 		return false
 	}
 
@@ -156,25 +161,56 @@ func (o *SkillOptimizer) ShouldOptimize(skill *corelib.NLSkillEntry, recentRecor
 // If RepairGate is configured, the proposed changes are verified in sandbox.
 // Returns the optimization result — caller applies changes if Optimized=true.
 func (o *SkillOptimizer) Optimize(ctx context.Context, skill *corelib.NLSkillEntry, recentRecords []SkillUsageRecord, historicalArgs []map[string]string) (*OptimizationResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if o == nil || o.LLM == nil || !o.LLM.IsConfigured() {
 		return nil, fmt.Errorf("LLM not configured for skill optimization")
 	}
 	if skill == nil {
 		return nil, fmt.Errorf("skill is nil")
 	}
+	if IsAgentGuidedWorkflowSkill(skill) {
+		return &OptimizationResult{
+			Optimized:   false,
+			Explanation: "agent-guided workflows require interactive orchestration and cannot be safely rewritten by optimizer",
+		}, nil
+	}
+	if StepsHavePollLoop(skill.Steps) {
+		return &OptimizationResult{
+			Optimized:   false,
+			Explanation: "skill contains poll/loop steps that cannot be safely rewritten by optimizer",
+		}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	log.Printf("[skill-optimizer] starting optimization for skill=%s usage=%d success_rate=%.0f%%",
-		skill.Name, skill.UsageCount, float64(skill.SuccessCount)/float64(skill.UsageCount)*100)
+		skill.Name, skill.UsageCount, safeSuccessRatePercent(skill.SuccessCount, skill.UsageCount))
 
 	// Build context for LLM.
 	prompt := buildOptimizationPrompt(skill, recentRecords)
-
-	resp, err := o.LLM.ChatCall([]map[string]string{
+	messages := []map[string]string{
 		{"role": "system", "content": optimizerSystemPrompt},
 		{"role": "user", "content": prompt},
-	})
+	}
+
+	var resp string
+	var err error
+	if contextual, ok := o.LLM.(ContextualLLMRepairer); ok {
+		resp, err = contextual.ChatCallContext(ctx, messages)
+	} else {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resp, err = o.LLM.ChatCall(messages)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("LLM optimization call: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// Parse response.
@@ -187,6 +223,20 @@ func (o *SkillOptimizer) Optimize(ctx context.Context, skill *corelib.NLSkillEnt
 		log.Printf("[skill-optimizer] no optimization proposed for skill=%s: %s", skill.Name, result.Explanation)
 		return result, nil
 	}
+
+	// Normalize and validate proposed steps against the GUI runner action
+	// whitelist before running them in RepairGate or persisting them.
+	normalizedSteps := make([]corelib.NLSkillStep, 0, len(result.NewSteps))
+	for _, step := range result.NewSteps {
+		normalizedSteps = append(normalizedSteps, NormalizeStepForRunner(step, skill.SkillDir))
+	}
+	if err := ValidateRepairSteps(normalizedSteps); err != nil {
+		result.Optimized = false
+		result.Explanation = fmt.Sprintf("optimization rejected: %v; original: %s", err, strings.TrimSpace(result.Explanation))
+		log.Printf("[skill-optimizer] sanitize REJECTED for skill=%s: %v", skill.Name, err)
+		return result, nil
+	}
+	result.NewSteps = normalizedSteps
 
 	// Verify through RepairGate if available.
 	if o.Gate != nil {
@@ -202,7 +252,7 @@ func (o *SkillOptimizer) Optimize(ctx context.Context, skill *corelib.NLSkillEnt
 				reason = gateResult.Reason
 			}
 			result.Explanation = "optimization proposed but failed gate verification: " + reason
-			log.Printf("[skill-optimizer] gate REJECTED for skill=%s: %s", skill.Name, gateResult.Reason)
+			log.Printf("[skill-optimizer] gate REJECTED for skill=%s: %s", skill.Name, reason)
 			return result, nil
 		}
 		log.Printf("[skill-optimizer] gate PASSED for skill=%s: %s", skill.Name, gateResult.Reason)
@@ -218,10 +268,11 @@ func ApplyOptimization(skill *corelib.NLSkillEntry, result *OptimizationResult, 
 		return false
 	}
 
-	// Backup current version before modifying.
+	// Backup current version before modifying and prune old backups.
 	if versioner != nil && skill.SkillDir != "" {
 		if ver, err := versioner.BackupCurrent(skill.SkillDir); err == nil {
 			log.Printf("[skill-optimizer] backed up skill=%s to v%d before optimization", skill.Name, ver)
+			_ = versioner.CleanOldVersions(skill.SkillDir, 10)
 		}
 	}
 
@@ -262,7 +313,14 @@ Rules:
   - changes (array): list of TextEdit objects describing what you changed
   - explanation (string): why this change should improve success rate
 - Each TextEdit has: type ("add"|"delete"|"replace"), target ("step_N_params"|"description"|"on_error"), before, after
-- Each step in new_steps has: action (string), params (object), on_error (string, optional), label (string, optional), when (string, optional)`
+- Each step in new_steps has: action (string), params (object), on_error (string, optional), and optionally name / condition / label / when / capture (object) — preserve these fields from the original step unless intentionally changed`
+
+func safeSuccessRatePercent(success, usage int) float64 {
+	if usage <= 0 {
+		return 0
+	}
+	return float64(success) / float64(usage) * 100
+}
 
 func buildOptimizationPrompt(skill *corelib.NLSkillEntry, records []SkillUsageRecord) string {
 	var b strings.Builder
@@ -271,7 +329,7 @@ func buildOptimizationPrompt(skill *corelib.NLSkillEntry, records []SkillUsageRe
 	fmt.Fprintf(&b, "Description: %s\n", skill.Description)
 	fmt.Fprintf(&b, "Usage: %d times, %d successes (%.0f%% success rate)\n",
 		skill.UsageCount, skill.SuccessCount,
-		float64(skill.SuccessCount)/float64(skill.UsageCount)*100)
+		safeSuccessRatePercent(skill.SuccessCount, skill.UsageCount))
 	fmt.Fprintf(&b, "Optimization attempts so far: %d\n\n", skill.OptimizationCount)
 
 	b.WriteString("Current steps:\n")
@@ -283,6 +341,22 @@ func buildOptimizationPrompt(skill *corelib.NLSkillEntry, records []SkillUsageRe
 		}
 		if step.OnError != "" {
 			fmt.Fprintf(&b, " on_error=%s", step.OnError)
+		}
+		if step.Name != "" {
+			fmt.Fprintf(&b, " name=%s", step.Name)
+		}
+		if step.Condition != "" {
+			fmt.Fprintf(&b, " condition=%s", step.Condition)
+		}
+		if step.Label != "" {
+			fmt.Fprintf(&b, " label=%s", step.Label)
+		}
+		if step.When != "" {
+			fmt.Fprintf(&b, " when=%s", step.When)
+		}
+		if len(step.Capture) > 0 {
+			captureJSON, _ := json.Marshal(step.Capture)
+			fmt.Fprintf(&b, " capture=%s", string(captureJSON))
 		}
 		b.WriteString("\n")
 	}
@@ -329,11 +403,14 @@ func parseOptimizationResponse(resp string) (*OptimizationResult, error) {
 	// SkillYAMLStep only has yaml tags — json.Unmarshal won't match
 	// snake_case keys like "on_error" to Go field "OnError".
 	type jsonStep struct {
-		Action  string                 `json:"action"`
-		Params  map[string]interface{} `json:"params"`
-		OnError string                 `json:"on_error"`
-		Label   string                 `json:"label"`
-		When    string                 `json:"when"`
+		Action    string                 `json:"action"`
+		Params    map[string]interface{} `json:"params"`
+		OnError   string                 `json:"on_error"`
+		Name      string                 `json:"name"`
+		Condition string                 `json:"condition"`
+		Label     string                 `json:"label"`
+		When      string                 `json:"when"`
+		Capture   map[string]string      `json:"capture"`
 	}
 	var result struct {
 		Optimized   bool       `json:"optimized"`
@@ -350,11 +427,14 @@ func parseOptimizationResponse(resp string) (*OptimizationResult, error) {
 	var nlSteps []corelib.NLSkillStep
 	for _, s := range result.NewSteps {
 		nlSteps = append(nlSteps, corelib.NLSkillStep{
-			Action:  s.Action,
-			Params:  s.Params,
-			OnError: s.OnError,
-			Label:   s.Label,
-			When:    s.When,
+			Action:    s.Action,
+			Params:    s.Params,
+			OnError:   s.OnError,
+			Name:      s.Name,
+			Condition: s.Condition,
+			Label:     s.Label,
+			When:      s.When,
+			Capture:   s.Capture,
 		})
 	}
 
@@ -402,6 +482,9 @@ func WriteBackOptimizedSteps(entry *corelib.NLSkillEntry) error {
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("parse %s: %w", yamlPath, err)
 	}
+	if raw == nil {
+		raw = map[string]interface{}{}
+	}
 
 	// Convert current Steps to YAML-compatible format. poll/loop are NOT
 	// written back: a repair/optimization draft only rewrites the flat step
@@ -447,14 +530,27 @@ func WriteBackOptimizedSteps(entry *corelib.NLSkillEntry) error {
 		return fmt.Errorf("marshal updated YAML: %w", err)
 	}
 
-	// Atomic write: temp file + rename.
+	// Atomic write: temp file + Windows-safe rename.
 	tmpPath := yamlPath + ".tmp"
 	if err := os.WriteFile(tmpPath, out, 0o644); err != nil {
 		return fmt.Errorf("write temp: %w", err)
 	}
 	if err := os.Rename(tmpPath, yamlPath); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("rename: %w", err)
+		if removeErr := os.Remove(yamlPath); removeErr == nil || os.IsNotExist(removeErr) {
+			if retryErr := os.Rename(tmpPath, yamlPath); retryErr == nil {
+				err = nil
+			} else {
+				err = retryErr
+			}
+		}
+		if err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("rename: %w", err)
+		}
+	}
+
+	if err := RepinPackageManifestIfPresent(entry.SkillDir); err != nil {
+		log.Printf("[skill-optimizer] repin integrity manifest for %s failed: %v", entry.SkillDir, err)
 	}
 
 	log.Printf("[skill-optimizer] wrote back optimized steps to %s", yamlPath)

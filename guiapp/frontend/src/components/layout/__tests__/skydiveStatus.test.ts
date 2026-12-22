@@ -45,7 +45,56 @@ describe('reduceSkydiveStatus', () => {
         expect(paused.phase).toBe('on');
         expect(paused.armed).toBe(true);
         expect(paused.sessionKey).toBe('sess');
-        expect(Object.keys(paused).sort()).toEqual(['armed', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey']);
+        expect(Object.keys(paused).sort()).toEqual(['armed', 'painting', 'pendingConfirm', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey', 'stopShortcutAvailable', 'stopShortcutChord', 'workCardCompact']);
+        expect(paused.pendingConfirm).toBeNull();
+    });
+
+    it('carries pending_confirm through the reducer and clears it when absent', () => {
+        const parked = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
+            seq: 1, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+            pending_confirm: { tool: 'computer_key', summary: '按 enter 键', expires_at: 1797669000 },
+        });
+        expect(parked.pendingConfirm).toEqual({ tool: 'computer_key', summary: '按 enter 键', expires_at: 1797669000 });
+        const cleared = reduceSkydiveStatus(parked, {
+            seq: 2, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+        });
+        expect(cleared.pendingConfirm).toBeNull();
+        const nullPending = reduceSkydiveStatus(cleared, {
+            seq: 3, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+            pending_confirm: null,
+        });
+        expect(nullPending.pendingConfirm).toBeNull();
+    });
+
+    it('carries stop_shortcut_available and defaults absent to previous value', () => {
+        expect(SKYDIVE_INITIAL_STATE.stopShortcutAvailable).toBe(true);
+        const unavailable = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
+            seq: 1, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+            stop_shortcut_available: false,
+        });
+        expect(unavailable.stopShortcutAvailable).toBe(false);
+        // Older payloads omit the flag: keep the last known value.
+        const kept = reduceSkydiveStatus(unavailable, {
+            seq: 2, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+        });
+        expect(kept.stopShortcutAvailable).toBe(false);
+        const available = reduceSkydiveStatus(kept, {
+            seq: 3, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+            stop_shortcut_available: true,
+        });
+        expect(available.stopShortcutAvailable).toBe(true);
+    });
+
+    it('carries painting through the reducer and defaults absent to previous value', () => {
+        expect(SKYDIVE_INITIAL_STATE.painting).toBe(false);
+        const painting = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
+            seq: 1, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess', painting: true,
+        });
+        expect(painting.painting).toBe(true);
+        const kept = reduceSkydiveStatus(painting, {
+            seq: 2, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',
+        });
+        expect(kept.painting).toBe(true);
     });
 
     it('applies payloads without seq for older bindings and mocks', () => {

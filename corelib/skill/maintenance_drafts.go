@@ -308,7 +308,7 @@ func ApplyFileBackedContractPatch(entry *corelib.NLSkillEntry, draft *SkillMaint
 		return ver, "", fmt.Errorf("write %s: %w", yamlPath, err)
 	}
 	if err := RepinPackageManifestIfPresent(skillDir); err != nil {
-		log.Printf("[maintenance-draft] repin integrity manifest for %s failed: %v", skillDir, err)
+		return ver, "", fmt.Errorf("repin integrity manifest for %s: %w", skillDir, err)
 	}
 
 	// Update in-memory entry so saveSkills keeps config overlay consistent.

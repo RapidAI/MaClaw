@@ -32,7 +32,7 @@ func fileCompanionBootMiddleware(app *App, next http.Handler) http.Handler {
 			return
 		}
 		windowName := r.Header.Get("x-wails-window-name")
-		if windowName != fileCompanionWindowName && windowName != skydiveWorkWindowName {
+		if windowName != fileCompanionWindowName && windowName != skydiveWorkWindowName && windowName != skydiveTextInputWindowName && windowName != skydiveLabelWindowName && windowName != skydivePaintWindowName {
 			next.ServeHTTP(w, r)
 			if windowName == "main" {
 				app.mainWindowHTMLReady.Store(true)
@@ -44,6 +44,12 @@ func fileCompanionBootMiddleware(app *App, next http.Handler) http.Handler {
 		var body []byte
 		if windowName == skydiveWorkWindowName {
 			body = injectSkydiveWorkBootFlag(cap.buf.Bytes())
+		} else if windowName == skydiveTextInputWindowName {
+			body = injectSkydiveTextInputBootFlag(cap.buf.Bytes())
+		} else if windowName == skydiveLabelWindowName {
+			body = injectSkydiveLabelBootFlag(cap.buf.Bytes())
+		} else if windowName == skydivePaintWindowName {
+			body = injectSkydivePaintBootFlag(cap.buf.Bytes())
 		} else {
 			body = injectFileCompanionBootFlag(cap.buf.Bytes())
 		}

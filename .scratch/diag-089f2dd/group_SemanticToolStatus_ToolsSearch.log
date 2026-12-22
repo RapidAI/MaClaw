@@ -1,0 +1,228 @@
+=== RUN   TestDiscoveryToolsSearchMissContinuesToSkillSearch
+2026/12/21 22:46:37 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchMissContinuesToSkillSearch (0.06s)
+=== RUN   TestDiscoveryToolsSearchLoadsTheNamedTools
+2026/12/21 22:46:37 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchLoadsTheNamedTools (0.09s)
+=== RUN   TestDiscoveryToolsSearchLoadsACapabilityID
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchLoadsACapabilityID (0.13s)
+=== RUN   TestDiscoveryToolsSearchLoadsANamedSkillBody
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:38 [config] LoadConfig:start
+2026/12/21 22:46:38 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDiscoveryToolsSearchLoadsANamedSkillBody2451488070\\002\\.maclaw\\config.json"
+2026/12/21 22:46:38 [config] deferred_disk_write ok variant="default"
+--- PASS: TestDiscoveryToolsSearchLoadsANamedSkillBody (0.30s)
+=== RUN   TestDiscoveryToolsSearchInvalidPageTokenDoesNotLoad
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchInvalidPageTokenDoesNotLoad (0.06s)
+=== RUN   TestDiscoveryToolsSearchMissSurvivesTheUnfilteredDirectory
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchMissSurvivesTheUnfilteredDirectory (0.03s)
+=== RUN   TestDiscoveryToolsSearchReportsUnmatchedNeedsTokens
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchReportsUnmatchedNeedsTokens (0.05s)
+=== RUN   TestDiscoveryToolsSearchPetitionsAHiddenCatalogName
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+    model_discovery_routing_test.go:1473: the hidden-name index dropped the tail row:
+        tools_search results for "提交工时":
+        scope_id=semantic-scope:f09b8fba284fc3637122d483e70b8c483f04c5a9e747da40669085de5d949d56 catalog_digest=catalog:sha256:fd28367d499018a226e415971301052f49fa604d494ff145a50bd9d9374ef61f decision_id=decision:826099db480865fa8aa54775d0b5a4ed9da78b5ffa70477ad6903df59aa48398
+        - asr — Transcribe the approved current-turn audio atta… [可请愿]
+        - bash — Run one local command in the bound workspace. W… [可请愿]
+        - browser — Drive a web browser session. [可请愿]
+        - build_verify — Run one reviewed verification task in the bound… [可请愿]
+        - database — 查看库、查看数据库、列出库/schema/表、查看表结构，以及连接并操作 MySQL、Post… [可请愿]
+        - database_query — 只读查看库、查看数据库、列出库/schema/表、查看表结构：list_connections… [可请愿]
+        - delegate_task — Delegate one self-contained subtask to the codi… [可请愿]
+        - delete_file — Remove one file inside the bound workspace. Pas… [可请愿]
+        - download_file — Acquire one approved HTTP URL into the workspac… [可请愿]
+        - generate_pdf — Render Markdown into a PDF and publish an Artif… [可请愿]
+        - git_commit — Commit or push the bound workspace repository. … [可请愿]
+        - git_status — Inspect the bound workspace git status together… [可请愿]
+        - goal — Read or update the current principal's long-run… [可请愿]
+        - knowledge_maintain — Administer the current principal's knowledge so… [可请愿]
+        - knowledge_save_text — Save exactly one source into the current princi… [可请愿]
+        - knowledge_search — Search the current principal's local knowledge … [可请愿]
+        - list_sessions — Inspect the host-local coding sessions. Field p… [可请愿]
+        - mailbox_configure — 根据用户提供的接入信息保存邮箱。action 只能是 save。邮箱名必须填写：用户提供了就用… [可请愿]
+        - mailbox_delete — 删除已配置邮箱里的邮件。action 只能是 trash。不填 account 就用默认邮箱。… [可请愿]
+        - mailbox_query — 读取已配置的邮箱。action：list_accounts（列出可用邮箱的名字）、list、r… [可请愿]
+        - mailbox_send — 通过已配置的邮箱发送、回复或转发。action：send、reply、forward。不填 a… [可请愿]
+        - manage_config — Read or update the current principal's safe age… [可请愿]
+        - manage_schedule — Read or change one host-local scheduled task. F… [可请愿]
+        - manage_template — Read or record a session template. Field presen… [可请愿]
+        - manage_user_model — View, correct, reset, or remove items from the … [可请愿]
+        - memory — Read or update the current principal's agent me… [可请愿]
+        - mis_data — Structured MIS data tool for semantic business … [可请愿]
+        - office — Write a spreadsheet, a presentation deck, or a … [可请愿]
+        - open — 用操作系统默认程序打开文件或网址。例如：打开 PDF 用默认阅读器、打开 .xlsx 用 Ex… [可请愿]
+        - read_attachment — Read the approved document attachment. The docu… [可请愿]
+        - read_file — Inspect a workspace path. Empty path lists the … [可请愿]
+        - record_audio — 【仅桌面】打开交互式长时录音界面（波形+暂停/停止）并等待用户结束录音。IM 通道不支持会议/… [可请愿]
+        - schedule_dispatch — Register a due-time delivery for the current tr… [可请愿]
+        - screenshot — Capture the desktop and publish an ArtifactRef.… [可请愿]
+        - semantic_render_trusted_live_data — Render the current trusted lookup evidence as a… [可请愿]
+        - send_file — Attaches the published file to this chat. Call … [可请愿]
+        - send_to_im — Deliver a file to a specified IM target. [可请愿]
+        - session_search — Read the current principal's security audit eve… [可请愿]
+        - ssh — Open or reuse an SSH session. Pass host, or hos… [可请愿]
+        - task — Read or update the host-local todo list. Field … [可请愿]
+        - tts_local — 将文本合成为语音并在本机桌面或终端播放。不能发送语音气泡，也不能指定通道或投递目标。 [可请愿]
+        - tts_render — Render text as a speech artifact. Does not play… [可请愿]
+        - web_fetch — Fetch one approved HTTP URL and extract page te… [可请愿]
+        - web_search — Search public web information. Only query is ac… [可请愿]
+        - write_file — Edit via old_string and new_string, or content.… [可请愿]
+        - current_datetime — Read the current local date, time, weekday, ISO… [本轮不可用：不要调用，用已列出的工具完成]
+        - edit_file — Edit a local file. [此名即 write_file。needs 写 write_file]
+        - import_mcp_servers — 从 JSON 配置批量导入 MCP Server。 [本轮不可用：不要调用，用已列出的工具完成]
+        - list_directory — List a local directory. [本轮不可用：不要调用，用已列出的工具完成]
+        - list_mcp_tools — 列出已注册 MCP Server 及其工具。 [本轮不可用：不要调用，用已列出的工具完成]
+        - manage_mcp — 安装/管理/配置 MCP Server（add/remove/enable/disable/健… [本轮不可用：不要调用，用已列出的工具完成]
+        - manage_skill — 列出/安装/启用/禁用/运行本机 Skill。 [本轮不可用：不要调用，用已列出的工具完成]
+        - memory_recall — Recall entries from the current principal's age… [本轮不可用：不要调用，用已列出的工具完成]
+        - search_files — Search local files. [本轮不可用：不要调用，用已列出的工具完成]
+        - send_im_text — Send a text message to a specified IM target. [本轮不可用：不要调用，用已列出的工具完成]
+        - computer_use — Capability admitted for this turn. [可请愿]
+        - Glob — 按 glob 通配符查找本机文件路径，支持 ** 递归和 {html,md} 花括号。先发现相… [本轮不可用：不要调用，用已列出的工具完成]
+        - acp_agent — 把一个编程任务委派给外部 Agent Client Protocol (ACP) agent（… [本轮不可用：不要调用，用已列出的工具完成]
+        - archive — Inspect and extract common archives using embed… [本轮不可用：不要调用，用已列出的工具完成]
+        - ask_user — 向用户提出结构化问题并等待回答。答案集合有限时必须带 options（2-4 个具体选项）：界… [本轮不可用：不要调用，用已列出的工具完成]
+        next_page_token=v1:60:47e8ccc7c7d21fd6e99f553b97c8b0c875e92083ea7fd3582442332d28b0f55e
+        本页未列出的名字还有 75 个：async_wait、batch_update_config、compress_context、craft_tool、create_scheduled_task、create_template、delete_scheduled_task、discover_tool、edit_lines、experience_learning、export_config、get_config、get_session_events、get_session_output、get_skill_run、im_message、import_config、install_skill_hub、interrupt_session、kill_session、launch_template、list_config_schema、list_scheduled_tasks、list_skills、list_templates、mailbox_organize、mis_query、parallel_execute、passthrough_task、project_manage、query_audit_log、read_tool_result、ripgrep、run_skill、schedule_administer、search_skill_hub、semantic_manage_user_profile、send_image、set_max_iterations、set_nickname、switch_llm_provider、tts、update_config、update_scheduled_task、filler_srv__filler_tool_000、filler_srv__filler_tool_001、filler_srv__filler_tool_002、filler_srv__filler_tool_003、filler_srv__filler_tool_004、filler_srv__filler_tool_005、filler_srv__filler_tool_006、filler_srv__filler_tool_007、filler_srv__filler_tool_008、filler_srv__filler_tool_009、filler_srv__filler_tool_010、filler_srv__filler_tool_011 等共 75 个。状态和描述用 page_token 翻页查看；其中标记「可请愿」的名字直接写进 needs 也能装载。没见到目标名字时不要断言该能力不存在。
+        要加载标了「可请愿」的名字，再调用 tools_search，把那个名字放进 needs。当前函数列表里没有的名字不能调用，加载成功后它出现在下一请求。一次 needs 可以写多个工作区工具。
+--- FAIL: TestDiscoveryToolsSearchPetitionsAHiddenCatalogName (0.03s)
+=== RUN   TestDiscoveryToolsSearchKeepsTheCallAfterASkillBody
+2026/12/21 22:46:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:38 [config] LoadConfig:start
+2026/12/21 22:46:38 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDiscoveryToolsSearchKeepsTheCallAfterASkillBody1226399699\\002\\.maclaw\\config.json"
+2026/12/21 22:46:38 [config] deferred_disk_write ok variant="default"
+--- PASS: TestDiscoveryToolsSearchKeepsTheCallAfterASkillBody (0.55s)
+=== RUN   TestDiscoveryToolsSearchOmitsClassifiedPetitionFooter
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryToolsSearchOmitsClassifiedPetitionFooter (0.02s)
+=== RUN   TestSemanticToolsSearchExpandsSSHWhenUserDeclaredIt
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchExpandsSSHWhenUserDeclaredIt (0.02s)
+=== RUN   TestSemanticToolsSearchPetitionsUnboundSSHForConnect
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchPetitionsUnboundSSHForConnect (0.02s)
+=== RUN   TestSemanticToolsSearchDoesNotExpandNegatedSSH
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchDoesNotExpandNegatedSSH (0.02s)
+=== RUN   TestSemanticToolsSearchExpandsDiscoverySSHWhenUserDeclaredIt
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:39 [ssh-availability] event=rescue layer=petition_expand mode=connect
+--- PASS: TestSemanticToolsSearchExpandsDiscoverySSHWhenUserDeclaredIt (0.03s)
+=== RUN   TestSemanticStaleEpochToolsSearchDiscoveryStillRuns
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticStaleEpochToolsSearchDiscoveryStillRuns (0.02s)
+=== RUN   TestSemanticPetitionableNamesMatchToolsSearchInventory
+    semantic_tool_petition_test.go:472: inventory name "manage_skill" is neither petitionable nor plan-backed
+    semantic_tool_petition_test.go:472: inventory name "manage_mcp" is neither petitionable nor plan-backed
+    semantic_tool_petition_test.go:472: inventory name "list_mcp_tools" is neither petitionable nor plan-backed
+    semantic_tool_petition_test.go:472: inventory name "import_mcp_servers" is neither petitionable nor plan-backed
+--- FAIL: TestSemanticPetitionableNamesMatchToolsSearchInventory (0.00s)
+=== RUN   TestSemanticToolsSearchIsRenderedOnGovernedSurface
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchIsRenderedOnGovernedSurface (0.02s)
+=== RUN   TestSemanticToolsSearchFindsExactNames
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchFindsExactNames (0.02s)
+=== RUN   TestSemanticToolsSearchExecutesThroughBothEntries
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchExecutesThroughBothEntries (0.03s)
+=== RUN   TestSemanticToolsSearchTurnBudgetEndsSpiral
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchTurnBudgetEndsSpiral (0.02s)
+=== RUN   TestSemanticToolsSearchRepeatedDirectoryCloses
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchRepeatedDirectoryCloses (0.03s)
+=== RUN   TestSemanticToolsSearchUnmatchedNeedsDoesNotSwallowListedDirective
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchUnmatchedNeedsDoesNotSwallowListedDirective (0.02s)
+=== RUN   TestSemanticToolsSearchNeedsKeepsNameWhenCapabilityIDDrifted
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchNeedsKeepsNameWhenCapabilityIDDrifted (0.03s)
+=== RUN   TestSemanticToolsSearchMatchesEnglishQueries
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchMatchesEnglishQueries (0.08s)
+=== RUN   TestSemanticToolsSearchMatchesEveryEntryByItsOwnName
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchMatchesEveryEntryByItsOwnName (0.09s)
+=== RUN   TestSemanticToolsSearchStatusesAreHonestAboutThisTurn
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchStatusesAreHonestAboutThisTurn (0.02s)
+=== RUN   TestSemanticToolsSearchDoesNotMarkCapabilityAliasAsPlanned
+--- PASS: TestSemanticToolsSearchDoesNotMarkCapabilityAliasAsPlanned (0.00s)
+=== RUN   TestSemanticToolsSearchUsesRenderedNameForDynamicGrant
+--- PASS: TestSemanticToolsSearchUsesRenderedNameForDynamicGrant (0.00s)
+=== RUN   TestSemanticToolsSearchNamesInstalledMCPBeforeItsGrant
+--- PASS: TestSemanticToolsSearchNamesInstalledMCPBeforeItsGrant (0.00s)
+=== RUN   TestSemanticToolsSearchRetiredGrantIsNotPetitionable
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchRetiredGrantIsNotPetitionable (0.02s)
+=== RUN   TestSemanticToolsSearchQueryDoesNotChangeCollection
+--- PASS: TestSemanticToolsSearchQueryDoesNotChangeCollection (0.00s)
+=== RUN   TestSemanticToolsSearchRejectsScopeAndCatalogMismatch
+--- PASS: TestSemanticToolsSearchRejectsScopeAndCatalogMismatch (0.00s)
+=== RUN   TestSemanticToolsSearchAllowsEmptyQueryOnBoundSurface
+--- PASS: TestSemanticToolsSearchAllowsEmptyQueryOnBoundSurface (0.00s)
+=== RUN   TestSemanticToolsSearchNeedsNameDoesNotBlankTheDirectory
+2026/12/21 22:46:39 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolsSearchNeedsNameDoesNotBlankTheDirectory (0.02s)
+=== RUN   TestSemanticToolsSearchRejectsMalformedNeedsInsteadOfBroadening
+--- PASS: TestSemanticToolsSearchRejectsMalformedNeedsInsteadOfBroadening (0.00s)
+=== RUN   TestSemanticToolsSearchRejectsDetachedScopeIdentity
+--- PASS: TestSemanticToolsSearchRejectsDetachedScopeIdentity (0.00s)
+=== RUN   TestSemanticToolsSearchPaginationClosure
+--- PASS: TestSemanticToolsSearchPaginationClosure (0.02s)
+=== RUN   TestSemanticToolsSearchWeatherPDFDecisionSurvivesCatalogBulk
+--- PASS: TestSemanticToolsSearchWeatherPDFDecisionSurvivesCatalogBulk (0.00s)
+=== RUN   TestSemanticToolsSearchHeldDeliveryDoesNotRestartSearch
+--- PASS: TestSemanticToolsSearchHeldDeliveryDoesNotRestartSearch (0.00s)
+=== RUN   TestSemanticToolsSearchListedSurfaceDoesNotOrderEveryGrant
+--- PASS: TestSemanticToolsSearchListedSurfaceDoesNotOrderEveryGrant (0.00s)
+=== RUN   TestSemanticToolsSearchClassifiedPageKeepsPetitionFooter
+--- PASS: TestSemanticToolsSearchClassifiedPageKeepsPetitionFooter (0.00s)
+=== RUN   TestSemanticToolsSearchRealWeatherPDFNamesLookupNotDelivery
+2026/12/21 22:46:39 [config] LoadConfig:start
+2026/12/21 22:46:39 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSemanticToolsSearchRealWeatherPDFNamesLookupNotDelivery3043774484\\001\\.maclaw\\config.json"
+2026/12/21 22:46:39 [config] deferred_disk_write ok variant="default"
+--- PASS: TestSemanticToolsSearchRealWeatherPDFNamesLookupNotDelivery (0.68s)
+=== RUN   TestLiftExpiredToolsSearchHoldWhenNameIsListed
+--- PASS: TestLiftExpiredToolsSearchHoldWhenNameIsListed (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldLiftsBeijingPage
+--- PASS: TestLiftExpiredToolsSearchHoldLiftsBeijingPage (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldLeavesUnlistedPage
+--- PASS: TestLiftExpiredToolsSearchHoldLeavesUnlistedPage (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldDoesNotReorderACalledName
+--- PASS: TestLiftExpiredToolsSearchHoldDoesNotReorderACalledName (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldOrdersOnlyTheLatestPage
+--- PASS: TestLiftExpiredToolsSearchHoldOrdersOnlyTheLatestPage (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldOrdersAListedClauseName
+--- PASS: TestLiftExpiredToolsSearchHoldOrdersAListedClauseName (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldAfterPredecessorRuns
+--- PASS: TestLiftExpiredToolsSearchHoldAfterPredecessorRuns (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldKeepsADeniedIssuingOrder
+--- PASS: TestLiftExpiredToolsSearchHoldKeepsADeniedIssuingOrder (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldLiftsRealHeldPage
+--- PASS: TestLiftExpiredToolsSearchHoldLiftsRealHeldPage (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldRelaxesNameLists
+--- PASS: TestLiftExpiredToolsSearchHoldRelaxesNameLists (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldRelaxesNextRequestNameList
+--- PASS: TestLiftExpiredToolsSearchHoldRelaxesNextRequestNameList (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldClearsCalledUnlistedAppearance
+--- PASS: TestLiftExpiredToolsSearchHoldClearsCalledUnlistedAppearance (0.00s)
+=== RUN   TestLiftExpiredToolsSearchHoldLeavesLivePredecessorOrder
+--- PASS: TestLiftExpiredToolsSearchHoldLeavesLivePredecessorOrder (0.00s)
+=== RUN   TestSemanticToolsSearchCutPageListsEveryHiddenName
+--- PASS: TestSemanticToolsSearchCutPageListsEveryHiddenName (0.00s)
+=== RUN   TestToolsSearchPinsDirectoryAheadOfAlphabeticalTail
+--- PASS: TestToolsSearchPinsDirectoryAheadOfAlphabeticalTail (0.00s)
+FAIL
+FAIL	github.com/RapidAI/CodeClaw/guiapp	5.332s
+FAIL

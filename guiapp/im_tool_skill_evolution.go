@@ -237,7 +237,9 @@ func (h *IMMessageHandler) toolTriggerSkillRepair(args map[string]interface{}) s
 				runArgs = args[len(args)-1]
 			}
 		}
-		result := pipeline.TriggerFileBackedRepairDraft(context.Background(), found, runArgs, force)
+		draftCtx, draftCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer draftCancel()
+		result := pipeline.TriggerFileBackedRepairDraft(draftCtx, found, runArgs, force)
 		if result.Created {
 			data, _ := json.MarshalIndent(map[string]interface{}{
 				"ok":              true,
@@ -313,7 +315,9 @@ func (h *IMMessageHandler) toolTriggerSkillRepair(args map[string]interface{}) s
 
 	runner.markSelfRepairPending(found.Name)
 	if wait {
-		runner.maybeRepairSkillWithForce(found, forced)
+		repairCtx, repairCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer repairCancel()
+		runner.maybeRepairSkillWithContext(repairCtx, found, forced)
 		skills = runner.executor.loadSkills()
 		payload := map[string]interface{}{
 			"ok":      true,
@@ -335,7 +339,11 @@ func (h *IMMessageHandler) toolTriggerSkillRepair(args map[string]interface{}) s
 		return string(data)
 	}
 
-	go runner.maybeRepairSkillWithForce(found, forced)
+	go func() {
+		repairCtx, repairCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer repairCancel()
+		runner.maybeRepairSkillWithContext(repairCtx, found, forced)
+	}()
 	data, _ := json.MarshalIndent(map[string]interface{}{
 		"ok":      true,
 		"skill":   found.Name,
@@ -428,7 +436,7 @@ func (h *IMMessageHandler) toolTriggerSkillOptimize(args map[string]interface{})
 	defer cancel()
 	res := p.TriggerOptimize(ctx, found, force)
 	payload := map[string]interface{}{
-		"ok":          res.Optimized || (res.Attempted && res.Explanation != ""),
+		"ok":          res.Error == "" && (res.Optimized || (res.Attempted && res.Explanation != "")),
 		"skill":       found.Name,
 		"forced":      force,
 		"attempted":   res.Attempted,
@@ -437,12 +445,14 @@ func (h *IMMessageHandler) toolTriggerSkillOptimize(args map[string]interface{})
 		"skip_reason": res.SkipReason,
 		"explanation": res.Explanation,
 	}
-	if res.Skipped && !res.Attempted {
+	if res.Error != "" {
+		payload["ok"] = false
+		payload["error"] = res.Error
+	} else if res.Skipped && !res.Attempted {
 		payload["ok"] = false
 		payload["error"] = res.SkipReason
-	}
-	if res.Attempted && !res.Optimized && res.Explanation != "" && !res.Skipped {
-		// LLM ran but no change — still ok for diagnostics.
+	} else if res.Attempted && !res.Optimized && res.Explanation != "" && !res.Skipped {
+		// LLM ran without error and proposed no changes — ok for diagnostics.
 		payload["ok"] = true
 		payload["message"] = "optimization attempted but no changes applied"
 	}

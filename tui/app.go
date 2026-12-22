@@ -163,6 +163,7 @@ func runTUIWithOptions(startup tuiStartupOptions) {
 		}
 		memoryMaintenance = memory.NewMaintenance(memStore, evolutionLLM, nil)
 		memoryMaintenance.InstallRuntime()
+		memoryMaintenance.StartDelayed(10 * time.Minute)
 	}
 
 	// Initialize SSH manager.

@@ -32,6 +32,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 	"github.com/fsnotify/fsnotify"
@@ -2076,7 +2077,7 @@ func (a *App) ensureSkillRunner() {
 				return
 			}
 			runner.markSelfRepairPending(entry.Name)
-			runner.maybeRepairSkillWithContext(ctx, entry, false)
+			runner.maybeRepairSkillWithContextAndArgs(ctx, entry, runArgs, false)
 		}
 	}
 }
@@ -2148,6 +2149,22 @@ func (a *App) ensureEvolutionPipeline() {
 	// Wire LLM for optimization (lazy config picks up provider changes).
 	pipeline.LLM = NewSkillEvolutionLLMAdapter(a.GetMaclawLLMConfig)
 	pipeline.Optimizer = skill.NewSkillOptimizer(pipeline.LLM, pipeline.Gate, pipeline.Versioner)
+	pipeline.OptimizeSecurityCheck = func(ctx context.Context, entry *corelib.NLSkillEntry) error {
+		if entry == nil || a.isRiskGuardrailOffMode() {
+			return nil
+		}
+		scanner := skill.NewSecurityScanner(nil)
+		report := scanner.ScanInstallStaged(ctx, entry, entry.SkillDir, func(status string) {
+			a.log(fmt.Sprintf("[skill-optimize-gui] security scan %s: %s", entry.Name, status))
+		})
+		if report == nil && a.skillInstallMissingScanShouldBlock() {
+			return fmt.Errorf("security scan unavailable")
+		}
+		if report != nil && a.skillInstallUnattendedShouldBlock(report) {
+			return fmt.Errorf("level=%s summary=%s", report.FinalLevel, report.Summary)
+		}
+		return nil
+	}
 
 	// Wire EventEmitter: durable audit + frontend notify when skills evolve.
 	pipeline.EventEmitter = func(event string, data map[string]string) {
@@ -2244,6 +2261,28 @@ func (a *App) ensureEvolutionPipeline() {
 	}
 
 	pipeline.Start()
+}
+
+// syncEvolutionPipelineFromConfig applies runtime configuration updates to the
+// running EvolutionPipeline under its internal policyMu so concurrent workers
+// and Status() readers never observe data races.
+func (a *App) syncEvolutionPipelineFromConfig(cfg corelib.AppConfig) {
+	if a == nil || a.evolutionPipeline == nil {
+		return
+	}
+	autoEnabled := cfg.IsSkillEvolutionEnabled() && !skill.EvolutionEnvDisabled()
+	promoterEnabled := false
+	cooldown := skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours)
+	maxWorkers := cfg.EffectiveSkillEvolutionMaxConcurrentWorkers()
+	workerTimeout := time.Duration(cfg.EffectiveSkillEvolutionWorkerTimeoutSeconds()) * time.Second
+	a.evolutionPipeline.UpdatePolicy(skill.EvolutionPolicyUpdate{
+		EnableRepair:         &autoEnabled,
+		EnableOptimizer:      &autoEnabled,
+		EnablePromoter:       &promoterEnabled,
+		RepairCooldown:       &cooldown,
+		MaxConcurrentWorkers: &maxWorkers,
+		WorkerTimeout:        &workerTimeout,
+	})
 }
 
 func (a *App) ensureLLMSecurityReview() {
@@ -3781,6 +3820,13 @@ func (a *App) markFrontendReactReady() {
 	a.flushHubVersionToast()
 	a.replayPendingForegroundRounds()
 	go a.applyPendingCloudWorkspaceShare()
+	// Warm the hidden Skydive work-card window once the main UI is up: an
+	// on-demand first arm otherwise pays Wails window creation (main-thread
+	// InvokeSync) plus the card's bundle boot — seconds of blank wait after
+	// the rail panel closes. The delay keeps it off the first-paint critical
+	// path; opening the Skydive panel also warms it earlier
+	// (SkydivePrewarmWorkWindow).
+	a.scheduleSkydiveWorkPrewarm(skydiveWorkPrewarmDelay)
 }
 
 type ReferralHandoffLaunch struct {
@@ -7914,6 +7960,8 @@ func preserveBackendOwnedFields(incoming *corelib.AppConfig, ondisk *corelib.App
 	// Day buckets are written only by the usage flush. A frontend snapshot
 	// must not drop today/week/month history.
 	incoming.LLMTokenUsageByDay = ondisk.LLMTokenUsageByDay
+	// Per-task lifetime token totals are written only by the usage flush.
+	incoming.LLMTaskTokenUsage = ondisk.LLMTaskTokenUsage
 
 	// ── Working directory (SetTabWorkingDir for local tab) ──
 	// Only PatchConfigFields should modify this. A stale frontend snapshot
@@ -8102,6 +8150,7 @@ func (a *App) SaveConfig(config corelib.AppConfig) error {
 	stepStart = time.Now()
 	a.refreshWorkstationMode(config)
 	log.Printf("[config] SaveConfig:refresh_workstation_mode=%s", time.Since(stepStart))
+	a.syncEvolutionPipelineFromConfig(config)
 	// Apply user-configured working directory change immediately.
 	corelib.SetWorkspaceDir(config.WorkingDirectory)
 	if policyModeChanged {
@@ -9447,6 +9496,64 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.PreferBetaChannel = v
+		case "skydive_stop_shortcut":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return corelib.AppConfig{}, fmt.Errorf("skydive_stop_shortcut must not be empty")
+			}
+			cfg.SkydiveStopShortcut = strings.TrimSpace(v)
+		case "skydive_text_input_shortcut":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return corelib.AppConfig{}, fmt.Errorf("skydive_text_input_shortcut must not be empty")
+			}
+			cfg.SkydiveTextInputShortcut = strings.TrimSpace(v)
+		case "skydive_paint_shortcut":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return corelib.AppConfig{}, fmt.Errorf("skydive_paint_shortcut must not be empty")
+			}
+			cfg.SkydivePaintShortcut = strings.TrimSpace(v)
+		case "skydive_model_speed":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			switch strings.TrimSpace(v) {
+			case "", "slow", "balanced", "fast":
+				cfg.SkydiveModelSpeed = strings.TrimSpace(v)
+			default:
+				return corelib.AppConfig{}, fmt.Errorf("invalid skydive_model_speed: %s", v)
+			}
+		case "skydive_mouse_speed":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			switch strings.TrimSpace(v) {
+			case "", "slow", "normal", "fast":
+				cfg.SkydiveMouseSpeed = strings.TrimSpace(v)
+			default:
+				return corelib.AppConfig{}, fmt.Errorf("invalid skydive_mouse_speed: %s", v)
+			}
+		case "skydive_custom_instructions":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if utf8.RuneCountInString(v) > skydiveCustomInstructionsMaxRunes {
+				return corelib.AppConfig{}, fmt.Errorf("skydive_custom_instructions too long (max %d runes)", skydiveCustomInstructionsMaxRunes)
+			}
+			cfg.SkydiveCustomInstructions = strings.TrimSpace(v)
 		case "default_launch_mode":
 			v, err := stringField(key, value)
 			if err != nil {
@@ -11384,24 +11491,8 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 	if proxyChanged {
 		a.applyConfiguredProxies(cfg)
 	}
-	// Live-update evolution pipeline cooldown when patched.
-	if _, ok := patch["skill_evolution_repair_cooldown_hours"]; ok && a.evolutionPipeline != nil {
-		a.evolutionPipeline.RepairCooldown = skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours)
-	}
-	if _, ok := patch["skill_evolution_max_concurrent_workers"]; ok && a.evolutionPipeline != nil {
-		a.evolutionPipeline.MaxConcurrentWorkers = cfg.EffectiveSkillEvolutionMaxConcurrentWorkers()
-	}
-	if _, ok := patch["skill_evolution_worker_timeout_seconds"]; ok && a.evolutionPipeline != nil {
-		a.evolutionPipeline.WorkerTimeout = time.Duration(cfg.EffectiveSkillEvolutionWorkerTimeoutSeconds()) * time.Second
-	}
-	if _, ok := patch["skill_evolution_enabled"]; ok && a.evolutionPipeline != nil {
-		enabled := cfg.IsSkillEvolutionEnabled() && !skill.EvolutionEnvDisabled()
-		a.evolutionPipeline.EnableRepair = enabled
-		a.evolutionPipeline.EnableOptimizer = enabled
-		// See ensureEvolutionPipeline: the GUI intentionally has no automatic
-		// Nudge promotion until core accepts staged shared-committer publication.
-		a.evolutionPipeline.EnablePromoter = false
-	}
+	// Live-update evolution pipeline policy safely under policyMu.
+	a.syncEvolutionPipelineFromConfig(cfg)
 	if _, ok := patch["plugins_enabled"]; ok {
 		a.syncGoModuleEnabled(&cfg)
 	}

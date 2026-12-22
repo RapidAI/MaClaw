@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 )
 
 const (
@@ -61,7 +63,7 @@ func DepsInstallCacheValid(skillDir string) bool {
 	currentHash := computeDepsSourceHash(skillDir)
 	if currentHash != storedHash {
 		log.Printf("[requirement-cache] deps hash mismatch for %s (stored=%s current=%s), re-checking",
-			skillDir, storedHash[:8], currentHash[:8])
+			skillDir, shortHashPrefix(storedHash, 8), shortHashPrefix(currentHash, 8))
 		return false
 	}
 	return true
@@ -79,7 +81,7 @@ func WriteDepsInstallCache(skillDir string) {
 		return
 	}
 	markerPath := filepath.Join(skillDir, depsCacheFileName)
-	if err := os.WriteFile(markerPath, []byte(hash+"\n"), 0644); err != nil {
+	if err := fileutil.AtomicWriteFile(markerPath, []byte(hash+"\n"), 0644); err != nil {
 		log.Printf("[requirement-cache] failed to write deps cache: %v", err)
 	}
 }
@@ -101,6 +103,7 @@ func computeDepsSourceHash(skillDir string) string {
 	// Files that affect dependency resolution
 	depFiles := []string{
 		"skill.yaml",
+		"skill.yml",
 		"SKILL.md",
 		"skill.md",
 		"requirements.txt",
@@ -135,4 +138,11 @@ func computeDepsSourceHash(skillDir string) string {
 
 	h := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(h[:])
+}
+
+func shortHashPrefix(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }

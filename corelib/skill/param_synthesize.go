@@ -2,6 +2,7 @@ package skill
 
 import (
 	"regexp"
+	"sort"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -78,7 +79,7 @@ func SynthesizeParams(steps []corelib.NLSkillStep, requiredArgs []string) []core
 			// Attach common aliases so BindParams can resolve alternative
 			// names the LLM might use (e.g., "file" -> "input").
 			if aliases, ok := commonParamAliases[key]; ok {
-				p.Aliases = aliases
+				p.Aliases = append([]string(nil), aliases...)
 			}
 			params = append(params, p)
 		})
@@ -194,8 +195,13 @@ func extractPlaceholdersFromParams(value interface{}, callback func(PlaceholderK
 			callback(pk)
 		}
 	case map[string]interface{}:
-		for _, item := range typed {
-			extractPlaceholdersFromParams(item, callback)
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			extractPlaceholdersFromParams(typed[k], callback)
 		}
 	case []interface{}:
 		for _, item := range typed {

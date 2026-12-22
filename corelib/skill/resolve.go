@@ -348,9 +348,8 @@ func substituteWithQuote(command string, vars map[string]string, quoteFunc func(
 	return SubstituteVariablesWithQuote(command, vars, quoteFunc)
 }
 
-func replaceCanonicalPlaceholder(command, key, value string, stripSurroundingQuotes bool) string {
-	target := canonicalRunVarKey(key)
-	if target == "" || command == "" {
+func replaceCanonicalPlaceholders(command string, canonicalVars map[string]string, stripSurroundingQuotes bool) string {
+	if command == "" || len(canonicalVars) == 0 {
 		return command
 	}
 
@@ -364,7 +363,9 @@ func replaceCanonicalPlaceholder(command, key, value string, stripSurroundingQuo
 	changed := false
 	for _, match := range matches {
 		start, end := match[0], match[1]
-		if canonicalRunVarKey(placeholderKeyFromMatch(command[start:end])) != target {
+		target := canonicalRunVarKey(placeholderKeyFromMatch(command[start:end]))
+		value, ok := canonicalVars[target]
+		if !ok {
 			continue
 		}
 
@@ -377,6 +378,10 @@ func replaceCanonicalPlaceholder(command, key, value string, stripSurroundingQuo
 				replaceStart = start - 1
 				replaceEnd = end + 1
 			}
+		}
+		if replaceStart < last {
+			replaceStart = start
+			replaceEnd = end
 		}
 
 		builder.WriteString(command[last:replaceStart])

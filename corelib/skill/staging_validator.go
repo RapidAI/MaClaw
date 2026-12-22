@@ -79,28 +79,32 @@ func loadEntryForStagingScan(skillDir string) *corelib.NLSkillEntry {
 		Source:   "auto_discovered",
 		Status:   "active",
 	}
-	if data, err := os.ReadFile(filepath.Join(skillDir, "skill.yaml")); err == nil {
-		if sf, err := ParseSkillYAMLFile(data); err == nil {
-			if strings.TrimSpace(sf.Name) != "" {
-				entry.Name = sf.Name
-			}
-			entry.Description = sf.Description
-			entry.Triggers = sf.Triggers
-			if len(sf.Steps) > 0 {
-				steps := make([]corelib.NLSkillStep, len(sf.Steps))
-				for i, s := range sf.Steps {
-					steps[i] = corelib.NLSkillStep{
-						Action:  s.Action,
-						Params:  s.Params,
-						OnError: s.OnError,
-						Name:    s.Name,
-						When:    s.When,
-						Label:   s.Label,
-					}
+	for _, yamlName := range []string{"skill.yaml", "skill.yml"} {
+		if data, err := os.ReadFile(filepath.Join(skillDir, yamlName)); err == nil {
+			if sf, err := ParseSkillYAMLFile(data); err == nil {
+				if strings.TrimSpace(sf.Name) != "" {
+					entry.Name = sf.Name
 				}
-				entry.Steps = steps
+				entry.Description = sf.Description
+				entry.Triggers = sf.Triggers
+				if len(sf.Steps) > 0 {
+					steps := make([]corelib.NLSkillStep, len(sf.Steps))
+					for i, s := range sf.Steps {
+						steps[i] = corelib.NLSkillStep{
+							Action:    s.Action,
+							Params:    s.Params,
+							OnError:   s.OnError,
+							Name:      s.Name,
+							Condition: s.Condition,
+							When:      s.When,
+							Label:     s.Label,
+							Capture:   s.Capture,
+						}
+					}
+					entry.Steps = steps
+				}
+				return entry
 			}
-			return entry
 		}
 	}
 	// Markdown-only package.

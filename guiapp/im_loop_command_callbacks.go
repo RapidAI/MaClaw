@@ -47,7 +47,7 @@ func (c *guiLoopCommandCallbacks) RunModifyCycle(ctx context.Context, prompt str
 	// RunLoop with clean context — no history, fresh conversation each cycle.
 	result := agentruntime.RunAgentTurn(cb, prompt, nil, c.httpClient)
 	if c.handler != nil {
-		accumulateLoopResultUsage(c.handler.app, c.llmCfg, result)
+		accumulateLoopResultUsageForProject(c.handler.app, c.llmCfg, firstNonEmptyTaskPath(projectPathFromUserID(c.userID), c.projectDir), result)
 	}
 	return result
 }

@@ -84,6 +84,11 @@ func (h *IMMessageHandler) runActiveSessionBonusRound(opts agentLoopBonusRoundOp
 	if bonusResp != nil {
 		usageStartedAt := time.Now()
 		usage := h.recordLLMUsageSnapshot("bonus_round", opts.Config, bonusResp, conversation)
+		if h.app != nil && usage.HasAny() {
+			if taskPath := projectPathFromUserID(opts.UserID); taskPath != "" {
+				h.app.AccumulateLLMTaskTokenUsageWithCache(taskPath, usage.Input, usage.Output, usage.CacheRead, usage.CacheWrite, 1)
+			}
+		}
 		result.InputTokens = usage.Input
 		result.OutputTokens = usage.Output
 		result.CacheReadTokens = usage.CacheRead

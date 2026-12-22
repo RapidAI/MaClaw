@@ -105,6 +105,8 @@ func entryCloneAny(v interface{}) interface{} {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		return entryCloneAnyMap(t)
+	case map[string]string:
+		return entryCloneStringMap(t)
 	case []interface{}:
 		out := make([]interface{}, len(t))
 		for i := range t {
@@ -169,7 +171,10 @@ func entryClonePipeline(in []corelib.SkillPipelineStep) []corelib.SkillPipelineS
 		return nil
 	}
 	out := make([]corelib.SkillPipelineStep, len(in))
-	copy(out, in)
+	for i, step := range in {
+		out[i] = step
+		out[i].Params = entryCloneStringMap(step.Params)
+	}
 	return out
 }
 

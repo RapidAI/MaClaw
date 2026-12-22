@@ -838,7 +838,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 		result.Usage.LastPromptTokens = cb.contextMeter.preferPrompt(result.Usage.LastPromptTokens)
 		sealSubAgentTrajectory(traj, result)
 		if s.handler != nil {
-			accumulateLoopResultUsage(s.handler.app, s.cfg, result)
+			accumulateLoopResultUsageForProject(s.handler.app, s.cfg, firstNonEmptyTaskPath(projectPathFromUserID(codingSubAgentOwnerUserID(s.loopCtx)), s.projectPath), result)
 		}
 		return s.finishInspectionRoleTask(cb, task, taskTitle, result)
 	}
@@ -899,7 +899,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	sealSubAgentTrajectory(traj, result)
 	// Accumulate after post-loop so fix-loop token usage is not dropped.
 	if s.handler != nil {
-		accumulateLoopResultUsage(s.handler.app, s.cfg, result)
+		accumulateLoopResultUsageForProject(s.handler.app, s.cfg, firstNonEmptyTaskPath(projectPathFromUserID(codingSubAgentOwnerUserID(s.loopCtx)), s.projectPath), result)
 	}
 	if result.AskUser != nil {
 		return finishCodingSubAgentAsk(s, result)
@@ -21224,7 +21224,12 @@ func buildCodingGoalToolDefinition() map[string]interface{} {
 			"description": "Manage the persistent long-running goal for this coding workbench " +
 				"(action: create/plan/step/complete/fail/get). The first continuation calls plan; " +
 				"each later turn calls step for the current index. Use complete only when every step " +
-				"is done and the summary covers the acceptance criteria. Use fail when a step cannot continue.",
+				"is done and the summary covers the acceptance criteria. Use fail when the work cannot " +
+				"continue at all. plan also revises a running goal: an acceptance criterion that is " +
+				"structurally impossible as written (the literal command cannot pass in this project) " +
+				"is restated as an executable equivalent with the same intent -- resubmit the whole plan " +
+				"with the other criteria and steps intact -- instead of failing a deliverable that is " +
+				"done and equivalently verified.",
 			"parameters": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

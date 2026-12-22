@@ -722,6 +722,42 @@ export function SkydiveArm(sessionKey, voiceListening) {
   return window['go']['main']['App']['SkydiveArm'](sessionKey, voiceListening);
 }
 
+export function SkydivePrewarmWorkWindow() {
+  return window['go']['main']['App']['SkydivePrewarmWorkWindow']();
+}
+
+export function SkydiveResetMemory() {
+  return window['go']['main']['App']['SkydiveResetMemory']();
+}
+
+export function SkydiveSetWorkCardCompact(compact) {
+  return window['go']['main']['App']['SkydiveSetWorkCardCompact'](compact);
+}
+
+export function SkydiveSetWorkCardPositionMode(mode) {
+  return window['go']['main']['App']['SkydiveSetWorkCardPositionMode'](mode);
+}
+
+export function SkydiveEnterPaintingMode() {
+  return window['go']['main']['App']['SkydiveEnterPaintingMode']();
+}
+
+export function SkydiveExitPaintingMode() {
+  return window['go']['main']['App']['SkydiveExitPaintingMode']();
+}
+
+export function SkydiveShowTextInputWindow() {
+  return window['go']['main']['App']['SkydiveShowTextInputWindow']();
+}
+
+export function SkydiveSubmitTextInput(text) {
+  return window['go']['main']['App']['SkydiveSubmitTextInput'](text);
+}
+
+export function SkydiveHideTextInputWindow() {
+  return window['go']['main']['App']['SkydiveHideTextInputWindow']();
+}
+
 export function SkydiveDisarm() {
   return window['go']['main']['App']['SkydiveDisarm']();
 }

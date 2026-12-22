@@ -1216,6 +1216,62 @@ func TestSkydiveLoopBacksOffWithoutFreshVoiceAndNoops(t *testing.T) {
 	}
 }
 
+func TestSkydiveLoopDoesNotRecordDiffAfterDisarmDuringCapture(t *testing.T) {
+	// A capture can take long enough for a disarm to land while it is in
+	// flight (the field report showed a diff entry 0.43s after session_end).
+	// The superseded loop must stop after the capture, not record a diff or
+	// spawn a wake into the session that followed.
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	prevNoVoice := skydiveNoVoiceCaptureGap
+	t.Cleanup(func() { skydiveNoVoiceCaptureGap = prevNoVoice })
+	skydiveDiffTick = 5 * time.Millisecond
+	skydiveIdleGap = time.Millisecond
+	skydiveNoVoiceCaptureGap = time.Millisecond
+	start := time.Now()
+	skydiveNowFn = func() time.Time { return start.Add(time.Since(start)) }
+	prevCapture := skydiveCaptureFrame
+	t.Cleanup(func() { skydiveCaptureFrame = prevCapture })
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	skydiveCaptureFrame = func() (skydiveFrame, error) {
+		n := calls.Add(1)
+		if n == 2 {
+			close(entered)
+			<-release
+			return skydiveFrame{pixels: skydiveV6UniformGrid(220)}, nil
+		}
+		return skydiveFrame{pixels: skydiveV6UniformGrid(100)}, nil
+	}
+	app := &App{}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second capture never started")
+	}
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	time.Sleep(60 * time.Millisecond)
+	skydiveRT.mu.Lock()
+	ratio := skydiveRT.lastDiffRatio
+	diffEntries := 0
+	for _, e := range skydiveRT.diagRing {
+		if e.Phase == "diff" && e.DiffRatio > 0 {
+			diffEntries++
+		}
+	}
+	skydiveRT.mu.Unlock()
+	if ratio != 0 || diffEntries != 0 {
+		t.Fatalf("superseded loop recorded a diff after disarm: ratio=%v entries=%d", ratio, diffEntries)
+	}
+}
+
 func TestSkydiveTranscribePCMMatchesWAVAndDropsStaleReq(t *testing.T) {
 	withSkydiveArmHooks(t)
 	var got [][]byte

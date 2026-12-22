@@ -896,9 +896,11 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         setEvolutionAuditLoading(true);
         try {
             const rows = await ListSkillEvolutionAudit(200);
-            setEvolutionAudit(Array.isArray(rows) ? rows : []);
+            if (Array.isArray(rows)) {
+                setEvolutionAudit(rows);
+            }
         } catch {
-            setEvolutionAudit([]);
+            // Keep the last good audit list on transient failure.
         } finally {
             setEvolutionAuditLoading(false);
         }
@@ -2055,12 +2057,13 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     // Keep Evolution UI in sync when General Settings / manage_skill / PatchConfigFields
     // changes skill_evolution_enabled or repair cooldown (any tab; cheap).
     useEffect(() => {
+        let live = true;
         const applyConfigSnapshot = (cfg: unknown) => {
-            if (!cfg || typeof cfg !== "object") return;
+            if (!live || !cfg || typeof cfg !== "object") return;
             const rec = cfg as Record<string, unknown>;
             if ("skill_evolution_enabled" in rec) {
                 const en = rec.skill_evolution_enabled;
-                setEvolutionEnabled(en === true);
+                setEvolutionEnabled(en !== false);
             }
             if ("skill_maintenance_observation_enabled" in rec) {
                 const obs = rec.skill_maintenance_observation_enabled;
@@ -2086,6 +2089,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         const refreshStatus = () => {
             void GetSkillEvolutionStatus()
                 .then((st) => {
+                    if (!live) return;
                     setEvolutionStatus(st && typeof st === "object" ? st : null);
                     if (st && typeof st === "object") {
                         const s = st as SkillEvolutionStatus;
@@ -2115,6 +2119,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         ];
         window.addEventListener(EVENT_MACLAW_CONFIG_CHANGED, onLocalConfig);
         return () => {
+            live = false;
             for (const u of unsubs) {
                 if (typeof u === "function") {
                     try { u(); } catch { /* ignore */ }

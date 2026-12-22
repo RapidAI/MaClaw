@@ -1151,6 +1151,46 @@ func TestGoalExecutePromptDoesNotShowAZeroTurnCap(t *testing.T) {
 	}
 }
 
+// TestGoalEndgamePromptNamesTheRevisionPathForStructuralCriteria pins the
+// third exit in the all-steps-done prompt. A criterion that is structurally
+// unsatisfiable in the project (the literal command cannot pass whatever the
+// work does) is a wrong standard, not an unfinishable goal: the model must
+// revise the plan into an executable equivalent and complete under it, not
+// fail by hand a deliverable that is done and equivalently verified (2026-12-
+// 22 rune-go incident: a 85-round goal failed on `go test ./...` at a go.work
+// root that is not a module).
+func TestGoalEndgamePromptNamesTheRevisionPathForStructuralCriteria(t *testing.T) {
+	store := goal.NewStore("")
+	g, err := store.Set("user", "按移植计划彻底完成彻底工作")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan("user", g.GoalID, "回写对照并以工作区测试验收",
+		[]goal.Step{{Title: "回写与代码一致的对照"}, {Title: "工作区测试验收"}},
+		[]string{"在工作区执行 go test ./... 退出码为 0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateStep("user", g.GoalID, 1, goal.StepDone, "对照已回写"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateStep("user", g.GoalID, 2, goal.StepDone, "96 个模块逐一测试通过"); err != nil {
+		t.Fatal(err)
+	}
+	prompt := buildGoalExecutePrompt(store.Get("user"))
+	if !strings.Contains(prompt, "所有步骤已完成") {
+		t.Fatalf("all-steps-done prompt expected: %s", prompt)
+	}
+	if !strings.Contains(prompt, `goal(action="plan")`) {
+		t.Fatalf("endgame prompt must name the plan-revision exit: %s", prompt)
+	}
+	if !strings.Contains(prompt, "验收意图不变") {
+		t.Fatalf("the revision exit must keep the acceptance intent: %s", prompt)
+	}
+	if !strings.Contains(prompt, "不要为一条字面上无法满足的标准把已完成的工作直接标成 fail") {
+		t.Fatalf("the endgame must bar failing a finished deliverable over an unachievable literal criterion: %s", prompt)
+	}
+}
+
 // TestBuildGoalExecutePromptCarriesFailureVerdict pins the failed-continuation
 // prompt: after the user continues a failed goal, the turn reads the failure
 // reason and has a way out (revise plan, ask the user, fail and stop) instead
@@ -1716,6 +1756,29 @@ func TestSharedLoopGoalPhaseOutranksChatPrompt(t *testing.T) {
 	plain := (&sharedAgentLoopCallbacks{userText: "请本轮只做规划，先别写代码"}).systemPromptWithTaskAnchor("chat")
 	if strings.Contains(plain, "宿主目标阶段") {
 		t.Fatalf("user wording became a host phase: %q", plain)
+	}
+}
+
+// TestGoalPhaseSectionsNameTheRevisionPath pins the structural-criterion exit
+// in the per-turn phase sections. These sections are the goal contract the
+// model reads on EVERY continuation turn; if they keep the complete/fail fork
+// binary, the endgame and verify prompts that name the revision exit lose to
+// the section the model saw first (2026-12-22 rune-go incident).
+func TestGoalPhaseSectionsNameTheRevisionPath(t *testing.T) {
+	verify := goalContinuationPhaseSection("[系统续接][verify] 宿主核验没有通过")
+	if !strings.Contains(verify, `goal(action="plan")`) || !strings.Contains(verify, "验收意图不变") {
+		t.Fatalf("verify section lost the revision exit: %q", verify)
+	}
+	execute := goalContinuationPhaseSection("[系统续接][execute] 当前步骤")
+	if !strings.Contains(execute, `goal(action="plan")`) || !strings.Contains(execute, "验收意图不变") {
+		t.Fatalf("execute section lost the revision exit: %q", execute)
+	}
+	if !strings.Contains(execute, `goal(action="fail", reason`) {
+		t.Fatalf("execute section must keep the fail contract: %q", execute)
+	}
+	plan := goalContinuationPhaseSection("[系统续接][plan] 本轮只做规划")
+	if strings.Contains(plan, "fail") {
+		t.Fatalf("plan section must stay plan-only: %q", plan)
 	}
 }
 

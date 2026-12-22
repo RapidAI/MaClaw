@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -153,13 +154,14 @@ func parseRequirementsTxt(path, baseDir string) []string {
 	if err != nil {
 		return nil
 	}
-	return parseRequirementsLines(string(data), baseDir, 0)
+	return parseRequirementsLines(string(data), baseDir, baseDir, 0)
 }
 
-func parseRequirementsLines(content, baseDir string, depth int) []string {
+func parseRequirementsLines(content, baseDir, rootDir string, depth int) []string {
 	if depth > 1 {
 		return nil // prevent infinite recursion
 	}
+	cleanRoot := filepath.Clean(strings.TrimSpace(rootDir))
 	var pkgs []string
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
@@ -172,15 +174,18 @@ func parseRequirementsLines(content, baseDir string, depth int) []string {
 		}
 		// Skip options
 		if strings.HasPrefix(line, "-") {
-			// Handle -r (recursive include)
+			// Handle -r (recursive include, confined within rootDir)
 			if strings.HasPrefix(line, "-r ") || strings.HasPrefix(line, "-r\t") {
 				ref := strings.TrimSpace(line[3:])
-				if ref != "" && baseDir != "" {
-					refPath := filepath.Join(baseDir, ref)
-					subData, err := readManifestFile(refPath)
-					if err == nil {
-						subPkgs := parseRequirementsLines(string(subData), filepath.Dir(refPath), depth+1)
-						pkgs = append(pkgs, subPkgs...)
+				if ref != "" && !filepath.IsAbs(ref) && baseDir != "" && cleanRoot != "" && cleanRoot != "." {
+					refPath := filepath.Clean(filepath.Join(baseDir, ref))
+					rel, relErr := filepath.Rel(cleanRoot, refPath)
+					if relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+						subData, err := readManifestFile(refPath)
+						if err == nil {
+							subPkgs := parseRequirementsLines(string(subData), filepath.Dir(refPath), cleanRoot, depth+1)
+							pkgs = append(pkgs, subPkgs...)
+						}
 					}
 				}
 			}
@@ -304,14 +309,13 @@ func parsePyprojectDependencies(path string) []string {
 	return pkgs
 }
 
-// parsePyprojectArray parses a single-line TOML array like: ["requests>=2.28", "flask"]
+// parsePyprojectArray parses a single-line TOML array like: ["requests>=2.28,<3.0", "flask"]
 func parsePyprojectArray(s string) []string {
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(stripPythonLineComment(s))
 	s = strings.TrimPrefix(s, "[")
 	s = strings.TrimSuffix(s, "]")
-	s = strings.TrimSuffix(s, ",")
 	var pkgs []string
-	for _, item := range strings.Split(s, ",") {
+	for _, item := range splitTOMLArrayItems(s) {
 		if pkg := cleanPyprojectItem(item); pkg != "" {
 			pkgs = append(pkgs, pkg)
 		}
@@ -319,11 +323,44 @@ func parsePyprojectArray(s string) []string {
 	return pkgs
 }
 
+// splitTOMLArrayItems splits a TOML array body on commas outside quoted strings.
+func splitTOMLArrayItems(s string) []string {
+	var items []string
+	var quote rune
+	start := 0
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote != 0 {
+			if r == '\\' && i+1 < len(runes) {
+				i++
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '"' || r == '\'' {
+			quote = r
+			continue
+		}
+		if r == ',' {
+			items = append(items, string(runes[start:i]))
+			start = i + 1
+		}
+	}
+	if start < len(runes) {
+		items = append(items, string(runes[start:]))
+	}
+	return items
+}
+
 // parsePyprojectArrayItem parses a single line inside a multi-line TOML array.
 func parsePyprojectArrayItem(line string) []string {
-	line = strings.TrimSpace(line)
+	line = strings.TrimSpace(stripPythonLineComment(line))
 	line = strings.TrimSuffix(line, ",")
-	if line == "" || strings.HasPrefix(line, "#") {
+	if line == "" {
 		return nil
 	}
 	if pkg := cleanPyprojectItem(line); pkg != "" {
@@ -377,24 +414,27 @@ func parsePackageJsonDeps(path string) []string {
 	}
 	seen := make(map[string]bool)
 	var result []string
-	// Production dependencies first
-	for name := range pkg.Dependencies {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[strings.ToLower(name)] {
-			continue
+	addSorted := func(deps map[string]string) {
+		if len(deps) == 0 {
+			return
 		}
-		seen[strings.ToLower(name)] = true
-		result = append(result, name)
-	}
-	// Dev dependencies (many skill scripts use dev tools like typescript, tsx, etc.)
-	for name := range pkg.DevDependencies {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[strings.ToLower(name)] {
-			continue
+		names := make([]string, 0, len(deps))
+		for name := range deps {
+			names = append(names, name)
 		}
-		seen[strings.ToLower(name)] = true
-		result = append(result, name)
+		sort.Strings(names)
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[strings.ToLower(name)] {
+				continue
+			}
+			seen[strings.ToLower(name)] = true
+			result = append(result, name)
+		}
 	}
+	// Production dependencies first, then dev dependencies in deterministic order.
+	addSorted(pkg.Dependencies)
+	addSorted(pkg.DevDependencies)
 	return result
 }
 
@@ -443,9 +483,12 @@ func NpmNodeModulesStale(skillDir string) bool {
 // --- Helpers ---
 
 func readManifestFile(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
 	}
 	if info.Size() > maxManifestFileBytes {
 		log.Printf("[requirement-manifest] skipping oversized manifest %s (%d bytes)", path, info.Size())

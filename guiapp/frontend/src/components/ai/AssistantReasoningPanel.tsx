@@ -28,7 +28,7 @@ export function reasoningPanelChrome(t: Pick<Theme, "text">): React.CSSPropertie
  * flight rather than a wall of finished ones. Clicking the title folds the
  * body back — that is the only way back to a compact transcript.
  */
-export function AssistantReasoningPanel({
+export const AssistantReasoningPanel = React.memo(function AssistantReasoningPanel({
     label,
     preview,
     theme: t,
@@ -128,7 +128,7 @@ export function AssistantReasoningPanel({
             </ReasoningFoldContext.Provider>
         </details>
     );
-}
+});
 
 function hasRenderableReasoningBody(children: React.ReactNode): boolean {
     if (children == null || children === false || children === true) return false;

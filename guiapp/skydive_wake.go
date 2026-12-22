@@ -202,9 +202,10 @@ func skydiveRequestModelRaw(ctx context.Context, a *App, prompt, observeText, im
 		messages, drop = skydiveModelMessages(prompt, observeText, image, visionW, visionH)
 	}
 	skydiveRecordImageDrop(drop)
-	callCtx, cancel := context.WithTimeout(ctx, skydiveModelTimeoutWake)
+	timeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutWake)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := doSimpleLLMRequest(callCtx, cfg, messages, &http.Client{Timeout: skydiveModelTimeoutWake}, skydiveModelTimeoutWake)
+	resp, err := doSimpleLLMRequest(callCtx, cfg, messages, &http.Client{Timeout: timeout}, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -248,9 +249,10 @@ var skydiveAskTextModelProd = func(ctx context.Context, a *App, prompt, observeT
 	}
 	messages, drop := skydiveModelMessages(prompt, observeText, image, visionW, visionH)
 	skydiveRecordImageDrop(drop)
-	callCtx, cancel := context.WithTimeout(ctx, skydiveModelTimeoutPartial)
+	timeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutPartial)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := doSimpleLLMRequest(callCtx, cfg, messages, &http.Client{Timeout: skydiveModelTimeoutPartial}, skydiveModelTimeoutPartial)
+	resp, err := doSimpleLLMRequest(callCtx, cfg, messages, &http.Client{Timeout: timeout}, timeout)
 	if err != nil {
 		return "", false, err
 	}
@@ -741,7 +743,7 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool,
 
 func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (out string, success bool, noVoiceLimit bool, reason string) {
 	skydiveRT.mu.Lock()
-	if skydivePausedLocked(skydiveNowFn()) {
+	if skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		skydiveRT.mu.Unlock()
 		return "", false, false, ""
 	}
@@ -929,9 +931,9 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 	if skydiveBackoffBlocked() {
 		return []skydiveToolCall{{Tool: "none"}}, errSkydiveBackoff
 	}
-	timeout := skydiveModelTimeoutWake
+	timeout := skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutWake)
 	if source == skydiveSourcePartial {
-		timeout = skydiveModelTimeoutPartial
+		timeout = skydiveModelTimeoutForSpeed(skydiveModelSpeedFor(a), skydiveModelTimeoutPartial)
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -1266,7 +1268,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 // pendingWake and is replayed once the worker is free and the voice is fresh.
 func skydiveRunWake(a *App) {
 	skydiveRT.mu.Lock()
-	if !skydiveRT.armed || skydivePausedLocked(skydiveNowFn()) {
+	if !skydiveRT.armed || skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		skydiveRT.mu.Unlock()
 		return
 	}

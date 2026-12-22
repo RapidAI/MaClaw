@@ -66,11 +66,21 @@ func TestMainAssetCounterIgnoresCompanionWindow(t *testing.T) {
 	handler := recordAudioAssetMiddleware(app, http.NotFoundHandler())
 	before := frontendMainAssetRequests.Load()
 
-	companion := httptest.NewRequest(http.MethodGet, "/", nil)
-	companion.Header.Set("x-wails-window-name", fileCompanionWindowName)
-	handler.ServeHTTP(httptest.NewRecorder(), companion)
-	if got := frontendMainAssetRequests.Load(); got != before {
-		t.Fatalf("companion asset counted as main progress: %d -> %d", before, got)
+	// Every auxiliary window shares the asset server and bundle; its page
+	// loads must not mask a wedged main WebView in the startup watchdog.
+	for _, name := range []string{
+		fileCompanionWindowName,
+		skydiveWorkWindowName,
+		skydiveTextInputWindowName,
+		skydiveLabelWindowName,
+		skydivePaintWindowName,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("x-wails-window-name", name)
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		if got := frontendMainAssetRequests.Load(); got != before {
+			t.Fatalf("%s asset counted as main progress: %d -> %d", name, before, got)
+		}
 	}
 
 	mainReq := httptest.NewRequest(http.MethodGet, "/", nil)

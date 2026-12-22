@@ -1,0 +1,5 @@
+tools_search results for "把已生成的北京天气日报 PDF 文件发送到当前对话":
+scope_id=semantic-scope:dafca5fb93b362f5ed341c164de9fd6c77f2f0235fa7921219883a1425143772 catalog_digest=catalog:sha256:6ff52210a60b329abd5fe5770e4dabf863f4c9792fd09d6e4cc157b9f95ad6a5 decision_id=decision:7461fc3ecf97d359d6fcc90a8cdb26f17ee40067299e055b4cd98f602b7dddaa
+send_file 在目录里。当前计划没有可绑定的受信任文档，这一步不会加载。
+- send_file — Deliver the produced file to the current channe… [已在目录：当前计划没有可绑定的受信任文档]
+再调用 tools_search，needs 里只写 generate_pdf 或 office。加载成功后，再把 send_file 放进 needs。不要调用 search_and_install_skill 或 craft_tool。

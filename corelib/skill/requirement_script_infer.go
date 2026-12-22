@@ -49,14 +49,8 @@ func inferScriptFileRequirements(skill *corelib.NLSkillEntry, skillDir string, c
 		scriptPaths = scriptPaths[:maxScriptScan]
 	}
 
-	// Build Context for inferred requirements — ensures PipFixer installs into
-	// the same Python environment as the pre-execution explicit requirements.
-	var reqContext map[string]string
-	if cc != nil && cc.PythonPath != "" {
-		reqContext = map[string]string{"python_path": cc.PythonPath}
-	}
-
 	// Scan each script file for imports.
+	const maxScriptBytes = 512 * 1024 // 512KB
 	seen := make(map[string]bool)
 	var reqs []Requirement
 	for _, path := range scriptPaths {
@@ -65,14 +59,20 @@ func inferScriptFileRequirements(skill *corelib.NLSkillEntry, skillDir string, c
 			// Virtual inline script — the command string IS the content.
 			content = []byte(strings.TrimPrefix(path, inlinePythonPrefix))
 		} else {
-			var err error
+			info, err := os.Lstat(path)
+			if err != nil {
+				log.Printf("[requirement-infer] cannot stat script %s: %v", path, err)
+				continue
+			}
+			if !info.Mode().IsRegular() || info.Size() > maxScriptBytes {
+				continue
+			}
 			content, err = os.ReadFile(path)
 			if err != nil {
 				log.Printf("[requirement-infer] cannot read script %s: %v", path, err)
 				continue
 			}
-			// Skip files that are too large (likely not a simple script).
-			if len(content) > 512*1024 { // 512KB
+			if len(content) > maxScriptBytes {
 				continue
 			}
 		}
@@ -89,6 +89,10 @@ func inferScriptFileRequirements(skill *corelib.NLSkillEntry, skillDir string, c
 				continue
 			}
 			seen[lower] = true
+			var reqContext map[string]string
+			if cc != nil && cc.PythonPath != "" {
+				reqContext = map[string]string{"python_path": cc.PythonPath}
+			}
 			reqs = append(reqs, Requirement{
 				Type:    "pip",
 				Name:    pkg,
@@ -202,37 +206,56 @@ func isLocalPythonModule(moduleName, skillDir string) bool {
 	if err == nil && info.IsDir() {
 		return true
 	}
-	// Check for skillDir/scripts/moduleName.py (common sub-directory pattern)
+	// Check for skillDir/scripts/moduleName.py or skillDir/scripts/moduleName/ (common sub-directory pattern)
 	if _, err := os.Stat(filepath.Join(skillDir, "scripts", moduleName+".py")); err == nil {
+		return true
+	}
+	if info, err := os.Stat(filepath.Join(skillDir, "scripts", moduleName)); err == nil && info.IsDir() {
 		return true
 	}
 	return false
 }
 
-// resolveScriptPath resolves a script reference to an absolute path.
+// resolveScriptPath resolves a script reference to a verified regular file inside skillDir.
 func resolveScriptPath(ref, baseDir, skillDir string) string {
 	ref = strings.TrimSpace(ref)
-	if ref == "" {
+	skillDir = strings.TrimSpace(skillDir)
+	if ref == "" || skillDir == "" {
 		return ""
 	}
-	// Expand {baseDir} placeholder.
-	ref = strings.ReplaceAll(ref, "{baseDir}", skillDir)
-	ref = strings.ReplaceAll(ref, "${baseDir}", skillDir)
+	cleanRoot := filepath.Clean(skillDir)
+	isSafeRegularFile := func(candidate string) bool {
+		cleanCand := filepath.Clean(candidate)
+		rel, err := filepath.Rel(cleanRoot, cleanCand)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return false
+		}
+		info, err := os.Lstat(cleanCand)
+		return err == nil && info.Mode().IsRegular()
+	}
 
-	// If already absolute, use as-is.
+	// Expand {baseDir} placeholder.
+	ref = strings.ReplaceAll(ref, "{baseDir}", cleanRoot)
+	ref = strings.ReplaceAll(ref, "${baseDir}", cleanRoot)
+
+	// If already absolute, require it to reside inside skillDir.
 	if filepath.IsAbs(ref) {
-		return filepath.Clean(ref)
+		clean := filepath.Clean(ref)
+		if isSafeRegularFile(clean) {
+			return clean
+		}
+		return ""
 	}
 	// Resolve relative to baseDir (which may differ from skillDir for cd-ed commands).
 	if baseDir != "" {
 		candidate := filepath.Join(baseDir, ref)
-		if _, err := os.Stat(candidate); err == nil {
+		if isSafeRegularFile(candidate) {
 			return filepath.Clean(candidate)
 		}
 	}
 	// Resolve relative to skillDir.
-	candidate := filepath.Join(skillDir, ref)
-	if _, err := os.Stat(candidate); err == nil {
+	candidate := filepath.Join(cleanRoot, ref)
+	if isSafeRegularFile(candidate) {
 		return filepath.Clean(candidate)
 	}
 	return ""
@@ -256,16 +279,15 @@ func extractPythonRequiresAggressive(script string) []string {
 	seen := map[string]bool{}
 	var result []string
 	add := func(raw string) {
+		if semi := strings.IndexByte(raw, ';'); semi >= 0 {
+			raw = raw[:semi]
+		}
 		top := pythonTopLevelImportName(raw)
-		if top == "" {
+		if !isValidPythonImportIdentifier(top) {
 			return
 		}
 		// Skip stdlib modules.
 		if pythonStdlibModules[top] {
-			return
-		}
-		// Skip relative imports (leading dot already handled by pythonTopLevelImportName).
-		if strings.HasPrefix(top, ".") {
 			return
 		}
 		// Skip names that look like local modules (single underscore prefix is
@@ -291,6 +313,9 @@ func extractPythonRequiresAggressive(script string) []string {
 		result = append(result, pkg)
 	}
 	for _, line := range strings.Split(script, "\n") {
+		if nodeImportRe.MatchString(line) {
+			continue
+		}
 		if m := pythonImportLineRe.FindStringSubmatch(line); len(m) > 1 {
 			for _, raw := range splitCSV(stripPythonLineComment(m[1])) {
 				add(raw)
@@ -302,4 +327,23 @@ func extractPythonRequiresAggressive(script string) []string {
 		}
 	}
 	return result
+}
+
+func isValidPythonImportIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLetter {
+				return false
+			}
+		} else if !isLetter && !isDigit && c != '_' {
+			return false
+		}
+	}
+	return true
 }

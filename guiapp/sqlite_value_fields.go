@@ -62,6 +62,44 @@ func appendSQLiteValueFields(fields *[]sqliteValueField, path string, value inte
 		}
 		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: typed})
 		return nil
+	case float32:
+		f := float64(typed)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("SQLite value at %q is not a finite number", path)
+		}
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: f})
+		return nil
+	case int:
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: float64(typed)})
+		return nil
+	case int64:
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: float64(typed)})
+		return nil
+	case int32:
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: float64(typed)})
+		return nil
+	case uint:
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: float64(typed)})
+		return nil
+	case uint64:
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: float64(typed)})
+		return nil
+	case json.Number:
+		f, err := typed.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("SQLite value at %q is not a finite number", path)
+		}
+		*fields = append(*fields, sqliteValueField{Path: path, Kind: "n", Number: f})
+		return nil
+	case []string:
+		if len(typed) == 0 {
+			*fields = append(*fields, sqliteValueField{Path: path, Kind: "a"})
+			return nil
+		}
+		for index, child := range typed {
+			*fields = append(*fields, sqliteValueField{Path: sqliteArrayFieldPath(path, index), Kind: "s", Text: child})
+		}
+		return nil
 	case bool:
 		*fields = append(*fields, sqliteValueField{Path: path, Kind: "b", Bool: typed})
 		return nil
@@ -96,10 +134,14 @@ type sqliteValuePathSegment struct {
 }
 
 func parseSQLiteValueFieldPath(path string) ([]sqliteValuePathSegment, error) {
+	return parseSQLiteValueFieldPathInto(path, make([]sqliteValuePathSegment, 0, 4))
+}
+
+func parseSQLiteValueFieldPathInto(path string, dst []sqliteValuePathSegment) ([]sqliteValuePathSegment, error) {
 	if path == "" || path[0] != '/' {
 		return nil, fmt.Errorf("invalid SQLite value field path %q", path)
 	}
-	segments := make([]sqliteValuePathSegment, 0, 4)
+	segments := dst[:0]
 	i := 0
 	for i < len(path) {
 		if path[i] != '/' {
@@ -166,11 +208,13 @@ func sqliteValueFromField(field sqliteValueField) interface{} {
 
 func unflattenSQLiteValueFields(fields []sqliteValueField) (map[string]interface{}, error) {
 	root := map[string]interface{}{}
+	segBuf := make([]sqliteValuePathSegment, 0, 8)
 	for _, field := range fields {
-		segments, err := parseSQLiteValueFieldPath(field.Path)
+		segments, err := parseSQLiteValueFieldPathInto(field.Path, segBuf)
 		if err != nil {
 			return nil, err
 		}
+		segBuf = segments
 		if len(segments) > 0 && segments[0].isArray {
 			return nil, fmt.Errorf("invalid root array segment in SQLite value field path %q", field.Path)
 		}
@@ -195,7 +239,21 @@ func setSQLiteValueField(current interface{}, segments []sqliteValuePathSegment,
 	if segment.isArray {
 		array, _ := current.([]interface{})
 		if segment.index >= len(array) {
-			array = append(array, make([]interface{}, segment.index+1-len(array))...)
+			needed := segment.index + 1
+			if needed <= cap(array) {
+				array = array[:needed]
+			} else {
+				newCap := cap(array) * 2
+				if newCap < needed {
+					newCap = needed
+				}
+				if newCap < 8 {
+					newCap = 8
+				}
+				grown := make([]interface{}, needed, newCap)
+				copy(grown, array)
+				array = grown
+			}
 		}
 		child, err := setSQLiteValueField(array[segment.index], segments[1:], value)
 		if err != nil {

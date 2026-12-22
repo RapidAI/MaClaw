@@ -212,6 +212,7 @@ func goalContinuationPhaseSection(text string) string {
 		return `## 宿主目标阶段
 本轮是宿主核验未通过后的修复轮。宿主已经自己跑过验证命令，用户消息里 <verifier_gaps> 列出的验收标准没有通过实测。
 按 <verifier_gaps> 逐条做真实修复（改文件、跑命令），修完调用 goal(action="complete", summary)。
+某条未通过若是结构性限制（验证命令在当前项目布局下无法成立，不是代码问题），不要重复提交同一命令：用 goal(action="plan") 整份重投计划（其余标准与步骤原样保留），把该条标准与对应验证命令修订成可执行的等价形式（验收意图不变），再按新计划收尾；不要为一条字面无法满足的标准把目标标成 fail。
 所有步骤都已完成，不要调用 goal(action="step")，也不要改写验收标准原文：总结里要逐条提到它们。
 
 `
@@ -221,7 +222,9 @@ func goalContinuationPhaseSection(text string) string {
 todo_write 只是清单，不能代替本轮记录。index 用用户消息里的步骤号，不要用清单编号。
 这一步还没做完时调用 goal(action="step", index, status="progress", result)，下一轮仍是这一步。
 交付物完成时调用 status="done"，然后停止。不要把未完成的步骤标成 done。
-步骤都完成时调用 goal(action="complete", summary)；无法收尾时调用 goal(action="fail", reason)。
+步骤都完成时调用 goal(action="complete", summary)。
+某条验收标准按字面无法满足（结构性限制，不是工作缺失）而工作已完成并有等价验证时，先用 goal(action="plan") 整份重投计划（其余标准与步骤原样保留），把该条标准与对应验证命令修订成可执行的等价形式（验收意图不变），再按新计划核对并 complete。
+确定无法收尾时调用 goal(action="fail", reason)。
 
 `
 	default:
@@ -2005,6 +2008,16 @@ func buildGoalExecutePrompt(g *goal.Goal) string {
 	}
 	b.WriteString("\n所有步骤已完成。请核对验收标准后调用 goal(action=\"complete\", summary=\"...\")。")
 	b.WriteString("总结必须逐条包含上面的验收标准原文。没有总结不能结束。")
+	// The complete/fail fork needs the third exit spelled out. A criterion
+	// that is structurally unsatisfiable in this project (the literal command
+	// cannot pass whatever the work does) is not "unable to close the goal" --
+	// it is a wrong standard, and the mechanism's own way out is a plan
+	// revision that restates it in an executable, host-measurable equivalent.
+	// Without this line the model's only honest move is to fail by hand a
+	// goal whose deliverable is done and equivalently verified.
+	b.WriteString("若某条验收标准按字面在当前项目里无法成立（结构性限制，不是工作缺失），而交付物已完成并有等价验证：")
+	b.WriteString("先用 goal(action=\"plan\") 整份重投计划（其余标准与步骤原样保留），把该条标准与对应验证命令修订成可执行的等价形式（验收意图不变），再按新计划核对并调用 goal(action=\"complete\")；")
+	b.WriteString("不要为一条字面上无法满足的标准把已完成的工作直接标成 fail。")
 	b.WriteString("\n如果确定无法收尾，调用 goal(action=\"fail\", reason=\"...\")。")
 	return b.String()
 }

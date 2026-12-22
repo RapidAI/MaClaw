@@ -201,11 +201,6 @@ func (c *SkillCommitter) Commit(ctx context.Context, skillName string, after *co
 	if effectiveAfter == nil {
 		effectiveAfter = CloneNLSkillEntry(after)
 	}
-	if c.AllowCreate && strings.TrimSpace(effectiveAfter.SkillDir) == "" {
-		// A create without an on-disk definition is a valid config-only Skill;
-		// do not synthesize a YAML path or invoke the default writer.
-		effectiveAfter = CloneNLSkillEntry(&updatedSkills[len(updatedSkills)-1])
-	}
 	// An unchanged candidate is a first-class terminal outcome. Do this check
 	// before taking a YAML backup or writing the durable compensation record so
 	// repeated installs/maintenance plans cannot manufacture versions, queue

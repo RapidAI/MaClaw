@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
@@ -10,19 +12,49 @@ import (
 	"github.com/RapidAI/CodeClaw/tui/commands"
 )
 
+// tuiAppConfigMu is a leaf mutex protecting in-memory reads/writes to
+// app.appConfig across TUI evolution worker goroutines and the main loop.
+// Kept separate from tuiSkillMutationMu (which EvolutionPipeline holds as
+// MutationMutex across SkillLoader/SkillSaver) to avoid re-entrant deadlock.
+var tuiAppConfigMu sync.Mutex
+
+func (app *TUIApp) snapshotAppConfig() corelib.AppConfig {
+	tuiAppConfigMu.Lock()
+	defer tuiAppConfigMu.Unlock()
+	if app == nil {
+		return corelib.AppConfig{}
+	}
+	return app.appConfig
+}
+
+func (app *TUIApp) updateAppConfigSnapshot(cfg corelib.AppConfig) {
+	if app == nil {
+		return
+	}
+	tuiAppConfigMu.Lock()
+	app.appConfig = cfg
+	tuiAppConfigMu.Unlock()
+}
+
 // ensureEvolutionPipeline lazily starts a shared EvolutionPipeline for TUI
-// skill self-repair (and future optimize/promote). Safe for concurrent callers.
+// skill self-repair and optimization. Safe for concurrent callers.
 func (app *TUIApp) ensureEvolutionPipeline() {
 	if app == nil {
 		return
 	}
 	app.evolutionOnce.Do(func() {
 		pipeline := skill.NewEvolutionPipeline()
+		cfgSnap := app.snapshotAppConfig()
 		pipeline.EnableOptimizer = true
-		pipeline.EnablePromoter = true
+		// NudgePromoter currently writes generated YAML directly to SkillsDir
+		// before registrar persistence, bypassing the staged SkillCommitter
+		// transaction (compensation, checked index, final audit, cleanup).
+		// Keep it disabled here to match GUI safety guarantees.
+		pipeline.EnablePromoter = false
 		pipeline.EnableRepair = true
-		pipeline.RepairCooldown = skill.RepairCooldownFromHours(app.appConfig.SkillEvolutionRepairCooldownHours)
+		pipeline.RepairCooldown = skill.RepairCooldownFromHours(cfgSnap.SkillEvolutionRepairCooldownHours)
 		pipeline.Versioner = &skill.Versioner{}
+		pipeline.MutationMutex = &tuiSkillMutationMu
 
 		if trackerPath := coretool.DefaultUsageTrackerPath(); trackerPath != "" {
 			if tracker, err := coretool.NewUsageTracker(trackerPath); err == nil {
@@ -35,55 +67,51 @@ func (app *TUIApp) ensureEvolutionPipeline() {
 		store := commands.NewFileConfigStore(commands.ResolveDataDir())
 		pipeline.SkillLoader = func() []corelib.NLSkillEntry {
 			if fresh, err := store.LoadConfig(); err == nil {
-				app.appConfig = fresh
+				app.updateAppConfigSnapshot(fresh)
 				return append([]corelib.NLSkillEntry(nil), fresh.NLSkills...)
 			}
-			return append([]corelib.NLSkillEntry(nil), app.appConfig.NLSkills...)
+			snap := app.snapshotAppConfig()
+			return append([]corelib.NLSkillEntry(nil), snap.NLSkills...)
 		}
 		pipeline.SkillSaver = func(skills []corelib.NLSkillEntry) error {
 			fresh, err := store.LoadConfig()
 			if err != nil {
-				fresh = app.appConfig
+				fresh = app.snapshotAppConfig()
 			}
 			fresh.NLSkills = skills
-			app.appConfig = fresh
-			return store.SaveConfig(fresh)
+			if err := store.SaveConfig(fresh); err != nil {
+				return err
+			}
+			app.updateAppConfigSnapshot(fresh)
+			return nil
 		}
 		llmAdapter := &tuiEvolutionLLMAdapter{loadCfg: func() corelib.AppConfig {
 			if fresh, err := store.LoadConfig(); err == nil {
 				return fresh
 			}
-			return app.appConfig
+			return app.snapshotAppConfig()
 		}}
 		pipeline.LLM = llmAdapter
 		pipeline.Gate = skill.NewRepairGate(skill.RepairGateConfig{}, skill.NewDefaultSandboxExecutor())
 		pipeline.Optimizer = skill.NewSkillOptimizer(pipeline.LLM, pipeline.Gate, pipeline.Versioner)
-		if skillsDir, err := skill.PrimarySkillsDir(); err == nil {
-			pipeline.Promoter = skill.NewNudgePromoter(
-				pipeline.LLM,
-				skill.NewAutoPromotionStagingValidator(),
-				&tuiSkillRegistrar{app: app, store: store},
-				skillsDir,
-			)
+		pipeline.FinalAuditor = func(event string, data map[string]string) error {
+			return skill.RecordEvolutionEventStrict(event, data, "tui")
 		}
 		pipeline.EventEmitter = func(event string, data map[string]string) {
-			skill.RecordEvolutionEvent(event, data, "tui")
+			if err := skill.RecordEvolutionEventStrict(event, data, "tui"); err != nil {
+				log.Printf("[tui-evolution] audit write failed event=%s: %v", event, err)
+				switch event {
+				case skill.EventSkillRepaired, skill.EventSkillOptimized, skill.EventSkillAutoDiscovered:
+					return
+				}
+			}
 			log.Printf("[tui-evolution] event=%s data=%v", event, data)
 		}
 
-		pipeline.RepairHook = func(entry *corelib.NLSkillEntry, runArgs map[string]string) {
-			if entry == nil {
-				return
-			}
-			cfg := app.appConfig
-			if fresh, err := store.LoadConfig(); err == nil {
-				cfg = fresh
-			}
-			commands.PerformTUISkillRepair(entry, cfg, store)
-			if refreshed, err := store.LoadConfig(); err == nil {
-				app.appConfig = refreshed
-			}
-		}
+		// Leave RepairHook / RepairHookWithContext unset so EvolutionPipeline's
+		// built-in tryRepair runs the full safety chain: AttemptRepairWithGoContext,
+		// RepairGate sandbox replay, SkillCommitter under MutationMutex,
+		// FinalAuditor, and RecordRepairAttemptFailure.
 
 		pipeline.Start()
 		app.evolutionPipeline = pipeline
@@ -100,13 +128,21 @@ func (app *TUIApp) notifySkillEvolution(entry *corelib.NLSkillEntry, success boo
 	if commands.SkillEvolutionDisabled() {
 		return
 	}
-	if !app.appConfig.IsSkillEvolutionEnabled() {
+	cfg := app.snapshotAppConfig()
+	if store := commands.NewFileConfigStore(commands.ResolveDataDir()); store != nil {
+		if fresh, err := store.LoadConfig(); err == nil {
+			cfg = fresh
+			app.updateAppConfigSnapshot(fresh)
+		}
+	}
+	if !cfg.IsSkillEvolutionEnabled() {
 		return
 	}
 	app.ensureEvolutionPipeline()
 	if app.evolutionPipeline == nil {
 		return
 	}
+	app.evolutionPipeline.SetRepairCooldown(skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours))
 	app.evolutionPipeline.NotifySkillExecution(entry.Name, entry, &skill.SkillExecutionResultCompat{
 		Success:       success,
 		OutputQuality: "basic",
@@ -125,17 +161,27 @@ func (app *TUIApp) notifySkillEvolution(entry *corelib.NLSkillEntry, success boo
 	}, runArgs)
 }
 
-// tuiEvolutionLLMAdapter implements skill.LLMRepairer for the evolution pipeline.
+// tuiEvolutionLLMAdapter implements skill.ContextualLLMRepairer for the evolution pipeline.
 type tuiEvolutionLLMAdapter struct {
 	loadCfg func() corelib.AppConfig
 }
 
+var _ skill.ContextualLLMRepairer = (*tuiEvolutionLLMAdapter)(nil)
+
 func (a *tuiEvolutionLLMAdapter) ChatCall(messages []map[string]string) (string, error) {
+	return a.ChatCallContext(context.Background(), messages)
+}
+
+func (a *tuiEvolutionLLMAdapter) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
 	cfg := corelib.AppConfig{}
 	if a != nil && a.loadCfg != nil {
 		cfg = a.loadCfg()
 	}
-	return commands.NewTUISkillRepairerFromAppConfig(cfg).ChatCall(messages)
+	repairer := commands.NewTUISkillRepairerFromAppConfig(cfg)
+	if contextual, ok := repairer.(skill.ContextualLLMRepairer); ok {
+		return contextual.ChatCallContext(ctx, messages)
+	}
+	return repairer.ChatCall(messages)
 }
 
 func (a *tuiEvolutionLLMAdapter) IsConfigured() bool {
@@ -156,6 +202,8 @@ func (r *tuiSkillRegistrar) RegisterSkill(entry *corelib.NLSkillEntry) error {
 	if r == nil || entry == nil || r.store == nil {
 		return fmt.Errorf("skill registrar not available")
 	}
+	tuiSkillMutationMu.Lock()
+	defer tuiSkillMutationMu.Unlock()
 	cfg, err := r.store.LoadConfig()
 	if err != nil {
 		return err
@@ -170,7 +218,7 @@ func (r *tuiSkillRegistrar) RegisterSkill(entry *corelib.NLSkillEntry) error {
 		return err
 	}
 	if r.app != nil {
-		r.app.appConfig = cfg
+		r.app.updateAppConfigSnapshot(cfg)
 	}
 	return nil
 }

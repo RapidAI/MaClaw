@@ -362,21 +362,25 @@ func FormatSourcePolicyDenied(source string, allowedSources []string) string {
 }
 
 // IntersectSources computes the intersection of two allowed-sources lists.
-// nil/empty means "all allowed". The intersection of nil with X is X.
-// The intersection of two non-nil lists is the set intersection.
+// nil means "all allowed", while a non-nil empty slice ([]string{}) means
+// "all blocked". The intersection of nil with X is X; intersecting with an
+// empty block-all list or two disjoint allowlists yields a non-nil empty slice.
 func IntersectSources(a, b []string) []string {
-	if len(a) == 0 {
+	if a == nil {
 		return canonicalSourceList(b)
 	}
-	if len(b) == 0 {
+	if b == nil {
 		return canonicalSourceList(a)
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return []string{}
 	}
 	set := make(map[string]bool, len(b))
 	for _, s := range b {
 		set[normalizeHubSearchSource(s)] = true
 	}
 	seen := make(map[string]bool, len(a))
-	var result []string
+	result := []string{}
 	for _, s := range a {
 		canon := normalizeHubSearchSource(s)
 		if canon != "" && set[canon] && !seen[canon] {
@@ -396,8 +400,11 @@ func validSourceName(s string) bool {
 }
 
 func canonicalSourceList(sources []string) []string {
+	if sources == nil {
+		return nil
+	}
 	if len(sources) == 0 {
-		return sources
+		return []string{}
 	}
 	result := make([]string, 0, len(sources))
 	seen := make(map[string]bool, len(sources))

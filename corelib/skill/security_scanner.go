@@ -134,6 +134,9 @@ func (s *SecurityScanner) ScanStaged(
 	if s.llm != nil && s.llm.Available() {
 		sendStatus("Running AI skill security scan...")
 		agentResult := agentScan(ctx, s.llm, entry, stagingDir, manifest)
+		if err := ctx.Err(); err != nil {
+			return invalidScanReport(fmt.Sprintf("skill security scan cancelled: %v", err))
+		}
 		if agentResult != nil {
 			report.AgentScore = agentResult.AgentScore
 			report.Findings = append(report.Findings, agentResult.Findings...)
@@ -291,7 +294,7 @@ func ParseAgentScanResponse(response string) (*ScanReport, error) {
 	}
 
 	var raw struct {
-		Score          int           `json:"score"`
+		Score          *int          `json:"score"`
 		Summary        string        `json:"summary"`
 		Findings       []ScanFinding `json:"findings"`
 		Recommendation string        `json:"recommendation"`
@@ -301,17 +304,21 @@ func ParseAgentScanResponse(response string) (*ScanReport, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse JSON: %w (response: %.200s)", err, text)
 	}
-
-	if raw.Score < 0 {
-		raw.Score = 0
+	if raw.Score == nil {
+		return nil, fmt.Errorf("missing score field in agent scan JSON (response: %.200s)", text)
 	}
-	if raw.Score > 10 {
-		raw.Score = 10
+
+	score := *raw.Score
+	if score < 0 {
+		score = 0
+	}
+	if score > 10 {
+		score = 10
 	}
 
 	return &ScanReport{
-		AgentScore:     raw.Score,
-		FinalLevel:     AgentScoreToLevel(raw.Score),
+		AgentScore:     score,
+		FinalLevel:     AgentScoreToLevel(score),
 		Summary:        raw.Summary,
 		Findings:       raw.Findings,
 		Recommendation: raw.Recommendation,
@@ -377,20 +384,26 @@ func FormatScanReportForUser(report *ScanReport, skillName string) string {
 	}
 
 	if len(report.Findings) > 0 {
-		sb.WriteString("\nFindings:\n")
+		var visible []ScanFinding
 		for _, f := range report.Findings {
 			if report.IsSafe() && (f.Severity == "info" || f.Severity == "low") {
 				continue
 			}
-			severity := f.Severity
-			if severity == "" {
-				severity = "unknown"
+			visible = append(visible, f)
+		}
+		if len(visible) > 0 {
+			sb.WriteString("\nFindings:\n")
+			for _, f := range visible {
+				severity := f.Severity
+				if severity == "" {
+					severity = "unknown"
+				}
+				loc := ""
+				if f.Location != "" {
+					loc = fmt.Sprintf(" [%s]", f.Location)
+				}
+				sb.WriteString(fmt.Sprintf("  - %s: %s%s\n", severity, f.Description, loc))
 			}
-			loc := ""
-			if f.Location != "" {
-				loc = fmt.Sprintf(" [%s]", f.Location)
-			}
-			sb.WriteString(fmt.Sprintf("  - %s: %s%s\n", severity, f.Description, loc))
 		}
 	}
 

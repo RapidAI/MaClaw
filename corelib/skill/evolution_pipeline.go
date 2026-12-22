@@ -93,8 +93,15 @@ type EvolutionPipeline struct {
 	// RepairHookWithContext is the cancellation-aware variant. When set it is
 	// preferred over RepairHook; the legacy field remains for compatibility.
 	RepairHookWithContext func(context.Context, *corelib.NLSkillEntry, map[string]string)
+	// OptimizeSecurityCheck is an optional platform security gate invoked on
+	// optimized candidate entries before persisting them. Returning a non-nil
+	// error rejects the optimization (fail-closed).
+	OptimizeSecurityCheck func(ctx context.Context, entry *corelib.NLSkillEntry) error
 
 	// Internal
+	// policyMu guards live updates to EnableRepair/EnableOptimizer/EnablePromoter,
+	// RepairCooldown, MaxConcurrentWorkers, WorkerTimeout, and ConfigRevision.
+	policyMu sync.RWMutex
 	// pendingBySkill coalesces notifications by skill name: rapid re-runs of the
 	// same skill keep only the latest request instead of dropping when busy.
 	pendingBySkill         map[string]evolutionRequest
@@ -348,6 +355,13 @@ func (p *EvolutionPipeline) NotifySkillExecution(skillName string, entry *coreli
 	if p == nil || entry == nil {
 		return
 	}
+	if p.stopCh != nil {
+		select {
+		case <-p.stopCh:
+			return
+		default:
+		}
+	}
 	skillName = strings.TrimSpace(skillName)
 	if skillName == "" {
 		skillName = strings.TrimSpace(entry.Name)
@@ -383,6 +397,14 @@ func (p *EvolutionPipeline) NotifySkillExecution(skillName string, entry *coreli
 	}
 
 	p.pendingMu.Lock()
+	if p.stopCh != nil {
+		select {
+		case <-p.stopCh:
+			p.pendingMu.Unlock()
+			return
+		default:
+		}
+	}
 	if _, exists := p.pendingBySkill[skillName]; exists {
 		if previous, ok := p.pendingBySkill[skillName]; ok {
 			delete(p.requestStatuses, previous.RequestID)
@@ -436,6 +458,94 @@ func (p *EvolutionPipeline) emitRequestEvent(event string, req evolutionRequest,
 	p.EventEmitter(event, data)
 }
 
+// EvolutionPolicyUpdate describes live-updatable worker policy fields.
+// Nil fields are left unchanged so callers can patch individual settings
+// safely while background workers are running.
+type EvolutionPolicyUpdate struct {
+	EnableRepair         *bool
+	EnableOptimizer      *bool
+	EnablePromoter       *bool
+	RepairCooldown       *time.Duration
+	MaxConcurrentWorkers *int
+	WorkerTimeout        *time.Duration
+	ConfigRevision       *string
+}
+
+type evolutionPolicySnapshot struct {
+	enableRepair         bool
+	enableOptimizer      bool
+	enablePromoter       bool
+	repairCooldown       time.Duration
+	maxConcurrentWorkers int
+	workerTimeout        time.Duration
+	configRevision       string
+}
+
+// UpdatePolicy applies runtime configuration changes under policyMu so
+// concurrent workers and Status() readers never observe data races.
+func (p *EvolutionPipeline) UpdatePolicy(update EvolutionPolicyUpdate) {
+	if p == nil {
+		return
+	}
+	p.policyMu.Lock()
+	if update.EnableRepair != nil {
+		p.EnableRepair = *update.EnableRepair
+	}
+	if update.EnableOptimizer != nil {
+		p.EnableOptimizer = *update.EnableOptimizer
+	}
+	if update.EnablePromoter != nil {
+		p.EnablePromoter = *update.EnablePromoter
+	}
+	if update.RepairCooldown != nil {
+		p.RepairCooldown = *update.RepairCooldown
+	}
+	if update.MaxConcurrentWorkers != nil {
+		p.MaxConcurrentWorkers = *update.MaxConcurrentWorkers
+	}
+	if update.WorkerTimeout != nil {
+		p.WorkerTimeout = *update.WorkerTimeout
+	}
+	if update.ConfigRevision != nil {
+		p.ConfigRevision = *update.ConfigRevision
+	}
+	p.policyMu.Unlock()
+}
+
+// SetRepairCooldown updates RepairCooldown safely for concurrent workers.
+func (p *EvolutionPipeline) SetRepairCooldown(d time.Duration) {
+	p.UpdatePolicy(EvolutionPolicyUpdate{RepairCooldown: &d})
+}
+
+// IsRepairEnabled reports EnableRepair safely under policyMu.
+func (p *EvolutionPipeline) IsRepairEnabled() bool {
+	if p == nil {
+		return false
+	}
+	p.policyMu.RLock()
+	enabled := p.EnableRepair
+	p.policyMu.RUnlock()
+	return enabled
+}
+
+func (p *EvolutionPipeline) policySnapshot() evolutionPolicySnapshot {
+	if p == nil {
+		return evolutionPolicySnapshot{}
+	}
+	p.policyMu.RLock()
+	snap := evolutionPolicySnapshot{
+		enableRepair:         p.EnableRepair,
+		enableOptimizer:      p.EnableOptimizer,
+		enablePromoter:       p.EnablePromoter,
+		repairCooldown:       p.RepairCooldown,
+		maxConcurrentWorkers: p.MaxConcurrentWorkers,
+		workerTimeout:        p.WorkerTimeout,
+		configRevision:       p.ConfigRevision,
+	}
+	p.policyMu.RUnlock()
+	return snap
+}
+
 // configRevision returns a deterministic, non-sensitive snapshot of the
 // worker policy. It changes when an operator changes timeout, concurrency or
 // evolution switches, allowing audit consumers to reconstruct which policy
@@ -444,12 +554,13 @@ func (p *EvolutionPipeline) configRevision() string {
 	if p == nil {
 		return ""
 	}
-	if configured := strings.TrimSpace(p.ConfigRevision); configured != "" {
+	snap := p.policySnapshot()
+	if configured := strings.TrimSpace(snap.configRevision); configured != "" {
 		return configured
 	}
 	material := fmt.Sprintf("repair=%t|optimizer=%t|promoter=%t|workers=%d|timeout=%s|cooldown=%s",
-		p.EnableRepair, p.EnableOptimizer, p.EnablePromoter, p.MaxConcurrentWorkers,
-		p.WorkerTimeout, p.RepairCooldown)
+		snap.enableRepair, snap.enableOptimizer, snap.enablePromoter, snap.maxConcurrentWorkers,
+		snap.workerTimeout, snap.repairCooldown)
 	sum := sha256.Sum256([]byte(material))
 	return "sha256:" + hex.EncodeToString(sum[:8])
 }
@@ -479,38 +590,56 @@ func (p *EvolutionPipeline) loop() {
 			batch := p.takeDispatchablePending()
 			if len(batch) == 0 {
 				// A pending request may be waiting behind an active request for
-				// the same skill. The active worker will wake us on completion.
+				// the same skill or waiting for a worker slot. The active worker
+				// will wake us on completion.
 				continue
 			}
-			var wg sync.WaitGroup
-			for _, req := range batch {
+			for i, req := range batch {
 				// Re-check stop between skills so shutdown stays responsive.
 				select {
 				case <-p.stopCh:
+					// Release any reserved-but-unstarted requests in this batch so
+					// activeSkills/requestStatuses never leak orphan entries.
+					for _, rem := range batch[i:] {
+						p.cancelUnstartedActive(rem)
+					}
 					return
 				default:
 				}
 				req := req
-				wg.Add(1)
 				go func() {
-					defer wg.Done()
 					defer p.finishActiveSkill(req.SkillName)
 					p.processRequest(req)
 				}()
 			}
-			wg.Wait()
 		}
 	}
 }
 
-// takeDispatchablePending reserves up to the configured worker count. A skill
-// already being processed is left in the pending map, which guarantees same-
-// skill serialization while allowing unrelated skills to run concurrently.
+func (p *EvolutionPipeline) cancelUnstartedActive(req evolutionRequest) {
+	if p == nil {
+		return
+	}
+	p.pendingMu.Lock()
+	delete(p.activeSkills, req.SkillName)
+	delete(p.requestStatuses, req.RequestID)
+	p.pendingMu.Unlock()
+	p.emitRequestEvent(EventSkillEvolutionCancelled, req, map[string]string{
+		"reason": "shutdown", "termination": "shutdown", "failure_reason": "context_canceled",
+		"decision": "cancelled",
+	})
+}
+
+// takeDispatchablePending reserves up to the remaining free worker slots.
+// A skill already being processed is left in the pending map, which guarantees
+// same-skill serialization while allowing unrelated skills to run concurrently
+// without blocking behind a slow worker.
 func (p *EvolutionPipeline) takeDispatchablePending() []evolutionRequest {
 	if p == nil {
 		return nil
 	}
-	workers := p.MaxConcurrentWorkers
+	snap := p.policySnapshot()
+	workers := snap.maxConcurrentWorkers
 	if workers <= 0 {
 		workers = 1
 	}
@@ -519,12 +648,13 @@ func (p *EvolutionPipeline) takeDispatchablePending() []evolutionRequest {
 	if p.activeSkills == nil {
 		p.activeSkills = make(map[string]bool)
 	}
-	if len(p.pendingBySkill) == 0 {
+	freeSlots := workers - len(p.activeSkills)
+	if freeSlots <= 0 || len(p.pendingBySkill) == 0 {
 		return nil
 	}
-	out := make([]evolutionRequest, 0, workers)
+	out := make([]evolutionRequest, 0, freeSlots)
 	for name, req := range p.pendingBySkill {
-		if len(out) >= workers || p.activeSkills[name] {
+		if len(out) >= freeSlots || p.activeSkills[name] {
 			continue
 		}
 		delete(p.pendingBySkill, name)
@@ -554,10 +684,13 @@ func (p *EvolutionPipeline) finishActiveSkill(name string) {
 			delete(p.requestStatuses, requestID)
 		}
 	}
+	hasPending := len(p.pendingBySkill) > 0
 	p.pendingMu.Unlock()
-	select {
-	case p.pendingWake <- struct{}{}:
-	default:
+	if hasPending {
+		select {
+		case p.pendingWake <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -669,21 +802,22 @@ func (p *EvolutionPipeline) Status() EvolutionStatus {
 	if p == nil {
 		return EvolutionStatus{}
 	}
+	snap := p.policySnapshot()
 	status := EvolutionStatus{
 		PendingSkills:          p.PendingSkillCount(),
 		CoalescedNotifications: p.CoalescedNotifications.Load(),
 		DroppedNotifications:   p.DroppedNotifications.Load(),
 		ProcessedRequests:      int(p.requestCount.Load()),
-		EnableRepair:           p.EnableRepair,
-		EnableOptimizer:        p.EnableOptimizer,
-		EnablePromoter:         p.EnablePromoter,
-		RepairCooldown:         p.RepairCooldown,
+		EnableRepair:           snap.enableRepair,
+		EnableOptimizer:        snap.enableOptimizer,
+		EnablePromoter:         snap.enablePromoter,
+		RepairCooldown:         snap.repairCooldown,
 		HasRepairHook:          p.RepairHook != nil || p.RepairHookWithContext != nil,
 		HasOptimizer:           p.Optimizer != nil,
 		HasPromoter:            p.Promoter != nil,
 		MaxConcurrentWorkers: func() int {
-			if p.MaxConcurrentWorkers > 0 {
-				return p.MaxConcurrentWorkers
+			if snap.maxConcurrentWorkers > 0 {
+				return snap.maxConcurrentWorkers
 			}
 			return 1
 		}(),
@@ -803,11 +937,12 @@ func (p *EvolutionPipeline) processRequest(req evolutionRequest) {
 		}
 	}()
 
+	snap := p.policySnapshot()
 	parentCtx := p.shutdownCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	workerTimeout := p.WorkerTimeout
+	workerTimeout := snap.workerTimeout
 	if workerTimeout <= 0 {
 		workerTimeout = DefaultEvolutionWorkerTimeout
 	}
@@ -858,7 +993,7 @@ func (p *EvolutionPipeline) processRequest(req evolutionRequest) {
 
 	// 1. Self-repair for failed skills (unified schedule + throttle).
 	// Platform security/persist is handled by RepairHook when configured.
-	if failed && p.EnableRepair && req.Entry != nil {
+	if failed && snap.enableRepair && req.Entry != nil {
 		p.tryRepair(ctx, req)
 	}
 	if ctx.Err() != nil {
@@ -867,7 +1002,7 @@ func (p *EvolutionPipeline) processRequest(req evolutionRequest) {
 
 	// 2. Check if skill should be optimized (working but suboptimal).
 	// tryOptimize consults ShouldOptimize + 24h throttle; safe on failures too.
-	if p.EnableOptimizer && p.Optimizer != nil && req.Entry != nil {
+	if snap.enableOptimizer && p.Optimizer != nil && req.Entry != nil {
 		p.tryOptimize(ctx, req)
 	}
 	if ctx.Err() != nil {
@@ -879,7 +1014,7 @@ func (p *EvolutionPipeline) processRequest(req evolutionRequest) {
 	if interval <= 0 {
 		interval = 10
 	}
-	if p.EnablePromoter && p.Promoter != nil && p.UsageTracker != nil && p.requestCount.Load()%int64(interval) == 0 {
+	if snap.enablePromoter && p.Promoter != nil && p.UsageTracker != nil && p.requestCount.Load()%int64(interval) == 0 {
 		p.tryPromoteNudges(ctx)
 	}
 }
@@ -928,7 +1063,7 @@ func (p *EvolutionPipeline) tryRepair(ctx context.Context, req evolutionRequest)
 	// RepairHook 分支在调 hook 前写时间戳：hook 内部可能因 canStartRepairSkill
 	// 复检而 bail（未发 LLM 调用），但即便如此也要节流，否则该技能的每次失败
 	// 都会重复触发 hook。
-	cooldown := p.RepairCooldown
+	cooldown := p.policySnapshot().repairCooldown
 	if cooldown <= 0 {
 		cooldown = DefaultRepairCooldown
 	}
@@ -981,13 +1116,13 @@ func (p *EvolutionPipeline) tryRepair(ctx context.Context, req evolutionRequest)
 		return
 	}
 	if result != nil && result.Repaired && len(result.NewSteps) > 0 && p.Gate != nil {
-		nlSteps := make([]corelib.NLSkillStep, len(result.NewSteps))
-		for i, s := range result.NewSteps {
-			nlSteps[i] = corelib.NLSkillStep{Action: s.Action, Params: s.Params, OnError: s.OnError}
-		}
+		nlSteps := convertRepairResultSteps(result.NewSteps)
 		var historicalArgs []map[string]string
 		if p.UsageTracker != nil {
 			historicalArgs = p.UsageTracker.RecentRunArgs("skill:"+req.SkillName, 3)
+		}
+		if len(historicalArgs) == 0 && len(req.RunArgs) > 0 {
+			historicalArgs = []map[string]string{req.RunArgs}
 		}
 		{
 			gateResult, gateErr := p.Gate.Verify(ctx, entry, nlSteps, historicalArgs)
@@ -1041,9 +1176,12 @@ func (p *EvolutionPipeline) tryRepair(ctx context.Context, req evolutionRequest)
 		if commit.State != "committed" || commit.CleanupStatus != "clear" {
 			if commit.State == "committed" {
 				// The business result is durable even when post-commit cleanup is
-				// pending; keep the live entry blocked while surfacing the failure.
+				// pending; keep the live entry blocked and do not misreport a rollback.
 				*entry = *candidate
-			} else if originalEntry != nil {
+				log.Printf("[evolution-pipeline] repair disable committed with pending cleanup skill=%s cleanup=%s reason=%s", req.SkillName, commit.CleanupStatus, commit.FailureReason)
+				return
+			}
+			if originalEntry != nil {
 				*entry = *originalEntry
 			}
 			log.Printf("[evolution-pipeline] repair disable commit %s skill=%s reason=%s", commit.State, req.SkillName, commit.FailureReason)
@@ -1078,6 +1216,12 @@ func (p *EvolutionPipeline) tryRepair(ctx context.Context, req evolutionRequest)
 	}
 	commit := p.persistDefinitionChangeWithAudit(ctx, req.SkillName, entry, "skill:repair_commit", commitAudit)
 	if commit.State != "committed" || commit.CleanupStatus != "clear" {
+		if commit.State == "committed" {
+			// Business result is durable even while post-commit cleanup is pending;
+			// do not revert in-memory entry or misreport a rollback.
+			log.Printf("[evolution-pipeline] repair committed with pending cleanup skill=%s cleanup=%s reason=%s", req.SkillName, commit.CleanupStatus, commit.FailureReason)
+			return
+		}
 		if originalEntry != nil {
 			*entry = *originalEntry
 		}
@@ -1192,7 +1336,7 @@ func (p *EvolutionPipeline) tryFileBackedRepairDraft(ctx context.Context, req ev
 			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 			Disable:     true,
 		}
-		name, err := p.writeRepairDraftAndNotify(req.SkillName, entry.SkillDir, draft)
+		name, err := p.writeRepairDraftAndNotify(req, entry.SkillDir, draft)
 		if err != nil {
 			if ctx.Err() == nil {
 				p.recordRepairFailure(req, entry, "draft_write_failed", err.Error())
@@ -1222,6 +1366,9 @@ func (p *EvolutionPipeline) tryFileBackedRepairDraft(ctx context.Context, req ev
 		var historicalArgs []map[string]string
 		if p.UsageTracker != nil {
 			historicalArgs = p.UsageTracker.RecentRunArgs("skill:"+req.SkillName, 3)
+		}
+		if len(historicalArgs) == 0 && len(req.RunArgs) > 0 {
+			historicalArgs = []map[string]string{req.RunArgs}
 		}
 		{
 			gateResult, gateErr := p.Gate.Verify(ctx, entry, nlSteps, historicalArgs)
@@ -1259,7 +1406,7 @@ func (p *EvolutionPipeline) tryFileBackedRepairDraft(ctx context.Context, req ev
 		LastError:   entry.LastError,
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
-	name, err := p.writeRepairDraftAndNotify(req.SkillName, entry.SkillDir, draft)
+	name, err := p.writeRepairDraftAndNotify(req, entry.SkillDir, draft)
 	if err != nil {
 		return RepairDraftResult{SkipReason: "draft_write_failed", Explanation: err.Error()}
 	}
@@ -1276,7 +1423,7 @@ func (p *EvolutionPipeline) TriggerFileBackedRepairDraft(ctx context.Context, en
 	if !IsFileBackedSkill(*entry) {
 		return RepairDraftResult{SkipReason: "not_file_backed"}
 	}
-	cooldown := p.RepairCooldown
+	cooldown := p.policySnapshot().repairCooldown
 	if cooldown <= 0 {
 		cooldown = DefaultRepairCooldown
 	}
@@ -1298,7 +1445,8 @@ func (p *EvolutionPipeline) TriggerFileBackedRepairDraft(ctx context.Context, en
 // EventSkillRepairDraftReady. A successful write consumes the repair cooldown
 // (shared with the auto-repair throttle); a failed write does not — nothing
 // was produced, so the next failure may retry immediately.
-func (p *EvolutionPipeline) writeRepairDraftAndNotify(skillName, skillDir string, draft RepairDraft) (string, error) {
+func (p *EvolutionPipeline) writeRepairDraftAndNotify(req evolutionRequest, skillDir string, draft RepairDraft) (string, error) {
+	skillName := req.SkillName
 	name, err := WriteRepairDraft(skillDir, draft)
 	if err != nil {
 		// 写盘失败不消耗冷却——draft 没产出，下次可立即重试。
@@ -1307,7 +1455,10 @@ func (p *EvolutionPipeline) writeRepairDraftAndNotify(skillName, skillDir string
 	}
 	// 与自动修复共用 repairAttempts 冷却节流：draft 落盘成功才写时间戳。
 	p.markRepairAttempt(skillName)
-	p.emitRequestEvent(EventSkillRepairDraftReady, evolutionRequest{RequestID: newEvolutionRequestID(), SkillName: skillName}, map[string]string{
+	if strings.TrimSpace(req.RequestID) == "" {
+		req.RequestID = newEvolutionRequestID()
+	}
+	p.emitRequestEvent(EventSkillRepairDraftReady, req, map[string]string{
 		"draft": name, "decision": "draft", "reason": "review_required",
 	})
 	log.Printf("[evolution-pipeline] repair draft ready skill=%s draft=%s", skillName, name)
@@ -1636,6 +1787,7 @@ type OptimizeResult struct {
 	Attempted   bool
 	Optimized   bool
 	Explanation string
+	Error       string
 	Skipped     bool
 	SkipReason  string
 }
@@ -1656,6 +1808,9 @@ func (p *EvolutionPipeline) TriggerOptimize(ctx context.Context, entry *corelib.
 	if IsFileBackedSkill(*entry) {
 		return OptimizeResult{SkipReason: "file-backed skills require a reviewed patch flow"}
 	}
+	if StepsHavePollLoop(entry.Steps) {
+		return OptimizeResult{Skipped: true, SkipReason: "skill contains poll/loop steps that cannot be safely rewritten by optimizer"}
+	}
 	if p.UsageTracker == nil {
 		return OptimizeResult{SkipReason: "usage tracker not configured"}
 	}
@@ -1673,6 +1828,9 @@ func (p *EvolutionPipeline) runOptimize(ctx context.Context, req evolutionReques
 	}
 	if IsAgentGuidedWorkflowSkill(req.Entry) {
 		return OptimizeResult{Skipped: true, SkipReason: "agent-guided workflows require interactive orchestration and cannot be optimized as one GUI skill step"}
+	}
+	if StepsHavePollLoop(req.Entry.Steps) {
+		return OptimizeResult{Skipped: true, SkipReason: "skill contains poll/loop steps that cannot be safely rewritten by optimizer"}
 	}
 
 	// UsageTracker records skill executions with "skill:" prefix on ToolName.
@@ -1722,10 +1880,13 @@ func (p *EvolutionPipeline) runOptimize(ctx context.Context, req evolutionReques
 	log.Printf("[evolution-pipeline] optimizing skill=%s force=%v", req.SkillName, force)
 
 	historicalArgs := p.UsageTracker.RecentRunArgs(trackerName, 3)
+	if len(historicalArgs) == 0 && len(req.RunArgs) > 0 {
+		historicalArgs = []map[string]string{req.RunArgs}
+	}
 	result, err := p.Optimizer.Optimize(ctx, req.Entry, records, historicalArgs)
 	if err != nil {
 		log.Printf("[evolution-pipeline] optimization failed for skill=%s: %v", req.SkillName, err)
-		return OptimizeResult{Attempted: true, Explanation: err.Error()}
+		return OptimizeResult{Attempted: true, Error: err.Error(), Explanation: err.Error()}
 	}
 
 	if !result.Optimized {
@@ -1741,7 +1902,7 @@ func (p *EvolutionPipeline) runOptimize(ctx context.Context, req evolutionReques
 	originalTarget := req.Entry
 	candidateEntry := CloneNLSkillEntry(req.Entry)
 	if candidateEntry == nil {
-		return OptimizeResult{Attempted: true, Explanation: "optimization candidate unavailable"}
+		return OptimizeResult{Attempted: true, Error: "optimization candidate unavailable", Explanation: "optimization candidate unavailable"}
 	}
 	// Apply optimization.
 	if ApplyOptimization(candidateEntry, result, p.Versioner) {
@@ -1755,31 +1916,23 @@ func (p *EvolutionPipeline) runOptimize(ctx context.Context, req evolutionReques
 		// skill is missing from storage) nothing durable changed — log and
 		// return WITHOUT emitting EventSkillOptimized or triggering upload,
 		// so the frontend/audit never claim an optimization that didn't stick.
+		if p.OptimizeSecurityCheck != nil {
+			if secErr := p.OptimizeSecurityCheck(ctx, req.Entry); secErr != nil {
+				if originalEntry != nil {
+					*req.Entry = *originalEntry
+				}
+				msg := "optimization blocked by security scan: " + secErr.Error()
+				log.Printf("[evolution-pipeline] %s skill=%s", msg, req.SkillName)
+				return OptimizeResult{Attempted: true, Optimized: false, Error: msg, Explanation: msg}
+			}
+		}
 		if p.SkillSaver == nil || p.SkillLoader == nil {
 			if originalEntry != nil {
 				*req.Entry = *originalEntry
 			}
-			log.Printf("[evolution-pipeline] optimization not persisted skill=%s: persistence not configured", req.SkillName)
-			return OptimizeResult{Attempted: true, Explanation: "optimization not persisted: persistence not configured"}
-		}
-		var skills []corelib.NLSkillEntry
-		if p.SkillLoader != nil {
-			skills = p.SkillLoader()
-		}
-		found := false
-		for i := range skills {
-			if skills[i].Name == req.SkillName {
-				mergeEvolvedEntry(&skills[i], req.Entry)
-				found = true
-				break
-			}
-		}
-		if !found {
-			if originalEntry != nil {
-				*req.Entry = *originalEntry
-			}
-			log.Printf("[evolution-pipeline] optimization not persisted skill=%s: not found in storage", req.SkillName)
-			return OptimizeResult{Attempted: true, Explanation: "skill not found in storage, optimization not persisted"}
+			msg := "optimization not persisted: persistence not configured"
+			log.Printf("[evolution-pipeline] %s skill=%s", msg, req.SkillName)
+			return OptimizeResult{Attempted: true, Error: msg, Explanation: msg}
 		}
 		commitAudit := map[string]string{
 			"skill": req.SkillName, "action": "optimize", "decision": "committed",
@@ -1795,6 +1948,13 @@ func (p *EvolutionPipeline) runOptimize(ctx context.Context, req evolutionReques
 			return OptimizeResult{Attempted: true, Optimized: false, Explanation: "optimization skipped: " + commit.FailureReason}
 		}
 		if commit.State != "committed" || commit.CleanupStatus != "clear" {
+			if commit.State == "committed" {
+				if originalTarget != nil {
+					*originalTarget = *req.Entry
+				}
+				log.Printf("[evolution-pipeline] optimization committed with pending cleanup skill=%s cleanup=%s reason=%s", req.SkillName, commit.CleanupStatus, commit.FailureReason)
+				return OptimizeResult{Attempted: true, Optimized: true, Explanation: "optimization committed with pending cleanup: " + commit.FailureReason}
+			}
 			if originalEntry != nil {
 				*req.Entry = *originalEntry
 			}
@@ -1802,7 +1962,8 @@ func (p *EvolutionPipeline) runOptimize(ctx context.Context, req evolutionReques
 			p.emitRequestEvent(EventSkillEvolutionRolledBack, req, map[string]string{
 				"decision": commit.State, "reason": "optimization_persistence_failed", "failure_reason": commit.FailureReason,
 			})
-			return OptimizeResult{Attempted: true, Explanation: "optimization not committed: " + commit.FailureReason}
+			msg := "optimization not committed: " + commit.FailureReason
+			return OptimizeResult{Attempted: true, Error: msg, Explanation: msg}
 		}
 		if originalTarget != nil {
 			*originalTarget = *req.Entry
@@ -1858,18 +2019,30 @@ func (p *EvolutionPipeline) tryPromoteNudges(ctx context.Context) {
 		}
 		p.throttleMu.Unlock()
 
-		result, err := p.Promoter.TryPromote(candidate)
+		result, err := p.Promoter.TryPromoteContext(ctx, candidate)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return
+			}
 			log.Printf("[evolution-pipeline] promotion failed for %s: %v", checkName, err)
 			// Blacklist on error to prevent repeated LLM calls.
 			p.throttleMu.Lock()
+			if p.promoteBlacklist == nil {
+				p.promoteBlacklist = make(map[string]time.Time)
+			}
 			p.promoteBlacklist[candidate.ContextKey] = time.Now()
 			p.throttleMu.Unlock()
+			continue
+		}
+		if result == nil {
 			continue
 		}
 		if result.Blocked {
 			// Security scan blocked — blacklist to prevent repeated attempts.
 			p.throttleMu.Lock()
+			if p.promoteBlacklist == nil {
+				p.promoteBlacklist = make(map[string]time.Time)
+			}
 			p.promoteBlacklist[candidate.ContextKey] = time.Now()
 			p.throttleMu.Unlock()
 			continue
@@ -1892,11 +2065,11 @@ func (p *EvolutionPipeline) tryPromoteNudges(ctx context.Context) {
 }
 
 func (p *EvolutionPipeline) skillExists(name string) bool {
-	if p.SkillLoader == nil || name == "" {
+	if p.SkillLoader == nil || strings.TrimSpace(name) == "" {
 		return false
 	}
 	for _, s := range p.SkillLoader() {
-		if s.Name == name {
+		if strings.EqualFold(s.Name, name) || s.MatchesName(name) {
 			return true
 		}
 	}

@@ -73,6 +73,9 @@ func GeneratePackageManifest(skillDir, skillID, version string) (*PackageManifes
 		if IsSkillRuntimePackageFile(rel) || rel == PackageManifestFileName {
 			return nil
 		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("manifest refuses non-regular file: %s", rel)
+		}
 
 		hash, err := hashFileSHA256(path)
 		if err != nil {
@@ -317,6 +320,18 @@ func VerifySkillIntegrityForLoad(skillDir string) error {
 // a legitimate mutation must re-attest or the next load fails closed. It is
 // a no-op for skills that never had a manifest.
 func RepinPackageManifestIfPresent(skillDir string) error {
+	skillDir = strings.TrimSpace(skillDir)
+	if skillDir == "" {
+		return fmt.Errorf("skill directory is empty")
+	}
+	// Fast path matching VerifySkillIntegrityForLoad: if no manifest exists,
+	// leave symlinked/unpinned skill directories untouched.
+	if _, err := os.Lstat(filepath.Join(skillDir, PackageManifestFileName)); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
 	existing, err := ReadPackageManifest(skillDir)
 	if err != nil {
 		return err

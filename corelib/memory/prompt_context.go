@@ -127,7 +127,7 @@ func (s *Store) userPreferenceSummaryForPrompt(maxRunes int, ownerID string, str
 	now := time.Now()
 	for _, entry := range s.entries {
 		cat := MapToCanonical(entry.Category)
-		if (cat != CategoryPreference && cat != CategoryInstruction && entry.Category != "feedback") || !entry.IsActive() {
+		if (cat != CategoryPreference && cat != CategoryInstruction && entry.Category != "feedback") || !entry.IsActive() || isEffectivelyDormant(entry, now) {
 			continue
 		}
 		if entryExpiredAt(entry.InvalidAt, now) {
@@ -210,7 +210,7 @@ func (s *Store) userFactSummaryForPrompt(maxRunes int, ownerID string, strictOwn
 	facts := make([]factText, 0)
 	now := time.Now()
 	for _, entry := range s.entries {
-		if MapToCanonical(entry.Category) != CategoryUserFact || !entry.IsActive() {
+		if MapToCanonical(entry.Category) != CategoryUserFact || !entry.IsActive() || isEffectivelyDormant(entry, now) {
 			continue
 		}
 		if entryExpiredAt(entry.InvalidAt, now) {

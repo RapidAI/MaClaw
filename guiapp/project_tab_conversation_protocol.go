@@ -155,17 +155,13 @@ func foldProjectTabConversationWindowIncremental(persist *ProjectTabSessionPersi
 		archiveRemaining = append(archiveRemaining, key)
 	}
 	if len(overlapArchiveKeys) > 0 {
-		rawOverlaps, err := persist.LoadConversationPayloads(tabID, overlapArchiveKeys)
+		overlapValues, err := persist.LoadConversationValues(tabID, overlapArchiveKeys)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
 		for _, key := range overlapArchiveKeys {
-			raw, ok := rawOverlaps[key]
+			archivedMessage, ok := overlapValues[key]
 			if !ok {
-				continue
-			}
-			var archivedMessage interface{}
-			if json.Unmarshal([]byte(raw), &archivedMessage) != nil {
 				continue
 			}
 			archivedID := strings.TrimSpace(conversationMessageID(archivedMessage))
@@ -333,34 +329,51 @@ func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, ho
 		}
 		compareKeys = append(compareKeys, key)
 	}
-	if len(compareKeys) > 0 {
-		existing, err := persist.LoadConversationPayloads(tabID, compareKeys)
+	if len(compareKeys) > 0 || len(compactedKeys) > 0 {
+		hashKeys := make([]string, 0, len(compareKeys)+len(compactedKeys))
+		hashKeys = append(hashKeys, compareKeys...)
+		hashKeys = append(hashKeys, compactedKeys...)
+		existingHashes, err := persist.LoadConversationPayloadHashes(tabID, hashKeys)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
 		for _, key := range compareKeys {
-			if existing[key] != convPayloads[key] {
-				upserts[key] = convPayloads[key]
+			payload := convPayloads[key]
+			if existingHash := existingHashes[key]; existingHash == "" || existingHash != conversationPayloadHash(payload) {
+				upserts[key] = payload
 			}
 		}
-	}
-	if len(compactedKeys) > 0 {
-		existing, err := persist.LoadConversationPayloads(tabID, compactedKeys)
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-		for _, key := range compactedKeys {
-			stored, ok := existing[key]
-			if ok && stored != convPayloads[key] && storedPayloadFuller(stored) {
-				// The archive copy stays; no upsert for this row.
-				continue
+		if len(compactedKeys) > 0 {
+			changedCompactedKeys := make([]string, 0, len(compactedKeys))
+			for _, key := range compactedKeys {
+				payload := convPayloads[key]
+				if existingHash := existingHashes[key]; existingHash == "" || existingHash != conversationPayloadHash(payload) {
+					changedCompactedKeys = append(changedCompactedKeys, key)
+				}
 			}
-			if !ok || stored != convPayloads[key] {
-				upserts[key] = convPayloads[key]
+			if len(changedCompactedKeys) > 0 {
+				existingValues, err := persist.LoadConversationValues(tabID, changedCompactedKeys)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
+				for _, key := range changedCompactedKeys {
+					stored, ok := existingValues[key]
+					if ok && storedValueFuller(stored) {
+						// The archive copy stays; no upsert for this row.
+						continue
+					}
+					upserts[key] = convPayloads[key]
+				}
 			}
 		}
 	}
 	return hotMessages, hotKeys, archiveKeys, upserts, nil
+}
+
+// storedValueFuller reports whether a decoded stored message still carries the
+// process detail a compacted row retired.
+func storedValueFuller(message interface{}) bool {
+	return !conversationViewCompacted(message) && archivedBodyFuller(message)
 }
 
 // storedPayloadFuller reports whether a stored JSON payload still carries the
@@ -370,7 +383,88 @@ func storedPayloadFuller(stored string) bool {
 	if json.Unmarshal([]byte(stored), &message) != nil {
 		return false
 	}
-	return !conversationViewCompacted(message) && archivedBodyFuller(message)
+	return storedValueFuller(message)
+}
+
+// preserveHotCodingProcessRows preserves stored codingTimeline arrays onto
+// incoming messages without loading or unflattening all hot messages on every
+// save. It probes tab_conversation_message_fields via its primary key index
+// first and only decodes stored messages that can actually restore a missing
+// timeline.
+func preserveHotCodingProcessRows(persist *ProjectTabSessionPersist, tabID string, hotIDs []string, incoming []interface{}) ([]interface{}, bool, error) {
+	if len(hotIDs) == 0 || len(incoming) == 0 {
+		return incoming, false, nil
+	}
+	timelineKeys, err := persist.FindConversationCodingTimelineKeys(tabID, hotIDs)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(timelineKeys) == 0 {
+		return incoming, false, nil
+	}
+	needsAlignment := false
+	missingByID := make(map[string]struct{})
+	for _, raw := range incoming {
+		if codingTimelineValue(raw) != nil {
+			continue
+		}
+		id := conversationMessageID(raw)
+		if id == "" || isRestoredConversationID(id) {
+			needsAlignment = true
+			continue
+		}
+		missingByID[id] = struct{}{}
+	}
+	if needsAlignment {
+		values, loadErr := persist.LoadConversationValues(tabID, hotIDs)
+		if loadErr != nil {
+			return nil, false, loadErr
+		}
+		storedHot := make([]interface{}, 0, len(hotIDs))
+		for _, key := range hotIDs {
+			if msg, ok := values[key]; ok {
+				storedHot = append(storedHot, msg)
+			}
+		}
+		next, kept := preserveCodingProcessRows(storedHot, incoming)
+		return next, kept, nil
+	}
+	if len(missingByID) == 0 {
+		return incoming, false, nil
+	}
+	firstKeyByBaseID := make(map[string]string, len(hotIDs))
+	for _, key := range hotIDs {
+		if baseID, ok := conversationStorageKeyBaseID(key); ok {
+			if _, exists := firstKeyByBaseID[baseID]; !exists {
+				firstKeyByBaseID[baseID] = key
+			}
+		}
+	}
+	neededKeys := make([]string, 0, len(timelineKeys))
+	for _, key := range timelineKeys {
+		baseID, ok := conversationStorageKeyBaseID(key)
+		if !ok || firstKeyByBaseID[baseID] != key {
+			continue
+		}
+		if _, wanted := missingByID[baseID]; wanted {
+			neededKeys = append(neededKeys, key)
+		}
+	}
+	if len(neededKeys) == 0 {
+		return incoming, false, nil
+	}
+	values, loadErr := persist.LoadConversationValues(tabID, neededKeys)
+	if loadErr != nil {
+		return nil, false, loadErr
+	}
+	storedSubset := make([]interface{}, 0, len(neededKeys))
+	for _, key := range neededKeys {
+		if msg, ok := values[key]; ok {
+			storedSubset = append(storedSubset, msg)
+		}
+	}
+	next, kept := preserveCodingProcessRows(storedSubset, incoming)
+	return next, kept, nil
 }
 
 // saveProjectTabConversationResult runs the tab save under the shared lifecycle
@@ -432,7 +526,7 @@ func (a *App) saveProjectTabConversationResult(tabID string, conversation []inte
 		cloudProjectPath = saved.ProjectPath
 		return saved, nil
 	}
-	session, err := persist.LoadSession(tabID)
+	session, err := persist.LoadSessionMeta(tabID)
 	if err != nil {
 		return result, err
 	}
@@ -464,7 +558,10 @@ func (a *App) saveProjectTabConversationResult(tabID string, conversation []inte
 		result.Messages, result.Version, result.ArchiveCount, _ = a.projectTabConversationSnapshot(persist, tabID)
 		return result, nil
 	}
-	next, kept := preserveCodingProcessRows(session.Conversation, conversation)
+	next, kept, preserveErr := preserveHotCodingProcessRows(persist, tabID, hotIDs, conversation)
+	if preserveErr != nil {
+		return result, preserveErr
+	}
 	session.Conversation = next
 	if strings.TrimSpace(session.ProjectPath) == "" {
 		session.ProjectPath = sessionPath
@@ -744,7 +841,7 @@ func (a *App) SyncProjectTabConversation(tabID string, baseVersion int64, manife
 		}
 	}
 	persist := a.ensureProjectTabSessionPersist()
-	_, _, currentVersion, _, stateErr := persist.ConversationState(tabID)
+	currentVersion, stateErr := persist.ConversationVersion(tabID)
 	if stateErr != nil {
 		response["error"] = stateErr.Error()
 		return response
@@ -775,18 +872,14 @@ func (a *App) SyncProjectTabConversation(tabID string, baseVersion int64, manife
 		for _, id := range missingIDs {
 			storageKeys = append(storageKeys, conversationStorageKeyFromID(id))
 		}
-		payloads, loadErr := persist.LoadConversationPayloads(tabID, storageKeys)
+		values, loadErr := persist.LoadConversationValues(tabID, storageKeys)
 		if loadErr != nil {
 			response["error"] = loadErr.Error()
 			return response
 		}
 		for _, id := range missingIDs {
-			raw, ok := payloads[conversationStorageKeyFromID(id)]
+			message, ok := values[conversationStorageKeyFromID(id)]
 			if !ok {
-				continue
-			}
-			var message interface{}
-			if json.Unmarshal([]byte(raw), &message) != nil {
 				continue
 			}
 			resolved[id] = message

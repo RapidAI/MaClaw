@@ -77,13 +77,16 @@ func DerivePublisher(email string) string {
 	h := sha256.Sum256([]byte(email))
 	suffix := hex.EncodeToString(h[:2]) // 4 hex chars = 2 bytes
 
-	publisher := prefix + "-" + suffix
-	// Cap at 64 chars
-	if len(publisher) > 64 {
-		publisher = publisher[:64]
+	// Cap prefix BEFORE appending "-<suffix>" so long emails retain the 4-hex disambiguation hash.
+	maxPrefix := 64 - 1 - len(suffix)
+	if len(prefix) > maxPrefix {
+		prefix = strings.TrimRight(prefix[:maxPrefix], "-")
+		if len(prefix) < 2 {
+			prefix = "user"
+		}
 	}
-	// Ensure it doesn't end with '-'
-	publisher = strings.TrimRight(publisher, "-")
+
+	publisher := prefix + "-" + suffix
 	return publisher
 }
 

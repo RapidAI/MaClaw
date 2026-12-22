@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,36 @@ func TestToolGoalWithHostRefusesACheckTheHostWillNotRun(t *testing.T) {
 	}
 	if g.Verification != nil && len(g.Verification.Plan) != 0 {
 		t.Fatalf("a refused plan must not store a verification plan: %#v", g.Verification.Plan)
+	}
+}
+
+// TestToolGoalPlanParseErrorSaysThePlanWasNotSaved pins the parse-refusal
+// note. The error only names verification_plan, but the failure voids the
+// whole submission; a model that just submitted a full plan must not believe
+// the steps saved and start executing against a goal that still has none
+// (2026-12-22 rune-go incident: an over-length command burned a planning
+// round on this).
+func TestToolGoalPlanParseErrorSaysThePlanWasNotSaved(t *testing.T) {
+	store := goal.NewStore("")
+	ToolGoalWithHost(store, GoalHost{}, map[string]interface{}{"action": "create", "objective": "让构建通过"})
+	refused := ToolGoalWithHost(store, GoalHost{}, map[string]interface{}{
+		"action":              "plan",
+		"understanding":       "先量再改",
+		"steps":               []interface{}{map[string]interface{}{"title": "修复构建"}},
+		"acceptance_criteria": []interface{}{"构建通过"},
+		"verification_plan": []interface{}{
+			map[string]interface{}{"criterion": "构建通过", "command": strings.Repeat("go test ./...", 40)},
+		},
+	})
+	if !strings.HasPrefix(refused, "错误") {
+		t.Fatalf("the plan must be refused: %q", refused)
+	}
+	if !strings.Contains(refused, fmt.Sprintf("max %d", goal.MaxVerificationCommandRunes)) || !strings.Contains(refused, "本次计划未保存") {
+		t.Fatalf("the refusal must state the cap and that nothing saved: %q", refused)
+	}
+	g := store.Get("default")
+	if g == nil || len(g.Steps) != 0 {
+		t.Fatalf("a parse-refused plan must not store its steps: %#v", g)
 	}
 }
 

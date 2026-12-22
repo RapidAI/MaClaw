@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
@@ -68,8 +69,8 @@ func (f *CommandFixer) Fix(req Requirement) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		outStr := strings.TrimSpace(string(out))
-		if len(outStr) > 300 {
-			outStr = outStr[:300] + "...[truncated]"
+		if runes := []rune(outStr); len(runes) > 300 {
+			outStr = string(runes[:300]) + "...[truncated]"
 		}
 		return fmt.Errorf("install command failed: %s\n%s\nManual fix: %s", installCmd, outStr, recipe.ManualHint)
 	}
@@ -243,16 +244,17 @@ var knownCommandInstallRecipes = map[string]commandInstallRecipe{
 
 // --- Platform detection helpers ---
 
-var wingetAvailableCache *bool
+var (
+	wingetAvailableOnce sync.Once
+	wingetAvailableVal  bool
+)
 
 func wingetAvailable() bool {
-	if wingetAvailableCache != nil {
-		return *wingetAvailableCache
-	}
-	_, err := exec.LookPath("winget")
-	result := err == nil
-	wingetAvailableCache = &result
-	return result
+	wingetAvailableOnce.Do(func() {
+		_, err := exec.LookPath("winget")
+		wingetAvailableVal = err == nil
+	})
+	return wingetAvailableVal
 }
 
 func brewAvailable() bool {
@@ -287,7 +289,9 @@ func sudoNonInteractiveAvailable() bool {
 		return false
 	}
 	// sudo -n = non-interactive; exits 1 if password would be required.
-	cmd := exec.Command("sudo", "-n", "true")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sudo", "-n", "true")
 	return cmd.Run() == nil
 }
 

@@ -77,15 +77,18 @@ type computerUseCapture struct {
 }
 
 func captureComputerUseScreen(screenIdx int, windowHint string, cropFocused bool) (computerUseCapture, error) {
-	// Hide the circle and the work card for the capture through the same
-	// refcounted exclusion skydiveReadForeground uses: this path can run
-	// nested inside an outer exclusion (the PNG fallback), and only the
-	// outermost capture may restore the overlays. Hidden state is
+	// Hide the circle and the work card for the capture through the
+	// refcounted FULL exclusion: this path uses CAPTUREBLT/PrintWindow, which
+	// photograph WS_EX_LAYERED windows too. It is NOT gated on skydiveBound():
+	// the diff loop's PNG fallback (inside skydiveReadForeground) and the
+	// effect check run outside a bound tool call and still must not capture
+	// the overlays. This path can run nested inside the thumbnail scope (which
+	// leaves the card visible) or inside another full capture; the exclusion's
+	// depth and card flag make the card hide at the first full scope and
+	// restore only once the outermost capture has left. Hidden state is
 	// remembered so a card stopped mid-action is not resurrected.
-	if skydiveBound() {
-		skydiveCaptureExclusionEnter()
-		defer skydiveCaptureExclusionLeave()
-	}
+	skydiveCaptureExclusionEnter()
+	defer skydiveCaptureExclusionLeave()
 	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
 	if cropOK {
 		// NativeScreenshotRect photographs whatever is painted at the window

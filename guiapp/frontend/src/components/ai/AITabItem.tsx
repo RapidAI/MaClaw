@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import { localAssistantTabTitle } from "./aiAssistantI18n";
 import type { AITab } from "./AITabTypes";
 import { describeTaskTitle } from "./describeTaskTitle";
@@ -58,7 +58,7 @@ export interface AITabItemProps {
     recording?: boolean;
 }
 
-export function AITabItem({ tab, active, theme, onActivate, onClose, onContextMenu, onRename, lang, recording }: AITabItemProps) {
+export const AITabItem = memo(function AITabItem({ tab, active, theme, onActivate, onClose, onContextMenu, onRename, lang, recording }: AITabItemProps) {
     const [isRenaming, setIsRenaming] = useState(false);
     const [renameValue, setRenameValue] = useState("");
     const tabRef = useRef<HTMLDivElement>(null);
@@ -307,4 +307,4 @@ export function AITabItem({ tab, active, theme, onActivate, onClose, onContextMe
             )}
         </div>
     );
-}
+});

@@ -3,6 +3,7 @@ package skill
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -377,7 +378,8 @@ func isInternalSkillStoreFile(rel string) bool {
 	if base == ".maclaw_scan_status.db" || strings.HasPrefix(base, ".maclaw_scan_status.db-") {
 		return true
 	}
-	return rel == ".state" || strings.HasPrefix(rel, ".state/")
+	return rel == ".state" || strings.HasPrefix(rel, ".state/") ||
+		rel == RepairDraftsDirName || strings.HasPrefix(rel, RepairDraftsDirName+"/")
 }
 
 func structuralFileFinding(file StagedFile, typ string) *ScanFinding {
@@ -405,24 +407,47 @@ func scanFileContent(path string, file StagedFile) (string, bool, error) {
 	if file.IsSymlink {
 		return "", false, nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", false, err
-	}
-	if len(data) > 512*1024 {
-		data = data[:512*1024]
-	}
 	typ := scanFileType(file.RelPath, file.IsBinary)
 	if file.IsBinary && typ != "pdf" && typ != "svg" && typ != "xml" {
 		return "", false, nil
 	}
+	const maxScanBytes = 512 * 1024
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxScanBytes))
+	if err != nil {
+		return "", false, err
+	}
 	if bytes.IndexByte(data, 0) >= 0 && typ != "pdf" {
 		return "", false, nil
+	}
+	// LimitReader may slice in the middle of a multi-byte UTF-8 rune at the
+	// 512 KiB boundary; trim trailing incomplete rune bytes before validating
+	// so large UTF-8 source files are never silently skipped by the scanner.
+	if len(data) == maxScanBytes && typ != "pdf" {
+		data = trimIncompleteTrailingUTF8(data)
 	}
 	if !utf8.Valid(data) && typ != "pdf" {
 		return "", false, nil
 	}
 	return string(data), true, nil
+}
+
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	for trim := 1; trim <= 3 && len(b) >= trim; trim++ {
+		idx := len(b) - trim
+		if utf8.RuneStart(b[idx]) {
+			r, size := utf8.DecodeRune(b[idx:])
+			if r == utf8.RuneError && size == 1 {
+				return b[:idx]
+			}
+			return b
+		}
+	}
+	return b
 }
 
 func scanFileType(relPath string, isBinary bool) string {

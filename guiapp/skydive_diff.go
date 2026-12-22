@@ -176,16 +176,21 @@ func skydiveResetActingForTest() {
 	skydiveActingUntil.Store(0)
 }
 
-// skydiveReadForeground hides the on-screen circle before the crop is taken.
-// nativeScreenshot paints topmost windows, so a visible circle would both
-// enter the picture and trip the next diff. The circle screen rect is
-// snapshotted before the hide and masked out of the grid as a backstop in
-// case the hide is late or fails.
+// skydiveReadForeground reads the current foreground crop for the diff and
+// effect loops. The default capture path is the GDI thumbnail (BitBlt without
+// CAPTUREBLT), which never includes the WS_EX_LAYERED overlays: the work card
+// and the click circle therefore stay on screen for the whole capture —
+// hiding the card on every diff tick made it visibly blink off and on while
+// Skydive listened, and hiding the circle could flash it mid-click. The
+// thumbnail scope snapshots the circle's screen rect (which masks the grid as
+// a backstop if the overlay is ever visible in the frame) and hides nothing.
+//
+// If the thumbnail fails and skydiveCaptureFrame falls back to the PNG path,
+// captureComputerUseScreen enters the FULL exclusion itself and hides the
+// overlays for that capture, because CAPTUREBLT and PrintWindow do include
+// layered windows.
 func skydiveReadForeground() (skydiveFrame, error) {
-	// The refcounted exclusion hides the circle and the work card for the
-	// whole capture (including the PNG fallback inside skydiveCaptureFrame)
-	// and returns the circle snapshot taken before the hide.
-	circle, circleOK := skydiveCaptureExclusionEnter()
+	circle, circleOK := skydiveCaptureExclusionEnterThumbnail()
 	defer skydiveCaptureExclusionLeave()
 	if skydiveCaptureFrame == nil {
 		return skydiveFrame{}, errors.New("no capture")

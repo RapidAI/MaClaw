@@ -247,6 +247,9 @@ func explainRepairGate(skill *corelib.NLSkillEntry, ignoreFileBacked bool) (bool
 	if IsAgentGuidedWorkflowSkill(skill) {
 		return false, "agent_guided_workflow"
 	}
+	if StepsHavePollLoop(skill.Steps) {
+		return false, "poll_loop_unsupported"
+	}
 	if !ignoreFileBacked && IsFileBackedSkill(*skill) {
 		return false, "file_backed"
 	}
@@ -304,6 +307,9 @@ func canAttemptRepairBase(skill *corelib.NLSkillEntry, allowFileBacked bool) boo
 		return false
 	}
 	if IsAgentGuidedWorkflowSkill(skill) {
+		return false
+	}
+	if StepsHavePollLoop(skill.Steps) {
 		return false
 	}
 	if !allowFileBacked && IsFileBackedSkill(*skill) {
@@ -526,7 +532,7 @@ Propose a fix.`,
 		skill.Description,
 		skill.UsageCount,
 		skill.SuccessCount,
-		float64(skill.SuccessCount)/float64(skill.UsageCount)*100,
+		safeSuccessRatePercent(skill.SuccessCount, skill.UsageCount),
 		skill.LastError,
 		contextSection,
 		stepsDesc.String(),
@@ -549,6 +555,9 @@ Propose a fix.`,
 	if err != nil {
 		return nil, fmt.Errorf("LLM repair call failed: %w", err)
 	}
+	if err := goCtx.Err(); err != nil {
+		return nil, err
+	}
 
 	// Parse the response.
 	body := strings.TrimSpace(resp)
@@ -556,6 +565,11 @@ Propose a fix.`,
 	body = strings.TrimPrefix(body, "```")
 	body = strings.TrimSuffix(body, "```")
 	body = strings.TrimSpace(body)
+	if start := strings.Index(body, "{"); start >= 0 {
+		if end := strings.LastIndex(body, "}"); end > start {
+			body = body[start : end+1]
+		}
+	}
 
 	var result RepairResult
 	if err := json.Unmarshal([]byte(body), &result); err != nil {
@@ -699,12 +713,16 @@ func ApplyRepair(skill *corelib.NLSkillEntry, result *RepairResult) bool {
 	return true
 }
 
-// convertRepairResultSteps converts LLM-produced repair steps to
+// ConvertRepairResultSteps converts LLM-produced repair steps to
 // NLSkillStep, preserving the flat optional fields (name/condition/when/
 // label/capture) so a repair rewrite does not silently strip them.
 // poll/loop are intentionally NOT carried: WriteBackOptimizedSteps cannot
 // round-trip them, and such skills/drafts are refused by the
 // StepsHavePollLoop gates before this point.
+func ConvertRepairResultSteps(steps []SkillYAMLStep) []corelib.NLSkillStep {
+	return convertRepairResultSteps(steps)
+}
+
 func convertRepairResultSteps(steps []SkillYAMLStep) []corelib.NLSkillStep {
 	newSteps := make([]corelib.NLSkillStep, len(steps))
 	for i, s := range steps {

@@ -31,6 +31,14 @@ func ParseSemVer(s string) (SemVer, bool) {
 		return SemVer{}, false
 	}
 
+	// Strip SemVer 2.0.0 build metadata (+...) before parsing/comparing.
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	if s == "" {
+		return SemVer{}, false
+	}
+
 	var pre string
 	if idx := strings.IndexByte(s, '-'); idx >= 0 {
 		pre = s[idx+1:]
@@ -97,14 +105,56 @@ func (v SemVer) Compare(other SemVer) int {
 	if other.PreRelease == "" {
 		return -1 // pre-release < release
 	}
-	// Both have pre-release — lexicographic
-	if v.PreRelease < other.PreRelease {
-		return -1
+	return comparePreRelease(v.PreRelease, other.PreRelease)
+}
+
+// comparePreRelease compares two dot-separated SemVer 2.0.0 pre-release strings.
+func comparePreRelease(a, b string) int {
+	if a == b {
+		return 0
 	}
-	if v.PreRelease > other.PreRelease {
-		return 1
+	pa := strings.Split(a, ".")
+	pb := strings.Split(b, ".")
+	n := len(pa)
+	if len(pb) < n {
+		n = len(pb)
 	}
-	return 0
+	for i := 0; i < n; i++ {
+		if pa[i] == pb[i] {
+			continue
+		}
+		na, okA := parseNonNegInt(pa[i])
+		nb, okB := parseNonNegInt(pb[i])
+		switch {
+		case okA && okB:
+			return intCmp(na, nb)
+		case okA:
+			return -1 // numeric identifiers have lower precedence than non-numeric
+		case okB:
+			return 1
+		case pa[i] < pb[i]:
+			return -1
+		default:
+			return 1
+		}
+	}
+	return intCmp(len(pa), len(pb))
+}
+
+func parseNonNegInt(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // IsGreaterThan returns true if v > other.
@@ -203,6 +253,9 @@ func ParseVersionConstraint(s string) (*VersionConstraint, error) {
 			return nil, fmt.Errorf("invalid version in constraint %q", part)
 		}
 		vc.checks = append(vc.checks, versionCheck{op: op, version: v})
+	}
+	if len(vc.checks) == 0 {
+		return nil, fmt.Errorf("invalid version constraint %q", s)
 	}
 
 	return vc, nil

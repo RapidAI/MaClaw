@@ -3,6 +3,7 @@ package skill
 import (
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -28,12 +29,14 @@ func RerankByLocalHistory(results []HubSearchResult, localSkills []corelib.NLSki
 		return results
 	}
 
-	// Build lookup by name.
+	// Build case-insensitive lookup by name.
 	var skillMap map[string]*corelib.NLSkillEntry
 	if len(localSkills) > 0 {
 		skillMap = make(map[string]*corelib.NLSkillEntry, len(localSkills))
 		for i := range localSkills {
-			skillMap[localSkills[i].Name] = &localSkills[i]
+			if key := strings.ToLower(strings.TrimSpace(localSkills[i].Name)); key != "" {
+				skillMap[key] = &localSkills[i]
+			}
 		}
 	}
 
@@ -62,7 +65,7 @@ func RerankByLocalHistory(results []HubSearchResult, localSkills []corelib.NLSki
 func globalBoost(r HubSearchResult) float64 {
 	// Normalize rating: (rating - 1) / 4 maps [1,5] → [0,1]. Rating=0 means unrated → 0.
 	ratingNorm := 0.0
-	if r.AvgRating > 0 {
+	if !math.IsNaN(r.AvgRating) && !math.IsInf(r.AvgRating, 0) && r.AvgRating > 0 {
 		ratingNorm = (r.AvgRating - 1.0) / 4.0
 		if ratingNorm < 0 {
 			ratingNorm = 0
@@ -100,7 +103,7 @@ func LocalPenalty(s *corelib.NLSkillEntry) int {
 	if s == nil {
 		return 0
 	}
-	switch s.Status {
+	switch strings.ToLower(strings.TrimSpace(s.Status)) {
 	case "disabled", "needs_review", "needs_setup":
 		return 3
 	}
@@ -117,9 +120,9 @@ func LocalPenalty(s *corelib.NLSkillEntry) int {
 	return 0
 }
 
-// localPenaltyByName looks up a skill by name and returns its penalty.
+// localPenaltyByName looks up a skill by name (case-insensitive) and returns its penalty.
 func localPenaltyByName(name string, skillMap map[string]*corelib.NLSkillEntry) int {
-	if s, ok := skillMap[name]; ok {
+	if s, ok := skillMap[strings.ToLower(strings.TrimSpace(name))]; ok {
 		return LocalPenalty(s)
 	}
 	return 0

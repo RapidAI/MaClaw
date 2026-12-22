@@ -1,0 +1,6 @@
+tools_search results for "生成天气日报 PDF 并发送到对话":
+scope_id=semantic-scope:dafca5fb93b362f5ed341c164de9fd6c77f2f0235fa7921219883a1425143772 catalog_digest=catalog:sha256:6ff52210a60b329abd5fe5770e4dabf863f4c9792fd09d6e4cc157b9f95ad6a5 decision_id=decision:49dee05503b2bc56f75ad44c5012a49280ad791b3067562ea675218a621efb46
+这些名字这一步没有加载。先调用 search_and_install_skill，query 用用户的原话；没有可用 Skill 时再调用 craft_tool。在这两步有结果之前，不要派后台任务，也不要改请愿别的名字。
+未装载：generate_pdf。这些名字本轮请愿不通过，不要用同一个 needs 重试。
+- generate_pdf — Render Markdown into a PDF and publish an Artif… [可请愿]
+先调用 search_and_install_skill，query 用用户的原话；没有可用 Skill 时再调用 craft_tool。

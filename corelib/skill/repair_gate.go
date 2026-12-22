@@ -320,11 +320,20 @@ func defaultBashSandboxStepRunner(ctx context.Context, sk *corelib.NLSkillEntry,
 	if len(bashSteps) == 0 {
 		return true, "sandbox_skipped_non_bash: no bash steps to verify", nil
 	}
-	entry := *sk
+	var entry corelib.NLSkillEntry
+	if sk != nil {
+		entry = *sk
+	}
 	entry.Steps = bashSteps
+	sandboxRoot := workDir
+	if parent := filepath.Dir(workDir); parent != "" && parent != "." && parent != workDir {
+		sandboxRoot = parent
+	}
 	result, err := ExecuteStepsSync(ctx, &entry, args, ExecConfig{
-		SkillDir: entry.SkillDir,
-		Timeout:  0, // caller already set context deadline
+		SkillDir:    entry.SkillDir,
+		WorkDir:     workDir,
+		SandboxRoot: sandboxRoot,
+		Timeout:     0, // caller already set context deadline
 	}, &sandboxBashDeps{})
 	if result == nil {
 		if err != nil {
@@ -392,6 +401,9 @@ func (e *TempDirSandboxExecutor) RunInSandbox(ctx context.Context, skill *coreli
 	if e.StepRunner == nil {
 		return false, "", fmt.Errorf("TempDirSandboxExecutor: StepRunner not configured")
 	}
+	if skill == nil {
+		return false, "", fmt.Errorf("TempDirSandboxExecutor: skill is nil")
+	}
 
 	// Create sandbox temp directory.
 	sandboxDir, err := os.MkdirTemp("", "maclaw_skill_sandbox_*")
@@ -419,17 +431,19 @@ func (e *TempDirSandboxExecutor) RunInSandbox(ctx context.Context, skill *coreli
 		return false, "", fmt.Errorf("create workspace: %w", err)
 	}
 
-	// Inject sandbox marker into environment.
-	if args == nil {
-		args = make(map[string]string)
+	// Clone args before injecting sandbox marker so callers' historicalArgs
+	// maps and SandboxRunResult.Args are never mutated in place.
+	argsCopy := make(map[string]string, len(args)+1)
+	for k, v := range args {
+		argsCopy[k] = v
 	}
-	args["__maclaw_sandbox"] = "1"
+	argsCopy["__maclaw_sandbox"] = "1"
 
 	// Execute with timeout.
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	success, output, execErr := e.StepRunner(execCtx, &sandboxSkill, steps, args, workDir)
+	success, output, execErr := e.StepRunner(execCtx, &sandboxSkill, steps, argsCopy, workDir)
 	return success, output, execErr
 }
 

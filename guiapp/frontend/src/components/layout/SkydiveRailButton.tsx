@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EventsOn, EventsEmit } from '../../../wailsjs/runtime';
-import { SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydiveStatus } from '../../../wailsjs/go/main/App';
+import { LoadConfigForUI, PatchConfigFields, SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydivePrewarmWorkWindow, SkydiveResetMemory, SkydiveSetWorkCardCompact, SkydiveSetWorkCardPositionMode, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
@@ -16,7 +16,47 @@ import {
 } from './skydiveStatus';
 
 const CONSENT_KEY = 'maclaw:skydive-consent';
+// G3: where the work card sits while Skydive works. Chosen before
+// arming; the native side reads it once at show time, so changing it
+// mid-session takes effect on the next arm.
+const WORK_POSITION_KEY = 'maclaw:skydive-work-position';
+const WORK_COMPACT_KEY = 'maclaw:skydive-work-compact';
+type SkydiveWorkPosition = 'center' | 'follow' | 'top_right';
+const WORK_POSITIONS: Array<{ id: SkydiveWorkPosition; label: string }> = [
+    { id: 'center', label: '居中主窗口' },
+    { id: 'follow', label: '跟随前台窗口' },
+    { id: 'top_right', label: '屏幕右上角' },
+];
+function readStoredWorkPosition(): SkydiveWorkPosition {
+    try {
+        const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(WORK_POSITION_KEY) : null;
+        return stored === 'follow' || stored === 'top_right' ? stored : 'center';
+    } catch {
+        return 'center';
+    }
+}
 
+// G7: L0 settings. Model/mouse speed and custom instructions live
+// in config keys (PatchConfigFields), not localStorage: they govern
+// model behaviour, and an empty value resets to the default.
+type SkydiveModelSpeed = 'slow' | 'balanced' | 'fast';
+type SkydiveMouseSpeed = 'slow' | 'normal' | 'fast';
+const MODEL_SPEEDS: Array<{ id: SkydiveModelSpeed; label: string }> = [
+    { id: 'slow', label: '慢（更耐心等模型）' },
+    { id: 'balanced', label: '均衡' },
+    { id: 'fast', label: '快（更快超时换下一个）' },
+];
+const MOUSE_SPEEDS: Array<{ id: SkydiveMouseSpeed; label: string }> = [
+    { id: 'slow', label: '慢' },
+    { id: 'normal', label: '正常' },
+    { id: 'fast', label: '快' },
+];
+function isModelSpeed(value: unknown): value is SkydiveModelSpeed {
+    return value === 'slow' || value === 'balanced' || value === 'fast';
+}
+function isMouseSpeed(value: unknown): value is SkydiveMouseSpeed {
+    return value === 'slow' || value === 'normal' || value === 'fast';
+}
 const CONSENT_COPY = '开启后会使用麦克风；你说话或前台窗口变化时，Skydive 会读取当前前台画面和窗口文本并发送给你配置的模型服务，然后操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。';
 
 const PANEL_WIDTH = 316;
@@ -94,7 +134,17 @@ export function SkydiveRailButton() {
     const [panelPos, setPanelPos] = useState<{ left: number; top: number } | null>(null);
     const [toastPos, setToastPos] = useState<{ left: number; top: number } | null>(null);
     const [consentGiven, setConsentGiven] = useState(readStoredConsent);
+    const [workPosition, setWorkPosition] = useState<SkydiveWorkPosition>(readStoredWorkPosition);
+    const [workCompact, setWorkCompact] = useState<boolean>(() => {
+        try { return typeof localStorage !== 'undefined' && localStorage.getItem(WORK_COMPACT_KEY) === 'yes'; } catch { return false; }
+    });
     const [toast, setToast] = useState('');
+    // G7 L0 settings, hydrated from config on mount and patched back
+    // through PatchConfigFields; the committed config wins on return.
+    const [modelSpeed, setModelSpeed] = useState<SkydiveModelSpeed>('balanced');
+    const [mouseSpeed, setMouseSpeed] = useState<SkydiveMouseSpeed>('normal');
+    const [customInstructions, setCustomInstructions] = useState('');
+    const [customInstructionsCommitted, setCustomInstructionsCommitted] = useState('');
     // The last fatal capture/arm failure, kept while Skydive is off. The
     // transient toast auto-clears and lives in the main window — which sits
     // BEHIND the operated app for the whole session — so the reason a session
@@ -119,6 +169,58 @@ export function SkydiveRailButton() {
     useEffect(() => {
         setSkydiveHoldsMicrophone(pressed);
     }, [pressed]);
+
+    // Push the G3 placement preference to the native side (and persist
+    // it) whenever it changes, including the initial value on mount.
+    useEffect(() => {
+        try { localStorage.setItem(WORK_POSITION_KEY, workPosition); } catch { /* blocked store: session-only */ }
+        if (typeof SkydiveSetWorkCardPositionMode === 'function') {
+            try { void Promise.resolve(SkydiveSetWorkCardPositionMode(workPosition)).catch(() => {}); } catch { /* older binding */ }
+        }
+    }, [workPosition]);
+
+    // Push the G5 mini-bar preference the same way as the position.
+    useEffect(() => {
+        try { localStorage.setItem(WORK_COMPACT_KEY, workCompact ? 'yes' : 'no'); } catch { /* blocked store: session-only */ }
+        if (typeof SkydiveSetWorkCardCompact === 'function') {
+            try { void Promise.resolve(SkydiveSetWorkCardCompact(workCompact)).catch(() => {}); } catch { /* older binding */ }
+        }
+    }, [workCompact]);
+
+    // Load the G7 settings once; an empty stored value keeps the
+    // default the native side falls back to.
+    useEffect(() => {
+        Promise.resolve()
+            .then(() => LoadConfigForUI())
+            .then((cfg) => {
+                if (!cfg) return;
+                if (isModelSpeed(cfg.skydive_model_speed)) setModelSpeed(cfg.skydive_model_speed);
+                if (isMouseSpeed(cfg.skydive_mouse_speed)) setMouseSpeed(cfg.skydive_mouse_speed);
+                if (typeof cfg.skydive_custom_instructions === 'string') {
+                    setCustomInstructions(cfg.skydive_custom_instructions);
+                    setCustomInstructionsCommitted(cfg.skydive_custom_instructions);
+                }
+            })
+            .catch(() => { /* settings stay at defaults */ });
+    }, []);
+
+    // Trust the committed config over the optimistic value.
+    const applyPatchedConfig = useCallback((cfg: Awaited<ReturnType<typeof PatchConfigFields>> | undefined) => {
+        if (!cfg) return;
+        if (isModelSpeed(cfg.skydive_model_speed)) setModelSpeed(cfg.skydive_model_speed);
+        if (isMouseSpeed(cfg.skydive_mouse_speed)) setMouseSpeed(cfg.skydive_mouse_speed);
+        if (typeof cfg.skydive_custom_instructions === 'string') {
+            setCustomInstructions(cfg.skydive_custom_instructions);
+            setCustomInstructionsCommitted(cfg.skydive_custom_instructions);
+        }
+    }, []);
+
+    const resetSkydiveMemory = useCallback(() => {
+        Promise.resolve()
+            .then(() => SkydiveResetMemory())
+            .then(() => setToast('已重置 Skydive 的记忆'))
+            .catch(() => setToast('重置记忆失败'));
+    }, []);
 
     useEffect(() => {
         let off: (() => void) | undefined;
@@ -168,6 +270,21 @@ export function SkydiveRailButton() {
         const timer = window.setTimeout(() => setToast(''), TOAST_AUTO_DISMISS_MS);
         return () => window.clearTimeout(timer);
     }, [toast]);
+
+    // G2: the global stop chord failed to register (usually another app
+    // owns Ctrl+Shift+M). The arm still went through, so surface the
+    // loss of the third stop insurance once per arm instead of silently.
+    const stopShortcutToastRef = useRef(false);
+    useEffect(() => {
+        if (!active) {
+            stopShortcutToastRef.current = false;
+            return;
+        }
+        if (!skydive.stopShortcutAvailable && !stopShortcutToastRef.current) {
+            stopShortcutToastRef.current = true;
+            setToast(`停止快捷键 ${skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或再次点击侧栏按钮停止`);
+        }
+    }, [active, skydive.stopShortcutAvailable]);
 
     useEffect(() => {
         if (!active) return;
@@ -409,6 +526,20 @@ export function SkydiveRailButton() {
         void arm();
     };
 
+    // Opening the panel starts warming the hidden work-card window, so the
+    // arm click does not pay Wails window creation + the card bundle boot
+    // (seconds of blank wait after the panel closes). Best-effort: a missing
+    // binding (older bundle) or a failed prewarm still lets arm create it on
+    // demand.
+    const prewarmWorkWindow = () => {
+        if (typeof SkydivePrewarmWorkWindow !== 'function') return;
+        try {
+            void Promise.resolve(SkydivePrewarmWorkWindow()).catch(() => {});
+        } catch {
+            // Prewarm is an optimization only; arming still owns creation.
+        }
+    };
+
     const onClick = () => {
         if (phase === 'arming') return;
         // One-click stop stays: an armed Skydive stops on the next press and
@@ -418,6 +549,7 @@ export function SkydiveRailButton() {
             void disarm();
             return;
         }
+        if (!panelOpen) prewarmWorkWindow();
         setPanelOpen(open => !open);
     };
 
@@ -514,6 +646,67 @@ export function SkydiveRailButton() {
                                 <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelWindowIcon /></span>读取前台画面与窗口文本，交给你的模型服务</li>
                                 <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelShieldIcon /></span>密码和付款不会代填</li>
                             </ul>
+                            <div className="skydive-panel__position" data-testid="skydive-work-position">
+                                <span className="skydive-panel__position-label">工作卡位置</span>
+                                <div className="skydive-panel__position-options" role="radiogroup" aria-label="工作卡位置">
+                                    {WORK_POSITIONS.map(option => (
+                                        <button
+                                            key={option.id}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={workPosition === option.id}
+                                            className={'skydive-panel__position-option' + (workPosition === option.id ? ' is-active' : '')}
+                                            onClick={() => setWorkPosition(option.id)}
+                                        >
+                                            {option.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <label className="skydive-panel__compact" data-testid="skydive-work-compact">
+                                <input type="checkbox" checked={workCompact} onChange={event => setWorkCompact(event.target.checked)} />
+                                迷你条（仅波形、状态与停止提示）
+                            </label>
+                            <div className="skydive-panel__settings" data-testid="skydive-settings">
+                                <div className="skydive-panel__setting">
+                                    <label htmlFor="skydive-model-speed">模型速度</label>
+                                    <select
+                                        id="skydive-model-speed"
+                                        value={modelSpeed}
+                                        onChange={event => { const next = event.target.value as SkydiveModelSpeed; setModelSpeed(next); Promise.resolve().then(() => PatchConfigFields({ skydive_model_speed: next })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ }); }}
+                                    >
+                                        {MODEL_SPEEDS.map(option => (
+                                            <option key={option.id} value={option.id}>{option.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div className="skydive-panel__setting">
+                                    <label htmlFor="skydive-mouse-speed">鼠标速度</label>
+                                    <select
+                                        id="skydive-mouse-speed"
+                                        value={mouseSpeed}
+                                        onChange={event => { const next = event.target.value as SkydiveMouseSpeed; setMouseSpeed(next); Promise.resolve().then(() => PatchConfigFields({ skydive_mouse_speed: next })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ }); }}
+                                    >
+                                        {MOUSE_SPEEDS.map(option => (
+                                            <option key={option.id} value={option.id}>{option.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div className="skydive-panel__setting skydive-panel__setting--textarea">
+                                    <label htmlFor="skydive-custom-instructions">自定义指令</label>
+                                    <textarea
+                                        id="skydive-custom-instructions"
+                                        rows={2}
+                                        value={customInstructions}
+                                        onChange={event => setCustomInstructions(event.target.value)}
+                                        onBlur={() => {
+                                            if (customInstructions !== customInstructionsCommitted) Promise.resolve().then(() => PatchConfigFields({ skydive_custom_instructions: customInstructions })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ });
+                                        }}
+                                        placeholder="例如：优先用菜单，不要用快捷键"
+                                    />
+                                </div>
+                                <button type="button" className="skydive-panel__btn" onClick={resetSkydiveMemory}>重置记忆</button>
+                            </div>
                             <div className="skydive-panel__actions">
                                 <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy} onClick={() => void arm()}>
                                     {primaryBusy ? (pending === 'disarm' ? '停止中…' : '开启中…') : '开启 Skydive'}

@@ -80,6 +80,8 @@ func classifyManageSkillAction(action string) manageSkillAction {
 		return manageSkillActionExecuteMaintenancePlan
 	case manageSkillActionEvolutionStatus:
 		return manageSkillActionEvolutionStatus
+	case manageSkillActionEvolutionCompensations:
+		return manageSkillActionEvolutionCompensations
 	case manageSkillActionEvolutionAudit:
 		return manageSkillActionEvolutionAudit
 	case manageSkillActionSetEvolutionEnabled:

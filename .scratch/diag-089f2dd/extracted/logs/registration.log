@@ -1,0 +1,18 @@
+2026/12/21 17:43:08 remote_hub_client.go:800: [onboarding] RemoteHubClient.connectLocked load_config=1.5177ms
+2026/12/21 17:43:08 remote_hub_client.go:809: [onboarding] RemoteHubClient.connectLocked dial_ws=50.1407ms url=wss://hub.mypapers.top/ws
+2026/12/21 17:43:08 remote_hub_client.go:836: [onboarding] RemoteHubClient.connectLocked send_auth=0s
+2026/12/21 17:43:08 remote_hub_client.go:850: [onboarding] RemoteHubClient.connectLocked read_auth=10.755ms auth_type=auth.ok
+2026/12/21 17:43:08 remote_hub_client.go:892: [onboarding] RemoteHubClient.connectLocked send_hello=189.0898ms total=338.0489ms
+2026/12/21 17:43:08 remote_hub_client.go:630: [onboarding] RemoteHubClient.Connect total=339.313ms
+2026/12/21 17:43:20 remote_hub_client.go:800: [onboarding] RemoteHubClient.connectLocked load_config=530.1µs
+2026/12/21 17:43:20 remote_hub_client.go:588: [onboarding] RemoteHubClient.Connect failed total=88.5125ms err=websocket: bad handshake
+2026/12/21 17:43:22 remote_hub_client.go:800: [onboarding] RemoteHubClient.connectLocked load_config=0s
+2026/12/21 17:43:22 remote_hub_client.go:588: [onboarding] RemoteHubClient.Connect failed total=67.2409ms err=websocket: bad handshake
+2026/12/21 17:43:25 remote_hub_client.go:800: [onboarding] RemoteHubClient.connectLocked load_config=0s
+2026/12/21 17:43:25 remote_hub_client.go:588: [onboarding] RemoteHubClient.Connect failed total=95.1023ms err=websocket: bad handshake
+2026/12/21 17:43:33 remote_hub_client.go:800: [onboarding] RemoteHubClient.connectLocked load_config=0s
+2026/12/21 17:43:33 remote_hub_client.go:809: [onboarding] RemoteHubClient.connectLocked dial_ws=145.0246ms url=wss://hub.mypapers.top/ws
+2026/12/21 17:43:33 remote_hub_client.go:836: [onboarding] RemoteHubClient.connectLocked send_auth=0s
+2026/12/21 17:43:33 remote_hub_client.go:850: [onboarding] RemoteHubClient.connectLocked read_auth=46.5941ms auth_type=auth.ok
+2026/12/21 17:43:37 remote_hub_client.go:892: [onboarding] RemoteHubClient.connectLocked send_hello=3.0353833s total=3.2550885s
+2026/12/21 17:43:37 remote_hub_client.go:630: [onboarding] RemoteHubClient.Connect total=3.2550885s

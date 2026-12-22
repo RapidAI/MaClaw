@@ -839,7 +839,7 @@ func (r *RemoteCodingSubAgent) executeTask(taskDescription, taskContext string) 
 	result.Usage.LastPromptTokens = cb.contextMeter.preferPrompt(result.Usage.LastPromptTokens)
 	finishSubAgentTrajectory(traj, result)
 	if r.handler != nil {
-		accumulateLoopResultUsage(r.handler.app, r.cfg, result)
+		accumulateLoopResultUsageForProject(r.handler.app, r.cfg, firstNonEmptyTaskPath(projectPathFromUserID(codingSubAgentOwnerUserID(r.loopCtx)), r.projectDir), result)
 	}
 	// Explorer/reviewer nested agents do not mutate files — skip write-oriented
 	// post-edit audits (diff re-read / git stat) that would only add noise.

@@ -143,14 +143,17 @@ export const AssistantConversationBody = memo(function AssistantConversationBody
     brandDisplayName,
     brandDisplayNameCN,
 }: AssistantConversationBodyProps) {
-    const brandParts = brandLineParts({
-        brandId,
-        displayName: brandDisplayName,
-        displayNameCN: brandDisplayNameCN,
-        lang,
-        localizedDefault: translate("aboutProductName", lang),
-    });
-    const brandLabel = formatBrandLine(brandParts);
+    const showWarmupSplash = !onboardingIncomplete && !ready;
+    const brandParts = showWarmupSplash
+        ? brandLineParts({
+            brandId,
+            displayName: brandDisplayName,
+            displayNameCN: brandDisplayNameCN,
+            lang,
+            localizedDefault: translate("aboutProductName", lang),
+        })
+        : null;
+    const brandLabel = brandParts ? formatBrandLine(brandParts) : "";
     // Play startup chime once when brand animation is shown
     const chimePlayedRef = useRef(false);
     useEffect(() => {
@@ -185,9 +188,9 @@ export const AssistantConversationBody = memo(function AssistantConversationBody
                     lang={lang}
                     brandLine={
                         <div data-testid="assistant-brand-splash" aria-label={brandLabel} className="acb-brand">
-                            {brandParts.name ? <span style={{ fontSize: "28px", fontWeight: 700, color: t.text, letterSpacing: "0" }}>{brandParts.name}</span> : null}
-                            <span className="brand-version-mark acb-brand-version">{brandParts.version}</span>
-                            {brandParts.generation ? <span className="acb-brand-gen">{brandParts.generation}</span> : null}
+                            {brandParts?.name ? <span style={{ fontSize: "28px", fontWeight: 700, color: t.text, letterSpacing: "0" }}>{brandParts.name}</span> : null}
+                            <span className="brand-version-mark acb-brand-version">{brandParts?.version}</span>
+                            {brandParts?.generation ? <span className="acb-brand-gen">{brandParts.generation}</span> : null}
                         </div>
                     }
                 />

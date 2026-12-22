@@ -171,6 +171,35 @@ func TestEnterVerifyPhaseStopsAfterMaxRounds(t *testing.T) {
 	}
 }
 
+// TestEnterVerifyPhaseNamesThePlanRevisionPath pins the structural-gap exit.
+// A gap the project layout itself makes impossible (the declared command
+// cannot pass whatever the work does) has no "fix and resubmit" repair, and a
+// refusal that names only that repair pushes the model into looping until the
+// rounds run out or failing by hand a goal whose deliverable is done. The
+// refusal must name goal(action="plan") revision as the way out, while the
+// first line stays the failure vocabulary the tool classifier reads.
+func TestEnterVerifyPhaseNamesThePlanRevisionPath(t *testing.T) {
+	store := NewStore("")
+	g, err := store.Set("u", "按移植计划彻底完成彻底工作")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := CompletionDecision{Gaps: []string{"在工作区执行 go test ./... 退出码为 0"}}
+	outcome := EnterVerifyPhase(store, "u", g, decision)
+	if outcome.Status != StatusActive {
+		t.Fatalf("status = %q", outcome.Status)
+	}
+	if first, _, _ := strings.Cut(outcome.Message, "\n"); first != "错误: 不能完成目标" {
+		t.Fatalf("first line must stay the refusal vocabulary the classifier reads: %q", first)
+	}
+	if !strings.Contains(outcome.Message, `goal(action="plan")`) {
+		t.Fatalf("refusal must name the plan-revision exit: %q", outcome.Message)
+	}
+	if !strings.Contains(outcome.Message, "验收意图不变") {
+		t.Fatalf("the revision exit must keep the acceptance intent: %q", outcome.Message)
+	}
+}
+
 // TestSavePlanWithVerificationDropsThePreviousMeasurement keeps a re-plan
 // honest. The gaps and facts of the previous plan described a plan that no
 // longer exists, and reporting them beside the new one would be a lie. The
@@ -188,6 +217,24 @@ func TestParseVerificationPlanRefusesMoreThanTheCap(t *testing.T) {
 	}
 	if _, err := ParseVerificationPlan(entries); err == nil {
 		t.Fatal("a plan with more checks than the cap must be refused")
+	}
+}
+
+// TestParseVerificationPlanLengthErrorStatesTheCap pins the over-length error.
+// A blind "too long" cost a whole planning round in the field: the model had
+// to guess how short to make the command before the plan would save.
+func TestParseVerificationPlanLengthErrorStatesTheCap(t *testing.T) {
+	_, err := ParseVerificationPlan([]interface{}{
+		map[string]interface{}{
+			"criterion": "测试通过",
+			"command":   strings.Repeat("go test ./...", 40),
+		},
+	})
+	if err == nil {
+		t.Fatal("an over-length command must be refused")
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("max %d", MaxVerificationCommandRunes)) {
+		t.Fatalf("the error must state the cap: %v", err)
 	}
 }
 

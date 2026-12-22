@@ -1,0 +1,5 @@
+group=Office exit=1
+group=Deliver exit=1
+group=Artifact exit=1
+group=RetireRejected|SettledBrowser exit=0
+group=SemanticToolStatus|ToolsSearch exit=1

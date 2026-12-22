@@ -177,6 +177,9 @@ func repairableFailedSkillMaintenanceAction(s corelib.NLSkillEntry) (SkillMainte
 			RecommendedAction: "open the file-backed repair patch draft, review skill.yaml/scripts, then apply manually or via approved YAML restore flow",
 		}, true
 	}
+	if IsAgentGuidedWorkflowSkill(&s) || StepsHavePollLoop(s.Steps) {
+		return SkillMaintenanceAction{}, false
+	}
 	if s.RepairAttemptCount >= SelfRepairMaxAttempts {
 		return SkillMaintenanceAction{}, false
 	}

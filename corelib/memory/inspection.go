@@ -2,7 +2,6 @@ package memory
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -122,15 +121,8 @@ func (s *Store) StrengthForTool(now time.Time) []StrengthSnapshot {
 	entries := s.AllEntries()
 	items := make([]StrengthSnapshot, 0, len(entries))
 	for _, entry := range entries {
-		current := entry.Strength
-		if current > 0 {
-			hours := now.Sub(entry.UpdatedAt).Hours()
-			if hours < 0 {
-				hours = 0
-			}
-			current = entry.Strength * math.Exp(-0.003*hours)
-		}
-		dormant := current < 0.1 && entry.Status != StatusSuperseded && !entry.Category.IsProtected()
+		current := decayStrength(entry, now)
+		dormant := current < dormantThreshold && entry.Status != StatusSuperseded && !isProtectedFromDecay(&entry)
 		items = append(items, StrengthSnapshot{Entry: entry, CurrentStrength: current, Dormant: dormant})
 	}
 	sort.Slice(items, func(i, j int) bool {

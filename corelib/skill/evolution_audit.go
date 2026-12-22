@@ -3,6 +3,7 @@ package skill
 import (
 	"bufio"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,7 +238,9 @@ func AppendEvolutionAudit(path string, ev EvolutionAuditEvent) error {
 
 	// Best-effort size trim so the log cannot grow without bound.
 	if st, err := os.Stat(path); err == nil && st.Size() > evolutionAuditMaxFileBytes {
-		_ = trimEvolutionAuditFileLocked(path, EvolutionAuditMaxKeep)
+		if trimErr := trimEvolutionAuditFileLocked(path, EvolutionAuditMaxKeep); trimErr != nil {
+			log.Printf("[skill-evolution-audit] trim failed path=%s: %v", path, trimErr)
+		}
 	}
 	return nil
 }
@@ -396,5 +399,18 @@ func trimEvolutionAuditFileLocked(path string, keep int) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		// Windows cannot rename over an existing destination when the file is
+		// already present; remove and retry, cleaning up tmp on failure.
+		if removeErr := os.Remove(path); removeErr == nil || os.IsNotExist(removeErr) {
+			if retryErr := os.Rename(tmp, path); retryErr == nil {
+				return nil
+			} else {
+				err = retryErr
+			}
+		}
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

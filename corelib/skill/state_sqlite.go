@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
@@ -85,6 +87,9 @@ func skillStateImported(db *sql.DB) (bool, error) {
 }
 
 func loadSkillState(skillDir string) (*SkillState, error) {
+	if strings.TrimSpace(skillDir) == "" {
+		return &SkillState{}, nil
+	}
 	dbPath := skillStateDBPath(skillDir)
 	jsonPath := skillStateJSONPath(skillDir)
 	dbExists := fileExists(dbPath)
@@ -104,6 +109,9 @@ func loadSkillState(skillDir string) (*SkillState, error) {
 }
 
 func saveSkillState(skillDir string, state *SkillState) error {
+	if strings.TrimSpace(skillDir) == "" {
+		return fmt.Errorf("skillDir is required")
+	}
 	db, err := openSkillStateDB(skillStateDBPath(skillDir), true)
 	if err != nil {
 		return err

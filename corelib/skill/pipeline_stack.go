@@ -171,7 +171,7 @@ func plainStringArgsInput(runArgs map[string]interface{}) string {
 
 func isPipelineEnvParamKey(key string) bool {
 	switch canonicalRunVarKey(key) {
-	case "env", "extra_env", "environment", "skill_infer_natural_prompt":
+	case "env", "extra_env", "environment":
 		return true
 	default:
 		return false

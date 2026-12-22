@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Z } from "../ui/zIndex";
 import type { AITab } from "./AITabTypes";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -34,6 +34,7 @@ export interface AITabBarProps {
 const MIN_TAB_WIDTH = 110;
 /** Extra space reserved for the overflow button. */
 const OVERFLOW_BUTTON_WIDTH = 50;
+const EMPTY_TABS: AITab[] = [];
 
 
 /**
@@ -41,29 +42,44 @@ const OVERFLOW_BUTTON_WIDTH = 50;
  * Shows as many tabs as fit in the available width; overflow tabs are
  * accessible via a more-tabs dropdown.
  */
-export function AITabBar({ tabs, activeTabId, theme, onActivate, onClose, onInviteToTab, onAddLocalMaclawToTab, onRenameGroupTab, onRenameLocalTab, onRenameProjectTab, lang, recordingTabId }: AITabBarProps) {
+export const AITabBar = memo(function AITabBar({ tabs, activeTabId, theme, onActivate, onClose, onInviteToTab, onAddLocalMaclawToTab, onRenameGroupTab, onRenameLocalTab, onRenameProjectTab, lang, recordingTabId }: AITabBarProps) {
     // The local page is the new-task guide, not a task tab.
-    const taskTabs = tabs.filter(tab => tab.type !== "local");
+    const taskTabs = useMemo(() => tabs.filter(tab => tab.type !== "local"), [tabs]);
+    const tabsRef = useRef(tabs);
+    tabsRef.current = tabs;
+    const taskTabsLengthRef = useRef(taskTabs.length);
+    taskTabsLengthRef.current = taskTabs.length;
+    const hasTaskTabs = taskTabs.length > 0;
     const containerRef = useRef<HTMLDivElement>(null);
+    const containerWidthRef = useRef<number | null>(null);
     const [visibleCount, setVisibleCount] = useState(taskTabs.length);
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; tab: AITab } | null>(null);
 
-    // Recalculate visible tab count when container width or tab count changes.
+    // Keep ResizeObserver mounted while task tabs exist instead of tearing down on every count change.
     useEffect(() => {
+        if (!hasTaskTabs) {
+            containerWidthRef.current = null;
+            return;
+        }
         const el = containerRef.current;
         if (!el) return;
 
         const applyWidth = (width: number) => {
+            containerWidthRef.current = width;
+            const total = taskTabsLengthRef.current;
             const maxTabs = Math.max(1, Math.floor((width - OVERFLOW_BUTTON_WIDTH) / MIN_TAB_WIDTH));
-            setVisibleCount(maxTabs >= taskTabs.length ? taskTabs.length : maxTabs);
+            setVisibleCount(maxTabs >= total ? total : maxTabs);
         };
 
         if (typeof ResizeObserver === "undefined") {
             const recalculate = () => applyWidth(el.getBoundingClientRect().width);
             recalculate();
             window.addEventListener("resize", recalculate);
-            return () => window.removeEventListener("resize", recalculate);
+            return () => {
+                containerWidthRef.current = null;
+                window.removeEventListener("resize", recalculate);
+            };
         }
 
         const observer = new ResizeObserver((entries) => {
@@ -72,7 +88,21 @@ export function AITabBar({ tabs, activeTabId, theme, onActivate, onClose, onInvi
             }
         });
         observer.observe(el);
-        return () => observer.disconnect();
+        return () => {
+            containerWidthRef.current = null;
+            observer.disconnect();
+        };
+    }, [hasTaskTabs]);
+
+    // Recompute visibleCount when tab count changes using the last observed width.
+    useEffect(() => {
+        const width = containerWidthRef.current;
+        if (width === null) {
+            setVisibleCount(taskTabs.length);
+            return;
+        }
+        const maxTabs = Math.max(1, Math.floor((width - OVERFLOW_BUTTON_WIDTH) / MIN_TAB_WIDTH));
+        setVisibleCount(maxTabs >= taskTabs.length ? taskTabs.length : maxTabs);
     }, [taskTabs.length]);
     // Close dropdown on outside click.
     useEffect(() => {
@@ -103,15 +133,32 @@ export function AITabBar({ tabs, activeTabId, theme, onActivate, onClose, onInvi
         setTabContextMenu({ x: e.clientX, y: e.clientY, tab });
     }, []);
 
+    const handleTabRename = useCallback((tabId: string, title: string) => {
+        const target = tabsRef.current.find(t => t.id === tabId);
+        if (!target) return;
+        if (target.type === "local" && onRenameLocalTab) {
+            onRenameLocalTab(title);
+        } else if (target.type === "project" && onRenameProjectTab) {
+            onRenameProjectTab(target, title);
+        }
+    }, [onRenameLocalTab, onRenameProjectTab]);
+
+    const hasOverflow = visibleCount < taskTabs.length;
+    const visibleTabs = useMemo(
+        () => computeVisibleTabs(taskTabs, activeTabId, visibleCount),
+        [taskTabs, activeTabId, visibleCount],
+    );
+    // Preserve the tab list's creation order in the overflow menu too.
+    // Selecting a tab should never make its perceived position change.
+    const overflowTabs = useMemo(() => {
+        if (!hasOverflow) return EMPTY_TABS;
+        const visibleIds = new Set(visibleTabs.map(t => t.id));
+        return taskTabs.filter(t => !visibleIds.has(t.id));
+    }, [hasOverflow, taskTabs, visibleTabs]);
+
     if (taskTabs.length === 0) {
         return null;
     }
-
-    const hasOverflow = visibleCount < taskTabs.length;
-    const visibleTabs = computeVisibleTabs(taskTabs, activeTabId, visibleCount);
-    // Preserve the tab list's creation order in the overflow menu too.
-    // Selecting a tab should never make its perceived position change.
-    const overflowTabs = taskTabs.filter(t => !visibleTabs.includes(t));
 
     return (
         <div
@@ -143,11 +190,9 @@ export function AITabBar({ tabs, activeTabId, theme, onActivate, onClose, onInvi
                     onActivate={onActivate}
                     onClose={tab.closable ? onClose : undefined}
                     onContextMenu={handleTabContextMenu}
-                    onRename={tab.type === "local" && onRenameLocalTab
-                        ? (_tabId, title) => onRenameLocalTab(title)
-                        : tab.type === "project" && onRenameProjectTab
-                            ? (_tabId, title) => onRenameProjectTab(tab, title)
-                            : undefined}
+                    onRename={(tab.type === "local" && onRenameLocalTab) || (tab.type === "project" && onRenameProjectTab)
+                        ? handleTabRename
+                        : undefined}
                     lang={lang}
                     recording={recordingTabId === tab.id}
                 />
@@ -303,7 +348,7 @@ export function AITabBar({ tabs, activeTabId, theme, onActivate, onClose, onInvi
             )}
         </div>
     );
-}
+});
 
 /**
  * Compute which tabs should be visible in the tab bar.

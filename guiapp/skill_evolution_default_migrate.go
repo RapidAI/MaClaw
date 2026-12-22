@@ -53,6 +53,11 @@ func (a *App) migrateSkillEvolutionDefaultOnce() {
 		log.Printf("[migrate] skill evolution default: %v", err)
 		return
 	}
+	if changed {
+		if cfg, loadErr := a.LoadConfig(); loadErr == nil {
+			a.syncEvolutionPipelineFromConfig(cfg)
+		}
+	}
 	switch {
 	case storedChoice:
 		log.Printf("[migrate] skill evolution default: kept the stored choice (set on its own after the defaults were seeded)")

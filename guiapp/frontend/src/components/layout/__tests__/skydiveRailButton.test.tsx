@@ -26,6 +26,12 @@ const mockState = vi.hoisted(() => {
         SkydiveArm: vi.fn(),
         SkydiveDisarm: vi.fn(),
         SkydiveMicFailed: vi.fn(),
+        SkydivePrewarmWorkWindow: vi.fn(),
+        SkydiveSetWorkCardPositionMode: vi.fn(),
+        SkydiveSetWorkCardCompact: vi.fn(),
+        LoadConfigForUI: vi.fn(),
+        PatchConfigFields: vi.fn(),
+        SkydiveResetMemory: vi.fn(),
         SkydiveStatus: vi.fn(),
         EventsEmit: vi.fn(),
         startCapture: vi.fn(),
@@ -46,6 +52,12 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SkydiveArm: mockState.SkydiveArm,
     SkydiveDisarm: mockState.SkydiveDisarm,
     SkydiveMicFailed: mockState.SkydiveMicFailed,
+    SkydivePrewarmWorkWindow: mockState.SkydivePrewarmWorkWindow,
+    SkydiveSetWorkCardPositionMode: mockState.SkydiveSetWorkCardPositionMode,
+    SkydiveSetWorkCardCompact: mockState.SkydiveSetWorkCardCompact,
+    LoadConfigForUI: mockState.LoadConfigForUI,
+    PatchConfigFields: mockState.PatchConfigFields,
+    SkydiveResetMemory: mockState.SkydiveResetMemory,
     SkydiveStatus: mockState.SkydiveStatus,
 }));
 
@@ -86,6 +98,12 @@ beforeEach(() => {
     mockState.SkydiveMicFailed.mockReset().mockResolvedValue({
         seq: 3, armed: false, phase: 'off', reason: 'mic_failed', pending_wake: false, session_key: 'sess-1',
     });
+    mockState.SkydivePrewarmWorkWindow.mockReset().mockResolvedValue(undefined);
+    mockState.SkydiveSetWorkCardPositionMode.mockReset().mockResolvedValue(undefined);
+    mockState.SkydiveSetWorkCardCompact.mockReset().mockResolvedValue(undefined);
+    mockState.LoadConfigForUI.mockReset().mockResolvedValue({});
+    mockState.PatchConfigFields.mockReset().mockImplementation(async (patch: Record<string, unknown>) => patch);
+    mockState.SkydiveResetMemory.mockReset().mockResolvedValue(undefined);
     mockState.SkydiveStatus.mockReset().mockResolvedValue({
         seq: 0, armed: false, phase: 'off', reason: '', pending_wake: false, session_key: '',
     });
@@ -178,6 +196,31 @@ describe('SkydiveRailButton consent panel', () => {
         expect(dialog.textContent).toContain('模型服务');
         expect(dialog.textContent).toContain('密码和付款不会代填');
         expect(mockState.SkydiveArm).not.toHaveBeenCalled();
+    });
+
+    it('warms the hidden work card when the panel opens', async () => {
+        render(<SkydiveRailButton />);
+        expect(mockState.SkydivePrewarmWorkWindow).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await screen.findByTestId('skydive-rail-panel');
+        expect(mockState.SkydivePrewarmWorkWindow).toHaveBeenCalledTimes(1);
+        // Closing the panel must not fire another warm-up (a warm window is a
+        // no-op anyway, but the click path should not spam the binding).
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
+        expect(mockState.SkydivePrewarmWorkWindow).toHaveBeenCalledTimes(1);
+    });
+
+    it('pushes the G3 work-card position choice to the native side', async () => {
+        localStorage.setItem('maclaw:skydive-consent', 'yes');
+        render(<SkydiveRailButton />);
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await screen.findByTestId('skydive-rail-panel');
+        // Mount pushes the stored default.
+        expect(mockState.SkydiveSetWorkCardPositionMode).toHaveBeenCalledWith('center');
+        fireEvent.click(screen.getByRole('radio', { name: '跟随前台窗口' }));
+        await waitFor(() => expect(mockState.SkydiveSetWorkCardPositionMode).toHaveBeenCalledWith('follow'));
+        expect(localStorage.getItem('maclaw:skydive-work-position')).toBe('follow');
     });
 
     it('stores consent and arms from the consent card 同意并开启 button', async () => {
@@ -427,5 +470,27 @@ describe('SkydiveRailButton arm and capture', () => {
         fireEvent.click(button); // pressed click opens the panel over the stop
         await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).not.toBeNull());
         expect(screen.queryByTestId('skydive-panel-last-error')).toBeNull();
+    });
+
+    it('hydrates and patches the G7 settings and resets memory', async () => {
+        mockState.LoadConfigForUI.mockResolvedValue({
+            skydive_model_speed: 'slow',
+            skydive_mouse_speed: 'fast',
+            skydive_custom_instructions: '先看再点',
+        });
+        grantConsent();
+        render(<SkydiveRailButton />);
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await screen.findByTestId('skydive-rail-panel');
+        await waitFor(() => expect((screen.getByLabelText('模型速度') as HTMLSelectElement).value).toBe('slow'));
+        expect((screen.getByLabelText('鼠标速度') as HTMLSelectElement).value).toBe('fast');
+        expect((screen.getByLabelText('自定义指令') as HTMLTextAreaElement).value).toBe('先看再点');
+        fireEvent.change(screen.getByLabelText('模型速度'), { target: { value: 'fast' } });
+        await waitFor(() => expect(mockState.PatchConfigFields).toHaveBeenCalledWith({ skydive_model_speed: 'fast' }));
+        fireEvent.change(screen.getByLabelText('自定义指令'), { target: { value: '优先用菜单' } });
+        fireEvent.blur(screen.getByLabelText('自定义指令'));
+        await waitFor(() => expect(mockState.PatchConfigFields).toHaveBeenCalledWith({ skydive_custom_instructions: '优先用菜单' }));
+        fireEvent.click(screen.getByRole('button', { name: '重置记忆' }));
+        await waitFor(() => expect(mockState.SkydiveResetMemory).toHaveBeenCalledTimes(1));
     });
 });

@@ -77,6 +77,9 @@ type PipelineRunner struct {
 // Checkpoints pause execution and ask the user for confirmation.
 // The user can stop the pipeline at any checkpoint.
 func (pr *PipelineRunner) Run(ctx context.Context, steps []corelib.SkillPipelineStep, initialVars map[string]string) (*PipelineResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if len(steps) == 0 {
 		return &PipelineResult{Status: PipelineStatusCompleted}, nil
 	}
@@ -142,11 +145,12 @@ func (pr *PipelineRunner) Run(ctx context.Context, steps []corelib.SkillPipeline
 		start := time.Now()
 		captured, output, err := pr.Executor.RunSubSkill(ctx, skillName, resolvedParams)
 		duration := time.Since(start).Round(time.Millisecond).String()
+		_, hasExplicitOutput := captured["output"]
 		if strings.TrimSpace(output) != "" {
 			if captured == nil {
 				captured = map[string]string{}
 			}
-			if _, hasOutput := captured["output"]; !hasOutput {
+			if !hasExplicitOutput {
 				captured["output"] = output
 			}
 		}
@@ -177,13 +181,13 @@ func (pr *PipelineRunner) Run(ctx context.Context, steps []corelib.SkillPipeline
 				result.Error = err.Error()
 				return result, nil
 			}
-			mergePipelineStepVars(vars, skillName, captured, output)
+			mergePipelineStepVars(vars, skillName, captured, output, hasExplicitOutput)
 			// ContinueOnFail: record failure but proceed
 		} else {
 			stepResult.Status = PipelineStepStatusCompleted
 			result.StepResults = append(result.StepResults, stepResult)
 
-			mergePipelineStepVars(vars, skillName, captured, output)
+			mergePipelineStepVars(vars, skillName, captured, output, hasExplicitOutput)
 		}
 
 		// Checkpoint gate
@@ -224,11 +228,11 @@ func (pr *PipelineRunner) Run(ctx context.Context, steps []corelib.SkillPipeline
 	return result, nil
 }
 
-func mergePipelineStepVars(vars map[string]string, skillName string, captured map[string]string, output string) {
+func mergePipelineStepVars(vars map[string]string, skillName string, captured map[string]string, output string, hasExplicitOutput bool) {
 	for k, v := range captured {
 		vars[skillName+"."+k] = v
 	}
-	if output != "" {
+	if !hasExplicitOutput && output != "" {
 		vars[skillName+".output"] = truncateForVar(output, 500)
 	}
 }

@@ -40,7 +40,12 @@ export function conversationViewCut<T extends ConversationViewMessage>(messages:
     return cut;
 }
 
+const EMPTY_EARLIER: never[] = [];
+
 export function splitConversationView<T extends ConversationViewMessage>(messages: T[], hot = CONVERSATION_VIEW_HOT_MESSAGES): { visible: T[]; earlier: T[] } {
     const cut = conversationViewCut(messages, hot);
+    if (cut === 0) {
+        return { visible: messages, earlier: EMPTY_EARLIER as T[] };
+    }
     return { visible: messages.slice(cut), earlier: messages.slice(0, cut) };
 }

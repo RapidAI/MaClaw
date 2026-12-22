@@ -296,6 +296,29 @@ type AppConfig struct {
 	// creation page) or "bubao_workbench" (the Bubao workbench). Empty keeps
 	// the default (new task) for configs written before the field.
 	StartupView string `json:"startup_view,omitempty"`
+	// SkydiveStopShortcut is the global accelerator that stops a live
+	// Skydive session (G2). Empty keeps the default Ctrl+Shift+M.
+	SkydiveStopShortcut string `json:"skydive_stop_shortcut,omitempty"`
+	// SkydiveTextInputShortcut is the global accelerator that opens the
+	// typed-command input window while Skydive works (G4). Empty keeps
+	// the default Ctrl+Shift+Space (OpenAI's Windows default).
+	SkydiveTextInputShortcut string `json:"skydive_text_input_shortcut,omitempty"`
+	// SkydivePaintShortcut is the global accelerator that toggles
+	// painting annotation mode while Skydive works (G6). Empty keeps
+	// the default Ctrl+Shift+P.
+	SkydivePaintShortcut string `json:"skydive_paint_shortcut,omitempty"`
+	// SkydiveModelSpeed is the L0 model-speed setting (G7): "slow" |
+	// "balanced" | "fast". Empty keeps balanced. It scales the model
+	// call timeouts; it does not pick a model.
+	SkydiveModelSpeed string `json:"skydive_model_speed,omitempty"`
+	// SkydiveMouseSpeed is the L0 mouse-speed setting (G7): "slow" |
+	// "normal" | "fast". Empty keeps normal. It sets the post-action
+	// settle wait for Skydive-owned actions only.
+	SkydiveMouseSpeed string `json:"skydive_mouse_speed,omitempty"`
+	// SkydiveCustomInstructions is the operator's free-text instruction
+	// prepended to the model prompt while Skydive works (G7). Empty
+	// keeps prompts unchanged.
+	SkydiveCustomInstructions string `json:"skydive_custom_instructions,omitempty"`
 	// MaClaw LLM configuration
 	MaclawLLMUrl             string              `json:"maclaw_llm_url"`
 	MaclawLLMKey             string              `json:"maclaw_llm_key"`
@@ -822,6 +845,10 @@ type AppConfig struct {
 	// Inner keys match LLMTokenUsage, or LLMProfileTokenUsage when prefixed
 	// with "profile:". Rows older than the retention window are dropped.
 	LLMTokenUsageByDay map[string]map[string]*TokenUsageStat `json:"llm_token_usage_by_day,omitempty"`
+	// LLMTaskTokenUsage accumulates provider-reported token totals per task
+	// (keyed by normalized projectPath). It is intentionally independent of
+	// ResetLLMTokenUsage so a task's properties dialog keeps its lifetime total.
+	LLMTaskTokenUsage map[string]*TokenUsageStat `json:"llm_task_token_usage,omitempty"`
 	// Onboarding completion flag. Must NOT use omitempty — a false value must
 	// be explicitly serialized so that full-config SaveConfig writes do not
 	// accidentally drop the field, causing the wizard to reappear on restart.

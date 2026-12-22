@@ -370,7 +370,7 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 	goalSchema, goalRequired := overlayCoreToolSchema("goal", map[string]interface{}{
 		"project_path": map[string]string{"type": "string", "description": "项目工作目录（可选）"},
 	})
-	reg("goal", "管理持久化长时间运行目标（action: create/plan/step/complete/fail/get）。创建后先分解任务，再按步执行，直到完成或失败。只在用户明确要求时创建目标，不要从普通任务中推断。",
+	reg("goal", "管理持久化长时间运行目标（action: create/plan/step/complete/fail/get）。创建后先分解任务，再按步执行，直到完成或失败。plan 也可修订执行中的目标：某条验收标准按字面结构性无法满足时，整份重投计划（其余标准与步骤原样保留），把该条改写成可执行的等价形式（意图不变），不要把已完成的交付物直接标成失败。只在用户明确要求时创建目标，不要从普通任务中推断。",
 		ToolCategoryBuiltin, []string{"goal", "objective", "autonomous", "long-running"},
 		goalSchema, goalRequired,
 		func(args map[string]interface{}) string { return h.toolGoal(args) })

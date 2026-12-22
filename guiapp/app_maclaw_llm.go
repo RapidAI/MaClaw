@@ -6189,6 +6189,8 @@ func maclawLLMUsagePricesWithCacheFromConfig(cfg *corelib.AppConfig, providerNam
 // of configMu / disk write storms that froze skills and settings UI).
 type pendingLLMTokenDelta struct {
 	IsProfile           bool
+	IsTask              bool
+	TaskKey             string
 	Profile             string
 	ProviderID          string
 	ProviderDisplayName string
@@ -6256,6 +6258,54 @@ func (a *App) AccumulateLLMProfileTokenUsageWithCache(cfg corelib.MaclawLLMConfi
 }
 
 const tokenUsageFlushInterval = 5 * time.Second
+
+func pendingTaskTokenKey(taskKey string) string {
+	return "task:" + taskKey
+}
+
+// AccumulateLLMTaskTokenUsageWithCache adds provider-reported token counts to
+// the lifetime counter for one task (identified by projectPath). Deltas are
+// coalesced in memory alongside provider stats and flushed by
+// flushPendingTokenUsage. ResetLLMTokenUsage intentionally does not clear
+// these rows.
+func (a *App) AccumulateLLMTaskTokenUsageWithCache(projectPath string, inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens, requests int) {
+	if a == nil {
+		return
+	}
+	if inputTokens == 0 && outputTokens == 0 && cachedInputTokens == 0 && cacheWriteTokens == 0 {
+		return
+	}
+	taskKey := normalizeProjectSessionPath(projectPath)
+	if taskKey == "" {
+		return
+	}
+	if requests <= 0 {
+		requests = 1
+	}
+	pendingKey := pendingTaskTokenKey(taskKey)
+	a.tokenUsageMu.Lock()
+	if a.tokenUsagePending == nil {
+		a.tokenUsagePending = make(map[string]*pendingLLMTokenDelta)
+	}
+	delta := a.tokenUsagePending[pendingKey]
+	if delta == nil {
+		delta = &pendingLLMTokenDelta{
+			IsTask:  true,
+			TaskKey: taskKey,
+		}
+		a.tokenUsagePending[pendingKey] = delta
+	}
+	delta.InputTokens += int64(inputTokens)
+	delta.OutputTokens += int64(outputTokens)
+	delta.CachedInputTokens += int64(cachedInputTokens)
+	delta.CacheWriteTokens += int64(cacheWriteTokens)
+	delta.Requests += int64(requests)
+	if cachedInputTokens > 0 {
+		delta.CachedRequests++
+	}
+	a.scheduleTokenUsageFlushLocked()
+	a.tokenUsageMu.Unlock()
+}
 
 // AccumulateLLMTokenUsageWithCache adds token counts plus provider-reported
 // prompt-cache read/write tokens for the given provider.
@@ -6342,6 +6392,7 @@ var tokenUsageConfigFields = []string{
 	"llm_token_usage",
 	"llm_profile_token_usage",
 	"llm_token_usage_by_day",
+	"llm_task_token_usage",
 }
 
 // flushPendingTokenUsage applies coalesced token deltas with one config
@@ -6365,6 +6416,27 @@ func (a *App) flushPendingTokenUsage() {
 		usageDay := time.Now()
 		for providerName, delta := range pending {
 			if delta == nil {
+				continue
+			}
+			if delta.IsTask {
+				if delta.TaskKey == "" {
+					continue
+				}
+				if cfg.LLMTaskTokenUsage == nil {
+					cfg.LLMTaskTokenUsage = make(map[string]*corelib.TokenUsageStat)
+				}
+				taskStat := cfg.LLMTaskTokenUsage[delta.TaskKey]
+				if taskStat == nil {
+					taskStat = &corelib.TokenUsageStat{}
+					cfg.LLMTaskTokenUsage[delta.TaskKey] = taskStat
+				}
+				taskStat.InputTokens += delta.InputTokens
+				taskStat.OutputTokens += delta.OutputTokens
+				taskStat.TotalTokens = taskStat.InputTokens + taskStat.OutputTokens
+				taskStat.CachedInputTokens += delta.CachedInputTokens
+				taskStat.CacheWriteTokens += delta.CacheWriteTokens
+				taskStat.Requests += delta.Requests
+				taskStat.CachedRequests += delta.CachedRequests
 				continue
 			}
 			if delta.IsProfile {
@@ -6512,7 +6584,7 @@ func (a *App) GetAllLLMTokenUsage() map[string]*corelib.TokenUsageStat {
 	pendingWindows := map[string]int64{}
 	a.tokenUsageMu.Lock()
 	for name, delta := range a.tokenUsagePending {
-		if delta == nil || delta.IsProfile || isRemoteToolTokenUsageProvider(name) {
+		if delta == nil || delta.IsProfile || delta.IsTask || isRemoteToolTokenUsageProvider(name) {
 			continue
 		}
 		if n := delta.InputTokens + delta.OutputTokens; n != 0 {
@@ -6660,7 +6732,7 @@ func (a *App) GetLLMTokenUsageByDay() []LLMTokenUsageDayPoint {
 	today := time.Now().Format("2006-01-02")
 	a.tokenUsageMu.Lock()
 	for provider, delta := range a.tokenUsagePending {
-		if delta == nil || delta.IsProfile {
+		if delta == nil || delta.IsProfile || delta.IsTask {
 			continue
 		}
 		add(today, provider, delta.InputTokens, delta.OutputTokens)
@@ -6728,7 +6800,7 @@ func (a *App) mergePendingTokenUsageInto(provider string, stat *corelib.TokenUsa
 	a.tokenUsageMu.Lock()
 	defer a.tokenUsageMu.Unlock()
 	delta := a.tokenUsagePending[provider]
-	if delta == nil {
+	if delta == nil || delta.IsProfile || delta.IsTask {
 		return 0
 	}
 	applyPendingTokenDelta(stat, delta)
@@ -6910,7 +6982,11 @@ func (a *App) ResetLLMTokenUsage(provider string) error {
 	// Drop pending deltas so a later flush cannot resurrect reset counters.
 	a.tokenUsageMu.Lock()
 	if provider == "" {
-		a.tokenUsagePending = nil
+		for key, delta := range a.tokenUsagePending {
+			if delta == nil || (!delta.IsTask && !delta.IsProfile) {
+				delete(a.tokenUsagePending, key)
+			}
+		}
 	} else if a.tokenUsagePending != nil {
 		delete(a.tokenUsagePending, strings.TrimSpace(provider))
 	}

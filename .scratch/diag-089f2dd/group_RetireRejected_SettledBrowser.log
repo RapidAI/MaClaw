@@ -1,0 +1,16 @@
+=== RUN   TestRetireRejectedSemanticToolListsSettledIterativeWorkBeforeRefresh
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:fs.write.local:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:shell.execute.remote_host:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:shell.execute.remote_host:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:shell.execute.remote_host:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:shell.execute.remote_host:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:~installed-mcp:x:mcp:tengyun:post_work_log_add" failed: semantic tool surface is unavailable
+--- PASS: TestRetireRejectedSemanticToolListsSettledIterativeWorkBeforeRefresh (0.01s)
+=== RUN   TestSettledBrowserFailureListsTheNextCall
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:browser.control.web:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:browser.control.web:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:browser.control.web:abc123def456" failed: semantic tool surface is unavailable
+2026/12/21 22:46:18 [semantic-routing] retire selection "selection:need:browser.control.web:abc123def456" failed: semantic tool surface is unavailable
+--- PASS: TestSettledBrowserFailureListsTheNextCall (0.00s)
+PASS
+ok  	github.com/RapidAI/CodeClaw/guiapp	2.657s

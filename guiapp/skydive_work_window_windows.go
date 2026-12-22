@@ -23,6 +23,12 @@ const (
 	skydiveWorkExToolwin     = 0x00000080 // WS_EX_TOOLWINDOW
 	skydiveWorkExTransparent = 0x00000020 // WS_EX_TRANSPARENT
 	skydiveWorkExLayered     = 0x00080000 // WS_EX_LAYERED
+
+	// SetWindowPos flags that flush the cached window style after
+	// SetWindowLongPtr changes. The card's WS_EX_LAYERED bit is what keeps
+	// its pixels out of the non-CAPTUREBLT GDI thumbnail diff capture, so it
+	// must actually take effect before the first show.
+	skydiveWorkSwpFlushStyle = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020 // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
 )
 
 var (
@@ -30,6 +36,7 @@ var (
 	procSkydiveWorkShowWindow       = skydiveWorkUser32.NewProc("ShowWindow")
 	procSkydiveWorkSetWindowLongPtr = skydiveWorkUser32.NewProc("SetWindowLongPtrW")
 	procSkydiveWorkGetWindowLongPtr = skydiveWorkUser32.NewProc("GetWindowLongPtrW")
+	procSkydiveWorkSetWindowPos     = skydiveWorkUser32.NewProc("SetWindowPos")
 	// A layered window without layered attributes does not render; pin it
 	// fully opaque so WS_EX_LAYERED only supplies the click-through
 	// hit-testing, not transparency.
@@ -56,6 +63,10 @@ func skydivePolishWorkCardWindow(hwnd uintptr) {
 	cur, _, _ := procSkydiveWorkGetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle)
 	want := uintptr(skydiveWorkExNoActivate | skydiveWorkExToolwin | skydiveWorkExTransparent | skydiveWorkExLayered)
 	procSkydiveWorkSetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle, cur|want)
+	// SetWindowLongPtr documents that cached window data changes only land
+	// after SetWindowPos(SWP_FRAMECHANGED); flush it so the layered bit is in
+	// force before the window is ever shown.
+	procSkydiveWorkSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, skydiveWorkSwpFlushStyle)
 	const lwaAlpha = 0x2
 	procSkydiveWorkSetLayeredAttrs.Call(hwnd, 0, 255, lwaAlpha)
 }

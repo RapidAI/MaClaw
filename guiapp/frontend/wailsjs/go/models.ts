@@ -2565,6 +2565,9 @@ export namespace corelib {
 	    preview_auto_open?: boolean;
 	    boot_intro_sound_enabled?: boolean;
 	    startup_view?: string;
+	    skydive_model_speed?: string;
+	    skydive_mouse_speed?: string;
+	    skydive_custom_instructions?: string;
 	    user_profile_mode?: string;
 	    ssh_hosts?: SSHHostEntry[];
 	    knowledge_skill_token_budget: number;
@@ -2910,6 +2913,9 @@ export namespace corelib {
 	        this.preview_auto_open = source["preview_auto_open"];
 	        this.boot_intro_sound_enabled = source["boot_intro_sound_enabled"];
 	        this.startup_view = source["startup_view"];
+	        this.skydive_model_speed = source["skydive_model_speed"];
+	        this.skydive_mouse_speed = source["skydive_mouse_speed"];
+	        this.skydive_custom_instructions = source["skydive_custom_instructions"];
 	        this.user_profile_mode = source["user_profile_mode"];
 	        this.ssh_hosts = this.convertValues(source["ssh_hosts"], SSHHostEntry);
 	        this.knowledge_skill_token_budget = source["knowledge_skill_token_budget"];
@@ -16207,6 +16213,13 @@ export namespace main {
 	}
 	export class TaskTokenUsage {
 	    project_path: string;
+	    input_tokens: number;
+	    output_tokens: number;
+	    total_tokens: number;
+	    cached_input_tokens?: number;
+	    cache_write_tokens?: number;
+	    requests?: number;
+	    exact: boolean;
 	    estimated_tokens: number;
 
 	    static createFrom(source: any = {}) {
@@ -16216,6 +16229,13 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.project_path = source["project_path"];
+	        this.input_tokens = source["input_tokens"];
+	        this.output_tokens = source["output_tokens"];
+	        this.total_tokens = source["total_tokens"];
+	        this.cached_input_tokens = source["cached_input_tokens"];
+	        this.cache_write_tokens = source["cache_write_tokens"];
+	        this.requests = source["requests"];
+	        this.exact = source["exact"];
 	        this.estimated_tokens = source["estimated_tokens"];
 	    }
 	}

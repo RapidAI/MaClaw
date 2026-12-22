@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type MouseEvent } from "react";
+import { memo, useSyncExternalStore, type MouseEvent } from "react";
 import { ChooseFileCompanionFiles, LaunchFileCompanion, LoadConfig } from "../../../wailsjs/go/main/App";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { buildHubCardStoreURL } from "../../utils/hubCredits";
@@ -102,7 +102,7 @@ async function chooseAndOpenFileCompanion() {
     }
 }
 
-export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDisabled, hideNotifications, bellHidden, inline, lang, maximized, onClose, onDismissAppUpdate, onHideWindow, onOpenAppReleaseNotes, onOpenAppUpdate, onOpenKnowledge, onOpenTutorial, onOptimizeExpert, onReturnToCoveredConversation, onSaveCurrentTask, onToggleMaximize, onTogglePreviewPanel, optimizeExpertBusy, previewPanelOpen, previewAvailable, refreshNews, showMaximizeToggle, sidebarToggles, theme: t, themeMode, title, trialReflectEnabled, updateAvailable, workflowActive }: AssistantTitleBarProps) {
+export const AssistantTitleBar = memo(function AssistantTitleBar({ active = true, clearHistory, clearHistoryDisabled, hideNotifications, bellHidden, inline, lang, maximized, onClose, onDismissAppUpdate, onHideWindow, onOpenAppReleaseNotes, onOpenAppUpdate, onOpenKnowledge, onOpenTutorial, onOptimizeExpert, onReturnToCoveredConversation, onSaveCurrentTask, onToggleMaximize, onTogglePreviewPanel, optimizeExpertBusy, previewPanelOpen, previewAvailable, refreshNews, showMaximizeToggle, sidebarToggles, theme: t, themeMode, title, trialReflectEnabled, updateAvailable, workflowActive }: AssistantTitleBarProps) {
     // Keep title-bar state controls on the active shell palette in both schemes.
     const themeSuccess = "var(--theme-success, #11813a)";
     // 布宝工作台盖子开着时，工作台自己的标题条（布宝工作台）就是顶栏；
@@ -184,4 +184,4 @@ export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDis
         </div>
         </>
     );
-}
+});

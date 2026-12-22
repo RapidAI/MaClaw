@@ -38,7 +38,7 @@ func (s *Store) FormatMemorySummaryForOwner(ownerID string, strictOwner bool) st
 
 	for i := range s.entries {
 		e := &s.entries[i]
-		if !e.IsActive() {
+		if !e.IsActive() || isEffectivelyDormant(*e, now) {
 			continue
 		}
 		if strictOwner && (!memoryOwnersEqual(e.OwnerID, ownerID) || (e.Boundary != nil && strings.TrimSpace(e.Boundary.OwnerID) != "" && !memoryOwnersEqual(e.Boundary.OwnerID, ownerID))) {

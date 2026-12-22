@@ -41,13 +41,27 @@ function MediaMenuTarget({ lang, target, style, title, children }: {
     );
 }
 
-export function UserAttachmentChip({ attachment, theme, lang }: { attachment: NonNullable<ChatMessage["attachments"]>[number]; theme: Theme; lang: string }) {
+const USER_ATTACHMENT_IMAGE_STYLE: React.CSSProperties = {
+    width: "auto",
+    height: "auto",
+    maxHeight: "140px",
+    maxWidth: "100%",
+    objectFit: "contain",
+    display: "block",
+};
+
+export const UserAttachmentChip = React.memo(function UserAttachmentChip({ attachment, theme, lang }: { attachment: NonNullable<ChatMessage["attachments"]>[number]; theme: Theme; lang: string }) {
     // Composer object URLs are revoked when the message is sent, so they must
     // not cross into the transcript. Always resolve a fresh data URL from the
     // saved local attachment for reliable rendering and history restoration.
     const [thumbnail, setThumbnail] = React.useState("");
     const [previewFailed, setPreviewFailed] = React.useState(false);
     const [documentFailed, setDocumentFailed] = React.useState(false);
+    const handleDocumentFail = React.useCallback(() => setDocumentFailed(true), []);
+    const handleImageError = React.useCallback(() => {
+        setThumbnail("");
+        setPreviewFailed(true);
+    }, []);
     const showDocument = !attachment.isImage && attachmentHasDocumentPreview(attachment.fileName || attachment.filePath) && !documentFailed;
 
     React.useEffect(() => {
@@ -118,7 +132,7 @@ export function UserAttachmentChip({ attachment, theme, lang }: { attachment: No
                 theme={theme}
                 lang={lang}
                 variant="shot"
-                onFail={() => setDocumentFailed(true)}
+                onFail={handleDocumentFail}
             />
         );
     }
@@ -132,11 +146,11 @@ export function UserAttachmentChip({ attachment, theme, lang }: { attachment: No
                 lang={lang}
                 theme={theme}
                 frameStyle={previewStyle}
-                imageStyle={{ width: "auto", height: "auto", maxHeight: "140px", maxWidth: "100%", objectFit: "contain", display: "block" }}
+                imageStyle={USER_ATTACHMENT_IMAGE_STYLE}
                 title={attachment.filePath}
                 // Resolved bytes can still fail to decode in the <img>; fall
                 // back to the type badge instead of a broken-image glyph.
-                onImageError={() => { setThumbnail(""); setPreviewFailed(true); }}
+                onImageError={handleImageError}
             />
         );
     }
@@ -159,4 +173,4 @@ export function UserAttachmentChip({ attachment, theme, lang }: { attachment: No
             {compactAttachmentLabel(attachment.fileName, attachment.extension)}
         </MediaMenuTarget>
     );
-}
+});

@@ -383,9 +383,10 @@ func (s *Store) countMatchingEntries(query, ownerID string, strictOwner bool, pr
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	now := time.Now()
 	count := 0
 	for _, e := range s.entries {
-		if !e.IsActive() {
+		if !e.IsActive() || isEffectivelyDormant(e, now) {
 			continue
 		}
 		if !stagedRecallEntryAllowed(e, ownerID, strictOwner, projectLower) {

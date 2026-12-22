@@ -752,7 +752,7 @@ func replaceEvolutionCompensationUnlocked(record EvolutionCompensationRecord) er
 	}
 	remaining := make([]EvolutionCompensationRecord, 0, len(records)+1)
 	for _, existing := range records {
-		if strings.TrimSpace(existing.RequestID) == requestID {
+		if strings.EqualFold(strings.TrimSpace(existing.RequestID), requestID) {
 			continue
 		}
 		remaining = append(remaining, existing)
@@ -785,7 +785,7 @@ func clearEvolutionCompensationUnlocked(requestID, skillName, action string) err
 	}
 	remaining := make([]EvolutionCompensationRecord, 0, len(records))
 	for _, record := range records {
-		matchesRequest := requestID != "" && strings.TrimSpace(record.RequestID) == requestID
+		matchesRequest := requestID != "" && strings.EqualFold(strings.TrimSpace(record.RequestID), requestID)
 		matchesIdentity := requestID == "" && strings.EqualFold(strings.TrimSpace(record.Skill), skillName) && strings.EqualFold(strings.TrimSpace(record.Action), action)
 		if matchesRequest || matchesIdentity {
 			continue
@@ -1368,8 +1368,12 @@ func readEvolutionCompensationsRawUnlocked() ([]EvolutionCompensationRecord, err
 	// queue and unnecessarily block every execution/upload path.
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
 		var record EvolutionCompensationRecord
-		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+		if err := json.Unmarshal(line, &record); err != nil {
 			return nil, fmt.Errorf("decode compensation record: %w", err)
 		}
 		// Records written before schema_version was introduced are accepted as
@@ -1954,48 +1958,58 @@ func restoreEvolutionFileSnapshots(snapshots []EvolutionFileSnapshot) error {
 		return err
 	}
 	for _, snapshot := range snapshots {
-		path := strings.TrimSpace(snapshot.Path)
-		if !snapshot.Exists {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("remove restored file snapshot: %w", err)
-			}
-			continue
-		}
-		data, _ := base64.StdEncoding.DecodeString(snapshot.BackupB64)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := restoreSingleEvolutionFileSnapshot(snapshot); err != nil {
 			return err
 		}
-		tmp, err := os.CreateTemp(filepath.Dir(path), ".skill-file-restore-*.tmp")
-		if err != nil {
-			return err
-		}
-		tmpPath := tmp.Name()
-		ok := false
-		defer func() {
-			_ = tmp.Close()
-			if !ok {
-				_ = os.Remove(tmpPath)
-			}
-		}()
-		if _, err := tmp.Write(data); err != nil {
-			return err
-		}
-		if err := tmp.Sync(); err != nil {
-			return err
-		}
-		if err := tmp.Close(); err != nil {
-			return err
-		}
-		if err := renameCompensationPath(tmpPath, path); err != nil {
-			if removeErr := removeCompensationPath(path); removeErr != nil && !os.IsNotExist(removeErr) {
-				return fmt.Errorf("replace file snapshot: %w", removeErr)
-			}
-			if retryErr := renameCompensationPath(tmpPath, path); retryErr != nil {
-				return fmt.Errorf("replace file snapshot: %w", retryErr)
-			}
-		}
-		ok = true
 	}
+	return nil
+}
+
+func restoreSingleEvolutionFileSnapshot(snapshot EvolutionFileSnapshot) error {
+	path := strings.TrimSpace(snapshot.Path)
+	if !snapshot.Exists {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove restored file snapshot: %w", err)
+		}
+		return nil
+	}
+	data, err := base64.StdEncoding.DecodeString(snapshot.BackupB64)
+	if err != nil {
+		return fmt.Errorf("decode file snapshot: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".skill-file-restore-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		_ = tmp.Close()
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := renameCompensationPath(tmpPath, path); err != nil {
+		if removeErr := removeCompensationPath(path); removeErr != nil && !os.IsNotExist(removeErr) {
+			return fmt.Errorf("replace file snapshot: %w", removeErr)
+		}
+		if retryErr := renameCompensationPath(tmpPath, path); retryErr != nil {
+			return fmt.Errorf("replace file snapshot: %w", retryErr)
+		}
+	}
+	ok = true
 	return nil
 }
 
@@ -2716,7 +2730,7 @@ func (p *EvolutionPipeline) markCompensationNeedsReview(record EvolutionCompensa
 		matches := strings.EqualFold(strings.TrimSpace(skills[i].Name), strings.TrimSpace(record.Skill)) || skills[i].MatchesName(record.Skill)
 		if !matches {
 			for _, affected := range record.AffectedSkills {
-				if strings.EqualFold(strings.TrimSpace(skills[i].Name), strings.TrimSpace(affected)) {
+				if strings.EqualFold(strings.TrimSpace(skills[i].Name), strings.TrimSpace(affected)) || skills[i].MatchesName(affected) {
 					matches = true
 					break
 				}
@@ -2736,8 +2750,8 @@ func (p *EvolutionPipeline) markCompensationNeedsReview(record EvolutionCompensa
 		if strings.TrimSpace(record.LastError) != "" {
 			message += ": " + record.LastError
 		}
-		if len(message) > 512 {
-			message = message[:512]
+		if runes := []rune(message); len(runes) > 512 {
+			message = string(runes[:512])
 		}
 		skills[i].LastError = message
 		changed = true

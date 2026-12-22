@@ -65,7 +65,7 @@ function truncateDetail(detail: string): string {
  * would leave a blank bubble.
  */
 function compactableAssistantMessage(message: ChatMessage): boolean {
-    if (message.role !== "assistant" || message.kind) return false;
+    if (message.role !== "assistant" || message.kind || message.compactedToolTurn) return false;
     // An id-less row folds into its full copy by content on the backend
     // (conversationLooseKey). Clearing its content would change that key and
     // duplicate the row on the next merge.

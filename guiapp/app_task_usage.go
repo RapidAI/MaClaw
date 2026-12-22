@@ -7,28 +7,81 @@ import (
 )
 
 // TaskTokenUsage is the sidebar task-properties dialog's consumption figure.
-// No per-task token counter is persisted (LLM usage is accumulated per
-// provider/profile), so the number is an ESTIMATE computed from the task's
-// durable transcript with the shared CJK-aware corelib.EstimateTextTokens —
-// the same heuristic the context-window meter uses. Tool payloads are not
-// part of the visible transcript, so coding tasks undercount; the UI labels
-// the figure 估算 accordingly.
+// When provider-reported LLM usage has been accumulated for this task
+// (AppConfig.LLMTaskTokenUsage plus unflushed in-memory deltas), Exact is true
+// and TotalTokens = InputTokens + OutputTokens across every round and subagent
+// run belonging to the task. Legacy tasks that predate per-task accounting fall
+// back to EstimatedTokens computed from the visible transcript so the dialog
+// can still label them 估算 instead of showing a misleading zero.
 type TaskTokenUsage struct {
-	ProjectPath     string `json:"project_path"`
-	EstimatedTokens int64  `json:"estimated_tokens"`
+	ProjectPath       string `json:"project_path"`
+	InputTokens       int64  `json:"input_tokens"`
+	OutputTokens      int64  `json:"output_tokens"`
+	TotalTokens       int64  `json:"total_tokens"`
+	CachedInputTokens int64  `json:"cached_input_tokens,omitempty"`
+	CacheWriteTokens  int64  `json:"cache_write_tokens,omitempty"`
+	Requests          int64  `json:"requests,omitempty"`
+	Exact             bool   `json:"exact"`
+	EstimatedTokens   int64  `json:"estimated_tokens"`
 }
 
-// GetTaskTokenUsage estimates the tokens one task's conversation consumed.
-// It reuses the transcript-loading chain behind LoadProjectConversationHistory
-// (live project memory → expert task key → persisted tab snapshot → cloud
-// restore snapshots) instead of a second loader, so the estimate always
-// matches the transcript the task actually shows.
+// GetTaskTokenUsage returns the lifetime LLM token consumption for one task.
 func (a *App) GetTaskTokenUsage(projectPath string) TaskTokenUsage {
 	projectPath = normalizeProjectSessionPath(projectPath)
 	if projectPath == "" {
 		return TaskTokenUsage{}
 	}
+	if usage, ok := a.recordedTaskTokenUsage(projectPath); ok {
+		return usage
+	}
 	return taskTokenUsageFromHistory(projectPath, a.LoadProjectConversationHistory(projectPath))
+}
+
+// recordedTaskTokenUsage combines the persisted per-task counter with any
+// unflushed in-memory delta so an open task properties dialog stays current.
+func (a *App) recordedTaskTokenUsage(projectPath string) (TaskTokenUsage, bool) {
+	if a == nil {
+		return TaskTokenUsage{}, false
+	}
+	taskKey := normalizeProjectSessionPath(projectPath)
+	if taskKey == "" {
+		return TaskTokenUsage{}, false
+	}
+	var stat corelib.TokenUsageStat
+	hasRecord := false
+	if cfg, err := a.peekOrLoadConfig(); err == nil && cfg != nil && cfg.LLMTaskTokenUsage != nil {
+		if existing, ok := cfg.LLMTaskTokenUsage[taskKey]; ok && existing != nil {
+			stat = *existing
+			hasRecord = true
+		}
+	}
+	a.tokenUsageMu.Lock()
+	if delta := a.tokenUsagePending[pendingTaskTokenKey(taskKey)]; delta != nil {
+		stat.InputTokens += delta.InputTokens
+		stat.OutputTokens += delta.OutputTokens
+		stat.CachedInputTokens += delta.CachedInputTokens
+		stat.CacheWriteTokens += delta.CacheWriteTokens
+		stat.Requests += delta.Requests
+		hasRecord = true
+	}
+	a.tokenUsageMu.Unlock()
+	if !hasRecord {
+		return TaskTokenUsage{}, false
+	}
+	stat.TotalTokens = stat.InputTokens + stat.OutputTokens
+	if stat.TotalTokens <= 0 && stat.Requests <= 0 && stat.CachedInputTokens <= 0 && stat.CacheWriteTokens <= 0 {
+		return TaskTokenUsage{}, false
+	}
+	return TaskTokenUsage{
+		ProjectPath:       taskKey,
+		InputTokens:       stat.InputTokens,
+		OutputTokens:      stat.OutputTokens,
+		TotalTokens:       stat.TotalTokens,
+		CachedInputTokens: stat.CachedInputTokens,
+		CacheWriteTokens:  stat.CacheWriteTokens,
+		Requests:          stat.Requests,
+		Exact:             true,
+	}, true
 }
 
 // taskTokenUsageFromHistory sums the estimator over visible history items.

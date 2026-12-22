@@ -2,6 +2,7 @@ package skill
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -19,14 +20,14 @@ import (
 //   - Bash getopts: getopts "f:o:" opt
 //   - PowerShell param(...) and $args[0], $args[1]
 func ExtractScriptParams(script string, language string) []corelib.NLSkillParam {
-	switch strings.ToLower(language) {
+	switch strings.ToLower(strings.TrimSpace(language)) {
 	case "python", "python3", "py":
 		return extractPythonParams(script)
-	case "node", "nodejs", "javascript", "js":
+	case "node", "nodejs", "javascript", "js", "mjs", "cjs", "jsx", "typescript", "ts", "tsx":
 		return extractNodeParams(script)
-	case "bash", "sh":
+	case "bash", "sh", "zsh":
 		return extractBashParams(script)
-	case "powershell", "pwsh", "ps1":
+	case "powershell", "pwsh", "ps", "ps1":
 		return extractPowerShellParams(script)
 	default:
 		// Try all extractors and return the first non-empty result.
@@ -99,9 +100,7 @@ func extractPythonParams(script string) []corelib.NLSkillParam {
 			Synthetic: true,
 			CLIFlag:   "--" + rawName,
 			Default:   argparseOptionDefault(call),
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -118,9 +117,7 @@ func extractPythonParams(script string) []corelib.NLSkillParam {
 			Required:  argparsePositionalRequired(call),
 			Synthetic: true,
 			Default:   argparseOptionDefault(call),
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -140,9 +137,7 @@ func extractPythonParams(script string) []corelib.NLSkillParam {
 			Required:  clickOptionRequired(call),
 			Synthetic: true,
 			CLIFlag:   "--" + rawName,
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -158,9 +153,7 @@ func extractPythonParams(script string) []corelib.NLSkillParam {
 			Name:      name,
 			Required:  clickArgumentRequired(call),
 			Synthetic: true,
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -172,11 +165,8 @@ func extractPythonParams(script string) []corelib.NLSkillParam {
 	// Priority 2: sys.argv positional arguments.
 	positionalNames := []string{"input", "output", "param3", "param4", "param5"}
 	for _, m := range pySysArgvRe.FindAllStringSubmatch(script, -1) {
-		idx := 0
-		for _, c := range m[1] {
-			idx = idx*10 + int(c-'0')
-		}
-		if idx < 1 || idx > 5 {
+		idx, err := strconv.Atoi(m[1])
+		if err != nil || idx < 1 || idx > 5 {
 			continue
 		}
 		name := positionalNames[idx-1]
@@ -188,9 +178,7 @@ func extractPythonParams(script string) []corelib.NLSkillParam {
 			Name:      name,
 			Required:  true,
 			Synthetic: true,
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -384,9 +372,7 @@ func appendPythonParam(rawName string, required bool, cliFlag string, seen map[s
 		Required:  required,
 		Synthetic: true,
 		CLIFlag:   cliFlag,
-	}
-	if aliases, ok := commonParamAliases[name]; ok {
-		p.Aliases = aliases
+		Aliases:   cloneCommonParamAliases(name),
 	}
 	*params = append(*params, p)
 }
@@ -490,9 +476,7 @@ func extractNodeParams(script string) []corelib.NLSkillParam {
 				Name:      name,
 				Required:  true,
 				Synthetic: true,
-			}
-			if aliases, ok := commonParamAliases[name]; ok {
-				p.Aliases = aliases
+				Aliases:   cloneCommonParamAliases(name),
 			}
 			params = append(params, p)
 		}
@@ -503,12 +487,9 @@ func extractNodeParams(script string) []corelib.NLSkillParam {
 
 	positionalNames := []string{"input", "output", "param3", "param4", "param5"}
 	for _, m := range nodeArgvRe.FindAllStringSubmatch(script, -1) {
-		idx := 0
-		for _, c := range m[1] {
-			idx = idx*10 + int(c-'0')
-		}
+		idx, err := strconv.Atoi(m[1])
 		// Node: process.argv[0]=node, [1]=script, [2]=first arg
-		if idx < 2 || idx > 6 {
+		if err != nil || idx < 2 || idx > 6 {
 			continue
 		}
 		name := positionalNames[idx-2]
@@ -520,9 +501,7 @@ func extractNodeParams(script string) []corelib.NLSkillParam {
 			Name:      name,
 			Required:  true,
 			Synthetic: true,
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -570,9 +549,7 @@ func appendNodeParam(rawName string, required bool, cliFlag string, seen map[str
 		Required:  required,
 		Synthetic: true,
 		CLIFlag:   cliFlag,
-	}
-	if aliases, ok := commonParamAliases[name]; ok {
-		p.Aliases = aliases
+		Aliases:   cloneCommonParamAliases(name),
 	}
 	*params = append(*params, p)
 }
@@ -621,11 +598,8 @@ func extractBashParams(script string) []corelib.NLSkillParam {
 	// Priority 2: positional arguments.
 	positionalNames := []string{"input", "output", "param3", "param4", "param5"}
 	for _, m := range bashPositionalRe.FindAllStringSubmatch(script, -1) {
-		idx := 0
-		for _, c := range m[1] {
-			idx = idx*10 + int(c-'0')
-		}
-		if idx < 1 || idx > 5 {
+		idx, err := strconv.Atoi(m[1])
+		if err != nil || idx < 1 || idx > 5 {
 			continue
 		}
 		name := positionalNames[idx-1]
@@ -637,9 +611,7 @@ func extractBashParams(script string) []corelib.NLSkillParam {
 			Name:      name,
 			Required:  true,
 			Synthetic: true,
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
@@ -673,9 +645,7 @@ func extractPowerShellParams(script string) []corelib.NLSkillParam {
 				Required:  powerShellParamRequired(prefix),
 				Synthetic: true,
 				CLIFlag:   "-" + rawName,
-			}
-			if aliases, ok := commonParamAliases[name]; ok {
-				p.Aliases = aliases
+				Aliases:   cloneCommonParamAliases(name),
 			}
 			params = append(params, p)
 		}
@@ -686,11 +656,8 @@ func extractPowerShellParams(script string) []corelib.NLSkillParam {
 
 	positionalNames := []string{"input", "output", "param3", "param4", "param5"}
 	for _, m := range psArgsRe.FindAllStringSubmatch(script, -1) {
-		idx := 0
-		for _, c := range m[1] {
-			idx = idx*10 + int(c-'0')
-		}
-		if idx < 0 || idx >= len(positionalNames) {
+		idx, err := strconv.Atoi(m[1])
+		if err != nil || idx < 0 || idx >= len(positionalNames) {
 			continue
 		}
 		name := positionalNames[idx]
@@ -702,13 +669,19 @@ func extractPowerShellParams(script string) []corelib.NLSkillParam {
 			Name:      name,
 			Required:  true,
 			Synthetic: true,
-		}
-		if aliases, ok := commonParamAliases[name]; ok {
-			p.Aliases = aliases
+			Aliases:   cloneCommonParamAliases(name),
 		}
 		params = append(params, p)
 	}
 	return params
+}
+
+func cloneCommonParamAliases(name string) []string {
+	aliases, ok := commonParamAliases[name]
+	if !ok || len(aliases) == 0 {
+		return nil
+	}
+	return append([]string(nil), aliases...)
 }
 
 func powerShellParamBlock(script string) (string, bool) {

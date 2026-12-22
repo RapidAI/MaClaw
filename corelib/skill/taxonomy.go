@@ -42,7 +42,7 @@ const (
 //  2. Its documentation context needs are the same as before solidification
 //  3. Oscillating between craftable/executable injection would confuse the LLM
 func ClassifySkill(skill *corelib.NLSkillEntry) SkillTaxonomy {
-	if len(skill.Steps) == 0 {
+	if skill == nil || len(skill.Steps) == 0 {
 		return TaxonomyKnowledge
 	}
 	for _, step := range skill.Steps {
@@ -65,6 +65,9 @@ func ClassifySkill(skill *corelib.NLSkillEntry) SkillTaxonomy {
 //   - Knowledge:  full documentation content (existing behavior)
 //   - Craftable:  description + parameter schema + truncated documentation
 func FormatSkillForContext(skill *corelib.NLSkillEntry, taxonomy SkillTaxonomy, docContent string) string {
+	if skill == nil {
+		return ""
+	}
 	switch taxonomy {
 	case TaxonomyExecutable:
 		return formatExecutableContext(skill)
@@ -184,10 +187,11 @@ func truncateRunes(s string, maxRunes int) string {
 		return s
 	}
 	candidate := string(runes[:maxRunes])
-	if idx := strings.LastIndex(candidate, "\n\n"); idx > maxRunes/2 {
+	halfBytes := len(candidate) / 2
+	if idx := strings.LastIndex(candidate, "\n\n"); idx > halfBytes {
 		return candidate[:idx]
 	}
-	if idx := strings.LastIndex(candidate, "\n"); idx > maxRunes/2 {
+	if idx := strings.LastIndex(candidate, "\n"); idx > halfBytes {
 		return candidate[:idx]
 	}
 	return candidate

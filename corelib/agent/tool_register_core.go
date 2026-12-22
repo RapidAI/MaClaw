@@ -486,7 +486,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 
 	r.Register(ToolEntry{
 		Name:        "goal",
-		Description: "Manage a persistent long-running goal (action: create/plan/step/complete/fail/get). Create a goal only when explicitly requested by the user; do not infer goals from ordinary tasks. The first continuation must plan; later turns execute one step at a time until complete or failed.",
+		Description: "Manage a persistent long-running goal (action: create/plan/step/complete/fail/get). Create a goal only when explicitly requested by the user; do not infer goals from ordinary tasks. The first continuation must plan; later turns execute one step at a time until complete or failed. plan also revises a running goal: an acceptance criterion that is structurally impossible as written is restated as an executable equivalent (same intent; resubmit the whole plan with the other criteria intact) instead of failing a deliverable that is done.",
 		Properties: map[string]interface{}{
 			"action": map[string]interface{}{
 				"type":        "string",

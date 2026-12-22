@@ -24,8 +24,9 @@ type MaintenanceScheduler struct {
 	// experience ingestion. A nil callback means enabled for compatibility.
 	ObservationEnabled func() bool
 
-	stopCh chan struct{}
-	once   sync.Once
+	stopCh    chan struct{}
+	once      sync.Once
+	startOnce sync.Once
 }
 
 // NewMaintenanceScheduler creates a scheduler with sensible defaults.
@@ -41,12 +42,14 @@ func NewMaintenanceScheduler(
 	}
 }
 
-// Start begins the background scheduling loop.
+// Start begins the background scheduling loop (idempotent).
 func (s *MaintenanceScheduler) Start() {
 	if s == nil || s.SkillLoader == nil {
 		return
 	}
-	go s.loop()
+	s.startOnce.Do(func() {
+		go s.loop()
+	})
 }
 
 // Stop terminates the background scheduling loop.
@@ -71,7 +74,11 @@ func (s *MaintenanceScheduler) loop() {
 	// Run immediately on first tick.
 	s.runOnce()
 
-	ticker := time.NewTicker(s.Interval)
+	interval := s.Interval
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {

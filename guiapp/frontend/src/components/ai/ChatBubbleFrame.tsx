@@ -1,4 +1,4 @@
-import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
+import { createContext, memo, useContext, type CSSProperties, type ReactNode } from "react";
 
 /**
  * Assistant conversations draw message frames unless this is false.
@@ -103,6 +103,16 @@ const CHROME_STYLE_KEYS = new Set([
 
 const OVERFLOW_STYLE_KEYS = new Set(["overflow", "overflowX", "overflowY"]);
 
+const EMPTY_SANITIZED_STYLE: {
+    layoutStyle: CSSProperties;
+    padding: CSSProperties["padding"];
+    borderRadius: CSSProperties["borderRadius"];
+} = {
+    layoutStyle: {},
+    padding: undefined,
+    borderRadius: undefined,
+};
+
 /** Split caller styles into safe layout vs controlled chrome inputs. */
 export function sanitizeChatBubbleLayoutStyle(
     style: CSSProperties | undefined,
@@ -112,7 +122,8 @@ export function sanitizeChatBubbleLayoutStyle(
     padding: CSSProperties["padding"];
     borderRadius: CSSProperties["borderRadius"];
 } {
-    const { padding, borderRadius, ...rest } = style || {};
+    if (!style) return EMPTY_SANITIZED_STYLE;
+    const { padding, borderRadius, ...rest } = style;
     const layoutStyle: CSSProperties = {};
 
     for (const [key, value] of Object.entries(rest)) {
@@ -217,7 +228,10 @@ export function localIntroChatBubbleBackground(sendBtnBg: string, fieldBg: strin
  * Chat bubble shell with a small top tail pointing at the speaker name label.
  * Shared by AI assistant, digital-employee direct chat, and group chat.
  */
-export function ChatBubbleFrame({
+const TAIL_OPTIONS_VISIBLE = { showTail: true };
+const TAIL_OPTIONS_HIDDEN = { showTail: false };
+
+export const ChatBubbleFrame = memo(function ChatBubbleFrame({
     side,
     background,
     borderColor,
@@ -232,7 +246,9 @@ export function ChatBubbleFrame({
 }: ChatBubbleFrameProps) {
     const framed = useContext(ChatBubblesContext);
     const tailVisible = showTail && framed;
-    const { layoutStyle, padding, borderRadius } = sanitizeChatBubbleLayoutStyle(style, { showTail: tailVisible });
+    const { layoutStyle, padding, borderRadius } = style
+        ? sanitizeChatBubbleLayoutStyle(style, tailVisible ? TAIL_OPTIONS_VISIBLE : TAIL_OPTIONS_HIDDEN)
+        : EMPTY_SANITIZED_STYLE;
     const resolvedTailTestId = tailTestId ?? (testId ? `${testId}-tail` : undefined);
     // Empty tokens would produce invalid CSS (`1px solid ` / missing fill); keep paint stable.
     const fill = background?.trim() || "transparent";
@@ -285,4 +301,4 @@ export function ChatBubbleFrame({
             {children}
         </div>
     );
-}
+});

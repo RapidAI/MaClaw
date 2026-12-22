@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"strings"
@@ -29,12 +30,21 @@ func NewTUISkillRepairerFromAppConfig(cfg corelib.AppConfig) skill.LLMRepairer {
 	return NewTUISkillRepairer(repairLLMConfigFromAppConfig(cfg))
 }
 
+var _ skill.ContextualLLMRepairer = (*tuiSkillRepairer)(nil)
+
 func (r *tuiSkillRepairer) ChatCall(messages []map[string]string) (string, error) {
+	return r.ChatCallContext(context.Background(), messages)
+}
+
+func (r *tuiSkillRepairer) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ifaces := make([]interface{}, len(messages))
 	for i, m := range messages {
 		ifaces[i] = m
 	}
-	resp, err := agent.DoSimpleLLMRequest(r.cfg, ifaces, tuiRepairHTTPClient, 60*time.Second)
+	resp, err := agent.DoSimpleLLMRequestContext(ctx, r.cfg, ifaces, tuiRepairHTTPClient, 60*time.Second)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +73,11 @@ func MaybeRepairSkillTUI(entry *corelib.NLSkillEntry, cfg corelib.AppConfig, sto
 	if !CanStartTUISkillRepair(entry, cfg) {
 		return false
 	}
-	go PerformTUISkillRepair(entry, cfg, store)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		PerformTUISkillRepairWithContext(ctx, entry, nil, cfg, store, false)
+	}()
 	return true
 }
 
@@ -92,7 +106,20 @@ func PerformTUISkillRepair(entry *corelib.NLSkillEntry, cfg corelib.AppConfig, s
 // PerformTUISkillRepairWithForce is like PerformTUISkillRepair but force=true
 // allows CanForceAttemptRepair when usage-rate thresholds are not met.
 func PerformTUISkillRepairWithForce(entry *corelib.NLSkillEntry, cfg corelib.AppConfig, store ConfigStore, force bool) {
+	PerformTUISkillRepairWithContext(context.Background(), entry, nil, cfg, store, force)
+}
+
+// PerformTUISkillRepairWithContext is the cancellation-aware variant of
+// PerformTUISkillRepairWithForce used by EvolutionPipeline workers.
+func PerformTUISkillRepairWithContext(ctx context.Context, entry *corelib.NLSkillEntry, runArgs map[string]string, cfg corelib.AppConfig, store ConfigStore, force bool) {
 	if entry == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		log.Printf("[skill-repair-tui] repair skipped for %q: %v", entry.Name, err)
 		return
 	}
 	if skill.IsFileBackedSkill(*entry) {
@@ -113,11 +140,20 @@ func PerformTUISkillRepairWithForce(entry *corelib.NLSkillEntry, cfg corelib.App
 
 	log.Printf("[skill-repair-tui] attempting repair for %q", entry.Name)
 	// Param contract (DeclaredParams vs actual args) is filled by NewRepairContext.
-	// TUI path may not have recent run args; schema still helps the repair LLM.
-	repairCtx := skill.NewRepairContext(entry, nil)
-	result, err := skill.AttemptRepairWithContext(repairer, entry, repairCtx)
+	repairCtx := skill.NewRepairContext(entry, runArgs)
+	result, err := skill.AttemptRepairWithGoContext(ctx, repairer, entry, repairCtx)
 	if err != nil {
+		if ctx.Err() == nil {
+			skill.RecordRepairAttemptFailure(entry, skill.ExtractErrorClass(entry.LastError), err.Error())
+			if pErr := persistTUISkillRepairResult(store, entry); pErr != nil {
+				log.Printf("[skill-repair-tui] persist failed-attempt metadata for %q failed: %v", entry.Name, pErr)
+			}
+		}
 		log.Printf("[skill-repair-tui] repair failed for %q: %v", entry.Name, err)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		log.Printf("[skill-repair-tui] repair aborted before persist for %q: %v", entry.Name, err)
 		return
 	}
 	if result == nil {
@@ -125,6 +161,15 @@ func PerformTUISkillRepairWithForce(entry *corelib.NLSkillEntry, cfg corelib.App
 		return
 	}
 	applied := skill.ApplyRepair(entry, result)
+	if !applied && !result.ShouldDisable {
+		if ctx.Err() == nil {
+			skill.RecordRepairAttemptFailure(entry, skill.ExtractErrorClass(entry.LastError), result.Explanation)
+			if pErr := persistTUISkillRepairResult(store, entry); pErr != nil {
+				log.Printf("[skill-repair-tui] persist failed-attempt metadata for %q failed: %v", entry.Name, pErr)
+			}
+		}
+		return
+	}
 	if applied || result.ShouldDisable {
 		if err := persistTUISkillRepairResult(store, entry); err != nil {
 			log.Printf("[skill-repair-tui] persist repair result for %q failed: %v", entry.Name, err)

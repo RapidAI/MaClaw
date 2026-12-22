@@ -55,11 +55,29 @@ func SubstituteVariables(command string, vars map[string]string) string {
 	if command == "" || len(vars) == 0 {
 		return command
 	}
-	result := command
-	for key, value := range vars {
-		result = replaceCanonicalPlaceholderLiteral(result, key, value)
+	keys := make([]string, 0, len(vars))
+	for key := range vars {
+		keys = append(keys, key)
 	}
-	return result
+	sort.Strings(keys)
+	canonicalVars := make(map[string]string, len(vars))
+	for _, key := range keys {
+		if target := canonicalRunVarKey(key); target != "" {
+			if _, exists := canonicalVars[target]; !exists {
+				canonicalVars[target] = vars[key]
+			}
+		}
+	}
+	if len(canonicalVars) == 0 {
+		return command
+	}
+	return placeholderRe.ReplaceAllStringFunc(command, func(match string) string {
+		target := canonicalRunVarKey(placeholderKeyFromMatch(match))
+		if value, ok := canonicalVars[target]; ok {
+			return value
+		}
+		return match
+	})
 }
 
 func replaceCanonicalPlaceholderLiteral(command, key, value string) string {
@@ -88,13 +106,22 @@ func SubstituteVariablesWithQuote(command string, vars map[string]string, quoteF
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	canonicalVars := make(map[string]string, len(vars))
 	for _, key := range keys {
+		target := canonicalRunVarKey(key)
+		if target == "" {
+			continue
+		}
+		if _, exists := canonicalVars[target]; exists {
+			continue
+		}
 		value := vars[key]
 		if quoteFunc != nil {
 			value = quoteFunc(value)
 		}
-		command = replaceCanonicalPlaceholder(command, key, value, quoteFunc != nil)
+		canonicalVars[target] = value
 	}
+	command = replaceCanonicalPlaceholders(command, canonicalVars, quoteFunc != nil)
 	return StripUnresolvedPlaceholders(command)
 }
 

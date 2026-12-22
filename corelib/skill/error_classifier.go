@@ -71,6 +71,23 @@ var rules = []classificationRule{
 		},
 	},
 	{
+		class:      ErrShebangWindows,
+		repairable: true,
+		retryable:  false,
+		match: func(combined string, _ int) bool {
+			return runtime.GOOS == "windows" &&
+				(strings.Contains(combined, "'#'") || strings.Contains(combined, "\"#\"") ||
+					strings.Contains(combined, "'#!") || strings.Contains(combined, "\"#!")) &&
+				strings.Contains(combined, "not recognized")
+		},
+		userMessage: func(errMsg, _ string, _ int) string {
+			return fmt.Sprintf("A bash shebang was executed by Windows cmd/powershell as a command. Set preferred_shell: bash or use a cross-platform script. | %s", errMsg)
+		},
+		actionHint: func(_, _ string) string {
+			return "[action: patch] Add preferred_shell: bash to the skill definition, or rewrite the step for the current shell."
+		},
+	},
+	{
 		class:      ErrCommandNotFound,
 		repairable: true,
 		retryable:  false,
@@ -117,22 +134,6 @@ var rules = []classificationRule{
 			default:
 				return "[action: patch] Fix the command dependency, or search for an alternative skill that does not require it."
 			}
-		},
-	},
-	{
-		class:      ErrShebangWindows,
-		repairable: true,
-		retryable:  false,
-		match: func(combined string, _ int) bool {
-			return runtime.GOOS == "windows" &&
-				(strings.Contains(combined, "'#'") || strings.Contains(combined, "\"#\"")) &&
-				strings.Contains(combined, "not recognized")
-		},
-		userMessage: func(errMsg, _ string, _ int) string {
-			return fmt.Sprintf("A bash shebang was executed by Windows cmd/powershell as a command. Set preferred_shell: bash or use a cross-platform script. | %s", errMsg)
-		},
-		actionHint: func(_, _ string) string {
-			return "[action: patch] Add preferred_shell: bash to the skill definition, or rewrite the step for the current shell."
 		},
 	},
 	{

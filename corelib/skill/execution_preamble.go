@@ -25,6 +25,9 @@ import (
 // This is a system-level supplement — it does NOT replace instructions
 // that skill authors write in SKILL.md.
 func BuildExecutionPreamble(skill *corelib.NLSkillEntry) string {
+	if skill == nil {
+		return ""
+	}
 	var rules []string
 
 	// Universal rules (all skills)
@@ -105,6 +108,9 @@ type skillFeatures struct {
 // matching on description/name.
 func analyzeSkillFeatures(skill *corelib.NLSkillEntry) skillFeatures {
 	f := skillFeatures{}
+	if skill == nil {
+		return f
+	}
 	for _, step := range skill.Steps {
 		switch step.Action {
 		case "craft_tool":

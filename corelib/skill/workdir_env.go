@@ -76,7 +76,14 @@ func SkillWorkdirTmpSubdir(extraEnv map[string]string, subdir string) string {
 	ensureSkillWorkdirTmpGitignore(tmpRoot)
 	root := tmpRoot
 	if subdir = strings.TrimSpace(subdir); subdir != "" {
-		root = filepath.Join(tmpRoot, subdir)
+		if filepath.IsAbs(subdir) {
+			return ""
+		}
+		root = filepath.Clean(filepath.Join(tmpRoot, subdir))
+		rel, err := filepath.Rel(filepath.Clean(tmpRoot), root)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return ""
+		}
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			return ""
 		}

@@ -101,12 +101,32 @@ export function SkillRepairDraftsPanel({
             } catch {
                 parsed = null;
             }
+            if (!parsed || (typeof parsed === "object" && !Array.isArray(parsed) && (parsed as { ok?: boolean }).ok === false)) {
+                console.warn("loadRepairDrafts returned error payload", parsed);
+                return;
+            }
             const list = Array.isArray(parsed)
                 ? parsed
                 : (Array.isArray((parsed as { drafts?: unknown[] } | null)?.drafts)
                     ? (parsed as { drafts: unknown[] }).drafts
                     : []);
-            setRepairDrafts(list as SkillRepairDraftItem[]);
+            const nextList = list as SkillRepairDraftItem[];
+            const validKeys = new Set(nextList.map((d, i) => `${d.skill || "unknown"}-${d.draft || i}`));
+            setRepairDrafts(nextList);
+            setRepairDraftDetails((current) => {
+                let changed = false;
+                const next: Record<string, SkillRepairDraftDetail> = {};
+                for (const [k, v] of Object.entries(current)) {
+                    if (validKeys.has(k)) {
+                        next[k] = v;
+                    } else {
+                        changed = true;
+                    }
+                }
+                return changed ? next : current;
+            });
+            setExpandedRepairDraftKey((current) => (current && validKeys.has(current) ? current : null));
+            setRepairDraftDetailError((current) => (current && validKeys.has(current.key) ? current : null));
         } catch (err) {
             // Keep the last good list on failure instead of flashing an empty one.
             console.warn("loadRepairDrafts failed", err);
@@ -120,9 +140,12 @@ export function SkillRepairDraftsPanel({
         setRepairDraftDetailError(null);
         try {
             const raw = await GetSkillRepairDraft(String(d.skill || ""), String(d.draft || ""));
-            const parsed = (typeof raw === "string" ? JSON.parse(raw) : raw) as { draft?: unknown } | null;
+            const parsed = (typeof raw === "string" ? JSON.parse(raw) : raw) as { ok?: boolean; error?: string; draft?: unknown } | null;
+            if (parsed?.ok === false) {
+                throw new Error(String(parsed.error || "failed to load repair draft detail"));
+            }
             if (!parsed?.draft || typeof parsed.draft !== "object" || Array.isArray(parsed.draft)) {
-                throw new Error("repair draft detail missing");
+                throw new Error(String(parsed?.error || "repair draft detail missing"));
             }
             setRepairDraftDetails((current) => ({
                 ...current,

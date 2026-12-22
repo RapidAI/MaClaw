@@ -1,4 +1,4 @@
-﻿//go:build !windows
+//go:build !windows
 
 package guiapp
 
@@ -10,4 +10,10 @@ func skydiveWindowAtPoint(x, y int) (uintptr, bool) {
 
 func skydiveForegroundWindowRoot() uintptr {
 	return 0
+}
+
+// No foreground rect on non-Windows builds: "follow" placement falls
+// back to centering over the main window.
+func skydiveForegroundWindowRect() (x, y, w, h int, ok bool) {
+	return 0, 0, 0, 0, false
 }

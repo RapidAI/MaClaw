@@ -3902,11 +3902,13 @@ func (r *SkillRunner) updateUsageStats(skill *corelib.NLSkillEntry, execErr erro
 	// "repairing" flag until the 5-minute stale cleanup kicks in.
 	if updatedEntry != nil && execErr != nil && r.skillEvolutionEnabled() {
 		if r.canStartRepairSkill(updatedEntry) {
-			r.markSelfRepairPending(updatedEntry.Name)
 			if !r.evolutionOwnsRepair() {
+				r.markSelfRepairPending(updatedEntry.Name)
 				go r.maybeRepairSkill(updatedEntry)
 			}
-			// When evolution owns repair, NotifySkillExecution (caller) schedules it.
+			// When evolution owns repair, RepairHookWithContext sets and clears
+			// the pending marker when the job actually starts, avoiding a 5-minute
+			// leaked marker if the pipeline throttles, coalesces, or cancels it.
 		}
 	}
 	return updatedEntry
@@ -3915,7 +3917,7 @@ func (r *SkillRunner) updateUsageStats(skill *corelib.NLSkillEntry, execErr erro
 // evolutionOwnsRepair reports whether self-repair is scheduled by EvolutionPipeline.
 func (r *SkillRunner) evolutionOwnsRepair() bool {
 	return r != nil && r.evolutionPipeline != nil &&
-		r.evolutionPipeline.EnableRepair &&
+		r.evolutionPipeline.IsRepairEnabled() &&
 		(r.evolutionPipeline.RepairHookWithContext != nil || r.evolutionPipeline.RepairHook != nil)
 }
 
@@ -4037,26 +4039,29 @@ func (r *SkillRunner) maybeRepairSkillWithForce(entry *corelib.NLSkillEntry, for
 // context. Cancellation is checked before every side effect and is propagated
 // to contextual LLM providers and the RepairGate.
 func (r *SkillRunner) maybeRepairSkillWithContext(ctx context.Context, entry *corelib.NLSkillEntry, force bool) {
+	r.maybeRepairSkillWithContextAndArgs(ctx, entry, nil, force)
+}
+
+func (r *SkillRunner) maybeRepairSkillWithContextAndArgs(ctx context.Context, entry *corelib.NLSkillEntry, passedRunArgs map[string]string, force bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if entry == nil {
 		return
 	}
+	// Ensure the repair marker is cleared on every exit path, including early
+	// cancellation or eligibility bailouts.
+	defer r.repairingSkills.Delete(entry.Name)
 	ok := cskill.ShouldAttemptRepair(entry)
 	if !ok && force {
 		ok = cskill.CanForceAttemptRepair(entry)
 	}
 	if !ok {
-		r.repairingSkills.Delete(entry.Name)
 		return
 	}
 	if err := ctx.Err(); err != nil {
 		return
 	}
-	// Ensure the repair marker is cleared when this goroutine exits,
-	// regardless of success/failure/panic.
-	defer r.repairingSkills.Delete(entry.Name)
 	repairer := r.buildSkillRepairer()
 	if repairer == nil {
 		return
@@ -4065,9 +4070,10 @@ func (r *SkillRunner) maybeRepairSkillWithContext(ctx context.Context, entry *co
 	log.Printf("[skill-repair-gui] attempting repair for %q (attempt %d, usage=%d, success=%d)",
 		entry.Name, entry.RepairAttemptCount+1, entry.UsageCount, entry.SuccessCount)
 
-	// Build rich repair context: error class + param contract (declared vs actual).
-	var runArgs map[string]string
-	if r.executor != nil && r.executor.app != nil && r.executor.app.usageTracker != nil {
+	// Build rich repair context: prefer the exact runArgs from the failed run
+	// (even when observation tracking is disabled), falling back to UsageTracker.
+	runArgs := passedRunArgs
+	if len(runArgs) == 0 && r.executor != nil && r.executor.app != nil && r.executor.app.usageTracker != nil {
 		if argsList := r.executor.app.usageTracker.RecentRunArgs("skill:"+entry.Name, 1); len(argsList) > 0 {
 			runArgs = argsList[len(argsList)-1]
 		}
@@ -4087,17 +4093,17 @@ func (r *SkillRunner) maybeRepairSkillWithContext(ctx context.Context, entry *co
 	}
 
 	// RepairGate verification: replay historical args in sandbox before applying.
-	if r.evolutionPipeline != nil && r.evolutionPipeline.Gate != nil && result.Repaired && len(result.NewSteps) > 0 {
+	if r.evolutionPipeline != nil && r.evolutionPipeline.Gate != nil && result != nil && result.Repaired && len(result.NewSteps) > 0 {
 		var historicalArgs []map[string]string
 		if r.executor != nil && r.executor.app != nil && r.executor.app.usageTracker != nil {
 			historicalArgs = r.executor.app.usageTracker.RecentRunArgs("skill:"+entry.Name, 3)
 		}
+		if len(historicalArgs) == 0 && len(runArgs) > 0 {
+			historicalArgs = []map[string]string{runArgs}
+		}
 		{
 			gateCtx, gateCancel := context.WithTimeout(ctx, 3*time.Minute)
-			nlSteps := make([]corelib.NLSkillStep, len(result.NewSteps))
-			for i, s := range result.NewSteps {
-				nlSteps[i] = corelib.NLSkillStep{Action: s.Action, Params: s.Params, OnError: s.OnError}
-			}
+			nlSteps := cskill.ConvertRepairResultSteps(result.NewSteps)
 			gateResult, gateErr := r.evolutionPipeline.Gate.Verify(gateCtx, entry, nlSteps, historicalArgs)
 			gateCancel()
 			if gateErr != nil {
@@ -4136,7 +4142,7 @@ func (r *SkillRunner) maybeRepairSkillWithContext(ctx context.Context, entry *co
 			r.recordRepairFailure(ctx, entry, cskill.ExtractErrorClass(entry.LastError), result.Explanation)
 		}
 		// If should_disable, persist the status change.
-		if result.ShouldDisable {
+		if result != nil && result.ShouldDisable {
 			if err := ctx.Err(); err != nil {
 				return
 			}

@@ -274,8 +274,11 @@ func ReplaceRuntimeSkillDirRefs(value, skillDir string) string {
 }
 
 func replaceRuntimeSkillDirRefsFold(value, slashDir string) string {
-	lowerValue := strings.ToLower(value)
-	lowerDir := strings.ToLower(slashDir)
+	// Use byte-length-preserving ASCII folding so byte indices in lowerValue
+	// map 1:1 to byte indices in value even when value contains Unicode runes
+	// whose strings.ToLower expansion changes byte length (e.g. U+0130, U+212A).
+	lowerValue := asciiFoldLower(value)
+	lowerDir := asciiFoldLower(slashDir)
 	if lowerDir == "" {
 		return value
 	}
@@ -298,6 +301,26 @@ func replaceRuntimeSkillDirRefsFold(value, slashDir string) string {
 		start = idx + len(slashDir)
 	}
 	return out.String()
+}
+
+func asciiFoldLower(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	return b.String()
 }
 
 func isRuntimeSkillDirRefBoundary(value string, start, end int) bool {

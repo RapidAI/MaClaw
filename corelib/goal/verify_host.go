@@ -108,9 +108,20 @@ func EnterVerifyPhase(store *Store, userID string, g *Goal, decision CompletionD
 	// The refusal keeps the goal handler's own failure vocabulary: the tool
 	// result must classify as a failure, or the model reads a blocked
 	// completion as a landed one.
+	//
+	// The repair loop needs the plan-revision exit spelled out. A gap the
+	// model can close with work is fixed and resubmitted; a gap the project
+	// itself makes impossible (the declared command cannot pass in this
+	// layout no matter what the work does) has no such fix, and a model left
+	// with "fix it and resubmit" alone either loops until the rounds run out
+	// or fails by hand a goal whose deliverable is done. Revising the plan is
+	// the state machine's own way out -- it keeps the acceptance intent and
+	// re-grounds the check in what the host can actually measure.
 	return VerifyOutcome{
 		Message: "错误: 不能完成目标\n宿主核验未通过，以下验收标准没有通过主机实测：" + strings.Join(decision.Gaps, "；") +
-			"\n请实际修复这些问题后，再调用 goal(action=\"complete\", summary=\"...\") 重新提交。",
+			"\n请实际修复这些问题后，再调用 goal(action=\"complete\", summary=\"...\") 重新提交。" +
+			"\n若某条标准未通过的原因是结构性限制（验证命令在当前项目布局下无法成立，例如工作区根目录不是模块时 go test ./... 必然失败），而不是代码问题：" +
+			"用 goal(action=\"plan\") 整份重投计划（其余标准与步骤原样保留），把该条验收标准与对应验证命令修订成项目里可执行的等价形式（验收意图不变），再按新计划执行并收尾。",
 		Status: StatusActive,
 		Rounds: rounds,
 	}

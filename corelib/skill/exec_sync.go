@@ -10,6 +10,7 @@ package skill
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -32,6 +33,14 @@ type ExecDeps interface {
 type ExecConfig struct {
 	// SkillDir is the skill's directory (used for {baseDir} substitution).
 	SkillDir string
+
+	// WorkDir optionally overrides the default working directory (SkillDir).
+	// Used by RepairGate's TempDirSandboxExecutor to isolate step execution.
+	WorkDir string
+
+	// SandboxRoot, when non-empty, confines step working_dir values to stay
+	// within this directory tree so sandbox replays cannot escape to host paths.
+	SandboxRoot string
 
 	// Timeout is the maximum execution time for the entire skill run.
 	// Zero means no timeout (caller should set a context deadline instead).
@@ -193,12 +202,29 @@ func ExecuteStepsSync(ctx context.Context, entry *corelib.NLSkillEntry, vars map
 
 		// Determine working directory.
 		workDir := cfg.SkillDir
+		if strings.TrimSpace(cfg.WorkDir) != "" {
+			workDir = cfg.WorkDir
+		}
 		if wd, ok := resolvedStep.Params["working_dir"].(string); ok && wd != "" {
-			workDir = SubstituteVarsInString(wd, vars)
+			candidate := SubstituteVarsInString(wd, vars)
 			if cfg.SkillDir != "" {
-				workDir = strings.ReplaceAll(workDir, "{baseDir}", cfg.SkillDir)
-				workDir = strings.ReplaceAll(workDir, "${baseDir}", cfg.SkillDir)
+				candidate = strings.ReplaceAll(candidate, "{baseDir}", cfg.SkillDir)
+				candidate = strings.ReplaceAll(candidate, "${baseDir}", cfg.SkillDir)
 			}
+			if strings.TrimSpace(cfg.SandboxRoot) != "" {
+				// Resolve relative working_dir against the sandbox workDir so it
+				// cannot silently resolve against the host process CWD.
+				if !filepath.IsAbs(candidate) && strings.TrimSpace(workDir) != "" {
+					candidate = filepath.Join(workDir, candidate)
+				}
+				if !isPathWithinRoot(candidate, cfg.SandboxRoot) {
+					return result, fmt.Errorf("step %d working_dir %q escapes sandbox root", i+1, candidate)
+				}
+				if absCandidate, absErr := filepath.Abs(candidate); absErr == nil {
+					candidate = absCandidate
+				}
+			}
+			workDir = candidate
 		}
 
 		// Report progress.
@@ -359,6 +385,36 @@ func stringInSlice(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// isPathWithinRoot reports whether candidate resolves inside root (or equals
+// root). Relative paths are resolved against root; any ".." escape or cross-
+// volume path returns false.
+func isPathWithinRoot(candidate, root string) bool {
+	root = strings.TrimSpace(root)
+	candidate = strings.TrimSpace(candidate)
+	if root == "" || candidate == "" {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(absRoot, candidate)
+	}
+	absCandidate, err := filepath.Abs(candidate)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absCandidate)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // truncateOutput truncates output to maxLen characters for error messages.

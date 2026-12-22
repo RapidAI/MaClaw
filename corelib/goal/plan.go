@@ -338,6 +338,43 @@ func compactStrings(values []string) []string {
 	return out
 }
 
+// CriteriaDiffNote names the acceptance criteria a re-plan removed, or "" when
+// none.
+//
+// A re-plan replaces the whole criteria set, so a model that resubmits only
+// the criterion it meant to revise silently drops the rest -- and the goal
+// then closes on a weaker contract. Naming the removals where they happen
+// makes the weakening visible and deliberate instead of accidental; the note
+// is informational, because withdrawing a wrong standard outright is a
+// legitimate revision (the 2026-12-22 rune-go plan withdrew one).
+func CriteriaDiffNote(oldCriteria, newCriteria []string, lang string) string {
+	newSet := make(map[string]bool, len(newCriteria))
+	for _, criterion := range newCriteria {
+		if trimmed := strings.TrimSpace(criterion); trimmed != "" {
+			newSet[trimmed] = true
+		}
+	}
+	seen := make(map[string]bool, len(oldCriteria))
+	var removed []string
+	for _, criterion := range oldCriteria {
+		trimmed := strings.TrimSpace(criterion)
+		if trimmed == "" || seen[trimmed] || newSet[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		removed = append(removed, trimmed)
+	}
+	if len(removed) == 0 {
+		return ""
+	}
+	joinedEN := strings.Join(removed, "; ")
+	joinedZH := strings.Join(removed, "；")
+	return goalPick(lang,
+		fmt.Sprintf("Note: acceptance criteria went from %d to %d; removed: %s. Withdraw a criterion only deliberately -- removed criteria no longer constrain this closeout.", len(oldCriteria), len(newCriteria), joinedEN),
+		fmt.Sprintf("注意：验收标准从 %d 条改为 %d 条，移除了：%s。撤回标准必须是有意的——被移除的标准不再约束本次收尾。", len(oldCriteria), len(newCriteria), joinedZH),
+		fmt.Sprintf("注意：驗收標準從 %d 條改為 %d 條，移除了：%s。撤回標準必須是有意的——被移除的標準不再約束本次收尾。", len(oldCriteria), len(newCriteria), joinedZH))
+}
+
 func canonicalStepStatus(raw string) (StepStatus, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "done", "complete", "completed":

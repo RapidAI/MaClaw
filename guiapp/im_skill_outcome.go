@@ -195,8 +195,8 @@ func extractFailedSkillInfoFromExecutions(toolCalls []llm.ToolCall, toolExecResu
 			continue
 		}
 		errMsg := strings.TrimSpace(toolExecResults[i].Text)
-		if len(errMsg) > 300 {
-			errMsg = errMsg[:300]
+		if runes := []rune(errMsg); len(runes) > 300 {
+			errMsg = string(runes[:300])
 		}
 		return sn, errMsg
 	}

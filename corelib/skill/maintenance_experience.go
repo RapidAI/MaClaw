@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -210,8 +211,7 @@ func maintenanceExperienceQueryTokens(action SkillMaintenanceAction) []string {
 	for tok := range tokMap {
 		out = append(out, tok)
 	}
-	// Stable-ish order for tests: sort not required for tracker, but keep deterministic.
-	// skillExperienceTokens map iteration is random; cap size.
+	sort.Strings(out)
 	if len(out) > 12 {
 		out = out[:12]
 	}

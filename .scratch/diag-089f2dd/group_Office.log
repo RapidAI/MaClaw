@@ -1,0 +1,590 @@
+=== RUN   TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] LoadConfig:done total=98.2687ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/21 22:36:37 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=1 keys=[office_read_formats]
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] LoadConfig:done total=3.9231ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce1375299974\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+--- PASS: TestLoadConfigPromotesHistoricPPTOfficeReadScopeOnce (0.17s)
+=== RUN   TestFilterSettingsTabConfigGeneralIncludesOfficeReadPolicy
+--- PASS: TestFilterSettingsTabConfigGeneralIncludesOfficeReadPolicy (0.00s)
+=== RUN   TestPatchConfigFieldsOfficeReadPolicy
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPatchConfigFieldsOfficeReadPolicy1480836661\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=4 keys=[office_read_engine office_read_formats office_read_fallback office_read_emit_markdown]
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPatchConfigFieldsOfficeReadPolicy1480836661\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] LoadConfig:done total=2.1499ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPatchConfigFieldsOfficeReadPolicy1480836661\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPatchConfigFieldsOfficeReadPolicy1480836661\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPatchConfigFieldsOfficeReadPolicy1480836661\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPatchConfigFieldsOfficeReadPolicy1480836661\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+--- PASS: TestPatchConfigFieldsOfficeReadPolicy (0.08s)
+=== RUN   TestOfficeReadFormatLevelRollbackDrill
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeReadFormatLevelRollbackDrill1180596247\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=5 keys=[office_read_fallback office_read_emit_markdown remote_email office_read_engine office_read_formats]
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=1 keys=[office_read_formats]
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=1 keys=[office_read_engine]
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeReadFormatLevelRollbackDrill1180596247\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] LoadConfig:done total=3.8615ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeReadFormatLevelRollbackDrill1180596247\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeReadFormatLevelRollbackDrill1180596247\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeReadFormatLevelRollbackDrill1180596247\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeReadFormatLevelRollbackDrill1180596247\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+--- PASS: TestOfficeReadFormatLevelRollbackDrill (0.12s)
+=== RUN   TestNewAppOfficeReadProviderAppliesFormatRollbackImmediately
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestNewAppOfficeReadProviderAppliesFormatRollbackImmediately536757852\\001\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=4 keys=[office_read_engine office_read_formats office_read_fallback office_read_emit_markdown]
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=1 keys=[office_read_formats]
+2026/12/21 22:36:37 [config] PatchConfigFields:done fields=1 keys=[office_read_engine]
+--- PASS: TestNewAppOfficeReadProviderAppliesFormatRollbackImmediately (0.14s)
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.doc
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.docx
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.xls
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.xlsx
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.ppt
+=== RUN   TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.pptx
+--- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext (0.04s)
+    --- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.doc (0.02s)
+    --- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.docx (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.xls (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.xlsx (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.ppt (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsAllOfficeFormatsOutOfInlineContext/.pptx (0.00s)
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.doc
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.docx
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.xls
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.xlsx
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.ppt
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.pptx
+--- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext (0.03s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.doc (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.docx (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.xls (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.xlsx (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.ppt (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeFormatsOutOfInlineContext/.pptx (0.00s)
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.doc
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.docx
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.xls
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.xlsx
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.ppt
+=== RUN   TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.pptx
+--- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext (0.05s)
+    --- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.doc (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.docx (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.xls (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.xlsx (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.ppt (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsOfficeTextAttachmentsOutOfInlineContext/.pptx (0.00s)
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.doc
+2026/12/21 22:36:37 [ve-attachment] failed to normalize binary image attachment mislabelled-image.doc: attachment storage is unavailable
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.docx
+2026/12/21 22:36:37 [ve-attachment] failed to normalize binary image attachment mislabelled-image.docx: attachment storage is unavailable
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.xls
+2026/12/21 22:36:37 [ve-attachment] failed to normalize binary image attachment mislabelled-image.xls: attachment storage is unavailable
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.xlsx
+2026/12/21 22:36:37 [ve-attachment] failed to normalize binary image attachment mislabelled-image.xlsx: attachment storage is unavailable
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.ppt
+2026/12/21 22:36:37 [ve-attachment] failed to normalize binary image attachment mislabelled-image.ppt: attachment storage is unavailable
+=== RUN   TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.pptx
+2026/12/21 22:36:37 [ve-attachment] failed to normalize binary image attachment mislabelled-image.pptx: attachment storage is unavailable
+--- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext (0.03s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.doc (0.01s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.docx (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.xls (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.xlsx (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.ppt (0.00s)
+    --- PASS: TestProcessMessageAttachmentsKeepsMislabelledOfficeImageAttachmentsOutOfImageContext/.pptx (0.00s)
+=== RUN   TestProcessMessageAttachmentsNormalizesMislabelledOfficeImageAttachmentPath
+--- PASS: TestProcessMessageAttachmentsNormalizesMislabelledOfficeImageAttachmentPath (0.01s)
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.doc
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.docx
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.xls
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.xlsx
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.ppt
+=== RUN   TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.pptx
+--- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats (0.01s)
+    --- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.doc (0.00s)
+    --- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.docx (0.00s)
+    --- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.xls (0.00s)
+    --- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.xlsx (0.00s)
+    --- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.ppt (0.00s)
+    --- PASS: TestPrepareVEAttachmentMessageSupportsAllOfficeFormats/.pptx (0.00s)
+=== RUN   TestBuildLocalVEFileAttachmentMessageRejectsOversizedOfficeDocument
+--- PASS: TestBuildLocalVEFileAttachmentMessageRejectsOversizedOfficeDocument (0.00s)
+=== RUN   TestVEAgentCallbacksOfficeUsesLoopContextBudget
+2026/12/21 22:36:37 [config] LoadConfig:start
+2026/12/21 22:36:37 [config] LoadConfig:path="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\config.json"
+2026/12/21 22:36:37 [config] LoadConfig:done total=3.3821ms config_path="D:\\workprj\\aicoder\\.scratch\\diag-089f2dd\\testhome\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestNewAppOfficeReadProviderAppliesFormatRollbackImmediately536757852\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestNewAppOfficeReadProviderAppliesFormatRollbackImmediately536757852\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestNewAppOfficeReadProviderAppliesFormatRollbackImmediately536757852\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+--- PASS: TestVEAgentCallbacksOfficeUsesLoopContextBudget (0.05s)
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/doc
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/docx
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/xls
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/xlsx
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/ppt
+=== RUN   TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/pptx
+--- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats (0.00s)
+    --- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/doc (0.00s)
+    --- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/docx (0.00s)
+    --- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/xls (0.00s)
+    --- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/xlsx (0.00s)
+    --- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/ppt (0.00s)
+    --- PASS: TestCodingSubAgentDocumentMarkersRecognizeAllOfficeFormats/pptx (0.00s)
+=== RUN   TestShouldActivateComputerUseStickyKeepsOfficeFollowUp
+2026/12/21 22:36:37 [computer-use] gate active=true clear=false reason=sticky_degraded sticky=true age=0s
+--- PASS: TestShouldActivateComputerUseStickyKeepsOfficeFollowUp (0.00s)
+=== RUN   TestFileCompanionOfficeReplaceRefusesXlsPptAndSibling
+2026/12/21 22:36:38 [config] LoadConfig:start
+2026/12/21 22:36:38 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFileCompanionOfficeReplaceRefusesXlsPptAndSibling3683650959\\001\\.maclaw\\config.json"
+2026/12/21 22:36:38 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [office-read] engine=officeread format=xlsx source_bytes=3492 elapsed_ms=6 office_ok=true office_runes=11 office_tokens=2 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:38 [office-read-resource] engine=officeread format=xlsx source_bytes=3492 elapsed_ms=6 heap_delta_bytes=552008 total_alloc_delta_bytes=552008 sys_delta_bytes=0 gc_delta=0
+2026/12/21 22:36:38 [file-companion] office replace ext=.xlsx
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [office-read] engine=officeread format=xlsx source_bytes=3868 elapsed_ms=17 office_ok=true office_runes=360007 office_tokens=2 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:38 [office-read-resource] engine=officeread format=xlsx source_bytes=3868 elapsed_ms=18 heap_delta_bytes=5433344 total_alloc_delta_bytes=14014384 sys_delta_bytes=8667136 gc_delta=1
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [office-read] engine=officeread format=xlsx source_bytes=3868 elapsed_ms=24 office_ok=true office_runes=360007 office_tokens=2 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:38 [office-read-resource] engine=officeread format=xlsx source_bytes=3868 elapsed_ms=24 heap_delta_bytes=2313960 total_alloc_delta_bytes=13964664 sys_delta_bytes=8192 gc_delta=1
+--- PASS: TestFileCompanionOfficeReplaceRefusesXlsPptAndSibling (0.49s)
+=== RUN   TestFileCompanionDeliverTurnReplacesOfficeOutsideTheLoop
+2026/12/21 22:36:38 [file-companion] turn end session=fc_c95aa5b56b1767f4f8cafd1862db0908
+2026/12/21 22:36:38 [config] LoadConfig:start
+2026/12/21 22:36:38 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFileCompanionDeliverTurnReplacesOfficeOutsideTheLoop4093783824\\001\\.maclaw\\config.json"
+2026/12/21 22:36:38 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [office-read] engine=officeread format=xlsx source_bytes=3492 elapsed_ms=5 office_ok=true office_runes=11 office_tokens=2 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:38 [office-read-resource] engine=officeread format=xlsx source_bytes=3492 elapsed_ms=5 heap_delta_bytes=552200 total_alloc_delta_bytes=552200 sys_delta_bytes=0 gc_delta=0
+2026/12/21 22:36:38 [file-companion] office replace ext=.xlsx
+2026/12/21 22:36:38 [file-companion] turn end session=fc_c95aa5b56b1767f4f8cafd1862db0908
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [office-read] engine=officeread format=pptx source_bytes=10255 elapsed_ms=35 office_ok=true office_runes=31 office_tokens=8 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:38 [office-read-resource] engine=officeread format=pptx source_bytes=10255 elapsed_ms=35 heap_delta_bytes=3461496 total_alloc_delta_bytes=3461496 sys_delta_bytes=0 gc_delta=0
+2026/12/21 22:36:38 [file-companion] office replace ext=.pptx
+2026/12/21 22:36:38 [file-companion] turn end session=fc_b2d9fef6991e4cdf0efa342af344a1ab
+--- PASS: TestFileCompanionDeliverTurnReplacesOfficeOutsideTheLoop (0.27s)
+=== RUN   TestFileCompanionTextAndOfficeTitles
+--- PASS: TestFileCompanionTextAndOfficeTitles (0.16s)
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.doc
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.docx
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.ppt
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.pptx
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.xls
+=== RUN   TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.xlsx
+--- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing (0.01s)
+    --- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.doc (0.00s)
+    --- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.docx (0.00s)
+    --- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.ppt (0.00s)
+    --- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.pptx (0.00s)
+    --- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.xls (0.00s)
+    --- PASS: TestSaveAttachmentToLocalUsesOfficeMimeSuffixWhenFilenameMissing/.xlsx (0.00s)
+=== RUN   TestHostKeepToolsForMessagePinsOfficeOnTruncatedExtract
+--- PASS: TestHostKeepToolsForMessagePinsOfficeOnTruncatedExtract (0.00s)
+=== RUN   TestDocumentContinuationOverlayPrefersReadDocumentOverOffice
+2026/12/21 22:36:38 [doc-extract] continuation overlay truncated=true tools=[read_document]
+--- PASS: TestDocumentContinuationOverlayPrefersReadDocumentOverOffice (0.00s)
+=== RUN   TestTerminalExtractDoesNotHostKeepOffice
+--- PASS: TestTerminalExtractDoesNotHostKeepOffice (0.00s)
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/legacy.doc
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/modern.docx
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/legacy.xls
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/modern.xlsx
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/legacy.ppt
+=== RUN   TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/modern.pptx
+--- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats (0.00s)
+    --- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/legacy.doc (0.00s)
+    --- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/modern.docx (0.00s)
+    --- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/legacy.xls (0.00s)
+    --- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/modern.xlsx (0.00s)
+    --- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/legacy.ppt (0.00s)
+    --- PASS: TestGuessMimeFromMediaRecognizesAllSixOfficeFormats/modern.pptx (0.00s)
+=== RUN   TestBuiltinOfficeRegistryDescribesStructuredFormatBoundaries
+--- PASS: TestBuiltinOfficeRegistryDescribesStructuredFormatBoundaries (0.00s)
+=== RUN   TestShouldBypassWorkflowForClassification_KeepsOfficeWorkflowCandidate
+--- PASS: TestShouldBypassWorkflowForClassification_KeepsOfficeWorkflowCandidate (0.00s)
+=== RUN   TestShouldBypassWorkflowForClassification_BypassesOfficeAfterTreeRejectsWorkflow
+--- PASS: TestShouldBypassWorkflowForClassification_BypassesOfficeAfterTreeRejectsWorkflow (0.00s)
+=== RUN   TestActiveUnderstandingKeepsOfficeClarificationWithoutConcreteType
+2026/12/21 22:36:38 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:36:38 [UnifiedIntentClassifier] result: text_len=55 primary=office conf=0.90 layer=3 reason=tree-after-embedding: office (0.900)
+--- PASS: TestActiveUnderstandingKeepsOfficeClarificationWithoutConcreteType (0.00s)
+=== RUN   TestMayTriggerWorkflow_OfficeIsTrue
+--- PASS: TestMayTriggerWorkflow_OfficeIsTrue (0.00s)
+=== RUN   TestBonusRoundUsesRoutedContextForOfficeRead
+2026/12/21 22:36:38 [tool-runtime] tool="office" owner="desktop-user" explicit_runtime=false platform=""
+2026/12/21 22:36:38 [tool-call] name="office" args_len=161 summary={"keys":["_runtime_context_tokens","action","file_path"]}
+--- PASS: TestBonusRoundUsesRoutedContextForOfficeRead (0.04s)
+=== RUN   TestOfficeResolvedPathUsesTaskWorkspace
+2026/12/21 22:36:38 [mem] ensureMemoryStore:start heap=19MiB sys=52MiB stack=0MiB objects=66307 goroutines=6 gc=12
+2026/12/21 22:36:38 [boot] err=none [perf] mem-store step=open-store took=105ms
+2026/12/21 22:36:38 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:36:38 [mem] ensureMemoryStore:ready heap=19MiB sys=52MiB stack=0MiB objects=67141 goroutines=12 gc=12
+2026/12/21 22:36:38 [config] LoadConfig:start
+2026/12/21 22:36:38 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeResolvedPathUsesTaskWorkspace3479258847\\001\\.maclaw\\config.json"
+2026/12/21 22:36:38 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:38 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:36:38 Load the gse dictionary: "C:/Users/ma139/go/pkg/mod/github.com/go-ego/gse@v1.0.2/data/dict/zh/s_1.txt" 
+2026/12/21 22:36:38 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:38 [mem] ensureMemoryStore:embedding-load heap=30MiB sys=60MiB stack=0MiB objects=154021 goroutines=12 gc=14
+2026/12/21 22:36:38 [embedding] loading model
+2026/12/21 22:36:38 [embedding] shared embedder: noop — local embedder unavailable, degraded to rules+BM25 (qwen3: model file missing (tried: slot-dir:C:\Users\ma139\AppData\Local\Temp\TestOfficeResolvedPathUsesTaskWorkspace3479258847\001\.maclaw\models\Qwen3-Embedding-0.6B-Q8_0.gguf (missing); exe-dir:C:\Users\ma139\AppData\Local\Temp\go-build2853282894\b001\models\Qwen3-Embedding-0.6B-Q8_0.gguf (missing); exe-dir:C:\Users\ma139\AppData\Local\Temp\go-build2853282894\b001\Qwen3-Embedding-0.6B-Q8_0.gguf (missing)))
+2026/12/21 22:36:38 [embedding] model loaded in 529.6µs
+2026/12/21 22:36:38 [embedding] unloading model (idle timeout)
+2026/12/21 22:36:39 Load the gse dictionary: "C:/Users/ma139/go/pkg/mod/github.com/go-ego/gse@v1.0.2/data/dict/zh/t_1.txt" 
+2026/12/21 22:36:40 Gse dictionary loaded finished.
+2026/12/21 22:36:40 [bm25] dictionary loaded err=none took=1.68s
+2026/12/21 22:36:40 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:36:40 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/21 22:36:40 [project_search] async task flush complete project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestOfficeResolvedPathUsesTaskWorkspace3479258847\\001\\.maclaw\\data\\tasks\\officepath-1797863798940486400" elapsed=0s
+--- PASS: TestOfficeResolvedPathUsesTaskWorkspace (1.83s)
+=== RUN   TestToolOfficeReadDocumentFromTaskWorkspace
+2026/12/21 22:36:40 [mem] ensureMemoryStore:start heap=345MiB sys=374MiB stack=0MiB objects=3686940 goroutines=6 gc=20
+2026/12/21 22:36:40 [boot] err=none [perf] mem-store step=open-store took=79ms
+2026/12/21 22:36:40 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:36:40 [mem] ensureMemoryStore:ready heap=345MiB sys=374MiB stack=0MiB objects=3687770 goroutines=12 gc=20
+2026/12/21 22:36:40 [config] LoadConfig:start
+2026/12/21 22:36:40 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestToolOfficeReadDocumentFromTaskWorkspace1354934564\\001\\.maclaw\\config.json"
+2026/12/21 22:36:40 [mem] ensureMemoryStore:embedding-load heap=345MiB sys=374MiB stack=0MiB objects=3687866 goroutines=12 gc=20
+2026/12/21 22:36:40 [embedding] loading model
+2026/12/21 22:36:40 [embedding] shared embedder: noop — local embedder unavailable, degraded to rules+BM25 (qwen3: model file missing (tried: slot-dir:C:\Users\ma139\AppData\Local\Temp\TestToolOfficeReadDocumentFromTaskWorkspace1354934564\001\.maclaw\models\Qwen3-Embedding-0.6B-Q8_0.gguf (missing); exe-dir:C:\Users\ma139\AppData\Local\Temp\go-build2853282894\b001\models\Qwen3-Embedding-0.6B-Q8_0.gguf (missing); exe-dir:C:\Users\ma139\AppData\Local\Temp\go-build2853282894\b001\Qwen3-Embedding-0.6B-Q8_0.gguf (missing)))
+2026/12/21 22:36:40 [embedding] model loaded in 0s
+2026/12/21 22:36:40 [embedding] unloading model (idle timeout)
+2026/12/21 22:36:40 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:40 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:40 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:36:40 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:36:40 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/21 22:36:40 [project_search] async task flush complete project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestToolOfficeReadDocumentFromTaskWorkspace1354934564\\001\\.maclaw\\data\\tasks\\readintask-1797863800793946600" elapsed=0s
+2026/12/21 22:36:40 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:40 [office-read] engine=officeread format=docx source_bytes=307 elapsed_ms=7 office_ok=true office_runes=19 office_tokens=3 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:40 [office-read-resource] engine=officeread format=docx source_bytes=307 elapsed_ms=7 heap_delta_bytes=483896 total_alloc_delta_bytes=483896 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestToolOfficeReadDocumentFromTaskWorkspace (0.20s)
+=== RUN   TestToolOfficeUsesTrustedRoutedContextBudget
+--- PASS: TestToolOfficeUsesTrustedRoutedContextBudget (0.04s)
+=== RUN   TestOfficeExecutionContextBudgetIsHostControlled
+2026/12/21 22:36:40 [tool-runtime] tool="office" owner="" explicit_runtime=false platform=""
+2026/12/21 22:36:40 [tool-call] name="office" args_len=202 summary={"keys":["_runtime_context_tokens","action","file_path"]}
+--- PASS: TestOfficeExecutionContextBudgetIsHostControlled (0.05s)
+=== RUN   TestToolOfficeHonorsAssistantBindingFileBoundary
+2026/12/21 22:36:40 [office-read] engine=officeread format=docx source_bytes=305 elapsed_ms=5 office_ok=true office_runes=18 office_tokens=3 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:40 [office-read-resource] engine=officeread format=docx source_bytes=305 elapsed_ms=5 heap_delta_bytes=436424 total_alloc_delta_bytes=436424 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestToolOfficeHonorsAssistantBindingFileBoundary (0.04s)
+=== RUN   TestToolOfficeAllowsAssistantBindingAllDirectories
+2026/12/21 22:36:41 [office-read] engine=officeread format=docx source_bytes=305 elapsed_ms=5 office_ok=true office_runes=21 office_tokens=4 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:41 [office-read-resource] engine=officeread format=docx source_bytes=305 elapsed_ms=5 heap_delta_bytes=481528 total_alloc_delta_bytes=481528 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestToolOfficeAllowsAssistantBindingAllDirectories (0.04s)
+=== RUN   TestToolOfficeRejectsSymlinkedOutputPathOutsideAssistantBinding
+    im_tools_office_test.go:294: symlink unavailable: symlink C:\Users\ma139\AppData\Local\Temp\TestToolOfficeRejectsSymlinkedOutputPathOutsideAssistantBinding3016849261\001\outside C:\Users\ma139\AppData\Local\Temp\TestToolOfficeRejectsSymlinkedOutputPathOutsideAssistantBinding3016849261\001\work\linked-output: A required privilege is not held by the client.
+--- SKIP: TestToolOfficeRejectsSymlinkedOutputPathOutsideAssistantBinding (0.00s)
+=== RUN   TestToolOfficeRejectsMissingExplicitRuntimeOwner
+--- PASS: TestToolOfficeRejectsMissingExplicitRuntimeOwner (0.00s)
+=== RUN   TestToolOfficeWritePPTXDispatch
+--- PASS: TestToolOfficeWritePPTXDispatch (0.01s)
+=== RUN   TestToolOfficeWriteDocxResolvesIntoTaskWorkspace
+2026/12/21 22:36:41 [mem] ensureMemoryStore:start heap=215MiB sys=374MiB stack=0MiB objects=2562616 goroutines=6 gc=21
+2026/12/21 22:36:41 [boot] err=none [perf] mem-store step=open-store took=71ms
+2026/12/21 22:36:41 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/21 22:36:41 [mem] ensureMemoryStore:ready heap=215MiB sys=374MiB stack=0MiB objects=2563428 goroutines=12 gc=21
+2026/12/21 22:36:41 [config] LoadConfig:start
+2026/12/21 22:36:41 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestToolOfficeWriteDocxResolvesIntoTaskWorkspace376100250\\001\\.maclaw\\config.json"
+2026/12/21 22:36:41 [mem] ensureMemoryStore:embedding-load heap=215MiB sys=374MiB stack=0MiB objects=2563523 goroutines=12 gc=21
+2026/12/21 22:36:41 [embedding] loading model
+2026/12/21 22:36:41 [embedding] shared embedder: noop — local embedder unavailable, degraded to rules+BM25 (qwen3: model file missing (tried: slot-dir:C:\Users\ma139\AppData\Local\Temp\TestToolOfficeWriteDocxResolvesIntoTaskWorkspace376100250\001\.maclaw\models\Qwen3-Embedding-0.6B-Q8_0.gguf (missing); exe-dir:C:\Users\ma139\AppData\Local\Temp\go-build2853282894\b001\models\Qwen3-Embedding-0.6B-Q8_0.gguf (missing); exe-dir:C:\Users\ma139\AppData\Local\Temp\go-build2853282894\b001\Qwen3-Embedding-0.6B-Q8_0.gguf (missing)))
+2026/12/21 22:36:41 [embedding] model loaded in 0s
+2026/12/21 22:36:41 [embedding] unloading model (idle timeout)
+2026/12/21 22:36:41 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:41 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:41 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/21 22:36:41 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/21 22:36:41 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/21 22:36:41 [project_search] async task flush complete project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestToolOfficeWriteDocxResolvesIntoTaskWorkspace376100250\\001\\.maclaw\\data\\tasks\\worddocintask-1797863801154710400" elapsed=0s
+2026/12/21 22:36:41 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:41 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/21 22:36:41 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+--- PASS: TestToolOfficeWriteDocxResolvesIntoTaskWorkspace (0.18s)
+=== RUN   TestLansengerGroupPermissionPolicyBlocksOfficeExecution
+2026/12/21 22:36:41 [tool-runtime] tool="office" owner="lansenger:group:office-policy" explicit_runtime=true platform=""
+--- PASS: TestLansengerGroupPermissionPolicyBlocksOfficeExecution (0.00s)
+=== RUN   TestDiscoveryPetitionedWebSearchDoesNotBlockFinishedOffice
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryPetitionedWebSearchDoesNotBlockFinishedOffice (0.13s)
+=== RUN   TestDiscoveryPetitionedWorkspaceLoadsDoNotBlockFinishedOffice
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestDiscoveryPetitionedWorkspaceLoadsDoNotBlockFinishedOffice (0.11s)
+=== RUN   TestResolveHubThirdPartyMediaReferencesRestoresOwnedOfficeDocument
+--- PASS: TestResolveHubThirdPartyMediaReferencesRestoresOwnedOfficeDocument (0.00s)
+=== RUN   TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy
+2026/12/21 22:36:41 [config] SaveConfig:start
+2026/12/21 22:36:41 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy1318939827\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/21 22:36:41 [config] SaveConfig:sync_api_keys=0s
+2026/12/21 22:36:41 [config] SaveConfig:save_to_path=77.2209ms
+2026/12/21 22:36:41 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/21 22:36:41 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/21 22:36:41 [config] SaveConfig:done total=78.6843ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy1318939827\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy1318939827\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy1318939827\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy1318939827\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/21 22:36:41 [office-read-resource] engine=officeread format=docx source_bytes=290 elapsed_ms=6 heap_delta_bytes=522040 total_alloc_delta_bytes=522040 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestProcessMobileDocumentUploadTaskUsesPersistedOfficeReadPolicy (0.10s)
+=== RUN   TestMobileDocumentRequiresOfficeExtractionRecognizesSixFormats
+--- PASS: TestMobileDocumentRequiresOfficeExtractionRecognizesSixFormats (0.00s)
+=== RUN   TestMobileDocumentSourceLimitUsesOfficeReadBoundForSixFormats
+--- PASS: TestMobileDocumentSourceLimitUsesOfficeReadBoundForSixFormats (0.00s)
+=== RUN   TestMobileDocumentSourceMarkdownUsesSharedOfficeRouteForDOCX
+2026/12/21 22:36:41 [office-read] engine=officeread format=docx source_bytes=282 elapsed_ms=6 office_ok=true office_runes=23 office_tokens=3 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:41 [office-read-resource] engine=officeread format=docx source_bytes=282 elapsed_ms=6 heap_delta_bytes=518992 total_alloc_delta_bytes=518992 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestMobileDocumentSourceMarkdownUsesSharedOfficeRouteForDOCX (0.02s)
+=== RUN   TestMobileDocumentOfficeMarkdownRejectsEncryptedDocumentWithoutFallback
+--- PASS: TestMobileDocumentOfficeMarkdownRejectsEncryptedDocumentWithoutFallback (0.02s)
+=== RUN   TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy
+2026/12/21 22:36:41 [config] SaveConfig:start
+2026/12/21 22:36:41 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy2021408781\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/21 22:36:41 [config] SaveConfig:sync_api_keys=0s
+2026/12/21 22:36:41 [config] SaveConfig:save_to_path=45.1076ms
+2026/12/21 22:36:41 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/21 22:36:41 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/21 22:36:41 [config] SaveConfig:done total=45.6416ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy2021408781\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy2021408781\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy2021408781\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy2021408781\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/21 22:36:41 [office-read-resource] engine=officeread format=docx source_bytes=289 elapsed_ms=5 heap_delta_bytes=482200 total_alloc_delta_bytes=482200 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestMobileDocumentSourceMarkdownUsesPersistedOfficeReadPolicy (0.07s)
+=== RUN   TestSemanticArchetypeBundleOfficeOffersDocumentLegs
+--- PASS: TestSemanticArchetypeBundleOfficeOffersDocumentLegs (0.00s)
+=== RUN   TestLookupInheritedOfficeOmitsWorkspaceShell
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+    semantic_baseline_workspace_test.go:100: inherited office must stay on the plan
+--- FAIL: TestLookupInheritedOfficeOmitsWorkspaceShell (0.03s)
+=== RUN   TestResidueShortDocumentEditOmitsOfficeBundle
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+    semantic_baseline_workspace_test.go:204: 继续 on an office task must still list bash
+--- FAIL: TestResidueShortDocumentEditOmitsOfficeBundle (0.17s)
+=== RUN   TestDiscoveryGrantFenceDoesNotOfferOfficeAsTheFallback
+--- PASS: TestDiscoveryGrantFenceDoesNotOfferOfficeAsTheFallback (0.00s)
+=== RUN   TestSemanticDocumentCompositeFaceCarriesDownloadAndKeepsOfficePetitionable
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:36:41 [semantic-routing] tool petition "generate_pdf" expanded into the plan, not yet exposable
+--- PASS: TestSemanticDocumentCompositeFaceCarriesDownloadAndKeepsOfficePetitionable (0.05s)
+=== RUN   TestIMSemanticOfficeDoesNotProvidePDFGenerate
+--- PASS: TestIMSemanticOfficeDoesNotProvidePDFGenerate (0.00s)
+=== RUN   TestAdoptLateTreeSemanticIntentSkipsKeptOfficeHint
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/21 22:36:41 [UnifiedIntentClassifier] result: text_len=11 primary=search conf=0.98 layer=3 reason=tree-after-embedding: search (0.980)
+--- PASS: TestAdoptLateTreeSemanticIntentSkipsKeptOfficeHint (0.00s)
+=== RUN   TestHostAttachedPresentationSettlesOfficePlan
+2026/12/21 22:36:41 [semantic] host artifact settled plan selections office,deliver
+2026/12/21 22:36:41 [semantic] host artifact attach recovered turn; clearing stale error "required_effect_unsettled"
+--- PASS: TestHostAttachedPresentationSettlesOfficePlan (0.00s)
+=== RUN   TestHostAttachedWordSettlesOfficePlan
+2026/12/21 22:36:41 [semantic] host artifact settled plan selections office,deliver
+2026/12/21 22:36:41 [semantic] host artifact attach recovered turn; clearing stale error "required_effect_unsettled"
+--- PASS: TestHostAttachedWordSettlesOfficePlan (0.00s)
+=== RUN   TestTrustedOfficeWriteArgsAllowedKeepsSlideCharts
+--- PASS: TestTrustedOfficeWriteArgsAllowedKeepsSlideCharts (0.00s)
+=== RUN   TestSemanticOfficeSlideChartCheckIsPreExecution
+--- PASS: TestSemanticOfficeSlideChartCheckIsPreExecution (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedCharts
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedCharts (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsNestedChartArrays
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsNestedChartArrays (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedChartObjects
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedChartObjects (0.00s)
+=== RUN   TestIMSemanticOfficePlansWriteAndDeliver
+--- PASS: TestIMSemanticOfficePlansWriteAndDeliver (0.00s)
+=== RUN   TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes
+2026/12/21 22:36:41 [config] LoadConfig:start
+2026/12/21 22:36:41 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes2769341898\\001\\.maclaw\\config.json"
+2026/12/21 22:36:41 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:41 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:41 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes2769341898\\002\\workspace"
+2026/12/21 22:36:41 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes (0.57s)
+=== RUN   TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes
+2026/12/21 22:36:42 [config] LoadConfig:start
+2026/12/21 22:36:42 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes2968728702\\001\\.maclaw\\config.json"
+2026/12/21 22:36:42 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:42 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:42 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes2968728702\\002\\workspace"
+2026/12/21 22:36:42 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes (0.56s)
+=== RUN   TestIMSemanticDegradedOfficeHintPlansWriteAndDeliver
+2026/12/21 22:36:43 [config] LoadConfig:start
+2026/12/21 22:36:43 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticDegradedOfficeHintPlansWriteAndDeliver503082184\\001\\.maclaw\\config.json"
+2026/12/21 22:36:43 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:43 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:43 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticDegradedOfficeHintPlansWriteAndDeliver503082184\\002\\workspace"
+2026/12/21 22:36:43 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticDegradedOfficeHintPlansWriteAndDeliver (0.68s)
+=== RUN   TestIMSemanticOfficeWriteToleratesEmptyUnusedForm
+2026/12/21 22:36:43 [config] LoadConfig:start
+2026/12/21 22:36:43 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWriteToleratesEmptyUnusedForm4099074933\\001\\.maclaw\\config.json"
+2026/12/21 22:36:43 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:43 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:43 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeWriteToleratesEmptyUnusedForm4099074933\\002\\workspace"
+2026/12/21 22:36:43 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeWriteToleratesEmptyUnusedForm (0.78s)
+=== RUN   TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact
+2026/12/21 22:36:44 [config] LoadConfig:start
+2026/12/21 22:36:44 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact4120219438\\001\\.maclaw\\config.json"
+2026/12/21 22:36:44 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:44 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:44 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact4120219438\\002\\workspace"
+2026/12/21 22:36:44 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeRevisionDeliversNewestFamilyArtifact (0.87s)
+=== RUN   TestTrustedOfficeWriteArgsAllowedKeepsSlideImages
+--- PASS: TestTrustedOfficeWriteArgsAllowedKeepsSlideImages (0.00s)
+=== RUN   TestSemanticOfficeSlideImageCheckIsPreExecution
+--- PASS: TestSemanticOfficeSlideImageCheckIsPreExecution (0.00s)
+=== RUN   TestResolveOfficeSlideImages
+--- PASS: TestResolveOfficeSlideImages (0.00s)
+=== RUN   TestSemanticOfficeSlideImageCheckListsWorkspaceImages
+--- PASS: TestSemanticOfficeSlideImageCheckListsWorkspaceImages (0.00s)
+=== RUN   TestOfficeImageMissBeforeWriteStaysRetractable
+--- PASS: TestOfficeImageMissBeforeWriteStaysRetractable (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedImages
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedImages (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedImageObjects
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedImageObjects (0.00s)
+=== RUN   TestTrustedOfficeWriteArgsAllowedKeepsSlideTables
+--- PASS: TestTrustedOfficeWriteArgsAllowedKeepsSlideTables (0.00s)
+=== RUN   TestSemanticOfficeSlideTableCheckIsPreExecution
+--- PASS: TestSemanticOfficeSlideTableCheckIsPreExecution (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedTables
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedTables (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedTableObjects
+--- PASS: TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedTableObjects (0.00s)
+=== RUN   TestTrustedOfficeWriteDoesNotAnnounceASpreadsheetItNeverWrote
+--- PASS: TestTrustedOfficeWriteDoesNotAnnounceASpreadsheetItNeverWrote (0.00s)
+=== RUN   TestTrustedOfficeWriteJudgesTheWriteAndNotTheFilename
+--- PASS: TestTrustedOfficeWriteJudgesTheWriteAndNotTheFilename (0.00s)
+=== RUN   TestTrustedOfficeWriteArgsAllowedAdmitsExactlyOneDocumentForm
+--- PASS: TestTrustedOfficeWriteArgsAllowedAdmitsExactlyOneDocumentForm (0.00s)
+=== RUN   TestTrustedOfficeWriteArgsAllowedDropsEmptyUnusedForm
+--- PASS: TestTrustedOfficeWriteArgsAllowedDropsEmptyUnusedForm (0.00s)
+=== RUN   TestSemanticOfficeWriteInvocationArgsWashesUnusedAndStringifiedForms
+--- PASS: TestSemanticOfficeWriteInvocationArgsWashesUnusedAndStringifiedForms (0.00s)
+=== RUN   TestTrustedOfficeWriteRendersPresentationNatively
+--- PASS: TestTrustedOfficeWriteRendersPresentationNatively (0.00s)
+=== RUN   TestTrustedOfficeWriteUsesConfiguredMainTabWorkingDir
+2026/12/21 22:36:45 [config] LoadConfig:start
+2026/12/21 22:36:45 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteUsesConfiguredMainTabWorkingDir1429398364\\001\\.maclaw\\config.json"
+2026/12/21 22:36:45 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:45 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:45 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteUsesConfiguredMainTabWorkingDir1429398364\\002\\个人介绍"
+--- PASS: TestTrustedOfficeWriteUsesConfiguredMainTabWorkingDir (0.06s)
+=== RUN   TestTrustedOfficeWriteRegistersProducedArtifactForDelivery
+2026/12/21 22:36:45 [config] LoadConfig:start
+2026/12/21 22:36:45 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteRegistersProducedArtifactForDelivery2380109792\\001\\.maclaw\\config.json"
+2026/12/21 22:36:45 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:45 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:45 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteRegistersProducedArtifactForDelivery2380109792\\002\\个人介绍"
+--- PASS: TestTrustedOfficeWriteRegistersProducedArtifactForDelivery (0.08s)
+=== RUN   TestOfficeFormRefusalIsPreAdmission
+--- PASS: TestOfficeFormRefusalIsPreAdmission (0.00s)
+=== RUN   TestTrustedOfficeWriteRendersWordDocumentNatively
+2026/12/21 22:36:45 [config] LoadConfig:start
+2026/12/21 22:36:45 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteRendersWordDocumentNatively3983965808\\001\\.maclaw\\config.json"
+2026/12/21 22:36:45 [config] deferred_disk_write ok variant="default"
+2026/12/21 22:36:45 [config] PatchConfigFields:done fields=1 keys=[working_directory]
+2026/12/21 22:36:45 [SetTabWorkingDir] local tab working dir updated to "C:\\Users\\ma139\\AppData\\Local\\Temp\\TestTrustedOfficeWriteRendersWordDocumentNatively3983965808\\002\\实践小论文"
+--- PASS: TestTrustedOfficeWriteRendersWordDocumentNatively (0.08s)
+=== RUN   TestOfficeWordFormRejectsSpreadsheetMix
+--- PASS: TestOfficeWordFormRejectsSpreadsheetMix (0.00s)
+=== RUN   TestOfficeWriteWashUnwrapsStringifiedDocument
+--- PASS: TestOfficeWriteWashUnwrapsStringifiedDocument (0.00s)
+=== RUN   TestIMSemanticOfficeWriteUsesClosedHostAdapter
+2026/12/21 22:36:45 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestIMSemanticOfficeWriteUsesClosedHostAdapter (0.05s)
+=== RUN   TestSemanticDegradedOfficeHintPlansBelowResolverFloor
+--- PASS: TestSemanticDegradedOfficeHintPlansBelowResolverFloor (0.00s)
+=== RUN   TestSemanticDegradedOfficeHintRendersGovernedOfficeSurface
+2026/12/21 22:36:45 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticDegradedOfficeHintRendersGovernedOfficeSurface (0.01s)
+=== RUN   TestSemanticTreeConfirmedOfficePlansBelowResolverFloor
+2026/12/21 22:36:45 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticTreeConfirmedOfficePlansBelowResolverFloor (0.02s)
+=== RUN   TestCatalogGapDoesNotInheritOpenOffice
+--- PASS: TestCatalogGapDoesNotInheritOpenOffice (0.00s)
+=== RUN   TestSemanticSessionResidueFollowUpKeepsOffice
+--- PASS: TestSemanticSessionResidueFollowUpKeepsOffice (0.00s)
+=== RUN   TestShortDocumentEditStaysOnOpenOfficeSurface
+--- PASS: TestShortDocumentEditStaysOnOpenOfficeSurface (0.00s)
+=== RUN   TestArchetypeSearchDoesNotMakeTheOfficeALookup
+--- PASS: TestArchetypeSearchDoesNotMakeTheOfficeALookup (0.00s)
+=== RUN   TestOfferedLookupDoesNotMakeTheOfficeALookup
+--- PASS: TestOfferedLookupDoesNotMakeTheOfficeALookup (0.00s)
+=== RUN   TestSemanticSessionResidueHighConfidenceMutatingSwitchLeavesOffice
+--- PASS: TestSemanticSessionResidueHighConfidenceMutatingSwitchLeavesOffice (0.00s)
+=== RUN   TestFollowUpCueReadOnlySideQuestionLeavesOfficeToolsOff
+--- PASS: TestFollowUpCueReadOnlySideQuestionLeavesOfficeToolsOff (0.00s)
+=== RUN   TestSemanticSessionResidueSettleCompletesReadOnlyAndKeepsOffice
+--- PASS: TestSemanticSessionResidueSettleCompletesReadOnlyAndKeepsOffice (0.00s)
+=== RUN   TestOfficeDeckDoesNotContinueGenerateResidue
+--- PASS: TestOfficeDeckDoesNotContinueGenerateResidue (0.00s)
+=== RUN   TestSpentOfficeRevisionRenewsInsteadOfClosing
+--- PASS: TestSpentOfficeRevisionRenewsInsteadOfClosing (0.00s)
+=== RUN   TestResidueRenewsDeliveryForANewOfficeArtifact
+--- PASS: TestResidueRenewsDeliveryForANewOfficeArtifact (0.00s)
+=== RUN   TestSemanticToolCallPetitionGrantsOfficeLegOnSearchTurn
+2026/12/21 22:36:45 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+--- PASS: TestSemanticToolCallPetitionGrantsOfficeLegOnSearchTurn (0.07s)
+=== RUN   TestSemanticTurnHasHostStagedImageIgnoresMislabeledOffice
+--- PASS: TestSemanticTurnHasHostStagedImageIgnoresMislabeledOffice (0.00s)
+=== RUN   TestTurnDirectoryWordResumeGrantsOfficeOnly
+--- PASS: TestTurnDirectoryWordResumeGrantsOfficeOnly (0.00s)
+=== RUN   TestTurnDirectoryImagePPTKeepsSearchAndOffersOffice
+--- PASS: TestTurnDirectoryImagePPTKeepsSearchAndOffersOffice (0.00s)
+=== RUN   TestTaskWorkspaceDeliversNewImageLikeOffice
+--- PASS: TestTaskWorkspaceDeliversNewImageLikeOffice (0.01s)
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/doc
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/docx
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/xls
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/xlsx
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/ppt
+=== RUN   TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/pptx
+--- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats (0.00s)
+    --- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/doc (0.00s)
+    --- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/docx (0.00s)
+    --- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/xls (0.00s)
+    --- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/xlsx (0.00s)
+    --- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/ppt (0.00s)
+    --- PASS: TestExtractTaskAndSkillDomainRecognizeAllOfficeFormats/pptx (0.00s)
+=== RUN   TestLooksLikeArtifactPathRecognizesLegacyOfficeFormats
+--- PASS: TestLooksLikeArtifactPathRecognizesLegacyOfficeFormats (0.00s)
+=== RUN   TestPreviewTaskResultFileStreamsVideoPastOfficeCap
+--- PASS: TestPreviewTaskResultFileStreamsVideoPastOfficeCap (0.00s)
+=== RUN   TestPreviewTaskResultFileStreamsPDFPastOfficeCap
+--- PASS: TestPreviewTaskResultFileStreamsPDFPastOfficeCap (0.02s)
+=== RUN   TestPreviewTaskResultFileStreamsDocxPastOfficeCap
+--- PASS: TestPreviewTaskResultFileStreamsDocxPastOfficeCap (0.02s)
+=== RUN   TestPreviewTaskResultFileStreamsXlsxPastOfficeCap
+--- PASS: TestPreviewTaskResultFileStreamsXlsxPastOfficeCap (0.01s)
+=== RUN   TestPreviewTaskResultFileAllowsPPTXPastOfficeCap
+--- PASS: TestPreviewTaskResultFileAllowsPPTXPastOfficeCap (0.00s)
+=== RUN   TestIsTaskResultOfficeExt
+--- PASS: TestIsTaskResultOfficeExt (0.00s)
+=== RUN   TestOfficeToolDescriptionPreservesFailClosedErrorClasses
+--- PASS: TestOfficeToolDescriptionPreservesFailClosedErrorClasses (0.00s)
+=== RUN   TestKnowledgeImportToolsDescribeSixOfficeFormatsWithoutConverterRequirement
+--- PASS: TestKnowledgeImportToolsDescribeSixOfficeFormatsWithoutConverterRequirement (0.00s)
+=== RUN   TestKnowledgeRecallToolSchemasDescribeAllSixOfficeSourceKinds
+--- PASS: TestKnowledgeRecallToolSchemasDescribeAllSixOfficeSourceKinds (0.00s)
+=== RUN   TestExtractTextFromFileUsesSharedOfficeRouteForDOCX
+2026/12/21 22:36:45 [office-read] engine=officeread format=docx source_bytes=315 elapsed_ms=4 office_ok=true office_runes=37 office_tokens=4 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=
+2026/12/21 22:36:45 [office-read-resource] engine=officeread format=docx source_bytes=315 elapsed_ms=4 heap_delta_bytes=485064 total_alloc_delta_bytes=485064 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestExtractTextFromFileUsesSharedOfficeRouteForDOCX (0.03s)
+=== RUN   TestExtractTextFromFileSanitizesOfficeParserDetail
+2026/12/21 22:36:45 [office-read] engine=officeread format=docx source_bytes=22 elapsed_ms=0 office_ok=false office_runes=0 office_tokens=0 legacy_ok=false legacy_runes=0 legacy_tokens=0 shared_tokens=0 fallback=false error_class=malformed
+2026/12/21 22:36:45 [office-read-resource] engine=officeread format=docx source_bytes=22 elapsed_ms=0 heap_delta_bytes=48 total_alloc_delta_bytes=48 sys_delta_bytes=0 gc_delta=0
+--- PASS: TestExtractTextFromFileSanitizesOfficeParserDetail (0.02s)
+=== RUN   TestLimitWorkflowExtractedTextUsesOfficeReadBoundary
+--- PASS: TestLimitWorkflowExtractedTextUsesOfficeReadBoundary (0.03s)
+FAIL
+FAIL	github.com/RapidAI/CodeClaw/guiapp	11.569s
+FAIL

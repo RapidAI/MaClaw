@@ -712,9 +712,13 @@ func (s *Store) RecallAdaptiveHierDebug(query string, category Category, project
 		return seeds, plan
 	}
 
+	now := time.Now()
 	s.mu.RLock()
 	entryByID := make(map[string]Entry, len(s.entries))
 	for _, entry := range s.entries {
+		if !entry.IsActive() || isEffectivelyDormant(entry, now) {
+			continue
+		}
 		entryByID[entry.ID] = entry
 	}
 	s.mu.RUnlock()
@@ -830,7 +834,6 @@ func (s *Store) RecallAdaptiveHierDebug(query string, category Category, project
 	}
 
 	scored := make([]recallScored, 0, len(expandedEntries))
-	now := time.Now()
 	for i, entry := range expandedEntries {
 		score := float64(len(expandedEntries) - i)
 		if i >= len(seeds) {

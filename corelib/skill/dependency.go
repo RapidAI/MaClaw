@@ -60,7 +60,7 @@ func ResolveDependency(dep SkillDependency, installed []corelib.NLSkillEntry) De
 	}
 
 	// Find matching installed skill
-	var match *corelib.NLSkillEntry
+	var match, qualifiedMatch, nameMatch *corelib.NLSkillEntry
 	for i := range installed {
 		entry := &installed[i]
 		// Priority 1: exact SkillID match
@@ -68,15 +68,21 @@ func ResolveDependency(dep SkillDependency, installed []corelib.NLSkillEntry) De
 			match = entry
 			break
 		}
-		// Priority 2: QualifiedID match
-		if strings.EqualFold(entry.QualifiedID(), dep.SkillID) {
-			match = entry
-			break
+		// Priority 2: QualifiedID match (do not break; a later exact SkillID wins)
+		if qualifiedMatch == nil && strings.EqualFold(entry.QualifiedID(), dep.SkillID) {
+			qualifiedMatch = entry
+			continue
 		}
 		// Priority 3: Name match (legacy)
-		if entry.MatchesName(dep.SkillID) {
-			match = entry
-			// Don't break — a later exact SkillID match takes precedence
+		if nameMatch == nil && entry.MatchesName(dep.SkillID) {
+			nameMatch = entry
+		}
+	}
+	if match == nil {
+		if qualifiedMatch != nil {
+			match = qualifiedMatch
+		} else {
+			match = nameMatch
 		}
 	}
 

@@ -12,6 +12,11 @@ build/windows/installer/tmp
 # internal/commands code). Those are committed; only a root-level dev/
 # scratch dir stays ignored.
 /dev/
+# Oversized diagnostic SQLite DBs under .scratch exceed GitHub's 100 MB
+# pre-receive limit and have the repo's push rejected wholesale. Keep the
+# small extracted logs/zips; never track the raw conversation db.
+.scratch/*/ai_assistant_conversation.db
+.scratch/*/ai_assistant_conversation.db-*
 nul
 .codex_tmp/
 .venv*/

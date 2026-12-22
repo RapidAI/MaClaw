@@ -3,6 +3,7 @@ package skill
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -97,9 +98,15 @@ func BindParams(params []corelib.NLSkillParam, vars map[string]string) BindResul
 		result.CLIArgs = append(result.CLIArgs, p.CLIFlag, v)
 	}
 
-	// Phase 3: Undeclared parameter detection.
+	// Phase 3: Undeclared parameter detection (sorted for deterministic warnings).
 	var declaredNames string // lazy-computed, shared across warnings
-	for key, value := range vars {
+	varKeys := make([]string, 0, len(vars))
+	for key := range vars {
+		varKeys = append(varKeys, key)
+	}
+	sort.Strings(varKeys)
+	for _, key := range varKeys {
+		value := vars[key]
 		if consumed[canonicalRunVarKey(key)] || value == "" || isUndeclaredRunCarrierKey(key) {
 			continue
 		}

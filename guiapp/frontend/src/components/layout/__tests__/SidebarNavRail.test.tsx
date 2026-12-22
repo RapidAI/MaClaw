@@ -15,6 +15,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SkydiveArm: vi.fn().mockResolvedValue({ armed: true, phase: 'observing', reason: 'armed' }),
     SkydiveDisarm: vi.fn().mockResolvedValue({ armed: false, phase: 'off', reason: 'disarmed' }),
     SkydiveMicFailed: vi.fn().mockResolvedValue({ armed: false, phase: 'off', reason: 'mic_failed' }),
+    SkydivePrewarmWorkWindow: vi.fn().mockResolvedValue(undefined),
     SkydiveStatus: vi.fn().mockResolvedValue({ armed: false, phase: 'off' }),
     SkydiveHearPartial: vi.fn().mockResolvedValue(undefined),
     SkydiveFinishUtterance: vi.fn().mockResolvedValue(undefined),

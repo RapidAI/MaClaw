@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,9 +125,12 @@ func buildSteeringFileFromExperience(exp knowledge.CodingExperience) string {
 	} else {
 		// Universal: use contextMatch with trigger keywords
 		b.WriteString("inclusion: contextMatch\n")
-		if exp.TriggerCondition != "" {
-			keywords := strings.Split(exp.TriggerCondition, " ")
-			b.WriteString(fmt.Sprintf("contextKeywords: [%s]\n", strings.Join(keywords, ", ")))
+		if fields := strings.Fields(exp.TriggerCondition); len(fields) > 0 {
+			quoted := make([]string, len(fields))
+			for i, kw := range fields {
+				quoted[i] = strconv.Quote(kw)
+			}
+			b.WriteString(fmt.Sprintf("contextKeywords: [%s]\n", strings.Join(quoted, ", ")))
 		}
 	}
 	b.WriteString("priority: 80\n")
@@ -196,7 +200,7 @@ func buildSteeringFilename(exp knowledge.CodingExperience) string {
 }
 
 func languageToGlobPattern(lang string) string {
-	switch lang {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
 	case "go":
 		return "**/*.go"
 	case "python":
@@ -274,6 +278,10 @@ func (a *App) CodingKnowledgeExport() (CodingKnowledgeExportPack, error) {
 
 // CodingKnowledgeExportToFile exports experiences to a JSON file.
 func (a *App) CodingKnowledgeExportToFile(filePath string) error {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return fmt.Errorf("export file path is required")
+	}
 	pack, err := a.CodingKnowledgeExport()
 	if err != nil {
 		return err
@@ -285,7 +293,23 @@ func (a *App) CodingKnowledgeExportToFile(filePath string) error {
 	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filePath, data, 0o644)
+	tmpPath := filePath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filePath); err != nil {
+		if removeErr := os.Remove(filePath); removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
+			if retryErr := os.Rename(tmpPath, filePath); retryErr == nil {
+				return nil
+			} else {
+				_ = os.Remove(tmpPath)
+				return retryErr
+			}
+		}
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // CodingKnowledgeImportFromFile imports experiences from a JSON pack file.
@@ -294,6 +318,10 @@ func (a *App) CodingKnowledgeExportToFile(filePath string) error {
 // until an explicit local review. Runtime provenance is intentionally stripped:
 // it names a ledger in the exporting installation and is not verifiable here.
 func (a *App) CodingKnowledgeImportFromFile(filePath string) (int, error) {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return 0, fmt.Errorf("import file path is required")
+	}
 	store := a.ensureCodingKnowledgeStore()
 	if store == nil {
 		return 0, fmt.Errorf("coding knowledge store not available")
@@ -334,7 +362,7 @@ func (a *App) CodingKnowledgeImportFromFile(filePath string) (int, error) {
 		exp.LifecycleEvents = nil
 		exp.CreatedBy = "import"
 		exp.LastReviewedAt = time.Time{}
-		exp.Labels = append(exp.Labels, "imported", "import_requires_review")
+		exp.Labels = appendUniqueLabels(exp.Labels, "imported", "import_requires_review")
 
 		// Dedup check, scoped by project/language like runtime extraction.
 		if _, ok := findDuplicateExperience(ctx, store, exp); ok {
@@ -592,6 +620,32 @@ func evictExperiences(ctx context.Context, store *knowledge.CodingKnowledgeStore
 	return evictExperienceList(ctx, store, all, count)
 }
 
+func appendUniqueLabels(existing []string, extras ...string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(extras))
+	out := make([]string, 0, len(existing)+len(extras))
+	for _, l := range existing {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if _, ok := seen[l]; !ok {
+			seen[l] = struct{}{}
+			out = append(out, l)
+		}
+	}
+	for _, l := range extras {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if _, ok := seen[l]; !ok {
+			seen[l] = struct{}{}
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func evictExperienceList(ctx context.Context, store *knowledge.CodingKnowledgeStore, candidates []knowledge.CodingExperience, count int) int {
 	if count <= 0 || len(candidates) == 0 {
 		return 0
@@ -600,18 +654,25 @@ func evictExperienceList(ctx context.Context, store *knowledge.CodingKnowledgeSt
 	// 1. deprecated (already useless)
 	// 2. candidate older than 30 days (never confirmed)
 	// 3. lowest confidence + oldest last-recalled
-	sorted := make([]knowledge.CodingExperience, len(candidates))
-	copy(sorted, candidates)
-	sort.Slice(sorted, func(i, j int) bool {
-		return evictionScore(sorted[i]) < evictionScore(sorted[j])
+	type scoredExperience struct {
+		exp   knowledge.CodingExperience
+		score float64
+	}
+	now := time.Now()
+	sorted := make([]scoredExperience, len(candidates))
+	for i, exp := range candidates {
+		sorted[i] = scoredExperience{exp: exp, score: evictionScoreAt(exp, now)}
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].score < sorted[j].score
 	})
 
 	evicted := 0
-	for _, exp := range sorted {
+	for _, item := range sorted {
 		if evicted >= count {
 			break
 		}
-		if err := store.EvictExperience(ctx, exp.ID); err != nil {
+		if err := store.EvictExperience(ctx, item.exp.ID); err != nil {
 			continue
 		}
 		evicted++
@@ -621,6 +682,10 @@ func evictExperienceList(ctx context.Context, store *knowledge.CodingKnowledgeSt
 
 // evictionScore returns a score where LOWER = evict first.
 func evictionScore(exp knowledge.CodingExperience) float64 {
+	return evictionScoreAt(exp, time.Now())
+}
+
+func evictionScoreAt(exp knowledge.CodingExperience, now time.Time) float64 {
 	score := 0.0
 
 	// Status-based base score (deprecated < candidate < active < verified)
@@ -630,7 +695,7 @@ func evictionScore(exp knowledge.CodingExperience) float64 {
 	case knowledge.CodingStatusCandidate:
 		score = 100
 		// Stale candidates (>30 days) get penalized
-		if time.Since(exp.CreatedAt) > 30*24*time.Hour {
+		if !exp.CreatedAt.IsZero() && now.Sub(exp.CreatedAt) > 30*24*time.Hour {
 			score = 10
 		}
 	case knowledge.CodingStatusActive:
@@ -644,7 +709,7 @@ func evictionScore(exp knowledge.CodingExperience) float64 {
 
 	// Recent recall adds to score (recently useful = keep)
 	if !exp.LastRecalledAt.IsZero() {
-		daysSinceRecall := time.Since(exp.LastRecalledAt).Hours() / 24
+		daysSinceRecall := now.Sub(exp.LastRecalledAt).Hours() / 24
 		if daysSinceRecall < 7 {
 			score += 100
 		} else if daysSinceRecall < 30 {

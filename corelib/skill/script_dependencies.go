@@ -24,7 +24,7 @@ func ExtractScriptRequires(script, language string) *SkillYAMLRequires {
 	switch language {
 	case "python", "python3", "py":
 		req.Python = extractPythonRequires(script)
-	case "node", "nodejs", "javascript", "js":
+	case "node", "nodejs", "javascript", "js", "mjs", "cjs", "jsx", "typescript", "ts", "tsx":
 		req.Node = extractNodeRequires(script)
 	default:
 		if python := extractPythonRequires(script); len(python) > 0 {
@@ -52,6 +52,9 @@ func extractPythonRequires(script string) []string {
 		}
 	}
 	for _, line := range strings.Split(script, "\n") {
+		if nodeImportRe.MatchString(line) {
+			continue
+		}
 		if m := pythonImportLineRe.FindStringSubmatch(line); len(m) > 1 {
 			for _, raw := range splitCSV(stripPythonLineComment(m[1])) {
 				add(raw)
@@ -80,9 +83,11 @@ func pythonTopLevelImportName(raw string) string {
 func stripPythonLineComment(line string) string {
 	var quote rune
 	runes := []rune(line)
-	for i, r := range runes {
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
 		if quote != 0 {
 			if r == '\\' && i+1 < len(runes) {
+				i++
 				continue
 			}
 			if r == quote {
@@ -194,7 +199,9 @@ func extractNodeRequires(script string) []string {
 
 func nodePackageName(raw string) string {
 	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "node:")
+	if strings.HasPrefix(raw, "node:") {
+		return ""
+	}
 	if raw == "" || strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`) {
 		return ""
 	}
@@ -203,8 +210,11 @@ func nodePackageName(raw string) string {
 		return ""
 	}
 	name := parts[0]
-	if strings.HasPrefix(name, "@") && len(parts) > 1 {
-		name = name + "/" + parts[1]
+	if strings.HasPrefix(name, "@") {
+		if len(parts) < 2 || len(parts[0]) <= 1 || parts[1] == "" {
+			return ""
+		}
+		name = parts[0] + "/" + parts[1]
 	}
 	if nodeBuiltinModules[name] {
 		return ""

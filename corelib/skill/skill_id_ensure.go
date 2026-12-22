@@ -66,7 +66,7 @@ func EnsureSkillIDBeforeUpload(entry *corelib.NLSkillEntry, uploaderEmail string
 			return "", fmt.Errorf("persist skill id %q: %w", skillID, err)
 		}
 		if err := RepinPackageManifestIfPresent(entry.SkillDir); err != nil {
-			log.Printf("[skill-id] repin integrity manifest for %s failed: %v", entry.SkillDir, err)
+			return "", fmt.Errorf("repin integrity manifest for %s: %w", entry.SkillDir, err)
 		}
 	}
 
@@ -88,7 +88,12 @@ func insertSkillIDIntoYAML(skillDir, skillID string) error {
 		}
 	}
 
+	const utf8BOM = "\xef\xbb\xbf"
 	content := string(data)
+	hasBOM := strings.HasPrefix(content, utf8BOM)
+	if hasBOM {
+		content = strings.TrimPrefix(content, utf8BOM)
+	}
 	idLine := "id: " + skillID + "\n"
 
 	// Check if top-level id field already exists (no leading whitespace, not a comment)
@@ -122,6 +127,9 @@ func insertSkillIDIntoYAML(skillDir, skillID string) error {
 		} else {
 			newContent = idLine + content
 		}
+	}
+	if hasBOM {
+		newContent = utf8BOM + newContent
 	}
 
 	return fileutil.AtomicWriteFile(yamlPath, []byte(newContent), 0o644)

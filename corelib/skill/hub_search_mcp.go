@@ -14,8 +14,11 @@ import (
 // Valid source values: "clawhub", "github".
 // Note: "skillhub" is not searched for MCP (SkillHub only hosts Skills).
 func (c *HubClient) SearchMCPFiltered(ctx context.Context, query string, allowedSources []string) []HubSearchResult {
-	if strings.TrimSpace(query) == "" {
+	if c == nil || strings.TrimSpace(query) == "" {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	var results []HubSearchResult
 
@@ -33,8 +36,11 @@ func (c *HubClient) SearchMCPFiltered(ctx context.Context, query string, allowed
 // SearchMCPClawHub searches ClawHub for MCP Server configurations.
 // Returns nil on any error (non-fatal).
 func (c *HubClient) SearchMCPClawHub(ctx context.Context, query string) []HubSearchResult {
-	if strings.TrimSpace(query) == "" {
+	if c == nil || c.httpClient == nil || strings.TrimSpace(query) == "" {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	endpoint := fmt.Sprintf("%s/api/v1/skills/search?q=%s&type=mcp&page=1",
@@ -56,8 +62,12 @@ func (c *HubClient) SearchMCPClawHub(ctx context.Context, query string) []HubSea
 		return nil
 	}
 
+	body, err := ReadLimitedHTTPBody(resp.Body, resp.ContentLength, MaxSkillHubSearchJSONBytes)
+	if err != nil {
+		return nil
+	}
 	var raw clawHubMCPSearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil
 	}
 
@@ -81,8 +91,11 @@ func (c *HubClient) SearchMCPClawHub(ctx context.Context, query string) []HubSea
 // the Repository Search API with topic:mcp-server.
 // Returns nil on any error (non-fatal).
 func (c *HubClient) SearchMCPGitHub(ctx context.Context, query string) []HubSearchResult {
-	if strings.TrimSpace(query) == "" {
+	if c == nil || c.httpClient == nil || strings.TrimSpace(query) == "" {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	// Search GitHub repositories with topic:mcp-server
@@ -110,8 +123,12 @@ func (c *HubClient) SearchMCPGitHub(ctx context.Context, query string) []HubSear
 		return nil
 	}
 
+	body, err := ReadLimitedHTTPBody(resp.Body, resp.ContentLength, MaxSkillHubSearchJSONBytes)
+	if err != nil {
+		return nil
+	}
 	var raw ghMCPRepoSearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil
 	}
 

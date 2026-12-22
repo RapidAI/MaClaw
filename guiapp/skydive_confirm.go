@@ -20,6 +20,53 @@ type skydivePendingConfirm struct {
 	call      skydiveToolCall
 	sig       string
 	expiresAt time.Time
+	// timer fires the expiry sweeper. It lives and dies with this entry:
+	// every terminal path (release, cancel, disarm, arm reset, replacement
+	// by a newer park) stops it before clearing the entry, and the callback
+	// re-validates pointer identity before clearing so a stale timer can
+	// never drop a newer pending confirm.
+	timer *time.Timer
+}
+
+// skydiveStopPendingConfirmTimerLocked stops an entry's expiry timer.
+// Caller holds skydiveRT.mu.
+func skydiveStopPendingConfirmTimerLocked(pending *skydivePendingConfirm) {
+	if pending != nil && pending.timer != nil {
+		pending.timer.Stop()
+		pending.timer = nil
+	}
+}
+
+// skydiveClearPendingConfirmLocked stops the current entry's timer and
+// drops it. It reports whether an entry was present. Caller holds
+// skydiveRT.mu. Callers that need a status bump publish after unlocking.
+func skydiveClearPendingConfirmLocked() bool {
+	if skydiveRT.pendingConfirm == nil {
+		return false
+	}
+	skydiveStopPendingConfirmTimerLocked(skydiveRT.pendingConfirm)
+	skydiveRT.pendingConfirm = nil
+	return true
+}
+
+// skydivePendingConfirmSummary renders the parked action for the work
+// card's pending-confirm row: the tool and its salient argument, never a
+// raw payload dump.
+func skydivePendingConfirmSummary(call skydiveToolCall) string {
+	switch call.Tool {
+	case "computer_key":
+		if key, _ := call.Args["key"].(string); strings.TrimSpace(key) != "" {
+			return "按 " + strings.TrimSpace(key) + " 键"
+		}
+		return "按键"
+	case "computer_type":
+		if text, _ := call.Args["text"].(string); strings.TrimSpace(text) != "" {
+			return "输入文本"
+		}
+		return "输入"
+	default:
+		return call.Tool
+	}
 }
 
 func skydiveConfirmEnabled() bool {
@@ -67,14 +114,44 @@ func skydiveConfirmGate(beat *skydiveBeat, call skydiveToolCall) string {
 }
 
 func skydiveParkPendingConfirm(call skydiveToolCall, sig string) {
-	skydiveRT.mu.Lock()
-	skydiveRT.pendingConfirm = &skydivePendingConfirm{
+	pending := &skydivePendingConfirm{
 		call:      call,
 		sig:       sig,
 		expiresAt: skydiveNowFn().Add(skydiveConfirmWindow),
 	}
+	skydiveRT.mu.Lock()
+	// A newer park replaces the old one: stop its timer first so the old
+	// entry's sweeper can never clear (or double-bump) the new entry.
+	skydiveStopPendingConfirmTimerLocked(skydiveRT.pendingConfirm)
+	skydiveRT.pendingConfirm = pending
+	remaining := time.Until(pending.expiresAt)
+	if remaining < 0 {
+		remaining = 0
+	}
+	pending.timer = time.AfterFunc(remaining, func() { skydivePendingConfirmExpire(pending) })
 	skydiveRT.mu.Unlock()
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: skydiveReasonConfirmPending, Tool: call.Tool})
+	// The work card must see the park at once; before this, a park only
+	// wrote a diagnostic and the operator had to guess what was waiting.
+	skydivePublishStatus()
+}
+
+// skydivePendingConfirmExpire is the expiry sweeper. It fires from the
+// AfterFunc armed at park time instead of waiting for the next confirm
+// phrase: an operator who hears nothing still sees the pending row clear
+// and the status bump at the deadline. It only clears when the parked
+// entry is still this very one.
+func skydivePendingConfirmExpire(pending *skydivePendingConfirm) {
+	skydiveRT.mu.Lock()
+	if skydiveRT.pendingConfirm != pending {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	skydiveRT.pendingConfirm = nil
+	pending.timer = nil
+	skydiveRT.mu.Unlock()
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: "confirm_timeout", Tool: pending.call.Tool})
+	skydivePublishStatus()
 }
 
 var skydiveConfirmPhrases = []string{
@@ -116,16 +193,18 @@ func skydiveHandleConfirmPhraseGo(a *App, text string) bool {
 	}
 	if expired {
 		skydiveRT.mu.Lock()
-		skydiveRT.pendingConfirm = nil
+		skydiveClearPendingConfirmLocked()
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: "confirm_timeout", Tool: pending.call.Tool})
+		skydivePublishStatus()
 		return true
 	}
 	if isCancel {
 		skydiveRT.mu.Lock()
-		skydiveRT.pendingConfirm = nil
+		skydiveClearPendingConfirmLocked()
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: "confirm_cancelled", Tool: pending.call.Tool})
+		skydivePublishStatus()
 		return true
 	}
 	return skydiveReleasePendingConfirm(a, pending)
@@ -147,10 +226,11 @@ func skydiveReleasePendingConfirm(a *App, pending *skydivePendingConfirm) bool {
 		skydiveRT.mu.Unlock()
 		return true
 	}
-	skydiveRT.pendingConfirm = nil
+	skydiveClearPendingConfirmLocked()
 	armed, epoch := skydiveRT.armed, skydiveRT.epoch
 	cancelSeq := skydiveRT.cancelSeq
 	skydiveRT.mu.Unlock()
+	skydivePublishStatus()
 	if !armed || epoch == 0 {
 		return true
 	}

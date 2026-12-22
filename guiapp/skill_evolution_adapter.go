@@ -42,12 +42,22 @@ func (a *SkillEvolutionLLMAdapter) WithTimeout(d time.Duration) *SkillEvolutionL
 }
 
 func (a *SkillEvolutionLLMAdapter) ChatCall(messages []map[string]string) (string, error) {
+	return a.ChatCallContext(context.Background(), messages)
+}
+
+func (a *SkillEvolutionLLMAdapter) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	cfg := a.cfgFn()
 	ifaces := make([]interface{}, len(messages))
 	for i, m := range messages {
 		ifaces[i] = m
 	}
-	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "skill-evolution"})
+	ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "skill-evolution"})
 	resp, err := doSimpleLLMRequest(ctx, cfg, ifaces, a.client, a.timeout)
 	if err != nil {
 		return "", err
@@ -63,5 +73,8 @@ func (a *SkillEvolutionLLMAdapter) IsConfigured() bool {
 	return cfg.URL != "" && (cfg.Key != "" || cfg.Model != "")
 }
 
-// Compile-time interface check.
-var _ cskill.LLMRepairer = (*SkillEvolutionLLMAdapter)(nil)
+// Compile-time interface checks.
+var (
+	_ cskill.LLMRepairer           = (*SkillEvolutionLLMAdapter)(nil)
+	_ cskill.ContextualLLMRepairer = (*SkillEvolutionLLMAdapter)(nil)
+)

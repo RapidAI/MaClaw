@@ -277,8 +277,11 @@ func (h *IMMessageHandler) toolExecuteSkillMaintenancePlan(args map[string]inter
 		for _, entry := range skills {
 			originalByName[strings.ToLower(strings.TrimSpace(entry.Name))] = entry
 		}
+		updatedByName := make(map[string]struct{}, len(updated))
 		for i := range updated {
-			before, exists := originalByName[strings.ToLower(strings.TrimSpace(updated[i].Name))]
+			key := strings.ToLower(strings.TrimSpace(updated[i].Name))
+			updatedByName[key] = struct{}{}
+			before, exists := originalByName[key]
 			if exists && reflect.DeepEqual(before, updated[i]) {
 				continue
 			}
@@ -286,6 +289,19 @@ func (h *IMMessageHandler) toolExecuteSkillMaintenancePlan(args map[string]inter
 				result.OK = false
 				result.Error = err.Error()
 				break
+			}
+		}
+		if result.OK {
+			for _, entry := range skills {
+				key := strings.ToLower(strings.TrimSpace(entry.Name))
+				if _, exists := updatedByName[key]; exists {
+					continue
+				}
+				if err := ensureSkillEvolutionMutationAdmission(h.app, entry.Name); err != nil {
+					result.OK = false
+					result.Error = err.Error()
+					break
+				}
 			}
 		}
 	}
@@ -403,10 +419,10 @@ maintenanceCommitDone:
 	if !dryRun && result.OK && auditErr == nil && len(repairTargets) > 0 {
 		if runner := h.getSkillRunner(); runner != nil {
 			for _, target := range repairTargets {
-				cp := target
-				if runner.canStartRepairSkill(&cp) {
+				cp := cskill.CloneNLSkillEntry(&target)
+				if cp != nil && runner.canStartRepairSkill(cp) {
 					triggeredRepairs++
-					go runner.maybeRepairSkill(&cp)
+					go runner.maybeRepairSkill(cp)
 				}
 			}
 		}

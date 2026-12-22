@@ -1,0 +1,120 @@
+06:29:57.726 [perf] [startup] ensure-embedding-engine err=none took=28ms at=5.29s
+06:29:57.757 [perf] [initCoreInfra] step=load-config took=0s at=0s
+06:29:59.260 [perf] [initCoreInfra] step=deploy-builtin-skills took=1.513s at=1.513s
+06:29:59.377 [perf] [initCoreInfra] step=reload-styles took=115ms at=1.628s
+06:29:59.622 emit env-check-done reactReady=true
+06:29:59.709 promote past env-check splash reason=emit reactReady=true
+06:29:59.710 emit env-check-done reactReady=true
+06:29:59.711 [perf] [initCoreInfra] step=registries-and-skill-scanner took=334ms at=1.962s
+06:30:00.195 [perf] [initCoreInfra] step=tool-definitions took=485ms at=2.448s
+06:30:00.197 [perf] [initCoreInfra] step=new-tool-router took=2ms at=2.449s
+06:30:01.012 [perf] [initCoreInfra] step=set-skill-provider took=813ms at=3.262s
+06:30:01.333 [perf] [initCoreInfra] step=new-usage-tracker took=322ms at=3.584s
+06:30:02.115 [perf] mem-store step=open-store took=4.531s
+06:30:02.177 [perf] [initCoreInfra] step=set-usage-tracker took=845ms at=4.429s
+06:30:02.178 [perf] [initCoreInfra] step=fingerprint-providers took=0s at=4.429s
+06:30:02.379 [perf] [initCoreInfra] step=new-goal-store took=201ms at=4.63s
+06:30:02.379 [perf] [initCoreInfra] step=goal-continuation took=1ms at=4.631s
+06:30:02.380 [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=4.631s
+06:30:02.382 [perf] [initCoreInfra] step=config-manager took=1ms at=4.632s
+06:30:02.383 [perf] [initCoreInfra] step=remaining took=2ms at=4.634s
+06:30:02.438 [perf] im-handler step=conversation-memory took=30ms
+06:30:02.557 [perf] im-handler step=confirmation-store took=118ms
+06:30:02.738 [perf] im-handler step=construct took=180ms
+06:30:02.973 [perf] ensureIMHandler build=339ms wire=231ms
+06:30:03.316 [perf] mark=startup-done at=11.545s
+06:30:06.894 [perf] mark=interactive at=15.123s
+06:30:06.895 [perf] summary stages=startup-done=11.545s,html-ready=3.697s,react-ready=3.76s,dom-ready=3.827s,first-paint=5.329s,interactive=15.123s
+06:31:33.381 [perf] steady-state memory heap=588MiB sys=772MiB objects=247302 goroutines=111 gc=44
+20:43:46.891 wails3 renderMode=software gpuDisabled=true visualHosting=false remote=false
+20:43:46.916 wails3 window 520x460 frameless=true startMaximised=false mode=main
+20:43:47.033 scheduling main-window startup off the UI thread so the splash can paint
+20:43:47.034 App.startup ctx_nil=false
+20:43:47.041 watchFrontendPaint goroutine start ctx_nil=false
+20:43:47.041 watchFrontendInput goroutine start ctx_nil=false
+20:43:47.062 click-echo monitor hook installed hwnd-callback ready
+20:43:50.536 [perf] mark=html-ready at=4.011s
+20:43:50.537 index.html boot-ping; hiding overlay and starting env check
+20:43:50.557 watchFrontendPaint: splash document is up, skipping blank recovery
+20:43:50.780 [perf] mark=react-ready at=4.254s
+20:43:50.782 react main.tsx loaded; envCheckDone=false
+20:43:50.888 [perf] mark=dom-ready at=4.362s
+20:43:50.889 wails OnDomReady htmlReady=true (about:blank also fires this)
+20:43:50.890 startup environment check already triggered; skipping duplicate
+20:43:52.063 startup yield: splash document ready, first paint not reported within 1.5s, continuing
+20:43:52.064 [perf] [startup] first-paint yield err=none took=5.023s at=5.03s
+20:43:52.343 [perf] [startup] ensure-embedding-engine err=none took=101ms at=5.31s
+20:43:52.365 [perf] [initCoreInfra] step=load-config took=0s at=0s
+20:43:52.619 emit env-check-done reactReady=true
+20:43:52.620 promote past env-check splash reason=emit reactReady=true
+20:43:53.170 [perf] [initCoreInfra] step=deploy-builtin-skills took=805ms at=805ms
+20:43:53.171 [perf] [initCoreInfra] step=reload-styles took=1ms at=806ms
+20:43:53.197 [perf] [initCoreInfra] step=registries-and-skill-scanner took=25ms at=832ms
+20:43:53.199 [perf] [initCoreInfra] step=tool-definitions took=3ms at=834ms
+20:43:53.199 [perf] [initCoreInfra] step=new-tool-router took=0s at=834ms
+20:43:53.351 [perf] [initCoreInfra] step=set-skill-provider took=151ms at=986ms
+20:43:53.556 [perf] [initCoreInfra] step=new-usage-tracker took=204ms at=1.19s
+20:43:53.993 [perf] mem-store step=open-store took=1.435s
+20:43:54.003 [perf] [initCoreInfra] step=set-usage-tracker took=448ms at=1.638s
+20:43:54.004 [perf] [initCoreInfra] step=fingerprint-providers took=1ms at=1.639s
+20:43:54.066 [perf] [initCoreInfra] step=new-goal-store took=62ms at=1.701s
+20:43:54.067 [perf] [initCoreInfra] step=goal-continuation took=0s at=1.701s
+20:43:54.067 [perf] [initCoreInfra] step=shared-context-and-selector took=1ms at=1.702s
+20:43:54.068 [perf] [initCoreInfra] step=config-manager took=0s at=1.702s
+20:43:54.068 [perf] [initCoreInfra] step=remaining took=1ms at=1.703s
+20:43:54.102 [perf] im-handler step=confirmation-store took=23ms
+20:43:54.123 [perf] im-handler step=construct took=21ms
+20:43:54.185 [perf] im-wire step=memory-store took=60ms at=62ms
+20:43:54.207 [perf] im-wire step=template-manager took=20ms at=83ms
+20:43:54.380 [perf] ensureIMHandler build=45ms wire=257ms
+20:43:55.842 [perf] mark=startup-done at=9.316s
+20:43:57.116 [perf] mark=first-paint at=10.59s
+20:43:58.929 emit env-check-done reactReady=true
+20:44:06.269 [perf] mark=interactive at=19.739s
+20:44:06.272 [perf] summary stages=startup-done=9.316s,html-ready=4.011s,react-ready=4.254s,dom-ready=4.362s,first-paint=10.59s,interactive=19.739s
+20:45:25.844 [perf] steady-state memory heap=174MiB sys=340MiB objects=250370 goroutines=105 gc=32
+21:28:32.199 wails3 renderMode=software gpuDisabled=true visualHosting=false remote=false
+21:28:32.219 wails3 window 520x460 frameless=true startMaximised=false mode=main
+21:28:32.654 scheduling main-window startup off the UI thread so the splash can paint
+21:28:32.660 App.startup ctx_nil=false
+21:28:32.699 watchFrontendPaint goroutine start ctx_nil=false
+21:28:32.699 watchFrontendInput goroutine start ctx_nil=false
+21:28:32.700 click-echo monitor hook installed hwnd-callback ready
+21:28:37.863 [perf] mark=html-ready at=6.04s
+21:28:37.874 watchFrontendPaint: splash document is up, skipping blank recovery
+21:28:37.888 index.html boot-ping; hiding overlay and starting env check
+21:28:38.028 [perf] mark=dom-ready at=6.215s
+21:28:38.028 wails OnDomReady htmlReady=true (about:blank also fires this)
+21:28:38.029 startup environment check already triggered; skipping duplicate
+21:28:38.145 [perf] mark=react-ready at=6.332s
+21:28:38.145 react main.tsx loaded; envCheckDone=false
+21:28:39.376 startup yield: splash document ready, first paint not reported within 1.5s, continuing
+21:28:39.377 [perf] [startup] first-paint yield err=none took=6.679s at=6.717s
+21:28:39.617 [perf] [startup] ensure-embedding-engine err=none took=67ms at=6.957s
+21:28:39.884 [perf] [initCoreInfra] step=load-config took=0s at=0s
+21:28:40.333 emit env-check-done reactReady=true
+21:28:40.333 promote past env-check splash reason=emit reactReady=true
+21:28:40.379 [perf] [initCoreInfra] step=deploy-builtin-skills took=494ms at=494ms
+21:28:40.383 [perf] [initCoreInfra] step=reload-styles took=5ms at=499ms
+21:28:40.383 [perf] [initCoreInfra] step=registries-and-skill-scanner took=0s at=499ms
+21:28:40.391 [perf] [initCoreInfra] step=tool-definitions took=7ms at=506ms
+21:28:40.391 [perf] [initCoreInfra] step=new-tool-router took=2ms at=508ms
+21:28:40.492 [perf] [initCoreInfra] step=set-skill-provider took=101ms at=609ms
+21:28:40.930 [perf] [initCoreInfra] step=new-usage-tracker took=437ms at=1.046s
+21:28:41.662 [perf] mem-store step=open-store took=1.458s
+21:28:41.715 [perf] [initCoreInfra] step=set-usage-tracker took=785ms at=1.831s
+21:28:41.715 [perf] [initCoreInfra] step=fingerprint-providers took=0s at=1.831s
+21:28:41.839 [perf] [initCoreInfra] step=new-goal-store took=120ms at=1.951s
+21:28:41.839 [perf] [initCoreInfra] step=goal-continuation took=5ms at=1.956s
+21:28:41.839 [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=1.956s
+21:28:41.839 [perf] [initCoreInfra] step=config-manager took=0s at=1.956s
+21:28:41.839 [perf] [initCoreInfra] step=remaining took=0s at=1.956s
+21:28:41.895 [perf] im-handler step=confirmation-store took=47ms
+21:28:41.973 [perf] im-handler step=construct took=78ms
+21:28:42.110 [perf] ensureIMHandler build=126ms wire=125ms
+21:28:42.511 [perf] mark=startup-done at=10.698s
+21:28:44.135 [perf] mark=first-paint at=12.32s
+21:28:46.210 emit env-check-done reactReady=true
+21:28:52.929 [perf] mark=interactive at=21.116s
+21:28:52.930 [perf] summary stages=startup-done=10.698s,html-ready=6.04s,react-ready=6.332s,dom-ready=6.215s,first-paint=12.32s,interactive=21.116s
+21:30:12.516 [perf] steady-state memory heap=266MiB sys=374MiB objects=551309 goroutines=121 gc=31

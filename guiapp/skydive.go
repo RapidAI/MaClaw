@@ -119,9 +119,19 @@ var skydivePreflightFn = skydivePreflightDefault
 
 // skydiveProbeForeground tries one foreground crop before arming. A failure
 // leaves the switch off. Tests replace it; production captures the crop.
+//
+// On Windows the probe first tries the same GDI thumbnail path the diff loop
+// uses. That proves the foreground crop is readable without the PNG encode
+// (and the PrintWindow composite a blank GDI frame falls back to), which used
+// to sit synchronously in front of the arm result and add seconds to startup.
+// When the fast path is unavailable or fails, the full capture keeps the old
+// error semantics.
 var skydiveProbeForeground = func() error {
 	if computeruse.TitleBlocked(cuForegroundTitle()) {
 		return errSkydiveSecurityWindow
+	}
+	if _, _, ok := captureComputerUseThumb(0, "", true, skydiveDiffGridW, skydiveDiffGridH); ok {
+		return nil
 	}
 	_, err := captureComputerUseScreen(0, "", true)
 	return err
@@ -229,11 +239,11 @@ type skydiveRuntime struct {
 	// A4: this round's target sentence (finalized instructions only; partials
 	// never write it) and whether a foreground action has committed, so a
 	// mid-task question is answered read-only instead of becoming a command.
-	goal        string
-	taskActive  bool
+	goal       string
+	taskActive bool
 	// M2: pending watch items (operator utterances the model judged
 	// "no action" for). Prompt context only; cleared on Arm/Disarm.
-	watchItems []string
+	watchItems  []string
 	actionCount int
 	// A5: fingerprint and time of the last image Skydive itself sent to
 	// the model. The picture stays in globalComputerUse.lastModelImage;
@@ -313,9 +323,22 @@ type skydiveRuntime struct {
 	// Soft pause (C4a): armed stays true, decisions are dropped.
 	pausedUntil time.Time
 
+	// G6: painting annotation mode. Armed stays true and listening
+	// continues, but no decisions dispatch (the canvas needs the
+	// pointer). Esc in the canvas exits.
+	painting bool
+
 	// A14: a voice action parked for confirmation (Enter/delete keys).
 	// Consumed by a confirm phrase or dropped on expiry.
 	pendingConfirm *skydivePendingConfirm
+
+	// G2: whether the stop chord was registered for this arm, and the
+	// chord attempted. Reported in the status payload so a
+	// registration failure is visible.
+	stopShortcutAvailable  bool
+	stopShortcutChord      string
+	textInputShortcutChord string
+	paintShortcutChord     string
 
 	// A1 human takeover: consecutive hard takeovers, and the pointer
 	// anchor the displacement check compares against. The anchor is the
@@ -598,7 +621,7 @@ func skydiveStatusLocked() map[string]any {
 	if !skydiveRT.pausedUntil.IsZero() && skydiveNowFn().Before(skydiveRT.pausedUntil) {
 		pausedUntil = skydiveRT.pausedUntil.Unix()
 	}
-	return map[string]any{
+	st := map[string]any{
 		"seq":          skydiveRT.statusSeq,
 		"armed":        skydiveRT.armed,
 		"phase":        phase,
@@ -609,7 +632,27 @@ func skydiveStatusLocked() map[string]any {
 		// The freshest heard text, so the work card renders it without
 		// waiting for a skydive:partial event (it mounts mid-listening).
 		"utterance": skydiveRT.utterance,
+		// G2: stop chord (Ctrl+Shift+M) bound for this arm. False
+		// while armed means the third stop insurance is unavailable.
+		"stop_shortcut_available": skydiveRT.stopShortcutAvailable,
+		"stop_shortcut":           skydiveRT.stopShortcutChord,
+		// G6: painting annotation mode suppresses dispatch.
+		"painting": skydiveRT.painting,
+		// G5: mini-bar preference, read by the work card.
+		"work_card_compact": skydiveWorkCompactGet(),
 	}
+	// The parked confirmation, when one is waiting. The key is omitted
+	// entirely when nothing is parked (a typed nil map would read as
+	// present); the work card renders the summary and counts down from
+	// expires_at client-side.
+	if skydiveRT.pendingConfirm != nil {
+		st["pending_confirm"] = map[string]any{
+			"tool":       skydiveRT.pendingConfirm.call.Tool,
+			"summary":    skydivePendingConfirmSummary(skydiveRT.pendingConfirm.call),
+			"expires_at": skydiveRT.pendingConfirm.expiresAt.Unix(),
+		}
+	}
+	return st
 }
 
 func skydiveBumpStatusLocked() map[string]any {
@@ -727,6 +770,15 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	if !skydiveAccessibilityTrusted() {
 		return skydiveStatusSnapshot(), errors.New("需要「辅助功能」权限才能操作窗口：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许 MaClaw，再开启 Skydive")
 	}
+	// G2: bind the global stop chord before the fresh arm commits, so
+	// the first status payload already reports whether it is live.
+	// Failure does not block the arm; the status flag surfaces it.
+	stopShortcutChord := skydiveStopShortcutChordFor(a)
+	stopShortcutOK := skydiveRegisterStopShortcut(stopShortcutChord)
+	textInputShortcutChord := skydiveTextInputShortcutChordFor(a)
+	skydiveRegisterTextInputShortcut(textInputShortcutChord)
+	paintShortcutChord := skydivePaintShortcutChordFor(a)
+	skydiveRegisterPaintShortcut(paintShortcutChord)
 	skydiveRT.mu.Lock()
 	if skydiveRT.armed {
 		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
@@ -787,7 +839,12 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.lastDiffRatio = 0
 	skydiveResetMemoryLocked()
 	skydiveRT.pausedUntil = time.Time{}
-	skydiveRT.pendingConfirm = nil
+	skydiveRT.painting = false
+	skydiveRT.stopShortcutAvailable = stopShortcutOK
+	skydiveRT.stopShortcutChord = stopShortcutChord
+	skydiveRT.textInputShortcutChord = textInputShortcutChord
+	skydiveRT.paintShortcutChord = paintShortcutChord
+	skydiveClearPendingConfirmLocked()
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydiveActingUntil.Store(0)
@@ -851,7 +908,15 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveResetMemoryLocked()
 	skydiveRT.lastOutcome = outcome
 	skydiveRT.pausedUntil = time.Time{}
-	skydiveRT.pendingConfirm = nil
+	skydiveRT.painting = false
+	skydiveRT.stopShortcutAvailable = false
+	stopShortcutChord := skydiveRT.stopShortcutChord
+	skydiveRT.stopShortcutChord = ""
+	textInputShortcutChord := skydiveRT.textInputShortcutChord
+	skydiveRT.textInputShortcutChord = ""
+	paintShortcutChord := skydiveRT.paintShortcutChord
+	skydiveRT.paintShortcutChord = ""
+	skydiveClearPendingConfirmLocked()
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydivePartialReqSeq.Store(0)
@@ -875,9 +940,17 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	if skydiveHideCircle != nil {
 		skydiveHideCircle()
 	}
+	// G6: disarm leaves no overlays behind.
+	skydiveHidePointerLabel()
+	skydiveHidePaintCanvas()
 	if cancel != nil {
 		cancel()
 	}
+	// G2: release the stop chord on every disarm path. Idempotent, so
+	// a disarm that never held the chord is a no-op.
+	skydiveUnregisterStopShortcut(stopShortcutChord)
+	skydiveUnregisterTextInputShortcut(textInputShortcutChord)
+	skydiveUnregisterPaintShortcut(paintShortcutChord)
 	skydiveEmitStatusPayload(st, app)
 	return st, inFlight
 }
@@ -1056,6 +1129,12 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 			frame, err := skydiveReadForeground()
 			if err != nil || len(frame.pixels) == 0 {
 				continue
+			}
+			// The capture can take long enough for a disarm (or a re-arm with a
+			// newer epoch) to land while it is in flight. A superseded loop must
+			// not record a diff or spawn a wake into the session that followed.
+			if !skydiveRuntimeEpochValid(epoch) {
+				return
 			}
 			streak := skydiveNoopStreak()
 			if wake, _, _ := skydiveRecordLoopFrameDiff(prev, frame, now.Sub(lastWake), skydiveActingNow(), streak >= skydiveNoopRaiseAt); wake {

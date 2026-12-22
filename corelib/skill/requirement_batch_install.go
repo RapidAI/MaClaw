@@ -16,6 +16,7 @@ package skill
 // due to pip's internal parallelism and unified dependency resolution.
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -30,7 +31,10 @@ import (
 // batchPipInstallThreshold is the minimum number of pip violations required
 // before attempting batch install via requirements.txt. Below this threshold,
 // per-package install is fast enough and more precise (better error messages).
-const batchPipInstallThreshold = 3
+const (
+	batchPipInstallThreshold = 3
+	batchInstallTimeout      = 3 * time.Minute
+)
 
 // BatchInstallManifestDeps attempts batch installation of manifest-file
 // dependencies before falling through to per-package FixAllWithProgress.
@@ -120,7 +124,9 @@ func batchPipInstallFromRequirementsTxt(violations []Violation, skillDir string,
 	if !isIsolatedPythonEnvironment(python) {
 		args = []string{"-m", "pip", "install", "--quiet", "--user", "-r", reqTxtPath}
 	}
-	cmd := coretool.Command(python, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), batchInstallTimeout)
+	defer cancel()
+	cmd := coretool.CommandContext(ctx, python, args...)
 	cmd.Dir = skillDir
 	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	out, err := cmd.CombinedOutput()
@@ -193,25 +199,28 @@ func batchNpmInstallFromPackageJson(violations []Violation, skillDir string, pro
 	defer unlockNpm()
 
 	startedAt := time.Now()
-	cmd := coretool.Command("npm", "install", "--omit=dev", "--silent")
+	ctx1, cancel1 := context.WithTimeout(context.Background(), batchInstallTimeout)
+	cmd := coretool.CommandContext(ctx1, "npm", "install", "--omit=dev", "--silent")
 	cmd.Dir = skillDir
 	out, err := cmd.CombinedOutput()
+	cancel1()
 
-	elapsed := time.Since(startedAt)
 	if err != nil {
 		// Retry with dev deps included (some skills import dev tools at runtime)
 		log.Printf("[requirement-batch] npm install --omit=dev failed, retrying with all deps: %v", err)
-		cmd2 := coretool.Command("npm", "install", "--silent")
+		ctx2, cancel2 := context.WithTimeout(context.Background(), batchInstallTimeout)
+		cmd2 := coretool.CommandContext(ctx2, "npm", "install", "--silent")
 		cmd2.Dir = skillDir
 		out, err = cmd2.CombinedOutput()
+		cancel2()
 		if err != nil {
 			log.Printf("[requirement-batch] npm install failed after %s: %v\n%s",
-				elapsed.Round(time.Millisecond), err, truncateBatchOutput(string(out)))
+				time.Since(startedAt).Round(time.Millisecond), err, truncateBatchOutput(string(out)))
 			return violations
 		}
 	}
 
-	log.Printf("[requirement-batch] npm install success in %s", elapsed.Round(time.Millisecond))
+	log.Printf("[requirement-batch] npm install success in %s", time.Since(startedAt).Round(time.Millisecond))
 
 	// Re-check which npm violations are now satisfied
 	checker := &NpmChecker{}
@@ -254,11 +263,12 @@ func pythonExecutableExists(python string) bool {
 	return err == nil
 }
 
-// truncateBatchOutput truncates subprocess output for logging.
+// truncateBatchOutput truncates subprocess output for logging on rune boundaries.
 func truncateBatchOutput(output string) string {
 	output = strings.TrimSpace(output)
-	if len(output) > 500 {
-		return output[:500] + "...[truncated]"
+	runes := []rune(output)
+	if len(runes) > 500 {
+		return string(runes[:500]) + "...[truncated]"
 	}
 	return output
 }

@@ -228,6 +228,11 @@ func (h *IMMessageHandler) executeAgentLoopLLMRound(opts agentLoopLLMRoundOption
 		}
 		result.Usage = guardResult.Usage
 	}
+	if h.app != nil && result.Usage.HasAny() {
+		if taskPath := projectPathFromUserID(opts.UserID); taskPath != "" {
+			h.app.AccumulateLLMTaskTokenUsageWithCache(taskPath, result.Usage.Input, result.Usage.Output, result.Usage.CacheRead, result.Usage.CacheWrite, 1)
+		}
+	}
 	result.Exit = guardResult.Exit
 	return result
 }

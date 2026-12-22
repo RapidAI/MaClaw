@@ -103,6 +103,12 @@ func AutoFixPortability(skillDir string) ([]PortabilityChange, error) {
 		changes = append(changes, mdChanges...)
 	}
 
+	if len(changes) > 0 {
+		if err := RepinPackageManifestIfPresent(skillDir); err != nil {
+			return changes, fmt.Errorf("repin integrity manifest: %w", err)
+		}
+	}
+
 	return changes, nil
 }
 
@@ -219,6 +225,9 @@ func fixMissingBaseDir(sf *SkillYAMLFile, skillDir, file string) []PortabilityCh
 		var replacements []portabilityReplacement
 		paths := extractAbsolutePaths(cmd)
 		for _, p := range paths {
+			if !strings.Contains(newCmd, p) {
+				continue
+			}
 			normalizedPath := filepath.ToSlash(p)
 			if strings.HasPrefix(normalizedPath, normalizedDir+"/") {
 				relPath := strings.TrimPrefix(normalizedPath, normalizedDir+"/")
@@ -500,6 +509,9 @@ func fixSkillMD(mdPath, skillDir string) ([]PortabilityChange, error) {
 		newBlock := block
 		paths := extractAbsolutePaths(block)
 		for _, p := range paths {
+			if !strings.Contains(newBlock, p) {
+				continue
+			}
 			if isSystemBinaryPath(p) {
 				continue
 			}

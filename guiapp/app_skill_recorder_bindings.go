@@ -163,10 +163,12 @@ func (a *App) ResolveSkillRecording(action string, name string, description stri
 
 	fail := func(err error) map[string]interface{} {
 		log.Printf("[skill-recorder] save failed: %v", err)
+		tabID := a.skillRecorder.TabID()
+		a.skillRecorder.Cancel()
 		a.emitEvent("skill-recording-state-changed", map[string]interface{}{
 			"recording":      false,
 			"pendingConfirm": false,
-			"tabId":          a.skillRecorder.TabID(),
+			"tabId":          tabID,
 		})
 		return map[string]interface{}{"error": err.Error()}
 	}
@@ -198,7 +200,9 @@ func (a *App) ResolveSkillRecording(action string, name string, description stri
 	}
 	entry.Source = "learned"
 	entry.SkillDir = skillDir
-	report, err := a.scanAndAdmitSkillBeforeRegister(context.Background(), entry, "skill recording")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	report, err := a.scanAndAdmitSkillBeforeRegister(ctx, entry, "skill recording")
 	if err != nil {
 		return fail(fmt.Errorf("recorded skill security admission: %w", err))
 	}
@@ -206,7 +210,7 @@ func (a *App) ResolveSkillRecording(action string, name string, description stri
 		return fail(err)
 	}
 	requestID := fmt.Sprintf("evo_skill_recording_%d", time.Now().UnixNano())
-	if err := a.commitStagedSkillInstall(context.Background(), entry, stagingDir, "skill_recording", report, requestID, skillEvolutionConfigRevision(a)); err != nil {
+	if err := a.commitStagedSkillInstall(ctx, entry, stagingDir, "skill_recording", report, requestID, skillEvolutionConfigRevision(a)); err != nil {
 		return fail(fmt.Errorf("recorded skill not committed: %w", err))
 	}
 	stagingOwned = false

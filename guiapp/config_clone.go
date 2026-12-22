@@ -103,6 +103,17 @@ func cloneAppConfigForMutation(cfg corelib.AppConfig) corelib.AppConfig {
 			out.LLMTokenUsageByDay[date] = copied
 		}
 	}
+	if cfg.LLMTaskTokenUsage != nil {
+		out.LLMTaskTokenUsage = make(map[string]*corelib.TokenUsageStat, len(cfg.LLMTaskTokenUsage))
+		for k, v := range cfg.LLMTaskTokenUsage {
+			if v == nil {
+				out.LLMTaskTokenUsage[k] = nil
+				continue
+			}
+			cp := *v
+			out.LLMTaskTokenUsage[k] = &cp
+		}
+	}
 	if cfg.ModelRoutes != nil {
 		out.ModelRoutes = make(map[string]corelib.ModelRouteConfig, len(cfg.ModelRoutes))
 		for k, v := range cfg.ModelRoutes {

@@ -49,6 +49,7 @@ function skydiveWorkCopy(phase: SkydiveState['phase']): { chip: string; desc: st
  *  and broadcasts `skydive:levels`; heard text arrives on `skydive:partial`. */
 export default function SkydiveWorkWindow() {
     const [skydive, setSkydive] = useState<SkydiveState>(SKYDIVE_INITIAL_STATE);
+    const [pendingConfirmTick, setPendingConfirmTick] = useState(0);
     const [partial, setPartial] = useState('');
     const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
@@ -182,8 +183,35 @@ export default function SkydiveWorkWindow() {
             setCaption('');
         }
     }, [phase]);
+    // A pending-confirm row must never linger past the session: the status
+    // bump on disarm clears pendingConfirm through the reducer, but guard
+    // the local tick state too.
+    useEffect(() => {
+        if (!pressed) setPendingConfirmTick(0);
+    }, [pressed]);
+
+    const pendingConfirm = skydive.pendingConfirm;
+    useEffect(() => {
+        if (!pendingConfirm) return;
+        const id = window.setInterval(() => setPendingConfirmTick(tick => tick + 1), 250);
+        return () => window.clearInterval(id);
+    }, [pendingConfirm]);
+    void pendingConfirmTick;
 
     const copy = skydiveWorkCopy(phase);
+
+    // G5 mini-bar: waveform + chip + stop hint only, at 320x56.
+    if (skydive.workCardCompact && pressed) {
+        return (
+            <div className="skydive-work skydive-work--compact" data-state={phase}>
+                <div className="skydive-panel skydive-work__card skydive-work__card--compact" data-testid="skydive-work-card-compact" tabIndex={-1}>
+                    <SkydiveWaveform levels={levels} />
+                    <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
+                    <span className="skydive-work__compact-hint" data-testid="skydive-work-compact-hint">说「停止」</span>
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="skydive-work" data-state={phase}>
@@ -201,6 +229,22 @@ export default function SkydiveWorkWindow() {
                                 {phase === 'on' && <span className="skydive-panel__partial-label">你说的：</span>}
                                 {phase === 'on' ? (partial || '…') : copy.desc}
                             </p>
+                            {!skydive.stopShortcutAvailable && pressed && (
+                                <p className="skydive-panel__confirm" data-testid="skydive-work-stop-shortcut-unavailable" role="status">
+                                    停止快捷键 {skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或侧栏按钮停止
+                                </p>
+                            )}
+                            {pendingConfirm && (
+                                <p className="skydive-panel__confirm" data-testid="skydive-work-pending-confirm" role="status">
+                                    等待确认：{pendingConfirm.summary || pendingConfirm.tool || '这个操作'}
+                                    {pendingConfirm.expires_at ? <> · 还有 {Math.max(0, Math.ceil(pendingConfirm.expires_at * 1000 - Date.now()) / 1000).toFixed(0)} 秒过期，说「确认」放行或「算了」取消</> : ' · 说「确认」放行或「算了」取消'}
+                                </p>
+                            )}
+                            {skydive.painting && (
+                                <p className="skydive-panel__confirm" data-testid="skydive-work-painting" role="status">
+                                    绘画模式：已暂停派发，Esc 退出后恢复
+                                </p>
+                            )}
                             {caption && (
                                 <p className="skydive-panel__caption" data-testid="skydive-work-caption">
                                     {caption}

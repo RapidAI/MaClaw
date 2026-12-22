@@ -68,24 +68,29 @@ function recoverySlotGroupID(message: ChatMessage): string {
 }
 
 export function collapseDuplicatePendingUnfinishedSlots(messages: ChatMessage[]): ChatMessage[] {
-    const indexesBySlot = new Map<string, number[]>();
-    messages.forEach((message, index) => {
-        const slotID = recoverySlotGroupID(message);
-        if (!slotID) return;
+    let indexesBySlot: Map<string, number[]> | null = null;
+    for (let index = 0; index < messages.length; index += 1) {
+        const slotID = recoverySlotGroupID(messages[index]);
+        if (!slotID) continue;
+        if (!indexesBySlot) indexesBySlot = new Map();
         const indexes = indexesBySlot.get(slotID);
         if (indexes) indexes.push(index);
         else indexesBySlot.set(slotID, [index]);
-    });
-    const drop = new Set<number>();
+    }
+    if (!indexesBySlot) return messages;
+    let drop: Set<number> | null = null;
     for (const indexes of indexesBySlot.values()) {
         if (indexes.length < 2) continue;
         const keep = keepPendingSlotIndex(messages, indexes);
         for (const index of indexes) {
-            if (index !== keep) drop.add(index);
+            if (index !== keep) {
+                if (!drop) drop = new Set();
+                drop.add(index);
+            }
         }
     }
-    if (drop.size === 0) return messages;
-    return messages.filter((_, index) => !drop.has(index));
+    if (!drop || drop.size === 0) return messages;
+    return messages.filter((_, index) => !drop!.has(index));
 }
 
 export const PROJECT_TAB_MSG_IDS_KEY = 'ai-assistant-project-tab-msg-ids';

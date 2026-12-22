@@ -1,0 +1,4 @@
+2026/12/21 20:47:51 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/21 20:47:51 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=111709 dur=180ms speed=604.4 KB/s saved="" attempts=1 level=0
+2026/12/21 20:48:15 [fetch] start url="https://api.open-meteo.com/v1/forecast" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/21 20:48:17 [fetch] success url="https://api.open-meteo.com/v1/forecast" final="https://api.open-meteo.com/v1/forecast" bytes=1493 dur=1.905s speed=784 B/s saved="" attempts=1 level=0

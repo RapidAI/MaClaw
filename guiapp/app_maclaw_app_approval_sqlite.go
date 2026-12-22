@@ -336,9 +336,19 @@ func writeMaclawAppApprovalInstance(tx *sql.Tx, instance maclawAppApprovalInstan
 	if _, err := tx.Exec(`DELETE FROM app_approval_fields WHERE instance_id=?`, instance.InstanceID); err != nil {
 		return err
 	}
-	for kind, nodes := range map[string][]string{"current": instance.CurrentNodeIDs, "workflow": instance.WorkflowNodeIDs} {
-		for position, nodeID := range nodes {
-			if _, err := tx.Exec(`INSERT INTO app_approval_node_ids(instance_id, kind, position, node_id) VALUES(?,?,?,?)`, instance.InstanceID, kind, position, nodeID); err != nil {
+	if len(instance.CurrentNodeIDs) > 0 || len(instance.WorkflowNodeIDs) > 0 {
+		insertNodeStmt, err := tx.Prepare(`INSERT INTO app_approval_node_ids(instance_id, kind, position, node_id) VALUES(?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer insertNodeStmt.Close()
+		for position, nodeID := range instance.CurrentNodeIDs {
+			if _, err := insertNodeStmt.Exec(instance.InstanceID, "current", position, nodeID); err != nil {
+				return err
+			}
+		}
+		for position, nodeID := range instance.WorkflowNodeIDs {
+			if _, err := insertNodeStmt.Exec(instance.InstanceID, "workflow", position, nodeID); err != nil {
 				return err
 			}
 		}
@@ -347,6 +357,12 @@ func writeMaclawAppApprovalInstance(tx *sql.Tx, instance maclawAppApprovalInstan
 	if err != nil {
 		return err
 	}
+	var insertFieldStmt *sql.Stmt
+	defer func() {
+		if insertFieldStmt != nil {
+			_ = insertFieldStmt.Close()
+		}
+	}()
 	for key, fieldValue := range value {
 		if maclawAppApprovalMainFields[key] || key == "current_node_ids" || key == "workflow_node_ids" {
 			continue
@@ -355,10 +371,20 @@ func writeMaclawAppApprovalInstance(tx *sql.Tx, instance maclawAppApprovalInstan
 		if err != nil {
 			return err
 		}
+		if len(fields) == 0 {
+			continue
+		}
+		if insertFieldStmt == nil {
+			insertFieldStmt, err = tx.Prepare(`INSERT INTO app_approval_fields(
+				instance_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`)
+			if err != nil {
+				return err
+			}
+		}
+		keyPrefix := sqliteMapFieldPath("", key)
 		for _, field := range fields {
-			field.Path = sqliteMapFieldPath("", key) + field.Path
-			if _, err := tx.Exec(`INSERT INTO app_approval_fields(
-				instance_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`,
+			field.Path = keyPrefix + field.Path
+			if _, err := insertFieldStmt.Exec(
 				instance.InstanceID, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
 				return err
 			}
@@ -396,59 +422,83 @@ func loadMaclawAppApprovalRegistry(db *sql.DB) (maclawAppApprovalRegistry, error
 		return registry, err
 	}
 	_ = rows.Close()
-	nodeRows, err := db.Query(`SELECT instance_id, kind, node_id FROM app_approval_node_ids ORDER BY instance_id, kind, position`)
-	if err != nil {
-		return registry, err
-	}
-	for nodeRows.Next() {
-		var id, kind, nodeID string
-		if err := nodeRows.Scan(&id, &kind, &nodeID); err != nil {
-			_ = nodeRows.Close()
-			return registry, err
-		}
-		value := valuesByID[id]
-		if kind == "current" {
-			value["current_node_ids"] = appendStringAny(value["current_node_ids"], nodeID)
-		} else {
-			value["workflow_node_ids"] = appendStringAny(value["workflow_node_ids"], nodeID)
-		}
-	}
-	if err := nodeRows.Err(); err != nil {
-		_ = nodeRows.Close()
-		return registry, err
-	}
-	_ = nodeRows.Close()
-	fieldRows, err := db.Query(`SELECT instance_id, field_path, value_type, value_text, value_number, value_bool
-		FROM app_approval_fields ORDER BY instance_id, field_path`)
-	if err != nil {
-		return registry, err
-	}
-	defer fieldRows.Close()
-	fieldsByID := map[string][]sqliteValueField{}
-	for fieldRows.Next() {
-		var id string
-		var field sqliteValueField
-		var text sql.NullString
-		var number sql.NullFloat64
-		var boolean sql.NullBool
-		if err := fieldRows.Scan(&id, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
-			return registry, err
-		}
-		field.Text = text.String
-		field.Number = number.Float64
-		field.Bool = boolean.Valid && boolean.Bool
-		fieldsByID[id] = append(fieldsByID[id], field)
-	}
-	if err := fieldRows.Err(); err != nil {
-		return registry, err
-	}
-	for id, fields := range fieldsByID {
-		fieldsValue, err := unflattenSQLiteValueFields(fields)
+	if len(positions) > 0 {
+		nodeRows, err := db.Query(`SELECT instance_id, kind, node_id FROM app_approval_node_ids ORDER BY instance_id, kind, position`)
 		if err != nil {
 			return registry, err
 		}
-		for key, fieldValue := range fieldsValue {
-			valuesByID[id][key] = fieldValue
+		for nodeRows.Next() {
+			var id, kind, nodeID string
+			if err := nodeRows.Scan(&id, &kind, &nodeID); err != nil {
+				_ = nodeRows.Close()
+				return registry, err
+			}
+			value, ok := valuesByID[id]
+			if !ok {
+				continue
+			}
+			if kind == "current" {
+				value["current_node_ids"] = appendStringAny(value["current_node_ids"], nodeID)
+			} else {
+				value["workflow_node_ids"] = appendStringAny(value["workflow_node_ids"], nodeID)
+			}
+		}
+		if err := nodeRows.Err(); err != nil {
+			_ = nodeRows.Close()
+			return registry, err
+		}
+		_ = nodeRows.Close()
+		fieldRows, err := db.Query(`SELECT instance_id, field_path, value_type, value_text, value_number, value_bool
+			FROM app_approval_fields ORDER BY instance_id, field_path`)
+		if err != nil {
+			return registry, err
+		}
+		defer fieldRows.Close()
+		flushFields := func(id string, fields []sqliteValueField) error {
+			if len(fields) == 0 {
+				return nil
+			}
+			target, ok := valuesByID[id]
+			if !ok {
+				return nil
+			}
+			fieldsValue, err := unflattenSQLiteValueFields(fields)
+			if err != nil {
+				return err
+			}
+			for key, fieldValue := range fieldsValue {
+				target[key] = fieldValue
+			}
+			return nil
+		}
+		var currentID string
+		var currentFields []sqliteValueField
+		for fieldRows.Next() {
+			var id string
+			var field sqliteValueField
+			var text sql.NullString
+			var number sql.NullFloat64
+			var boolean sql.NullBool
+			if err := fieldRows.Scan(&id, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
+				return registry, err
+			}
+			if len(currentFields) > 0 && id != currentID {
+				if err := flushFields(currentID, currentFields); err != nil {
+					return registry, err
+				}
+				currentFields = currentFields[:0]
+			}
+			currentID = id
+			field.Text = text.String
+			field.Number = number.Float64
+			field.Bool = boolean.Valid && boolean.Bool
+			currentFields = append(currentFields, field)
+		}
+		if err := fieldRows.Err(); err != nil {
+			return registry, err
+		}
+		if err := flushFields(currentID, currentFields); err != nil {
+			return registry, err
 		}
 	}
 	for _, id := range positions {

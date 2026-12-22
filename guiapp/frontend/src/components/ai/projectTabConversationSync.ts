@@ -20,6 +20,7 @@ interface TabSyncState {
 const syncStates = new Map<string, TabSyncState>();
 const syncQueues = new Map<string, Promise<void>>();
 const SNAPSHOT_ARRAY_FIELDS = ["fields", "actions", "codingTimeline", "pendingCodingThoughts"] as const;
+const SNAPSHOT_ARRAY_FIELD_SET: ReadonlySet<string> = new Set(SNAPSHOT_ARRAY_FIELDS);
 
 export function resetProjectTabConversationSyncForTest(): void {
     syncStates.clear();
@@ -123,7 +124,7 @@ function sameSnapshotMessage(previous: ShallowMessage, current: unknown): boolea
         if (!Object.prototype.hasOwnProperty.call(next, key)) return false;
         const oldValue = previous[key];
         const newValue = next[key];
-        if (SNAPSHOT_ARRAY_FIELDS.includes(key as (typeof SNAPSHOT_ARRAY_FIELDS)[number])) {
+        if (SNAPSHOT_ARRAY_FIELD_SET.has(key)) {
             if (!sameSnapshotArray(oldValue, newValue)) return false;
         } else if (!Object.is(oldValue, newValue)) {
             return false;
@@ -195,12 +196,18 @@ async function saveVersioned(tabID: string, snapshot: unknown[]): Promise<void> 
     }
     const previous = state?.last ?? new Map<string, ShallowMessage>();
     const upserts: unknown[] = [];
+    const nextLast = new Map<string, ShallowMessage>();
     for (let i = 0; i < snapshot.length; i += 1) {
+        const id = manifest[i];
         const message = snapshot[i];
-        const previousMessage = previous.get(manifest[i]);
-        if (!previousMessage || !sameSnapshotMessage(previousMessage, message)) {
-            upserts.push(message);
+        const previousMessage = previous.get(id);
+        if (previousMessage && sameSnapshotMessage(previousMessage, message)) {
+            nextLast.set(id, previousMessage);
+            continue;
         }
+        upserts.push(message);
+        const copy = cloneMessageForSync(message);
+        if (copy) nextLast.set(id, copy);
     }
     let response: Record<string, unknown> | null = null;
     try {
@@ -212,7 +219,7 @@ async function saveVersioned(tabID: string, snapshot: unknown[]): Promise<void> 
         const version = Number(response.version);
         syncStates.set(tabID, {
             version: Number.isFinite(version) ? version : (state?.version ?? 0) + 1,
-            last: snapshotMessageMap(snapshot),
+            last: nextLast,
         });
         return;
     }

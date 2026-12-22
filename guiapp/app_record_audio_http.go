@@ -22,12 +22,28 @@ const recordAudioHTTPPath = "/maclaw-record/v1/append"
 var frontendAssetRequests atomic.Int64
 
 // frontendMainAssetRequests is the same count restricted to the MAIN window.
-// The file companion shares this asset server; its page loads must not look
-// like main-window progress to the stuck-startup watchdog, or a wedged main
-// WebView could never reach its retry/relaunch path while the companion is
-// open. Requests without the window-name header count as main (the main
-// window always sends it; bare test requests do not).
+// The file companion and the Skydive work-card window share this asset server;
+// their page loads must not look like main-window progress to the stuck-startup
+// watchdog, or a wedged main WebView could never reach its retry/relaunch path
+// while the companion or the prewarmed card is loading. Requests without the
+// window-name header count as main (the main window always sends it; bare test
+// requests do not).
 var frontendMainAssetRequests atomic.Int64
+
+// auxiliaryWindowName reports one of the secondary windows that share the
+// main bundle but never own main-window readiness or the startup watchdog.
+func auxiliaryWindowName(name string) bool {
+	switch name {
+	case fileCompanionWindowName,
+		skydiveWorkWindowName,
+		skydiveTextInputWindowName,
+		skydiveLabelWindowName,
+		skydivePaintWindowName:
+		return true
+	default:
+		return false
+	}
+}
 
 // recordAudioAssetMiddleware intercepts binary record append POSTs, then
 // falls through to the next asset handler (frontend SPA / static files).
@@ -38,11 +54,13 @@ func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
 	var assetLogN atomic.Int32
 	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if req != nil && req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/maclaw-boot/ping") {
-			if req.Header.Get("x-wails-window-name") == fileCompanionWindowName {
-				// The companion shares this asset server but has no main-window
-				// readiness: its html/react pings must not flip App-global flags
-				// or start main-only env/update/cloud-sync work.
-				log.Printf("[boot-ping] err=none window=file-companion %s", req.URL.RawQuery)
+			if windowName := req.Header.Get("x-wails-window-name"); auxiliaryWindowName(windowName) {
+				// The companion and the Skydive work card share this asset server
+				// but have no main-window readiness: their html/react/input pings
+				// must not flip App-global flags (the card window is prewarmed
+				// hidden before the main window finishes loading) or start
+				// main-only env/update/cloud-sync work.
+				log.Printf("[boot-ping] err=none window=%s %s", windowName, req.URL.RawQuery)
 				rw.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -111,7 +129,7 @@ func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
 		if req != nil {
 			n = assetLogN.Add(1)
 			frontendAssetRequests.Add(1)
-			if req.Header.Get("x-wails-window-name") != fileCompanionWindowName {
+			if !auxiliaryWindowName(req.Header.Get("x-wails-window-name")) {
 				frontendMainAssetRequests.Add(1)
 			}
 			if n <= 40 {

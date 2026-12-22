@@ -101,16 +101,22 @@ func EvaluateDescription(description string, triggers []string) DescriptionQuali
 	}
 
 	// Dimension 5: Trigger-description coverage
-	if len(triggers) == 0 {
+	validTriggers := 0
+	covered := 0
+	for _, t := range triggers {
+		trimmed := strings.TrimSpace(t)
+		if trimmed == "" {
+			continue
+		}
+		validTriggers++
+		if strings.Contains(lower, strings.ToLower(trimmed)) {
+			covered++
+		}
+	}
+	if validTriggers == 0 {
 		q.Score += 0.2 // no triggers to validate against
 	} else {
-		covered := 0
-		for _, t := range triggers {
-			if strings.Contains(lower, strings.ToLower(t)) {
-				covered++
-			}
-		}
-		coverage := float64(covered) / float64(len(triggers))
+		coverage := float64(covered) / float64(validTriggers)
 		if coverage >= 0.5 {
 			q.Score += 0.2
 		} else {

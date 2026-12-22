@@ -24,9 +24,10 @@ func (p ExperienceProvider) ListExperience(_ context.Context, scope lifecycle.Sc
 	project := semanticNormalizeProjectPath(scope.Boundary.ProjectPath)
 	p.Store.mu.RLock()
 	defer p.Store.mu.RUnlock()
+	now := time.Now()
 	out := make([]lifecycle.Entry, 0, len(p.Store.entries))
 	for _, entry := range p.Store.entries {
-		if !entry.IsActive() || !proactiveRecallBoundaryAllowed(entry, scope.Boundary) {
+		if !entry.IsActive() || isEffectivelyDormant(entry, now) || !proactiveRecallBoundaryAllowed(entry, scope.Boundary) {
 			continue
 		}
 		if project != "" && !recallBoundaryAllowed(entry, project, scope.Boundary.OwnerID) {

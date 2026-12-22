@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ChatMessage } from "./useAIAssistant";
 import { renderInlineMarkdown } from "./aiAssistantMarkdown";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -9,7 +10,7 @@ interface AssistantPinnedNewsCardsProps {
     theme: Theme;
 }
 
-export function AssistantPinnedNewsCards({ messages, theme: t }: AssistantPinnedNewsCardsProps) {
+export const AssistantPinnedNewsCards = memo(function AssistantPinnedNewsCards({ messages, theme: t }: AssistantPinnedNewsCardsProps) {
     if (messages.length === 0) return null;
     return (
         <div style={{ display: "grid", gridTemplateColumns: messages.length >= 2 ? "1fr 1fr" : "1fr", gap: "6px", marginBottom: "6px" }}>
@@ -47,4 +48,4 @@ export function AssistantPinnedNewsCards({ messages, theme: t }: AssistantPinned
             })}
         </div>
     );
-}
+});

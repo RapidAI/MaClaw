@@ -24,6 +24,7 @@ package skill
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -83,11 +84,17 @@ func SaveState(skillDir string, state *SkillState) error {
 
 // ClearState removes the skill's persistent state directory.
 func ClearState(skillDir string) error {
+	if strings.TrimSpace(skillDir) == "" {
+		return nil
+	}
 	return os.RemoveAll(filepath.Join(skillDir, stateDir))
 }
 
 // AppendHistory adds an entry to the history, keeping only the last maxHistoryLen entries.
 func (s *SkillState) AppendHistory(entry StateHistoryEntry) {
+	if s == nil {
+		return
+	}
 	if entry.Timestamp == "" {
 		entry.Timestamp = time.Now().Format(time.RFC3339)
 	}
@@ -99,6 +106,9 @@ func (s *SkillState) AppendHistory(entry StateHistoryEntry) {
 
 // SetVar sets a persistent variable. Creates the Vars map if nil.
 func (s *SkillState) SetVar(key, value string) {
+	if s == nil {
+		return
+	}
 	if s.Vars == nil {
 		s.Vars = make(map[string]string)
 	}
@@ -107,7 +117,7 @@ func (s *SkillState) SetVar(key, value string) {
 
 // GetVar returns a persistent variable value, or empty string if not set.
 func (s *SkillState) GetVar(key string) string {
-	if s.Vars == nil {
+	if s == nil || s.Vars == nil {
 		return ""
 	}
 	return s.Vars[key]
@@ -115,6 +125,9 @@ func (s *SkillState) GetVar(key string) string {
 
 // IsEmpty returns true if the state has no meaningful content.
 func (s *SkillState) IsEmpty() bool {
+	if s == nil {
+		return true
+	}
 	return s.CurrentPhase == "" &&
 		len(s.Vars) == 0 &&
 		len(s.History) == 0 &&
@@ -135,9 +148,14 @@ func (s *SkillState) FormatForContext() string {
 		parts = append(parts, "接力棒: "+s.NextPrompt)
 	}
 	if len(s.Vars) > 0 {
-		vars := []string{}
-		for k, v := range s.Vars {
-			vars = append(vars, k+"="+v)
+		keys := make([]string, 0, len(s.Vars))
+		for k := range s.Vars {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		vars := make([]string, 0, len(keys))
+		for _, k := range keys {
+			vars = append(vars, k+"="+s.Vars[k])
 		}
 		parts = append(parts, "持久变量: "+strings.Join(vars, ", "))
 	}

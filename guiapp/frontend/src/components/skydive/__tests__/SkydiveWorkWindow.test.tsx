@@ -57,6 +57,19 @@ afterEach(() => {
 });
 
 describe('SkydiveWorkWindow', () => {
+    it('renders the G5 mini-bar when work_card_compact is set', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on', work_card_compact: true });
+            emit('skydive:partial', { text: '把这份表格另存到桌面' });
+        });
+        expect(screen.getByTestId('skydive-work-card-compact')).toBeDefined();
+        expect(screen.getByTestId('skydive-work-compact-hint').textContent).toContain('停止');
+        // The full card content (partial text, captions) is folded away.
+        expect(screen.queryByTestId('skydive-work-partial')).toBeNull();
+        expect(workRoot().classList.contains('skydive-work--compact')).toBe(true);
+    });
     it('renders the listening state with the partial text from events', async () => {
         render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
         await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
@@ -239,5 +252,23 @@ describe('SkydiveWorkWindow', () => {
         });
         // A payload without a mode must not touch the shell theme.
         expect(root.getAttribute('data-ai-theme')).toBe(before);
+    });
+
+    it('shows the pending-confirm summary with a countdown while a key is parked', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', {
+                seq: 2, armed: true, phase: 'on',
+                pending_confirm: { tool: 'computer_key', summary: '按 enter 键', expires_at: Math.floor(Date.now() / 1000) + 9 },
+            });
+        });
+        const row = screen.getByTestId('skydive-work-pending-confirm');
+        expect(row.textContent).toContain('等待确认：按 enter 键');
+        expect(row.textContent).toContain('说「确认」放行');
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: true, phase: 'on' });
+        });
+        expect(screen.queryByTestId('skydive-work-pending-confirm')).toBeNull();
     });
 });

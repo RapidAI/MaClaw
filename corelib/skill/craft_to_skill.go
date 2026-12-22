@@ -11,6 +11,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
+	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -61,10 +62,18 @@ func PersistCraftedSkill(skillsRoot, taskDescription, scriptContent, scriptLang 
 			skillName = existing
 		}
 	} else {
-		targetDir = filepath.Join(craftedDir, sanitizeDirName(skillName))
-		// Ensure unique directory.
-		if _, err := os.Stat(targetDir); err == nil {
-			targetDir = fmt.Sprintf("%s_%d", targetDir, time.Now().Unix())
+		baseDir := filepath.Join(craftedDir, sanitizeDirName(skillName))
+		targetDir = baseDir
+		// Ensure unique directory even under same-second rapid calls.
+		for i := 0; ; i++ {
+			if _, err := os.Stat(targetDir); os.IsNotExist(err) {
+				break
+			}
+			if i == 0 {
+				targetDir = fmt.Sprintf("%s_%d", baseDir, time.Now().UnixNano())
+			} else {
+				targetDir = fmt.Sprintf("%s_%d_%d", baseDir, time.Now().UnixNano(), i)
+			}
 		}
 	}
 
@@ -72,10 +81,10 @@ func PersistCraftedSkill(skillsRoot, taskDescription, scriptContent, scriptLang 
 		return nil, fmt.Errorf("create skill dir: %w", err)
 	}
 
-	// Write the script file.
+	// Write the script file atomically.
 	ext := craftedScriptExtension(scriptLang)
 	scriptPath := filepath.Join(targetDir, "main"+ext)
-	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0644); err != nil {
+	if err := fileutil.AtomicWriteFile(scriptPath, []byte(scriptContent), 0644); err != nil {
 		return nil, fmt.Errorf("write script: %w", err)
 	}
 
@@ -107,8 +116,11 @@ func PersistCraftedSkill(skillsRoot, taskDescription, scriptContent, scriptLang 
 	if err != nil {
 		return nil, fmt.Errorf("format skill yaml: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(targetDir, "skill.yaml"), yamlData, 0644); err != nil {
+	if err := fileutil.AtomicWriteFile(filepath.Join(targetDir, "skill.yaml"), yamlData, 0644); err != nil {
 		return nil, fmt.Errorf("write skill.yaml: %w", err)
+	}
+	if err := RepinPackageManifestIfPresent(targetDir); err != nil {
+		return nil, fmt.Errorf("repin package manifest: %w", err)
 	}
 
 	log.Printf("[craft-to-skill] persisted crafted skill %q in %s (update=%v)", skillName, targetDir, isUpdate)
@@ -167,7 +179,7 @@ func findSimilarCraftedSkill(craftedDir, taskDescription string) (string, bool) 
 	var bestID string
 	var bestScore float64
 	for id, score := range scores {
-		if score > bestScore {
+		if score > bestScore || (score == bestScore && (bestID == "" || id < bestID)) {
 			bestScore = score
 			bestID = id
 		}
@@ -206,8 +218,13 @@ func craftedSkillName(desc string) string {
 // sanitizeDirName makes a string safe for use as a directory name.
 func sanitizeDirName(name string) string {
 	name = unsafeDirCharRe.ReplaceAllString(name, "_")
-	if len(name) > 80 {
-		name = name[:80]
+	name = strings.Trim(strings.TrimSpace(name), ".")
+	runes := []rune(name)
+	if len(runes) > 80 {
+		name = strings.TrimRight(string(runes[:80]), ". ")
+	}
+	if name == "" {
+		return "crafted"
 	}
 	return name
 }

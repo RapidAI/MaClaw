@@ -208,6 +208,12 @@ func storeRepairDraftReadCacheLocked(path string, ent repairDraftCacheEntry) {
 	repairDraftReadCache[path] = ent
 }
 
+func deleteRepairDraftReadCache(path string) {
+	repairDraftReadCacheMu.Lock()
+	delete(repairDraftReadCache, path)
+	repairDraftReadCacheMu.Unlock()
+}
+
 func readRepairDraftFileCached(path string, info os.FileInfo) (cskill.RepairDraft, error) {
 	repairDraftReadCacheMu.Lock()
 	entry, ok := repairDraftReadCache[path]
@@ -475,7 +481,8 @@ func (h *IMMessageHandler) commitReviewedDraftRejection(entry *corelib.NLSkillEn
 		},
 		PostCommitCleanup: func() error {
 			err := removeReviewedRepairDraft(draftPath)
-			if os.IsNotExist(err) {
+			if err == nil || os.IsNotExist(err) {
+				deleteRepairDraftReadCache(draftPath)
 				return nil
 			}
 			return err
@@ -544,13 +551,13 @@ func (h *IMMessageHandler) toolApplySkillRepairDraft(args map[string]interface{}
 	if err != nil {
 		return fail(map[string]interface{}{"skill": entry.Name}, err.Error())
 	}
-	draft, err := readRepairDraftFile(draftPath)
-	if err != nil {
-		return fail(map[string]interface{}{"skill": entry.Name}, err.Error())
-	}
 	draftBytes, draftBytesErr := os.ReadFile(draftPath)
 	if draftBytesErr != nil {
 		return fail(map[string]interface{}{"skill": entry.Name}, "read draft backup failed: "+draftBytesErr.Error())
+	}
+	var draft cskill.RepairDraft
+	if err := json.Unmarshal(draftBytes, &draft); err != nil {
+		return fail(map[string]interface{}{"skill": entry.Name}, fmt.Sprintf("parse %s: %v", filepath.Base(draftPath), err))
 	}
 	requestID := fmt.Sprintf("evo_reviewed_draft_%d", time.Now().UnixNano())
 	auditBase := map[string]string{
@@ -610,7 +617,8 @@ func (h *IMMessageHandler) toolApplySkillRepairDraft(args map[string]interface{}
 			},
 			PostCommitCleanup: func() error {
 				err := removeReviewedRepairDraft(draftPath)
-				if os.IsNotExist(err) {
+				if err == nil || os.IsNotExist(err) {
+					deleteRepairDraftReadCache(draftPath)
 					return nil
 				}
 				return err
@@ -712,8 +720,17 @@ func (h *IMMessageHandler) toolApplySkillRepairDraft(args map[string]interface{}
 			dst.Description = src.Description
 			recordReviewedDraftRepair(dst, draft, "reviewed_draft", true)
 		},
-		DefinitionWriter: cskill.WriteBackOptimizedSteps,
-		IndexRefresher:   func() error { return h.app.refreshSkillIndexesAfterMutationChecked(entry.Name) },
+		DefinitionWriter: func(e *corelib.NLSkillEntry) error {
+			if e != nil && strings.TrimSpace(e.SkillDir) != "" {
+				versioner := &cskill.Versioner{}
+				if ver, berr := versioner.BackupCurrent(e.SkillDir); berr == nil {
+					log.Printf("[skill-repair-draft] backed up skill=%s to v%d before draft apply", e.Name, ver)
+					_ = versioner.CleanOldVersions(e.SkillDir, 10)
+				}
+			}
+			return cskill.WriteBackOptimizedSteps(e)
+		},
+		IndexRefresher: func() error { return h.app.refreshSkillIndexesAfterMutationChecked(entry.Name) },
 		FinalAuditor: func(event string, data map[string]string) error {
 			return cskill.RecordEvolutionEventStrict(event, data, "desktop")
 		},
@@ -723,7 +740,8 @@ func (h *IMMessageHandler) toolApplySkillRepairDraft(args map[string]interface{}
 		},
 		PostCommitCleanup: func() error {
 			err := removeReviewedRepairDraft(draftPath)
-			if os.IsNotExist(err) {
+			if err == nil || os.IsNotExist(err) {
+				deleteRepairDraftReadCache(draftPath)
 				return nil
 			}
 			return err
@@ -867,13 +885,14 @@ func (h *IMMessageHandler) toolRejectSkillRepairDraft(args map[string]interface{
 		return fail(map[string]interface{}{"skill": entry.Name}, err.Error())
 	}
 
-	// Best-effort read: an unreadable draft is still rejected (counted +
-	// deleted + audited), only the history row is skipped.
-	draft, draftErr := readRepairDraftFile(draftPath)
+	// Best-effort parse from a single read: an unreadable draft is still
+	// rejected (counted + deleted + audited), only the history row is skipped.
 	draftBytes, readBytesErr := os.ReadFile(draftPath)
 	if readBytesErr != nil {
 		return fail(map[string]interface{}{"skill": entry.Name, "draft": draftName}, "read draft for rollback failed: "+readBytesErr.Error())
 	}
+	var draft cskill.RepairDraft
+	draftErr := json.Unmarshal(draftBytes, &draft)
 	requestID := fmt.Sprintf("evo_reviewed_draft_reject_%d", time.Now().UnixNano())
 	auditData := map[string]string{"skill": entry.Name, "draft": draftName, "status": "rejected", "request_id": requestID, "attempt": "1", "config_revision": skillEvolutionConfigRevision(h.app), "schema_version": "2", "evidence_mode": "none", "via": "reviewed_draft_rejected", "action": "reject", "decision": "rejected"}
 	if draftErr == nil {

@@ -357,6 +357,24 @@ export function ComputerUsePause():Promise<void>;
 
 export function SkydiveArm(sessionKey: string, voiceListening: boolean): Promise<Record<string, any>>;
 
+export function SkydivePrewarmWorkWindow(): Promise<void>;
+
+export function SkydiveResetMemory(): Promise<void>;
+
+export function SkydiveSetWorkCardCompact(compact: boolean): Promise<void>;
+
+export function SkydiveSetWorkCardPositionMode(mode: string): Promise<void>;
+
+export function SkydiveEnterPaintingMode(): Promise<any>;
+
+export function SkydiveExitPaintingMode(): Promise<any>;
+
+export function SkydiveShowTextInputWindow(): Promise<void>;
+
+export function SkydiveSubmitTextInput(text: string): Promise<void>;
+
+export function SkydiveHideTextInputWindow(): Promise<void>;
+
 export function SkydiveDisarm(): Promise<Record<string, any>>;
 
 export function SkydiveMicFailed(): Promise<Record<string, any>>;

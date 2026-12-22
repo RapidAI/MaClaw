@@ -49,15 +49,27 @@ export const formatTokenCount = (value: number): string => (
     String(Math.max(0, Math.floor(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 );
 
+type TaskTokenUsageState = {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    cachedInputTokens: number;
+    cacheWriteTokens: number;
+    requests: number;
+    exact: boolean;
+    estimatedTokens: number;
+};
+
 /**
  * Centered read-only properties dialog for one task-list row ("属性" in the
  * row's menu). Everything except the token figure comes straight from the row
- * record; tokens are estimated by the backend from the task's transcript (no
- * per-task counter is persisted), so the value carries a 估算 hint and shows
- * "—" while loading or on failure rather than inventing a number.
+ * record; tokens come from the backend's persisted per-task cumulative counter
+ * (falling back to a transcript estimate labeled 估算 only for legacy tasks
+ * that predate per-task accounting). Shows "—" on failure rather than inventing
+ * a number.
  */
 export function TaskPropertiesDialog({ open, lang, themeMode, task, onClose }: TaskPropertiesDialogProps) {
-    const [tokenUsage, setTokenUsage] = useState<number | null>(null);
+    const [tokenUsage, setTokenUsage] = useState<TaskTokenUsageState | null>(null);
     const [tokenUsageFailed, setTokenUsageFailed] = useState(false);
     const tokenUsageSeqRef = useRef(0);
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose);
@@ -77,7 +89,19 @@ export function TaskPropertiesDialog({ open, lang, themeMode, task, onClose }: T
         if (!path) return;
         GetTaskTokenUsage(path).then(res => {
             if (seq !== tokenUsageSeqRef.current) return;
-            setTokenUsage(Math.max(0, Number(res?.estimated_tokens) || 0));
+            const inputTokens = Math.max(0, Number(res?.input_tokens) || 0);
+            const outputTokens = Math.max(0, Number(res?.output_tokens) || 0);
+            const totalTokens = Math.max(0, Number(res?.total_tokens) || inputTokens + outputTokens);
+            setTokenUsage({
+                inputTokens,
+                outputTokens,
+                totalTokens,
+                cachedInputTokens: Math.max(0, Number(res?.cached_input_tokens) || 0),
+                cacheWriteTokens: Math.max(0, Number(res?.cache_write_tokens) || 0),
+                requests: Math.max(0, Number(res?.requests) || 0),
+                exact: Boolean(res?.exact),
+                estimatedTokens: Math.max(0, Number(res?.estimated_tokens) || 0),
+            });
         }).catch(error => {
             console.warn('[TaskPropertiesDialog] GetTaskTokenUsage failed:', path, error);
             if (seq !== tokenUsageSeqRef.current) return;
@@ -103,15 +127,32 @@ export function TaskPropertiesDialog({ open, lang, themeMode, task, onClose }: T
     const title = textForLang(lang, 'Task properties', '任务属性', '任務屬性');
     const dirLabel = textForLang(lang, 'Working directory', '工作目录', '工作目錄');
     const dirValue = String(task.workingDir || task.executionDir || task.projectPath || '').trim();
-    const tokenHint = textForLang(
+    const estimateHint = textForLang(
         lang,
-        'Estimated from this task’s conversation transcript; tool output bytes are not included.',
-        '根据该任务的会话记录估算，不含工具输出内容。',
-        '根據該任務的會話記錄估算，不含工具輸出內容。',
+        'No cumulative token record yet; estimated from this task’s conversation transcript (excludes input context and tool output).',
+        '该任务暂无累计 Token 记录，当前为根据会话记录估算的值（不含输入上下文与工具输出）。',
+        '該任務暫無累計 Token 記錄，目前為根據會話記錄估算的值（不含輸入上下文與工具輸出）。',
     );
+    const tokenHint = tokenUsage?.exact
+        ? [
+            textForLang(lang, `Actual total: Input ${formatTokenCount(tokenUsage.inputTokens)}`, `累计实际消耗：输入 ${formatTokenCount(tokenUsage.inputTokens)}`, `累計實際消耗：輸入 ${formatTokenCount(tokenUsage.inputTokens)}`),
+            textForLang(lang, `Output ${formatTokenCount(tokenUsage.outputTokens)}`, `输出 ${formatTokenCount(tokenUsage.outputTokens)}`, `輸出 ${formatTokenCount(tokenUsage.outputTokens)}`),
+            ...(tokenUsage.cachedInputTokens > 0
+                ? [textForLang(lang, `Cache read ${formatTokenCount(tokenUsage.cachedInputTokens)}`, `缓存读取 ${formatTokenCount(tokenUsage.cachedInputTokens)}`, `快取讀取 ${formatTokenCount(tokenUsage.cachedInputTokens)}`)]
+                : []),
+            ...(tokenUsage.cacheWriteTokens > 0
+                ? [textForLang(lang, `Cache write ${formatTokenCount(tokenUsage.cacheWriteTokens)}`, `缓存写入 ${formatTokenCount(tokenUsage.cacheWriteTokens)}`, `快取寫入 ${formatTokenCount(tokenUsage.cacheWriteTokens)}`)]
+                : []),
+            ...(tokenUsage.requests > 0
+                ? [textForLang(lang, `${formatTokenCount(tokenUsage.requests)} requests`, `请求 ${formatTokenCount(tokenUsage.requests)} 次`, `請求 ${formatTokenCount(tokenUsage.requests)} 次`)]
+                : []),
+        ].join(' · ')
+        : estimateHint;
     const tokenValue = tokenUsage == null
         ? (tokenUsageFailed ? '—' : textForLang(lang, 'Counting…', '统计中…', '統計中…'))
-        : `${formatTokenCount(tokenUsage)}${textForLang(lang, ' (est.)', '（估算）', '（估算）')}`;
+        : tokenUsage.exact
+            ? formatTokenCount(tokenUsage.totalTokens)
+            : `${formatTokenCount(tokenUsage.estimatedTokens)}${textForLang(lang, ' (est.)', '（估算）', '（估算）')}`;
 
     const rows: Array<{ key: string; label: string; value: string; title?: string }> = [
         { key: 'name', label: textForLang(lang, 'Name', '名称', '名稱'), value: task.name || '—' },

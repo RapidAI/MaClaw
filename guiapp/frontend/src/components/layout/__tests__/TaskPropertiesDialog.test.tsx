@@ -31,17 +31,38 @@ describe('TaskPropertiesDialog', () => {
         vi.useRealTimers();
     });
 
-    it('renders the six properties rows with formatted values', async () => {
-        getTaskTokenUsageMock.mockResolvedValueOnce({ project_path: baseTask.projectPath, estimated_tokens: 987654 });
+    it('renders the six properties rows with exact cumulative tokens and breakdown tooltip', async () => {
+        getTaskTokenUsageMock.mockResolvedValueOnce({
+            project_path: baseTask.projectPath,
+            input_tokens: 900000,
+            output_tokens: 87654,
+            total_tokens: 987654,
+            cached_input_tokens: 500000,
+            requests: 14,
+            exact: true,
+            estimated_tokens: 0,
+        });
         render(<TaskPropertiesDialog open lang="zh" task={baseTask} onClose={() => {}} />);
 
-        await waitFor(() => expect(screen.getByTestId('task-properties-value-tokens').textContent).toBe('987,654（估算）'));
+        await waitFor(() => expect(screen.getByTestId('task-properties-value-tokens').textContent).toBe('987,654'));
+        expect(screen.getByTestId('task-properties-value-tokens').getAttribute('title')).toBe('累计实际消耗：输入 900,000 · 输出 87,654 · 缓存读取 500,000 · 请求 14 次');
         expect(getTaskTokenUsageMock).toHaveBeenCalledWith('D:/work/tasks/port-gui');
         expect(screen.getByTestId('task-properties-value-name').textContent).toBe('移植 GUI framework 到 Go 语言');
         expect(screen.getByTestId('task-properties-value-dir').textContent).toBe('D:/work/tasks/port-gui');
         expect(screen.getByTestId('task-properties-value-status').textContent).toBe('进行中');
         expect(screen.getByTestId('task-properties-value-created').textContent).toBe('2026-12-18 07:15');
         expect(screen.getByTestId('task-properties-value-last-run').textContent).toBe('2026-12-18 09:30');
+    });
+
+    it('labels legacy tasks without recorded usage as estimated', async () => {
+        getTaskTokenUsageMock.mockResolvedValueOnce({
+            project_path: baseTask.projectPath,
+            exact: false,
+            estimated_tokens: 1234,
+        });
+        render(<TaskPropertiesDialog open lang="zh" task={baseTask} onClose={() => {}} />);
+
+        await waitFor(() => expect(screen.getByTestId('task-properties-value-tokens').textContent).toBe('1,234（估算）'));
     });
 
     it('falls back to the execution dir and the created stamp when later fields are missing', async () => {

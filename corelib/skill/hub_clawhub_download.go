@@ -47,6 +47,9 @@ func (c *HubClient) DownloadClawHub(ctx context.Context, slug string) (*corelib.
 // that own a transaction pass TargetDir so a failed commit never publishes a
 // partial folder, and so the scanned directory is the folder that was downloaded.
 func (c *HubClient) DownloadClawHubWithOptions(ctx context.Context, slug string, opts ClawHubDownloadOptions) (*corelib.NLSkillEntry, error) {
+	if c == nil {
+		return nil, fmt.Errorf("hub client is nil")
+	}
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		return nil, fmt.Errorf("clawhub slug is required")
@@ -167,8 +170,12 @@ func (c *HubClient) materializeClawHubPackage(ctx context.Context, slug string, 
 }
 
 func (c *HubClient) writeClawHubListedFiles(ctx context.Context, slug string, detail clawHubDetail, dir string) error {
+	paths := clawHubMaterialFilePaths(detail.files)
+	if len(paths) > MaxSkillMarketZipEntries {
+		return fmt.Errorf("clawhub skill %s exceeds maximum file count (%d)", slug, MaxSkillMarketZipEntries)
+	}
 	var total int64
-	for _, rel := range clawHubMaterialFilePaths(detail.files) {
+	for _, rel := range paths {
 		endpoint := ClawHubMirrorURL + "/api/v1/skills/" + url.PathEscape(slug) + "/file?path=" + url.QueryEscape(rel)
 		body, err := c.getBytes(ctx, endpoint, MaxSkillPackageDownloadBytes)
 		if err != nil {
@@ -431,6 +438,9 @@ func clawHubListedFiles(raw json.RawMessage) ([]string, error) {
 }
 
 func (c *HubClient) getBytes(ctx context.Context, endpoint string, maxBytes int64) ([]byte, error) {
+	if c == nil {
+		return nil, fmt.Errorf("hub client is nil")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -497,6 +507,13 @@ func PackageFilesBase64(root string) (map[string]string, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if fi.Size() > MaxSkillPackageDownloadBytes || total+fi.Size() > MaxSkillPackageDownloadBytes {
+			return fmt.Errorf("skill package exceeds %d bytes", MaxSkillPackageDownloadBytes)
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err

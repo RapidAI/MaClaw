@@ -326,7 +326,7 @@ func skydiveDegradedBeatsLine(older []skydiveBeatRecord) string {
 // and older successful beats degrade to a tool-name-only line. Every part
 // counts toward the same 360-rune budget. Lines are structured summaries:
 // no screen text and no typed text ever enters it.
-func skydiveRecentBeatsPrompt() string {
+func skydiveRecentBeatsPromptInner() string {
 	skydiveRT.mu.Lock()
 	beats := append([]skydiveBeatRecord(nil), skydiveRT.recentBeats...)
 	noEffect := skydiveRT.lastNoEffect

@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -39,6 +40,9 @@ func (v *Versioner) BackupCurrent(skillDir string) (int, error) {
 // CleanOldVersions keeps only the latest maxVersions backup files.
 // Deletes oldest versions first.
 func (v *Versioner) CleanOldVersions(skillDir string, maxVersions int) error {
+	if maxVersions <= 0 {
+		return nil
+	}
 	versions := v.listVersionFiles(skillDir)
 	if len(versions) <= maxVersions {
 		return nil
@@ -126,6 +130,9 @@ func (v *Versioner) RestoreVersion(skillDir string, version int, backupCurrentFi
 
 	if err := fileutil.AtomicWriteFile(dst, data, 0o644); err != nil {
 		return "", preBackupVer, fmt.Errorf("write restored definition: %w", err)
+	}
+	if repinErr := RepinPackageManifestIfPresent(skillDir); repinErr != nil {
+		log.Printf("[skill-versioner] repin integrity manifest for %s failed: %v", skillDir, repinErr)
 	}
 	_ = v.CleanOldVersions(skillDir, 10)
 	return dst, preBackupVer, nil

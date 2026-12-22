@@ -130,7 +130,7 @@ func skillExperienceType(s corelib.NLSkillEntry) lifecycle.EntryType {
 
 func skillExperienceGovernance(s corelib.NLSkillEntry) lifecycle.GovernanceState {
 	switch strings.ToLower(strings.TrimSpace(s.Status)) {
-	case "needs_review", "needs_setup":
+	case "needs_review", "needs_setup", "staged":
 		return lifecycle.GovernanceDraft
 	case "disabled", "blocked":
 		return lifecycle.GovernanceBlocked
@@ -240,7 +240,7 @@ func skillExperiencePriority(s corelib.NLSkillEntry) float64 {
 		}
 		score += float64(usage) / 40
 	}
-	if strings.EqualFold(s.Status, "needs_review") {
+	if strings.EqualFold(s.Status, "needs_review") || strings.EqualFold(s.Status, "staged") {
 		score -= 0.3
 	}
 	if s.FailureCount > s.SuccessCount {
@@ -252,13 +252,25 @@ func skillExperiencePriority(s corelib.NLSkillEntry) float64 {
 	return score
 }
 
-func skillExperienceBoundaryScore(s corelib.NLSkillEntry, boundary lifecycle.Boundary) float64 {
-	if strings.TrimSpace(boundary.ProjectPath) == "" || strings.TrimSpace(s.SourceProject) == "" {
-		return 0
+func projectPathBoundaryMatches(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
 	}
-	left := strings.ToLower(filepath.Clean(boundary.ProjectPath))
-	right := strings.ToLower(filepath.Clean(s.SourceProject))
-	if left == right || strings.Contains(left, right) || strings.Contains(right, left) {
+	left := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(a, "\\", "/"))))
+	right := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(b, "\\", "/"))))
+	if left == right {
+		return true
+	}
+	if left == "/" || right == "/" {
+		return false
+	}
+	return strings.HasPrefix(left, right+"/") || strings.HasPrefix(right, left+"/")
+}
+
+func skillExperienceBoundaryScore(s corelib.NLSkillEntry, boundary lifecycle.Boundary) float64 {
+	if projectPathBoundaryMatches(boundary.ProjectPath, s.SourceProject) {
 		return 0.35
 	}
 	return 0

@@ -1,0 +1,10 @@
+2026/12/21 07:30:07 [fetch] start url="https://www.weather.com.cn/weather/101010100.shtml" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/21 07:30:07 [fetch] success url="https://www.weather.com.cn/weather/101010100.shtml" final="https://www.weather.com.cn/weather/101010100.shtml" bytes=85298 dur=88ms speed=943.4 KB/s saved="" attempts=1 level=0
+2026/12/21 07:30:07 [fetch] start url="https://www.weather.com.cn/weather1d/101010100.shtml" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/21 07:30:07 [fetch] success url="https://www.weather.com.cn/weather1d/101010100.shtml" final="https://www.weather.com.cn/weather1d/101010100.shtml" bytes=75477 dur=40ms speed=1.8 MB/s saved="" attempts=1 level=0
+2026/12/21 21:29:24 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/21 21:29:24 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=107076 dur=285ms speed=367.2 KB/s saved="" attempts=1 level=0
+2026/12/21 21:29:29 [fetch] start url="https://www.weather.com.cn/weather/101010100.shtml" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/21 21:29:29 [fetch] success url="https://www.weather.com.cn/weather/101010100.shtml" final="https://www.weather.com.cn/weather/101010100.shtml" bytes=84914 dur=297ms speed=279.2 KB/s saved="" attempts=1 level=0
+2026/12/21 21:29:29 [fetch] start url="https://www.tianqi.com/beijing/" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/21 21:29:29 [fetch] success url="https://www.tianqi.com/beijing/" final="https://www.tianqi.com/beijing/" bytes=68264 dur=313ms speed=212.7 KB/s saved="" attempts=1 level=0

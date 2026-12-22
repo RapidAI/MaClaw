@@ -183,3 +183,102 @@ func TestSkydiveDisarmClearsPendingConfirm(t *testing.T) {
 		t.Fatal("disarm left a parked confirm")
 	}
 }
+
+// G1: parking a confirm publishes a pending_confirm status so the work
+// card can show the action and count down; cancel bumps again and clears.
+func TestSkydivePendingConfirmPublishesStatus(t *testing.T) {
+	skydiveV6Arm(t)
+	before := skydiveStatusSnapshot()
+	seqBefore := skydiveStatusUint(before, "seq")
+	if before["pending_confirm"] != nil {
+		t.Fatal("status carried a pending confirm before parking")
+	}
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+	parked := skydiveStatusSnapshot()
+	seqParked := skydiveStatusUint(parked, "seq")
+	if seqParked <= seqBefore {
+		t.Fatalf("park did not bump status seq: %d -> %d", seqBefore, seqParked)
+	}
+	pc, ok := parked["pending_confirm"].(map[string]any)
+	if !ok || pc == nil {
+		t.Fatal("parked status has no pending_confirm payload")
+	}
+	if pc["tool"] != "computer_key" || pc["summary"] != "按 enter 键" {
+		t.Fatalf("pending_confirm payload = %#v", pc)
+	}
+	if _, ok := pc["expires_at"].(int64); !ok {
+		t.Fatalf("pending_confirm missing expires_at: %#v", pc)
+	}
+	skydiveRT.mu.Lock()
+	timerArmed := skydiveRT.pendingConfirm != nil && skydiveRT.pendingConfirm.timer != nil
+	skydiveRT.mu.Unlock()
+	if !timerArmed {
+		t.Fatal("park did not arm the expiry sweeper timer")
+	}
+	if !skydiveHandleConfirmPhraseGo(nil, "算了") {
+		t.Fatal("cancel phrase not consumed")
+	}
+	after := skydiveStatusSnapshot()
+	seqAfter := skydiveStatusUint(after, "seq")
+	if seqAfter <= seqParked {
+		t.Fatalf("cancel did not bump status seq: %d -> %d", seqParked, seqAfter)
+	}
+	if after["pending_confirm"] != nil {
+		t.Fatal("cancelled status still carries pending_confirm")
+	}
+}
+
+// G1: a stale sweeper firing for a replaced entry must not clear the
+// newer pending confirm.
+func TestSkydivePendingConfirmExpireChecksPointer(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "first")
+	skydiveRT.mu.Lock()
+	first := skydiveRT.pendingConfirm
+	skydiveRT.mu.Unlock()
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "delete"}}, "second")
+	skydivePendingConfirmExpire(first)
+	skydiveRT.mu.Lock()
+	current := skydiveRT.pendingConfirm
+	skydiveRT.mu.Unlock()
+	if current == nil || current.sig != "second" {
+		t.Fatalf("stale expire cleared the newer pending confirm: %#v", current)
+	}
+}
+
+// G1: the expiry sweeper itself clears and bumps when it fires for the
+// current entry.
+func TestSkydivePendingConfirmExpireClearsAndBumps(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+	skydiveRT.mu.Lock()
+	current := skydiveRT.pendingConfirm
+	seqBefore := skydiveRT.statusSeq
+	skydiveRT.mu.Unlock()
+	skydivePendingConfirmExpire(current)
+	skydiveRT.mu.Lock()
+	parked := skydiveRT.pendingConfirm != nil
+	seqAfter := skydiveRT.statusSeq
+	skydiveRT.mu.Unlock()
+	if parked {
+		t.Fatal("sweeper left the pending confirm")
+	}
+	if seqAfter <= seqBefore {
+		t.Fatalf("sweeper did not bump status seq: %d -> %d", seqBefore, seqAfter)
+	}
+	if skydiveStatusSnapshot()["pending_confirm"] != nil {
+		t.Fatal("status still carries pending_confirm after sweeper")
+	}
+}
+
+func TestSkydivePendingConfirmSummary(t *testing.T) {
+	if got := skydivePendingConfirmSummary(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "Delete"}}); got != "按 Delete 键" {
+		t.Fatalf("key summary = %q", got)
+	}
+	if got := skydivePendingConfirmSummary(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{}}); got != "按键" {
+		t.Fatalf("empty key summary = %q", got)
+	}
+	if got := skydivePendingConfirmSummary(skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "hi"}}); got != "输入文本" {
+		t.Fatalf("type summary = %q", got)
+	}
+}

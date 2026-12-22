@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useRef, useState, type CSSProperties } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { ImagePreviewOverlay } from "./AttachmentImagePreviewOverlay";
 import { chatMediaImageSource, useChatMediaMenu } from "./chatMediaMenu";
@@ -22,11 +22,12 @@ export interface AttachmentImageThumbnailProps {
 }
 
 /** Attachment thumbnail that opens a full-image preview when clicked. */
-export function AttachmentImageThumbnail({ src, filePath, fileName, lang, theme: t, frameStyle, imageStyle, title, onImageError }: AttachmentImageThumbnailProps) {
+export const AttachmentImageThumbnail = memo(function AttachmentImageThumbnail({ src, filePath, fileName, lang, theme: t, frameStyle, imageStyle, title, onImageError }: AttachmentImageThumbnailProps) {
     const [previewOpen, setPreviewOpen] = useState(false);
     const triggerRef = useRef<HTMLButtonElement | null>(null);
     const { onContextMenu, menu } = useChatMediaMenu(lang);
     const label = tailText(lang, `Preview image ${fileName}`, `预览图片 ${fileName}`);
+    const openPreview = useCallback(() => setPreviewOpen(true), []);
     const close = useCallback(() => {
         setPreviewOpen(false);
         triggerRef.current?.focus();
@@ -37,7 +38,7 @@ export function AttachmentImageThumbnail({ src, filePath, fileName, lang, theme:
             <button
                 ref={triggerRef}
                 type="button"
-                onClick={() => setPreviewOpen(true)}
+                onClick={openPreview}
                 onContextMenu={(event) => onContextMenu(event, {
                     kind: "image",
                     source: chatMediaImageSource(filePath, src),
@@ -71,4 +72,4 @@ export function AttachmentImageThumbnail({ src, filePath, fileName, lang, theme:
             {menu}
         </>
     );
-}
+});

@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -81,6 +82,7 @@ func AssessRunnerCompatibility(entry *corelib.NLSkillEntry, runner string) Runne
 	for action := range unsupported {
 		report.UnsupportedActions = append(report.UnsupportedActions, action)
 	}
+	sort.Strings(report.UnsupportedActions)
 	report.CraftToolOnly = craftOnly && report.SupportedSteps > 0 && !report.HasBash
 	if report.CraftToolOnly {
 		report.Warnings = append(report.Warnings,

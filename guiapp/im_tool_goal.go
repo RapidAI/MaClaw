@@ -253,6 +253,21 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 	return report
 }
 
+// goalPlanParseRefusal explains a verification_plan that did not parse. The
+// parse failure voids the whole submission -- steps and criteria included --
+// but the error itself only names verification_plan, so a model that just
+// submitted a full plan can believe the rest saved and start executing
+// against a goal that still has no steps. The refusal says so, the same way
+// the policy-refusal path does (2026-12-22 rune-go incident: an over-length
+// command burned a whole planning round on this).
+func goalPlanParseRefusal(err error, lang string) string {
+	return askUserHintPick(lang, "Error: ", "错误: ", "錯誤: ") + err.Error() +
+		askUserHintPick(lang,
+			"\nThis plan was not saved (steps and acceptance_criteria are voided together). Fix verification_plan and resubmit goal(action=\"plan\").",
+			"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请修正 verification_plan 后重新提交 goal(action=\"plan\")。",
+			"\n本次計劃未保存（steps 與 acceptance_criteria 一併作廢），請修正 verification_plan 後重新提交 goal(action=\"plan\")。")
+}
+
 func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interface{}) string {
 	userID = h.resolveGoalUserID(userID)
 	store := h.getGoalStore()
@@ -277,7 +292,7 @@ func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interf
 	// deliverable alone, a goal with one is graded on what the host measured.
 	checks, err := goal.ParseVerificationPlan(args["verification_plan"])
 	if err != nil {
-		return "错误: " + err.Error()
+		return goalPlanParseRefusal(err, lang)
 	}
 	// A declared check the host would refuse would be silently voided at the
 	// end of the work: the goal would close on the deliverable alone while
@@ -307,7 +322,17 @@ func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interf
 	if h.app != nil && h.app.goalContinuation != nil && updated != nil {
 		h.app.goalContinuation.emitGoalStateChanged(userID, updated)
 	}
-	return formatGoalPlanSavedText(updated, h.imUILang())
+	report := formatGoalPlanSavedText(updated, h.imUILang())
+	// g above is the pre-save goal, so its criteria are what this re-plan
+	// replaced. A re-plan resubmits the whole set; naming the removals makes
+	// an accidental weakening visible where it happens instead of at the
+	// closeout the weakened contract no longer guards.
+	if updated != nil {
+		if note := goal.CriteriaDiffNote(g.AcceptanceCriteria, updated.AcceptanceCriteria, h.imUILang()); note != "" {
+			report += "\n" + note
+		}
+	}
+	return report
 }
 
 func (h *IMMessageHandler) goalStepForUser(userID string, args map[string]interface{}) string {
