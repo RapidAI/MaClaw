@@ -1101,6 +1101,18 @@ func (mc *Compressor) RunGC(ctx context.Context, ownerID ...string) (*GCResult, 
 	}
 	result.ArchivedCount = len(toArchive)
 
+	// The revive step below must not undo this pass's own eviction:
+	// FindRelevant matches on category alone against the survivors' top-20
+	// categories, so a just-archived entry frequently qualifies and would be
+	// handed straight back — GC would never reduce anything.
+	var justArchived map[string]bool
+	if len(toArchive) > 0 {
+		justArchived = make(map[string]bool, len(toArchive))
+		for _, e := range toArchive {
+			justArchived[e.ID] = true
+		}
+	}
+
 	// Revive relevant archived entries (limit 10).
 	if mc.store.archive != nil {
 		// Collect tags and categories from top-20 most recently accessed active entries.
@@ -1145,6 +1157,10 @@ func (mc *Compressor) RunGC(ctx context.Context, ownerID ...string) (*GCResult, 
 		for _, re := range relevant {
 			if len(reviveIDs) >= 10 {
 				break
+			}
+			// Skip entries this same pass just archived.
+			if justArchived[re.ID] {
+				continue
 			}
 			// Re-check owner isolation before reviving archived entries.
 			if !namedOwnerVisible(re.OwnerID, filterOwner) {

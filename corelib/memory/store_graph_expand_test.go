@@ -483,7 +483,9 @@ func TestRecallDynamicProjectScopeNormalizesPathSeparators(t *testing.T) {
 	}
 	defer store.Stop()
 
-	now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
+	// Seed with time.Now(), not a fixed date: recall's dormancy gate decays a
+	// fixed UpdatedAt past the dormant threshold (~32 days), so fixed dates rot recall tests.
+	now := time.Now()
 	store.mu.Lock()
 	store.SetEntries([]Entry{
 		{ID: "normalized-project", Content: "normalized project separator target", Category: CategoryProjectKnowledge, Scope: ScopeProject, Tags: []string{`D:\workprj\alpha\`}, CreatedAt: now, UpdatedAt: now, Strength: 1},
@@ -514,7 +516,7 @@ func TestSearchByModeProjectScopeNormalizesPathSeparators(t *testing.T) {
 	}
 	defer store.Stop()
 
-	now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	store.mu.Lock()
 	store.SetEntries([]Entry{
 		{ID: "direct-normalized", Content: "direct normalized", Category: CategoryProjectKnowledge, Scope: ScopeProject, Tags: []string{`D:\workprj\alpha\child`}, CreatedAt: now, UpdatedAt: now, Strength: 1},
@@ -535,7 +537,7 @@ func TestProjectScopeKeepsDriveRootAsPath(t *testing.T) {
 	}
 	defer store.Stop()
 
-	now := time.Date(2026, 5, 3, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	store.mu.Lock()
 	store.SetEntries([]Entry{
 		{ID: "drive-root", Content: "drive root scoped memory", Category: CategoryProjectKnowledge, Scope: ScopeProject, Tags: []string{`D:\`}, CreatedAt: now, UpdatedAt: now, Strength: 1},

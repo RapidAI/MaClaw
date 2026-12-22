@@ -470,7 +470,11 @@ func TestLayerBookMultiBotStoreIsolationAndExpiredNoteAndSemanticRecall(t *testi
 	}
 	defer store.Stop()
 
-	baseNow := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	// Base the injected clock on time.Now(): the Search fallback below goes
+	// through the store's live dormancy gate, so entries stamped at a fixed
+	// date rot once decay past it crosses the dormant threshold (~32 days).
+	// All LayerBook logic here (note expiry, sweeps) is relative to baseNow.
+	baseNow := time.Now()
 	const ownerA = "u1::bot:bot-alpha"
 	const ownerB = "u1::bot:bot-beta"
 

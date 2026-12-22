@@ -520,6 +520,30 @@
   prompt-transport internals pinned by `remote_session_manager_test.go` legacy
   compat — do not rename them.
 
+## 记忆休眠门槛与 GC revive 契约 (corelib/memory)
+
+- 2026-12-22 起**活召回跳过休眠条目**：`isEffectivelyDormant`（forgetting.go）
+  接进了 `scoreRecallCandidatesLocked`、`recallForProjectLocked`、
+  `categorySummary`、`graphExpand`、`RecallWithBFS`、
+  `RecallAdaptiveHierDebug`、exhaustive/experience/prompt 各入口。判据是衰减
+  曲线 `Strength × exp(-0.003×自UpdatedAt的小时数) < 0.1` —— Strength=1 的
+  条目约 **32 天**未触即越线；`UpdatedAt` 零值与 `Strength<=0` 豁免（遗留/
+  合成数据），pinned、受保护 category、durable task 条目不衰减。定期维护
+  （`batchDecayAndMark`/`dormantDecayUpdates`）把越线条目落成 `StatusDormant`。
+- **给召回路径造测试数据一律 `time.Now()`（或显式注入时钟），不要写死日
+  期。** 写死的 `UpdatedAt` 在 32 天后全体越线，CI 集体召回 `[]` ——
+  2026-12-22 五个测试（store_graph_expand / tool_service / semantic_graph 的
+  boundary 与路径归一化用例）就是这样烂掉的，CI 报
+  `TestRecallDynamicProjectScopeNormalizesPathSeparators` 等
+  `got []`。衰减纯函数测试两边同用一个固定 `now` 的不受影响，不必改。
+- **RunGC 的 revive 步骤不得复活同一次 pass 刚归档的条目**（compressor.go
+  的 `justArchived` 排除集）：`archive.FindRelevant` 按 category 单独就能
+  匹配（对幸存者 top-20 的 category 集合），刚归档的条目几乎必然命中并被
+  原样拉回，`archived=1 revived=1 active 不降`，GC 等于白跑。归档历史内容
+  的 revive 功能不受影响。
+  `TestEvictAndGCPrioritizeDormantOverActiveEntries` 钉住：dormant-first 排
+  序 + 同 pass 不得复活。
+
 ## Known test quirks
 
 - **Shell-link COM APIs are neutered for spawned processes on this dev box

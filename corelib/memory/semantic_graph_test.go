@@ -235,7 +235,9 @@ func TestRecallDynamicRespectsDerivedMemoryProjectBoundary(t *testing.T) {
 	}
 	defer store.Stop()
 
-	now := time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
+	// Seed with time.Now(), not a fixed date: recall's dormancy gate decays a
+	// fixed UpdatedAt past the dormant threshold (~32 days), so fixed dates rot recall tests.
+	now := time.Now()
 	alphaProject := `D:\workprj\alpha`
 	betaProject := `D:\workprj\beta`
 	store.mu.Lock()
@@ -284,7 +286,8 @@ func TestRecallDynamicRespectsDerivedMemoryOwnerBoundary(t *testing.T) {
 	}
 	defer store.Stop()
 
-	now := time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
+	// See the seed comment in TestRecallDynamicRespectsDerivedMemoryProjectBoundary.
+	now := time.Now()
 	store.mu.Lock()
 	store.SetEntries([]Entry{
 		{

@@ -149,7 +149,9 @@ func TestRecallByModeAutoRespectsOwnerBoundary(t *testing.T) {
 	}
 	defer store.Stop()
 
-	now := time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
+	// Seed with time.Now(), not a fixed date: recall's dormancy gate decays a
+	// fixed UpdatedAt past the dormant threshold (~32 days), so fixed dates rot recall tests.
+	now := time.Now()
 	store.mu.Lock()
 	store.SetEntries([]Entry{
 		{
