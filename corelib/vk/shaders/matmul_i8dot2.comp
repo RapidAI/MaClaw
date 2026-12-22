@@ -40,7 +40,7 @@ void main() {
     int aRow = int(t) / 8;
     int aK = int(t) % 8;
     int aRowBase = (row0 + aRow) * kw;
-    int wRowBase = wWord + (col0 + aRow) * kw;
+    int wPanelBase = wWord + (col0 / 32) * nb * 256;
     int rowScaleBase = (row0 + int(t)) * nb;
     int wScaleBase = (col0 + int(t)) * nb;
     int outR = int(ly) * 2;
@@ -56,7 +56,7 @@ void main() {
             Aq2[aRow][aK] = aq2[wordIdx];
         } else { Aq1[aRow][aK] = 0u; Aq2[aRow][aK] = 0u; }
         int gn = col0 + aRow;
-        WqS[aRow][aK] = gn < pc.mm.N ? wq4[wRowBase + blk * 8 + aK] : 0u;
+        WqS[aRow][aK] = gn < pc.mm.N ? wq4[wPanelBase + blk * 256 + int(t)] : 0u;
         if (t < 32u) {
             int sr = row0 + int(t);
             int sc = col0 + int(t);

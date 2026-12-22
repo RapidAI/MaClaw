@@ -564,24 +564,41 @@ func (g *qwen3VKGPU) allocWeights(q *Qwen3Embedder) error {
 	// loop walks the source with a running offset instead of re-slicing.
 	put := func(ts ...*tensor.Q8Tensor) (vkMat, error) {
 		m := vkMat{qOff: qo, sOff: so * 4, K: ts[0].Cols}
+		totalRows := 0
 		for _, t := range ts {
 			if t.Cols != m.K || len(t.Data) < t.Rows*t.Cols/32*34 {
 				return m, fmt.Errorf("vulkan: bad weight shape")
 			}
+			totalRows += t.Rows
+		}
+		// Pack int8 payloads in 32x32 tiles: one N-panel of 32 rows and one 32-K
+		// block occupies 1024 contiguous bytes (32 rows * 32 bytes), so each
+		// workgroup's block load reads contiguous cache lines from DRAM instead
+		// of 32-byte fragments separated by K bytes. Scales stay row-major.
+		if totalRows%32 != 0 {
+			return m, fmt.Errorf("vulkan: weight rows %d not multiple of 32", totalRows)
+		}
+		nb := m.K / 32
+		qoStart := qo
+		rowBase := 0
+		for _, t := range ts {
 			data := t.Data
-			nb := t.Cols / 32
 			src := 0
 			for r := 0; r < t.Rows; r++ {
+				gr := rowBase + r
+				panelOff := (gr/32)*nb*1024 + (gr%32)*32
 				for b := 0; b < nb; b++ {
 					sa[so] = vkF16ToF32(uint16(data[src]) | uint16(data[src+1])<<8)
 					so++
-					copy(qa[qo:qo+32], data[src+2:src+34])
-					qo += 32
+					dst := qoStart + panelOff + b*1024
+					copy(qa[dst:dst+32], data[src+2:src+34])
 					src += 34
 				}
 			}
-			m.N += t.Rows
+			rowBase += t.Rows
 		}
+		m.N = totalRows
+		qo += m.N * m.K
 		return m, nil
 	}
 	putN := func(w []float32) int {

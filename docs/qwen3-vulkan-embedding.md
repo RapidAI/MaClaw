@@ -61,6 +61,17 @@ each becomes one dispatch instead of two or three. The last-token hidden state
 is the only output (`forward` returns it raw; the caller applies the output
 norm), matching the Metal backend's contract.
 
+The `wq` int8 weight blob is packed into **32×32 tiles**: for each weight matrix,
+each (32-row N-panel, 32-K block) pair owns **1024 contiguous bytes** (`32` rows ×
+`32` payload bytes, block order within the row preserved), while `ws` scales stay
+row-major. In every `wq`-reading kernel (`matmul`, `matmul_i8dot1`, `matmul_i8dot2`)
+the per-block global load therefore reads contiguous cache lines at linear offset
+`wPanelBase + blk*256 + t` instead of 32-byte fragments separated by `K` bytes.
+Packing stays exact `N×K` bytes (`N` is a multiple of 32 for all Qwen3 projections)
+and is bit-for-bit transparent: vectors are unchanged. Measured same-process
+interleaved `g.forward` A/B on Radeon 780M: single-sequence 16/32/40/64/96-token
+medians improved by 1.13x/1.13x/1.18x/1.16x/1.07x.
+
 ## Numerics
 
 The self-check compares the Vulkan embedding against the CPU path at model load

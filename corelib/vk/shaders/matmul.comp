@@ -3,9 +3,10 @@
 
 // Q8_0 tiled matmul: C[M,N] (=|+=) A[M,K] . W[N,K]^T.
 //
-// Weights are repacked at load into one int8 blob (row n of a matrix is K
-// contiguous int8 values) plus one f32 scale blob (row n owns K/32 scales, one
-// per 32-wide quantisation block).
+// Weights are repacked at load into one int8 blob laid out in 32x32 tiles
+// (one N-panel of 32 rows x one 32-K block = 1024 contiguous bytes, so each
+// workgroup reads contiguous cache lines) plus one f32 scale blob (row n owns
+// K/32 scales, one per 32-wide quantisation block).
 //
 // Tile: 32x32 outputs per workgroup, 256 threads (16x16), each thread owning
 // 2 rows x 2 columns. Dispatch: x = M tiles, y = N panels (weights for one
@@ -85,7 +86,7 @@ void main() {
     for (int blk = 0; blk < nb; blk++) {
         // W tile: 32 columns x 32 K, dequantised once for every M-tile.
         if (gn < pc.mm.N) {
-            int wi = wWord + (gn * pc.mm.K + blk * 32 + wK) / 4;
+            int wi = wWord + ((col0 / 32) * nb + blk) * 256 + int(t);
             uint p0 = wq4[wi];
             float d = ws[pc.mm.sOff + gn * nb + blk];
             Wt[wRow][wK + 0] = float(int8_t(p0 & 0xFFu)) * d;
