@@ -553,7 +553,7 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 		if reviewSeq != 0 && h.getStickyCodingWorkbenchMemory(userID).PlanReviewSeq != reviewSeq {
 			return "", false
 		}
-		payloadRunes := len([]rune(goal)) + len([]rune(formatCodingPlanStepsMarkdown(current)))
+		payloadRunes := len([]rune(goal)) + len([]rune(formatCodingPlanStepsFullMarkdown(current)))
 		if reason := h.reserveCodingReviewCall(userID, codingPlanBudgetTaskID(goal, projectPath), codingagent.ReviewTriggerPlanSelfReview, payloadRunes); reason != "" {
 			budgetReason = reason
 			return "", false
@@ -615,7 +615,7 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 		ReviewerModel:   outcome.Model,
 		SameModel:       outcome.SameModel,
 		DurationMS:      outcome.DurationMS,
-		MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, formatCodingPlanStepsMarkdown(reviewed)),
+		MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, formatCodingPlanStepsFullMarkdown(reviewed)),
 		Verdict:         codingagent.ReviewVerdict(outcome.Verdict),
 		Issues:          issueItems,
 		StopReason:      stopReason,
@@ -742,7 +742,9 @@ func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath st
 	b.WriteString("Goal:\n")
 	b.WriteString(truncateRunesV2(goal, 2000))
 	b.WriteString("\n\nPlan:\n")
-	b.WriteString(formatCodingPlanStepsMarkdown(tasks))
+	// Review the full briefs, not the 300-rune confirm-card cut: a mid-word cut
+	// made the reviewer file issues about "truncated text" that never go away.
+	b.WriteString(formatCodingPlanStepsFullMarkdown(tasks))
 	if p := strings.TrimSpace(projectPath); p != "" {
 		b.WriteString("\n\nProject path: ")
 		b.WriteString(p)
@@ -1604,10 +1606,8 @@ func (h *IMMessageHandler) commitCodingPlanDraft(userID, brief string, tasks []*
 		m.PendingPlanJSON = string(raw)
 		m.PendingPlanMarkdown = pending.Markdown
 		m.PendingPlanUserText = pending.UserText
-		if len(tasks) > 0 {
-			m.ExecutionPlan = truncateRunesForSubAgent(formatCodingExecutionPlanMarkdown(brief, tasks, codingPlanMarkdownBanners(pending.Markdown)), codingWorkbenchExecutionPlanPersistRunes)
-		} else if pending.Markdown != "" {
-			m.ExecutionPlan = truncateRunesForSubAgent(pending.Markdown, codingWorkbenchExecutionPlanPersistRunes)
+		if ep := persistedExecutionPlanMarkdown(brief, pending.Markdown, tasks); ep != "" {
+			m.ExecutionPlan = ep
 		}
 		m.StepStatuses = steps
 		m.DisplayedStepRound = 0

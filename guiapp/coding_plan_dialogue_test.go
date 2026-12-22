@@ -1,10 +1,15 @@
 package guiapp
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -1620,5 +1625,83 @@ func TestStoreStickyPendingCodingPlanPersistsFullExecutionBrief(t *testing.T) {
 	}
 	if len(selected[0].Files) != 2 || selected[0].Files[1] != "tests/a_test.cpp" {
 		t.Fatalf("resumed task files drifted: %#v", selected[0].Files)
+	}
+}
+
+func TestPersistedExecutionPlanMarkdownKeepsOpaquePlaceholders(t *testing.T) {
+	tasks := []*v2.TaskItem{
+		{Index: 1, Title: "定位", Description: "读现状", Files: []string{"a.go"}},
+		{Index: 2, Title: "实现", Description: strings.Repeat("长", 320) + "尾部", Files: []string{"b.go"}},
+	}
+	for _, placeholder := range []string{"plan", "旧方案", "### T1: inspect"} {
+		got := persistedExecutionPlanMarkdown("goal", placeholder, tasks)
+		if placeholder != "### T1: inspect" && got != placeholder {
+			t.Fatalf("placeholder %q changed to %q", placeholder, got)
+		}
+		if placeholder == "### T1: inspect" && !strings.Contains(got, "尾部") {
+			t.Fatalf("real heading markdown did not expand full brief: %q", got)
+		}
+	}
+	if got := persistedExecutionPlanMarkdown("goal", "", tasks); got != "" {
+		t.Fatalf("empty markdown must return empty (caller skips write), got %q", got)
+	}
+}
+
+func TestPlanSelfReviewMaterialShowsFullBriefNotCardCut(t *testing.T) {
+	var gotPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(body, &req) == nil {
+			for _, m := range req.Messages {
+				if m.Role == "user" {
+					gotPrompt = m.Content
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
+	}))
+	defer srv.Close()
+
+	app := newTaskLLMTestApp(t)
+	cfg, err := app.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := append([]corelib.MaclawLLMProvider(nil), cfg.MaclawLLMProviders...)
+	for i := range providers {
+		if providers[i].ID == "local" {
+			providers[i].URL = srv.URL + "/v1"
+			providers[i].Key = "test-key"
+		}
+	}
+	if err := app.SaveMaclawLLMProviders(providers, cfg.MaclawLLMCurrentProvider); err != nil {
+		t.Fatalf("SaveMaclawLLMProviders: %v", err)
+	}
+	saveCodingProfiles(t, app,
+		corelib.MaclawLLMProfile{ProviderID: "local", Model: "review-model"},
+		corelib.MaclawLLMProfile{ProviderID: "local", Model: "coding-model"})
+	h := &IMMessageHandler{app: app, client: &http.Client{Timeout: 10 * time.Second}}
+
+	full := strings.Repeat("步", 340) + "完整结尾标记"
+	tasks := []*v2.TaskItem{
+		{Index: 1, Title: "修复问题", Description: full, Kind: "implement", Files: []string{"src/a.cpp"}},
+		{Index: 2, Title: "验证", Description: "跑测试", Kind: "verify"},
+	}
+	_, _, stopReason := h.callCodingPlanSelfReview("desktop-user:review-full", "修复已知问题", "", tasks)
+	if stopReason != "" && stopReason != "ok" && stopReason != "success" {
+		t.Fatalf("self-review call failed: stopReason=%q prompt=%q", stopReason, gotPrompt)
+	}
+	if gotPrompt == "" {
+		t.Fatal("self-review HTTP endpoint was not called")
+	}
+	if !strings.Contains(gotPrompt, "完整结尾标记") || !strings.Contains(gotPrompt, "Files: src/a.cpp") {
+		t.Fatalf("review prompt still cuts at the 300-rune card display: %q", gotPrompt)
 	}
 }

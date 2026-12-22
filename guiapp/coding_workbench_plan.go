@@ -3980,6 +3980,30 @@ func formatCodingExecutionPlanMarkdown(userText string, tasks []*v2.TaskItem, ba
 	return strings.TrimSpace(b.String())
 }
 
+// persistedExecutionPlanMarkdown expands real step-heading markdown into the
+// full-brief ExecutionPlan, while passing non-plan placeholder strings through
+// verbatim (tests and callers use them as opaque ExecutionPlan values).
+func persistedExecutionPlanMarkdown(userText, markdown string, tasks []*v2.TaskItem) string {
+	trimmed := strings.TrimSpace(markdown)
+	if trimmed == "" {
+		return ""
+	}
+	if len(tasks) > 0 && codingExecutionPlanHasHeadings(trimmed) {
+		return truncateRunesForSubAgent(formatCodingExecutionPlanMarkdown(userText, tasks, codingPlanMarkdownBanners(trimmed)), codingWorkbenchExecutionPlanPersistRunes)
+	}
+	return truncateRunesForSubAgent(trimmed, codingWorkbenchExecutionPlanPersistRunes)
+}
+
+func codingExecutionPlanHasHeadings(markdown string) bool {
+	for _, line := range strings.Split(markdown, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "### T") || strings.HasPrefix(trim, "## T") {
+			return true
+		}
+	}
+	return false
+}
+
 func codingPlanMarkdownBanners(markdown string) string {
 	var lines []string
 	for _, line := range strings.Split(markdown, "\n") {

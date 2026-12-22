@@ -258,10 +258,8 @@ func (h *IMMessageHandler) storeStickyPendingCodingPlanAt(userID, userText, mark
 		mem.PendingPlanJSON = string(raw)
 		mem.PendingPlanMarkdown = pending.Markdown
 		mem.PendingPlanUserText = pending.UserText
-		if len(cloned) > 0 {
-			mem.ExecutionPlan = truncateRunesForSubAgent(formatCodingExecutionPlanMarkdown(pending.UserText, cloned, codingPlanMarkdownBanners(pending.Markdown)), codingWorkbenchExecutionPlanPersistRunes)
-		} else if pending.Markdown != "" {
-			mem.ExecutionPlan = truncateRunesForSubAgent(pending.Markdown, codingWorkbenchExecutionPlanPersistRunes)
+		if ep := persistedExecutionPlanMarkdown(pending.UserText, pending.Markdown, cloned); ep != "" {
+			mem.ExecutionPlan = ep
 		}
 		mem.StepStatuses = codingWorkbenchStepsFromTasks(cloned, codingStepPending)
 		mem.DisplayedStepRound = 0
@@ -480,10 +478,8 @@ func (h *IMMessageHandler) restoreApprovedCodingPlanAsPending(userID string) (co
 		mem.ApprovedPlanJSON = ""
 		mem.ApprovedPlanValidators = nil
 		mem.ApprovedPlanValidatorDir = ""
-		if len(restored.Tasks) > 0 {
-			mem.ExecutionPlan = truncateRunesForSubAgent(formatCodingExecutionPlanMarkdown(restored.UserText, restored.Tasks, codingPlanMarkdownBanners(restored.Markdown)), codingWorkbenchExecutionPlanPersistRunes)
-		} else if restored.Markdown != "" {
-			mem.ExecutionPlan = truncateRunesForSubAgent(restored.Markdown, codingWorkbenchExecutionPlanPersistRunes)
+		if ep := persistedExecutionPlanMarkdown(restored.UserText, restored.Markdown, restored.Tasks); ep != "" {
+			mem.ExecutionPlan = ep
 		}
 		mem.StepStatuses = codingWorkbenchStepsFromTasks(restored.Tasks, codingStepPending)
 		mem.DisplayedStepRound = 0
