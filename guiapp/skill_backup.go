@@ -40,6 +40,9 @@ type RestoreReport struct {
 // into a zip archive at outputPath.  The archive contains a manifest.json
 // plus one <kebab-name>.json file per skill.
 func (e *SkillExecutor) BackupSkills(outputPath string) error {
+	if e == nil {
+		return fmt.Errorf("skill executor not initialized")
+	}
 	skills := e.loadSkills()
 	for _, skill := range skills {
 		if err := e.scanSkillBeforeArchiveExport(skill); err != nil {
@@ -48,13 +51,15 @@ func (e *SkillExecutor) BackupSkills(outputPath string) error {
 	}
 
 	return writeSkillsZipAtomic(outputPath, skills, true)
-
 }
 
 // ExportLearnedSkillsZip exports the specified learned/crafted skills (by name)
 // to a zip archive at outputPath. Only skills where IsLearnedSource returns true
 // are eligible; names that don't match are silently skipped.
 func (e *SkillExecutor) ExportLearnedSkillsZip(names []string, outputPath string) error {
+	if e == nil {
+		return fmt.Errorf("skill executor not initialized")
+	}
 	if len(names) == 0 {
 		return fmt.Errorf("no skill names specified")
 	}
@@ -191,16 +196,18 @@ func writeSkillsZipContents(zw *zip.Writer, skills []corelib.NLSkillEntry, dedup
 		return fmt.Errorf("failed to write manifest: %w", err)
 	}
 
-	usedNames := make(map[string]bool, len(skills))
+	usedNames := make(map[string]bool, len(skills)+1)
+	usedNames["manifest.json"] = true
 	for _, skill := range skills {
 		data, err := json.MarshalIndent(skill, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal skill %q: %w", skill.Name, err)
 		}
-		fileName := toKebabCase(skill.Name) + ".json"
-		if dedupeNames {
-			for usedNames[fileName] {
-				fileName = toKebabCase(skill.Name) + "-" + fmt.Sprintf("%d", len(usedNames)) + ".json"
+		base := toKebabCase(skill.Name)
+		fileName := base + ".json"
+		if dedupeNames || fileName == "manifest.json" {
+			for suffix := 1; usedNames[fileName]; suffix++ {
+				fileName = fmt.Sprintf("%s-%d.json", base, suffix)
 			}
 		}
 		usedNames[fileName] = true
@@ -274,18 +281,19 @@ func (e *SkillExecutor) RestoreSkills(zipPath string) (*RestoreReport, error) {
 		return nil, fmt.Errorf("failed to open manifest.json: %w", err)
 	}
 	var manifest SkillManifest
-	if err := json.NewDecoder(mrc).Decode(&manifest); err != nil {
+	if err := json.NewDecoder(io.LimitReader(mrc, 1*1024*1024)).Decode(&manifest); err != nil {
 		mrc.Close()
 		return nil, fmt.Errorf("failed to parse manifest.json: %w", err)
 	}
 	mrc.Close()
 
+	const maxSkillJSONBytes = 10 * 1024 * 1024
 	report := &RestoreReport{}
 	var candidates []corelib.NLSkillEntry
 
-	// Process each skill file (skip manifest.json)
+	// Process each skill file (skip manifest.json and directories)
 	for _, f := range zr.File {
-		if f.Name == "manifest.json" {
+		if f.FileInfo().IsDir() || f.Name == "manifest.json" {
 			continue
 		}
 		if !strings.HasSuffix(f.Name, ".json") {
@@ -299,11 +307,16 @@ func (e *SkillExecutor) RestoreSkills(zipPath string) (*RestoreReport, error) {
 			continue
 		}
 
-		data, err := io.ReadAll(io.LimitReader(rc, 10*1024*1024)) // 10MB per skill max
+		data, err := io.ReadAll(io.LimitReader(rc, maxSkillJSONBytes+1))
 		rc.Close()
 		if err != nil {
 			report.Failed++
 			report.Details = append(report.Details, fmt.Sprintf("%s: failed to read - %v", f.Name, err))
+			continue
+		}
+		if len(data) > maxSkillJSONBytes {
+			report.Failed++
+			report.Details = append(report.Details, fmt.Sprintf("%s: skill JSON exceeds %d byte limit", f.Name, maxSkillJSONBytes))
 			continue
 		}
 
@@ -331,10 +344,9 @@ func (e *SkillExecutor) RestoreSkills(zipPath string) (*RestoreReport, error) {
 		if !skippedRiskScan {
 			scanReport = cskill.NewSecurityScanner(nil).ScanInstallStaged(context.Background(), &skill, skill.SkillDir, nil)
 		}
-		missingScanBlocked := scanReport == nil && (e.app == nil || e.app.skillInstallMissingScanShouldBlock())
+		missingScanBlocked := !skippedRiskScan && scanReport == nil && (e.app == nil || e.app.skillInstallMissingScanShouldBlock())
 		riskyScanBlocked := scanReport != nil && e.app != nil && e.app.skillInstallUnattendedShouldBlock(scanReport)
-		legacyRiskyScanBlocked := false
-		if missingScanBlocked || riskyScanBlocked || legacyRiskyScanBlocked {
+		if missingScanBlocked || riskyScanBlocked {
 			report.Failed++
 			level := security.RiskCritical
 			summary := "security scan unavailable"
@@ -409,6 +421,7 @@ func (e *SkillExecutor) RestoreSkills(zipPath string) (*RestoreReport, error) {
 	if e.app == nil {
 		merged := append(append([]corelib.NLSkillEntry(nil), existingSkills...), accepted...)
 		if err := e.withSkillListMutate(func() error { return e.saveSkills(merged) }); err != nil {
+			report.Restored = 0
 			return report, fmt.Errorf("failed to persist restored skills: %w", err)
 		}
 		report.State = "committed"
@@ -424,6 +437,7 @@ func (e *SkillExecutor) RestoreSkills(zipPath string) (*RestoreReport, error) {
 		"schema_version": "2", "evidence_mode": "none", "restored_count": fmt.Sprintf("%d", len(accepted)),
 	}
 	if err := cskill.RecordEvolutionEventStrict("skill:backup_restore_started", auditData, "desktop"); err != nil {
+		report.Restored = 0
 		report.State, report.CleanupStatus, report.FailureReason = "rolled_back", "clear", "audit_unavailable"
 		return report, fmt.Errorf("backup restore audit preflight failed: %w", err)
 	}
@@ -463,6 +477,7 @@ func (e *SkillExecutor) RestoreSkills(zipPath string) (*RestoreReport, error) {
 	result := committer.Commit(cskill.WithEvolutionRequestMetadata(context.Background(), requestID, 1), commitEntry.Name, &commitEntry, "skill:backup_restored", auditData)
 	report.State, report.CleanupStatus, report.FailureReason = result.State, result.CleanupStatus, result.FailureReason
 	if result.State != "committed" || result.CleanupStatus != "clear" {
+		report.Restored = 0
 		return report, fmt.Errorf("backup restore not committed: %s (%s)", result.State, result.FailureReason)
 	}
 	return report, nil

@@ -72,7 +72,7 @@ export function codingAdvisorWaitElapsedLabel(elapsedMs: number, lang: string): 
  * up on unmount; the parent drops the row on tool_finished / cancel / next
  * round, and the 900s ceiling covers a terminal event that never arrives.
  */
-export function CodingAgentAdvisorWait({
+export const CodingAgentAdvisorWait = React.memo(function CodingAgentAdvisorWait({
     wait,
     lang,
 }: {
@@ -114,4 +114,4 @@ export function CodingAgentAdvisorWait({
             </span>
         </div>
     );
-}
+});

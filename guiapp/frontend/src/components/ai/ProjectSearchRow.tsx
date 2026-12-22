@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { OpenFileOrShowInFolder, RenameTask } from "../../../wailsjs/go/main/App";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
@@ -6,9 +7,41 @@ import { formatArtifactSummary, formatWorkflowType } from "./projectSearchFormat
 import { ProjectSearchIcon } from "./ProjectSearchIcon";
 import type { ProjectSearchItem } from "./projectSearchTypes";
 
-export function ProjectSearchRow({ item, lang, theme: t, formatTime, renamingPath, renameVal, setRenameVal, setRenamingPath, onSelect, onShowSceneDetail, sceneLoading, refreshResults, setCtxMenu }: {
-    item: ProjectSearchItem; lang: string; theme: Theme; formatTime: (iso?: string) => string; renamingPath: string | null; renameVal: string; setRenameVal: (value: string) => void; setRenamingPath: (path: string | null) => void; onSelect: (item: ProjectSearchItem) => void | Promise<void>; onShowSceneDetail: (item: ProjectSearchItem) => void | Promise<void>; sceneLoading: boolean; refreshResults: () => void; setCtxMenu: (menu: { x: number; y: number; item: ProjectSearchItem } | null) => void;
-}) {
+type ProjectSearchRowProps = {
+    item: ProjectSearchItem;
+    lang: string;
+    theme: Theme;
+    formatTime: (iso?: string) => string;
+    renamingPath: string | null;
+    renameVal: string;
+    setRenameVal: (value: string) => void;
+    setRenamingPath: (path: string | null) => void;
+    onSelect: (item: ProjectSearchItem) => void | Promise<void>;
+    onShowSceneDetail: (item: ProjectSearchItem) => void | Promise<void>;
+    sceneLoading: boolean;
+    refreshResults: () => void;
+    setCtxMenu: (menu: { x: number; y: number; item: ProjectSearchItem } | null) => void;
+};
+
+function areProjectSearchRowPropsEqual(prev: ProjectSearchRowProps, next: ProjectSearchRowProps): boolean {
+    const prevRenaming = prev.renamingPath === prev.item.project_path;
+    const nextRenaming = next.renamingPath === next.item.project_path;
+    if (prevRenaming !== nextRenaming) return false;
+    if (nextRenaming && prev.renameVal !== next.renameVal) return false;
+    return prev.item === next.item
+        && prev.lang === next.lang
+        && prev.theme === next.theme
+        && prev.formatTime === next.formatTime
+        && prev.setRenameVal === next.setRenameVal
+        && prev.setRenamingPath === next.setRenamingPath
+        && prev.onSelect === next.onSelect
+        && prev.onShowSceneDetail === next.onShowSceneDetail
+        && prev.sceneLoading === next.sceneLoading
+        && prev.refreshResults === next.refreshResults
+        && prev.setCtxMenu === next.setCtxMenu;
+}
+
+export const ProjectSearchRow = memo(function ProjectSearchRow({ item, lang, theme: t, formatTime, renamingPath, renameVal, setRenameVal, setRenamingPath, onSelect, onShowSceneDetail, sceneLoading, refreshResults, setCtxMenu }: ProjectSearchRowProps) {
     const artifact = item.recent_artifacts?.find(a => a.title || a.preview || a.source_url);
     const artifactSummary = formatArtifactSummary(item, lang);
     const artifactTooltip = formatArtifactSummary(item, lang, true);
@@ -44,4 +77,4 @@ export function ProjectSearchRow({ item, lang, theme: t, formatTime, renamingPat
         {artifactSummary && <div title={artifactTooltip} className="psp-artifact"><span style={{ fontSize: "10px", color: t.headingColor, opacity: 0.58, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{artifactSummary}</span>{artifact?.source_url && <button type="button" onClick={event => { event.stopPropagation(); void OpenFileOrShowInFolder(artifact.source_url || ""); }} style={{ border: "none", background: "transparent", color: t.headingColor, opacity: 0.7, cursor: "pointer", fontSize: "11px", lineHeight: 1, padding: "1px 2px", flexShrink: 0 }} title={localizeText(lang, "Open artifact source", "打开产物来源")}><ProjectSearchIcon name="externalLink" /></button>}</div>}
         {item.last_activity && <div style={{ fontSize: "10px", color: t.text, opacity: 0.32, paddingLeft: "21px", marginTop: "1px" }}>{formatTime(item.last_activity)}</div>}
     </div>;
-}
+}, areProjectSearchRowPropsEqual);

@@ -737,6 +737,7 @@ func mcpExecutionFromWorkbench(steps []codingWorkbenchStepStatus) (string, *mcpS
 	}
 	started := false
 	running := false
+	paused := false
 	pendingLeft := false
 	var startedSteps []codingWorkbenchStepStatus
 	for _, step := range steps {
@@ -745,6 +746,10 @@ func mcpExecutionFromWorkbench(steps []codingWorkbenchStepStatus) (string, *mcpS
 			pendingLeft = true
 		case codingStepRunning:
 			running = true
+			started = true
+			startedSteps = append(startedSteps, step)
+		case codingStepPaused:
+			paused = true
 			started = true
 			startedSteps = append(startedSteps, step)
 		default:
@@ -757,6 +762,9 @@ func mcpExecutionFromWorkbench(steps []codingWorkbenchStepStatus) (string, *mcpS
 	}
 	if running {
 		return mcpStatusRunning, nil
+	}
+	if paused && !mcpWorkbenchHasHardFailure(startedSteps) {
+		return codingStepPaused, nil
 	}
 	views := mcpStepsFromWorkbench(startedSteps)
 	status, errText, views := mcpApplyStepGate(mcpStatusCompleted, "", views)

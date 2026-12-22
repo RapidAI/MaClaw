@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -44,6 +46,7 @@ func DetectImplicitRunRequiredArgs(steps []corelib.NLSkillStep, vars map[string]
 
 func detectImplicitRequiredArgs(steps []corelib.NLSkillStep, vars map[string]string, skip func(key, command string) bool, provided func(key string, vars map[string]string) bool) []string {
 	seen := make(map[string]bool)
+	var result []string
 	captured := make(map[string]bool)
 	if provided == nil {
 		provided = runVarProvidedForKey
@@ -78,18 +81,15 @@ func detectImplicitRequiredArgs(steps []corelib.NLSkillStep, vars map[string]str
 					continue
 				}
 				seen[key] = true
+				result = append(result, key)
 			}
 		}
 		for key := range step.Capture {
 			markKnownRunVarKey(captured, key)
 		}
 	}
-	if len(seen) == 0 {
+	if len(result) == 0 {
 		return nil
-	}
-	result := make([]string, 0, len(seen))
-	for key := range seen {
-		result = append(result, key)
 	}
 	return result
 }
@@ -990,12 +990,19 @@ func SkillParamSeconds(params map[string]interface{}, key string) (int, bool) {
 	case int32:
 		return int(v), true
 	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
 		return int(v), true
 	case float32:
-		return int(v), true
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return int(f), true
 	case string:
 		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err == nil {
+		if err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 			return int(parsed), true
 		}
 	}
@@ -1061,7 +1068,7 @@ func EvaluateSimpleCondition(expr string) bool {
 	case "false", "no", "0":
 		return false
 	}
-	if strings.HasPrefix(expr, "!") {
+	if strings.HasPrefix(expr, "!") && !strings.HasPrefix(expr, "!=") {
 		return !EvaluateSimpleCondition(expr[1:])
 	}
 	if idx := strings.Index(expr, " contains "); idx > 0 {
@@ -1105,7 +1112,13 @@ func CaptureOutputVariables(output string, captures map[string]string) map[strin
 	}
 	var captured []capturedVar
 	explicit := make(map[string]bool)
-	for varName, pattern := range captures {
+	varNames := make([]string, 0, len(captures))
+	for varName := range captures {
+		varNames = append(varNames, varName)
+	}
+	sort.Strings(varNames)
+	for _, varName := range varNames {
+		pattern := captures[varName]
 		re, err := regexp.Compile(pattern)
 		if err != nil {
 			continue

@@ -1,7 +1,12 @@
+import { memo } from "react";
 import { stopWindowControlEvent, toggleWindowOnce, windowMaximizeLabel } from "./aiAssistantControls";
 import { WindowMaximizeIcon, WindowRestoreIcon } from "../layout/WindowControlIcons";
 
-export function TaskMaximizeWindowButton({
+const stopMouseDown = (event: { stopPropagation: () => void }) => {
+    event.stopPropagation();
+};
+
+export const TaskMaximizeWindowButton = memo(function TaskMaximizeWindowButton({
     lang,
     maximized,
     onToggleMaximize,
@@ -17,7 +22,7 @@ export function TaskMaximizeWindowButton({
             className="task-window-btn"
             data-testid="task-maximize-toggle"
             aria-pressed={maximized}
-            onMouseDown={(event) => event.stopPropagation()}
+            onMouseDown={stopMouseDown}
             onClick={(event) => toggleWindowOnce(event, onToggleMaximize)}
             onDoubleClick={stopWindowControlEvent}
             aria-label={label}
@@ -26,4 +31,4 @@ export function TaskMaximizeWindowButton({
             {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
         </button>
     );
-}
+});

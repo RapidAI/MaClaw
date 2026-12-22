@@ -10,7 +10,7 @@
  * is pressed. The bar — and the expanded card's header — drags the float
  * anywhere inside the column.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { GoalChecklistCard, GoalTitleGlyph, goalChecklistBodyFromText, goalChecklistDoneCount, type GoalChecklistBody } from "./GoalChecklistCard";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -29,7 +29,7 @@ function goalStatusChip(lang: string | undefined, body: GoalChecklistBody | null
     return null;
 }
 
-export function GoalChecklistOverlay({ lang, theme: t, text, defaultTop = 80 }: {
+export const GoalChecklistOverlay = memo(function GoalChecklistOverlay({ lang, theme: t, text, defaultTop = 80 }: {
     lang?: string;
     theme: Theme;
     /** Published checklist body (目标清单\n…), the same text the transcript card parsed. */
@@ -340,4 +340,4 @@ export function GoalChecklistOverlay({ lang, theme: t, text, defaultTop = 80 }: 
             )}
         </div>
     );
-}
+});

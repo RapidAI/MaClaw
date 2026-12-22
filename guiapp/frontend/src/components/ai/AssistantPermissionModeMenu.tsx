@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { localizeText } from "./aiAssistantI18n";
 import { Z } from "../ui/zIndex";
@@ -154,7 +154,7 @@ export function FullControlConfirmDialog({ lang, onCancel, onConfirm, theme, the
     );
 }
 
-export function AssistantPermissionModeMenu({ active: panelActive = true, lang, mode, onChange, theme, themeMode, showWorkspaceOption = false, taskCommandAllowed = false }: AssistantPermissionModeMenuProps) {
+export const AssistantPermissionModeMenu = memo(function AssistantPermissionModeMenu({ active: panelActive = true, lang, mode, onChange, theme, themeMode, showWorkspaceOption = false, taskCommandAllowed = false }: AssistantPermissionModeMenuProps) {
     const [open, setOpen] = useState(false);
     const [confirmFullOpen, setConfirmFullOpen] = useState(false);
     const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; openUp: boolean; maxHeight: number } | null>(null);
@@ -314,4 +314,4 @@ export function AssistantPermissionModeMenu({ active: panelActive = true, lang, 
             {confirmFullOpen && typeof document !== "undefined" && <FullControlConfirmDialog lang={lang} theme={theme} themeMode={themeMode} showWorkspaceOption={showWorkspaceOption} onCancel={() => { setConfirmFullOpen(false); triggerRef.current?.focus(); }} onConfirm={() => { setConfirmFullOpen(false); onChange?.("full"); triggerRef.current?.focus(); }} />}
         </div>
     );
-}
+});

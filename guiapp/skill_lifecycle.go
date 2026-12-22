@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -219,15 +220,14 @@ func writeSkillPackageManifest(skillDir string, entry *corelib.NLSkillEntry, qua
 			}
 			return nil
 		}
+		if dirEntry.Type()&os.ModeSymlink != 0 || !dirEntry.Type().IsRegular() {
+			return nil
+		}
 		base := dirEntry.Name()
 		if isSkillRuntimePackageFile(base) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		info, err := dirEntry.Info()
 		if err != nil {
 			return err
 		}
@@ -238,7 +238,7 @@ func writeSkillPackageManifest(skillDir string, entry *corelib.NLSkillEntry, qua
 		}
 		manifest.Files = append(manifest.Files, skillPackageManifestFile{
 			Path:   filepath.ToSlash(rel),
-			Size:   info.Size(),
+			Size:   int64(len(data)),
 			SHA256: hex.EncodeToString(sum[:]),
 		})
 		return nil
@@ -249,7 +249,11 @@ func writeSkillPackageManifest(skillDir string, entry *corelib.NLSkillEntry, qua
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(skillDir, "skill_package_manifest.json"), data, 0o644)
+	manifestPath := filepath.Join(skillDir, "skill_package_manifest.json")
+	if info, statErr := os.Lstat(manifestPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write skill package manifest through symlink: %s", manifestPath)
+	}
+	return fileutil.AtomicWriteFile(manifestPath, data, 0o644)
 }
 
 func skillPackageDeclaredPermissions(entry *corelib.NLSkillEntry) []string {
@@ -270,7 +274,9 @@ func skillPackageDeclaredPermissions(entry *corelib.NLSkillEntry) []string {
 		add("gui")
 	}
 	for _, env := range entry.RequiredEnv {
-		add("env:" + env)
+		if env = strings.TrimSpace(env); env != "" {
+			add("env:" + env)
+		}
 	}
 	for _, file := range entry.RequiredCredentialFiles {
 		if strings.TrimSpace(file) != "" {
@@ -279,13 +285,19 @@ func skillPackageDeclaredPermissions(entry *corelib.NLSkillEntry) []string {
 		}
 	}
 	for _, tool := range entry.RequiresTools {
-		add("tool:" + tool)
+		if tool = strings.TrimSpace(tool); tool != "" {
+			add("tool:" + tool)
+		}
 	}
 	for _, toolset := range entry.RequiresToolsets {
-		add("toolset:" + toolset)
+		if toolset = strings.TrimSpace(toolset); toolset != "" {
+			add("toolset:" + toolset)
+		}
 	}
 	for _, capability := range entry.Capabilities {
-		add("capability:" + capability)
+		if capability = strings.TrimSpace(capability); capability != "" {
+			add("capability:" + capability)
+		}
 	}
 	return out
 }
@@ -393,8 +405,13 @@ func maclawAppEvidenceStringSlice(raw any) []string {
 			add(fmt.Sprint(item))
 		}
 	case map[string]any:
-		for key, value := range v {
-			if ok, _ := value.(bool); ok {
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if ok, _ := v[key].(bool); ok {
 				add(key)
 			}
 		}
@@ -562,6 +579,9 @@ func prepareSkillDirForMarket(skillDir string, autoFix bool, appOpt ...*App) ([]
 	}
 	if scanReport, scanErr := scanSkillDirForWriteback(skillDir); scanErr != nil {
 		if app != nil && !app.skillInstallMissingScanShouldBlock() {
+			if err := publishManagedSource(); err != nil {
+				return changes, nil, err
+			}
 			return changes, report, nil
 		}
 		return changes, nil, restoreOnError(scanErr)
@@ -642,11 +662,14 @@ func scanSkillDirForWriteback(skillDir string) (*cskill.ScanReport, error) {
 }
 
 func removeSkillPackagingBackups(skillDir string) error {
+	if strings.TrimSpace(skillDir) == "" {
+		return nil
+	}
 	return filepath.WalkDir(skillDir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		name := entry.Name()
@@ -736,7 +759,7 @@ func evaluateSkillPackageCompleteness(skillDir string, entry *corelib.NLSkillEnt
 		return summary, 35, true, []string{"skill directory cannot be read"}
 	}
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 || !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
@@ -803,7 +826,12 @@ func writeSkillQualityStatus(skillDir string, entry *corelib.NLSkillEntry, quali
 		log.Printf("[skill-lifecycle] marshal quality status for %s failed: %v", entry.Name, err)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(skillDir, "quality_status.json"), data, 0o644); err != nil {
+	statusPath := filepath.Join(skillDir, "quality_status.json")
+	if info, statErr := os.Lstat(statusPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		log.Printf("[skill-lifecycle] refusing to write quality status through symlink: %s", statusPath)
+		return
+	}
+	if err := fileutil.AtomicWriteFile(statusPath, data, 0o644); err != nil {
 		log.Printf("[skill-lifecycle] write quality status for %s failed: %v", entry.Name, err)
 	}
 }

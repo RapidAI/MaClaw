@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -31,28 +32,35 @@ func RunSkillMarketAuth(action string, args []string) error {
 }
 
 func smAuthLogin(args []string) error {
-	fs := flag.NewFlagSet("skillmarket login", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket login", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	email := fs.String("email", "", "SkillMarket 账号邮箱")
 	password := fs.String("password", "", "密码")
-	fs.Parse(args)
-
-	if *email == "" {
-		*email = resolveEmail()
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	if *email == "" {
+
+	emailVal := strings.TrimSpace(*email)
+	if emailVal == "" {
+		emailVal = resolveEmail()
+	}
+	if emailVal == "" {
 		return fmt.Errorf("请指定 --email 参数或在配置中设置 remote_email")
 	}
 	if *password == "" {
 		return fmt.Errorf("请指定 --password 参数")
 	}
 
-	baseURL := resolveHubCenterURL()
+	baseURL := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if baseURL == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 	client := remote.NewSkillMarketAuthClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	result, err := client.Login(ctx, baseURL, *email, *password)
+	result, err := client.Login(ctx, baseURL, emailVal, *password)
 	if err != nil {
 		return fmt.Errorf("登录失败: %w", err)
 	}
@@ -69,82 +77,103 @@ func smAuthLogin(args []string) error {
 }
 
 func smAuthRegister(args []string) error {
-	fs := flag.NewFlagSet("skillmarket register", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket register", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	email := fs.String("email", "", "注册邮箱")
 	password := fs.String("password", "", "密码（至少 6 位）")
-	fs.Parse(args)
-
-	if *email == "" {
-		*email = resolveEmail()
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	if *email == "" {
+
+	emailVal := strings.TrimSpace(*email)
+	if emailVal == "" {
+		emailVal = resolveEmail()
+	}
+	if emailVal == "" {
 		return fmt.Errorf("请指定 --email 参数")
 	}
 	if *password == "" {
 		return fmt.Errorf("请指定 --password 参数（至少 6 位）")
 	}
 
-	baseURL := resolveHubCenterURL()
+	baseURL := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if baseURL == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 	client := remote.NewSkillMarketAuthClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := client.Register(ctx, baseURL, *email, *password); err != nil {
+	if err := client.Register(ctx, baseURL, emailVal, *password); err != nil {
 		return fmt.Errorf("注册失败: %w", err)
 	}
 
-	Printf("注册成功！激活邮件已发送到 %s\n", *email)
+	Printf("注册成功！激活邮件已发送到 %s\n", emailVal)
 	Printf("   请检查邮箱并点击激活链接，然后使用 login 命令登录。\n")
 	return nil
 }
 
 func smAuthLookup(args []string) error {
-	fs := flag.NewFlagSet("skillmarket lookup", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket lookup", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	email := fs.String("email", "", "邮箱")
-	fs.Parse(args)
-
-	if *email == "" {
-		*email = resolveEmail()
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	if *email == "" {
+
+	emailVal := strings.TrimSpace(*email)
+	if emailVal == "" {
+		emailVal = resolveEmail()
+	}
+	if emailVal == "" {
 		return fmt.Errorf("请指定 --email 参数")
 	}
 
-	baseURL := resolveHubCenterURL()
+	baseURL := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if baseURL == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 	client := remote.NewSkillMarketAuthClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := client.SendLookup(ctx, baseURL, *email); err != nil {
+	if err := client.SendLookup(ctx, baseURL, emailVal); err != nil {
 		return fmt.Errorf("发送验证邮件失败: %w", err)
 	}
 
-	Printf("验证邮件已发送到 %s\n", *email)
+	Printf("验证邮件已发送到 %s\n", emailVal)
 	Printf("   请检查邮箱，点击链接后使用 verify 命令完成登录。\n")
 	return nil
 }
 
 func smAuthVerify(args []string) error {
-	fs := flag.NewFlagSet("skillmarket verify", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket verify", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	token := fs.String("token", "", "邮件中的验证 token")
-	fs.Parse(args)
-
-	if *token == "" && len(fs.Args()) > 0 {
-		*token = fs.Args()[0]
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	if *token == "" {
+
+	tokenVal := strings.TrimSpace(*token)
+	if tokenVal == "" && len(fs.Args()) > 0 {
+		tokenVal = strings.TrimSpace(fs.Args()[0])
+	}
+	if tokenVal == "" {
 		return fmt.Errorf("请指定 --token 参数（从邮件链接中获取）")
 	}
 
-	baseURL := resolveHubCenterURL()
+	baseURL := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if baseURL == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 	client := remote.NewSkillMarketAuthClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	result, err := client.VerifyIdentity(ctx, baseURL, *token)
+	result, err := client.VerifyIdentity(ctx, baseURL, tokenVal)
 	if err != nil {
 		return fmt.Errorf("验证失败: %w", err)
 	}
@@ -178,7 +207,10 @@ func smAuthWhoami(args []string) error {
 	}
 
 	// Validate token
-	baseURL := resolveHubCenterURL()
+	baseURL := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if baseURL == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 	client := remote.NewSkillMarketAuthClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -194,7 +226,7 @@ func smAuthWhoami(args []string) error {
 	if valid {
 		Printf("已登录 SkillMarket\n")
 		Printf("   邮箱: %s\n", email)
-		Printf("   Token: %s...（有效）\n", token[:min(20, len(token))])
+		Printf("   Token: %s（有效）\n", maskSkillMarketToken(token))
 	} else {
 		Printf("Token 已过期\n")
 		Printf("   邮箱: %s\n", email)
@@ -203,12 +235,23 @@ func smAuthWhoami(args []string) error {
 	return nil
 }
 
+func maskSkillMarketToken(token string) string {
+	runes := []rune(token)
+	if len(runes) <= 12 {
+		return "***"
+	}
+	return string(runes[:8]) + "..."
+}
+
 // saveSkillMarketToken persists the session token to config.json.
 // Uses load-then-merge pattern to avoid overwriting concurrent config changes.
 func saveSkillMarketToken(token, baseURL string) error {
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
 	if err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("load config before saving token: %w", err)
+		}
 		cfg = corelib.AppConfig{}
 	}
 	cfg.SkillMarketSessionToken = strings.TrimSpace(token)

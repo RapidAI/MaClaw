@@ -9,7 +9,7 @@
 // 打开/关闭由 BubaoWorkbench 管（它还要在 Escape 处理器里让位给本对话框）；
 // 这里只负责对话框内部：焦点进出、Escape 关闭、分页。
 
-import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
 import { useAssistantTheme } from "../ai/useAssistantTheme";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
@@ -20,6 +20,8 @@ import { BubaoChatDigestView } from "./BubaoChatDigestView";
 
 /** 每页渲染的归档行数。归档最多 200 条，一次全量渲染 Markdown 会卡对话框。 */
 export const BUBAO_HISTORY_PAGE = 24;
+
+const SENTINEL_STYLE = { height: 1 } as const;
 
 const BubaoHistoryRow = memo(function BubaoHistoryRow({
     message,
@@ -54,7 +56,7 @@ const BubaoHistoryRow = memo(function BubaoHistoryRow({
     );
 });
 
-export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?: string; theme?: Theme; onClose: () => void }) {
+export const BubaoHistoryDialog = memo(function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?: string; theme?: Theme; onClose: () => void }) {
     const archived = useSyncExternalStore(subscribeBubaoChat, getBubaoArchivedMessages, getBubaoArchivedMessages);
     const digest = useSyncExternalStore(subscribeBubaoChatDigest, getBubaoChatDigest, getBubaoChatDigest);
     const [mountedCount, setMountedCount] = useState(BUBAO_HISTORY_PAGE);
@@ -66,6 +68,10 @@ export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?:
     const scrollerRef = useRef<HTMLDivElement>(null);
     const sentinelRef = useRef<HTMLDivElement>(null);
     const returnFocusRef = useRef<HTMLElement | null>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    const archivedLengthRef = useRef(archived.length);
+    archivedLengthRef.current = archived.length;
     const paging = useRef(false);
     const sentinelSeen = useRef(false);
     const lastFillHeight = useRef(0);
@@ -80,7 +86,7 @@ export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?:
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key !== "Escape") return;
             event.preventDefault();
-            onClose();
+            onCloseRef.current();
         };
         window.addEventListener("keydown", onKey);
         return () => {
@@ -89,16 +95,16 @@ export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?:
             returnFocusRef.current = null;
             if (back?.isConnected) back.focus();
         };
-    }, [onClose]);
+    }, []);
 
     useEffect(() => {
         sentinelSeen.current = false;
         lastFillHeight.current = 0;
     }, [archived]);
 
-    const shownRows = archived.slice(0, mountedCount);
+    const shownRows = useMemo(() => archived.slice(0, mountedCount), [archived, mountedCount]);
     const hasMoreRows = shownRows.length < archived.length;
-    const showMore = () => setMountedCount((count) => Math.min(archived.length, count + BUBAO_HISTORY_PAGE));
+    const showMore = useCallback(() => setMountedCount((count) => Math.min(archivedLengthRef.current, count + BUBAO_HISTORY_PAGE)), []);
 
     // 与 agent 对话框同款：哨兵进入视口就续一页；尚未布局（零高度宿主）
     // 或没有溢出时不走整份归档。
@@ -165,7 +171,7 @@ export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?:
                         ))}
                         {hasMoreRows ? (
                             <>
-                                <div ref={sentinelRef} data-testid="bubao-history-sentinel" style={{ height: 1 }} />
+                                <div ref={sentinelRef} data-testid="bubao-history-sentinel" style={SENTINEL_STYLE} />
                                 <button
                                     type="button"
                                     className="bubao-history__more"
@@ -181,4 +187,4 @@ export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?:
             </div>
         </div>
     );
-}
+});

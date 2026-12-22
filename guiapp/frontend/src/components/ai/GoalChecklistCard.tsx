@@ -7,7 +7,7 @@
  * glyph dump. A body that parses to nothing recognizable returns null and the
  * caller keeps the legacy pre-wrap card, so unusual stored text never breaks.
  */
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { memo, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { localizeText } from "./aiAssistantI18n";
 
 export type GoalStepMark = "done" | "progress" | "failed" | "pending";
@@ -271,7 +271,7 @@ export function GoalTitleGlyph() {
     );
 }
 
-export function GoalChecklistCard({ lang, body, headEnd, onHeadPointerDown }: {
+export const GoalChecklistCard = memo(function GoalChecklistCard({ lang, body, headEnd, onHeadPointerDown }: {
     lang?: string;
     body: GoalChecklistBody;
     /** Overlay chrome: extra control pinned at the header's right end (e.g. the float card's collapse button). */
@@ -391,4 +391,4 @@ export function GoalChecklistCard({ lang, body, headEnd, onHeadPointerDown }: {
             ) : null}
         </section>
     );
-}
+});

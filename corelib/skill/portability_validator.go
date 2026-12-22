@@ -240,6 +240,9 @@ func portabilityCommandValueString(raw interface{}) (string, bool) {
 	case []interface{}:
 		parts := make([]string, 0, len(v))
 		for _, item := range v {
+			if item == nil {
+				continue
+			}
 			if s := strings.TrimSpace(fmt.Sprintf("%v", item)); s != "" {
 				parts = append(parts, s)
 			}
@@ -317,14 +320,30 @@ func checkMissingBaseDir(issues *[]PortabilityIssue, commands []commandSource, s
 	normalizedDir := filepath.ToSlash(filepath.Clean(skillDir))
 	// Ensure it doesn't end with a slash for prefix matching.
 	normalizedDir = strings.TrimRight(normalizedDir, "/")
+	caseInsensitive := len(normalizedDir) >= 2 && normalizedDir[1] == ':'
 
 	for _, cs := range commands {
 		paths := extractAbsolutePaths(cs.command)
 		for _, p := range paths {
-			normalizedPath := filepath.ToSlash(p)
-			if strings.HasPrefix(normalizedPath, normalizedDir+"/") || normalizedPath == normalizedDir {
-				// This path points inside the skill directory.
-				relPath := strings.TrimPrefix(normalizedPath, normalizedDir+"/")
+			normalizedPath := filepath.ToSlash(filepath.Clean(p))
+			isInside := false
+			relPath := "."
+			if caseInsensitive {
+				if hasFoldPrefix(normalizedPath, normalizedDir+"/") {
+					isInside = true
+					relPath = normalizedPath[len(normalizedDir)+1:]
+				} else if strings.EqualFold(normalizedPath, normalizedDir) {
+					isInside = true
+				}
+			} else {
+				if strings.HasPrefix(normalizedPath, normalizedDir+"/") {
+					isInside = true
+					relPath = normalizedPath[len(normalizedDir)+1:]
+				} else if normalizedPath == normalizedDir {
+					isInside = true
+				}
+			}
+			if isInside {
 				if relPath == "" {
 					relPath = "."
 				}
@@ -384,7 +403,7 @@ func checkMetadata(issues *[]PortabilityIssue, sf *SkillYAMLFile, file string) {
 		})
 	}
 
-	if len(sf.Description) < 10 {
+	if utf8.RuneCountInString(strings.TrimSpace(sf.Description)) < 10 {
 		*issues = append(*issues, PortabilityIssue{
 			Severity:   SeverityWarning,
 			Category:   "incomplete_metadata",
@@ -485,8 +504,9 @@ func checkPlatformCompat(issues *[]PortabilityIssue, commands []commandSource, s
 
 		// Windows-specific syntax when targeting Linux/macOS/universal/empty platforms
 		if platformIncludesUnix(platforms) {
+			cmdLower := strings.ToLower(cs.command)
 			for _, winPattern := range windowsSpecificPatterns {
-				if strings.Contains(cs.command, winPattern) {
+				if strings.Contains(cmdLower, strings.ToLower(winPattern)) {
 					*issues = append(*issues, PortabilityIssue{
 						Severity:   SeverityWarning,
 						Category:   "platform_compat",
@@ -513,10 +533,10 @@ func checkShellMismatch(issues *[]PortabilityIssue, sf *SkillYAMLFile, file stri
 	platforms := sf.Platforms
 
 	// "cmd" or "powershell" with linux/macos platforms
-	if shell == "cmd" || shell == "powershell" || shell == "pwsh" {
+	if shell == "cmd" || shell == "cmd.exe" || shell == "powershell" || shell == "pwsh" || shell == "ps" || shell == "ps1" {
 		for _, p := range platforms {
-			p = strings.ToLower(p)
-			if p == "linux" || p == "macos" {
+			p = strings.ToLower(strings.TrimSpace(p))
+			if p == "linux" || p == "macos" || p == "darwin" {
 				*issues = append(*issues, PortabilityIssue{
 					Severity:   SeverityWarning,
 					Category:   "shell_mismatch",
@@ -529,10 +549,10 @@ func checkShellMismatch(issues *[]PortabilityIssue, sf *SkillYAMLFile, file stri
 	}
 
 	// "bash" with windows-only platforms (less common but worth checking)
-	if shell == "bash" {
+	if shell == "bash" || shell == "sh" || shell == "zsh" {
 		windowsOnly := true
 		for _, p := range platforms {
-			p = strings.ToLower(p)
+			p = strings.ToLower(strings.TrimSpace(p))
 			if p != "windows" {
 				windowsOnly = false
 				break
@@ -587,41 +607,43 @@ func checkDependencies(issues *[]PortabilityIssue, commands []commandSource, sf 
 		// to avoid duplicate issues when the same command appears on multiple lines.
 		reportedCmds := make(map[string]bool)
 
-		// Extract first word of each line as the command name.
+		// Extract the command word of each segment in each line (handling &&, ||, ;, |).
 		for _, line := range strings.Split(cs.command, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			firstWord := extractFirstWord(line)
-			if firstWord == "" {
-				continue
-			}
-			firstWordLower := strings.ToLower(firstWord)
+			for _, segment := range splitCommandSegments(line) {
+				firstWord := extractFirstWord(strings.TrimSpace(segment))
+				if firstWord == "" {
+					continue
+				}
+				firstWordLower := strings.ToLower(firstWord)
 
-			// Check if it's a known runtime command.
-			if !knownRuntimeSet[firstWordLower] {
-				continue
-			}
+				// Check if it's a known runtime command.
+				if !knownRuntimeSet[firstWordLower] {
+					continue
+				}
 
-			// Skip if already reported for this command source.
-			if reportedCmds[firstWordLower] {
-				continue
-			}
+				// Skip if already reported for this command source.
+				if reportedCmds[firstWordLower] {
+					continue
+				}
 
-			// Check if it's declared in required_env, description, triggers, or binary requirements.
-			if strings.Contains(declaredText, firstWordLower) {
-				continue
-			}
+				// Check if it's declared in required_env, description, triggers, or binary requirements.
+				if strings.Contains(declaredText, firstWordLower) {
+					continue
+				}
 
-			reportedCmds[firstWordLower] = true
-			*issues = append(*issues, PortabilityIssue{
-				Severity:   SeverityWarning,
-				Category:   "undeclared_dependency",
-				Message:    fmt.Sprintf("Command uses %q which is not declared in required_env, description, or requires.bins", firstWord),
-				File:       cs.file,
-				Suggestion: fmt.Sprintf("Add %q to requires.bins or mention it in the skill description", firstWord),
-			})
+				reportedCmds[firstWordLower] = true
+				*issues = append(*issues, PortabilityIssue{
+					Severity:   SeverityWarning,
+					Category:   "undeclared_dependency",
+					Message:    fmt.Sprintf("Command uses %q which is not declared in required_env, description, or requires.bins", firstWord),
+					File:       cs.file,
+					Suggestion: fmt.Sprintf("Add %q to requires.bins or mention it in the skill description", firstWord),
+				})
+			}
 		}
 	}
 }
@@ -670,7 +692,14 @@ func checkScriptTextEncoding(issues *[]PortabilityIssue, skillDir string) {
 			}
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if !portabilityScriptExts[strings.ToLower(filepath.Ext(path))] {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 2*1024*1024 {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -884,7 +913,7 @@ func platformIncludesWindows(platforms []string) bool {
 		return true
 	}
 	for _, p := range platforms {
-		p = strings.ToLower(p)
+		p = strings.ToLower(strings.TrimSpace(p))
 		if p == "windows" || p == "universal" {
 			return true
 		}
@@ -893,14 +922,14 @@ func platformIncludesWindows(platforms []string) bool {
 }
 
 // platformIncludesUnix returns true if the platform list includes "linux",
-// "macos", "universal", or is empty.
+// "macos", "darwin", "universal", or is empty.
 func platformIncludesUnix(platforms []string) bool {
 	if len(platforms) == 0 {
 		return true
 	}
 	for _, p := range platforms {
-		p = strings.ToLower(p)
-		if p == "linux" || p == "macos" || p == "universal" {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "linux" || p == "macos" || p == "darwin" || p == "universal" {
 			return true
 		}
 	}

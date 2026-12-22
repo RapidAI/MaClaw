@@ -48,7 +48,7 @@ func NewGroupDiscussionHistoryStore(dbPath string) (*GroupDiscussionHistoryStore
 		return nil, fmt.Errorf("group discussion history store: open db: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("group discussion history store: set WAL: %w", err)
 	}
@@ -261,28 +261,30 @@ COMMIT;`
 	return nil
 }
 
-func (s *GroupDiscussionHistoryStore) CacheSummaries(ctx context.Context, summaries []a2a.HubDiscussionSummary, attachmentRoot func(string) string) error {
-	if s == nil || s.db == nil {
-		return nil
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO group_discussion_summaries (discussion_id, role, local_relation, readonly, status, topic, question, result_summary, message_count, answer_count, expected_answer_count, ready_to_summarize, readiness_reason, created_at, updated_at, hub_updated_at, last_synced_at, sync_state, last_error, attachment_local_root)
+const groupDiscussionSummaryUpsertSQL = `INSERT INTO group_discussion_summaries (discussion_id, role, local_relation, readonly, status, topic, question, result_summary, message_count, answer_count, expected_answer_count, ready_to_summarize, readiness_reason, created_at, updated_at, hub_updated_at, last_synced_at, sync_state, last_error, attachment_local_root)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', '', ?)
 ON CONFLICT(discussion_id) DO UPDATE SET
-	role=CASE WHEN excluded.role <> '' THEN excluded.role ELSE group_discussion_summaries.role END, local_relation=excluded.local_relation, readonly=excluded.readonly, status=excluded.status, topic=CASE WHEN excluded.topic <> '' THEN excluded.topic ELSE group_discussion_summaries.topic END, question=CASE WHEN excluded.question <> '' THEN excluded.question ELSE group_discussion_summaries.question END, result_summary=CASE WHEN excluded.result_summary <> '' THEN excluded.result_summary ELSE group_discussion_summaries.result_summary END, message_count=CASE WHEN excluded.message_count > 0 THEN excluded.message_count ELSE group_discussion_summaries.message_count END, answer_count=CASE WHEN excluded.answer_count > 0 THEN excluded.answer_count ELSE group_discussion_summaries.answer_count END, expected_answer_count=CASE WHEN excluded.expected_answer_count > 0 THEN excluded.expected_answer_count ELSE group_discussion_summaries.expected_answer_count END, ready_to_summarize=CASE WHEN excluded.ready_to_summarize <> 0 THEN 1 ELSE group_discussion_summaries.ready_to_summarize END, readiness_reason=CASE WHEN excluded.readiness_reason <> '' THEN excluded.readiness_reason ELSE group_discussion_summaries.readiness_reason END, created_at=CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE group_discussion_summaries.created_at END, updated_at=CASE WHEN excluded.updated_at <> '' THEN excluded.updated_at ELSE group_discussion_summaries.updated_at END, hub_updated_at=CASE WHEN excluded.hub_updated_at <> '' THEN excluded.hub_updated_at ELSE group_discussion_summaries.hub_updated_at END, last_synced_at=excluded.last_synced_at, sync_state='synced', last_error='', attachment_local_root=excluded.attachment_local_root`)
+	role=CASE WHEN excluded.role <> '' THEN excluded.role ELSE group_discussion_summaries.role END, local_relation=excluded.local_relation, readonly=excluded.readonly, status=excluded.status, topic=CASE WHEN excluded.topic <> '' THEN excluded.topic ELSE group_discussion_summaries.topic END, question=CASE WHEN excluded.question <> '' THEN excluded.question ELSE group_discussion_summaries.question END, result_summary=CASE WHEN excluded.result_summary <> '' THEN excluded.result_summary ELSE group_discussion_summaries.result_summary END, message_count=CASE WHEN excluded.message_count > 0 THEN excluded.message_count ELSE group_discussion_summaries.message_count END, answer_count=CASE WHEN excluded.answer_count > 0 THEN excluded.answer_count ELSE group_discussion_summaries.answer_count END, expected_answer_count=CASE WHEN excluded.expected_answer_count > 0 THEN excluded.expected_answer_count ELSE group_discussion_summaries.expected_answer_count END, ready_to_summarize=CASE WHEN excluded.ready_to_summarize <> 0 THEN 1 ELSE group_discussion_summaries.ready_to_summarize END, readiness_reason=CASE WHEN excluded.readiness_reason <> '' THEN excluded.readiness_reason ELSE group_discussion_summaries.readiness_reason END, created_at=CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE group_discussion_summaries.created_at END, updated_at=CASE WHEN excluded.updated_at <> '' THEN excluded.updated_at ELSE group_discussion_summaries.updated_at END, hub_updated_at=CASE WHEN excluded.hub_updated_at <> '' THEN excluded.hub_updated_at ELSE group_discussion_summaries.hub_updated_at END, last_synced_at=excluded.last_synced_at, sync_state='synced', last_error='', attachment_local_root=excluded.attachment_local_root`
+
+func cacheSummariesTx(ctx context.Context, tx *sql.Tx, summaries []a2a.HubDiscussionSummary, now string, attachmentRoot func(string) string) error {
+	if len(summaries) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, groupDiscussionSummaryUpsertSQL)
 	if err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	defer stmt.Close()
+	var metaStmt *sql.Stmt
+	defer func() {
+		if metaStmt != nil {
+			_ = metaStmt.Close()
+		}
+	}()
+	partWriter := groupDiscussionParticipantWriter{tx: tx}
+	defer partWriter.close()
 	for _, summary := range summaries {
-		summary = preserveCachedSummaryAccessMetadataTx(ctx, tx, summary)
+		summary = preserveCachedSummaryAccessMetadataTx(ctx, tx, &metaStmt, summary)
 		summary = normalizeHistorySummaryForCache(summary)
 		id := strings.TrimSpace(summary.ID)
 		if id == "" {
@@ -292,29 +294,54 @@ ON CONFLICT(discussion_id) DO UPDATE SET
 		if attachmentRoot != nil {
 			root = attachmentRoot(id)
 		}
-		if _, err := stmt.ExecContext(ctx, id, summary.Role, summary.LocalRelation, boolToInt(summary.Readonly), summary.Status, summary.Topic, summary.Question, summary.ResultSummary, summary.MessageCount, summary.AnswerCount, summary.ExpectedAnswerCount, boolToInt(summary.ReadyToSummarize), summary.ReadinessReason, formatOptionalTime(summary.CreatedAt), formatOptionalTime(summary.UpdatedAt), formatOptionalTime(summary.UpdatedAt), now, root); err != nil {
-			_ = tx.Rollback()
+		updatedAtStr := formatOptionalTime(summary.UpdatedAt)
+		if _, err := stmt.ExecContext(ctx, id, summary.Role, summary.LocalRelation, boolToInt(summary.Readonly), summary.Status, summary.Topic, summary.Question, summary.ResultSummary, summary.MessageCount, summary.AnswerCount, summary.ExpectedAnswerCount, boolToInt(summary.ReadyToSummarize), summary.ReadinessReason, formatOptionalTime(summary.CreatedAt), updatedAtStr, updatedAtStr, now, root); err != nil {
 			return err
 		}
 		if len(summary.ParticipantIDs) > 0 {
-			if err := replaceGroupDiscussionParticipantsTx(ctx, tx, id, summary.ParticipantIDs); err != nil {
-				_ = tx.Rollback()
+			if err := partWriter.replace(ctx, id, summary.ParticipantIDs); err != nil {
 				return err
 			}
 		}
 	}
+	return nil
+}
+
+func (s *GroupDiscussionHistoryStore) CacheSummaries(ctx context.Context, summaries []a2a.HubDiscussionSummary, attachmentRoot func(string) string) error {
+	if s == nil || s.db == nil || len(summaries) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := cacheSummariesTx(ctx, tx, summaries, now, attachmentRoot); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	return tx.Commit()
 }
 
-func preserveCachedSummaryAccessMetadataTx(ctx context.Context, tx *sql.Tx, incoming a2a.HubDiscussionSummary) a2a.HubDiscussionSummary {
-	if tx == nil || strings.TrimSpace(incoming.ID) == "" {
+func preserveCachedSummaryAccessMetadataTx(ctx context.Context, tx *sql.Tx, metaStmt **sql.Stmt, incoming a2a.HubDiscussionSummary) a2a.HubDiscussionSummary {
+	id := strings.TrimSpace(incoming.ID)
+	if tx == nil || id == "" {
 		return incoming
 	}
 	if strings.TrimSpace(incoming.LocalRelation) != "" && strings.TrimSpace(incoming.Role) != "" && strings.TrimSpace(incoming.Status) != "" && !incoming.CreatedAt.IsZero() {
 		return incoming
 	}
+	if *metaStmt == nil {
+		stmt, err := tx.PrepareContext(ctx, `SELECT role, local_relation, status, created_at FROM group_discussion_summaries WHERE discussion_id = ?`)
+		if err != nil {
+			return incoming
+		}
+		*metaStmt = stmt
+	}
 	var role, localRelation, status, createdAtStr string
-	if err := tx.QueryRowContext(ctx, `SELECT role, local_relation, status, created_at FROM group_discussion_summaries WHERE discussion_id = ?`, strings.TrimSpace(incoming.ID)).Scan(&role, &localRelation, &status, &createdAtStr); err != nil {
+	if err := (*metaStmt).QueryRowContext(ctx, id).Scan(&role, &localRelation, &status, &createdAtStr); err != nil {
 		return incoming
 	}
 	incoming.Role = firstNonEmptyGroupString(incoming.Role, role)
@@ -446,6 +473,9 @@ func (s *GroupDiscussionHistoryStore) VisibleSummaries(ctx context.Context, summ
 			hidden[id] = struct{}{}
 		}
 	}
+	if len(hidden) == 0 {
+		return summaries, nil
+	}
 	out := summaries[:0]
 	for _, summary := range summaries {
 		if _, ok := hidden[summary.ID]; ok {
@@ -472,14 +502,15 @@ func (s *GroupDiscussionHistoryStore) CacheDetail(ctx context.Context, detail a2
 	}
 	detail.Discussion = s.mergeCachedSummaryRelation(ctx, detail.Discussion)
 	detail = s.materializeInlineTextAttachments(ctx, id, detail, attachmentRoot)
-	if err := s.CacheSummaries(ctx, []a2a.HubDiscussionSummary{detail.Discussion}, attachmentRoot); err != nil {
-		return err
-	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return err
+	}
+	if err := cacheSummariesTx(ctx, tx, []a2a.HubDiscussionSummary{detail.Discussion}, now, attachmentRoot); err != nil {
+		_ = tx.Rollback()
 		return err
 	}
 	if err := writeGroupDiscussionDetailTx(ctx, tx, id, detail, now, "synced", ""); err != nil {
@@ -644,9 +675,13 @@ func (s *GroupDiscussionHistoryStore) CachedDetail(ctx context.Context, discussi
 		return detail, false, err
 	}
 	detail.Messages = msgs
+	sections, err := loadGroupDiscussionDetailSections(ctx, s.db, discussionID)
+	if err != nil {
+		return detail, false, err
+	}
 	if hasSession != 0 {
 		var session a2a.Session
-		if ok, err := loadGroupDiscussionDetailSection(ctx, s.db, discussionID, "session", &session); err != nil {
+		if ok, err := decodeGroupDiscussionDetailSection(sections["session"], &session); err != nil {
 			return detail, false, err
 		} else if ok {
 			sessionMsgs, err := loadGroupDiscussionMessagesRelational(ctx, s.db, discussionID, "session", 0, 0)
@@ -657,18 +692,18 @@ func (s *GroupDiscussionHistoryStore) CachedDetail(ctx context.Context, discussi
 			detail.Session = &session
 		}
 	}
-	if _, err := loadGroupDiscussionDetailSection(ctx, s.db, discussionID, "proposals", &detail.Proposals); err != nil {
+	if _, err := decodeGroupDiscussionDetailSection(sections["proposals"], &detail.Proposals); err != nil {
 		return detail, false, err
 	}
-	if _, err := loadGroupDiscussionDetailSection(ctx, s.db, discussionID, "reviews", &detail.Reviews); err != nil {
+	if _, err := decodeGroupDiscussionDetailSection(sections["reviews"], &detail.Reviews); err != nil {
 		return detail, false, err
 	}
-	if _, err := loadGroupDiscussionDetailSection(ctx, s.db, discussionID, "review_summaries", &detail.ReviewSummaries); err != nil {
+	if _, err := decodeGroupDiscussionDetailSection(sections["review_summaries"], &detail.ReviewSummaries); err != nil {
 		return detail, false, err
 	}
 	if hasDecision != 0 {
 		var decision a2a.Decision
-		if ok, err := loadGroupDiscussionDetailSection(ctx, s.db, discussionID, "decision", &decision); err != nil {
+		if ok, err := decodeGroupDiscussionDetailSection(sections["decision"], &decision); err != nil {
 			return detail, false, err
 		} else if ok {
 			detail.Decision = &decision
@@ -702,8 +737,36 @@ func (s *GroupDiscussionHistoryStore) DownloadedAttachments(ctx context.Context,
 	return records, rows.Err()
 }
 
+func messagesNeedAttachmentEnrichment(messages []a2a.Message) bool {
+	for i := range messages {
+		for j := range messages[i].TextAttachments {
+			if messages[i].TextAttachments[j].LocalPath == "" {
+				return true
+			}
+		}
+		for j := range messages[i].ImageAttachments {
+			if messages[i].ImageAttachments[j].LocalPath == "" {
+				return true
+			}
+		}
+		for j := range messages[i].FileAttachments {
+			if messages[i].FileAttachments[j].LocalPath == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *GroupDiscussionHistoryStore) EnrichDetailAttachments(ctx context.Context, detail a2a.HubDiscussionDetail) a2a.HubDiscussionDetail {
 	if s == nil || s.db == nil {
+		return detail
+	}
+	needsEnrich := messagesNeedAttachmentEnrichment(detail.Messages)
+	if !needsEnrich && detail.Session != nil {
+		needsEnrich = messagesNeedAttachmentEnrichment(detail.Session.Messages)
+	}
+	if !needsEnrich {
 		return detail
 	}
 	discussionID := strings.TrimSpace(detail.Discussion.ID)

@@ -23,7 +23,7 @@ import { createReasoningTrailCleanCache, rememberReasoningTrailClean } from "./r
  * for the new tail. A thought folded by hand stops parsing altogether: the
  * body stays in the DOM, but a folded body does not reparse per token.
  */
-export function AssistantReasoningText({
+function AssistantReasoningTextImpl({
     id,
     text,
     theme,
@@ -53,6 +53,11 @@ export function AssistantReasoningText({
 }
 
 /** A blank thought is no body: the panel draws a plain title row for it. */
-AssistantReasoningText.reasoningTextIsBlank = (text: string): boolean => !(text || "").trim();
+export const AssistantReasoningText = Object.assign(
+    React.memo(AssistantReasoningTextImpl),
+    {
+        reasoningTextIsBlank: (text: string): boolean => !(text || "").trim(),
+    },
+);
 
 export type { ReasoningTextBody };

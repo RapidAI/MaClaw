@@ -36,10 +36,18 @@ func requiredSkillArgHint(s NLSkillDefinition) string {
 		}
 	}
 	names := make([]string, 0, len(s.RequiredArgs))
+	seen := make(map[string]bool, len(s.RequiredArgs))
 	for _, name := range s.RequiredArgs {
-		if name = strings.TrimSpace(name); name != "" {
-			names = append(names, name)
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
 		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		names = append(names, name)
 	}
 	if len(names) == 0 {
 		return ""

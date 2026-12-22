@@ -1,4 +1,4 @@
-import { type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react';
+import { memo, useCallback, type CSSProperties, type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react';
 import { ReadTutorial } from '../../../wailsjs/go/main/App';
 import { isSkillTool, isToolTab } from '../../config/toolCatalog';
 import { localizeText } from '../../i18n';
@@ -34,7 +34,13 @@ const keepHeaderBehavior = (event: ReactMouseEvent) => {
     event.stopPropagation();
 };
 
-export const MainTopHeaderActions = ({
+const EMPTY_SKILLS: string[] = [];
+const ACTION_LINK_STYLE: CSSProperties = { marginLeft: '10px', fontSize: '0.8rem', padding: '4px 12px' };
+const PROVIDER_CONFIG_BTN_STYLE = { marginLeft: '10px', padding: '2px 8px', fontSize: '0.8rem', borderColor: 'var(--theme-primary)', color: 'var(--theme-primary)', '--wails-draggable': 'no-drag' } as any;
+const INSTALL_SKILLS_BTN_STYLE = { marginLeft: '10px', padding: '2px 8px', fontSize: '0.8rem', borderColor: 'var(--theme-success)', color: 'var(--theme-success)', '--wails-draggable': 'no-drag' } as any;
+const API_STORE_BTN_STYLE = { marginLeft: '10px', padding: '2px 8px', fontSize: '0.8rem', borderColor: 'var(--theme-warning)', color: 'var(--theme-warning)', '--wails-draggable': 'no-drag' } as any;
+
+export const MainTopHeaderActions = memo(({
     navTab,
     lang,
     t,
@@ -48,15 +54,42 @@ export const MainTopHeaderActions = ({
     setSelectedSkillsToInstall,
     setShowInstallSkillModal,
 }: MainTopHeaderActionsProps) => {
+    const handleBack = useCallback(() => {
+        switchTool(activeTool);
+    }, [switchTool, activeTool]);
+    const handleRefreshTutorial = useCallback(async () => {
+        try {
+            setRefreshStatus(t('refreshing'));
+            setTutorialContent('');
+            const content = await ReadTutorial();
+            setRefreshStatus(t('refreshSuccess'));
+            setTutorialContent(content);
+            setRefreshKey(prev => prev + 1);
+            setTimeout(() => setRefreshStatus(''), 5000);
+        } catch (err) {
+            setRefreshStatus(t('refreshFailed') + err);
+            setTimeout(() => setRefreshStatus(''), 5000);
+        }
+    }, [setRefreshStatus, setTutorialContent, setRefreshKey, t]);
+    const handleOpenModelSettings = useCallback(() => {
+        setShowModelSettings(true);
+    }, [setShowModelSettings]);
+    const handleInstallSkills = useCallback(() => {
+        setSelectedSkillsToInstall(EMPTY_SKILLS);
+        setShowInstallSkillModal(true);
+    }, [setSelectedSkillsToInstall, setShowInstallSkillModal]);
+    const handleOpenApiStore = useCallback(() => {
+        switchTool('api-store');
+    }, [switchTool]);
     // Mobile documents entry lives on AI assistant title bar (icon) instead of main chrome.
     return (
     <>
         {navTab === 'projects' && (
             <>
-                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} onClick={() => switchTool(activeTool)} className="btn-link" style={{ marginLeft: '10px', fontSize: '0.8rem', padding: '4px 12px' }} title="Back">
+                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} onClick={handleBack} className="btn-link" style={ACTION_LINK_STYLE} title="Back">
                     &lt;&lt; {t('back') || zhHans.back}
                 </button>
-                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-primary" style={{ marginLeft: '10px', padding: '4px 12px', fontSize: '0.8rem' }} onClick={handleAddNewProject}>
+                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-primary" style={ACTION_LINK_STYLE} onClick={handleAddNewProject}>
                     {t('addNewProject')}
                 </button>
             </>
@@ -66,40 +99,27 @@ export const MainTopHeaderActions = ({
                 className="btn-link"
                 onMouseDown={keepHeaderBehavior}
                 onDoubleClick={keepHeaderBehavior}
-                style={{ marginLeft: '10px', fontSize: '0.8rem', padding: '4px 12px' }}
-                onClick={async () => {
-                    try {
-                        setRefreshStatus(t('refreshing'));
-                        setTutorialContent('');
-                        const content = await ReadTutorial();
-                        setRefreshStatus(t('refreshSuccess'));
-                        setTutorialContent(content);
-                        setRefreshKey(prev => prev + 1);
-                        setTimeout(() => setRefreshStatus(''), 5000);
-                    } catch (err) {
-                        setRefreshStatus(t('refreshFailed') + err);
-                        setTimeout(() => setRefreshStatus(''), 5000);
-                    }
-                }}
+                style={ACTION_LINK_STYLE}
+                onClick={handleRefreshTutorial}
             >
                 {t('refreshMessage')}
             </button>
         )}
         {isToolTab(navTab) && (
             <>
-                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-link" onClick={() => setShowModelSettings(true)} style={{ marginLeft: '10px', padding: '2px 8px', fontSize: '0.8rem', borderColor: 'var(--theme-primary)', color: 'var(--theme-primary)', '--wails-draggable': 'no-drag' } as any}>
+                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-link" onClick={handleOpenModelSettings} style={PROVIDER_CONFIG_BTN_STYLE}>
                     {localizeText(lang, 'Provider Config', zhHans.providerConfig, zhHant.providerConfig)}
                 </button>
                 {isSkillTool(navTab) && (
-                    <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-link" onClick={() => { setSelectedSkillsToInstall([]); setShowInstallSkillModal(true); }} style={{ marginLeft: '10px', padding: '2px 8px', fontSize: '0.8rem', borderColor: 'var(--theme-success)', color: 'var(--theme-success)', '--wails-draggable': 'no-drag' } as any}>
+                    <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-link" onClick={handleInstallSkills} style={INSTALL_SKILLS_BTN_STYLE}>
                         {t('installSkills')}
                     </button>
                 )}
-                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-link" onClick={() => switchTool('api-store')} style={{ marginLeft: '10px', padding: '2px 8px', fontSize: '0.8rem', borderColor: 'var(--theme-warning)', color: 'var(--theme-warning)', '--wails-draggable': 'no-drag' } as any}>
+                <button onMouseDown={keepHeaderBehavior} onDoubleClick={keepHeaderBehavior} className="btn-link" onClick={handleOpenApiStore} style={API_STORE_BTN_STYLE}>
                     {t('apiStore')}
                 </button>
             </>
         )}
     </>
     );
-};
+});

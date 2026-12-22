@@ -1153,7 +1153,7 @@ function MermaidDiagramPreview({ svg, theme, lang, onClose }: { svg: string; the
 }
 
 /** Render a Mermaid fenced block while keeping an inspectable source fallback. */
-export function AssistantMermaidDiagram({ code, theme, lang: langProp }: { code: string; theme: Theme; lang?: string }) {
+export const AssistantMermaidDiagram = React.memo(function AssistantMermaidDiagram({ code, theme, lang: langProp }: { code: string; theme: Theme; lang?: string }) {
     // lang 省略时回落到产品默认表面语言（简体中文）：面板总是显式传 lang，
     // 单独渲染（预览 / 测试）不该变成英文界面。
     const lang = langProp || "zh-Hans";
@@ -1488,7 +1488,7 @@ export function AssistantMermaidDiagram({ code, theme, lang: langProp }: { code:
             )}
         </div>
     );
-}
+});
 
 /**
  * Render one Mermaid fence to a PNG data URL.

@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import type { ChatTaskView } from "./chatTaskModel";
 import { chatTaskDisplayTitle, chatTaskStatusTone, chatTaskTerminal, chatTaskToneColor } from "./chatTaskModel";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -121,7 +121,7 @@ function chipToneClass(status: string, stale: boolean): string | undefined {
     return status === "running" && !stale ? "chat-task-dot-live" : undefined;
 }
 
-export function ChatTaskTray({
+export const ChatTaskTray = memo(function ChatTaskTray({
     tasks,
     canDispatch,
     lang,
@@ -136,8 +136,17 @@ export function ChatTaskTray({
     onRunInBackground: () => void;
     onCancel: (taskID: string) => void;
 }) {
-    const open = tasks.filter(task => !chatTaskTerminal(task.status));
-    const runningTasks = open.filter(task => task.status === "running");
+    const { open, runningTasks } = useMemo(() => {
+        const openList: ChatTaskView[] = [];
+        const runningList: ChatTaskView[] = [];
+        for (const task of tasks) {
+            if (!chatTaskTerminal(task.status)) {
+                openList.push(task);
+                if (task.status === "running") runningList.push(task);
+            }
+        }
+        return { open: openList, runningTasks: runningList };
+    }, [tasks]);
     const nowMs = useChatTaskClock(runningTasks.length > 0);
     const allRunningStale = runningTasks.length > 0 && runningTasks.every(task => chatTaskIsStale(task.updatedAtUnix, nowMs));
     if (!canDispatch && open.length === 0) return null;
@@ -205,4 +214,4 @@ export function ChatTaskTray({
             )}
         </div>
     );
-}
+});

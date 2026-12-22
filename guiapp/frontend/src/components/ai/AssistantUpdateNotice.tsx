@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import { getTitleBarToolButtonStyle, type Theme } from "./aiAssistantPanelTheme";
 
@@ -53,24 +53,11 @@ const UpdateReadyIcon = () => (
     </svg>
 );
 
-export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpenAppReleaseNotes, onOpenAppUpdate, theme: t, themeMode, updateAvailable, variant = "titlebar" }: AssistantUpdateNoticeProps) {
+export const AssistantUpdateNotice = memo(function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpenAppReleaseNotes, onOpenAppUpdate, theme: t, themeMode, updateAvailable, variant = "titlebar" }: AssistantUpdateNoticeProps) {
     const [open, setOpen] = useState(false);
     const menuRef = useRef<HTMLDivElement | null>(null);
     const firstMenuItemRef = useRef<HTMLButtonElement | null>(null);
     const hasUpdate = !!(updateAvailable?.has_update || updateAvailable?.HasUpdate);
-    const latestVersion = String(updateAvailable?.latest_version || updateAvailable?.LatestVersion || "").trim();
-    const latestVersionDisplay = latestVersion.replace(/^[Vv]/, "");
-    const title = latestVersion
-        ? localizeText(lang, `New version ${latestVersion} available`, `\u53d1\u73b0\u65b0\u7248\u672c ${latestVersion}`, `\u767c\u73fe\u65b0\u7248\u672c ${latestVersion}`)
-        : localizeText(lang, "New version available", "\u53d1\u73b0\u65b0\u7248\u672c", "\u767c\u73fe\u65b0\u7248\u672c");
-    const onlineText = latestVersionDisplay
-        ? localizeText(lang, `Online update to ${latestVersion}`, `\u5728\u7ebf\u66f4\u65b0\u5230 ${latestVersionDisplay} \u7248\u672c`, `\u5728\u7dda\u66f4\u65b0\u5230 ${latestVersionDisplay} \u7248\u672c`)
-        : localizeText(lang, "Online update", "\u5728\u7ebf\u66f4\u65b0", "\u5728\u7dda\u66f4\u65b0");
-    const skipText = localizeText(lang, "Do not remind this time", "\u6b64\u6b21\u4e0d\u63d0\u793a", "\u6b64\u6b21\u4e0d\u63d0\u793a");
-    const readyText = localizeText(lang, "New version ready", "\u65b0\u7248\u672c\u5df2\u5c31\u7eea", "\u65b0\u7248\u672c\u5df2\u5c31\u7dd2");
-    const releaseNotesText = localizeText(lang, "View details", "\u67e5\u770b\u8be6\u60c5", "\u67e5\u770b\u8a73\u60c5");
-    const restartUpdateText = localizeText(lang, "Install now", "\u5f00\u59cb\u66f4\u65b0", "\u958b\u59cb\u66f4\u65b0");
-    const closeText = localizeText(lang, "Close update notice", "\u5173\u95ed\u66f4\u65b0\u63d0\u793a", "\u95dc\u9589\u66f4\u65b0\u63d0\u793a");
 
     useEffect(() => {
         if (open && hasUpdate) firstMenuItemRef.current?.focus();
@@ -94,6 +81,20 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
     }, [open]);
 
     if (!hasUpdate) return null;
+
+    const latestVersion = String(updateAvailable?.latest_version || updateAvailable?.LatestVersion || "").trim();
+    const latestVersionDisplay = latestVersion.replace(/^[Vv]/, "");
+    const title = latestVersion
+        ? localizeText(lang, `New version ${latestVersion} available`, `\u53d1\u73b0\u65b0\u7248\u672c ${latestVersion}`, `\u767c\u73fe\u65b0\u7248\u672c ${latestVersion}`)
+        : localizeText(lang, "New version available", "\u53d1\u73b0\u65b0\u7248\u672c", "\u767c\u73fe\u65b0\u7248\u672c");
+    const onlineText = latestVersionDisplay
+        ? localizeText(lang, `Online update to ${latestVersion}`, `\u5728\u7ebf\u66f4\u65b0\u5230 ${latestVersionDisplay} \u7248\u672c`, `\u5728\u7dda\u66f4\u65b0\u5230 ${latestVersionDisplay} \u7248\u672c`)
+        : localizeText(lang, "Online update", "\u5728\u7ebf\u66f4\u65b0", "\u5728\u7dda\u66f4\u65b0");
+    const skipText = localizeText(lang, "Do not remind this time", "\u6b64\u6b21\u4e0d\u63d0\u793a", "\u6b64\u6b21\u4e0d\u63d0\u793a");
+    const readyText = localizeText(lang, "New version ready", "\u65b0\u7248\u672c\u5df2\u5c31\u7eea", "\u65b0\u7248\u672c\u5df2\u5c31\u7dd2");
+    const releaseNotesText = localizeText(lang, "View details", "\u67e5\u770b\u8be6\u60c5", "\u67e5\u770b\u8a73\u60c5");
+    const restartUpdateText = localizeText(lang, "Install now", "\u5f00\u59cb\u66f4\u65b0", "\u958b\u59cb\u66f4\u65b0");
+    const closeText = localizeText(lang, "Close update notice", "\u5173\u95ed\u66f4\u65b0\u63d0\u793a", "\u95dc\u9589\u66f4\u65b0\u63d0\u793a");
 
     if (variant === "floating") {
         const handleFloatingOpen = (event: MouseEvent<HTMLButtonElement>) => {
@@ -180,7 +181,7 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
             <button role="menuitem" className="ai-update-menu-item" onClick={handleDismiss} style={menuItemStyle(t.textMuted)}><DismissIcon /><span>{skipText}</span></button>
         </div>}
     </div>;
-}
+});
 
 const menuItemStyle = (color: string): CSSProperties => ({
     width: "100%", display: "flex", alignItems: "center", gap: "8px", padding: "7px 8px", border: "none", borderRadius: "6px", background: "transparent", color, cursor: "pointer", fontSize: "12px", textAlign: "left", whiteSpace: "nowrap",

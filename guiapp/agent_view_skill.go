@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
@@ -41,6 +43,9 @@ func (a *App) emitSkillRunAgentViewForUser(name string, runArgs map[string]inter
 }
 
 func (a *App) handleSkillRunAgentViewSubmit(skillName string, data map[string]interface{}) *IMAgentResponse {
+	if a == nil {
+		return &IMAgentResponse{Text: "Skill Runner is not initialized.", Error: "app not initialized", ResponseSource: imResponseSourceAgentViewSubmit.String()}
+	}
 	skillName = strings.TrimSpace(skillName)
 	if skillName == "" {
 		return &IMAgentResponse{Text: "Skill task panel submission is missing skill name.", Error: "missing skill name", ResponseSource: imResponseSourceAgentViewSubmit.String()}
@@ -55,10 +60,8 @@ func (a *App) handleSkillRunAgentViewSubmit(skillName string, data map[string]in
 	}
 	baseArgs, _ := data["_run_args"].(map[string]interface{})
 	runArgs := cloneMISInterfaceMap(baseArgs)
-	formArgs, _ := runArgs["args"].(map[string]interface{})
-	if formArgs == nil {
-		formArgs = map[string]interface{}{}
-	}
+	existingFormArgs, _ := runArgs["args"].(map[string]interface{})
+	formArgs := cloneMISInterfaceMap(existingFormArgs)
 	for key, value := range data {
 		key = strings.TrimSpace(key)
 		if key == "" || strings.HasPrefix(key, "_") {
@@ -473,7 +476,7 @@ func skillAgentViewFields(params []corelib.NLSkillParam, missing []string, runAr
 func normalizeSkillAgentViewSubmittedValues(fields []map[string]interface{}, submitted, runArgs, formArgs map[string]interface{}) []string {
 	var issues []string
 	for _, field := range fields {
-		name := strings.TrimSpace(fmt.Sprint(field["name"]))
+		name := cleanSkillRunOperationValue(field["name"])
 		if name == "" || strings.HasPrefix(name, "_") || field["type"] == "hidden" {
 			continue
 		}
@@ -486,22 +489,26 @@ func normalizeSkillAgentViewSubmittedValues(fields []map[string]interface{}, sub
 			issues = append(issues, errText)
 			continue
 		}
-		runArgs[name] = normalized
-		formArgs[name] = normalized
+		if runArgs != nil {
+			runArgs[name] = normalized
+		}
+		if formArgs != nil {
+			formArgs[name] = normalized
+		}
 	}
-	if len(formArgs) > 0 {
+	if runArgs != nil && len(formArgs) > 0 {
 		runArgs["args"] = formArgs
 	}
 	return issues
 }
 
 func normalizeSkillAgentViewSubmittedValue(field map[string]interface{}, raw interface{}) (interface{}, string) {
-	name := strings.TrimSpace(fmt.Sprint(field["name"]))
-	label := strings.TrimSpace(fmt.Sprint(field["label"]))
+	name := cleanSkillRunOperationValue(field["name"])
+	label := cleanSkillRunOperationValue(field["label"])
 	if label == "" {
 		label = name
 	}
-	fieldType := normalizeAgentViewFieldType(fmt.Sprint(field["type"]))
+	fieldType := normalizeAgentViewFieldType(cleanSkillRunOperationValue(field["type"]))
 	switch fieldType {
 	case agentViewFieldTypeNumber:
 		if raw == nil || strings.TrimSpace(fmt.Sprint(raw)) == "" {
@@ -519,7 +526,7 @@ func normalizeSkillAgentViewSubmittedValue(field map[string]interface{}, raw int
 		}
 		return value, ""
 	case agentViewFieldTypeSelect, agentViewFieldTypeBusinessRef, agentViewFieldTypeUserRef, agentViewFieldTypeDepartmentRef:
-		value := strings.TrimSpace(fmt.Sprint(raw))
+		value := cleanSkillRunOperationValue(raw)
 		if errText := skillAgentViewValidateOption(label, value, field["options"]); errText != "" {
 			return raw, errText
 		}
@@ -533,7 +540,7 @@ func normalizeSkillAgentViewSubmittedValue(field map[string]interface{}, raw int
 		}
 		return values, ""
 	case agentViewFieldTypeDate:
-		value := strings.TrimSpace(fmt.Sprint(raw))
+		value := cleanSkillRunOperationValue(raw)
 		if value != "" {
 			if _, err := time.Parse("2006-01-02", value); err != nil {
 				return raw, label + " must be a valid date"
@@ -546,25 +553,42 @@ func normalizeSkillAgentViewSubmittedValue(field map[string]interface{}, raw int
 }
 
 func skillAgentViewNumberFromAny(raw interface{}) (float64, bool) {
+	var n float64
 	switch v := raw.(type) {
 	case float64:
-		return v, true
+		n = v
 	case float32:
-		return float64(v), true
+		n = float64(v)
 	case int:
-		return float64(v), true
+		n = float64(v)
 	case int64:
-		return float64(v), true
+		n = float64(v)
 	case json.Number:
-		n, err := v.Float64()
-		return n, err == nil
+		parsed, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
 	case string:
-		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return n, err == nil
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
 	default:
-		n, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(raw)), 64)
-		return n, err == nil
+		if raw == nil {
+			return 0, false
+		}
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(raw)), 64)
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
 	}
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, false
+	}
+	return n, true
 }
 
 func skillAgentViewBoolFromAny(raw interface{}) (bool, bool) {
@@ -596,8 +620,7 @@ func skillAgentViewOptionValues(raw interface{}) map[string]bool {
 	switch options := raw.(type) {
 	case []map[string]interface{}:
 		for _, option := range options {
-			value := strings.TrimSpace(fmt.Sprint(option["value"]))
-			if value != "" {
+			if value := cleanSkillRunOperationValue(option["value"]); value != "" {
 				out[value] = true
 			}
 		}
@@ -605,17 +628,20 @@ func skillAgentViewOptionValues(raw interface{}) map[string]bool {
 		for _, option := range options {
 			switch v := option.(type) {
 			case map[string]interface{}:
-				value := strings.TrimSpace(fmt.Sprint(v["value"]))
-				if value != "" {
+				if value := cleanSkillRunOperationValue(v["value"]); value != "" {
 					out[value] = true
 				}
 			case string:
-				out[strings.TrimSpace(v)] = true
+				if value := strings.TrimSpace(v); value != "" {
+					out[value] = true
+				}
 			}
 		}
 	case []string:
 		for _, option := range options {
-			out[strings.TrimSpace(option)] = true
+			if value := strings.TrimSpace(option); value != "" {
+				out[value] = true
+			}
 		}
 	}
 	return out
@@ -628,7 +654,9 @@ func skillAgentViewStringSliceFromAny(raw interface{}) []string {
 	case []interface{}:
 		out := make([]string, 0, len(v))
 		for _, item := range v {
-			out = append(out, strings.TrimSpace(fmt.Sprint(item)))
+			if value := cleanSkillRunOperationValue(item); value != "" {
+				out = append(out, value)
+			}
 		}
 		return out
 	case string:
@@ -803,7 +831,7 @@ func skillAgentViewFieldLabel(name string) string {
 			continue
 		}
 		runes := []rune(part)
-		runes[0] = []rune(strings.ToUpper(string(runes[0])))[0]
+		runes[0] = unicode.ToUpper(runes[0])
 		parts[i] = string(runes)
 	}
 	return strings.Join(parts, " ")
@@ -836,8 +864,7 @@ func skillAgentViewCoerceFieldValue(fieldType, value string) interface{} {
 		parsed, _ := coerceAgentViewBoolToken(value)
 		return parsed
 	case agentViewFieldTypeNumber:
-		var n float64
-		if _, err := fmt.Sscanf(value, "%f", &n); err == nil {
+		if n, err := strconv.ParseFloat(value, 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
 			return n
 		}
 	}

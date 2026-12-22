@@ -79,20 +79,29 @@ export function useInputHistoryAutocomplete({
     const safeSelectedIndex = rawMatches.length === 0
         ? 0
         : Math.max(0, Math.min(selectedIndex, rawMatches.length - 1));
+    const isOpen = !disabled && open && rawMatches.length > 0;
+
+    const inputValueRef = useRef(inputValue);
+    inputValueRef.current = inputValue;
+    const rawMatchesLenRef = useRef(rawMatches.length);
+    rawMatchesLenRef.current = rawMatches.length;
+    const isOpenRef = useRef(isOpen);
+    isOpenRef.current = isOpen;
 
     const setSelectedIndex = useCallback((index: number) => {
-        if (rawMatches.length === 0) {
+        const len = rawMatchesLenRef.current;
+        if (len === 0) {
             setSelectedIndexState(0);
             return;
         }
-        setSelectedIndexState(Math.max(0, Math.min(index, rawMatches.length - 1)));
-    }, [rawMatches.length]);
+        setSelectedIndexState(Math.max(0, Math.min(index, len - 1)));
+    }, []);
 
     const dismiss = useCallback(() => {
-        dismissedForInputRef.current = inputValue;
+        dismissedForInputRef.current = inputValueRef.current;
         setOpen(false);
         setSelectedIndexState(0);
-    }, [inputValue]);
+    }, []);
 
     const accept = useCallback((index = safeSelectedIndex) => {
         if (disabled || !open || rawMatches.length === 0) return false;
@@ -144,7 +153,7 @@ export function useInputHistoryAutocomplete({
      * (caller should preventDefault / skip send & history recall).
      */
     const handleKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-        if (disabled || !open || rawMatches.length === 0) return false;
+        if (!isOpenRef.current) return false;
 
         if (event.key === "ArrowDown") {
             event.preventDefault();
@@ -180,17 +189,18 @@ export function useInputHistoryAutocomplete({
             return true;
         }
         return false;
-    }, [disabled, open, rawMatches.length]);
+    }, []);
 
-    const isOpen = !disabled && open && rawMatches.length > 0;
-
-    return {
-        open: isOpen,
-        matches,
-        selectedIndex: safeSelectedIndex,
-        setSelectedIndex,
-        accept: acceptStable,
-        dismiss,
-        handleKeyDown,
-    };
+    return useMemo(
+        () => ({
+            open: isOpen,
+            matches,
+            selectedIndex: safeSelectedIndex,
+            setSelectedIndex,
+            accept: acceptStable,
+            dismiss,
+            handleKeyDown,
+        }),
+        [isOpen, matches, safeSelectedIndex, setSelectedIndex, acceptStable, dismiss, handleKeyDown],
+    );
 }

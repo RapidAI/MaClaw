@@ -305,6 +305,9 @@ func semanticExplicitSkillPlanningRewrite(current *intent.ClassificationResult, 
 }
 
 func semanticExplicitSkillPlanningNote(out *intent.ClassificationResult) *intent.ClassificationResult {
+	if out == nil {
+		return nil
+	}
 	const note = "explicit skill invocation planning"
 	if out.Reason == "" {
 		out.Reason = note
@@ -323,7 +326,8 @@ func admitExplicitNamedSkill(exec *SkillExecutor, userText, domain string) (NLSk
 	msg := strings.ToLower(strings.TrimSpace(userText))
 	agentDomain := corelib.NormalizeSkillExperienceDomain(domain)
 	var best NLSkillDefinition
-	bestScore := 0
+	bestIdentityScore := 0
+	bestTotalScore := 0
 	found := false
 	for _, entry := range exec.loadSkillsReadOnly() {
 		if strings.TrimSpace(entry.Name) == "" {
@@ -337,13 +341,17 @@ func admitExplicitNamedSkill(exec *SkillExecutor, userText, domain string) (NLSk
 		if !guided && !runnable {
 			continue
 		}
-		_, identity, identityScore := preferredLocalSkillScore(view, msg)
+		totalScore, identity, identityScore := preferredLocalSkillScore(view, msg)
 		if !identity || identityScore <= 0 {
 			continue
 		}
-		if !found || identityScore > bestScore {
+		if !found ||
+			identityScore > bestIdentityScore ||
+			(identityScore == bestIdentityScore && totalScore > bestTotalScore) ||
+			(identityScore == bestIdentityScore && totalScore == bestTotalScore && strings.ToLower(view.Name) < strings.ToLower(best.Name)) {
 			best = view
-			bestScore = identityScore
+			bestIdentityScore = identityScore
+			bestTotalScore = totalScore
 			found = true
 		}
 	}
@@ -422,7 +430,9 @@ func admitLocalSkills(exec *SkillExecutor, userText, domain string) ([]admittedS
 	}
 	best := matches[0]
 	for _, item := range matches[1:] {
-		if skillMatchOutranks(item.identityScore, item.score, item.guided, best.identityScore, best.score, best.guided) {
+		if skillMatchOutranks(item.identityScore, item.score, item.guided, best.identityScore, best.score, best.guided) ||
+			(item.identityScore == best.identityScore && item.guided == best.guided && item.score == best.score &&
+				strings.ToLower(item.def.Name) < strings.ToLower(best.def.Name)) {
 			best = item
 		}
 	}
@@ -441,17 +451,19 @@ func admitLocalSkills(exec *SkillExecutor, userText, domain string) ([]admittedS
 		var pick *scored
 		for i := range matches {
 			item := &matches[i]
-			if item.guided || item.identityScore != floor || used[item.def.Name] {
+			nameKey := strings.ToLower(item.def.Name)
+			if item.guided || item.identityScore != floor || used[nameKey] {
 				continue
 			}
-			if pick == nil || item.score > pick.score {
+			if pick == nil || item.score > pick.score ||
+				(item.score == pick.score && nameKey < strings.ToLower(pick.def.Name)) {
 				pick = item
 			}
 		}
 		if pick == nil {
 			break
 		}
-		used[pick.def.Name] = true
+		used[strings.ToLower(pick.def.Name)] = true
 		binding := admittedBindingForEntry(pick.entry)
 		binding.Alias = skillAdmissionAlias(pick.entry, usedAliases(bound))
 		bound = append(bound, binding)
@@ -599,14 +611,14 @@ var (
 )
 
 func storeSkillMarkdownProcedureCacheLocked(key string, ent skillMarkdownProcedureCacheEntry) {
-	if len(skillMarkdownProcedureCache) >= skillMarkdownProcedureCacheMaxEntries {
+	if _, exists := skillMarkdownProcedureCache[key]; !exists && len(skillMarkdownProcedureCache) >= skillMarkdownProcedureCacheMaxEntries {
 		oldestKey := ""
 		var oldest time.Time
 		for k, cached := range skillMarkdownProcedureCache {
 			if k == key {
 				continue
 			}
-			if oldestKey == "" || cached.cachedAt.Before(oldest) {
+			if oldestKey == "" || cached.cachedAt.Before(oldest) || (cached.cachedAt.Equal(oldest) && k < oldestKey) {
 				oldestKey, oldest = k, cached.cachedAt
 			}
 		}
@@ -615,6 +627,12 @@ func storeSkillMarkdownProcedureCacheLocked(key string, ent skillMarkdownProcedu
 		}
 	}
 	skillMarkdownProcedureCache[key] = ent
+}
+
+func deleteSkillMarkdownProcedureCache(key string) {
+	skillMarkdownProcedureCacheMu.Lock()
+	delete(skillMarkdownProcedureCache, key)
+	skillMarkdownProcedureCacheMu.Unlock()
 }
 
 func cachedSkillMarkdownHostProcedure(skillDir string) (guided bool, ok bool) {
@@ -634,18 +652,38 @@ func cachedSkillMarkdownHostProcedure(skillDir string) (guided bool, ok bool) {
 	}
 	path := findSkillMarkdownDocPath(skillDir)
 	if path == "" {
+		if hit {
+			deleteSkillMarkdownProcedureCache(key)
+		}
 		return false, false
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
+		if hit {
+			deleteSkillMarkdownProcedureCache(key)
+		}
 		return false, false
 	}
-	info, err := os.Stat(path)
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil || info.IsDir() {
+		if hit {
+			deleteSkillMarkdownProcedureCache(key)
+		}
+		return false, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, adoptedProcedureDocBytes))
+	if err != nil {
+		if hit {
+			deleteSkillMarkdownProcedureCache(key)
+		}
 		return false, false
 	}
 	content := strings.TrimSpace(string(data))
 	if content == "" {
+		if hit {
+			deleteSkillMarkdownProcedureCache(key)
+		}
 		return false, false
 	}
 	guided = skillMarkdownHostProcedure(content)
@@ -767,7 +805,10 @@ func skillRemoteSearchToolDefinition() map[string]interface{} {
 }
 
 func (h *IMMessageHandler) appendAdmittedAgentGuidedSkillDocs(b *strings.Builder, userMessage string, loopCtx *LoopContext) {
-	if h != nil && loopCtx != nil && loopCtx.Runtime.SemanticIntent != nil && intent.ClassificationIsModelDiscovery(*loopCtx.Runtime.SemanticIntent) {
+	if h == nil || b == nil {
+		return
+	}
+	if loopCtx != nil && loopCtx.Runtime.SemanticIntent != nil && intent.ClassificationIsModelDiscovery(*loopCtx.Runtime.SemanticIntent) {
 		def, ok := admitExplicitNamedSkill(h.getSkillExecutor(), skillAdmissionTaskText(userMessage), h.skillExperienceDomainForOwner(loopCtx.UserID))
 		if !ok && loopCtx.discoveryNamedSkillDoc != nil {
 			def = *loopCtx.discoveryNamedSkillDoc
@@ -874,8 +915,14 @@ func (c *sharedAgentLoopCallbacks) republishDiscoveryPetitionedSkills() {
 	if c == nil || len(c.admittedSkillBindings) == 0 {
 		return
 	}
-	defs := make([]map[string]interface{}, 0, len(c.admittedSkillBindings))
-	for _, binding := range c.admittedSkillBindings {
+	aliases := make([]string, 0, len(c.admittedSkillBindings))
+	for alias := range c.admittedSkillBindings {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	defs := make([]map[string]interface{}, 0, len(aliases))
+	for _, alias := range aliases {
+		binding := c.admittedSkillBindings[alias]
 		if strings.TrimSpace(binding.Alias) == "" {
 			continue
 		}
@@ -906,15 +953,14 @@ func (c *sharedAgentLoopCallbacks) publishHostProcedureTools(userText string) {
 	if !executionSurfaceIsFull(profile) || operationalExecutionProfile(profile) {
 		return
 	}
-	if len(c.handler.admitGuidedProcedureIdentity(c.loopCtx, userText)) == 0 && c.phase.SkillMode != skillPreferenceAgentGuided {
+	guided := c.handler.admitGuidedProcedureIdentity(c.loopCtx, userText)
+	if len(guided) == 0 && c.phase.SkillMode != skillPreferenceAgentGuided {
 		return
 	}
 	c.agentGuidedHostTools = true
 	c.hostProcedureDir = c.handler.hostProcedureDirectory(c.phase.PreferredSkillName)
-	if c.hostProcedureDir == "" {
-		if guided := c.handler.admitGuidedProcedureIdentity(c.loopCtx, userText); len(guided) > 0 {
-			c.hostProcedureDir = c.handler.hostProcedureDirectory(guided[0].Name)
-		}
+	if c.hostProcedureDir == "" && len(guided) > 0 {
+		c.hostProcedureDir = c.handler.hostProcedureDirectory(guided[0].Name)
 	}
 	c.appendDiscoveredMCPDefs(c.handler.agentGuidedHostToolDefinitions())
 }
@@ -990,7 +1036,10 @@ func (c *sharedAgentLoopCallbacks) adoptInstalledProcedure(dir, name string) {
 }
 
 func (c *sharedAgentLoopCallbacks) adoptedProcedureReason() string {
-	name := strings.TrimSpace(c.adoptedProcedureName)
+	name := ""
+	if c != nil {
+		name = strings.TrimSpace(c.adoptedProcedureName)
+	}
 	if name == "" {
 		name = "已安装的 Skill"
 	}
@@ -1037,12 +1086,22 @@ func readAdoptedProcedureDoc(path string) string {
 		return ""
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return ""
+	}
 	data, err := io.ReadAll(io.LimitReader(f, adoptedProcedureDocBytes))
 	if err != nil || len(data) == 0 {
 		return ""
 	}
-	for len(data) > 0 && !utf8.Valid(data) {
-		data = data[:len(data)-1]
+	if len(data) == adoptedProcedureDocBytes {
+		for trimmed := 0; trimmed < utf8.UTFMax-1 && len(data) > 0; trimmed++ {
+			r, size := utf8.DecodeLastRune(data)
+			if r != utf8.RuneError || size != 1 {
+				break
+			}
+			data = data[:len(data)-1]
+		}
 	}
 	return strings.TrimSpace(string(data))
 }
@@ -1166,12 +1225,13 @@ func (c *sharedAgentLoopCallbacks) executeAdmittedSkillHostCall(name, argsJSON s
 			args["query"] = task
 		}
 		result := c.handler.executeSkillSearchInstallAdmitted(args, nil, true)
-		c.admittedSkillSettled = true
 		if result.Success && !c.adoptInstalledProcedureForRequest(result.ProcedureDir, result.ProcedureName) {
 			identity := c.requestedSkillInstallIdentity()
 			result.Success = false
 			result.Text = fmt.Sprintf("Installed Skill %q does not match requested skill %q; it was not adopted for this turn. Retry the exact package name.", result.ProcedureName, identity)
+			return result.Text, true, false
 		}
+		c.admittedSkillSettled = true
 		return result.Text, true, result.Success
 	}
 	text := c.executeToolWithoutSemanticSurface(name, argsJSON)
@@ -1191,6 +1251,9 @@ func skillHostResultRejected(text string) bool {
 }
 
 func (c *sharedAgentLoopCallbacks) executeAdmittedSkillBinding(binding admittedSkillBinding, argsJSON string) (string, bool, bool) {
+	if c == nil || c.handler == nil {
+		return "[system rejected] skill runner is unavailable", false, false
+	}
 	exec := c.handler.getSkillExecutor()
 	if exec == nil {
 		return "[system rejected] skill runner is unavailable", false, false
@@ -1386,6 +1449,9 @@ func skillAdmissionLookupSubstitute(name string) bool {
 }
 
 func (c *sharedAgentLoopCallbacks) skillObligationReason() string {
+	if c == nil {
+		return ""
+	}
 	if c.skillAdmissionIsGuided() {
 		return "这个 Skill 要按使用文档用 bash、read_file、write_file、edit_file、list_directory 完成，不要改用 generate_pdf、office、craft_tool 或 web_search。"
 	}

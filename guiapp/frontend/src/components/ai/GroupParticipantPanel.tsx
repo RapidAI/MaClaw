@@ -259,9 +259,11 @@ export function GroupParticipantPanel({
 
     useEffect(() => {
         setStatusOverlay(prev => {
+            const entries = Object.entries(prev);
+            if (entries.length === 0) return prev;
             let changed = false;
             const next: Record<string, boolean> = {};
-            for (const [id, online] of Object.entries(prev)) {
+            for (const [id, online] of entries) {
                 if (participantAliasMap.has(id)) next[participantAliasMap.get(id) || id] = online;
                 else changed = true;
             }
@@ -271,9 +273,11 @@ export function GroupParticipantPanel({
 
     useEffect(() => {
         setParticipantAvatars(prev => {
+            const entries = Object.entries(prev);
+            if (entries.length === 0) return prev;
             let changed = false;
             const next: Record<string, string> = {};
-            for (const [id, avatar] of Object.entries(prev)) {
+            for (const [id, avatar] of entries) {
                 if (participantAliasMap.has(id)) next[id] = avatar;
                 else changed = true;
             }
@@ -285,19 +289,19 @@ export function GroupParticipantPanel({
         let cancelled = false;
         if (!active) return () => { cancelled = true; };
         setParticipantAvatars(prev => {
-            let changed = false;
-            const next = { ...prev };
+            let next: Record<string, string> | null = null;
             for (const participant of participants) {
                 if (participant.isLocal) continue;
                 const avatar = safeAvatarDataURL(participant.avatarDataURL);
                 if (!avatar) continue;
                 for (const id of participantIdentityKeys(participant.id)) {
-                    if (next[id] === avatar) continue;
+                    const current = next ? next[id] : prev[id];
+                    if (current === avatar) continue;
+                    if (!next) next = { ...prev };
                     next[id] = avatar;
-                    changed = true;
                 }
             }
-            return changed ? next : prev;
+            return next ?? prev;
         });
         if (!missingAvatarParticipantKey) {
             return () => { cancelled = true; };

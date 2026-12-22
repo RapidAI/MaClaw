@@ -21,7 +21,10 @@ type ToolCallMeta struct {
 }
 
 // entrySeparator is the delimiter between transcript entries.
-const entrySeparator = "---"
+const (
+	entrySeparator        = "---"
+	escapedEntrySeparator = entrySeparator + "\x00"
+)
 
 // Serialize converts a conversation history into a searchable plain-text format.
 // The format preserves role markers, content, and tool call metadata in a
@@ -31,8 +34,29 @@ func Serialize(entries []TranscriptEntry) string {
 		return ""
 	}
 
+	total := len(entrySeparator) + 1
+	for i := range entries {
+		e := &entries[i]
+		total += len(entrySeparator) + 1
+		if len(e.ToolCalls) > 0 {
+			for j := range e.ToolCalls {
+				tc := &e.ToolCalls[j]
+				total += len("[tool_call: name:]\n") + len(tc.ID) + len(tc.Name) + len(tc.Args) + len(entrySeparator) + 2
+			}
+			if e.Content != "" {
+				total += len(entrySeparator) + 5 + len(e.Role) + len(e.Content)
+			}
+		} else if e.ToolCallID != "" {
+			total += len("[tool_result:]\n") + len(e.ToolCallID) + len(e.Content) + 1
+		} else {
+			total += len(e.Role) + len(e.Content) + 4
+		}
+	}
+
 	var sb strings.Builder
-	for i, entry := range entries {
+	sb.Grow(total)
+	for i := range entries {
+		entry := &entries[i]
 		if i > 0 {
 			sb.WriteString(entrySeparator)
 			sb.WriteByte('\n')
@@ -41,13 +65,18 @@ func Serialize(entries []TranscriptEntry) string {
 		switch {
 		case len(entry.ToolCalls) > 0:
 			// Tool call entries: one block per tool call
-			for j, tc := range entry.ToolCalls {
+			for j := range entry.ToolCalls {
+				tc := &entry.ToolCalls[j]
 				if j > 0 {
 					sb.WriteString(entrySeparator)
 					sb.WriteByte('\n')
 				}
-				sb.WriteString(fmt.Sprintf("[tool_call:%s name:%s]\n", tc.ID, tc.Name))
-				sb.WriteString(escapeContent(tc.Args))
+				sb.WriteString("[tool_call:")
+				sb.WriteString(tc.ID)
+				sb.WriteString(" name:")
+				sb.WriteString(tc.Name)
+				sb.WriteString("]\n")
+				writeEscapedContent(&sb, tc.Args)
 				sb.WriteByte('\n')
 			}
 			// If there's also content on the entry (e.g., assistant text + tool calls),
@@ -55,21 +84,27 @@ func Serialize(entries []TranscriptEntry) string {
 			if entry.Content != "" {
 				sb.WriteString(entrySeparator)
 				sb.WriteByte('\n')
-				sb.WriteString(fmt.Sprintf("[%s]\n", entry.Role))
-				sb.WriteString(escapeContent(entry.Content))
+				sb.WriteByte('[')
+				sb.WriteString(entry.Role)
+				sb.WriteString("]\n")
+				writeEscapedContent(&sb, entry.Content)
 				sb.WriteByte('\n')
 			}
 
 		case entry.ToolCallID != "":
 			// Tool result entry
-			sb.WriteString(fmt.Sprintf("[tool_result:%s]\n", entry.ToolCallID))
-			sb.WriteString(escapeContent(entry.Content))
+			sb.WriteString("[tool_result:")
+			sb.WriteString(entry.ToolCallID)
+			sb.WriteString("]\n")
+			writeEscapedContent(&sb, entry.Content)
 			sb.WriteByte('\n')
 
 		default:
 			// Regular message (user, assistant, system)
-			sb.WriteString(fmt.Sprintf("[%s]\n", entry.Role))
-			sb.WriteString(escapeContent(entry.Content))
+			sb.WriteByte('[')
+			sb.WriteString(entry.Role)
+			sb.WriteString("]\n")
+			writeEscapedContent(&sb, entry.Content)
 			sb.WriteByte('\n')
 		}
 	}
@@ -85,74 +120,93 @@ func Deserialize(text string) ([]TranscriptEntry, error) {
 		return nil, nil
 	}
 
-	// Split by separator lines. Each block is between two "---" lines.
-	blocks := splitBlocks(text)
-
 	var entries []TranscriptEntry
-	for _, block := range blocks {
-		block = strings.TrimSpace(block)
-		if block == "" {
-			continue
-		}
-
-		entry, err := parseBlock(block)
-		if err != nil {
-			return nil, fmt.Errorf("deserialize block: %w", err)
-		}
-		entries = mergeEntry(entries, entry)
-	}
-
-	return entries, nil
-}
-
-// splitBlocks splits the serialized text into blocks separated by "---" lines.
-// Only bare "---" lines (no leading/trailing whitespace) are treated as separators.
-// Content lines that happen to equal "---" inside a block are escaped during
-// serialization as "---\x00" and unescaped here.
-func splitBlocks(text string) []string {
-	var blocks []string
 	var current strings.Builder
 
-	lines := strings.Split(text, "\n")
-	for _, line := range lines {
+	flushBlock := func() error {
+		block := strings.TrimSpace(current.String())
+		current.Reset()
+		if block == "" {
+			return nil
+		}
+		entry, err := parseBlock(block)
+		if err != nil {
+			return fmt.Errorf("deserialize block: %w", err)
+		}
+		entries = mergeEntry(entries, entry)
+		return nil
+	}
+
+	// Stream line-by-line without allocating a full []string via strings.Split.
+	// Only bare "---" lines (no leading/trailing whitespace) are treated as separators.
+	// Content lines that happen to equal "---" inside a block are escaped during
+	// serialization as "---\x00" and unescaped here.
+	rem := text
+	for {
+		nl := strings.IndexByte(rem, '\n')
+		var line string
+		if nl == -1 {
+			line = rem
+		} else {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		}
 		if line == entrySeparator {
 			if current.Len() > 0 {
-				blocks = append(blocks, current.String())
-				current.Reset()
+				if err := flushBlock(); err != nil {
+					return nil, err
+				}
 			}
 		} else {
 			if current.Len() > 0 {
 				current.WriteByte('\n')
 			}
-			// Unescape content lines that were escaped during serialization.
-			if line == entrySeparator+"\x00" {
+			if line == escapedEntrySeparator {
 				current.WriteString(entrySeparator)
 			} else {
 				current.WriteString(line)
 			}
 		}
-	}
-	// Handle trailing content without a final separator
-	if current.Len() > 0 {
-		blocks = append(blocks, current.String())
-	}
-
-	return blocks
-}
-
-// escapeContent escapes any bare "---" lines in content so they don't
-// collide with the entry separator during deserialization.
-func escapeContent(s string) string {
-	if !strings.Contains(s, entrySeparator) {
-		return s
-	}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if line == entrySeparator {
-			lines[i] = entrySeparator + "\x00"
+		if nl == -1 {
+			break
 		}
 	}
-	return strings.Join(lines, "\n")
+	if current.Len() > 0 {
+		if err := flushBlock(); err != nil {
+			return nil, err
+		}
+	}
+
+	return entries, nil
+}
+
+// writeEscapedContent writes s to sb while escaping any bare "---" lines as
+// "---\x00" without allocating intermediate line slices or joined strings.
+func writeEscapedContent(sb *strings.Builder, s string) {
+	if !strings.Contains(s, entrySeparator) {
+		sb.WriteString(s)
+		return
+	}
+	rem := s
+	for {
+		nl := strings.IndexByte(rem, '\n')
+		var line string
+		if nl == -1 {
+			line = rem
+		} else {
+			line = rem[:nl]
+		}
+		if line == entrySeparator {
+			sb.WriteString(escapedEntrySeparator)
+		} else {
+			sb.WriteString(line)
+		}
+		if nl == -1 {
+			return
+		}
+		sb.WriteByte('\n')
+		rem = rem[nl+1:]
+	}
 }
 
 // parseBlock parses a single block into a TranscriptEntry.

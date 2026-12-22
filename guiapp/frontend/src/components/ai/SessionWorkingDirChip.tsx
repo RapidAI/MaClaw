@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Z } from "../ui/zIndex";
 import { createPortal } from "react-dom";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -236,7 +236,7 @@ function composerExpertBadge(
     );
 }
 
-export function SessionWorkingDirChip({ tabId, sessionReadyRevision = 0, theme: t, lang, onWorkingDirChange, onWorkingDirResolved, onSwitchError, onOpenCloudFiles, remoteHost, remoteWorkDir, remotePort, expert }: SessionWorkingDirChipProps) {
+export const SessionWorkingDirChip = memo(function SessionWorkingDirChip({ tabId, sessionReadyRevision = 0, theme: t, lang, onWorkingDirChange, onWorkingDirResolved, onSwitchError, onOpenCloudFiles, remoteHost, remoteWorkDir, remotePort, expert }: SessionWorkingDirChipProps) {
     const [dirState, setDirState] = useState<DirState | null>(null);
     const cloudWorkspaceId = isCloudWorkspacePath(dirState?.path) ? cloudWorkspaceIdFromPath(dirState?.path) : "";
     const cloudName = useCloudWorkspaceDisplayName(cloudWorkspaceId);
@@ -551,4 +551,4 @@ export function SessionWorkingDirChip({ tabId, sessionReadyRevision = 0, theme: 
             {expertBadge}
         </div>
     );
-}
+});

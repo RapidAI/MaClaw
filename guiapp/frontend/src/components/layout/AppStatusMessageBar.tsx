@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import { memo, useCallback, type CSSProperties } from 'react';
 import { tailText } from '../../i18n/mnTail'
 
 type AppStatusMessageBarProps = {
@@ -59,7 +59,127 @@ export const llmLimitReasonCodeOf = (panel: any): string => {
     return '';
 };
 
-export const AppStatusMessageBar = ({
+const ROOT_STYLE_INLINE: CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+    minWidth: 0,
+    maxWidth: 'min(52%, 28rem)',
+    flex: '0 1 auto',
+    marginLeft: 'auto',
+    overflow: 'hidden',
+    fontSize: '0.72rem',
+    lineHeight: 1.2,
+};
+
+const ROOT_STYLE_ROW: CSSProperties = {
+    padding: '2px 20px 4px 20px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexShrink: 0,
+};
+
+const TEXT_STYLE_INLINE_DANGER: CSSProperties = {
+    color: 'var(--theme-danger, #dc1f25)',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    flex: '0 1 auto',
+};
+
+const TEXT_STYLE_INLINE_SUCCESS: CSSProperties = {
+    color: 'var(--theme-success, #11813a)',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    flex: '0 1 auto',
+};
+
+const TEXT_STYLE_ROW_DANGER: CSSProperties = { color: 'var(--theme-danger, #dc1f25)' };
+const TEXT_STYLE_ROW_SUCCESS: CSSProperties = { color: 'var(--theme-success, #11813a)' };
+
+const SIDE_STYLE_INLINE: CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+    flexShrink: 1,
+    overflow: 'hidden',
+};
+
+const SIDE_STYLE_ROW: CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 10,
+    minWidth: 0,
+};
+
+const WARN_STYLE_INLINE: CSSProperties = {
+    fontSize: '0.72rem',
+    color: 'var(--theme-text-muted, #5b6b80)',
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '3px',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    flexShrink: 1,
+};
+
+// Row variant: an informational state, not an error —
+// read as a quiet status chip instead of a bare red
+// line floating at the window's bottom edge.
+const WARN_STYLE_ROW: CSSProperties = {
+    fontSize: '0.72rem',
+    color: 'var(--theme-text-secondary, #46586f)',
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    minWidth: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
+    whiteSpace: 'nowrap',
+    flexShrink: 1,
+    padding: '2px 10px',
+    borderRadius: 'var(--radius-pill, 999px)',
+    border: '1px solid var(--theme-border-subtle, #e2e9f3)',
+    background: 'var(--theme-surface-muted, #f1f6fc)',
+};
+
+const INSTALL_STYLE_SUCCESS: CSSProperties = {
+    fontSize: '0.75rem',
+    color: 'var(--theme-success, #11813a)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    flexShrink: 1,
+};
+
+const INSTALL_STYLE_MUTED: CSSProperties = {
+    fontSize: '0.75rem',
+    color: 'var(--theme-text-muted, #5b6b80)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    flexShrink: 1,
+};
+
+export const AppStatusMessageBar = memo(({
     status,
     lang,
     config,
@@ -94,6 +214,13 @@ export const AppStatusMessageBar = ({
         : '';
     const showWarning = (!maclawLLMOnline || !remoteActivated || showImWarning || !!limitRowText) && !(navTab === 'settings' && settingsTab === 'llm');
     const isImIssue = maclawLLMOnline && remoteActivated && showImWarning;
+    const handleWarningClick = useCallback(() => {
+        if (isImIssue) {
+            onOpenIMSettings();
+        } else {
+            onOpenLLMSettings();
+        }
+    }, [isImIssue, onOpenIMSettings, onOpenLLMSettings]);
     const statusText = String(status || '').trim();
     const installStatus = String(backgroundInstallStatus || '').trim();
     // Collapse entirely when idle so neither the tool-page strip nor the AI
@@ -102,56 +229,16 @@ export const AppStatusMessageBar = ({
         return null;
     }
     const successMarker = installStatus.startsWith('?') || installStatus.startsWith('??');
-    const statusTone = (statusText.includes("Error") || statusText.includes("!"))
-        ? 'var(--theme-danger, #dc1f25)'
-        : 'var(--theme-success, #11813a)';
-    const noticeTone = 'var(--theme-text-muted, #5b6b80)';
-    const progressTone = successMarker ? 'var(--theme-success, #11813a)' : 'var(--theme-text-muted, #5b6b80)';
+    const isErrorStatus = statusText.includes("Error") || statusText.includes("!");
     const inline = variant === 'inline';
 
     // Inline sits after chips: take only natural width (can shrink), do not compete
     // with chips for free space (flex-grow would force early chip scrolling).
-    const rootStyle: CSSProperties = inline
-        ? {
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 8,
-            minWidth: 0,
-            maxWidth: 'min(52%, 28rem)',
-            flex: '0 1 auto',
-            marginLeft: 'auto',
-            overflow: 'hidden',
-            fontSize: '0.72rem',
-            lineHeight: 1.2,
-        }
-        : {
-            padding: '2px 20px 4px 20px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexShrink: 0,
-        };
-
-    const textStyle: CSSProperties = inline
-        ? {
-            color: statusTone,
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            flex: '0 1 auto',
-        }
-        : { color: statusTone };
-
-    const sideStyle: CSSProperties = {
-        display: 'flex',
-        alignItems: 'center',
-        gap: inline ? 8 : 10,
-        minWidth: 0,
-        flexShrink: inline ? 1 : undefined,
-        overflow: inline ? 'hidden' : undefined,
-    };
+    const rootStyle = inline ? ROOT_STYLE_INLINE : ROOT_STYLE_ROW;
+    const textStyle = inline
+        ? (isErrorStatus ? TEXT_STYLE_INLINE_DANGER : TEXT_STYLE_INLINE_SUCCESS)
+        : (isErrorStatus ? TEXT_STYLE_ROW_DANGER : TEXT_STYLE_ROW_SUCCESS);
+    const sideStyle = inline ? SIDE_STYLE_INLINE : SIDE_STYLE_ROW;
     const hasSide = !!(showWarning || installStatus);
 
     return (
@@ -169,39 +256,8 @@ export const AppStatusMessageBar = ({
             {hasSide ? <div style={sideStyle}>
                 {showWarning && (
                     <span
-                        style={inline ? {
-                            fontSize: '0.72rem',
-                            color: noticeTone,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '3px',
-                            minWidth: 0,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            flexShrink: 1,
-                        } : {
-                            // Row variant: an informational state, not an error —
-                            // read as a quiet status chip instead of a bare red
-                            // line floating at the window's bottom edge.
-                            fontSize: '0.72rem',
-                            color: 'var(--theme-text-secondary, #46586f)',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            minWidth: 0,
-                            maxWidth: '100%',
-                            overflow: 'hidden',
-                            whiteSpace: 'nowrap',
-                            flexShrink: 1,
-                            padding: '2px 10px',
-                            borderRadius: 'var(--radius-pill, 999px)',
-                            border: '1px solid var(--theme-border-subtle, #e2e9f3)',
-                            background: 'var(--theme-surface-muted, #f1f6fc)',
-                        }}
-                        onClick={() => { if (isImIssue) { onOpenIMSettings(); } else { onOpenLLMSettings(); } }}
+                        style={inline ? WARN_STYLE_INLINE : WARN_STYLE_ROW}
+                        onClick={handleWarningClick}
                         title={tailText(lang ?? "", 'Click to configure', '点击配置')}
                     >
                         <img src={(!maclawLLMOnline && !remoteActivated) ? lobsterOffline : lobsterHalf} alt="" className="asmb-warn-icon" />
@@ -220,18 +276,7 @@ export const AppStatusMessageBar = ({
                 )}
                 {installStatus && (
                     <span
-                        style={{
-                            fontSize: '0.75rem',
-                            color: progressTone,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            minWidth: 0,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            flexShrink: 1,
-                        }}
+                        style={successMarker ? INSTALL_STYLE_SUCCESS : INSTALL_STYLE_MUTED}
                         title={installStatus}
                     >
                         {!successMarker && (
@@ -243,4 +288,4 @@ export const AppStatusMessageBar = ({
             </div> : null}
         </div>
     );
-};
+});

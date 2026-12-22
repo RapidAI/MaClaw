@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { tailText } from "../../i18n/mnTail"
 
@@ -82,7 +82,7 @@ function ensureKeyframes() {
     document.head.appendChild(style);
 }
 
-export function NotificationBell({
+export const NotificationBell = memo(function NotificationBell({
     unreadCount,
     onClick,
     theme,
@@ -136,6 +136,10 @@ export function NotificationBell({
         whiteSpace: "nowrap",
     };
 
+    const label = unreadCount > 0
+        ? tailText(lang ?? "", `${unreadCount} unread notifications`, `${unreadCount} 条未读通知`)
+        : tailText(lang ?? "", "Notifications", "通知");
+
     return (
         <button
             className="ai-titlebar-tool notification-bell-btn"
@@ -155,16 +159,8 @@ export function NotificationBell({
             style={buttonStyle}
             aria-expanded={open}
             aria-haspopup="dialog"
-            aria-label={
-                unreadCount > 0
-                    ? (tailText(lang ?? "", `${unreadCount} unread notifications`, `${unreadCount} 条未读通知`))
-                    : (tailText(lang ?? "", "Notifications", "通知"))
-            }
-            title={
-                unreadCount > 0
-                    ? (tailText(lang ?? "", `${unreadCount} unread notifications`, `${unreadCount} 条未读通知`))
-                    : (tailText(lang ?? "", "Notifications", "通知"))
-            }
+            aria-label={label}
+            title={label}
         >
             <BellIcon animate={shouldAnimate} theme={theme} />
             {unreadCount > 0 && (
@@ -175,4 +171,4 @@ export function NotificationBell({
             )}
         </button>
     );
-}
+});

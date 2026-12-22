@@ -111,27 +111,35 @@ func skillList(args []string) error {
 
 	// Config skills first (highest priority).
 	for _, s := range cfg.NLSkills {
+		key := strings.ToLower(strings.TrimSpace(s.Name))
+		if key != "" && known[key] {
+			continue
+		}
 		skills = append(skills, localSkillInfo{
 			Name:        s.Name,
 			Description: s.Description,
 			Triggers:    s.Triggers,
 			Status:      s.Status,
 		})
-		known[s.Name] = true
+		if key != "" {
+			known[key] = true
+		}
 	}
 
 	// File-based skills from all scan roots.
 	allFileSkills := skill.ScanAllSkillDirs()
 	for _, s := range allFileSkills {
-		if !known[s.Name] {
-			skills = append(skills, localSkillInfo{
-				Name:        s.Name,
-				Description: s.Description,
-				Triggers:    s.Triggers,
-				Status:      s.Status,
-			})
-			known[s.Name] = true
+		key := strings.ToLower(strings.TrimSpace(s.Name))
+		if key == "" || known[key] {
+			continue
 		}
+		skills = append(skills, localSkillInfo{
+			Name:        s.Name,
+			Description: s.Description,
+			Triggers:    s.Triggers,
+			Status:      s.Status,
+		})
+		known[key] = true
 	}
 
 	if *jsonOut {
@@ -158,33 +166,71 @@ func skillList(args []string) error {
 	return nil
 }
 
+func validateLocalSkillDirName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." || trimmed == ".." {
+		return "", fmt.Errorf("invalid skill name %q", name)
+	}
+	if strings.ContainsAny(trimmed, "/\\\x00") || filepath.VolumeName(trimmed) != "" {
+		return "", fmt.Errorf("invalid skill name %q: path separators are not allowed", name)
+	}
+	return trimmed, nil
+}
+
+func isProperSubdir(root, target string) bool {
+	absRoot, err1 := filepath.Abs(root)
+	absTarget, err2 := filepath.Abs(target)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
 func skillAdd(args []string) error {
-	fs := flag.NewFlagSet("skill add", flag.ExitOnError)
+	fs := flag.NewFlagSet("skill add", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	name := fs.String("name", "", "技能名称（必填）")
 	desc := fs.String("desc", "", "技能描述")
 	triggers := fs.String("triggers", "", "触发词（逗号分隔）")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
-	if *name == "" {
+	if strings.TrimSpace(*name) == "" {
 		return NewUsageError("usage: skill add --name <name> [--desc <description>] [--triggers <t1,t2>]")
+	}
+	skillName, err := validateLocalSkillDirName(*name)
+	if err != nil {
+		return err
 	}
 
 	skillsRoot, err := skill.PrimarySkillsDir()
 	if err != nil {
 		return fmt.Errorf("cannot determine skills directory: %w", err)
 	}
-	skillDir := filepath.Join(skillsRoot, *name)
+	skillDir := filepath.Join(skillsRoot, skillName)
+	if !isProperSubdir(skillsRoot, skillDir) {
+		return fmt.Errorf("invalid skill directory for %q", skillName)
+	}
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		return fmt.Errorf("create skill directory: %w", err)
 	}
 
 	info := localSkillInfo{
-		Name:        *name,
-		Description: *desc,
+		Name:        skillName,
+		Description: strings.TrimSpace(*desc),
 		Status:      "active",
 	}
 	if *triggers != "" {
-		info.Triggers = strings.Split(*triggers, ",")
+		for _, raw := range strings.Split(*triggers, ",") {
+			if t := strings.TrimSpace(raw); t != "" {
+				info.Triggers = append(info.Triggers, t)
+			}
+		}
 	}
 
 	data, err := skill.FormatSkillYAMLFile(&skill.SkillYAMLFile{
@@ -200,7 +246,7 @@ func skillAdd(args []string) error {
 	if err := fileutil.AtomicWriteFile(yamlPath, data, 0o644); err != nil {
 		return fmt.Errorf("write skill.yaml: %w", err)
 	}
-	Printf("Skill '%s' created at %s\n", *name, skillDir)
+	Printf("Skill '%s' created at %s\n", skillName, skillDir)
 	return nil
 }
 
@@ -218,29 +264,40 @@ func skillDelete(args []string) error {
 
 	// Scan all roots once, then do two-pass lookup in memory:
 	// pass 1 = exact Name match, pass 2 = flexible MatchesName fallback.
+	roots := skill.SkillScanRoots()
 	var allSkills []corelib.NLSkillEntry
-	for _, root := range skill.SkillScanRoots() {
+	for _, root := range roots {
 		allSkills = append(allSkills, skill.ScanSkillDirAll(root)...)
+	}
+
+	deleteDir := func(dir string) error {
+		withinRoot := false
+		for _, root := range roots {
+			if isProperSubdir(root, dir) {
+				withinRoot = true
+				break
+			}
+		}
+		if !withinRoot {
+			return fmt.Errorf("refusing to delete skill directory outside configured skill roots: %s", dir)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("delete skill: %w", err)
+		}
+		Printf("Skill '%s' deleted from %s.\n", name, dir)
+		return nil
 	}
 
 	// Pass 1: exact Name match.
 	for _, s := range allSkills {
 		if s.Name == name && s.SkillDir != "" {
-			if err := os.RemoveAll(s.SkillDir); err != nil {
-				return fmt.Errorf("delete skill: %w", err)
-			}
-			Printf("Skill '%s' deleted from %s.\n", name, s.SkillDir)
-			return nil
+			return deleteDir(s.SkillDir)
 		}
 	}
 	// Pass 2: flexible MatchesName fallback.
 	for _, s := range allSkills {
 		if s.MatchesName(name) && s.SkillDir != "" {
-			if err := os.RemoveAll(s.SkillDir); err != nil {
-				return fmt.Errorf("delete skill: %w", err)
-			}
-			Printf("Skill '%s' deleted from %s.\n", name, s.SkillDir)
-			return nil
+			return deleteDir(s.SkillDir)
 		}
 	}
 
@@ -252,40 +309,64 @@ func skillsRoot() (string, error) {
 }
 
 func skillBackup(args []string) error {
-	fs := flag.NewFlagSet("skill backup", flag.ExitOnError)
+	fs := flag.NewFlagSet("skill backup", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	outFile := fs.String("o", "", "输出 zip 路径（默认 skills_backup.zip）")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	root, err := skillsRoot()
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(root); os.IsNotExist(err) {
-		return fmt.Errorf("skills directory does not exist: %s", root)
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("skills directory does not exist: %s", root)
+		}
+		return fmt.Errorf("stat skills directory: %w", err)
+	}
+	if !rootInfo.IsDir() {
+		return fmt.Errorf("skills path is not a directory: %s", root)
 	}
 
-	output := *outFile
+	output := strings.TrimSpace(*outFile)
 	if output == "" {
 		output = "skills_backup.zip"
 	}
+	absOutput, _ := filepath.Abs(output)
 
 	f, err := os.Create(output)
 	if err != nil {
 		return fmt.Errorf("create zip: %w", err)
 	}
-	defer f.Close()
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			_ = f.Close()
+			_ = os.Remove(output)
+		}
+	}()
 
 	w := zip.NewWriter(f)
-	defer w.Close()
 
 	count := 0
 	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(root, path)
-		if info.IsDir() {
+		if info.IsDir() || !info.Mode().IsRegular() {
 			return nil
+		}
+		if absOutput != "" {
+			if absPath, absErr := filepath.Abs(path); absErr == nil && absPath == absOutput {
+				return nil
+			}
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
 		}
 		header, err := zip.FileInfoHeader(info)
 		if err != nil {
@@ -301,21 +382,38 @@ func skillBackup(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer file.Close()
-		_, err = io.Copy(writer, file)
+		_, copyErr := io.Copy(writer, file)
+		closeErr := file.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
 		count++
-		return err
+		return nil
 	})
 	if err != nil {
+		_ = w.Close()
 		return fmt.Errorf("zip skills: %w", err)
 	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("finalize zip: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close zip: %w", err)
+	}
+	succeeded = true
 	Printf("Skills backed up: %d files → %s\n", count, output)
 	return nil
 }
 
 func skillRestore(args []string) error {
-	fs := flag.NewFlagSet("skill restore", flag.ExitOnError)
-	fs.Parse(args)
+	fs := flag.NewFlagSet("skill restore", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: skill restore <backup.zip>")
 	}
@@ -368,39 +466,75 @@ func restoreStagedSkillTree(stage, root string) error {
 }
 
 func skillExport(args []string) error {
-	fs := flag.NewFlagSet("skill export", flag.ExitOnError)
+	fs := flag.NewFlagSet("skill export", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	outDir := fs.String("o", ".", "输出目录")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: skill export <name> [-o <output-dir>]")
 	}
-	name := fs.Arg(0)
+	name, err := validateLocalSkillDirName(fs.Arg(0))
+	if err != nil {
+		return err
+	}
 
 	root, err := skillsRoot()
 	if err != nil {
 		return err
 	}
 	srcDir := filepath.Join(root, name)
-	if _, err := os.Stat(srcDir); os.IsNotExist(err) {
-		return fmt.Errorf("skill '%s' not found at %s", name, srcDir)
+	if !isProperSubdir(root, srcDir) {
+		return fmt.Errorf("invalid skill directory for %q", name)
+	}
+	srcInfo, err := os.Stat(srcDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("skill '%s' not found at %s", name, srcDir)
+		}
+		return fmt.Errorf("stat skill '%s': %w", name, err)
+	}
+	if !srcInfo.IsDir() {
+		return fmt.Errorf("skill '%s' is not a directory: %s", name, srcDir)
 	}
 
+	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+		return fmt.Errorf("create output directory: %w", err)
+	}
 	zipPath := filepath.Join(*outDir, name+".zip")
+	absZipPath, _ := filepath.Abs(zipPath)
 	f, err := os.Create(zipPath)
 	if err != nil {
 		return fmt.Errorf("create zip: %w", err)
 	}
-	defer f.Close()
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			_ = f.Close()
+			_ = os.Remove(zipPath)
+		}
+	}()
 
 	w := zip.NewWriter(f)
-	defer w.Close()
 
 	count := 0
 	err = filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(srcDir, path)
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return nil
+		}
+		if absZipPath != "" {
+			if absPath, absErr := filepath.Abs(path); absErr == nil && absPath == absZipPath {
+				return nil
+			}
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil {
+			return err
+		}
 		header, err := zip.FileInfoHeader(info)
 		if err != nil {
 			return err
@@ -415,21 +549,38 @@ func skillExport(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer file.Close()
-		_, err = io.Copy(writer, file)
+		_, copyErr := io.Copy(writer, file)
+		closeErr := file.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
 		count++
-		return err
+		return nil
 	})
 	if err != nil {
+		_ = w.Close()
 		return fmt.Errorf("zip skill: %w", err)
 	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("finalize zip: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close zip: %w", err)
+	}
+	succeeded = true
 	Printf("Skill '%s' exported: %d files → %s\n", name, count, zipPath)
 	return nil
 }
 
 func skillImport(args []string) error {
-	fs := flag.NewFlagSet("skill import", flag.ExitOnError)
-	fs.Parse(args)
+	fs := flag.NewFlagSet("skill import", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: skill import <skill.zip>")
 	}

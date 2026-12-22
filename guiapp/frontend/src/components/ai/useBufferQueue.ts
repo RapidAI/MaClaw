@@ -116,6 +116,7 @@ export function getTextPreview(text: string): string {
 export const BUFFER_QUEUE_STORAGE_KEY = "ai_assistant_buffer_queue";
 const DEFAULT_BUFFER_QUEUE_SESSION_KEY = "desktop-user";
 const FORGET_SESSION_STATE_EVENT = "ai-assistant:forget-session-rounds";
+const EMPTY_BUFFER_QUEUE: BufferEntry[] = [];
 
 function normalizeSessionKey(sessionKey?: string): string {
     const trimmed = typeof sessionKey === "string" ? sessionKey.trim() : "";
@@ -147,31 +148,34 @@ export function useBufferQueue(sessionKey = DEFAULT_BUFFER_QUEUE_SESSION_KEY): U
     const [queue, setQueue] = useState<BufferEntry[]>(() => {
         try {
             const raw = localStorage.getItem(BUFFER_QUEUE_STORAGE_KEY);
-            if (!raw) return [];
+            if (!raw) return EMPTY_BUFFER_QUEUE;
             const parsed = JSON.parse(raw);
-            if (!Array.isArray(parsed)) return [];
-            return parsed.map(normalizePersistedEntry).filter((entry): entry is BufferEntry => !!entry);
+            if (!Array.isArray(parsed)) return EMPTY_BUFFER_QUEUE;
+            const restored = parsed.map(normalizePersistedEntry).filter((entry): entry is BufferEntry => !!entry);
+            return restored.length === 0 ? EMPTY_BUFFER_QUEUE : restored;
         } catch {
-            return [];
+            return EMPTY_BUFFER_QUEUE;
         }
     });
     const queueRef = useRef(queue);
     const activeSessionKeyRef = useRef(activeSessionKey);
     activeSessionKeyRef.current = activeSessionKey;
 
-    const visibleQueue = useMemo(
-        () => queue.filter(entry => normalizeSessionKey(entry.sessionKey) === activeSessionKey),
-        [activeSessionKey, queue],
-    );
+    const visibleQueue = useMemo(() => {
+        if (queue.length === 0) return EMPTY_BUFFER_QUEUE;
+        const filtered = queue.filter(entry => normalizeSessionKey(entry.sessionKey) === activeSessionKey);
+        return filtered.length === 0 ? EMPTY_BUFFER_QUEUE : filtered;
+    }, [activeSessionKey, queue]);
 
     const commitQueue = useCallback((next: BufferEntry[]) => {
         // Persist before publishing the render state. Queue acceptance/removal
         // often follows an awaited backend handoff; deferring this write to an
         // effect leaves a reload window where accepted input can be replayed or
         // newly queued input can disappear.
-        persistQueue(next);
-        queueRef.current = next;
-        setQueue(next);
+        const normalized = next.length === 0 ? EMPTY_BUFFER_QUEUE : next;
+        persistQueue(normalized);
+        queueRef.current = normalized;
+        setQueue(normalized);
     }, []);
 
     const addEntry = useCallback((text: string, attachments: AttachmentInfo[], options?: { autoDrain?: boolean; steerWhenBusy?: boolean }): BufferEntry | null => {
@@ -200,14 +204,17 @@ export function useBufferQueue(sessionKey = DEFAULT_BUFFER_QUEUE_SESSION_KEY): U
 
     const updateEntry = useCallback(
         (id: string, text: string, attachments: AttachmentInfo[], options?: { autoDrain?: boolean; steerWhenBusy?: boolean }) => {
+            const current = queueRef.current;
             // If both empty, remove the entry
             if (!text.trim() && attachments.length === 0) {
-                commitQueue(queueRef.current.filter(e => e.id !== id));
+                const next = current.filter(e => e.id !== id);
+                if (next.length !== current.length) commitQueue(next);
                 return;
             }
+            if (!current.some(e => e.id === id)) return;
             const autoDrain = options?.autoDrain === false ? false : options?.autoDrain || undefined;
             const steerWhenBusy = options?.steerWhenBusy === true || undefined;
-            commitQueue(queueRef.current.map(e => (e.id === id ? { ...e, text, attachments, autoDrain, steerWhenBusy, sessionKey: normalizeSessionKey(e.sessionKey) } : e)));
+            commitQueue(current.map(e => (e.id === id ? { ...e, text, attachments, autoDrain, steerWhenBusy, sessionKey: normalizeSessionKey(e.sessionKey) } : e)));
         },
         [commitQueue],
     );
@@ -235,7 +242,11 @@ export function useBufferQueue(sessionKey = DEFAULT_BUFFER_QUEUE_SESSION_KEY): U
     }, [commitQueue]);
 
     const clearQueue = useCallback(() => {
-        commitQueue(queueRef.current.filter(e => normalizeSessionKey(e.sessionKey) !== activeSessionKeyRef.current));
+        const current = queueRef.current;
+        if (current.length === 0) return;
+        const next = current.filter(e => normalizeSessionKey(e.sessionKey) !== activeSessionKeyRef.current);
+        if (next.length === current.length) return;
+        commitQueue(next);
     }, [commitQueue]);
 
     const extractEntry = useCallback((id: string): BufferEntry | null => {

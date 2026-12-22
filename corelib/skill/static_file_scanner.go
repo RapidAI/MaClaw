@@ -436,20 +436,6 @@ func scanFileContent(path string, file StagedFile) (string, bool, error) {
 	return string(data), true, nil
 }
 
-func trimIncompleteTrailingUTF8(b []byte) []byte {
-	for trim := 1; trim <= 3 && len(b) >= trim; trim++ {
-		idx := len(b) - trim
-		if utf8.RuneStart(b[idx]) {
-			r, size := utf8.DecodeRune(b[idx:])
-			if r == utf8.RuneError && size == 1 {
-				return b[:idx]
-			}
-			return b
-		}
-	}
-	return b
-}
-
 func scanFileType(relPath string, isBinary bool) string {
 	lower := strings.ToLower(relPath)
 	ext := strings.TrimPrefix(filepath.Ext(lower), ".")

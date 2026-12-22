@@ -118,6 +118,9 @@ func NewRegistry() *Registry {
 
 // Register adds a Checker to the registry.
 func (r *Registry) Register(c Checker) {
+	if c == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.checkers[c.Type()] = c
@@ -126,6 +129,9 @@ func (r *Registry) Register(c Checker) {
 // RegisterFixer adds a Fixer to the registry. Fixers are optional —
 // requirement types without a fixer simply can't be auto-repaired.
 func (r *Registry) RegisterFixer(f Fixer) {
+	if f == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fixers[f.Type()] = f
@@ -135,15 +141,21 @@ func (r *Registry) RegisterFixer(f Fixer) {
 // Requirements with Provided=true are skipped — they are satisfied by the
 // execution context, not the system environment.
 func (r *Registry) CheckAll(reqs []Requirement) []Violation {
+	// Snapshot checkers under lock, then release before invoking Check(),
+	// which may spawn slow subprocesses (pip/npm/python).
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	checkerSnapshot := make(map[string]Checker, len(r.checkers))
+	for k, v := range r.checkers {
+		checkerSnapshot[k] = v
+	}
+	r.mu.RUnlock()
 
 	var violations []Violation
 	for _, req := range reqs {
 		if req.Provided {
 			continue
 		}
-		checker, ok := r.checkers[req.Type]
+		checker, ok := checkerSnapshot[req.Type]
 		if !ok {
 			violations = append(violations, Violation{
 				Requirement: req,

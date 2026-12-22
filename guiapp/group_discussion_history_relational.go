@@ -355,24 +355,56 @@ func migrateLegacyGroupDiscussionDetailsTable(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func replaceGroupDiscussionParticipantsTx(ctx context.Context, tx *sql.Tx, discussionID string, participants []string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM group_discussion_participants WHERE discussion_id = ?`, discussionID); err != nil {
+type groupDiscussionParticipantWriter struct {
+	tx      *sql.Tx
+	delStmt *sql.Stmt
+	insStmt *sql.Stmt
+}
+
+func (w *groupDiscussionParticipantWriter) close() {
+	if w.delStmt != nil {
+		_ = w.delStmt.Close()
+		w.delStmt = nil
+	}
+	if w.insStmt != nil {
+		_ = w.insStmt.Close()
+		w.insStmt = nil
+	}
+}
+
+func (w *groupDiscussionParticipantWriter) replace(ctx context.Context, discussionID string, participants []string) error {
+	if w.delStmt == nil {
+		stmt, err := w.tx.PrepareContext(ctx, `DELETE FROM group_discussion_participants WHERE discussion_id = ?`)
+		if err != nil {
+			return err
+		}
+		w.delStmt = stmt
+	}
+	if _, err := w.delStmt.ExecContext(ctx, discussionID); err != nil {
 		return err
 	}
 	if len(participants) == 0 {
 		return nil
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO group_discussion_participants (discussion_id, position, participant_id) VALUES (?, ?, ?)`) 
-	if err != nil {
-		return err
+	if w.insStmt == nil {
+		stmt, err := w.tx.PrepareContext(ctx, `INSERT INTO group_discussion_participants (discussion_id, position, participant_id) VALUES (?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		w.insStmt = stmt
 	}
-	defer stmt.Close()
 	for pos, pid := range participants {
-		if _, err := stmt.ExecContext(ctx, discussionID, pos, pid); err != nil {
+		if _, err := w.insStmt.ExecContext(ctx, discussionID, pos, pid); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func replaceGroupDiscussionParticipantsTx(ctx context.Context, tx *sql.Tx, discussionID string, participants []string) error {
+	w := groupDiscussionParticipantWriter{tx: tx}
+	defer w.close()
+	return w.replace(ctx, discussionID, participants)
 }
 
 func loadGroupDiscussionParticipantsMap(ctx context.Context, db *sql.DB, ids []string) (map[string][]string, error) {
@@ -465,7 +497,29 @@ func queryGroupDiscussionSummariesRelational(ctx context.Context, db *sql.DB, wh
 	return out, nil
 }
 
-func insertSQLiteFieldsForDetailSectionTx(ctx context.Context, tx *sql.Tx, discussionID, section string, value interface{}) error {
+type groupDiscussionDetailWriter struct {
+	tx              *sql.Tx
+	msgStmt         *sql.Stmt
+	msgFieldStmt    *sql.Stmt
+	detailFieldStmt *sql.Stmt
+}
+
+func (w *groupDiscussionDetailWriter) close() {
+	if w.msgStmt != nil {
+		_ = w.msgStmt.Close()
+		w.msgStmt = nil
+	}
+	if w.msgFieldStmt != nil {
+		_ = w.msgFieldStmt.Close()
+		w.msgFieldStmt = nil
+	}
+	if w.detailFieldStmt != nil {
+		_ = w.detailFieldStmt.Close()
+		w.detailFieldStmt = nil
+	}
+}
+
+func (w *groupDiscussionDetailWriter) insertSectionFields(ctx context.Context, discussionID, section string, value interface{}) error {
 	if value == nil {
 		return nil
 	}
@@ -484,12 +538,14 @@ func insertSQLiteFieldsForDetailSectionTx(ctx context.Context, tx *sql.Tx, discu
 	if len(fields) == 0 {
 		return nil
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO group_discussion_detail_fields (discussion_id, section, field_path, value_type, value_text, value_number, value_bool)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`) 
-	if err != nil {
-		return err
+	if w.detailFieldStmt == nil {
+		stmt, err := w.tx.PrepareContext(ctx, `INSERT INTO group_discussion_detail_fields (discussion_id, section, field_path, value_type, value_text, value_number, value_bool)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		w.detailFieldStmt = stmt
 	}
-	defer stmt.Close()
 	for _, f := range fields {
 		if f.Path == "" {
 			continue
@@ -507,31 +563,35 @@ func insertSQLiteFieldsForDetailSectionTx(ctx context.Context, tx *sql.Tx, discu
 				boolArg = 0
 			}
 		}
-		if _, err := stmt.ExecContext(ctx, discussionID, section, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
+		if _, err := w.detailFieldStmt.ExecContext(ctx, discussionID, section, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func insertGroupDiscussionMessagesTx(ctx context.Context, tx *sql.Tx, discussionID, scope string, messages []a2a.Message) error {
+func (w *groupDiscussionDetailWriter) insertMessages(ctx context.Context, discussionID, scope string, messages []a2a.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
-	msgStmt, err := tx.PrepareContext(ctx, `INSERT INTO group_discussion_messages (discussion_id, scope, position, message_id, sender_id, kind, content, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`) 
-	if err != nil {
-		return err
+	if w.msgStmt == nil {
+		stmt, err := w.tx.PrepareContext(ctx, `INSERT INTO group_discussion_messages (discussion_id, scope, position, message_id, sender_id, kind, content, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		w.msgStmt = stmt
 	}
-	defer msgStmt.Close()
-	fieldStmt, err := tx.PrepareContext(ctx, `INSERT INTO group_discussion_message_fields (discussion_id, scope, message_position, field_path, value_type, value_text, value_number, value_bool)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`) 
-	if err != nil {
-		return err
+	if w.msgFieldStmt == nil {
+		stmt, err := w.tx.PrepareContext(ctx, `INSERT INTO group_discussion_message_fields (discussion_id, scope, message_position, field_path, value_type, value_text, value_number, value_bool)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		w.msgFieldStmt = stmt
 	}
-	defer fieldStmt.Close()
 	for pos, msg := range messages {
-		if _, err := msgStmt.ExecContext(ctx, discussionID, scope, pos, msg.ID, msg.FromID, string(msg.Kind), msg.Content, formatOptionalTime(msg.CreatedAt)); err != nil {
+		if _, err := w.msgStmt.ExecContext(ctx, discussionID, scope, pos, msg.ID, msg.FromID, string(msg.Kind), msg.Content, formatOptionalTime(msg.CreatedAt)); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(msg)
@@ -563,7 +623,7 @@ func insertGroupDiscussionMessagesTx(ctx context.Context, tx *sql.Tx, discussion
 					boolArg = 0
 				}
 			}
-			if _, err := fieldStmt.ExecContext(ctx, discussionID, scope, pos, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
+			if _, err := w.msgFieldStmt.ExecContext(ctx, discussionID, scope, pos, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
 				return err
 			}
 		}
@@ -585,40 +645,43 @@ func writeGroupDiscussionDetailTx(ctx context.Context, tx *sql.Tx, discussionID 
 		return err
 	}
 
-	if err := insertGroupDiscussionMessagesTx(ctx, tx, discussionID, "detail", detail.Messages); err != nil {
+	w := groupDiscussionDetailWriter{tx: tx}
+	defer w.close()
+
+	if err := w.insertMessages(ctx, discussionID, "detail", detail.Messages); err != nil {
 		return err
 	}
 	hasSession := 0
 	if detail.Session != nil {
 		hasSession = 1
-		if err := insertGroupDiscussionMessagesTx(ctx, tx, discussionID, "session", detail.Session.Messages); err != nil {
+		if err := w.insertMessages(ctx, discussionID, "session", detail.Session.Messages); err != nil {
 			return err
 		}
 		sessionCopy := *detail.Session
 		sessionCopy.Messages = nil
-		if err := insertSQLiteFieldsForDetailSectionTx(ctx, tx, discussionID, "session", sessionCopy); err != nil {
+		if err := w.insertSectionFields(ctx, discussionID, "session", sessionCopy); err != nil {
 			return err
 		}
 	}
 	if len(detail.Proposals) > 0 {
-		if err := insertSQLiteFieldsForDetailSectionTx(ctx, tx, discussionID, "proposals", detail.Proposals); err != nil {
+		if err := w.insertSectionFields(ctx, discussionID, "proposals", detail.Proposals); err != nil {
 			return err
 		}
 	}
 	if len(detail.Reviews) > 0 {
-		if err := insertSQLiteFieldsForDetailSectionTx(ctx, tx, discussionID, "reviews", detail.Reviews); err != nil {
+		if err := w.insertSectionFields(ctx, discussionID, "reviews", detail.Reviews); err != nil {
 			return err
 		}
 	}
 	if len(detail.ReviewSummaries) > 0 {
-		if err := insertSQLiteFieldsForDetailSectionTx(ctx, tx, discussionID, "review_summaries", detail.ReviewSummaries); err != nil {
+		if err := w.insertSectionFields(ctx, discussionID, "review_summaries", detail.ReviewSummaries); err != nil {
 			return err
 		}
 	}
 	hasDecision := 0
 	if detail.Decision != nil {
 		hasDecision = 1
-		if err := insertSQLiteFieldsForDetailSectionTx(ctx, tx, discussionID, "decision", detail.Decision); err != nil {
+		if err := w.insertSectionFields(ctx, discussionID, "decision", detail.Decision); err != nil {
 			return err
 		}
 	}
@@ -742,39 +805,7 @@ func loadGroupDiscussionMessagesRelational(ctx context.Context, db *sql.DB, disc
 	return out, nil
 }
 
-func loadGroupDiscussionDetailSection(ctx context.Context, db *sql.DB, discussionID, section string, dst interface{}) (bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT field_path, value_type, value_text, value_number, value_bool
-		FROM group_discussion_detail_fields
-		WHERE discussion_id = ? AND section = ?
-		ORDER BY field_path ASC`, discussionID, section)
-	if err != nil {
-		return false, err
-	}
-	fields := make([]sqliteValueField, 0)
-	for rows.Next() {
-		var f sqliteValueField
-		var textVal sql.NullString
-		var numVal sql.NullFloat64
-		var boolVal sql.NullInt64
-		if err := rows.Scan(&f.Path, &f.Kind, &textVal, &numVal, &boolVal); err != nil {
-			_ = rows.Close()
-			return false, err
-		}
-		if textVal.Valid {
-			f.Text = textVal.String
-		}
-		if numVal.Valid {
-			f.Number = numVal.Float64
-		}
-		if boolVal.Valid {
-			f.Bool = boolVal.Int64 != 0
-		}
-		fields = append(fields, f)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
+func decodeGroupDiscussionDetailSection(fields []sqliteValueField, dst interface{}) (bool, error) {
 	if len(fields) == 0 {
 		return false, nil
 	}
@@ -794,6 +825,42 @@ func loadGroupDiscussionDetailSection(ctx context.Context, db *sql.DB, discussio
 		return false, err
 	}
 	return true, nil
+}
+
+func loadGroupDiscussionDetailSections(ctx context.Context, db *sql.DB, discussionID string) (map[string][]sqliteValueField, error) {
+	rows, err := db.QueryContext(ctx, `SELECT section, field_path, value_type, value_text, value_number, value_bool
+		FROM group_discussion_detail_fields
+		WHERE discussion_id = ?
+		ORDER BY section ASC, field_path ASC`, discussionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sections := make(map[string][]sqliteValueField)
+	for rows.Next() {
+		var section string
+		var f sqliteValueField
+		var textVal sql.NullString
+		var numVal sql.NullFloat64
+		var boolVal sql.NullInt64
+		if err := rows.Scan(&section, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); err != nil {
+			return nil, err
+		}
+		if textVal.Valid {
+			f.Text = textVal.String
+		}
+		if numVal.Valid {
+			f.Number = numVal.Float64
+		}
+		if boolVal.Valid {
+			f.Bool = boolVal.Int64 != 0
+		}
+		sections[section] = append(sections[section], f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sections, nil
 }
 
 // CachedDetailMessagesPage loads a paginated slice of messages for one

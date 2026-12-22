@@ -45,18 +45,24 @@ func (a *App) DownloadSkillRunArtifactForOwner(ownerID, runID, artifactRef strin
 	if err != nil {
 		return nil, err
 	}
-	cacheDir := filepath.Join(a.GetDataDir(), "skill_artifacts", "cache", safeSkillArtifactDownloadName(entry.RunID), safeSkillArtifactDownloadName(entry.ArtifactID))
+	runDirName := safeSkillArtifactDownloadName(entry.RunID)
+	if runDirName == "" {
+		runDirName = "unknown-run"
+	}
+	artifactDirName := safeSkillArtifactDownloadName(entry.ArtifactID)
+	if artifactDirName == "" {
+		artifactDirName = "unknown-artifact"
+	}
+	cacheDir := filepath.Join(a.GetDataDir(), "skill_artifacts", "cache", runDirName, artifactDirName)
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("artifact cache mkdir: %w", err)
 	}
 	fileName := safeSkillArtifactDownloadFileName(entry, parsed)
 	destPath := filepath.Join(cacheDir, fileName)
-	tmpPath := destPath + ".tmp"
-	_ = os.Remove(tmpPath)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("artifact download request: %w", err)
 	}
@@ -88,41 +94,48 @@ func (a *App) DownloadSkillRunArtifactForOwner(ownerID, runID, artifactRef strin
 		return nil, fmt.Errorf("artifact download too large")
 	}
 
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.CreateTemp(cacheDir, "."+fileName+"-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("artifact cache create: %w", err)
 	}
+	tmpPath := out.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	hasher := sha256.New()
 	limited := io.LimitReader(resp.Body, skillArtifactDownloadMaxBytes+1)
 	written, copyErr := io.Copy(io.MultiWriter(out, hasher), limited)
 	closeErr := out.Close()
 	if copyErr != nil {
-		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("artifact download copy: %w", copyErr)
 	}
 	if closeErr != nil {
-		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("artifact cache close: %w", closeErr)
 	}
 	if written > skillArtifactDownloadMaxBytes {
-		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("artifact download too large")
 	}
 	actualChecksum := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
 	if err := verifySkillArtifactChecksum(entry.Checksum, actualChecksum); err != nil {
-		_ = os.Remove(tmpPath)
 		return nil, err
 	}
-	_ = os.Remove(destPath)
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := replaceFileWithTemp(tmpPath, destPath); err != nil {
 		return nil, fmt.Errorf("artifact cache rename: %w", err)
 	}
+	committed = true
 	return a.UpdateSkillRunArtifactCacheForOwner(ownerID, entry.RunID, entry.URI, destPath, actualChecksum)
 }
 
 func skillArtifactDownloadTransport(allowPrivateHosts bool) *http.Transport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
+	var base *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		base = dt.Clone()
+	} else {
+		base = &http.Transport{}
+	}
 	base.Proxy = nil
 	if allowPrivateHosts {
 		return base
@@ -137,13 +150,23 @@ func skillArtifactDownloadTransport(allowPrivateHosts bool) *http.Transport {
 		if err != nil {
 			return nil, err
 		}
+		var lastErr error
+		allowed := 0
 		for _, ip := range ips {
 			if isBlockedSkillArtifactRemoteIP(ip.IP) {
 				continue
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			allowed++
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
 		}
-		return nil, fmt.Errorf("artifact remote host resolves to private address")
+		if allowed == 0 {
+			return nil, fmt.Errorf("artifact remote host resolves to private address")
+		}
+		return nil, lastErr
 	}
 	return base
 }
@@ -179,7 +202,19 @@ func isBlockedSkillArtifactRemoteIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// Block CGNAT (100.64.0.0/10) and benchmark/test/reserved ranges.
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+		if v4[0] == 0 || v4[0] >= 240 {
+			return true
+		}
+	}
+	return false
 }
 
 func safeSkillArtifactDownloadFileName(entry *SkillArtifactRegistryEntry, parsed *url.URL) string {
@@ -201,7 +236,10 @@ func safeSkillArtifactDownloadFileName(entry *SkillArtifactRegistryEntry, parsed
 	}
 	ext = skillArtifactDownloadSafeNameRe.ReplaceAllString(ext, "")
 	if ext == "" && strings.TrimSpace(entry.ArtifactID) != "" {
-		ext = filepath.Ext(entry.ArtifactID)
+		ext = skillArtifactDownloadSafeNameRe.ReplaceAllString(filepath.Ext(entry.ArtifactID), "")
+	}
+	if ext == "." || strings.Contains(ext, "..") {
+		ext = ""
 	}
 	return base + ext
 }
@@ -229,6 +267,9 @@ func verifySkillArtifactChecksum(expected, actual string) error {
 		actual = strings.TrimPrefix(actual, "sha256:")
 	}
 	if len(expected) != 64 {
+		return fmt.Errorf("artifact checksum format is unsupported")
+	}
+	if _, err := hex.DecodeString(expected); err != nil {
 		return fmt.Errorf("artifact checksum format is unsupported")
 	}
 	if expected != actual {

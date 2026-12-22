@@ -22,7 +22,8 @@ func TestCodingWorkbenchStepOutcome(t *testing.T) {
 		{name: "transient header timeout", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `LLM call failed: Post "https://api.example.test/v1/chat/completions": timeout awaiting response headers`}, wantStatus: v2.TaskSkipped, wantStep: codingStepSkipped},
 		{name: "transient 503", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `LLM call failed: HTTP 503: service unavailable`}, wantStatus: v2.TaskSkipped, wantStep: codingStepSkipped},
 		{name: "real step failure", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `go test failed: expected 200 got 500`}, wantStatus: v2.TaskFailed, wantStep: codingStepFailed},
-		{name: "iteration budget", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `max iterations reached (156)`}, wantStatus: v2.TaskFailed, wantStep: codingStepRunning},
+		{name: "iteration budget", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `max iterations reached (156)`}, wantStatus: v2.TaskFailed, wantStep: codingStepPaused},
+		{name: "mutation stalled", res: &CodingSubAgentResult{Status: TaskExecFailed, Error: `mutation stalled: no workspace mutation in 88 iterations`}, wantStatus: v2.TaskFailed, wantStep: codingStepPaused},
 		{name: "scope approval", res: &CodingSubAgentResult{Status: TaskExecWaitingApproval, Error: "scope_approval_required: external path"}, wantStatus: v2.TaskSkipped, wantStep: mcpStatusNeedsConfirmation},
 	}
 	for _, tc := range cases {

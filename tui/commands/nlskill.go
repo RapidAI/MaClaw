@@ -5,10 +5,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"os/exec"
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/clientsecurity"
@@ -110,9 +112,12 @@ func nlskillEvolution(args []string) error {
 }
 
 func nlskillList(args []string) error {
-	fs := flag.NewFlagSet("nlskill list", flag.ExitOnError)
+	fs := flag.NewFlagSet("nlskill list", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
@@ -145,13 +150,17 @@ func nlskillList(args []string) error {
 }
 
 func nlskillAdd(args []string) error {
-	fs := flag.NewFlagSet("nlskill add", flag.ExitOnError)
+	fs := flag.NewFlagSet("nlskill add", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	name := fs.String("name", "", "技能名称（必填）")
 	desc := fs.String("desc", "", "技能描述")
 	triggers := fs.String("triggers", "", "触发词（逗号分隔）")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
-	if *name == "" {
+	skillName := strings.TrimSpace(*name)
+	if skillName == "" {
 		return NewUsageError("usage: nlskill add --name <name> [--desc <desc>] [--triggers <t1,t2>]")
 	}
 
@@ -163,38 +172,45 @@ func nlskillAdd(args []string) error {
 
 	// 检查重名
 	for _, s := range cfg.NLSkills {
-		if s.Name == *name {
-			return fmt.Errorf("NL 技能 '%s' 已存在", *name)
+		if s.MatchesName(skillName) {
+			return fmt.Errorf("NL 技能 '%s' 已存在", skillName)
 		}
 	}
 
 	entry := corelib.NLSkillEntry{
-		Name:        *name,
-		Description: *desc,
+		Name:        skillName,
+		Description: strings.TrimSpace(*desc),
 		Status:      "active",
 		CreatedAt:   time.Now().Format(time.RFC3339),
 		Source:      "manual",
 	}
 	if *triggers != "" {
-		entry.Triggers = strings.Split(*triggers, ",")
+		for _, raw := range strings.Split(*triggers, ",") {
+			if t := strings.TrimSpace(raw); t != "" {
+				entry.Triggers = append(entry.Triggers, t)
+			}
+		}
 	}
 
 	cfg.NLSkills = append(cfg.NLSkills, entry)
 	if err := store.SaveConfig(cfg); err != nil {
 		return err
 	}
-	Printf("NL 技能 '%s' 已添加\n", *name)
+	Printf("NL 技能 '%s' 已添加\n", skillName)
 	return nil
 }
 
 func nlskillRemove(args []string) error {
-	fs := flag.NewFlagSet("nlskill remove", flag.ExitOnError)
-	fs.Parse(args)
+	fs := flag.NewFlagSet("nlskill remove", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: nlskill remove <name>")
 	}
-	name := fs.Arg(0)
+	name := strings.TrimSpace(fs.Arg(0))
 
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
@@ -222,13 +238,16 @@ func nlskillRemove(args []string) error {
 }
 
 func nlskillToggle(args []string, status string) error {
-	fs := flag.NewFlagSet("nlskill toggle", flag.ExitOnError)
-	fs.Parse(args)
+	fs := flag.NewFlagSet("nlskill toggle", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: nlskill enable|disable <name>")
 	}
-	name := fs.Arg(0)
+	name := strings.TrimSpace(fs.Arg(0))
 
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
@@ -256,15 +275,18 @@ func nlskillToggle(args []string, status string) error {
 }
 
 func nlskillExecute(args []string) error {
-	fs := flag.NewFlagSet("nlskill execute", flag.ExitOnError)
+	fs := flag.NewFlagSet("nlskill execute", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
 	noEvolution := fs.Bool("no-evolution", false, "skip background self-repair/optimize after this run")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: nlskill execute [--json] [--no-evolution] <skill-name>")
 	}
-	name := fs.Arg(0)
+	name := strings.TrimSpace(fs.Arg(0))
 
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
@@ -272,17 +294,26 @@ func nlskillExecute(args []string) error {
 		return fmt.Errorf("加载配置失败: %w", err)
 	}
 
-	// Find the skill
-	var skill *corelib.NLSkillEntry
+	// Find the skill (exact match first, then flexible MatchesName fallback).
+	skillIdx := -1
 	for i := range cfg.NLSkills {
 		if cfg.NLSkills[i].Name == name {
-			skill = &cfg.NLSkills[i]
+			skillIdx = i
 			break
 		}
 	}
-	if skill == nil {
+	if skillIdx < 0 {
+		for i := range cfg.NLSkills {
+			if cfg.NLSkills[i].MatchesName(name) {
+				skillIdx = i
+				break
+			}
+		}
+	}
+	if skillIdx < 0 {
 		return fmt.Errorf("NL 技能 '%s' 不存在", name)
 	}
+	skill := &cfg.NLSkills[skillIdx]
 	if skill.Status == "disabled" {
 		return fmt.Errorf("NL 技能 '%s' 已禁用", name)
 	}
@@ -314,7 +345,9 @@ func nlskillExecute(args []string) error {
 	hasFailure := false
 
 	for i, step := range skill.Steps {
-		Printf("[Step %d] %s ...\n", i+1, step.Action)
+		if !*jsonOut {
+			Printf("[Step %d] %s ...\n", i+1, step.Action)
+		}
 
 		output, execErr := tui_executeStep(step, skill.SkillDir)
 		r := stepResult{Step: i + 1, Action: step.Action}
@@ -325,7 +358,9 @@ func nlskillExecute(args []string) error {
 			r.Output = output
 			results = append(results, r)
 			hasFailure = true
-			Printf("  ERR %s\n", execErr.Error())
+			if !*jsonOut {
+				Printf("  ERR %s\n", execErr.Error())
+			}
 			if step.OnError != "continue" {
 				success = false
 				break
@@ -334,15 +369,17 @@ func nlskillExecute(args []string) error {
 			r.Status = "success"
 			r.Output = output
 			results = append(results, r)
-			if output != "" {
-				// 只显示前 200 字符
-				display := output
-				if len(display) > 200 {
-					display = display[:200] + "..."
+			if !*jsonOut {
+				if output != "" {
+					// 只显示前 200 个字符（按 rune 截断，避免破坏 UTF-8）
+					display := output
+					if runes := []rune(display); len(runes) > 200 {
+						display = string(runes[:200]) + "..."
+					}
+					Printf("  OK %s\n", display)
+				} else {
+					Printf("  OK done\n")
 				}
-				Printf("  OK %s\n", display)
-			} else {
-				Printf("  OK done\n")
 			}
 		}
 	}
@@ -360,19 +397,14 @@ func nlskillExecute(args []string) error {
 		for _, r := range results {
 			if r.Error != "" {
 				// Classify for self-repair eligibility ([class: ...] tags).
-				ce := cskill.ClassifyStepError(0, "", r.Error, "")
+				ce := cskill.ClassifyStepError(r.Step, r.Action, r.Error, r.Output)
 				skill.LastError = cskill.TruncateFormattedErrorForStorage(cskill.FormatErrorForLLM(ce), 500)
 				break
 			}
 		}
 	}
-	// Write stats back into cfg slice.
-	for i := range cfg.NLSkills {
-		if cfg.NLSkills[i].MatchesName(skill.Name) {
-			cfg.NLSkills[i] = *skill
-			break
-		}
-	}
+	// Write stats back into the exact matched cfg slice entry.
+	cfg.NLSkills[skillIdx] = *skill
 	_ = store.SaveConfig(cfg)
 
 	// Shared EvolutionPipeline: self-repair + optimize (throttled/coalesced).
@@ -427,8 +459,19 @@ func tui_executeBashStep(command string, params map[string]interface{}, skillDir
 		}
 	}
 	timeout := corelib.DefaultAgentTimeoutSec
-	if t, ok := params["timeout"].(float64); ok && t > 0 {
-		timeout = corelib.NormalizeAgentTimeoutSec(int(t))
+	switch t := params["timeout"].(type) {
+	case float64:
+		if !math.IsNaN(t) && !math.IsInf(t, 0) && t > 0 {
+			timeout = corelib.NormalizeAgentTimeoutSec(int(t))
+		}
+	case int:
+		if t > 0 {
+			timeout = corelib.NormalizeAgentTimeoutSec(t)
+		}
+	case int64:
+		if t > 0 {
+			timeout = corelib.NormalizeAgentTimeoutSec(int(t))
+		}
 	}
 
 	workDir, _ := params["working_dir"].(string)
@@ -458,30 +501,29 @@ func tui_executeBashStep(command string, params map[string]interface{}, skillDir
 		cmd.Dir = workDir
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := newLimitedBytesBuffer(8192)
+	stderr := newLimitedBytesBuffer(4096)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	runErr := cmd.Run()
 
 	var b strings.Builder
-	if stdout.Len() > 0 {
-		out := stdout.String()
-		if len(out) > 8192 {
-			out = out[:8192] + "\n... (truncated)"
-		}
+	if out := stdout.String(); out != "" {
 		b.WriteString(out)
+		if stdout.truncated {
+			b.WriteString("\n... (truncated)")
+		}
 	}
-	if stderr.Len() > 0 {
+	if errOut := stderr.String(); errOut != "" {
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
-		errOut := stderr.String()
-		if len(errOut) > 4096 {
-			errOut = errOut[:4096] + "\n... (truncated)"
-		}
 		b.WriteString("[stderr] ")
 		b.WriteString(errOut)
+		if stderr.truncated {
+			b.WriteString("\n... (truncated)")
+		}
 	}
 	if runErr != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -495,4 +537,52 @@ func tui_executeBashStep(command string, params map[string]interface{}, skillDir
 		return "(completed, no output)", nil
 	}
 	return b.String(), nil
+}
+
+type limitedBytesBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBytesBuffer(limit int) *limitedBytesBuffer {
+	return &limitedBytesBuffer{limit: limit}
+}
+
+func (l *limitedBytesBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if l.limit <= 0 {
+		if origLen > 0 {
+			l.truncated = true
+		}
+		return origLen, nil
+	}
+	rem := l.limit - l.buf.Len()
+	if rem <= 0 {
+		if origLen > 0 {
+			l.truncated = true
+		}
+		return origLen, nil
+	}
+	if len(p) > rem {
+		l.buf.Write(p[:rem])
+		l.truncated = true
+		return origLen, nil
+	}
+	l.buf.Write(p)
+	return origLen, nil
+}
+
+func (l *limitedBytesBuffer) String() string {
+	data := l.buf.Bytes()
+	if l.truncated {
+		for trimmed := 0; trimmed < utf8.UTFMax-1 && len(data) > 0; trimmed++ {
+			r, size := utf8.DecodeLastRune(data)
+			if r != utf8.RuneError || size != 1 {
+				break
+			}
+			data = data[:len(data)-1]
+		}
+	}
+	return string(data)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -78,17 +79,24 @@ func appendSkillRunSummary(b *strings.Builder, status *SkillRunStatus, runID str
 	if status.IsRunning() && status.StartedAt != "" {
 		if startT, err := time.Parse(time.RFC3339, status.StartedAt); err == nil {
 			elapsed := time.Since(startT).Truncate(time.Second)
+			if elapsed < 0 {
+				elapsed = 0
+			}
 			b.WriteString(fmt.Sprintf("- elapsed: %s\n", elapsed))
 		}
 	}
 	if len(status.Warnings) > 0 {
-		b.WriteString("## Warnings\n")
+		var nonEmptyWarnings []string
 		for _, warning := range status.Warnings {
-			warning = strings.TrimSpace(warning)
-			if warning == "" {
-				continue
+			if warning = strings.TrimSpace(warning); warning != "" {
+				nonEmptyWarnings = append(nonEmptyWarnings, warning)
 			}
-			b.WriteString(fmt.Sprintf("- %s\n", warning))
+		}
+		if len(nonEmptyWarnings) > 0 {
+			b.WriteString("## Warnings\n")
+			for _, warning := range nonEmptyWarnings {
+				b.WriteString(fmt.Sprintf("- %s\n", warning))
+			}
 		}
 	}
 	// session_ready: explicit signal for callers to know if session_id is available.
@@ -158,8 +166,8 @@ func appendSkillRunSummary(b *strings.Builder, status *SkillRunStatus, runID str
 			}
 			if step.Error != "" {
 				errSnippet := step.Error
-				if len(errSnippet) > 200 {
-					errSnippet = errSnippet[:200] + "..."
+				if runes := []rune(errSnippet); len(runes) > 200 {
+					errSnippet = string(runes[:200]) + "..."
 				}
 				line += fmt.Sprintf(" [error: %s]", errSnippet)
 			}
@@ -324,10 +332,23 @@ func normalizeSkillRunWaitSeconds(raw interface{}) time.Duration {
 	seconds := 15.0
 	switch v := raw.(type) {
 	case float64:
-		if v >= 0 {
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
 			seconds = v
+		} else if math.IsInf(v, 1) {
+			seconds = 120
+		}
+	case float32:
+		f := float64(v)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
+			seconds = f
+		} else if math.IsInf(f, 1) {
+			seconds = 120
 		}
 	case int:
+		if v >= 0 {
+			seconds = float64(v)
+		}
+	case int64:
 		if v >= 0 {
 			seconds = float64(v)
 		}
@@ -352,6 +373,9 @@ func waitForSkillRunnerSnapshot(ctx context.Context, runner *SkillRunner, runID 
 	if runner == nil {
 		return nil, fmt.Errorf("skill runner not initialized")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	startedAt := time.Now()
 	polls := 0
 	extendedForTerminalStep := false
@@ -373,6 +397,8 @@ func waitForSkillRunnerSnapshot(ctx context.Context, runner *SkillRunner, runID 
 	// Track whether we've seen any step progress to decide if we should
 	// extend the wait for session_id binding.
 	sawStepProgress := false
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		polls++
 		status, err := runner.GetRunStatus(runID)
@@ -426,7 +452,7 @@ func waitForSkillRunnerSnapshot(ctx context.Context, runner *SkillRunner, runID 
 		select {
 		case <-ctx.Done():
 			return finish("cancelled", status)
-		case <-time.After(100 * time.Millisecond):
+		case <-ticker.C:
 		}
 	}
 }
@@ -448,17 +474,23 @@ func skillRunStatusExpectsSession(status *SkillRunStatus) bool {
 }
 
 func (h *IMMessageHandler) toolRunSkill(ctx context.Context, args map[string]interface{}, onProgress tool.ProgressCallback) string {
+	if h == nil {
+		return "Skill Runner 未初始化"
+	}
 	h.ensureSkillRunner()
 	runner := h.getSkillRunner()
 	if runner == nil {
 		return "Skill Runner 未初始化"
 	}
 	name, _ := args["name"].(string)
+	name = strings.TrimSpace(name)
 	if name == "" {
 		return "缺少 name 参数"
 	}
-	if target := h.app.findSkillForAgentView(name); target != nil && cskill.IsAgentGuidedWorkflowSkill(target) {
-		return fmt.Sprintf("Skill 启动失败: skill %q is an agent-guided workflow; use Start with AI Agent instead of the GUI Skill Runner", target.Name)
+	if h.app != nil {
+		if target := h.app.findSkillForAgentView(name); target != nil && cskill.IsAgentGuidedWorkflowSkill(target) {
+			return fmt.Sprintf("Skill 启动失败: skill %q is an agent-guided workflow; use Start with AI Agent instead of the GUI Skill Runner", target.Name)
+		}
 	}
 	// When the agent (LLM) calls run_skill with missing parameters, return a
 	// structured error so the LLM can extract the required info from user
@@ -481,11 +513,15 @@ func (h *IMMessageHandler) toolRunSkill(ctx context.Context, args map[string]int
 	// Wire up dependency installation progress reporting: when PipFixer/NpmFixer
 	// installs packages during PrepareRunnerExecution, the progress callback
 	// surfaces real-time status to the user (e.g. "正在安装 Python 包 pymupdf...").
-	if onProgress != nil {
-		runner.prepProgressByOwner.Store(ownerID, cskill.FixProgressCallback(func(msg string) { onProgress(msg) }))
-	}
-	runID, err := runner.StartRunForOwner(ownerID, name, runArgs)
-	runner.prepProgressByOwner.Delete(ownerID) // clear after call returns
+	var runID string
+	var err error
+	func() {
+		if onProgress != nil {
+			runner.prepProgressByOwner.Store(ownerID, cskill.FixProgressCallback(func(msg string) { onProgress(msg) }))
+			defer runner.prepProgressByOwner.Delete(ownerID)
+		}
+		runID, err = runner.StartRunForOwner(ownerID, name, runArgs)
+	}()
 	if err != nil {
 		log.Printf("[run_skill] start failed owner=%q skill=%q elapsed=%s err=%v", ownerID, name, time.Since(toolStartedAt).Round(time.Millisecond), err)
 	} else {
@@ -519,13 +555,17 @@ func (h *IMMessageHandler) toolRunSkill(ctx context.Context, args map[string]int
 }
 
 func (h *IMMessageHandler) toolGetSkillRun(args map[string]interface{}) string {
+	if h == nil {
+		return "Skill Runner 未初始化"
+	}
 	h.ensureSkillRunner()
 	runner := h.getSkillRunner()
 	if runner == nil {
 		return "Skill Runner 未初始化"
 	}
 	runID, _ := args["run_id"].(string)
-	if strings.TrimSpace(runID) == "" {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
 		return "缺少 run_id 参数"
 	}
 	waitDuration := normalizeSkillRunWaitSeconds(args["wait_seconds"])

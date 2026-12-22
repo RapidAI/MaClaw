@@ -351,28 +351,41 @@ func (a *App) confirmManualSkillInstall(ctx context.Context, skillName, source s
 		ctx = context.Background()
 	}
 
+	if ctx.Err() != nil {
+		log.Printf("[skill-install-confirm] context cancelled before emit skill=%q", skillName)
+		return false
+	}
+
 	confirmID := nextSkillConfirmID("skill_install")
 	entry := &pendingCriticalConfirmEntry{
 		Ch: make(chan criticalRiskConfirmResponse, 1),
 	}
-	a.skillInstallConfirm.Store(confirmID, entry)
-
-	go func() {
-		time.Sleep(confirmTimeout)
+	entry.setTimer(time.AfterFunc(confirmTimeout, func() {
 		if entry.tryResolve() {
 			a.skillInstallConfirm.Delete(confirmID)
 			close(entry.Ch)
 			a.emitCriticalConfirmResolved(confirmID)
 			log.Printf("[skill-install-confirm] cleanup: confirmID=%s expired after %v", confirmID, confirmTimeout)
 		}
-	}()
+	}))
+	a.skillInstallConfirm.Store(confirmID, entry)
 
 	emitFactors := factors
 	if emitFactors == nil {
 		emitFactors = []string{}
 	}
 	lang := a.skillConfirmLang()
-	entry.Prompt = buildSkillRiskPromptForLang(lang, skillName, source, level, factors)
+	entry.setPrompt(buildSkillRiskPromptForLang(lang, skillName, source, level, factors))
+	if ctx.Err() != nil {
+		if entry.tryResolve() {
+			a.skillInstallConfirm.Delete(confirmID)
+			a.emitCriticalConfirmResolved(confirmID)
+			log.Printf("[skill-install-confirm] context cancelled before emit confirm_id=%s skill=%q", confirmID, skillName)
+			return false
+		}
+		resp, ok := <-entry.Ch
+		return ok && resp.Confirmed
+	}
 	confirmLabel, rejectLabel := localizedSkillInstallActionLabels(lang)
 	payload := map[string]interface{}{
 		"confirm_id": confirmID,
@@ -505,7 +518,7 @@ func (a *App) admitManualSkillInstall(ctx context.Context, entry *corelib.NLSkil
 		)
 		return fmt.Errorf("skill security scan rejected installation: scan report is missing")
 	}
-	action, recordedWithoutChannel := a.skillInstallActionWithChannel(report, source, a.ctx != nil)
+	action, recordedWithoutChannel := a.skillInstallActionWithChannel(report, source, a != nil && a.ctx != nil)
 	if report.IsSafe() && action != security.PolicyAsk && action != security.PolicyDeny {
 		status := "Security scan passed."
 		if action == security.PolicyAudit {
@@ -717,7 +730,7 @@ func (a *App) skillNameAlreadyRegistered(name string) bool {
 		return false
 	}
 	for _, existing := range a.skillExecutor.loadSkills() {
-		if existing.Name == name {
+		if strings.EqualFold(strings.TrimSpace(existing.Name), name) {
 			return true
 		}
 	}
@@ -733,13 +746,14 @@ func (a *App) installedMixedSkillForUpdate(hubSkillID, name string) *corelib.NLS
 	}
 	hubSkillID = strings.TrimSpace(hubSkillID)
 	name = strings.TrimSpace(name)
-	for _, existing := range a.skillExecutor.loadSkills() {
+	skills := a.skillExecutor.loadSkills()
+	for _, existing := range skills {
 		if hubSkillID != "" && strings.EqualFold(strings.TrimSpace(existing.HubSkillID), hubSkillID) {
 			copy := existing
 			return &copy
 		}
 	}
-	for _, existing := range a.skillExecutor.loadSkills() {
+	for _, existing := range skills {
 		// Name fallback is only safe for a legacy local entry that has no
 		// stable Hub identity. Never replace a different Hub package just
 		// because its display name happens to collide.
@@ -782,7 +796,7 @@ func directoryHasSkillDoc(dir string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			continue
 		}
 		if isSkillMarkdownDocFileName(entry.Name()) {

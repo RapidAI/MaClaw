@@ -179,6 +179,8 @@ const historyTargetParticipantIds = (content: string, participants: MentionParti
     return [];
 };
 
+const EMPTY_OPTIMISTIC_MESSAGES: NonNullable<HistoryDiscussionDetail["messages"]> = [];
+
 const participantFallbackName = (id: string, index: number, lang: string | undefined): string => {
     const normalized = normalizeHistoryParticipantId(id);
     if (normalized === "me" || normalized === "user") return textForLang(lang, "Me", "\u6211", "\u6211");
@@ -199,7 +201,7 @@ export function HistoryGroupDiscussionTab({ discussionId, title, readOnly, theme
     const [sending, setSending] = useState(false);
     const [downloadingKey, setDownloadingKey] = useState("");
     const [downloadedPaths, setDownloadedPaths] = useState<Record<string, string>>({});
-    const [optimisticMessages, setOptimisticMessages] = useState<NonNullable<HistoryDiscussionDetail["messages"]>>([]);
+    const [optimisticMessages, setOptimisticMessages] = useState<NonNullable<HistoryDiscussionDetail["messages"]>>(EMPTY_OPTIMISTIC_MESSAGES);
     const [mentionOpen, setMentionOpen] = useState(false);
     const [mentionQuery, setMentionQuery] = useState("");
     const [mentionStart, setMentionStart] = useState(-1);
@@ -224,9 +226,23 @@ export function HistoryGroupDiscussionTab({ discussionId, title, readOnly, theme
                 // differ between client and Hub, so we cannot rely on it).
                 const detailMsgs = nextDetail?.messages || [];
                 if (detailMsgs.length > 0) {
-                    setOptimisticMessages((prev) => prev.filter((pending) =>
-                        !detailMsgs.some((m: any) => String(m.content || m.Content || "") === String(pending.content || ""))
-                    ));
+                    setOptimisticMessages((prev) => {
+                        if (prev.length === 0) return prev;
+                        let next: NonNullable<HistoryDiscussionDetail["messages"]>;
+                        if (prev.length === 1) {
+                            const target = String(prev[0].content || "");
+                            const matched = detailMsgs.some((m: any) => String(m.content || m.Content || "") === target);
+                            return matched ? EMPTY_OPTIMISTIC_MESSAGES : prev;
+                        } else {
+                            const confirmed = new Set<string>();
+                            for (const m of detailMsgs as any[]) {
+                                confirmed.add(String(m.content || m.Content || ""));
+                            }
+                            next = prev.filter((pending) => !confirmed.has(String(pending.content || "")));
+                        }
+                        if (next.length === prev.length) return prev;
+                        return next.length === 0 ? EMPTY_OPTIMISTIC_MESSAGES : next;
+                    });
                 }
             }
         } catch (e) {
@@ -239,7 +255,7 @@ export function HistoryGroupDiscussionTab({ discussionId, title, readOnly, theme
     useEffect(() => { void load(); }, [load]);
 
     useEffect(() => {
-        setOptimisticMessages([]);
+        setOptimisticMessages((prev) => (prev.length === 0 ? prev : EMPTY_OPTIMISTIC_MESSAGES));
     }, [discussionId]);
 
     const scheduleSilentLoad = useCallback(() => {

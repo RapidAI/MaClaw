@@ -20,13 +20,13 @@ func findSkillMarkdownDocPath(skillDir string) string {
 	}
 	for _, name := range []string{"skill.md", "SKILL.md", "README.md", "readme.md"} {
 		for _, entry := range entries {
-			if !entry.IsDir() && entry.Name() == name {
+			if entry.Type()&os.ModeSymlink == 0 && entry.Type().IsRegular() && entry.Name() == name {
 				return filepath.Join(skillDir, entry.Name())
 			}
 		}
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && isSkillMarkdownDocFileName(entry.Name()) {
+		if entry.Type()&os.ModeSymlink == 0 && entry.Type().IsRegular() && isSkillMarkdownDocFileName(entry.Name()) {
 			return filepath.Join(skillDir, entry.Name())
 		}
 	}

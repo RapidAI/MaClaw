@@ -370,42 +370,103 @@ func replaceCompanionInputHistoryTx(tx *sql.Tx, entries []string, updatedAt stri
 	return nil
 }
 
-func reconstructCompanionItems(positions []int, fieldsByPos map[int][]sqliteValueField) (json.RawMessage, bool) {
+func streamCompanionDocItems(fieldRows *sql.Rows, positions []int) (json.RawMessage, bool, error) {
 	if len(positions) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
-	out := make([]json.RawMessage, 0, len(positions))
-	for _, pos := range positions {
-		fields := fieldsByPos[pos]
+	indexByPos := make(map[int]int, len(positions))
+	for i, pos := range positions {
+		indexByPos[pos] = i
+	}
+	type decodedCompanionItemSlot struct {
+		raw  json.RawMessage
+		skip bool
+	}
+	slots := make([]decodedCompanionItemSlot, len(positions))
+	flushPos := func(pos int, fields []sqliteValueField) {
 		if len(fields) == 0 {
-			out = append(out, json.RawMessage(`{}`))
-			continue
+			return
+		}
+		idx, ok := indexByPos[pos]
+		if !ok {
+			return
 		}
 		obj, err := unflattenSQLiteValueFields(fields)
 		if err != nil {
 			// Skip corrupt item rows gracefully.
-			continue
+			slots[idx].skip = true
+			return
 		}
 		if len(obj) == 1 {
 			if scalar, isScalar := obj["_scalar"]; isScalar {
 				if encoded, mErr := json.Marshal(scalar); mErr == nil {
-					out = append(out, json.RawMessage(encoded))
+					slots[idx].raw = json.RawMessage(encoded)
+				} else {
+					slots[idx].skip = true
 				}
-				continue
+				return
 			}
 		}
 		if encoded, mErr := json.Marshal(obj); mErr == nil {
-			out = append(out, json.RawMessage(encoded))
+			slots[idx].raw = json.RawMessage(encoded)
+		} else {
+			slots[idx].skip = true
 		}
 	}
+	var currentPos int
+	var currentFields []sqliteValueField
+	for fieldRows.Next() {
+		var pos int
+		var f sqliteValueField
+		var textVal sql.NullString
+		var numVal sql.NullFloat64
+		var boolVal sql.NullInt64
+		if scanErr := fieldRows.Scan(&pos, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); scanErr != nil {
+			return nil, false, scanErr
+		}
+		if len(currentFields) > 0 && pos != currentPos {
+			flushPos(currentPos, currentFields)
+			currentFields = currentFields[:0]
+		}
+		if _, wanted := indexByPos[pos]; !wanted {
+			continue
+		}
+		currentPos = pos
+		if textVal.Valid {
+			f.Text = textVal.String
+		}
+		if numVal.Valid {
+			f.Number = numVal.Float64
+		}
+		if boolVal.Valid {
+			f.Bool = boolVal.Int64 != 0
+		}
+		currentFields = append(currentFields, f)
+	}
+	if err := fieldRows.Err(); err != nil {
+		return nil, false, err
+	}
+	flushPos(currentPos, currentFields)
+
+	out := make([]json.RawMessage, 0, len(positions))
+	for _, slot := range slots {
+		if slot.skip {
+			continue
+		}
+		if slot.raw == nil {
+			out = append(out, json.RawMessage(`{}`))
+			continue
+		}
+		out = append(out, slot.raw)
+	}
 	if len(out) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	encoded, err := json.Marshal(out)
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
-	return json.RawMessage(encoded), true
+	return json.RawMessage(encoded), true, nil
 }
 
 func readCompanionDocItemsJSON(db *sql.DB, kind, docKey string) (json.RawMessage, bool, error) {
@@ -430,7 +491,6 @@ func readCompanionDocItemsJSON(db *sql.DB, kind, docKey string) (json.RawMessage
 		return nil, false, nil
 	}
 
-	fieldsByPos := make(map[int][]sqliteValueField, len(positions))
 	fieldRows, err := db.Query(`SELECT item_position, field_path, value_type, value_text, value_number, value_bool
 		FROM companion_doc_item_fields
 		WHERE kind = ? AND doc_key = ?
@@ -438,33 +498,8 @@ func readCompanionDocItemsJSON(db *sql.DB, kind, docKey string) (json.RawMessage
 	if err != nil {
 		return nil, false, err
 	}
-	for fieldRows.Next() {
-		var pos int
-		var f sqliteValueField
-		var textVal sql.NullString
-		var numVal sql.NullFloat64
-		var boolVal sql.NullInt64
-		if scanErr := fieldRows.Scan(&pos, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); scanErr != nil {
-			_ = fieldRows.Close()
-			return nil, false, scanErr
-		}
-		if textVal.Valid {
-			f.Text = textVal.String
-		}
-		if numVal.Valid {
-			f.Number = numVal.Float64
-		}
-		if boolVal.Valid {
-			f.Bool = boolVal.Int64 != 0
-		}
-		fieldsByPos[pos] = append(fieldsByPos[pos], f)
-	}
-	_ = fieldRows.Close()
-	if err := fieldRows.Err(); err != nil {
-		return nil, false, err
-	}
-	raw, ok := reconstructCompanionItems(positions, fieldsByPos)
-	return raw, ok, nil
+	defer fieldRows.Close()
+	return streamCompanionDocItems(fieldRows, positions)
 }
 
 func readCompanionInputHistory(db *sql.DB) ([]string, error) {
@@ -560,7 +595,6 @@ func (a *App) LoadCompanionDocumentPageItems(kind, path string, page int) (strin
 		return "", fmt.Errorf("read companion page items: %w", err)
 	}
 	var positions []int
-	posSet := make(map[int]struct{})
 	for posRows.Next() {
 		var pos int
 		if scanErr := posRows.Scan(&pos); scanErr != nil {
@@ -568,7 +602,6 @@ func (a *App) LoadCompanionDocumentPageItems(kind, path string, page int) (strin
 			return "", scanErr
 		}
 		positions = append(positions, pos)
-		posSet[pos] = struct{}{}
 	}
 	_ = posRows.Close()
 	if err := posRows.Err(); err != nil {
@@ -578,7 +611,6 @@ func (a *App) LoadCompanionDocumentPageItems(kind, path string, page int) (strin
 		return "[]", nil
 	}
 
-	fieldsByPos := make(map[int][]sqliteValueField, len(positions))
 	fieldRows, err := db.Query(`SELECT f.item_position, f.field_path, f.value_type, f.value_text, f.value_number, f.value_bool
 		FROM companion_doc_item_fields f
 		INNER JOIN companion_doc_items i
@@ -588,35 +620,11 @@ func (a *App) LoadCompanionDocumentPageItems(kind, path string, page int) (strin
 	if err != nil {
 		return "", fmt.Errorf("read companion page item fields: %w", err)
 	}
-	for fieldRows.Next() {
-		var pos int
-		var f sqliteValueField
-		var textVal sql.NullString
-		var numVal sql.NullFloat64
-		var boolVal sql.NullInt64
-		if scanErr := fieldRows.Scan(&pos, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); scanErr != nil {
-			_ = fieldRows.Close()
-			return "", scanErr
-		}
-		if _, wanted := posSet[pos]; !wanted {
-			continue
-		}
-		if textVal.Valid {
-			f.Text = textVal.String
-		}
-		if numVal.Valid {
-			f.Number = numVal.Float64
-		}
-		if boolVal.Valid {
-			f.Bool = boolVal.Int64 != 0
-		}
-		fieldsByPos[pos] = append(fieldsByPos[pos], f)
-	}
-	_ = fieldRows.Close()
-	if err := fieldRows.Err(); err != nil {
+	defer fieldRows.Close()
+	raw, ok, err := streamCompanionDocItems(fieldRows, positions)
+	if err != nil {
 		return "", err
 	}
-	raw, ok := reconstructCompanionItems(positions, fieldsByPos)
 	if !ok {
 		return "[]", nil
 	}

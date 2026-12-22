@@ -440,17 +440,42 @@ func (r *chatTaskRegistry) persistSQLite(tasks []AIAssistantChatTask, gen int64)
 			return err
 		}
 	}
+	var delTaskStmt *sql.Stmt
 	for id := range known {
 		if _, ok := keep[id]; ok {
 			continue
 		}
-		if _, err := tx.Exec(`DELETE FROM chat_task_artifacts WHERE task_id=?`, id); err != nil {
+		if delArtStmt == nil {
+			var prepErr error
+			delArtStmt, prepErr = tx.Prepare(`DELETE FROM chat_task_artifacts WHERE task_id=?`)
+			if prepErr != nil {
+				return prepErr
+			}
+			defer delArtStmt.Close()
+		}
+		if delFTSStmt == nil {
+			var prepErr error
+			delFTSStmt, prepErr = tx.Prepare(`DELETE FROM chat_tasks_fts WHERE id=?`)
+			if prepErr != nil {
+				return prepErr
+			}
+			defer delFTSStmt.Close()
+		}
+		if delTaskStmt == nil {
+			var prepErr error
+			delTaskStmt, prepErr = tx.Prepare(`DELETE FROM chat_tasks WHERE id=?`)
+			if prepErr != nil {
+				return prepErr
+			}
+			defer delTaskStmt.Close()
+		}
+		if _, err := delArtStmt.Exec(id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM chat_tasks_fts WHERE id=?`, id); err != nil {
+		if _, err := delFTSStmt.Exec(id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM chat_tasks WHERE id=?`, id); err != nil {
+		if _, err := delTaskStmt.Exec(id); err != nil {
 			return err
 		}
 	}
@@ -497,10 +522,15 @@ func chatTaskSignature(task AIAssistantChatTask) chatTaskSig {
 
 func hashChatParts(h hash.Hash, parts ...string) {
 	var buf [8]byte
+	var chunk [256]byte
 	for _, part := range parts {
 		binary.LittleEndian.PutUint64(buf[:], uint64(len(part)))
 		_, _ = h.Write(buf[:])
-		_, _ = h.Write([]byte(part))
+		for offset := 0; offset < len(part); {
+			n := copy(chunk[:], part[offset:])
+			_, _ = h.Write(chunk[:n])
+			offset += n
+		}
 	}
 }
 

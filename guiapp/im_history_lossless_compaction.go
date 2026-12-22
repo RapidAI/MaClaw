@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -58,32 +59,48 @@ func (h *IMMessageHandler) preserveAutoCompactionHistory(userID string, original
 		log.Printf("[compaction] keep original history: persist dropped entries failed: %v", err)
 		return original, false
 	}
-	out := append([]agent.ConversationEntry(nil), trimmed...)
+	var out []agent.ConversationEntry
 	if checkpointIndex >= 0 {
+		out = make([]agent.ConversationEntry, len(trimmed))
+		copy(out, trimmed)
 		out[checkpointIndex].Content = projection.Preview
 	} else {
-		out = append([]agent.ConversationEntry{{Role: "system", Content: projection.Preview}}, out...)
+		out = make([]agent.ConversationEntry, len(trimmed)+1)
+		out[0] = agent.ConversationEntry{Role: "system", Content: projection.Preview}
+		copy(out[1:], trimmed)
 	}
 	log.Printf("[compaction] preserved dropped history user=%s entries=%d bytes=%d handle=%s", userID, len(dropped), len(raw), projection.Handle.ID)
 	return out, true
 }
 
 func removedConversationEntries(original, trimmed []agent.ConversationEntry) []agent.ConversationEntry {
-	kept := make(map[string]int, len(trimmed))
-	for _, entry := range trimmed {
-		data, err := json.Marshal(entry)
+	if len(original) == 0 {
+		return nil
+	}
+	if len(trimmed) == 0 {
+		dropped := make([]agent.ConversationEntry, len(original))
+		copy(dropped, original)
+		return dropped
+	}
+	kept := make(map[[sha256.Size]byte]int, len(trimmed))
+	for i := range trimmed {
+		data, err := json.Marshal(&trimmed[i])
 		if err == nil {
-			kept[string(data)]++
+			kept[sha256.Sum256(data)]++
 		}
 	}
 	var dropped []agent.ConversationEntry
-	for _, entry := range original {
-		data, err := json.Marshal(entry)
+	if capHint := len(original) - len(trimmed); capHint > 0 {
+		dropped = make([]agent.ConversationEntry, 0, capHint)
+	}
+	for i := range original {
+		entry := original[i]
+		data, err := json.Marshal(&entry)
 		if err != nil {
 			dropped = append(dropped, entry)
 			continue
 		}
-		key := string(data)
+		key := sha256.Sum256(data)
 		if kept[key] > 0 {
 			kept[key]--
 			continue

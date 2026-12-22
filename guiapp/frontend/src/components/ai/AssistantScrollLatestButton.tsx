@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 
@@ -12,7 +13,7 @@ interface AssistantScrollLatestButtonProps {
 /** The floating "back to latest" pill shown while the transcript is
  *  scrolled up. Extracted verbatim from AIAssistantPanel.tsx to keep that
  *  file under its line limit; behavior is unchanged. */
-export function AssistantScrollLatestButton({ visible, unreadTail, lang, theme: t, onJump }: AssistantScrollLatestButtonProps) {
+export const AssistantScrollLatestButton = memo(function AssistantScrollLatestButton({ visible, unreadTail, lang, theme: t, onJump }: AssistantScrollLatestButtonProps) {
     if (!visible) return null;
     return (
         <button
@@ -48,4 +49,4 @@ export function AssistantScrollLatestButton({ visible, unreadTail, lang, theme: 
                 : localizeText(lang, "↓ Back to latest", "↓ 回到最新", "↓ 回到最新")}
         </button>
     );
-}
+});

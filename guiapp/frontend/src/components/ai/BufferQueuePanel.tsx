@@ -222,7 +222,7 @@ interface DragState {
 // Component
 // ---------------------------------------------------------------------------
 
-export const BufferQueuePanel: React.FC<BufferQueuePanelProps> = ({
+export const BufferQueuePanel: React.FC<BufferQueuePanelProps> = React.memo(function BufferQueuePanel({
     queue,
     lang,
     theme: t,
@@ -449,7 +449,7 @@ export const BufferQueuePanel: React.FC<BufferQueuePanelProps> = ({
             })}
         </div>
     );
-};
+});
 
 // ---------------------------------------------------------------------------
 // BufferEntryRow (internal)

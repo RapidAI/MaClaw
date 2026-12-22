@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ListExperts, ListMobileLibraryItems, LocalSearch, SearchTasks } from "../../../wailsjs/go/main/App";
 import { formatProjectSearchTime } from "./projectSearchTime";
 import { isVisibleTaskRow } from "./codingTaskMode";
@@ -11,15 +11,22 @@ import { HEADER_SEARCH_TASK_LIMIT, headerLibrarySearchJobs, type HeaderExpertSea
 
 export type { ProjectSearchItem } from "./projectSearchTypes";
 
+const EMPTY_RESULTS: ProjectSearchItem[] = [];
+const EMPTY_FILE_RESULTS: HeaderFileSearchHit[] = [];
+const EMPTY_KNOWLEDGE_RESULTS: HeaderKnowledgeSearchHit[] = [];
+const EMPTY_EXPERT_RESULTS: HeaderExpertSearchHit[] = [];
+const EMPTY_CLOUD_RESULTS: HeaderCloudWorkspaceHit[] = [];
+const EMPTY_DATA_DIR_RESULTS: HeaderDataDirectoryHit[] = [];
+
 export function useProjectSearch(lang: string) {
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState("");
-    const [results, setResults] = useState<ProjectSearchItem[]>([]);
-    const [fileResults, setFileResults] = useState<HeaderFileSearchHit[]>([]);
-    const [knowledgeResults, setKnowledgeResults] = useState<HeaderKnowledgeSearchHit[]>([]);
-    const [expertResults, setExpertResults] = useState<HeaderExpertSearchHit[]>([]);
-    const [cloudResults, setCloudResults] = useState<HeaderCloudWorkspaceHit[]>([]);
-    const [dataDirResults, setDataDirResults] = useState<HeaderDataDirectoryHit[]>([]);
+    const [results, setResults] = useState<ProjectSearchItem[]>(EMPTY_RESULTS);
+    const [fileResults, setFileResults] = useState<HeaderFileSearchHit[]>(EMPTY_FILE_RESULTS);
+    const [knowledgeResults, setKnowledgeResults] = useState<HeaderKnowledgeSearchHit[]>(EMPTY_KNOWLEDGE_RESULTS);
+    const [expertResults, setExpertResults] = useState<HeaderExpertSearchHit[]>(EMPTY_EXPERT_RESULTS);
+    const [cloudResults, setCloudResults] = useState<HeaderCloudWorkspaceHit[]>(EMPTY_CLOUD_RESULTS);
+    const [dataDirResults, setDataDirResults] = useState<HeaderDataDirectoryHit[]>(EMPTY_DATA_DIR_RESULTS);
     const [loading, setLoading] = useState(false);
     const [pendingQuery, setPendingQuery] = useState("");
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -141,5 +148,8 @@ export function useProjectSearch(lang: string) {
     const refresh = useCallback(() => doSearch(issuedQueryRef.current), [doSearch]);
     const formatTime = useCallback((iso?: string) => formatProjectSearchTime(lang, iso), [lang]);
 
-    return { open, query, pendingQuery, results, fileResults, knowledgeResults, expertResults, cloudResults, dataDirResults, loading, toggle, close, openWithQuery, onQueryDraft, onQueryChange, refresh, formatTime };
+    return useMemo(
+        () => ({ open, query, pendingQuery, results, fileResults, knowledgeResults, expertResults, cloudResults, dataDirResults, loading, toggle, close, openWithQuery, onQueryDraft, onQueryChange, refresh, formatTime }),
+        [open, query, pendingQuery, results, fileResults, knowledgeResults, expertResults, cloudResults, dataDirResults, loading, toggle, close, openWithQuery, onQueryDraft, onQueryChange, refresh, formatTime],
+    );
 }

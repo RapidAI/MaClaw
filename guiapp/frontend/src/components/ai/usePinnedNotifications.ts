@@ -70,14 +70,65 @@ function normalizePinnedMessage(raw: unknown): PinnedMessage | null {
   };
 }
 
+const EMPTY_PINNED_MESSAGES: PinnedMessage[] = [];
+const EMPTY_ACKS: Record<string, BannerAck> = {};
+
+function localesEqual(
+  a?: Record<string, NotificationLocaleCopy | undefined>,
+  b?: Record<string, NotificationLocaleCopy | undefined>,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    const va = a[key];
+    const vb = b[key];
+    if (va === vb) continue;
+    if (!va || !vb) return false;
+    if (va.title !== vb.title || va.content !== vb.content || va.button_text !== vb.button_text) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pinnedMessagesEqual(a: PinnedMessage[], b: PinnedMessage[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ma = a[i];
+    const mb = b[i];
+    if (ma === mb) continue;
+    if (
+      ma.id !== mb.id
+      || ma.title !== mb.title
+      || ma.content !== mb.content
+      || ma.link_url !== mb.link_url
+      || ma.button_text !== mb.button_text
+      || ma.pinned_forever !== mb.pinned_forever
+      || ma.display_repeat !== mb.display_repeat
+      || ma.display_cycle !== mb.display_cycle
+      || ma.display_limit !== mb.display_limit
+      || ma.created_at !== mb.created_at
+      || ma.source_lang !== mb.source_lang
+      || !localesEqual(ma.locales, mb.locales)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizePinnedList(raw: unknown): PinnedMessage[] {
-  if (!Array.isArray(raw)) return [];
+  if (!Array.isArray(raw) || raw.length === 0) return EMPTY_PINNED_MESSAGES;
   const list: PinnedMessage[] = [];
   for (const item of raw) {
     const message = normalizePinnedMessage(item);
     if (message) list.push(message);
   }
-  return list;
+  return list.length === 0 ? EMPTY_PINNED_MESSAGES : list;
 }
 
 function getAppBinding(name: string): ((...args: any[]) => Promise<any>) | null {
@@ -174,8 +225,8 @@ export function usePinnedNotifications(): {
    */
   acknowledge: (id: string) => Promise<void>;
 } {
-  const [messages, setMessages] = useState<PinnedMessage[]>([]);
-  const [acks, setAcks] = useState<Record<string, BannerAck>>({});
+  const [messages, setMessages] = useState<PinnedMessage[]>(EMPTY_PINNED_MESSAGES);
+  const [acks, setAcks] = useState<Record<string, BannerAck>>(EMPTY_ACKS);
   const [acksReady, setAcksReady] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [dismissalEpoch, setDismissalEpoch] = useState(0);
@@ -196,7 +247,8 @@ export function usePinnedNotifications(): {
     const unsubscribe = EventsOn("notification:pinned", (payload: unknown) => {
       if (!mountedRef.current) return;
       eventSeenRef.current = true;
-      setMessages(normalizePinnedList(payload));
+      const next = normalizePinnedList(payload);
+      setMessages((prev) => (pinnedMessagesEqual(prev, next) ? prev : next));
     });
     return () => {
       if (typeof unsubscribe === "function") unsubscribe();
@@ -210,7 +262,9 @@ export function usePinnedNotifications(): {
       .then((raw: unknown) => {
         if (!mountedRef.current || eventSeenRef.current) return;
         const list = normalizePinnedList(raw);
-        if (list.length > 0) setMessages(list);
+        if (list.length > 0) {
+          setMessages((prev) => (pinnedMessagesEqual(prev, list) ? prev : list));
+        }
       })
       .catch(() => { /* backend not ready yet; the event will refresh it */ });
   }, []);
@@ -224,7 +278,8 @@ export function usePinnedNotifications(): {
     binding()
       .then((raw: unknown) => {
         if (!mountedRef.current) return;
-        setAcks(normalizeAcks(raw));
+        const next = normalizeAcks(raw);
+        if (Object.keys(next).length > 0) setAcks(next);
         setAcksReady(true);
       })
       .catch(() => {
@@ -247,9 +302,11 @@ export function usePinnedNotifications(): {
   }, [acks, acksReady, messages, nowMs]);
 
   const dismissAll = useCallback(() => {
-    dismissAllForSession(messages.map((message) => message.id));
+    const current = messagesRef.current;
+    if (current.length === 0) return;
+    dismissAllForSession(current.map((message) => message.id));
     setDismissalEpoch((epoch) => epoch + 1);
-  }, [messages]);
+  }, []);
 
   const acknowledge = useCallback(async (id: string) => {
     const message = messagesRef.current.find((item) => item.id === id);
@@ -285,5 +342,8 @@ export function usePinnedNotifications(): {
     [messages, acks, acksReady, nowMs, dismissalEpoch],
   );
 
-  return { messages, visibleMessages, dismissAll, acknowledge };
+  return useMemo(
+    () => ({ messages, visibleMessages, dismissAll, acknowledge }),
+    [messages, visibleMessages, dismissAll, acknowledge],
+  );
 }

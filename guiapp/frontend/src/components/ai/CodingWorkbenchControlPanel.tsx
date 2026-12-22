@@ -243,6 +243,9 @@ export function codingStepStatusLabel(lang: string | undefined, status: string):
     if (s === "interrupted") {
         return localizeText(lang, "Interrupted", "已中断", "已中斷");
     }
+    if (s === "paused") {
+        return localizeText(lang, "Paused", "已暂停", "已暫停");
+    }
     if (codingStepIsBlocked(s)) {
         return localizeText(lang, "Blocked", "已阻塞", "已阻塞");
     }

@@ -3,7 +3,7 @@ import { intlLocale, localizeText, normalizeLang } from '../../i18n';
 import { localizeMailboxServerText } from '../../i18n/mailboxServerText';
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components as MarkdownComponents } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { usePortalThemeAttributes } from '../../hooks/usePortalThemeAttributes';
 import { BrowserOpenURL } from '../../../wailsjs/runtime';
@@ -27,6 +27,23 @@ const MARK_CHUNK = 200;
 // Keep in sync with the limit passed to MailboxBrowseStart.
 // A page shorter than this is the rest of the folder.
 export const MESSAGE_PAGE = 30;
+
+const MAILBOX_SAFE_HREF_RE = /^(https?:\/\/|mailto:|tel:)/i;
+const MAILBOX_REMARK_PLUGINS = [remarkGfm];
+const MAILBOX_MARKDOWN_COMPONENTS: MarkdownComponents = {
+    a: ({ href, children }) => {
+        const safeHref = typeof href === 'string' && MAILBOX_SAFE_HREF_RE.test(href) ? href : '';
+        if (!safeHref) return <span>{children}</span>;
+        return (
+            <a
+                href={safeHref}
+                onClick={event => { event.preventDefault(); BrowserOpenURL(safeHref); }}
+            >{children}</a>
+        );
+    },
+    // Remote images stay unloaded from markdown too.
+    img: ({ alt }) => (alt ? <span className="mailbox-md__img-alt">[{alt}]</span> : null),
+};
 
 function chunkUIDs(uids: number[], size: number): number[][] {
     const out: number[][] = [];
@@ -1331,21 +1348,8 @@ export function MailboxManageDialog({
                                     {(plainView || !hasHtmlPart) && (markdownBody ? (
                                         <div className="mailbox-md" data-testid="mailbox-manage-markdown">
                                             <ReactMarkdown
-                                                remarkPlugins={[remarkGfm]}
-                                                components={{
-                                                    a: ({ href, children }) => {
-                                                        const safeHref = typeof href === 'string' && /^(https?:\/\/|mailto:|tel:)/i.test(href) ? href : '';
-                                                        if (!safeHref) return <span>{children}</span>;
-                                                        return (
-                                                            <a
-                                                                href={safeHref}
-                                                                onClick={event => { event.preventDefault(); BrowserOpenURL(safeHref); }}
-                                                            >{children}</a>
-                                                        );
-                                                    },
-                                                    // Remote images stay unloaded from markdown too.
-                                                    img: ({ alt }) => (alt ? <span className="mailbox-md__img-alt">[{alt}]</span> : null),
-                                                }}
+                                                remarkPlugins={MAILBOX_REMARK_PLUGINS}
+                                                components={MAILBOX_MARKDOWN_COMPONENTS}
                                             >
                                                 {markdownBody}
                                             </ReactMarkdown>

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -37,6 +38,9 @@ func (r *tuiSkillRepairer) ChatCall(messages []map[string]string) (string, error
 }
 
 func (r *tuiSkillRepairer) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("skill repairer is nil")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -48,10 +52,16 @@ func (r *tuiSkillRepairer) ChatCallContext(ctx context.Context, messages []map[s
 	if err != nil {
 		return "", err
 	}
+	if resp == nil {
+		return "", fmt.Errorf("empty LLM response")
+	}
 	return resp.Content, nil
 }
 
 func (r *tuiSkillRepairer) IsConfigured() bool {
+	if r == nil {
+		return false
+	}
 	return strings.TrimSpace(r.cfg.URL) != "" && (strings.TrimSpace(r.cfg.Key) != "" || strings.TrimSpace(r.cfg.Model) != "")
 }
 
@@ -69,14 +79,38 @@ func maybeRepairSkillTUI(entry *corelib.NLSkillEntry, cfg corelib.AppConfig, sto
 
 // MaybeRepairSkillTUI checks if a skill is eligible for self-repair and
 // attempts an LLM-driven repair in the background.
+func cloneNLSkillEntry(entry *corelib.NLSkillEntry) *corelib.NLSkillEntry {
+	if entry == nil {
+		return nil
+	}
+	cp := *entry
+	if entry.Triggers != nil {
+		cp.Triggers = append([]string(nil), entry.Triggers...)
+	}
+	if entry.Steps != nil {
+		cp.Steps = append([]corelib.NLSkillStep(nil), entry.Steps...)
+	}
+	if entry.Params != nil {
+		cp.Params = append([]corelib.NLSkillParam(nil), entry.Params...)
+	}
+	if entry.RequiredArgs != nil {
+		cp.RequiredArgs = append([]string(nil), entry.RequiredArgs...)
+	}
+	if entry.RepairHistory != nil {
+		cp.RepairHistory = append([]corelib.SkillRepairRecord(nil), entry.RepairHistory...)
+	}
+	return &cp
+}
+
 func MaybeRepairSkillTUI(entry *corelib.NLSkillEntry, cfg corelib.AppConfig, store ConfigStore) bool {
 	if !CanStartTUISkillRepair(entry, cfg) {
 		return false
 	}
+	entryCopy := cloneNLSkillEntry(entry)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		PerformTUISkillRepairWithContext(ctx, entry, nil, cfg, store, false)
+		PerformTUISkillRepairWithContext(ctx, entryCopy, nil, cfg, store, false)
 	}()
 	return true
 }
@@ -187,21 +221,36 @@ func persistTUISkillRepairResult(store ConfigStore, entry *corelib.NLSkillEntry)
 	if store == nil || entry == nil {
 		return nil
 	}
+	sharedEvolutionMutationMu.Lock()
+	defer sharedEvolutionMutationMu.Unlock()
 	freshCfg, err := store.LoadConfig()
 	if err != nil {
 		return err
 	}
+	idx := -1
 	for i := range freshCfg.NLSkills {
-		if freshCfg.NLSkills[i].MatchesName(entry.Name) {
-			freshCfg.NLSkills[i].Steps = entry.Steps
-			freshCfg.NLSkills[i].Status = entry.Status
-			freshCfg.NLSkills[i].LastError = entry.LastError
-			freshCfg.NLSkills[i].RepairAttemptCount = entry.RepairAttemptCount
-			freshCfg.NLSkills[i].LastRepairAt = entry.LastRepairAt
-			freshCfg.NLSkills[i].RepairHistory = append([]corelib.SkillRepairRecord(nil), entry.RepairHistory...)
-			return store.SaveConfig(freshCfg)
+		if freshCfg.NLSkills[i].Name == entry.Name {
+			idx = i
+			break
 		}
 	}
+	if idx < 0 {
+		for i := range freshCfg.NLSkills {
+			if freshCfg.NLSkills[i].MatchesName(entry.Name) {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	freshCfg.NLSkills[idx].Steps = append([]corelib.NLSkillStep(nil), entry.Steps...)
+	freshCfg.NLSkills[idx].Status = entry.Status
+	freshCfg.NLSkills[idx].LastError = entry.LastError
+	freshCfg.NLSkills[idx].RepairAttemptCount = entry.RepairAttemptCount
+	freshCfg.NLSkills[idx].LastRepairAt = entry.LastRepairAt
+	freshCfg.NLSkills[idx].RepairHistory = append([]corelib.SkillRepairRecord(nil), entry.RepairHistory...)
 	return store.SaveConfig(freshCfg)
 }
 

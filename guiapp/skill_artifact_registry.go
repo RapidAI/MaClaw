@@ -402,12 +402,14 @@ func (a *App) UpdateSkillRunArtifactCacheForOwner(ownerID, runID, artifactRef, l
 	if localPath == "" {
 		return nil, fmt.Errorf("local artifact path is required")
 	}
-	if info, err := os.Stat(localPath); err != nil || info.IsDir() {
-		if err != nil {
-			return nil, err
-		}
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
 		return nil, fmt.Errorf("artifact path is a directory")
 	}
+	sizeBytes := info.Size()
 	artifactID := skillRunArtifactIDFromRef(artifactRef)
 	uri := artifactRef
 	if !strings.HasPrefix(strings.ToLower(uri), "artifact://") {
@@ -436,9 +438,9 @@ func (a *App) UpdateSkillRunArtifactCacheForOwner(ownerID, runID, artifactRef, l
 	unlock := lockSkillArtifactRegistryWrite(dbPath, uri)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if strings.HasPrefix(strings.ToLower(uri), "artifact://") {
-		_, err = db.ExecContext(context.Background(), `UPDATE skill_run_artifacts SET path = ?, checksum = CASE WHEN ? <> '' THEN ? ELSE checksum END, download_state = 'downloaded', updated_at = ? WHERE uri = ?`, localPath, checksum, checksum, now, uri)
+		_, err = db.ExecContext(context.Background(), `UPDATE skill_run_artifacts SET path = ?, size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END, checksum = CASE WHEN ? <> '' THEN ? ELSE checksum END, download_state = 'downloaded', updated_at = ? WHERE uri = ?`, localPath, sizeBytes, sizeBytes, checksum, checksum, now, uri)
 	} else {
-		_, err = db.ExecContext(context.Background(), `UPDATE skill_run_artifacts SET path = ?, checksum = CASE WHEN ? <> '' THEN ? ELSE checksum END, download_state = 'downloaded', updated_at = ? WHERE run_id = ? AND artifact_id = ?`, localPath, checksum, checksum, now, runID, artifactID)
+		_, err = db.ExecContext(context.Background(), `UPDATE skill_run_artifacts SET path = ?, size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END, checksum = CASE WHEN ? <> '' THEN ? ELSE checksum END, download_state = 'downloaded', updated_at = ? WHERE run_id = ? AND artifact_id = ?`, localPath, sizeBytes, sizeBytes, checksum, checksum, now, runID, artifactID)
 	}
 	if err != nil {
 		unlock()
@@ -468,9 +470,9 @@ func (a *App) ListSkillRunArtifactsForOwner(ownerID, runID string, limit int) ([
 	baseQuery := `SELECT ` + skillArtifactRegistrySelectColumns + ` FROM skill_run_artifacts`
 	var rows *sql.Rows
 	if ownerID != "" && runID != "" {
-		rows, err = db.QueryContext(context.Background(), baseQuery+` WHERE run_id = ? AND (owner_id = '' OR owner_id = ?) ORDER BY updated_at DESC LIMIT ?`, runID, ownerID, limit)
+		rows, err = db.QueryContext(context.Background(), baseQuery+` WHERE run_id = ? AND (COALESCE(owner_id, '') = '' OR owner_id = ?) ORDER BY updated_at DESC LIMIT ?`, runID, ownerID, limit)
 	} else if ownerID != "" {
-		rows, err = db.QueryContext(context.Background(), baseQuery+` WHERE owner_id = '' OR owner_id = ? ORDER BY updated_at DESC LIMIT ?`, ownerID, limit)
+		rows, err = db.QueryContext(context.Background(), baseQuery+` WHERE COALESCE(owner_id, '') = '' OR owner_id = ? ORDER BY updated_at DESC LIMIT ?`, ownerID, limit)
 	} else if runID != "" {
 		rows, err = db.QueryContext(context.Background(), baseQuery+` WHERE run_id = ? ORDER BY updated_at DESC LIMIT ?`, runID, limit)
 	} else {
@@ -553,13 +555,12 @@ func (a *App) CleanupSkillArtifactRegistry(maxAgeDays int, removeMissing bool) (
 		if err != nil {
 			return result, err
 		}
-		var expiredPaths []string
-		var expiredURIs []string
+		type expiredItem struct{ uri, path string }
+		var expiredItems []expiredItem
 		for expiredRows.Next() {
-			var uri, path string
-			if err := expiredRows.Scan(&uri, &path); err == nil {
-				expiredPaths = append(expiredPaths, path)
-				expiredURIs = append(expiredURIs, uri)
+			var item expiredItem
+			if err := expiredRows.Scan(&item.uri, &item.path); err == nil {
+				expiredItems = append(expiredItems, item)
 			}
 		}
 		if err := expiredRows.Err(); err != nil {
@@ -567,18 +568,16 @@ func (a *App) CleanupSkillArtifactRegistry(maxAgeDays int, removeMissing bool) (
 			return result, err
 		}
 		_ = expiredRows.Close()
-		res, err := db.ExecContext(context.Background(), `DELETE FROM skill_run_artifacts WHERE updated_at < ?`, cutoff)
-		if err != nil {
-			return result, err
-		}
-		if n, err := res.RowsAffected(); err == nil {
-			result["expired"] = n
-		}
-		for _, uri := range expiredURIs {
-			skillArtifactRegistryWriteFingerprints.Delete(skillArtifactRegistryFingerprintKey(dbPath, uri))
-		}
-		for _, path := range expiredPaths {
-			a.removeExpiredSkillAppOutputFile(path)
+		for _, item := range expiredItems {
+			res, err := db.ExecContext(context.Background(), `DELETE FROM skill_run_artifacts WHERE uri = ? AND updated_at < ?`, item.uri, cutoff)
+			if err != nil {
+				return result, err
+			}
+			if n, err := res.RowsAffected(); err == nil && n > 0 {
+				result["expired"] += n
+				skillArtifactRegistryWriteFingerprints.Delete(skillArtifactRegistryFingerprintKey(dbPath, item.uri))
+				a.removeExpiredSkillAppOutputFile(item.path)
+			}
 		}
 	}
 	if removeMissing {
@@ -602,6 +601,10 @@ func (a *App) CleanupSkillArtifactRegistry(maxAgeDays int, removeMissing bool) (
 				}
 			}
 		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return result, err
+		}
 		_ = rows.Close()
 		for _, item := range staleRows {
 			if _, err := db.ExecContext(context.Background(), `DELETE FROM skill_run_artifacts WHERE uri = ?`, item.uri); err == nil {
@@ -618,14 +621,14 @@ func (a *App) removeExpiredSkillAppOutputFile(path string) {
 	if path == "" || !a.isSkillAppOutputPath(path) {
 		return
 	}
-	if info, err := os.Stat(path); err != nil || info.IsDir() {
+	if info, err := os.Lstat(path); err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		log.Printf("[skill-artifacts] remove expired app output failed path=%q err=%v", path, err)
 		return
 	}
-	parent := filepath.Dir(path)
+	parent := filepath.Clean(filepath.Dir(path))
 	root := filepath.Clean(filepath.Join(a.GetDataDir(), "app-outputs"))
 	if parent != root {
 		_ = os.Remove(parent)
@@ -649,6 +652,9 @@ func (a *App) isSkillAppOutputPath(path string) bool {
 func (a *App) startSkillArtifactRegistryMaintenance(ctx context.Context) {
 	if a == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	go func() {
 		runCleanup := func() {

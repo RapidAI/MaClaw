@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
 
@@ -10,7 +10,7 @@ interface Props {
     onSubmit: (name: string) => void;
 }
 
-export function ProjectSearchForkForm({ open, lang, theme: t, onCancel, onSubmit }: Props) {
+export const ProjectSearchForkForm = memo(function ProjectSearchForkForm({ open, lang, theme: t, onCancel, onSubmit }: Props) {
     const [name, setName] = useState("");
     const inputRef = useRef<HTMLInputElement | null>(null);
     useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
@@ -24,4 +24,4 @@ export function ProjectSearchForkForm({ open, lang, theme: t, onCancel, onSubmit
             <button type="button" onClick={cancel} style={{ border: "none", background: "transparent", color: t.text, cursor: "pointer", opacity: 0.6, fontSize: "12px", padding: "5px 4px" }}>{localizeText(lang, "Cancel", "\u53d6\u6d88")}</button>
         </div>
     );
-}
+});

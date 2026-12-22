@@ -152,12 +152,20 @@ func dedupeStepActions(steps []skill.SkillYAMLStep) []string {
 // sanitizeLLMSkillName normalizes raw LLM output into a valid skill base name
 // (no craft_ prefix). Returns ok=false when nothing usable remains.
 func sanitizeLLMSkillName(raw string) (string, bool) {
-	// First line only; models sometimes add explanations below.
-	line := raw
-	if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
-		line = line[:idx]
+	// First non-empty line only; models sometimes emit leading blank lines,
+	// code fences, or explanations below.
+	line := ""
+	for _, candidate := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || strings.HasPrefix(candidate, "```") {
+			continue
+		}
+		line = candidate
+		break
 	}
-	line = strings.TrimSpace(line)
+	if idx := strings.IndexByte(line, '\r'); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
 	line = strings.Trim(line, "\"'`")
 	line = strings.TrimSpace(line)
 	line = strings.ToLower(line)
@@ -177,7 +185,7 @@ func sanitizeLLMSkillName(raw string) (string, bool) {
 	}
 	name := tool.SanitizeFilename(line)
 	if len(name) > maxLLMSkillNameLen {
-		name = strings.TrimRight(name[:maxLLMSkillNameLen], "_-")
+		name = strings.TrimRight(truncateUTF8Bytes(name, maxLLMSkillNameLen), "_-")
 	}
 	name = strings.Trim(name, "_-")
 	if name == "" {
@@ -201,6 +209,7 @@ func hasASCIIAlnum(s string) bool {
 // boundaries so multi-byte characters are not split.
 func truncateNameForLog(s string) string {
 	const maxRunes = 80
+	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	runes := []rune(s)
 	if len(runes) > maxRunes {

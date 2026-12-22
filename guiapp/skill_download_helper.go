@@ -123,6 +123,12 @@ func decodeVerifiedDownloadedSkillPackage(app *App, data []byte, targetDir, expe
 
 func (a *App) getHubCenterDownloadLocatorBytes(ctx context.Context, client *http.Client, locator, fallbackPath string, limit int64) ([]byte, skillHubDownloadTrace, error) {
 	trace := skillHubDownloadTrace{PreferredLocator: strings.TrimSpace(locator)}
+	if a == nil {
+		return nil, trace, fmt.Errorf("app is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	locator = strings.TrimSpace(locator)
 	if locator == "" {
 		return a.getHubCenterDownloadAcrossCandidates(ctx, client, fallbackPath, limit)
@@ -208,6 +214,12 @@ func (a *App) getHubCenterDownloadLocatorBytes(ctx context.Context, client *http
 // multi-node failover and optional cache re-discovery after a total failure.
 func (a *App) getHubCenterDownloadAcrossCandidates(ctx context.Context, client *http.Client, path string, limit int64) ([]byte, skillHubDownloadTrace, error) {
 	trace := skillHubDownloadTrace{}
+	if a == nil {
+		return nil, trace, fmt.Errorf("app is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, trace, fmt.Errorf("hubcenter download path is empty")
@@ -247,6 +259,9 @@ func (a *App) getHubCenterDownloadAcrossCandidates(ctx context.Context, client *
 }
 
 func (a *App) getHubCenterDownloadFallbackBytes(ctx context.Context, client *http.Client, fallbackPath string, limit int64, locatorErr error) ([]byte, skillHubDownloadTrace, error) {
+	if a == nil {
+		return nil, skillHubDownloadTrace{}, fmt.Errorf("app is nil")
+	}
 	fallbackPath = strings.TrimSpace(fallbackPath)
 	if fallbackPath == "" {
 		return nil, skillHubDownloadTrace{}, locatorErr
@@ -262,6 +277,9 @@ func (a *App) getHubCenterDownloadFallbackBytes(ctx context.Context, client *htt
 }
 
 func (a *App) hubCenterDownloadAllowedBases(ctx context.Context, client *http.Client) (candidates []string, allowed []string, err error) {
+	if a == nil {
+		return nil, nil, fmt.Errorf("app is nil")
+	}
 	bases, err := a.resolveHubCenterCandidates(ctx, client)
 	if err != nil {
 		return nil, nil, err
@@ -356,7 +374,7 @@ func hubCenterBaseForHost(bases []string, scheme, host string) string {
 
 func hubCenterDownloadLocatorAllowed(locator string, bases []string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(locator))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
 		return false
 	}
 	for _, base := range remote.NormalizeHubCenterURLs(bases) {
@@ -372,9 +390,13 @@ func hubCenterDownloadLocatorAllowed(locator string, bases []string) bool {
 }
 
 func verifyDownloadedSkillPackageSHA256(data []byte, expectedSHA256 string) error {
-	expected := normalizeExpectedPackageSHA256(expectedSHA256)
-	if expected == "" {
+	rawExpected := strings.TrimSpace(expectedSHA256)
+	if rawExpected == "" {
 		return nil
+	}
+	expected := normalizeExpectedPackageSHA256(rawExpected)
+	if expected == "" {
+		return fmt.Errorf("package integrity checksum invalid expected sha256")
 	}
 	sum := sha256.Sum256(data)
 	actual := hex.EncodeToString(sum[:])
@@ -424,8 +446,16 @@ func (a *App) trustedSkillPackageKeyFingerprints() []string {
 	}
 	trusted := make([]string, 0, len(cfg.TrustedSkillPackageKeyFingerprints))
 	for _, value := range cfg.TrustedSkillPackageKeyFingerprints {
-		if normalized := normalizeDownloadedSkillPublicKeyFingerprint(value); normalized != "" {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		if normalized := normalizeDownloadedSkillPublicKeyFingerprint(trimmed); normalized != "" {
 			trusted = append(trusted, normalized)
+		} else {
+			// Preserve malformed non-empty entries so a misconfigured allowlist
+			// stays non-empty and fails closed instead of disabling key pinning.
+			trusted = append(trusted, trimmed)
 		}
 	}
 	return trusted
@@ -436,8 +466,8 @@ func verifyDownloadedSkillPackageSignatureWithTrustedFingerprints(data []byte, s
 	if err != nil || !supported {
 		return err
 	}
-	if expected := normalizeExpectedPackageSHA256(sig.PackageSHA256); expected != "" {
-		if err := verifyDownloadedSkillPackageSHA256(data, expected); err != nil {
+	if strings.TrimSpace(sig.PackageSHA256) != "" {
+		if err := verifyDownloadedSkillPackageSHA256(data, sig.PackageSHA256); err != nil {
 			return err
 		}
 	}
@@ -449,8 +479,14 @@ func verifyDownloadedSkillPackageSignatureWithTrustedFingerprints(data []byte, s
 		return fmt.Errorf("package integrity signature invalid public key length: got %d", len(publicKey))
 	}
 	fingerprint := downloadedSkillPublicKeyFingerprint(publicKey)
-	if declared := normalizeDownloadedSkillPublicKeyFingerprint(sig.PublicKeyFingerprint); declared != "" && declared != fingerprint {
-		return fmt.Errorf("package integrity signature public key fingerprint mismatch: expected %s, got %s", declared, fingerprint)
+	if rawDeclared := strings.TrimSpace(sig.PublicKeyFingerprint); rawDeclared != "" {
+		declared := normalizeDownloadedSkillPublicKeyFingerprint(rawDeclared)
+		if declared == "" {
+			return fmt.Errorf("package integrity signature invalid public key fingerprint")
+		}
+		if declared != fingerprint {
+			return fmt.Errorf("package integrity signature public key fingerprint mismatch: expected %s, got %s", declared, fingerprint)
+		}
 	}
 	if len(trustedFingerprints) > 0 && !downloadedSkillPublicKeyFingerprintTrusted(fingerprint, trustedFingerprints) {
 		return fmt.Errorf("package integrity signature public key is not trusted: %s", fingerprint)

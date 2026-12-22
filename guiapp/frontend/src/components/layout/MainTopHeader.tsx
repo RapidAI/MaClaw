@@ -1,4 +1,4 @@
-import { type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react';
+import { memo, useCallback, useMemo, type ChangeEvent, type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react';
 import { getAllToolOptions, isToolTab, normalizeToolTab } from '../../config/toolCatalog';
 import { windowDragHandleProps } from '../../utils/windowDrag';
 import { getHeaderTitle } from './mainTopHeaderTitle';
@@ -60,7 +60,13 @@ const windowControlBtnStyle = {
     transition: 'background 120ms ease, color 120ms ease',
 } as any;
 
-export const MainTopHeader = ({
+const HEADER_DRAG_PROPS = windowDragHandleProps(true, { userSelect: 'none' });
+const EMPTY_TOOL_OPTIONS: ReturnType<typeof getAllToolOptions> = [];
+const stopEventPropagation = (event: ReactMouseEvent) => {
+    event.stopPropagation();
+};
+
+export const MainTopHeader = memo(({
     navTab,
     settingsTab,
     lang,
@@ -81,8 +87,17 @@ export const MainTopHeader = ({
     onToggleRail,
 }: MainTopHeaderProps) => {
     const safeActiveTool = normalizeToolTab(activeTool);
-    const toolOptions = getAllToolOptions();
     const showToolSwitcher = isToolTab(navTab);
+    const toolOptions = useMemo(
+        () => (showToolSwitcher ? getAllToolOptions() : EMPTY_TOOL_OPTIONS),
+        [showToolSwitcher],
+    );
+    const handleHeaderDoubleClick = useCallback(() => {
+        handleWindowMaximizeToggle();
+    }, [handleWindowMaximizeToggle]);
+    const handleToolChange = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
+        switchTool(event.target.value);
+    }, [switchTool]);
     // bots 页签把 群聊/故障报告 从 MBot 悬浮标题条移到了这里：群聊按钮
     // 由 DesktopBotWorkspace 经 desktopBotHeaderBridge 登记（只在选中 Bot 且
     // hub 开了群聊时出现），故障报告是窗口级控件，bots 页签常驻。hook 必须
@@ -90,7 +105,7 @@ export const MainTopHeader = ({
     const botRoomsRegistered = useDesktopBotRoomsVisible();
     const roomsVisible = navTab === 'bots' && botRoomsRegistered;
     return (
-    <div className="top-header" {...windowDragHandleProps(true, { userSelect: 'none' })} onDoubleClick={() => handleWindowMaximizeToggle()}>
+    <div className="top-header" {...HEADER_DRAG_PROPS} onDoubleClick={handleHeaderDoubleClick}>
         <div className="mth-row">
             <SidebarToggleCluster showPaneToggle={false} paneCollapsed={false} railCollapsed={railCollapsed} onToggleRail={onToggleRail} lang={lang} />
             <h2 className="mth-title">
@@ -102,10 +117,10 @@ export const MainTopHeader = ({
                         className="top-header-tool-select"
                         value={safeActiveTool}
                         aria-label={localizeText(lang, 'Coding tool', '编程工具')}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onClick={(event) => event.stopPropagation()}
-                        onDoubleClick={(event) => event.stopPropagation()}
-                        onChange={(event) => switchTool(event.target.value)}
+                        onMouseDown={stopEventPropagation}
+                        onClick={stopEventPropagation}
+                        onDoubleClick={stopEventPropagation}
+                        onChange={handleToolChange}
                     >
                         {toolOptions.map((tool) => (
                             <option key={tool.id} value={tool.id}>{tool.name}</option>
@@ -141,8 +156,8 @@ export const MainTopHeader = ({
                 <div
                     className="mth-bot-actions"
                     data-window-no-drag
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onDoubleClick={(event) => event.stopPropagation()}
+                    onMouseDown={stopEventPropagation}
+                    onDoubleClick={stopEventPropagation}
                 >
                     {roomsVisible ? (
                         <button
@@ -162,7 +177,7 @@ export const MainTopHeader = ({
                     // Two mousedowns of a double-click already toggle and
                     // revert; the header's dblclick handler would add a third
                     // toggle and leave the window maximized.
-                    onDoubleClick={(event) => event.stopPropagation()}
+                    onDoubleClick={stopEventPropagation}
                     aria-label={windowMaximized ? localizeText(lang, 'Restore window', zhHans.restoreWindow) : localizeText(lang, 'Maximize window', zhHans.maximizeWindow)}
                     title={windowMaximized ? localizeText(lang, 'Restore window', zhHans.restoreWindow) : localizeText(lang, 'Maximize window', zhHans.maximizeWindow)}
                     style={windowControlBtnStyle}
@@ -174,7 +189,7 @@ export const MainTopHeader = ({
                     // Stop the double-click: the header's dblclick-to-maximize
                     // would otherwise fire on the just-hidden window and leave
                     // it maximized when the user restores it from the tray.
-                    onDoubleClick={(event) => event.stopPropagation()}
+                    onDoubleClick={stopEventPropagation}
                     aria-label={localizeText(lang, 'Hide window', zhHans.hideWindow)}
                     title={localizeText(lang, 'Hide window', zhHans.hideWindow)}
                     style={windowControlBtnStyle}
@@ -185,4 +200,4 @@ export const MainTopHeader = ({
         </div>
     </div>
     );
-};
+});

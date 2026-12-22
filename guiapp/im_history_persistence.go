@@ -444,11 +444,26 @@ func (h *IMMessageHandler) cancelAllBackgroundLLM(reason string) int {
 // e.g. a follow-up user row was already queued — the entry is left alone so
 // an older turn is never tagged with a file it did not produce. The bool
 // reports whether any entry changed.
+func hasProducedFiles(resp *IMAgentResponse) bool {
+	if resp == nil {
+		return false
+	}
+	if strings.TrimSpace(resp.LocalFilePath) != "" {
+		return true
+	}
+	for _, p := range resp.LocalFilePaths {
+		if strings.TrimSpace(p) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func stampProducedFilesOnLastAssistantEntry(history []agent.ConversationEntry, resp *IMAgentResponse) ([]agent.ConversationEntry, bool) {
-	if resp == nil || len(history) == 0 {
+	if resp == nil || len(history) == 0 || !hasProducedFiles(resp) {
 		return history, false
 	}
-	paths := dedupePaths(append(append([]string{}, resp.LocalFilePaths...), resp.LocalFilePath))
+	paths := dedupePaths(append(append(make([]string, 0, len(resp.LocalFilePaths)+1), resp.LocalFilePaths...), resp.LocalFilePath))
 	if len(paths) == 0 {
 		return history, false
 	}
@@ -495,10 +510,7 @@ func stampProducedFilesOnLastAssistantEntry(history []agent.ConversationEntry, r
 // update happens at response emission — the one place the settled answer and
 // its produced files are both in hand.
 func (a *App) stampProducedFilesIntoConversationMemory(resp *IMAgentResponse) {
-	if a == nil || resp == nil {
-		return
-	}
-	if len(dedupePaths(append(append([]string{}, resp.LocalFilePaths...), resp.LocalFilePath))) == 0 {
+	if a == nil || !hasProducedFiles(resp) {
 		return
 	}
 	userID := strings.TrimSpace(resp.SessionKey)
@@ -520,12 +532,22 @@ func sanitizeVEGroupExecutorHistory(userID string, history []agent.ConversationE
 	if !strings.HasPrefix(strings.TrimSpace(userID), "ve-group-executor:") || len(history) == 0 {
 		return history
 	}
-	out := make([]agent.ConversationEntry, 0, len(history))
-	for _, entry := range history {
-		if strings.EqualFold(strings.TrimSpace(entry.Role), "assistant") {
-			entry.ReasoningContent = ""
+	needsSanitize := false
+	for i := range history {
+		if history[i].ReasoningContent != "" && strings.EqualFold(strings.TrimSpace(history[i].Role), "assistant") {
+			needsSanitize = true
+			break
 		}
-		out = append(out, entry)
+	}
+	if !needsSanitize {
+		return history
+	}
+	out := make([]agent.ConversationEntry, len(history))
+	copy(out, history)
+	for i := range out {
+		if out[i].ReasoningContent != "" && strings.EqualFold(strings.TrimSpace(out[i].Role), "assistant") {
+			out[i].ReasoningContent = ""
+		}
 	}
 	return out
 }
@@ -802,7 +824,10 @@ func (h *IMMessageHandler) persistSessionTranscriptAsync(userID string, history 
 // conversationToTranscriptEntries converts GUI conversation entries to the
 // corelib session.TranscriptEntry format for serialization and FTS5 indexing.
 func conversationToTranscriptEntries(history []agent.ConversationEntry) []session.TranscriptEntry {
-	var entries []session.TranscriptEntry
+	if len(history) == 0 {
+		return nil
+	}
+	entries := make([]session.TranscriptEntry, 0, len(history))
 	for _, e := range history {
 		te := session.TranscriptEntry{
 			Role: e.Role,
@@ -850,7 +875,10 @@ func extractToolCallMeta(raw interface{}) []session.ToolCallMeta {
 		return nil
 	}
 
-	var metas []session.ToolCallMeta
+	if len(arr) == 0 {
+		return nil
+	}
+	metas := make([]session.ToolCallMeta, 0, len(arr))
 	for _, item := range arr {
 		m, ok := item.(map[string]interface{})
 		if !ok {

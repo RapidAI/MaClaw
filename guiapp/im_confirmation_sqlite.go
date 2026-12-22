@@ -228,24 +228,28 @@ func writeConfirmations(db *sql.DB, items map[string]*pendingConfirmation, mark 
 		_ = tx.Rollback()
 		return err
 	}
-	itemStmt, err := tx.Prepare(`INSERT INTO confirmations(
-		user_id, id, original_text, resume_text, summary, task_type, status, created_at, updated_at,
-		last_project_path, enhanced_summary, enhanced_instruction, workflow_type, workflow_summary,
-		workflow_confidence, workflow_start_reply) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	defer itemStmt.Close()
-	listStmt, err := tx.Prepare(`INSERT INTO confirmation_lists(user_id, kind, position, value) VALUES(?,?,?,?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	defer listStmt.Close()
+	var itemStmt, listStmt *sql.Stmt
+	defer func() {
+		if itemStmt != nil {
+			_ = itemStmt.Close()
+		}
+		if listStmt != nil {
+			_ = listStmt.Close()
+		}
+	}()
 	for userID, item := range items {
 		if item == nil || strings.TrimSpace(userID) == "" {
 			continue
+		}
+		if itemStmt == nil {
+			itemStmt, err = tx.Prepare(`INSERT INTO confirmations(
+				user_id, id, original_text, resume_text, summary, task_type, status, created_at, updated_at,
+				last_project_path, enhanced_summary, enhanced_instruction, workflow_type, workflow_summary,
+				workflow_confidence, workflow_start_reply) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 		}
 		if _, err := itemStmt.Exec(
 			userID, item.ID, item.OriginalText, item.ResumeText, item.Summary, item.TaskType, item.Status.String(),
@@ -256,7 +260,7 @@ func writeConfirmations(db *sql.DB, items map[string]*pendingConfirmation, mark 
 			_ = tx.Rollback()
 			return err
 		}
-		lists := []struct {
+		lists := [6]struct {
 			kind   string
 			values []string
 		}{
@@ -268,6 +272,16 @@ func writeConfirmations(db *sql.DB, items map[string]*pendingConfirmation, mark 
 			{"workflow_constraints", item.WorkflowConstraints},
 		}
 		for _, list := range lists {
+			if len(list.values) == 0 {
+				continue
+			}
+			if listStmt == nil {
+				listStmt, err = tx.Prepare(`INSERT INTO confirmation_lists(user_id, kind, position, value) VALUES(?,?,?,?)`)
+				if err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+			}
 			for i, value := range list.values {
 				if _, err := listStmt.Exec(userID, list.kind, i, value); err != nil {
 					_ = tx.Rollback()
@@ -312,6 +326,9 @@ func readConfirmations(db *sql.DB) (map[string]*pendingConfirmation, error) {
 		return nil, err
 	}
 	_ = rows.Close()
+	if len(items) == 0 {
+		return items, nil
+	}
 	listRows, err := db.Query(`SELECT user_id, kind, value FROM confirmation_lists ORDER BY user_id, kind, position`)
 	if err != nil {
 		return nil, err

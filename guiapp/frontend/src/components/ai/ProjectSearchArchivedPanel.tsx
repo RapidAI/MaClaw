@@ -1,8 +1,9 @@
+import { memo } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
 import { searchSurfaceRootStyle } from "./projectSearchSurface";
 
-export function ProjectSearchArchivedPanel({ name, content, loading, lang, theme: t, panelRef, onClose }: {
+export const ProjectSearchArchivedPanel = memo(function ProjectSearchArchivedPanel({ name, content, loading, lang, theme: t, panelRef, onClose }: {
     name: string;
     content: string;
     loading: boolean;
@@ -25,4 +26,4 @@ export function ProjectSearchArchivedPanel({ name, content, loading, lang, theme
             <div style={{ padding: "8px 16px", borderTop: `1px solid ${t.titleBarBorder}`, fontSize: "11px", color: t.text, opacity: 0.4, textAlign: "center", flexShrink: 0 }}>{localizeText(lang, "This task has been archived and cannot be continued.", "\u6b64\u4efb\u52a1\u5df2\u5f52\u6863\uff0c\u4e0d\u53ef\u7ee7\u7eed\u3002")}</div>
         </div>
     );
-}
+});

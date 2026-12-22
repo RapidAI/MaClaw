@@ -84,6 +84,9 @@ func ExtractRequirements(skill *corelib.NLSkillEntry, ctx ...*CheckContext) []Re
 
 	for _, pkg := range skill.RequiresPython {
 		name, version := splitPkgVersion(pkg)
+		if name == "" {
+			continue
+		}
 		req := Requirement{Type: "pip", Name: name, Version: version, Source: "explicit"}
 		// Carry python_path so PipFixer and PipChecker use the same Python that
 		// BuildCommandEnv will inject at runtime (fixes environment mismatch).
@@ -105,6 +108,9 @@ func ExtractRequirements(skill *corelib.NLSkillEntry, ctx ...*CheckContext) []Re
 
 	for _, pkg := range skill.RequiresNode {
 		name, version := splitPkgVersion(pkg)
+		if name == "" {
+			continue
+		}
 		req := Requirement{Type: "npm", Name: name, Version: version, Source: "explicit"}
 		// Carry skill_dir so NpmFixer installs locally, not to process cwd.
 		if skillDir != "" {
@@ -181,8 +187,15 @@ func deduplicateRequirements(reqs []Requirement) []Requirement {
 	out := make([]Requirement, 0, len(reqs))
 	for _, r := range reqs {
 		switch r.Type {
-		case "pip", "npm":
-			key := r.Type + ":" + strings.ToLower(r.Name)
+		case "pip":
+			norm := strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(strings.TrimSpace(r.Name)))
+			key := "pip:" + norm
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		case "npm":
+			key := "npm:" + strings.ToLower(strings.TrimSpace(r.Name))
 			if seen[key] {
 				continue
 			}
@@ -519,13 +532,20 @@ var shellBuiltins = map[string]bool{
 }
 
 // splitPkgVersion splits "pdfplumber>=0.9" into ("pdfplumber", ">=0.9").
+// It finds the earliest version operator so compound constraints like
+// "foo<2.0,>=1.0" split at '<' rather than '>='.
 func splitPkgVersion(pkg string) (string, string) {
-	for _, sep := range []string{">=", "<=", "==", "!=", ">", "<", "~="} {
-		if idx := strings.Index(pkg, sep); idx > 0 {
-			return strings.TrimSpace(pkg[:idx]), pkg[idx:]
+	pkg = strings.TrimSpace(pkg)
+	minIdx := -1
+	for _, sep := range []string{">=", "<=", "==", "!=", "~=", ">", "<"} {
+		if idx := strings.Index(pkg, sep); idx > 0 && (minIdx < 0 || idx < minIdx) {
+			minIdx = idx
 		}
 	}
-	return strings.TrimSpace(pkg), ""
+	if minIdx > 0 {
+		return strings.TrimSpace(pkg[:minIdx]), strings.TrimSpace(pkg[minIdx:])
+	}
+	return pkg, ""
 }
 
 // --- Built-in Checkers ---
@@ -613,7 +633,7 @@ func (c *CommandChecker) Check(req Requirement) *Violation {
 		return nil
 	}
 	// Windows: python3 → python fallback.
-	if runtime.GOOS == "windows" && req.Name == "python3" && commandExists("python") {
+	if runtime.GOOS == "windows" && strings.EqualFold(req.Name, "python3") && commandExists("python") {
 		return nil
 	}
 	severity := "error"
@@ -683,7 +703,7 @@ type PipFixer struct{}
 // still a real boundary — pip and npm both accept a URL or a path as an
 // install target, so without this a skill.yaml could declare
 // `requires: python: ["https://host/x.whl"]` and install straight from it.
-var declarativeRequirementNameRe = regexp.MustCompile(`^(@[A-Za-z0-9._+-]+/)?[A-Za-z0-9][A-Za-z0-9._+-]*(@[\^~]?[A-Za-z0-9][A-Za-z0-9._+-]*)?$`)
+var declarativeRequirementNameRe = regexp.MustCompile(`^(@[A-Za-z0-9][A-Za-z0-9._+-]*/)?[A-Za-z0-9][A-Za-z0-9._+-]*(@[\^~]?[A-Za-z0-9][A-Za-z0-9._+-]*)?$`)
 
 // declarativeRequirementVersionRe accepts pip/npm version constraints, which
 // splitPkgVersion leaves attached to the version: ">=0.9", "==1.0.*", "~=1.4",
@@ -730,7 +750,12 @@ func (f *PipFixer) Fix(req Requirement) error {
 		python = findPythonExecutable()
 	}
 	if req.Context != nil && strings.TrimSpace(req.Context["python_runtime_packages"]) != "" {
-		packages := strings.Split(req.Context["python_runtime_packages"], "\n")
+		var packages []string
+		for _, p := range strings.Split(req.Context["python_runtime_packages"], "\n") {
+			if p = strings.TrimSpace(p); p != "" {
+				packages = append(packages, p)
+			}
+		}
 		_, err := ensureSharedPythonRuntimeWithDataDir(req.Context["python_runtime_data_dir"], pyenv.SharedPythonRuntimeSpec{
 			Python:   req.Context["python_runtime_constraint"],
 			Manager:  firstNonEmptyRequirementString(req.Context["python_runtime_manager"], "uv"),

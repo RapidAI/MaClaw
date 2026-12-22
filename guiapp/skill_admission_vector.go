@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -128,7 +129,11 @@ func admitLearnedSkillByVector(exec *SkillExecutor, userText, domain string, emb
 	}
 	ranked := make([]scored, len(vectors))
 	for i, vec := range vectors {
-		ranked[i] = scored{idx: i, raw: float64(cosine32(query, vec))}
+		raw := float64(cosine32(query, vec))
+		if math.IsNaN(raw) || math.IsInf(raw, 0) {
+			raw = -1
+		}
+		ranked[i] = scored{idx: i, raw: raw}
 	}
 	sort.Slice(ranked, func(i, j int) bool {
 		if ranked[i].raw != ranked[j].raw {
@@ -266,6 +271,9 @@ func resetSkillAdmissionVecCache() {
 // fall back to family, dimension, and SpaceRecipe. The suffix separates plain
 // skill descriptions from RoleSimilarity vectors so the two are never mixed.
 func skillAdmissionVecStamp(emb embedding.Embedder) string {
+	if emb == nil {
+		return ""
+	}
 	space := embedding.EmbedderFamily(emb) + ":" + strconv.Itoa(emb.Dim()) + ":" + embedding.SpaceRecipe()
 	if m, ok := emb.(interface{ ModelID() string }); ok {
 		if mid := strings.TrimSpace(m.ModelID()); mid != "" {
@@ -285,7 +293,7 @@ func skillAdmissionVecStamp(emb embedding.Embedder) string {
 // belong to this call: a later cache swap cannot drop them. Publishing into
 // the cache is best-effort.
 func embedSkillAdmissionVectors(emb embedding.Embedder, userText string, docs []string) ([]float32, [][]float32, bool) {
-	if len(docs) == 0 {
+	if emb == nil || len(docs) == 0 {
 		return nil, nil, false
 	}
 	stamp := skillAdmissionVecStamp(emb)
@@ -525,13 +533,14 @@ func skillAdmissionVecQueryStore(stamp, key string, vec []float32) bool {
 	if len(skillAdmissionVecCache.queries) <= skillAdmissionQueryCacheMax {
 		return true
 	}
-	drop := make([]string, 0, len(skillAdmissionVecCache.queries)-skillAdmissionQueryCacheMax)
+	drop := make([]string, 0, len(skillAdmissionVecCache.queries)-1)
 	for old := range skillAdmissionVecCache.queries {
 		if old == key {
 			continue
 		}
 		drop = append(drop, old)
 	}
+	sort.Strings(drop)
 	for _, old := range drop {
 		if len(skillAdmissionVecCache.queries) <= skillAdmissionQueryCacheMax {
 			break

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GetArchivedExperience, GetProjectScene, ResumeTask } from "../../../wailsjs/go/main/App";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
@@ -22,7 +22,13 @@ import { ProjectSearchRow } from "./ProjectSearchRow";
 
 export { useProjectSearch } from "./useProjectSearch";
 
-export function ProjectSearchPanel({ search, lang, theme: t, inline, active = true, onProjectSwitch, onCreateProjectTab, onCloseProjectTab, onForkCurrentChat, onTaskPrefsChanged }: {
+const EMPTY_FILES: HeaderFileSearchHit[] = [];
+const EMPTY_KNOWLEDGE: HeaderKnowledgeSearchHit[] = [];
+const EMPTY_EXPERTS: HeaderExpertSearchHit[] = [];
+const EMPTY_CLOUD: HeaderCloudWorkspaceHit[] = [];
+const EMPTY_DATA_DIR: HeaderDataDirectoryHit[] = [];
+
+export const ProjectSearchPanel = memo(function ProjectSearchPanel({ search, lang, theme: t, inline, active = true, onProjectSwitch, onCreateProjectTab, onCloseProjectTab, onForkCurrentChat, onTaskPrefsChanged }: {
     search: ReturnType<typeof useProjectSearch>;
     lang: string;
     theme: Theme;
@@ -46,6 +52,8 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
     const panelRef = useRef<HTMLDivElement>(null);
     const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; item: ProjectSearchItem } | null>(null);
     const [renamingPath, setRenamingPath] = useState<string | null>(null);
+    const renamingPathRef = useRef(renamingPath);
+    renamingPathRef.current = renamingPath;
     const [renameVal, setRenameVal] = useState("");
     const [forkNameOpen, setForkNameOpen] = useState(false);
     const [archivedExperience, setArchivedExperience] = useState<{ name: string; content: string } | null>(null);
@@ -54,12 +62,14 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
     const [sceneLoadingPath, setSceneLoadingPath] = useState<string | null>(null);
     const activeRef = useRef(active);
     activeRef.current = active;
-    const visibleResults = search.results.filter(isVisibleTaskRow);
-    const fileResults = search.fileResults || [];
-    const knowledgeResults = search.knowledgeResults || [];
-    const expertResults = search.expertResults || [];
-    const cloudResults = search.cloudResults || [];
-    const dataDirResults = search.dataDirResults || [];
+    const searchQueryRef = useRef(search.query);
+    searchQueryRef.current = search.query;
+    const visibleResults = useMemo(() => search.results.filter(isVisibleTaskRow), [search.results]);
+    const fileResults = search.fileResults || EMPTY_FILES;
+    const knowledgeResults = search.knowledgeResults || EMPTY_KNOWLEDGE;
+    const expertResults = search.expertResults || EMPTY_EXPERTS;
+    const cloudResults = search.cloudResults || EMPTY_CLOUD;
+    const dataDirResults = search.dataDirResults || EMPTY_DATA_DIR;
     const showSectionLabels = [visibleResults.length, cloudResults.length, dataDirResults.length, fileResults.length, knowledgeResults.length, expertResults.length].filter(count => count > 0).length > 1;
     const hasAnyResults = visibleResults.length > 0 || cloudResults.length > 0 || dataDirResults.length > 0 || fileResults.length > 0 || knowledgeResults.length > 0 || expertResults.length > 0;
     const pendingText = (search.pendingQuery || "").trim();
@@ -113,7 +123,7 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
         return () => document.removeEventListener("mousedown", handler);
     }, [search.open, search.close, archivedExperience]);
 
-    const refreshResults = useCallback(() => { search.refresh(); onTaskPrefsChanged?.(); }, [search, onTaskPrefsChanged]);
+    const refreshResults = useCallback(() => { search.refresh(); onTaskPrefsChanged?.(); }, [search.refresh, onTaskPrefsChanged]);
     const openSceneDetail = useCallback(async (item: ProjectSearchItem) => {
         setSceneLoadingPath(item.project_path);
         try {
@@ -146,21 +156,21 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
     }, [lang]);
 
     const onSelectCloud = useCallback((item: HeaderCloudWorkspaceHit) => {
-        openHeaderCloudSearchHit(item, { close: () => search.close(), onCreateProjectTab, onProjectSwitch });
-    }, [search, onCreateProjectTab, onProjectSwitch]);
+        openHeaderCloudSearchHit(item, { close: search.close, onCreateProjectTab, onProjectSwitch });
+    }, [search.close, onCreateProjectTab, onProjectSwitch]);
     const onSelectDataDirectory = useCallback((item: HeaderDataDirectoryHit) => {
-        openHeaderDataDirectorySearchHit(item, { close: () => search.close(), onCreateProjectTab, onProjectSwitch });
-    }, [search, onCreateProjectTab, onProjectSwitch]);
+        openHeaderDataDirectorySearchHit(item, { close: search.close, onCreateProjectTab, onProjectSwitch });
+    }, [search.close, onCreateProjectTab, onProjectSwitch]);
     const onSelectFile = useCallback((item: HeaderFileSearchHit) => {
         clearParkedCloudWorkspaceFileOpen();
         search.close();
         openFileLibrary({ documentId: item.id });
-    }, [search]);
+    }, [search.close]);
     const onSelectKnowledge = useCallback((item: HeaderKnowledgeSearchHit) => {
         clearParkedCloudWorkspaceFileOpen();
         search.close();
-        openKnowledgeSearch({ query: search.query.trim() || item.title });
-    }, [search]);
+        openKnowledgeSearch({ query: searchQueryRef.current.trim() || item.title });
+    }, [search.close]);
     const onSelectExpert = useCallback((item: HeaderExpertSearchHit) => {
         clearParkedCloudWorkspaceFileOpen();
         search.close();
@@ -168,9 +178,9 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
             expertId: item.expert.id,
             expertName: item.expert.name,
         });
-    }, [search]);
+    }, [search.close]);
     const onSelect = useCallback(async (item: ProjectSearchItem) => {
-        if (renamingPath) return;
+        if (renamingPathRef.current) return;
         if (item.archived) { await openArchived(item); return; }
         clearParkedCloudWorkspaceFileOpen();
         search.close();
@@ -190,10 +200,19 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
             const msg = await ResumeTask(item.project_path);
             if (msg) await onProjectSwitch(msg);
         } catch (error) { console.error("[ProjectSearch] open task failed:", error); }
-    }, [renamingPath, openArchived, search, onCreateProjectTab, onProjectSwitch]);
+    }, [openArchived, search.close, onCreateProjectTab, onProjectSwitch]);
+
+    const handleCloseArchived = useCallback(() => setArchivedExperience(null), []);
+    const handleCancelFork = useCallback(() => setForkNameOpen(false), []);
+    const handleSubmitFork = useCallback((name: string) => {
+        setForkNameOpen(false);
+        search.close();
+        onForkCurrentChat?.(name);
+    }, [search.close, onForkCurrentChat]);
+    const handleCloseSceneDetail = useCallback(() => setSceneDetail(null), []);
 
     if (!active || (!search.open && !archivedExperience)) return null;
-    if (archivedExperience) return <ProjectSearchArchivedPanel name={archivedExperience.name} content={archivedExperience.content} loading={archivedLoading} lang={lang} theme={t} panelRef={panelRef} onClose={() => setArchivedExperience(null)} />;
+    if (archivedExperience) return <ProjectSearchArchivedPanel name={archivedExperience.name} content={archivedExperience.content} loading={archivedLoading} lang={lang} theme={t} panelRef={panelRef} onClose={handleCloseArchived} />;
 
     return (
         <div ref={panelRef} id="project-search-panel" data-testid="project-search-panel" role="region" aria-label={localizeText(lang, "Search results", "搜索结果", "搜尋結果")} style={searchSurfaceRootStyle(t)} onKeyDown={event => {
@@ -230,7 +249,7 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
                 )}
                 <button {...(inline ? { onMouseDown: (event: React.MouseEvent) => { event.preventDefault(); event.stopPropagation(); search.close(); } } : { onClick: () => search.close() })} style={{ background: "none", border: "none", cursor: "pointer", color: t.text, opacity: 0.5, fontSize: "12px", padding: "2px 4px", lineHeight: 1, flexShrink: 0 }} title={localizeText(lang, "Close", "\u5173\u95ed")}>{"x"}</button>
             </div>
-            <ProjectSearchForkForm open={forkNameOpen} lang={lang} theme={t} onCancel={() => setForkNameOpen(false)} onSubmit={name => { setForkNameOpen(false); search.close(); onForkCurrentChat?.(name); }} />
+            <ProjectSearchForkForm open={forkNameOpen} lang={lang} theme={t} onCancel={handleCancelFork} onSubmit={handleSubmitFork} />
             <div data-testid="project-search-results" className="psp-results" aria-busy={search.loading || undefined}>
                 {search.loading && <div style={{ padding: hasAnyResults ? "6px 10px" : "16px", textAlign: "center", color: t.text, opacity: 0.45, fontSize: "12px" }}>{searchingLabel}</div>}
                 <div style={search.loading && hasAnyResults ? { opacity: 0.45 } : undefined}>
@@ -260,8 +279,8 @@ export function ProjectSearchPanel({ search, lang, theme: t, inline, active = tr
                 {expertResults.map(item => <LibrarySearchRow key={`expert-${item.id}`} kind="AI" title={item.title} preview={item.preview} mark={item.icon || "🤖"} lang={lang} theme={t} testId="search-expert-row" onSelect={() => onSelectExpert(item)} />)}
                 </div>
             </div>
-            {(sceneLoadingPath || sceneDetail) && <ProjectSceneDetailPanel detail={sceneDetail} loading={!!sceneLoadingPath} lang={lang} theme={t} formatTime={search.formatTime} onClose={() => setSceneDetail(null)} />}
+            {(sceneLoadingPath || sceneDetail) && <ProjectSceneDetailPanel detail={sceneDetail} loading={!!sceneLoadingPath} lang={lang} theme={t} formatTime={search.formatTime} onClose={handleCloseSceneDetail} />}
             {ctxMenu && <ProjectSearchContextMenu ctxMenu={ctxMenu} lang={lang} theme={t} refreshResults={refreshResults} setCtxMenu={setCtxMenu} setRenamingPath={setRenamingPath} setRenameVal={setRenameVal} onCloseProjectTab={onCloseProjectTab} />}
         </div>
     );
-}
+});

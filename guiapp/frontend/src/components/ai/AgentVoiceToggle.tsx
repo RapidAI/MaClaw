@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
 import { localizeText } from "./aiAssistantI18n";
 
@@ -8,13 +9,14 @@ type Props = {
     onToggle: () => void;
 };
 
-export function AgentVoiceToggle({ lang, enabled, playing = false, onToggle }: Props) {
+const keepHeader = (event: { stopPropagation: () => void }) => {
+    event.stopPropagation();
+};
+
+export const AgentVoiceToggle = memo(function AgentVoiceToggle({ lang, enabled, playing = false, onToggle }: Props) {
     const label = enabled
         ? localizeText(lang, "Voice summary on. Click to turn off", "语音摘要已开启，点击关闭", "語音摘要已開啟，點擊關閉")
         : localizeText(lang, "Voice summary off. Click to speak agent reply summaries", "语音摘要已关闭，点击开启", "語音摘要已關閉，點擊開啟");
-    const keepHeader = (event: { stopPropagation: () => void }) => {
-        event.stopPropagation();
-    };
     return (
         <button
             type="button"
@@ -32,4 +34,4 @@ export function AgentVoiceToggle({ lang, enabled, playing = false, onToggle }: P
             <TitleBarToolIcon name={enabled ? "volumeOn" : "volumeOff"} />
         </button>
     );
-}
+});

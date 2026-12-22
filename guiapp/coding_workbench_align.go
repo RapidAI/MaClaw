@@ -31,8 +31,12 @@ const (
 
 // Step status values for live Todo UI.
 const (
-	codingStepPending     = "pending"
-	codingStepRunning     = "running"
+	codingStepPending = "pending"
+	codingStepRunning = "running"
+	// codingStepPaused means the step is open and resumable, but the turn
+	// stopped at an iteration limit or mutation-stall guard so it must not
+	// be presented as actively running.
+	codingStepPaused      = "paused"
 	codingStepPassed      = "passed"
 	codingStepFailed      = "failed"
 	codingStepSkipped     = "skipped"
@@ -1036,6 +1040,8 @@ func formatCodingStepsChecklist(steps []codingWorkbenchStepStatus) string {
 			mark = "☑"
 		case codingStepRunning:
 			mark = "…"
+		case codingStepPaused:
+			mark = "‖"
 		case codingStepFailed, codingStepVerifyFail:
 			mark = "✗"
 		case codingStepSkipped:

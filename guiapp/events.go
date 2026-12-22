@@ -88,17 +88,21 @@ const (
 	EventAppUpdateDownloaded = "app-update-downloaded"
 
 	// Skill evolution / self-repair events (EvolutionPipeline + SkillRunner).
-	// Values must match corelib/skill event constants and frontend events.ts.
+	// Values must match corelib/skill/events.go and guiapp/frontend/src/constants/events.ts.
 	EventSkillUsageUpdated            = "skill:usage_updated"
 	EventSkillRepaired                = "skill:repaired"
+	EventSkillRepairDisabled          = "skill:repair_disabled"
 	EventSkillOptimized               = "skill:optimized"
 	EventSkillAutoDiscovered          = "skill:auto_discovered"
 	EventSkillExecutionFailed         = "skill:execution_failed"
 	EventSkillRepairDraftReady        = "skill:repair_draft_ready"
 	EventSkillIndexRefreshed          = "skill:index_refreshed"
+	EventSkillEvolutionQueueFull      = "skill:evolution_queue_full"
 	EventSkillEvolutionCancelled      = "skill:evolution_cancelled"
 	EventSkillEvolutionTimedOut       = "skill:evolution_timed_out"
 	EventSkillEvolutionRolledBack     = "skill:evolution_rolled_back"
+	EventSkillCompensationRecovered   = "skill:compensation_recovered"
+	EventSkillCompensationNeedsReview = "skill:compensation_needs_review"
 	EventSkillCompensationManualRetry = "skill:compensation_manual_retry"
 	EventSkillCompensationManualClear = "skill:compensation_manual_clear"
 

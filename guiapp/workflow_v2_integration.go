@@ -3810,10 +3810,11 @@ func codingWorkbenchStepOutcome(v1Result *CodingSubAgentResult) (v2.TaskRunStatu
 			stepSummary = codingInterruptedRecoveryText()
 		}
 	}
-	if status == v2.TaskFailed && codingLoopIterationExhausted(v1Result.Error) {
-		// The step is still open. Recording it failed paints a failure
-		// the person did not hit. A stock error summary is not progress.
-		stepStatus = codingStepRunning
+	if status == v2.TaskFailed && (codingLoopIterationExhausted(v1Result.Error) || codingLoopMutationStalled(v1Result.Error)) {
+		// The step is still open and resumable, not currently running and not
+		// a hard failure. Record it paused so the header badge, task list, and
+		// step checklist do not claim the task is still in progress.
+		stepStatus = codingStepPaused
 		stepSummary = stickyCodingCarrySummary(v1Result.Summary, v1Result.Error)
 	}
 	if status == v2.TaskFailed && isSubAgentTransientProviderError(v1Result.Error) {

@@ -14,7 +14,7 @@ type skillExecutorProvider struct {
 }
 
 func (p *skillExecutorProvider) ListActiveSkills() []tool.SkillSummary {
-	if p.executor == nil {
+	if p == nil || p.executor == nil {
 		return nil
 	}
 	skills := p.executor.List()

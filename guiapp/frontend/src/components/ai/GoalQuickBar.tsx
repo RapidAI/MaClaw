@@ -9,7 +9,7 @@
  * chip in its right half (the plan checklist hands it over via
  * onVisibilityChange).
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { localizeText } from "../../i18n";
 import { startVisibleInterval } from "../../utils/visibleInterval";
@@ -53,9 +53,27 @@ type GoalApp = {
 
 const GOAL_BAR_EVENT = "goal-state-changed";
 
+function goalSnapshotsEqual(a: GoalBarSnapshot | null, b: GoalBarSnapshot | null): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.visible === b.visible
+        && a.user_id === b.user_id
+        && a.goal_id === b.goal_id
+        && a.objective === b.objective
+        && a.status === b.status
+        && a.phase === b.phase
+        && a.turns_used === b.turns_used
+        && a.max_turns === b.max_turns
+        && a.summary === b.summary
+        && a.awaiting_user === b.awaiting_user
+        && a.created_at === b.created_at
+        && a.stopped_at === b.stopped_at
+        && a.clock_hold_seconds === b.clock_hold_seconds;
+}
+
 // The live reading is Date.now() at render. A tick stored from before the
 // goal stopped would paint 0s on the frame that continue unfreezes the clock.
-function GoalBarClock({ snap }: { snap: GoalBarSnapshot }) {
+const GoalBarClock = memo(function GoalBarClock({ snap }: { snap: GoalBarSnapshot }) {
     const frozen = goalElapsedFrozen(snap);
     const [, setTick] = useState(0);
     useEffect(() => {
@@ -70,7 +88,7 @@ function GoalBarClock({ snap }: { snap: GoalBarSnapshot }) {
             {text}
         </span>
     );
-}
+});
 
 function goalApp(): GoalApp | null {
     const app = (window as unknown as { go?: { main?: { App?: GoalApp } } }).go?.main?.App;
@@ -119,7 +137,7 @@ function sameGoalSession(eventUser: unknown, sessionKey: string): boolean {
     return !!left && !!right && left === right;
 }
 
-export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChangesChrome, onOpenFile, onVisibilityChange, onSnapshotChange }: Props) {
+export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChangesChrome, onOpenFile, onVisibilityChange, onSnapshotChange }: Props) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang],
@@ -144,7 +162,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     sessionKeyRef.current = sessionKey;
     draftRef.current = draft;
     const setSnap = useCallback((next: GoalBarSnapshot | null, key = sessionKeyRef.current) => {
-        setSnapState({ key, snap: next });
+        setSnapState(prev => (prev.key === key && goalSnapshotsEqual(prev.snap, next) ? prev : { key, snap: next }));
     }, []);
 
     const refresh = useCallback(async () => {
@@ -518,7 +536,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
             </span>
         </div>
     );
-}
+});
 
 function GoalIcon() {
     return (

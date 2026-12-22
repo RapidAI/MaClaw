@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { localizeText } from "../../i18n";
 
 /** 后端 BubaoPendingActions 返回的一项：任务类（kind=task）或运维类（kind=ops）。 */
@@ -32,6 +32,7 @@ interface Props {
 }
 
 const PENDING_VISIBLE_LIMIT = 3;
+const EMPTY_VISIBLE: BubaoPendingItem[] = [];
 
 /** 卡内小图标：口径与画像卡一致（24 视窗、stroke 2、currentColor）。 */
 function PendingGlyph({ children, size = 14 }: { children: ReactNode; size?: number }) {
@@ -101,20 +102,29 @@ function pendingItemReason(item: BubaoPendingItem): string {
  * 只展示宿主聚合接口给的事实：任务停在确认/审阅、运维提案等你点头。
  * 状态条本身不替用户确认，只把人带到处理位置；空态不占位。
  */
-export function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocusOps }: Props) {
+export const BubaoPendingBar = memo(function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocusOps }: Props) {
     const [expanded, setExpanded] = useState(false);
-    const currentNow = typeof now === "number" ? now : Date.now();
-    const visible = useMemo(
-        () => (items || []).filter((item) => {
+    const visible = useMemo(() => {
+        if (!items || items.length === 0) return EMPTY_VISIBLE;
+        let currentNow = typeof now === "number" ? now : -1;
+        const filtered = items.filter((item) => {
             const kind = (item.kind || "").trim();
             if (kind !== "task" && kind !== "ops") return false;
             if (!pendingItemTitle(item) && !pendingItemReason(item)) return false;
-            return !pendingItemExpired(item, currentNow);
-        }),
-        [items, currentNow],
+            if (kind === "ops" && (item.expires_at || "").trim()) {
+                if (currentNow < 0) currentNow = Date.now();
+                if (pendingItemExpired(item, currentNow)) return false;
+            }
+            return true;
+        });
+        return filtered.length === 0 ? EMPTY_VISIBLE : filtered;
+    }, [items, now]);
+    const shown = useMemo(
+        () => (expanded ? visible : visible.slice(0, PENDING_VISIBLE_LIMIT)),
+        [expanded, visible],
     );
+    const toggleExpanded = useCallback(() => setExpanded((value) => !value), []);
     if (visible.length === 0) return null;
-    const shown = expanded ? visible : visible.slice(0, PENDING_VISIBLE_LIMIT);
     const heading = localizeText(lang, "Waiting for you", "等你处理", "等你處理");
     const hasMore = visible.length > PENDING_VISIBLE_LIMIT;
     return (
@@ -127,7 +137,7 @@ export function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocus
                 <span className="bubao-pending-bar__count">{visible.length}</span>
                 {hasMore && (
                     <button type="button" className="bubao-pending-bar__more" data-testid="bubao-pending-more"
-                        onClick={() => setExpanded((value) => !value)}>
+                        onClick={toggleExpanded}>
                         {expanded
                             ? localizeText(lang, "Collapse", "收起", "收起")
                             : localizeText(lang, `${visible.length - PENDING_VISIBLE_LIMIT} more waiting`, `还有 ${visible.length - PENDING_VISIBLE_LIMIT} 件待处理`, `還有 ${visible.length - PENDING_VISIBLE_LIMIT} 件待處理`)}
@@ -177,4 +187,4 @@ export function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocus
             </ul>
         </div>
     );
-}
+});

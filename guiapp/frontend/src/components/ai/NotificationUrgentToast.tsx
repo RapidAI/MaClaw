@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { IconRecord } from "./WorkbenchIcons";
 import { localizeText } from "./aiAssistantI18n";
 import { pickNotificationText } from "../../i18n/notificationLocale";
@@ -9,7 +10,7 @@ import type { AdminNotification } from "./useNotifications";
  * point to its detail, so opening it must reset any error left by the notice
  * previously on screen.
  */
-export function NotificationUrgentToast({
+export const NotificationUrgentToast = memo(function NotificationUrgentToast({
     notification,
     lang,
     onDismiss,
@@ -57,4 +58,4 @@ export function NotificationUrgentToast({
             </button>
         </div>
     );
-}
+});

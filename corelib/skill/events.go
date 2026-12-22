@@ -3,8 +3,8 @@ package skill
 // Evolution / skill lifecycle event names shared by EvolutionPipeline emitters
 // and GUI/TUI listeners. Keep in sync with:
 //
-//	gui/events.go
-//	gui/frontend/src/constants/events.ts
+//	guiapp/events.go
+//	guiapp/frontend/src/constants/events.ts
 const (
 	EventSkillUsageUpdated            = "skill:usage_updated"
 	EventSkillRepaired                = "skill:repaired"

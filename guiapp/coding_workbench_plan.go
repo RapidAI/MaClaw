@@ -2426,7 +2426,7 @@ func peelCodingContinueTrailingParticles(rest string) string {
 
 func codingPlanStepWasStarted(status string) bool {
 	switch strings.TrimSpace(status) {
-	case codingStepPassed, codingStepFailed, codingStepVerifyFail, codingStepSkipped, codingStepRunning, codingStepInterrupted, mcpStepWaiting, mcpStatusNeedsConfirmation:
+	case codingStepPassed, codingStepFailed, codingStepVerifyFail, codingStepSkipped, codingStepRunning, codingStepPaused, codingStepInterrupted, mcpStepWaiting, mcpStatusNeedsConfirmation:
 		return true
 	default:
 		return false

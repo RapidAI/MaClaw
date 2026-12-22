@@ -174,12 +174,14 @@ func (a *App) BubaoChatRotateSession(req BubaoChatRotateRequest) (BubaoChatRotat
 		return BubaoChatRotateResult{}, err
 	}
 	defer msgStmt.Close()
+	writer := newBubaoChatRowWriter(tx)
+	defer writer.close()
 	for position, row := range rows {
 		if _, err := msgStmt.Exec(sessionID, position, row.ID, row.Role, row.Text, row.TaskKey); err != nil {
 			return BubaoChatRotateResult{}, err
 		}
 		if row.Report != nil {
-			if err := writeBubaoChatMessageReportTx(tx, scope, position, row.Report); err != nil {
+			if err := writer.writeReport(scope, position, row.Report); err != nil {
 				return BubaoChatRotateResult{}, err
 			}
 		}

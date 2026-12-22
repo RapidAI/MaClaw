@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { ArchiveMessageRow } from "./useConversationViewArchive";
 import type { ChatMessage } from "./useAIAssistant";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -45,29 +45,35 @@ const panelStyle = (t: Theme): CSSProperties => ({
     outline: "none",
 });
 
+const titleStyle: CSSProperties = { flex: 1, fontSize: "13px", fontWeight: 600 };
+const scrollerStyle: CSSProperties = { flex: 1, minHeight: 0, minWidth: 0, overflowY: "auto", overscrollBehavior: "contain", padding: "12px 14px" };
+
 /**
  * One archived turn expanded to its full body. The hot transcript keeps the
  * compacted form (terminal answer only); this dialog shows the copy the
  * archive retained — same renderer as the earlier-messages viewer.
  */
-export function AssistantArchivedDetailDialog({ state, lang, theme: t, onClose }: AssistantArchivedDetailDialogProps) {
+export const AssistantArchivedDetailDialog = memo(function AssistantArchivedDetailDialog({ state, lang, theme: t, onClose }: AssistantArchivedDetailDialogProps) {
     const panelRef = useRef<HTMLDivElement>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    const isOpen = Boolean(state);
 
     useEffect(() => {
-        if (!state) return;
+        if (!isOpen) return;
         const onKey = (event: KeyboardEvent) => {
             if (event.key === "Escape") {
                 event.stopPropagation();
-                onClose();
+                onCloseRef.current();
             }
         };
         window.addEventListener("keydown", onKey, true);
         return () => window.removeEventListener("keydown", onKey, true);
-    }, [state, onClose]);
+    }, [isOpen]);
 
     useEffect(() => {
-        if (state) panelRef.current?.focus();
-    }, [state]);
+        if (isOpen) panelRef.current?.focus();
+    }, [isOpen]);
 
     if (!state) return null;
     return (
@@ -83,7 +89,7 @@ export function AssistantArchivedDetailDialog({ state, lang, theme: t, onClose }
                 style={panelStyle(t)}
             >
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", borderBottom: `1px solid ${t.titleBarBorder}` }}>
-                    <span style={{ flex: 1, fontSize: "13px", fontWeight: 600 }}>
+                    <span style={titleStyle}>
                         {localizeText(lang, "Archived process detail", "归档过程明细", "歸檔過程明細")}
                     </span>
                     <button
@@ -95,7 +101,7 @@ export function AssistantArchivedDetailDialog({ state, lang, theme: t, onClose }
                         {localizeText(lang, "Close", "关闭", "關閉")}
                     </button>
                 </div>
-                <div data-testid="archived-detail-scroller" style={{ flex: 1, minHeight: 0, minWidth: 0, overflowY: "auto", overscrollBehavior: "contain", padding: "12px 14px" }}>
+                <div data-testid="archived-detail-scroller" style={scrollerStyle}>
                     {state.status === "loading" ? (
                         <div style={{ color: t.textMuted, fontSize: "12px" }}>{localizeText(lang, "Loading...", "加载中...", "載入中...")}</div>
                     ) : null}
@@ -111,4 +117,4 @@ export function AssistantArchivedDetailDialog({ state, lang, theme: t, onClose }
             </div>
         </>
     );
-}
+});

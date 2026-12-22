@@ -139,6 +139,9 @@ func assessLearnedSkillDraftCore(draft *skill.SkillYAMLFile, ev autoSummaryDraft
 // directions: every {{placeholder}} a step uses is declared, every declared
 // argument is used, and a required argument says what to supply.
 func learnedSkillContractRejections(draft *skill.SkillYAMLFile) []string {
+	if draft == nil {
+		return nil
+	}
 	used := map[string]struct{}{}
 	for _, step := range draft.Steps {
 		collectLearnedSkillPlaceholderNames(step.Params, used)
@@ -180,11 +183,35 @@ func largestLearnedSkillLiteral(value interface{}) int {
 	switch v := value.(type) {
 	case string:
 		return len(v)
+	case []string:
+		largest := 0
+		for _, item := range v {
+			if len(item) > largest {
+				largest = len(item)
+			}
+		}
+		return largest
 	case []interface{}:
 		largest := 0
 		for _, item := range v {
 			if size := largestLearnedSkillLiteral(item); size > largest {
 				largest = size
+			}
+		}
+		return largest
+	case []map[string]interface{}:
+		largest := 0
+		for _, item := range v {
+			if size := largestLearnedSkillLiteral(item); size > largest {
+				largest = size
+			}
+		}
+		return largest
+	case map[string]string:
+		largest := 0
+		for _, item := range v {
+			if len(item) > largest {
+				largest = len(item)
 			}
 		}
 		return largest
@@ -227,9 +254,32 @@ func learnedSkillStepCarriesCredential(value interface{}) bool {
 	switch v := value.(type) {
 	case string:
 		return v != "" && redactCredentialText(v) != v
+	case []string:
+		for _, item := range v {
+			if item != "" && redactCredentialText(item) != item {
+				return true
+			}
+		}
 	case []interface{}:
 		for _, item := range v {
 			if learnedSkillStepCarriesCredential(item) {
+				return true
+			}
+		}
+	case []map[string]interface{}:
+		for _, item := range v {
+			if learnedSkillStepCarriesCredential(item) {
+				return true
+			}
+		}
+	case map[string]string:
+		for key, leaf := range v {
+			if leaf != "" && !strings.Contains(leaf, "{{") {
+				if redactCredentialText(key+":"+leaf) != key+":"+leaf {
+					return true
+				}
+			}
+			if leaf != "" && redactCredentialText(leaf) != leaf {
 				return true
 			}
 		}

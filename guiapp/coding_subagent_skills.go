@@ -147,7 +147,7 @@ func codingSubAgentSkillQualifiedID(def NLSkillDefinition) string {
 // whose description/triggers are relevant to the given task description.
 // Returns nil if no skills match or the skill executor is unavailable.
 func (c *codingSubAgentCallbacks) selectRelevantSkillsForTask(taskDescription string) []codingSubAgentSkillMatch {
-	if c.subagent == nil || c.subagent.handler == nil {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
 		return nil
 	}
 	exec := c.subagent.handler.getSkillExecutor()
@@ -392,7 +392,7 @@ func codingSubAgentDocumentSkillMarkers() []string {
 	return []string{
 		"ppt", "pptx", "powerpoint", "presentation", "slide", "slides", "deck",
 		"doc", "docx", "xls", "xlsx", "excel", "spreadsheet",
-		"pdf", "word", "docx", "document", "contract", "文档", "合同", "演示", "幻灯片", "简报",
+		"pdf", "word", "document", "contract", "文档", "合同", "演示", "幻灯片", "简报",
 	}
 }
 
@@ -400,7 +400,7 @@ func codingSubAgentDocumentIntentMarkers() []string {
 	return []string{
 		"ppt", "pptx", "powerpoint", "presentation", "slide", "slides", "deck",
 		"doc", "docx", "xls", "xlsx", "excel", "spreadsheet",
-		"pdf", "word", "docx", "document", "contract", "文档", "合同", "演示", "幻灯片", "简报",
+		"pdf", "word", "document", "contract", "文档", "合同", "演示", "幻灯片", "简报",
 		"报告", "说明书", "开发文档", "设计文档",
 	}
 }
@@ -532,6 +532,9 @@ var codingSubAgentAllowedSkillActions = map[string]bool{
 // model calls must use the durable bound-selection bridge, which does not
 // accept a Skill selector from arguments.
 func (c *codingSubAgentCallbacks) executeManageSkill(args map[string]interface{}) codingToolExecutionResult {
+	if c == nil {
+		return codingToolExecutionResult{Text: "manage_skill: callbacks unavailable", Outcome: codingToolOutcomeFailed}
+	}
 	// Explicit-maintenance guard: legacy gateway callers may use only matches
 	// supplied by their host. Model callers are rejected before they reach here.
 	if len(c.matchedSkills) == 0 {
@@ -598,13 +601,16 @@ func (c *codingSubAgentCallbacks) executeManageSkill(args map[string]interface{}
 // model path must reach a fixed bridge only after ResolveAlias, Validate and
 // Admit; it must never route here from a request-local in-memory alias map.
 func (c *codingSubAgentCallbacks) executeBoundCodingSkill(invocationName string, args map[string]interface{}, matchedSkill codingSubAgentSkillMatch) codingToolExecutionResult {
+	if c == nil || c.subagent == nil {
+		return codingToolExecutionResult{Text: "manage_skill: host subagent unavailable", Outcome: codingToolOutcomeFailed}
+	}
 	if isCodingDynamicInvocationAlias(invocationName) && !c.codingSkillBindingIsCurrent(matchedSkill) {
 		return codingToolExecutionResult{Text: "[system rejected] skill_binding_stale; request a managed replan", Outcome: codingToolOutcomeBlocked}
 	}
-	if result, rejected := rejectMissingCodingSubAgentSkillRequiredArguments(matchedSkill, args); rejected {
+	boundArgs := cloneCodingDynamicArguments(args)
+	if result, rejected := rejectMissingCodingSubAgentSkillRequiredArguments(matchedSkill, boundArgs); rejected {
 		return result
 	}
-	boundArgs := cloneCodingDynamicArguments(args)
 	boundArgs["action"] = "run"
 	boundArgs["name"] = codingSubAgentSkillBoundIdentity(matchedSkill)
 
@@ -635,15 +641,16 @@ func (c *codingSubAgentCallbacks) executeBoundCodingSkill(invocationName string,
 	// Do NOT use substring matching on the result body — skill output may
 	// legitimately contain words like "error" (e.g. "fixed 3 errors").
 	// toolManageSkill returns specific prefix patterns for failures.
+	trimmedResult := strings.TrimSpace(result)
 	outcome := codingToolOutcomeSuccess
-	if isCodingSubAgentDynamicToolFailure(result) ||
-		strings.HasPrefix(result, "manage_skill failed:") ||
-		strings.HasPrefix(result, "Skill Executor") ||
-		strings.HasPrefix(result, "skill not found") ||
-		strings.HasPrefix(result, "Skill \u672a\u627e\u5230") ||
-		strings.HasPrefix(result, "\u53c2\u6570\u89e3\u6790\u5931\u8d25") ||
+	if isCodingSubAgentDynamicToolFailure(trimmedResult) ||
+		strings.HasPrefix(trimmedResult, "manage_skill failed:") ||
+		strings.HasPrefix(trimmedResult, "Skill Executor") ||
+		strings.HasPrefix(trimmedResult, "skill not found") ||
+		strings.HasPrefix(trimmedResult, "Skill \u672a\u627e\u5230") ||
+		strings.HasPrefix(trimmedResult, "\u53c2\u6570\u89e3\u6790\u5931\u8d25") ||
 		// Legacy failure rows may start with U+274C (cross mark).
-		(len(result) > 0 && []rune(result)[0] == 0x274C) {
+		(len(trimmedResult) > 0 && []rune(trimmedResult)[0] == 0x274C) {
 		outcome = codingToolOutcomeFailed
 	}
 	c.trackDynamicToolResult(invocationName, skillName, result, outcome == codingToolOutcomeSuccess)
@@ -676,11 +683,21 @@ func (c *codingSubAgentCallbacks) codingSkillBindingIsCurrent(binding codingSubA
 }
 
 func cloneCodingDynamicArguments(args map[string]interface{}) map[string]interface{} {
-	copy := make(map[string]interface{}, len(args)+2)
+	cloned := make(map[string]interface{}, len(args)+2)
 	for key, value := range args {
-		copy[key] = value
+		if key == "args" {
+			if nested, ok := value.(map[string]interface{}); ok && nested != nil {
+				nestedCopy := make(map[string]interface{}, len(nested))
+				for nk, nv := range nested {
+					nestedCopy[nk] = nv
+				}
+				cloned[key] = nestedCopy
+				continue
+			}
+		}
+		cloned[key] = value
 	}
-	return copy
+	return cloned
 }
 func isCodingSubAgentDynamicToolFailure(result string) bool {
 	trimmed := strings.TrimSpace(result)
@@ -781,14 +798,19 @@ func rejectMissingCodingSubAgentSkillRequiredArguments(skill codingSubAgentSkill
 	if len(skill.RequiredArgs) == 0 {
 		return codingToolExecutionResult{}, false
 	}
-	skillArgs, _ := args["args"].(map[string]interface{})
+	var skillArgs map[string]interface{}
+	if args != nil {
+		skillArgs, _ = args["args"].(map[string]interface{})
+	}
 	if skillArgs == nil {
 		skillArgs = make(map[string]interface{})
-		args["args"] = skillArgs
+		if args != nil {
+			args["args"] = skillArgs
+		}
 	}
 	for _, field := range skill.RequiredArgs {
 		value, ok := skillArgs[field]
-		if !ok {
+		if !ok && args != nil {
 			if topLevelValue, topLevelOK := args[field]; topLevelOK {
 				value = topLevelValue
 				ok = true
@@ -814,6 +836,9 @@ func missingCodingSubAgentSkillRequiredArgumentResult(skill codingSubAgentSkillM
 
 // truncateLogText truncates text for log output, appending "..." if truncated.
 func truncateLogText(text string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
 	runes := []rune(text)
 	if len(runes) <= maxRunes {
 		return text
@@ -835,23 +860,25 @@ func getSubAgentEmbedder(handler *IMMessageHandler) embedding.Embedder {
 }
 
 // cosine32 computes cosine similarity between two float32 vectors.
-// Returns 0 if either vector is empty or has zero magnitude.
+// Returns 0 if either vector is empty, has zero magnitude, or yields NaN/Inf.
 func cosine32(a, b []float32) float32 {
 	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
 		return 0
 	}
-	var dot, magA, magB float32
+	var dot, magA, magB float64
 	for i := range a {
-		dot += a[i] * b[i]
-		magA += a[i] * a[i]
-		magB += b[i] * b[i]
+		ai := float64(a[i])
+		bi := float64(b[i])
+		dot += ai * bi
+		magA += ai * ai
+		magB += bi * bi
 	}
-	if magA == 0 || magB == 0 {
+	if magA <= 0 || magB <= 0 || math.IsNaN(dot) || math.IsNaN(magA) || math.IsNaN(magB) || math.IsInf(dot, 0) || math.IsInf(magA, 0) || math.IsInf(magB, 0) {
 		return 0
 	}
-	return dot / (sqrt32(magA) * sqrt32(magB))
-}
-
-func sqrt32(x float32) float32 {
-	return float32(math.Sqrt(float64(x)))
+	res := dot / (math.Sqrt(magA) * math.Sqrt(magB))
+	if math.IsNaN(res) || math.IsInf(res, 0) {
+		return 0
+	}
+	return float32(res)
 }

@@ -182,58 +182,78 @@ func loadPendingReplySnapshot(db *sql.DB) (pendingReplyDiskSnapshot, error) {
 		return snapshot, err
 	}
 	_ = optionRows.Close()
-	fieldRows, err := db.Query(`SELECT user_id, field_path, value_type, value_text, value_number, value_bool
-		FROM pending_reply_fields ORDER BY user_id, field_path`)
-	if err != nil {
-		return snapshot, err
-	}
-	defer fieldRows.Close()
-	fieldsByUser := map[string][]sqliteValueField{}
-	for fieldRows.Next() {
-		var userID string
-		var field sqliteValueField
-		var text sql.NullString
-		var number sql.NullFloat64
-		var boolean sql.NullBool
-		if err := fieldRows.Scan(&userID, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
-			return snapshot, err
-		}
-		field.Text = text.String
-		field.Number = number.Float64
-		field.Bool = boolean.Valid && boolean.Bool
-		fieldsByUser[userID] = append(fieldsByUser[userID], field)
-	}
-	if err := fieldRows.Err(); err != nil {
-		return snapshot, err
-	}
-	for userID, fields := range fieldsByUser {
-		values, err := unflattenSQLiteValueFields(fields)
+	if len(snapshot.Sessions) > 0 {
+		fieldRows, err := db.Query(`SELECT user_id, field_path, value_type, value_text, value_number, value_bool
+			FROM pending_reply_fields ORDER BY user_id, field_path`)
 		if err != nil {
 			return snapshot, err
 		}
-		session := snapshot.Sessions[userID]
-		if session.Ask != nil {
-			if value, ok := values["History"]; ok {
-				if err := decodePendingReplyValue(value, &session.Ask.History); err != nil {
-					return snapshot, err
+		defer fieldRows.Close()
+		flushUserFields := func(userID string, fields []sqliteValueField) error {
+			if len(fields) == 0 {
+				return nil
+			}
+			session, ok := snapshot.Sessions[userID]
+			if !ok {
+				return nil
+			}
+			values, err := unflattenSQLiteValueFields(fields)
+			if err != nil {
+				return err
+			}
+			if session.Ask != nil {
+				if value, ok := values["History"]; ok {
+					if err := decodePendingReplyValue(value, &session.Ask.History); err != nil {
+						return err
+					}
+				}
+				if value, ok := values["WorkingState"]; ok {
+					var working agent.WorkingState
+					if err := decodePendingReplyValue(value, &working); err != nil {
+						return err
+					}
+					session.Ask.WorkingState = &working
 				}
 			}
-			if value, ok := values["WorkingState"]; ok {
-				var working agent.WorkingState
-				if err := decodePendingReplyValue(value, &working); err != nil {
-					return snapshot, err
+			if session.UserReply != nil {
+				if value, ok := values["UserReplyHistory"]; ok {
+					if err := decodePendingReplyValue(value, &session.UserReply.History); err != nil {
+						return err
+					}
 				}
-				session.Ask.WorkingState = &working
 			}
+			snapshot.Sessions[userID] = session
+			return nil
 		}
-		if session.UserReply != nil {
-			if value, ok := values["UserReplyHistory"]; ok {
-				if err := decodePendingReplyValue(value, &session.UserReply.History); err != nil {
+		var currentUserID string
+		var currentFields []sqliteValueField
+		for fieldRows.Next() {
+			var userID string
+			var field sqliteValueField
+			var text sql.NullString
+			var number sql.NullFloat64
+			var boolean sql.NullBool
+			if err := fieldRows.Scan(&userID, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
+				return snapshot, err
+			}
+			if len(currentFields) > 0 && userID != currentUserID {
+				if err := flushUserFields(currentUserID, currentFields); err != nil {
 					return snapshot, err
 				}
+				currentFields = currentFields[:0]
 			}
+			currentUserID = userID
+			field.Text = text.String
+			field.Number = number.Float64
+			field.Bool = boolean.Valid && boolean.Bool
+			currentFields = append(currentFields, field)
 		}
-		snapshot.Sessions[userID] = session
+		if err := fieldRows.Err(); err != nil {
+			return snapshot, err
+		}
+		if err := flushUserFields(currentUserID, currentFields); err != nil {
+			return snapshot, err
+		}
 	}
 	return snapshot, nil
 }
@@ -307,30 +327,46 @@ func writePendingReplySession(tx *sql.Tx, userID string, session pendingReplyDis
 	if _, err := tx.Exec(`DELETE FROM pending_reply_fields WHERE user_id=?`, userID); err != nil {
 		return err
 	}
+	var fieldStmt *sql.Stmt
+	defer func() {
+		if fieldStmt != nil {
+			_ = fieldStmt.Close()
+		}
+	}()
 	if session.Ask != nil {
-		for position, option := range session.Ask.Options {
-			if _, err := tx.Exec(`INSERT INTO pending_reply_options(user_id, position, value) VALUES(?,?,?)`, userID, position, option); err != nil {
+		if len(session.Ask.Options) > 0 {
+			optStmt, err := tx.Prepare(`INSERT INTO pending_reply_options(user_id, position, value) VALUES(?,?,?)`)
+			if err != nil {
+				return err
+			}
+			for position, option := range session.Ask.Options {
+				if _, err := optStmt.Exec(userID, position, option); err != nil {
+					_ = optStmt.Close()
+					return err
+				}
+			}
+			if err := optStmt.Close(); err != nil {
 				return err
 			}
 		}
-		if err := writePendingReplyFields(tx, userID, "History", session.Ask.History); err != nil {
+		if err := writePendingReplyFields(tx, &fieldStmt, userID, "History", session.Ask.History); err != nil {
 			return err
 		}
 		if session.Ask.WorkingState != nil {
-			if err := writePendingReplyFields(tx, userID, "WorkingState", session.Ask.WorkingState); err != nil {
+			if err := writePendingReplyFields(tx, &fieldStmt, userID, "WorkingState", session.Ask.WorkingState); err != nil {
 				return err
 			}
 		}
 	}
 	if session.UserReply != nil {
-		if err := writePendingReplyFields(tx, userID, "UserReplyHistory", session.UserReply.History); err != nil {
+		if err := writePendingReplyFields(tx, &fieldStmt, userID, "UserReplyHistory", session.UserReply.History); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writePendingReplyFields(tx *sql.Tx, userID, name string, value interface{}) error {
+func writePendingReplyFields(tx *sql.Tx, fieldStmt **sql.Stmt, userID, name string, value interface{}) error {
 	if value == nil {
 		return nil
 	}
@@ -338,11 +374,21 @@ func writePendingReplyFields(tx *sql.Tx, userID, name string, value interface{})
 	if err != nil {
 		return err
 	}
+	if len(fields) == 0 {
+		return nil
+	}
+	if *fieldStmt == nil {
+		stmt, err := tx.Prepare(`INSERT INTO pending_reply_fields(
+			user_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		*fieldStmt = stmt
+	}
+	prefix := sqliteMapFieldPath("", name)
 	for _, field := range fields {
-		field.Path = sqliteMapFieldPath("", name) + field.Path
-		if _, err := tx.Exec(`INSERT INTO pending_reply_fields(
-			user_id, field_path, value_type, value_text, value_number, value_bool) VALUES(?,?,?,?,?,?)`,
-			userID, field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
+		if _, err := (*fieldStmt).Exec(
+			userID, prefix+field.Path, field.Kind, nullableSQLiteFieldText(field), nullableSQLiteFieldNumber(field), nullableSQLiteFieldBool(field)); err != nil {
 			return err
 		}
 	}

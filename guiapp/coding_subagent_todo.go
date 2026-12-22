@@ -868,7 +868,7 @@ func wrapTodoProgressForOrchestratedPlan(handler *IMMessageHandler, userID strin
 func stickyPlanHasOpenSteps(steps []codingWorkbenchStepStatus) bool {
 	for _, st := range steps {
 		switch st.Status {
-		case codingStepPending, codingStepRunning, "":
+		case codingStepPending, codingStepRunning, codingStepPaused, "":
 			return true
 		}
 	}

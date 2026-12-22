@@ -1161,10 +1161,11 @@ export function chatHistoriesEquivalent(left: ChatMessage[] | undefined, right: 
         // The common live-sync path reuses message objects that did not change.
         // Avoid serializing large markdown/tool payloads for those entries.
         if (leftMessage === rightMessage) continue;
-        // A streamed token appends. Length and row identity catch that without
-        // copying the thought. Same-length edits still take the structural check.
-        if ((leftMessage.content || "").length !== (rightMessage.content || "").length) return false;
-        if ((leftMessage.reasoning || "").length !== (rightMessage.reasoning || "").length) return false;
+        if (leftMessage.id !== rightMessage.id || leftMessage.role !== rightMessage.role || leftMessage.timestamp !== rightMessage.timestamp) return false;
+        // A streamed token appends. Length and direct string equality catch
+        // text/reasoning changes without serializing the full message object.
+        if ((leftMessage.content || "") !== (rightMessage.content || "")) return false;
+        if ((leftMessage.reasoning || "") !== (rightMessage.reasoning || "")) return false;
         if (!liveTimelineSame(leftMessage.codingTimeline, rightMessage.codingTimeline)) return false;
         if (!liveTimelineSame(leftMessage.pendingCodingThoughts, rightMessage.pendingCodingThoughts)) return false;
         // This predicate guards a persistence write, not just a text rerender.

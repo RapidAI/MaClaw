@@ -6,7 +6,7 @@
  *
  * IMPORTANT: When adding or renaming events, update the corresponding
  * backend constants in:
- *   gui/events.go
+ *   guiapp/events.go
  *
  * This file exists to prevent event name mismatches (the root cause of #98:
  * backend emitted "task-list-changed" but frontend listened for
@@ -98,6 +98,9 @@ export const EVENT_SKILL_USAGE_UPDATED = "skill:usage_updated";
 /** Skill self-repair completed (steps updated or disabled). */
 export const EVENT_SKILL_REPAIRED = "skill:repaired";
 
+/** Skill auto-disabled after repeated self-repair failures. */
+export const EVENT_SKILL_REPAIR_DISABLED = "skill:repair_disabled";
+
 /** Skill optimizer applied bounded edits. */
 export const EVENT_SKILL_OPTIMIZED = "skill:optimized";
 
@@ -113,6 +116,9 @@ export const EVENT_SKILL_INDEX_REFRESHED = "skill:index_refreshed";
 /** File-backed skill repair draft generated (or rejected) and pending human review. */
 export const EVENT_SKILL_REPAIR_DRAFT_READY = "skill:repair_draft_ready";
 
+/** Evolution pipeline queue reached capacity and dropped incoming work. */
+export const EVENT_SKILL_EVOLUTION_QUEUE_FULL = "skill:evolution_queue_full";
+
 /** Evolution worker cancelled by operator or shutdown. */
 export const EVENT_SKILL_EVOLUTION_CANCELLED = "skill:evolution_cancelled";
 
@@ -121,6 +127,12 @@ export const EVENT_SKILL_EVOLUTION_TIMED_OUT = "skill:evolution_timed_out";
 
 /** Evolution definition/config commit rolled back or needs compensation. */
 export const EVENT_SKILL_EVOLUTION_ROLLED_BACK = "skill:evolution_rolled_back";
+
+/** Durable compensation record automatically recovered. */
+export const EVENT_SKILL_COMPENSATION_RECOVERED = "skill:compensation_recovered";
+
+/** Durable compensation record requires manual operator review. */
+export const EVENT_SKILL_COMPENSATION_NEEDS_REVIEW = "skill:compensation_needs_review";
 
 /** Explicit operator action on a durable compensation record. */
 export const EVENT_SKILL_COMPENSATION_MANUAL_RETRY = "skill:compensation_manual_retry";

@@ -2,10 +2,10 @@ package guiapp
 
 import (
 	"database/sql"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -292,24 +292,46 @@ func (a *App) loadBubaoChatBriefingSpentState(key string, day string) bubaoProfi
 	if err := rows.Err(); err != nil {
 		return spent
 	}
-	for _, item := range matches {
-		var pickedPaths []string
-		pRows, err := db.Query(`SELECT path FROM bubao_chat_message_briefing_picked_paths WHERE location=? AND position=? ORDER BY path_index ASC`,
-			item.location, item.position)
-		if err == nil {
-			for pRows.Next() {
-				var p string
-				if pRows.Scan(&p) == nil {
-					pickedPaths = append(pickedPaths, p)
-				}
+	if len(matches) == 0 {
+		return spent
+	}
+	type briefingLocPos struct {
+		location int
+		position int
+	}
+	pickedByKey := make(map[briefingLocPos][]string, len(matches))
+	var pRows *sql.Rows
+	if day != "" {
+		pRows, err = db.Query(`SELECT p.location, p.position, p.path
+			FROM bubao_chat_message_briefing_picked_paths p
+			INNER JOIN bubao_chat_message_briefings b ON b.location=p.location AND b.position=p.position
+			WHERE b.briefing_key=? OR b.day=?
+			ORDER BY p.location, p.position, p.path_index ASC`, key, day)
+	} else {
+		pRows, err = db.Query(`SELECT p.location, p.position, p.path
+			FROM bubao_chat_message_briefing_picked_paths p
+			INNER JOIN bubao_chat_message_briefings b ON b.location=p.location AND b.position=p.position
+			WHERE b.briefing_key=?
+			ORDER BY p.location, p.position, p.path_index ASC`, key)
+	}
+	if err == nil {
+		for pRows.Next() {
+			var loc, pos int
+			var p string
+			if pRows.Scan(&loc, &pos, &p) == nil {
+				k := briefingLocPos{location: loc, position: pos}
+				pickedByKey[k] = append(pickedByKey[k], p)
 			}
-			pRows.Close()
 		}
+		pRows.Close()
+	}
+	for _, item := range matches {
+		pickedPaths := pickedByKey[briefingLocPos{location: item.location, position: item.position}]
 		if trimmed := strings.TrimSpace(item.picked); trimmed != "" {
 			spent.Picked = trimmed
-		}
-		if trimmed := strings.TrimSpace(item.picked); trimmed != "" && len(pickedPaths) == 0 && !item.freeTextUsed {
-			spent.Legacy = true
+			if len(pickedPaths) == 0 && !item.freeTextUsed {
+				spent.Legacy = true
+			}
 		}
 		if item.pickedLegacy {
 			spent.Legacy = true
@@ -418,14 +440,13 @@ func (a *App) saveBubaoChatStateLocked(state BubaoChatState) error {
 	if err := writeBubaoChatSpokenKeysTx(tx, bubaoChatCurrentScope, state.SpokenKeys); err != nil {
 		return err
 	}
-	for key, value := range map[string]string{
-		"cleared":  boolSQLiteWord(state.Cleared),
-		"last_seq": fmt.Sprintf("%d", state.LastSeq),
-	} {
-		if _, err := tx.Exec(`INSERT INTO bubao_chat_meta(key, value) VALUES(?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE bubao_chat_meta.value <> excluded.value`, key, value); err != nil {
-			return err
-		}
+	const metaUpsertSQL = `INSERT INTO bubao_chat_meta(key, value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE bubao_chat_meta.value <> excluded.value`
+	if _, err := tx.Exec(metaUpsertSQL, "cleared", boolSQLiteWord(state.Cleared)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(metaUpsertSQL, "last_seq", strconv.FormatInt(state.LastSeq, 10)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -503,25 +524,27 @@ func writeBubaoChatMessageRows(tx *sql.Tx, location int, messages []BubaoChatMes
 		return err
 	}
 	defer upsertStmt.Close()
+	writer := newBubaoChatRowWriter(tx)
+	defer writer.close()
 	for position, row := range messages {
 		if _, err := upsertStmt.Exec(location, position, row.ID, row.Role, row.Text, row.TaskKey); err != nil {
 			return err
 		}
 		if row.Report != nil {
-			if err := writeBubaoChatMessageReportTx(tx, scope, position, row.Report); err != nil {
+			if err := writer.writeReport(scope, position, row.Report); err != nil {
 				return err
 			}
 		} else if _, had := existingReports[position]; had {
-			if err := writeBubaoChatMessageReportTx(tx, scope, position, nil); err != nil {
+			if err := writer.writeReport(scope, position, nil); err != nil {
 				return err
 			}
 		}
 		if row.Briefing != nil {
-			if err := writeBubaoChatMessageBriefingTx(tx, location, position, row.Briefing); err != nil {
+			if err := writer.writeBriefing(location, position, row.Briefing); err != nil {
 				return err
 			}
 		} else if _, had := existingBriefings[position]; had {
-			if err := writeBubaoChatMessageBriefingTx(tx, location, position, nil); err != nil {
+			if err := writer.writeBriefing(location, position, nil); err != nil {
 				return err
 			}
 		}

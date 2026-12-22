@@ -167,6 +167,7 @@ func (o *TaskOrchestrator2) importLegacyPlans() {
 		return
 	}
 	now := time.Now().UnixNano()
+	writer := taskPlanWriter{tx: tx}
 	for id, plan := range plans {
 		if plan == nil {
 			continue
@@ -174,12 +175,14 @@ func (o *TaskOrchestrator2) importLegacyPlans() {
 		if plan.ID == "" {
 			plan.ID = id
 		}
-		if err := writeTaskPlanTx(tx, plan, now); err != nil {
+		if err := writer.writePlan(plan, "", now); err != nil {
+			writer.close()
 			_ = tx.Rollback()
 			log.Printf("[task-orchestrator] import failed path=%q err=%v", o.persistPath, err)
 			return
 		}
 	}
+	writer.close()
 	if _, err := tx.Exec(`INSERT INTO task_plans_meta(key, value) VALUES('legacy_json_imported', '1') ON CONFLICT(key) DO NOTHING`); err != nil {
 		_ = tx.Rollback()
 		log.Printf("[task-orchestrator] import failed path=%q err=%v", o.persistPath, err)
@@ -516,10 +519,12 @@ func (o *TaskOrchestrator2) savePlansToDBLocked() error {
 		return err
 	}
 	_ = signatureRows.Close()
+	writer := taskPlanWriter{tx: tx}
 	kept := make(map[string]struct{}, len(o.plans))
 	for id, plan := range o.plans {
 		signature, err := taskPlanSignature(plan)
 		if err != nil {
+			writer.close()
 			_ = tx.Rollback()
 			return err
 		}
@@ -527,32 +532,23 @@ func (o *TaskOrchestrator2) savePlansToDBLocked() error {
 		if existingSignatures[id] == signature {
 			continue
 		}
-		if err := writeTaskPlanTx(tx, plan, now); err != nil {
+		if err := writer.writePlan(plan, signature, now); err != nil {
+			writer.close()
 			_ = tx.Rollback()
 			return fmt.Errorf("task_orchestrator: upsert: %w", err)
 		}
 	}
-	rows, err := tx.Query(`SELECT id FROM task_plans`)
-	if err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("task_orchestrator: list: %w", err)
-	}
-	var stale []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			if _, ok := kept[id]; !ok {
-				stale = append(stale, id)
-			}
+	for id := range existingSignatures {
+		if _, ok := kept[id]; ok {
+			continue
 		}
-	}
-	_ = rows.Close()
-	for _, id := range stale {
-		if _, err := tx.Exec(`DELETE FROM task_plans WHERE id = ?`, id); err != nil {
+		if err := writer.deletePlan(id); err != nil {
+			writer.close()
 			_ = tx.Rollback()
 			return fmt.Errorf("task_orchestrator: delete: %w", err)
 		}
 	}
+	writer.close()
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("task_orchestrator: commit: %w", err)
 	}

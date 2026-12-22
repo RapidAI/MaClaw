@@ -256,27 +256,34 @@ func loadRunWindowTasks(db *sql.DB) ([]RunWindowTask, error) {
 		return nil, err
 	}
 	_ = rows.Close()
+	if len(tasks) == 0 {
+		return tasks, nil
+	}
+	taskIndex := make(map[string]int, len(tasks))
+	for index := range tasks {
+		taskIndex[tasks[index].ID] = index
+	}
 	paramRows, err := db.Query(`SELECT task_id, key, value FROM run_window_workflow_params ORDER BY task_id, key`)
 	if err != nil {
 		return nil, err
 	}
 	defer paramRows.Close()
-	params := map[string]map[string]string{}
 	for paramRows.Next() {
 		var taskID, key, value string
 		if err := paramRows.Scan(&taskID, &key, &value); err != nil {
 			return nil, err
 		}
-		if params[taskID] == nil {
-			params[taskID] = map[string]string{}
+		idx, ok := taskIndex[taskID]
+		if !ok {
+			continue
 		}
-		params[taskID][key] = value
+		if tasks[idx].Draft.WorkflowParams == nil {
+			tasks[idx].Draft.WorkflowParams = map[string]string{}
+		}
+		tasks[idx].Draft.WorkflowParams[key] = value
 	}
 	if err := paramRows.Err(); err != nil {
 		return nil, err
-	}
-	for index := range tasks {
-		tasks[index].Draft.WorkflowParams = params[tasks[index].ID]
 	}
 	return tasks, nil
 }
@@ -307,6 +314,113 @@ type runWindowStoredSignatures struct {
 	position int
 }
 
+type runWindowTaskWriter struct {
+	tx               *sql.Tx
+	upsertTaskStmt   *sql.Stmt
+	deleteParamsStmt *sql.Stmt
+	insertParamStmt  *sql.Stmt
+	deleteTaskStmt   *sql.Stmt
+}
+
+func (w *runWindowTaskWriter) close() {
+	if w.upsertTaskStmt != nil {
+		_ = w.upsertTaskStmt.Close()
+	}
+	if w.deleteParamsStmt != nil {
+		_ = w.deleteParamsStmt.Close()
+	}
+	if w.insertParamStmt != nil {
+		_ = w.insertParamStmt.Close()
+	}
+	if w.deleteTaskStmt != nil {
+		_ = w.deleteTaskStmt.Close()
+	}
+}
+
+func (w *runWindowTaskWriter) writeTask(task RunWindowTask, position int, signature, paramsSignature string, rewriteParams bool) error {
+	if w.upsertTaskStmt == nil {
+		var err error
+		w.upsertTaskStmt, err = w.tx.Prepare(`INSERT INTO run_window_tasks(
+			id, signature, params_signature, position, name, prompt, initial_message, task_type, expert_id, expert_name, workflow_template_id,
+			workspace_kind, local_path, cloud_workspace_id, cloud_name, remote_host, remote_port, remote_user,
+			remote_work_dir, latex_template_id, latex_template_name, place, status, start_at_unix_nano, end_at_unix_nano,
+			project_path, session_user_id, claimed_at_unix_nano, started_at_unix_nano, created_at_unix_nano, last_error)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, params_signature=excluded.params_signature, position=excluded.position, name=excluded.name, prompt=excluded.prompt,
+			initial_message=excluded.initial_message, task_type=excluded.task_type, expert_id=excluded.expert_id,
+			expert_name=excluded.expert_name, workflow_template_id=excluded.workflow_template_id,
+			workspace_kind=excluded.workspace_kind, local_path=excluded.local_path,
+			cloud_workspace_id=excluded.cloud_workspace_id, cloud_name=excluded.cloud_name, remote_host=excluded.remote_host,
+			remote_port=excluded.remote_port, remote_user=excluded.remote_user, remote_work_dir=excluded.remote_work_dir,
+			latex_template_id=excluded.latex_template_id, latex_template_name=excluded.latex_template_name,
+			place=excluded.place,
+			status=excluded.status, start_at_unix_nano=excluded.start_at_unix_nano, end_at_unix_nano=excluded.end_at_unix_nano,
+			project_path=excluded.project_path, session_user_id=excluded.session_user_id,
+			claimed_at_unix_nano=excluded.claimed_at_unix_nano, started_at_unix_nano=excluded.started_at_unix_nano,
+			created_at_unix_nano=excluded.created_at_unix_nano, last_error=excluded.last_error`)
+		if err != nil {
+			return err
+		}
+	}
+	var startAt, createdAt int64
+	if !task.StartAt.IsZero() {
+		startAt = task.StartAt.UnixNano()
+	}
+	if !task.CreatedAt.IsZero() {
+		createdAt = task.CreatedAt.UnixNano()
+	}
+	if _, err := w.upsertTaskStmt.Exec(
+		task.ID, signature, paramsSignature, position, task.Name, task.Prompt, task.InitialMessage, task.Draft.TaskType, task.Draft.ExpertID,
+		task.Draft.ExpertName, task.Draft.WorkflowTemplateID, task.Draft.WorkspaceKind, task.Draft.LocalPath,
+		task.Draft.CloudWorkspaceID, task.Draft.CloudName, task.Draft.RemoteHost, task.Draft.RemotePort,
+		task.Draft.RemoteUser, task.Draft.RemoteWorkDir, task.Draft.LatexTemplateID, task.Draft.LatexTemplateName,
+		task.Draft.Place, task.Status, startAt, nullableRunWindowTime(task.EndAt), task.ProjectPath, task.SessionUserID,
+		nullableRunWindowTime(task.ClaimedAt), nullableRunWindowTime(task.StartedAt), createdAt, task.LastError); err != nil {
+		return err
+	}
+	if !rewriteParams {
+		return nil
+	}
+	if w.deleteParamsStmt == nil {
+		var err error
+		w.deleteParamsStmt, err = w.tx.Prepare(`DELETE FROM run_window_workflow_params WHERE task_id=?`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.deleteParamsStmt.Exec(task.ID); err != nil {
+		return err
+	}
+	if len(task.Draft.WorkflowParams) == 0 {
+		return nil
+	}
+	if w.insertParamStmt == nil {
+		var err error
+		w.insertParamStmt, err = w.tx.Prepare(`INSERT INTO run_window_workflow_params(task_id, key, value) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+	}
+	for key, value := range task.Draft.WorkflowParams {
+		if _, err := w.insertParamStmt.Exec(task.ID, key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *runWindowTaskWriter) deleteTask(id string) error {
+	if w.deleteTaskStmt == nil {
+		var err error
+		w.deleteTaskStmt, err = w.tx.Prepare(`DELETE FROM run_window_tasks WHERE id=?`)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := w.deleteTaskStmt.Exec(id)
+	return err
+}
+
 func writeRunWindowTasks(tx *sql.Tx, tasks []RunWindowTask) error {
 	existingSignatures := map[string]runWindowStoredSignatures{}
 	signatureRows, err := tx.Query(`SELECT id, signature, params_signature, position FROM run_window_tasks`)
@@ -327,6 +441,8 @@ func writeRunWindowTasks(tx *sql.Tx, tasks []RunWindowTask) error {
 		return err
 	}
 	_ = signatureRows.Close()
+	writer := runWindowTaskWriter{tx: tx}
+	defer writer.close()
 	kept := make(map[string]struct{}, len(tasks))
 	for position, task := range tasks {
 		if task.ID == "" {
@@ -345,80 +461,15 @@ func writeRunWindowTasks(tx *sql.Tx, tasks []RunWindowTask) error {
 		if err != nil {
 			return err
 		}
-		if err := writeRunWindowTask(tx, task, position, signature, paramsSignature, storedSignatures.params != paramsSignature); err != nil {
+		if err := writer.writeTask(task, position, signature, paramsSignature, storedSignatures.params != paramsSignature); err != nil {
 			return err
 		}
 	}
-	rows, err := tx.Query(`SELECT id FROM run_window_tasks`)
-	if err != nil {
-		return err
-	}
-	stale := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return err
+	for id := range existingSignatures {
+		if _, ok := kept[id]; ok {
+			continue
 		}
-		if _, ok := kept[id]; !ok {
-			stale = append(stale, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
-	for _, id := range stale {
-		if _, err := tx.Exec(`DELETE FROM run_window_tasks WHERE id=?`, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeRunWindowTask(tx *sql.Tx, task RunWindowTask, position int, signature, paramsSignature string, rewriteParams bool) error {
-	var startAt, createdAt int64
-	if !task.StartAt.IsZero() {
-		startAt = task.StartAt.UnixNano()
-	}
-	if !task.CreatedAt.IsZero() {
-		createdAt = task.CreatedAt.UnixNano()
-	}
-	if _, err := tx.Exec(`INSERT INTO run_window_tasks(
-		id, signature, params_signature, position, name, prompt, initial_message, task_type, expert_id, expert_name, workflow_template_id,
-		workspace_kind, local_path, cloud_workspace_id, cloud_name, remote_host, remote_port, remote_user,
-		remote_work_dir, latex_template_id, latex_template_name, place, status, start_at_unix_nano, end_at_unix_nano,
-		project_path, session_user_id, claimed_at_unix_nano, started_at_unix_nano, created_at_unix_nano, last_error)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, params_signature=excluded.params_signature, position=excluded.position, name=excluded.name, prompt=excluded.prompt,
-		initial_message=excluded.initial_message, task_type=excluded.task_type, expert_id=excluded.expert_id,
-		expert_name=excluded.expert_name, workflow_template_id=excluded.workflow_template_id,
-		workspace_kind=excluded.workspace_kind, local_path=excluded.local_path,
-		cloud_workspace_id=excluded.cloud_workspace_id, cloud_name=excluded.cloud_name, remote_host=excluded.remote_host,
-		remote_port=excluded.remote_port, remote_user=excluded.remote_user, remote_work_dir=excluded.remote_work_dir,
-		latex_template_id=excluded.latex_template_id, latex_template_name=excluded.latex_template_name,
-		place=excluded.place,
-		status=excluded.status, start_at_unix_nano=excluded.start_at_unix_nano, end_at_unix_nano=excluded.end_at_unix_nano,
-		project_path=excluded.project_path, session_user_id=excluded.session_user_id,
-		claimed_at_unix_nano=excluded.claimed_at_unix_nano, started_at_unix_nano=excluded.started_at_unix_nano,
-		created_at_unix_nano=excluded.created_at_unix_nano, last_error=excluded.last_error`,
-		task.ID, signature, paramsSignature, position, task.Name, task.Prompt, task.InitialMessage, task.Draft.TaskType, task.Draft.ExpertID,
-		task.Draft.ExpertName, task.Draft.WorkflowTemplateID, task.Draft.WorkspaceKind, task.Draft.LocalPath,
-		task.Draft.CloudWorkspaceID, task.Draft.CloudName, task.Draft.RemoteHost, task.Draft.RemotePort,
-		task.Draft.RemoteUser, task.Draft.RemoteWorkDir, task.Draft.LatexTemplateID, task.Draft.LatexTemplateName,
-		task.Draft.Place, task.Status, startAt, nullableRunWindowTime(task.EndAt), task.ProjectPath, task.SessionUserID,
-		nullableRunWindowTime(task.ClaimedAt), nullableRunWindowTime(task.StartedAt), createdAt, task.LastError); err != nil {
-		return err
-	}
-	if !rewriteParams {
-		return nil
-	}
-	if _, err := tx.Exec(`DELETE FROM run_window_workflow_params WHERE task_id=?`, task.ID); err != nil {
-		return err
-	}
-	for key, value := range task.Draft.WorkflowParams {
-		if _, err := tx.Exec(`INSERT INTO run_window_workflow_params(task_id, key, value) VALUES(?,?,?)`, task.ID, key, value); err != nil {
+		if err := writer.deleteTask(id); err != nil {
 			return err
 		}
 	}

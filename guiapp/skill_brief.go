@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -178,26 +179,41 @@ func clipSkillBriefValue(value interface{}) string {
 }
 
 // parseSkillBrief accepts a bare JSON object or one wrapped in a code fence,
-// and ignores prose around it. Trailing commas and comments are not repaired:
-// a brief the model could not serialize is not worth guessing at.
+// and ignores prose around it (including prose containing braces such as
+// {{placeholder}}). Trailing commas and comments are not repaired: a brief the
+// model could not serialize is not worth guessing at.
 func parseSkillBrief(raw string) (skillBrief, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return skillBrief{}, false
 	}
-	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
-	if start < 0 || end <= start {
-		return skillBrief{}, false
+	isUsable := func(b skillBrief) bool {
+		return strings.TrimSpace(b.Name) != "" || strings.TrimSpace(b.Description) != "" || len(b.Params) > 0 ||
+			strings.TrimSpace(b.SameTaskSkill) != "" || len(b.Inputs) > 0
 	}
-	var brief skillBrief
-	if err := json.Unmarshal([]byte(raw[start:end+1]), &brief); err != nil {
-		return skillBrief{}, false
+	if strings.HasPrefix(raw, "{") {
+		var brief skillBrief
+		if err := json.Unmarshal([]byte(raw), &brief); err == nil {
+			if isUsable(brief) {
+				return brief, true
+			}
+			return skillBrief{}, false
+		}
 	}
-	if strings.TrimSpace(brief.Name) == "" && strings.TrimSpace(brief.Description) == "" && len(brief.Params) == 0 &&
-		strings.TrimSpace(brief.SameTaskSkill) == "" && len(brief.Inputs) == 0 {
-		return skillBrief{}, false
+	for offset := 0; offset < len(raw); {
+		rel := strings.IndexByte(raw[offset:], '{')
+		if rel < 0 {
+			break
+		}
+		start := offset + rel
+		dec := json.NewDecoder(strings.NewReader(raw[start:]))
+		var brief skillBrief
+		if err := dec.Decode(&brief); err == nil && isUsable(brief) {
+			return brief, true
+		}
+		offset = start + 1
 	}
-	return brief, true
+	return skillBrief{}, false
 }
 
 // resolveSkillBriefSameTask returns the installed skill the model named as
@@ -210,7 +226,12 @@ func resolveSkillBriefSameTask(brief skillBrief, candidates []corelib.NLSkillEnt
 		return nil
 	}
 	for i := range candidates {
-		if strings.EqualFold(strings.TrimSpace(candidates[i].Name), named) || candidates[i].MatchesName(named) {
+		if strings.EqualFold(strings.TrimSpace(candidates[i].Name), named) {
+			return &candidates[i]
+		}
+	}
+	for i := range candidates {
+		if candidates[i].MatchesName(named) {
 			return &candidates[i]
 		}
 	}
@@ -270,10 +291,20 @@ var learnedSkillMCPArgumentObjects = []string{"arguments", "args", "input", "par
 // already a placeholder, or to a step that is not an MCP call is ignored: the
 // model's judgment is acted on only where the draft agrees on shape.
 func liftLearnedSkillInputs(draft *skill.SkillYAMLFile, inputs []skillBriefInput) []string {
+	if draft == nil {
+		return nil
+	}
 	var lifted []string
 	taken := map[string]bool{}
 	for _, name := range draft.RequiredArgs {
-		taken[strings.ToLower(strings.TrimSpace(name))] = true
+		if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+			taken[n] = true
+		}
+	}
+	for _, param := range draft.Params {
+		if n := strings.ToLower(strings.TrimSpace(param.Name)); n != "" {
+			taken[n] = true
+		}
 	}
 	for _, input := range inputs {
 		if input.Step < 1 || input.Step > len(draft.Steps) {
@@ -371,21 +402,17 @@ func usableSkillBriefText(text string, maxRunes int) string {
 	return text
 }
 
+var learnedSkillRedactionPlaceholderRe = regexp.MustCompile(`<[^<>\s]+>`)
+
 // learnedSkillTextHasContent reports whether text says something: at least
 // autoSummaryMinDescriptionRunes letters or digits remain once redaction
 // placeholders are removed. It counts content and consults no word list; a
 // list of "generic" words is tied to one language.
 func learnedSkillTextHasContent(text string) bool {
+	stripped := learnedSkillRedactionPlaceholderRe.ReplaceAllString(text, "")
 	count := 0
-	inPlaceholder := false
-	for _, r := range text {
-		switch {
-		case r == '<':
-			inPlaceholder = true
-		case r == '>':
-			inPlaceholder = false
-		case inPlaceholder:
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
+	for _, r := range stripped {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			count++
 		}
 	}
@@ -443,7 +470,11 @@ func findSameTaskLearnedSkillByVector(exec *SkillExecutor, text, domain string, 
 	}
 	best, bestRaw := -1, 0.0
 	for i, vec := range vectors {
-		if raw := float64(cosine32(query, vec)); raw > bestRaw {
+		raw := float64(cosine32(query, vec))
+		if math.IsNaN(raw) || math.IsInf(raw, 0) {
+			continue
+		}
+		if raw > bestRaw || (best >= 0 && raw == bestRaw && cands[i].Name < cands[best].Name) {
 			best, bestRaw = i, raw
 		}
 	}

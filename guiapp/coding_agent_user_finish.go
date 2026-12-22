@@ -1243,8 +1243,8 @@ func remoteCodingStickyStep(result *RemoteCodingSubAgentResult) (stepStatus, sum
 		stepStatus = mcpStatusNeedsConfirmation
 		summary = mcpApprovalWaitErrorText
 	}
-	if stepStatus == codingStepFailed && codingLoopIterationExhausted(result.Error) {
-		stepStatus = codingStepRunning
+	if stepStatus == codingStepFailed && (codingLoopIterationExhausted(result.Error) || codingLoopMutationStalled(result.Error)) {
+		stepStatus = codingStepPaused
 		summary = stickyCodingCarrySummary(result.Summary, result.Error)
 	}
 	if stepStatus == codingStepFailed && strings.EqualFold(strings.TrimSpace(result.Status), "interrupted") {

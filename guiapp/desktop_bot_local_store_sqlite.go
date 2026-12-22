@@ -715,8 +715,16 @@ func loadDesktopBotTranscriptMessages(db *sql.DB, userKey, botID string, limit, 
 		return []json.RawMessage{}, nil
 	}
 
-	fieldsByPos := make(map[int][]sqliteValueField, len(positions))
 	minPos, maxPos := positions[0], positions[len(positions)-1]
+	indexByPos := make(map[int]int, len(positions))
+	for i, pos := range positions {
+		indexByPos[pos] = i
+	}
+	type decodedTranscriptSlot struct {
+		raw  json.RawMessage
+		skip bool
+	}
+	slots := make([]decodedTranscriptSlot, len(positions))
 	fieldRows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
 		FROM bot_transcript_message_fields
 		WHERE user_key = ? AND bot_id = ? AND message_position >= ? AND message_position <= ?
@@ -724,6 +732,38 @@ func loadDesktopBotTranscriptMessages(db *sql.DB, userKey, botID string, limit, 
 	if err != nil {
 		return nil, err
 	}
+	defer fieldRows.Close()
+	flushPos := func(pos int, fields []sqliteValueField) {
+		if len(fields) == 0 {
+			return
+		}
+		idx, ok := indexByPos[pos]
+		if !ok {
+			return
+		}
+		obj, err := unflattenSQLiteValueFields(fields)
+		if err != nil {
+			slots[idx].skip = true
+			return
+		}
+		if len(obj) == 1 {
+			if scalar, isScalar := obj["_scalar"]; isScalar {
+				if encoded, mErr := json.Marshal(scalar); mErr == nil {
+					slots[idx].raw = json.RawMessage(encoded)
+				} else {
+					slots[idx].skip = true
+				}
+				return
+			}
+		}
+		if encoded, mErr := json.Marshal(obj); mErr == nil {
+			slots[idx].raw = json.RawMessage(encoded)
+		} else {
+			slots[idx].skip = true
+		}
+	}
+	var currentPos int
+	var currentFields []sqliteValueField
 	for fieldRows.Next() {
 		var pos int
 		var f sqliteValueField
@@ -731,9 +771,13 @@ func loadDesktopBotTranscriptMessages(db *sql.DB, userKey, botID string, limit, 
 		var numVal sql.NullFloat64
 		var boolVal sql.NullInt64
 		if err := fieldRows.Scan(&pos, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); err != nil {
-			_ = fieldRows.Close()
 			return nil, err
 		}
+		if len(currentFields) > 0 && pos != currentPos {
+			flushPos(currentPos, currentFields)
+			currentFields = currentFields[:0]
+		}
+		currentPos = pos
 		if textVal.Valid {
 			f.Text = textVal.String
 		}
@@ -743,35 +787,23 @@ func loadDesktopBotTranscriptMessages(db *sql.DB, userKey, botID string, limit, 
 		if boolVal.Valid {
 			f.Bool = boolVal.Int64 != 0
 		}
-		fieldsByPos[pos] = append(fieldsByPos[pos], f)
+		currentFields = append(currentFields, f)
 	}
-	_ = fieldRows.Close()
 	if err := fieldRows.Err(); err != nil {
 		return nil, err
 	}
+	flushPos(currentPos, currentFields)
 
 	out := make([]json.RawMessage, 0, len(positions))
-	for _, pos := range positions {
-		fields := fieldsByPos[pos]
-		if len(fields) == 0 {
+	for _, slot := range slots {
+		if slot.skip {
+			continue
+		}
+		if slot.raw == nil {
 			out = append(out, json.RawMessage(`{}`))
 			continue
 		}
-		obj, err := unflattenSQLiteValueFields(fields)
-		if err != nil {
-			continue
-		}
-		if len(obj) == 1 {
-			if scalar, isScalar := obj["_scalar"]; isScalar {
-				if encoded, mErr := json.Marshal(scalar); mErr == nil {
-					out = append(out, json.RawMessage(encoded))
-				}
-				continue
-			}
-		}
-		if encoded, mErr := json.Marshal(obj); mErr == nil {
-			out = append(out, json.RawMessage(encoded))
-		}
+		out = append(out, slot.raw)
 	}
 	return out, nil
 }

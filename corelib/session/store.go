@@ -147,6 +147,9 @@ func (s *Store) Search(query string, maxResults int) ([]SearchResult, error) {
 
 	var results []SearchResult
 	for rows.Next() {
+		if results == nil {
+			results = make([]SearchResult, 0, boundedCapHint(maxResults))
+		}
 		var r SearchResult
 		if err := rows.Scan(&r.SessionID, &r.Timestamp, &r.Platform, &r.Topic, &r.Snippet, &r.Rank); err != nil {
 			return nil, fmt.Errorf("session store: scan result: %w", err)
@@ -212,6 +215,9 @@ func (s *Store) ListRecent(limit int) ([]SessionSummary, error) {
 
 	var results []SessionSummary
 	for rows.Next() {
+		if results == nil {
+			results = make([]SessionSummary, 0, boundedCapHint(limit))
+		}
 		var r SessionSummary
 		if err := rows.Scan(&r.SessionID, &r.Timestamp, &r.Platform, &r.Topic, &r.TextLen); err != nil {
 			return nil, fmt.Errorf("session store: scan summary: %w", err)
@@ -246,6 +252,9 @@ func (s *Store) ListRecentOwned(principalID string, limit int) ([]SessionSummary
 
 	var results []SessionSummary
 	for rows.Next() {
+		if results == nil {
+			results = make([]SessionSummary, 0, boundedCapHint(limit))
+		}
 		var r SessionSummary
 		if err := rows.Scan(&r.SessionID, &r.Timestamp, &r.Platform, &r.Topic, &r.TextLen, &r.Snippet); err != nil {
 			return nil, fmt.Errorf("session store: scan owned summary: %w", err)
@@ -291,6 +300,9 @@ func (s *Store) SearchOwned(query, principalID string, maxResults int) ([]Search
 
 	var results []SearchResult
 	for rows.Next() {
+		if results == nil {
+			results = make([]SearchResult, 0, boundedCapHint(maxResults))
+		}
 		var r SearchResult
 		if err := rows.Scan(&r.SessionID, &r.Timestamp, &r.Platform, &r.Topic, &r.Snippet, &r.Rank); err != nil {
 			return nil, fmt.Errorf("session store: scan owned result: %w", err)
@@ -420,11 +432,31 @@ func ExtractTopic(fullText string) string {
 	return truncateToRunes(content, 100)
 }
 
-// truncateToRunes truncates a string to at most maxRunes runes.
+func boundedCapHint(limit int) int {
+	if limit <= 0 {
+		return 16
+	}
+	if limit > 128 {
+		return 128
+	}
+	return limit
+}
+
+// truncateToRunes truncates a string to at most maxRunes runes without
+// allocating a full []rune copy of s.
 func truncateToRunes(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if len(s) <= maxRunes {
 		return s
 	}
-	return string(runes[:maxRunes])
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }

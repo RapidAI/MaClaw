@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,6 +47,9 @@ func PrimarySkillsDir() (string, error) {
 // detect skill directories so that workspace preparation can skip git worktree
 // creation and use the directory directly.
 func IsUnderSkillsRoot(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
 	cleaned := filepath.Clean(path)
 	if abs, err := filepath.Abs(cleaned); err == nil {
 		cleaned = abs
@@ -73,12 +78,20 @@ func IsUnderSkillsRoot(path string) bool {
 		if err != nil {
 			continue
 		}
-		// rel must not start with ".."; that would mean cleaned is outside rootAbs.
-		if !strings.HasPrefix(rel, "..") {
+		// rel == ".." or starting with "../" (or "..\") means cleaned is outside rootAbs.
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 			return true
 		}
 	}
 	return false
+}
+
+func normalizeScanRootKey(dir string) string {
+	cleaned := filepath.Clean(dir)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
 }
 
 // SkillScanRootsWithExternal returns SkillScanRoots() plus the given
@@ -88,7 +101,7 @@ func SkillScanRootsWithExternal(externalDirs []string) []string {
 	roots := SkillScanRoots()
 	seen := make(map[string]bool, len(roots))
 	for _, r := range roots {
-		seen[filepath.Clean(r)] = true
+		seen[normalizeScanRootKey(r)] = true
 	}
 	for _, d := range externalDirs {
 		d = strings.TrimSpace(d)
@@ -96,9 +109,10 @@ func SkillScanRootsWithExternal(externalDirs []string) []string {
 			continue
 		}
 		cleaned := filepath.Clean(d)
-		if !seen[cleaned] {
+		key := normalizeScanRootKey(cleaned)
+		if !seen[key] {
 			roots = append(roots, cleaned)
-			seen[cleaned] = true
+			seen[key] = true
 		}
 	}
 	return roots
@@ -411,7 +425,9 @@ func parseSkillDefinitionRaw(raw map[string]any, label string) (*SkillYAMLFile, 
 	applySkillYAMLCompatibility(&sf, normalizedRaw)
 	knownKeys := map[string]bool{
 		"id": true, "name": true, "version": true, "description": true, "triggers": true, "steps": true,
-		"status": true, "source": true, "platforms": true, "requires_gui": true,
+		"status": true, "verified_at": true, "verification_run_id": true, "verification_digest": true,
+		"verification_gate_status": true, "source": true, "experience_domain": true,
+		"platforms": true, "requires_gui": true,
 		"produces_artifact": true, "required_args": true, "required_env": true,
 		"no_llm_api": true,
 		"shell":      true, "mode": true, "operations": true, "params": true,
@@ -516,10 +532,15 @@ func normalizeYAMLOperations(raw interface{}) ([]interface{}, bool) {
 	case nil:
 		return nil, false
 	case map[string]interface{}:
+		names := make([]string, 0, len(v))
+		for name := range v {
+			names = append(names, name)
+		}
+		sort.Strings(names)
 		operations := make([]interface{}, 0, len(v))
-		for name, value := range v {
+		for _, name := range names {
 			op := map[string]interface{}{"name": strings.TrimSpace(name)}
-			mergeYAMLOperationValue(op, value)
+			mergeYAMLOperationValue(op, v[name])
 			operations = append(operations, op)
 		}
 		return operations, true
@@ -679,10 +700,15 @@ func normalizeYAMLPipeline(raw interface{}) ([]interface{}, bool) {
 		}
 		return steps, true
 	case map[string]interface{}:
+		skills := make([]string, 0, len(v))
+		for skill := range v {
+			skills = append(skills, skill)
+		}
+		sort.Strings(skills)
 		steps := make([]interface{}, 0, len(v))
-		for skill, value := range v {
+		for _, skill := range skills {
 			step := map[string]interface{}{"skill": strings.TrimSpace(skill)}
-			if params, ok := normalizeStringMap(value); ok {
+			if params, ok := normalizeStringMap(v[skill]); ok {
 				step["params"] = params
 			}
 			steps = append(steps, step)
@@ -728,7 +754,11 @@ func normalizeStringMap(raw interface{}) (map[string]string, bool) {
 		result := make(map[string]string, len(v))
 		for key, value := range v {
 			if k := strings.TrimSpace(key); k != "" {
-				result[k] = strings.TrimSpace(fmt.Sprintf("%v", value))
+				if value == nil {
+					result[k] = ""
+				} else {
+					result[k] = strings.TrimSpace(fmt.Sprintf("%v", value))
+				}
 			}
 		}
 		return result, true
@@ -770,7 +800,7 @@ func normalizeYAMLScalars(raw map[string]any) {
 			raw[key] = value
 		}
 	}
-	for _, key := range []string{"requires_gui", "stateful", "produces_artifact"} {
+	for _, key := range []string{"requires_gui", "stateful", "produces_artifact", "no_llm_api"} {
 		if value, ok := yamlBoolValue(raw[key]); ok {
 			raw[key] = value
 		}
@@ -856,7 +886,7 @@ func normalizeYAMLStepMap(step map[string]interface{}) map[string]interface{} {
 	if len(params) > 0 {
 		normalized["params"] = params
 	}
-	if strings.TrimSpace(fmt.Sprintf("%v", normalized["action"])) == "" {
+	if isEmptyYAMLValue(normalized["action"]) {
 		switch {
 		case hasAnyYAMLStepKey(normalized, "command", "cmd", "run", "script", "shell_command"):
 			normalized["action"] = "run"
@@ -878,7 +908,7 @@ func normalizeYAMLCapture(raw interface{}) (map[string]string, bool) {
 	case map[string]interface{}:
 		result := make(map[string]string, len(v))
 		for key, value := range v {
-			if name := strings.TrimSpace(key); name != "" {
+			if name := strings.TrimSpace(key); name != "" && value != nil {
 				result[name] = strings.TrimSpace(fmt.Sprintf("%v", value))
 			}
 		}
@@ -973,12 +1003,19 @@ func yamlIntValue(raw interface{}) (int, bool) {
 	case int64:
 		return int(v), true
 	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
 		return int(v), true
 	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
 		return int(v), true
 	case string:
 		var parsed float64
-		if _, err := fmt.Sscanf(strings.TrimSpace(v), "%f", &parsed); err == nil {
+		if _, err := fmt.Sscanf(strings.TrimSpace(v), "%f", &parsed); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 			return int(parsed), true
 		}
 	}
@@ -1040,9 +1077,15 @@ func normalizeYAMLParamSchema(raw interface{}) (interface{}, bool) {
 }
 
 func yamlParamsFromMap(raw map[string]interface{}, required map[string]bool) []map[string]interface{} {
+	keys := make([]string, 0, len(raw))
+	for name := range raw {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
 	params := make([]map[string]interface{}, 0, len(raw))
-	for name, value := range raw {
-		name = strings.TrimSpace(name)
+	for _, rawName := range keys {
+		value := raw[rawName]
+		name := strings.TrimSpace(rawName)
 		if name == "" {
 			continue
 		}
@@ -1069,8 +1112,10 @@ func yamlParamsFromMap(raw map[string]interface{}, required map[string]bool) []m
 					param[key] = specValue
 				}
 			}
-		} else if description := strings.TrimSpace(fmt.Sprintf("%v", value)); description != "" {
-			param["description"] = description
+		} else if value != nil {
+			if description := strings.TrimSpace(fmt.Sprintf("%v", value)); description != "" {
+				param["description"] = description
+			}
 		}
 		params = append(params, normalizeYAMLParamMap(param))
 	}
@@ -1080,6 +1125,9 @@ func yamlParamsFromMap(raw map[string]interface{}, required map[string]bool) []m
 func normalizeYAMLParamList(raw []interface{}) []interface{} {
 	normalized := make([]interface{}, 0, len(raw))
 	for _, item := range raw {
+		if item == nil {
+			continue
+		}
 		param, ok := item.(map[string]interface{})
 		if !ok {
 			name := strings.TrimSpace(fmt.Sprintf("%v", item))
@@ -1230,6 +1278,9 @@ func isSkillYAMLStepField(key string) bool {
 }
 
 func FormatSkillYAMLFile(sf *SkillYAMLFile) (out []byte, err error) {
+	if sf == nil {
+		return nil, fmt.Errorf("YAML format error: nil skill definition")
+	}
 	defer func() {
 		if rec := recover(); rec != nil {
 			out = nil
@@ -1478,8 +1529,30 @@ func loadSkillFromDir(skillDir, fallbackName string) (*corelib.NLSkillEntry, str
 				if len(sf.Params) > 0 {
 					parsed.Params = convertSkillYAMLParams(sf.Params)
 				}
+				if sf.NoLLMAPI {
+					parsed.NoLLMAPI = true
+				}
 				if sf.Stateful {
 					parsed.Stateful = true
+				}
+				if v := strings.TrimSpace(sf.Version); v != "" {
+					parsed.Version = v
+					parsed.HubVersion = v
+				}
+				if domain := corelib.NormalizeSkillExperienceDomain(sf.ExperienceDomain); domain != "" {
+					parsed.ExperienceDomain = domain
+				}
+				if v := strings.TrimSpace(sf.VerifiedAt); v != "" {
+					parsed.VerifiedAt = v
+				}
+				if v := strings.TrimSpace(sf.VerificationRunID); v != "" {
+					parsed.VerificationRunID = v
+				}
+				if v := strings.TrimSpace(sf.VerificationDigest); v != "" {
+					parsed.VerificationDigest = v
+				}
+				if v := strings.TrimSpace(sf.VerificationGateStatus); v != "" {
+					parsed.VerificationGateStatus = v
 				}
 				if len(sf.Pipeline) > 0 {
 					parsed.Pipeline = convertPipelineSteps(sf.Pipeline)
@@ -1496,28 +1569,9 @@ func loadSkillFromDir(skillDir, fallbackName string) (*corelib.NLSkillEntry, str
 				return knowledgeEntry, knowledgePath, nil
 			}
 		}
-		// Convert YAML operations to runtime operations.
-		var operations []corelib.NLSkillOperation
-		for _, op := range sf.Operations {
-			operations = append(operations, corelib.NLSkillOperation{
-				Name:        op.Name,
-				Description: op.Description,
-				Params:      op.Params,
-				Labels:      op.Labels,
-			})
-		}
-		// Convert YAML params to runtime params.
-		var skillParams []corelib.NLSkillParam
-		for _, p := range sf.Params {
-			skillParams = append(skillParams, corelib.NLSkillParam{
-				Name:        p.Name,
-				Description: p.Description,
-				Aliases:     p.Aliases,
-				CLIFlag:     p.CLIFlag,
-				Default:     p.Default,
-				Required:    p.Required,
-			})
-		}
+		// Convert YAML operations and params to runtime types.
+		operations := convertSkillYAMLOperations(sf.Operations)
+		skillParams := convertSkillYAMLParams(sf.Params)
 		producesArtifact := true
 		if sf.ProducesArtifact != nil && !*sf.ProducesArtifact {
 			producesArtifact = false
@@ -1776,13 +1830,17 @@ func buildYAMLKnowledgeSkillEntry(skillDir, name, fallbackName, status, content,
 	if strings.TrimSpace(createdAt) == "" {
 		createdAt = time.Now().Format(time.RFC3339)
 	}
-	return &corelib.NLSkillEntry{
+	entry := &corelib.NLSkillEntry{
+		SkillID:                 strings.TrimSpace(sf.ID),
 		Name:                    name,
 		DirName:                 fallbackName,
 		Description:             sf.Description,
 		Triggers:                sf.Triggers,
 		Status:                  status,
 		Source:                  ResolveDiskSkillSource(skillYAMLDeclaredSource(&sf), skillDir, name),
+		ExperienceDomain:        corelib.NormalizeSkillExperienceDomain(sf.ExperienceDomain),
+		HubVersion:              strings.TrimSpace(sf.Version),
+		Version:                 strings.TrimSpace(sf.Version),
 		Platforms:               sf.Platforms,
 		RequiresGUI:             sf.RequiresGUI,
 		SkillDir:                skillDir,
@@ -1796,6 +1854,12 @@ func buildYAMLKnowledgeSkillEntry(skillDir, name, fallbackName, status, content,
 		RequiredCredentialFiles: sf.RequiredCredentialFiles,
 		References:              scanReferences(skillDir),
 	}
+	if entry.SkillID != "" {
+		if dot := strings.IndexByte(entry.SkillID, '.'); dot > 0 {
+			entry.Publisher = entry.SkillID[:dot]
+		}
+	}
+	return entry
 }
 
 // buildCraftToolFallback creates an NLSkillEntry that delegates the entire
@@ -2341,8 +2405,13 @@ func convertPipelineSteps(yamlSteps []SkillYAMLPipelineStep) []corelib.SkillPipe
 // scanReferences scans the {skillDir}/references/ directory for .md files
 // and returns a SkillReference for each. Description is extracted from the
 // first markdown heading. Token count is estimated from file size.
+const maxScannedReferenceFileBytes int64 = 2 << 20 // 2 MiB
+
 func scanReferences(skillDir string) []corelib.SkillReference {
 	refDir := filepath.Join(skillDir, "references")
+	if info, err := os.Lstat(refDir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil // no safe references/ directory; normal case
+	}
 	entries, err := os.ReadDir(refDir)
 	if err != nil {
 		return nil // no references/ directory; normal case
@@ -2352,17 +2421,23 @@ func scanReferences(skillDir string) []corelib.SkillReference {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
+		path := filepath.Join(refDir, e.Name())
+		info, statErr := os.Lstat(path)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			continue
+		}
 		ref := corelib.SkillReference{
 			Filename: e.Name(),
 		}
-		// Extract description from first heading and estimate tokens
-		path := filepath.Join(refDir, e.Name())
-		data, readErr := os.ReadFile(path)
-		if readErr == nil {
-			content := string(data)
-			ref.Description = firstMarkdownHeading(content)
-			// Rough token estimate: ~2.5 bytes per token for mixed CJK/English
-			ref.TokenCount = len(data) * 10 / 25
+		if info.Size() <= maxScannedReferenceFileBytes {
+			// Extract description from first heading and estimate tokens
+			data, readErr := os.ReadFile(path)
+			if readErr == nil {
+				content := string(data)
+				ref.Description = firstMarkdownHeading(content)
+				// Rough token estimate: ~2.5 bytes per token for mixed CJK/English
+				ref.TokenCount = len(data) * 10 / 25
+			}
 		}
 		refs = append(refs, ref)
 	}

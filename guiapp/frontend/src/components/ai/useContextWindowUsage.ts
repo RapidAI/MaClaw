@@ -20,6 +20,27 @@ export type ContextWindowUsage = {
     cacheHitRate?: number;
 };
 
+const EMPTY_USAGE_BY_SESSION: Record<string, ContextWindowUsage> = {};
+
+function breakdownEqual(a?: ContextWindowBreakdown, b?: ContextWindowBreakdown): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.systemPrompt === b.systemPrompt
+        && a.messages === b.messages
+        && a.toolsBuiltin === b.toolsBuiltin
+        && a.toolsMCP === b.toolsMCP
+        && a.toolsSkill === b.toolsSkill;
+}
+
+function contextWindowUsageEqual(a: ContextWindowUsage | undefined, b: ContextWindowUsage): boolean {
+    if (!a) return false;
+    return a.used === b.used
+        && a.max === b.max
+        && a.estimated === b.estimated
+        && a.cacheHitRate === b.cacheHitRate
+        && breakdownEqual(a.breakdown, b.breakdown);
+}
+
 /** Clear one session's live sample. Status fallback can then show the reset state. */
 export function removeContextWindowUsageForSession(
     usageBySession: Record<string, ContextWindowUsage>,
@@ -29,7 +50,7 @@ export function removeContextWindowUsageForSession(
     if (!key || !(key in usageBySession)) return usageBySession;
     const next = { ...usageBySession };
     delete next[key];
-    return next;
+    return Object.keys(next).length === 0 ? EMPTY_USAGE_BY_SESSION : next;
 }
 
 function parseBreakdown(raw: unknown): ContextWindowBreakdown | undefined {
@@ -59,7 +80,7 @@ export function useContextWindowUsage(): {
     usageBySession: Record<string, ContextWindowUsage>;
     resetSession: (sessionKey: string) => void;
 } {
-    const [usageBySession, setUsageBySession] = useState<Record<string, ContextWindowUsage>>({});
+    const [usageBySession, setUsageBySession] = useState<Record<string, ContextWindowUsage>>(EMPTY_USAGE_BY_SESSION);
     useEffect(() => {
         const off = EventsOn("ai-assistant-context-usage", (payload: unknown) => {
             const event = parseWailsEventObject(payload);
@@ -73,7 +94,7 @@ export function useContextWindowUsage(): {
             const breakdown = parseBreakdown(event.context_breakdown);
             if (breakdown) next.breakdown = breakdown;
             if (Number.isFinite(rate) && rate > 0) next.cacheHitRate = Math.min(1, rate);
-            setUsageBySession(prev => ({ ...prev, [sessionKey]: next }));
+            setUsageBySession(prev => (contextWindowUsageEqual(prev[sessionKey], next) ? prev : { ...prev, [sessionKey]: next }));
         });
         return () => { if (typeof off === "function") off(); };
     }, []);

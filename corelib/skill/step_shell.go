@@ -176,7 +176,7 @@ func powershellSyntaxSignals(command string) (unquotedEnv, doubleQuotedEnv, here
 				quote = 0
 				continue
 			}
-			if quote == '"' && strings.HasPrefix(command[i:], "$env:") {
+			if quote == '"' && hasFoldPrefix(command[i:], "$env:") {
 				doubleQuotedEnv = true
 			}
 			continue
@@ -187,7 +187,7 @@ func powershellSyntaxSignals(command string) (unquotedEnv, doubleQuotedEnv, here
 			continue
 		}
 		switch {
-		case strings.HasPrefix(command[i:], "$env:"):
+		case hasFoldPrefix(command[i:], "$env:"):
 			unquotedEnv = true
 		case hereStringOpenAt(command, i):
 			hereString = true

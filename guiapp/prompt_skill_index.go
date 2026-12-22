@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"math"
 	"sort"
 	"strings"
 )
@@ -39,8 +40,16 @@ func promptSkillIndexEntries(skills []NLSkillDefinition, limit int) []NLSkillDef
 		if left.UsageCount != right.UsageCount {
 			return left.UsageCount > right.UsageCount
 		}
-		if left.SuccessRate != right.SuccessRate {
-			return left.SuccessRate > right.SuccessRate
+		leftRate := left.SuccessRate
+		if math.IsNaN(leftRate) {
+			leftRate = -1
+		}
+		rightRate := right.SuccessRate
+		if math.IsNaN(rightRate) {
+			rightRate = -1
+		}
+		if leftRate != rightRate {
+			return leftRate > rightRate
 		}
 		if left.LastUsedAt != nil && right.LastUsedAt != nil && !left.LastUsedAt.Equal(*right.LastUsedAt) {
 			return left.LastUsedAt.After(*right.LastUsedAt)
@@ -51,7 +60,10 @@ func promptSkillIndexEntries(skills []NLSkillDefinition, limit int) []NLSkillDef
 		if left.LastUsedAt == nil && right.LastUsedAt != nil {
 			return false
 		}
-		return strings.ToLower(left.Name) < strings.ToLower(right.Name)
+		if leftLower, rightLower := strings.ToLower(left.Name), strings.ToLower(right.Name); leftLower != rightLower {
+			return leftLower < rightLower
+		}
+		return left.Name < right.Name
 	})
 
 	if len(active) > limit {

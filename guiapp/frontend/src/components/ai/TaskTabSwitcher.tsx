@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { localizeText } from "../../i18n";
 import type { AITab } from "./AITabTypes";
 import { IconTasks } from "./WorkbenchIcons";
@@ -90,7 +90,9 @@ type SwitcherRow = {
  * end. The list renders only while open so task titles never duplicate header
  * text in the DOM.
  */
-export function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, tasks, onOpenTask }: TaskTabSwitcherProps) {
+const EMPTY_SWITCHER_ROWS: SwitcherRow[] = [];
+
+export const TaskTabSwitcher = memo(function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, tasks, onOpenTask }: TaskTabSwitcherProps) {
     const [open, setOpen] = useState(false);
     const rootRef = useRef<HTMLDetailsElement>(null);
 
@@ -103,40 +105,85 @@ export function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, 
         return () => document.removeEventListener("mousedown", handler);
     }, [open]);
 
-    const tabRow = (tab: AITab): SwitcherRow => ({
-        key: tab.id,
-        testId: `task-tab-switcher-item-${tab.id}`,
-        title: getAITabDisplayTitle(tab, lang),
-        iconTab: tab,
-        active: tab.id === activeTabId,
-        closeTabId: tab.closable ? tab.id : undefined,
-        onSelect: () => onActivate(tab.id),
-    });
+    // While the menu is closed, only the count badge is rendered; defer title
+    // formatting, icon tabs, and per-row closures until the popover opens.
+    const { rows, rowCount } = useMemo(() => {
+        if (!tasks) {
+            if (!open) {
+                let count = 0;
+                for (const tab of tabs) {
+                    if (tab.type !== "local") count += 1;
+                }
+                return { rows: EMPTY_SWITCHER_ROWS, rowCount: count };
+            }
+            const built: SwitcherRow[] = [];
+            for (const tab of tabs) {
+                if (tab.type === "local") continue;
+                built.push({
+                    key: tab.id,
+                    testId: `task-tab-switcher-item-${tab.id}`,
+                    title: getAITabDisplayTitle(tab, lang),
+                    iconTab: tab,
+                    active: tab.id === activeTabId,
+                    closeTabId: tab.closable ? tab.id : undefined,
+                    onSelect: () => onActivate(tab.id),
+                });
+            }
+            return { rows: built, rowCount: built.length };
+        }
 
-    let rows: SwitcherRow[];
-    if (!tasks) {
-        // The local tab is the new-task guide, not a task in the list.
-        rows = tabs.filter(tab => tab.type !== "local").map(tabRow);
-    } else {
-        rows = [];
+        const visibleTasks = visibleTaskRows(tasks);
         const matchedTabIds = new Set<string>();
-        visibleTaskRows(tasks).forEach((task, index) => {
+        const findMatchedTab = (task: TaskManagementItem, copied: boolean, wsId: string): AITab | null => {
+            for (const candidate of tabs) {
+                if (candidate.type === "local" || matchedTabIds.has(candidate.id)) continue;
+                if (
+                    (!!wsId && (String(candidate.cloudWorkspaceId || "").trim() || cloudWorkspaceIdFromPath(candidate.projectPath)) === wsId)
+                    || projectPathsMatch(candidate.projectPath || "", task.project_path || "")
+                    || (!copied && projectPathsMatch(candidate.projectPath || "", task.working_dir || ""))
+                ) {
+                    matchedTabIds.add(candidate.id);
+                    return candidate;
+                }
+            }
+            return null;
+        };
+
+        if (!open) {
+            for (const task of visibleTasks) {
+                const copied = isExplicitTaskCopy(task.tags);
+                const wsId = copied ? "" : cloudWorkspaceIdFromTaskFields(task);
+                findMatchedTab(task, copied, wsId);
+            }
+            let extraTabs = 0;
+            for (const tab of tabs) {
+                if (tab.type !== "local" && !matchedTabIds.has(tab.id)) extraTabs += 1;
+            }
+            return { rows: EMPTY_SWITCHER_ROWS, rowCount: visibleTasks.length + extraTabs };
+        }
+
+        const tabRow = (tab: AITab): SwitcherRow => ({
+            key: tab.id,
+            testId: `task-tab-switcher-item-${tab.id}`,
+            title: getAITabDisplayTitle(tab, lang),
+            iconTab: tab,
+            active: tab.id === activeTabId,
+            closeTabId: tab.closable ? tab.id : undefined,
+            onSelect: () => onActivate(tab.id),
+        });
+        const built: SwitcherRow[] = [];
+        visibleTasks.forEach((task, index) => {
             const copied = isExplicitTaskCopy(task.tags);
             // A copy shares the workspace id and cache path with its source.
             // Matching those would label the source chat with the copy's name.
             const wsId = copied ? "" : cloudWorkspaceIdFromTaskFields(task);
-            const tab = tabs.find(candidate => candidate.type !== "local" && !matchedTabIds.has(candidate.id) && (
-                (!!wsId && (String(candidate.cloudWorkspaceId || "").trim() || cloudWorkspaceIdFromPath(candidate.projectPath)) === wsId)
-                || projectPathsMatch(candidate.projectPath || "", task.project_path || "")
-                || (!copied && projectPathsMatch(candidate.projectPath || "", task.working_dir || ""))
-            )) || null;
-            if (tab) matchedTabIds.add(tab.id);
+            const tab = findMatchedTab(task, copied, wsId);
             const title = listedTaskTitle(task) || sanitizeProjectTabTitle(String(task.project_path || "").trim(), task.project_path);
             const key = String(task.id || task.project_path || index);
             if (tab) {
-                rows.push({ ...tabRow(tab), title });
+                built.push({ ...tabRow(tab), title });
             } else {
-                rows.push({
+                built.push({
                     key: `task-${key}`,
                     testId: `task-tab-switcher-task-${key}`,
                     title,
@@ -149,9 +196,12 @@ export function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, 
         });
         for (const tab of tabs) {
             if (tab.type === "local" || matchedTabIds.has(tab.id)) continue;
-            rows.push(tabRow(tab));
+            built.push(tabRow(tab));
         }
-    }
+        return { rows: built, rowCount: built.length };
+    }, [activeTabId, lang, onActivate, onOpenTask, open, tabs, tasks]);
+
+    const switchTaskLabel = label(lang, "Switch task", "切换任务", "切換任務");
 
     return (
         <details
@@ -171,14 +221,14 @@ export function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, 
                 data-testid="task-tab-switcher-btn"
                 aria-expanded={open}
                 aria-haspopup="menu"
-                aria-label={label(lang, "Switch task", "切换任务", "切換任務")}
-                title={label(lang, "Switch task", "切换任务", "切換任務")}
+                aria-label={switchTaskLabel}
+                title={switchTaskLabel}
                 onClick={event => { event.preventDefault(); setOpen(current => !current); }}
             >
                 <IconTasks size={14} />
                 {/* Count stays visible text (screen readers already have the
                     aria-label) so the header shows how many tasks are open. */}
-                <span className="task-tab-switcher__count" aria-hidden="true">({rows.length})</span>
+                <span className="task-tab-switcher__count" aria-hidden="true">({rowCount})</span>
             </summary>
             {open && (
                 <div className="mc-task-tab-switcher__popover" role="menu" aria-label={label(lang, "Open tasks", "打开的任务", "開啟的任務")}>
@@ -224,4 +274,4 @@ export function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, 
             )}
         </details>
     );
-}
+});

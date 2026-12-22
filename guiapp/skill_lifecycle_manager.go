@@ -15,6 +15,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
 )
 
@@ -61,7 +62,12 @@ type skillUploadBlockedError struct {
 	Score   int
 }
 
-func (e *skillUploadBlockedError) Error() string { return e.Message }
+func (e *skillUploadBlockedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
 
 // skillEvolutionAdmissionError is a policy/integrity block, not a transient
 // network failure. Queue processing must persist it as blocked (without
@@ -71,7 +77,12 @@ type skillEvolutionAdmissionError struct {
 	Message string
 }
 
-func (e *skillEvolutionAdmissionError) Error() string { return e.Message }
+func (e *skillEvolutionAdmissionError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
 
 // skillUploadLocalStateError means every configured remote target accepted the
 // package, but the local receipt could not be persisted. SubmissionID remains
@@ -125,9 +136,13 @@ func (m *SkillLifecycleManager) ensureEvolutionUploadAdmission(skillName string)
 }
 
 func NewSkillLifecycleManager(app *App) *SkillLifecycleManager {
+	queuePath := ""
+	if app != nil {
+		queuePath = filepath.Join(app.GetDataDir(), "skill_upload_queue.json")
+	}
 	return &SkillLifecycleManager{
 		app:       app,
-		queuePath: filepath.Join(app.GetDataDir(), "skill_upload_queue.json"),
+		queuePath: queuePath,
 	}
 }
 
@@ -214,6 +229,9 @@ func (m *SkillLifecycleManager) StopBackgroundProcessing() {
 }
 
 func (m *SkillLifecycleManager) processUploadQueueInBackground(ctx context.Context, reason string) {
+	if m == nil {
+		return
+	}
 	if err := m.ProcessPendingUploads(ctx, skillUploadQueueProcessLimit); err != nil {
 		log.Printf("[skill-lifecycle] background upload queue process failed reason=%s: %v", reason, err)
 	}
@@ -363,6 +381,9 @@ func (m *SkillLifecycleManager) UploadNow(ctx context.Context, skillName, reason
 func (m *SkillLifecycleManager) UploadNowWithCompletedTargets(ctx context.Context, skillName, reason string, requireRuntimeProof bool, completedTargets map[string]string) (string, error) {
 	if m == nil || m.app == nil {
 		return "", fmt.Errorf("skill lifecycle manager not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	m.app.ensureInteractionInfra()
 	if m.app.skillExecutor == nil {
@@ -560,6 +581,9 @@ func (m *SkillLifecycleManager) UploadDirNowWithCompletedTargets(ctx context.Con
 	if m == nil || m.app == nil {
 		return "", fmt.Errorf("skill lifecycle manager not initialized")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	skillDir = strings.TrimSpace(skillDir)
 	if skillDir == "" {
 		return "", fmt.Errorf("skill directory is empty")
@@ -668,11 +692,20 @@ func (m *SkillLifecycleManager) UploadDirNowWithCompletedTargets(ctx context.Con
 	if err := m.ensureEvolutionUploadAdmission(entry.Name); err != nil {
 		return "", err
 	}
-	zipPath := filepath.Join(m.app.GetTempDir(), fmt.Sprintf("skill-%s-%d.zip", toKebabCase(entry.Name), time.Now().UnixMilli()))
+	tempDir := m.app.GetTempDir()
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return "", fmt.Errorf("prepare temp dir for skill package: %w", err)
+	}
+	zipFile, err := os.CreateTemp(tempDir, fmt.Sprintf("skill-%s-*.zip", toKebabCase(entry.Name)))
+	if err != nil {
+		return "", fmt.Errorf("create temp zip path for skill package: %w", err)
+	}
+	zipPath := zipFile.Name()
+	_ = zipFile.Close()
+	defer os.Remove(zipPath)
 	if err := zipDirectory(tmpDir, zipPath); err != nil {
 		return "", fmt.Errorf("package skill dir: %w", err)
 	}
-	defer os.Remove(zipPath)
 
 	submissionID, err := m.app.skillMarketClient.SubmitSkillToConfiguredTargetsWithCompleted(ctx, zipPath, email, completedTargets)
 	if err != nil {
@@ -791,23 +824,72 @@ func (m *SkillLifecycleManager) RetryBlockedAndProcess(ctx context.Context, skil
 }
 
 func (m *SkillLifecycleManager) RetryBlocked(skillName string) error {
+	if m == nil {
+		return fmt.Errorf("skill lifecycle manager not initialized")
+	}
 	// Moving a blocked item back to pending is itself an upload admission
 	// decision. Do not let the manual retry endpoint bypass the same durable
 	// compensation/integrity gate enforced by enqueue and queue processing.
 	if err := skill.CheckEvolutionCompensationQueue(); err != nil {
 		return &skillEvolutionAdmissionError{Message: fmt.Sprintf("upload blocked: evolution compensation queue unavailable: %v", err)}
 	}
-	if strings.TrimSpace(skillName) != "" {
+	skillName = strings.TrimSpace(skillName)
+	if skillName != "" {
 		var pipeline *skill.EvolutionPipeline
-		if m != nil && m.app != nil {
+		if m.app != nil {
 			pipeline = m.app.evolutionPipeline
 		}
 		if pipeline == nil {
 			pipeline = skill.NewEvolutionPipeline()
 		}
 		if pipeline.HasPendingCompensation(skillName) {
-			return &skillEvolutionAdmissionError{Message: fmt.Sprintf("upload blocked: pending evolution compensation for skill %q", strings.TrimSpace(skillName))}
+			return &skillEvolutionAdmissionError{Message: fmt.Sprintf("upload blocked: pending evolution compensation for skill %q", skillName)}
 		}
+	}
+	// Snapshot matching blocked items under m.mu, then run portability/scan
+	// re-evaluation outside m.mu so m.mu is never held across app.installMutex
+	// or slow filesystem work.
+	m.mu.Lock()
+	snap, err := m.loadQueueLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	now := time.Now().Format(time.RFC3339)
+	reEvaluated := make(map[string]SkillUploadQueueItem)
+	for _, item := range snap.Items {
+		if item.Status != skillUploadStatusBlocked {
+			continue
+		}
+		if skillName != "" && !strings.EqualFold(item.SkillName, skillName) {
+			continue
+		}
+		origID := item.ID
+		// Retry-all must apply the same per-Skill admission as a named retry.
+		// Otherwise a pending compensation for one blocked item could be hidden
+		// simply by omitting the optional skill name and the re-evaluation below
+		// would rewrite its authoritative directory/quality status.
+		if m.app != nil {
+			if admissionErr := m.ensureEvolutionUploadAdmission(item.SkillName); admissionErr != nil {
+				item.LastError = admissionErr.Error()
+				item.UpdatedAt = now
+				reEvaluated[origID] = item
+				continue
+			}
+		}
+		if strings.TrimSpace(item.SkillDir) != "" {
+			updated, _ := m.reevaluateBlockedUploadItem(item, now)
+			reEvaluated[origID] = updated
+		} else {
+			item.Status = skillUploadStatusPending
+			item.LastError = ""
+			item.NextAttemptAt = ""
+			item.UpdatedAt = now
+			reEvaluated[origID] = item
+		}
+	}
+	if len(reEvaluated) == 0 {
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -815,41 +897,15 @@ func (m *SkillLifecycleManager) RetryBlocked(skillName string) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now().Format(time.RFC3339)
 	changed := false
 	for i := range q.Items {
 		if q.Items[i].Status != skillUploadStatusBlocked {
 			continue
 		}
-		if strings.TrimSpace(skillName) != "" && !strings.EqualFold(q.Items[i].SkillName, skillName) {
-			continue
+		if updated, ok := reEvaluated[q.Items[i].ID]; ok {
+			q.Items[i] = updated
+			changed = true
 		}
-		// Retry-all must apply the same per-Skill admission as a named retry.
-		// Otherwise a pending compensation for one blocked item could be hidden
-		// simply by omitting the optional skill name and the re-evaluation below
-		// would rewrite its authoritative directory/quality status.
-		if m.app != nil {
-			if admissionErr := m.ensureEvolutionUploadAdmission(q.Items[i].SkillName); admissionErr != nil {
-				q.Items[i].LastError = admissionErr.Error()
-				q.Items[i].UpdatedAt = now
-				changed = true
-				continue
-			}
-		}
-		if strings.TrimSpace(q.Items[i].SkillDir) != "" {
-			item, ready := m.reevaluateBlockedUploadItem(q.Items[i], now)
-			q.Items[i] = item
-			if !ready {
-				changed = true
-				continue
-			}
-		} else {
-			q.Items[i].Status = skillUploadStatusPending
-			q.Items[i].LastError = ""
-			q.Items[i].NextAttemptAt = ""
-			q.Items[i].UpdatedAt = now
-		}
-		changed = true
 	}
 	if !changed {
 		return nil
@@ -963,6 +1019,9 @@ func uploadQueueItemRank(item SkillUploadQueueItem) int {
 }
 
 func (m *SkillLifecycleManager) ListUploadQueue() ([]SkillUploadQueueItem, error) {
+	if m == nil {
+		return nil, fmt.Errorf("skill lifecycle manager not initialized")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	q, err := m.loadQueueLocked()
@@ -1049,7 +1108,7 @@ func (m *SkillLifecycleManager) resolveSkillEntry(skillName, skillDir string) (*
 }
 
 func (m *SkillLifecycleManager) findRegisteredSkill(skillName string) *corelib.NLSkillEntry {
-	if m.app == nil {
+	if m == nil || m.app == nil {
 		return nil
 	}
 	if m.app.skillExecutor == nil {
@@ -1217,6 +1276,9 @@ func uploadQueueItemDue(item SkillUploadQueueItem, now time.Time) bool {
 }
 
 func (m *SkillLifecycleManager) markUploadFailed(id string, uploadErr error) {
+	if m == nil || uploadErr == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	q, err := m.loadQueueLocked()
@@ -1253,7 +1315,14 @@ func (m *SkillLifecycleManager) markUploadFailed(id string, uploadErr error) {
 			q.Items[i].Attempts++
 			q.Items[i].Status = skillUploadStatusRemoteSubmitted
 			q.Items[i].SubmissionID = strings.TrimSpace(localState.SubmissionID)
-			q.Items[i].UploadedTargets = m.parseUploadedTargetResults(localState.SubmissionID)
+			if parsed := m.parseUploadedTargetResults(localState.SubmissionID); len(parsed) > 0 {
+				if q.Items[i].UploadedTargets == nil {
+					q.Items[i].UploadedTargets = map[string]string{}
+				}
+				for target, targetSubmissionID := range parsed {
+					q.Items[i].UploadedTargets[target] = targetSubmissionID
+				}
+			}
 			q.Items[i].LastError = localState.Error()
 			q.Items[i].UpdatedAt = now.Format(time.RFC3339)
 			q.Items[i].NextAttemptAt = now.Add(skillUploadBackoff(q.Items[i].Attempts)).Format(time.RFC3339)
@@ -1280,6 +1349,9 @@ func (m *SkillLifecycleManager) markUploadFailed(id string, uploadErr error) {
 }
 
 func (m *SkillLifecycleManager) markUploaded(id, submissionID string) {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	q, err := m.loadQueueLocked()
@@ -1328,6 +1400,9 @@ func (m *SkillLifecycleManager) parseUploadedTargetResults(submissionID string) 
 }
 
 func (m *SkillLifecycleManager) saveOrReplace(item SkillUploadQueueItem) error {
+	if m == nil {
+		return fmt.Errorf("skill lifecycle manager not initialized")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	q, err := m.loadQueueLocked()
@@ -1336,6 +1411,12 @@ func (m *SkillLifecycleManager) saveOrReplace(item SkillUploadQueueItem) error {
 	}
 	for i := range q.Items {
 		if q.Items[i].ID == item.ID {
+			if q.Items[i].Status == skillUploadStatusUploaded || q.Items[i].Status == skillUploadStatusRemoteSubmitted {
+				return nil
+			}
+			if q.Items[i].CreatedAt != "" {
+				item.CreatedAt = q.Items[i].CreatedAt
+			}
 			q.Items[i] = item
 			return m.saveQueueLocked(q)
 		}
@@ -1346,6 +1427,9 @@ func (m *SkillLifecycleManager) saveOrReplace(item SkillUploadQueueItem) error {
 
 func (m *SkillLifecycleManager) loadQueueLocked() (skillUploadQueueFile, error) {
 	var q skillUploadQueueFile
+	if strings.TrimSpace(m.queuePath) == "" {
+		return q, fmt.Errorf("skill upload queue path is empty")
+	}
 	data, err := os.ReadFile(m.queuePath)
 	if os.IsNotExist(err) {
 		return q, nil
@@ -1363,6 +1447,9 @@ func (m *SkillLifecycleManager) loadQueueLocked() (skillUploadQueueFile, error) 
 }
 
 func (m *SkillLifecycleManager) saveQueueLocked(q skillUploadQueueFile) error {
+	if strings.TrimSpace(m.queuePath) == "" {
+		return fmt.Errorf("skill upload queue path is empty")
+	}
 	if err := os.MkdirAll(filepath.Dir(m.queuePath), 0o755); err != nil {
 		return err
 	}
@@ -1370,11 +1457,7 @@ func (m *SkillLifecycleManager) saveQueueLocked(q skillUploadQueueFile) error {
 	if err != nil {
 		return err
 	}
-	tmp := m.queuePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, m.queuePath)
+	return fileutil.AtomicWriteFile(m.queuePath, data, 0o644)
 }
 
 func skillUploadQueueID(skillName, localHash string) string {

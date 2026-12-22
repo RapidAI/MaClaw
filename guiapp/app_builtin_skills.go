@@ -55,12 +55,17 @@ func deployBuiltinSkillsToDir(primaryDir string) {
 		skillName := entry.Name()
 		destDir := filepath.Join(primaryDir, skillName)
 
-		if _, statErr := os.Stat(destDir); statErr == nil {
+		if info, statErr := os.Lstat(destDir); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				continue
+			}
 			// Already deployed — check if the bundled scripts need upgrading.
 			// We unconditionally overwrite the scripts/ subdirectory because
 			// script bug fixes (like XML character sanitization) must propagate
 			// to already-installed skills without requiring user action.
 			upgradeBuiltinSkillScripts(builtinSkillsFS, "builtin_skills/"+skillName, destDir)
+			continue
+		} else if !os.IsNotExist(statErr) {
 			continue
 		}
 
@@ -109,11 +114,17 @@ func upgradeBuiltinSkillScripts(fsys embed.FS, srcDir, destDir string) {
 	}
 
 	destScripts := filepath.Join(destDir, "scripts")
-	if err := os.MkdirAll(destScripts, 0o755); err != nil {
+	if info, lstatErr := os.Lstat(destScripts); lstatErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return
+		}
+	} else if !os.IsNotExist(lstatErr) {
+		return
+	} else if err := os.MkdirAll(destScripts, 0o755); err != nil {
 		return
 	}
 
-	fs.WalkDir(fsys, srcDir+"/scripts", func(path string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(fsys, srcDir+"/scripts", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -123,7 +134,15 @@ func upgradeBuiltinSkillScripts(fsys embed.FS, srcDir, destDir string) {
 		}
 		destPath := filepath.Join(destScripts, filepath.FromSlash(rel))
 		if dir := filepath.Dir(destPath); dir != destScripts {
-			os.MkdirAll(dir, 0o755)
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				log.Printf("[builtin-skills] upgrade scripts mkdir %s: %v", rel, mkErr)
+				return nil
+			}
+		}
+		if info, lstatErr := os.Lstat(destPath); lstatErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+				return nil
+			}
 		}
 		data, readErr := fs.ReadFile(fsys, path)
 		if readErr != nil {
@@ -149,16 +168,24 @@ func skillYAMLNameMatches(a, b []byte) bool {
 	return nameA != "" && nameA == nameB
 }
 
-// extractYAMLNameField extracts the value of the first "name:" field from raw
-// YAML bytes without full parsing. Returns "" if not found.
+// extractYAMLNameField extracts the value of the first top-level "name:" field
+// from raw YAML bytes without full parsing. Returns "" if not found.
 func extractYAMLNameField(data []byte) string {
-	for _, line := range strings.SplitN(string(data), "\n", 20) {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "name:") {
-			val := strings.TrimSpace(strings.TrimPrefix(line, "name:"))
-			val = strings.Trim(val, "\"'")
-			return val
+	text := strings.TrimPrefix(string(data), "\uFEFF")
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		// Only match top-level "name:" (ignore indented step/param name fields).
+		if !strings.HasPrefix(line, "name:") {
+			continue
 		}
+		val := strings.TrimSpace(strings.TrimPrefix(line, "name:"))
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			return strings.TrimSpace(val[1 : len(val)-1])
+		}
+		if idx := strings.Index(val, " #"); idx >= 0 {
+			val = strings.TrimSpace(val[:idx])
+		}
+		return strings.Trim(val, "\"'")
 	}
 	return ""
 }

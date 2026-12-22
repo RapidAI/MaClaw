@@ -223,9 +223,7 @@ func extractUserIntentCategory(text string) intentCategory {
 
 	// Pass 2: English whole-word scan.
 	for _, word := range strings.Fields(lower) {
-		word = strings.TrimRightFunc(word, func(r rune) bool {
-			return unicode.IsPunct(r)
-		})
+		word = strings.TrimFunc(word, unicode.IsPunct)
 		if cat, ok := intentVerbsEN[word]; ok {
 			return cat
 		}
@@ -269,9 +267,7 @@ func extractSkillCapabilities(description string) map[capabilityCategory]bool {
 // isDescriptionSeparator returns true for characters that separate words in
 // skill descriptions.
 func isDescriptionSeparator(r rune) bool {
-	return r == ' ' || r == ',' || r == '.' || r == ';' || r == ':' ||
-		r == '(' || r == ')' || r == '[' || r == ']' || r == '/' ||
-		r == '-' || r == '|'
+	return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 }
 
 // isIntentCompatibleWithSkill checks whether the user's intent is compatible

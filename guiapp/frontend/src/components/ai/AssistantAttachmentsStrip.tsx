@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { memo, useCallback, useEffect, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { localizeText } from "../../i18n";
 import { AIAssistantAttachmentPreviewDataURL } from "../../../wailsjs/go/main/App";
 import { AttachmentImageThumbnail } from "./AttachmentImagePreview";
@@ -31,6 +31,15 @@ const iconFrameStyle: CSSProperties = {
     display: "block",
 };
 
+const attachmentThumbFrameStyle: CSSProperties = {
+    width: "32px",
+    height: "32px",
+    borderRadius: "4px",
+    flexShrink: 0,
+    border: "none",
+    background: "transparent",
+};
+
 function AttachmentTypeBadge({ label, theme }: { label: string; theme: Theme }) {
     return (
         <span
@@ -56,7 +65,7 @@ function AttachmentTypeBadge({ label, theme }: { label: string; theme: Theme }) 
     );
 }
 
-function AttachmentImageFallback({ filePath, fileName, lang, theme }: {
+const AttachmentImageFallback = memo(function AttachmentImageFallback({ filePath, fileName, lang, theme }: {
     filePath: string;
     fileName: string;
     lang: string;
@@ -64,6 +73,10 @@ function AttachmentImageFallback({ filePath, fileName, lang, theme }: {
 }) {
     const [preview, setPreview] = useState("");
     const [previewFailed, setPreviewFailed] = useState(false);
+    const handleImageError = useCallback(() => {
+        setPreview("");
+        setPreviewFailed(true);
+    }, []);
     useEffect(() => {
         let active = true;
         setPreviewFailed(false);
@@ -83,13 +96,13 @@ function AttachmentImageFallback({ filePath, fileName, lang, theme }: {
     }, [filePath]);
 
     if (preview) {
-        return <AttachmentImageThumbnail src={preview} filePath={filePath} fileName={fileName || "attached image"} lang={lang} theme={theme} title={filePath} frameStyle={{ width: "32px", height: "32px", borderRadius: "4px", flexShrink: 0, border: "none", background: "transparent" }} onImageError={() => { setPreview(""); setPreviewFailed(true); }} />;
+        return <AttachmentImageThumbnail src={preview} filePath={filePath} fileName={fileName || "attached image"} lang={lang} theme={theme} title={filePath} frameStyle={attachmentThumbFrameStyle} onImageError={handleImageError} />;
     }
     if (!previewFailed) {
         return <span aria-hidden="true" className="aas-thumb-slot" style={{ width: "32px", height: "32px" }} />;
     }
     return <AttachmentTypeBadge label="IMG" theme={theme} />;
-}
+});
 
 function AttachmentChipIcon({ filePath, fileName, isImage, lang, theme }: {
     filePath: string;
@@ -169,16 +182,26 @@ function removeButtonStyle(theme: Theme, disabled = false): CSSProperties {
     };
 }
 
-function AttachmentChip({ filePath, fileName, isImage, lang, theme, disabled, onRemove }: {
+const AttachmentChip = memo(function AttachmentChip({ filePath, fileName, isImage, lang, theme, disabled, pendingAttachment, onRemovePending, onRemovePath }: {
     filePath: string;
     fileName: string;
     isImage: boolean;
     lang: string;
     theme: Theme;
     disabled: boolean;
-    onRemove: () => void;
+    pendingAttachment?: AttachmentInfo;
+    onRemovePending?: (att: AttachmentInfo) => void;
+    onRemovePath?: (filePath: string) => void;
 }) {
     const { onContextMenu, menu } = useChatMediaMenu(lang);
+    const handleRemove = useCallback(() => {
+        if (pendingAttachment && onRemovePending) {
+            onRemovePending(pendingAttachment);
+            return;
+        }
+        onRemovePath?.(filePath);
+    }, [pendingAttachment, onRemovePending, onRemovePath, filePath]);
+    const removeLabel = attachmentRemoveLabel(lang, fileName);
     return (
         <div className="ai-attachment-row" role="listitem" title={filePath} style={attachmentRowStyle(theme)}>
             <span
@@ -196,18 +219,18 @@ function AttachmentChip({ filePath, fileName, isImage, lang, theme, disabled, on
             <button
                 type="button"
                 className="ai-attachment-remove"
-                onClick={onRemove}
+                onClick={handleRemove}
                 disabled={disabled}
                 style={removeButtonStyle(theme, disabled)}
-                title={attachmentRemoveLabel(lang, fileName)}
-                aria-label={attachmentRemoveLabel(lang, fileName)}
+                title={removeLabel}
+                aria-label={removeLabel}
             >
                 {"×"}
             </button>
             {menu}
         </div>
     );
-}
+});
 
 export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip({
     cancelPending,
@@ -220,6 +243,13 @@ export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip
     setPendingAttachments,
     theme: t,
 }: AssistantAttachmentsStripProps) {
+    const handleRemovePending = useCallback((target: AttachmentInfo) => {
+        setPendingAttachments(prev => prev.filter(candidate => candidate !== target));
+    }, [setPendingAttachments]);
+    const handleRemoveSelected = useCallback((filePath: string) => {
+        if (removeSelectedFile) removeSelectedFile(filePath);
+        else clearSelectedFile?.();
+    }, [removeSelectedFile, clearSelectedFile]);
     const hasAttachments = pendingAttachments.length > 0 || selectedFilePaths.length > 0;
 
     if (!hasAttachments) return null;
@@ -256,7 +286,8 @@ export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip
                         lang={lang}
                         theme={t}
                         disabled={cancelPending}
-                        onRemove={() => setPendingAttachments(prev => prev.filter(candidate => candidate !== att))}
+                        pendingAttachment={att}
+                        onRemovePending={handleRemovePending}
                     />
                 );
             })}
@@ -271,7 +302,7 @@ export const AssistantAttachmentsStrip = memo(function AssistantAttachmentsStrip
                         lang={lang}
                         theme={t}
                         disabled={cancelPending}
-                        onRemove={() => removeSelectedFile ? removeSelectedFile(filePath) : clearSelectedFile?.()}
+                        onRemovePath={handleRemoveSelected}
                     />
                 );
             })}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { Z } from "../ui/zIndex";
 import { GroupDiscussionListLocalHidden, GroupDiscussionListMinePage, GroupDiscussionSetLocalHidden } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
@@ -34,6 +34,84 @@ type ContextMenuState = {
 const textForLang = localizeText;
 const HISTORY_REFRESH_DELAY_MS = 150;
 const HISTORY_PAGE_SIZE = 50;
+const EMPTY_ITEMS: HistoryDiscussionSummary[] = [];
+
+const toggleHiddenBtnStyle: CSSProperties = {
+    border: '1px solid var(--theme-border)',
+    background: 'transparent',
+    color: 'var(--theme-text-secondary)',
+    borderRadius: 5,
+    padding: '2px 7px',
+    cursor: 'pointer',
+    fontSize: 11,
+};
+
+const itemBtnStyle: CSSProperties = {
+    width: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    border: '1px solid var(--theme-border)',
+    background: 'var(--theme-surface)',
+    color: 'var(--theme-text-primary)',
+    borderRadius: 6,
+    padding: '8px',
+    marginBottom: 6,
+    cursor: 'pointer',
+    textAlign: 'left',
+};
+
+const iconBoxInitiatedStyle: CSSProperties = {
+    width: 22,
+    height: 20,
+    borderRadius: 4,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    background: 'var(--theme-info-bg)',
+    color: 'var(--theme-primary)',
+    fontSize: 14,
+    fontWeight: 700,
+    lineHeight: 1,
+};
+
+const iconBoxDefaultStyle: CSSProperties = {
+    width: 22,
+    height: 20,
+    borderRadius: 4,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    background: 'var(--theme-surface-muted)',
+    color: 'var(--theme-text-secondary)',
+    fontSize: 14,
+    fontWeight: 700,
+    lineHeight: 1,
+};
+
+const contextMenuBaseStyle: CSSProperties = {
+    position: 'fixed',
+    zIndex: Z.overlay,
+    minWidth: 132,
+    padding: '4px 0',
+    border: '1px solid var(--theme-border)',
+    borderRadius: 6,
+    background: 'var(--theme-surface)',
+    boxShadow: '0 6px 18px rgba(0,0,0,0.16)',
+};
+
+const menuItemStyle: CSSProperties = {
+    width: '100%',
+    border: 0,
+    background: 'transparent',
+    color: 'var(--theme-text-primary)',
+    padding: '6px 12px',
+    cursor: 'pointer',
+    fontSize: 12,
+    textAlign: 'left',
+};
 
 function safeEventsOn(eventName: string, callback: (...args: any[]) => void) {
     try {
@@ -68,20 +146,23 @@ const discussionSummaryEventInfo = (event: any) => {
 };
 
 const mergeHistoryItems = (current: HistoryDiscussionSummary[], incoming: HistoryDiscussionSummary[]) => {
+    if (incoming.length === 0) return current;
     const seen = new Set(current.map(item => String(item.id || '').trim()));
-    const merged = current.concat(incoming.filter(item => {
+    const added: HistoryDiscussionSummary[] = [];
+    for (const item of incoming) {
         const id = String(item.id || '').trim();
-        if (!id || seen.has(id)) return false;
+        if (!id || seen.has(id)) continue;
         seen.add(id);
-        return true;
-    }));
+        added.push(item);
+    }
+    if (added.length === 0) return current;
+    const merged = current.concat(added);
     return merged.sort((left, right) => {
         const leftTime = Date.parse(left.created_at || left.updated_at || '') || 0;
         const rightTime = Date.parse(right.created_at || right.updated_at || '') || 0;
         return leftTime - rightTime || String(left.id || '').localeCompare(String(right.id || ''));
     });
 };
-
 
 const relationMeta = (lang: string, relation: string): { icon: ReactNode; label: string } => {
     if (relation === 'initiated_by_me') {
@@ -102,8 +183,61 @@ const relationMeta = (lang: string, relation: string): { icon: ReactNode; label:
     };
 };
 
-export const SidebarHistorySessions = ({ lang, enabled = true, onOpenDiscussion }: Props) => {
-    const [items, setItems] = useState<HistoryDiscussionSummary[]>([]);
+type SidebarHistoryRowProps = {
+    item: HistoryDiscussionSummary;
+    lang: string;
+    openTitle: string;
+    readOnlyLabel: string;
+    untitledLabel: string;
+    onOpen: (item: HistoryDiscussionSummary) => void;
+    onOpenContextMenu: (event: MouseEvent<HTMLButtonElement>, item: HistoryDiscussionSummary) => void;
+};
+
+const SidebarHistoryRow = memo(function SidebarHistoryRow({
+    item,
+    lang,
+    openTitle,
+    readOnlyLabel,
+    untitledLabel,
+    onOpen,
+    onOpenContextMenu,
+}: SidebarHistoryRowProps) {
+    const relation = getHistoryDiscussionRelation(item);
+    const readOnly = isHistoryDiscussionReadOnly(item);
+    const title = item.topic || item.question || item.id || untitledLabel;
+    const meta = relationMeta(lang, relation);
+    const handleClick = useCallback(() => {
+        onOpen(item);
+    }, [item, onOpen]);
+    const handleContextMenu = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+        onOpenContextMenu(event, item);
+    }, [item, onOpenContextMenu]);
+    return (
+        <button
+            type="button"
+            onClick={handleClick}
+            onContextMenu={handleContextMenu}
+            title={openTitle}
+            style={itemBtnStyle}
+        >
+            <span
+                aria-hidden="true"
+                title={meta.label}
+                style={relation === 'initiated_by_me' ? iconBoxInitiatedStyle : iconBoxDefaultStyle}
+            >
+                {meta.icon}
+            </span>
+            <span className="shs-item-text">
+                <span className="shs-item-title">{title}</span>
+                <span className="shs-item-meta">{meta.label}</span>
+            </span>
+            {readOnly && <span className="shs-item-badge">{readOnlyLabel}</span>}
+        </button>
+    );
+});
+
+export const SidebarHistorySessions = memo(function SidebarHistorySessions({ lang, enabled = true, onOpenDiscussion }: Props) {
+    const [items, setItems] = useState<HistoryDiscussionSummary[]>(EMPTY_ITEMS);
     const [loading, setLoading] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(false);
@@ -123,15 +257,19 @@ export const SidebarHistorySessions = ({ lang, enabled = true, onOpenDiscussion 
         setLoadingMore(append);
         try {
             const list = showHidden ? await GroupDiscussionListLocalHidden() : await GroupDiscussionListMinePage('all', limit, offset);
-            const page = Array.isArray(list) ? list : [];
+            const page = Array.isArray(list) ? list : EMPTY_ITEMS;
             if (loadSeqRef.current === seq) {
                 loadedLimitRef.current = append ? offset + page.length : page.length;
                 setHasMore(!showHidden && page.length === limit);
-                setItems(prev => append ? mergeHistoryItems(prev, page) : page);
+                setItems(prev => {
+                    if (append) return mergeHistoryItems(prev, page);
+                    if (page.length === 0) return prev.length === 0 ? prev : EMPTY_ITEMS;
+                    return page;
+                });
             }
         } catch {
             if (loadSeqRef.current === seq && !append) {
-                setItems([]);
+                setItems(prev => (prev.length === 0 ? prev : EMPTY_ITEMS));
                 setHasMore(false);
             }
         } finally {
@@ -166,10 +304,16 @@ export const SidebarHistorySessions = ({ lang, enabled = true, onOpenDiscussion 
                 let changed = false;
                 const next = prev.map(item => {
                     if (String(item.id || '').trim() !== discussionId) return item;
+                    const nextUpdatedAt = updatedAt || new Date().toISOString();
+                    const nextTopic = topic || item.topic;
+                    const nextStatus = status || item.status;
+                    if (item.updated_at === nextUpdatedAt && item.topic === nextTopic && item.status === nextStatus) {
+                        return item;
+                    }
                     changed = true;
                     return {
                         ...item,
-                        updated_at: updatedAt || new Date().toISOString(),
+                        updated_at: nextUpdatedAt,
                         ...(topic ? { topic } : {}),
                         ...(status ? { status } : {}),
                     };
@@ -182,7 +326,15 @@ export const SidebarHistorySessions = ({ lang, enabled = true, onOpenDiscussion 
             if (eventType && eventType !== 've:discussion_rename') return;
             const { discussionId, topic } = discussionRenameEventInfo(event);
             if (!discussionId || !topic) return;
-            setItems(prev => prev.map(item => String(item.id || '').trim() === discussionId ? { ...item, topic } : item));
+            setItems(prev => {
+                let changed = false;
+                const next = prev.map(item => {
+                    if (String(item.id || '').trim() !== discussionId || item.topic === topic) return item;
+                    changed = true;
+                    return { ...item, topic };
+                });
+                return changed ? next : prev;
+            });
             scheduleLoadItems();
         };
         const offDiscussion = safeEventsOn('ve-event', applySummaryEvent);
@@ -206,6 +358,23 @@ export const SidebarHistorySessions = ({ lang, enabled = true, onOpenDiscussion 
         return () => document.removeEventListener('click', close);
     }, [contextMenu]);
 
+    const handleOpenItem = useCallback((item: HistoryDiscussionSummary) => {
+        onOpenDiscussion?.(item);
+    }, [onOpenDiscussion]);
+
+    const handleOpenContextMenu = useCallback((event: MouseEvent<HTMLButtonElement>, item: HistoryDiscussionSummary) => {
+        event.preventDefault();
+        setContextMenu({ x: event.clientX, y: event.clientY, item });
+    }, []);
+
+    const handleToggleShowHidden = useCallback(() => {
+        setShowHidden((v) => !v);
+    }, []);
+
+    const handleLoadMore = useCallback(() => {
+        void loadItems(true);
+    }, [loadItems]);
+
     const setHidden = async (item: HistoryDiscussionSummary, hidden: boolean) => {
         const id = String(item.id || '').trim();
         if (!id) return;
@@ -215,46 +384,36 @@ export const SidebarHistorySessions = ({ lang, enabled = true, onOpenDiscussion 
     };
 
     if (!enabled) return null;
+    const openTitle = textForLang(lang, 'Click, press Enter, or right-click to open session', '\u70b9\u51fb\u3001\u6309 Enter \u6216\u53f3\u952e\u6253\u5f00\u4f1a\u8bdd', '\u9ede\u64ca\u3001\u6309 Enter \u6216\u53f3\u9375\u6253\u958b\u6703\u8a71');
+    const readOnlyLabel = textForLang(lang, 'Read-only', '\u53ea\u8bfb', '\u552f\u8b80');
+    const untitledLabel = textForLang(lang, 'Untitled session', '\u672a\u547d\u540d\u4f1a\u8bdd', '\u672a\u547d\u540d\u6703\u8a71');
     return <div className="shs-root">
         <div className="shs-row">
             <span className="shs-title">{showHidden ? textForLang(lang, 'Hidden sessions', '\u5df2\u9690\u85cf\u4f1a\u8bdd', '\u5df2\u96b1\u85cf\u6703\u8a71') : textForLang(lang, 'History sessions', '\u5386\u53f2\u4f1a\u8bdd', '\u6b77\u53f2\u6703\u8a71')}</span>
-            <button type="button" onClick={() => setShowHidden((v) => !v)} style={{ border: '1px solid var(--theme-border)', background: 'transparent', color: 'var(--theme-text-secondary)', borderRadius: 5, padding: '2px 7px', cursor: 'pointer', fontSize: 11 }}>
+            <button type="button" onClick={handleToggleShowHidden} style={toggleHiddenBtnStyle}>
                 {showHidden ? textForLang(lang, 'Show visible', '\u770b\u53ef\u89c1', '\u770b\u53ef\u898b') : textForLang(lang, 'Hidden', '\u5df2\u9690\u85cf', '\u5df2\u96b1\u85cf')}
             </button>
         </div>
         {loading && <div className="shs-hint">{textForLang(lang, 'Loading...', '\u52a0\u8f7d\u4e2d...', '\u8f09\u5165\u4e2d...')}</div>}
         {!loading && items.length === 0 && <div className="shs-hint">{showHidden ? textForLang(lang, 'No hidden sessions', '\u6682\u65e0\u9690\u85cf\u4f1a\u8bdd', '\u66ab\u7121\u96b1\u85cf\u6703\u8a71') : textForLang(lang, 'No history sessions', '\u6682\u65e0\u5386\u53f2\u4f1a\u8bdd', '\u66ab\u7121\u6b77\u53f2\u6703\u8a71')}</div>}
-        {items.map((item, index) => {
-            const relation = getHistoryDiscussionRelation(item);
-            const readOnly = isHistoryDiscussionReadOnly(item);
-            const title = item.topic || item.question || item.id || textForLang(lang, 'Untitled session', '\u672a\u547d\u540d\u4f1a\u8bdd', '\u672a\u547d\u540d\u6703\u8a71');
-            const meta = relationMeta(lang, relation);
-            return <button key={item.id || index} type="button" onClick={() => onOpenDiscussion?.(item)} onContextMenu={(event) => { event.preventDefault(); setContextMenu({ x: event.clientX, y: event.clientY, item }); }} title={textForLang(lang, 'Click, press Enter, or right-click to open session', '\u70b9\u51fb\u3001\u6309 Enter \u6216\u53f3\u952e\u6253\u5f00\u4f1a\u8bdd', '\u9ede\u64ca\u3001\u6309 Enter \u6216\u53f3\u9375\u6253\u958b\u6703\u8a71')} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 8, border: '1px solid var(--theme-border)', background: 'var(--theme-surface)', color: 'var(--theme-text-primary)', borderRadius: 6, padding: '8px', marginBottom: 6, cursor: 'pointer', textAlign: 'left' }}>
-                <span aria-hidden="true" title={meta.label} style={{ width: 22, height: 20, borderRadius: 4, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, background: relation === 'initiated_by_me' ? 'var(--theme-info-bg)' : 'var(--theme-surface-muted)', color: relation === 'initiated_by_me' ? 'var(--theme-primary)' : 'var(--theme-text-secondary)', fontSize: 14, fontWeight: 700, lineHeight: 1 }}>{meta.icon}</span>
-                <span className="shs-item-text">
-                    <span className="shs-item-title">{title}</span>
-                    <span className="shs-item-meta">{meta.label}</span>
-                </span>
-                {readOnly && <span className="shs-item-badge">{textForLang(lang, 'Read-only', '\u53ea\u8bfb', '\u552f\u8b80')}</span>}
-            </button>;
-        })}
-        {!showHidden && hasMore && <button type="button" className="shs-load-more" disabled={loadingMore} onClick={() => void loadItems(true)} style={menuItemStyle}>
+        {items.map((item, index) => (
+            <SidebarHistoryRow
+                key={item.id || index}
+                item={item}
+                lang={lang}
+                openTitle={openTitle}
+                readOnlyLabel={readOnlyLabel}
+                untitledLabel={untitledLabel}
+                onOpen={handleOpenItem}
+                onOpenContextMenu={handleOpenContextMenu}
+            />
+        ))}
+        {!showHidden && hasMore && <button type="button" className="shs-load-more" disabled={loadingMore} onClick={handleLoadMore} style={menuItemStyle}>
             {loadingMore ? textForLang(lang, 'Loading...', '\u52a0\u8f7d\u4e2d...', '\u8f09\u5165\u4e2d...') : textForLang(lang, 'Load more', '\u52a0\u8f7d\u66f4\u591a', '\u8f09\u5165\u66f4\u591a')}
         </button>}
-        {contextMenu && <div role="menu" style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, zIndex: Z.overlay, minWidth: 132, padding: '4px 0', border: '1px solid var(--theme-border)', borderRadius: 6, background: 'var(--theme-surface)', boxShadow: '0 6px 18px rgba(0,0,0,0.16)' }}>
+        {contextMenu && <div role="menu" style={{ ...contextMenuBaseStyle, left: contextMenu.x, top: contextMenu.y }}>
             <button type="button" role="menuitem" onClick={() => { onOpenDiscussion?.(contextMenu.item); setContextMenu(null); }} style={menuItemStyle}>{textForLang(lang, 'Open session', '\u6253\u5f00\u4f1a\u8bdd', '\u6253\u958b\u6703\u8a71')}</button>
             <button type="button" role="menuitem" onClick={() => void setHidden(contextMenu.item, !showHidden)} style={menuItemStyle}>{showHidden ? textForLang(lang, 'Restore', '\u6062\u590d\u663e\u793a', '\u6062\u5fa9\u986f\u793a') : textForLang(lang, 'Hide locally', '\u672c\u5730\u9690\u85cf', '\u672c\u5730\u96b1\u85cf')}</button>
         </div>}
     </div>;
-};
-
-const menuItemStyle = {
-    width: '100%',
-    border: 0,
-    background: 'transparent',
-    color: 'var(--theme-text-primary)',
-    padding: '6px 12px',
-    cursor: 'pointer',
-    fontSize: 12,
-    textAlign: 'left' as const,
-};
+});

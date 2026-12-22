@@ -15,7 +15,11 @@ import (
 // skillHintWordBoundaryRe matches a skill preference hint as a whole word,
 // preventing false positives from substrings in domain names, file paths, or
 // compound words (e.g. "paper" matching "mypapers.top").
-var skillHintWordBoundaryRe = regexp.MustCompile(`(?i)\bpaper\b|\breport\b`)
+var (
+	skillHintWordBoundaryRe = regexp.MustCompile(`(?i)\bpaper\b|\breport\b`)
+	skillHintPaperWordRe    = regexp.MustCompile(`(?i)\bpaper\b`)
+	skillHintReportWordRe   = regexp.MustCompile(`(?i)\breport\b`)
+)
 
 func shouldPreferSkillForTask(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
@@ -36,11 +40,11 @@ func shouldPreferSkillForTask(text string) bool {
 		return false
 	}
 
-	// Substring hints 鈥?safe for multi-char Chinese phrases and distinctive
+	// Substring hints — safe for multi-char Chinese phrases and distinctive
 	// English terms that rarely appear as substrings of other words.
 	substringHints := []string{
-		"鎶ュ憡", "报告", "鏂囨。", "文档",
-		"pdf", "鎶ュ憡", "鏂囨。", "缁艰堪", "markdown", "瀵煎嚭", "杞崲",
+		"报告", "文档",
+		"pdf", "综述", "markdown", "导出", "转换",
 		"generate file", "send file", "daily papers",
 	}
 	for _, hint := range substringHints {
@@ -48,7 +52,7 @@ func shouldPreferSkillForTask(text string) bool {
 			return true
 		}
 	}
-	// Word-boundary hints 鈥?common English words that frequently appear as
+	// Word-boundary hints — common English words that frequently appear as
 	// substrings in domain names / URLs (e.g. "mypapers.top", "report.csv").
 	if skillHintWordBoundaryRe.MatchString(lower) {
 		return true
@@ -64,7 +68,10 @@ func (h *IMMessageHandler) consumePendingCapabilityGapContext(userID string) str
 	if !ok {
 		return ""
 	}
-	pending := raw.(*pendingCapabilityGapResult)
+	pending, ok := raw.(*pendingCapabilityGapResult)
+	if !ok || pending == nil {
+		return ""
+	}
 	if time.Since(pending.Timestamp) >= 10*time.Minute {
 		return ""
 	}
@@ -189,12 +196,11 @@ func preferredLocalSkillScore(sk NLSkillDefinition, msgLower string) (score int,
 			score += 2
 		}
 	}
-	if skillHintWordBoundaryRe.MatchString(msgLower) {
-		for _, token := range []string{"paper", "report"} {
-			if strings.Contains(desc, token) {
-				score += 2
-			}
-		}
+	if skillHintPaperWordRe.MatchString(msgLower) && strings.Contains(desc, "paper") {
+		score += 2
+	}
+	if skillHintReportWordRe.MatchString(msgLower) && strings.Contains(desc, "report") {
+		score += 2
 	}
 	return score, identity, identityScore
 }
@@ -465,7 +471,7 @@ func ensureAgentGuidedHostTools(tools, allTools []map[string]interface{}) []map[
 	for _, def := range tools {
 		seen[extractToolName(def)] = true
 	}
-	out := tools
+	out := append([]map[string]interface{}(nil), tools...)
 	need := make(map[string]bool, len(agentGuidedHostToolNames))
 	for _, name := range agentGuidedHostToolNames {
 		need[name] = true

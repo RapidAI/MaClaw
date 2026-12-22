@@ -2,7 +2,9 @@ package guiapp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -34,6 +36,15 @@ func NewSkillEvolutionLLMAdapter(cfgFn func() corelib.MaclawLLMConfig) *SkillEvo
 // for auxiliary calls (e.g. skill-recording metadata) where a long stall
 // hurts UX and a fast heuristic fallback exists.
 func (a *SkillEvolutionLLMAdapter) WithTimeout(d time.Duration) *SkillEvolutionLLMAdapter {
+	if a == nil {
+		return nil
+	}
+	if d <= 0 {
+		d = a.timeout
+		if d <= 0 {
+			d = 90 * time.Second
+		}
+	}
 	return &SkillEvolutionLLMAdapter{
 		cfgFn:   a.cfgFn,
 		client:  &http.Client{Timeout: d},
@@ -46,6 +57,9 @@ func (a *SkillEvolutionLLMAdapter) ChatCall(messages []map[string]string) (strin
 }
 
 func (a *SkillEvolutionLLMAdapter) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
+	if a == nil || a.cfgFn == nil {
+		return "", fmt.Errorf("skill evolution LLM adapter is not configured")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -62,6 +76,9 @@ func (a *SkillEvolutionLLMAdapter) ChatCallContext(ctx context.Context, messages
 	if err != nil {
 		return "", err
 	}
+	if resp == nil {
+		return "", nil
+	}
 	return resp.Content, nil
 }
 
@@ -70,7 +87,7 @@ func (a *SkillEvolutionLLMAdapter) IsConfigured() bool {
 		return false
 	}
 	cfg := a.cfgFn()
-	return cfg.URL != "" && (cfg.Key != "" || cfg.Model != "")
+	return strings.TrimSpace(cfg.URL) != "" && (strings.TrimSpace(cfg.Key) != "" || strings.TrimSpace(cfg.Model) != "")
 }
 
 // Compile-time interface checks.

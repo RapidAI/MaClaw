@@ -63,11 +63,15 @@ func normalizeImportedAgentSkillCommand(cmd string) string {
 // ExportAgentSkill converts an NLSkillEntry to Anthropic Agent Skills format,
 // writing SKILL.md and scripts/ to outputDir.
 func ExportAgentSkill(entry corelib.NLSkillEntry, outputDir string, appOpt ...*App) error {
+	outputDir = strings.TrimSpace(outputDir)
+	if outputDir == "" {
+		return fmt.Errorf("输出目录不能为空")
+	}
 	if err := scanAgentSkillExport(entry, appOpt...); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return fmt.Errorf("閸掓稑缂撴潏鎾冲毉閻╊喖缍嶆径杈Е: %v", err)
+		return fmt.Errorf("创建输出目录失败: %w", err)
 	}
 
 	// Build YAML frontmatter.
@@ -125,7 +129,7 @@ func ExportAgentSkill(entry corelib.NLSkillEntry, outputDir string, appOpt ...*A
 	content := fm.String() + body.String()
 	mdPath := filepath.Join(outputDir, "SKILL.md")
 	if err := os.WriteFile(mdPath, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("閸愭瑥鍙?SKILL.md 婢惰精瑙? %v", err)
+		return fmt.Errorf("写入 SKILL.md 失败: %w", err)
 	}
 
 	return nil
@@ -180,7 +184,7 @@ func sanitizeAgentSkillName(name string) string {
 	name = strings.Trim(name, "-")
 
 	if len(name) > 64 {
-		name = name[:64]
+		name = strings.TrimRight(name[:64], "-")
 	}
 	if name == "" {
 		name = "unnamed-skill"
@@ -192,8 +196,9 @@ func sanitizeAgentSkillName(name string) string {
 func singleLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.TrimSpace(s)
 	if len(s) > 200 {
-		s = s[:200]
+		s = strings.TrimSpace(truncateUTF8Bytes(s, 200))
 	}
-	return strings.TrimSpace(s)
+	return s
 }

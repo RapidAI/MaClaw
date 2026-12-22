@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { memo, type MouseEvent } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
@@ -76,8 +76,11 @@ export function readUiScale(root: Element | null = typeof document === "undefine
     return Number.isFinite(scale) && scale > 0 ? scale : 1;
 }
 
+const SAFE_HREF_RE = /^(https?:\/\/|mailto:)/i;
+const REMARK_PLUGINS = [remarkGfm];
+
 function safeMarkdownHref(href: string | undefined): string {
-    return typeof href === "string" && /^(https?:\/\/|mailto:)/i.test(href) ? href : "";
+    return typeof href === "string" && SAFE_HREF_RE.test(href) ? href : "";
 }
 
 const markdownComponents: Components = {
@@ -128,7 +131,7 @@ const markdownComponents: Components = {
  * Markdown (GFM). Raw HTML is not rendered, remote images are not fetched,
  * and only http(s) or mailto links leave the app.
  */
-export function PinnedMessagePreview({
+export const PinnedMessagePreview = memo(function PinnedMessagePreview({
     title,
     content,
     placement,
@@ -162,7 +165,7 @@ export function PinnedMessagePreview({
                 {showHeading ? <div className="mc-pinned-banner__preview-title">{heading}</div> : null}
                 {body ? (
                     <div className="notification-markdown-content">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
                             {body}
                         </ReactMarkdown>
                     </div>
@@ -170,4 +173,4 @@ export function PinnedMessagePreview({
             </div>
         </div>
     );
-}
+});

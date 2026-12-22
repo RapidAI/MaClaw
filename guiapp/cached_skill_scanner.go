@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,7 @@ type CachedSkillScanner struct {
 	removalsMu      sync.Mutex
 	pendingRemovals map[string]struct{}
 	pendingUpserts  map[string]corelib.NLSkillEntry
+	replaceEpoch    uint64
 }
 
 const skillCacheTTL = 10 * time.Minute
@@ -56,7 +58,19 @@ const skillCacheTTL = 10 * time.Minute
 // Init records skill directory roots and starts a background scan.
 // Returns in <50ms — no synchronous file system scanning.
 func (s *CachedSkillScanner) Init(roots []string) {
-	s.roots = roots
+	if s == nil {
+		return
+	}
+	s.removalsMu.Lock()
+	s.roots = append([]string(nil), roots...)
+	if entry := s.cache.Load(); entry != nil && !entry.stale {
+		s.cache.Store(&skillCacheEntry{
+			skills:    entry.skills,
+			createdAt: entry.createdAt,
+			stale:     true,
+		})
+	}
+	s.removalsMu.Unlock()
 	// Use triggerBackgroundScan to properly set the scanning flag,
 	// preventing a concurrent Get() from spawning a duplicate scan.
 	s.triggerBackgroundScan()
@@ -69,6 +83,9 @@ func (s *CachedSkillScanner) Init(roots []string) {
 //   - Cache valid (age <= 10m): returns cached results
 //   - Cache expired (age > 10m): returns stale results immediately + triggers background refresh
 func (s *CachedSkillScanner) Get() []corelib.NLSkillEntry {
+	if s == nil {
+		return nil
+	}
 	entry := s.cache.Load()
 	if entry == nil {
 		// No cache available — scan still in progress or never started
@@ -163,12 +180,19 @@ func (s *CachedSkillScanner) scan() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Snapshot roots and replaceEpoch under removalsMu so concurrent Init() or
+	// ReplaceSkills() cannot race with or be clobbered by this scan.
+	s.removalsMu.Lock()
+	roots := append([]string(nil), s.roots...)
+	startEpoch := s.replaceEpoch
+	s.removalsMu.Unlock()
+
 	var allSkills []corelib.NLSkillEntry
 	// Case-insensitive name set (matches skillNameIdentityKey) so pending
 	// upserts and multi-root scans share the same dedup rules.
 	seen := make(map[string]bool)
 
-	for _, root := range s.roots {
+	for _, root := range roots {
 		skills := s.scanRoot(root)
 		for _, sk := range skills {
 			nameKey := skillNameIdentityKey(sk.Name)
@@ -185,12 +209,24 @@ func (s *CachedSkillScanner) scan() {
 	// Apply pending removals/upserts under removalsMu held through cache.Store so
 	// concurrent RemoveByDir/UpsertSkills cannot lose a mutation between drain and store.
 	s.removalsMu.Lock()
+	if s.replaceEpoch != startEpoch {
+		// ReplaceSkills installed an authoritative snapshot while this scan was
+		// reading disk; discard stale pre-rollback results.
+		s.removalsMu.Unlock()
+		return
+	}
 	if len(s.pendingRemovals) > 0 {
 		filtered := make([]corelib.NLSkillEntry, 0, len(allSkills))
 		for _, sk := range allSkills {
-			if _, removed := s.pendingRemovals[skillDirIdentityKey(sk.SkillDir)]; !removed {
-				filtered = append(filtered, sk)
+			if _, removedDir := s.pendingRemovals[skillDirIdentityKey(sk.SkillDir)]; removedDir {
+				continue
 			}
+			if nameKey := skillNameIdentityKey(sk.Name); nameKey != "" {
+				if _, removedName := s.pendingRemovals["name:"+nameKey]; removedName {
+					continue
+				}
+			}
+			filtered = append(filtered, sk)
 		}
 		allSkills = filtered
 		// Clear pending removals — they've been applied to a fresh scan.
@@ -211,7 +247,13 @@ func (s *CachedSkillScanner) scan() {
 				byKey[key] = i
 			}
 		}
-		for key, sk := range s.pendingUpserts {
+		upsertKeys := make([]string, 0, len(s.pendingUpserts))
+		for key := range s.pendingUpserts {
+			upsertKeys = append(upsertKeys, key)
+		}
+		sort.Strings(upsertKeys)
+		for _, key := range upsertKeys {
+			sk := s.pendingUpserts[key]
 			if idx, ok := byKey[key]; ok {
 				// A pending upsert is an explicit mutation result, not merely a
 				// hint that a new directory may exist.  The scan may have started
@@ -329,9 +371,18 @@ func (s *CachedSkillScanner) RemoveByName(skillName string) {
 	if s == nil || strings.TrimSpace(skillName) == "" {
 		return
 	}
-	want := strings.ToLower(strings.TrimSpace(skillName))
+	want := skillNameIdentityKey(skillName)
 	s.removalsMu.Lock()
 	defer s.removalsMu.Unlock()
+	if s.pendingRemovals == nil {
+		s.pendingRemovals = make(map[string]struct{})
+	}
+	s.pendingRemovals["name:"+want] = struct{}{}
+	for k, upserted := range s.pendingUpserts {
+		if skillNameIdentityKey(upserted.Name) == want {
+			delete(s.pendingUpserts, k)
+		}
+	}
 	entry := s.cache.Load()
 	if entry == nil {
 		s.version.Add(1)
@@ -340,11 +391,8 @@ func (s *CachedSkillScanner) RemoveByName(skillName string) {
 	filtered := make([]corelib.NLSkillEntry, 0, len(entry.skills))
 	removed := false
 	for _, sk := range entry.skills {
-		if strings.ToLower(strings.TrimSpace(sk.Name)) == want {
+		if skillNameIdentityKey(sk.Name) == want {
 			removed = true
-			if s.pendingRemovals == nil {
-				s.pendingRemovals = make(map[string]struct{})
-			}
 			if key := skillCacheIdentityKey(sk); key != "" {
 				s.pendingRemovals[key] = struct{}{}
 			}
@@ -393,9 +441,12 @@ func (s *CachedSkillScanner) UpsertSkills(skills []corelib.NLSkillEntry) {
 			continue
 		}
 		s.pendingUpserts[key] = sk
-		// A fresh install cancels any pending removal for the same directory.
+		// A fresh install cancels any pending removal for the same directory or name.
 		if sk.SkillDir != "" {
 			delete(s.pendingRemovals, skillDirIdentityKey(sk.SkillDir))
+		}
+		if nameKey := skillNameIdentityKey(sk.Name); nameKey != "" {
+			delete(s.pendingRemovals, "name:"+nameKey)
 		}
 		changed = true
 	}
@@ -482,6 +533,7 @@ func (s *CachedSkillScanner) ReplaceSkills(skills []corelib.NLSkillEntry) {
 		}
 	}
 	s.removalsMu.Lock()
+	s.replaceEpoch++
 	s.pendingRemovals = nil
 	s.pendingUpserts = nil
 	s.cache.Store(&skillCacheEntry{skills: cp, createdAt: time.Now(), stale: false})

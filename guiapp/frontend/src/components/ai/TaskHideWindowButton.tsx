@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { hideWindowFromControlEvent, windowHideLabel } from "./aiAssistantControls";
 import { WindowCloseIcon } from "../layout/WindowControlIcons";
 
-export function TaskHideWindowButton({
+export const TaskHideWindowButton = memo(function TaskHideWindowButton({
     lang,
     onHideWindow,
 }: {
@@ -22,4 +23,4 @@ export function TaskHideWindowButton({
             <WindowCloseIcon />
         </button>
     );
-}
+});

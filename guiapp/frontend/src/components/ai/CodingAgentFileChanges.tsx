@@ -4,7 +4,7 @@
  * goal quick bar hosts it in its right half instead (AIAssistantPanel hands
  * the same fileChanges over and suppresses the checklist copy).
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { compactCodingTrailPath, type CodingAgentFileChange } from "./CodingAgentProgressStatus";
@@ -99,7 +99,7 @@ export function codingAgentFileChangesLabel(lang: string | undefined, count: num
 }
 
 /** One changed-file row; interactive only when a preview handler exists. */
-function ChecklistFileRow({
+const ChecklistFileRow = memo(function ChecklistFileRow({
     row,
     addColor,
     delColor,
@@ -145,9 +145,9 @@ function ChecklistFileRow({
             </span>
         </li>
     );
-}
+});
 
-export function CodingAgentFileChanges({
+export const CodingAgentFileChanges = memo(function CodingAgentFileChanges({
     lang,
     theme,
     chrome,
@@ -200,13 +200,20 @@ export function CodingAgentFileChanges({
         if (!el) return null;
         return el.offsetParent instanceof HTMLElement ? el.offsetParent : el;
     });
+    const { added, removed } = useMemo(() => {
+        let totalAdded = 0;
+        let totalRemoved = 0;
+        for (const row of fileChanges) {
+            totalAdded += row.added || 0;
+            totalRemoved += row.removed || 0;
+        }
+        return { added: totalAdded, removed: totalRemoved };
+    }, [fileChanges]);
 
     if (!hasFiles) return null;
     const fileLabel = codingAgentFileChangesLabel(lang, fileChanges.length);
     const addColor = theme.isDark ? "#5dba8a" : "#2f7a58";
     const delColor = theme.isDark ? "#f07178" : "#c43838";
-    const added = fileChanges.reduce((sum, row) => sum + (row.added || 0), 0);
-    const removed = fileChanges.reduce((sum, row) => sum + (row.removed || 0), 0);
 
     return (
         <div
@@ -274,4 +281,4 @@ export function CodingAgentFileChanges({
             </div>
         </div>
     );
-}
+});

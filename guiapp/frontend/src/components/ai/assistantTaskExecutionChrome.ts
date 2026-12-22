@@ -168,6 +168,8 @@ function sharedExecutionBadge(lang: string, status: string | undefined): TaskExe
             return { label: localizeText(lang, "Waiting for review", "等待审阅", "等待審閱"), tone: "pending" };
         case "running":
             return { label: localizeText(lang, "In progress", "进行中", "進行中"), tone: "running" };
+        case "paused":
+            return { label: localizeText(lang, "Paused", "已暂停", "已暫停"), tone: "pending" };
         case "needs_confirmation":
             return { label: localizeText(lang, "Needs confirmation", "需要确认", "需要確認"), tone: "pending" };
         case "retry_wait":

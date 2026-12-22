@@ -139,14 +139,41 @@ function normalizeNotification(raw: unknown): AdminNotification | null {
   };
 }
 
+const EMPTY_NOTIFICATIONS: AdminNotification[] = [];
+
+function notificationsEqual(a: readonly AdminNotification[], b: readonly AdminNotification[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (left === right) continue;
+    if (
+      left.id !== right.id
+      || left.is_read !== right.is_read
+      || left.title !== right.title
+      || left.content !== right.content
+      || left.category !== right.category
+      || left.priority !== right.priority
+      || left.created_at !== right.created_at
+      || left.source !== right.source
+      || left.source_id !== right.source_id
+      || left.source_lang !== right.source_lang
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizeNotificationList(raw: unknown): AdminNotification[] {
-  if (!Array.isArray(raw)) return [];
+  if (!Array.isArray(raw) || raw.length === 0) return EMPTY_NOTIFICATIONS;
   const list: AdminNotification[] = [];
   for (const item of raw) {
     const notice = normalizeNotification(item);
     if (notice) list.push(notice);
   }
-  return list;
+  return list.length === 0 ? EMPTY_NOTIFICATIONS : list;
 }
 
 // syncGeneration reads the cache generation attached to notification:sync.
@@ -208,7 +235,7 @@ export function useSharedUnreadCount(): number {
  */
 export function useNotifications(): UseNotificationsReturn {
   const [state, setState] = useState<NotificationState>({
-    notifications: [],
+    notifications: EMPTY_NOTIFICATIONS,
     unreadCount: 0,
     panelOpen: false,
     categoryFilter: null,
@@ -307,8 +334,10 @@ export function useNotifications(): UseNotificationsReturn {
     revokedIds.current.add(id);
     setState((prev) => {
       const updated = prev.notifications.filter((n) => n.id !== id);
-      const unreadCount = updated.filter((n) => !n.is_read).length;
-      return { ...prev, notifications: updated, unreadCount };
+      if (updated.length === prev.notifications.length) return prev;
+      const nextList = updated.length === 0 ? EMPTY_NOTIFICATIONS : updated;
+      const unreadCount = nextList.filter((n) => !n.is_read).length;
+      return { ...prev, notifications: nextList, unreadCount };
     });
     setUrgentToast((prev) => (prev?.id === id ? null : prev));
   }, []);
@@ -319,13 +348,18 @@ export function useNotifications(): UseNotificationsReturn {
     if (gen != null) syncGen.current = gen;
     syncToken.current += 1;
     const list = normalizeNotificationList(notifications);
-    const capped = list.slice(0, 10);
+    const capped = list.length === 0 ? EMPTY_NOTIFICATIONS : (list.length > 10 ? list.slice(0, 10) : list);
     const unreadCount = capped.filter((n) => !n.is_read).length;
-    setState((prev) => ({
-      ...prev,
-      notifications: capped,
-      unreadCount,
-    }));
+    setState((prev) => {
+      if (prev.unreadCount === unreadCount && notificationsEqual(prev.notifications, capped)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        notifications: capped,
+        unreadCount,
+      };
+    });
     setUrgentToast((prev) =>
       prev && !capped.some((item) => item.id === prev.id) ? null : prev
     );
@@ -380,7 +414,7 @@ export function useNotifications(): UseNotificationsReturn {
   }, []);
 
   const setCategoryFilter = useCallback((category: string | null) => {
-    setState((prev) => ({ ...prev, categoryFilter: category }));
+    setState((prev) => (prev.categoryFilter === category ? prev : { ...prev, categoryFilter: category }));
   }, []);
 
   const markRead = useCallback((notificationId: string) => {
@@ -388,9 +422,15 @@ export function useNotifications(): UseNotificationsReturn {
 
     // Optimistic local update
     setState((prev) => {
-      const updated = prev.notifications.map((n) =>
-        n.id === notificationId ? { ...n, is_read: true } : n
-      );
+      let changed = false;
+      const updated = prev.notifications.map((n) => {
+        if (n.id === notificationId && !n.is_read) {
+          changed = true;
+          return { ...n, is_read: true };
+        }
+        return n;
+      });
+      if (!changed) return prev;
       const unreadCount = updated.filter((n) => !n.is_read).length;
       return { ...prev, notifications: updated, unreadCount };
     });
@@ -405,10 +445,10 @@ export function useNotifications(): UseNotificationsReturn {
   const markAllRead = useCallback(() => {
     // Optimistic local update
     setState((prev) => {
-      const updated = prev.notifications.map((n) => ({
-        ...n,
-        is_read: true,
-      }));
+      if (prev.unreadCount === 0 && prev.notifications.every((n) => n.is_read)) return prev;
+      const updated = prev.notifications.map((n) => (
+        n.is_read ? n : { ...n, is_read: true }
+      ));
       return { ...prev, notifications: updated, unreadCount: 0 };
     });
 

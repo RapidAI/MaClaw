@@ -99,6 +99,8 @@ func SharedEvolutionStatus() map[string]interface{} {
 
 // PersistSkillEvolutionEnabled writes skill_evolution_enabled to the user config.
 func PersistSkillEvolutionEnabled(enabled bool) error {
+	sharedEvolutionMutationMu.Lock()
+	defer sharedEvolutionMutationMu.Unlock()
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
 	if err != nil {
@@ -130,18 +132,19 @@ func NotifySharedSkillEvolution(cfg corelib.AppConfig, store ConfigStore, entry 
 		return
 	}
 	p.SetRepairCooldown(skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours))
-	p.NotifySkillExecution(entry.Name, entry, &skill.SkillExecutionResultCompat{
+	entryCopy := cloneNLSkillEntry(entry)
+	p.NotifySkillExecution(entryCopy.Name, entryCopy, &skill.SkillExecutionResultCompat{
 		Success:       success,
 		OutputQuality: "basic",
 		Error: func() string {
 			if !success {
-				return entry.LastError
+				return entryCopy.LastError
 			}
 			return ""
 		}(),
 		ErrorClass: func() string {
 			if !success {
-				return skill.ExtractErrorClass(entry.LastError)
+				return skill.ExtractErrorClass(entryCopy.LastError)
 			}
 			return ""
 		}(),

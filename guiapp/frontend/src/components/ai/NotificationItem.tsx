@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent } from "react";
+import { memo, useCallback, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { intlLocale, normalizeLang } from "../../i18n";
 import { chromeText } from "../../i18n/chromeText";
@@ -72,11 +72,29 @@ export function formatRelativeTime(isoStr: string, lang?: string): string {
   return new Date(isoStr).toLocaleDateString(dateLocale);
 }
 
+const PRIORITY_URGENT_STYLE: CSSProperties = {
+  display: "inline-block",
+  width: "6px",
+  height: "6px",
+  borderRadius: "50%",
+  background: "var(--theme-danger)",
+  flexShrink: 0,
+};
+
+const PRIORITY_IMPORTANT_STYLE: CSSProperties = {
+  display: "inline-block",
+  width: "6px",
+  height: "6px",
+  borderRadius: "50%",
+  background: "var(--theme-warning)",
+  flexShrink: 0,
+};
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export function NotificationItem({ notification, onClick, theme, lang }: NotificationItemProps) {
+export const NotificationItem = memo(function NotificationItem({ notification, onClick, theme, lang }: NotificationItemProps) {
   const { category, title, priority, is_read, created_at } = notification;
   const catColor = CATEGORY_COLORS[category] || CATEGORY_COLORS.custom;
   const catLabel = CATEGORY_LABELS[category] || CATEGORY_LABELS.custom;
@@ -84,11 +102,18 @@ export function NotificationItem({ notification, onClick, theme, lang }: Notific
     ? chromeText(lang, "Urgent", "紧急")
     : chromeText(lang, "Important", "重要");
 
-  const handleClick = (e: MouseEvent) => {
+  const handleClick = useCallback((e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     onClick(notification);
-  };
+  }, [notification, onClick]);
+
+  const handleKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick(notification);
+    }
+  }, [notification, onClick]);
 
   // Container style — unread gets subtle highlight background
   const containerStyle: CSSProperties = {
@@ -133,9 +158,9 @@ export function NotificationItem({ notification, onClick, theme, lang }: Notific
   // Priority indicator style
   const priorityStyle: CSSProperties | null =
     priority === "urgent"
-      ? { display: "inline-block", width: "6px", height: "6px", borderRadius: "50%", background: "var(--theme-danger)", flexShrink: 0 }
+      ? PRIORITY_URGENT_STYLE
       : priority === "important"
-        ? { display: "inline-block", width: "6px", height: "6px", borderRadius: "50%", background: "var(--theme-warning)", flexShrink: 0 }
+        ? PRIORITY_IMPORTANT_STYLE
         : null;
 
   // Time style
@@ -154,7 +179,7 @@ export function NotificationItem({ notification, onClick, theme, lang }: Notific
       role="button"
       tabIndex={0}
       aria-label={`${is_read ? "" : chromeText(lang, "Unread: ", "未读：")}${title}`}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(notification); } }}
+      onKeyDown={handleKeyDown}
       style={containerStyle}
     >
       {/* Top row: category pill + priority + time */}
@@ -175,4 +200,4 @@ export function NotificationItem({ notification, onClick, theme, lang }: Notific
       <div style={titleStyle}>{title}</div>
     </div>
   );
-}
+});

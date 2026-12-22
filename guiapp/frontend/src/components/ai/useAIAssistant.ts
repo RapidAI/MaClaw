@@ -6710,6 +6710,8 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         return queued;
     }, []);
 
+    const lastCheckedMessagesRef = useRef<ChatMessage[] | null>(null);
+
     useEffect(() => () => {
         for (const coalescer of sideStreamCoalescersRef.current) coalescer.dispose();
         sideStreamCoalescersRef.current.clear();
@@ -6734,6 +6736,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 latestMessagesRef.current = mergedMessages;
                 latestPromptsRef.current = mergedHistory;
                 contextBoundaryMessageIDRef.current = mergedBoundary;
+                lastCheckedMessagesRef.current = mergedMessages;
                 lastPersistedPayloadRef.current = serializePersistedMessages(mergedMessages);
                 lastPersistedPromptsPayloadRef.current = JSON.stringify(mergedHistory);
                 setMessages(mergedMessages);
@@ -6769,13 +6772,19 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
             persistTimerRef.current = setTimeout(() => {
                 persistTimerRef.current = null;
-                const prepared = preparePersistedMessages(latestMessagesRef.current);
+                const currentMessages = latestMessagesRef.current;
+                if (currentMessages === lastCheckedMessagesRef.current) return;
+                const prepared = preparePersistedMessages(currentMessages);
                 const payload = prepared.length === 0 ? null : JSON.stringify(prepared);
-                if (payload === lastPersistedPayloadRef.current) return;
+                if (payload === lastPersistedPayloadRef.current) {
+                    lastCheckedMessagesRef.current = currentMessages;
+                    return;
+                }
                 const promptPayload = JSON.stringify(latestPromptsRef.current);
-                void persistUIState(latestMessagesRef.current, latestPromptsRef.current, contextBoundaryMessageIDRef.current, prepared)
+                void persistUIState(currentMessages, latestPromptsRef.current, contextBoundaryMessageIDRef.current, prepared)
                     .then((saved) => {
                         if (!saved) return;
+                        lastCheckedMessagesRef.current = currentMessages;
                         lastPersistedPayloadRef.current = payload;
                         lastPersistedPromptsPayloadRef.current = promptPayload;
                     });
@@ -6789,11 +6798,13 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         if (nextPayload === lastPersistedPromptsPayloadRef.current) {
             return;
         }
-        const preparedMessages = preparePersistedMessages(latestMessagesRef.current);
+        const currentMessages = latestMessagesRef.current;
+        const preparedMessages = preparePersistedMessages(currentMessages);
         const messagePayload = preparedMessages.length === 0 ? null : JSON.stringify(preparedMessages);
-        void persistUIState(latestMessagesRef.current, promptHistory, contextBoundaryMessageIDRef.current, preparedMessages)
+        void persistUIState(currentMessages, promptHistory, contextBoundaryMessageIDRef.current, preparedMessages)
             .then((saved) => {
                 if (!saved) return;
+                lastCheckedMessagesRef.current = currentMessages;
                 lastPersistedPayloadRef.current = messagePayload;
                 lastPersistedPromptsPayloadRef.current = nextPayload;
             });

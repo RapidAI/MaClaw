@@ -225,8 +225,10 @@ func redactLearnedSkillText(intent string, maxRunes int) string {
 	}
 	s = learnedSkillQuotedRe.ReplaceAllString(s, "<文档>")
 	s = strings.TrimSpace(learnedSkillWhitespaceRe.ReplaceAllString(s, " "))
-	if runes := []rune(s); len(runes) > maxRunes {
-		s = strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	if maxRunes > 0 {
+		if runes := []rune(s); len(runes) > maxRunes {
+			s = strings.TrimSpace(string(runes[:maxRunes])) + "…"
+		}
 	}
 	return s
 }
@@ -323,23 +325,66 @@ func extractStepsFromToolCalls(toolCalls interface{}, toolResults, toolOutcomes 
 }
 
 // parseToolArguments parses the "arguments" field from a tool call.
-// It can be a JSON string or already a map.
+// It can be a JSON string or already a map. In-memory maps are deep-cloned so
+// downstream step merging and operand binding never mutate the caller's session.
 func parseToolArguments(args interface{}) map[string]interface{} {
 	if args == nil {
 		return map[string]interface{}{}
 	}
 	// Already a map (e.g. from in-memory construction).
 	if m, ok := args.(map[string]interface{}); ok {
-		return m
+		return cloneAutoSummaryMap(m)
 	}
 	// JSON string (typical from LLM responses).
 	if s, ok := args.(string); ok && s != "" {
 		var m map[string]interface{}
-		if err := json.Unmarshal([]byte(s), &m); err == nil {
+		if err := json.Unmarshal([]byte(s), &m); err == nil && m != nil {
 			return m
 		}
 	}
 	return map[string]interface{}{}
+}
+
+func cloneAutoSummaryMap(src map[string]interface{}) map[string]interface{} {
+	if len(src) == 0 {
+		return map[string]interface{}{}
+	}
+	dst := make(map[string]interface{}, len(src))
+	for k, v := range src {
+		dst[k] = cloneAutoSummaryValue(v)
+	}
+	return dst
+}
+
+func cloneAutoSummaryValue(v interface{}) interface{} {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		return cloneAutoSummaryMap(val)
+	case map[string]string:
+		cp := make(map[string]string, len(val))
+		for k, s := range val {
+			cp[k] = s
+		}
+		return cp
+	case []interface{}:
+		cp := make([]interface{}, len(val))
+		for i, item := range val {
+			cp[i] = cloneAutoSummaryValue(item)
+		}
+		return cp
+	case []string:
+		cp := make([]string, len(val))
+		copy(cp, val)
+		return cp
+	case []map[string]interface{}:
+		cp := make([]map[string]interface{}, len(val))
+		for i, item := range val {
+			cp[i] = cloneAutoSummaryMap(item)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 // mergeConsecutiveSteps merges only consecutive calls with the same executable
@@ -796,9 +841,18 @@ func ValidateSkillDraft(
 		return draft, &ValidationError{Reasons: reasons}
 	}
 
-	// Name dedup: if name conflicts with existing, append timestamp suffix.
+	// Name dedup: if name conflicts with existing, append timestamp suffix
+	// while keeping the resulting name within maxAutoSummarySkillNameBytes.
 	if existingNames != nil && existingNames[draft.Name] {
-		draft.Name = draft.Name + "_" + time.Now().Format("20060102150405")
+		suffix := "_" + time.Now().Format("20060102150405")
+		base := draft.Name
+		if len(base)+len(suffix) > maxAutoSummarySkillNameBytes {
+			base = strings.TrimRight(truncateUTF8Bytes(base, maxAutoSummarySkillNameBytes-len(suffix)), "_-")
+			if base == "" {
+				base = "skill"
+			}
+		}
+		draft.Name = base + suffix
 	}
 
 	return draft, nil
@@ -843,7 +897,11 @@ func RunQualityGate(draft *skill.SkillYAMLFile, tagGen *TagGenerator) (*QualityG
 	// 2. Reserve a new subdirectory named after the skill. A failed or colliding
 	// draft must not leave a directory behind: future auto-summaries use the
 	// directory name as part of their uniqueness contract.
-	skillDir := filepath.Join(baseDir, toKebabCase(draft.Name))
+	dirName := strings.TrimSpace(toKebabCase(draft.Name))
+	if dirName == "" || dirName == "." || dirName == ".." || strings.ContainsAny(dirName, `/\`) {
+		return nil, fmt.Errorf("quality gate: invalid skill directory name for %q", draft.Name)
+	}
+	skillDir := filepath.Join(baseDir, dirName)
 	if err := os.Mkdir(skillDir, 0o755); err != nil {
 		if os.IsExist(err) {
 			return nil, fmt.Errorf("quality gate: skill directory already exists at %s", skillDir)
@@ -1031,21 +1089,33 @@ type SkillAutoSummaryPipeline struct {
 	// with installed learned skills. nil => task text identity only.
 	embedder func() embedding.Embedder
 
-	mu        sync.Mutex
-	processed map[string]bool // session_id => already processed (idempotent)
+	mu             sync.Mutex
+	processed      map[string]bool // session_id => already processed (idempotent)
+	processedOrder []string        // FIFO insertion order for deterministic eviction
 }
 
 func (p *SkillAutoSummaryPipeline) rememberProcessedLocked(sid string) {
 	if p.processed == nil {
 		p.processed = map[string]bool{}
 	}
-	if !p.processed[sid] && len(p.processed) >= maxProcessedAutoSummarySessions {
+	if p.processed[sid] {
+		return
+	}
+	for len(p.processed) >= maxProcessedAutoSummarySessions {
+		if len(p.processedOrder) > 0 {
+			old := p.processedOrder[0]
+			p.processedOrder = p.processedOrder[1:]
+			delete(p.processed, old)
+			continue
+		}
+		// Fallback if tests pre-populated p.processed directly without processedOrder.
 		for old := range p.processed {
 			delete(p.processed, old)
 			break
 		}
 	}
 	p.processed[sid] = true
+	p.processedOrder = append(p.processedOrder, sid)
 }
 
 // NewSkillAutoSummaryPipeline creates a new pipeline with all required dependencies.
@@ -1090,6 +1160,9 @@ func (p *SkillAutoSummaryPipeline) automaticMutationApp() (*App, error) {
 // WithNamingLLM attaches an optional LLM used to generate semantic skill
 // names. Returns the pipeline for chaining.
 func (p *SkillAutoSummaryPipeline) WithNamingLLM(l skillNamingLLM) *SkillAutoSummaryPipeline {
+	if p == nil {
+		return nil
+	}
 	p.namingLLM = l
 	return p
 }
@@ -1099,6 +1172,9 @@ func (p *SkillAutoSummaryPipeline) WithNamingLLM(l skillNamingLLM) *SkillAutoSum
 // after startup takes effect without rebuilding the pipeline. Returns the
 // pipeline for chaining.
 func (p *SkillAutoSummaryPipeline) WithEmbedder(provider func() embedding.Embedder) *SkillAutoSummaryPipeline {
+	if p == nil {
+		return nil
+	}
 	p.embedder = provider
 	return p
 }
@@ -1128,7 +1204,7 @@ func autoSummarySessionKey(session *TrajectorySession) string {
 // It is idempotent: repeated calls with the same session_id are skipped.
 // Each stage is run sequentially; any failure aborts subsequent stages.
 func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
-	if session == nil {
+	if p == nil || session == nil {
 		return
 	}
 	sid := autoSummarySessionKey(session)
@@ -1285,18 +1361,7 @@ func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
 			_, _, lifted := applySkillBrief(draft, brief, p.autoSummaryExistingSkillNames())
 			log.Printf("[skill-auto-summary] session=%s stage=BriefSkill result=ok name=%s lifted=%v", sid, draft.Name, lifted)
 		} else {
-			var existingNames map[string]bool
-			if p.skillExec != nil {
-				skills := p.skillExec.loadSkills()
-				existingNames = make(map[string]bool, len(skills)*2)
-				for _, s := range skills {
-					existingNames[s.Name] = true
-					// Directory names are derived via toKebabCase, so include the
-					// kebab form too — a _ vs - difference must still count as a
-					// collision.
-					existingNames[toKebabCase(s.Name)] = true
-				}
-			}
+			existingNames := p.autoSummaryExistingSkillNames()
 			name, usedLLM := GenerateSkillNameWithLLM(p.namingLLM, draft.Description, draft.Steps, existingNames)
 			source := "fallback"
 			if usedLLM {
@@ -1349,7 +1414,11 @@ func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
 	// Stage 4: write and scan a staging-only candidate. The final directory is
 	// not touched until commitStagedSkillInstall has prepared compensation and
 	// its config/index/final-audit transaction.
-	stagingName := fmt.Sprintf("auto-summary-%s-%d", draft.Name, time.Now().UnixNano())
+	safeStageSlug := strings.TrimSpace(toKebabCase(draft.Name))
+	if safeStageSlug == "" || safeStageSlug == "." || safeStageSlug == ".." || strings.ContainsAny(safeStageSlug, `/\`) {
+		safeStageSlug = "skill"
+	}
+	stagingName := fmt.Sprintf("auto-summary-%s-%d", safeStageSlug, time.Now().UnixNano())
 	stagingRoot, err := app.skillStagingDir()
 	if err != nil {
 		log.Printf("[skill-auto-summary] session=%s stage=ResolveStagingRoot error=%v", sid, err)
@@ -1536,7 +1605,7 @@ func truncateUTF8Bytes(value string, maxBytes int) string {
 
 // clearActivity clears the skill_summarizing activity from the store.
 func (p *SkillAutoSummaryPipeline) clearActivity() {
-	if p.activity != nil {
+	if p != nil && p.activity != nil {
 		p.activity.Clear("skill_summarizing")
 	}
 }
@@ -1766,7 +1835,7 @@ func sameAutoSummaryNumber(left, right autoSummaryNumericValue) bool {
 		return leftOK && rightOK && leftFloat == rightFloat
 	}
 	if left.isSigned && left.signed < 0 || right.isSigned && right.signed < 0 {
-		return left.signed == right.signed
+		return left.isSigned && right.isSigned && left.signed == right.signed
 	}
 	return left.asUnsigned() == right.asUnsigned()
 }

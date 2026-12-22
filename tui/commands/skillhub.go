@@ -234,19 +234,19 @@ func resolveHubURL() (string, error) {
 
 	// Use the shared failover logic from skill_search_api.go.
 	// This ensures all CLI commands use the same singleton cache and persister.
-	resolved := ResolveHubCenterWithFailover(cfg, hubURL, nil, nil)
+	resolved := strings.TrimRight(strings.TrimSpace(ResolveHubCenterWithFailover(cfg, hubURL, nil, nil)), "/")
 	if resolved == "" {
 		return "", fmt.Errorf("HubCenter URL 未配置或不可达")
 	}
 	return resolved, nil
 }
 
-// resolveMaclawID 从本地配置读取 MachineID 作为 maclaw_id。
+// loadSkillHubCommandConfig 从本地配置读取 AppConfig。
 func loadSkillHubCommandConfig() (corelib.AppConfig, error) {
 	store := NewFileConfigStore(ResolveDataDir())
 	cfg, err := store.LoadConfig()
 	if err != nil {
-		return corelib.AppConfig{}, fmt.Errorf("鍔犺浇閰嶇疆澶辫触: %w", err)
+		return corelib.AppConfig{}, fmt.Errorf("加载配置失败: %w", err)
 	}
 	return cfg, nil
 }
@@ -330,7 +330,14 @@ func skillhubSearch(args []string) error {
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: skillhub search <query> [--page N] [--json]")
 	}
-	query := strings.Join(fs.Args(), " ")
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if query == "" {
+		return NewUsageError("usage: skillhub search <query> [--page N] [--json]")
+	}
+	pageNum := *page
+	if pageNum < 1 {
+		pageNum = 1
+	}
 	cfg, err := loadSkillHubCommandConfig()
 	if err != nil {
 		return err
@@ -350,7 +357,7 @@ func skillhubSearch(args []string) error {
 		}
 
 		endpoint := fmt.Sprintf("%s/api/v1/skills/search?q=%s&page=%d",
-			hubURL, url.QueryEscape(query), *page)
+			hubURL, url.QueryEscape(query), pageNum)
 		if err := enforceSkillHubFetchSecurity(cfg, endpoint); err != nil {
 			return err
 		}
@@ -493,7 +500,10 @@ func skillhubInstall(args []string) error {
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: skillhub install <skill-id>")
 	}
-	skillID := fs.Arg(0)
+	skillID := strings.TrimSpace(fs.Arg(0))
+	if skillID == "" {
+		return NewUsageError("usage: skillhub install <skill-id>")
+	}
 	secCfg, err := loadSkillHubCommandConfig()
 	if err != nil {
 		return err
@@ -539,6 +549,9 @@ func skillhubInstall(args []string) error {
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&full); err != nil {
 		return fmt.Errorf("解析技能数据失败: %w", err)
+	}
+	if strings.TrimSpace(full.Name) == "" {
+		return fmt.Errorf("SkillHub 返回的技能缺少名称 (id=%s)", skillID)
 	}
 
 	// Registry publication is serialized and coordinated by the same durable
@@ -618,25 +631,35 @@ func skillhubInstallGitHub(args []string) error {
 
 	existingNames := make(map[string]bool)
 	for _, s := range cfg.NLSkills {
-		existingNames[s.Name] = true
+		if key := strings.ToLower(strings.TrimSpace(s.Name)); key != "" {
+			existingNames[key] = true
+		}
 	}
 	// Also check file-based skills from all scan roots for dedup.
 	for _, s := range skill.ScanAllSkillDirs() {
-		existingNames[s.Name] = true
+		if key := strings.ToLower(strings.TrimSpace(s.Name)); key != "" {
+			existingNames[key] = true
+		}
 	}
 
 	var installed []corelib.NLSkillEntry
 	for _, sk := range imported {
-		if existingNames[sk.Name] {
-			Printf("跳过已存在的技能: %s\n", sk.Name)
+		key := strings.ToLower(strings.TrimSpace(sk.Name))
+		if key == "" || existingNames[key] {
+			if !*jsonOut && key != "" {
+				Printf("跳过已存在的技能: %s\n", sk.Name)
+			}
 			continue
 		}
 		cfg.NLSkills = append(cfg.NLSkills, sk)
-		existingNames[sk.Name] = true
+		existingNames[key] = true
 		installed = append(installed, sk)
 	}
 
 	if len(installed) == 0 {
+		if *jsonOut {
+			return PrintJSON(map[string]interface{}{"status": "noop", "count": 0, "skills": []corelib.NLSkillEntry{}})
+		}
 		Println("没有新技能需要安装。")
 		return nil
 	}
@@ -655,14 +678,20 @@ func skillhubInstallGitHub(args []string) error {
 }
 
 func skillhubRate(args []string) error {
-	fs := flag.NewFlagSet("skillhub rate", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillhub rate", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	score := fs.Int("score", 0, "评分 (1-5)")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 || *score < 1 || *score > 5 {
 		return NewUsageError("usage: skillhub rate <skill-id> --score <1-5>")
 	}
-	skillID := fs.Arg(0)
+	skillID := strings.TrimSpace(fs.Arg(0))
+	if skillID == "" {
+		return NewUsageError("usage: skillhub rate <skill-id> --score <1-5>")
+	}
 	cfg, err := loadSkillHubCommandConfig()
 	if err != nil {
 		return err
@@ -677,10 +706,13 @@ func skillhubRate(args []string) error {
 	}
 
 	maclawID := resolveMaclawID()
-	body, _ := json.Marshal(map[string]interface{}{
+	body, err := json.Marshal(map[string]interface{}{
 		"maclaw_id": maclawID,
 		"score":     *score,
 	})
+	if err != nil {
+		return fmt.Errorf("构造评分请求失败: %w", err)
+	}
 
 	endpoint := fmt.Sprintf("%s/api/v1/skills/%s/rate", hubURL, url.PathEscape(skillID))
 	if err := enforceSkillHubFetchSecurity(cfg, endpoint); err != nil {
@@ -733,9 +765,12 @@ func newNLSkillFromHub(meta HubSkillMeta, triggers []string, hubURL string) core
 // ---------- Check Updates ----------
 
 func skillhubCheckUpdates(args []string) error {
-	fs := flag.NewFlagSet("skillhub check-updates", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillhub check-updates", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	secCfg, err := loadSkillHubCommandConfig()
 	if err != nil {
 		return err
@@ -775,36 +810,36 @@ func skillhubCheckUpdates(args []string) error {
 		if err := enforceSkillHubFetchSecurity(cfg, endpoint); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		req.Header.Set("User-Agent", "MaClaw-TUI/1.0")
-		resp, err := client.Do(req)
-		cancel()
-
 		info := updateInfo{Name: s.Name, HubSkillID: s.HubSkillID, LocalVersion: s.HubVersion}
-		if err != nil {
-			info.Error = err.Error()
-			results = append(results, info)
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			info.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
-			results = append(results, info)
-			continue
-		}
-		var meta struct {
-			Version string `json:"version"`
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
-			resp.Body.Close()
-			info.Error = err.Error()
-			results = append(results, info)
-			continue
-		}
-		resp.Body.Close()
-		info.LatestVersion = meta.Version
-		info.NeedsUpdate = meta.Version != s.HubVersion && meta.Version != ""
+		func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if reqErr != nil {
+				info.Error = reqErr.Error()
+				return
+			}
+			req.Header.Set("User-Agent", "MaClaw-TUI/1.0")
+			resp, err := client.Do(req)
+			if err != nil {
+				info.Error = err.Error()
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				info.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+				return
+			}
+			var meta struct {
+				Version string `json:"version"`
+			}
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+				info.Error = err.Error()
+				return
+			}
+			info.LatestVersion = meta.Version
+			info.NeedsUpdate = meta.Version != s.HubVersion && meta.Version != ""
+		}()
 		results = append(results, info)
 	}
 
@@ -843,14 +878,23 @@ func skillhubCheckUpdates(args []string) error {
 // ---------- Update ----------
 
 func skillhubUpdate(args []string) error {
-	fs := flag.NewFlagSet("skillhub update", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillhub update", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
-	fs.Parse(args)
+	allFlag := fs.Bool("all", false, "更新所有 Hub 技能")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
-	if fs.NArg() == 0 {
+	target := strings.TrimSpace(fs.Arg(0))
+	updateAll := *allFlag || target == "--all"
+	if !updateAll && target == "" {
 		return NewUsageError("usage: skillhub update <skill-name|--all>")
 	}
-	target := fs.Arg(0)
+	auditTarget := target
+	if updateAll {
+		auditTarget = "--all"
+	}
 	secCfg, err := loadSkillHubCommandConfig()
 	if err != nil {
 		return err
@@ -858,7 +902,7 @@ func skillhubUpdate(args []string) error {
 	if err := enforceSkillHubSourceAction(secCfg, "skillhub", "update", map[string]interface{}{"url": secCfg.SkillHubBaseURL(remote.DefaultRemoteHubCenterURL)}); err != nil {
 		return err
 	}
-	recordDeveloperSkillInstallAudit(secCfg, "skillhub", "update", map[string]interface{}{"target": target})
+	recordDeveloperSkillInstallAudit(secCfg, "skillhub", "update", map[string]interface{}{"target": auditTarget})
 
 	hubURL, err := resolveHubURL()
 	if err != nil {
@@ -871,7 +915,6 @@ func skillhubUpdate(args []string) error {
 		return fmt.Errorf("加载配置失败: %w", err)
 	}
 
-	updateAll := target == "--all"
 	updated := 0
 	pendingUpdates := make([]corelib.NLSkillEntry, 0)
 
@@ -889,31 +932,38 @@ func skillhubUpdate(args []string) error {
 		if err := enforceSkillHubFetchSecurity(cfg, endpoint); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		req.Header.Set("User-Agent", "MaClaw-TUI/1.0")
-		resp, err := client.Do(req)
-		cancel()
-		if err != nil {
-			Eprintf("更新 '%s' 失败: %v\n", s.Name, err)
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			Eprintf("更新 '%s' 失败: HTTP %d\n", s.Name, resp.StatusCode)
-			continue
-		}
-
 		var full struct {
 			HubSkillMeta
 			Triggers []string `json:"triggers"`
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&full); err != nil {
-			resp.Body.Close()
-			Eprintf("解析 '%s' 更新数据失败: %v\n", s.Name, err)
+		fetched := func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if reqErr != nil {
+				Eprintf("更新 '%s' 失败: %v\n", s.Name, reqErr)
+				return false
+			}
+			req.Header.Set("User-Agent", "MaClaw-TUI/1.0")
+			resp, err := client.Do(req)
+			if err != nil {
+				Eprintf("更新 '%s' 失败: %v\n", s.Name, err)
+				return false
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				Eprintf("更新 '%s' 失败: HTTP %d\n", s.Name, resp.StatusCode)
+				return false
+			}
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&full); err != nil {
+				Eprintf("解析 '%s' 更新数据失败: %v\n", s.Name, err)
+				return false
+			}
+			return true
+		}()
+		if !fetched {
 			continue
 		}
-		resp.Body.Close()
 
 		// Keep network work outside the mutation lock. The complete candidate is
 		// committed below against a fresh config snapshot so a concurrent install
@@ -936,14 +986,20 @@ func skillhubUpdate(args []string) error {
 				if dst == nil || src == nil {
 					return
 				}
-				// Hub metadata is authoritative for the package fields, while the
-				// candidate already carries local lifecycle/runtime overlays.
-				*dst = *src
+				// Hub metadata is authoritative for package fields; preserve fresh
+				// local lifecycle/runtime state (status, usage stats, repair history).
+				dst.Description = src.Description
+				dst.Triggers = append([]string(nil), src.Triggers...)
+				dst.HubVersion = src.HubVersion
+				dst.TrustLevel = src.TrustLevel
+				dst.Version = src.Version
 			}); err != nil {
 			return fmt.Errorf("保存配置失败: %w", err)
 		}
 		updated++
-		Printf("'%s' 已更新到 v%s\n", candidate.Name, candidate.HubVersion)
+		if !*jsonOut {
+			Printf("'%s' 已更新到 v%s\n", candidate.Name, candidate.HubVersion)
+		}
 	}
 
 	if *jsonOut {

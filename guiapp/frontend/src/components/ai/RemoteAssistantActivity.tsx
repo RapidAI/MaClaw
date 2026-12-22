@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
 import { localizeText } from "../../i18n";
 import { workflowStatusForTask } from "../layout/SidebarTaskManagement";
@@ -67,12 +67,19 @@ function remoteWorkbenchSteps(session: RemoteAssistantSession): CodingStepStatus
     );
 }
 
+const CLOUD_GATE_HANDLERS = {
+    onApprove: () => { void remoteAssistantSend("按计划开始"); },
+    onSkip: () => { void remoteAssistantSend("不用计划，直接做"); },
+    onReject: () => { void remoteAssistantSend("取消这个计划"); },
+};
+const EMPTY_CLOUD_GATE = {};
+
 /**
  * The controlled desktop's plan, drawn with the same bar the local composer
  * uses. It sits above the input, centered; the message stream does not host
  * the rows. Approval stays on the other computer, so this bar has no gate.
  */
-export function RemoteCodingPlanChecklist({ session, lang, theme: t, onOpenFile }: { session: RemoteAssistantSession; lang: string; theme: Theme; onOpenFile?: (path: string) => void }) {
+export const RemoteCodingPlanChecklist = memo(function RemoteCodingPlanChecklist({ session, lang, theme: t, onOpenFile }: { session: RemoteAssistantSession; lang: string; theme: Theme; onOpenFile?: (path: string) => void }) {
     const steps = remoteWorkbenchSteps(session);
     const understanding = (session.workbench?.requirement_restatement || "").trim();
     const fileChanges = cloudAgentTurnFileChanges(session);
@@ -112,13 +119,7 @@ export function RemoteCodingPlanChecklist({ session, lang, theme: t, onOpenFile 
         : (!working && workflowStatus && workflowStatus.tone !== "info" ? workflowStatus.label : "");
     // A controlled desktop decides on the other computer — no gate buttons.
     // A cloud task's gate is answered by this panel's own send.
-    const cloudGate = session.cloud && gateOpen
-        ? {
-            onApprove: () => { void remoteAssistantSend("按计划开始"); },
-            onSkip: () => { void remoteAssistantSend("不用计划，直接做"); },
-            onReject: () => { void remoteAssistantSend("取消这个计划"); },
-        }
-        : {};
+    const cloudGate = session.cloud && gateOpen ? CLOUD_GATE_HANDLERS : EMPTY_CLOUD_GATE;
     return (
         <CodingAgentPlanChecklist
             lang={lang}
@@ -133,16 +134,16 @@ export function RemoteCodingPlanChecklist({ session, lang, theme: t, onOpenFile 
             executionStatusLabel={heldLabel}
             fileChanges={fileChanges}
             onOpenFile={onOpenFile}
-            {...(retired ? {} : cloudGate)}
+            {...(retired ? EMPTY_CLOUD_GATE : cloudGate)}
         />
     );
-}
+});
 
 /**
  * Live status for a remote or cloud task. The Working trail fills a busy
  * round only while the bubble is not already painting that round.
  */
-export function RemoteAssistantActivity({ session, lang, theme: t }: { session: RemoteAssistantSession; lang: string; theme: Theme }) {
+export const RemoteAssistantActivity = memo(function RemoteAssistantActivity({ session, lang, theme: t }: { session: RemoteAssistantSession; lang: string; theme: Theme }) {
     const activity = session.activity;
     const busy = !!session.busy && !session.loading;
     const workflow = activity?.workflow || undefined;
@@ -263,4 +264,4 @@ export function RemoteAssistantActivity({ session, lang, theme: t }: { session: 
             ) : null}
         </div>
     );
-}
+});

@@ -23,6 +23,9 @@ interface AssistantInputHistoryOptions {
     submittedPromptAttachments?: ReadonlyArray<PromptHistoryAttachment[] | undefined>;
 }
 
+const EMPTY_HISTORY_EDITS: Record<number, string> = {};
+const EMPTY_HISTORY_ATTACHMENT_EDITS: Record<number, PromptHistoryAttachment[]> = {};
+
 function emptySnapshot(): ComposerAttachmentSnapshot {
     return { pending: [], selectedFilePaths: [] };
 }
@@ -56,8 +59,8 @@ export function useAssistantInputHistory({
     const [historyIndex, setHistoryIndex] = useState(-1);
     const [draftBeforeHistory, setDraftBeforeHistory] = useState<string | null>(null);
     const [draftAttachments, setDraftAttachments] = useState<ComposerAttachmentSnapshot | null>(null);
-    const [historyEdits, setHistoryEdits] = useState<Record<number, string>>({});
-    const [historyAttachmentEdits, setHistoryAttachmentEdits] = useState<Record<number, PromptHistoryAttachment[]>>({});
+    const [historyEdits, setHistoryEdits] = useState<Record<number, string>>(EMPTY_HISTORY_EDITS);
+    const [historyAttachmentEdits, setHistoryAttachmentEdits] = useState<Record<number, PromptHistoryAttachment[]>>(EMPTY_HISTORY_ATTACHMENT_EDITS);
 
     const rememberHistoryEdit = useCallback((nextValue: string) => {
         if (historyIndex < 0) return;
@@ -68,8 +71,8 @@ export function useAssistantInputHistory({
         setHistoryIndex(-1);
         setDraftBeforeHistory(null);
         setDraftAttachments(null);
-        setHistoryEdits({});
-        setHistoryAttachmentEdits({});
+        setHistoryEdits(EMPTY_HISTORY_EDITS);
+        setHistoryAttachmentEdits(EMPTY_HISTORY_ATTACHMENT_EDITS);
     }, []);
 
     const isSelectionCollapsedAtBoundary = useCallback((direction: 'up' | 'down') => {
@@ -141,8 +144,8 @@ export function useAssistantInputHistory({
     const exitHistoryBrowsing = useCallback(() => {
         if (historyIndex < 0) return false;
         setHistoryIndex(-1);
-        setHistoryEdits({});
-        setHistoryAttachmentEdits({});
+        setHistoryEdits(EMPTY_HISTORY_EDITS);
+        setHistoryAttachmentEdits(EMPTY_HISTORY_ATTACHMENT_EDITS);
         applyInputValue(draftBeforeHistory ?? "");
         applyInputAttachments?.(draftAttachments ?? emptySnapshot());
         setDraftBeforeHistory(null);
@@ -163,8 +166,8 @@ export function useAssistantInputHistory({
             : null;
         const draft = edited !== null && edited !== recalled ? edited : (draftBeforeHistory ?? "");
         setHistoryIndex(-1);
-        setHistoryEdits({});
-        setHistoryAttachmentEdits({});
+        setHistoryEdits(EMPTY_HISTORY_EDITS);
+        setHistoryAttachmentEdits(EMPTY_HISTORY_ATTACHMENT_EDITS);
         setDraftBeforeHistory(null);
         setDraftAttachments(null);
         return draft;

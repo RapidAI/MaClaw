@@ -48,6 +48,7 @@ export function historyAttachmentsFromSources(
     pending: ReadonlyArray<{ filePath?: string; fileName?: string; extension?: string; isImage?: boolean } | null | undefined>,
     selectedFilePaths: readonly string[] = [],
 ): PromptHistoryAttachment[] {
+    if (pending.length === 0 && selectedFilePaths.length === 0) return [];
     const out: PromptHistoryAttachment[] = [];
     const seen = new Set<string>();
     const push = (filePath: string, fileName?: string, extension?: string) => {
@@ -96,10 +97,18 @@ export function appendPromptHistory(
 export function promptHistoryFromPersisted(prompts: unknown, attachments: unknown): PromptHistoryEntry[] {
     if (!Array.isArray(prompts)) return [];
     const rows = Array.isArray(attachments) ? attachments : [];
-    return normalizePromptHistory(prompts.map((value, index) => ({
-        text: typeof value === "string" ? value : "",
-        attachments: historyAttachmentsFromSources(Array.isArray(rows[index]) ? rows[index] : [], []),
-    })));
+    const out: PromptHistoryEntry[] = [];
+    for (let index = 0; index < prompts.length; index += 1) {
+        const rawText = prompts[index];
+        const text = typeof rawText === "string" ? rawText.trim() : "";
+        const rawRow = rows[index];
+        const normalizedAttachments = Array.isArray(rawRow) && rawRow.length > 0
+            ? historyAttachmentsFromSources(rawRow, [])
+            : [];
+        if (!text && normalizedAttachments.length === 0) continue;
+        out.push({ text, attachments: normalizedAttachments });
+    }
+    return out.length > PROMPT_HISTORY_LIMIT ? out.slice(-PROMPT_HISTORY_LIMIT) : out;
 }
 
 /** Newest history row with this exact text, or null when the text was never submitted.

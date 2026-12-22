@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,15 +74,25 @@ func resolveEmail() string {
 
 // smSearch 搜索 SkillMarket。
 func smSearch(args []string) error {
-	fs := flag.NewFlagSet("skillmarket search", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket search", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
 	topN := fs.Int("top", 20, "返回数量")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
-	query := strings.Join(fs.Args(), " ")
-	base := resolveHubCenterURL()
+	limit := *topN
+	if limit <= 0 {
+		limit = 20
+	}
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	base := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if base == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 
-	endpoint := fmt.Sprintf("%s/api/v1/skillmarket/search?q=%s&top_n=%d", base, query, *topN)
+	endpoint := fmt.Sprintf("%s/api/v1/skillmarket/search?q=%s&top_n=%d", base, url.QueryEscape(query), limit)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -148,30 +159,48 @@ func smSearch(args []string) error {
 
 // smSubmit 提交 Skill zip 到 SkillMarket。
 func smSubmit(args []string) error {
-	fs := flag.NewFlagSet("skillmarket submit", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket submit", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	email := fs.String("email", "", "提交者邮箱（默认从配置读取）")
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: capabilitymarket submit <skill.zip> [--email <email>]")
 	}
 	zipPath := fs.Arg(0)
 
-	if *email == "" {
-		*email = resolveEmail()
+	emailVal := strings.TrimSpace(*email)
+	if emailVal == "" {
+		emailVal = resolveEmail()
 	}
-	if *email == "" {
+	if emailVal == "" {
 		return fmt.Errorf("邮箱未配置，请使用 --email 参数或在配置中设置 remote_email")
 	}
 
-	base := resolveHubCenterURL()
+	base := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if base == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
 
 	f, err := os.Open(zipPath)
 	if err != nil {
 		return fmt.Errorf("打开文件失败: %w", err)
 	}
 	defer f.Close()
+	const maxSubmitZipBytes = 64 << 20
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("读取文件信息失败: %w", err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("提交路径是目录而非 ZIP 文件: %s", zipPath)
+	}
+	if info.Size() > maxSubmitZipBytes {
+		return fmt.Errorf("ZIP 文件过大 (%d bytes)，上限为 %d bytes", info.Size(), maxSubmitZipBytes)
+	}
 
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -179,11 +208,15 @@ func smSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(fw, f); err != nil {
+	if _, err := io.Copy(fw, io.LimitReader(f, maxSubmitZipBytes+1)); err != nil {
 		return err
 	}
-	_ = w.WriteField("email", *email)
-	w.Close()
+	if err := w.WriteField("email", emailVal); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -202,14 +235,14 @@ func smSubmit(args []string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("提交失败 (HTTP %d): %s", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("提交失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var result struct {
 		SubmissionID string `json:"submission_id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return err
 	}
 
@@ -223,17 +256,26 @@ func smSubmit(args []string) error {
 
 // smStatus 查询提交状态。
 func smStatus(args []string) error {
-	fs := flag.NewFlagSet("skillmarket status", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket status", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 {
 		return NewUsageError("usage: capabilitymarket status <submission-id>")
 	}
-	submissionID := fs.Arg(0)
+	submissionID := strings.TrimSpace(fs.Arg(0))
+	if submissionID == "" {
+		return NewUsageError("usage: capabilitymarket status <submission-id>")
+	}
 
-	base := resolveHubCenterURL()
-	endpoint := base + "/api/v1/skill-submissions/" + submissionID
+	base := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if base == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
+	endpoint := base + "/api/v1/skill-submissions/" + url.PathEscape(submissionID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -249,11 +291,16 @@ func smStatus(args []string) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("查询状态失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
 	var result struct {
 		Status   string `json:"status"`
 		ErrorMsg string `json:"error_msg"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return err
 	}
 
@@ -269,20 +316,27 @@ func smStatus(args []string) error {
 
 // smAccount 查看 SkillMarket 账户信息。
 func smAccount(args []string) error {
-	fs := flag.NewFlagSet("skillmarket account", flag.ExitOnError)
+	fs := flag.NewFlagSet("skillmarket account", flag.ContinueOnError)
+	fs.SetOutput(Stderr())
 	email := fs.String("email", "", "邮箱（默认从配置读取）")
 	jsonOut := fs.Bool("json", false, "JSON 格式输出")
-	fs.Parse(args)
-
-	if *email == "" {
-		*email = resolveEmail()
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	if *email == "" {
+
+	emailVal := strings.TrimSpace(*email)
+	if emailVal == "" {
+		emailVal = resolveEmail()
+	}
+	if emailVal == "" {
 		return fmt.Errorf("邮箱未配置，请使用 --email 参数或在配置中设置 remote_email")
 	}
 
-	base := resolveHubCenterURL()
-	endpoint := base + "/api/v1/account/" + *email
+	base := strings.TrimRight(strings.TrimSpace(resolveHubCenterURL()), "/")
+	if base == "" {
+		return fmt.Errorf("HubCenter URL 未配置")
+	}
+	endpoint := base + "/api/v1/account/" + url.PathEscape(emailVal)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -298,6 +352,11 @@ func smAccount(args []string) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("查询账户失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
 	var info struct {
 		ID                string `json:"id"`
 		Email             string `json:"email"`
@@ -307,7 +366,7 @@ func smAccount(args []string) error {
 		PendingSettlement int64  `json:"pending_settlement"`
 		VoucherCount      int    `json:"voucher_count"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
 		return err
 	}
 

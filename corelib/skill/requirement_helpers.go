@@ -5,6 +5,7 @@ package skill
 // can be overridden in tests via the exported function variables.
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -13,10 +14,17 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/pyenv"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
+)
+
+const (
+	reqProbeTimeout   = 15 * time.Second
+	reqCheckTimeout   = 30 * time.Second
+	reqInstallTimeout = 3 * time.Minute
 )
 
 // --- Overridable function variables for testability ---
@@ -66,7 +74,9 @@ func bundledPythonCommandExists(name string) bool {
 				bundledPipAvailable = -1
 				return
 			}
-			cmd := coretool.Command(p, "-m", "pip", "--version")
+			ctx, cancel := context.WithTimeout(context.Background(), reqProbeTimeout)
+			defer cancel()
+			cmd := coretool.CommandContext(ctx, p, "-m", "pip", "--version")
 			cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 			if cmd.Run() == nil {
 				bundledPipAvailable = 1
@@ -139,48 +149,41 @@ func MapBarePipToModule(command string) string {
 // mapPipInLine handles pip replacement in a single line, including after
 // shell operators (&&, ||, ;).
 func mapPipInLine(line string) string {
-	result := line
-	// Check at beginning of line
-	trimmed := strings.TrimSpace(result)
-	lower := strings.ToLower(trimmed)
-	replaced := false
-	for _, cmd := range []string{"pip3", "pip"} {
-		if strings.HasPrefix(lower, cmd+" ") || strings.HasPrefix(lower, cmd+"\t") || lower == cmd {
-			idx := strings.Index(strings.ToLower(result), cmd)
-			if idx >= 0 {
-				result = result[:idx] + "python -m pip" + result[idx+len(cmd):]
-				replaced = true
-				break
+	result := replaceLeadingBarePip(line)
+	// Check after shell operators; do not short-circuit so compound lines like
+	// `pip install a && pip install b; pip install c` rewrite every segment.
+	for _, sep := range []string{" && ", " || ", "; "} {
+		if !strings.Contains(result, sep) {
+			continue
+		}
+		parts := strings.Split(result, sep)
+		anyPartChanged := false
+		for j := 1; j < len(parts); j++ {
+			rewritten := replaceLeadingBarePip(parts[j])
+			if rewritten != parts[j] {
+				parts[j] = rewritten
+				anyPartChanged = true
 			}
 		}
-	}
-	if !replaced {
-		// Check after shell operators
-		for _, sep := range []string{" && ", " || ", "; "} {
-			if !strings.Contains(result, sep) {
-				continue
-			}
-			parts := strings.Split(result, sep)
-			anyPartChanged := false
-			for j := 1; j < len(parts); j++ {
-				pt := strings.TrimSpace(parts[j])
-				pl := strings.ToLower(pt)
-				for _, cmd := range []string{"pip3", "pip"} {
-					if strings.HasPrefix(pl, cmd+" ") || strings.HasPrefix(pl, cmd+"\t") || pl == cmd {
-						leading := parts[j][:len(parts[j])-len(strings.TrimLeft(parts[j], " \t"))]
-						parts[j] = leading + "python -m pip" + pt[len(cmd):]
-						anyPartChanged = true
-						break
-					}
-				}
-			}
-			if anyPartChanged {
-				result = strings.Join(parts, sep)
-				break
-			}
+		if anyPartChanged {
+			result = strings.Join(parts, sep)
 		}
 	}
 	return result
+}
+
+func replaceLeadingBarePip(segment string) string {
+	trimmedLeft := strings.TrimLeft(segment, " \t")
+	leading := segment[:len(segment)-len(trimmedLeft)]
+	for _, cmd := range []string{"pip3", "pip"} {
+		if len(trimmedLeft) >= len(cmd) && strings.EqualFold(trimmedLeft[:len(cmd)], cmd) {
+			rest := trimmedLeft[len(cmd):]
+			if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\r' {
+				return leading + "python -m pip" + rest
+			}
+		}
+	}
+	return segment
 }
 
 // PipNeedsModuleMapping returns true when `pip` is not available as a
@@ -195,7 +198,9 @@ var PipNeedsModuleMapping = sync.OnceValue(func() bool {
 	if python == "" {
 		return false
 	}
-	cmd := coretool.Command(python, "-m", "pip", "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), reqProbeTimeout)
+	defer cancel()
+	cmd := coretool.CommandContext(ctx, python, "-m", "pip", "--version")
 	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	return cmd.Run() == nil
 })
@@ -245,7 +250,9 @@ func doResolveBundledPython() string {
 var checkPipInstalled = defaultCheckPipInstalled
 
 func defaultCheckPipInstalled(python, name string) bool {
-	cmd := coretool.Command(python, "-m", "pip", "show", name)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), reqCheckTimeout)
+	defer cancel1()
+	cmd := coretool.CommandContext(ctx1, python, "-m", "pip", "show", name)
 	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	if cmd.Run() == nil {
 		return true
@@ -253,8 +260,10 @@ func defaultCheckPipInstalled(python, name string) bool {
 	// uv-created virtual environments can contain installed packages without a
 	// pip module. Fall back to importlib.metadata so the checker matches the
 	// runtime import environment instead of requiring pip to be present.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), reqCheckTimeout)
+	defer cancel2()
 	check := "import importlib.metadata as m, sys; sys.exit(0 if m.distribution(sys.argv[1]) else 1)"
-	cmd = coretool.Command(python, "-c", check, name)
+	cmd = coretool.CommandContext(ctx2, python, "-c", check, name)
 	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	return cmd.Run() == nil
 }
@@ -285,7 +294,9 @@ func defaultInstallPipPkgScoped(python, pkg string) error {
 		// in this environment" in virtualenvs.
 		args = []string{"-m", "pip", "install", "--quiet", pkg}
 	}
-	cmd := coretool.Command(python, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), reqInstallTimeout)
+	defer cancel()
+	cmd := coretool.CommandContext(ctx, python, args...)
 	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -375,32 +386,55 @@ func isBundledPythonPath(pythonPath string) bool {
 // scoped to a specific directory. Checks local (dir or cwd) first, then global.
 var checkNpmInstalledInDir = defaultCheckNpmInstalledInDir
 
+func stripNpmInlineVersion(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	searchStart := 0
+	if strings.HasPrefix(name, "@") {
+		if slash := strings.IndexByte(name, '/'); slash > 0 {
+			searchStart = slash + 1
+		} else {
+			return name
+		}
+	}
+	if at := strings.IndexByte(name[searchStart:], '@'); at > 0 {
+		return name[:searchStart+at]
+	}
+	return name
+}
+
 func defaultCheckNpmInstalledInDir(name, dir string) bool {
-	// Fast path: check if node_modules/{name} directory exists directly.
+	pkgName := stripNpmInlineVersion(name)
+	if pkgName == "" {
+		return false
+	}
+	// Fast path: check if node_modules/{pkgName} directory exists directly.
 	// This is more reliable than `npm list` which returns exit code 1 on npm 7+
 	// for peer dependency warnings even when the package IS installed.
 	if dir != "" {
-		pkgDir := filepath.Join(dir, "node_modules", name)
-		if info, err := os.Stat(pkgDir); err == nil && info.IsDir() {
-			return true
-		}
-		// Scoped packages: @scope/name → node_modules/@scope/name
-		if strings.HasPrefix(name, "@") {
-			pkgDir = filepath.Join(dir, "node_modules", name)
+		nodeModulesDir := filepath.Clean(filepath.Join(dir, "node_modules"))
+		pkgDir := filepath.Clean(filepath.Join(nodeModulesDir, pkgName))
+		if rel, err := filepath.Rel(nodeModulesDir, pkgDir); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			if info, err := os.Stat(pkgDir); err == nil && info.IsDir() {
 				return true
 			}
 		}
 	}
 	// Fallback: use npm list (handles global installs and edge cases)
-	cmd := coretool.Command("npm", "list", name, "--depth=0")
+	ctx1, cancel1 := context.WithTimeout(context.Background(), reqCheckTimeout)
+	defer cancel1()
+	cmd := coretool.CommandContext(ctx1, "npm", "list", pkgName, "--depth=0")
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	if cmd.Run() == nil {
 		return true
 	}
-	cmd = coretool.Command("npm", "list", "-g", name, "--depth=0")
+	ctx2, cancel2 := context.WithTimeout(context.Background(), reqCheckTimeout)
+	defer cancel2()
+	cmd = coretool.CommandContext(ctx2, "npm", "list", "-g", pkgName, "--depth=0")
 	return cmd.Run() == nil
 }
 
@@ -431,7 +465,9 @@ func defaultInstallNpmPkgInDir(pkg, dir string) error {
 	unlockNpm := npmDirLock(dir)
 	defer unlockNpm()
 
-	cmd := coretool.Command("npm", "install", "--silent", pkg)
+	ctx, cancel := context.WithTimeout(context.Background(), reqInstallTimeout)
+	defer cancel()
+	cmd := coretool.CommandContext(ctx, "npm", "install", "--silent", pkg)
 	if dir != "" {
 		cmd.Dir = dir
 	}

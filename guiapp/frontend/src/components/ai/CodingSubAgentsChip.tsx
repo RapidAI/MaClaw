@@ -9,7 +9,7 @@
  * child's live audit into steps/files_* while it runs and keeps a snapshot
  * after it finished (absent after an app restart, like the ledger summary).
  */
-import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { GetCodingSessionChildren, StopCodingSessionChild } from "../../../wailsjs/go/main/App";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 import { localizeText } from "./aiAssistantI18n";
@@ -28,7 +28,7 @@ interface SubAgentStep {
     seq?: number;
 }
 
-interface SubAgentRow {
+export interface SubAgentRow {
     child_task_id: string;
     work?: string;
     status: SubAgentStatus | string;
@@ -43,6 +43,64 @@ interface SubAgentRow {
     search_count?: number;
     command_count?: number;
     read_count?: number;
+}
+
+const EMPTY_SUBAGENT_ROWS: SubAgentRow[] = [];
+
+function stringArraysEqual(a?: readonly string[], b?: readonly string[]): boolean {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function subAgentStepsEqual(a?: readonly SubAgentStep[], b?: readonly SubAgentStep[]): boolean {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const left = a[i];
+        const right = b[i];
+        if (
+            left.kind !== right.kind
+            || left.label !== right.label
+            || left.ok !== right.ok
+            || left.seq !== right.seq
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+export function subAgentRowsEqual(a: readonly SubAgentRow[], b: readonly SubAgentRow[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const left = a[i];
+        const right = b[i];
+        if (left === right) continue;
+        if (
+            left.child_task_id !== right.child_task_id
+            || left.work !== right.work
+            || left.status !== right.status
+            || left.created_at !== right.created_at
+            || left.started_at !== right.started_at
+            || left.finished_at !== right.finished_at
+            || left.summary !== right.summary
+            || left.search_count !== right.search_count
+            || left.command_count !== right.command_count
+            || left.read_count !== right.read_count
+            || !subAgentStepsEqual(left.steps, right.steps)
+            || !stringArraysEqual(left.files_read, right.files_read)
+            || !stringArraysEqual(left.files_modified, right.files_modified)
+            || !stringArraysEqual(left.files_created, right.files_created)
+        ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const SUBAGENTS_POLL_MS = 2000;
@@ -211,7 +269,7 @@ export type CodingSubAgentsChipProps = {
     onOpenCatalog?: () => void;
 };
 
-export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFile, onOpenChild, onOpenCatalog }: CodingSubAgentsChipProps) {
+export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFile, onOpenChild, onOpenCatalog }: CodingSubAgentsChipProps) {
     const path = String(projectPath || "").trim();
     const [children, setChildren] = useState<SubAgentRow[]>([]);
     const [tick, setTick] = useState(0);
@@ -226,11 +284,11 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
 
     useEffect(() => {
         if (!path) {
-            setChildren([]);
+            setChildren((prev) => (prev.length === 0 ? prev : EMPTY_SUBAGENT_ROWS));
             return;
         }
         let alive = true;
-        let lastSnapshotKey = "";
+        let lastRows: SubAgentRow[] = EMPTY_SUBAGENT_ROWS;
         let refreshInFlight = false;
         let refreshQueued = false;
         const refresh = async () => {
@@ -243,10 +301,9 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
             try {
                 const rows = await GetCodingSessionChildren(path);
                 if (!alive) return;
-                const list = Array.isArray(rows) ? (rows as SubAgentRow[]) : [];
-                const snapshotKey = list.length === 0 ? "" : JSON.stringify(list);
-                if (snapshotKey !== lastSnapshotKey) {
-                    lastSnapshotKey = snapshotKey;
+                const list = Array.isArray(rows) && rows.length > 0 ? (rows as SubAgentRow[]) : EMPTY_SUBAGENT_ROWS;
+                if (!subAgentRowsEqual(lastRows, list)) {
+                    lastRows = list;
                     setChildren(list);
                 }
                 // Elapsed timers only need a ticking render while a row is
@@ -287,8 +344,16 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
     }, []);
 
     const rows = useMemo(() => sortSubAgentRows(children), [children]);
-    const activeCount = rows.filter((row) => subAgentStatusActive(String(row.status || ""))).length;
-    const failedCount = rows.filter((row) => String(row.status || "") === "failed").length;
+    const { activeCount, failedCount } = useMemo(() => {
+        let active = 0;
+        let failed = 0;
+        for (const row of rows) {
+            const status = String(row.status || "");
+            if (subAgentStatusActive(status)) active++;
+            else if (status === "failed") failed++;
+        }
+        return { activeCount: active, failedCount: failed };
+    }, [rows]);
     const open = rows.length > 0 && (hovered || focused);
 
     const showList = () => {
@@ -650,4 +715,4 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
             </div>
         </div>
     );
-}
+});

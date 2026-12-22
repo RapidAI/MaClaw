@@ -3,6 +3,7 @@ package guiapp
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +88,9 @@ func skillDirHasBrowserAutomationMarkers(skillDir string) bool {
 		if err != nil || d == nil {
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if d.IsDir() {
 			switch strings.ToLower(d.Name()) {
 			case ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build":
@@ -94,16 +98,21 @@ func skillDirHasBrowserAutomationMarkers(skillDir string) bool {
 			}
 			return nil
 		}
-		if filesScanned >= maxFiles || !isBrowserAutomationScanFile(path) {
+		if filesScanned >= maxFiles {
+			return filepath.SkipAll
+		}
+		if !isBrowserAutomationScanFile(path) {
 			return nil
 		}
 		filesScanned++
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
+		f, openErr := os.Open(path)
+		if openErr != nil {
 			return nil
 		}
-		if len(data) > maxBytes {
-			data = data[:maxBytes]
+		data, readErr := io.ReadAll(io.LimitReader(f, maxBytes))
+		_ = f.Close()
+		if readErr != nil {
+			return nil
 		}
 		if textHasBrowserAutomationMarker(strings.ToLower(string(data))) {
 			return errSkillDirBrowserAutomationFound

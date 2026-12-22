@@ -2950,7 +2950,7 @@ func (a *App) mcpCriticalConfirmPrompts(userID string) []mcpCriticalPrompt {
 		if id == "" || entry == nil || entry.Owner != userID {
 			return true
 		}
-		prompt := strings.TrimSpace(entry.Prompt)
+		prompt := strings.TrimSpace(entry.promptText())
 		if prompt == "" {
 			prompt = "安全确认 " + id
 		}

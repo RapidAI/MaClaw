@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"log"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -70,6 +71,9 @@ func (a *App) migrateSkillEvolutionDefaultOnce() {
 // its own after the defaults were seeded. The stamp is read before the patch:
 // the patch itself writes the key when it flips it.
 func (a *App) storedSkillEvolutionChoice() (bool, error) {
+	if a == nil {
+		return false, fmt.Errorf("app is nil")
+	}
 	dbPath, err := a.getConfigDBPath()
 	if err != nil {
 		return false, err

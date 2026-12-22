@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -318,6 +319,8 @@ func (c *HubClient) SearchSkillHub(ctx context.Context, hubURL, query string) []
 }
 
 func (c *HubClient) searchSkillHub(ctx context.Context, hubURL, query string) ([]HubSearchResult, error) {
+	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
+	query = strings.TrimSpace(query)
 	if hubURL == "" || query == "" {
 		return nil, fmt.Errorf("skillhub: missing hub url or query")
 	}
@@ -365,8 +368,37 @@ func cloneMaclawAppTestEvidence(e *MaclawAppTestEvidence) *MaclawAppTestEvidence
 	if e == nil {
 		return nil
 	}
-	copy := *e
-	return &copy
+	copied := *e
+	if e.ResultPayload != nil {
+		copied.ResultPayload = cloneAnyMap(e.ResultPayload)
+	}
+	return &copied
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneAnyValue(v)
+	}
+	return dst
+}
+
+func cloneAnyValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = cloneAnyValue(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // SearchClawHub queries the ClawHub China mirror.
@@ -491,8 +523,13 @@ func (c *HubClient) DownloadSkillHub(ctx context.Context, hubURL, skillID string
 // useful for metadata-only callers that want to validate/materialise the
 // entry themselves.
 func (c *HubClient) DownloadSkillHubWithOptions(ctx context.Context, hubURL, skillID string, opts HubDownloadOptions) (*corelib.NLSkillEntry, error) {
+	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
+	skillID = strings.TrimSpace(skillID)
+	if hubURL == "" || skillID == "" {
+		return nil, fmt.Errorf("下载 Skill 失败: hubURL 和 skillID 不能为空")
+	}
 	endpoint := fmt.Sprintf("%s/api/v1/skills/%s/download",
-		strings.TrimRight(strings.TrimSpace(hubURL), "/"), url.PathEscape(skillID))
+		hubURL, url.PathEscape(skillID))
 
 	var full skillHubDownloadResponse
 	if err := c.getJSON(ctx, endpoint, &full); err != nil {
@@ -573,7 +610,9 @@ func entryFromSkillHubDownload(full skillHubDownloadResponse, opts HubDownloadOp
 	installSkillDir := strings.TrimSpace(opts.TargetDir)
 	if installSkillDir == "" && installName != "" && !opts.SkipExtract {
 		if skillsRoot, err := PrimarySkillsDir(); err == nil {
-			installSkillDir = filepath.Join(skillsRoot, installName)
+			if safeDir, dirErr := resolveHubSkillInstallDir(skillsRoot, installName); dirErr == nil {
+				installSkillDir = safeDir
+			}
 		}
 	}
 
@@ -725,21 +764,89 @@ type hubBundledFile struct {
 	data     []byte
 }
 
+// resolveHubSkillInstallDir validates that skillName is a single safe directory
+// segment and resolves it strictly under skillsRoot.
+func resolveHubSkillInstallDir(skillsRoot, skillName string) (string, error) {
+	name := strings.TrimSpace(skillName)
+	if name == "" {
+		return "", fmt.Errorf("skill name is required when target directory is empty")
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, "/\\:\x00") {
+		return "", fmt.Errorf("unsafe skill name %q", skillName)
+	}
+	rootAbs, err := filepath.Abs(skillsRoot)
+	if err != nil {
+		return "", err
+	}
+	candAbs, err := filepath.Abs(filepath.Join(rootAbs, name))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(rootAbs, candAbs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) || strings.ContainsRune(rel, filepath.Separator) {
+		return "", fmt.Errorf("unsafe skill name %q", skillName)
+	}
+	return candAbs, nil
+}
+
+// ensureSafeHubSubdirs walks from rootAbs down to targetDirAbs, rejecting any
+// pre-existing symlink or non-directory component and creating missing folders.
+func ensureSafeHubSubdirs(rootAbs, targetDirAbs string) error {
+	rel, err := filepath.Rel(rootAbs, targetDirAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("unsafe bundled directory %q", targetDirAbs)
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := rootAbs
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return fmt.Errorf("unsafe bundled directory component %q", part)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Mkdir(cur, 0o755); err != nil && !os.IsExist(err) {
+			return err
+		}
+		info, err = os.Lstat(cur)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("unsafe bundled directory component %q", part)
+		}
+	}
+	return nil
+}
+
 // extractHubBundledFiles writes base64 file map under targetDir (or PrimarySkillsDir/name).
 func extractHubBundledFiles(skillName string, files map[string]string, targetDir string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("downloaded skill package contained no writable files")
 	}
+	if len(files) > MaxSkillMarketZipEntries {
+		return fmt.Errorf("downloaded skill package exceeds maximum file count (%d)", MaxSkillMarketZipEntries)
+	}
 	skillDir := strings.TrimSpace(targetDir)
 	if skillDir == "" {
-		if strings.TrimSpace(skillName) == "" {
-			return fmt.Errorf("skill name is required when target directory is empty")
-		}
 		skillsRoot, err := PrimarySkillsDir()
 		if err != nil {
 			return err
 		}
-		skillDir = filepath.Join(skillsRoot, skillName)
+		skillDir, err = resolveHubSkillInstallDir(skillsRoot, skillName)
+		if err != nil {
+			return err
+		}
 	}
 	skillDirAbs, err := filepath.Abs(skillDir)
 	if err != nil {
@@ -757,13 +864,18 @@ func extractHubBundledFiles(skillName string, files map[string]string, targetDir
 		rootExists = false
 	}
 
-	// Decode + validate all paths before writing anything.
+	// Sort keys so validation, decoding, and extraction are deterministic.
+	relPaths := make([]string, 0, len(files))
+	for relPath := range files {
+		relPaths = append(relPaths, relPath)
+	}
+	sort.Strings(relPaths)
+
+	// Decode + validate all paths and total decoded size before writing anything.
 	decoded := make([]hubBundledFile, 0, len(files))
-	for relPath, b64Content := range files {
-		data, err := base64.StdEncoding.DecodeString(b64Content)
-		if err != nil {
-			return fmt.Errorf("decode bundled file %q: %w", relPath, err)
-		}
+	var totalDecodedBytes int64
+	for _, relPath := range relPaths {
+		b64Content := files[relPath]
 		normalized := strings.ReplaceAll(relPath, "\\", "/")
 		clean := filepath.Clean(filepath.FromSlash(normalized))
 		if isUnsafeHubBundledPath(normalized, clean) {
@@ -778,6 +890,15 @@ func extractHubBundledFiles(skillName string, files map[string]string, targetDir
 		if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) || filepath.IsAbs(relToRoot) {
 			return fmt.Errorf("unsafe bundled file path %q", relPath)
 		}
+		data, err := base64.StdEncoding.DecodeString(b64Content)
+		if err != nil {
+			return fmt.Errorf("decode bundled file %q: %w", relPath, err)
+		}
+		size := int64(len(data))
+		if size > MaxSkillPackageDownloadBytes || totalDecodedBytes > MaxSkillPackageDownloadBytes-size {
+			return fmt.Errorf("downloaded skill package exceeds maximum decoded size (%d bytes)", MaxSkillPackageDownloadBytes)
+		}
+		totalDecodedBytes += size
 		decoded = append(decoded, hubBundledFile{original: relPath, destAbs: destAbs, data: data})
 	}
 	if len(decoded) == 0 {
@@ -804,7 +925,7 @@ func extractHubBundledFiles(skillName string, files map[string]string, targetDir
 	}
 
 	for _, f := range decoded {
-		if err := os.MkdirAll(filepath.Dir(f.destAbs), 0o755); err != nil {
+		if err := ensureSafeHubSubdirs(skillDirAbs, filepath.Dir(f.destAbs)); err != nil {
 			return cleanupHubBundledDirOnError(skillDirAbs, rootCreated, err)
 		}
 		if info, err := os.Lstat(f.destAbs); err == nil {
@@ -898,7 +1019,7 @@ func clawHubNameLooksLikeProse(name string) bool {
 // DownloadGitHub downloads a skill from GitHub using the InstallRef
 // (JSON-serialized GitHubSkillCandidate) and returns an NLSkillEntry.
 func (c *HubClient) DownloadGitHub(ctx context.Context, installRef string) (*corelib.NLSkillEntry, error) {
-	if ctx.Err() != nil {
+	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	var cand GitHubSkillCandidate
@@ -923,6 +1044,9 @@ func (c *HubClient) DownloadGitHub(ctx context.Context, installRef string) (*cor
 // external identifier rather than the internal UUID.
 // The optional versionConstraint parameter filters by semver range (e.g. ">=1.2.0").
 func (c *HubClient) DownloadBySkillID(ctx context.Context, hubURL, skillID, versionConstraint string) (*corelib.NLSkillEntry, error) {
+	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
+	skillID = strings.TrimSpace(skillID)
+	versionConstraint = strings.TrimSpace(versionConstraint)
 	if hubURL == "" || skillID == "" {
 		return nil, fmt.Errorf("hubURL and skillID are required")
 	}
@@ -973,6 +1097,12 @@ func (c *HubClient) getJSON(ctx context.Context, endpoint string, dest interface
 }
 
 func (c *HubClient) getJSONLimited(ctx context.Context, endpoint string, dest interface{}, maxBytes int64) error {
+	if c == nil {
+		return fmt.Errorf("hub client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err

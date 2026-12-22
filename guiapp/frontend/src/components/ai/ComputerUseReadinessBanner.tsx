@@ -37,6 +37,26 @@ type Issue = {
     stage?: string;
 };
 
+const EMPTY_ISSUES: Issue[] = [];
+
+function issuesEqual(a: readonly Issue[], b: readonly Issue[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const left = a[i];
+        const right = b[i];
+        if (
+            left.id !== right.id
+            || left.severity !== right.severity
+            || left.message !== right.message
+            || left.action !== right.action
+            || left.stage !== right.stage
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const DISMISS_IDS_KEY = "maclaw.computer_use.readiness.dismissed_ids";
 
 function loadDismissedIds(): Set<string> {
@@ -64,7 +84,7 @@ export const ComputerUseReadinessBanner = memo(function ComputerUseReadinessBann
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang]
     );
-    const [allIssues, setAllIssues] = useState<Issue[]>([]);
+    const [allIssues, setAllIssues] = useState<Issue[]>(EMPTY_ISSUES);
     const [enabled, setEnabled] = useState(true);
     const [dismissedIds, setDismissedIds] = useState<Set<string>>(loadDismissedIds);
     const [busy, setBusy] = useState(false);
@@ -74,17 +94,13 @@ export const ComputerUseReadinessBanner = memo(function ComputerUseReadinessBann
             const r: any = await GetComputerUseReadiness();
             if (!r || r.enabled === false) {
                 setEnabled(false);
-                setAllIssues((prev) => (prev.length === 0 ? prev : []));
+                setAllIssues((prev) => (prev.length === 0 ? prev : EMPTY_ISSUES));
                 return;
             }
             setEnabled(true);
             const list = Array.isArray(r.issues) ? (r.issues as Issue[]) : [];
             const visible = list.filter((i) => i.severity === "warn" || i.severity === "error");
-            setAllIssues((prev) => (
-                prev.length === visible.length && JSON.stringify(prev) === JSON.stringify(visible)
-                    ? prev
-                    : visible
-            ));
+            setAllIssues((prev) => (issuesEqual(prev, visible) ? prev : (visible.length === 0 ? EMPTY_ISSUES : visible)));
 
             // Drop dismiss entries for issues that no longer exist (can re-show later).
             setDismissedIds((prev) => {

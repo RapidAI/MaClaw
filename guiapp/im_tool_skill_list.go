@@ -9,6 +9,9 @@ import (
 )
 
 func (h *IMMessageHandler) toolListSkills() string {
+	if h == nil {
+		return "Skill Executor 未初始化"
+	}
 	exec := h.getSkillExecutor()
 	if exec == nil {
 		return "Skill Executor 未初始化"
@@ -31,12 +34,13 @@ func (h *IMMessageHandler) toolListSkills() string {
 		groupMap := make(map[string]*nsGroup)
 		var groupOrder []string
 		for _, s := range skills {
-			key := s.Publisher
+			pub := strings.TrimSpace(s.Publisher)
+			key := pub
 			if key == "" {
 				key = "__local__"
 			}
 			if _, ok := groupMap[key]; !ok {
-				groupMap[key] = &nsGroup{publisher: s.Publisher}
+				groupMap[key] = &nsGroup{publisher: pub}
 				groupOrder = append(groupOrder, key)
 			}
 			groupMap[key].skills = append(groupMap[key].skills, s)

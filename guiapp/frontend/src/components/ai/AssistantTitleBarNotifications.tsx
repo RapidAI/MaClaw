@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { windowNoDragRegionProps } from "../../utils/windowDrag";
@@ -12,7 +12,7 @@ import { NotificationUrgentToast } from "./NotificationUrgentToast";
 import { COMPANION_GROUP_INVITE_SOURCE, groupInviteElsewhereText, groupInviteGroupID } from "./AssistantTitleBarNotifications.groupInvite";
 import { useShareActions } from "./AssistantTitleBarNotifications.shareActions";
 
-export function AssistantTitleBarNotifications({
+export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNotifications({
     active = true,
     inline,
     bellHidden = false,
@@ -295,4 +295,4 @@ export function AssistantTitleBarNotifications({
             )}
         </>
     );
-}
+});

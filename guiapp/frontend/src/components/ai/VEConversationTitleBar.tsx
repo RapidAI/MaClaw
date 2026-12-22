@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import type { AITab } from "./AITabTypes";
 import { getAITabDisplayTitle } from "./AITabItem";
@@ -65,13 +65,14 @@ function statusFor(tab: AITab, lang: string, participantCount: number, online: b
 }
 
 /** Title row for a digital-employee or group conversation. Task chats already have this region. */
-export function VEConversationTitleBar({ tab, tabs, lang, participantCount = 0, chrome }: Props) {
+export const VEConversationTitleBar = memo(function VEConversationTitleBar({ tab, tabs, lang, participantCount = 0, chrome }: Props) {
     const title = getAITabDisplayTitle(tab, lang);
     const online = useEmployeeOnline(tab.veId, tab.onlineStatus, tab.type !== "group");
     const status = statusFor(tab, lang, participantCount, online);
     const skill = String(tab.veSkillDescription || "").trim();
     const showWindowControls = !!(chrome?.inline && (chrome.onHideWindow || chrome.onToggleMaximize));
     const showSwitcher = !!(chrome?.onActivateTab && chrome.onCloseTab);
+    const switcherTabs = useMemo(() => (tabs && tabs.length > 0 ? tabs : [tab]), [tabs, tab]);
     return (
         <div
             className="mc-task-execution-header"
@@ -89,7 +90,7 @@ export function VEConversationTitleBar({ tab, tabs, lang, participantCount = 0, 
             <div className="mc-task-execution-actions" data-testid="ve-conversation-title-actions" {...windowNoDragRegionProps()}>
                 {showSwitcher ? (
                     <TaskTabSwitcher
-                        tabs={tabs && tabs.length > 0 ? tabs : [tab]}
+                        tabs={switcherTabs}
                         activeTabId={tab.id}
                         lang={lang}
                         onActivate={chrome.onActivateTab!}
@@ -106,4 +107,4 @@ export function VEConversationTitleBar({ tab, tabs, lang, participantCount = 0, 
             </div>
         </div>
     );
-}
+});

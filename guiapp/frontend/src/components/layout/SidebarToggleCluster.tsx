@@ -1,3 +1,4 @@
+import { memo, useCallback, type MouseEvent } from 'react';
 import { localizeText } from '../../i18n';
 import { NavRailToggleIcon, TaskPaneToggleIcon } from './SidebarToggleIcons';
 
@@ -42,13 +43,22 @@ interface SidebarToggleClusterProps {
  * already excluded from drag arming (WINDOW_DRAG_EXCLUDE_SELECTOR), but
  * double-click must not bubble or the header toggles maximize.
  */
-export function SidebarToggleCluster({ showPaneToggle = true, paneCollapsed, railCollapsed, onTogglePane, onToggleRail, lang }: SidebarToggleClusterProps) {
+const keepHeaderBehavior = (event: MouseEvent) => {
+    // Keep the header's double-click-to-maximize from firing on the buttons.
+    event.stopPropagation();
+};
+
+export const SidebarToggleCluster = memo(function SidebarToggleCluster({ showPaneToggle = true, paneCollapsed, railCollapsed, onTogglePane, onToggleRail, lang }: SidebarToggleClusterProps) {
     const paneLabel = localizeText(lang, paneCollapsed ? 'Show task list' : 'Collapse task list', paneCollapsed ? '展开任务列表' : '收起任务列表', paneCollapsed ? '展開任務列表' : '收起任務列表');
     const railLabel = localizeText(lang, railCollapsed ? 'Show function bar' : 'Collapse function bar', railCollapsed ? '展开功能栏' : '收起功能栏', railCollapsed ? '展開功能欄' : '收起功能欄');
-    const keepHeaderBehavior = (event: React.MouseEvent) => {
-        // Keep the header's double-click-to-maximize from firing on the buttons.
+    const handleToggleRail = useCallback((event: MouseEvent) => {
         event.stopPropagation();
-    };
+        onToggleRail?.();
+    }, [onToggleRail]);
+    const handleTogglePane = useCallback((event: MouseEvent) => {
+        event.stopPropagation();
+        onTogglePane?.();
+    }, [onTogglePane]);
     return (
         <div className="sb-toggle-cluster" data-testid="sidebar-toggle-cluster" role="group" aria-label={localizeText(lang, 'Sidebar display', '侧栏显示', '側欄顯示')} data-window-no-drag>
             <button
@@ -60,7 +70,7 @@ export function SidebarToggleCluster({ showPaneToggle = true, paneCollapsed, rai
                 title={`${railLabel} (Ctrl+Shift+B)`}
                 onMouseDown={keepHeaderBehavior}
                 onDoubleClick={keepHeaderBehavior}
-                onClick={(event) => { event.stopPropagation(); onToggleRail?.(); }}
+                onClick={handleToggleRail}
             >
                 <NavRailToggleIcon />
             </button>
@@ -74,11 +84,11 @@ export function SidebarToggleCluster({ showPaneToggle = true, paneCollapsed, rai
                     title={`${paneLabel} (Ctrl+B)`}
                     onMouseDown={keepHeaderBehavior}
                     onDoubleClick={keepHeaderBehavior}
-                    onClick={(event) => { event.stopPropagation(); onTogglePane?.(); }}
+                    onClick={handleTogglePane}
                 >
                     <TaskPaneToggleIcon />
                 </button>
             )}
         </div>
     );
-}
+});

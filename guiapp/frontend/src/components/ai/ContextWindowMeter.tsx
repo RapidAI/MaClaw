@@ -241,26 +241,25 @@ function ContextWindowMeterImpl({
     // figures so the eye reads capacity first, speed second. A held rate
     // (model inside a tool call) dims and keeps the last figure on screen —
     // hiding it outright made the readout invisible on tool-heavy turns.
-    const tpsUnit = localizeText(lang, "token/s", "token/秒", "token/秒");
-    const tpsTitle = tpsLive
-        ? localizeText(
-            lang,
-            "Estimated live generation speed (reference only)",
-            "模型生成速度（估算值，仅供参考）",
-            "模型生成速度（估算值，僅供參考）",
-        )
-        : localizeText(
-            lang,
-            "Last measured speed — the model is executing a tool right now",
-            "模型最近一次生成速度（当前正在执行工具）",
-            "模型最近一次生成速度（目前正在執行工具）",
-        );
+    const tpsUnit = tokensPerSecond > 0 ? localizeText(lang, "token/s", "token/秒", "token/秒") : "";
     const tpsSegment = tokensPerSecond > 0 ? (
         <>
             <span aria-hidden="true" style={meterClusterDividerStyle} />
             <span
                 data-testid="context-window-meter-tps"
-                title={tpsTitle}
+                title={tpsLive
+                    ? localizeText(
+                        lang,
+                        "Estimated live generation speed (reference only)",
+                        "模型生成速度（估算值，仅供参考）",
+                        "模型生成速度（估算值，僅供參考）",
+                    )
+                    : localizeText(
+                        lang,
+                        "Last measured speed — the model is executing a tool right now",
+                        "模型最近一次生成速度（当前正在执行工具）",
+                        "模型最近一次生成速度（目前正在執行工具）",
+                    )}
                 style={{ ...meterTpsChipStyle, opacity: tpsLive ? 1 : 0.62 }}
             >
                 <span
@@ -304,35 +303,44 @@ function ContextWindowMeterImpl({
         );
     }
 
-    const cardTitle = localizeText(lang, "Context capacity", "上下文容量", "上下文容量");
-    const cacheLabel = localizeText(lang, "Avg. cache hit rate", "平均缓存命中率", "平均快取命中率");
-    const speedLabel = localizeText(lang, "Generation speed", "生成速度", "生成速度");
-
-    const buckets: CapacityBucket[] = breakdown ? [
-        { key: "messages", label: localizeText(lang, "Messages", "消息", "訊息"), tokens: breakdown.messages, color: CAPACITY_BUCKET_COLORS.messages },
-        { key: "toolsBuiltin", label: localizeText(lang, "Built-in tools", "系统工具", "系統工具"), tokens: breakdown.toolsBuiltin, color: CAPACITY_BUCKET_COLORS.toolsBuiltin },
-        { key: "other", label: localizeText(lang, "Other", "其他", "其他"), tokens: Math.max(0, used - breakdownTotal(breakdown)), color: CAPACITY_BUCKET_COLORS.other },
-        { key: "toolsMCP", label: localizeText(lang, "MCP tools", "MCP 工具", "MCP 工具"), tokens: breakdown.toolsMCP, color: CAPACITY_BUCKET_COLORS.toolsMCP },
-        { key: "toolsSkill", label: localizeText(lang, "Skills", "技能", "技能"), tokens: breakdown.toolsSkill, color: CAPACITY_BUCKET_COLORS.toolsSkill },
-        { key: "systemPrompt", label: localizeText(lang, "System prompt", "系统提示词", "系統提示詞"), tokens: breakdown.systemPrompt, color: CAPACITY_BUCKET_COLORS.systemPrompt },
-    ].filter(bucket => bucket.tokens > 0) : [];
-
-    // Reference-card order: share descending, so the eye reads the dominant
-    // class first. 其他 lands wherever its share puts it.
-    buckets.sort((a, b) => b.tokens - a.tokens);
-
-    // The card header carries the meter's ≈ marker too: a pre-request
-    // estimate must not read as a provider-confirmed number in either place.
-    const headerValue = localizeText(
-        lang,
-        `${estimated ? "≈" : ""}${formatContextWindowTokens(used)}/${formatContextWindowTokens(maxTokens)} (${pctLabel}%)`,
-        `${estimated ? "≈" : ""}${formatContextWindowTokens(used)}/${formatContextWindowTokens(maxTokens)}（${pctLabel}%）`,
-        `${estimated ? "≈" : ""}${formatContextWindowTokens(used)}/${formatContextWindowTokens(maxTokens)}（${pctLabel}%）`,
-    );
-
-    // The footer groups the live metrics under one divider: current speed
-    // first, then the running cache-hit mean.
-    const showLiveMetrics = tokensPerSecond > 0 || cacheHitRate > 0;
+    let cardTitle = "";
+    let cacheLabel = "";
+    let speedLabel = "";
+    let buckets: CapacityBucket[] = [];
+    let headerValue = "";
+    let showLiveMetrics = false;
+    if (cardOpen) {
+        cardTitle = localizeText(lang, "Context capacity", "上下文容量", "上下文容量");
+        cacheLabel = localizeText(lang, "Avg. cache hit rate", "平均缓存命中率", "平均快取命中率");
+        speedLabel = localizeText(lang, "Generation speed", "生成速度", "生成速度");
+        if (breakdown) {
+            buckets = [
+                { key: "messages", label: localizeText(lang, "Messages", "消息", "訊息"), tokens: breakdown.messages, color: CAPACITY_BUCKET_COLORS.messages },
+                { key: "toolsBuiltin", label: localizeText(lang, "Built-in tools", "系统工具", "系統工具"), tokens: breakdown.toolsBuiltin, color: CAPACITY_BUCKET_COLORS.toolsBuiltin },
+                { key: "other", label: localizeText(lang, "Other", "其他", "其他"), tokens: Math.max(0, used - breakdownTotal(breakdown)), color: CAPACITY_BUCKET_COLORS.other },
+                { key: "toolsMCP", label: localizeText(lang, "MCP tools", "MCP 工具", "MCP 工具"), tokens: breakdown.toolsMCP, color: CAPACITY_BUCKET_COLORS.toolsMCP },
+                { key: "toolsSkill", label: localizeText(lang, "Skills", "技能", "技能"), tokens: breakdown.toolsSkill, color: CAPACITY_BUCKET_COLORS.toolsSkill },
+                { key: "systemPrompt", label: localizeText(lang, "System prompt", "系统提示词", "系統提示詞"), tokens: breakdown.systemPrompt, color: CAPACITY_BUCKET_COLORS.systemPrompt },
+            ].filter(bucket => bucket.tokens > 0);
+            // Reference-card order: share descending, so the eye reads the dominant
+            // class first. 其他 lands wherever its share puts it.
+            buckets.sort((a, b) => b.tokens - a.tokens);
+        }
+        // The card header carries the meter's ≈ marker too: a pre-request
+        // estimate must not read as a provider-confirmed number in either place.
+        const usedLabel = formatContextWindowTokens(used);
+        const maxLabel = formatContextWindowTokens(maxTokens);
+        const prefix = estimated ? "≈" : "";
+        headerValue = localizeText(
+            lang,
+            `${prefix}${usedLabel}/${maxLabel} (${pctLabel}%)`,
+            `${prefix}${usedLabel}/${maxLabel}（${pctLabel}%）`,
+            `${prefix}${usedLabel}/${maxLabel}（${pctLabel}%）`,
+        );
+        // The footer groups the live metrics under one divider: current speed
+        // first, then the running cache-hit mean.
+        showLiveMetrics = tokensPerSecond > 0 || cacheHitRate > 0;
+    }
 
     return (
         <div

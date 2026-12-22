@@ -74,6 +74,9 @@ func NewHubCenterPersister(dataDir string) *HubCenterPersister {
 }
 
 func (p *HubCenterPersister) LoadHubCenterURLs() (string, []string) {
+	if p == nil {
+		return "", nil
+	}
 	store := NewFileConfigStore(p.dataDir)
 	cfg, err := store.LoadConfig()
 	if err != nil {
@@ -83,6 +86,9 @@ func (p *HubCenterPersister) LoadHubCenterURLs() (string, []string) {
 }
 
 func (p *HubCenterPersister) SaveHubCenterURLs(preferred string, discovered []string) error {
+	if p == nil {
+		return fmt.Errorf("hub center persister is nil")
+	}
 	store := NewFileConfigStore(p.dataDir)
 	cfg, err := store.LoadConfig()
 	if err != nil {
@@ -189,6 +195,9 @@ func SearchSkillMarket(baseURL, query string, topN int) ([]SkillSearchResult, er
 
 	var out []SkillSearchResult
 	for _, r := range results {
+		if topN > 0 && len(out) >= topN {
+			break
+		}
 		out = append(out, SkillSearchResult{
 			Name:        r.Name,
 			Description: r.Description,
@@ -262,6 +271,11 @@ func skillSearchAPIAllowedSourcesForPolicy(cfg corelib.AppConfig, query, hubURL 
 	}
 	if len(allowed) == 0 && len(blocked) > 0 {
 		return nil, fmt.Errorf("skill search blocked by security policy: %s", strings.Join(blocked, "; "))
+	}
+	if len(allowed) == 0 && len(cfg.SkillSourcesAllowed) > 0 {
+		// Preserve non-empty allowlist so downstream IsSourceAllowed does not
+		// treat an empty slice as "all sources allowed".
+		return append([]string(nil), cfg.SkillSourcesAllowed...), nil
 	}
 	return allowed, nil
 }

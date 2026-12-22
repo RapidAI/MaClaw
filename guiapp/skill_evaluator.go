@@ -1,5 +1,7 @@
 package guiapp
 
+import "strings"
+
 // SkillExecutionResult 表示 Skill 执行结果。
 type SkillExecutionResult struct {
 	Success          bool   `json:"success"`
@@ -37,7 +39,7 @@ func EvaluateSkillExecution(result *SkillExecutionResult) int {
 
 	// Base score from output quality.
 	baseScore := 0
-	switch result.OutputQuality {
+	switch strings.ToLower(strings.TrimSpace(result.OutputQuality)) {
 	case "excellent":
 		baseScore = 2
 	case "good":

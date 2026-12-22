@@ -3,6 +3,7 @@ package skill
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +53,15 @@ func hasChinesePathSegments(line string) bool {
 	var segment strings.Builder
 	for i := 0; i < len(line); i++ {
 		c := line[i]
-		if (c == '"' || c == '\'') && (i == 0 || line[i-1] != '\\') {
+		escaped := false
+		if (!inQuote || quoteChar != '\'') && (c == '"' || c == '\'') {
+			bs := 0
+			for j := i - 1; j >= 0 && line[j] == '\\'; j-- {
+				bs++
+			}
+			escaped = bs%2 == 1
+		}
+		if (c == '"' || c == '\'') && !escaped {
 			if !inQuote {
 				inQuote = true
 				quoteChar = c
@@ -106,6 +115,7 @@ func isExecutableBashBlock(block string) bool {
 // unresolved placeholders or Chinese paths — the caller is responsible for
 // resolving {baseDir} and deciding which blocks are executable.
 func extractAllBashBlocksFromMarkdown(content string) []string {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
 	matches := bashBlockRe.FindAllStringSubmatch(content, -1)
 	var blocks []string
 	for _, m := range matches {
@@ -219,7 +229,16 @@ func extractBashBlockContexts(content string) []markdownBashBlockContext {
 
 func markdownShellFenceNoRun(lang, attrs string) bool {
 	text := strings.ToLower(strings.TrimSpace(lang + " " + attrs))
-	return strings.Contains(text, ".norun") || strings.Contains(text, " norun") || strings.Contains(text, " no-run")
+	if strings.Contains(text, ".norun") || strings.Contains(text, ".no-run") {
+		return true
+	}
+	for _, field := range strings.Fields(text) {
+		field = strings.Trim(field, ".,;:()[]{}")
+		if field == "norun" || field == "no-run" || field == ".norun" || field == ".no-run" {
+			return true
+		}
+	}
+	return false
 }
 
 func markdownShellFencePreferredShell(lang string) string {
@@ -540,11 +559,24 @@ func hasUnsafeAnglePlaceholder(line string) bool {
 func stripInlineShellComment(line string) string {
 	line = strings.TrimSpace(line)
 	var quote rune
+	escaped := false
 	for i, r := range line {
+		if escaped {
+			escaped = false
+			continue
+		}
 		if quote != 0 {
+			if quote != '\'' && r == '\\' {
+				escaped = true
+				continue
+			}
 			if r == quote {
 				quote = 0
 			}
+			continue
+		}
+		if r == '\\' {
+			escaped = true
 			continue
 		}
 		switch r {
@@ -1136,6 +1168,11 @@ func ImportMarkdownSkillDir(skillDir string, opts MarkdownSkillOptions) (*coreli
 
 	// Apply operation labels from <!-- operation: xxx --> comments.
 	if len(opBlocks) > 0 {
+		opLabels := make([]string, 0, len(opBlocks))
+		for label := range opBlocks {
+			opLabels = append(opLabels, label)
+		}
+		slices.Sort(opLabels)
 		for i := range steps {
 			if steps[i].Action != "bash" {
 				continue
@@ -1149,8 +1186,8 @@ func ImportMarkdownSkillDir(skillDir string, opts MarkdownSkillOptions) (*coreli
 			// substring matching which breaks when {baseDir} resolution changes
 			// the path prefix.
 			cmdFirstLine := firstSignificantLine(cmd)
-			for label, block := range opBlocks {
-				resolved := resolveBaseDirInBlock(block, skillDir)
+			for _, label := range opLabels {
+				resolved := resolveBaseDirInBlock(opBlocks[label], skillDir)
 				blockFirstLine := firstSignificantLine(resolved)
 				if cmdFirstLine != "" && blockFirstLine != "" && cmdFirstLine == blockFirstLine {
 					steps[i].Label = label
@@ -1794,9 +1831,15 @@ func isParameterizedMarkdownCommandExecutable(block, skillDir string) bool {
 	return true
 }
 
+const maxLocalScriptParamBytes int64 = 2 << 20 // 2 MiB
+
 func readLocalScriptParams(scriptPath string) []corelib.NLSkillParam {
 	scriptPath = strings.TrimSpace(scriptPath)
 	if scriptPath == "" {
+		return nil
+	}
+	info, err := os.Lstat(scriptPath)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > maxLocalScriptParamBytes {
 		return nil
 	}
 	data, err := os.ReadFile(scriptPath)
@@ -2118,10 +2161,22 @@ func splitMarkdownShellSegments(line string) (segments, seps []string) {
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		if quote != 0 {
+			if quote != '\'' && r == '\\' && i+1 < len(runes) {
+				b.WriteRune(r)
+				b.WriteRune(runes[i+1])
+				i++
+				continue
+			}
 			if r == quote {
 				quote = 0
 			}
 			b.WriteRune(r)
+			continue
+		}
+		if r == '\\' && i+1 < len(runes) {
+			b.WriteRune(r)
+			b.WriteRune(runes[i+1])
+			i++
 			continue
 		}
 		switch r {
@@ -2519,6 +2574,7 @@ var frontmatterKeyAliases = map[string]string{
 // frontmatter block and the remaining body. Returns ("", content) if no
 // frontmatter delimiters are found.
 func extractFrontmatterBlock(content string) (fmBlock, body string) {
+	content = strings.TrimPrefix(content, "\uFEFF")
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 	content = strings.TrimSpace(content)
 	if !strings.HasPrefix(content, "---") {
@@ -2692,11 +2748,21 @@ func yamlStringList(v interface{}) []string {
 		return nil
 	}
 	switch val := v.(type) {
+	case []string:
+		var result []string
+		for _, item := range val {
+			if s := strings.TrimSpace(item); s != "" {
+				result = append(result, s)
+			}
+		}
+		return result
 	case []interface{}:
 		var result []string
 		for _, item := range val {
-			s := fmt.Sprintf("%v", item)
-			s = strings.TrimSpace(s)
+			if item == nil {
+				continue
+			}
+			s := strings.TrimSpace(fmt.Sprintf("%v", item))
 			if s != "" {
 				result = append(result, s)
 			}
@@ -2760,7 +2826,18 @@ func yamlInt(v interface{}) int {
 	switch val := v.(type) {
 	case int:
 		return val
+	case int64:
+		return int(val)
 	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return 0
+		}
+		return int(val)
+	case float32:
+		f := float64(val)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0
+		}
 		return int(val)
 	case string:
 		return parseIntFrontmatter(val)
@@ -2902,10 +2979,30 @@ func extractOperationLabeledBlocks(content string) map[string]string {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var pendingLabel string
 	inBashBlock := false
+	inIgnoredFence := false
 	var blockLines []string
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
+
+		if inBashBlock {
+			if strings.HasPrefix(trimmed, "```") {
+				inBashBlock = false
+				if pendingLabel != "" && len(blockLines) > 0 {
+					result[pendingLabel] = strings.TrimSpace(strings.Join(blockLines, "\n"))
+				}
+				pendingLabel = ""
+			} else {
+				blockLines = append(blockLines, line)
+			}
+			continue
+		}
+		if inIgnoredFence {
+			if strings.HasPrefix(trimmed, "```") {
+				inIgnoredFence = false
+			}
+			continue
+		}
 
 		// Check for operation comment
 		if m := operationCommentRe.FindStringSubmatch(trimmed); len(m) > 1 {
@@ -2913,26 +3010,19 @@ func extractOperationLabeledBlocks(content string) map[string]string {
 			continue
 		}
 
-		// Check for bash block start (exclude .norun)
-		if strings.HasPrefix(trimmed, "```bash") && !strings.Contains(trimmed, ".norun") {
-			inBashBlock = true
-			blockLines = nil
-			continue
-		}
-
-		// Check for block end
-		if inBashBlock && strings.HasPrefix(trimmed, "```") {
-			inBashBlock = false
-			if pendingLabel != "" && len(blockLines) > 0 {
-				result[pendingLabel] = strings.TrimSpace(strings.Join(blockLines, "\n"))
+		// Check for executable shell block start (exclude .norun/no-run)
+		if _, norun, ok := parseMarkdownShellFenceStart(trimmed); ok {
+			if norun {
+				pendingLabel = ""
+				inIgnoredFence = true
+			} else {
+				inBashBlock = true
+				blockLines = nil
 			}
-			pendingLabel = ""
 			continue
 		}
 
-		if inBashBlock {
-			blockLines = append(blockLines, line)
-		} else if pendingLabel != "" && trimmed != "" &&
+		if pendingLabel != "" && trimmed != "" &&
 			!strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "<!--") {
 			// Non-empty, non-heading, non-comment line between operation comment
 			// and bash block — clear the pending label to avoid mis-association.
@@ -2961,10 +3051,41 @@ func extractCaptureDirectives(content string) []map[string]string {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	pendingCaptures := make(map[string]string)
 	inBashBlock := false
+	inIgnoredFence := false
 	var blockContent strings.Builder
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
+
+		if inBashBlock {
+			if strings.HasPrefix(trimmed, "```") {
+				inBashBlock = false
+				// Only emit an entry if the block has non-empty content,
+				// matching extractAllBashBlocksFromMarkdown which skips empty blocks.
+				if strings.TrimSpace(blockContent.String()) != "" {
+					if len(pendingCaptures) > 0 {
+						cp := make(map[string]string, len(pendingCaptures))
+						for k, v := range pendingCaptures {
+							cp[k] = v
+						}
+						result = append(result, cp)
+					} else {
+						result = append(result, nil)
+					}
+				}
+				pendingCaptures = make(map[string]string)
+			} else {
+				blockContent.WriteString(line)
+				blockContent.WriteByte('\n')
+			}
+			continue
+		}
+		if inIgnoredFence {
+			if strings.HasPrefix(trimmed, "```") {
+				inIgnoredFence = false
+			}
+			continue
+		}
 
 		// Check for extract comment — accumulate captures for the next bash block
 		if m := extractCommentRe.FindStringSubmatch(trimmed); len(m) > 2 {
@@ -2972,47 +3093,21 @@ func extractCaptureDirectives(content string) []map[string]string {
 			continue
 		}
 
-		// Check for executable shell block start (exclude .norun/no-run).
-		if _, norun, ok := parseMarkdownShellFenceStart(trimmed); ok && !norun {
-			inBashBlock = true
-			blockContent.Reset()
-			continue
-		}
-
-		// .norun/no-run shell blocks: consume them without emitting, and clear pending captures.
-		if _, norun, ok := parseMarkdownShellFenceStart(trimmed); ok && norun {
-			pendingCaptures = make(map[string]string)
-			continue
-		}
-
-		// Check for block end
-		if inBashBlock && strings.HasPrefix(trimmed, "```") {
-			inBashBlock = false
-			// Only emit an entry if the block has non-empty content,
-			// matching extractAllBashBlocksFromMarkdown which skips empty blocks.
-			if strings.TrimSpace(blockContent.String()) != "" {
-				if len(pendingCaptures) > 0 {
-					cp := make(map[string]string, len(pendingCaptures))
-					for k, v := range pendingCaptures {
-						cp[k] = v
-					}
-					result = append(result, cp)
-				} else {
-					result = append(result, nil)
-				}
+		// Check for shell block start (exclude .norun/no-run).
+		if _, norun, ok := parseMarkdownShellFenceStart(trimmed); ok {
+			if norun {
+				pendingCaptures = make(map[string]string)
+				inIgnoredFence = true
+			} else {
+				inBashBlock = true
+				blockContent.Reset()
 			}
-			pendingCaptures = make(map[string]string)
 			continue
-		}
-
-		if inBashBlock {
-			blockContent.WriteString(line)
-			blockContent.WriteByte('\n')
 		}
 
 		// Non-comment, non-block line clears pending captures to avoid
 		// mis-association with a distant bash block.
-		if !inBashBlock && len(pendingCaptures) > 0 && trimmed != "" &&
+		if len(pendingCaptures) > 0 && trimmed != "" &&
 			!strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "<!--") {
 			pendingCaptures = make(map[string]string)
 		}

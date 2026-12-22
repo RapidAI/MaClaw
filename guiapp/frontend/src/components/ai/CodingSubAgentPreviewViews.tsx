@@ -13,29 +13,14 @@ import { GetCodingSessionChildren } from "../../../wailsjs/go/main/App";
 import { localizeText } from "./aiAssistantI18n";
 import type { CodePreviewTheme } from "./FileTabBar";
 import { MarkdownPreview } from "./CodePreviewMarkdown";
-import { subAgentRowDescription, subAgentStatusLabel, subAgentTerminalTimeLabel, TERMINAL_SUBAGENT_STATUSES } from "./CodingSubAgentsChip";
+import { subAgentRowDescription, subAgentRowsEqual, subAgentStatusLabel, subAgentTerminalTimeLabel, TERMINAL_SUBAGENT_STATUSES, type SubAgentRow } from "./CodingSubAgentsChip";
 import { openSubagentPreviewTab } from "./subagentPreviewNav";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 
 const SUBAGENTS_POLL_MS = 2000;
+const EMPTY_SUBAGENT_ROWS: SubAgentRow[] = [];
 const ACTIVE_SUBAGENT_STATUSES = new Set(["admitted", "running", "waiting_review", "interrupted"]);
 
-interface SubAgentRow {
-    child_task_id: string;
-    work?: string;
-    status: string;
-    created_at?: string;
-    started_at?: string;
-    finished_at?: string;
-    summary?: string;
-    steps?: Array<{ kind: string; label: string; ok: boolean; seq?: number }>;
-    files_read?: string[];
-    files_modified?: string[];
-    files_created?: string[];
-    search_count?: number;
-    command_count?: number;
-    read_count?: number;
-}
 
 function subAgentTimestamp(value: string | undefined): number {
     const parsed = Date.parse(String(value || ""));
@@ -89,12 +74,12 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
     const [loaded, setLoaded] = useState(false);
     useEffect(() => {
         if (!projectPath) {
-            setRows([]);
+            setRows((prev) => (prev.length === 0 ? prev : EMPTY_SUBAGENT_ROWS));
             setLoaded(false);
             return;
         }
         let alive = true;
-        let lastSnapshotKey = "";
+        let lastRows: SubAgentRow[] = EMPTY_SUBAGENT_ROWS;
         let hasLoaded = false;
         let refreshInFlight = false;
         let refreshQueued = false;
@@ -109,10 +94,9 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
             try {
                 const next = await GetCodingSessionChildren(projectPath);
                 if (!alive) return;
-                const list = Array.isArray(next) ? (next as SubAgentRow[]) : [];
-                const snapshotKey = list.length === 0 ? "" : JSON.stringify(list);
-                if (!hasLoaded || snapshotKey !== lastSnapshotKey) {
-                    lastSnapshotKey = snapshotKey;
+                const list = Array.isArray(next) && next.length > 0 ? (next as SubAgentRow[]) : EMPTY_SUBAGENT_ROWS;
+                if (!hasLoaded || !subAgentRowsEqual(lastRows, list)) {
+                    lastRows = list;
                     setRows(list);
                 }
                 if (!hasLoaded) {

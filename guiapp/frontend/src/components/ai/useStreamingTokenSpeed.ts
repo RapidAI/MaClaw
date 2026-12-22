@@ -63,9 +63,15 @@ export function estimateStreamedTokens(text: string): number {
     let ascii = 0;
     let cjk = 0;
     // \x01 marks a reasoning-lane delta; the marker itself is not generated text.
-    const body = text.charCodeAt(0) === 1 ? text.slice(1) : text;
-    for (const ch of body) {
-        const code = ch.codePointAt(0) || 0;
+    const start = text.charCodeAt(0) === 1 ? 1 : 0;
+    for (let i = start; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+            const next = text.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) i++;
+            ascii += 1;
+            continue;
+        }
         if (isCJKCodePoint(code)) cjk += 1;
         else ascii += 1;
     }
@@ -152,10 +158,15 @@ function recordTokenDelta(trackers: Map<string, SpeedTracker>, sessionKey: strin
     tracker.lastTokenAt = now;
 }
 
+function displayedTpsBucket(tps: number): number {
+    const n = Math.max(0, Number.isFinite(tps) ? tps : 0);
+    return n >= 10 ? Math.round(n) : Math.round(n * 10) / 10;
+}
+
 function sameReading(a: StreamingTokenSpeed | null, b: StreamingTokenSpeed | null): boolean {
     if (a === b) return true;
     if (!a || !b) return false;
-    return a.live === b.live && a.tps === b.tps;
+    return a.live === b.live && displayedTpsBucket(a.tps) === displayedTpsBucket(b.tps);
 }
 
 export function useStreamingTokenSpeed(): { speedBySession: Record<string, StreamingTokenSpeed> } {
@@ -166,6 +177,48 @@ export function useStreamingTokenSpeed(): { speedBySession: Record<string, Strea
     useEffect(() => {
         const trackers = trackersRef.current;
         if (!trackers) return;
+        let timer: number | null = null;
+        const stopTimer = () => {
+            if (timer !== null) {
+                window.clearInterval(timer);
+                timer = null;
+            }
+        };
+        const publishTick = () => {
+            if (trackers.size === 0) {
+                stopTimer();
+                return;
+            }
+            const now = Date.now();
+            let changed = false;
+            let hasEntries = false;
+            const next: Record<string, StreamingTokenSpeed> = {};
+            for (const [sessionKey, tracker] of trackers) {
+                if (now - tracker.lastTokenAt > SPEED_TRACKER_TTL_MS) {
+                    trackers.delete(sessionKey);
+                    if (tracker.published !== null) changed = true;
+                    continue;
+                }
+                const reading = trackerReading(tracker, now);
+                if (reading) {
+                    next[sessionKey] = reading;
+                    hasEntries = true;
+                }
+                if (reading && reading.live && reading.tps > 0) tracker.lastMeasured = reading.tps;
+                if (!sameReading(reading, tracker.published)) {
+                    tracker.published = reading;
+                    changed = true;
+                }
+            }
+            if (trackers.size === 0) stopTimer();
+            if (!changed) return;
+            setSpeedBySession(hasEntries ? next : EMPTY_SPEEDS);
+        };
+        const ensureTimer = () => {
+            if (timer === null) {
+                timer = window.setInterval(publishTick, SPEED_PUBLISH_INTERVAL_MS);
+            }
+        };
         const off = EventsOn("ai-assistant-token", (payload: unknown) => {
             const event = parseWailsEventObject(payload);
             const deltas = Array.isArray(event.deltas) ? event.deltas.filter((d): d is string => typeof d === "string") : [];
@@ -175,32 +228,11 @@ export function useStreamingTokenSpeed(): { speedBySession: Record<string, Strea
             const requestId = typeof event.request_id === "string" ? event.request_id : "";
             const sequence = typeof event.sequence === "number" && Number.isFinite(event.sequence) ? event.sequence : 0;
             recordTokenDelta(trackers, sessionKey, text, requestId, sequence, Date.now());
+            if (trackers.size > 0) ensureTimer();
         });
-        const timer = window.setInterval(() => {
-            if (trackers.size === 0) return;
-            const now = Date.now();
-            let changed = false;
-            const next: Record<string, StreamingTokenSpeed> = {};
-            for (const [sessionKey, tracker] of trackers) {
-                if (now - tracker.lastTokenAt > SPEED_TRACKER_TTL_MS) {
-                    trackers.delete(sessionKey);
-                    changed = true;
-                    continue;
-                }
-                const reading = trackerReading(tracker, now);
-                if (reading) next[sessionKey] = reading;
-                if (reading && reading.live && reading.tps > 0) tracker.lastMeasured = reading.tps;
-                if (!sameReading(reading, tracker.published)) {
-                    tracker.published = reading;
-                    changed = true;
-                }
-            }
-            if (!changed) return;
-            setSpeedBySession(next);
-        }, SPEED_PUBLISH_INTERVAL_MS);
         return () => {
             if (typeof off === "function") off();
-            window.clearInterval(timer);
+            stopTimer();
         };
     }, []);
 

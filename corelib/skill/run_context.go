@@ -455,6 +455,9 @@ func mergeEnvJSON(result map[string]string, raw string) bool {
 }
 
 func mergeEnvItem(result map[string]string, raw interface{}) {
+	if raw == nil {
+		return
+	}
 	switch v := raw.(type) {
 	case map[string]interface{}:
 		for key, value := range v {
@@ -635,6 +638,9 @@ func HydrateRunMetadata(dst, src *corelib.NLSkillEntry) {
 	if len(dst.RequiresNode) == 0 {
 		dst.RequiresNode = append([]string(nil), src.RequiresNode...)
 	}
+	if len(dst.RequiresBins) == 0 {
+		dst.RequiresBins = append([]string(nil), src.RequiresBins...)
+	}
 	if len(dst.Capabilities) == 0 {
 		dst.Capabilities = append([]string(nil), src.Capabilities...)
 	}
@@ -804,7 +810,7 @@ func runParamForName(name string, paramsByName map[string]corelib.NLSkillParam) 
 		return param
 	}
 	param := corelib.NLSkillParam{Name: name}
-	if aliases, ok := commonParamAliases[name]; ok {
+	if aliases := cloneCommonParamAliases(name); len(aliases) > 0 {
 		param.Aliases = aliases
 	}
 	return param
@@ -824,7 +830,7 @@ func runInputCandidates(vars map[string]string, runArgs map[string]interface{}) 
 		if value, ok := lookupCanonicalVar(vars, key); ok {
 			add(value)
 		}
-		if raw, ok := lookupRunArg(runArgs, key); ok {
+		if raw, ok := lookupRunArg(runArgs, key); ok && raw != nil {
 			add(fmt.Sprintf("%v", raw))
 		}
 	}
@@ -960,21 +966,21 @@ func extractExplicitInputCity(input string) string {
 	if value := extractNamedRunArg(input, "\u5730\u70b9"); value != "" {
 		return value
 	}
-	for _, pattern := range []string{
-		`(?i)(?:^|\s)(?:weather|forecast)\s+(?:in|for|at)\s+([A-Za-z][A-Za-z .'-]*[A-Za-z])(?:\s|$|[,.!?;:])`,
-		`(?i)(?:^|\s)(?:weather|forecast)\s+([A-Za-z][A-Za-z .'-]*[A-Za-z])(?:\s|$|[,.!?;:])`,
-		`(?i)(?:^|\s)(?:in|for|at)\s+([A-Za-z][A-Za-z .'-]*[A-Za-z])(?:\s|$|[,.!?;:])`,
-	} {
-		if re, err := regexp.Compile(pattern); err == nil {
-			if m := re.FindStringSubmatch(input); len(m) > 1 {
-				return cleanInferredRunArgValue(m[1])
-			}
+	for _, re := range explicitInputCityRes {
+		if m := re.FindStringSubmatch(input); len(m) > 1 {
+			return cleanInferredRunArgValue(m[1])
 		}
 	}
 	if looksLikeDirectCityInput(input) {
 		return input
 	}
 	return ""
+}
+
+var explicitInputCityRes = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(?:^|\s)(?:weather|forecast)\s+(?:in|for|at)\s+([A-Za-z][A-Za-z .'-]*[A-Za-z])(?:\s|$|[,.!?;:])`),
+	regexp.MustCompile(`(?i)(?:^|\s)(?:weather|forecast)\s+([A-Za-z][A-Za-z .'-]*[A-Za-z])(?:\s|$|[,.!?;:])`),
+	regexp.MustCompile(`(?i)(?:^|\s)(?:in|for|at)\s+([A-Za-z][A-Za-z .'-]*[A-Za-z])(?:\s|$|[,.!?;:])`),
 }
 
 func looksLikeDirectCityInput(input string) bool {
@@ -1261,7 +1267,11 @@ func SharedPythonRuntimeExtraEnvWithDataDir(dataDir string, entry *corelib.NLSki
 		pathValue = os.Getenv("PATH")
 	}
 	if pythonDir != "" {
-		pathValue = pythonDir + string(os.PathListSeparator) + pathValue
+		if pathValue != "" {
+			pathValue = pythonDir + string(os.PathListSeparator) + pathValue
+		} else {
+			pathValue = pythonDir
+		}
 	}
 	return map[string]string{
 		"PATH":                      pathValue,
@@ -1390,6 +1400,9 @@ func stringListParam(raw interface{}) []string {
 	switch v := raw.(type) {
 	case []interface{}:
 		for _, item := range v {
+			if item == nil {
+				continue
+			}
 			add(fmt.Sprintf("%v", item))
 		}
 	case []string:

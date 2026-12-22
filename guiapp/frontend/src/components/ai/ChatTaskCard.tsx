@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { CSSProperties } from "react";
 import type { ChatTaskView } from "./chatTaskModel";
 import { chatTaskDisplayTitle, chatTaskStatusTone, chatTaskTerminal, chatTaskToneColor, formatChatTaskFailure } from "./chatTaskModel";
@@ -487,7 +487,7 @@ function TaskDetailRow({ label, value, theme }: { label: string; value: string; 
     );
 }
 
-export function ChatTaskCard({ task, theme, lang }: { task: ChatTaskView; theme: Theme; lang: string }) {
+export const ChatTaskCard = memo(function ChatTaskCard({ task, theme, lang }: { task: ChatTaskView; theme: Theme; lang: string }) {
     const [draft, setDraft] = useState("");
     const [detailsOpen, setDetailsOpen] = useState(false);
     const interrupted = task.status === "interrupted";
@@ -659,4 +659,4 @@ export function ChatTaskCard({ task, theme, lang }: { task: ChatTaskView; theme:
             )}
         </div>
     );
-}
+});

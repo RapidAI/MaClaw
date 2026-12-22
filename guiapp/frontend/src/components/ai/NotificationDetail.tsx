@@ -52,6 +52,8 @@ const CATEGORY_LABELS: Record<AdminNotification["category"], { en: string; zh: s
   custom: { en: "Custom", zh: "自定义" },
 };
 
+const REMARK_PLUGINS = [remarkGfm];
+
 // ---------------------------------------------------------------------------
 // NotificationDetail component
 //
@@ -61,7 +63,7 @@ const CATEGORY_LABELS: Record<AdminNotification["category"], { en: string; zh: s
 // prevents script injection, iframe embedding, and on* event handler attacks.
 // ---------------------------------------------------------------------------
 
-export const NotificationDetail: React.FC<NotificationDetailProps> = ({
+export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(({
   notification,
   onBack,
   onClose,
@@ -162,7 +164,7 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = ({
             className="notification-markdown-content"
           >
             <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
+              remarkPlugins={REMARK_PLUGINS}
               components={markdownComponents}
             >
               {bodyText}
@@ -318,7 +320,8 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = ({
       </div>
     </div>
   );
-};
+});
+NotificationDetail.displayName = "NotificationDetail";
 
 // ---------------------------------------------------------------------------
 // Markdown components. Every element is styled by the ndet-* classes in

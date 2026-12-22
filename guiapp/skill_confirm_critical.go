@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,8 @@ type criticalRiskConfirmResponse struct {
 type pendingCriticalConfirmEntry struct {
 	Ch       chan criticalRiskConfirmResponse
 	resolved int32 // 0 = pending, 1 = resolved; atomic CAS guards channel ops
+	mu       sync.RWMutex
+	timer    *time.Timer
 	// Prompt is the text shown to the person. MCP lists it so a caller can
 	// decide without the desktop dialog. It is not part of the resolve race.
 	Prompt string
@@ -41,11 +44,56 @@ type pendingCriticalConfirmEntry struct {
 	Owner string
 }
 
+func (e *pendingCriticalConfirmEntry) setPrompt(prompt string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.Prompt = prompt
+	e.mu.Unlock()
+}
+
+func (e *pendingCriticalConfirmEntry) promptText() string {
+	if e == nil {
+		return ""
+	}
+	e.mu.RLock()
+	prompt := e.Prompt
+	e.mu.RUnlock()
+	return prompt
+}
+
+func (e *pendingCriticalConfirmEntry) setTimer(t *time.Timer) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.timer = t
+	e.mu.Unlock()
+}
+
+func (e *pendingCriticalConfirmEntry) stopTimer() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	t := e.timer
+	e.timer = nil
+	e.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
+}
+
 // tryResolve atomically transitions the entry from pending to resolved.
 // Returns true if this caller won the race (and should operate on Ch).
 // Returns false if another actor already resolved the entry.
 func (e *pendingCriticalConfirmEntry) tryResolve() bool {
-	return atomic.CompareAndSwapInt32(&e.resolved, 0, 1)
+	if !atomic.CompareAndSwapInt32(&e.resolved, 0, 1) {
+		return false
+	}
+	e.stopTimer()
+	return true
 }
 
 const confirmTimeout = 120 * time.Second
@@ -350,14 +398,9 @@ func (h *IMMessageHandler) confirmRiskSkillInstall(
 		Ch:    make(chan criticalRiskConfirmResponse, 1),
 		Owner: strings.TrimSpace(userID),
 	}
-	h.pendingCriticalConfirm.Store(confirmID, entry)
-
-	// Single cleanup goroutine — the sole timeout owner.
-	// After confirmTimeout it tries to win the resolve race. If it wins,
-	// it closes the channel (unblocking the select below) and removes the entry.
-	// If ResolveCriticalConfirm already won, this is a no-op.
-	go func() {
-		time.Sleep(confirmTimeout)
+	// Single timeout timer — stopped automatically when any actor wins tryResolve().
+	// Register timer before storing so an immediate ResolveCriticalConfirm can stop it.
+	entry.setTimer(time.AfterFunc(confirmTimeout, func() {
 		if entry.tryResolve() {
 			h.pendingCriticalConfirm.Delete(confirmID)
 			h.clearCriticalConfirmIM(confirmID)
@@ -365,13 +408,14 @@ func (h *IMMessageHandler) confirmRiskSkillInstall(
 			h.emitCriticalConfirmResolved(confirmID)
 			log.Printf("[critical-confirm] cleanup: confirmID=%s expired after %v", confirmID, confirmTimeout)
 		}
-	}()
+	}))
+	h.pendingCriticalConfirm.Store(confirmID, entry)
 
 	// Register before localization. skillConfirmLang reads config, and a slow
 	// read must not hide the pending confirmation from the caller.
 	lang := h.skillConfirmLang()
 	promptText := buildSkillRiskPromptForLang(lang, skillName, source, level, factors)
-	entry.Prompt = promptText
+	entry.setPrompt(promptText)
 	confirmLabel, rejectLabel := localizedSkillInstallActionLabels(lang)
 
 	if ctx == nil {
@@ -470,6 +514,9 @@ func (h *IMMessageHandler) clearCriticalConfirmIM(confirmID string) {
 // responds to a critical-risk confirmation prompt.
 // Returns an error if the confirmation has expired or was already resolved.
 func (h *IMMessageHandler) ResolveCriticalConfirm(confirmID string, confirmed bool) error {
+	if h == nil {
+		return fmt.Errorf("确认通道不可用")
+	}
 	v, ok := h.pendingCriticalConfirm.Load(confirmID)
 	if !ok {
 		log.Printf("[critical-confirm] resolve: confirmID=%s not found (expired or already resolved)", confirmID)
@@ -481,15 +528,16 @@ func (h *IMMessageHandler) ResolveCriticalConfirm(confirmID string, confirmed bo
 		return fmt.Errorf("内部错误：确认状态异常")
 	}
 
-	// Try to win the resolve race against the cleanup goroutine.
+	// Try to win the resolve race against the timeout timer.
 	if !entry.tryResolve() {
-		// Cleanup goroutine already won — the channel is closed or being closed.
+		// Timeout timer already won — the channel is closed or being closed.
 		log.Printf("[critical-confirm] resolve: confirmID=%s already resolved (timeout race)", confirmID)
 		return fmt.Errorf("确认已超时，请重新安装")
 	}
 
 	// We won the race — safe to send on the channel (it's not closed).
 	h.pendingCriticalConfirm.Delete(confirmID)
+	h.clearCriticalConfirmIM(confirmID)
 	entry.Ch <- criticalRiskConfirmResponse{Confirmed: confirmed}
 	// The desktop modal is already open. Tell it to close; a later click
 	// must not send a second decision.

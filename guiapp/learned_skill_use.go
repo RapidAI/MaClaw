@@ -89,7 +89,7 @@ func splitLearnedSkillSummary(raw string) (summary, request string, ok bool) {
 // when the two do not fit the description limit together, and is dropped when
 // too little of it would remain to say anything.
 func joinLearnedSkillSummary(summary, request string) string {
-	summary = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(summary, "\r\n", "\n"), "\n", " "))
+	summary = strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(summary))
 	request = strings.TrimSpace(request)
 	if summary == "" {
 		return request
@@ -214,7 +214,7 @@ func listedSkillDescription(s NLSkillDefinition) string {
 	if learnedSkillSource(s.Source) {
 		description = skillAdmissionPublishedDescription(s.Source, description)
 	}
-	return strings.ReplaceAll(strings.TrimSpace(description), "\n", " ")
+	return strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(strings.TrimSpace(description))
 }
 
 // learnedSkillIdentityDescription is the text of a skill that stands for the
@@ -540,7 +540,24 @@ func collectLearnedSkillOperandUses(value interface{}, action string, stepIdx in
 		for _, item := range v {
 			collectLearnedSkillOperandUses(item, action, stepIdx, path, visit)
 		}
+	case []string:
+		for _, item := range v {
+			collectLearnedSkillOperandUses(item, action, stepIdx, path, visit)
+		}
+	case []map[string]interface{}:
+		for _, item := range v {
+			collectLearnedSkillOperandUses(item, action, stepIdx, path, visit)
+		}
 	case map[string]interface{}:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			collectLearnedSkillOperandUses(v[key], action, stepIdx, append(path, key), visit)
+		}
+	case map[string]string:
 		keys := make([]string, 0, len(v))
 		for key := range v {
 			keys = append(keys, key)
@@ -656,7 +673,19 @@ func collectLearnedSkillPlaceholderNames(value interface{}, used map[string]stru
 		for _, item := range v {
 			collectLearnedSkillPlaceholderNames(item, used)
 		}
+	case []string:
+		for _, item := range v {
+			collectLearnedSkillPlaceholderNames(item, used)
+		}
+	case []map[string]interface{}:
+		for _, item := range v {
+			collectLearnedSkillPlaceholderNames(item, used)
+		}
 	case map[string]interface{}:
+		for _, item := range v {
+			collectLearnedSkillPlaceholderNames(item, used)
+		}
+	case map[string]string:
 		for _, item := range v {
 			collectLearnedSkillPlaceholderNames(item, used)
 		}
@@ -673,10 +702,30 @@ func bindLearnedSkillValue(value interface{}, names map[string]string) interface
 			out[i] = bindLearnedSkillValue(item, names)
 		}
 		return out
+	case []string:
+		out := make([]string, len(v))
+		for i, item := range v {
+			out[i] = bindLearnedSkillString(item, names)
+		}
+		return out
+	case []map[string]interface{}:
+		out := make([]map[string]interface{}, len(v))
+		for i, item := range v {
+			if bound, ok := bindLearnedSkillValue(item, names).(map[string]interface{}); ok {
+				out[i] = bound
+			}
+		}
+		return out
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(v))
 		for key, item := range v {
 			out[key] = bindLearnedSkillValue(item, names)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(v))
+		for key, item := range v {
+			out[key] = bindLearnedSkillString(item, names)
 		}
 		return out
 	default:
@@ -716,7 +765,25 @@ func learnedSkillValueHasSessionOperand(value interface{}) bool {
 				return true
 			}
 		}
+	case []string:
+		for _, item := range v {
+			if learnedSkillValueHasSessionOperand(item) {
+				return true
+			}
+		}
+	case []map[string]interface{}:
+		for _, item := range v {
+			if learnedSkillValueHasSessionOperand(item) {
+				return true
+			}
+		}
 	case map[string]interface{}:
+		for _, item := range v {
+			if learnedSkillValueHasSessionOperand(item) {
+				return true
+			}
+		}
+	case map[string]string:
 		for _, item := range v {
 			if learnedSkillValueHasSessionOperand(item) {
 				return true
@@ -904,7 +971,7 @@ func learnedSkillSlashContinuation(text string, end int, command bool) (int, boo
 	for j < len(text) {
 		if command {
 			c := text[j]
-			if c == ' ' || c == '\t' || c == '"' || c == '\'' {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '"' || c == '\'' {
 				break
 			}
 			j++

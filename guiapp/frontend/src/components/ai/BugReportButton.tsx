@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CaptureGUIBugReportScreenshot, DiscardGUIBugReportScreenshot, GUIBugReportScreenshotDataURL, SubmitGUIBugReport } from "../../../wailsjs/go/main/App";
 import { useModalFocusTrap } from "../../hooks/useModalFocusTrap";
@@ -67,7 +67,7 @@ function BugIcon() {
     );
 }
 
-export function BugReportButton({ lang }: { lang: string }) {
+export const BugReportButton = memo(function BugReportButton({ lang }: { lang: string }) {
     const { showAlert } = useDialog();
     const phase = useRef<BugReportPhase>("idle");
     // Pointer-down on Send blurs the textarea, and the browser ends IME
@@ -269,7 +269,7 @@ export function BugReportButton({ lang }: { lang: string }) {
             ) : null}
         </>
     );
-}
+});
 
 // Mounted only while the dialog is open. The focus trap's first effect is
 // mount-only, so it has to live here rather than on the always-mounted button.

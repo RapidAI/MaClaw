@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { memo, useEffect } from "react";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { CloudWorkspaceEntitlement } from "../../../wailsjs/go/main/App";
 import { cloudAgentKindLabel } from "../layout/taskPlace";
@@ -157,7 +157,7 @@ function cloudTaskStatusLabel(statusLabel: string, taskKind: "coding" | "session
     return `${kindLabel} · ${rest}`;
 }
 
-export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel, workingDirPath, remoteWorkspace, remoteWorkspaceLabel, gitRepo, gitService, gitOrigin, gitRef, gitDir, onManageRepository, title, cloudTaskKind }: Props) {
+export const TaskExecutionHeading = memo(function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel, workingDirPath, remoteWorkspace, remoteWorkspaceLabel, gitRepo, gitService, gitOrigin, gitRef, gitDir, onManageRepository, title, cloudTaskKind }: Props) {
     const workingDir = workingDirPath || "";
     const cloudId = isCloudWorkspacePath(workingDir) ? cloudWorkspaceIdFromPath(workingDir) : "";
     const cloudName = useCloudWorkspaceDisplayName(cloudId);
@@ -249,4 +249,4 @@ export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel
             </div>
         </div>
     );
-}
+});

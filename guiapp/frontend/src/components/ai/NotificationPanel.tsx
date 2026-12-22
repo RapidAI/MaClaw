@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconBell } from "./WorkbenchIcons";
 import { companionHostTransferToken, isCompanionGroupDigestNotice } from "./AssistantTitleBarNotifications.companionShare";
 import { NotificationDetail } from "./NotificationDetail";
@@ -233,7 +233,9 @@ const NotificationItem: React.FC<NotificationItemProps> = React.memo(({
 });
 NotificationItem.displayName = "NotificationItem";
 
-export const NotificationPanel: React.FC<NotificationPanelProps> = ({
+const EMPTY_REMOTE_CONTROL_DECIDED: Record<string, string> = {};
+
+export const NotificationPanel: React.FC<NotificationPanelProps> = React.memo(({
     notifications,
     categoryFilter,
     onCategoryChange,
@@ -258,7 +260,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
     onRemoteControl,
     remoteControlBusy = false,
     remoteControlError = "",
-    remoteControlDecided = {},
+    remoteControlDecided = EMPTY_REMOTE_CONTROL_DECIDED,
     ariaHidden = false,
     lang,
 }) => {
@@ -274,13 +276,23 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
         lastSelectedIdRef.current = selectedNotification.id;
     }
 
-    const inviteNotifications = notifications.filter((n) => n.groupInviteId);
-    const hubNotifications = notifications.filter((n) => !n.groupInviteId);
-    const filteredHub = categoryFilter
-        ? hubNotifications.filter((n) => n.category === categoryFilter)
-        : hubNotifications;
-    const filteredNotifications = [...inviteNotifications, ...filteredHub];
-    const hasUnread = hubNotifications.some((n) => !n.is_read);
+    const { filteredNotifications, hasUnread } = useMemo(() => {
+        const invites: AdminNotification[] = [];
+        const hub: AdminNotification[] = [];
+        let unread = false;
+        for (const n of notifications) {
+            if (n.groupInviteId) {
+                invites.push(n);
+            } else {
+                if (!n.is_read) unread = true;
+                if (!categoryFilter || n.category === categoryFilter) {
+                    hub.push(n);
+                }
+            }
+        }
+        const filtered = invites.length === 0 ? hub : invites.concat(hub);
+        return { filteredNotifications: filtered, hasUnread: unread };
+    }, [notifications, categoryFilter]);
     const inviteListError = groupInviteListError.trim();
     // A category with no matching rows still says that category is empty.
     // The invite-load error stays a banner, so it is not read as a category failure.
@@ -517,6 +529,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
             )}
         </div>
     );
-};
+});
+NotificationPanel.displayName = "NotificationPanel";
 
 export default NotificationPanel;

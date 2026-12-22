@@ -5,7 +5,7 @@
  * half the chat width. Start / skip / reject stay on the bar, so the start
  * decision is never hover-only.
  */
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentFileChanges, useCapcFloatingRoom } from "./CodingAgentFileChanges";
@@ -116,14 +116,17 @@ export function codingPlanProgressLabel(steps: CodingStepStatus[]): string {
     return `${codingPlanDoneCount(steps)}/${steps.length}`;
 }
 
-export function CodingAgentPlanChecklist({
+const EMPTY_FILE_CHANGES: CodingAgentFileChange[] = [];
+const EMPTY_PLAN_COVERAGE: CodingPlanCoverageRow[] = [];
+
+export const CodingAgentPlanChecklist = memo(function CodingAgentPlanChecklist({
     lang,
     theme,
     chrome,
     steps,
-    fileChanges = [],
+    fileChanges = EMPTY_FILE_CHANGES,
     understanding = "",
-    planCoverage = [],
+    planCoverage = EMPTY_PLAN_COVERAGE,
     planCoverageMeta,
     pendingApproval = false,
     ready = true,
@@ -548,5 +551,5 @@ export function CodingAgentPlanChecklist({
                     )}
         </section>
     );
-}
+});
 

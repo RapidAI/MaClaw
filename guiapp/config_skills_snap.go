@@ -38,6 +38,9 @@ func (a *App) publishedNLSkillsClone() []corelib.NLSkillEntry {
 }
 
 func (a *App) publishNLSkillsLocked(skills []corelib.NLSkillEntry) {
+	if a == nil {
+		return
+	}
 	// Config mutations clone the whole AppConfig, so cfg.NLSkills is a fresh
 	// slice with identical entries on every unrelated patch (for example the
 	// periodic token-usage flush). Preserve the published snapshot pointer when

@@ -286,7 +286,7 @@ func resolveCommandDirectoryChange(skillName string, stepIndex int, segment, bas
 	if commandIndex < 0 {
 		return baseDir, false, nil
 	}
-	command := strings.TrimLeft(normalizeInferredCommandName(fields[commandIndex]), "(")
+	command := strings.ToLower(strings.TrimLeft(normalizeInferredCommandName(fields[commandIndex]), "("))
 	if command == "popd" {
 		if dirStack == nil || len(*dirStack) == 0 {
 			return baseDir, true, nil
@@ -304,6 +304,10 @@ func resolveCommandDirectoryChange(skillName string, stepIndex int, segment, bas
 		dirIndex++
 	}
 	for dirIndex < len(fields) && strings.HasPrefix(fields[dirIndex], "-") && fields[dirIndex] != "-" {
+		if fields[dirIndex] == "--" {
+			dirIndex++
+			break
+		}
 		dirIndex++
 	}
 	if dirIndex >= len(fields) {
@@ -386,7 +390,7 @@ func inspectStepFileReference(step int, fullPath string) []StepFileDiagnostic {
 		return nil
 	}
 	if len(data) > runnerFileDiagnosticReadLimit {
-		data = data[:runnerFileDiagnosticReadLimit]
+		data = trimIncompleteTrailingUTF8(data[:runnerFileDiagnosticReadLimit])
 	}
 
 	var diagnostics []StepFileDiagnostic
@@ -408,6 +412,29 @@ func inspectStepFileReference(step int, fullPath string) []StepFileDiagnostic {
 		})
 	}
 	return diagnostics
+}
+
+// trimIncompleteTrailingUTF8 strips a single trailing incomplete UTF-8 rune
+// sequence caused by a fixed-byte prefix read so valid UTF-8 files larger than
+// runnerFileDiagnosticReadLimit do not trigger false-positive encoding warnings.
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	n := len(b)
+	if n == 0 {
+		return b
+	}
+	// Walk back over at most 3 UTF-8 continuation bytes (10xxxxxx).
+	i := n - 1
+	for i >= 0 && n-i <= 3 && (b[i]&0xC0) == 0x80 {
+		i--
+	}
+	if i < 0 || !utf8.RuneStart(b[i]) {
+		return b
+	}
+	r, size := utf8.DecodeRune(b[i:])
+	if r == utf8.RuneError && size == 1 && !utf8.FullRune(b[i:]) {
+		return b[:i]
+	}
+	return b
 }
 
 func isRunnerTextScriptPath(path string) bool {
@@ -864,14 +891,17 @@ func isInlineCodeFlagAt(fields []string, idx int) bool {
 	if commandIndex < 0 {
 		return false
 	}
-	exe := strings.ToLower(normalizeInferredCommandName(fields[commandIndex]))
+	exe := strings.TrimSuffix(strings.ToLower(normalizeInferredCommandName(fields[commandIndex])), ".exe")
 	flag := normalizeInlineCodeFlag(fields[idx])
+	if isPythonCommand(exe) {
+		return flag == "-c"
+	}
 	switch exe {
-	case "python", "python3", "py", "perl", "ruby", "php", "bash", "sh", "zsh":
+	case "perl", "ruby", "php", "bash", "sh", "zsh":
 		return flag == "-c"
 	case "node", "deno", "bun":
 		return flag == "-e" || flag == "--eval" || flag == "-p" || flag == "--print"
-	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
+	case "powershell", "pwsh":
 		return flag == "-c" || flag == "-command" || flag == "-encodedcommand"
 	default:
 		return false
@@ -917,14 +947,16 @@ func isInterpreterOptionValueConsumed(fields []string, commandIndex, idx int) bo
 	if prev == "" || strings.Contains(prev, "=") {
 		return false
 	}
-	exe := strings.ToLower(normalizeInferredCommandName(fields[commandIndex]))
+	exe := strings.TrimSuffix(strings.ToLower(normalizeInferredCommandName(fields[commandIndex])), ".exe")
 	flag := normalizeInlineCodeFlag(prev)
-	switch exe {
-	case "python", "python3", "py":
+	if isPythonCommand(exe) {
 		switch flag {
-		case "-m", "-W", "-X":
+		case "-m", "-w", "-x":
 			return true
 		}
+		return false
+	}
+	switch exe {
 	case "node":
 		switch flag {
 		case "-r", "--require", "--loader", "--import":
@@ -935,7 +967,7 @@ func isInterpreterOptionValueConsumed(fields []string, commandIndex, idx int) bo
 		case "-c", "--config":
 			return true
 		}
-	case "powershell", "powershell.exe", "pwsh", "pwsh.exe":
+	case "powershell", "pwsh":
 		switch flag {
 		case "-executionpolicy", "-ep", "-configurationname", "-configur", "-psconsolefile", "-pscon":
 			return true

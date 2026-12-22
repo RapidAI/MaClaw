@@ -2,6 +2,7 @@
 //
 // 只用于「查看历史消息」顶部与历史场次详情：标注为摘要，不当作回复上屏。
 
+import { memo } from "react";
 import { localizeText } from "../../i18n";
 import type { BubaoChatDigest, BubaoChatDigestSections } from "./bubaoChatDigest";
 
@@ -23,7 +24,7 @@ function digestHasRows(digest: BubaoChatDigest | null | undefined): boolean {
     return DIGEST_ROWS.some((row) => (digest.sections[row.key] || []).length > 0);
 }
 
-export function BubaoChatDigestView({ digest, lang, testId }: {
+export const BubaoChatDigestView = memo(function BubaoChatDigestView({ digest, lang, testId }: {
     digest?: BubaoChatDigest | null;
     lang?: string;
     testId?: string;
@@ -68,4 +69,4 @@ export function BubaoChatDigestView({ digest, lang, testId }: {
             })}
         </section>
     );
-}
+});

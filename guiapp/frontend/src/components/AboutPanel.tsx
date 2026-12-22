@@ -159,14 +159,16 @@ const MarkdownLink = ({ node, ...props }: any) => (
     />
 );
 
+const THANKS_REMARK_PLUGINS = [remarkGfm];
+const THANKS_MARKDOWN_COMPONENTS: any = { a: MarkdownLink };
+
 // Memoized so the panel's frequent re-renders (hub ranking refresh, status
 // probes) do not re-parse/re-render the whole thanks markdown document.
 const ThanksMarkdown = memo(function ThanksMarkdown({ content }: { content: string }) {
     return (
         <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            // @ts-ignore
-            components={{ a: MarkdownLink }}
+            remarkPlugins={THANKS_REMARK_PLUGINS}
+            components={THANKS_MARKDOWN_COMPONENTS}
         >
             {content}
         </ReactMarkdown>

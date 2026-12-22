@@ -466,14 +466,72 @@ func writeBubaoChatSpokenKeysTx(tx *sql.Tx, scope string, keys []string) error {
 	return nil
 }
 
-// ---------- Message reports ----------
+// ---------- Batched row writer (reuses prepared statements across a tx) ----------
 
-func writeBubaoChatMessageReportTx(tx *sql.Tx, scope string, position int, report *BubaoChatReportRow) error {
+type bubaoChatRowWriter struct {
+	tx                   *sql.Tx
+	reportUpsertStmt     *sql.Stmt
+	reportDelStmt        *sql.Stmt
+	reportAttDelStmt     *sql.Stmt
+	reportAttInsStmt     *sql.Stmt
+	briefingUpsertStmt   *sql.Stmt
+	briefingDelStmt      *sql.Stmt
+	briefingPathDelStmt  *sql.Stmt
+	briefingPathInsStmt  *sql.Stmt
+	briefingFieldDelStmt *sql.Stmt
+	briefingFieldInsStmt *sql.Stmt
+}
+
+func newBubaoChatRowWriter(tx *sql.Tx) *bubaoChatRowWriter {
+	return &bubaoChatRowWriter{tx: tx}
+}
+
+func (w *bubaoChatRowWriter) close() {
+	stmts := []*sql.Stmt{
+		w.reportUpsertStmt,
+		w.reportDelStmt,
+		w.reportAttDelStmt,
+		w.reportAttInsStmt,
+		w.briefingUpsertStmt,
+		w.briefingDelStmt,
+		w.briefingPathDelStmt,
+		w.briefingPathInsStmt,
+		w.briefingFieldDelStmt,
+		w.briefingFieldInsStmt,
+	}
+	for _, s := range stmts {
+		if s != nil {
+			_ = s.Close()
+		}
+	}
+}
+
+func (w *bubaoChatRowWriter) prepare(slot **sql.Stmt, query string) (*sql.Stmt, error) {
+	if *slot != nil {
+		return *slot, nil
+	}
+	stmt, err := w.tx.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	*slot = stmt
+	return stmt, nil
+}
+
+func (w *bubaoChatRowWriter) writeReport(scope string, position int, report *BubaoChatReportRow) error {
 	if report == nil {
-		if _, err := tx.Exec(`DELETE FROM bubao_chat_message_reports WHERE scope=? AND position=?`, scope, position); err != nil {
+		delStmt, err := w.prepare(&w.reportDelStmt, `DELETE FROM bubao_chat_message_reports WHERE scope=? AND position=?`)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM bubao_chat_message_report_attachments WHERE scope=? AND position=?`, scope, position); err != nil {
+		if _, err := delStmt.Exec(scope, position); err != nil {
+			return err
+		}
+		attDelStmt, err := w.prepare(&w.reportAttDelStmt, `DELETE FROM bubao_chat_message_report_attachments WHERE scope=? AND position=?`)
+		if err != nil {
+			return err
+		}
+		if _, err := attDelStmt.Exec(scope, position); err != nil {
 			return err
 		}
 		return nil
@@ -482,7 +540,7 @@ func writeBubaoChatMessageReportTx(tx *sql.Tx, scope string, position int, repor
 	if report.Truncated {
 		truncInt = 1
 	}
-	if _, err := tx.Exec(`INSERT INTO bubao_chat_message_reports(
+	upsertStmt, err := w.prepare(&w.reportUpsertStmt, `INSERT INTO bubao_chat_message_reports(
 		scope, position, reason, project_path, report_key, name, location_text,
 		bot_name, text, conclusion, body, attachments_total, attachments_truncated
 	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -490,20 +548,38 @@ func writeBubaoChatMessageReportTx(tx *sql.Tx, scope string, position int, repor
 		reason=excluded.reason, project_path=excluded.project_path, report_key=excluded.report_key,
 		name=excluded.name, location_text=excluded.location_text, bot_name=excluded.bot_name,
 		text=excluded.text, conclusion=excluded.conclusion, body=excluded.body,
-		attachments_total=excluded.attachments_total, attachments_truncated=excluded.attachments_truncated`,
+		attachments_total=excluded.attachments_total, attachments_truncated=excluded.attachments_truncated
+	WHERE bubao_chat_message_reports.reason <> excluded.reason
+		OR bubao_chat_message_reports.project_path <> excluded.project_path
+		OR bubao_chat_message_reports.report_key <> excluded.report_key
+		OR bubao_chat_message_reports.name <> excluded.name
+		OR bubao_chat_message_reports.location_text <> excluded.location_text
+		OR bubao_chat_message_reports.bot_name <> excluded.bot_name
+		OR bubao_chat_message_reports.text <> excluded.text
+		OR bubao_chat_message_reports.conclusion <> excluded.conclusion
+		OR bubao_chat_message_reports.body <> excluded.body
+		OR bubao_chat_message_reports.attachments_total <> excluded.attachments_total
+		OR bubao_chat_message_reports.attachments_truncated <> excluded.attachments_truncated`)
+	if err != nil {
+		return err
+	}
+	if _, err := upsertStmt.Exec(
 		scope, position, report.Reason, report.ProjectPath, report.Key, report.Name, report.Location,
 		report.BotName, report.Text, report.Conclusion, report.Body, report.Total, truncInt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_message_report_attachments WHERE scope=? AND position=?`, scope, position); err != nil {
+	attDelStmt, err := w.prepare(&w.reportAttDelStmt, `DELETE FROM bubao_chat_message_report_attachments WHERE scope=? AND position=?`)
+	if err != nil {
+		return err
+	}
+	if _, err := attDelStmt.Exec(scope, position); err != nil {
 		return err
 	}
 	if len(report.Attachments) > 0 {
-		attStmt, err := tx.Prepare(`INSERT INTO bubao_chat_message_report_attachments(scope, position, attachment_index, name, path, remote) VALUES(?,?,?,?,?,?)`)
+		attStmt, err := w.prepare(&w.reportAttInsStmt, `INSERT INTO bubao_chat_message_report_attachments(scope, position, attachment_index, name, path, remote) VALUES(?,?,?,?,?,?)`)
 		if err != nil {
 			return err
 		}
-		defer attStmt.Close()
 		for idx, att := range report.Attachments {
 			remoteInt := 0
 			if att.Remote {
@@ -515,6 +591,128 @@ func writeBubaoChatMessageReportTx(tx *sql.Tx, scope string, position int, repor
 		}
 	}
 	return nil
+}
+
+func (w *bubaoChatRowWriter) writeBriefing(location, position int, briefing *BubaoProfileBriefing) error {
+	if briefing == nil {
+		delStmt, err := w.prepare(&w.briefingDelStmt, `DELETE FROM bubao_chat_message_briefings WHERE location=? AND position=?`)
+		if err != nil {
+			return err
+		}
+		if _, err := delStmt.Exec(location, position); err != nil {
+			return err
+		}
+		pathDelStmt, err := w.prepare(&w.briefingPathDelStmt, `DELETE FROM bubao_chat_message_briefing_picked_paths WHERE location=? AND position=?`)
+		if err != nil {
+			return err
+		}
+		if _, err := pathDelStmt.Exec(location, position); err != nil {
+			return err
+		}
+		fieldDelStmt, err := w.prepare(&w.briefingFieldDelStmt, `DELETE FROM bubao_chat_message_briefing_fields WHERE location=? AND position=?`)
+		if err != nil {
+			return err
+		}
+		if _, err := fieldDelStmt.Exec(location, position); err != nil {
+			return err
+		}
+		return nil
+	}
+	freeTextInt, legacyInt, skippedInt := 0, 0, 0
+	if briefing.FreeTextUsed {
+		freeTextInt = 1
+	}
+	if briefing.PickedLegacy {
+		legacyInt = 1
+	}
+	if briefing.Skipped {
+		skippedInt = 1
+	}
+	day := strings.TrimSpace(briefing.Day)
+	if day == "" {
+		day = bubaoProfileKeyDay(briefing.Key)
+	}
+	upsertStmt, err := w.prepare(&w.briefingUpsertStmt, `INSERT INTO bubao_chat_message_briefings(
+		location, position, briefing_key, day, picked, free_text_used, picked_legacy, skipped
+	) VALUES(?,?,?,?,?,?,?,?)
+	ON CONFLICT(location, position) DO UPDATE SET
+		briefing_key=excluded.briefing_key, day=excluded.day, picked=excluded.picked,
+		free_text_used=excluded.free_text_used, picked_legacy=excluded.picked_legacy,
+		skipped=excluded.skipped
+	WHERE bubao_chat_message_briefings.briefing_key <> excluded.briefing_key
+		OR bubao_chat_message_briefings.day <> excluded.day
+		OR bubao_chat_message_briefings.picked <> excluded.picked
+		OR bubao_chat_message_briefings.free_text_used <> excluded.free_text_used
+		OR bubao_chat_message_briefings.picked_legacy <> excluded.picked_legacy
+		OR bubao_chat_message_briefings.skipped <> excluded.skipped`)
+	if err != nil {
+		return err
+	}
+	if _, err := upsertStmt.Exec(location, position, briefing.Key, day, briefing.Picked, freeTextInt, legacyInt, skippedInt); err != nil {
+		return err
+	}
+	pathDelStmt, err := w.prepare(&w.briefingPathDelStmt, `DELETE FROM bubao_chat_message_briefing_picked_paths WHERE location=? AND position=?`)
+	if err != nil {
+		return err
+	}
+	if _, err := pathDelStmt.Exec(location, position); err != nil {
+		return err
+	}
+	if len(briefing.PickedPaths) > 0 {
+		pathStmt, err := w.prepare(&w.briefingPathInsStmt, `INSERT INTO bubao_chat_message_briefing_picked_paths(location, position, path_index, path) VALUES(?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		for idx, path := range briefing.PickedPaths {
+			if _, err := pathStmt.Exec(location, position, idx, path); err != nil {
+				return err
+			}
+		}
+	}
+	raw, err := json.Marshal(briefing)
+	if err != nil {
+		return fmt.Errorf("encode bubao chat briefing: %w", err)
+	}
+	var generic map[string]interface{}
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return fmt.Errorf("normalize bubao chat briefing: %w", err)
+	}
+	fields, err := flattenSQLiteValueFields(generic)
+	if err != nil {
+		return err
+	}
+	fieldDelStmt, err := w.prepare(&w.briefingFieldDelStmt, `DELETE FROM bubao_chat_message_briefing_fields WHERE location=? AND position=?`)
+	if err != nil {
+		return err
+	}
+	if _, err := fieldDelStmt.Exec(location, position); err != nil {
+		return err
+	}
+	if len(fields) > 0 {
+		fieldStmt, err := w.prepare(&w.briefingFieldInsStmt, `INSERT INTO bubao_chat_message_briefing_fields(location, position, field_path, value_type, value_text, value_number, value_bool)
+			VALUES(?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		for _, f := range fields {
+			boolInt := 0
+			if f.Bool {
+				boolInt = 1
+			}
+			if _, err := fieldStmt.Exec(location, position, f.Path, f.Kind, f.Text, f.Number, boolInt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ---------- Message reports ----------
+
+func writeBubaoChatMessageReportTx(tx *sql.Tx, scope string, position int, report *BubaoChatReportRow) error {
+	w := newBubaoChatRowWriter(tx)
+	defer w.close()
+	return w.writeReport(scope, position, report)
 }
 
 func loadBubaoChatMessageReports(db *sql.DB, scope string, minPos, maxPos int) (map[int]*BubaoChatReportRow, error) {
@@ -567,90 +765,9 @@ func loadBubaoChatMessageReports(db *sql.DB, scope string, minPos, maxPos int) (
 // ---------- Message briefings ----------
 
 func writeBubaoChatMessageBriefingTx(tx *sql.Tx, location, position int, briefing *BubaoProfileBriefing) error {
-	if briefing == nil {
-		if _, err := tx.Exec(`DELETE FROM bubao_chat_message_briefings WHERE location=? AND position=?`, location, position); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM bubao_chat_message_briefing_picked_paths WHERE location=? AND position=?`, location, position); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM bubao_chat_message_briefing_fields WHERE location=? AND position=?`, location, position); err != nil {
-			return err
-		}
-		return nil
-	}
-	freeTextInt, legacyInt, skippedInt := 0, 0, 0
-	if briefing.FreeTextUsed {
-		freeTextInt = 1
-	}
-	if briefing.PickedLegacy {
-		legacyInt = 1
-	}
-	if briefing.Skipped {
-		skippedInt = 1
-	}
-	day := strings.TrimSpace(briefing.Day)
-	if day == "" {
-		day = bubaoProfileKeyDay(briefing.Key)
-	}
-	if _, err := tx.Exec(`INSERT INTO bubao_chat_message_briefings(
-		location, position, briefing_key, day, picked, free_text_used, picked_legacy, skipped
-	) VALUES(?,?,?,?,?,?,?,?)
-	ON CONFLICT(location, position) DO UPDATE SET
-		briefing_key=excluded.briefing_key, day=excluded.day, picked=excluded.picked,
-		free_text_used=excluded.free_text_used, picked_legacy=excluded.picked_legacy,
-		skipped=excluded.skipped`,
-		location, position, briefing.Key, day, briefing.Picked, freeTextInt, legacyInt, skippedInt); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_message_briefing_picked_paths WHERE location=? AND position=?`, location, position); err != nil {
-		return err
-	}
-	if len(briefing.PickedPaths) > 0 {
-		pathStmt, err := tx.Prepare(`INSERT INTO bubao_chat_message_briefing_picked_paths(location, position, path_index, path) VALUES(?,?,?,?)`)
-		if err != nil {
-			return err
-		}
-		defer pathStmt.Close()
-		for idx, path := range briefing.PickedPaths {
-			if _, err := pathStmt.Exec(location, position, idx, path); err != nil {
-				return err
-			}
-		}
-	}
-	raw, err := json.Marshal(briefing)
-	if err != nil {
-		return fmt.Errorf("encode bubao chat briefing: %w", err)
-	}
-	var generic map[string]interface{}
-	if err := json.Unmarshal(raw, &generic); err != nil {
-		return fmt.Errorf("normalize bubao chat briefing: %w", err)
-	}
-	fields, err := flattenSQLiteValueFields(generic)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_message_briefing_fields WHERE location=? AND position=?`, location, position); err != nil {
-		return err
-	}
-	if len(fields) > 0 {
-		fieldStmt, err := tx.Prepare(`INSERT INTO bubao_chat_message_briefing_fields(location, position, field_path, value_type, value_text, value_number, value_bool)
-			VALUES(?,?,?,?,?,?,?)`)
-		if err != nil {
-			return err
-		}
-		defer fieldStmt.Close()
-		for _, f := range fields {
-			boolInt := 0
-			if f.Bool {
-				boolInt = 1
-			}
-			if _, err := fieldStmt.Exec(location, position, f.Path, f.Kind, f.Text, f.Number, boolInt); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	w := newBubaoChatRowWriter(tx)
+	defer w.close()
+	return w.writeBriefing(location, position, briefing)
 }
 
 func loadBubaoChatMessageBriefings(db *sql.DB, location, minPos, maxPos int) (map[int]*BubaoProfileBriefing, error) {
@@ -662,37 +779,47 @@ func loadBubaoChatMessageBriefings(db *sql.DB, location, minPos, maxPos int) (ma
 		return nil, err
 	}
 	defer rows.Close()
-	byPos := map[int][]sqliteValueField{}
+	out := map[int]*BubaoProfileBriefing{}
+	flushPos := func(pos int, fields []sqliteValueField) {
+		if len(fields) == 0 {
+			return
+		}
+		m, err := unflattenSQLiteValueFields(fields)
+		if err != nil {
+			log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
+			return
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
+			return
+		}
+		b := &BubaoProfileBriefing{}
+		if err := json.Unmarshal(raw, b); err != nil {
+			log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
+			return
+		}
+		out[pos] = b
+	}
+	var currentPos int
+	var currentFields []sqliteValueField
 	for rows.Next() {
 		var pos, boolInt int
 		var f sqliteValueField
 		if err := rows.Scan(&pos, &f.Path, &f.Kind, &f.Text, &f.Number, &boolInt); err != nil {
 			return nil, err
 		}
+		if len(currentFields) > 0 && pos != currentPos {
+			flushPos(currentPos, currentFields)
+			currentFields = currentFields[:0]
+		}
+		currentPos = pos
 		f.Bool = boolInt != 0
-		byPos[pos] = append(byPos[pos], f)
+		currentFields = append(currentFields, f)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := map[int]*BubaoProfileBriefing{}
-	for pos, fields := range byPos {
-		m, err := unflattenSQLiteValueFields(fields)
-		if err != nil {
-			log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
-			continue
-		}
-		raw, err := json.Marshal(m)
-		if err != nil {
-			log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
-			continue
-		}
-		b := &BubaoProfileBriefing{}
-		if err := json.Unmarshal(raw, b); err != nil {
-			log.Printf("[bubao] chat state unreadable briefing dropped: %v", err)
-			continue
-		}
-		out[pos] = b
-	}
+	flushPos(currentPos, currentFields)
 	return out, nil
 }

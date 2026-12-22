@@ -126,8 +126,10 @@ func migrateTaskPlanPayloadRows(db *sql.DB) error {
 	if _, err := tx.Exec(taskPlanTablesSQLiteSchema); err != nil {
 		return err
 	}
+	writer := taskPlanWriter{tx: tx}
+	defer writer.close()
 	for _, item := range plans {
-		if err := writeTaskPlanTx(tx, &item.plan, item.updatedAt); err != nil {
+		if err := writer.writePlan(&item.plan, "", item.updatedAt); err != nil {
 			return err
 		}
 	}
@@ -165,58 +167,157 @@ func ensureTaskPlanSignatures(db *sql.DB) error {
 	if _, err := tx.Exec(`ALTER TABLE task_plans ADD COLUMN signature TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
-	for id, plan := range plans {
-		signature, err := taskPlanSignature(plan)
+	if len(plans) > 0 {
+		updateStmt, err := tx.Prepare(`UPDATE task_plans SET signature=? WHERE id=?`)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE task_plans SET signature=? WHERE id=?`, signature, id); err != nil {
-			return err
+		defer updateStmt.Close()
+		for id, plan := range plans {
+			signature, err := taskPlanSignature(plan)
+			if err != nil {
+				return err
+			}
+			if _, err := updateStmt.Exec(signature, id); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
 }
 
-func writeTaskPlanTx(tx *sql.Tx, plan *TaskPlan, updatedAt int64) error {
+type taskPlanWriter struct {
+	tx              *sql.Tx
+	upsertPlanStmt  *sql.Stmt
+	delDepsStmt     *sql.Stmt
+	delSubtasksStmt *sql.Stmt
+	insSubtaskStmt  *sql.Stmt
+	insDepStmt      *sql.Stmt
+	delPlanStmt     *sql.Stmt
+}
+
+func (w *taskPlanWriter) close() {
+	if w.upsertPlanStmt != nil {
+		_ = w.upsertPlanStmt.Close()
+	}
+	if w.delDepsStmt != nil {
+		_ = w.delDepsStmt.Close()
+	}
+	if w.delSubtasksStmt != nil {
+		_ = w.delSubtasksStmt.Close()
+	}
+	if w.insSubtaskStmt != nil {
+		_ = w.insSubtaskStmt.Close()
+	}
+	if w.insDepStmt != nil {
+		_ = w.insDepStmt.Close()
+	}
+	if w.delPlanStmt != nil {
+		_ = w.delPlanStmt.Close()
+	}
+}
+
+func (w *taskPlanWriter) writePlan(plan *TaskPlan, signature string, updatedAt int64) error {
 	if plan == nil || plan.ID == "" {
 		return fmt.Errorf("task_orchestrator: plan id is required")
 	}
-	signature, err := taskPlanSignature(plan)
-	if err != nil {
-		return err
+	if signature == "" {
+		var err error
+		signature, err = taskPlanSignature(plan)
+		if err != nil {
+			return err
+		}
+	}
+	if w.upsertPlanStmt == nil {
+		var err error
+		w.upsertPlanStmt, err = w.tx.Prepare(`INSERT INTO task_plans(id, signature, description, status, runtime_status, created_at_unix_nano, updated_at_unix_nano)
+			VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, description=excluded.description,
+			status=excluded.status, runtime_status=excluded.runtime_status,
+			created_at_unix_nano=excluded.created_at_unix_nano, updated_at_unix_nano=excluded.updated_at_unix_nano`)
+		if err != nil {
+			return err
+		}
 	}
 	var createdAt int64
 	if !plan.CreatedAt.IsZero() {
 		createdAt = plan.CreatedAt.UnixNano()
 	}
-	if _, err := tx.Exec(`INSERT INTO task_plans(id, signature, description, status, runtime_status, created_at_unix_nano, updated_at_unix_nano)
-		VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature, description=excluded.description,
-		status=excluded.status, runtime_status=excluded.runtime_status,
-		created_at_unix_nano=excluded.created_at_unix_nano, updated_at_unix_nano=excluded.updated_at_unix_nano`,
-		plan.ID, signature, plan.Description, plan.Status, plan.RuntimeStatus, createdAt, updatedAt); err != nil {
+	if _, err := w.upsertPlanStmt.Exec(plan.ID, signature, plan.Description, plan.Status, plan.RuntimeStatus, createdAt, updatedAt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM task_plan_dependencies WHERE plan_id=?`, plan.ID); err != nil {
+	if w.delDepsStmt == nil {
+		var err error
+		w.delDepsStmt, err = w.tx.Prepare(`DELETE FROM task_plan_dependencies WHERE plan_id=?`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.delDepsStmt.Exec(plan.ID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM task_plan_subtasks WHERE plan_id=?`, plan.ID); err != nil {
+	if w.delSubtasksStmt == nil {
+		var err error
+		w.delSubtasksStmt, err = w.tx.Prepare(`DELETE FROM task_plan_subtasks WHERE plan_id=?`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := w.delSubtasksStmt.Exec(plan.ID); err != nil {
 		return err
+	}
+	if len(plan.SubTasks) == 0 {
+		return nil
+	}
+	if w.insSubtaskStmt == nil {
+		var err error
+		w.insSubtaskStmt, err = w.tx.Prepare(`INSERT INTO task_plan_subtasks(
+			plan_id, position, id, description, tool, session_id, status, runtime_status, result)
+			VALUES(?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
 	}
 	for position, subtask := range plan.SubTasks {
-		if _, err := tx.Exec(`INSERT INTO task_plan_subtasks(
-			plan_id, position, id, description, tool, session_id, status, runtime_status, result)
-			VALUES(?,?,?,?,?,?,?,?,?)`, plan.ID, position, subtask.ID, subtask.Description, subtask.Tool,
+		if _, err := w.insSubtaskStmt.Exec(plan.ID, position, subtask.ID, subtask.Description, subtask.Tool,
 			subtask.SessionID, subtask.Status, subtask.RuntimeStatus, subtask.Result); err != nil {
 			return err
 		}
+		if len(subtask.DependsOn) == 0 {
+			continue
+		}
+		if w.insDepStmt == nil {
+			var err error
+			w.insDepStmt, err = w.tx.Prepare(`INSERT INTO task_plan_dependencies(plan_id, subtask_position, position, depends_on_id)
+				VALUES(?,?,?,?)`)
+			if err != nil {
+				return err
+			}
+		}
 		for dependencyPosition, dependsOn := range subtask.DependsOn {
-			if _, err := tx.Exec(`INSERT INTO task_plan_dependencies(plan_id, subtask_position, position, depends_on_id)
-				VALUES(?,?,?,?)`, plan.ID, position, dependencyPosition, dependsOn); err != nil {
+			if _, err := w.insDepStmt.Exec(plan.ID, position, dependencyPosition, dependsOn); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (w *taskPlanWriter) deletePlan(id string) error {
+	if w.delPlanStmt == nil {
+		var err error
+		w.delPlanStmt, err = w.tx.Prepare(`DELETE FROM task_plans WHERE id = ?`)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := w.delPlanStmt.Exec(id)
+	return err
+}
+
+func writeTaskPlanTx(tx *sql.Tx, plan *TaskPlan, updatedAt int64) error {
+	writer := taskPlanWriter{tx: tx}
+	defer writer.close()
+	return writer.writePlan(plan, "", updatedAt)
 }
 
 func loadTaskPlanRows(db *sql.DB) (map[string]*TaskPlan, error) {
@@ -242,6 +343,9 @@ func loadTaskPlanRows(db *sql.DB) (map[string]*TaskPlan, error) {
 		return nil, err
 	}
 	_ = rows.Close()
+	if len(plans) == 0 {
+		return plans, nil
+	}
 	subtaskRows, err := db.Query(`SELECT plan_id, position, id, description, tool, session_id, status, runtime_status, result
 		FROM task_plan_subtasks ORDER BY plan_id, position`)
 	if err != nil {
@@ -271,6 +375,9 @@ func loadTaskPlanRows(db *sql.DB) (map[string]*TaskPlan, error) {
 		return nil, err
 	}
 	_ = subtaskRows.Close()
+	if len(positions) == 0 {
+		return plans, nil
+	}
 	dependencyRows, err := db.Query(`SELECT plan_id, subtask_position, depends_on_id
 		FROM task_plan_dependencies ORDER BY plan_id, subtask_position, position`)
 	if err != nil {

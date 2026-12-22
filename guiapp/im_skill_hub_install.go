@@ -25,7 +25,7 @@ import (
 // preset calls this only while an App is present. A list built without an
 // App leaves a tool that a test or host registered itself.
 func (h *IMMessageHandler) syncSkillHubTools() {
-	if h.registry == nil {
+	if h == nil || h.registry == nil {
 		return
 	}
 	// The tool is available as long as we have an App (which provides HubCenter URL).
@@ -34,10 +34,9 @@ func (h *IMMessageHandler) syncSkillHubTools() {
 
 	if hasApp && !hasSearchTool {
 		h.registry.Register(RegisteredTool{
-			Name: "search_and_install_skill",
-			Description: "Search and install a skill from SkillMarket when existing tools cannot fulfill the request. " +
-				"Search and install a skill from SkillMarket when existing tools cannot fulfill the request.",
-			Category: ToolCategoryBuiltin,
+			Name:        "search_and_install_skill",
+			Description: "Search and install a skill from SkillMarket when existing tools cannot fulfill the request.",
+			Category:    ToolCategoryBuiltin,
 			Tags:     []string{"skill", "skillmarket", "install", "search", "capability"},
 			Status:   RegToolAvailable,
 			InputSchema: map[string]interface{}{
@@ -61,10 +60,16 @@ func (h *IMMessageHandler) syncSkillHubTools() {
 // passive (capability gap) paths.
 //
 // platform and userID are passed explicitly for the same reason as
-// registerAndExecuteSkill 鈥?async callers must capture these before
+// registerAndExecuteSkill — async callers must capture these before
 // the agent loop's defer clears currentLoopCtx.
 func (h *IMMessageHandler) installAndExecuteSkill(ctx context.Context, best *SkillSearchResult, query, platform, userID, policyOwnerID string, sendStatus func(string)) skillInstallExecutionResult {
-	if h != nil && h.app != nil && best != nil {
+	if h == nil || best == nil {
+		return skillInstallExecutionResult{Text: "install failed: missing handler or skill result"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if h.app != nil {
 		ownerID := strings.TrimSpace(policyOwnerID)
 		if ownerID == "" {
 			ownerID = strings.TrimSpace(userID)
@@ -110,7 +115,7 @@ func (h *IMMessageHandler) installAndExecuteSkill(ctx context.Context, best *Ski
 				return skillInstallExecutionResult{Text: fmt.Sprintf("GitHub skill import failed: no intent-compatible candidate for %s", best.ID)}
 			}
 			imported, err = gs.ImportFromCandidate(candidates[0])
-			if err != nil {
+			if err != nil || imported == nil {
 				return skillInstallExecutionResult{Text: fmt.Sprintf("GitHub skill import failed: %v", err)}
 			}
 		}
@@ -118,8 +123,10 @@ func (h *IMMessageHandler) installAndExecuteSkill(ctx context.Context, best *Ski
 		return h.registerAndExecuteSkill(ctx, imported, best.Name, "auto_github", platform, userID, policyOwnerID, sendStatus)
 	}
 
-	// SkillMarket or ClawHub result 鈫?download and register locally.
-	sendStatus(fmt.Sprintf("猬囷笍 姝ｅ湪瀹夎: %s ...", best.Name))
+	// SkillMarket or ClawHub result → download and register locally.
+	if sendStatus != nil {
+		sendStatus(fmt.Sprintf("⬇️ 正在安装: %s ...", best.Name))
+	}
 	requestedIdentity := explicitSkillInstallIdentity(query)
 
 	if best.SourceKind() == skillSearchSourceClawHub {
@@ -193,6 +200,9 @@ func downloadClawHubSkill(ctx context.Context, slug, targetDir string) (*corelib
 // converts it to an NLSkillEntry ready for local registration via the shared
 // corelib materialisation path (steps / files / agent_skill_md).
 func downloadSkillJSON(ctx context.Context, endpoint string) (*corelib.NLSkillEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -245,10 +255,14 @@ func skillStagingDir(skillDir string) string {
 	if err != nil {
 		return ""
 	}
-	if absDir == absRoot || strings.HasPrefix(absDir, absRoot+string(filepath.Separator)) {
-		return absDir
+	// Only treat strict descendants of the staging root as cleanable staging
+	// directories; returning absRoot itself would let CleanupStaging wipe every
+	// concurrent install's staging folder.
+	rel, err := filepath.Rel(absRoot, absDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
 	}
-	return ""
+	return absDir
 }
 
 // registerAndExecuteSkill registers a skill locally, runs security review,
@@ -258,11 +272,20 @@ func skillStagingDir(skillDir string) string {
 // because this function may be called from async goroutines where
 // currentLoopCtx has already been cleared by the agent loop's defer.
 func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *corelib.NLSkillEntry, displayName, source string, platform, userID, policyOwnerID string, sendStatus func(string)) skillInstallExecutionResult {
-	if h.getSkillExecutor() == nil {
+	stagingDir := ""
+	if skill != nil {
+		stagingDir = skillStagingDir(skill.SkillDir)
+	}
+	if h == nil || skill == nil || h.getSkillExecutor() == nil {
+		cskill.CleanupStaging(stagingDir)
 		return skillInstallExecutionResult{Text: fmt.Sprintf("Found skill %s but SkillExecutor is not initialized", displayName)}
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if h.app != nil {
 		if err := ensureSkillEvolutionMutationAdmission(h.app, skill.Name); err != nil {
+			cskill.CleanupStaging(stagingDir)
 			return skillInstallExecutionResult{Text: fmt.Sprintf("Installing Skill %s blocked: %v", displayName, err), SilentFailure: true}
 		}
 	}
@@ -272,7 +295,6 @@ func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *c
 	if ownerID == "" {
 		ownerID = strings.TrimSpace(userID)
 	}
-	stagingDir := skillStagingDir(skill.SkillDir)
 
 	// Security review: staging scan; policy decides whether findings block.
 	// Developer mode records scan findings but never blocks installation.
@@ -306,8 +328,9 @@ func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *c
 					SilentFailure: true,
 				}
 			case security.PolicyAsk:
+				level, summary := skillInstallReportLevelSummary(scanReport)
 				confirmed := h.confirmRiskSkillInstall(
-					ctx, displayName, source, scanReport.FinalLevel, skillInstallRiskFactors(scanReport), platform, userID,
+					ctx, displayName, source, level, skillInstallRiskFactors(scanReport), platform, userID,
 				)
 				if !confirmed {
 					cskill.CleanupStaging(stagingDir)
@@ -316,9 +339,9 @@ func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *c
 							Timestamp:    time.Now(),
 							Action:       security.AuditActionHubSkillReject,
 							ToolName:     source + "_skill_install",
-							RiskLevel:    scanReport.FinalLevel,
+							RiskLevel:    level,
 							PolicyAction: security.PolicyDeny,
-							Result:       fmt.Sprintf("user rejected %s-risk skill %s: %s", scanReport.FinalLevel, displayName, scanReport.Summary),
+							Result:       fmt.Sprintf("user rejected %s-risk skill %s: %s", level, displayName, summary),
 						})
 					}
 					return skillInstallExecutionResult{
@@ -331,20 +354,21 @@ func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *c
 						Timestamp:    time.Now(),
 						Action:       security.AuditActionHubSkillInstall,
 						ToolName:     source + "_skill_install",
-						RiskLevel:    scanReport.FinalLevel,
+						RiskLevel:    level,
 						PolicyAction: security.PolicyUserOverride,
-						Result:       fmt.Sprintf("user approved %s-risk skill %s: %s", scanReport.FinalLevel, displayName, scanReport.Summary),
+						Result:       fmt.Sprintf("user approved %s-risk skill %s: %s", level, displayName, summary),
 					})
 				}
 			default:
 				if recordedWithoutChannel && h.getAuditLog() != nil {
+					level, summary := skillInstallReportLevelSummary(scanReport)
 					_ = h.getAuditLog().Log(security.AuditEntry{
 						Timestamp:    time.Now(),
 						Action:       security.AuditActionHubSkillInstall,
 						ToolName:     source + "_skill_install",
-						RiskLevel:    scanReport.FinalLevel,
+						RiskLevel:    level,
 						PolicyAction: security.PolicyAudit,
-						Result:       fmt.Sprintf("no confirmation channel; recorded %s-risk skill %s and allowed by current policy: %s", scanReport.FinalLevel, displayName, scanReport.Summary),
+						Result:       fmt.Sprintf("no confirmation channel; recorded %s-risk skill %s and allowed by current policy: %s", level, displayName, summary),
 					})
 				}
 			}
@@ -358,7 +382,9 @@ func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *c
 		}
 	}
 
-	sendStatus(fmt.Sprintf("Registering Skill: %s ...", skill.Name))
+	if sendStatus != nil {
+		sendStatus(fmt.Sprintf("Registering Skill: %s ...", skill.Name))
+	}
 	if err := ctx.Err(); err != nil {
 		cskill.CleanupStaging(stagingDir)
 		return skillInstallExecutionResult{Text: fmt.Sprintf("Installing Skill %s cancelled: %v", displayName, err), SilentFailure: true}
@@ -412,6 +438,14 @@ func (h *IMMessageHandler) registerAndExecuteSkill(ctx context.Context, skill *c
 	// index/audit sequence can leave config and evidence divergent.
 	if h.app == nil {
 		return skillInstallExecutionResult{Text: fmt.Sprintf("Installing Skill %s blocked: durable transaction context unavailable", displayName), SilentFailure: true}
+	}
+	existing := h.app.installedSkillForInstall(skill)
+	if existing != nil {
+		// Preserve the authoritative display name when a stable ID resolves to
+		// an existing config-only definition.
+		skill.Name = existing.Name
+	} else if h.app.skillNameAlreadyRegistered(skill.Name) {
+		return skillInstallExecutionResult{Text: fmt.Sprintf("Installing Skill %s refused: name is registered under a different identity", displayName), SilentFailure: true}
 	}
 	via := "im"
 	if strings.TrimSpace(source) != "" {
@@ -516,6 +550,9 @@ func skillExecutionFailedOnTruncatedModelResponse(err error) bool {
 func (h *IMMessageHandler) executeInstalledSkill(ctx context.Context, skill *corelib.NLSkillEntry, displayName, platform, userID, policyOwnerID string, sendStatus func(string)) skillInstallExecutionResult {
 	if h == nil || h.getSkillExecutor() == nil || skill == nil {
 		return skillInstallExecutionResult{Text: fmt.Sprintf("Skill %s is unavailable", displayName), SilentFailure: true}
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return skillInstallExecutionResult{Text: fmt.Sprintf("Skill %s execution cancelled: %v", displayName, err), SilentFailure: true}
@@ -657,10 +694,13 @@ func installedSkillInstructionResult(skill *corelib.NLSkillEntry) skillInstallEx
 		name = strings.TrimSpace(skill.Name)
 		dir = strings.TrimSpace(skill.SkillDir)
 	}
+	if name == "" || dir == "" {
+		return skillInstallExecutionResult{Text: skillInitialExecutionUnrunnableNote(name, "package has no runnable program")}
+	}
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	if name == "" || dir == "" || !filepath.IsAbs(dir) || findSkillMarkdownDocPath(dir) == "" {
+	if !filepath.IsAbs(dir) || findSkillMarkdownDocPath(dir) == "" {
 		return skillInstallExecutionResult{Text: skillInitialExecutionUnrunnableNote(name, "package has no runnable program")}
 	}
 	return skillInstallExecutionResult{
@@ -884,12 +924,16 @@ func removeInstalledSkillScanResidue(dir string) error {
 // backup, would throw away the only leftover and leave the next install
 // stuck on the same backup.
 func prepareInstalledSkillPublishDestination(finalDir string, replacing bool) error {
-	if _, backupErr := os.Stat(finalDir + ".prev"); backupErr == nil {
+	finalDir = strings.TrimSpace(finalDir)
+	if finalDir == "" {
+		return fmt.Errorf("empty skill destination")
+	}
+	if _, backupErr := os.Lstat(finalDir + ".prev"); backupErr == nil {
 		return fmt.Errorf("skill destination has a stale previous backup: %s", filepath.Base(finalDir+".prev"))
 	} else if !os.IsNotExist(backupErr) {
 		return fmt.Errorf("inspect previous skill backup: %w", backupErr)
 	}
-	if _, statErr := os.Stat(finalDir); statErr == nil {
+	if _, statErr := os.Lstat(finalDir); statErr == nil {
 		if replacing {
 			return nil
 		}
