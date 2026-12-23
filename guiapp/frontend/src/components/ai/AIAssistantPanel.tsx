@@ -7991,16 +7991,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         />
     ) : null;
     const panelBodyRef = useRef<HTMLDivElement | null>(null);
-    const panelCanAcceptFileDrop = panelActive && !projectSearch.open && !creatingTask && (
-        separateGuide
-            ? true
-            : (ready && !cancelPending && !recordingActive && !cloudShareReadOnly && (!remoteChat || wizardScreen))
-    );
-    useNativeFileDropTarget(
-        panelBodyRef,
-        separateGuide ? guideDraft.handleGuideNativeDrop : handleNativeDrop,
-        { enabled: panelCanAcceptFileDrop, targetId: "ai-panel-body" },
-    );
+    const panelCanAcceptFileDrop = panelActive && !projectSearch.open && !creatingTask && !knowledgeDialogOpen && !saveTaskDialogOpen && !scopeApprovalPending
+        && (separateGuide || (ready && !cancelPending && !recordingActive && !cloudShareReadOnly && !isACPMirrorTabActive && (!remoteChat || wizardScreen)));
+    useNativeFileDropTarget(panelBodyRef, separateGuide ? guideDraft.handleGuideNativeDrop : handleNativeDrop, { enabled: panelCanAcceptFileDrop, targetId: "ai-panel-body" });
     const conversationChrome = useMemo(() => ({ inline: !!inline, maximized: !!maximized, onHideWindow, onToggleMaximize, onActivateTab: activateSwitchingTab, onCloseTab: closeTabWithProjectCleanup }), [inline, maximized, onHideWindow, onToggleMaximize, activateSwitchingTab, closeTabWithProjectCleanup]);
     const liveContextUsage = contextUsageBySession[normalizeAssistantSessionKey(activeSessionKey)];
     const contextUsedTokens = liveContextUsage?.used ?? (isPureCodingEnvironment ? codingContextUsedTokens : 0);
