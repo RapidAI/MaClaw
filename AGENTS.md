@@ -506,6 +506,20 @@
   `frontend/index.html`, because a synthetic shell cannot catch this.
 - `maclaw-data-srv.exe` is an independent long-running service, unrelated to the
   desktop lifecycle.
+- PDF figure crop / full-page render (`pdf_render_page`, `fileCompanionEnsurePyMuPDF`
+  in `guiapp/file_companion_pymupdf.go`) must never send the user away to run
+  `pip install pymupdf` by hand. Missing pymupdf is auto-installed into the
+  app's own private Python runtime under `a.GetDataDir()` via
+  `pyenv.EnsureSharedPythonRuntimeWithDataDir` (`packages: ["pymupdf"]`,
+  `<dataDir>/runtimes/python/envs/<hash>/.venv`); an already-ready runtime in
+  dataDir whose lock lists `pymupdf` is reused first. Interactive renders wait
+  up to `paperPyMuPDFToolBudget` (4 min) on their own budget; passive figure
+  inventory (`fileCompanionClippedPaperFigures`) only warms up in the
+  background and never blocks a turn. A failed install cools down for 2 min so
+  a model retrying with new page/dpi params cannot launch an install storm.
+  Windows Store `WindowsApps` python stubs are skipped by `paperPythonSkipsProbe`.
+  Unit tests disable network install by default (`paperPyMuPDFAllowInstall`);
+  `MACLAW_TEST_PYMUPDF_INSTALL=1` opts into the real provisioning test.
 - Web tabs (kind "web", e.g. articles, YouTube) have no file grant and no tools.
   The page body is fetched at open by `fileCompanionPrefetchWebPage` (public-only
   `paperFetch` + readability extraction, cached in `st.webPages`), and

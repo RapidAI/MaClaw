@@ -101,13 +101,12 @@ const (
 	fileCompanionRenderMaxDPI        = 220
 	fileCompanionRenderBudget        = 60 * time.Second
 	fileCompanionRenderAttemptBudget = 30 * time.Second
-	// Told to the model when no raster engine exists at all, so the user gets
-	// an actionable fix instead of a dead end. macOS normally never reaches
-	// this: Quartz is tried first and is not an installable package.
-	fileCompanionRenderInstallHint = "可以建议用户安装任一渲染引擎，装好后等一两分钟再试，不必重启：" +
-		"macOS 平时用系统自带的 PDF 渲染，只有系统渲染不可用时才需要 brew install poppler；" +
-		"Linux 上用系统包管理器安装 poppler-utils 或 mupdf-tools，" +
-		"Windows 上安装 Poppler for Windows 或 pip install pymupdf。"
+	// Told to the model when no raster engine exists at all, so the model does
+	// not send the user away to install packages by hand. MaClaw provisions its
+	// own private pymupdf runtime under dataDir automatically; reaching this
+	// means that automatic preparation failed and is retried later.
+	fileCompanionRenderInstallHint = "MaClaw 会自动在数据目录的私有 Python 环境中安装 PDF 渲染组件（pymupdf），无需用户手动安装。" +
+		"这次自动准备未完成；不要换页码、图号或 dpi 反复重试，可先改用 pdf_read_pages 读取该页文字作答，或稍后重试。"
 )
 
 // errNoRasterEngine is returned by fileCompanionRenderPDFPagePNG when the
@@ -647,12 +646,21 @@ func (a *App) fileCompanionToolRenderPage(userID, canonical string, args map[str
 		}
 	}
 	if !reused {
+		var ensureErr error
+		if paperRasterEngines().python == "" {
+			// Provision first on its own budget: creating the render ctx before
+			// a cold install would expire it before the renderer ever starts.
+			_, ensureErr = a.fileCompanionEnsurePyMuPDF()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), fileCompanionRenderBudget)
 		defer cancel()
-		if err := fileCompanionRenderPDFPagePNG(ctx, canonical, outPNG, page, dpi); err != nil {
+		if err := fileCompanionRenderPDFPagePNG(ctx, canonical, outPNG, page, dpi, nil); err != nil {
 			logFileCompanion("tool render failed user=%s page=%d: %v", userID, page, err)
 			if errors.Is(err, errNoRasterEngine) {
-				return fmt.Sprintf("第 %d 页渲染失败：这台设备没有可用的 PDF 渲染组件（没有带 pymupdf 的 Python，也没有 pdftocairo/pdftoppm/mutool）。"+fileCompanionRenderInstallHint, page), false
+				if ensureErr != nil {
+					return fmt.Sprintf("第 %d 页渲染失败（渲染组件自动安装未完成：%s）。"+fileCompanionRenderInstallHint, page, shortFileCompanionRenderErr(ensureErr)), false
+				}
+				return fmt.Sprintf("第 %d 页渲染失败。"+fileCompanionRenderInstallHint, page), false
 			}
 			return fmt.Sprintf("第 %d 页渲染失败（%v）。可能是渲染超时或该页内容异常，可降低 dpi 重试，或先用 pdf_read_pages 读取该页文字。", page, err), false
 		}
@@ -911,7 +919,7 @@ var fileCompanionNativePDFRender func(source, outPNG string, page, dpi int) erro
 // which renders a page in about two — must still get a fair shot after it.
 // Sharing one deadline across the chain starved the fallback on exactly the
 // loaded machines that needed it.
-func fileCompanionRenderPDFPagePNG(ctx context.Context, source, outPNG string, page, dpi int) error {
+func fileCompanionRenderPDFPagePNG(ctx context.Context, source, outPNG string, page, dpi int, ensurePython func() (string, error)) error {
 	// Drop any prior output first so a success below means this run produced
 	// it. Without this, a stale file from an earlier render would be mistaken
 	// for a fresh result when every engine fails this time — the model would
@@ -945,6 +953,9 @@ func fileCompanionRenderPDFPagePNG(ctx context.Context, source, outPNG string, p
 			return lastErr
 		}
 		return ctx.Err()
+	}
+	if ensurePython != nil && paperRasterEngines().python == "" {
+		_, _ = ensurePython()
 	}
 	engine := paperRasterEngines()
 	if engine.python != "" {

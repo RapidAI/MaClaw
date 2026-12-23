@@ -327,6 +327,9 @@ func (a *App) fileCompanionPdfFigures(canonical string) ([]companionFigure, time
 	if len(found) == 0 {
 		clips, again := a.fileCompanionClippedPaperFigures(canonical, data)
 		if again {
+			if paperRasterEngines().python == "" {
+				return nil, time.Now().Add(paperPyMuPDFWarmRetryTTL)
+			}
 			return nil, time.Now().Add(paperRasterNegativeTTL)
 		}
 		return clips, time.Time{}

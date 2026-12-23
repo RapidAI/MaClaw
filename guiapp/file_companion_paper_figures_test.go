@@ -329,7 +329,7 @@ func TestFileCompanionRenderPrefersNativePDFRenderer(t *testing.T) {
 		return os.WriteFile(outPNG, bytes.Repeat([]byte("x"), paperFigureMinBytes+1), 0o644)
 	}
 	out := filepath.Join(t.TempDir(), "page.png")
-	if err := fileCompanionRenderPDFPagePNG(context.Background(), "paper.pdf", out, 5, 140); err != nil {
+	if err := fileCompanionRenderPDFPagePNG(context.Background(), "paper.pdf", out, 5, 140, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !called {

@@ -518,6 +518,11 @@ func paperPythonSkipsProbe(python string) bool {
 	if paperPythonIsSystemStub(python) {
 		return true
 	}
+	// Windows Store python.exe/python3.exe reparse-point aliases print a store
+	// prompt (or open the Store) instead of importing anything.
+	if strings.Contains(strings.ToLower(filepath.ToSlash(python)), "/windowsapps/") {
+		return true
+	}
 	// A Homebrew or /usr/local name can be a symlink to Apple's stub. Executing
 	// that stub from a GUI app opens the command-line-tools install dialog.
 	resolved, err := filepath.EvalSymlinks(python)

@@ -475,6 +475,9 @@ func (a *App) fileCompanionClippedPaperFigures(canonical string, data []byte) ([
 	if a == nil {
 		return nil, false
 	}
+	if paperRasterEngines().python == "" && fileCompanionClipPageFiguresHook == nil {
+		a.warmFileCompanionPyMuPDF()
+	}
 	return fileCompanionClipSavedFigures(canonical, a.fileCompanionFigureDir(canonical), data)
 }
 
@@ -574,6 +577,10 @@ func (a *App) fileCompanionDeliverPageClips(userID, canonical string, page, dpi 
 		return fmt.Sprintf("第 %d 页裁图失败。没有改用整页截图。", page), false, true
 	}
 	defer os.RemoveAll(clipDir)
+	var ensureErr error
+	if fileCompanionClipPageFiguresHook == nil && paperRasterEngines().python == "" {
+		_, ensureErr = a.fileCompanionEnsurePyMuPDF()
+	}
 	clips, err := fileCompanionClipPageFigures(context.Background(), canonical, clipDir, page, dpi, figure)
 	if err != nil {
 		logFileCompanion("tool clip failed page=%d", page)
@@ -591,11 +598,18 @@ func (a *App) fileCompanionDeliverPageClips(userID, canonical string, page, dpi 
 		if err != nil {
 			return fmt.Sprintf("第 %d 页裁图失败。没有改用整页截图。", page), false, true
 		}
-		if figure != "" {
+		if figure != "" && (paperRasterEngines().python != "" || ensureErr == nil) {
 			return fmt.Sprintf("第 %d 页没有裁出图 %s。没有改用整页截图。", page, figure), false, true
 		}
-		if paperRasterEngines().python == "" {
-			return fmt.Sprintf("第 %d 页的图没有裁开：这台设备没有带 pymupdf 的 Python。没有改用整页截图。可以 pip install pymupdf 后再试。", page), false, true
+		if fileCompanionClipPageFiguresHook == nil && paperRasterEngines().python == "" {
+			detail := "自动准备超时或被取消"
+			if ensureErr != nil {
+				detail = shortFileCompanionRenderErr(ensureErr)
+			}
+			return fmt.Sprintf("第 %d 页的图没有裁开：PDF 渲染组件自动安装未完成（%s）。没有改用整页截图。不要换页码或图号反复重试，可先依据 pdf_read_pages 的正文和图注回答，或稍后重试。", page, detail), false, true
+		}
+		if figure != "" {
+			return fmt.Sprintf("第 %d 页没有裁出图 %s。没有改用整页截图。", page, figure), false, true
 		}
 		return fmt.Sprintf("第 %d 页有图注，但没有把图和正文分开。没有改用整页截图。", page), false, true
 	}
