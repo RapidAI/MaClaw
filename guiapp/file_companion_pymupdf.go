@@ -31,15 +31,21 @@ var (
 	paperPyMuPDFAllowInstall        = func() bool { return !testing.Testing() }
 	paperPyMuPDFProbe               = probePyMuPDF
 
-	paperPyMuPDFInstallGate = make(chan struct{}, 1)
-	paperPyMuPDFStateMu     sync.Mutex
-	paperPyMuPDFRetryAt     time.Time
-	paperPyMuPDFLastErr     error
-	paperPyMuPDFWarming     bool
+	paperPyMuPDFStateMu  sync.Mutex
+	paperPyMuPDFInFlight *paperPyMuPDFInstallCall
+	paperPyMuPDFRetryAt  time.Time
+	paperPyMuPDFLastErr  error
+	paperPyMuPDFWarming  bool
 
 	paperDataDirPyMuPDFMu    sync.Mutex
 	paperDataDirPyMuPDFCache = map[string]paperDataDirPyMuPDFCacheEntry{}
 )
+
+type paperPyMuPDFInstallCall struct {
+	done   chan struct{}
+	python string
+	err    error
+}
 
 type paperPyMuPDFRuntimeLock struct {
 	ID         string   `json:"id"`
@@ -204,62 +210,67 @@ func ensureFileCompanionPyMuPDF(callerCtx context.Context, dataDir string) (stri
 		notePaperPyMuPDFPython(local)
 		return local, nil
 	}
+
+	paperPyMuPDFStateMu.Lock()
+	if call := paperPyMuPDFInFlight; call != nil {
+		paperPyMuPDFStateMu.Unlock()
+		return waitPaperPyMuPDFInstall(callerCtx, call)
+	}
+	if cached := cachedPaperPyMuPDFPython(); cached != "" {
+		if _, err := os.Stat(cached); err == nil {
+			paperPyMuPDFStateMu.Unlock()
+			return cached, nil
+		}
+	}
 	if !paperPyMuPDFAllowInstall() {
+		paperPyMuPDFStateMu.Unlock()
 		return "", errors.New("pdf pymupdf auto-install is disabled in this environment")
 	}
+	if !paperPyMuPDFRetryAt.IsZero() && time.Now().Before(paperPyMuPDFRetryAt) && paperPyMuPDFLastErr != nil {
+		err := paperPyMuPDFLastErr
+		paperPyMuPDFStateMu.Unlock()
+		return "", err
+	}
+	call := &paperPyMuPDFInstallCall{done: make(chan struct{})}
+	paperPyMuPDFInFlight = call
+	paperPyMuPDFStateMu.Unlock()
+
+	go runPaperPyMuPDFInstall(dataDir, call)
+	return waitPaperPyMuPDFInstall(callerCtx, call)
+}
+
+func waitPaperPyMuPDFInstall(callerCtx context.Context, call *paperPyMuPDFInstallCall) (string, error) {
 	select {
-	case paperPyMuPDFInstallGate <- struct{}{}:
-		defer func() { <-paperPyMuPDFInstallGate }()
+	case <-call.done:
+		return call.python, call.err
 	case <-callerDone(callerCtx):
 		return "", callerErr(callerCtx)
 	}
-	if python := cachedPaperPyMuPDFPython(); python != "" {
-		if _, err := os.Stat(python); err == nil {
-			return python, nil
-		}
-	}
-	if local := findDataDirPyMuPDF(callerCtx, dataDir); local != "" {
-		notePaperPyMuPDFPython(local)
-		return local, nil
-	}
-	paperPyMuPDFStateMu.Lock()
-	retryAt, lastErr := paperPyMuPDFRetryAt, paperPyMuPDFLastErr
-	paperPyMuPDFStateMu.Unlock()
-	if !retryAt.IsZero() && time.Now().Before(retryAt) && lastErr != nil {
-		return "", lastErr
-	}
+}
 
-	type installResult struct {
-		python string
-		err    error
-	}
-	done := make(chan installResult, 1)
-	go func() {
-		var res installResult
-		defer func() {
-			if r := recover(); r != nil {
-				res = installResult{err: fmt.Errorf("pymupdf runtime install panicked: %v", r)}
-			}
-			done <- res
-		}()
-		res.python, res.err = installDataDirPyMuPDFRuntime(dataDir)
-		if res.err == nil {
-			notePaperPyMuPDFPython(res.python)
+func runPaperPyMuPDFInstall(dataDir string, call *paperPyMuPDFInstallCall) {
+	defer func() {
+		if r := recover(); r != nil {
+			call.python, call.err = "", fmt.Errorf("pymupdf runtime install panicked: %v", r)
 		}
-	}()
-	select {
-	case res := <-done:
-		if res.err != nil {
+		// Record the outcome here, not in the waiting caller: a caller that
+		// timed out must not leave a failed or finished install unrecorded.
+		if call.err != nil {
 			paperPyMuPDFStateMu.Lock()
-			paperPyMuPDFLastErr = res.err
+			paperPyMuPDFLastErr = call.err
 			paperPyMuPDFRetryAt = time.Now().Add(paperPyMuPDFRetryCooldown)
 			paperPyMuPDFStateMu.Unlock()
-			return "", res.err
+		} else {
+			notePaperPyMuPDFPython(call.python)
 		}
-		return res.python, nil
-	case <-callerDone(callerCtx):
-		return "", callerErr(callerCtx)
-	}
+		paperPyMuPDFStateMu.Lock()
+		if paperPyMuPDFInFlight == call {
+			paperPyMuPDFInFlight = nil
+		}
+		paperPyMuPDFStateMu.Unlock()
+		close(call.done)
+	}()
+	call.python, call.err = installDataDirPyMuPDFRuntime(dataDir)
 }
 
 func installDataDirPyMuPDFRuntime(dataDir string) (string, error) {
@@ -322,7 +333,7 @@ func (a *App) fileCompanionEnsurePyMuPDF() (string, error) {
 	if a == nil {
 		return "", errors.New("app unavailable")
 	}
-	pyenv.SetUseChinaMirror(normalizeAppLanguageKind(a.CurrentLanguage).IsChinese())
+	pyenv.SetUseChinaMirror(normalizeAppLanguageKind(a.GetCurrentLanguage()).IsChinese())
 	ctx, cancel := context.WithTimeout(context.Background(), paperPyMuPDFToolBudget)
 	defer cancel()
 	return ensureFileCompanionPyMuPDF(ctx, a.GetDataDir())

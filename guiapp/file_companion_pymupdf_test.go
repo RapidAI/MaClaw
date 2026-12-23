@@ -39,7 +39,19 @@ func resetPyMuPDFStateForTest(t *testing.T) {
 	prevAllow := paperPyMuPDFAllowInstall
 	prevProbe := paperPyMuPDFProbe
 
+	// Never let a unit test reach real private Python/uv downloads.
+	paperPyMuPDEEnsurePrivateEnv = func(pyenv.ProgressFunc) pyenv.Status { return pyenv.Status{} }
+
 	t.Cleanup(func() {
+		paperPyMuPDFStateMu.Lock()
+		call := paperPyMuPDFInFlight
+		paperPyMuPDFStateMu.Unlock()
+		if call != nil {
+			select {
+			case <-call.done:
+			case <-time.After(10 * time.Second):
+			}
+		}
 		paperRasterMu.Lock()
 		paperRasterCached, paperRasterProbedAt = prevCache, prevProbed
 		paperRasterMu.Unlock()
@@ -190,23 +202,92 @@ func TestPaperPythonSkipsWindowsAppsStoreStub(t *testing.T) {
 	}
 }
 
-func TestFileCompanionRenderPDFPagePNGInvokesEnsureCallbackWhenNoPython(t *testing.T) {
+func TestFileCompanionToolRenderPageAutoPreparesWithoutPipHint(t *testing.T) {
 	resetPyMuPDFStateForTest(t)
 	prevNative := fileCompanionNativePDFRender
 	fileCompanionNativePDFRender = nil
 	t.Cleanup(func() { fileCompanionNativePDFRender = prevNative })
 
-	calls := 0
-	out := filepath.Join(t.TempDir(), "out.png")
-	err := fileCompanionRenderPDFPagePNG(context.Background(), "paper.pdf", out, 1, 140, func() (string, error) {
-		calls++
-		return "", errors.New("install failed")
-	})
-	if !errors.Is(err, errNoRasterEngine) {
-		t.Fatalf("err = %v, want errNoRasterEngine", err)
+	app := &App{testHomeDir: t.TempDir()}
+	app.seedFileCompanionPaths(nil)
+	pdfPath := filepath.Join(t.TempDir(), "paper.pdf")
+	writePaperPDFWithFigures(t, pdfPath)
+	_, doc := seedCompanionTestFileAt(t, app, pdfPath)
+	userID := "file-companion:" + doc.SessionID
+	canonical, err := fileCompanionCanonicalPath(pdfPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("ensure callback called %d times, want 1", calls)
+
+	paperPyMuPDFAllowInstall = func() bool { return true }
+	paperPyMuPDFProbe = func(context.Context, string, map[string]bool) bool { return false }
+	var installs int32
+	paperPyMuPDFEnsureSharedRuntime = func(string, pyenv.SharedPythonRuntimeSpec, string, pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+		atomic.AddInt32(&installs, 1)
+		return pyenv.SharedPythonRuntimePlan{}, errors.New("offline unit test failure")
+	}
+
+	text, ok := app.fileCompanionToolRenderPage(userID, canonical, map[string]interface{}{"page": 1, "figure": 1})
+	if ok || !strings.Contains(text, "自动安装未完成") || !strings.Contains(text, "不要换页码或图号反复重试") || strings.Contains(text, "pip install") {
+		t.Fatalf("crop failure text = %q ok=%v", text, ok)
+	}
+	text, ok = app.fileCompanionToolRenderPage(userID, canonical, map[string]interface{}{"page": 1, "full": true})
+	if ok || !strings.Contains(text, "自动安装未完成") || !strings.Contains(text, "无需用户手动安装") || strings.Contains(text, "pip install") {
+		t.Fatalf("full failure text = %q ok=%v", text, ok)
+	}
+	if n := atomic.LoadInt32(&installs); n != 1 {
+		t.Fatalf("install ran %d times across crop+full failures during cooldown, want 1", n)
+	}
+}
+
+func TestEnsureFileCompanionPyMuPDFTimeoutCallerStillSharesAndRecordsInstall(t *testing.T) {
+	resetPyMuPDFStateForTest(t)
+	paperPyMuPDFAllowInstall = func() bool { return true }
+	paperPyMuPDFProbe = func(context.Context, string, map[string]bool) bool { return false }
+
+	release := make(chan struct{})
+	var installs int32
+	paperPyMuPDFEnsureSharedRuntime = func(string, pyenv.SharedPythonRuntimeSpec, string, pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+		atomic.AddInt32(&installs, 1)
+		<-release
+		return pyenv.SharedPythonRuntimePlan{}, errors.New("late install failure")
+	}
+
+	dataDir := t.TempDir()
+	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := ensureFileCompanionPyMuPDF(shortCtx, dataDir)
+	if err == nil {
+		t.Fatal("first short caller should have timed out")
+	}
+
+	done2 := make(chan error, 1)
+	go func() {
+		_, err2 := ensureFileCompanionPyMuPDF(context.Background(), dataDir)
+		done2 <- err2
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if n := atomic.LoadInt32(&installs); n != 1 {
+		t.Fatalf("installs while first still running = %d, want exactly 1 shared install", n)
+	}
+	close(release)
+	select {
+	case err2 := <-done2:
+		if err2 == nil || !strings.Contains(err2.Error(), "late install failure") {
+			t.Fatalf("second caller error = %v, want late install failure", err2)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second caller did not receive in-flight install result")
+	}
+
+	// Failure cooldown must have been recorded by the install goroutine even
+	// though the first caller had already timed out.
+	_, err3 := ensureFileCompanionPyMuPDF(context.Background(), dataDir)
+	if err3 == nil || !strings.Contains(err3.Error(), "late install failure") {
+		t.Fatalf("cooldown error = %v, want late install failure", err3)
+	}
+	if n := atomic.LoadInt32(&installs); n != 1 {
+		t.Fatalf("installs after cooldown = %d, want 1", n)
 	}
 }
 
@@ -245,7 +326,7 @@ func TestFileCompanionPyMuPDFRealInstallAndClip(t *testing.T) {
 	}
 
 	fullPNG := filepath.Join(t.TempDir(), "page.png")
-	if err := fileCompanionRenderPDFPagePNG(context.Background(), pdfPath, fullPNG, 1, 120, nil); err != nil {
+	if err := fileCompanionRenderPDFPagePNG(context.Background(), pdfPath, fullPNG, 1, 120); err != nil {
 		t.Fatalf("full page render after auto-install failed: %v", err)
 	}
 }
@@ -258,9 +339,10 @@ func TestEnsureFileCompanionPyMuPDFReturnsInsteadOfHangingWhenInstallPanics(t *t
 		panic("boom")
 	}
 
+	dataDir := t.TempDir()
 	done := make(chan error, 1)
 	go func() {
-		_, err := ensureFileCompanionPyMuPDF(context.Background(), t.TempDir())
+		_, err := ensureFileCompanionPyMuPDF(context.Background(), dataDir)
 		done <- err
 	}()
 	select {

@@ -654,7 +654,7 @@ func (a *App) fileCompanionToolRenderPage(userID, canonical string, args map[str
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), fileCompanionRenderBudget)
 		defer cancel()
-		if err := fileCompanionRenderPDFPagePNG(ctx, canonical, outPNG, page, dpi, nil); err != nil {
+		if err := fileCompanionRenderPDFPagePNG(ctx, canonical, outPNG, page, dpi); err != nil {
 			logFileCompanion("tool render failed user=%s page=%d: %v", userID, page, err)
 			if errors.Is(err, errNoRasterEngine) {
 				if ensureErr != nil {
@@ -919,7 +919,7 @@ var fileCompanionNativePDFRender func(source, outPNG string, page, dpi int) erro
 // which renders a page in about two — must still get a fair shot after it.
 // Sharing one deadline across the chain starved the fallback on exactly the
 // loaded machines that needed it.
-func fileCompanionRenderPDFPagePNG(ctx context.Context, source, outPNG string, page, dpi int, ensurePython func() (string, error)) error {
+func fileCompanionRenderPDFPagePNG(ctx context.Context, source, outPNG string, page, dpi int) error {
 	// Drop any prior output first so a success below means this run produced
 	// it. Without this, a stale file from an earlier render would be mistaken
 	// for a fresh result when every engine fails this time — the model would
@@ -953,9 +953,6 @@ func fileCompanionRenderPDFPagePNG(ctx context.Context, source, outPNG string, p
 			return lastErr
 		}
 		return ctx.Err()
-	}
-	if ensurePython != nil && paperRasterEngines().python == "" {
-		_, _ = ensurePython()
 	}
 	engine := paperRasterEngines()
 	if engine.python != "" {
