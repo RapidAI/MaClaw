@@ -23,7 +23,10 @@ import (
 // Once adopted, Metal serves all Embed/Batch/pooled calls; a runtime GPU error
 // permanently falls back to the CPU for this embedder.
 
-const qwen3MetalSelfCheckMinCos = 0.9999
+const (
+	qwen3MetalSelfCheckMinCos       = 0.9999
+	qwen3MetalPooledSelfCheckMinCos = 0.999 // matches TestVulkanPooledMatchesCPU pooled floor
+)
 
 // packMetalQ8 lays concatenated Q8_0 matrices out as int8 qs [K][N] and f32
 // scales [N][K/32]. Four consecutive columns at one k are adjacent, which is
@@ -109,17 +112,24 @@ func (q *Qwen3Embedder) metalSelfCheck(g *qwen3GPU) error {
 		if !allFinite(got[i]) {
 			return fmt.Errorf("non-finite GPU output for probe text %d", i)
 		}
-		s := q.getScratch(len(ids) + 8)
-		ref, err := q.forwardFrom(ids, nil, nil, s, EmbedThreads())
-		q.putScratch(s)
+		// forwardPool/forwardFrom returns slices aliasing scratch; read them
+		// BEFORE putScratch hands the buffer back to the pool.
+		c, err := func() (float64, error) {
+			s := q.getScratch(len(ids) + 8)
+			defer q.putScratch(s)
+			ref, err := q.forwardFrom(ids, nil, nil, s, EmbedThreads())
+			if err != nil {
+				return 0, err
+			}
+			// forwardFrom already applies the output norm, so normalise only
+			// the GPU side; results are independent of CPU worker count.
+			gn := make([]float32, q.hp.Dim)
+			tensor.RMSNorm(gn, got[i], q.outputNorm, q.hp.RMSNormEps)
+			return qwen3MetalCos(gn, ref[:q.hp.Dim]), nil
+		}()
 		if err != nil {
 			return err
 		}
-		// forwardFrom already applies the output norm, so normalise only the GPU
-		// side; results are independent of the CPU worker count.
-		gn := make([]float32, q.hp.Dim)
-		tensor.RMSNorm(gn, got[i], q.outputNorm, q.hp.RMSNormEps)
-		c := qwen3MetalCos(gn, ref[:q.hp.Dim])
 		if math.IsNaN(c) || c < minCos {
 			minCos, worst = c, i
 		}
@@ -364,7 +374,9 @@ func (q *Qwen3Embedder) pooledMetalGPU(g *qwen3GPU, ids []int) (last, mean []flo
 }
 
 // metalPooledSelfCheck verifies Metal forwardPooled last+mean vectors against
-// the CPU pooled reference on every probe text (cos >= 0.9999).
+// the CPU pooled reference on every probe text (cos >= 0.999, matching the
+// Vulkan pooled test floor so fast-math MSL drift does not disable Metal pooled
+// on working GPUs).
 func (q *Qwen3Embedder) metalPooledSelfCheck(g *qwen3GPU) error {
 	texts := []string{
 		"Metal self-check: send this file to zhangsan",
@@ -380,24 +392,32 @@ func (q *Qwen3Embedder) metalPooledSelfCheck(g *qwen3GPU) error {
 		if err := g.forwardPooled(q, ids, hidL, hidM); err != nil {
 			return err
 		}
-		s := q.getScratch(len(ids) + 8)
-		sum := make([]float32, dim)
-		h, err := q.forwardPool(ids, nil, nil, s, EmbedThreads(), sum, nil)
-		q.putScratch(s)
+		gl, gm := q.finishVector(hidL), q.finishVector(hidM)
+		rl, rm, err := func() ([]float32, []float32, error) {
+			s := q.getScratch(len(ids) + 8)
+			defer q.putScratch(s)
+			sum := make([]float32, dim)
+			h, err := q.forwardPool(ids, nil, nil, s, EmbedThreads(), sum, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			inv := 1 / float32(len(ids))
+			for i := range sum {
+				sum[i] *= inv
+			}
+			return q.finishVector(h), q.finishVector(sum), nil
+		}()
 		if err != nil {
 			return err
 		}
-		inv := 1 / float32(len(ids))
-		for i := range sum {
-			sum[i] *= inv
-		}
-		gl, gm := q.finishVector(hidL), q.finishVector(hidM)
-		rl, rm := q.finishVector(h), q.finishVector(sum)
 		if !allFinite(gl) || !allFinite(gm) {
 			return fmt.Errorf("non-finite pooled GPU output (%d tokens)", len(ids))
 		}
-		if cl, cm := qwen3MetalCos(gl, rl), qwen3MetalCos(gm, rm); math.IsNaN(cl) || math.IsNaN(cm) || cl < qwen3MetalSelfCheckMinCos || cm < qwen3MetalSelfCheckMinCos {
-			return fmt.Errorf("pooled cos last=%.6f mean=%.6f < %.4f (%d tokens)", cl, cm, qwen3MetalSelfCheckMinCos, len(ids))
+		if cl, cm := qwen3MetalCos(gl, rl), qwen3MetalCos(gm, rm); math.IsNaN(cl) || math.IsNaN(cm) || cl < qwen3MetalPooledSelfCheckMinCos || cm < qwen3MetalPooledSelfCheckMinCos {
+			return fmt.Errorf("pooled cos last=%.6f mean=%.6f < %.4f (%d tokens)", cl, cm, qwen3MetalPooledSelfCheckMinCos, len(ids))
+		}
+		if same := qwen3MetalCos(gm, gl); same > 0.9995 {
+			return fmt.Errorf("pooled mean and last identical (cos %.6f); pooling did not run", same)
 		}
 	}
 	return nil

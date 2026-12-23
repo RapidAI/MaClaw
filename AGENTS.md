@@ -11496,7 +11496,7 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
 - **Metal pooled（last+mean）走 GPU**：`forwardPooled` 复用 `runForward(..., allSink)`（在 `g.mu` 内
   `e.Wait()` 后回调，不额外拷大缓冲），池化纯函数 `qwen3MetalPoolRows` 放在无标签 `qwen3_metal.go`
   （输入 output-norm 前 rows，产 output-norm 后 last/mean，外层 `finishVector` 截断+L2，与 CPU/Vulkan
-  同口径）。`initGPU` 另跑 `metalPooledSelfCheck`（cos >= 0.9999）：只它不过时 `g.pooledOK=false`，
+  同口径）。`initGPU` 另跑 `metalPooledSelfCheck`（cos >= 0.999 对齐 Vulkan pooled 门，并拒 mean==last）：只它不过时 `g.pooledOK=false`，
   **普通 Metal `Embed` 仍走 GPU，仅 pooled 回 CPU**。`pooledMetalGPU` 对 `pooledOK=false` 直接 false
   且不退休 `q.gpu`；真前向错误/panic 才 CAS 摘除 `q.gpu` 回 CPU。`MACLAW_QWEN3_METAL_POOLED=0` 关 pooled。
   非 darwin 桩 `qwen3_metal_other.go` 同步含 `pooledOK` 与 `forwardPooled` 签名，改共享结构别漏桩。

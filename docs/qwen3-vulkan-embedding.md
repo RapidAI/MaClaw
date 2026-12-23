@@ -346,7 +346,7 @@ probe texts (`MACLAW_QWEN3_METAL_MAX_MS` overrides with a flat ms ceiling,
 `0` disables the speed gate entirely so any numeric-passing Metal GPU is used).
 Refusal logs `Metal disabled — very slow metal gpu ...` with measured ms/seq and
 cpu/gpu ratio, and a timing line `Metal speed check: ...` is logged on pass. It then also runs `metalPooledSelfCheck` on
-`forwardPooled` last+mean vectors against the CPU pooled reference; if only
+`forwardPooled` last+mean vectors against the CPU pooled reference (cos >= 0.999, mean != last guard); if only
 that pooled check fails, plain Metal `Embed` stays on GPU and only pooled calls
 fall back to CPU. `MACLAW_QWEN3_METAL_POOLED=0` disables Metal pooled.
 
