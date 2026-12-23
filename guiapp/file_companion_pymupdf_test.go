@@ -172,9 +172,13 @@ func TestEnsureFileCompanionPyMuPDFFailureCooldownAvoidsInstallLoop(t *testing.T
 
 	paperPyMuPDFAllowInstall = func() bool { return true }
 	paperPyMuPDFProbe = func(context.Context, string, map[string]bool) bool { return false }
-	var installs int32
-	paperPyMuPDFEnsureSharedRuntime = func(string, pyenv.SharedPythonRuntimeSpec, string, pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
-		atomic.AddInt32(&installs, 1)
+	var defaultInstalls, mirrorInstalls int32
+	paperPyMuPDFEnsureSharedRuntime = func(_ string, spec pyenv.SharedPythonRuntimeSpec, _ string, _ pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+		if len(spec.IndexURLs) == 0 {
+			atomic.AddInt32(&defaultInstalls, 1)
+		} else {
+			atomic.AddInt32(&mirrorInstalls, 1)
+		}
 		return pyenv.SharedPythonRuntimePlan{}, errors.New("network unreachable")
 	}
 
@@ -183,8 +187,11 @@ func TestEnsureFileCompanionPyMuPDFFailureCooldownAvoidsInstallLoop(t *testing.T
 	if err1 == nil || err2 == nil || !strings.Contains(err2.Error(), "network unreachable") {
 		t.Fatalf("errors = %v / %v, want install failure", err1, err2)
 	}
-	if n := atomic.LoadInt32(&installs); n != 1 {
-		t.Fatalf("install ran %d times during cooldown, want 1", n)
+	if n := atomic.LoadInt32(&defaultInstalls); n != 1 {
+		t.Fatalf("default install ran %d times during cooldown, want 1", n)
+	}
+	if n := atomic.LoadInt32(&mirrorInstalls); n != 1 {
+		t.Fatalf("mirror fallback ran %d times for one failed attempt, want 1", n)
 	}
 }
 
@@ -221,9 +228,11 @@ func TestFileCompanionToolRenderPageAutoPreparesWithoutPipHint(t *testing.T) {
 
 	paperPyMuPDFAllowInstall = func() bool { return true }
 	paperPyMuPDFProbe = func(context.Context, string, map[string]bool) bool { return false }
-	var installs int32
-	paperPyMuPDFEnsureSharedRuntime = func(string, pyenv.SharedPythonRuntimeSpec, string, pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
-		atomic.AddInt32(&installs, 1)
+	var defaultInstalls int32
+	paperPyMuPDFEnsureSharedRuntime = func(_ string, spec pyenv.SharedPythonRuntimeSpec, _ string, _ pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+		if len(spec.IndexURLs) == 0 {
+			atomic.AddInt32(&defaultInstalls, 1)
+		}
 		return pyenv.SharedPythonRuntimePlan{}, errors.New("offline unit test failure")
 	}
 
@@ -235,8 +244,8 @@ func TestFileCompanionToolRenderPageAutoPreparesWithoutPipHint(t *testing.T) {
 	if ok || !strings.Contains(text, "自动安装未完成") || !strings.Contains(text, "无需用户手动安装") || strings.Contains(text, "pip install") {
 		t.Fatalf("full failure text = %q ok=%v", text, ok)
 	}
-	if n := atomic.LoadInt32(&installs); n != 1 {
-		t.Fatalf("install ran %d times across crop+full failures during cooldown, want 1", n)
+	if n := atomic.LoadInt32(&defaultInstalls); n != 1 {
+		t.Fatalf("default install ran %d times across crop+full failures during cooldown, want 1", n)
 	}
 }
 
@@ -247,8 +256,10 @@ func TestEnsureFileCompanionPyMuPDFTimeoutCallerStillSharesAndRecordsInstall(t *
 
 	release := make(chan struct{})
 	var installs int32
-	paperPyMuPDFEnsureSharedRuntime = func(string, pyenv.SharedPythonRuntimeSpec, string, pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
-		atomic.AddInt32(&installs, 1)
+	paperPyMuPDFEnsureSharedRuntime = func(_ string, spec pyenv.SharedPythonRuntimeSpec, _ string, _ pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+		if len(spec.IndexURLs) == 0 {
+			atomic.AddInt32(&installs, 1)
+		}
 		<-release
 		return pyenv.SharedPythonRuntimePlan{}, errors.New("late install failure")
 	}
@@ -352,5 +363,100 @@ func TestEnsureFileCompanionPyMuPDFReturnsInsteadOfHangingWhenInstallPanics(t *t
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("ensureFileCompanionPyMuPDF hung after install panic")
+	}
+}
+
+func TestInstallDataDirPyMuPDFRuntimeRepairsBrokenVenvAndMirrorFallback(t *testing.T) {
+	t.Run("rebuilds venv when ready lock fails import", func(t *testing.T) {
+		resetPyMuPDFStateForTest(t)
+		dataDir := t.TempDir()
+		plan, err := pyenv.PlanSharedPythonRuntime(dataDir, dataDirPyMuPDFSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(plan.EnvDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		touchFakePython(t, plan.PythonPath)
+
+		paperPyMuPDFAllowInstall = func() bool { return true }
+		var defaultCalls, mirrorCalls int32
+		paperPyMuPDFEnsureSharedRuntime = func(_ string, spec pyenv.SharedPythonRuntimeSpec, _ string, _ pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+			if len(spec.IndexURLs) > 0 {
+				atomic.AddInt32(&mirrorCalls, 1)
+				return pyenv.SharedPythonRuntimePlan{}, errors.New("mirror should not run when rebuild succeeded")
+			}
+			n := atomic.AddInt32(&defaultCalls, 1)
+			if n == 2 {
+				if _, statErr := os.Stat(plan.EnvDir); !os.IsNotExist(statErr) {
+					t.Errorf("broken venv dir was not removed before rebuild")
+				}
+			}
+			touchFakePython(t, plan.PythonPath)
+			return plan, nil
+		}
+		var probes int32
+		paperPyMuPDFProbe = func(context.Context, string, map[string]bool) bool {
+			return atomic.AddInt32(&probes, 1) > 1
+		}
+
+		got, err := installDataDirPyMuPDFRuntime(dataDir)
+		if err != nil || got != plan.PythonPath {
+			t.Fatalf("rebuild ensure = %q, %v", got, err)
+		}
+		if atomic.LoadInt32(&defaultCalls) != 2 || atomic.LoadInt32(&mirrorCalls) != 0 {
+			t.Fatalf("calls default=%d mirror=%d, want 2 and 0", atomic.LoadInt32(&defaultCalls), atomic.LoadInt32(&mirrorCalls))
+		}
+	})
+
+	t.Run("network failure tries mirror without wiping venv", func(t *testing.T) {
+		resetPyMuPDFStateForTest(t)
+		dataDir := t.TempDir()
+		plan, err := pyenv.PlanSharedPythonRuntime(dataDir, dataDirPyMuPDFSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(plan.EnvDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		paperPyMuPDFAllowInstall = func() bool { return true }
+		var defaultCalls, mirrorCalls int32
+		paperPyMuPDFEnsureSharedRuntime = func(_ string, spec pyenv.SharedPythonRuntimeSpec, _ string, _ pyenv.ProgressFunc) (pyenv.SharedPythonRuntimePlan, error) {
+			if len(spec.IndexURLs) == 0 {
+				atomic.AddInt32(&defaultCalls, 1)
+				return pyenv.SharedPythonRuntimePlan{}, errors.New("pypi connection reset")
+			}
+			atomic.AddInt32(&mirrorCalls, 1)
+			if spec.IndexURLs[0] != paperPyMuPDFChinaMirrorIndex {
+				t.Errorf("mirror index = %v", spec.IndexURLs)
+			}
+			touchFakePython(t, plan.PythonPath)
+			return plan, nil
+		}
+		paperPyMuPDFProbe = func(context.Context, string, map[string]bool) bool { return true }
+
+		got, err := installDataDirPyMuPDFRuntime(dataDir)
+		if err != nil || got != plan.PythonPath {
+			t.Fatalf("mirror ensure = %q, %v", got, err)
+		}
+		if atomic.LoadInt32(&defaultCalls) != 1 || atomic.LoadInt32(&mirrorCalls) != 1 {
+			t.Fatalf("calls default=%d mirror=%d, want 1 and 1", atomic.LoadInt32(&defaultCalls), atomic.LoadInt32(&mirrorCalls))
+		}
+		if _, statErr := os.Stat(plan.EnvDir); statErr != nil {
+			t.Fatalf("network failure must not wipe venv: %v", statErr)
+		}
+	})
+}
+
+func TestInvalidatePaperPyMuPDFPythonClearsCaches(t *testing.T) {
+	resetPyMuPDFStateForTest(t)
+	notePaperPyMuPDFPython(filepath.Join(t.TempDir(), "python.exe"))
+	if cachedPaperPyMuPDFPython() == "" {
+		t.Fatal("expected python cached")
+	}
+	invalidatePaperPyMuPDFPython(cachedPaperPyMuPDFPython())
+	if cachedPaperPyMuPDFPython() != "" {
+		t.Fatal("invalidate did not clear cached python")
 	}
 }

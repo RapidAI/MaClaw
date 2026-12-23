@@ -324,6 +324,9 @@ func fileCompanionClipPageSpec(ctx context.Context, source, dir, pages string, d
 	hideCommandWindow(cmd)
 	output, err := cmd.Output()
 	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			return nil, fmt.Errorf("%w: %s", err, shortPyMuPDFStderr(ee.Stderr))
+		}
 		return nil, err
 	}
 	output = []byte(strings.TrimSpace(string(output)))
@@ -583,7 +586,21 @@ func (a *App) fileCompanionDeliverPageClips(userID, canonical string, page, dpi 
 	}
 	clips, err := fileCompanionClipPageFigures(context.Background(), canonical, clipDir, page, dpi, figure)
 	if err != nil {
-		logFileCompanion("tool clip failed page=%d", page)
+		logFileCompanion("tool clip failed page=%d: %v", page, err)
+	}
+	if err != nil && fileCompanionClipPageFiguresHook == nil {
+		// The interpreter may still exist on disk while its pymupdf package is
+		// broken. Drop the cached path and try one re-provision + retry so a
+		// transient/corrupt environment does not poison every later turn.
+		invalidatePaperPyMuPDFPython(paperRasterEngines().python)
+		if _, retryEnsureErr := a.fileCompanionEnsurePyMuPDF(); retryEnsureErr == nil {
+			_ = os.RemoveAll(clipDir)
+			_ = os.MkdirAll(clipDir, 0o755)
+			clips, err = fileCompanionClipPageFigures(context.Background(), canonical, clipDir, page, dpi, figure)
+			if err != nil {
+				logFileCompanion("tool clip retry failed page=%d: %v", page, err)
+			}
+		}
 	}
 	if len(clips) == 0 {
 		// A page that names a figure must not become a full-page screenshot.
@@ -596,7 +613,7 @@ func (a *App) fileCompanionDeliverPageClips(userID, canonical string, page, dpi 
 			return "", false, false
 		}
 		if err != nil {
-			return fmt.Sprintf("第 %d 页裁图失败。没有改用整页截图。", page), false, true
+			return fmt.Sprintf("第 %d 页裁图失败（%s）。没有改用整页截图。", page, shortPyMuPDFStderr([]byte(err.Error()))), false, true
 		}
 		if figure != "" && (paperRasterEngines().python != "" || ensureErr == nil) {
 			return fmt.Sprintf("第 %d 页没有裁出图 %s。没有改用整页截图。", page, figure), false, true

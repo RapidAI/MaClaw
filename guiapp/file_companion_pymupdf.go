@@ -101,8 +101,8 @@ func findDataDirPyMuPDF(ctx context.Context, dataDir string) string {
 		return ""
 	}
 	python := ""
+	seen := map[string]bool{}
 	if plan, err := pyenv.PlanSharedPythonRuntime(dataDir, dataDirPyMuPDFSpec()); err == nil {
-		seen := map[string]bool{}
 		if st := plan.PythonPath; st != "" {
 			if _, statErr := os.Stat(st); statErr == nil && paperPyMuPDFProbe(ctx, st, seen) {
 				python = st
@@ -114,7 +114,6 @@ func findDataDirPyMuPDF(ctx context.Context, dataDir string) string {
 		// which spawns `python -m pip --version` once per runtime on disk.
 		envsDir := filepath.Join(dataDir, "runtimes", "python", "envs")
 		entries, _ := os.ReadDir(envsDir)
-		seen := map[string]bool{}
 		for _, entry := range entries {
 			if ctx != nil && ctx.Err() != nil {
 				break
@@ -182,6 +181,26 @@ func cachedPaperPyMuPDFPython() string {
 	paperRasterMu.Lock()
 	defer paperRasterMu.Unlock()
 	return paperRasterCached.python
+}
+
+// invalidatePaperPyMuPDFPython drops a cached python whose render/crop failed
+// at runtime (binary still on disk, package broken) so the next ensure re-probes
+// and can rebuild it instead of reusing it for the rest of the process.
+func invalidatePaperPyMuPDFPython(python string) {
+	paperRasterMu.Lock()
+	if python == "" || paperRasterCached.python == python {
+		paperRasterCached.python = ""
+	}
+	paperRasterMu.Unlock()
+	paperPyMuPDFStateMu.Lock()
+	paperPyMuPDFRetryAt = time.Time{}
+	paperPyMuPDFLastErr = nil
+	paperPyMuPDFStateMu.Unlock()
+	paperDataDirPyMuPDFMu.Lock()
+	for dir := range paperDataDirPyMuPDFCache {
+		delete(paperDataDirPyMuPDFCache, dir)
+	}
+	paperDataDirPyMuPDFMu.Unlock()
 }
 
 // ensureFileCompanionPyMuPDF returns a Python that imports pymupdf, reusing a
@@ -273,6 +292,23 @@ func runPaperPyMuPDFInstall(dataDir string, call *paperPyMuPDFInstallCall) {
 	call.python, call.err = installDataDirPyMuPDFRuntime(dataDir)
 }
 
+func ensurePyMuPDFSharedRuntimeOnce(dataDir string, spec pyenv.SharedPythonRuntimeSpec) (string, pyenv.SharedPythonRuntimePlan, error) {
+	plan, err := paperPyMuPDFEnsureSharedRuntime(dataDir, spec, paperPyMuPDFRuntimeUsedBy, nil)
+	if err != nil {
+		return "", plan, err
+	}
+	if strings.TrimSpace(plan.PythonPath) == "" {
+		return "", plan, errors.New("pymupdf runtime has no python path")
+	}
+	seen := map[string]bool{}
+	if !paperPyMuPDFProbe(context.Background(), plan.PythonPath, seen) {
+		return "", plan, errPyMuPDFImportCheck
+	}
+	return plan.PythonPath, plan, nil
+}
+
+var errPyMuPDFImportCheck = errors.New("pymupdf runtime failed import check")
+
 func installDataDirPyMuPDFRuntime(dataDir string) (string, error) {
 	if !paperPyMuPDFAllowInstall() {
 		return "", errors.New("python/uv runtime missing and auto-install disabled")
@@ -283,18 +319,52 @@ func installDataDirPyMuPDFRuntime(dataDir string) (string, error) {
 			return "", fmt.Errorf("private python runtime preparation failed: %s", ensured.Error)
 		}
 	}
-	plan, err := paperPyMuPDFEnsureSharedRuntime(dataDir, dataDirPyMuPDFSpec(), paperPyMuPDFRuntimeUsedBy, nil)
-	if err != nil {
-		return "", err
+	python, plan, firstErr := ensurePyMuPDFSharedRuntimeOnce(dataDir, dataDirPyMuPDFSpec())
+	if errors.Is(firstErr, errPyMuPDFImportCheck) && plan.EnvDir != "" {
+		// pyenv trusts a lock file marked "ready" and python.exe on disk. If the
+		// venv still cannot import pymupdf (partial/corrupt package), rebuilding
+		// that venv from scratch is what repairs it.
+		if removeErr := os.RemoveAll(plan.EnvDir); removeErr == nil {
+			python, _, firstErr = ensurePyMuPDFSharedRuntimeOnce(dataDir, dataDirPyMuPDFSpec())
+		}
 	}
-	if strings.TrimSpace(plan.PythonPath) == "" {
-		return "", errors.New("pymupdf runtime has no python path")
+	if firstErr == nil {
+		return python, nil
 	}
-	seen := map[string]bool{}
-	if !paperPyMuPDFProbe(context.Background(), plan.PythonPath, seen) {
-		return "", errors.New("installed pymupdf runtime failed import check")
+	// Default PyPI unreachable from some networks: retry once against a public
+	// mirror before giving up and entering the failure cooldown.
+	mirrorSpec := dataDirPyMuPDFSpec()
+	mirrorSpec.IndexURLs = []string{paperPyMuPDFChinaMirrorIndex}
+	if mirrorPython, _, mirrorErr := ensurePyMuPDFSharedRuntimeOnce(dataDir, mirrorSpec); mirrorErr == nil {
+		return mirrorPython, nil
+	} else {
+		return "", fmt.Errorf("pymupdf install failed (%s); mirror retry failed (%s)",
+			shortPyMuPDFInstallErr(firstErr), shortPyMuPDFInstallErr(mirrorErr))
 	}
-	return plan.PythonPath, nil
+}
+
+const paperPyMuPDFChinaMirrorIndex = "https://pypi.tuna.tsinghua.edu.cn/simple"
+
+func shortPyMuPDFInstallErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	runes := []rune(msg)
+	if len(runes) > 120 {
+		return string(runes[:120]) + "…"
+	}
+	return msg
+}
+
+func shortPyMuPDFStderr(raw []byte) string {
+	msg := strings.Join(strings.Fields(string(raw)), " ")
+	runes := []rune(msg)
+	if len(runes) > 200 {
+		// Python tracebacks put the exception class and message last.
+		return "…" + string(runes[len(runes)-200:])
+	}
+	return msg
 }
 
 func shortFileCompanionRenderErr(err error) string {
