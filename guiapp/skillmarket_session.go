@@ -297,7 +297,7 @@ func clearSkillMarketSessionForHubUser(cfg *corelib.AppConfig, nextUserID string
 // bugReportCanReachHubCenter is the pre-archive check. An empty cached token
 // is still reachable when Hub enrollment can mint a session.
 func bugReportCanReachHubCenter(cfg corelib.AppConfig) bool {
-	if skillMarketSessionBase(cfg) == "" {
+	if skillMarketSessionBase(cfg) == "" && len(bugReportHubCenterSeedURLs(cfg, "")) == 0 {
 		return false
 	}
 	if strings.TrimSpace(cfg.SkillMarketSessionToken) != "" {
@@ -367,6 +367,11 @@ func (a *App) skillMarketLoginAttemptTimeout() time.Duration {
 
 func (a *App) mintSkillMarketSession(ctx context.Context, cfg corelib.AppConfig, principal skillMarketPrincipal) (string, string, error) {
 	candidates := a.skillMarketLoginCandidates(ctx, cfg)
+	return a.mintSkillMarketSessionFromCandidates(ctx, candidates, principal)
+}
+
+func (a *App) mintSkillMarketSessionFromCandidates(ctx context.Context, candidates []string, principal skillMarketPrincipal) (string, string, error) {
+	candidates = remote.NormalizeHubCenterURLs(candidates)
 	if len(candidates) == 0 {
 		return "", "", errHubCenterSignInRequired
 	}

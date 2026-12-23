@@ -14110,7 +14110,7 @@ func (a *App) uploadBugReportArchive(zipPath string, includedFiles int, osVersio
 	if osVersion == "" || description == "" {
 		return nil, fmt.Errorf("operating system and problem description are required")
 	}
-	session, err := a.hubCenterSessionForReport(false)
+	session, candidates, principal, err := a.bugReportSessionAndCandidates(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -14169,19 +14169,11 @@ func (a *App) uploadBugReportArchive(zipPath string, includedFiles int, osVersio
 	}
 	contentType := mw.FormDataContentType()
 	payload := body.Bytes()
-	status, data, err := postHubCenterBugReport(session, contentType, payload)
+	status, data, err := a.doBugReportHubCenterRequestWithCandidates(session, candidates, principal, func(s skillMarketSession) (int, []byte, error) {
+		return postHubCenterBugReport(s, contentType, payload)
+	})
 	if err != nil {
 		return nil, err
-	}
-	if status == http.StatusUnauthorized {
-		session, err = a.hubCenterSessionForReport(true)
-		if err != nil {
-			return nil, err
-		}
-		status, data, err = postHubCenterBugReport(session, contentType, payload)
-		if err != nil {
-			return nil, err
-		}
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("HubCenter rejected report: %s", strings.TrimSpace(string(data)))
@@ -14220,29 +14212,19 @@ func (a *App) uploadBugReportArchive(zipPath string, includedFiles int, osVersio
 
 // ListMyBugReports returns only reports owned by the signed-in HubCenter user.
 func (a *App) ListMyBugReports() (map[string]interface{}, error) {
-	session, err := a.hubCenterSessionForReport(false)
+	session, candidates, principal, err := a.bugReportSessionAndCandidates(context.Background())
 	if err != nil {
 		if errors.Is(err, errHubCenterSignInRequired) {
 			return nil, fmt.Errorf("please sign in to HubCenter to view your reports")
 		}
 		return nil, err
 	}
-	status, data, err := getHubCenterBugReports(session)
+	status, data, err := a.doBugReportHubCenterRequestWithCandidates(session, candidates, principal, getHubCenterBugReports)
 	if err != nil {
+		if errors.Is(err, errHubCenterSignInRequired) {
+			return nil, fmt.Errorf("please sign in to HubCenter to view your reports")
+		}
 		return nil, err
-	}
-	if status == http.StatusUnauthorized {
-		session, err = a.hubCenterSessionForReport(true)
-		if err != nil {
-			if errors.Is(err, errHubCenterSignInRequired) {
-				return nil, fmt.Errorf("please sign in to HubCenter to view your reports")
-			}
-			return nil, err
-		}
-		status, data, err = getHubCenterBugReports(session)
-		if err != nil {
-			return nil, err
-		}
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("HubCenter rejected report lookup: %s", strings.TrimSpace(string(data)))
