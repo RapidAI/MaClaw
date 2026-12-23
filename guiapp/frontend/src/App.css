@@ -4450,6 +4450,22 @@ body {
     align-items: center;
 }
 
+.mth-bot-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+}
+
+.mth-bot-title-icon {
+    flex: 0 0 auto;
+    display: block;
+    color: var(--mc-accent, var(--theme-primary, #2f6fbc));
+}
+
 .mth-window-controls {
     display: flex;
     gap: 4px;
@@ -4477,6 +4493,12 @@ body {
 }
 
 .mth-bot-rooms-btn {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-md, 8px);
+    font-size: 13px;
     white-space: nowrap;
 }
 
@@ -7009,6 +7031,7 @@ body:has(
     border-radius: var(--radius-lg);
     background: var(--theme-surface);
     text-align: left;
+    container-type: inline-size;
     -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
 }
@@ -7272,7 +7295,7 @@ body:has(
     line-height: 1.35;
 }
 
-@media (max-width: 820px) {
+@container (max-width: 700px) {
     .knowledge-workspace {
         grid-template-columns: minmax(0, 1fr);
         gap: 14px;
@@ -7673,6 +7696,7 @@ body:has(
 }
 
 .knowledge-advanced-panel__summary {
+    border-radius: var(--radius-sm);
     color: var(--theme-text-secondary);
     cursor: pointer;
     font-size: 0.8rem;
@@ -7684,8 +7708,19 @@ body:has(
     color: var(--theme-text-primary);
 }
 
+.knowledge-advanced-panel__summary:focus-visible,
+.knowledge-danger-details__summary:focus-visible,
+.knowledge-details-summary:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--theme-primary-soft);
+}
+
 .knowledge-advanced-panel__body {
     padding-top: 4px;
+}
+
+.knowledge-submission-item {
+    margin-top: 8px;
 }
 
 .knowledge-source-filter-bar {
@@ -7700,7 +7735,7 @@ body:has(
     gap: 8px;
 }
 
-@media (max-width: 720px) {
+@container (max-width: 620px) {
     .knowledge-source-filter-primary {
         grid-template-columns: minmax(0, 1fr);
     }
@@ -7716,6 +7751,7 @@ body:has(
 }
 
 .knowledge-danger-details__summary {
+    border-radius: var(--radius-sm);
     color: var(--theme-text-muted);
     cursor: pointer;
     font-size: 0.78rem;

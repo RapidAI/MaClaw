@@ -2609,6 +2609,22 @@
     align-items: center;
 }
 
+.mth-bot-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+}
+
+.mth-bot-title-icon {
+    flex: 0 0 auto;
+    display: block;
+    color: var(--mc-accent, var(--theme-primary, #2f6fbc));
+}
+
 .mth-window-controls {
     display: flex;
     gap: 4px;
@@ -2636,6 +2652,12 @@
 }
 
 .mth-bot-rooms-btn {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-md, 8px);
+    font-size: 13px;
     white-space: nowrap;
 }
 

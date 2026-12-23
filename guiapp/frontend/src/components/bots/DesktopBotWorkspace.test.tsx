@@ -797,12 +797,9 @@ describe('DesktopBotWorkspace', () => {
         expect(topUp?.textContent).toBe('');
         expect(topUp?.querySelector('svg')).toBeTruthy();
         expect(topUp?.parentElement?.classList.contains('desktop-bot-workspace__lede-credits')).toBe(true);
-        const titleIcon = screen.getByTestId('desktop-bot-title-icon');
-        const heading = titleIcon.closest('h1');
-        expect(titleIcon.tagName).toBe('svg');
-        expect(titleIcon.getAttribute('width')).toBe('20');
-        expect(heading?.firstElementChild).toBe(titleIcon);
-        expect(heading?.textContent).toBe('MBot');
+        // The robot icon and MBot title moved to MainTopHeader; the list pane
+        // no longer duplicates an h1 heading.
+        expect(screen.queryByTestId('desktop-bot-title-icon')).toBeNull();
         expect(screen.queryByTestId('sidebar-bot-icon')).toBeNull();
         expect(screen.getByTestId('desktop-bot-pick').textContent).toContain('选择一个 MBot');
 

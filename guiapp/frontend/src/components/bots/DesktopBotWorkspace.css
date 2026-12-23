@@ -24,9 +24,13 @@
 }
 
 .desktop-bot-workspace__list-pane {
-    gap: 14px;
-    padding: 18px 14px 14px;
-    background: var(--theme-surface, #fff);
+    gap: 10px;
+    padding: 12px;
+    background: color-mix(in srgb, var(--theme-surface-muted, #f4f6f8) 42%, var(--theme-surface, #fff));
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__list-pane {
+    background: var(--theme-surface, #16181c);
 }
 
 /* The divider owns the line so the list border and the handle do not stack. */
@@ -93,55 +97,48 @@
 }
 
 .desktop-bot-workspace__bar {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
+    padding-bottom: 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--theme-border, #e4e7ec) 70%, transparent);
 }
 
 .desktop-bot-workspace__bar-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: 6px;
     min-width: 0;
-    /* 列表最窄只有 240px，标题加上 新建/设置/重置 放不下一行。允许操作区
-       换到第二行（靠右），而不是把按钮挤出面板。 */
-    flex-wrap: wrap;
-}
-
-.desktop-bot-workspace__bar h1 {
-    display: flex;
-    align-items: center;
-    flex: 0 0 auto;
-    gap: 8px;
-    font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 0.01em;
-    line-height: 1.2;
-}
-
-.desktop-bot-workspace__title-icon {
-    flex: 0 0 auto;
-    display: block;
-    color: var(--mc-accent, var(--theme-primary, #2f6fbc));
 }
 
 /* Beat .desktop-bot-workspace p { padding: 0 }, or the rounded box collapses onto the text. */
 .desktop-bot-workspace .desktop-bot-workspace__lede {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin: 0;
+    gap: 6px;
+    margin: auto 0 0;
     min-width: 0;
     padding: 10px 12px;
-    border: 1px solid color-mix(in srgb, var(--theme-border, #e4e7ec) 70%, transparent);
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--theme-surface-muted, #f4f6f8) 46%, var(--theme-surface, #fff));
+    border: 1px solid color-mix(in srgb, var(--theme-border, #e4e7ec) 78%, transparent);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
     color: var(--theme-text-secondary, #546479);
     font-size: 12px;
-    line-height: 1.55;
+    line-height: 1.5;
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace .desktop-bot-workspace__lede {
+    background: color-mix(in srgb, var(--theme-surface-muted, #1f2228) 60%, var(--theme-surface, #16181c));
+}
+
+.desktop-bot-workspace__lede-desc {
+    color: var(--theme-text-secondary, #546479);
+    font-size: 12px;
+    line-height: 1.45;
 }
 
 .desktop-bot-workspace__lede-credits {
@@ -153,6 +150,11 @@
     /* A step darker than the lede description, still gray. */
     color: color-mix(in srgb, var(--theme-text-secondary, #546479) 72%, #1b2836);
     font-weight: 500;
+}
+
+.desktop-bot-workspace__lede-credits:has(.desktop-bot-workspace__credit-readout) {
+    padding-bottom: 6px;
+    border-bottom: 1px solid color-mix(in srgb, var(--theme-border, #e4e7ec) 60%, transparent);
 }
 
 [data-ai-theme='dark'] .desktop-bot-workspace__lede-credits {
@@ -193,13 +195,22 @@
     white-space: nowrap;
 }
 
+.desktop-bot-workspace__credit-readout[data-notice='low'] .desktop-bot-workspace__credit-figures {
+    color: var(--theme-warning, #b45309);
+}
+
+.desktop-bot-workspace__credit-readout[data-notice='empty'] .desktop-bot-workspace__credit-figures,
+.desktop-bot-workspace__credit-readout[data-notice='expired'] .desktop-bot-workspace__credit-figures {
+    color: var(--theme-danger, #b42318);
+}
+
 .desktop-bot-workspace__lede-topup {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     margin-left: auto;
     padding: 0;
     border: 0;
@@ -207,6 +218,7 @@
     background: var(--mc-accent, var(--theme-primary, #2f6fbc));
     color: var(--theme-on-primary, #fff);
     cursor: pointer;
+    transition: background 150ms ease;
 }
 
 .desktop-bot-workspace__lede-topup:hover {
@@ -234,6 +246,11 @@
     color: var(--theme-text-muted, #667085);
     font-size: 12px;
     line-height: 1.5;
+}
+
+.desktop-bot-workspace .desktop-bot-workspace__empty {
+    padding: 20px 12px;
+    text-align: center;
 }
 
 /* 空会话提示。beat .desktop-bot-workspace p { margin:0; padding:0 }，
@@ -268,14 +285,17 @@
     text-align: center;
 }
 
-/* 标题行右侧：自定义模型标记、新建、模型。自定义模型才出现标记，贴在新建左侧。 */
+/* 顶部操作栏：自定义模型标记、主按钮新建、设置、按名字排序。 */
 .desktop-bot-workspace__custom-model {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
+    width: 30px;
+    height: 34px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, var(--theme-primary, #2f6fbc)) 26%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, var(--theme-primary, #2f6fbc)) 10%, transparent);
     color: var(--mc-accent, var(--theme-primary, #2f6fbc));
 }
 
@@ -286,49 +306,78 @@
 .desktop-bot-workspace__bar-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.desktop-bot-workspace__btn-icon {
     flex: 0 0 auto;
-    /* 换行时靠右，不贴着标题。 */
-    margin-left: auto;
+    display: block;
 }
 
 .desktop-bot-workspace__create {
+    flex: 1 1 84px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    min-width: 0;
     border: 1px solid transparent;
     background: var(--mc-accent, #2f6fbc);
     color: var(--theme-on-primary, #fff);
     border-radius: 8px;
-    padding: 7px 14px;
+    padding: 0 10px;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
+    transition: background 150ms ease, filter 150ms ease;
 }
 
 .desktop-bot-workspace__create:hover {
     filter: brightness(1.06);
 }
 
+.desktop-bot-workspace__create:active {
+    filter: brightness(0.96);
+}
+
 .desktop-bot-workspace__settings {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 34px;
     border: 1px solid var(--theme-border, #d0d5dd);
     background: var(--theme-surface, #fff);
     color: var(--theme-text-primary, #101828);
     border-radius: 8px;
-    padding: 7px 12px;
-    font-weight: 600;
+    padding: 0 10px;
+    font-size: 13px;
+    font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
+    transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .desktop-bot-workspace__settings:hover {
     background: var(--theme-surface-muted, #f2f4f7);
+    border-color: color-mix(in srgb, var(--theme-border, #d0d5dd) 70%, var(--theme-text-muted, #667085));
 }
 
 /* 列表底色就是 surface。暗色边框只比底色深一两档，按钮要另抬一层才看得见。 */
-[data-ai-theme='dark'] .desktop-bot-workspace__settings {
-    border-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 32%, var(--theme-border, #2e2e2e));
+[data-ai-theme='dark'] .desktop-bot-workspace__settings,
+[data-ai-theme='dark'] .desktop-bot-workspace__sort-by-name {
+    border-color: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 24%, var(--theme-border, #2e2e2e));
     background: var(--theme-control-well, #1c1c1c);
 }
 
-[data-ai-theme='dark'] .desktop-bot-workspace__settings:hover {
+[data-ai-theme='dark'] .desktop-bot-workspace__settings:hover,
+[data-ai-theme='dark'] .desktop-bot-workspace__sort-by-name:hover {
     background: color-mix(in srgb, var(--theme-text-primary, #c9c9c9) 12%, var(--theme-control-well, #1c1c1c));
 }
 
@@ -338,28 +387,26 @@
     outline-offset: 2px;
 }
 
-/* 「按名字排序」：只有排过序才出现，点一下回到默认的名字顺序。
-   列表最窄只有 240px，标题栏放不下文字，所以做成图标按钮（和行尾 ⋯ 一样宽），
-   名字与提示放在 aria-label 和 title 上。 */
+/* 「按名字排序」：只有排过序才出现，点一下回到默认的名字顺序。 */
 .desktop-bot-workspace__sort-by-name {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    width: 30px;
-    height: 30px;
+    width: 34px;
+    height: 34px;
     padding: 0;
-    border: none;
+    border: 1px solid var(--theme-border, #d0d5dd);
     border-radius: 8px;
-    background: transparent;
-    color: var(--theme-text-muted, #98a2b3);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-secondary, #546479);
     cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
+    transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .desktop-bot-workspace__sort-by-name:hover {
-    background: color-mix(in srgb, var(--theme-text-primary, #101828) 8%, transparent);
+    background: var(--theme-surface-muted, #f2f4f7);
     color: var(--theme-text-primary, #101828);
 }
 
@@ -370,12 +417,13 @@
 
 .desktop-bot-workspace__list {
     list-style: none;
+    flex: 1 1 auto;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     min-height: 0;
     overflow: auto;
-    padding-right: 2px;
+    padding: 2px 2px 2px 0;
 }
 
 /* 左列：数字员工卡片（头像 + 名称 + 描述 + 状态灯）。
@@ -386,20 +434,31 @@
     display: flex;
     align-items: stretch;
     border: 1px solid transparent;
-    border-radius: 12px;
-    transition: background 120ms ease, border-color 120ms ease;
+    border-radius: 10px;
+    transition: background 140ms ease, border-color 140ms ease;
 }
 
 .desktop-bot-workspace__row:hover,
 .desktop-bot-workspace__row:focus-within {
-    background: var(--theme-surface-muted, #f2f4f7);
+    background: color-mix(in srgb, var(--theme-surface, #fff) 72%, var(--theme-surface-muted, #eef2f6));
 }
 
-/* 选中行走主题色：靛蓝淡底 + 主题细边，和导航/任务列表同一语言；
-   未选中行保持纯 hover 灰。 */
+[data-ai-theme='dark'] .desktop-bot-workspace__row:hover,
+[data-ai-theme='dark'] .desktop-bot-workspace__row:focus-within {
+    background: var(--theme-surface-muted, #1f2228);
+}
+
+/* 选中行走主题色：柔和主色淡底 + 清晰主题细边，与导航/任务列表同一语言。 */
 .desktop-bot-workspace__row.is-selected {
-    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 12%, var(--theme-surface, #fff));
-    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 38%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 9%, var(--theme-surface, #fff));
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 36%, transparent);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__row.is-selected {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 16%, var(--theme-surface, #16181c));
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 44%, transparent);
+    box-shadow: none;
 }
 
 .desktop-bot-workspace__open {
@@ -408,9 +467,9 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px;
+    padding: 9px 8px 9px 4px;
     border: none;
-    border-radius: 12px;
+    border-radius: 10px;
     background: transparent;
     color: inherit;
     text-align: left;
@@ -608,26 +667,27 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
+    width: 18px;
     height: 24px;
-    margin: 0 2px 0 6px;
+    margin: 0 0 0 4px;
     padding: 0;
     border: none;
     border-radius: 6px;
     background: transparent;
     color: var(--theme-text-muted, #98a2b3);
     cursor: grab;
-    opacity: 0.4;
+    opacity: 0;
     touch-action: none;
-    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+    transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
 }
 
 .desktop-bot-workspace__row:hover .desktop-bot-workspace__grip,
 .desktop-bot-workspace__row:focus-within .desktop-bot-workspace__grip {
-    opacity: 1;
+    opacity: 0.55;
 }
 
 .desktop-bot-workspace__grip:hover {
+    opacity: 1;
     background: color-mix(in srgb, var(--theme-text-primary, #101828) 8%, transparent);
     color: var(--theme-text-primary, #101828);
 }
@@ -762,6 +822,12 @@
 
 @media (prefers-reduced-motion: reduce) {
     .desktop-bot-workspace__row,
+    .desktop-bot-workspace__grip,
+    .desktop-bot-workspace__create,
+    .desktop-bot-workspace__settings,
+    .desktop-bot-workspace__sort-by-name,
+    .desktop-bot-workspace__lede-topup,
+    .desktop-bot-chat__identity-btn,
     .desktop-bot-workspace__more {
         transition: none;
     }
@@ -1598,7 +1664,7 @@
 .desktop-bot-chat__header {
     position: absolute;
     z-index: 4;
-    top: 10px;
+    top: 12px;
     left: 50%;
     transform: translateX(-50%);
     display: flex;
@@ -1620,15 +1686,20 @@
     gap: 8px;
     max-width: 100%;
     min-width: 0;
-    border: 1px solid color-mix(in srgb, var(--theme-border, #e4e7ec) 85%, transparent);
+    border: 1px solid color-mix(in srgb, var(--theme-border, #e4e7ec) 90%, transparent);
     background: var(--theme-surface, #fff);
     color: inherit;
     border-radius: 999px;
-    padding: 4px 12px 4px 4px;
+    padding: 4px 12px 4px 5px;
     text-align: left;
     pointer-events: auto;
     cursor: grab;
-    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 6px 20px rgba(16, 24, 40, 0.1);
+    box-shadow: 0 2px 8px rgba(16, 24, 40, 0.08);
+    transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+[data-ai-theme='dark'] .desktop-bot-chat__identity-btn {
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34);
 }
 
 .desktop-bot-workspace.is-identity-dragging {
@@ -5178,16 +5249,29 @@
 }
 
 .desktop-bot-workspace__hub-link {
-    border: 1px solid var(--border-color, #d0d0d0);
-    border-radius: 999px;
-    background: transparent;
-    padding: 2px 8px;
+    width: 100%;
+    border: 1px solid var(--theme-border, #d0d5dd);
+    border-radius: 8px;
+    background: var(--theme-surface, #fff);
+    padding: 6px 10px;
     font-size: 12px;
+    font-weight: 500;
+    text-align: center;
     cursor: pointer;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
-.desktop-bot-workspace__hub-link.is-connecting { color: #b26a00; border-color: #e0b060; }
-.desktop-bot-workspace__hub-link.is-offline { color: #b00020; border-color: #e08080; }
+.desktop-bot-workspace__hub-link.is-connecting {
+    color: var(--theme-warning, #b45309);
+    border-color: color-mix(in srgb, var(--theme-warning, #b45309) 34%, transparent);
+    background: color-mix(in srgb, var(--theme-warning, #b45309) 8%, var(--theme-surface, #fff));
+}
+.desktop-bot-workspace__hub-link.is-offline {
+    color: var(--theme-danger, #b42318);
+    border-color: color-mix(in srgb, var(--theme-danger, #b42318) 34%, transparent);
+    background: color-mix(in srgb, var(--theme-danger, #b42318) 8%, var(--theme-surface, #fff));
+}
 
 /* Shaped bot badge (BotAvatar): the SVG paints the body, so the host span
    drops its round fill. */

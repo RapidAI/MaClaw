@@ -265,7 +265,6 @@ import { TaskResultArtifacts } from '../ai/assistantTaskArtifacts';
 import { BotArtifactTable, BotFileArtifactCard } from './BotFileArtifactCard';
 import { artifactFileSizes, collectBotArtifacts, ensureSaidFilePath, saveDesktopDeliveredFile, type BotArtifactRow } from './botFileArtifacts';
 import { BotFilePreview } from './BotFilePreview';
-import { BotRailIcon } from '../layout/SidebarNavIcons';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useBotCollab } from './collab/useBotCollab';
 import { BotCollabStatus } from './collab/BotCollabStatus';
@@ -11210,10 +11209,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             ) : null}
             <aside className="desktop-bot-workspace__list-pane" aria-label={text.listTitle}>
                 <header className="desktop-bot-workspace__bar">
+                    <HubConnectionBadge lang={lang} />
                     <div className="desktop-bot-workspace__bar-head">
-                        <h1><BotRailIcon size={20} testId="desktop-bot-title-icon" className="desktop-bot-workspace__title-icon" />{text.listTitle}</h1>
                         <div className="desktop-bot-workspace__bar-actions">
-                            <HubConnectionBadge lang={lang} />
                             {customModelMark ? (
                                 <span
                                     className="desktop-bot-workspace__custom-model"
@@ -11225,8 +11223,23 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                     <CustomModelIcon />
                                 </span>
                             ) : null}
-                            <button type="button" className="desktop-bot-workspace__create" data-testid="desktop-bot-create" onClick={create}>{text.create}</button>
-                            <button type="button" className="desktop-bot-workspace__settings" data-testid="desktop-bot-llm" aria-label={text.llmSettingsHint} title={text.llmSettingsHint} onClick={() => { void openLLMSettings(); }}>{text.llmSettings}</button>
+                            <button type="button" className="desktop-bot-workspace__create" data-testid="desktop-bot-create" onClick={create}>
+                                <svg className="desktop-bot-workspace__btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                                    <path d="M8 3.25v9.5M3.25 8h9.5" />
+                                </svg>
+                                <span>{text.create}</span>
+                            </button>
+                            <button type="button" className="desktop-bot-workspace__settings" data-testid="desktop-bot-llm" aria-label={text.llmSettingsHint} title={text.llmSettingsHint} onClick={() => { void openLLMSettings(); }}>
+                                <svg className="desktop-bot-workspace__btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <line x1="2.5" y1="5" x2="4.4" y2="5" />
+                                    <line x1="7.6" y1="5" x2="13.5" y2="5" />
+                                    <circle cx="6" cy="5" r="1.6" />
+                                    <line x1="2.5" y1="11" x2="8.9" y2="11" />
+                                    <line x1="12.1" y1="11" x2="13.5" y2="11" />
+                                    <circle cx="10.5" cy="11" r="1.6" />
+                                </svg>
+                                <span>{text.llmSettings}</span>
+                            </button>
                             {botOrder.length > 0 ? (
                                 <button
                                     type="button"
@@ -11239,21 +11252,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                     <SortByNameIcon />
                                 </button>
                             ) : null}
-                        </div>
-                    </div>
-                    <div className="desktop-bot-workspace__lede">
-                        <p>{text.shared(ledeDeviceWord)}</p>
-                        <div className="desktop-bot-workspace__lede-credits">
-                            {creditReadout ? (
-                                <span className="desktop-bot-workspace__credit-readout" data-testid="desktop-bot-list-credits" data-notice={creditReadout.notice || 'ok'}>
-                                    <CreditMark />
-                                    <span className="desktop-bot-workspace__credit-label">{text.creditsLeft} </span>
-                                    <span className="desktop-bot-workspace__credit-figures">
-                                        {creditReadout.unlimited ? text.creditsUnlimited : `${formatDesktopCredit(creditReadout.remaining)} / ${formatDesktopCredit(creditReadout.total)}`}
-                                    </span>
-                                </span>
-                            ) : null}
-                            <button type="button" className="desktop-bot-workspace__lede-topup" data-testid="desktop-bot-list-topup" aria-label={text.creditTopUp} title={text.creditTopUp} onClick={() => openSettingsTab('redeem')}><CreditTopUpIcon /></button>
                         </div>
                     </div>
                 </header>
@@ -11345,6 +11343,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         })}
                     </ul>
                 )}
+                <footer className="desktop-bot-workspace__lede">
+                    <div className="desktop-bot-workspace__lede-credits">
+                        {creditReadout ? (
+                            <span className="desktop-bot-workspace__credit-readout" data-testid="desktop-bot-list-credits" data-notice={creditReadout.notice || 'ok'}>
+                                <CreditMark />
+                                <span className="desktop-bot-workspace__credit-label">{text.creditsLeft} </span>
+                                <span className="desktop-bot-workspace__credit-figures">
+                                    {creditReadout.unlimited ? text.creditsUnlimited : `${formatDesktopCredit(creditReadout.remaining)} / ${formatDesktopCredit(creditReadout.total)}`}
+                                </span>
+                            </span>
+                        ) : null}
+                        <button type="button" className="desktop-bot-workspace__lede-topup" data-testid="desktop-bot-list-topup" aria-label={text.creditTopUp} title={text.creditTopUp} onClick={() => openSettingsTab('redeem')}><CreditTopUpIcon /></button>
+                    </div>
+                    <p className="desktop-bot-workspace__lede-desc">{text.shared(ledeDeviceWord)}</p>
+                </footer>
             </aside>
             <div
                 className={'desktop-bot-workspace__resize' + (listResizing ? ' is-dragging' : '')}

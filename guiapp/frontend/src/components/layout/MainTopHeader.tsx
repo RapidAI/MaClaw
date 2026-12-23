@@ -7,6 +7,7 @@ import { SidebarToggleCluster } from './SidebarToggleCluster';
 import { WindowCloseIcon, WindowMaximizeIcon, WindowRestoreIcon } from './WindowControlIcons';
 import { BugReportButton } from '../ai/BugReportButton';
 import { openDesktopBotRoomsFromHeader, useDesktopBotRoomsVisible } from '../bots/desktopBotHeaderBridge';
+import { BotRailIcon } from './SidebarNavIcons';
 import { localizeText } from '../../i18n';
 
 
@@ -126,6 +127,11 @@ export const MainTopHeader = memo(({
                             <option key={tool.id} value={tool.id}>{tool.name}</option>
                         ))}
                     </select>
+                ) : navTab === 'bots' ? (
+                    <span className="mth-bot-title" data-testid="mth-bot-title">
+                        <BotRailIcon size={20} testId="desktop-bot-title-icon" className="mth-bot-title-icon" />
+                        <span>{getHeaderTitle(navTab, lang, t, true, settingsTab)}</span>
+                    </span>
                 ) : (
                     <span>{getHeaderTitle(navTab, lang, t, true, settingsTab)}</span>
                 ))}

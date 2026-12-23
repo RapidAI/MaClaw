@@ -2210,7 +2210,6 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
     const knowledgeNavKeyboardRef = useRef(false);
     const onKnowledgeNavPointerDown = () => { knowledgeNavKeyboardRef.current = false; };
     const onKnowledgeNavKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-        knowledgeNavKeyboardRef.current = true;
         const ids = knowledgeTabs.map(tab => tab.id);
         const currentIndex = ids.indexOf(activeTab);
         if (currentIndex < 0) return;
@@ -2221,6 +2220,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
         else if (event.key === 'End') nextIndex = ids.length - 1;
         if (nextIndex < 0) return;
         event.preventDefault();
+        knowledgeNavKeyboardRef.current = true;
         const nextId = ids[nextIndex];
         setActiveTab(nextId);
         const target = document.getElementById(`knowledge-tab-${nextId}`);
@@ -3925,7 +3925,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                 <div className="knowledge-share-result" role="status">
                                     <strong>{t('My contributions', '我的投稿')}</strong>
                                     {mySubmissions.map(item => (
-                                        <div key={item.id} className="knowledge-muted-line" style={{ marginTop: 8 }}>
+                                        <div key={item.id} className="knowledge-muted-line knowledge-submission-item">
                                             <div><code>{item.title || item.id}</code> · {item.status} · {item.library_id}</div>
                                             {item.review_note ? <div>{t('Review note', '审批说明')}: {item.review_note}</div> : null}
                                             {item.status === 'submitted' ? (
@@ -4313,19 +4313,19 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                             <Stat label={t('Result', '最近结果')} value={enterpriseOutcomeLabel(enterpriseSyncStatus?.last_outcome)} />
                         </div>
                         {enterpriseSyncStatus?.last_outcome === 'skipped_no_credentials' ? (
-                            <div className="knowledge-alert knowledge-alert--warning" style={{ marginTop: 10 }}>
+                            <div className="knowledge-alert knowledge-alert--warning">
                                 <strong>{t('Hub credentials required', '需要 Hub 凭据')}</strong>
                                 <span>{t('Configure the Hub URL and viewer token in the Sync tab, then run enterprise sync again.', '请先在「同步」页配置 Hub 地址和 Viewer Token，再重新同步企业数字资产。')}</span>
                             </div>
                         ) : null}
 						{enterpriseSyncStatus?.last_outcome === 'skipped_tenant_sync_disabled' ? (
-							<div className="knowledge-alert knowledge-alert--warning" style={{ marginTop: 10 }}>
+							<div className="knowledge-alert knowledge-alert--warning">
 								<strong>{t('Tenant sync is disabled', '租户同步已关闭')}</strong>
 								<span>{t('An administrator must enable digital-asset sync in Hub before this device can receive updates.', '请由管理员在 Hub 启用数字资产同步后，再在本机重新同步。')}</span>
 							</div>
 						) : null}
                         {enterpriseSyncStatus?.last_error ? (
-                            <div className="knowledge-alert knowledge-alert--warning" style={{ marginTop: 10 }}>
+                            <div className="knowledge-alert knowledge-alert--warning">
                                 <strong>{t('Sync agent error', '同步代理错误')}</strong>
                                 <span>{enterpriseSyncStatus.last_error}</span>
                             </div>
@@ -4730,6 +4730,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                         filter={sourceFilter}
                         coverageOptions={coverageOptions}
                         onChange={setSourceFilter}
+                        onSubmit={() => { if (!busy) void loadSources(); }}
                         action={(
                             <div className="knowledge-inline-actions">
                                 <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={loadSources}>{busy === 'sources' ? t('Loading...', '加载中...') : t('Load Sources', '加载来源')}</button>
@@ -5689,18 +5690,24 @@ function MetadataControls({ t, labels, topicHint, saveScope, distillMode, distil
     );
 }
 
-function SourceFilters({ t, filter, coverageOptions, onChange, action, compact }: {
+function SourceFilters({ t, filter, coverageOptions, onChange, onSubmit, action, compact }: {
     t: (en: string, zhHans: string, zhHant?: string) => string;
     filter: { query: string; kind: string; status: string; coverage: string; domain: string; labels: string; limit: number };
     coverageOptions: string[];
     onChange: (filter: any) => void;
+    onSubmit?: () => void;
     action?: ReactNode;
     compact?: boolean;
 }) {
+    const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !onSubmit) return;
+        event.preventDefault();
+        onSubmit();
+    };
     const content = (
         <div className="knowledge-source-filter-bar">
             <div className="knowledge-source-filter-primary">
-                <input className="knowledge-input" value={filter.query} onChange={event => onChange({ ...filter, query: event.target.value })} placeholder={t('Query', '按标题或路径筛选...')} />
+                <input className="knowledge-input" value={filter.query} onChange={event => onChange({ ...filter, query: event.target.value })} onKeyDown={onInputKeyDown} placeholder={t('Query', '按标题或路径筛选...')} />
                 <select className="knowledge-input" value={filter.kind || 'all'} onChange={event => onChange({ ...filter, kind: event.target.value })} aria-label={t('Kind filter', '类型筛选')}>
                     <option value="all">{t('All kinds', '全部种类')}</option>
                     {sourceKindOptions.map(option => <option key={option} value={option}>{knowledgeOptionDisplayLabel('source_kind', option, t)}</option>)}
@@ -5719,8 +5726,8 @@ function SourceFilters({ t, filter, coverageOptions, onChange, action, compact }
                     <select className="knowledge-input" value={filter.coverage} onChange={event => onChange({ ...filter, coverage: event.target.value })} aria-label={t('Coverage filter', '覆盖筛选')}>
                         {coverageOptions.map(option => <option key={option} value={option}>{knowledgeOptionDisplayLabel('coverage', option, t)}</option>)}
                     </select>
-                    <input className="knowledge-input" value={filter.domain} onChange={event => onChange({ ...filter, domain: event.target.value })} placeholder={t('Domain', '域名')} />
-                    <input className="knowledge-input" value={filter.labels} onChange={event => onChange({ ...filter, labels: event.target.value })} placeholder={t('Labels', '标签')} />
+                    <input className="knowledge-input" value={filter.domain} onChange={event => onChange({ ...filter, domain: event.target.value })} onKeyDown={onInputKeyDown} placeholder={t('Domain', '域名')} />
+                    <input className="knowledge-input" value={filter.labels} onChange={event => onChange({ ...filter, labels: event.target.value })} onKeyDown={onInputKeyDown} placeholder={t('Labels', '标签')} />
                     <label className="knowledge-field">
                         <span className="knowledge-field-label">{t('Limit', '条数上限')}</span>
                         <input

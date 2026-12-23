@@ -67,6 +67,18 @@ describe('MainTopHeader', () => {
         expect(screen.queryByTestId('task-bug-report-btn')).toBeNull();
     });
 
+    it('renders the robot icon and MBot title in the header on the bots tab', () => {
+        render(<MainTopHeader {...baseProps} navTab="bots" lang="zh-Hans" />);
+
+        const titleWrap = screen.getByTestId('mth-bot-title');
+        const icon = screen.getByTestId('desktop-bot-title-icon');
+        expect(icon.tagName).toBe('svg');
+        expect(icon.getAttribute('width')).toBe('20');
+        expect(titleWrap.firstElementChild).toBe(icon);
+        expect(titleWrap.textContent).toBe('MBot');
+        expect(screen.queryByText('MBot管理')).toBeNull();
+    });
+
     it('hosts the bot rooms button registered by the workspace, next to the bug report', () => {
         const openRooms = vi.fn();
         render(<MainTopHeader {...baseProps} navTab="bots" />);

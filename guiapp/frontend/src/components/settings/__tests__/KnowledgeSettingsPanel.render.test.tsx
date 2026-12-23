@@ -298,6 +298,7 @@ describe('KnowledgeSettingsPanel component', () => {
 
     it('renders grouped vertical navigation with a roving tabindex and arrow-key switching', async () => {
         render(<KnowledgeSettingsPanel lang="en" />);
+        await waitFor(() => expect(KnowledgeHealth).toHaveBeenCalled());
 
         const nav = screen.getByRole('tablist', { name: 'Knowledge sections' });
         expect(nav.getAttribute('aria-orientation')).toBe('vertical');
@@ -336,6 +337,22 @@ describe('KnowledgeSettingsPanel component', () => {
         fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
         expect(activeTabs()).toEqual(['Search']);
         expect(document.activeElement?.className).toContain('knowledge-search-input--hero');
+    });
+
+    it('submits source filters on Enter while ignoring IME composition', async () => {
+        render(<KnowledgeSettingsPanel lang="en" />);
+        fireEvent.click(screen.getByRole('tab', { name: 'Sources' }));
+        await waitFor(() => expect(KnowledgeListSources).toHaveBeenCalled());
+
+        const callsBefore = vi.mocked(KnowledgeListSources).mock.calls.length;
+        const input = screen.getByPlaceholderText('Query');
+        fireEvent.change(input, { target: { value: 'invoice' } });
+
+        fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+        expect(vi.mocked(KnowledgeListSources).mock.calls.length).toBe(callsBefore);
+
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => expect(KnowledgeListSources).toHaveBeenCalledWith(expect.objectContaining({ query: 'invoice' })));
     });
 
     it('marks the quality section with an attention dot when maintenance actions are pending', async () => {
