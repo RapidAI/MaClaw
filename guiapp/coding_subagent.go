@@ -1422,6 +1422,11 @@ type codingSubAgentCallbacks struct {
 	// refusedByMutationStall marks that ExtendIterationBudget refused a refill
 	// because the wrap-up wave was already spent with zero workspace mutations.
 	refusedByMutationStall bool
+	// wrapUpUnlockedReadPaths holds canonical file paths that edit_file /
+	// edit_lines asked the model to read_file first during a wrap-up wave.
+	// Allowing those exact reads one-shot prevents a deadlock between
+	// requireReadBeforeModify and wrapUpWaveExplorationBlock.
+	wrapUpUnlockedReadPaths map[string]bool
 	// bashRanInWave / waveGitBaseline track whether a bash command may have
 	// changed the git working tree without going through write_file/edit_file.
 	// Only checked at wave boundaries (not per command), so read-only loops
@@ -2205,11 +2210,75 @@ func codingSubAgentStallReportPromptForLang(lang string, usedIterations int) str
 	return fmt.Sprintf(
 		unfinishedSlotText(
 			lang,
-			"[System] %d consecutive iterations made no file changes, so the stall guard paused automatic continuation. All tools are disabled for this final reply. Concisely report: (1) verified facts; (2) blockers preventing edits or progress; (3) decisions needed from the user. Do not claim any edit was completed.",
-			"[系统] 已连续 %d 次迭代未修改任何文件，停滞保护已暂停自动续轮。当前已禁用所有工具，请直接输出简洁的最终说明：(1) 已核实的事实；(2) 未能修改文件或推进的卡点；(3) 需要用户决定的事项。不要声称已完成任何修改。",
-			"[系統] 已連續 %d 次迭代未修改任何檔案，停滯保護已暫停自動續輪。目前已停用所有工具，請直接輸出簡潔的最終說明：(1) 已核實的事實；(2) 未能修改檔案或推進的卡點；(3) 需要使用者決定的事項。不要聲稱已完成任何修改。",
+			"[System] %d consecutive iterations made no file changes while all tools remained available, so the stall guard paused automatic continuation. No tool calls are accepted in this single final text reply — do NOT report disabled tools as a blocker or ask to re-enable tools. Concisely report: (1) verified facts; (2) the real blockers or unresolved decisions that prevented edits during execution; (3) decisions needed from the user. Do not claim any edit was completed.",
+			"[系统] 在工具全程可用的情况下，已连续 %d 次迭代未修改任何文件，停滞保护已暂停自动续轮。仅本条最终汇总回复不调用工具（执行期间工具并未被禁用）；不要把「工具已禁用」写成卡点，也不要要求「恢复工具」。请直接输出简洁的最终说明：(1) 已核实的事实；(2) 执行期间未能修改文件或推进的真实卡点；(3) 需要用户决定的事项。不要声称已完成任何修改。",
+			"[系統] 在工具全程可用的情況下，已連續 %d 次迭代未修改任何檔案，停滯保護已暫停自動續輪。僅本條最終彙總回覆不呼叫工具（執行期間工具並未被停用）；不要把「工具已停用」寫成卡點，也不要要求「恢復工具」。請直接輸出簡潔的最終說明：(1) 已核實的事實；(2) 執行期間未能修改檔案或推進的真實卡點；(3) 需要使用者決定的事項。不要聲稱已完成任何修改。",
 		),
 		usedIterations,
+	)
+}
+
+// codingWrapUpBlockedReadOnlyTools lists purely exploratory tools blocked
+// during a mutation-stall wrap-up wave until a workspace edit occurs.
+// Write tools and bash stay open so the model can still make a minimal change
+// and verify it without brittle command-string heuristics.
+var codingWrapUpBlockedReadOnlyTools = map[string]bool{
+	"Glob":                    true,
+	"ripgrep":                 true,
+	"read_file":               true,
+	"read_tool_result":        true,
+	"list_directory":          true,
+	"git_diff":                true,
+	"code_navigation":         true,
+	"code_search":             true,
+	"coding_knowledge_search": true,
+	"knowledge_search":        true,
+	"memory_search":           true,
+	"web_search":              true,
+	"web_fetch":               true,
+	"current_datetime":        true,
+}
+
+func (c *codingSubAgentCallbacks) wrapUpWaveExplorationBlock(toolName string, args map[string]interface{}) string {
+	if c == nil || !codingWrapUpBlockedReadOnlyTools[toolName] {
+		return ""
+	}
+	if c.subagent != nil && c.subagent.nestDepth > 0 {
+		return ""
+	}
+	if !codingTaskGateExpectsMutation(c.task) {
+		return ""
+	}
+	c.mu.Lock()
+	active := c.wrapUpWaveGranted && !c.refusedByMutationStall && c.mutationEventCount == c.waveMutationWatermark
+	if active && toolName == "read_file" && len(c.wrapUpUnlockedReadPaths) > 0 && args != nil {
+		if raw, _ := args["path"].(string); raw != "" {
+			key := c.wrapUpReadPathKey(raw)
+			if key != "" && c.wrapUpUnlockedReadPaths[key] {
+				delete(c.wrapUpUnlockedReadPaths, key)
+				c.mu.Unlock()
+				return ""
+			}
+		}
+	}
+	c.mu.Unlock()
+	if !active {
+		return ""
+	}
+	// If bash ran during the wrap-up wave and modified the workspace on disk,
+	// detect it now so verification reads (read_file / git_diff) are not blocked.
+	if c.detectBashGitMutation() {
+		return ""
+	}
+	lang := c.codingResponseLanguage()
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] Read-only exploration (%s) is blocked during the stall wrap-up wave because no file has been edited yet. Make the minimal edit now with edit_file / edit_lines / write_file, or reply directly with the final explanation (verified facts, real blockers, decisions needed). Write tools and bash remain available.",
+			"[系统] 停滞收尾轮已阻止继续只读探查（%s），因为尚未修改任何文件。请立即使用 edit_file / edit_lines / write_file 完成最小修改，或直接输出最终说明（已核实的事实、真实卡点、需要用户决定的事项）。写入工具与 bash 仍可用。",
+			"[系統] 停滯收尾輪已阻止繼續唯讀探查（%s），因為尚未修改任何檔案。請立即使用 edit_file / edit_lines / write_file 完成最小修改，或直接輸出最終說明（已核實的事實、真實卡點、需要使用者決定的事項）。寫入工具與 bash 仍可用。",
+		),
+		toolName,
 	)
 }
 
@@ -2264,6 +2333,39 @@ func codingTaskGateExpectsMutation(task *TaskItem) bool {
 	return false
 }
 
+// detectBashGitMutation checks whether bash commands ran in the current wave
+// modified the git working tree since waveGitBaseline. Returns true and
+// records the mutation if the fingerprint changed.
+func (c *codingSubAgentCallbacks) detectBashGitMutation() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	checkGit := c.bashRanInWave && c.hasWaveGitBaseline
+	baseline := c.waveGitBaseline
+	projPath := c.projectPath()
+	c.mu.Unlock()
+	if !checkGit || projPath == "" {
+		return false
+	}
+	current, ok := captureCodingWorkspaceGitFingerprint(projPath)
+	if !ok || current == baseline {
+		return false
+	}
+	c.mu.Lock()
+	updated := c.bashRanInWave && c.hasWaveGitBaseline && c.waveGitBaseline == baseline
+	if updated {
+		c.waveGitBaseline = current
+		c.bashRanInWave = false
+		c.mutationEventCount++
+		c.lastMutationLoopIteration = c.lastLoopIteration
+		c.wrapUpUnlockedReadPaths = nil
+	}
+	mutated := updated || c.mutationEventCount != c.waveMutationWatermark
+	c.mu.Unlock()
+	return mutated
+}
+
 // mutationStalledWave reports whether the wave that just ended wrote nothing,
 // and whether the one-shot wrap-up wave is still available. Only tasks whose
 // contract expects a change are judged; explore, verify, and review steps
@@ -2289,20 +2391,9 @@ func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
 	}
 	stalled = c.mutationEventCount == c.waveMutationWatermark
 	wrapUp = stalled && !c.wrapUpWaveGranted
-	checkGit := stalled && c.bashRanInWave && c.hasWaveGitBaseline
-	baseline := c.waveGitBaseline
-	projPath := c.projectPath()
 	c.mu.Unlock()
-	if checkGit && projPath != "" {
-		if current, ok := captureCodingWorkspaceGitFingerprint(projPath); ok && current != baseline {
-			c.mu.Lock()
-			c.waveGitBaseline = current
-			c.bashRanInWave = false
-			c.mutationEventCount++
-			c.lastMutationLoopIteration = c.lastLoopIteration
-			c.mu.Unlock()
-			return false, false
-		}
+	if stalled && c.detectBashGitMutation() {
+		return false, false
 	}
 	return stalled, wrapUp
 }
@@ -2319,6 +2410,7 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	c.bashRanInWave = false
 	c.hasWaveGitBaseline = false
 	c.waveGitBaseline = ""
+	c.wrapUpUnlockedReadPaths = nil
 }
 
 // captureCodingWorkspaceGitFingerprint hashes `git status --porcelain` and
@@ -3524,6 +3616,14 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 	// Nested role policy (explorer/reviewer) is enforced at execution time too,
 	// including write-capable argument variants of otherwise observational tools.
 	if allowed, reason := c.subagent.toolCallAllowedForRole(name, args); !allowed {
+		return codingToolExecutionResult{
+			Text:    reason,
+			Outcome: codingToolOutcomeBlocked,
+		}
+	}
+	// Enforce the mutation-stall wrap-up directive at execution time so
+	// read-only exploration cannot consume the entire wrap-up wave.
+	if reason := c.wrapUpWaveExplorationBlock(name, args); reason != "" {
 		return codingToolExecutionResult{
 			Text:    reason,
 			Outcome: codingToolOutcomeBlocked,
@@ -7649,6 +7749,7 @@ func codingScopeWalkReply(toolName string, err error, uncertain func(error) stri
 
 func (c *codingSubAgentCallbacks) requireReadBeforeModify(path, toolName string) string {
 	if ok, msg := c.validateReadSnapshot(path); !ok {
+		c.unlockWrapUpReadForEdit(path)
 		if msg != "" {
 			return msg
 		}
@@ -7658,6 +7759,43 @@ func (c *codingSubAgentCallbacks) requireReadBeforeModify(path, toolName string)
 		return fmt.Sprintf("请先调用 read_file(path=%q) 查看当前内容，再使用 %s 修改。编码 SubAgent 不允许未读文件就修改已有内容。", path, toolName)
 	}
 	return ""
+}
+
+// wrapUpReadPathKey normalizes a tool path argument (relative or absolute)
+// against projectPath so edit_file and a follow-up read_file match reliably.
+func (c *codingSubAgentCallbacks) wrapUpReadPathKey(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !filepath.IsAbs(raw) {
+		if proj := c.projectPath(); proj != "" {
+			raw = filepath.Join(proj, raw)
+		}
+	}
+	return canonicalCodingPath(raw)
+}
+
+// unlockWrapUpReadForEdit grants a one-shot read_file pass for path during an
+// active mutation-stall wrap-up wave so edit_file / edit_lines cannot deadlock
+// with wrapUpWaveExplorationBlock.
+func (c *codingSubAgentCallbacks) unlockWrapUpReadForEdit(path string) {
+	if c == nil || path == "" {
+		return
+	}
+	key := c.wrapUpReadPathKey(path)
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.wrapUpWaveGranted || c.refusedByMutationStall || c.mutationEventCount != c.waveMutationWatermark {
+		return
+	}
+	if c.wrapUpUnlockedReadPaths == nil {
+		c.wrapUpUnlockedReadPaths = make(map[string]bool)
+	}
+	c.wrapUpUnlockedReadPaths[key] = true
 }
 
 // editNeedsCodegraph is the edit gate for a path the index has already hit.
@@ -7702,6 +7840,7 @@ func (c *codingSubAgentCallbacks) requireReadBeforeWriteExisting(path string, ar
 		return ""
 	}
 	if ok, msg := c.validateReadSnapshot(abs); !ok {
+		c.unlockWrapUpReadForEdit(abs)
 		if msg != "" {
 			return msg
 		}

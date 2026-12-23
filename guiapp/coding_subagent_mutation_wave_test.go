@@ -199,11 +199,123 @@ func TestCodingSubAgentStallPromptsFollowResponseLanguage(t *testing.T) {
 	if got := codingSubAgentWrapUpDirectiveForLang("zh-Hant", 80); !strings.Contains(got, "[系統] 已連續 80 次迭代") {
 		t.Fatalf("zh-Hant wrap-up directive = %q", got)
 	}
-	if got := codingSubAgentStallReportPromptForLang("en", 88); !strings.Contains(got, "All tools are disabled") {
+	if got := codingSubAgentStallReportPromptForLang("en", 88); !strings.Contains(got, "while all tools remained available") || !strings.Contains(got, "do NOT report disabled tools as a blocker") {
 		t.Fatalf("en stall report prompt = %q", got)
 	}
-	if got := codingSubAgentStallReportPromptForLang("zh-Hant", 88); !strings.Contains(got, "目前已停用所有工具") {
+	if got := codingSubAgentStallReportPromptForLang("zh-Hans", 88); !strings.Contains(got, "执行期间工具并未被禁用") || !strings.Contains(got, "不要把「工具已禁用」写成卡点") {
+		t.Fatalf("zh-Hans stall report prompt = %q", got)
+	}
+	if got := codingSubAgentStallReportPromptForLang("zh-Hant", 88); !strings.Contains(got, "執行期間工具並未被停用") || !strings.Contains(got, "不要把「工具已停用」寫成卡點") {
 		t.Fatalf("zh-Hant stall report prompt = %q", got)
+	}
+}
+
+func TestCodingSubAgentWrapUpWaveBlocksExploratoryToolsUntilMutation(t *testing.T) {
+	proj := t.TempDir()
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: proj},
+		task:     &TaskItem{Index: 2, Title: "fix legacy issues", Kind: v2.TaskKindImplement},
+	}
+	// Before the wrap-up wave, read-only exploration is allowed.
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": "README.md"}); reason != "" {
+		t.Fatalf("read_file should not be blocked before wrap-up wave, got %q", reason)
+	}
+	// Crossing the stalled boundary activates the wrap-up wave.
+	if extra := cb.ExtendIterationBudget(80, 100); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("expected wrap-up wave, got %d", extra)
+	}
+	for _, roTool := range []string{"read_file", "read_tool_result", "ripgrep", "Glob", "list_directory", "current_datetime"} {
+		if reason := cb.wrapUpWaveExplorationBlock(roTool, nil); reason == "" {
+			t.Fatalf("expected %s to be blocked during unmutated wrap-up wave", roTool)
+		}
+	}
+	// Write tools and bash stay open so the model can apply a minimal edit and verify.
+	for _, allowedTool := range []string{"edit_file", "edit_lines", "write_file", "bash"} {
+		if reason := cb.wrapUpWaveExplorationBlock(allowedTool, nil); reason != "" {
+			t.Fatalf("expected %s to stay allowed during wrap-up wave, got %q", allowedTool, reason)
+		}
+	}
+	// If edit_file fails requireReadBeforeModify during wrap-up, that exact path
+	// gets a one-shot read_file pass so the two gates cannot deadlock.
+	target := filepath.Join(proj, "README.md")
+	other := filepath.Join(proj, "OTHER.md")
+	cb.unlockWrapUpReadForEdit(target)
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": other}); reason == "" {
+		t.Fatalf("unrelated file read_file must stay blocked during wrap-up wave")
+	}
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": target}); reason != "" {
+		t.Fatalf("edit target read_file should be unlocked once, got %q", reason)
+	}
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": target}); reason == "" {
+		t.Fatalf("second read_file on edit target must be blocked again")
+	}
+	// write_file on an existing unread file also unlocks its one-shot read_file pass.
+	if err := os.WriteFile(other, []byte("existing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if msg := cb.requireReadBeforeWriteExisting(other, nil); msg == "" {
+		t.Fatalf("expected requireReadBeforeWriteExisting to ask for read_file")
+	}
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": other}); reason != "" {
+		t.Fatalf("write_file target read_file should be unlocked once, got %q", reason)
+	}
+	// Once a workspace edit lands, exploratory tools are unblocked again.
+	cb.trackFile("README.md")
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": other}); reason != "" {
+		t.Fatalf("expected read_file to unblock after mutation, got %q", reason)
+	}
+}
+
+func TestCodingSubAgentWrapUpWaveUnblocksAfterBashGitMutation(t *testing.T) {
+	dir := t.TempDir()
+	// Windows creates .git/objects files read-only; make them writable before
+	// TempDir cleanup runs so RemoveAll succeeds.
+	t.Cleanup(func() {
+		_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info != nil && !info.IsDir() {
+				_ = os.Chmod(p, 0o666)
+			}
+			return nil
+		})
+	})
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	readme := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(readme, []byte("before\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: dir},
+		task:     &TaskItem{Index: 2, Title: "fix docs", Kind: v2.TaskKindImplement},
+	}
+	if extra := cb.ExtendIterationBudget(80, 100); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("expected wrap-up wave, got %d", extra)
+	}
+	// Record baseline as bash would before running.
+	cb.ensureWaveGitBaseline()
+	// Still unchanged: read_file remains blocked.
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": readme}); reason == "" {
+		t.Fatalf("expected read_file blocked before bash modifies workspace")
+	}
+	// Simulate a bash edit modifying the tracked file.
+	if err := os.WriteFile(readme, []byte("after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Verification read now unlocks immediately without waiting for wave boundary.
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": readme}); reason != "" {
+		t.Fatalf("expected read_file unblocked after bash git mutation, got %q", reason)
 	}
 }
 
