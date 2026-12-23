@@ -141,3 +141,88 @@ func TestPrefixCacheEnabledForBackendSkipsGPUBypass(t *testing.T) {
 		t.Fatal("Metal-active embedder must also skip CPU prefix build by default")
 	}
 }
+
+func TestQwen3MetalPoolRowsMathMatchesReference(t *testing.T) {
+	const rows, dim = 5, 16
+	x := make([]float32, rows*dim)
+	outputNorm := make([]float32, dim)
+	for i := range outputNorm {
+		outputNorm[i] = 0.5 + float32(i%5)*0.25
+	}
+	for r := 0; r < rows; r++ {
+		for i := 0; i < dim; i++ {
+			x[r*dim+i] = float32((r+1)*(i+3)%11) + 0.3
+		}
+	}
+	last := make([]float32, dim)
+	mean := make([]float32, dim)
+	qwen3MetalPoolRows(x, rows, dim, outputNorm, 1e-5, last, mean)
+
+	// Reference computed independently from RMSNorm definition.
+	refLast := make([]float32, dim)
+	refMean := make([]float32, dim)
+	rn := make([]float32, dim)
+	for r := 0; r < rows; r++ {
+		var ss float32
+		for i := 0; i < dim; i++ {
+			v := x[r*dim+i]
+			ss += v * v
+		}
+		scale := 1.0 / float32(math.Sqrt(float64(ss/dim)+1e-5))
+		for i := 0; i < dim; i++ {
+			rn[i] = x[r*dim+i] * scale * outputNorm[i]
+			refMean[i] += rn[i]
+		}
+	}
+	_ = refLast
+	for i := 0; i < dim; i++ {
+		refMean[i] /= rows
+	}
+	// Check last row explicitly via a fresh single-row call.
+	l1, m1 := make([]float32, dim), make([]float32, dim)
+	qwen3MetalPoolRows(x[(rows-1)*dim:], 1, dim, outputNorm, 1e-5, l1, m1)
+	for i := 0; i < dim; i++ {
+		if math.Abs(float64(last[i]-l1[i])) > 1e-6 || math.Abs(float64(mean[i]-refMean[i])) > 1e-5 {
+			t.Fatalf("component %d: last=%v mean=%v refMean=%v", i, last[i], mean[i], refMean[i])
+		}
+	}
+	// Second call with different values must not bleed state from first call.
+	last[0] = 999 // caller mutation must not affect subsequent calls
+	qwen3MetalPoolRows(x[:dim], 1, dim, outputNorm, 1e-5, l1, m1)
+	for i := 0; i < dim; i++ {
+		if l1[i] != m1[i] {
+			t.Fatalf("single-row last and mean must be identical (component %d: %v vs %v)", i, l1[i], m1[i])
+		}
+	}
+}
+
+func TestPooledMetalGPURespectsPooledOKAndRetiresOnError(t *testing.T) {
+	q := &Qwen3Embedder{}
+	q.dim = 8
+	q.hp.Dim = 8
+
+	// pooledOK=false: disabled without touching q.gpu or calling forward.
+	gOff := &qwen3GPU{pooledOK: false}
+	q.gpu.Store(gOff)
+	if _, _, ok := q.pooledMetalGPU(gOff, []int{1, 2}); ok {
+		t.Fatal("pooledOK=false must not run Metal pooled")
+	}
+	if q.gpu.Load() != gOff {
+		t.Fatal("disabled Metal pooled must NOT retire plain Metal forward")
+	}
+
+	// pooledOK=true but forward errors (non-darwin stub returns error): falls back
+	// to CPU and retires only on real forward failure.
+	gOn := &qwen3GPU{pooledOK: true}
+	q.gpu.Store(gOn)
+	q.embedLog.Store(newEmbedAccelLogState())
+	if _, _, ok := q.pooledMetalGPU(gOn, []int{1, 2, 3}); ok {
+		t.Fatal("stub failing forwardPooled must report ok=false")
+	}
+	if q.gpu.Load() != nil {
+		t.Fatal("real pooled forward failure must retire Metal backend (q.gpu)")
+	}
+	if q.embedLog.Load().gpuSeqs.Load() != 0 {
+		t.Fatal("failed Metal pooled must not increment GPU seqs counter")
+	}
+}

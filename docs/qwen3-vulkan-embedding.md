@@ -338,7 +338,17 @@ alongside the acceptance so reloads reuse both the verdict and the profile
 without probing.
 
 Metal uses the same shape of check (`metalSelfCheck`: both probe texts, finite
-outputs, worst cosine >= 0.9999) before it is adopted.
+outputs, worst cosine >= 0.9999) before it is adopted. Metal is on by default
+(`embed_hw_accel` on) and used for every `Embed`/`EmbedBatch`/pooled call once
+adopted — it has a deliberately lenient absolute speed gate that refuses only
+very slow GPUs: per-sequence GPU ms must fit `150 + 1.5 * segLen` ms on the
+probe texts (`MACLAW_QWEN3_METAL_MAX_MS` overrides with a flat ms ceiling,
+`0` disables the speed gate entirely so any numeric-passing Metal GPU is used).
+Refusal logs `Metal disabled — very slow metal gpu ...` with measured ms/seq and
+cpu/gpu ratio, and a timing line `Metal speed check: ...` is logged on pass. It then also runs `metalPooledSelfCheck` on
+`forwardPooled` last+mean vectors against the CPU pooled reference; if only
+that pooled check fails, plain Metal `Embed` stays on GPU and only pooled calls
+fall back to CPU. `MACLAW_QWEN3_METAL_POOLED=0` disables Metal pooled.
 
 `TestVulkanRejectsWrongBackend` exercises the gate with a deliberately corrupt
 backend (zeroed, NaN, sign-flipped) and asserts the GPU is refused and the CPU
@@ -559,6 +569,6 @@ dominate once the grid is large enough to fill the GPU.
 
 - Head dim is fixed at 128 and the model must be Qwen3-Embedding; anything else
   falls back to the CPU.
-- Windows and Linux only; macOS uses Metal (which has no pooled path yet).
+- Windows and Linux only; macOS uses Metal (which also supports pooled last+mean via `forwardPooled` once its pooled self-check passes).
 - No GPU prefix KV cache: role prompts outside the CPU prefix route's length /
   worker gates still recompute the instruction prefix on Vulkan (see Pooling).

@@ -9,8 +9,8 @@ package embedding
 // token of the prompted sequence (instruct prefix + text + EOS), matching
 // HF last_hidden_state masked mean. With the prefix-KV cache the prefix rows
 // are not recomputed; their summed final states are cached with the prefix
-// (qwen3PrefixKV.rowSum). Metal: the GPU path has no per-row output, so the
-// pooled embed always runs on the CPU kernels (CPU fallback).
+// (qwen3PrefixKV.rowSum). Metal GPU also runs this pass on GPU once it passes
+// the pooled self-check (g.pooledOK; MACLAW_QWEN3_METAL_POOLED=0 opts out to CPU).
 
 import (
 	"fmt"
@@ -95,6 +95,11 @@ func (q *Qwen3Embedder) EmbedPooledWithRole(text string, role Role) (last, mean 
 	if !q.preferCPUForPrefix(pre, len(ids), maxWorkers) {
 		if g := q.vkGPU.Load(); g != nil && len(ids) <= qwen3VKMaxSeqTokens && len(ids) <= qwen3VKBatchRows() {
 			if last, mean, ok := q.pooledGPU(g, ids); ok {
+				return last, mean, nil
+			}
+		}
+		if g := q.gpu.Load(); g != nil && g.pooledOK {
+			if last, mean, ok := q.pooledMetalGPU(g, ids); ok {
 				return last, mean, nil
 			}
 		}

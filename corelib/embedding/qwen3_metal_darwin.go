@@ -40,6 +40,7 @@ type qwen3GPU struct {
 
 	WeightBytes int
 	released    bool // set by release(); guarded by mu
+	pooledOK    bool // set once during initGPU before publish; immutable after
 }
 
 type gpuMat struct{ qOff, sOff, N, K int }
@@ -264,6 +265,25 @@ type siluParams struct{ M, F, Ld int32 }
 // forward runs all sequences (packed) and returns each one's last hidden
 // row before the output norm, written into outs[i] (len hp.Dim).
 func (g *qwen3GPU) forward(q *Qwen3Embedder, seqs [][]int, outs [][]float32) error {
+	return g.runForward(q, seqs, outs, nil)
+}
+
+// forwardPooled runs one sequence on GPU and writes the full-width output-normed
+// last-token and mean-pooled hidden vectors (caller applies finishVector).
+func (g *qwen3GPU) forwardPooled(q *Qwen3Embedder, ids []int, last, mean []float32) error {
+	dim := q.hp.Dim
+	if len(last) < dim || len(mean) < dim {
+		return fmt.Errorf("metal: pooled outputs are %d/%d wide, want %d", len(last), len(mean), dim)
+	}
+	return g.runForward(q, [][]int{ids}, nil, func(x []float32, rows int) {
+		qwen3MetalPoolRows(x, rows, dim, q.outputNorm, q.hp.RMSNormEps, last[:dim], mean[:dim])
+	})
+}
+
+// runForward records and executes the packed forward. When allSink is non-nil it
+// is called with the pre-output-norm rows x[:M*dim] while g.mu is still held
+// (and outs is unused); otherwise outs receives each sequence's last hidden row.
+func (g *qwen3GPU) runForward(q *Qwen3Embedder, seqs [][]int, outs [][]float32, allSink func(x []float32, rows int)) error {
 	hp := g.hp
 	M := 0
 	for _, s := range seqs {
@@ -390,6 +410,10 @@ func (g *qwen3GPU) forward(q *Qwen3Embedder, seqs [][]int, outs [][]float32) err
 	}
 	if err := e.Wait(); err != nil {
 		return err
+	}
+	if allSink != nil {
+		allSink(x[:M*dim], M)
+		return nil
 	}
 	r = 0
 	for i, s := range seqs {

@@ -9,14 +9,19 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
 
-// Metal GPU backend selection (darwin only). MACLAW_QWEN3_METAL=0 disables it;
-// any init or self-check failure leaves the CPU path in charge, and a runtime
-// GPU error permanently falls back to the CPU for this embedder.
+// Metal GPU backend selection (darwin only). Metal is on by default
+// (HWAccelPreferred default true); MACLAW_QWEN3_METAL=0 disables it. Adoption
+// requires numeric self-check plus not being very slow (absolute per-sequence
+// GPU ms budget, MACLAW_QWEN3_METAL_MAX_MS override; =0 disables speed gate).
+// Once adopted, Metal serves all Embed/Batch/pooled calls; a runtime GPU error
+// permanently falls back to the CPU for this embedder.
 
 const qwen3MetalSelfCheckMinCos = 0.9999
 
@@ -185,10 +190,217 @@ func (q *Qwen3Embedder) initGPU() bool {
 		log.Printf("qwen3: Metal disabled — %s", q.GPUReason())
 		return false
 	}
+	if st, serr := q.measureMetalSpeed(g); os.Getenv("MACLAW_QWEN3_METAL_SKIP") != "" {
+		// Timing experiments with skipped kernels: skip speed and pooled gates.
+	} else if serr != nil {
+		g.release()
+		q.setGPUReason("speed probe: " + serr.Error())
+		log.Printf("qwen3: Metal disabled — %s", q.GPUReason())
+		return false
+	} else {
+		log.Printf("qwen3: Metal speed check: %.1f ms/sequence (budget %.1f ms), cpu %.1f ms, ratio %.2fx",
+			st.gpuPerSeqMs, st.budget, st.cpuMs, st.ratio)
+		if !st.ok {
+			g.release()
+			reason := fmt.Sprintf("very slow metal gpu: %.1f ms/sequence exceeds budget %.1f ms (set MACLAW_QWEN3_METAL_MAX_MS=0 to override)", st.gpuPerSeqMs, st.budget)
+			q.setGPUReason(reason)
+			log.Printf("qwen3: Metal disabled — %s", reason)
+			return false
+		}
+	}
+	g.pooledOK = false
+	if qwen3MetalPooledOn && os.Getenv("MACLAW_QWEN3_METAL_SKIP") == "" {
+		if perr := q.metalPooledSelfCheck(g); perr != nil {
+			log.Printf("qwen3: Metal pooled self-check failed (%v); using CPU for pooled embeddings only", perr)
+		} else {
+			g.pooledOK = true
+		}
+	}
 	q.setGPUReason("")
 	q.gpu.Store(g)
 	log.Printf("qwen3: Metal GPU backend active (%s, %d MB weights)", g.dev.Name, g.WeightBytes>>20)
 	return true
+}
+
+// qwen3MetalMaxGPUMs is the per-sequence GPU ms ceiling that separates usable
+// Metal devices from very slow ones. Default 150 + 1.5*segLen ms (generous:
+// Apple Silicon is typically 5-25 ms/seq here; only sub-second-per-prompt GPUs
+// are refused). MACLAW_QWEN3_METAL_MAX_MS sets a flat ms ceiling; =0 disables
+// the speed gate entirely so any numeric-passing Metal device is used.
+func qwen3MetalMaxGPUMs(segLen int) float64 {
+	if v := strings.TrimSpace(os.Getenv("MACLAW_QWEN3_METAL_MAX_MS")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			return f
+		}
+	}
+	return 150.0 + 1.5*float64(max(1, segLen))
+}
+
+func metalSpeedAcceptable(gpuMs float64, segLen int) bool {
+	budget := qwen3MetalMaxGPUMs(segLen)
+	if budget <= 0 {
+		return true
+	}
+	return gpuMs > 0 && gpuMs <= budget
+}
+
+type metalSpeedStats struct {
+	gpuPerSeqMs, budget, cpuMs, ratio float64
+	segLen                            int
+	ok                                bool
+}
+
+// measureMetalSpeed times best-of-2 Metal forward and CPU EmbedBatch on the
+// probe texts. Must run before q.gpu.Store so EmbedBatch runs on CPU only.
+func (q *Qwen3Embedder) measureMetalSpeed(g *qwen3GPU) (metalSpeedStats, error) {
+	var st metalSpeedStats
+	texts := []string{
+		"Metal self-check: send this file to zhangsan",
+		"查询 api2 服务器状态",
+	}
+	seqs := make([][]int, len(texts))
+	for i, t := range texts {
+		seqs[i] = q.Tokenize(t)
+		if len(seqs[i]) == 0 {
+			return st, fmt.Errorf("empty speed probe text %d", i)
+		}
+		if len(seqs[i]) > st.segLen {
+			st.segLen = len(seqs[i])
+		}
+	}
+	got := make([][]float32, len(seqs))
+	for i := range got {
+		got[i] = make([]float32, q.hp.Dim)
+	}
+	var gpuDur, cpuDur time.Duration
+	for i := 0; i < 2; i++ {
+		t0 := time.Now()
+		ferr := g.forward(q, seqs, got)
+		d := time.Since(t0)
+		if ferr != nil {
+			return st, ferr
+		}
+		if i == 0 || d < gpuDur {
+			gpuDur = d
+		}
+	}
+	for i := 0; i < 2; i++ {
+		t0 := time.Now()
+		_, cerr := q.EmbedBatch(texts)
+		d := time.Since(t0)
+		if cerr != nil {
+			return st, cerr
+		}
+		if i == 0 || d < cpuDur {
+			cpuDur = d
+		}
+	}
+	if gpuDur <= 0 || len(seqs) == 0 {
+		return st, fmt.Errorf("metal speed probe produced no timing")
+	}
+	st.gpuPerSeqMs = float64(gpuDur) / float64(time.Millisecond) / float64(len(seqs))
+	st.cpuMs = float64(cpuDur) / float64(time.Millisecond)
+	st.ratio = float64(cpuDur) / float64(gpuDur)
+	st.budget = qwen3MetalMaxGPUMs(st.segLen)
+	st.ok = metalSpeedAcceptable(st.gpuPerSeqMs, st.segLen)
+	return st, nil
+}
+
+// qwen3MetalPooledOn controls Metal GPU mean-pooling by default (on); set
+// MACLAW_QWEN3_METAL_POOLED=0 before start to opt back into CPU pooled only.
+var qwen3MetalPooledOn = os.Getenv("MACLAW_QWEN3_METAL_POOLED") != "0"
+
+// qwen3MetalPoolRows derives full-width output-normed last-token and mean-pooled
+// vectors from pre-output-norm rows x (rows*dim, row-major). Pure helper shared
+// with darwin forwardPooled so the pooling math is unit-testable on any OS.
+func qwen3MetalPoolRows(x []float32, rows, dim int, outputNorm []float32, eps float32, last, mean []float32) {
+	clear(mean[:dim])
+	if rows <= 0 || dim <= 0 {
+		return
+	}
+	rn := make([]float32, dim)
+	for r := 0; r < rows; r++ {
+		row := x[r*dim : (r+1)*dim]
+		tensor.RMSNorm(rn, row, outputNorm, eps)
+		for i := 0; i < dim; i++ {
+			mean[i] += rn[i]
+		}
+	}
+	inv := 1 / float32(rows)
+	for i := 0; i < dim; i++ {
+		mean[i] *= inv
+	}
+	copy(last[:dim], rn) // rn holds the last row's RMSNorm output
+}
+
+// callMetalSafe converts a Metal forward error or panic into an error value.
+func callMetalSafe(fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return fn()
+}
+
+// pooledMetalGPU runs EmbedPooledWithRole's last+mean pass on Metal when the
+// device passed the pooled self-check. ok=false means caller runs CPU pooled;
+// only a real forward error/panic retires Metal for plain forwards too.
+func (q *Qwen3Embedder) pooledMetalGPU(g *qwen3GPU, ids []int) (last, mean []float32, ok bool) {
+	if g == nil || !g.pooledOK || len(ids) == 0 {
+		return nil, nil, false
+	}
+	dim := q.hp.Dim
+	hidL := make([]float32, dim)
+	hidM := make([]float32, dim)
+	if err := callMetalSafe(func() error { return g.forwardPooled(q, ids, hidL, hidM) }); err != nil {
+		if q.gpu.CompareAndSwap(g, nil) {
+			log.Printf("qwen3: Metal pooled forward failed, falling back to CPU: %v", err)
+		}
+		return nil, nil, false
+	}
+	q.noteEmbedAccelGPU(1, "METAL-GPU")
+	return q.finishVector(hidL), q.finishVector(hidM), true
+}
+
+// metalPooledSelfCheck verifies Metal forwardPooled last+mean vectors against
+// the CPU pooled reference on every probe text (cos >= 0.9999).
+func (q *Qwen3Embedder) metalPooledSelfCheck(g *qwen3GPU) error {
+	texts := []string{
+		"Metal self-check: send this file to zhangsan",
+		"查询 api2 服务器状态",
+	}
+	dim := q.hp.Dim
+	for _, text := range texts {
+		ids := q.Tokenize(text)
+		if len(ids) == 0 {
+			return fmt.Errorf("empty pooled probe text")
+		}
+		hidL, hidM := make([]float32, dim), make([]float32, dim)
+		if err := g.forwardPooled(q, ids, hidL, hidM); err != nil {
+			return err
+		}
+		s := q.getScratch(len(ids) + 8)
+		sum := make([]float32, dim)
+		h, err := q.forwardPool(ids, nil, nil, s, EmbedThreads(), sum, nil)
+		q.putScratch(s)
+		if err != nil {
+			return err
+		}
+		inv := 1 / float32(len(ids))
+		for i := range sum {
+			sum[i] *= inv
+		}
+		gl, gm := q.finishVector(hidL), q.finishVector(hidM)
+		rl, rm := q.finishVector(h), q.finishVector(sum)
+		if !allFinite(gl) || !allFinite(gm) {
+			return fmt.Errorf("non-finite pooled GPU output (%d tokens)", len(ids))
+		}
+		if cl, cm := qwen3MetalCos(gl, rl), qwen3MetalCos(gm, rm); math.IsNaN(cl) || math.IsNaN(cm) || cl < qwen3MetalSelfCheckMinCos || cm < qwen3MetalSelfCheckMinCos {
+			return fmt.Errorf("pooled cos last=%.6f mean=%.6f < %.4f (%d tokens)", cl, cm, qwen3MetalSelfCheckMinCos, len(ids))
+		}
+	}
+	return nil
 }
 
 func qwen3MetalCos(a, b []float32) float64 {
@@ -262,7 +474,7 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 		return nil, false
 	}
 	hid = makeHiddenRows(len(seqs), q.hp.Dim)
-	if err := g.forward(q, seqs, hid); err != nil {
+	if err := callMetalSafe(func() error { return g.forward(q, seqs, hid) }); err != nil {
 		if q.gpu.CompareAndSwap(g, nil) {
 			log.Printf("qwen3: Metal backend failed, falling back to CPU: %v", err)
 		}
