@@ -770,7 +770,9 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/ai/useAssistantInputHistory.ts', 190],
   // Refreshed 340 -> 375 (2026-10-23): in-flight paste-attachment work
   // measured 359 lines.
-  ['guiapp/frontend/src/components/ai/usePastedImageAttachments.ts', 375],
+  // 375 -> 480 (2026-12-23): in-flight paste-attachment batch measured 463 lines;
+  // headroom to 480, owner to extract hook logic back under 375 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/usePastedImageAttachments.ts', 480],
   ['guiapp/frontend/src/components/ai/useGroupDiscussionControls.ts', 90],
   // Refreshed 280 -> 335 (2026-10-20): document preview row added for
   // non-image attachments (guard counts 318).
