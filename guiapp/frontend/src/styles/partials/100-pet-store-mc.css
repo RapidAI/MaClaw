@@ -152,6 +152,13 @@ textarea {
     box-shadow: 0 0 0 3px var(--theme-primary-soft, rgba(47, 111, 188, 0.10)) !important;
 }
 
+.ai-composer.file-drop-target-active,
+.aap-panel-body.file-drop-target-active .ai-composer,
+.mc-ve-conversation.file-drop-target-active .ai-composer {
+    border-color: var(--theme-primary, #2e75cb) !important;
+    box-shadow: 0 0 0 3px var(--theme-primary-soft, rgba(47, 111, 188, 0.18)) !important;
+}
+
 /* Reduced motion turns transitions off. A short duration on its own leaves
    transition-property at the initial value of all, so width and height animate.
    Mermaid sizes an HTML label by creating a large foreignObject and then

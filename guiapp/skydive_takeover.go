@@ -103,11 +103,24 @@ func skydiveReleaseInjectedKeys(codes []int) {
 }
 
 // skydiveKeyIsInjected reports whether a virtual key code is one Skydive is
-// pressing itself right now.
+// pressing itself right now. Left/right modifier VKs map back to the generic
+// modifier because SendInput with VK_CONTROL/VK_SHIFT/VK_MENU also updates
+// the corresponding side-specific async key state.
 func skydiveKeyIsInjected(vk int) bool {
 	skydiveInjectedKeys.mu.Lock()
 	defer skydiveInjectedKeys.mu.Unlock()
-	return skydiveInjectedKeys.codes[vk] > 0
+	if skydiveInjectedKeys.codes[vk] > 0 {
+		return true
+	}
+	switch vk {
+	case 0xA0, 0xA1: // VK_LSHIFT, VK_RSHIFT
+		return skydiveInjectedKeys.codes[0x10] > 0
+	case 0xA2, 0xA3: // VK_LCONTROL, VK_RCONTROL
+		return skydiveInjectedKeys.codes[0x11] > 0
+	case 0xA4, 0xA5: // VK_LMENU, VK_RMENU
+		return skydiveInjectedKeys.codes[0x12] > 0
+	}
+	return false
 }
 
 // skydiveTakeoverEnabled reads the rollback switch. The guard is on by
@@ -345,7 +358,7 @@ func skydiveTakeoverNotePointerMoved() {
 // screen. Only those tools re-anchor the pointer afterwards.
 func skydiveTakeoverMovesPointer(tool string) bool {
 	switch tool {
-	case "computer_click", "computer_drag", "computer_scroll_into_view":
+	case "computer_click", "computer_drag", "computer_scroll", "computer_select", "computer_scroll_into_view":
 		return true
 	default:
 		return false
@@ -398,6 +411,8 @@ func skydiveInjectedKeyCodesFor(call skydiveToolCall) []int {
 		default:
 			return []int{skydiveVKLBUTTON}
 		}
+	case "computer_select":
+		return []int{skydiveVKLBUTTON}
 	case "computer_type":
 		text := skydiveArgString(call.Args, "text")
 		if skydiveTypeUsesClipboard(text) {
@@ -466,8 +481,8 @@ func skydiveKeyVK(key string) (int, bool) {
 	case "right":
 		return 0x27, true
 	}
-	if len(k) == 3 && k[0] == 'f' {
-		if n, err := strconv.Atoi(k[1:]); err == nil && n >= 1 && n <= 12 {
+	if (len(k) == 2 || len(k) == 3) && k[0] == 'f' {
+		if n, err := strconv.Atoi(k[1:]); err == nil && n >= 1 && n <= 24 {
 			return 0x70 + n - 1, true
 		}
 	}

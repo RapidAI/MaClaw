@@ -30,6 +30,8 @@ export interface AssistantInputComposerProps {
     handleClearInput: () => void;
     handleDragOver: (event: DragEvent<HTMLElement>) => void;
     handleDrop: (event: DragEvent<HTMLElement>) => void;
+    /** Disables native file-drop target registration/highlight (e.g. remote/read-only sessions). */
+    fileDropDisabled?: boolean;
     handlePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
     handleSend: () => void;
     handleTextareaClick?: (event: MouseEvent<HTMLTextAreaElement>) => void;

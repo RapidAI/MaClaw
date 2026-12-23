@@ -16,25 +16,42 @@ var (
 // The virtual key codes the probe scans. Upstream AnyDive scans 8..222 and
 // skips 0xC3-0xDA (the IME and dead-key range); the same range is used here.
 const (
-	skydiveTakeoverVKFirst = 8
-	skydiveTakeoverVKLast  = 222
+	skydiveTakeoverVKFirst  = 8
+	skydiveTakeoverVKLast   = 222
+	skydiveAsyncKeyDownMask = 0x8000
 )
+
+// skydiveAsyncKeyStateCall wraps GetAsyncKeyState so unit tests can verify
+// the bitmask decoding without synthesizing OS input.
+var skydiveAsyncKeyStateCall = func(vk int) uintptr {
+	r, _, _ := procSkydiveTakeoverAsyncKey.Call(uintptr(vk))
+	return r
+}
+
+// skydiveAsyncKeyStateDown reports whether a GetAsyncKeyState return value
+// indicates the key is physically held down right now.
+//
+// Win32 GetAsyncKeyState returns a 16-bit SHORT:
+//   - 0x8000 (most significant bit): key is currently down.
+//   - 0x0001 (least significant bit): key was pressed after the previous
+//     call to GetAsyncKeyState (a sticky edge bit).
+//
+// Only 0x8000 counts as a held key. Reading 0x0001 turns any prior tap or
+// click (including clicking the Skydive arm button itself) into a false
+// human_takeover on the next action.
+func skydiveAsyncKeyStateDown(r uintptr) bool {
+	return r&skydiveAsyncKeyDownMask != 0
+}
 
 // skydiveRawHeldKeyCodes reports the virtual key codes that are held down
 // right now.
-//
-// Only the low bit of GetAsyncKeyState counts (0x01 = currently down). The
-// high bit (0x02 = "was pressed since the last call") is an edge, not a
-// held key: reading it would turn every quick tap between two polls into a
-// takeover, and the takeover disposition is not a cheap mistake.
 var skydiveRawHeldKeyCodes = func() ([]int, bool) {
 	codes := make([]int, 0, 4)
 	for vk := skydiveTakeoverVKFirst; vk <= skydiveTakeoverVKLast; vk++ {
 		if vk >= 0xC3 && vk <= 0xDA {
 			continue
 		}
-		r, _, _ := procSkydiveTakeoverAsyncKey.Call(uintptr(vk))
-		if r&0x0001 == 0 {
+		if !skydiveAsyncKeyStateDown(skydiveAsyncKeyStateCall(vk)) {
 			continue
 		}
 		codes = append(codes, vk)
@@ -45,14 +62,15 @@ var skydiveRawHeldKeyCodes = func() ([]int, bool) {
 // skydiveRawMouseButton reports whether a mouse button is held down. The
 // mouse buttons live below the scanned range, so they are read separately.
 var skydiveRawMouseButton = func() (bool, bool) {
-	held := false
 	for _, vk := range []int{skydiveVKLBUTTON, skydiveVKRBUTTON, skydiveVKMBUTTON} {
-		r, _, _ := procSkydiveTakeoverAsyncKey.Call(uintptr(vk))
-		if r&0x0001 != 0 {
-			held = true
+		if skydiveKeyIsInjected(vk) {
+			continue
+		}
+		if skydiveAsyncKeyStateDown(skydiveAsyncKeyStateCall(vk)) {
+			return true, true
 		}
 	}
-	return held, true
+	return false, true
 }
 
 // skydiveRawPointer reports the pointer position in screen pixels.

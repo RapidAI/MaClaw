@@ -323,7 +323,7 @@ func (s *Session) Request(ctx context.Context, msg ProtocolMessage) (ProtocolMes
 	case <-ctx.Done():
 		s.mu.Lock()
 		delete(s.pending, msg.ID)
-		if s.abandoned == nil {
+		if s.abandoned == nil || len(s.abandoned) >= 1024 {
 			s.abandoned = map[string]struct{}{}
 		}
 		s.abandoned[msg.ID] = struct{}{}

@@ -36,8 +36,9 @@ type LivePlugin struct {
 	Hooks []string
 	// UIPort is written by the protocol read loop and read by LiveProcess.
 	// Both sides use the supervisor mutex.
-	UIPort  int
-	Grants  []string
+	UIPort      int
+	toolTimeout time.Duration
+	Grants      []string
 	Session *Session
 	cmd     *exec.Cmd
 	kill    func()
@@ -89,7 +90,18 @@ func NewGoModuleSupervisor(trust *TrustStore) *GoModuleSupervisor {
 }
 
 // SetGoRunner replaces the toolchain. Tests use this to avoid a real go build.
-func (s *GoModuleSupervisor) SetGoRunner(r GoRunner) { s.runner = r }
+func (s *GoModuleSupervisor) SetGoRunner(r GoRunner) {
+	s.mu.Lock()
+	s.runner = r
+	s.mu.Unlock()
+}
+
+func (s *GoModuleSupervisor) goRunner() GoRunner {
+	s.mu.Lock()
+	r := s.runner
+	s.mu.Unlock()
+	return r
+}
 
 // Running reports whether a plugin process is tracked.
 func (s *GoModuleSupervisor) Running(name string) bool {
@@ -559,7 +571,7 @@ func (s *GoModuleSupervisor) ensure(ctx context.Context, root, scope string, for
 			Root:      root,
 			Spec:      man.GoModule,
 			SDKAPI:    man.SDKAPI,
-			Runner:    s.runner,
+			Runner:    s.goRunner(),
 			HostBuild: s.HostBuild,
 			MinHost:   man.MinHostBuild,
 			Platforms: man.Platforms,
@@ -669,12 +681,17 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 	var stdout io.ReadCloser
 	var stderr io.ReadCloser
 	var err error
-	env := runtimeEnv(man)
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+	env := runtimeEnvWithData(man, dataDir)
 	if s.spawn != nil {
-		cmd, stdin, stdout, err = s.spawn(ctx, bin, root, env)
+		cmd, stdin, stdout, err = s.spawn(ctx, bin, dataDir, env)
 	} else {
-		cmd = exec.CommandContext(ctx, bin)
-		cmd.Dir = root
+		// Sidecar lifetime is managed by lp.kill(), not the startup ctx.
+		cmd = exec.Command(bin)
+		cmd.Dir = dataDir
 		cmd.Env = env
 		coretool.PrepareCommandForTreeKill(cmd)
 		cmd.Cancel = func() error {
@@ -687,18 +704,37 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		}
 		stdout, err = cmd.StdoutPipe()
 		if err != nil {
+			_ = stdin.Close()
 			return nil, err
 		}
 		stderr, err = cmd.StderrPipe()
 		if err != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
 			return nil, err
 		}
-		err = cmd.Start()
+		if err = cmd.Start(); err != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			return nil, err
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	lp := &LivePlugin{Name: man.Name, Root: root, scope: scope, cmd: cmd, exited: make(chan struct{})}
+	timeoutSec := 0
+	if man != nil && man.GoModule != nil {
+		timeoutSec = man.GoModule.ToolTimeoutSec
+	}
+	lp := &LivePlugin{
+		Name:        man.Name,
+		Root:        root,
+		scope:       scope,
+		cmd:         cmd,
+		exited:      make(chan struct{}),
+		toolTimeout: CallToolTimeout(timeoutSec),
+	}
 	if cmd == nil || cmd.Process == nil {
 		// A test seam may not start a real process; nothing will ever wait on it.
 		close(lp.exited)
@@ -802,8 +838,14 @@ func (s *GoModuleSupervisor) CallTool(ctx context.Context, name, tool string, ar
 		return ProtocolMessage{}, fmt.Errorf("plugin %s is not running", name)
 	}
 	id := nextProtoID("call")
+	callCtx := ctx
+	var cancel context.CancelFunc
+	if lp.toolTimeout > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, lp.toolTimeout)
+		defer cancel()
+	}
 	started := time.Now()
-	resp, err := lp.Session.Request(ctx, ProtocolMessage{ID: id, Method: "call_tool", Name: tool, Args: args})
+	resp, err := lp.Session.Request(callCtx, ProtocolMessage{ID: id, Method: "call_tool", Name: tool, Args: args})
 	status := "ok"
 	if err != nil {
 		status = "error"
@@ -879,7 +921,14 @@ func clipToolError(s string) string {
 }
 
 func runtimeEnv(man *PluginManifest) []string {
+	return runtimeEnvWithData(man, "")
+}
+
+func runtimeEnvWithData(man *PluginManifest, dataDir string) []string {
 	env := []string{"GOMAXPROCS=1"}
+	if dataDir != "" {
+		env = append(env, "MACLAW_PLUGIN_DATA="+dataDir)
+	}
 	if p := os.Getenv("PATH"); p != "" {
 		env = append(env, "PATH="+p)
 	}
@@ -892,12 +941,29 @@ func runtimeEnv(man *PluginManifest) []string {
 	}
 	if man != nil {
 		for k, v := range man.Settings {
-			if text, ok := v.(string); ok {
+			if !safeSettingEnvKey(k) {
+				continue
+			}
+			if text, ok := v.(string); ok && !strings.ContainsRune(text, '\x00') {
 				env = append(env, "MACLAW_PLUGIN_SETTING_"+k+"="+text)
 			}
 		}
 	}
 	return env
+}
+
+func safeSettingEnvKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	for _, r := range k {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // RuntimeEnvForTest exposes the scrubbed process environment.

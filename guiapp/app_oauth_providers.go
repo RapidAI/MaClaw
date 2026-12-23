@@ -170,6 +170,7 @@ func (a *App) WaitGitHubCopilotOAuth() (string, error) {
 						Type:           "oauth",
 						AccessToken:    githubToken,       // GitHub token (for re-exchange)
 						RawAccessToken: copilotResp.Token, // Copilot API token (for actual API calls)
+						RefreshToken:   githubToken,       // GitHub token serves as refresh credential
 						ExpiresAt:      copilotResp.ExpiresAt,
 					}, nil
 				})

@@ -12,6 +12,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"github.com/RapidAI/CodeClaw/corelib/windsurf"
 )
 
 type agentLoopLLMRetryResult struct {
@@ -61,11 +62,48 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestAfterError(
 	if llmResponseBlocksStreamRetry(resp, err) {
 		return result
 	}
+	// Reactive OAuth/SSO 401 refresh: attempt one forced credential refresh
+	// before consulting retry classifiers, which treat plain HTTP 401 as
+	// non-retryable for static API keys.
+	didAuthRefresh := false
+	if reqCtx.Err() == nil && isOAuthOrSSOLlmConfig(cfg) && llm.IsOAuthAuthRetryError(result.Err) {
+		var rotated bool
+		cfg, rotated = h.maybeRefreshLLMAuthForRetry(reqCtx, cfg, result.Err, &didAuthRefresh)
+		if rotated {
+			result.RetryCount++
+			log.Printf("[LLM] OAuth auth error, retrying immediately after credential refresh: %v", result.Err)
+			reportLLMAuthRefresh(onProgress)
+			reportLLMRetryInFlight(onProgress, 1)
+			retryMetrics := &llmStreamMetrics{}
+			result.Response, result.Err = h.doLLMRequestStream(reqCtx, cfg, llmEndpointCategoryMainStream, conversation, tools, httpClient, onToken, retryMetrics)
+			h.noteLLMResult(result.Err)
+			markLLMRetryResponse(&result, retryMetrics)
+			if !firstRequestMarked || firstRequestMetrics.RequestBuildElapsed == 0 {
+				firstRequestMetrics.AddStreamMetrics(retryMetrics)
+			} else {
+				firstRequestMetrics.AddIdleMetrics(retryMetrics)
+			}
+			if result.Err == nil {
+				if streamDoneCallback != nil {
+					streamDoneCallback()
+				}
+				return result
+			}
+			if ctx.IsCancelled() {
+				ctx.SetLoopState(LoopStateStopped)
+				result.Cancelled = true
+				return result
+			}
+			if llmResponseBlocksStreamRetry(result.Response, result.Err) {
+				return result
+			}
+		}
+	}
 	if adaptiveRetry != nil {
-		h.retryAgentLoopLLMRequestAdaptive(ctx, reqCtx, cfg, conversation, tools, httpClient, onToken, onProgress, streamDoneCallback, adaptiveRetry, firstRequestMetrics, firstRequestMarked, &result)
+		h.retryAgentLoopLLMRequestAdaptive(ctx, reqCtx, cfg, conversation, tools, httpClient, onToken, onProgress, streamDoneCallback, adaptiveRetry, firstRequestMetrics, firstRequestMarked, &result, didAuthRefresh)
 		return result
 	}
-	h.retryAgentLoopLLMRequestFallback(ctx, reqCtx, cfg, conversation, tools, httpClient, onToken, onProgress, streamDoneCallback, firstRequestMetrics, &result)
+	h.retryAgentLoopLLMRequestFallback(ctx, reqCtx, cfg, conversation, tools, httpClient, onToken, onProgress, streamDoneCallback, firstRequestMetrics, &result, didAuthRefresh)
 	return result
 }
 
@@ -97,9 +135,9 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestAdaptive(
 	firstRequestMetrics *llmFirstRequestMetrics,
 	firstRequestMarked bool,
 	result *agentLoopLLMRetryResult,
+	didAuthRefresh bool,
 ) {
 	category := adaptiveRetry.Classify("llm_request", result.Err)
-	didAuthRefresh := false
 	for retryAttempt := 0; result.Err != nil && !ctx.IsCancelled(); retryAttempt++ {
 		// If the request context is already cancelled (e.g. by RequestReplan),
 		// retrying is pointless — the next request will immediately fail with
@@ -185,6 +223,7 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestFallback(
 	streamDoneCallback func(),
 	firstRequestMetrics *llmFirstRequestMetrics,
 	result *agentLoopLLMRetryResult,
+	didAuthRefresh bool,
 ) {
 	retryKind := classifyLLMRetryError(result.Err)
 	if !retryKind.Retryable() || ctx.IsCancelled() || reqCtx.Err() != nil {
@@ -197,7 +236,6 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestFallback(
 		retryDelay = baseTransientDelay
 		retryMax = maxTransientRetries
 	}
-	didAuthRefresh := false
 	for retryAttempt := 0; retryAttempt < retryMax && result.Err != nil && !ctx.IsCancelled(); retryAttempt++ {
 		result.RetryCount++
 		cfg, rotated := h.maybeRefreshLLMAuthForRetry(reqCtx, cfg, result.Err, &didAuthRefresh)
@@ -347,11 +385,26 @@ func reportLLMAuthRefresh(onProgress tool.ProgressCallback) {
 	onProgress(agent.LLMRetryAuthRefreshStatus())
 }
 
+func isOAuthOrSSOLlmConfig(cfg corelib.MaclawLLMConfig) bool {
+	authType := strings.TrimSpace(cfg.AuthType)
+	return normalizeMaclawLLMAuthTypeKind(authType).IsOAuth() || strings.EqualFold(authType, "sso")
+}
+
 func (h *IMMessageHandler) maybeRefreshLLMAuthForRetry(ctx context.Context, cfg corelib.MaclawLLMConfig, err error, did *bool) (corelib.MaclawLLMConfig, bool) {
-	if did == nil || *did || !llm.IsTransientTokenValidationError(err) {
+	if did == nil || *did {
+		return cfg, false
+	}
+	isOAuth := isOAuthOrSSOLlmConfig(cfg)
+	if !llm.IsTransientTokenValidationError(err) && !(isOAuth && llm.IsOAuthAuthRetryError(err)) {
 		return cfg, false
 	}
 	*did = true
+	if strings.EqualFold(strings.TrimSpace(cfg.ProviderName), "Devin") {
+		if windsurf.InvalidateDevinSession(cfg.Key) {
+			return cfg, true
+		}
+		return cfg, false
+	}
 	prev := cfg
 	cfg = h.refreshLLMConfigAfterTokenErrorCtx(ctx, cfg)
 	return cfg, llmAuthKeyRotated(prev, cfg)

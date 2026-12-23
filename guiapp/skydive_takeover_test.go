@@ -375,8 +375,11 @@ func TestSkydiveTakeoverInjectedKeyCodesForActions(t *testing.T) {
 		want []int
 	}{
 		{skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"keys": "ctrl+c"}}, []int{0x11, 0x43}},
+		{skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"keys": "f5"}}, []int{0x74}},
+		{skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"keys": "f12"}}, []int{0x7B}},
 		{skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"button": "right"}}, []int{skydiveVKRBUTTON}},
 		{skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{}}, []int{skydiveVKLBUTTON}},
+		{skydiveToolCall{Tool: "computer_select", Args: map[string]interface{}{"ref": "e1"}}, []int{skydiveVKLBUTTON}},
 		{skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "hello"}}, nil},
 		{skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "你好"}}, []int{skydiveVKCONTROL, skydiveVKV}},
 	}
@@ -390,6 +393,14 @@ func TestSkydiveTakeoverInjectedKeyCodesForActions(t *testing.T) {
 				t.Fatalf("%v: got %v want %v", tc.call.Tool, got, tc.want)
 			}
 		}
+	}
+	if !skydiveTakeoverMovesPointer("computer_scroll") || !skydiveTakeoverMovesPointer("computer_select") {
+		t.Fatal("computer_scroll and computer_select must re-anchor the pointer")
+	}
+	skydiveRegisterInjectedKeys([]int{skydiveVKCONTROL})
+	defer skydiveReleaseInjectedKeys([]int{skydiveVKCONTROL})
+	if !skydiveKeyIsInjected(0xA2) || !skydiveKeyIsInjected(0xA3) {
+		t.Fatal("injected VK_CONTROL must cover VK_LCONTROL/VK_RCONTROL")
 	}
 }
 

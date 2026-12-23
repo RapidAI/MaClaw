@@ -376,6 +376,22 @@ func rememberMintedSession(apiKey, token string) {
 	noteDevinHost(token, SelfServeAPIServer)
 }
 
+// InvalidateDevinSession evicts any cached minted devin-session-token for
+// apiKey so the next request re-mints a fresh session instead of retrying a
+// stale one. Returns true when an entry was evicted.
+func InvalidateDevinSession(apiKey string) bool {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return false
+	}
+	id := devinKeyID(apiKey)
+	devinHostMu.Lock()
+	_, existed := devinMintCache[id]
+	delete(devinMintCache, id)
+	devinHostMu.Unlock()
+	return existed
+}
+
 // resolveAccess turns a RegisterUser API key into the session token the
 // installed Devin IDE uses. Session tokens and test servers are left as-is.
 func resolveAccess(ctx context.Context, apiServer, apiKey string) (string, string) {

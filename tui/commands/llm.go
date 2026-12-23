@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,10 +16,17 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/RapidAI/CodeClaw/corelib/config"
+	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
+	"github.com/RapidAI/CodeClaw/corelib/devecocode"
 	"github.com/RapidAI/CodeClaw/corelib/i18n"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	llmclient "github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
+	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
+	"github.com/RapidAI/CodeClaw/corelib/qoder"
+	"github.com/RapidAI/CodeClaw/corelib/trae"
+	"github.com/RapidAI/CodeClaw/corelib/workbuddy"
 )
 
 // RunLLM 执行 llm 子命令。
@@ -648,9 +656,10 @@ func llmTUISetupHintForLang(lang string) string {
 	return fmt.Sprintf("运行 %s llm setup 打开 TUI LLM 设置；脚本/文字向导可用 %s llm setup cli。", cliName, cliName)
 }
 
-// ensureTUIoAuthToken 在 TUI 的 LLM 请求前检查并刷新 OAuth token。
+// ensureTUIoAuthToken 在 TUI 的 LLM 请求前检查并刷新当前 OAuth/SSO 服务商的 token。
 func ensureTUIoAuthToken() error {
-	store := NewFileConfigStore(ResolveDataDir())
+	dataDir := ResolveDataDir()
+	store := NewFileConfigStore(dataDir)
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		return nil // no config, nothing to refresh
@@ -659,54 +668,289 @@ func ensureTUIoAuthToken() error {
 		return nil
 	}
 	oauth.ApplyProxyFromAppConfig(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
 	for i, p := range cfg.MaclawLLMProviders {
-		if corelib.MaclawLLMProviderNameEqual(p.Name, cfg.MaclawLLMCurrentProvider) && p.AuthType == "oauth" {
-			if kimicode.IsProviderName(p.Name) {
-				if !oauth.NeedsRefresh(p) {
-					break
-				}
-				token, err := kimicode.Refresh(context.Background(), p.RefreshToken, p.URL)
-				if err != nil {
-					return err
-				}
-				updated := oauth.ApplyTokenResult(p, &oauth.TokenResult{
-					AccessToken:    token.AccessToken,
-					RawAccessToken: token.AccessToken,
-					RefreshToken:   token.RefreshToken,
-					ExpiresIn:      token.ExpiresIn,
-				})
-				cfg.MaclawLLMProviders[i] = updated
-				cfg.MaclawLLMUrl = updated.URL
-				cfg.MaclawLLMKey = updated.Key
-				cfg.MaclawLLMModel = updated.Model
-				cfg.MaclawLLMProtocol = updated.Protocol
-				cfg.MaclawLLMContextLength = updated.ContextLength
-				cfg.MaclawLLMTimeoutSec = updated.TimeoutSec
-				if err := store.SaveConfig(cfg); err != nil {
-					return err
-				}
-				break
-			}
-			oauthCfg := oauth.DefaultConfig()
-			updated, err := oauth.EnsureValidToken(p, oauthCfg, func(up corelib.MaclawLLMProvider) error {
-				cfg.MaclawLLMProviders[i] = up
-				// Sync legacy fields
-				cfg.MaclawLLMUrl = up.URL
-				cfg.MaclawLLMKey = up.Key
-				cfg.MaclawLLMModel = up.Model
-				cfg.MaclawLLMProtocol = up.Protocol
-				cfg.MaclawLLMContextLength = up.ContextLength
-				cfg.MaclawLLMTimeoutSec = up.TimeoutSec
-				return store.SaveConfig(cfg)
-			})
-			if err != nil {
-				return err
-			}
-			cfg.MaclawLLMProviders[i] = updated
+		if !corelib.MaclawLLMProviderNameEqual(p.Name, cfg.MaclawLLMCurrentProvider) {
+			continue
+		}
+		isOAuth := strings.EqualFold(strings.TrimSpace(p.AuthType), "oauth")
+		isSSO := strings.EqualFold(strings.TrimSpace(p.AuthType), "sso")
+		if !isOAuth && !isSSO {
 			break
 		}
+		if isOAuth && !oauth.NeedsRefresh(p) {
+			break
+		}
+		if isSSO && !oauth.NeedsRefreshCodeGen(p) {
+			break
+		}
+
+		updated, refreshed, refreshErr := refreshTUIOAuthProvider(ctx, p, dataDir)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		if !refreshed {
+			break
+		}
+		cfg.MaclawLLMProviders[i] = updated
+		// Sync legacy fields
+		cfg.MaclawLLMUrl = updated.URL
+		cfg.MaclawLLMKey = updated.Key
+		cfg.MaclawLLMModel = updated.Model
+		cfg.MaclawLLMProtocol = updated.Protocol
+		cfg.MaclawLLMContextLength = updated.ContextLength
+		cfg.MaclawLLMTimeoutSec = updated.TimeoutSec
+		if err := store.SaveConfig(cfg); err != nil {
+			return err
+		}
+		break
 	}
 	return nil
+}
+
+func refreshTUIOAuthProvider(ctx context.Context, p corelib.MaclawLLMProvider, dataDir string) (corelib.MaclawLLMProvider, bool, error) {
+	refreshToken := strings.TrimSpace(p.RefreshToken)
+	if refreshToken == "" {
+		return p, false, fmt.Errorf("refresh_token 为空，请重新登录 (%s)", strings.TrimSpace(p.Name))
+	}
+
+	credStore := oauth.NewFileCredentialStore(filepath.Join(dataDir, "credentials.json"))
+	readStored := func(storeID string) *oauth.StoredCredential {
+		if storeID == "" {
+			return nil
+		}
+		cred, _ := credStore.Read(storeID)
+		return cred
+	}
+	syncStored := func(storeID string, updated corelib.MaclawLLMProvider) {
+		if storeID == "" {
+			return
+		}
+		_ = credStore.Modify(storeID, func(old *oauth.StoredCredential) (*oauth.StoredCredential, error) {
+			if old == nil {
+				return nil, nil // only sync back if credentials.json already tracks this provider
+			}
+			cp := *old
+			if storeID == "github-copilot" {
+				cp.AccessToken = updated.OAuthAccessToken
+				cp.RawAccessToken = updated.Key
+			} else {
+				cp.AccessToken = updated.Key
+				if updated.OAuthAccessToken != "" {
+					cp.RawAccessToken = updated.OAuthAccessToken
+				}
+			}
+			if updated.RefreshToken != "" {
+				cp.RefreshToken = updated.RefreshToken
+			}
+			if updated.TokenExpiresAt != 0 {
+				cp.ExpiresAt = updated.TokenExpiresAt
+			}
+			return &cp, nil
+		})
+	}
+
+	name := strings.TrimSpace(p.Name)
+	switch {
+	case strings.EqualFold(strings.TrimSpace(p.AuthType), "sso"):
+		res, err := oauth.RefreshCodeGenTokenCtx(ctx, refreshToken, corelib.CodeGenClientName)
+		if err != nil {
+			return p, false, err
+		}
+		updated := oauth.ApplyTokenResult(p, res)
+		syncStored("codegen", updated)
+		return updated, true, nil
+
+	case strings.EqualFold(name, "OpenAI"):
+		res, err := oauth.RefreshAccessTokenCtx(ctx, oauth.DefaultConfig(), refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		updated := oauth.ApplyTokenResult(p, res)
+		syncStored("openai", updated)
+		return updated, true, nil
+
+	case strings.EqualFold(name, "Anthropic"):
+		res, err := oauth.RefreshAnthropicTokenCtx(ctx, refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		updated := oauth.ApplyTokenResult(p, res)
+		syncStored("anthropic", updated)
+		return updated, true, nil
+
+	case strings.EqualFold(name, "xAI-Grok"):
+		res, err := oauth.RefreshXAIToken(ctx, refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		updated := oauth.ApplyTokenResult(p, res)
+		syncStored("xai-grok", updated)
+		return updated, true, nil
+
+	case strings.EqualFold(name, "GitHub Copilot"):
+		githubToken := strings.TrimSpace(p.OAuthAccessToken)
+		if githubToken == "" {
+			githubToken = refreshToken
+		}
+		copilotResp, err := oauth.ExchangeGitHubTokenForCopilotCtx(ctx, githubToken)
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = copilotResp.Token
+		p.OAuthAccessToken = githubToken
+		p.RefreshToken = githubToken
+		p.TokenExpiresAt = copilotResp.ExpiresAt
+		syncStored("github-copilot", p)
+		return p, true, nil
+
+	case kimicode.IsProviderName(name) || kimicode.Matches(corelib.MaclawLLMConfig{ProviderName: p.Name, URL: p.URL, AuthType: p.AuthType}):
+		token, err := kimicode.Refresh(ctx, refreshToken, p.URL)
+		if err != nil {
+			return p, false, err
+		}
+		updated := oauth.ApplyTokenResult(p, &oauth.TokenResult{
+			AccessToken:    token.AccessToken,
+			RawAccessToken: token.AccessToken,
+			RefreshToken:   token.RefreshToken,
+			ExpiresIn:      token.ExpiresIn,
+		})
+		syncStored(kimicode.StoreID, updated)
+		return updated, true, nil
+
+	case minimaxcode.IsProviderName(name):
+		profile, ok := minimaxcode.ProfileFor(p.Name, p.URL)
+		if !ok {
+			return p, false, fmt.Errorf("未知的 MiniMax Code 服务商: %s", name)
+		}
+		token, err := minimaxcode.Refresh(ctx, profile, refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		updated := oauth.ApplyTokenResult(p, &oauth.TokenResult{
+			AccessToken:    token.AccessToken,
+			RawAccessToken: token.AccessToken,
+			RefreshToken:   token.RefreshToken,
+			ExpiresIn:      token.ExpiresIn,
+		})
+		syncStored(profile.StoreID, updated)
+		return updated, true, nil
+
+	case cursorcode.IsProviderName(name):
+		token, err := cursorcode.Refresh(ctx, refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = token.AccessToken
+		p.OAuthAccessToken = token.AccessToken
+		if token.RefreshToken != "" {
+			p.RefreshToken = token.RefreshToken
+		}
+		p.TokenExpiresAt = token.ExpiresAt
+		syncStored(cursorcode.StoreID, p)
+		return p, true, nil
+
+	case devecocode.IsProviderName(name) || devecocode.Matches(p.Name, p.URL):
+		token, err := devecocode.Refresh(ctx, refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = token.AccessToken
+		p.OAuthAccessToken = token.AccessToken
+		if token.RefreshToken != "" {
+			p.RefreshToken = token.RefreshToken
+		}
+		p.TokenExpiresAt = token.ExpiresAt
+		syncStored(devecocode.StoreID, p)
+		return p, true, nil
+
+	case func() bool { _, ok := workbuddy.ProfileByName(name); return ok }():
+		profile, _ := workbuddy.ProfileByName(name)
+		stored := readStored(profile.StoreID)
+		cred := workbuddy.AccountCredential{
+			AccessToken:  p.Key,
+			RefreshToken: refreshToken,
+			ExpiresAt:    p.TokenExpiresAt,
+		}
+		if stored != nil {
+			cred.Domain = stored.Domain
+			cred.UserID = stored.UserID
+			cred.EnterpriseID = stored.EnterpriseID
+		}
+		refreshed, err := workbuddy.Refresh(ctx, profile, cred, nil)
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = refreshed.AccessToken
+		p.OAuthAccessToken = refreshed.AccessToken
+		if refreshed.RefreshToken != "" {
+			p.RefreshToken = refreshed.RefreshToken
+		}
+		p.TokenExpiresAt = refreshed.ExpiresAt
+		syncStored(profile.StoreID, p)
+		return p, true, nil
+
+	case func() bool { _, ok := qoder.ProfileByName(name); return ok }():
+		profile, _ := qoder.ProfileByName(name)
+		refreshed, err := qoder.Refresh(ctx, profile, refreshToken, qoder.MachineID())
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = refreshed.AccessToken
+		p.OAuthAccessToken = refreshed.AccessToken
+		if refreshed.RefreshToken != "" {
+			p.RefreshToken = refreshed.RefreshToken
+		}
+		p.TokenExpiresAt = refreshed.ExpiresAt
+		syncStored(profile.StoreID, p)
+		return p, true, nil
+
+	case func() bool { _, ok := trae.ProfileByName(name); return ok }():
+		profile, _ := trae.ProfileByName(name)
+		var machineID, deviceID string
+		if stored := readStored(profile.StoreID); stored != nil {
+			machineID, deviceID = stored.MachineID, stored.DeviceID
+		}
+		refreshed, err := trae.Refresh(ctx, profile, refreshToken, machineID, deviceID)
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = refreshed.AccessToken
+		p.OAuthAccessToken = refreshed.AccessToken
+		if refreshed.RefreshToken != "" {
+			p.RefreshToken = refreshed.RefreshToken
+		}
+		p.TokenExpiresAt = refreshed.ExpiresAt
+		syncStored(profile.StoreID, p)
+		return p, true, nil
+
+	case lobsterai.IsProviderName(name):
+		var uuid, firstKeyfrom, userID string
+		if stored := readStored(lobsterai.StoreID); stored != nil {
+			uuid, firstKeyfrom, userID = stored.UUID, stored.FirstKeyfrom, stored.UserID
+		}
+		refreshed, err := lobsterai.Refresh(ctx, refreshToken, uuid, firstKeyfrom, userID)
+		if err != nil {
+			return p, false, err
+		}
+		p.Key = refreshed.AccessToken
+		p.OAuthAccessToken = refreshed.AccessToken
+		if refreshed.RefreshToken != "" {
+			p.RefreshToken = refreshed.RefreshToken
+		}
+		p.TokenExpiresAt = refreshed.ExpiresAt
+		syncStored(lobsterai.StoreID, p)
+		return p, true, nil
+
+	default:
+		res, err := oauth.RefreshAccessTokenCtx(ctx, oauth.DefaultConfig(), refreshToken)
+		if err != nil {
+			return p, false, err
+		}
+		return oauth.ApplyTokenResult(p, res), true, nil
+	}
 }
 
 func llmTest(args []string) error {

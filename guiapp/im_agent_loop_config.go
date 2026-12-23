@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"log"
+	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -16,10 +17,22 @@ type agentLoopConfigStart struct {
 
 func (h *IMMessageHandler) prepareAgentLoopConfig(ctx *LoopContext) agentLoopConfigStart {
 	startedAt := time.Now()
-	if err := h.ensureOAuthToken(); err != nil {
-		log.Printf("[LLM] OAuth token refresh failed: %v", err)
-	}
 	cfg := h.resolveAgentLoopLLMConfig(ctx)
+	if providerID := strings.TrimSpace(cfg.ProviderID); providerID != "" && h.app != nil {
+		if err := h.app.ensureOAuthTokenForProvider(providerID); err != nil {
+			log.Printf("[LLM] OAuth token refresh for %s failed: %v", providerID, err)
+		} else if key, authType, found := h.app.oauthAccessTokenForConfig(cfg); found && strings.TrimSpace(key) != "" {
+			cfg.Key = key
+			if strings.TrimSpace(authType) != "" {
+				cfg.AuthType = authType
+			}
+		}
+	} else {
+		if err := h.ensureOAuthToken(); err != nil {
+			log.Printf("[LLM] OAuth token refresh failed: %v", err)
+		}
+		cfg = h.resolveAgentLoopLLMConfig(ctx)
+	}
 	if cfg.IsResponsesAPI() {
 		keyPrefix := cfg.Key
 		if len(keyPrefix) > 20 {

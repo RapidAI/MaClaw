@@ -11483,3 +11483,20 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
   改 `.comp` 后重生成：`python corelib/vk/shaders/gen_shaders.py <glslang路径>`
   （glslang 16.7.0 实测与原字节一致；只改 attention 时可只替换 `shaders_gen.go`
   里 `"attention"` 块，其余 7 个 kernel 不动）。
+
+## macOS Metal 嵌入池化与「非常慢才拒」速度门 (corelib/embedding)
+
+- **默认开启、采用后坚持用**：`HWAccelPreferred` 默认 true，链 `npu -> metal -> cpu`（NPU 未注册 provider
+  故 Metal 先行）。`initGPU` 数值自检 `metalSelfCheck`（cos >= 0.9999，f16 失败自动回 float32）过后
+  跑 `measureMetalSpeed`（best-of-2，须在 `q.gpu.Store` 之前跑，否则 CPU `EmbedBatch` 会递归进 Metal）：
+  默认绝对上限 `qwen3MetalMaxGPUMs` = `150 + 1.5*segLen` ms/序列（只拒单序列接近 0.2–0.5 秒级的非常慢卡，
+  不看 cpu/gpu 比值拒人）。`MACLAW_QWEN3_METAL_MAX_MS` 设 >0 改固定毫秒上限，设 0 关闭速度门。采用后
+  `Embed`/`EmbedBatch`/`EmbedPooledWithRole` 全走 Metal，不做按长度分流。`MACLAW_QWEN3_METAL_SKIP`
+  消融计时实验跳过速度与 pooled 自检。
+- **Metal pooled（last+mean）走 GPU**：`forwardPooled` 复用 `runForward(..., allSink)`（在 `g.mu` 内
+  `e.Wait()` 后回调，不额外拷大缓冲），池化纯函数 `qwen3MetalPoolRows` 放在无标签 `qwen3_metal.go`
+  （输入 output-norm 前 rows，产 output-norm 后 last/mean，外层 `finishVector` 截断+L2，与 CPU/Vulkan
+  同口径）。`initGPU` 另跑 `metalPooledSelfCheck`（cos >= 0.9999）：只它不过时 `g.pooledOK=false`，
+  **普通 Metal `Embed` 仍走 GPU，仅 pooled 回 CPU**。`pooledMetalGPU` 对 `pooledOK=false` 直接 false
+  且不退休 `q.gpu`；真前向错误/panic 才 CAS 摘除 `q.gpu` 回 CPU。`MACLAW_QWEN3_METAL_POOLED=0` 关 pooled。
+  非 darwin 桩 `qwen3_metal_other.go` 同步含 `pooledOK` 与 `forwardPooled` 签名，改共享结构别漏桩。

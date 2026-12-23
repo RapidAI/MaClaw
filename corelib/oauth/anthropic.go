@@ -114,10 +114,9 @@ func CompleteAnthropicOAuth(params *AnthropicOAuthParams, code string) (*TokenRe
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "anthropic")
 
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("anthropic oauth: token request: %w", err)
+		return nil, annotateOAuthNetworkError("anthropic oauth: token request", err)
 	}
 	defer resp.Body.Close()
 
@@ -144,14 +143,23 @@ func CompleteAnthropicOAuth(params *AnthropicOAuthParams, code string) (*TokenRe
 
 	log.Printf("[anthropic-oauth] token exchange succeeded, expires_in=%d", tok.ExpiresIn)
 	return &TokenResult{
-		AccessToken:  tok.AccessToken,
-		RefreshToken: tok.RefreshToken,
-		ExpiresIn:    tok.ExpiresIn,
+		AccessToken:    tok.AccessToken,
+		RawAccessToken: tok.AccessToken,
+		RefreshToken:   tok.RefreshToken,
+		ExpiresIn:      tok.ExpiresIn,
 	}, nil
 }
 
 // RefreshAnthropicToken 使用 refresh_token 获取新的 access_token。
 func RefreshAnthropicToken(refreshToken string) (*TokenResult, error) {
+	return RefreshAnthropicTokenCtx(context.Background(), refreshToken)
+}
+
+// RefreshAnthropicTokenCtx 使用 refresh_token 获取新的 access_token，支持 ctx 取消与代理配置。
+func RefreshAnthropicTokenCtx(ctx context.Context, refreshToken string) (*TokenResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	reqBody := map[string]string{
 		"grant_type":    "refresh_token",
 		"refresh_token": refreshToken,
@@ -159,17 +167,16 @@ func RefreshAnthropicToken(refreshToken string) (*TokenResult, error) {
 	}
 	bodyBytes, _ := json.Marshal(reqBody)
 
-	req, err := http.NewRequest("POST", AnthropicTokenEndpoint, strings.NewReader(string(bodyBytes)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, AnthropicTokenEndpoint, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return nil, fmt.Errorf("anthropic token refresh: create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "anthropic")
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("anthropic token refresh: request failed: %w", err)
+		return nil, annotateOAuthNetworkError("anthropic token refresh: request failed", err)
 	}
 	defer resp.Body.Close()
 
@@ -196,9 +203,10 @@ func RefreshAnthropicToken(refreshToken string) (*TokenResult, error) {
 
 	log.Printf("[anthropic-oauth] refresh succeeded, expires_in=%d", tok.ExpiresIn)
 	return &TokenResult{
-		AccessToken:  tok.AccessToken,
-		RefreshToken: tok.RefreshToken,
-		ExpiresIn:    tok.ExpiresIn,
+		AccessToken:    tok.AccessToken,
+		RawAccessToken: tok.AccessToken,
+		RefreshToken:   tok.RefreshToken,
+		ExpiresIn:      tok.ExpiresIn,
 	}, nil
 }
 

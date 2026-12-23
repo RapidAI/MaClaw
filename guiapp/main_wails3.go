@@ -404,6 +404,9 @@ func Main(v string) {
 	win := v3app.Window.NewWithOptions(winOpts)
 	wruntime.SetMainWindow(win)
 	setWails3MainWindow(win)
+	registerMainWindowFileDrop(win, func(name string, data any) {
+		v3app.Event.Emit(name, data)
+	})
 	// The skydive work card stays centered over the workbench while it is
 	// on screen; these hooks re-center it when the main window moves or
 	// resizes mid-session.

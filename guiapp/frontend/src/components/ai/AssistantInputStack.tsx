@@ -35,6 +35,7 @@ interface AssistantInputStackProps {
     handleClearInput: () => void;
     handleDragOver: (event: React.DragEvent<HTMLElement>) => void;
     handleDrop: (event: React.DragEvent<HTMLElement>) => void;
+    fileDropDisabled?: boolean;
     handlePaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void;
     handleSaveEdit: (id: string, text: string, attachments: AttachmentInfo[]) => void;
     handleFireEntry: (id: string) => void;
@@ -111,7 +112,7 @@ interface AssistantInputStackProps {
 function AssistantInputStackImpl(props: AssistantInputStackProps) {
     const {
         active = true, attachButtonTestId, browseFile, canSend, cancelPending, cancelSession, cancelTitle, clearSelectedFile, composeAction, editingEntryId,
-        exitHistoryBrowsing, finishVoicePointer, handleCancel, handleEditEntry, handleCancelEdit, handleClearInput, handleDragOver, handleDrop, handlePaste,
+        exitHistoryBrowsing, finishVoicePointer, handleCancel, handleEditEntry, handleCancelEdit, handleClearInput, handleDragOver, handleDrop, fileDropDisabled, handlePaste,
         handleSaveEdit, handleFireEntry, handleSend, handleTextareaClick, handleTextareaKeyDownBefore, handleTextareaKeyUp,
         handleVoiceClick, handleVoicePointerDown, handleVoicePointerLeave, inputAreaHeight, inputBarTestId,
         isEntryInFlight,
@@ -198,6 +199,7 @@ function AssistantInputStackImpl(props: AssistantInputStackProps) {
                     handleClearInput={handleClearInput}
                     handleDragOver={handleDragOver}
                     handleDrop={handleDrop}
+                    fileDropDisabled={fileDropDisabled}
                     handlePaste={handlePaste}
                     handleSend={handleSend}
                     handleTextareaClick={handleTextareaClick}

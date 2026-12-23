@@ -19,6 +19,7 @@ import { participantIdentityKeys, participantIdentityMatches } from "./participa
 import { veStatusEventInfo } from "./veStatusEvent";
 import { useAssistantInputHistory } from "./useAssistantInputHistory";
 import { usePastedImageAttachments } from "./usePastedImageAttachments";
+import { useNativeFileDropTarget } from "../../utils/nativeFileDrop";
 import { useConversationRenderWindow } from "./useConversationRenderWindow";
 import { TRANSCRIPT_WINDOW_ADJUSTING_ATTR } from "./conversationRenderWindow";
 import { useResizableAssistantInput } from "./useResizableAssistantInput";
@@ -1138,7 +1139,10 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
     const [promptHistoryState, setPromptHistoryState] = useState(() => ({ veId, history: loadVEPromptHistory(veId) }));
     // Track VE online status; input is disabled when offline.
     const [veOnline, setVeOnline] = useState(initialOnlineStatus !== "offline");
-    const { handlePaste, handleDragOver, handleDrop, pendingAttachments, setPendingAttachments } = usePastedImageAttachments(undefined, { disabled: !veOnline || readOnly || sending });
+    const veCanAcceptFileDrop = veOnline && !readOnly && !sending;
+    const { handlePaste, handleDragOver, handleDrop, attachFilePaths, pendingAttachments, setPendingAttachments } = usePastedImageAttachments(undefined, { disabled: !veCanAcceptFileDrop });
+    const veContainerRef = useRef<HTMLDivElement | null>(null);
+    useNativeFileDropTarget(veContainerRef, attachFilePaths, { enabled: veCanAcceptFileDrop, targetId: "ve-conversation" });
     const [responseWatchdogTimeoutSec, setResponseWatchdogTimeoutSec] = useState(DEFAULT_AGENT_TIMEOUT_SEC);
     const [historyLoadSettledSessionId, setHistoryLoadSettledSessionId] = useState("");
     const [historyLoadSucceededSessionId, setHistoryLoadSucceededSessionId] = useState("");
@@ -2690,8 +2694,10 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
 
     return (
         <div
+            ref={veContainerRef}
             className="mc-ve-conversation"
             data-testid="ve-conversation-view"
+            data-file-drop-target={veCanAcceptFileDrop ? "ve-conversation" : undefined}
             onDragOver={handleDragOver}
             onDrop={handleDrop}
             style={{
@@ -2868,6 +2874,7 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
                 handleClearInput={handleClearInput}
                 handleDragOver={handleDragOver}
                 handleDrop={handleDrop}
+                fileDropDisabled={!veCanAcceptFileDrop}
                 handleEditEntry={handleQueuedEdit}
                 handleFireEntry={handleQueuedFire}
                 handlePaste={handlePaste}

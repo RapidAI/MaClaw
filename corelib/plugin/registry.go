@@ -92,8 +92,10 @@ func (pr *PluginRegistry) Unregister(name string) error {
 	}
 
 	// Remove all tools this plugin registered from the tool.Registry.
-	for _, tn := range toolNames {
-		pr.toolReg.Unregister(tn)
+	if pr.toolReg != nil {
+		for _, tn := range toolNames {
+			pr.toolReg.Unregister(tn)
+		}
 	}
 
 	return nil
@@ -153,13 +155,15 @@ func (pr *PluginRegistry) Enable(ctx context.Context, name string) error {
 
 	// Register tools.
 	var toolNames []string
-	for _, td := range p.Tools() {
-		rt := pluginToolToRegistered(td, manifest)
-		if err := pr.toolReg.Register(rt); err != nil {
-			log.Printf("WARN: plugin %q: failed to register tool %q: %v", name, td.Name, err)
-			continue
+	if pr.toolReg != nil {
+		for _, td := range p.Tools() {
+			rt := pluginToolToRegistered(td, manifest)
+			if err := pr.toolReg.Register(rt); err != nil {
+				log.Printf("WARN: plugin %q: failed to register tool %q: %v", name, td.Name, err)
+				continue
+			}
+			toolNames = append(toolNames, td.Name)
 		}
-		toolNames = append(toolNames, td.Name)
 	}
 
 	pr.mu.Lock()
@@ -199,8 +203,10 @@ func (pr *PluginRegistry) Disable(name string) error {
 	}
 
 	// Remove tools.
-	for _, tn := range toolNames {
-		pr.toolReg.Unregister(tn)
+	if pr.toolReg != nil {
+		for _, tn := range toolNames {
+			pr.toolReg.Unregister(tn)
+		}
 	}
 
 	pr.mu.Lock()
@@ -294,13 +300,15 @@ func (pr *PluginRegistry) LoadAndStart(ctx context.Context, manifests []PluginMa
 
 		// 5. Register tools into tool.Registry.
 		var toolNames []string
-		for _, td := range p.Tools() {
-			rt := pluginToolToRegistered(td, manifest)
-			if err := pr.toolReg.Register(rt); err != nil {
-				log.Printf("WARN: plugin %q: failed to register tool %q: %v", manifest.Name, td.Name, err)
-				continue
+		if pr.toolReg != nil {
+			for _, td := range p.Tools() {
+				rt := pluginToolToRegistered(td, manifest)
+				if err := pr.toolReg.Register(rt); err != nil {
+					log.Printf("WARN: plugin %q: failed to register tool %q: %v", manifest.Name, td.Name, err)
+					continue
+				}
+				toolNames = append(toolNames, td.Name)
 			}
-			toolNames = append(toolNames, td.Name)
 		}
 
 		// 6. Check optional providers (HookProvider, CLIProvider).
@@ -331,7 +339,12 @@ func (pr *PluginRegistry) LoadAndStart(ctx context.Context, manifests []PluginMa
 // The goroutine stops when ctx is cancelled. The cancel func is stored in
 // pr.cancel so it can be stopped externally.
 func (pr *PluginRegistry) StartHealthCheck(ctx context.Context) {
+	pr.mu.Lock()
+	if pr.cancel != nil {
+		pr.cancel()
+	}
 	ctx, pr.cancel = context.WithCancel(ctx)
+	pr.mu.Unlock()
 
 	go func() {
 		ticker := time.NewTicker(60 * time.Second)
@@ -346,6 +359,17 @@ func (pr *PluginRegistry) StartHealthCheck(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// Close stops the health check goroutine if running.
+func (pr *PluginRegistry) Close() {
+	pr.mu.Lock()
+	cancel := pr.cancel
+	pr.cancel = nil
+	pr.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // runHealthChecks iterates over all running plugins, calls Health(), and
@@ -415,6 +439,9 @@ func pluginToolToRegistered(td ToolDefinition, manifest PluginManifest) tool.Reg
 		Source:      "plugin:" + manifest.Name,
 		Status:      tool.StatusAvailable,
 		Handler: func(args map[string]interface{}) string {
+			if td.Handler == nil {
+				return "[error] plugin tool handler is nil"
+			}
 			result, err := td.Handler(args)
 			if err != nil {
 				return fmt.Sprintf("[error] %v", err)

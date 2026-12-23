@@ -114,20 +114,31 @@ func (a *App) migrateOAuthCredentialsOnStartup(config corelib.AppConfig) {
 //
 // This is called from ensureOAuthToken (app_maclaw_llm.go).
 func (a *App) ensureOAuthTokenViaStore(provider corelib.MaclawLLMProvider, providerIdx int) error {
-	return a.ensureOAuthTokenViaStoreMaybeSyncForce(context.Background(), provider, providerIdx, true, false)
+	return a.ensureOAuthTokenViaStoreMaybeSyncForceMargin(context.Background(), provider, providerIdx, true, false, oauth.TokenRefreshMargin)
+}
+
+func (a *App) ensureOAuthTokenViaStoreWithMargin(ctx context.Context, provider corelib.MaclawLLMProvider, providerIdx int, margin time.Duration) error {
+	return a.ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx, provider, providerIdx, true, false, margin)
 }
 
 func (a *App) ensureOAuthTokenViaStoreForced(ctx context.Context, provider corelib.MaclawLLMProvider, providerIdx int) error {
-	return a.ensureOAuthTokenViaStoreMaybeSyncForce(ctx, provider, providerIdx, true, true)
+	return a.ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx, provider, providerIdx, true, true, oauth.TokenRefreshMargin)
 }
 
 func (a *App) ensureOAuthTokenViaStoreMaybeSync(provider corelib.MaclawLLMProvider, providerIdx int, syncConfig bool) error {
-	return a.ensureOAuthTokenViaStoreMaybeSyncForce(context.Background(), provider, providerIdx, syncConfig, false)
+	return a.ensureOAuthTokenViaStoreMaybeSyncForceMargin(context.Background(), provider, providerIdx, syncConfig, false, oauth.TokenRefreshMargin)
 }
 
 func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provider corelib.MaclawLLMProvider, providerIdx int, syncConfig, force bool) error {
+	return a.ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx, provider, providerIdx, syncConfig, force, oauth.TokenRefreshMargin)
+}
+
+func (a *App) ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx context.Context, provider corelib.MaclawLLMProvider, providerIdx int, syncConfig, force bool, margin time.Duration) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if margin <= 0 {
+		margin = oauth.TokenRefreshMargin
 	}
 	storeID := credentialStoreProviderID(provider)
 	if storeID == "" || a.credentialStore == nil {
@@ -143,11 +154,18 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 			return nil, nil
 		}
 
-		if !force && !old.IsExpired() {
+		if !force && !old.IsExpiringWithin(margin) {
 			return old, nil
 		}
-		if old.RefreshToken == "" {
-			if force && !old.IsExpired() {
+		// GitHub Copilot re-exchanges the long-lived GitHub token stored in
+		// AccessToken (and mirrored in RefreshToken); older store rows may
+		// have AccessToken populated with RefreshToken blank.
+		effectiveRefresh := strings.TrimSpace(old.RefreshToken)
+		if storeID == "github-copilot" && effectiveRefresh == "" {
+			effectiveRefresh = strings.TrimSpace(old.AccessToken)
+		}
+		if effectiveRefresh == "" {
+			if force && !old.IsExpiringWithin(margin) {
 				return old, nil
 			}
 			return old, fmt.Errorf("refresh_token is empty, please re-login (%s OAuth)", provider.Name)
@@ -161,19 +179,20 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 			cfg := oauth.DefaultConfig()
 			result, refreshErr = oauth.RefreshAccessTokenCtx(ctx, cfg, old.RefreshToken)
 		case "anthropic":
-			result, refreshErr = oauth.RefreshAnthropicToken(old.RefreshToken)
+			result, refreshErr = oauth.RefreshAnthropicTokenCtx(ctx, old.RefreshToken)
 		case "github-copilot":
 			// GitHub Copilot: the "refresh" is re-exchanging the long-lived GitHub token
 			// for a new short-lived Copilot API token.
-			copilotResp, exchangeErr := oauth.ExchangeGitHubTokenForCopilot(old.AccessToken)
+			githubToken := oauthStoreFirstNonEmpty(old.AccessToken, old.RefreshToken)
+			copilotResp, exchangeErr := oauth.ExchangeGitHubTokenForCopilotCtx(ctx, githubToken)
 			if exchangeErr != nil {
 				return old, fmt.Errorf("copilot token exchange failed: %w", exchangeErr)
 			}
 			updated := &oauth.StoredCredential{
 				Type:           old.Type,
-				AccessToken:    old.AccessToken,   // GitHub token (long-lived)
+				AccessToken:    githubToken,       // GitHub token (long-lived)
 				RawAccessToken: copilotResp.Token, // Copilot API token (short-lived)
-				RefreshToken:   old.RefreshToken,
+				RefreshToken:   githubToken,
 				ExpiresAt:      copilotResp.ExpiresAt,
 			}
 			syncCred = updated
@@ -181,6 +200,8 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 			return updated, nil
 		case "xai-grok":
 			result, refreshErr = oauth.RefreshXAIToken(ctx, old.RefreshToken)
+		case "codegen":
+			result, refreshErr = oauth.RefreshCodeGenTokenCtx(ctx, old.RefreshToken, corelib.CodeGenClientName)
 		case qoder.StoreCN, qoder.StoreGlobal:
 			edition, found := qoder.ProfileByStoreID(storeID)
 			if !found {
@@ -350,7 +371,7 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 			AccessToken:    result.AccessToken,
 			RawAccessToken: result.RawAccessToken,
 			RefreshToken:   old.RefreshToken, // preserve old if new is empty
-			ExpiresAt:      time.Now().Unix() + int64(result.ExpiresIn),
+			ExpiresAt:      oauth.ResolveTokenExpiresAt(result),
 		}
 		if result.RefreshToken != "" {
 			updated.RefreshToken = result.RefreshToken

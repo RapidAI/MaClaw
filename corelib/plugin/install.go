@@ -10,6 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
+
+	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 // LocalInstallRequest is a person-chosen directory, git URL, or zip.
@@ -69,10 +72,29 @@ type InstalledPlugin struct {
 var cloneGitFn = defaultCloneGit
 
 func defaultCloneGit(ctx context.Context, url, dest string) error {
-	cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--", url, dest)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("git clone: %w: %s", err, clip(string(out), 400))
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
+	cmd := exec.Command("git",
+		"-c", "core.symlinks=false",
+		"-c", "filter.lfs.smudge=",
+		"-c", "filter.lfs.process=",
+		"-c", "protocol.file.allow=never",
+		"-c", "protocol.ext.allow=never",
+		"clone", "--depth", "1", "--", url, dest,
+	)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	coretool.PrepareCommandForTreeKill(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("git clone: %w", err)
+	}
+	if err := coretool.WaitCommandWithContext(ctx, cmd); err != nil {
+		return fmt.Errorf("git clone: %w: %s", err, clip(out.String(), 400))
 	}
 	return nil
 }

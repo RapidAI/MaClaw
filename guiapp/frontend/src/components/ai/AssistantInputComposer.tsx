@@ -18,7 +18,7 @@ const EMPTY_SUBMITTED_PROMPTS: string[] = [];
 export const AssistantInputComposer = memo(function AssistantInputComposer(props: AssistantInputComposerProps) {
     const {
         active = true, attachButtonTestId, browseFile, canSend, cancelPending, cancelSession, cancelTitle, clearSelectedFile, composeAction,
-        exitHistoryBrowsing, finishVoicePointer, handleCancel, handleClearInput, handleDragOver, handleDrop, handlePaste,
+        exitHistoryBrowsing, finishVoicePointer, handleCancel, handleClearInput, handleDragOver, handleDrop, fileDropDisabled = false, handlePaste,
         handleSend, handleTextareaClick, handleTextareaKeyDownBefore, handleTextareaKeyUp, handleVoiceClick,
         handleVoicePointerDown, handleVoicePointerLeave, inputAreaHeight, inputBarTestId = "ai-input-bar", inputLocked,
         hardLockInput = false,
@@ -149,7 +149,7 @@ export const AssistantInputComposer = memo(function AssistantInputComposer(props
     }, [displayedInputValue, resizeInput, textareaRef]);
 
     return (
-        <div data-testid={inputBarTestId} className="ai-composer" style={inputBarStyle} onDragOver={handleDragOver} onDrop={handleDrop}>
+        <div data-testid={inputBarTestId} data-file-drop-target={active && !inputHardDisabled && !fileDropDisabled ? "ai-composer" : undefined} className="ai-composer" style={inputBarStyle} onDragOver={handleDragOver} onDrop={handleDrop}>
             <AssistantAttachmentsStrip
                 cancelPending={cancelPending}
                 clearSelectedFile={clearSelectedFile}

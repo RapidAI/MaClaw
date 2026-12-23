@@ -9,6 +9,7 @@ type ComposerFileGuards = {
     handlePasteBase: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
     handleDragOverBase: (event: DragEvent<HTMLElement>) => void;
     handleDropBase: (event: DragEvent<HTMLElement>) => void;
+    handleNativeDropBase?: (paths: string[]) => void;
 };
 
 /**
@@ -17,7 +18,7 @@ type ComposerFileGuards = {
  * new-task wizard cover over a remote view collects attachments for the NEW
  * task, so the remote-session guard yields while it is up.
  */
-export function useComposerClipboardGuards({ recordingActive, cloudShareReadOnlyRef, blockComposerFilesRef, wizardCoverActiveRef, handlePasteBase, handleDragOverBase, handleDropBase }: ComposerFileGuards) {
+export function useComposerClipboardGuards({ recordingActive, cloudShareReadOnlyRef, blockComposerFilesRef, wizardCoverActiveRef, handlePasteBase, handleDragOverBase, handleDropBase, handleNativeDropBase }: ComposerFileGuards) {
     const composerFilesBlocked = useCallback(() => recordingActive || cloudShareReadOnlyRef.current || blockComposerFilesRef.current
         || (remoteAssistantActive() && !wizardCoverActiveRef.current), [recordingActive]);
     const handlePaste = useCallback((event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -42,5 +43,9 @@ export function useComposerClipboardGuards({ recordingActive, cloudShareReadOnly
         }
         handleDropBase(event);
     }, [composerFilesBlocked, handleDropBase, recordingActive]);
-    return { handlePaste, handleDragOver, handleDrop };
+    const handleNativeDrop = useCallback((paths: string[]) => {
+        if (composerFilesBlocked()) return;
+        handleNativeDropBase?.(paths);
+    }, [composerFilesBlocked, handleNativeDropBase, recordingActive]);
+    return { handlePaste, handleDragOver, handleDrop, handleNativeDrop };
 }

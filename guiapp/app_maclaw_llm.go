@@ -4559,13 +4559,17 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 	}
 	data := a.GetMaclawLLMProviders()
 	for i, p := range data.Providers {
-		if maclawLLMProviderIDForRead(p) == strings.TrimSpace(providerID) && normalizeMaclawLLMAuthTypeKind(p.AuthType).IsOAuth() {
+		if maclawLLMProviderIDForRead(p) == strings.TrimSpace(providerID) &&
+			(normalizeMaclawLLMAuthTypeKind(p.AuthType).IsOAuth() || strings.EqualFold(strings.TrimSpace(p.AuthType), "sso")) {
 			// Primary path: use CredentialStore (serialized, independent of configMu)
 			if a.credentialStore != nil && credentialStoreProviderID(p) != "" {
 				if force {
 					return a.ensureOAuthTokenViaStoreForced(ctx, p, i)
 				}
 				return a.ensureOAuthTokenViaStore(p, i)
+			}
+			if !normalizeMaclawLLMAuthTypeKind(p.AuthType).IsOAuth() {
+				break
 			}
 			// Fallback path: legacy config.json-based refresh. Endpoint match
 			// covers a custom row pointed at the coding API, which the srv and
@@ -7267,15 +7271,17 @@ func upsertCodeGenProvider(providers []corelib.MaclawLLMProvider, result oauth.C
 		models = appendUniqueCodeGenModel(models, model.ID)
 	}
 	entry := corelib.MaclawLLMProvider{
-		Name:          codegenProviderName,
-		URL:           result.BaseURL,
-		Key:           result.AccessToken,
-		Model:         corelib.NormalizeCodeGenSSOModel(result.ModelID),
-		Protocol:      "openai",                  // AI 助手通过 OpenAI 协议接入 CodeGen
-		AgentType:     corelib.CodeGenClientName, // QAgent CodeGen client identity
-		AuthType:      "sso",                     // 标识认证来源，区别于手动 API Key
-		ContextLength: result.ContextLength,
-		Models:        models,
+		Name:           codegenProviderName,
+		URL:            result.BaseURL,
+		Key:            result.AccessToken,
+		Model:          corelib.NormalizeCodeGenSSOModel(result.ModelID),
+		Protocol:       "openai",                  // AI 助手通过 OpenAI 协议接入 CodeGen
+		AgentType:      corelib.CodeGenClientName, // QAgent CodeGen client identity
+		AuthType:       "sso",                     // 标识认证来源，区别于手动 API Key
+		RefreshToken:   strings.TrimSpace(result.RefreshToken),
+		TokenExpiresAt: oauth.ResolveTokenExpiresAt(&oauth.TokenResult{AccessToken: result.AccessToken, ExpiresIn: result.ExpiresIn}),
+		ContextLength:  result.ContextLength,
+		Models:         models,
 		// An SSO exchange proves account authentication, but not that the
 		// configured model accepts an inference request. It therefore remains
 		// ineligible for model assignment until an actual Test & Save succeeds.

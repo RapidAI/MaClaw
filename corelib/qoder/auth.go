@@ -263,6 +263,9 @@ func numericOrUnix(absolute stringOrNumber, relative int64, now time.Time) int64
 	} else {
 		value = parsed
 	}
+	if value >= unixEpochMillisFloor {
+		return value / 1000
+	}
 	if value >= unixEpochFloor {
 		return value
 	}
@@ -277,17 +280,26 @@ func isFinite(value float64) bool {
 }
 
 // unixEpochFloor separates 10-digit absolute unix seconds (2001-09-09 and
-// later) from small relative durations.
-const unixEpochFloor = int64(1_000_000_000)
+// later) from small relative durations. unixEpochMillisFloor detects 13-digit
+// millisecond unix timestamps and converts them to seconds.
+const (
+	unixEpochFloor       = int64(1_000_000_000)
+	unixEpochMillisFloor = int64(1_000_000_000_000)
+)
 
 // RefreshResponse mirrors the /api/v1/deviceToken/refresh payload.
 type refreshResponse struct {
-	DeviceToken           string         `json:"device_token"`
-	Token                 string         `json:"token"`
-	AccessToken           string         `json:"access_token"`
-	RefreshToken          string         `json:"refresh_token"`
-	ExpiresAt             stringOrNumber `json:"expires_at"`
-	RefreshTokenExpiresAt stringOrNumber `json:"refresh_token_expires_at"`
+	DeviceToken                string         `json:"device_token"`
+	Token                      string         `json:"token"`
+	AccessToken                string         `json:"access_token"`
+	RefreshToken               string         `json:"refresh_token"`
+	RefreshTokenCamel          string         `json:"refreshToken"`
+	ExpiresAt                  stringOrNumber `json:"expires_at"`
+	ExpiresAtCamel             stringOrNumber `json:"expiresAt"`
+	ExpiresIn                  int64          `json:"expires_in"`
+	ExpiresInCamel             int64          `json:"expiresIn"`
+	RefreshTokenExpiresAt      stringOrNumber `json:"refresh_token_expires_at"`
+	RefreshTokenExpiresAtCamel stringOrNumber `json:"refreshTokenExpiresAt"`
 }
 
 // pollWait is the delay between polls. Tests shorten it; production uses the
@@ -413,11 +425,29 @@ func Refresh(ctx context.Context, profile Profile, refreshToken, machineID strin
 			return Token{}, errors.New("Qoder 刷新响应缺少 device_token")
 		}
 		now := time.Now()
-		token := Token{AccessToken: tokenValue, RefreshToken: payload.RefreshToken}
-		if unix := numericOrUnix(payload.ExpiresAt, 0, now); unix > 0 {
-			token.ExpiresAt = unix
+		nextRefresh := strings.TrimSpace(payload.RefreshToken)
+		if nextRefresh == "" {
+			nextRefresh = strings.TrimSpace(payload.RefreshTokenCamel)
 		}
-		if unix := numericOrUnix(payload.RefreshTokenExpiresAt, 0, now); unix > 0 {
+		token := Token{AccessToken: tokenValue, RefreshToken: nextRefresh}
+		expiresAtRaw := payload.ExpiresAt
+		if strings.TrimSpace(string(expiresAtRaw)) == "" {
+			expiresAtRaw = payload.ExpiresAtCamel
+		}
+		expiresIn := payload.ExpiresIn
+		if expiresIn <= 0 {
+			expiresIn = payload.ExpiresInCamel
+		}
+		if unix := numericOrUnix(expiresAtRaw, expiresIn, now); unix > 0 {
+			token.ExpiresAt = unix
+		} else if exp := oauth.ExtractJWTExpiry(tokenValue); exp > 0 {
+			token.ExpiresAt = exp
+		}
+		refreshExpiresRaw := payload.RefreshTokenExpiresAt
+		if strings.TrimSpace(string(refreshExpiresRaw)) == "" {
+			refreshExpiresRaw = payload.RefreshTokenExpiresAtCamel
+		}
+		if unix := numericOrUnix(refreshExpiresRaw, 0, now); unix > 0 {
 			token.RefreshTokenExpiresAt = unix
 		}
 		if token.RefreshToken == "" {

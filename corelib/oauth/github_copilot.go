@@ -68,10 +68,9 @@ func RequestGitHubDeviceCode() (*DeviceCodeResponse, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("github device code: request failed: %w", err)
+		return nil, annotateOAuthNetworkError("github device code: request failed", err)
 	}
 	defer resp.Body.Close()
 
@@ -139,8 +138,7 @@ func tryExchangeDeviceCode(deviceCode string) (string, bool, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
 		return "", true, nil // 网络错误，重试
 	}
@@ -182,7 +180,15 @@ func tryExchangeDeviceCode(deviceCode string) (string, bool, error) {
 // ExchangeGitHubTokenForCopilot 将 GitHub access_token 交换为 Copilot API token。
 // Copilot token 有短有效期（通常 30 分钟），需要用原始 GitHub token 重新获取。
 func ExchangeGitHubTokenForCopilot(githubToken string) (*CopilotTokenResponse, error) {
-	req, err := http.NewRequest("GET", GitHubCopilotTokenURL, nil)
+	return ExchangeGitHubTokenForCopilotCtx(context.Background(), githubToken)
+}
+
+// ExchangeGitHubTokenForCopilotCtx 将 GitHub access_token 交换为 Copilot API token，支持 ctx 与代理配置。
+func ExchangeGitHubTokenForCopilotCtx(ctx context.Context, githubToken string) (*CopilotTokenResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, GitHubCopilotTokenURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("copilot token exchange: create request: %w", err)
 	}
@@ -190,10 +196,9 @@ func ExchangeGitHubTokenForCopilot(githubToken string) (*CopilotTokenResponse, e
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "MaClaw/1.0")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("copilot token exchange: request failed: %w", err)
+		return nil, annotateOAuthNetworkError("copilot token exchange: request failed", err)
 	}
 	defer resp.Body.Close()
 
@@ -212,6 +217,9 @@ func ExchangeGitHubTokenForCopilot(githubToken string) (*CopilotTokenResponse, e
 	}
 	if result.Token == "" {
 		return nil, fmt.Errorf("copilot token exchange: missing token in response")
+	}
+	if result.ExpiresAt <= 0 {
+		result.ExpiresAt = time.Now().Add(25 * time.Minute).Unix()
 	}
 
 	log.Printf("[github-copilot] token exchange succeeded, expires_at=%d", result.ExpiresAt)

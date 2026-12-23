@@ -84,3 +84,79 @@ func tokenValidationMessageLooksTransient(s string) bool {
 	}
 	return strings.Contains(s, "invalid_token") && !strings.Contains(s, "invalid_token_")
 }
+
+// IsOAuthAuthRetryError reports whether an error from an OAuth/SSO-backed LLM
+// request warrants a single forced token refresh and immediate retry.
+//
+// Unlike IsTransientTokenValidationError (which is narrow so API-key providers
+// do not blindly retry 401s), OAuth/SSO providers have a refresh_token that can
+// recover from server-side early revocation, clock skew, or missing expires_in.
+// Refresh-token failures (invalid_grant / expired refresh token) and known
+// non-auth 401s (such as OpenCode Zen ModelError) are excluded.
+func IsOAuthAuthRetryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsTransientTokenValidationError(err) {
+		return true
+	}
+	var httpErr *HTTPStatusError
+	if errors.As(err, &httpErr) && httpErr != nil {
+		body := string(httpErr.Body)
+		if tokenValidationLooksLikeRefreshFailure(body) || tokenValidationLooksLikeRefreshFailure(err.Error()) {
+			return false
+		}
+		if httpErr.StatusCode == http.StatusUnauthorized {
+			return !isNonAuth401Body(body)
+		}
+		if httpErr.StatusCode == http.StatusForbidden {
+			return oauthForbiddenLooksLikeExpiredToken(body)
+		}
+		return false
+	}
+	text := err.Error()
+	if tokenValidationLooksLikeRefreshFailure(text) {
+		return false
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "http 401") ||
+		strings.Contains(lower, "status 401") ||
+		strings.Contains(lower, "status code 401") ||
+		strings.Contains(lower, "401 unauthorized") ||
+		strings.Contains(lower, "(401)") {
+		return !isNonAuth401Body(text)
+	}
+	return oauthForbiddenLooksLikeExpiredToken(text)
+}
+
+func isNonAuth401Body(body string) bool {
+	lower := strings.ToLower(body)
+	return strings.Contains(lower, "modelerror") ||
+		strings.Contains(lower, "model_not_found") ||
+		strings.Contains(lower, "model not found")
+}
+
+func oauthForbiddenLooksLikeExpiredToken(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"token expired",
+		"token is expired",
+		"token invalid",
+		"invalid token",
+		"unauthenticated",
+		"session expired",
+		"login expired",
+		"已过期",
+		"登录已失效",
+		"令牌无效",
+		"认证失败",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}

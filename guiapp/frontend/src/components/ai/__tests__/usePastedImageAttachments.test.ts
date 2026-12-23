@@ -597,4 +597,226 @@ describe('usePastedImageAttachments', () => {
         act(() => result.current.setPendingAttachments([]));
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview-a');
     });
+
+    it('attaches native file paths directly (macOS/Linux/Windows) and classifies images', () => {
+        const { result } = renderHook(() => usePastedImageAttachments('desktop-user'));
+
+        act(() => {
+            result.current.attachFilePaths([
+                '/Users/alice/screenshot.png',
+                ' /Users/alice/report.pdf ',
+                '/Users/alice/screenshot.png',
+                '',
+            ]);
+        });
+
+        expect(result.current.pendingAttachments).toEqual([
+            {
+                filePath: '/Users/alice/screenshot.png',
+                isImage: true,
+                fileName: 'screenshot.png',
+                extension: '.png',
+            },
+            {
+                filePath: '/Users/alice/report.pdf',
+                isImage: false,
+                fileName: 'report.pdf',
+                extension: '.pdf',
+            },
+        ]);
+    });
+
+    it('ignores native file path drops while disabled', () => {
+        const { result } = renderHook(() => usePastedImageAttachments('desktop-user', { disabled: true }));
+
+        act(() => {
+            result.current.attachFilePaths(['/Users/alice/report.pdf']);
+        });
+
+        expect(result.current.pendingAttachments).toEqual([]);
+    });
+
+    it('prefers native file paths over HTML5 fallback on Windows WebView2 without duplicating', () => {
+        vi.useFakeTimers();
+        const savePastedFile = vi.fn(async () => 'C:\\temp\\copied.pdf');
+        (window as any).go = { main: { App: { SavePastedFile: savePastedFile } } };
+        (window as any).chrome = { webview: { postMessageWithAdditionalObjects: vi.fn() } };
+        (window as any)._wails = { flags: { enableFileDrop: true } };
+
+        const dropZone = document.createElement('div');
+        dropZone.setAttribute('data-file-drop-target', 'ai-composer');
+        document.body.appendChild(dropZone);
+
+        try {
+            const { result } = renderHook(() => usePastedImageAttachments('desktop-user'));
+            const file = new File(['pdf-bytes'], 'report.pdf', { type: 'application/pdf', lastModified: 901 });
+
+            act(() => {
+                result.current.handleDrop({
+                    target: dropZone,
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                    dataTransfer: { types: ['Files'], items: null, files: [file] },
+                } as any);
+            });
+
+            // Native path drop arrives shortly after on Windows WebView2.
+            act(() => {
+                result.current.attachFilePaths(['C:\\Users\\alice\\Documents\\report.pdf']);
+            });
+
+            act(() => {
+                vi.advanceTimersByTime(500);
+            });
+
+            expect(savePastedFile).not.toHaveBeenCalled();
+            expect(result.current.pendingAttachments).toEqual([
+                {
+                    filePath: 'C:\\Users\\alice\\Documents\\report.pdf',
+                    isImage: false,
+                    fileName: 'report.pdf',
+                    extension: '.pdf',
+                },
+            ]);
+        } finally {
+            dropZone.remove();
+            delete (window as any).chrome;
+            delete (window as any)._wails;
+            vi.useRealTimers();
+        }
+    });
+
+    it('falls back to HTML5 file save on Windows WebView2 if native path drop does not arrive', async () => {
+        vi.useFakeTimers();
+        const savePastedFile = vi.fn(async () => 'C:\\temp\\virtual.txt');
+        (window as any).go = { main: { App: { SavePastedFile: savePastedFile } } };
+        (window as any).chrome = { webview: { postMessageWithAdditionalObjects: vi.fn() } };
+        (window as any)._wails = { flags: { enableFileDrop: true } };
+
+        const dropZone = document.createElement('div');
+        dropZone.setAttribute('data-file-drop-target', 'ai-composer');
+        document.body.appendChild(dropZone);
+
+        try {
+            const { result } = renderHook(() => usePastedImageAttachments('desktop-user'));
+            const file = new File(['hello'], 'virtual.txt', { type: 'text/plain', lastModified: 902 });
+
+            act(() => {
+                result.current.handleDrop({
+                    target: dropZone,
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                    dataTransfer: { types: ['Files'], items: null, files: [file] },
+                } as any);
+            });
+
+            expect(savePastedFile).not.toHaveBeenCalled();
+
+            await act(async () => {
+                vi.advanceTimersByTime(150);
+            });
+
+            vi.useRealTimers();
+            await waitForCondition(() => result.current.pendingAttachments.length === 1);
+            expect(savePastedFile).toHaveBeenCalledTimes(1);
+            expect(result.current.pendingAttachments[0]?.filePath).toBe('C:\\temp\\virtual.txt');
+        } finally {
+            dropZone.remove();
+            delete (window as any).chrome;
+            delete (window as any)._wails;
+            vi.useRealTimers();
+        }
+    });
+
+    it('settlePendingAttachments waits for a deferred Windows WebView2 drop until native path arrives', async () => {
+        vi.useFakeTimers();
+        const savePastedFile = vi.fn(async () => 'C:\\temp\\copied.pdf');
+        (window as any).go = { main: { App: { SavePastedFile: savePastedFile } } };
+        (window as any).chrome = { webview: { postMessageWithAdditionalObjects: vi.fn() } };
+        (window as any)._wails = { flags: { enableFileDrop: true } };
+
+        const dropZone = document.createElement('div');
+        dropZone.setAttribute('data-file-drop-target', 'ai-composer');
+        document.body.appendChild(dropZone);
+
+        try {
+            const { result } = renderHook(() => usePastedImageAttachments('new-task-guide'));
+            const file = new File(['pdf'], 'spec.pdf', { type: 'application/pdf', lastModified: 903 });
+
+            act(() => {
+                result.current.handleDrop({
+                    target: dropZone,
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                    dataTransfer: { types: ['Files'], items: null, files: [file] },
+                } as any);
+            });
+
+            let settled: string[] | null = null;
+            const settlePromise = result.current.settlePendingAttachments().then((paths) => {
+                settled = paths;
+                return paths;
+            });
+
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(settled).toBeNull();
+
+            act(() => {
+                result.current.attachFilePaths(['C:\\Users\\alice\\spec.pdf']);
+            });
+
+            const resolvedPaths = await settlePromise;
+            expect(resolvedPaths).toEqual(['C:\\Users\\alice\\spec.pdf']);
+            expect(savePastedFile).not.toHaveBeenCalled();
+        } finally {
+            dropZone.remove();
+            delete (window as any).chrome;
+            delete (window as any)._wails;
+            vi.useRealTimers();
+        }
+    });
+
+    it('cancels a deferred Windows WebView2 fallback drop when attachments are cleared', () => {
+        vi.useFakeTimers();
+        const savePastedFile = vi.fn(async () => 'C:\\temp\\stale.txt');
+        (window as any).go = { main: { App: { SavePastedFile: savePastedFile } } };
+        (window as any).chrome = { webview: { postMessageWithAdditionalObjects: vi.fn() } };
+        (window as any)._wails = { flags: { enableFileDrop: true } };
+
+        const dropZone = document.createElement('div');
+        dropZone.setAttribute('data-file-drop-target', 'ai-composer');
+        document.body.appendChild(dropZone);
+
+        try {
+            const { result } = renderHook(() => usePastedImageAttachments('new-task-guide'));
+            const file = new File(['stale'], 'stale.txt', { type: 'text/plain', lastModified: 904 });
+
+            act(() => {
+                result.current.handleDrop({
+                    target: dropZone,
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                    dataTransfer: { types: ['Files'], items: null, files: [file] },
+                } as any);
+            });
+
+            act(() => {
+                result.current.setPendingAttachments([]);
+            });
+
+            act(() => {
+                vi.advanceTimersByTime(250);
+            });
+
+            expect(savePastedFile).not.toHaveBeenCalled();
+            expect(result.current.pendingAttachments).toEqual([]);
+        } finally {
+            dropZone.remove();
+            delete (window as any).chrome;
+            delete (window as any)._wails;
+            vi.useRealTimers();
+        }
+    });
 });

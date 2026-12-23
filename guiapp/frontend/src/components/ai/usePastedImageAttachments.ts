@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AttachmentInfo } from "./useBufferQueue";
+import { canWailsResolveNativeFileDrop, isInsideNativeFileDropTarget } from "../../utils/nativeFileDrop";
 
 async function savePastedImage(base64: string, ext: string): Promise<string> {
     const w = window as any;
@@ -21,9 +22,23 @@ const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".bmp", ".web
 const MAX_PATHLESS_IMAGE_BYTES = 37 * 1024 * 1024;
 const MAX_PATHLESS_FILE_BYTES = 75 * 1024 * 1024;
 const PASTE_DUPLICATE_WINDOW_MS = 1500;
+const NATIVE_DROP_PRECEDENCE_MS = 120;
+const NATIVE_DROP_DEDUPE_WINDOW_MS = 1500;
 
 function fileNameFromPath(filePath: string): string {
     return filePath.split(/[/\\]/).pop() || filePath;
+}
+
+function isImagePath(filePath: string): boolean {
+    return IMAGE_EXTENSIONS.has(extensionFromName(fileNameFromPath(filePath)));
+}
+
+function dropNamesSignature(session: string, names: readonly string[]): string {
+    const normalized = names
+        .map((n) => fileNameFromPath(String(n || "").trim()))
+        .filter(Boolean)
+        .sort();
+    return normalized.length > 0 ? `${session}||${normalized.join("\n")}` : "";
 }
 
 function extensionFromName(fileName: string, fallback = ""): string {
@@ -141,7 +156,18 @@ export function usePastedImageAttachments(sessionKey = DEFAULT_ATTACHMENT_SESSIO
     const mountedRef = useRef(true);
     const objectUrlsRef = useRef<Set<string>>(new Set());
     const pasteSignaturesRef = useRef<Map<string, number>>(new Map());
+    const nativeDropSignaturesRef = useRef<Map<string, number>>(new Map());
+    const pendingHtml5DropRef = useRef<{ session: string; timer: ReturnType<typeof setTimeout>; resolve: () => void } | null>(null);
     const attachQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+    const clearPendingHtml5Drop = useCallback((session?: string) => {
+        const pending = pendingHtml5DropRef.current;
+        if (!pending) return;
+        if (session && pending.session !== normalizeAttachmentSessionKey(session)) return;
+        clearTimeout(pending.timer);
+        pendingHtml5DropRef.current = null;
+        pending.resolve();
+    }, []);
 
     const sessionResetVersion = useCallback((session: string) => {
         return sessionResetVersionsRef.current.get(normalizeAttachmentSessionKey(session)) || 0;
@@ -177,6 +203,7 @@ export function usePastedImageAttachments(sessionKey = DEFAULT_ATTACHMENT_SESSIO
             const rawSessionKey = String((event as CustomEvent)?.detail?.sessionKey || '').trim();
             if (!rawSessionKey) return;
             const forgottenSessionKey = normalizeAttachmentSessionKey(rawSessionKey);
+            clearPendingHtml5Drop(forgottenSessionKey);
             bumpSessionResetVersion(forgottenSessionKey);
             if (pendingAttachmentsBySessionRef.current.has(forgottenSessionKey)) {
                 console.info("[usePastedImageAttachments] clearing pending attachments for forgotten session", { sessionKey: forgottenSessionKey });
@@ -201,11 +228,12 @@ export function usePastedImageAttachments(sessionKey = DEFAULT_ATTACHMENT_SESSIO
         if (safeNext.length > 0) {
             pendingAttachmentsBySessionRef.current.set(session, safeNext);
         } else {
+            clearPendingHtml5Drop(session);
             pendingAttachmentsBySessionRef.current.delete(session);
         }
         syncObjectUrls();
         setVisiblePendingAttachments(safeNext);
-    }, [bumpSessionResetVersion, syncObjectUrls]);
+    }, [bumpSessionResetVersion, clearPendingHtml5Drop, syncObjectUrls]);
 
     const setPendingAttachmentsForSession = useCallback((session: string, next: AttachmentInfo[] | ((prev: AttachmentInfo[]) => AttachmentInfo[]), expectedResetVersion?: number): boolean => {
         if (!mountedRef.current) return false;
@@ -229,12 +257,13 @@ export function usePastedImageAttachments(sessionKey = DEFAULT_ATTACHMENT_SESSIO
 
     useEffect(() => () => {
         mountedRef.current = false;
+        clearPendingHtml5Drop();
         const sessions = new Set([...pendingAttachmentsBySessionRef.current.keys(), activeSessionKeyRef.current]);
         for (const session of sessions) bumpSessionResetVersion(session);
         pendingAttachmentsBySessionRef.current.clear();
         for (const url of objectUrlsRef.current) URL.revokeObjectURL(url);
         objectUrlsRef.current.clear();
-    }, [bumpSessionResetVersion]);
+    }, [bumpSessionResetVersion, clearPendingHtml5Drop]);
 
     // Returns the recorded signature the first time a file is seen in a session;
     // null when the same signature repeats within PASTE_DUPLICATE_WINDOW_MS.
@@ -345,14 +374,89 @@ export function usePastedImageAttachments(sessionKey = DEFAULT_ATTACHMENT_SESSIO
         e.dataTransfer.dropEffect = disabled ? "none" : "copy";
     }, [disabled]);
 
+    const recordNativeDropSignature = useCallback((session: string, names: readonly string[]) => {
+        const now = Date.now();
+        const signatures = nativeDropSignaturesRef.current;
+        for (const [key, seenAt] of Array.from(signatures)) {
+            if (now - seenAt >= NATIVE_DROP_DEDUPE_WINDOW_MS) signatures.delete(key);
+        }
+        const sig = dropNamesSignature(session, names);
+        if (sig) signatures.set(sig, now);
+    }, []);
+
+    const hasRecentNativeDropSignature = useCallback((session: string, names: readonly string[]): boolean => {
+        const now = Date.now();
+        const signatures = nativeDropSignaturesRef.current;
+        for (const [key, seenAt] of Array.from(signatures)) {
+            if (now - seenAt >= NATIVE_DROP_DEDUPE_WINDOW_MS) signatures.delete(key);
+        }
+        const sig = dropNamesSignature(session, names);
+        return !!sig && signatures.has(sig);
+    }, []);
+
+    const attachFilePaths = useCallback((rawPaths: readonly string[]) => {
+        if (disabled || !Array.isArray(rawPaths) || rawPaths.length === 0) return;
+        const targetSession = activeSessionKeyRef.current;
+        const targetResetVersion = sessionResetVersion(targetSession);
+        const cleaned: string[] = [];
+        const seen = new Set<string>();
+        for (const raw of rawPaths) {
+            const path = String(raw || "").trim();
+            if (!path || seen.has(path)) continue;
+            seen.add(path);
+            cleaned.push(path);
+        }
+        if (cleaned.length === 0) return;
+        // Native OS path delivery supersedes any deferred HTML5 fallback for
+        // the same physical drop on Windows WebView2.
+        clearPendingHtml5Drop(targetSession);
+        recordNativeDropSignature(targetSession, cleaned);
+        const items: AttachmentInfo[] = cleaned.map((filePath) => ({
+            filePath,
+            isImage: isImagePath(filePath),
+            fileName: fileNameFromPath(filePath),
+            extension: extensionFromName(filePath),
+        }));
+        setPendingAttachmentsForSession(targetSession, prev => [...prev, ...items], targetResetVersion);
+    }, [clearPendingHtml5Drop, disabled, recordNativeDropSignature, sessionResetVersion, setPendingAttachmentsForSession]);
+
     const handleDrop = useCallback((e: React.DragEvent<HTMLElement>) => {
         const files = uniqueDroppedFiles(e);
         if (files.length === 0 && !hasTransferredFiles(e.dataTransfer)) return;
         e.preventDefault();
         e.stopPropagation?.();
         if (disabled || files.length === 0) return;
-        trackAttach(attachFiles(files, "dropped"));
-    }, [attachFiles, disabled, trackAttach]);
 
-    return { handlePaste, handleDragOver, handleDrop, pendingAttachments, setPendingAttachments, settlePendingAttachments };
+        const targetSession = activeSessionKeyRef.current;
+        const targetResetVersion = sessionResetVersion(targetSession);
+        const allPathless = files.every((file) => !transferredFilePath(file));
+        if (allPathless && canWailsResolveNativeFileDrop() && isInsideNativeFileDropTarget(e.target)) {
+            const names = files.map((file) => file.name || "");
+            if (hasRecentNativeDropSignature(targetSession, names)) return;
+            clearPendingHtml5Drop(targetSession);
+            const deferred = new Promise<void>((resolve) => {
+                const timer = setTimeout(() => {
+                    if (pendingHtml5DropRef.current?.timer === timer) {
+                        pendingHtml5DropRef.current = null;
+                    }
+                    if (!mountedRef.current || sessionResetVersion(targetSession) !== targetResetVersion) {
+                        resolve();
+                        return;
+                    }
+                    if (hasRecentNativeDropSignature(targetSession, names)) {
+                        resolve();
+                        return;
+                    }
+                    void attachFiles(files, "dropped").finally(resolve);
+                }, NATIVE_DROP_PRECEDENCE_MS);
+                pendingHtml5DropRef.current = { session: targetSession, timer, resolve };
+            });
+            trackAttach(deferred);
+            return;
+        }
+
+        trackAttach(attachFiles(files, "dropped"));
+    }, [attachFiles, clearPendingHtml5Drop, disabled, hasRecentNativeDropSignature, sessionResetVersion, trackAttach]);
+
+    return { handlePaste, handleDragOver, handleDrop, attachFilePaths, pendingAttachments, setPendingAttachments, settlePendingAttachments };
 }

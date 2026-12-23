@@ -41,6 +41,7 @@ export function useNewTaskGuideDraft(
         handlePaste: pasteGuideFiles,
         handleDragOver: dragOverGuideFiles,
         handleDrop: dropGuideFilesOnComposer,
+        attachFilePaths: attachGuideFilePaths,
         pendingAttachments: guideAttachments,
         setPendingAttachments: setGuideAttachments,
         settlePendingAttachments: settleGuideAttachments,
@@ -69,6 +70,10 @@ export function useNewTaskGuideDraft(
         if (!Array.from(event.dataTransfer?.types || []).includes("Files") && (event.dataTransfer?.files?.length || 0) === 0) return;
         event.preventDefault();
     }, [dropGuideFilesOnComposer, fileInputLock]);
+    const handleGuideNativeDrop = useCallback((paths: string[]) => {
+        if (fileInputLock?.current) return;
+        attachGuideFilePaths?.(paths);
+    }, [attachGuideFilePaths, fileInputLock]);
     const [guidePaths, setGuidePaths] = useState<string[]>([]);
 
     const updateGuideDraft = useCallback((next: string, options?: { deferParent?: boolean }) => {
@@ -134,6 +139,7 @@ export function useNewTaskGuideDraft(
         handleGuidePaste,
         handleGuideDragOver,
         handleGuideDrop,
+        handleGuideNativeDrop,
         settleGuideAttachments,
         updateGuideDraft,
         clearGuideDraft,

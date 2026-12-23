@@ -70,10 +70,19 @@ type StoredCredential struct {
 
 // IsExpired 检查 credential 是否已过期或即将过期（含 5 分钟 margin）。
 func (c *StoredCredential) IsExpired() bool {
+	return c.IsExpiringWithin(TokenRefreshMargin)
+}
+
+// IsExpiringWithin 检查 credential 是否已过期或在指定 margin 内即将过期。
+// ExpiresAt == 0 表示无过期信息，返回 false。
+func (c *StoredCredential) IsExpiringWithin(margin time.Duration) bool {
 	if c == nil || c.ExpiresAt == 0 {
 		return false // 无过期信息视为不过期
 	}
-	return time.Now().Unix()+int64(TokenRefreshMargin.Seconds()) >= c.ExpiresAt
+	if margin < 0 {
+		margin = 0
+	}
+	return time.Now().Unix()+int64(margin.Seconds()) >= c.ExpiresAt
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

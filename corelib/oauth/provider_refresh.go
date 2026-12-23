@@ -33,7 +33,7 @@ func RefreshProviderTokenForTurn(ctx context.Context, provider corelib.MaclawLLM
 	case strings.EqualFold(name, "xAI-Grok"):
 		result, err = RefreshXAIToken(ctx, refreshToken)
 	case strings.EqualFold(name, "Anthropic"):
-		result, err = RefreshAnthropicToken(refreshToken)
+		result, err = RefreshAnthropicTokenCtx(ctx, refreshToken)
 	case strings.EqualFold(name, "OpenAI"):
 		result, err = RefreshAccessTokenCtx(ctx, DefaultConfig(), refreshToken)
 	default:

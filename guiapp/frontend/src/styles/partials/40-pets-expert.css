@@ -128,20 +128,37 @@
     background: var(--theme-surface-muted);
     text-align: left;
 }
-.knowledge-stat-label { color: var(--theme-text-secondary); font-size: 0.72rem; }
-.knowledge-stat-value { margin-top: 4px; color: var(--theme-text-primary); font-size: 1.05rem; font-weight: 700; }
+.knowledge-stat-label { color: var(--theme-text-secondary); font-size: 0.72rem; font-weight: 500; }
+.knowledge-stat-value {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 5px;
+    color: var(--theme-text-primary);
+    font-size: 1.05rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
 
 .knowledge-block {
     min-width: 0;
-    padding: 14px 16px;
-    border-color: var(--theme-border);
+    padding: 16px 18px;
+    border-color: var(--theme-border-subtle);
+    border-radius: var(--radius-lg);
+}
+
+.knowledge-block--hero {
+    border-color: color-mix(in srgb, var(--theme-primary) 26%, var(--theme-border));
+    background: color-mix(in srgb, var(--theme-info-bg) 52%, var(--theme-surface));
 }
 
 .knowledge-block-title {
     margin: 0 0 12px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--theme-border-subtle);
     color: var(--theme-text-primary);
     font-size: 0.84rem;
-    font-weight: 700;
+    font-weight: 600;
     text-align: left;
 }
 
@@ -346,6 +363,10 @@ button.knowledge-chip:disabled {
     font-size: 0.76rem;
     font-weight: 600;
     text-align: left;
+    user-select: none;
+}
+.knowledge-details-summary:hover {
+    color: var(--theme-text-primary);
 }
 
 
@@ -417,15 +438,23 @@ button.knowledge-chip:disabled {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary) 14%, transparent);
 }
 .knowledge-search-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
-    padding: 3px 8px;
-    border-radius: var(--radius-pill);
-    background: var(--theme-info-bg);
-    /* Same AA fix as .knowledge-chip--badge (0.68rem text on info-bg). */
-    color: color-mix(in srgb, var(--theme-primary-strong) 75%, var(--theme-text-primary));
-    font-size: 0.68rem;
-    font-weight: 800;
-    letter-spacing: 0.04em;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--theme-text-muted);
+    transition: color var(--transition-fast);
+}
+.knowledge-search-input-wrapper:focus-within .knowledge-search-icon {
+    color: var(--theme-primary);
+}
+.knowledge-search-svg {
+    width: 16px;
+    height: 16px;
 }
 .knowledge-search-input--hero,
 #App[data-nav-tab='settings'] .settings-panel .knowledge-search-input--hero {

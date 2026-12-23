@@ -90,6 +90,8 @@ func CompleteHeadlessCodeGenOAuth(params *HeadlessOAuthParams, callbackURL strin
 	if err != nil {
 		return CodeGenSSOResult{}, err
 	}
+	result.RefreshToken = tokenResult.RefreshToken
+	result.ExpiresIn = tokenResult.ExpiresIn
 	return result, nil
 }
 
@@ -186,6 +188,10 @@ type CodeGenSSOResult struct {
 
 	// Models 是 SSO token 可用的 CodeGen 模型列表，用于 GUI 下拉选择。
 	Models []CodeGenModel
+
+	// RefreshToken 和 ExpiresIn 由支持 OAuth 刷新的流程填充，用于自动续期。
+	RefreshToken string
+	ExpiresIn    int
 }
 
 // CodeGenModel describes one usable model returned by CodeGen /models.
@@ -389,8 +395,16 @@ var AllowedSSODomains = []string{
 	"zerotrust.qianxin-inc.cn",
 }
 
-// codeGenHTTPClient 是 CodeGen SSO 请求的共享 HTTP 客户端。
+// codeGenHTTPClient 是 CodeGen SSO 请求的 HTTP 客户端测试注入点。
+// 当未注入自定义 Transport 时，codeGenClient() 自动复用代理感知的 httpClient()。
 var codeGenHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
+func codeGenClient() *http.Client {
+	if codeGenHTTPClient != nil && codeGenHTTPClient.Transport != nil {
+		return codeGenHTTPClient
+	}
+	return httpClient()
+}
 
 var codeGenCallbackServerMu sync.Mutex
 var codeGenCallbackServer *http.Server
@@ -499,10 +513,18 @@ type codeGenRefreshResponse struct {
 // RefreshCodeGenToken 使用 refresh_token 刷新 CodeGen SSO token。
 // 返回新的 token、过期时间和（可选的）新 refresh_token。
 func RefreshCodeGenToken(refreshToken string) (*TokenResult, error) {
-	return RefreshCodeGenTokenWithClientName(refreshToken, corelib.CodeGenClientName)
+	return RefreshCodeGenTokenCtx(context.Background(), refreshToken, corelib.CodeGenClientName)
 }
 
 func RefreshCodeGenTokenWithClientName(refreshToken, clientName string) (*TokenResult, error) {
+	return RefreshCodeGenTokenCtx(context.Background(), refreshToken, clientName)
+}
+
+// RefreshCodeGenTokenCtx 使用 refresh_token 刷新 CodeGen SSO token，支持 ctx 与代理配置。
+func RefreshCodeGenTokenCtx(ctx context.Context, refreshToken, clientName string) (*TokenResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if refreshToken == "" {
 		return nil, fmt.Errorf("codegen refresh: refresh_token 为空")
 	}
@@ -515,16 +537,16 @@ func RefreshCodeGenTokenWithClientName(refreshToken, clientName string) (*TokenR
 
 	// POST /api/v1/auth/refresh
 	endpoint := CodeGenBaseURL + "/auth/refresh"
-	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(reqBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("codegen refresh: 创建请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	setCodeGenClientNameHeaderWithName(req, clientName)
 
-	resp, err := codeGenHTTPClient.Do(req)
+	resp, err := codeGenClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("codegen refresh: 请求失败: %w", err)
+		return nil, annotateOAuthNetworkError("codegen refresh: 请求失败", err)
 	}
 	defer resp.Body.Close()
 
@@ -551,9 +573,10 @@ func RefreshCodeGenTokenWithClientName(refreshToken, clientName string) (*TokenR
 	}
 
 	return &TokenResult{
-		AccessToken:  refreshResp.Token,
-		RefreshToken: refreshResp.RefreshToken,
-		ExpiresIn:    refreshResp.ExpiresIn,
+		AccessToken:    refreshResp.Token,
+		RawAccessToken: refreshResp.Token,
+		RefreshToken:   refreshResp.RefreshToken,
+		ExpiresIn:      refreshResp.ExpiresIn,
 	}, nil
 }
 
@@ -1079,5 +1102,7 @@ func RunCodeGenSSOFlowWithPKCE(cfg Config) (CodeGenSSOResult, error) {
 		ModelID:       modelID,
 		ContextLength: contextLength,
 		Models:        codeGenModelsFromEntries(models),
+		RefreshToken:  tokenResult.RefreshToken,
+		ExpiresIn:     tokenResult.ExpiresIn,
 	}, nil
 }

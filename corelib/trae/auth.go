@@ -841,6 +841,11 @@ func tokenFromExchange(raw []byte) *Token {
 			token.ExpiresAt = time.Now().Add(time.Duration(duration) * time.Second).Unix()
 		}
 	}
+	if token.ExpiresAt == 0 {
+		if exp := oauth.ExtractJWTExpiry(token.AccessToken); exp > 0 {
+			token.ExpiresAt = exp
+		}
+	}
 	if at := numericAt(firstKeyAnyNumber(payload, "RefreshExpireAt", "refresh_token_expires_at")); at > 0 {
 		token.RefreshTokenExpiresAt = at
 	}

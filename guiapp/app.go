@@ -3450,6 +3450,10 @@ func (a *App) startup(ctx context.Context) {
 			a.markAIAssistantReady()
 			a.emitEvent("ai-assistant-init-progress", "degraded")
 		}
+		// Unified desktop OAuth/SSO keep-alive loop: proactively renews
+		// expiring tokens for all logged-in OAuth providers so idle grants
+		// do not lapse into requiring a manual re-login.
+		a.startOAuthTokenKeepAlive()
 		// Desktop-side Kimi Code refresh-and-deliver loop: the desktop owns the
 		// rotating login and pushes fresh pairs to cloud instances. It stays
 		// idle (no Hub I/O) until a Kimi Code login and a matching cloud

@@ -296,6 +296,66 @@ describe('KnowledgeSettingsPanel component', () => {
         expect(KnowledgeCapabilities).toHaveBeenCalled();
     });
 
+    it('renders grouped vertical navigation with a roving tabindex and arrow-key switching', async () => {
+        render(<KnowledgeSettingsPanel lang="en" />);
+
+        const nav = screen.getByRole('tablist', { name: 'Knowledge sections' });
+        expect(nav.getAttribute('aria-orientation')).toBe('vertical');
+        // Three groups hold all ten sections; the flat tab list keeps the
+        // group order (core → exchange → maintenance).
+        expect(screen.getByText('Knowledge Base')).toBeTruthy();
+        expect(screen.getByText('Share & Sync')).toBeTruthy();
+        expect(screen.getByText('Automation & Quality')).toBeTruthy();
+        expect(screen.getAllByRole('tab')).toHaveLength(10);
+
+        // Roving tabindex: exactly the active tab sits in the Tab order.
+        const activeTabs = () => screen.getAllByRole('tab')
+            .filter(tab => tab.getAttribute('tabindex') === '0')
+            .map(tab => tab.textContent);
+        expect(activeTabs()).toEqual(['Overview']);
+
+        fireEvent.keyDown(nav, { key: 'ArrowDown' });
+        expect(activeTabs()).toEqual(['Search']);
+        // The keyboard switch must NOT trigger the search input's autoFocus —
+        // focus stays on the tab so arrows keep cycling the tablist.
+        expect(document.activeElement?.id).toBe('knowledge-tab-search');
+        // The section header follows the active tab, not the clicked group.
+        expect(screen.getByText('Semantic search and structured table filtering')).toBeTruthy();
+
+        fireEvent.keyDown(nav, { key: 'End' });
+        expect(activeTabs()).toEqual(['Quality']);
+        fireEvent.keyDown(nav, { key: 'Home' });
+        expect(activeTabs()).toEqual(['Overview']);
+
+        // A pointer switch keeps the click-to-type flow: focus moves into
+        // the freshly mounted search hero input.
+        fireEvent.pointerDown(screen.getByRole('tab', { name: 'Ingest' }));
+        fireEvent.click(screen.getByRole('tab', { name: 'Ingest' }));
+        expect(activeTabs()).toEqual(['Ingest']);
+        fireEvent.pointerDown(screen.getByRole('tab', { name: 'Search' }));
+        fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
+        expect(activeTabs()).toEqual(['Search']);
+        expect(document.activeElement?.className).toContain('knowledge-search-input--hero');
+    });
+
+    it('marks the quality section with an attention dot when maintenance actions are pending', async () => {
+        vi.mocked(KnowledgeHealth).mockImplementation(async () => ({
+            status: 'warning',
+            score: 72,
+            quality_avg_score: 70,
+            maintenance_actions: [{ kind: 'rebuild_index', count: 3 }],
+        }));
+        render(<KnowledgeSettingsPanel lang="en" />);
+
+        await waitFor(() => expect(KnowledgeHealth).toHaveBeenCalled());
+        // Header pill carries the health tone; the quality nav item gains the dot.
+        expect(document.querySelector('.knowledge-header-status[data-tone="warning"]')).toBeTruthy();
+        const qualityTab = screen.getByRole('tab', { name: 'Quality' });
+        expect(qualityTab.querySelector('.knowledge-nav-item__dot')).toBeTruthy();
+        // A quiet section carries no dot.
+        expect(screen.getByRole('tab', { name: 'Sync' }).querySelector('.knowledge-nav-item__dot')).toBeNull();
+    });
+
     it('adds and removes a watched folder before the quality tab', async () => {
         const watches: Array<Record<string, unknown>> = [];
         vi.mocked(KnowledgeListFolderWatches).mockImplementation(async () => watches.slice());

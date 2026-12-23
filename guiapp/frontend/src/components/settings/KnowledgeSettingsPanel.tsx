@@ -1611,6 +1611,117 @@ function SyncIcon() {
     );
 }
 
+function KnowledgeNavIcon({ tab }: { tab: KnowledgeSubTab }) {
+    const common = {
+        className: 'knowledge-nav-icon',
+        viewBox: '0 0 20 20',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.65,
+        strokeLinecap: 'round' as const,
+        strokeLinejoin: 'round' as const,
+        'aria-hidden': true,
+        focusable: false,
+    };
+    switch (tab) {
+        case 'overview':
+            return (
+                <svg {...common}>
+                    <rect x="3" y="3" width="6" height="6" rx="1.4" />
+                    <rect x="11" y="3" width="6" height="6" rx="1.4" />
+                    <rect x="3" y="11" width="6" height="6" rx="1.4" />
+                    <rect x="11" y="11" width="6" height="6" rx="1.4" />
+                </svg>
+            );
+        case 'search':
+            return (
+                <svg {...common}>
+                    <circle cx="9" cy="9" r="5.5" />
+                    <path d="m13.5 13.5 3.5 3.5" />
+                </svg>
+            );
+        case 'sources':
+            return (
+                <svg {...common}>
+                    <path d="M4.5 3.5h7.5L15.5 7v9.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1Z" />
+                    <path d="M12 3.5V7h3.5" />
+                    <path d="M7 10.5h6M7 13.5h4" />
+                </svg>
+            );
+        case 'ingest':
+            return (
+                <svg {...common}>
+                    <path d="M10 3.5v9" />
+                    <path d="m6.5 9 3.5 3.5L13.5 9" />
+                    <path d="M3.5 14v1.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V14" />
+                </svg>
+            );
+        case 'export':
+            return (
+                <svg {...common}>
+                    <path d="M10 12.5v-9" />
+                    <path d="m6.5 7 3.5-3.5L13.5 7" />
+                    <path d="M3.5 14v1.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V14" />
+                </svg>
+            );
+        case 'sync':
+            return (
+                <svg {...common}>
+                    <path d="M16.5 10a6.5 6.5 0 0 1-11.2 4.5L3.5 13" />
+                    <path d="M3.5 16.5V13H7" />
+                    <path d="M3.5 10a6.5 6.5 0 0 1 11.2-4.5L16.5 7" />
+                    <path d="M16.5 3.5V7H13" />
+                </svg>
+            );
+        case 'cloud':
+            return (
+                <svg {...common}>
+                    <path d="M6.2 15.5h8.2a3.1 3.1 0 0 0 .4-6.17A4.5 4.5 0 0 0 6.1 8.1a3.2 3.2 0 0 0 .1 7.4Z" />
+                </svg>
+            );
+        case 'enterprise':
+            return (
+                <svg {...common}>
+                    <path d="M4 16.5V4.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v12" />
+                    <path d="M12 8.5h3a1 1 0 0 1 1 1v7" />
+                    <path d="M2.5 16.5h15" />
+                    <path d="M7 7h2M7 10h2M7 13h2" />
+                </svg>
+            );
+        case 'watch':
+            return (
+                <svg {...common}>
+                    <path d="M3 6.5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.8h6.2A1.5 1.5 0 0 1 17 8.3v6.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-8Z" />
+                    <circle cx="10" cy="11.5" r="1.5" />
+                </svg>
+            );
+        case 'quality':
+            return (
+                <svg {...common}>
+                    <path d="M10 3 16 5.5v4.3c0 3.7-2.5 6.4-6 7.4-3.5-1-6-3.7-6-7.4V5.5L10 3Z" />
+                    <path d="m7.5 10.2 1.8 1.8 3.4-3.6" />
+                </svg>
+            );
+    }
+}
+
+function SearchHeroIcon({ structured }: { structured: boolean }) {
+    if (structured) {
+        return (
+            <svg className="knowledge-search-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                <rect x="3" y="4" width="14" height="12" rx="1.6" />
+                <path d="M3 8.5h14M8.5 8.5V16" />
+            </svg>
+        );
+    }
+    return (
+        <svg className="knowledge-search-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="9" cy="9" r="5.5" />
+            <path d="m13.5 13.5 3.5 3.5" />
+        </svg>
+    );
+}
+
 function basenameFromPath(value?: string) {
     const text = String(value || '').trim();
     if (!text) return '';
@@ -2048,18 +2159,73 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
 
     const summary = knowledgeHealthSummaryModel(health);
     const sourcePayload = useMemo(() => knowledgeSourceListPayload(capabilities, sourceFilter), [capabilities, sourceFilter]);
-    const knowledgeTabs = useMemo(() => ([
-        { id: 'overview' as const, label: t('Overview', '总览'), desc: t('Health, score, and capabilities', '健康、评分与能力') },
-        { id: 'ingest' as const, label: t('Ingest', '导入'), desc: t('Text, URL, files, and crawl', '文本、URL、文件与抓取') },
-        { id: 'export' as const, label: t('Export', '导出'), desc: t('Snapshots, Hub sharing, and share links', '快照、Hub 分享与分享链接') },
-        { id: 'sync' as const, label: t('Sync', '同步'), desc: t('Encrypted manual sync through Hub', '通过 Hub 中转的加密手动同步') },
-        { id: 'cloud' as const, label: t('MBot Cloud', 'MBot 云端'), desc: t('Auto-sync local updates to the cloud library bots read', '本机更新自动同步到 MBot 的云端知识库') },
-        { id: 'enterprise' as const, label: t('Enterprise digital assets', '企业数字资产'), desc: t('Synced tenant digital assets from Hub', '从 Hub 同步的租户企业数字资产') },
-        { id: 'search' as const, label: t('Search', '检索'), desc: t('Query and facets', '查询与分面') },
-        { id: 'sources' as const, label: t('Sources', '来源'), desc: t('Inspect and manage source records', '查看并管理来源') },
-        { id: 'watch' as const, label: t('Watch', '监控'), desc: t('Watch folders and import changes', '监控文件夹并导入变化') },
-        { id: 'quality' as const, label: t('Quality', '质量'), desc: t('Reports and maintenance plans', '报告与维护计划') },
+    const knowledgeTabGroups = useMemo<Array<{
+        id: string;
+        label: string;
+        tabs: Array<{ id: KnowledgeSubTab; label: string; desc: string }>;
+    }>>(() => ([
+        {
+            id: 'core',
+            label: t('Knowledge Base', '知识库'),
+            tabs: [
+                { id: 'overview' as const, label: t('Overview', '总览'), desc: t('Health status, quality score, and engine capabilities', '健康状态、质量评分与检索引擎能力') },
+                { id: 'search' as const, label: t('Search', '检索'), desc: t('Semantic search and structured table filtering', '语义检索与结构化表格筛选') },
+                { id: 'sources' as const, label: t('Sources', '来源'), desc: t('Inspect, preview, organize collections, and manage sources', '查看来源、预览节点、管理文集与清理') },
+                { id: 'ingest' as const, label: t('Ingest', '导入'), desc: t('Import local files, text notes, URLs, crawls, and snapshots', '导入本地文档、文本、URL、深度抓取与快照') },
+            ],
+        },
+        {
+            id: 'exchange',
+            label: t('Share & Sync', '分享与同步'),
+            tabs: [
+                { id: 'export' as const, label: t('Export', '导出'), desc: t('Export backup files, share via Hub links, or contribute to your organization', '导出本地备份文件、生成 Hub 分享链接或投稿给组织') },
+                { id: 'sync' as const, label: t('Sync', '同步'), desc: t('Manually upload or download an encrypted backup via Hub to move between computers', '把本地知识加密上传到 Hub，方便在另一台电脑手动同步') },
+                { id: 'cloud' as const, label: t('MBot Cloud', 'MBot 云端'), desc: t('Automatically mirror local updates to the cloud so MBot can still search while this computer is offline', '自动将本机更新同步到云端，电脑关机或离线时 MBot 也能检索') },
+                { id: 'enterprise' as const, label: t('Enterprise digital assets', '企业数字资产'), desc: t('Read-only one-way sync of company knowledge libraries from Hub', '从公司 Hub 单向同步团队共享知识库到本机') },
+            ],
+        },
+        {
+            id: 'maintenance',
+            label: t('Automation & Quality', '监控与维护'),
+            tabs: [
+                { id: 'watch' as const, label: t('Watch', '监控'), desc: t('Watch local folders and auto-import new or changed files', '监控本地文件夹并自动导入新增与变更文件') },
+                { id: 'quality' as const, label: t('Quality', '质量'), desc: t('Generate quality reports and execute maintenance plans', '生成质量诊断报告并执行自动化维护计划') },
+            ],
+        },
     ]), [t]);
+    const knowledgeTabs = useMemo(
+        () => knowledgeTabGroups.flatMap(group => group.tabs),
+        [knowledgeTabGroups],
+    );
+    const activeTabMeta = useMemo(
+        () => knowledgeTabs.find(tab => tab.id === activeTab) || knowledgeTabs[0],
+        [knowledgeTabs, activeTab],
+    );
+    // Whether the current tab switch came from the keyboard. The search hero
+    // input carries autoFocus, which would otherwise yank focus into the
+    // panel content right after this handler focuses the next tab — an
+    // arrow-key user would land inside a text box and lose the tablist
+    // pattern. Pointer switches keep the autoFocus (click Search, start
+    // typing); keyboard switches suppress it so focus stays on the tab.
+    const knowledgeNavKeyboardRef = useRef(false);
+    const onKnowledgeNavPointerDown = () => { knowledgeNavKeyboardRef.current = false; };
+    const onKnowledgeNavKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+        knowledgeNavKeyboardRef.current = true;
+        const ids = knowledgeTabs.map(tab => tab.id);
+        const currentIndex = ids.indexOf(activeTab);
+        if (currentIndex < 0) return;
+        let nextIndex = -1;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % ids.length;
+        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + ids.length) % ids.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = ids.length - 1;
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        const nextId = ids[nextIndex];
+        setActiveTab(nextId);
+        const target = document.getElementById(`knowledge-tab-${nextId}`);
+        target?.focus();
+    };
     // Invalidate stale results when the query payload changes (filter or capabilities update).
     // sourcePayload is the direct input to KnowledgeListSources — sources is its cached output.
     useEffect(() => { setSources(null); }, [sourcePayload]);
@@ -3406,6 +3572,15 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
         ? knowledgeOperationResultSummaryModel(operationResult)
         : null;
 
+    const importJobRunning = !!importJob && ['running', 'queued', 'pending'].includes(String(importJob.status || '').toLowerCase());
+    const healthTone: 'ok' | 'warning' | 'error' | 'neutral' = summary?.status === 'ok'
+        ? 'ok'
+        : summary?.status === 'warning'
+            ? 'warning'
+            : summary?.status === 'error'
+                ? 'error'
+                : 'neutral';
+
     return (
         <>
         <section className="knowledge-panel">
@@ -3413,51 +3588,104 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                 {/* No in-page title: the top header already shows MaClaw 知识库. */}
                 <p className="knowledge-panel-subtitle">{t('Ingest, search, inspect, and maintain local knowledge sources.', '导入、检索、查看并维护本地知识来源。')}</p>
                 <div className="knowledge-panel-actions">
+                    {summary?.status ? (
+                        <span className="knowledge-header-status" data-tone={healthTone}>
+                            <span className="knowledge-status-dot" aria-hidden="true" />
+                            <span>{knowledgeOptionDisplayLabel('health_status', summary.status, t)} · {summary.score ?? 0}</span>
+                        </span>
+                    ) : null}
                     <button type="button" className="knowledge-button knowledge-button--secondary" onClick={refresh} disabled={loading}>
                         {loading ? t('Refreshing...', '刷新中...') : t('Refresh', '刷新')}
                     </button>
                 </div>
             </div>
             {error ? <div className="knowledge-alert knowledge-alert--error">{error}</div> : null}
-            <div className="settings-subtab-bar settings-subtab-bar--knowledge" role="tablist" aria-label={t('Knowledge sections', '知识库分区')}>
-                {knowledgeTabs.map(tab => (
-                    <button
-                        key={tab.id}
-                        id={`knowledge-tab-${tab.id}`}
-                        className="settings-subtab-button"
-                        data-active={activeTab === tab.id ? 'true' : undefined}
-                        type="button"
-                        role="tab"
-                        aria-selected={activeTab === tab.id}
-                        aria-controls={`knowledge-panel-${tab.id}`}
-                        aria-label={tab.label}
-                        title={tab.desc}
-                        onClick={() => setActiveTab(tab.id)}
-                    >
-                        <span className="settings-subtab-button__label">{tab.label}</span>
-                    </button>
-                ))}
-            </div>
+
+            <div className="knowledge-workspace">
+                <nav
+                    className="knowledge-nav"
+                    role="tablist"
+                    aria-orientation="vertical"
+                    aria-label={t('Knowledge sections', '知识库分区')}
+                    onKeyDown={onKnowledgeNavKeyDown}
+                    onPointerDown={onKnowledgeNavPointerDown}
+                >
+                    {knowledgeTabGroups.map(group => (
+                        <div key={group.id} className="knowledge-nav-group">
+                            <div className="knowledge-nav-group__label">{group.label}</div>
+                            <div className="knowledge-nav-group__items">
+                                {group.tabs.map(tab => {
+                                    const hasAttention = (tab.id === 'quality' && (summary?.actions || []).length > 0)
+                                        || (tab.id === 'ingest' && importJobRunning);
+                                    return (
+                                        <button
+                                            key={tab.id}
+                                            id={`knowledge-tab-${tab.id}`}
+                                            className="knowledge-nav-item"
+                                            data-active={activeTab === tab.id ? 'true' : undefined}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={activeTab === tab.id}
+                                            aria-controls={`knowledge-panel-${tab.id}`}
+                                            aria-label={tab.label}
+                                            title={tab.desc}
+                                            tabIndex={activeTab === tab.id ? 0 : -1}
+                                            onClick={() => setActiveTab(tab.id)}
+                                        >
+                                            <KnowledgeNavIcon tab={tab.id} />
+                                            <span className="knowledge-nav-item__label">{tab.label}</span>
+                                            {hasAttention ? <span className="knowledge-nav-item__dot" aria-hidden="true" /> : null}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    ))}
+                </nav>
+
+                <div className="knowledge-content" onPointerDown={onKnowledgeNavPointerDown}>
+                    <div className="knowledge-section-header">
+                        <h2 className="knowledge-section-title">{activeTabMeta.label}</h2>
+                        <p className="knowledge-section-desc">{activeTabMeta.desc}</p>
+                    </div>
 
             {activeTab === 'overview' && (
                 <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-overview" aria-labelledby="knowledge-tab-overview">
                     <div className="knowledge-stats-grid">
-                        <Stat label={t('Status', '状态')} value={knowledgeOptionDisplayLabel('health_status', summary?.status || 'unknown', t)} />
+                        <Stat label={t('Status', '状态')} value={knowledgeOptionDisplayLabel('health_status', summary?.status || 'unknown', t)} tone={healthTone} />
                         <Stat label={t('Health score', '健康评分')} value={summary?.score ?? 0} />
                         <Stat label={t('Avg. source score', '来源平均分')} value={summary?.qualityAvgScore ?? 0} />
-                        <Stat label={t('Pending suggestions', '待处理建议')} value={(summary?.actions || []).length} />
+                        <Stat label={t('Pending suggestions', '待处理建议')} value={(summary?.actions || []).length} tone={(summary?.actions || []).length > 0 ? 'warning' : undefined} />
                     </div>
-                    <div className="knowledge-two-column">
-                        <PanelBlock title={t('Health Signals', '健康信号')}>
-                            <KeyValueList values={[...(summary?.gradeEntries || []), ...(summary?.signalEntries || []), ...(summary?.findingEntries || [])]} empty={t('No health signals.', '暂无健康信号。')} />
-                        </PanelBlock>
-                        <PanelBlock title={t('Capabilities', '能力')}>
-                            <KeyValueList values={[
-                                capabilities?.storage_backend ? `${t('Storage engine', '存储引擎')}: ${capabilities.storage_backend}` : '',
-                                capabilities?.search_backend ? `${t('Search engine', '检索引擎')}: ${capabilities.search_backend}` : '',
-                                ...(formatSummary.length ? formatSummary : []),
-                            ]} empty={t('Capabilities are not loaded yet.', '能力信息尚未加载。')} />
-                        </PanelBlock>
+                    <div className="knowledge-quick-actions" aria-label={t('Quick actions', '常用操作')}>
+                        <button type="button" className="knowledge-quick-action" onClick={() => setActiveTab('search')}>
+                            <KnowledgeNavIcon tab="search" />
+                            <span className="knowledge-quick-action__copy">
+                                <strong>{t('Search Knowledge', '检索知识')}</strong>
+                                <span>{t('Semantic & table queries', '语义与结构化表格检索')}</span>
+                            </span>
+                        </button>
+                        <button type="button" className="knowledge-quick-action" onClick={() => setShowImportDialog(true)}>
+                            <KnowledgeNavIcon tab="ingest" />
+                            <span className="knowledge-quick-action__copy">
+                                <strong>{t('Add Local Files', '添加本地文档')}</strong>
+                                <span>{t('Import files or folders', '快速导入文件或目录')}</span>
+                            </span>
+                        </button>
+                        <button type="button" className="knowledge-quick-action" onClick={() => setActiveTab('sources')}>
+                            <KnowledgeNavIcon tab="sources" />
+                            <span className="knowledge-quick-action__copy">
+                                <strong>{t('Manage Sources', '管理来源')}</strong>
+                                <span>{t('Preview & organize collections', '预览内容与文集归类')}</span>
+                            </span>
+                        </button>
+                        <button type="button" className="knowledge-quick-action" onClick={() => setActiveTab('watch')}>
+                            <KnowledgeNavIcon tab="watch" />
+                            <span className="knowledge-quick-action__copy">
+                                <strong>{t('Watch Folders', '监控文件夹')}</strong>
+                                <span>{t('Auto-sync local directories', '自动跟踪目录文档变化')}</span>
+                            </span>
+                        </button>
                     </div>
                     <PanelBlock title={t('Recommended Maintenance', '建议维护')}>
                         {(summary?.actions || []).length ? (
@@ -3474,17 +3702,30 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                     </div>
                                 ))}
                             </div>
-                        ) : <div className="knowledge-empty">{t('No maintenance action is required.', '暂无需要执行的维护动作。')}</div>}
+                        ) : <div className="knowledge-empty">{t('No maintenance action is required.', '当前知识库状态良好，无需维护操作。')}</div>}
                     </PanelBlock>
+                    <details className="knowledge-advanced-panel">
+                        <summary className="knowledge-advanced-panel__summary">{t('System capabilities & health details', '查看系统能力与详细健康信号')}</summary>
+                        <div className="knowledge-two-column knowledge-advanced-panel__body">
+                            <PanelBlock title={t('Health Signals', '健康信号')}>
+                                <KeyValueList values={[...(summary?.gradeEntries || []), ...(summary?.signalEntries || []), ...(summary?.findingEntries || [])]} empty={t('No health signals.', '暂无健康信号。')} />
+                            </PanelBlock>
+                            <PanelBlock title={t('Capabilities', '能力')}>
+                                <KeyValueList values={[
+                                    capabilities?.storage_backend ? `${t('Storage engine', '存储引擎')}: ${capabilities.storage_backend}` : '',
+                                    capabilities?.search_backend ? `${t('Search engine', '检索引擎')}: ${capabilities.search_backend}` : '',
+                                    ...(formatSummary.length ? formatSummary : []),
+                                ]} empty={t('Capabilities are not loaded yet.', '能力信息尚未加载。')} />
+                            </PanelBlock>
+                        </div>
+                    </details>
                 </div>
             )}
 
-            {(activeTab === 'ingest' || activeTab === 'export') && (
-                <div className="knowledge-stack" role="tabpanel" id={`knowledge-panel-${activeTab}`} aria-labelledby={`knowledge-tab-${activeTab}`}>
-                <PanelBlock title={activeTab === 'export' ? t('Export / Share Knowledge Base', '知识库导出 / 分享') : t('Import Knowledge Base', '知识库导入')}>
-                    {activeTab === 'export' && (
-                    <>
-                        <div className="knowledge-exchange-box knowledge-export-share-box">
+            {activeTab === 'export' && (
+                <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-export" aria-labelledby="knowledge-tab-export">
+                <PanelBlock title={t('Export / Share Knowledge Base', '知识库导出 / 分享')}>
+                        <div className="knowledge-export-share-box">
                             <div className="knowledge-export-head">
                                 <div>
                                     <strong>{t('Choose knowledge items', '选择知识条目')}</strong>
@@ -3558,34 +3799,42 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                         {t('View Shares', '查看分享')}
                                     </button>
                                 </div>
-                                <div className="knowledge-checkbox-row">
-                                    <label className="knowledge-checkbox"><input type="checkbox" checked={exchangeForm.redactSensitive} onChange={event => setExchangeForm({ ...exchangeForm, redactSensitive: event.target.checked })} /> {t('Redact sensitive fields', '脱敏敏感字段')}</label>
-                                </div>
-                                <div className="knowledge-export-format-row" role="radiogroup" aria-label={t('Export format', '导出格式')}>
-                                    <label className="knowledge-checkbox">
-                                        <input
-                                            type="radio"
-                                            name="knowledge-export-format"
-                                            checked={exportFormat === 'jsonl'}
-                                            onChange={() => setExportFormat('jsonl')}
-                                        />
-                                        {t('Snapshot JSONL (full restore)', '快照 JSONL（完整还原）')}
-                                    </label>
-                                    <label className="knowledge-checkbox">
-                                        <input
-                                            type="radio"
-                                            name="knowledge-export-format"
-                                            checked={exportFormat === 'package'}
-                                            onChange={() => setExportFormat('package')}
-                                        />
-                                        {t('Exchange package JSON (share/import)', '交换知识包 JSON（分享/导入）')}
-                                    </label>
-                                </div>
-                                <span className="knowledge-field-hint">
-                                    {exportFormat === 'package'
-                                        ? t('Package JSON matches Hub share packages and is easier for agents to re-import. It may truncate large source bodies.', '知识包 JSON 与 Hub 分享包一致，便于 Agent 再导入；大正文可能被截断。')
-                                        : t('JSONL is a full local snapshot (sources/nodes/cards/facts) for backup and replace-all restore.', 'JSONL 是完整本地快照（来源/节点/卡片/事实），适合备份与整库还原。')}
-                                </span>
+                                <details className="knowledge-advanced-details">
+                                    <summary className="knowledge-details-summary">
+                                        {t(
+                                            `Export format & redaction (${exportFormat === 'package' ? 'Exchange JSON' : 'Snapshot JSONL'}${exchangeForm.redactSensitive ? ', redacted' : ''})`,
+                                            `导出格式与脱敏设置（${exportFormat === 'package' ? '交换知识包 JSON' : '完整快照 JSONL'}${exchangeForm.redactSensitive ? ' · 已脱敏' : ''}）`,
+                                        )}
+                                    </summary>
+                                    <div className="knowledge-checkbox-row">
+                                        <label className="knowledge-checkbox"><input type="checkbox" checked={exchangeForm.redactSensitive} onChange={event => setExchangeForm({ ...exchangeForm, redactSensitive: event.target.checked })} /> {t('Redact sensitive fields', '脱敏敏感字段')}</label>
+                                    </div>
+                                    <div className="knowledge-export-format-row" role="radiogroup" aria-label={t('Export format', '导出格式')}>
+                                        <label className="knowledge-checkbox">
+                                            <input
+                                                type="radio"
+                                                name="knowledge-export-format"
+                                                checked={exportFormat === 'jsonl'}
+                                                onChange={() => setExportFormat('jsonl')}
+                                            />
+                                            {t('Snapshot JSONL (full restore)', '快照 JSONL（完整还原）')}
+                                        </label>
+                                        <label className="knowledge-checkbox">
+                                            <input
+                                                type="radio"
+                                                name="knowledge-export-format"
+                                                checked={exportFormat === 'package'}
+                                                onChange={() => setExportFormat('package')}
+                                            />
+                                            {t('Exchange package JSON (share/import)', '交换知识包 JSON（分享/导入）')}
+                                        </label>
+                                    </div>
+                                    <span className="knowledge-field-hint">
+                                        {exportFormat === 'package'
+                                            ? t('Package JSON matches Hub share packages and is easier for agents to re-import. It may truncate large source bodies.', '知识包 JSON 与 Hub 分享包一致，便于 Agent 再导入；大正文可能被截断。')
+                                            : t('JSONL is a full local snapshot (sources/nodes/cards/facts) for backup and replace-all restore.', 'JSONL 是完整本地快照（来源/节点/卡片/事实），适合备份与整库还原。')}
+                                    </span>
+                                </details>
                                 <div className="knowledge-action-buttons">
                                     <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy} onClick={exportKnowledgeSnapshot}>
                                         {busy === 'exportSnapshot'
@@ -3945,10 +4194,59 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                 ) : null}
                             </div>
                         </div>
-                    </>
+                </PanelBlock>
+                </div>
+            )}
+
+            {activeTab === 'ingest' && (
+                <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-ingest" aria-labelledby="knowledge-tab-ingest">
+                <PanelBlock title={t('Import Documents', '导入文档')} className="knowledge-block--hero">
+                    <div className="knowledge-import-card-row">
+                        <div className="knowledge-import-card-copy">
+                            <strong>{t('Add local documents', '添加本地文档')}</strong>
+                            <span className="knowledge-muted-line">{t('Import files or directories into your knowledge base', '将文件或目录导入到知识库中')}</span>
+                        </div>
+                        <button type="button" className="knowledge-button knowledge-button--primary knowledge-button--prominent" onClick={() => setShowImportDialog(true)}>
+                            {t('Import Documents', '导入文档')}
+                        </button>
+                    </div>
+                    {importJob && importJobRunning && (
+                        <ImportJobSummary t={t} job={importJob} />
                     )}
-                    {activeTab === 'ingest' && (
-                    <>
+                </PanelBlock>
+                <div className="knowledge-two-column">
+                    <PanelBlock title={t('Save Text', '保存文本')}>
+                        <input className="knowledge-input" value={textForm.title} onChange={event => setTextForm({ ...textForm, title: event.target.value })} placeholder={t('Title', '标题')} />
+                        <textarea className="knowledge-input knowledge-textarea" value={textForm.text} onChange={event => setTextForm({ ...textForm, text: event.target.value })} placeholder={t('Paste text or notes', '粘贴文本或笔记')} />
+                        <details className="knowledge-advanced-details">
+                            <summary className="knowledge-details-summary">{t('More options (labels, scope, distill)', '更多选项（标签、范围与提炼方式）')}</summary>
+                            <MetadataControls t={t} labels={textForm.labels} topicHint={textForm.topicHint} saveScope={textForm.saveScope} distillMode={textForm.distillMode} distillModes={distillModes} onChange={patch => setTextForm({ ...textForm, ...patch })} />
+                        </details>
+                        <div className="knowledge-panel-actions">
+                            <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={saveText}>{busy === 'saveText' ? t('Saving...', '保存中...') : t('Save Text', '保存文本')}</button>
+                        </div>
+                    </PanelBlock>
+                    <PanelBlock title={t('Save URLs', '保存 URL')}>
+                        <textarea className="knowledge-input knowledge-textarea" value={urlForm.urls} onChange={event => setURLForm({ ...urlForm, urls: event.target.value })} placeholder={t('One or more URLs, separated by line breaks', '一个或多个 URL，可换行分隔')} />
+                        <details className="knowledge-advanced-details">
+                            <summary className="knowledge-details-summary">{t('More options (labels, scope, distill)', '更多选项（标签、范围与提炼方式）')}</summary>
+                            <MetadataControls t={t} labels={urlForm.labels} topicHint={urlForm.topicHint} saveScope={urlForm.saveScope} distillMode={urlForm.distillMode} distillModes={distillModes} onChange={patch => setURLForm({ ...urlForm, ...patch })} />
+                            <label className="knowledge-checkbox"><input type="checkbox" checked={urlForm.autoLabels} onChange={event => setURLForm({ ...urlForm, autoLabels: event.target.checked })} /> {t('Auto labels', '自动标签')}</label>
+                        </details>
+                        <div className="knowledge-panel-actions">
+                            <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={saveURLs}>{busy === 'saveURLs' ? t('Saving...', '保存中...') : t('Save URLs', '保存 URL')}</button>
+                        </div>
+                    </PanelBlock>
+                </div>
+                <DeepCrawlPanel
+                    lang={lang}
+                    onPreview={handleDeepCrawlPreview}
+                    onStartCrawl={handleDeepCrawlStart}
+                    busy={deepCrawlBusy}
+                />
+                <details className="knowledge-advanced-panel">
+                    <summary className="knowledge-advanced-panel__summary">{t('Advanced import: Snapshot restore & Hub share', '高级导入：快照恢复与 Hub 分享导入')}</summary>
+                    <div className="knowledge-two-column knowledge-advanced-panel__body">
                         <div className="knowledge-exchange-box">
                             <strong>{t('Import whole knowledge base', '整库导入')}</strong>
                             <span className="knowledge-muted-line">{t('Choose a JSONL snapshot exported from Maclaw GUI. Dry run is enabled by default.', '选择从 Maclaw GUI 导出的 JSONL 快照。默认先预检查。')}</span>
@@ -3987,60 +4285,21 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                 </button>
                             </div>
                         </div>
-                    </>
-                    )}
-                </PanelBlock>
-                {activeTab === 'ingest' && (
-                <>
-                <PanelBlock title={t('Import Documents', '导入文档')}>
-                    <div className="knowledge-import-card-row">
-                        <div className="knowledge-import-card-copy">
-                            <strong>{t('Add local documents', '添加本地文档')}</strong>
-                            <span className="knowledge-muted-line">{t('Import files or directories into your knowledge base', '将文件或目录导入到知识库中')}</span>
-                        </div>
-                        <button type="button" className="knowledge-button knowledge-button--primary knowledge-button--prominent" onClick={() => setShowImportDialog(true)}>
-                            {t('Import Documents', '导入文档')}
-                        </button>
                     </div>
-                    {importJob && ['running', 'queued', 'pending'].includes(String(importJob.status || '').toLowerCase()) && (
-                        <ImportJobSummary t={t} job={importJob} />
-                    )}
-                </PanelBlock>
-                <div className="knowledge-two-column">
-                    <PanelBlock title={t('Save Text', '保存文本')}>
-                        <input className="knowledge-input" value={textForm.title} onChange={event => setTextForm({ ...textForm, title: event.target.value })} placeholder={t('Title', '标题')} />
-                        <textarea className="knowledge-input knowledge-textarea" value={textForm.text} onChange={event => setTextForm({ ...textForm, text: event.target.value })} placeholder={t('Paste text or notes', '粘贴文本或笔记')} />
-                        <MetadataControls t={t} labels={textForm.labels} topicHint={textForm.topicHint} saveScope={textForm.saveScope} distillMode={textForm.distillMode} distillModes={distillModes} onChange={patch => setTextForm({ ...textForm, ...patch })} />
-                        <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={saveText}>{busy === 'saveText' ? t('Saving...', '保存中...') : t('Save Text', '保存文本')}</button>
-                    </PanelBlock>
-                    <PanelBlock title={t('Save URLs', '保存 URL')}>
-                        <textarea className="knowledge-input knowledge-textarea" value={urlForm.urls} onChange={event => setURLForm({ ...urlForm, urls: event.target.value })} placeholder={t('One or more URLs, separated by line breaks', '一个或多个 URL，可换行分隔')} />
-                        <MetadataControls t={t} labels={urlForm.labels} topicHint={urlForm.topicHint} saveScope={urlForm.saveScope} distillMode={urlForm.distillMode} distillModes={distillModes} onChange={patch => setURLForm({ ...urlForm, ...patch })} />
-                        <label className="knowledge-checkbox"><input type="checkbox" checked={urlForm.autoLabels} onChange={event => setURLForm({ ...urlForm, autoLabels: event.target.checked })} /> {t('Auto labels', '自动标签')}</label>
-                        <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={saveURLs}>{busy === 'saveURLs' ? t('Saving...', '保存中...') : t('Save URLs', '保存 URL')}</button>
-                    </PanelBlock>
-                </div>
-                <DeepCrawlPanel
-                    lang={lang}
-                    onPreview={handleDeepCrawlPreview}
-                    onStartCrawl={handleDeepCrawlStart}
-                    busy={deepCrawlBusy}
-                />
-                </>
-                )}
+                </details>
                 </div>
             )}
 
             {activeTab === 'enterprise' && (
                 <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-enterprise" aria-labelledby="knowledge-tab-enterprise">
-                    <PanelBlock title={t('Enterprise digital assets', '企业数字资产')}>
+                    <PanelBlock title={t('Sync overview', '同步概览')}>
                         <span className="knowledge-muted-line">
                             {t(
                                 'One-way Hub → this device sync of tenant digital assets. Disable sync to stop updates for a library on this device; local cache stays searchable when Hub access is active.',
                                 '租户数字资产单向从 Hub 同步到本机。禁止同步后该库不再拉取更新；在 Hub 访问状态为可用时，本地缓存仍可检索。',
                             )}
                         </span>
-                        <div className="knowledge-stats-grid" style={{ marginTop: 12 }}>
+                        <div className="knowledge-stats-grid">
                             <Stat label={t('Libraries', '企业数字资产库')} value={enterpriseLibraries?.length ?? enterpriseSyncStatus?.library_count ?? 0} />
                             <Stat
                                 label={t('Agent', '同步代理')}
@@ -4294,14 +4553,14 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                     : t('Search cards, facts, documents, and table rows with natural language.', '用自然语言检索卡片、事实、文档和表格行。')}</span>
                             </div>
                             <div className="knowledge-search-input-wrapper">
-                                <span className="knowledge-search-icon">{searchMode === 'structured' ? 'TABLE' : 'SEARCH'}</span>
+                                <span className="knowledge-search-icon" aria-hidden="true"><SearchHeroIcon structured={searchMode === 'structured'} /></span>
                                 <input
                                     className="knowledge-input knowledge-search-input--hero"
                                     value={searchForm.query}
                                     onChange={event => commitSearchForm({ query: event.target.value })}
                                     onKeyDown={onSearchEnter}
                                     placeholder={searchMode === 'structured' ? t('Optional keywords inside matched rows...', '可选：在匹配行内继续按关键词筛选...') : t('Search knowledge base...', '搜索知识库...')}
-                                    autoFocus
+                                    autoFocus={!knowledgeNavKeyboardRef.current}
                                 />
                                 <button type="button" className="knowledge-button knowledge-button--primary knowledge-search-button" disabled={searchFiltersLocked} onClick={runSearch}>
                                     {busy === 'search' ? t('Searching...', '检索中...') : t('Search', '检索')}
@@ -4466,11 +4725,18 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
 
             {activeTab === 'sources' && (
                 <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-sources" aria-labelledby="knowledge-tab-sources">
-                    <SourceFilters t={t} filter={sourceFilter} coverageOptions={coverageOptions} onChange={setSourceFilter} />
-                    <div className="knowledge-inline-actions">
-                        <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={loadSources}>{busy === 'sources' ? t('Loading...', '加载中...') : t('Load Sources', '加载来源')}</button>
-                        {sources !== null && <span className="knowledge-muted-line">{sources.length >= sourceFilter.limit ? `${sources.length}+ ${t('results (limit reached)', '条结果（已达上限）')}` : `${sources.length} ${t('results', '条结果')}`}</span>}
-                    </div>
+                    <SourceFilters
+                        t={t}
+                        filter={sourceFilter}
+                        coverageOptions={coverageOptions}
+                        onChange={setSourceFilter}
+                        action={(
+                            <div className="knowledge-inline-actions">
+                                <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={loadSources}>{busy === 'sources' ? t('Loading...', '加载中...') : t('Load Sources', '加载来源')}</button>
+                                {sources !== null && <span className="knowledge-muted-line">{sources.length >= sourceFilter.limit ? `${sources.length}+ ${t('results (limit reached)', '条结果（已达上限）')}` : `${sources.length} ${t('results', '条结果')}`}</span>}
+                            </div>
+                        )}
+                    />
                     <div className="knowledge-list">
                         {sources === null ? (
                             <div className="knowledge-empty">
@@ -4482,8 +4748,21 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                             <div key={source.id || source.uri || source.title} className="knowledge-row">
                                 <div className="knowledge-row-main">
                                     <strong>{source.title || source.relative_path || source.uri || source.id}</strong>
-                                    <span className="knowledge-muted-line">{[source.kind, source.status, source.relative_path || source.uri, source.labels?.join(', ')].filter(Boolean).join(' · ')}</span>
-                                    <span className="knowledge-muted-line">{[`nodes ${source.node_count || 0}`, `cards ${source.card_count || 0}`, `facts ${source.fact_count || 0}`].join(' · ')}</span>
+                                    <span className="knowledge-muted-line">
+                                        {[
+                                            source.kind ? knowledgeOptionDisplayLabel('source_kind', source.kind, t) : '',
+                                            source.status ? knowledgeOptionDisplayLabel('status', source.status, t) : '',
+                                            source.relative_path || source.uri,
+                                            source.labels?.join(', '),
+                                        ].filter(Boolean).join(' · ')}
+                                    </span>
+                                    <span className="knowledge-muted-line">
+                                        {[
+                                            `${source.node_count || 0} ${t('nodes', '段落')}`,
+                                            `${source.card_count || 0} ${t('cards', '卡片')}`,
+                                            `${source.fact_count || 0} ${t('facts', '事实')}`,
+                                        ].join(' · ')}
+                                    </span>
                                 </div>
                                 <div className="knowledge-inline-actions">
                                     <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy} onClick={() => previewSourceNodes(source)}>{t('Preview', '预览')}</button>
@@ -4578,12 +4857,13 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                             </div>
                         </div>
                     </PanelBlock>
-                    <PanelBlock title={t('Danger zone', '危险区')}>
+                    <details className="knowledge-danger-details">
+                        <summary className="knowledge-danger-details__summary">{t('Danger zone: Clear whole knowledge base', '危险操作：清空整个知识库')}</summary>
                         <div className="knowledge-danger-row">
                             <span className="knowledge-muted-line">{t('Clear the whole knowledge base: imported documents, URLs, cards, and facts are permanently deleted. This requires double confirmation.', '清空整个知识库：所有已导入的文档、URL、卡片与事实将被永久删除，需要二次确认。')}</span>
                             <button type="button" className="knowledge-button knowledge-button--danger" disabled={!!busy} onClick={handleClearAll}>{t('Clear All', '清空')}</button>
                         </div>
-                    </PanelBlock>
+                    </details>
                 </div>
             )}
 
@@ -4593,37 +4873,48 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
 
             {activeTab === 'quality' && (
                 <div className="knowledge-stack" role="tabpanel" id="knowledge-panel-quality" aria-labelledby="knowledge-tab-quality">
-                    <SourceFilters t={t} filter={qualityFilter} coverageOptions={qualityCoverageOptions} onChange={setQualityFilter} />
-                    <div className="knowledge-compact-grid">
-                        <label className="knowledge-field">
-                            <span className="knowledge-field-label">{t('Maintenance policy', '维护策略')}</span>
-                            <select className="knowledge-input" value={qualityOptions.policy} onChange={event => setQualityOptions({ ...qualityOptions, policy: event.target.value })}>
-                                <option value="balanced">{t('Balanced', '均衡')}</option>
-                                <option value="conservative">{t('Conservative', '保守')}</option>
-                                <option value="aggressive">{t('Aggressive', '进取')}</option>
-                            </select>
-                        </label>
-                        <label className="knowledge-field">
-                            <span className="knowledge-field-label">{t('Distill mode for rebuilds', '重建时提炼方式')}</span>
-                            <select className="knowledge-input" value={qualityOptions.distillMode} onChange={event => setQualityOptions({ ...qualityOptions, distillMode: event.target.value })}>
-                                <option value="">{t('Default distill mode', '默认提炼模式')}</option>
-                                {distillModes.map(mode => <option key={mode} value={mode}>{knowledgeOptionDisplayLabel('distill_mode', mode, t)}</option>)}
-                            </select>
-                        </label>
-                        <label className="knowledge-field">
-                            <span className="knowledge-field-label">{t('Max sources per action', '单次动作来源上限')}</span>
-                            <input className="knowledge-input" type="number" min={1} value={qualityOptions.maxSourcesPerAction} onChange={event => setQualityOptions({ ...qualityOptions, maxSourcesPerAction: Number(event.target.value) })} />
-                        </label>
-                    </div>
-                    <div className="knowledge-inline-actions">
-                        <label className="knowledge-checkbox"><input type="checkbox" checked={qualityOptions.dryRun} onChange={event => setQualityOptions({ ...qualityOptions, dryRun: event.target.checked })} /> {t('Preview only', '仅预览')}</label>
-                        <label className="knowledge-checkbox"><input type="checkbox" checked={qualityOptions.allowSensitiveDisable} onChange={event => setQualityOptions({ ...qualityOptions, allowSensitiveDisable: event.target.checked })} /> {t('Allow sensitive isolation', '允许敏感隔离')}</label>
-                        <label className="knowledge-checkbox"><input type="checkbox" checked={qualityOptions.allowDuplicateSuppression} onChange={event => setQualityOptions({ ...qualityOptions, allowDuplicateSuppression: event.target.checked })} /> {t('Allow duplicate suppression', '允许重复抑制')}</label>
-                    </div>
-                    <div className="knowledge-inline-actions">
-                        <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={loadQuality}>{busy === 'quality' ? t('Loading...', '加载中...') : t('Build Report + Plan', '生成报告和计划')}</button>
-                        <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy || !(qualityPlan?.actions || []).length} onClick={() => executeQualityAction()}>{qualityOptions.dryRun ? t('Preview Plan', '预览计划') : t('Run Plan', '执行计划')}</button>
-                    </div>
+                    <PanelBlock title={t('Run Quality Check', '质量检查与维护')}>
+                        <p className="knowledge-muted-line">
+                            {t(
+                                'Scan your knowledge base for missing indexes, duplicate cards, or sensitive content, then preview or run recommended fixes.',
+                                '自动检查知识库中的缺失索引、重复卡片或敏感内容，并生成可预览的维护计划。',
+                            )}
+                        </p>
+                        <div className="knowledge-inline-actions">
+                            <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={loadQuality}>{busy === 'quality' ? t('Loading...', '加载中...') : t('Build Report + Plan', '生成报告和计划')}</button>
+                            <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy || !(qualityPlan?.actions || []).length} onClick={() => executeQualityAction()}>{qualityOptions.dryRun ? t('Preview Plan', '预览计划') : t('Run Plan', '执行计划')}</button>
+                            <label className="knowledge-checkbox"><input type="checkbox" checked={qualityOptions.dryRun} onChange={event => setQualityOptions({ ...qualityOptions, dryRun: event.target.checked })} /> {t('Preview only', '仅预览')}</label>
+                        </div>
+                        <details className="knowledge-advanced-details">
+                            <summary className="knowledge-details-summary">{t('Advanced scope & maintenance policy', '高级检查范围与维护策略')}</summary>
+                            <SourceFilters t={t} filter={qualityFilter} coverageOptions={qualityCoverageOptions} onChange={setQualityFilter} compact />
+                            <div className="knowledge-compact-grid">
+                                <label className="knowledge-field">
+                                    <span className="knowledge-field-label">{t('Maintenance policy', '维护策略')}</span>
+                                    <select className="knowledge-input" value={qualityOptions.policy} onChange={event => setQualityOptions({ ...qualityOptions, policy: event.target.value })}>
+                                        <option value="balanced">{t('Balanced', '均衡')}</option>
+                                        <option value="conservative">{t('Conservative', '保守')}</option>
+                                        <option value="aggressive">{t('Aggressive', '进取')}</option>
+                                    </select>
+                                </label>
+                                <label className="knowledge-field">
+                                    <span className="knowledge-field-label">{t('Distill mode for rebuilds', '重建时提炼方式')}</span>
+                                    <select className="knowledge-input" value={qualityOptions.distillMode} onChange={event => setQualityOptions({ ...qualityOptions, distillMode: event.target.value })}>
+                                        <option value="">{t('Default distill mode', '默认提炼模式')}</option>
+                                        {distillModes.map(mode => <option key={mode} value={mode}>{knowledgeOptionDisplayLabel('distill_mode', mode, t)}</option>)}
+                                    </select>
+                                </label>
+                                <label className="knowledge-field">
+                                    <span className="knowledge-field-label">{t('Max sources per action', '单次动作来源上限')}</span>
+                                    <input className="knowledge-input" type="number" min={1} value={qualityOptions.maxSourcesPerAction} onChange={event => setQualityOptions({ ...qualityOptions, maxSourcesPerAction: Number(event.target.value) })} />
+                                </label>
+                            </div>
+                            <div className="knowledge-inline-actions">
+                                <label className="knowledge-checkbox"><input type="checkbox" checked={qualityOptions.allowSensitiveDisable} onChange={event => setQualityOptions({ ...qualityOptions, allowSensitiveDisable: event.target.checked })} /> {t('Allow sensitive isolation', '允许敏感隔离')}</label>
+                                <label className="knowledge-checkbox"><input type="checkbox" checked={qualityOptions.allowDuplicateSuppression} onChange={event => setQualityOptions({ ...qualityOptions, allowDuplicateSuppression: event.target.checked })} /> {t('Allow duplicate suppression', '允许重复抑制')}</label>
+                            </div>
+                        </details>
+                    </PanelBlock>
                     <div className="knowledge-two-column">
                         <PanelBlock title={t('Quality Report', '质量报告')}>
                             <div className="knowledge-stats-grid">
@@ -4659,6 +4950,8 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                     ) : null}
                 </PanelBlock>
             ) : null}
+                </div>
+            </div>
         </section>
         <KnowledgeImportDialog
             key={importDialogKey}
@@ -5396,16 +5689,18 @@ function MetadataControls({ t, labels, topicHint, saveScope, distillMode, distil
     );
 }
 
-function SourceFilters({ t, filter, coverageOptions, onChange }: {
+function SourceFilters({ t, filter, coverageOptions, onChange, action, compact }: {
     t: (en: string, zhHans: string, zhHant?: string) => string;
     filter: { query: string; kind: string; status: string; coverage: string; domain: string; labels: string; limit: number };
     coverageOptions: string[];
     onChange: (filter: any) => void;
+    action?: ReactNode;
+    compact?: boolean;
 }) {
-    return (
-        <PanelBlock title={t('Filters', '筛选')}>
-            <div className="knowledge-compact-grid">
-                <input className="knowledge-input" value={filter.query} onChange={event => onChange({ ...filter, query: event.target.value })} placeholder={t('Query', '关键词')} />
+    const content = (
+        <div className="knowledge-source-filter-bar">
+            <div className="knowledge-source-filter-primary">
+                <input className="knowledge-input" value={filter.query} onChange={event => onChange({ ...filter, query: event.target.value })} placeholder={t('Query', '按标题或路径筛选...')} />
                 <select className="knowledge-input" value={filter.kind || 'all'} onChange={event => onChange({ ...filter, kind: event.target.value })} aria-label={t('Kind filter', '类型筛选')}>
                     <option value="all">{t('All kinds', '全部种类')}</option>
                     {sourceKindOptions.map(option => <option key={option} value={option}>{knowledgeOptionDisplayLabel('source_kind', option, t)}</option>)}
@@ -5413,36 +5708,47 @@ function SourceFilters({ t, filter, coverageOptions, onChange }: {
                 </select>
                 <select className="knowledge-input" value={filter.status} onChange={event => onChange({ ...filter, status: event.target.value })} aria-label={t('Status filter', '状态筛选')}>
                     <option value="all">{t('All statuses', '全部状态')}</option>
-                    <option value="active">{t('active (non-disabled)', 'active（非禁用）')}</option>
+                    <option value="active">{t('Active (non-disabled)', '启用中（非禁用）')}</option>
                     {sourceStatusOptions.map(option => <option key={option} value={option}>{knowledgeOptionDisplayLabel('status', option, t)}</option>)}
                 </select>
-                <select className="knowledge-input" value={filter.coverage} onChange={event => onChange({ ...filter, coverage: event.target.value })} aria-label={t('Coverage filter', '覆盖筛选')}>
-                    {coverageOptions.map(option => <option key={option} value={option}>{knowledgeOptionDisplayLabel('coverage', option, t)}</option>)}
-                </select>
-                <input className="knowledge-input" value={filter.domain} onChange={event => onChange({ ...filter, domain: event.target.value })} placeholder={t('Domain', '域名')} />
-                <input className="knowledge-input" value={filter.labels} onChange={event => onChange({ ...filter, labels: event.target.value })} placeholder={t('Labels', '标签')} />
-                <label className="knowledge-field">
-                    <span className="knowledge-field-label">{t('Limit', '条数上限')}</span>
-                    <input
-                        className="knowledge-input"
-                        type="number"
-                        min={1}
-                        max={5000}
-                        value={filter.limit}
-                        onChange={event => onChange({ ...filter, limit: Number(event.target.value) })}
-                        data-testid="knowledge-source-filter-limit"
-                    />
-                </label>
+                {action}
             </div>
-        </PanelBlock>
+            <details className="knowledge-advanced-details">
+                <summary className="knowledge-details-summary">{t('More filters (coverage, domain, labels, limit)', '更多筛选（索引状态、域名、标签与条数）')}</summary>
+                <div className="knowledge-compact-grid">
+                    <select className="knowledge-input" value={filter.coverage} onChange={event => onChange({ ...filter, coverage: event.target.value })} aria-label={t('Coverage filter', '覆盖筛选')}>
+                        {coverageOptions.map(option => <option key={option} value={option}>{knowledgeOptionDisplayLabel('coverage', option, t)}</option>)}
+                    </select>
+                    <input className="knowledge-input" value={filter.domain} onChange={event => onChange({ ...filter, domain: event.target.value })} placeholder={t('Domain', '域名')} />
+                    <input className="knowledge-input" value={filter.labels} onChange={event => onChange({ ...filter, labels: event.target.value })} placeholder={t('Labels', '标签')} />
+                    <label className="knowledge-field">
+                        <span className="knowledge-field-label">{t('Limit', '条数上限')}</span>
+                        <input
+                            className="knowledge-input"
+                            type="number"
+                            min={1}
+                            max={5000}
+                            value={filter.limit}
+                            onChange={event => onChange({ ...filter, limit: Number(event.target.value) })}
+                            data-testid="knowledge-source-filter-limit"
+                        />
+                    </label>
+                </div>
+            </details>
+        </div>
     );
+    if (compact) return content;
+    return <PanelBlock title={t('Filters', '筛选')}>{content}</PanelBlock>;
 }
 
-function Stat({ label, value }: { label: string; value: string | number }) {
+function Stat({ label, value, tone }: { label: string; value: string | number; tone?: 'ok' | 'warning' | 'error' | 'neutral' }) {
     return (
-        <div className="knowledge-stat">
+        <div className="knowledge-stat" data-tone={tone}>
             <div className="knowledge-stat-label">{label}</div>
-            <div className="knowledge-stat-value">{value}</div>
+            <div className="knowledge-stat-value">
+                {tone ? <span className="knowledge-status-dot" aria-hidden="true" /> : null}
+                <span>{value}</span>
+            </div>
         </div>
     );
 }

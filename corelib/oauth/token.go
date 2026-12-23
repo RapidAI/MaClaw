@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -115,9 +116,49 @@ func ReplaceLoginCredential(provider corelib.MaclawLLMProvider, result *TokenRes
 	return updated
 }
 
+// ExtractJWTExpiry decodes the exp claim (unix seconds) from a JWT access
+// token. Returns 0 if the token is not a readable JWT or has no exp claim.
+func ExtractJWTExpiry(token string) int64 {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 {
+		return 0
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return 0
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp <= 0 {
+		return 0
+	}
+	return claims.Exp
+}
+
+// ResolveTokenExpiresAt computes the unix expiry timestamp for a TokenResult.
+// Uses now + ExpiresIn when positive, falls back to the JWT exp claim if
+// present, and returns 0 when no expiry information is available.
+func ResolveTokenExpiresAt(result *TokenResult) int64 {
+	if result == nil {
+		return 0
+	}
+	if result.ExpiresIn > 0 {
+		return time.Now().Unix() + int64(result.ExpiresIn)
+	}
+	if exp := ExtractJWTExpiry(result.AccessToken); exp > 0 {
+		return exp
+	}
+	if exp := ExtractJWTExpiry(result.RawAccessToken); exp > 0 {
+		return exp
+	}
+	return 0
+}
+
 // ApplyTokenResult 将 TokenResult 应用到 provider 并返回更新后的副本。
 // Key 和 OAuthAccessToken 都设为 access_token（Codex 订阅模式不区分）。
-// RefreshToken 仅在非空时更新（保留旧值），TokenExpiresAt 设为 now + ExpiresIn。
+// RefreshToken 仅在非空时更新（保留旧值），TokenExpiresAt 设为 now + ExpiresIn
+//（若 ExpiresIn <= 0 且 token 为 JWT 则回退解析 JWT exp）。
 func ApplyTokenResult(provider corelib.MaclawLLMProvider, result *TokenResult) corelib.MaclawLLMProvider {
 	provider.Key = result.AccessToken
 	if result.RawAccessToken != "" {
@@ -126,14 +167,18 @@ func ApplyTokenResult(provider corelib.MaclawLLMProvider, result *TokenResult) c
 	if result.RefreshToken != "" {
 		provider.RefreshToken = result.RefreshToken
 	}
-	provider.TokenExpiresAt = time.Now().Unix() + int64(result.ExpiresIn)
+	if exp := ResolveTokenExpiresAt(result); exp > 0 {
+		provider.TokenExpiresAt = exp
+	} else {
+		provider.TokenExpiresAt = time.Now().Unix() + int64(result.ExpiresIn)
+	}
 
 	// The token must never reach the log. A prefix is still a credential
 	// — and the refresh path runs on every turn, so the log would carry a
 	// fresh usable fragment each time. The length is enough to tell "the
 	// provider sent a token" from "it sent nothing".
-	log.Printf("[oauth] ApplyTokenResult: token_len=%d expires_in=%d",
-		len(result.AccessToken), result.ExpiresIn)
+	log.Printf("[oauth] ApplyTokenResult: token_len=%d expires_in=%d expires_at=%d",
+		len(result.AccessToken), result.ExpiresIn, provider.TokenExpiresAt)
 
 	return provider
 }

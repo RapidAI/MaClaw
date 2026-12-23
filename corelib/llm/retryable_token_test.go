@@ -84,3 +84,55 @@ func TestIsTransientTokenValidationError(t *testing.T) {
 		})
 	}
 }
+
+func TestIsOAuthAuthRetryError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{
+			name: "plain http 401 unauthorized",
+			err:  &HTTPStatusError{StatusCode: http.StatusUnauthorized, Body: []byte(`{"message":"Unauthorized"}`)},
+			want: true,
+		},
+		{
+			name: "wrapped chinese 401 message",
+			err:  errors.New("Kimi Code 认证失败，API Key 无效或已过期，请重新登录 (HTTP 401)"),
+			want: true,
+		},
+		{
+			name: "http 403 chinese expired message",
+			err:  &HTTPStatusError{StatusCode: http.StatusForbidden, Body: []byte(`{"msg":"登录已失效，请重新登录"}`)},
+			want: true,
+		},
+		{
+			name: "generic 403 entitlement error is not auth retryable",
+			err:  &HTTPStatusError{StatusCode: http.StatusForbidden, Body: []byte(`{"code":"LLM_MODEL_FORBIDDEN","message":"no active model service entitlement"}`)},
+			want: false,
+		},
+		{
+			name: "opencode zen 401 ModelError is not auth retryable",
+			err:  &HTTPStatusError{StatusCode: http.StatusUnauthorized, Body: []byte(`{"error":{"type":"ModelError","message":"model not found"}}`)},
+			want: false,
+		},
+		{
+			name: "refresh token expired is not retryable",
+			err:  errors.New("token refresh failed (HTTP 401): refresh_token expired"),
+			want: false,
+		},
+		{
+			name: "http 500 is not auth retryable",
+			err:  &HTTPStatusError{StatusCode: http.StatusInternalServerError, Body: []byte("internal error")},
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsOAuthAuthRetryError(tc.err); got != tc.want {
+				t.Fatalf("IsOAuthAuthRetryError() = %v, want %v (err=%v)", got, tc.want, tc.err)
+			}
+		})
+	}
+}

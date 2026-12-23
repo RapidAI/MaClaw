@@ -499,17 +499,16 @@ func postJSON(ctx context.Context, endpoint string, body any) (*Token, error) {
 	token := &Token{
 		AccessToken:   strings.TrimSpace(payload.AccessToken),
 		RefreshToken:  strings.TrimSpace(payload.RefreshToken),
-		ExpiresAt:     time.Now().Add(time.Duration(payload.ExpiresIn) * time.Second).Unix(),
 		UUID:          strings.TrimSpace(lookupString(envelope.Data, "uuid")),
 		FirstKeyfrom:  strings.TrimSpace(lookupString(envelope.Data, "firstKeyfrom")),
 		LatestKeyfrom: strings.TrimSpace(lookupString(envelope.Data, "latestKeyfrom")),
 		UserID:        firstNonEmpty(payload.User.ID, payload.User.UserID, payload.User.Yid),
 		Nickname:      strings.TrimSpace(payload.User.Nickname),
 	}
-	if payload.ExpiresIn <= 0 {
-		if exp := jwtExpiry(token.AccessToken); exp > 0 {
-			token.ExpiresAt = exp
-		}
+	if payload.ExpiresIn > 0 {
+		token.ExpiresAt = time.Now().Add(time.Duration(payload.ExpiresIn) * time.Second).Unix()
+	} else if exp := jwtExpiry(token.AccessToken); exp > 0 {
+		token.ExpiresAt = exp
 	}
 	return token, nil
 }

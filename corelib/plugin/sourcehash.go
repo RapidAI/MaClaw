@@ -49,6 +49,9 @@ func SourceSHA256(root string) (string, error) {
 		if i := strings.IndexByte(rel, '/'); i >= 0 {
 			top = rel[:i]
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source contains a symlink: %s", rel)
+		}
 		if d.IsDir() {
 			if sourceHashSkipDirs[top] || top == ".git" {
 				return filepath.SkipDir
@@ -107,6 +110,9 @@ func RejectNonGoSources(root string) error {
 		if d.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("plugin source contains a symlink: %s", rel)
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source contains a symlink: %s", rel)
+		}
 		if d.IsDir() {
 			if rel != "." && sourceHashSkipDirs[top] {
 				return filepath.SkipDir
@@ -118,7 +124,7 @@ func RejectNonGoSources(root string) error {
 		}
 		ext := strings.ToLower(filepath.Ext(path))
 		switch ext {
-		case ".c", ".h", ".s", ".syso":
+		case ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".m", ".mm", ".s", ".sx", ".syso", ".swig", ".swigcxx":
 			return &NonGoSourceError{Path: rel}
 		}
 		return nil

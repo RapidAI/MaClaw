@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
@@ -18,6 +19,7 @@ import (
 type ScriptPluginAdapter struct {
 	manifest PluginManifest
 	config   PluginConfig
+	mu       sync.RWMutex
 	tools    []ToolDefinition
 
 	// Parsed from RawTypeConfig["script"]
@@ -117,6 +119,7 @@ func (a *ScriptPluginAdapter) Start(_ context.Context) error {
 		desc = "Script tool: " + name
 	}
 
+	a.mu.Lock()
 	a.tools = []ToolDefinition{
 		{
 			Name:        name,
@@ -127,16 +130,21 @@ func (a *ScriptPluginAdapter) Start(_ context.Context) error {
 			Handler:     a.execute,
 		},
 	}
+	a.mu.Unlock()
 	return nil
 }
 
 func (a *ScriptPluginAdapter) Stop(_ context.Context) error {
+	a.mu.Lock()
 	a.tools = nil
+	a.mu.Unlock()
 	return nil
 }
 
 func (a *ScriptPluginAdapter) Tools() []ToolDefinition {
-	return a.tools
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return append([]ToolDefinition(nil), a.tools...)
 }
 
 func (a *ScriptPluginAdapter) Health() HealthStatus {
@@ -170,9 +178,10 @@ func (a *ScriptPluginAdapter) execute(args map[string]interface{}) (string, erro
 		cmd.Stdin = bytes.NewReader(data)
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{max: 1 << 20}
+	stderr := &limitedBuffer{max: 64 << 10}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	coretool.PrepareCommandForTreeKill(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -186,4 +195,25 @@ func (a *ScriptPluginAdapter) execute(args map[string]interface{}) (string, erro
 	}
 
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.max <= 0 || b.buf.Len() >= b.max {
+		return len(p), nil
+	}
+	remain := b.max - b.buf.Len()
+	if len(p) > remain {
+		b.buf.Write(p[:remain])
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
 }
