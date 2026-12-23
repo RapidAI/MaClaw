@@ -1010,7 +1010,7 @@ func discoveryQueryStrongWords(query string) map[string]bool {
 // semanticToolsSearchUnshownNamesBudget caps the hidden-name index. Names
 // are the discovery payload — summaries stay behind page_token — so the
 // index outranks a few summary rows, but it must never become the page.
-const semanticToolsSearchUnshownNamesBudget = 1200
+const semanticToolsSearchUnshownNamesBudget = 2400
 
 // semanticToolsSearchUnshownNamesLine lists the names a cut page cannot
 // show, so existence never depends on reaching the next page. Status and
@@ -3027,6 +3027,11 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 	// resolves through the catalog row, not a rule label.
 	if cb != nil && semanticSurfaceIsModelDiscovery(surface) && cb.discoveryCatalogHas(name) {
 		return "[可请愿]"
+	}
+	if cb != nil {
+		if status, ok := cb.semanticHostBuiltinStatus(name); ok {
+			return status
+		}
 	}
 	return "[本轮不可用：不要调用，用已列出的工具完成]"
 }

@@ -210,18 +210,13 @@ func (s *SQLiteInvocationGrantStore) Consume(nonce, fingerprint string, now time
 	if s == nil || s.db == nil {
 		return InvocationGrantConsumeInvalid, fmt.Errorf("invocation grant store is unavailable")
 	}
-	nowText := now.UTC().Format(time.RFC3339Nano)
-	result, err := s.db.Exec(`UPDATE invocation_grants SET state = 'consumed' WHERE nonce = ? AND fingerprint = ? AND state = 'issued' AND expires_at > ?`, nonce, fingerprint, nowText)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return InvocationGrantConsumeInvalid, err
 	}
-	if changed, err := result.RowsAffected(); err != nil {
-		return InvocationGrantConsumeInvalid, err
-	} else if changed == 1 {
-		return InvocationGrantConsumeAccepted, nil
-	}
+	defer func() { _ = tx.Rollback() }()
 	var storedFingerprint, expiresAt, state string
-	if err := s.db.QueryRow(`SELECT fingerprint, expires_at, state FROM invocation_grants WHERE nonce = ?`, nonce).Scan(&storedFingerprint, &expiresAt, &state); err != nil {
+	if err := tx.QueryRow(`SELECT fingerprint, expires_at, state FROM invocation_grants WHERE nonce = ?`, nonce).Scan(&storedFingerprint, &expiresAt, &state); err != nil {
 		if err == sql.ErrNoRows {
 			return InvocationGrantConsumeInvalid, nil
 		}
@@ -234,14 +229,31 @@ func (s *SQLiteInvocationGrantStore) Consume(nonce, fingerprint string, now time
 	if err != nil || !now.UTC().Before(parsedExpiry.UTC()) {
 		return InvocationGrantConsumeExpired, nil
 	}
-	switch state {
-	case "consumed":
-		return InvocationGrantConsumeConsumed, nil
-	case "revoked":
-		return InvocationGrantConsumeRevoked, nil
-	default:
+	if state != "issued" {
+		switch state {
+		case "consumed":
+			return InvocationGrantConsumeConsumed, nil
+		case "revoked":
+			return InvocationGrantConsumeRevoked, nil
+		default:
+			return InvocationGrantConsumeInvalid, nil
+		}
+	}
+	result, err := tx.Exec(`UPDATE invocation_grants SET state = 'consumed' WHERE nonce = ? AND fingerprint = ? AND state = 'issued'`, nonce, fingerprint)
+	if err != nil {
+		return InvocationGrantConsumeInvalid, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return InvocationGrantConsumeInvalid, err
+	}
+	if changed != 1 {
 		return InvocationGrantConsumeInvalid, nil
 	}
+	if err := tx.Commit(); err != nil {
+		return InvocationGrantConsumeInvalid, err
+	}
+	return InvocationGrantConsumeAccepted, nil
 }
 
 func (s *SQLiteInvocationGrantStore) Revoke(nonce, fingerprint string) error {

@@ -86,7 +86,13 @@ func ReplanIsBindingOnlyReplacement(parent, child ToolPlan) bool {
 	}
 	for needID, replacement := range childByNeed {
 		prior, ok := parentByNeed[needID]
-		if !ok || !SelectionIsDynamic(prior) || !sameReplanSelectionAuthorityIgnoringProvider(prior, replacement) {
+		if !ok {
+			return false
+		}
+		if SelectionAuthorityEqual(prior, replacement) {
+			continue
+		}
+		if !SelectionIsDynamic(prior) || !sameReplanSelectionAuthorityIgnoringProvider(prior, replacement) {
 			return false
 		}
 	}
@@ -155,7 +161,19 @@ func sameReplanSelectionAuthority(parent, child PlannedSelection) bool {
 // SelectionAuthorityEqual reports whether parent and child keep the same
 // need/effect/qualifier/parameter authority, including the selected provider.
 func SelectionAuthorityEqual(parent, child PlannedSelection) bool {
-	return parent.NeedID == child.NeedID && parent.Phase == child.Phase && parent.RequiresConfirm == child.RequiresConfirm && parent.ConfirmationID == child.ConfirmationID && parameterAuthorizationsEqual(parent.ParameterAuthorization, child.ParameterAuthorization) && parent.FitProof.MatchedCapability == child.FitProof.MatchedCapability && QualifiersEqual(parent.FitProof.QualifierBindings, child.FitProof.QualifierBindings) && EffectsEqual(parent.Effects, child.Effects) && ArtifactContractsEqual(parent.Consumes, child.Consumes) && ArtifactContractsEqual(parent.Produces, child.Produces)
+	return parent.NeedID == child.NeedID &&
+		parent.AdapterName == child.AdapterName &&
+		parent.Provider.StableID() == child.Provider.StableID() &&
+		parent.FitProof.ProviderBindingID == child.FitProof.ProviderBindingID &&
+		parent.Phase == child.Phase &&
+		parent.RequiresConfirm == child.RequiresConfirm &&
+		parent.ConfirmationID == child.ConfirmationID &&
+		parameterAuthorizationsEqual(parent.ParameterAuthorization, child.ParameterAuthorization) &&
+		parent.FitProof.MatchedCapability == child.FitProof.MatchedCapability &&
+		QualifiersEqual(parent.FitProof.QualifierBindings, child.FitProof.QualifierBindings) &&
+		EffectsEqual(parent.Effects, child.Effects) &&
+		ArtifactContractsEqual(parent.Consumes, child.Consumes) &&
+		ArtifactContractsEqual(parent.Produces, child.Produces)
 }
 
 // SelectionAuthorityEqualIgnoringProvider is the binding-replacement
@@ -214,7 +232,8 @@ func QualifiersEqual(left, right map[string]string) bool {
 		return false
 	}
 	for key, value := range left {
-		if right[key] != value {
+		other, ok := right[key]
+		if !ok || other != value {
 			return false
 		}
 	}

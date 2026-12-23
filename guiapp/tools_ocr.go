@@ -64,9 +64,9 @@ func runOCRRecognizeTool(app *App, args map[string]interface{}) string {
 	if mode == "formula" {
 		return runOCRFormula(app, args)
 	}
-	if app != nil && !app.GetOCREnabled() {
-		return "OCR is disabled in settings (ocr_enabled=false). Enable OCR first to use ocr_recognize."
-	}
+	// Built-in local OCR is a foundational capability: it cannot be disabled
+	// by a legacy ocr_enabled=false toggle; availability depends solely on
+	// whether the local PP-OCRv6 model files are ready.
 	if path := strings.TrimSpace(stringVal(args, "image_path")); strings.EqualFold(filepath.Ext(path), ".pdf") {
 		return runOCRRecognizePDF(app, path, args)
 	}

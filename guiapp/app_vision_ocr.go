@@ -73,8 +73,8 @@ func (a *App) visionRecognizeImage(pngB64, prompt string) (string, error) {
 // newVisionFirstOCRProvider composes the vision-LLM channel (current main
 // model, when it supports images) with the local OCR engine as fallback.
 // app may be nil (tests, tools without an App): the result is the plain
-// fallback then. The fallback is gated on the ocr_enabled settings toggle so
-// turning OCR off stops every local-engine consumer, not just ocr_recognize.
+// fallback then. Built-in local OCR is a foundational capability and remains
+// available whenever its model files are ready.
 func newVisionFirstOCRProvider(app *App, fallback browser.OCRProvider) browser.OCRProvider {
 	if app == nil {
 		return fallback
@@ -88,22 +88,22 @@ func newVisionFirstOCRProvider(app *App, fallback browser.OCRProvider) browser.O
 	})
 }
 
-// configGatedOCRProvider applies the ocr_enabled settings toggle to the shared
-// local OCR engine on every call. The toggle is read per call (cheap config
-// peek) so flipping the setting takes effect without re-registering tools.
+// configGatedOCRProvider wraps the shared local OCR engine. Built-in local
+// OCR is a foundational capability and cannot be disabled by ocr_enabled=false;
+// availability depends solely on whether the underlying model is ready.
 type configGatedOCRProvider struct {
 	inner browser.OCRProvider
 }
 
 func (g *configGatedOCRProvider) Recognize(pngBase64 string) ([]browser.OCRResult, error) {
-	if !ocrConfiguredEnabled() {
-		return nil, fmt.Errorf("OCR disabled in settings (ocr_enabled=false)")
+	if g.inner == nil {
+		return nil, fmt.Errorf("OCR provider unavailable")
 	}
 	return g.inner.Recognize(pngBase64)
 }
 
 func (g *configGatedOCRProvider) IsAvailable() bool {
-	return g.inner != nil && g.inner.IsAvailable() && ocrConfiguredEnabled()
+	return g.inner != nil && g.inner.IsAvailable()
 }
 
 // Close is a no-op: the inner engine is the process-wide shared provider whose
@@ -113,12 +113,8 @@ func (g *configGatedOCRProvider) Close() {}
 // imageTextFromAttachment recognizes the text of a chat image attachment with
 // the local OCR engine. It backs BuildUserContent's ImageTextRecognizer hook,
 // which only runs when the current model does NOT support vision — so this
-// always uses the local engine by design. Returns an error when nothing was
-// recognized so the caller can omit the section.
+// always falls back to the local engine whenever the model files are ready.
 func imageTextFromAttachment(_, base64Data string) (string, error) {
-	if !ocrConfiguredEnabled() {
-		return "", fmt.Errorf("OCR disabled in settings")
-	}
 	results, err := sharedNativeOCRProvider().Recognize(base64Data)
 	if err != nil {
 		return "", err

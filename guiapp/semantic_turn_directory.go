@@ -214,6 +214,12 @@ func (c *sharedAgentLoopCallbacks) semanticTurnAdmits(name string) bool {
 	if c.directoryAdmit[name] {
 		return true
 	}
+	// Declared host-registered builtins (ocr_recognize, manage_skill,
+	// manage_mcp, list_mcp_tools, import_mcp_servers, read_tool_result) are
+	// advertised in tools_search and gated by evaluateHostBuiltinReadiness.
+	if _, ok := lookupSemanticHostBuiltin(name); ok && c.liveLegacyPetitionDefinitionByName(name) != nil {
+		return true
+	}
 	// Installed skill and MCP names are not in the static directory cache.
 	// A discovery turn admits them by the current catalog.
 	if result, ok := semanticCallbackClassification(c); ok && intent.ClassificationIsModelDiscovery(result) {

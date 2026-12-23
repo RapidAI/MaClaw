@@ -158,7 +158,9 @@ var Baseline = map[Rule]map[string]Reason{
 		"tui/tool_manage_skill.go:skillRunPipelineDetailed": ReasonProviderNameCallLegacy,
 
 		"guiapp/app_nl_mcp.go:CallToolForOwner":                 ReasonProviderNameTransport,
+		"guiapp/desktop_bot_capabilities.go:CallTool":           ReasonProviderNameTransport,
 		"guiapp/local_mcp_manager.go:CallToolForOwner":          ReasonProviderNameTransport,
+		"guiapp/plugin_supervisor.go:CallTool":                  ReasonProviderNameTransport,
 		"guiapp/semantic_dynamic_providers.go:CallToolForOwner": ReasonProviderNameTransport,
 		"guiapp/app_nl_skills.go:ExecuteWithArgs":               ReasonProviderNameTransport,
 		"guiapp/app_nl_skills.go:executeSkillByNameDetailed":    ReasonProviderNameTransport,

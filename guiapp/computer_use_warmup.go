@@ -424,8 +424,8 @@ func warmComputerUseYOLO() map[string]interface{} {
 }
 
 // warmComputerUseOCR loads the native OCR models if installed (no download here).
-// Skipped entirely when OCR is disabled in settings — otherwise startup warmup
-// would load a multi-hundred-MB engine the user explicitly turned off.
+// Built-in local OCR is a foundational capability and cannot be skipped by the
+// legacy ocr_enabled=false setting; only missing model files skip warmup.
 func warmComputerUseOCR() map[string]interface{} {
 	start := time.Now()
 	out := map[string]interface{}{
@@ -435,13 +435,6 @@ func warmComputerUseOCR() map[string]interface{} {
 		"warm_ms":   int64(0),
 		"error":     "",
 		"skipped":   false,
-	}
-
-	if !ocrConfiguredEnabled() {
-		out["skipped"] = true
-		out["note"] = "OCR disabled in settings (ocr_enabled=false)"
-		out["warm_ms"] = time.Since(start).Milliseconds()
-		return out
 	}
 
 	globalComputerUse.mu.Lock()

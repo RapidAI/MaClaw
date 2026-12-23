@@ -2455,12 +2455,14 @@ type sharedAgentLoopCallbacks struct {
 	discoveryCatalogHold    int
 	discoveryCatalogHeld    []semanticTurnDirectoryEntry
 	discoveryCatalogHeldSet bool
-	// semanticToolsSearchCalls counts discovery meta-tool invocations this
-	// turn. Discovery is unbudgeted by design only up to the point where it
-	// demonstrably cannot change the surface: a burned-grant spiral on
-	// 2026-08-26 ran 8+ tools_search calls without recovering, so the turn
-	// budget caps it and the exhaustion text tells the model to move on.
-	semanticToolsSearchCalls int
+	// semanticToolsSearchCalls counts idle/unproductive directory lookups (and
+	// all lookups on non-discovery surfaces). On a Model Discovery surface,
+	// calls that actually load a new tool via needs count against
+	// semanticToolsSearchLoadCalls instead so multi-step tasks are not locked
+	// out after 4 progressive tool loads.
+	semanticToolsSearchCalls      int
+	semanticToolsSearchLoadCalls  int
+	semanticToolsSearchLastLoaded bool
 	// discoveryUnmatchedObligation is a discovery tools_search whose needs
 	// matched nothing. It stays set for the turn. discoveryCraftRan and
 	// discoverySkillInstalled record that the extension path actually
@@ -4344,6 +4346,7 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 			c.maybeOverlayDocumentContinuationForTurn(userText)
 			c.maybeOverlayBuiltinPDFOCR(userText)
 		}
+		c.maybeOverlayBuiltinImageOCRForNonVision(userText)
 		c.maybeOverlaySpilledToolResultReader()
 		definitions, err := visibleSemanticCallSurfaceDefinitions(c.semanticSurface)
 		if err != nil {
@@ -4637,6 +4640,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 		if granted, message := c.grantLegacySSHPetition(name); granted {
 			return true, message
 		}
+		if _, ok := lookupSemanticHostBuiltin(name); ok {
+			return c.grantHostBuiltinPetition(name)
+		}
 		return c.grantVisionFallthroughPetition(name)
 	}
 	surface := c.semanticSurface
@@ -4724,6 +4730,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 	}
 	capability, ok := semanticPetitionableCapabilities[name]
 	if !ok {
+		if _, isHostBuiltin := lookupSemanticHostBuiltin(name); isHostBuiltin {
+			return c.grantHostBuiltinPetition(name)
+		}
 		if semanticSurfaceIsModelDiscovery(surface) {
 			return c.grantDiscoveryCatalogName(name)
 		}
@@ -5167,6 +5176,89 @@ func (c *sharedAgentLoopCallbacks) maybeOverlayBuiltinPDFOCR(userText string) {
 	}
 	c.legacyPetitionTools["ocr_recognize"] = true
 	log.Printf("[doc-extract] builtin ocr overlay tools=[ocr_recognize]")
+}
+
+// maybeOverlayBuiltinImageOCRForNonVision automatically exposes the built-in
+// ocr_recognize tool whenever the active LLM does not support vision and the
+// turn includes an image (attachment, pasted/selected local image path, or
+// non-vision image fallback notice). Local OCR is a foundational fallback for
+// non-vision models and must be immediately callable without extra discovery.
+func (c *sharedAgentLoopCallbacks) maybeOverlayBuiltinImageOCRForNonVision(userText string) {
+	if c == nil || c.semanticSurface == nil || c.llmCfg.SupportsVision {
+		return
+	}
+	if !c.workflowVisiblePolicyAdmits("ocr_recognize") {
+		return
+	}
+	if c.semanticGrantNamed("ocr_recognize") || c.legacyPetitionAllows("ocr_recognize") {
+		return
+	}
+	if !c.turnHasImageInput(userText) {
+		return
+	}
+	if c.liveLegacyPetitionDefinitionByName("ocr_recognize") == nil {
+		return
+	}
+	if c.legacyPetitionTools == nil {
+		c.legacyPetitionTools = map[string]bool{}
+	}
+	c.legacyPetitionTools["ocr_recognize"] = true
+	log.Printf("[semantic-routing] non-vision LLM image fallback overlay tools=[ocr_recognize]")
+}
+
+func (c *sharedAgentLoopCallbacks) turnHasImageInput(userText string) bool {
+	if c != nil && c.semanticSurface != nil && c.semanticSurface.replan != nil {
+		for _, att := range c.semanticSurface.replan.Attachments {
+			if strings.EqualFold(strings.TrimSpace(att.Type), "image") ||
+				strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") ||
+				hasImageFileExtension(att.FileName) {
+				return true
+			}
+		}
+	}
+	for _, candidate := range []string{userText, c.userText} {
+		if textHasImageInputHint(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func textHasImageInputHint(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if strings.Contains(text, "当前模型不支持图片理解") {
+		return true
+	}
+	lower := strings.ToLower(text)
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} {
+		for start := 0; ; {
+			idx := strings.Index(lower[start:], ext)
+			if idx < 0 {
+				break
+			}
+			end := start + idx + len(ext)
+			if end == len(lower) || !isImageExtIdentChar(lower[end]) {
+				return true
+			}
+			start = end
+		}
+	}
+	return false
+}
+
+func hasImageFileExtension(name string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func isImageExtIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 // extractBearingTurnText is the extract the execution gate can see.
@@ -5784,9 +5876,9 @@ func (c *sharedAgentLoopCallbacks) liveLegacyPetitionDefinitionByName(name strin
 	if strings.EqualFold(strings.TrimSpace(name), "read_tool_result") {
 		return c.handler.continuationHostDefinitionByName(name)
 	}
-	if strings.EqualFold(strings.TrimSpace(name), "ocr_recognize") && c.handler.registry != nil {
-		registered, ok := c.handler.registry.Get("ocr_recognize")
-		if ok && registered != nil && registered.Status == RegToolAvailable {
+	if spec, ok := lookupSemanticHostBuiltin(name); ok && c.handler.registry != nil {
+		registered, exists := c.handler.registry.Get(spec.Name)
+		if exists && registered != nil && registered.Status == RegToolAvailable {
 			return registeredToolToDef(*registered)
 		}
 	}
@@ -7445,6 +7537,10 @@ func (c *sharedAgentLoopCallbacks) executeToolWithoutSemanticSurface(name, argsJ
 // 2026-11-05, journal page).
 const semanticToolsSearchMaxPerTurn = 4
 
+// semanticToolsSearchMaxDiscoveryLoads caps productive needs-loading calls on
+// a Model Discovery turn separately from idle directory reads.
+const semanticToolsSearchMaxDiscoveryLoads = 10
+
 // semanticToolsSearchRepeatExhausted is the redirect for a lookup that adds
 // no directory row. It deliberately does not repeat tool names: the model
 // already has them, and echoing the catalog invites another search.
@@ -7487,12 +7583,28 @@ func (c *sharedAgentLoopCallbacks) runSemanticToolsSearch(argsJSON string) strin
 	if c.semanticToolsSearchClosed {
 		return c.semanticToolsSearchBudgetMessage()
 	}
-	c.semanticToolsSearchCalls++
-	if c.semanticToolsSearchCalls > semanticToolsSearchMaxPerTurn {
-		c.semanticToolsSearchClosed = true
-		return c.semanticToolsSearchBudgetMessage()
+	discovery := semanticSurfaceIsModelDiscovery(c.semanticSurface)
+	if !discovery {
+		c.semanticToolsSearchCalls++
+		if c.semanticToolsSearchCalls > semanticToolsSearchMaxPerTurn {
+			c.semanticToolsSearchClosed = true
+			return c.semanticToolsSearchBudgetMessage()
+		}
+	} else {
+		if c.semanticToolsSearchCalls >= semanticToolsSearchMaxPerTurn || c.semanticToolsSearchLoadCalls >= semanticToolsSearchMaxDiscoveryLoads {
+			c.semanticToolsSearchClosed = true
+			return c.semanticToolsSearchBudgetMessage()
+		}
 	}
+	c.semanticToolsSearchLastLoaded = false
 	result := semanticToolsSearchRun(c, argsJSON)
+	if discovery {
+		if c.semanticToolsSearchLastLoaded {
+			c.semanticToolsSearchLoadCalls++
+		} else {
+			c.semanticToolsSearchCalls++
+		}
+	}
 	lines := semanticToolsSearchDirectoryLines(result)
 	if len(lines) == 0 {
 		return result
@@ -7516,9 +7628,18 @@ func (c *sharedAgentLoopCallbacks) runSemanticToolsSearch(argsJSON string) strin
 	// outcome even when every row was listed before. Only an exact repeat
 	// of a needs set whose surface stayed the same is refused. A miss
 	// page resolved no name, so it stays a plain directory read.
+	rawNeedsKey := semanticToolsSearchNeedsKey(argsJSON)
+	if rawNeedsKey != "" && !c.semanticToolsSearchLastLoaded {
+		if _, repeat := c.semanticToolsSearchPetitions[rawNeedsKey]; repeat && (allSeen || missPage) {
+			if semanticSurfaceIsModelDiscovery(c.semanticSurface) || len(c.semanticToolsSearchDirectives) > 0 {
+				return c.semanticToolsSearchClosedMessage()
+			}
+			return semanticToolsSearchPetitionRepeatExhausted
+		}
+	}
 	needsKey := ""
 	if !missPage {
-		needsKey = semanticToolsSearchNeedsKey(argsJSON)
+		needsKey = rawNeedsKey
 	}
 	if needsKey == "" {
 		if allSeen && (tail == "" || tailSeen || !missPage) && (!hasDirective || directiveSeen) {
@@ -7573,7 +7694,11 @@ func semanticToolsSearchBudgetExhausted() string {
 // background dispatch.
 func (c *sharedAgentLoopCallbacks) semanticToolsSearchBudgetMessage() string {
 	if c != nil && semanticSurfaceIsModelDiscovery(c.semanticSurface) {
-		return c.semanticToolsSearchClosedMessage()
+		limit := semanticToolsSearchMaxPerTurn
+		if c.semanticToolsSearchLoadCalls >= semanticToolsSearchMaxDiscoveryLoads {
+			limit = semanticToolsSearchMaxDiscoveryLoads
+		}
+		return fmt.Sprintf("[system] %s reached its limit of %d calls for this turn and is no longer available. Finish with the tools already listed in your function list, and state plainly what remains unfinished.", semanticToolsSearchName, limit)
 	}
 	return semanticToolsSearchBudgetExhausted()
 }
@@ -7621,6 +7746,11 @@ func (c *sharedAgentLoopCallbacks) admitStrictManagedSearchNeeds(names []string)
 			continue
 		}
 		if !c.discoverySearchNeedLoadable(name) {
+			if spec, ok := lookupSemanticHostBuiltin(name); ok {
+				if r := c.evaluateHostBuiltinReadiness(spec); !r.Ready() && strings.TrimSpace(r.Detail) != "" {
+					notes = append(notes, strings.TrimSpace(r.Detail))
+				}
+			}
 			notLoaded = append(notLoaded, name)
 			continue
 		}
@@ -7683,6 +7813,7 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 	// loads one real tool is a match, even when another name in it does not.
 	failed := 0
 	admitted := false
+	loadedNew := false
 	held := false
 	var skippedExclusive []string
 	// substitutedURLFetch is the one web_fetch grant that stands in for
@@ -7726,6 +7857,11 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 			continue
 		}
 		if !c.discoverySearchNeedLoadable(name) {
+			if spec, ok := lookupSemanticHostBuiltin(name); ok {
+				if r := c.evaluateHostBuiltinReadiness(spec); !r.Ready() && strings.TrimSpace(r.Detail) != "" {
+					notes = append(notes, strings.TrimSpace(r.Detail))
+				}
+			}
 			notLoaded = append(notLoaded, name)
 			continue
 		}
@@ -7753,6 +7889,9 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 				granted, message := c.PetitionToolCall("web_fetch")
 				if c.discoverySearchNeedCallable("web_fetch") || granted || c.semanticGrantNamed("web_fetch") {
 					admitted = true
+					if granted {
+						loadedNew = true
+					}
 					if text := strings.TrimSpace(message); text != "" {
 						notes = append(notes, text)
 					}
@@ -7769,6 +7908,7 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 		if c.discoverySearchNeedCallable(name) || granted {
 			admitted = true
 			if granted {
+				loadedNew = true
 				if text := strings.TrimSpace(message); text != "" {
 					notes = append(notes, text)
 					if c.discoverySearchBodies == nil {
@@ -7837,6 +7977,9 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 		sorted := append([]string(nil), notLoaded...)
 		sort.Strings(sorted)
 		notes = append(notes, "未装载："+strings.Join(sorted, "、")+"。这些名字本轮请愿不通过，不要用同一个 needs 重试。")
+	}
+	if loadedNew {
+		c.semanticToolsSearchLastLoaded = true
 	}
 	return strings.Join(notes, "\n"), admitted, discoveryExclusiveRetryNote(skippedExclusive), held
 }
@@ -7947,6 +8090,9 @@ func (c *sharedAgentLoopCallbacks) discoverySearchNeedLoadable(name string) bool
 	if name == "knowledge_search" && c.semanticKnowledgeBaseUnavailable() {
 		return false
 	}
+	if _, ok := lookupSemanticHostBuiltin(name); ok {
+		return c.hostBuiltinLoadable(name)
+	}
 	if _, ok := semanticPetitionableCapabilities[name]; ok {
 		return c.semanticTurnAdmits(name)
 	}
@@ -7968,7 +8114,7 @@ func (c *sharedAgentLoopCallbacks) discoverySearchNeedCallable(name string) bool
 	if c.groupDiscoveryRecallStripped(name) {
 		return false
 	}
-	if c.semanticGrantNamed(name) || c.liveInstalledMCPSidecarGrant(name) {
+	if c.semanticGrantNamed(name) || c.liveInstalledMCPSidecarGrant(name) || c.legacyPetitionAllows(name) {
 		return true
 	}
 	_, ok := c.admittedSkillBindings[name]

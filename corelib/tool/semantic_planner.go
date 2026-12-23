@@ -1063,10 +1063,12 @@ func applyPlanningBudget(plan *ToolPlan, budget PlanningBudget, needs []Capabili
 			return
 		}
 		var dropped []PlannedSelection
-		for _, wave := range waves {
+		for i, wave := range waves {
 			if planningWaveExceedsBudget(kept, wave, budget) {
-				dropped = append(dropped, wave...)
-				continue
+				for _, rest := range waves[i:] {
+					dropped = append(dropped, rest...)
+				}
+				break
 			}
 			kept = append(kept, wave...)
 		}
@@ -1320,15 +1322,67 @@ func attachArtifactDependencies(plan *ToolPlan, facts []RoutingFact, now time.Ti
 		return
 	}
 	blocked := make(map[string]bool)
+	recordBlocked := func(selection PlannedSelection) {
+		if blocked[selection.ID] {
+			return
+		}
+		blocked[selection.ID] = true
+		entry := UnmetNeed{NeedID: selection.NeedID, ReasonCode: "artifact_dependency_missing"}
+		if selection.Optional {
+			plan.Omitted = append(plan.Omitted, entry)
+			return
+		}
+		plan.Unmet = append(plan.Unmet, entry)
+	}
+	// Resolve dependencies to a fixed point so blocking an upstream producer
+	// cascades to downstream consumers instead of leaving dangling edges.
+	for {
+		changed := false
+		for i := range plan.Selections {
+			selection := &plan.Selections[i]
+			if blocked[selection.ID] {
+				continue
+			}
+			for _, consumed := range selection.Consumes {
+				if !consumed.Required {
+					continue
+				}
+				producerID := ""
+				for _, candidate := range plan.Selections {
+					if blocked[candidate.ID] || candidate.ID == selection.ID || !producesArtifact(candidate.Produces, consumed) {
+						continue
+					}
+					if producerID == "" || candidate.ID < producerID {
+						producerID = candidate.ID
+					}
+				}
+				if producerID != "" {
+					continue
+				}
+				if _, ok := trustedArtifactDependency(facts, consumed, now); ok {
+					continue
+				}
+				recordBlocked(*selection)
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			break
+		}
+	}
 	for i := range plan.Selections {
 		selection := &plan.Selections[i]
+		if blocked[selection.ID] {
+			continue
+		}
 		for _, consumed := range selection.Consumes {
 			if !consumed.Required {
 				continue
 			}
 			producerID := ""
 			for _, candidate := range plan.Selections {
-				if candidate.ID == selection.ID || !producesArtifact(candidate.Produces, consumed) {
+				if blocked[candidate.ID] || candidate.ID == selection.ID || !producesArtifact(candidate.Produces, consumed) {
 					continue
 				}
 				if producerID == "" || candidate.ID < producerID {
@@ -1343,10 +1397,6 @@ func attachArtifactDependencies(plan *ToolPlan, facts []RoutingFact, now time.Ti
 			if source, ok := trustedArtifactDependency(facts, consumed, now); ok {
 				selection.ArtifactDependencies = append(selection.ArtifactDependencies, source)
 				continue
-			}
-			{
-				blocked[selection.ID] = true
-				plan.Unmet = append(plan.Unmet, UnmetNeed{NeedID: selection.NeedID, ReasonCode: "artifact_dependency_missing"})
 			}
 		}
 		sort.Strings(selection.Requires)

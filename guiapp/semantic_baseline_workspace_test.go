@@ -27,8 +27,8 @@ func TestFailureReplanPlanContextForcesStoredBaselineOnly(t *testing.T) {
 	if semanticApplyBaselineWorkspace(forced, search, true) {
 		t.Fatal("slim office must still suppress the stored ceiling")
 	}
-	if !semanticApplyBaselineWorkspace(context.Background(), shell, false) {
-		t.Fatal("shell classification still raises the ceiling when no replan flag is set")
+	if semanticApplyBaselineWorkspace(context.Background(), shell, false) {
+		t.Fatal("baseline workspace stays off by default when no replan/petition flag is set")
 	}
 	petitionOff := withSemanticPetitionBaseline(withSemanticPetitionExpansion(forced), false)
 	if semanticApplyBaselineWorkspace(petitionOff, shell, false) {
@@ -39,18 +39,18 @@ func TestFailureReplanPlanContextForcesStoredBaselineOnly(t *testing.T) {
 func TestFailureReplanKeepsStoredWorkspaceCeiling(t *testing.T) {
 	cb := petitionTestShellCallbacks(t)
 	surface := cb.semanticSurface
-	if surface.replan == nil || !surface.replan.BaselineWorkspace {
-		t.Fatal("shell plan must record the workspace ceiling")
+	if surface.replan == nil {
+		t.Fatal("shell plan must carry replan input")
+	}
+	if surface.replan.BaselineWorkspace {
+		t.Fatal("shell plan no longer raises baseline workspace by default")
 	}
 	if semanticPlanHasBaseline(surface.plan) {
-		t.Fatal("a raised read ceiling keeps the archetype need id")
+		t.Fatal("a shell plan without baseline must not carry baseline prefix")
 	}
 	reads := countPlanCapability(surface.plan, tool.CapabilityFSReadLocal)
-	if reads < 2 {
-		t.Fatalf("shell baseline must raise read siblings, got %d", reads)
-	}
 	child, _, err := cb.handler.replanSemanticCallSurface(surface, "dynamic_binding_stale")
-	if err != nil || child == nil || child.replan == nil || !child.replan.BaselineWorkspace {
+	if err != nil || child == nil || child.replan == nil {
 		t.Fatalf("replan err=%v", err)
 	}
 	if got := countPlanCapability(child.plan, tool.CapabilityFSReadLocal); got != reads {

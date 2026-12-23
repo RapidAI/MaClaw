@@ -159,19 +159,20 @@ func writeOCREnabledConfig(t *testing.T, enabled bool) {
 	}
 }
 
-func TestConfigGatedOCRProvider_RespectsToggle(t *testing.T) {
+func TestConfigGatedOCRProvider_AlwaysAvailableWhenModelReady(t *testing.T) {
 	writeOCREnabledConfig(t, false)
 	stub := &stubLocalOCRProvider{}
 	gated := &configGatedOCRProvider{inner: stub}
 
-	if gated.IsAvailable() {
-		t.Fatal("IsAvailable = true with ocr_enabled=false")
+	if !gated.IsAvailable() {
+		t.Fatal("IsAvailable = false when local OCR model is ready; foundational OCR cannot be disabled by ocr_enabled=false")
 	}
-	if _, err := gated.Recognize("png"); err == nil {
-		t.Fatal("Recognize = nil error with ocr_enabled=false")
+	got, err := gated.Recognize("png")
+	if err != nil {
+		t.Fatalf("Recognize failed with ocr_enabled=false: %v", err)
 	}
-	if stub.calls != 0 {
-		t.Fatalf("inner engine called %d times while disabled", stub.calls)
+	if len(got) != 1 || got[0].Text != "native" || stub.calls != 1 {
+		t.Fatalf("Recognize = %+v (calls=%d), want delegated result", got, stub.calls)
 	}
 }
 
@@ -192,17 +193,11 @@ func TestConfigGatedOCRProvider_EnabledDelegates(t *testing.T) {
 	}
 }
 
-func TestWarmComputerUseOCR_SkipsWhenDisabled(t *testing.T) {
+func TestWarmComputerUseOCR_DoesNotSkipOnLegacyDisabledToggle(t *testing.T) {
 	writeOCREnabledConfig(t, false)
 	out := warmComputerUseOCR()
-	if skipped, _ := out["skipped"].(bool); !skipped {
-		t.Fatalf("warmComputerUseOCR not skipped with ocr_enabled=false: %v", out)
-	}
 	note, _ := out["note"].(string)
-	if !strings.Contains(note, "disabled") {
-		t.Fatalf("missing disabled note: %v", out)
-	}
-	if warm, _ := out["warm_ok"].(bool); warm {
-		t.Fatalf("engine warmed despite disabled toggle: %v", out)
+	if strings.Contains(note, "disabled") {
+		t.Fatalf("warmComputerUseOCR must not skip on legacy ocr_enabled=false: %v", out)
 	}
 }

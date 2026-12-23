@@ -82,6 +82,7 @@ type ToolEmbeddingCache struct {
 	embedder embedding.Embedder
 	cache    map[string][]float32 // hash(description) → embedding
 	dirty    bool                 // true when cache has new entries not yet persisted
+	dirtyGen uint64               // monotonic generation incremented on every write
 	modelID  string               // model file modtime fingerprint for cache invalidation
 
 	saveMu   sync.Mutex    // serializes disk writes
@@ -301,6 +302,7 @@ func (c *ToolEmbeddingCache) SaveToDisk() {
 		return
 	}
 	// Snapshot under read lock.
+	saveGen := c.dirtyGen
 	entries := make(map[string][]float32, len(c.cache))
 	for k, v := range c.cache {
 		entries[k] = v
@@ -362,7 +364,9 @@ func (c *ToolEmbeddingCache) SaveToDisk() {
 	}
 
 	c.mu.Lock()
-	c.dirty = false
+	if c.dirtyGen == saveGen {
+		c.dirty = false
+	}
 	c.mu.Unlock()
 
 	log.Printf("[ToolEmbeddingCache] saved %d embeddings to disk cache (%d from this cache)", len(entries), own)
@@ -443,6 +447,7 @@ func (c *ToolEmbeddingCache) Get(text string) ([]float32, error) {
 	}
 	c.cache[key] = vec
 	c.dirty = true
+	c.dirtyGen++
 	c.evictIfNeeded()
 	c.mu.Unlock()
 
@@ -501,6 +506,7 @@ func (c *ToolEmbeddingCache) GetBatch(texts map[string]string) (map[string][]flo
 				result[m.toolID] = vecs[i]
 			}
 			c.dirty = true
+			c.dirtyGen++
 			c.evictIfNeeded()
 			c.mu.Unlock()
 			c.scheduleSave()
@@ -557,6 +563,7 @@ func (c *ToolEmbeddingCache) GetBatch(texts map[string]string) (map[string][]flo
 			result[m.toolID] = results[i].vec
 		}
 		c.dirty = true
+		c.dirtyGen++
 		c.evictIfNeeded()
 		c.mu.Unlock()
 
@@ -575,6 +582,7 @@ func (c *ToolEmbeddingCache) GetBatch(texts map[string]string) (map[string][]flo
 		c.mu.Lock()
 		c.cache[m.key] = vec
 		c.dirty = true
+		c.dirtyGen++
 		c.evictIfNeeded()
 		c.mu.Unlock()
 		result[m.toolID] = vec

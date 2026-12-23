@@ -329,15 +329,16 @@ func (b *DynamicToolBuilder) Build(userMessage string) []map[string]interface{} 
 		} else {
 			// Promote reranked results to front of scored list.
 			rerankedSet := make(map[string]bool, len(reranked))
-			for _, name := range reranked {
-				rerankedSet[name] = true
-			}
-
 			newScored := make([]scored, 0, len(scoredList))
-			// Add reranked items first, in reranker order.
+			// Add reranked items first, in reranker order, deduplicating any
+			// repeated names returned by the reranker.
 			for _, name := range reranked {
+				if rerankedSet[name] {
+					continue
+				}
 				for _, s := range scoredList {
 					if s.tool.Name == name {
+						rerankedSet[name] = true
 						newScored = append(newScored, s)
 						break
 					}
@@ -430,12 +431,12 @@ func CanonicalRegisteredToolInvocationSchema(input map[string]interface{}, requi
 		}
 	} else {
 		for key, value := range canonical {
-			switch key {
-			case "type", "required", "additionalProperties":
-				continue
-			}
-			property, ok := value.(map[string]interface{})
-			if !ok {
+			property, isMap := value.(map[string]interface{})
+			if !isMap {
+				switch key {
+				case "type", "required", "additionalProperties":
+					continue
+				}
 				return nil, fmt.Errorf("registered tool schema property %q must be an object", key)
 			}
 			properties[key] = property

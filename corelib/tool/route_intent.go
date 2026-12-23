@@ -449,9 +449,24 @@ func ParseRouteIntentJSON(raw string) *RouteIntent {
 			raw = raw[i : j+1]
 		}
 	}
-	var intent RouteIntent
-	if err := json.Unmarshal([]byte(raw), &intent); err != nil {
+	var rawIntent struct {
+		Intent        string   `json:"intent,omitempty"`
+		QueryForRoute string   `json:"query_for_route,omitempty"`
+		Confidence    *float64 `json:"confidence,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(raw), &rawIntent); err != nil {
 		return nil
+	}
+	intent := RouteIntent{
+		Intent:        rawIntent.Intent,
+		QueryForRoute: rawIntent.QueryForRoute,
+	}
+	if rawIntent.Confidence == nil {
+		// Models often omit confidence; treat missing as mid-high trust when
+		// they still produced a concrete rewrite payload.
+		intent.Confidence = 0.7
+	} else {
+		intent.Confidence = *rawIntent.Confidence
 	}
 	return normalizeRouteIntent(&intent)
 }
@@ -471,11 +486,6 @@ func normalizeRouteIntent(intent *RouteIntent) *RouteIntent {
 	// Empty useful payload → ignore.
 	if intent.QueryForRoute == "" {
 		return nil
-	}
-	// Models often omit confidence; treat missing (0) as mid-high trust when
-	// they still produced a concrete rewrite payload.
-	if intent.Confidence == 0 {
-		intent.Confidence = 0.7
 	}
 	return intent
 }

@@ -160,7 +160,7 @@ func (ic *IntentClassifier) warmAnchors() {
 	for i := range ic.anchors {
 		vecs := make([][]float32, len(ic.anchors[i].Texts))
 		for j, text := range ic.anchors[i].Texts {
-			vec, err := ic.embedder.Embed(text)
+			vec, err := embedding.EmbedAs(ic.embedder, text, embedding.RoleClassification)
 			if err != nil {
 				return
 			}

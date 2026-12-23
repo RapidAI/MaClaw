@@ -469,7 +469,10 @@ func TestSemanticPetitionableNamesMatchToolsSearchInventory(t *testing.T) {
 		if _, ok := semanticToolsSearchPlanCapabilities[entry.name]; ok {
 			continue
 		}
-		t.Errorf("inventory name %q is neither petitionable nor plan-backed", entry.name)
+		if _, ok := lookupSemanticHostBuiltin(entry.name); ok {
+			continue
+		}
+		t.Errorf("inventory name %q is neither petitionable, host-builtin, nor plan-backed", entry.name)
 	}
 }
 

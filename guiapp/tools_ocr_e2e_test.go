@@ -85,7 +85,7 @@ func TestOCRRecognizeToolEndToEnd(t *testing.T) {
 	}
 }
 
-func TestOCRRecognizeToolDisabledConfig(t *testing.T) {
+func TestOCRRecognizeToolIgnoresLegacyDisabledConfig(t *testing.T) {
 	withOCRTestHome(t)
 	withOCRTestModelsDir(t)
 	isolateSharedOCRProvider(t)
@@ -93,8 +93,8 @@ func TestOCRRecognizeToolDisabledConfig(t *testing.T) {
 	app := newOCRTestApp(corelib.AppConfig{OCREnabled: false})
 	tool := ocrToolForTest(t, app)
 	out := tool.Handler(map[string]interface{}{"image_path": "whatever.png"})
-	if !strings.Contains(out, "OCR is disabled") {
-		t.Fatalf("disabled-config message = %q", out)
+	if strings.Contains(out, "OCR is disabled") {
+		t.Fatalf("OCR is a foundational capability and must not be blocked by ocr_enabled=false, got: %q", out)
 	}
 }
 

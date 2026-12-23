@@ -309,7 +309,7 @@ func (c *SQLiteSemanticExecutionCoordinator) PublishSurface(request SurfacePubli
 			return RouteState{}, nil, err
 		}
 	}
-	completed, err := copySurfacePublishParentFacts(tx, parentRouteKey, request.Revision.Plan, routeKey, now)
+	completed, blocked, err := copySurfacePublishParentFacts(tx, parentRouteKey, request.Revision.Plan, routeKey, now)
 	if err != nil {
 		return RouteState{}, nil, err
 	}
@@ -317,7 +317,17 @@ func (c *SQLiteSemanticExecutionCoordinator) PublishSurface(request SurfacePubli
 		ON CONFLICT(lineage_key) DO UPDATE SET current_route_key=excluded.current_route_key, current_revision=excluded.current_revision, current_plan_id=excluded.current_plan_id, current_plan_digest=excluded.current_plan_digest, fencing_token=excluded.fencing_token, updated_at=excluded.updated_at`, lineageKey, request.TenantID, request.Revision.Scope.RootTaskID, request.Revision.Scope.SessionID, request.Revision.Scope.PrincipalID, routeKey, revision, request.Revision.Plan.ID, digest, fencingToken, routeStateTime(now)); err != nil {
 		return RouteState{}, nil, err
 	}
-	grants, err := issueSurfaceReadyGrantsTx(tx, request.Issuer, planOmittingReady(request.Revision.Plan, completed, request.SkipReady), request.Revision.Scope, request.GrantTTL, completed)
+	skipReady := request.SkipReady
+	if len(blocked) > 0 {
+		origSkip := skipReady
+		skipReady = func(selection PlannedSelection) bool {
+			if blocked[selection.ID] {
+				return true
+			}
+			return origSkip != nil && origSkip(selection)
+		}
+	}
+	grants, err := issueSurfaceReadyGrantsTx(tx, request.Issuer, planOmittingReady(request.Revision.Plan, completed, skipReady), request.Revision.Scope, request.GrantTTL, completed)
 	if err != nil {
 		return RouteState{}, nil, err
 	}
@@ -672,23 +682,28 @@ func issueSurfaceReadyGrantsTx(tx *sql.Tx, issuer *InvocationIssuer, plan ToolPl
 }
 
 // copySurfacePublishParentFacts projects only compatible immutable facts from
-// the parent revision. Grants and materializations are explicitly excluded.
-func copySurfacePublishParentFacts(tx *sql.Tx, parentRouteKey string, child ToolPlan, routeKey string, now time.Time) (map[string]bool, error) {
+// the parent revision and computes blocked child selections whose ancestor
+// executions in the same lineage are unsettled or non-replan-eligible failed.
+// Grants and materializations are explicitly excluded.
+func copySurfacePublishParentFacts(tx *sql.Tx, parentRouteKey string, child ToolPlan, routeKey string, now time.Time) (map[string]bool, map[string]bool, error) {
 	completed := make(map[string]bool)
 	if parentRouteKey == "" {
-		return completed, nil
+		return completed, nil, nil
 	}
 	var parentJSON []byte
-	if err := tx.QueryRow(`SELECT plan_json FROM semantic_route_states WHERE route_key=?`, parentRouteKey).Scan(&parentJSON); err != nil {
-		return nil, err
+	var parentScope InvocationScope
+	if err := tx.QueryRow(`SELECT plan_json, root_task_id, plan_id, session_id, turn_id, principal_id FROM semantic_route_states WHERE route_key=?`, parentRouteKey).Scan(
+		&parentJSON, &parentScope.RootTaskID, &parentScope.PlanID, &parentScope.SessionID, &parentScope.TurnID, &parentScope.PrincipalID,
+	); err != nil {
+		return nil, nil, err
 	}
 	var parent ToolPlan
 	if json.Unmarshal(parentJSON, &parent) != nil {
-		return nil, fmt.Errorf("route_state_corrupt")
+		return nil, nil, fmt.Errorf("route_state_corrupt")
 	}
 	completedRows, err := tx.Query(`SELECT selection_id, purpose_digest, completed_at FROM semantic_route_completed_selections WHERE route_key=?`, parentRouteKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parentCompleted := make([]RouteCompletedSelection, 0)
 	for completedRows.Next() {
@@ -696,23 +711,27 @@ func copySurfacePublishParentFacts(tx *sql.Tx, parentRouteKey string, child Tool
 		var at string
 		if err := completedRows.Scan(&value.SelectionID, &value.PurposeDigest, &at); err != nil {
 			_ = completedRows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		value.CompletedAt, _ = time.Parse(time.RFC3339Nano, at)
 		parentCompleted = append(parentCompleted, value)
 	}
 	if err := completedRows.Close(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, value := range mergeRouteCompletedSelections(parent, child, parentCompleted, now) {
 		if _, err := tx.Exec(`INSERT INTO semantic_route_completed_selections(route_key, selection_id, purpose_digest, completed_at) VALUES (?, ?, ?, ?)`, routeKey, value.SelectionID, value.PurposeDigest, routeStateTime(value.CompletedAt)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		completed[value.SelectionID] = true
 	}
+	blocked, err := collectBlockedLineageExecutionsTx(tx, parentScope, parent, child)
+	if err != nil {
+		return nil, nil, err
+	}
 	confirmationRows, err := tx.Query(`SELECT requirement, purpose_digest, authority, valid_until, granted_at FROM semantic_route_confirmations WHERE route_key=?`, parentRouteKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parentConfirmations := make([]RouteConfirmation, 0)
 	for confirmationRows.Next() {
@@ -720,24 +739,24 @@ func copySurfacePublishParentFacts(tx *sql.Tx, parentRouteKey string, child Tool
 		var validUntil, grantedAt string
 		if err := confirmationRows.Scan(&value.Requirement, &value.PurposeDigest, &value.Authority, &validUntil, &grantedAt); err != nil {
 			_ = confirmationRows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		if validUntil != "" {
 			value.ValidUntil, err = time.Parse(time.RFC3339Nano, validUntil)
 			if err != nil {
 				_ = confirmationRows.Close()
-				return nil, fmt.Errorf("route_state_corrupt")
+				return nil, nil, fmt.Errorf("route_state_corrupt")
 			}
 		}
 		value.GrantedAt, err = time.Parse(time.RFC3339Nano, grantedAt)
 		if err != nil {
 			_ = confirmationRows.Close()
-			return nil, fmt.Errorf("route_state_corrupt")
+			return nil, nil, fmt.Errorf("route_state_corrupt")
 		}
 		parentConfirmations = append(parentConfirmations, value)
 	}
 	if err := confirmationRows.Close(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, value := range mergeRouteConfirmations(parent, child, parentConfirmations, now) {
 		validUntil := ""
@@ -745,12 +764,12 @@ func copySurfacePublishParentFacts(tx *sql.Tx, parentRouteKey string, child Tool
 			validUntil = routeStateTime(value.ValidUntil)
 		}
 		if _, err := tx.Exec(`INSERT INTO semantic_route_confirmations(route_key, requirement, purpose_digest, authority, valid_until, granted_at) VALUES (?, ?, ?, ?, ?, ?)`, routeKey, value.Requirement, value.PurposeDigest, value.Authority, validUntil, routeStateTime(value.GrantedAt)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	artifactRows, err := tx.Query(`SELECT artifact_id, kind, mime_type, integrity_digest, producer_selection, producer_purpose_digest, source_root_task_id, source_plan_id, source_session_id, source_turn_id, source_principal_id, created_at FROM semantic_route_artifacts WHERE route_key=?`, parentRouteKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parentArtifacts := make([]RouteArtifactRef, 0)
 	for artifactRows.Next() {
@@ -758,24 +777,24 @@ func copySurfacePublishParentFacts(tx *sql.Tx, parentRouteKey string, child Tool
 		var createdAt string
 		if err := artifactRows.Scan(&value.ArtifactID, &value.Kind, &value.MIMEType, &value.IntegrityDigest, &value.ProducerSelection, &value.ProducerPurposeDigest, &value.SourceScope.RootTaskID, &value.SourceScope.PlanID, &value.SourceScope.SessionID, &value.SourceScope.TurnID, &value.SourceScope.PrincipalID, &createdAt); err != nil {
 			_ = artifactRows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		value.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt)
 		if err != nil || validateRouteArtifactRef(value) != nil {
 			_ = artifactRows.Close()
-			return nil, fmt.Errorf("route_state_corrupt")
+			return nil, nil, fmt.Errorf("route_state_corrupt")
 		}
 		parentArtifacts = append(parentArtifacts, value)
 	}
 	if err := artifactRows.Close(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, value := range mergeRouteArtifactRefs(parent, child, parentCompleted, parentArtifacts) {
 		if _, err := tx.Exec(`INSERT INTO semantic_route_artifacts(route_key, artifact_id, kind, mime_type, integrity_digest, producer_selection, producer_purpose_digest, source_root_task_id, source_plan_id, source_session_id, source_turn_id, source_principal_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, routeKey, value.ArtifactID, value.Kind, value.MIMEType, value.IntegrityDigest, value.ProducerSelection, value.ProducerPurposeDigest, value.SourceScope.RootTaskID, value.SourceScope.PlanID, value.SourceScope.SessionID, value.SourceScope.TurnID, value.SourceScope.PrincipalID, routeStateTime(value.CreatedAt)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return completed, nil
+	return completed, blocked, nil
 }
 
 // SemanticExecutionAdmission binds one host call to the immutable invocation
@@ -855,21 +874,8 @@ func (c *SQLiteSemanticExecutionCoordinator) Admit(a SemanticExecutionAdmission)
 	if err := routeRevisionIsCurrent(tx, a.Scope); err != nil {
 		return HostCallRecord{}, "", err
 	}
-	placeholders, fingerprintArgs := invocationGrantFingerprintSQLArgs(a.Grant)
-	consumeArgs := make([]interface{}, 0, len(fingerprintArgs)+3)
-	consumeArgs = append(consumeArgs, a.Grant.Nonce)
-	consumeArgs = append(consumeArgs, fingerprintArgs...)
-	consumeArgs = append(consumeArgs, now.Format(time.RFC3339Nano))
-	result, err := tx.Exec(`UPDATE invocation_grants SET state='consumed' WHERE nonce=? AND fingerprint IN (`+placeholders+`) AND state='issued' AND expires_at > ?`, consumeArgs...)
-	if err != nil {
+	if err := consumeCoordinatedGrantTx(tx, a.Grant, now); err != nil {
 		return HostCallRecord{}, "", err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return HostCallRecord{}, "", err
-	}
-	if changed != 1 {
-		return HostCallRecord{}, "", coordinatedGrantState(tx, a.Grant.Nonce, invocationGrantFingerprintCandidates(a.Grant), now)
 	}
 	started := now.Format(time.RFC3339Nano)
 	executionKey := planExecutionKey(a.Scope, a.Selection.ID)
@@ -1029,19 +1035,8 @@ func (c *SQLiteSemanticExecutionCoordinator) Reject(a SemanticExecutionAdmission
 	if err := routeRevisionIsCurrent(tx, a.Scope); err != nil {
 		return HostCallRecord{}, "", err
 	}
-	placeholders, fingerprintArgs := invocationGrantFingerprintSQLArgs(a.Grant)
-	consumeArgs := make([]interface{}, 0, len(fingerprintArgs)+3)
-	consumeArgs = append(consumeArgs, a.Grant.Nonce)
-	consumeArgs = append(consumeArgs, fingerprintArgs...)
-	consumeArgs = append(consumeArgs, now.Format(time.RFC3339Nano))
-	consumed, err := tx.Exec(`UPDATE invocation_grants SET state='consumed' WHERE nonce=? AND fingerprint IN (`+placeholders+`) AND state='issued' AND expires_at > ?`, consumeArgs...)
-	if err != nil {
+	if err := consumeCoordinatedGrantTx(tx, a.Grant, now); err != nil {
 		return HostCallRecord{}, "", err
-	}
-	if n, err := consumed.RowsAffected(); err != nil {
-		return HostCallRecord{}, "", err
-	} else if n != 1 {
-		return HostCallRecord{}, "", coordinatedGrantState(tx, a.Grant.Nonce, invocationGrantFingerprintCandidates(a.Grant), now)
 	}
 	started := now.Format(time.RFC3339Nano)
 	if _, err := tx.Exec(`INSERT INTO semantic_plan_executions(execution_key, root_task_id, plan_id, session_id, turn_id, principal_id, selection_id, state, result_digest, reason_code, started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?)`, planExecutionKey(a.Scope, a.Selection.ID), a.Scope.RootTaskID, a.Scope.PlanID, a.Scope.SessionID, a.Scope.TurnID, a.Scope.PrincipalID, a.Selection.ID, SchemaDigest([]byte(result)), strings.TrimSpace(reasonCode), started, started); err != nil {
@@ -1471,21 +1466,33 @@ func (c *SQLiteSemanticExecutionCoordinator) ReconcileStaleDeliveryDispatches(no
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	cutoff := artifactStoreTime(now.Add(-maxAge))
-	rows, err := tx.Query(`SELECT root_task_id, plan_id, session_id, turn_id, principal_id, selection_id
-		FROM semantic_delivery_preparations WHERE state=? AND updated_at<=?`, DeliveryDispatching, cutoff)
+	cutoffTime := now.Add(-maxAge)
+	rows, err := tx.Query(`SELECT delivery_key, root_task_id, plan_id, session_id, turn_id, principal_id, selection_id, updated_at
+		FROM semantic_delivery_preparations WHERE state=?`, DeliveryDispatching)
 	if err != nil {
 		return 0, err
 	}
-	executionKeys := make([]string, 0)
+	type staleDelivery struct {
+		deliveryKey  string
+		executionKey string
+	}
+	stale := make([]staleDelivery, 0)
 	for rows.Next() {
+		var deliveryKey string
 		var scope InvocationScope
-		var selectionID string
-		if err := rows.Scan(&scope.RootTaskID, &scope.PlanID, &scope.SessionID, &scope.TurnID, &scope.PrincipalID, &selectionID); err != nil {
+		var selectionID, updatedAt string
+		if err := rows.Scan(&deliveryKey, &scope.RootTaskID, &scope.PlanID, &scope.SessionID, &scope.TurnID, &scope.PrincipalID, &selectionID, &updatedAt); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
-		executionKeys = append(executionKeys, planExecutionKey(scope, selectionID))
+		parsedUpdated, parseErr := time.Parse(time.RFC3339Nano, updatedAt)
+		if parseErr != nil || parsedUpdated.UTC().After(cutoffTime) {
+			continue
+		}
+		stale = append(stale, staleDelivery{
+			deliveryKey:  deliveryKey,
+			executionKey: planExecutionKey(scope, selectionID),
+		})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -1497,20 +1504,22 @@ func (c *SQLiteSemanticExecutionCoordinator) ReconcileStaleDeliveryDispatches(no
 	// One execution at a time, by key. External effects park their executions
 	// in awaiting_receipt as well, under a different lease; a blanket sweep
 	// here would converge operations this reconciler knows nothing about.
-	for _, executionKey := range executionKeys {
+	var changed int64
+	for _, item := range stale {
 		if _, err := tx.Exec(`UPDATE semantic_plan_executions SET state='unknown', reason_code='delivery_dispatch_lease_expired', updated_at=?
-			WHERE execution_key=? AND state='awaiting_receipt'`, planExecutionTime(now), executionKey); err != nil {
+			WHERE execution_key=? AND state='awaiting_receipt'`, planExecutionTime(now), item.executionKey); err != nil {
 			return 0, err
 		}
-	}
-	updated, err := tx.Exec(`UPDATE semantic_delivery_preparations SET state=?, unknown_origin=?, updated_at=? WHERE state=? AND updated_at<=?`,
-		DeliveryUnknown, deliveryUnknownFromLapsedLease, artifactStoreTime(now), DeliveryDispatching, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	changed, err := updated.RowsAffected()
-	if err != nil {
-		return 0, err
+		updated, err := tx.Exec(`UPDATE semantic_delivery_preparations SET state=?, unknown_origin=?, updated_at=? WHERE delivery_key=? AND state=?`,
+			DeliveryUnknown, deliveryUnknownFromLapsedLease, artifactStoreTime(now), item.deliveryKey, DeliveryDispatching)
+		if err != nil {
+			return 0, err
+		}
+		n, err := updated.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		changed += n
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -2147,6 +2156,151 @@ func coordinatedPublishedPlan(tx *sql.Tx, scope InvocationScope) (ToolPlan, erro
 		return ToolPlan{}, fmt.Errorf("route_state_corrupt")
 	}
 	return cloneRouteStatePlan(plan), nil
+}
+
+// collectBlockedLineageExecutionsTx finds selections in child that must not
+// receive fresh live grants because an ancestor revision in the same lineage
+// (root_task_id, session_id, principal_id) already has an unsettled execution
+// (running, awaiting_receipt, unknown) in the same repeat family or a
+// non-replan-eligible failure with the same provider binding.
+//
+// Scanning the whole lineage (not just the immediate parent) prevents a
+// Rev1 -> Rev2 -> Rev3 chain from re-issuing a grant in Rev3 after Rev2
+// properly blocked Rev1's unsettled execution.
+func collectBlockedLineageExecutionsTx(tx *sql.Tx, parentScope InvocationScope, parent, child ToolPlan) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT plan_id, turn_id, selection_id, state, reason_code FROM semantic_plan_executions
+		WHERE root_task_id=? AND session_id=? AND principal_id=?
+		AND state IN ('running', 'awaiting_receipt', 'unknown', 'failed')`,
+		parentScope.RootTaskID, parentScope.SessionID, parentScope.PrincipalID)
+	if err != nil {
+		return nil, err
+	}
+	type lineageExec struct {
+		planID      string
+		turnID      string
+		selectionID string
+		state       string
+		reasonCode  string
+	}
+	var execs []lineageExec
+	for rows.Next() {
+		var item lineageExec
+		if err := rows.Scan(&item.planID, &item.turnID, &item.selectionID, &item.state, &item.reasonCode); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		execs = append(execs, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(execs) == 0 {
+		return nil, nil
+	}
+	type revKey struct{ planID, turnID string }
+	planByRev := map[revKey]map[string]PlannedSelection{}
+	parentByID := make(map[string]PlannedSelection, len(parent.Selections))
+	for _, sel := range parent.Selections {
+		parentByID[sel.ID] = sel
+	}
+	planByRev[revKey{parentScope.PlanID, parentScope.TurnID}] = parentByID
+
+	blocked := make(map[string]bool)
+	unsettledFamilies := make(map[string]bool)
+	failedNodes := make(map[string]PlannedSelection)
+	for _, item := range execs {
+		rk := revKey{item.planID, item.turnID}
+		byID, loaded := planByRev[rk]
+		if !loaded {
+			var revJSON []byte
+			err := tx.QueryRow(`SELECT plan_json FROM semantic_route_states WHERE root_task_id=? AND plan_id=? AND session_id=? AND turn_id=? AND principal_id=?`,
+				parentScope.RootTaskID, item.planID, parentScope.SessionID, item.turnID, parentScope.PrincipalID).Scan(&revJSON)
+			if errors.Is(err, sql.ErrNoRows) {
+				planByRev[rk] = nil
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			var revPlan ToolPlan
+			if json.Unmarshal(revJSON, &revPlan) != nil {
+				return nil, fmt.Errorf("route_state_corrupt")
+			}
+			byID = make(map[string]PlannedSelection, len(revPlan.Selections))
+			for _, sel := range revPlan.Selections {
+				byID[sel.ID] = sel
+			}
+			planByRev[rk] = byID
+		}
+		if byID == nil {
+			continue
+		}
+		prior, ok := byID[item.selectionID]
+		if !ok {
+			continue
+		}
+		switch PlanExecutionState(item.state) {
+		case PlanExecutionRunning, PlanExecutionAwaitingReceipt, PlanExecutionUnknown:
+			if family := SelectionRepeatFamily(prior); family != "" {
+				unsettledFamilies[family] = true
+			}
+			blocked[prior.ID] = true
+		case PlanExecutionFailed:
+			if !ReplanFailureEligible(item.reasonCode) {
+				failedNodes[prior.NeedID] = prior
+			}
+		}
+	}
+	for _, sel := range child.Selections {
+		if family := SelectionRepeatFamily(sel); family != "" && unsettledFamilies[family] {
+			blocked[sel.ID] = true
+			continue
+		}
+		if prior, ok := failedNodes[sel.NeedID]; ok && prior.Provider.StableID() == sel.Provider.StableID() && prior.AdapterName == sel.AdapterName {
+			blocked[sel.ID] = true
+		}
+	}
+	return blocked, nil
+}
+
+func consumeCoordinatedGrantTx(tx *sql.Tx, grant InvocationGrant, now time.Time) error {
+	fingerprints := invocationGrantFingerprintCandidates(grant)
+	var stored, expiry, state string
+	if err := tx.QueryRow(`SELECT fingerprint, expires_at, state FROM invocation_grants WHERE nonce=?`, grant.Nonce).Scan(&stored, &expiry, &state); errors.Is(err, sql.ErrNoRows) || !containsInvocationGrantFingerprint(fingerprints, stored) {
+		return fmt.Errorf("invocation_grant_invalid")
+	} else if err != nil {
+		return err
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, expiry)
+	if err != nil || !now.UTC().Before(parsed.UTC()) {
+		return fmt.Errorf("invocation_grant_expired")
+	}
+	if state != "issued" {
+		switch state {
+		case "consumed":
+			return fmt.Errorf("invocation_grant_replayed")
+		case "revoked":
+			return fmt.Errorf("invocation_grant_revoked")
+		default:
+			return fmt.Errorf("invocation_grant_invalid")
+		}
+	}
+	result, err := tx.Exec(`UPDATE invocation_grants SET state='consumed' WHERE nonce=? AND fingerprint=? AND state='issued'`, grant.Nonce, stored)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return coordinatedGrantState(tx, grant.Nonce, fingerprints, now)
+	}
+	return nil
 }
 
 func coordinatedGrantState(tx *sql.Tx, nonce string, fingerprints []string, now time.Time) error {
