@@ -2348,7 +2348,11 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 			bounds := &edge.Rect{Left: 0, Top: 0, Right: width, Bottom: height}
 			InvokeSync(func() {
 				time.Sleep(1 * time.Nanosecond)
-				if !w.keepRenderingHidden {
+				if w.keepRenderingHidden {
+					// Re-assert the collapsed bounds so a PutBounds call that
+					// failed transiently at hide time self-heals here too.
+					w.chromium.ResizeWithBounds(&edge.Rect{Left: 0, Top: 0, Right: 0, Bottom: 0})
+				} else {
 					w.chromium.ResizeWithBounds(bounds)
 				}
 				if reassertVisualHostAfterSize && (w.windowShown || w.showRequested) &&

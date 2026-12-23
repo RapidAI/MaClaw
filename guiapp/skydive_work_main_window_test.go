@@ -128,6 +128,36 @@ func TestSkydiveWorkMainWindowShutdownDoesNotReveal(t *testing.T) {
 	}
 }
 
+func TestSkydiveMainWindowKeepingCaptureUsesHideKeepRendering(t *testing.T) {
+	prevMainWin := wails3MainWindow
+	prevSeam := skydiveMainHideKeepRenderingFn
+	prevTray := UpdateTrayVisibility
+	t.Cleanup(func() {
+		wails3MainWindow = prevMainWin
+		skydiveMainHideKeepRenderingFn = prevSeam
+		UpdateTrayVisibility = prevTray
+	})
+	dummy := &application.WebviewWindow{}
+	wails3MainWindow = dummy
+	keepCalls := 0
+	seenWin := (*application.WebviewWindow)(nil)
+	skydiveMainHideKeepRenderingFn = func(win *application.WebviewWindow) { keepCalls++; seenWin = win }
+	trayVisible, trayCalls := true, 0
+	UpdateTrayVisibility = func(v bool) { trayCalls++; trayVisible = v }
+
+	app := &App{} // no processHooks override: production wails3 path
+	app.hideMainWindowKeepingCapture()
+	if keepCalls != 1 || seenWin != dummy {
+		t.Fatalf("HideKeepRendering calls=%d win=%p, want 1/%p", keepCalls, seenWin, dummy)
+	}
+	if !app.mainWindowHidden.Load() {
+		t.Fatal("mainWindowHidden flag not set")
+	}
+	if trayCalls != 1 || trayVisible {
+		t.Fatalf("tray visibility updates = %d last=%v, want 1/false", trayCalls, trayVisible)
+	}
+}
+
 func TestSkydiveDisarmResetsEarlyPCMRequestSequence(t *testing.T) {
 	skydiveEarlyReqSeq.Store(42)
 	t.Cleanup(func() { skydiveEarlyReqSeq.Store(0) })

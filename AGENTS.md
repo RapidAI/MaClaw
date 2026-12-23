@@ -11172,8 +11172,9 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
     输入面缩成 0（避免隐藏后留桌面点击死区），非视觉托管 WebView 在子 HWND 链里随父隐藏；
     然后只 `ShowWindow(SW_HIDE)` 藏顶层 HWND，**绝不调 `chromium.Hide()`**——controller 的
     `IsVisible` 保持 true，页面 `visibilityState` 仍是 `visible`，250ms 切片 `setInterval` 与
-    AudioWorklet 全速运行。WM_SIZE 在 `keepRenderingHidden` 时不重扩 controller bounds；普通
-    `hide()` 清该标志。恢复走 `show()`：在 `keepRenderingHidden` 时先 `w.chromium.Resize()`
+    AudioWorklet 全速运行。WM_SIZE 在 `keepRenderingHidden` 时重设 0x0 controller bounds（`PutBounds`
+    在隐藏时若瞬时失败可由后续 WM_SIZE 自愈，绝不把它重扩回全尺寸）；普通 `hide()` 清该标志。
+    接线走 `skydiveMainHideKeepRenderingFn` 缝。恢复走 `show()`：在 `keepRenderingHidden` 时先 `w.chromium.Resize()`
     还原 client rect 大小，再正常 `ShowWindow(SW_SHOW)` + `chromium.Show()`。非 Windows 无
     原生分支，回落普通 `Hide()`（Windows 为本契约实现平台）。
   - **显隐与恢复**：`showSkydiveWorkCardTask` 先 `skydiveWorkShowWindowFn(win)`（卡片已上屏）

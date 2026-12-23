@@ -3,13 +3,16 @@ package guiapp
 import (
 	"sync"
 	"sync/atomic"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 var (
-	skydiveMainHandoffMu      sync.Mutex
-	skydiveHidMainWindow      atomic.Bool
-	skydiveHideMainWindowFn   = func(a *App) { a.hideMainWindowKeepingCapture() }
-	skydiveRevealMainWindowFn = func(a *App) { a.revealMainWindow() }
+	skydiveMainHandoffMu           sync.Mutex
+	skydiveHidMainWindow           atomic.Bool
+	skydiveHideMainWindowFn        = func(a *App) { a.hideMainWindowKeepingCapture() }
+	skydiveRevealMainWindowFn      = func(a *App) { a.revealMainWindow() }
+	skydiveMainHideKeepRenderingFn = func(win *application.WebviewWindow) { win.HideKeepRendering() }
 )
 
 // hideMainWindowKeepingCapture hides the main window's top-level HWND (and
@@ -24,7 +27,7 @@ func (a *App) hideMainWindowKeepingCapture() {
 	if a.processHooks.hideMainWindow != nil {
 		a.processHooks.hideMainWindow()
 	} else if wails3MainWindow != nil {
-		wails3MainWindow.HideKeepRendering()
+		skydiveMainHideKeepRenderingFn(wails3MainWindow)
 	} else {
 		a.hideMainWindow()
 		return
