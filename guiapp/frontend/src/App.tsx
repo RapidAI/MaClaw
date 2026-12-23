@@ -28,7 +28,6 @@ import { defaultModelForQuickProvider } from './components/ai/assistantQuickMode
 import { useOpenTaskModelChoice } from './components/ai/useOpenTaskModelChoice';
 import { setViewerReducerEnabled } from './components/ai/viewerReducerFlag';
 import { useAudioDevices } from './components/ai/useAudioDevices';
-import { IMAuditPanel } from './components/remote/IMAuditPanel';
 import type { VirtualEmployeeEntry } from './components/ai/VirtualEmployeeTab';
 import type { AIExecutionProfile } from './components/ai/AITabTypes';
 import { createWindowMaximizeRestoreSession } from './utils/windowRestoreGeometry';

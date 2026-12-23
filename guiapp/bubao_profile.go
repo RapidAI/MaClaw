@@ -73,7 +73,10 @@ const (
 	// v10：画像正文（类型标签、工作线、习惯行、倾向句、事实表）也跟界面
 	// 语言走 —— v9 的英文卡上还摆着中文习惯与倾向（2026-12-17 的截图），
 	// 落盘的旧卡在新的版本号下重做。
-	bubaoProfileTextVersion = "v10"
+	// v11：推荐优先级不再默认把未完成或冷掉的项目推成「定时任务」，而是优先
+	// 推进收尾、交接、内容创作与简报等有价值的任务，并把 content-piece /
+	// news-brief 纳入候选池。
+	bubaoProfileTextVersion = "v11"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -1043,9 +1046,9 @@ func bubaoProfileTendency(profile BubaoUserProfile) string {
 			"你眼下更缺的是把手上這些收尾，不是再開新的 —— 先挑一件做完，比再開一件更省時間。")
 	case bubaoProfileClassCloseout:
 		return bubaoProfileCardUI(lang,
-			"Your work gets finished but then sits — set a wrap-up schedule so it stops going cold.",
-			"你的活儿会做完但会搁置 —— 眼下适合定一条收尾的排期，别让它继续冷下去。",
-			"你的活兒會做完但會擱置 —— 眼下適合定一條收尾的排程，別讓它繼續冷下去。")
+			"Your work gets finished but then sits — wrap up and hand one off while it is still fresh so it stops going cold.",
+			"你的活儿会做完但容易搁置 —— 趁还记得，先挑一件收尾交接，别让它继续冷下去。",
+			"你的活兒會做完但容易擱置 —— 趁還記得，先挑一件收尾交接，別讓它繼續冷下去。")
 	case bubaoProfileClassVisibleResult:
 		return bubaoProfileCardUI(lang,
 			"Your work is concentrated in one project — the useful next step is to turn it into a result you can actually look at.",

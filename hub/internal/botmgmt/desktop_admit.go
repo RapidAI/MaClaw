@@ -1158,7 +1158,9 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 					"polls", strconv.Itoa(polls),
 				)
 			}
-			time.Sleep(admitPollBackoff(s.admitPollWait(), time.Since(started)))
+			if !s.sleepOrDone(admitPollBackoff(s.admitPollWait(), time.Since(started))) {
+				return
+			}
 			continue
 		}
 		if s.botRuntimeClosed(job.TenantID, job.UserID, job.BotID) {
@@ -1177,7 +1179,9 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 					"waiting", "yes",
 					"polls", strconv.Itoa(polls),
 				)
-				time.Sleep(admitPollBackoff(s.admitPollWait(), time.Since(started)))
+				if !s.sleepOrDone(admitPollBackoff(s.admitPollWait(), time.Since(started))) {
+					return
+				}
 				continue
 			}
 			traceBot(job.BotID, "run_poll", nil,
@@ -1534,15 +1538,30 @@ func (s *Service) SupplementDesktopRun(ctx context.Context, tenantID, userID, bo
 			return SupplementResult{}, ErrNotFound
 		}
 	}
-	var out SupplementResult
+	var raw struct {
+		SupplementResult
+		Accepted *bool `json:"accepted"`
+	}
 	path := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs/" + url.PathEscape(runID) + "/supplement"
-	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"content": content}, &out); err != nil {
+	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"content": content}, &raw); err != nil {
 		if !admitted {
 			return SupplementResult{}, ErrNotFound
 		}
 		return SupplementResult{}, err
 	}
+	out := raw.SupplementResult
+	if raw.Accepted != nil {
+		out.Accepted = *raw.Accepted
+	} else {
+		// Older servers/mocks return 200 OK {"ok":true} without an explicit
+		// "accepted" field; treat those as accepted unless state is "missed".
+		out.Accepted = !strings.EqualFold(strings.TrimSpace(out.State), "missed")
+	}
 	return out, nil
+}
+
+func supplementDelivered(res SupplementResult, err error) bool {
+	return err == nil && res.Accepted && !strings.EqualFold(strings.TrimSpace(res.State), "missed")
 }
 
 // DesktopRunSupplement is one supplementary instruction's final state as

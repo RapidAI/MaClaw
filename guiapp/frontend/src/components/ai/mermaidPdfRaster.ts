@@ -1,7 +1,7 @@
-import { renderMermaidFenceToPNGDataURL } from "./AssistantMermaidDiagram";
-import { lightTheme } from "./aiAssistantPanelTheme";
-
 // The PDF renderer asks the window to draw one fence, then waits for the PNG.
+// Keep AssistantMermaidDiagram and aiAssistantPanelTheme out of top-level
+// imports so installing this listener during app startup does not pull KaTeX,
+// its CSS, or theme modules before a PDF raster request actually arrives.
 export const MERMAID_PDF_RASTER_EVENT = "maclaw:mermaid-raster";
 
 export type MermaidPdfRasterRequest = {
@@ -84,7 +84,13 @@ export function installMermaidPdfRaster(): void {
         eventsOn(MERMAID_PDF_RASTER_EVENT, (payload: unknown) => {
             void deliverMermaidPdfRaster(
                 payload as MermaidPdfRasterRequest,
-                (source) => renderMermaidFenceToPNGDataURL(source, lightTheme),
+                async (source) => {
+                    const [{ renderMermaidFenceToPNGDataURL }, { lightTheme }] = await Promise.all([
+                        import("./AssistantMermaidDiagram"),
+                        import("./aiAssistantPanelTheme"),
+                    ]);
+                    return renderMermaidFenceToPNGDataURL(source, lightTheme);
+                },
                 (id, dataURL) => {
                     void goApp()?.SubmitMermaidRaster?.(id, dataURL);
                 },

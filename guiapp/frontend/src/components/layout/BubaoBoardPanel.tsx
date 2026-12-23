@@ -412,6 +412,8 @@ function BubaoBoardPanelImpl({
     const [lineSaving, setLineSaving] = useState(false);
     const [lineError, setLineError] = useState("");
     const [materialsOpen, setMaterialsOpen] = useState<Record<string, boolean>>({});
+    const [collapsedLines, setCollapsedLines] = useState<Record<string, boolean>>({});
+    const [expandedBriefs, setExpandedBriefs] = useState<Record<string, boolean>>({});
     const dialog = useDialog();
 
     // 工作线从宿主读取：挂载时取一次，任务板有变化或宿主通知时再取。
@@ -1399,6 +1401,8 @@ function BubaoBoardPanelImpl({
                     const lineId = line.id || "";
                     const materials = line.materials || [];
                     const open = materialsOpen[lineId] === true;
+                    const collapsed = collapsedLines[lineId] === true;
+                    const briefExpanded = expandedBriefs[lineId] === true;
                     const attached = attachableRows.filter((item) => item.lineId !== lineId);
                     return (
                         <article
@@ -1407,9 +1411,22 @@ function BubaoBoardPanelImpl({
                             data-testid="bubao-line"
                             data-line-id={lineId}
                             data-task-count={String(line.task_count || 0)}
+                            data-collapsed={collapsed ? "true" : undefined}
                             data-section={lineCards.length > 0 ? cardSection(lineCards[0]) : "empty"}
                         >
                             <div className="bubao-line__head">
+                                <button
+                                    type="button"
+                                    className="bubao-line__toggle"
+                                    data-testid="bubao-line-toggle"
+                                    aria-expanded={!collapsed}
+                                    aria-label={collapsed
+                                        ? localizeText(lang, `Expand ${line.name}`, `展开${line.name}`, `展開${line.name}`)
+                                        : localizeText(lang, `Collapse ${line.name}`, `收起${line.name}`, `收起${line.name}`)}
+                                    onClick={() => setCollapsedLines((prev) => ({ ...prev, [lineId]: !collapsed }))}
+                                >
+                                    <Chevron open={!collapsed} />
+                                </button>
                                 <span className="bubao-line__title">
                                     <span className="bubao-line__name" data-testid="bubao-line-name">{line.name}</span>
                                     {(line.goal || "").trim() && (
@@ -1438,78 +1455,91 @@ function BubaoBoardPanelImpl({
                                     <span>{localizeText(lang, "Materials", "资料", "資料")} · {materials.length}</span>
                                 </button>
                             </div>
-                            {(line.brief || "").trim() && (
-                                <p className="bubao-line__brief" data-testid="bubao-line-brief" title={line.brief}>
-                                    {line.brief}
-                                </p>
-                            )}
-                            {open && (
-                                <div className="bubao-line__materials" data-testid="bubao-line-materials">
-                                    {materials.length === 0 ? (
-                                        <p className="bubao-line__empty" data-testid="bubao-line-materials-empty">
-                                            {localizeText(lang, "No materials indexed yet", "还没有登记资料", "還沒有登記資料")}
-                                        </p>
-                                    ) : (
-                                        <ul className="bubao-line__material-list">
-                                            {materials.map((material) => {
-                                                const state = bubaoLineMaterialState(material, lang);
-                                                const missing = material.exists === false;
-                                                return (
-                                                    <li
-                                                        key={(material.path || material.file_name || "") + (material.task_path || "")}
-                                                        className="bubao-line__material"
-                                                        data-testid="bubao-line-material"
-                                                        data-exists={missing ? "false" : "true"}
-                                                        title={material.path || material.file_name}
-                                                    >
-                                                        <span className="bubao-line__material-name">{material.file_name || material.path}</span>
-                                                        {state && (
-                                                            <span
-                                                                className="bubao-line__material-state"
-                                                                data-testid="bubao-line-material-state"
-                                                                data-invalid={missing ? "true" : undefined}
-                                                            >
-                                                                {state}
-                                                            </span>
-                                                        )}
-                                                    </li>
-                                                );
-                                            })}
-                                        </ul>
+                            {!collapsed && (
+                                <>
+                                    {(line.brief || "").trim() && (
+                                        <button
+                                            type="button"
+                                            className={`bubao-line__brief${briefExpanded ? " bubao-line__brief--expanded" : ""}`}
+                                            data-testid="bubao-line-brief"
+                                            aria-expanded={briefExpanded}
+                                            title={briefExpanded
+                                                ? localizeText(lang, "Click to collapse brief", "点击收起简报", "點擊收起簡報")
+                                                : localizeText(lang, "Click to expand brief", "点击展开完整简报", "點擊展開完整簡報")}
+                                            onClick={() => setExpandedBriefs((prev) => ({ ...prev, [lineId]: !briefExpanded }))}
+                                        >
+                                            {line.brief}
+                                        </button>
                                     )}
-                                </div>
-                            )}
-                            {attached.length > 0 && (
-                                <select
-                                    className="bubao-line__attach"
-                                    data-testid="bubao-line-attach-select"
-                                    aria-label={localizeText(lang, "Attach a task to this work line", "把任务挂到这条工作线", "把任務掛到這條工作線")}
-                                    value=""
-                                    onChange={(event) => {
-                                        const path = event.target.value;
-                                        if (path) void attachTaskToLine(line, path);
-                                    }}
-                                >
-                                    <option value="">
-                                        {localizeText(lang, "Attach a task…", "挂上任务…", "掛上任務…")}
-                                    </option>
-                                    {attached.map((item) => (
-                                        <option key={item.path} value={item.path}>
-                                            {item.name}
-                                            {item.lineName
-                                                ? localizeText(lang, ` (currently: ${item.lineName})`, `（当前：${item.lineName}）`, `（目前：${item.lineName}）`)
-                                                : ""}
-                                        </option>
-                                    ))}
-                                </select>
-                            )}
-                            <div className="bubao-line__cards">
-                                {lineCards.map((card) => renderCard(card))}
-                            </div>
-                            {lineCards.length === 0 && (
-                                <p className="bubao-line__empty" data-testid="bubao-line-empty">
-                                    {localizeText(lang, "No tasks on this work line yet", "这条工作线下还没有任务", "這條工作線下還沒有任務")}
-                                </p>
+                                    {open && (
+                                        <div className="bubao-line__materials" data-testid="bubao-line-materials">
+                                            {materials.length === 0 ? (
+                                                <p className="bubao-line__empty" data-testid="bubao-line-materials-empty">
+                                                    {localizeText(lang, "No materials indexed yet", "还没有登记资料", "還沒有登記資料")}
+                                                </p>
+                                            ) : (
+                                                <ul className="bubao-line__material-list">
+                                                    {materials.map((material) => {
+                                                        const state = bubaoLineMaterialState(material, lang);
+                                                        const missing = material.exists === false;
+                                                        return (
+                                                            <li
+                                                                key={(material.path || material.file_name || "") + (material.task_path || "")}
+                                                                className="bubao-line__material"
+                                                                data-testid="bubao-line-material"
+                                                                data-exists={missing ? "false" : "true"}
+                                                                title={material.path || material.file_name}
+                                                            >
+                                                                <span className="bubao-line__material-name">{material.file_name || material.path}</span>
+                                                                {state && (
+                                                                    <span
+                                                                        className="bubao-line__material-state"
+                                                                        data-testid="bubao-line-material-state"
+                                                                        data-invalid={missing ? "true" : undefined}
+                                                                    >
+                                                                        {state}
+                                                                    </span>
+                                                                )}
+                                                            </li>
+                                                        );
+                                                    })}
+                                                </ul>
+                                            )}
+                                        </div>
+                                    )}
+                                    {attached.length > 0 && (
+                                        <select
+                                            className="bubao-line__attach"
+                                            data-testid="bubao-line-attach-select"
+                                            aria-label={localizeText(lang, "Attach a task to this work line", "把任务挂到这条工作线", "把任務掛到這條工作線")}
+                                            value=""
+                                            onChange={(event) => {
+                                                const path = event.target.value;
+                                                if (path) void attachTaskToLine(line, path);
+                                            }}
+                                        >
+                                            <option value="">
+                                                {localizeText(lang, "Attach a task…", "挂上任务…", "掛上任務…")}
+                                            </option>
+                                            {attached.map((item) => (
+                                                <option key={item.path} value={item.path}>
+                                                    {item.name}
+                                                    {item.lineName
+                                                        ? localizeText(lang, ` (currently: ${item.lineName})`, `（当前：${item.lineName}）`, `（目前：${item.lineName}）`)
+                                                        : ""}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                    <div className="bubao-line__cards">
+                                        {lineCards.map((card) => renderCard(card))}
+                                    </div>
+                                    {lineCards.length === 0 && (
+                                        <p className="bubao-line__empty" data-testid="bubao-line-empty">
+                                            {localizeText(lang, "No tasks on this work line yet", "这条工作线下还没有任务", "這條工作線下還沒有任務")}
+                                        </p>
+                                    )}
+                                </>
                             )}
                         </article>
                     );

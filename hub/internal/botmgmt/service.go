@@ -33,6 +33,7 @@ const SettingsKey = "bot_management"
 var (
 	ErrInvalidInput        = errors.New("invalid MBot settings")
 	ErrSettingsUnavailable = errors.New("MBot settings store is unavailable")
+	ErrSettingsCorrupt     = errors.New("MBot settings record is corrupt")
 	// ErrMaterialTooLarge is a material file beyond the team limit without the
 	// person's confirmation, or beyond the transport ceiling even with it.
 	// It is separate from ErrInvalidInput so clients can show the real reason
@@ -173,6 +174,8 @@ type Bot struct {
 }
 
 type record struct {
+	// Version is the monotonic CAS version for this tenant's bot_management state.
+	Version        int64                 `json:"version,omitempty"`
 	BaseURL        string                `json:"base_url"`
 	AccessToken    string                `json:"access_token,omitempty"`
 	AdminSecret    string                `json:"admin_secret,omitempty"`
@@ -296,6 +299,9 @@ type record struct {
 	// DialNode is set on a record copied for one call into a node srv.
 	// It is not stored. save folds such a copy back onto NodeLinks.
 	DialNode string `json:"-"`
+	// desktopDirty is set when a caller explicitly mutated rec.Desktop (for
+	// example, bot deletion cleanup) so save also updates bot_management_desktop_state.
+	desktopDirty bool `json:"-"`
 }
 
 // SettingsView is the admin payload. The access token is never returned.
@@ -382,8 +388,14 @@ type Service struct {
 	// tenant and the tenants this Hub loaded a bot record for.
 	Tenants func(ctx context.Context) ([]string, error)
 
-	mu       sync.RWMutex
-	bearerMu sync.Mutex
+	// tenantLocks shards read/write serialization per tenant (SYS-01/03) so
+	// mutations in one tenant never block unrelated tenants. Lock order:
+	// always acquire tenantLocks BEFORE mu.
+	tenantLocks tenantLocker
+	mu          sync.RWMutex
+	bearerMu    sync.Mutex
+	closeMu     sync.Mutex
+	closeCh     chan struct{}
 	// desktopMetaMu keeps two mode changes from writing instance metadata
 	// out of order. The later change reloads the bot and writes last.
 	desktopMetaMu sync.Mutex
@@ -493,6 +505,9 @@ type Service struct {
 	// desktopHydrated marks tenants whose persisted desktop pins/views have
 	// been restored into the maps above after (re)construction.
 	desktopHydrated map[string]bool
+	// desktopStateVersion tracks the CAS version of bot_management_desktop_state
+	// per tenant. Guarded by mu.
+	desktopStateVersion map[string]int64
 	// beforeDesktopStop is a test hook. It runs after a command drops its
 	// count and before that stop takes the user's gate.
 	beforeDesktopStop func()
@@ -605,37 +620,32 @@ func (s *Service) SaveConnection(ctx context.Context, tenantID, baseURL, token s
 		}
 		baseURL = strings.TrimRight(baseURL, "/")
 	}
-	s.mu.Lock()
-	rec, err := s.load(ctx, tenantID)
+	rec, err := s.mutateTenant(ctx, tenantID, func(rec *record) error {
+		urlChanged := rec.BaseURL != baseURL
+		rec.BaseURL = baseURL
+		if tokenProvided {
+			rec.AccessToken = strings.TrimSpace(token)
+		}
+		// A connection credential was minted for the previous URL's server and
+		// the previous token's user, so a change to either retires it. Re-saving
+		// the same token keeps it: there is nothing to re-provision. Retiring for
+		// a changed principal orphans the credential on the MaClawSrv side — by
+		// then it answers for an account this connection no longer uses, and
+		// revoking it there is the other system's admin job.
+		// The stored MaClawSrv tenant came from that same server. Leaving it set
+		// makes the next provision skip tenant discovery and create the help
+		// user on a tenant the new server does not have.
+		if urlChanged || (tokenProvided && !connectionMatchesToken(*rec)) {
+			rec.Connection = nil
+		}
+		if urlChanged {
+			rec.MaClawTenantID = ""
+		}
+		return nil
+	})
 	if err != nil {
-		s.mu.Unlock()
 		return SettingsView{}, err
 	}
-	urlChanged := rec.BaseURL != baseURL
-	rec.BaseURL = baseURL
-	if tokenProvided {
-		rec.AccessToken = strings.TrimSpace(token)
-	}
-	// A connection credential was minted for the previous URL's server and
-	// the previous token's user, so a change to either retires it. Re-saving
-	// the same token keeps it: there is nothing to re-provision. Retiring for
-	// a changed principal orphans the credential on the MaClawSrv side — by
-	// then it answers for an account this connection no longer uses, and
-	// revoking it there is the other system's admin job.
-	// The stored MaClawSrv tenant came from that same server. Leaving it set
-	// makes the next provision skip tenant discovery and create the help
-	// user on a tenant the new server does not have.
-	if urlChanged || (tokenProvided && !connectionMatchesToken(rec)) {
-		rec.Connection = nil
-	}
-	if urlChanged {
-		rec.MaClawTenantID = ""
-	}
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		s.mu.Unlock()
-		return SettingsView{}, err
-	}
-	s.mu.Unlock()
 	// With the admin secret on file this provisions the durable connection
 	// credential, so the just-saved token never has to be re-pasted.
 	s.bootstrapConnection(ctx, tenantID)
@@ -645,18 +655,13 @@ func (s *Service) SaveConnection(ctx context.Context, tenantID, baseURL, token s
 // SaveAdminSecret stores the MaClawSrv admin secret used to create one
 // MaClawSrv user per Hub user. The secret is never returned.
 func (s *Service) SaveAdminSecret(ctx context.Context, tenantID, secret string) (SettingsView, error) {
-	s.mu.Lock()
-	rec, err := s.load(ctx, tenantID)
+	rec, err := s.mutateTenant(ctx, tenantID, func(rec *record) error {
+		rec.AdminSecret = strings.TrimSpace(secret)
+		return nil
+	})
 	if err != nil {
-		s.mu.Unlock()
 		return SettingsView{}, err
 	}
-	rec.AdminSecret = strings.TrimSpace(secret)
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		s.mu.Unlock()
-		return SettingsView{}, err
-	}
-	s.mu.Unlock()
 	// With an access token on file this provisions the durable connection
 	// credential, so the expiring token stops being load-bearing.
 	s.bootstrapConnection(ctx, tenantID)
@@ -670,14 +675,11 @@ func (s *Service) SaveDefaultDesktopBotLimit(ctx context.Context, tenantID strin
 	if limit != nil && *limit < 0 {
 		return SettingsView{}, ErrInvalidInput
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load(ctx, tenantID)
+	rec, err := s.mutateTenant(ctx, tenantID, func(rec *record) error {
+		rec.DefaultDesktopBotLimit = limit
+		return nil
+	})
 	if err != nil {
-		return SettingsView{}, err
-	}
-	rec.DefaultDesktopBotLimit = limit
-	if err := s.save(ctx, tenantID, rec); err != nil {
 		return SettingsView{}, err
 	}
 	return viewOf(rec), nil
@@ -692,18 +694,13 @@ func (s *Service) SaveDesktopKeepaliveMinutes(ctx context.Context, tenantID stri
 	if minutes != nil && *minutes != 0 && (*minutes < 10 || *minutes > 7*24*60) {
 		return SettingsView{}, fmt.Errorf("%w: desktop_keepalive_minutes must be 0 (disabled) or 10..10080", ErrInvalidInput)
 	}
-	s.mu.Lock()
-	rec, err := s.load(ctx, tenantID)
+	rec, err := s.mutateTenant(ctx, tenantID, func(rec *record) error {
+		rec.DesktopKeepaliveMinutes = minutes
+		return nil
+	})
 	if err != nil {
-		s.mu.Unlock()
 		return SettingsView{}, err
 	}
-	rec.DesktopKeepaliveMinutes = minutes
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		s.mu.Unlock()
-		return SettingsView{}, err
-	}
-	s.mu.Unlock()
 	// Push outside the lock. A nil record means "back to the compiled-in
 	// default", which is 120 minutes on MaClawSrv's side.
 	push := 120
@@ -802,21 +799,24 @@ func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, descript
 		}
 	}()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
+		s.mu.Unlock()
 		return Bot{}, err
 	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 {
+		s.mu.Unlock()
 		return Bot{}, ErrNotFound
 	}
 	bot := rec.Bots[index]
 	callRec, err := callTarget(rec, bot.NodeID)
 	if err != nil {
+		s.mu.Unlock()
 		return Bot{}, err
 	}
 	if err := botNameConflict(rec, bot.OwnerUserID, name, bot.ID); err != nil {
+		s.mu.Unlock()
 		return Bot{}, err
 	}
 	var token string
@@ -828,21 +828,36 @@ func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, descript
 		token, err = s.ensurePublicOwnerToken(ctx, tenantID, &rec, bot.OwnerUserID)
 	}
 	if err != nil {
+		s.mu.Unlock()
 		return Bot{}, err
 	}
 	if strings.TrimSpace(bot.NodeID) != "" {
 		view, ok := nodeView(rec, bot.NodeID)
 		if !ok {
+			s.mu.Unlock()
 			return Bot{}, fmt.Errorf("%w: 这个节点还没有 srv", ErrSrv)
 		}
 		callRec = view
-		index = indexOf(rec.Bots, botID)
-		if index < 0 {
-			return Bot{}, ErrNotFound
-		}
 	}
+	// Perform the remote MaClawSrv PATCH outside s.mu so slow network I/O
+	// never stalls other tenants or users on the global lock.
+	s.mu.Unlock()
 	body := map[string]any{"name": name, "description": description}
 	if err := s.doAuth(ctx, callRec, token, http.MethodPatch, "/api/v1/instances/"+url.PathEscape(bot.InstanceID), body, nil); err != nil {
+		return Bot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err = s.load(ctx, tenantID)
+	if err != nil {
+		return Bot{}, err
+	}
+	index = indexOf(rec.Bots, botID)
+	if index < 0 {
+		return Bot{}, ErrNotFound
+	}
+	bot = rec.Bots[index]
+	if err := botNameConflict(rec, bot.OwnerUserID, name, bot.ID); err != nil {
 		return Bot{}, err
 	}
 	bot.Name = name
@@ -883,21 +898,26 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 		}
 	}()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
+		s.mu.Unlock()
 		return ForceDeleteResult{}, err
 	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 {
+		s.mu.Unlock()
 		return ForceDeleteResult{}, ErrNotFound
 	}
 	bot := rec.Bots[index]
 	instanceRemoved := strings.TrimSpace(bot.InstanceID) == ""
 	callRec, token, skipSrv, err := s.botDeleteTarget(ctx, tenantID, &rec, &bot, &index, force)
 	if err != nil {
+		s.mu.Unlock()
 		return ForceDeleteResult{}, err
 	}
+	// Release s.mu before remote MaClawSrv schedule cancellation, instance
+	// deletion, and deletion probes (which may take up to 20s).
+	s.mu.Unlock()
 	if !skipSrv {
 		// The clock is the host's. Drop this id's timers before the instance so
 		// a recreated bot that reuses the display name does not keep firing them.
@@ -926,6 +946,21 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 			instanceRemoved = true
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Use a detached context after remote instance removal so an expired
+	// caller context cannot abort the Hub roster cleanup and leave a zombie bot.
+	reloadCtx, cancelReload := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	rec, err = s.load(reloadCtx, tenantID)
+	cancelReload()
+	if err != nil {
+		return ForceDeleteResult{}, err
+	}
+	index = indexOf(rec.Bots, botID)
+	if index < 0 {
+		return ForceDeleteResult{InstanceRemoved: instanceRemoved}, nil
+	}
+	bot = rec.Bots[index]
 	owner := bot.OwnerUserID
 	rec.Bots = append(rec.Bots[:index], rec.Bots[index+1:]...)
 	delete(rec.Styles, bot.ID)
@@ -1100,16 +1135,78 @@ func (s *Service) releaseBotDesktopLater(tenantID, ownerUserID, botID, nodeID st
 }
 
 func (s *Service) load(ctx context.Context, tenantID string) (record, error) {
-	out := record{Bots: []Bot{}}
+	out := record{Bots: []Bot{}, Grants: []Grant{}}
 	if s == nil || s.System == nil {
 		return out, ErrSettingsUnavailable
 	}
-	raw, err := s.System.Get(ctx, storageKey(tenantID))
-	if err != nil || strings.TrimSpace(raw) == "" {
+	if repo := s.botMgmtRepo(); repo != nil {
+		st, found, err := repo.Load(ctx, tenantID)
+		if err != nil {
+			return out, fmt.Errorf("load bot_management(%s): %w", tenantID, err)
+		}
+		if found {
+			rec, err := domainStateToRecord(st)
+			if err != nil {
+				return record{Bots: []Bot{}, Grants: []Grant{}}, err
+			}
+			if len(rec.Principals) > 0 || len(rec.NodeLinks) > 0 {
+				s.noteOwnerLLMTenant(tenantID)
+			}
+			return rec, nil
+		}
+		// Lazy one-time migration from legacy system_settings JSON blob.
+		key := storageKey(tenantID)
+		raw, err := s.System.Get(ctx, key)
+		if err != nil {
+			return out, fmt.Errorf("load %s: %w", key, err)
+		}
+		if strings.TrimSpace(raw) == "" {
+			return out, nil
+		}
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			return record{Bots: []Bot{}, Grants: []Grant{}}, fmt.Errorf("%w: %s: %v", ErrSettingsCorrupt, key, err)
+		}
+		if out.Bots == nil {
+			out.Bots = []Bot{}
+		}
+		if out.Grants == nil {
+			out.Grants = []Grant{}
+		}
+		domainSt, err := recordToDomainState(tenantID, out, out.Desktop != nil)
+		if err != nil {
+			return record{Bots: []Bot{}, Grants: []Grant{}}, err
+		}
+		ver, err := repo.ImportFromLegacy(ctx, tenantID, key, domainSt)
+		if err != nil {
+			return record{Bots: []Bot{}, Grants: []Grant{}}, fmt.Errorf("import legacy %s: %w", key, err)
+		}
+		if ver > 1 {
+			// Another writer already migrated and updated this tenant; reload fresh state.
+			if st2, ok2, err2 := repo.Load(ctx, tenantID); err2 == nil && ok2 {
+				if rec2, err2 := domainStateToRecord(st2); err2 == nil {
+					if len(rec2.Principals) > 0 || len(rec2.NodeLinks) > 0 {
+						s.noteOwnerLLMTenant(tenantID)
+					}
+					return rec2, nil
+				}
+			}
+		}
+		out.Version = ver
+		if len(out.Principals) > 0 || len(out.NodeLinks) > 0 {
+			s.noteOwnerLLMTenant(tenantID)
+		}
+		return out, nil
+	}
+	key := storageKey(tenantID)
+	raw, err := s.System.Get(ctx, key)
+	if err != nil {
+		return out, fmt.Errorf("load %s: %w", key, err)
+	}
+	if strings.TrimSpace(raw) == "" {
 		return out, nil
 	}
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return record{Bots: []Bot{}}, nil
+		return record{Bots: []Bot{}, Grants: []Grant{}}, fmt.Errorf("%w: %s: %v", ErrSettingsCorrupt, key, err)
 	}
 	if out.Bots == nil {
 		out.Bots = []Bot{}
@@ -1126,15 +1223,21 @@ func (s *Service) load(ctx context.Context, tenantID string) (record, error) {
 }
 
 func (s *Service) save(ctx context.Context, tenantID string, rec record) error {
+	_, err := s.saveVersion(ctx, tenantID, rec)
+	return err
+}
+
+func (s *Service) saveVersion(ctx context.Context, tenantID string, rec record) (int64, error) {
 	if s == nil || s.System == nil {
-		return ErrSettingsUnavailable
+		return 0, ErrSettingsUnavailable
 	}
 	if strings.TrimSpace(rec.DialNode) != "" {
 		stored, err := s.load(ctx, tenantID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		rec = foldNodeView(stored, rec)
+		rec.Version = stored.Version
 	}
 	if rec.Bots == nil {
 		rec.Bots = []Bot{}
@@ -1150,11 +1253,40 @@ func (s *Service) save(ctx context.Context, tenantID string, rec record) error {
 		rec.Bots[i].DesktopActiveSeconds = 0
 		rec.Bots[i].BotActiveSeconds = 0
 	}
+	if repo := s.botMgmtRepo(); repo != nil {
+		domainSt, err := recordToDomainState(tenantID, rec, rec.desktopDirty)
+		if err != nil {
+			return 0, err
+		}
+		return repo.SaveCAS(ctx, tenantID, rec.Version, domainSt)
+	}
+	// In-memory / non-SQLite fallback with optimistic version CAS.
+	key := storageKey(tenantID)
+	curRaw, err := s.System.Get(ctx, key)
+	if err != nil {
+		return 0, fmt.Errorf("load %s for cas: %w", key, err)
+	}
+	var currentVersion int64
+	if strings.TrimSpace(curRaw) != "" {
+		var curMeta struct {
+			Version int64 `json:"version,omitempty"`
+		}
+		if json.Unmarshal([]byte(curRaw), &curMeta) == nil {
+			currentVersion = curMeta.Version
+		}
+	}
+	if currentVersion > 0 && rec.Version != currentVersion {
+		return currentVersion, fmt.Errorf("%w: tenant=%s expected=%d actual=%d", ErrVersionConflict, tenantID, rec.Version, currentVersion)
+	}
+	rec.Version = currentVersion + 1
 	raw, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return s.System.Set(ctx, storageKey(tenantID), string(raw))
+	if err := s.System.Set(ctx, key, string(raw)); err != nil {
+		return 0, err
+	}
+	return rec.Version, nil
 }
 
 func (s *Service) do(ctx context.Context, rec record, method, path string, body any, dest any) error {

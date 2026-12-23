@@ -224,18 +224,18 @@ func bubaoProfileRecallCandidates(profile BubaoUserProfile, facts bubaoProfileHu
 	candidates = bubaoProfileMergeDuplicateCandidates(candidates)
 	// 雷区硬过滤：命中的候选根本不进池子，不是排在后面。
 	candidates = bubaoProfileDropTabooCandidates(candidates, facts.Taboos)
-	if len(candidates) > bubaoProfileCandidatePoolLimit {
-		candidates = candidates[:bubaoProfileCandidatePoolLimit]
-	}
 	// 按召回分排：机层赢的那一类分最高（3.0），其余机层 2.0、人层主线 3.0、
-	// 人层领域 2.5。
+	// 人层领域 2.5。必须先排再截断，否则池子超 20 条时尾部高分的人层候选
+	// 会被误裁掉。
 	//
-	// 这一步是**排序失败时的兜底**（§11.6）：拿不到模型的顺序就用召回分 ——
-	// 不排的话，池子的顺序是五类的固定优先级，第一条未必是赢的那一类，
-	// 「只出赢的那一类」就悄悄变成了「出固定优先级里的第一类」。
+	// 这一步同时也是**排序失败时的兜底**（§11.6）：拿不到模型的顺序就用召回分 ——
+	// 不排的话，池子的顺序是固定优先级，第一条未必是赢的那一类。
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].Score > candidates[j].Score
 	})
+	if len(candidates) > bubaoProfileCandidatePoolLimit {
+		candidates = candidates[:bubaoProfileCandidatePoolLimit]
+	}
 	return candidates
 }
 
@@ -282,23 +282,35 @@ func bubaoProfileMergeDuplicateCandidates(candidates []bubaoProfileCandidate) []
 	return out
 }
 
-// bubaoProfileMachineCandidates 是机层候选：五类各出候选。
+// bubaoProfileMachineCandidates 是机层候选：把适用场景放进候选池。
 //
-// 五类的顺序照 bubaoProfileClassOf 的既有优先级 —— 那一类判定出来的
-// （机层赢的那一类）召回分最高。
+// 优先按 bubaoProfileClassOf 给赢的那一类最高召回分，同时补充 content-piece
+// 和 news-brief 候选，让排序器有机会结合用户画像推出更有价值的任务，而不
+// 只是围绕「设成定时任务」打转。
 func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHumanTone, lang string) []bubaoProfileCandidate {
 	winner := bubaoProfileClassOf(profile)
 	classes := []string{
-		bubaoProfileClassSchedule,
 		bubaoProfileClassFinish,
 		bubaoProfileClassCloseout,
+		bubaoProfileClassContentPiece,
+		bubaoProfileClassNewsBrief,
 		bubaoProfileClassVisibleResult,
 		bubaoProfileClassRecentVisible,
+		bubaoProfileClassSchedule,
 	}
 	grouped := bubaoProfileGroupProjectsByClass(profile)
 	var out []bubaoProfileCandidate
 	for _, class := range classes {
 		projects := grouped[class]
+		if class == bubaoProfileClassContentPiece && len(projects) == 0 {
+			for _, project := range profile.Projects {
+				if bubaoProfileProjectHasMaterial(project) {
+					projects = append(projects, project)
+				}
+			}
+		} else if class == bubaoProfileClassNewsBrief && len(projects) == 0 && (profile.Focus != "" || len(profile.Threads) > 0) && len(profile.Projects) > 0 {
+			projects = append(projects, profile.Projects[0])
+		}
 		if len(projects) > bubaoProfileMachinePerClass {
 			projects = projects[:bubaoProfileMachinePerClass]
 		}
@@ -443,20 +455,19 @@ func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfile
 
 // bubaoProfileClassForProject 说这个项目属于哪一类。
 //
-// 顺序照五类本来的意思：反复做的那一类优先，其次是开了没收尾的、
-// 冷掉的、剩下就一个的、还有项目的。
+// 先推进有实质产出的下一步，不把没做完或冷掉的项目一律推成定时任务：
+// 没产出 → 收尾（finish）；冷掉了 → 交接（closeout）；已经做完、且确实
+// 存在未覆盖的真重复 → 才归为排期（schedule）；否则单项目看产出、多项目
+// 接着做。
 func bubaoProfileClassForProject(project BubaoProfileProject, profile BubaoUserProfile) string {
-	// 排期类只认真在重复、且还没被本机定时任务覆盖的活 —— 与赢家判定
-	// （bubaoProfileClassOf）是同一把尺子。旧写法「Threads 非空就算」会把
-	// 簿记标签（自己手动发起的小活儿）当成重复，整池候选只剩排期。
-	if repeat, ok := bubaoProfileScheduleRepeat(profile); ok && bubaoProfileProjectInRepeat(project, repeat) {
-		return bubaoProfileClassSchedule
-	}
 	if !(project.HasOutput || len(project.Artifacts) > 0) {
 		return bubaoProfileClassFinish
 	}
 	if project.Stale {
 		return bubaoProfileClassCloseout
+	}
+	if repeat, ok := bubaoProfileScheduleRepeat(profile); ok && bubaoProfileProjectInRepeat(project, repeat) {
+		return bubaoProfileClassSchedule
 	}
 	if len(profile.Projects) == 1 {
 		return bubaoProfileClassVisibleResult

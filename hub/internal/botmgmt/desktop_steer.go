@@ -28,7 +28,7 @@ import (
 // late one it makes when the first did not come back. A late answer that
 // arrives after this deadline is a decision nobody reads, so the wait is
 // wider than the sum of both passes.
-var desktopIntakeBudget = 15 * time.Second
+var desktopIntakeBudget = 18 * time.Second
 
 // desktopStoppedAck and desktopPausedAck answer a stop or a pause that
 // found nothing running. The model's own ack is used when it wrote one;
@@ -254,11 +254,12 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	case "supplement", "change":
 		text := firstNonEmptyString(decision.Instruction, content)
 		if decision.RunID != "" {
-			if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, text); err == nil {
+			receipt, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, text)
+			if supplementDelivered(receipt, err) {
 				base.Settled = true
 				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(in.Lang, content))
 				return content, base, true, nil
-			} else if !errors.Is(err, ErrNotFound) {
+			} else if err != nil && !errors.Is(err, ErrNotFound) {
 				// A transport/5xx miss must not open a parallel new task
 				// beside the run that may still be live. Retry the turn.
 				return content, base, true, err
@@ -415,7 +416,8 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 					(strings.TrimSpace(in.AskRun) != "" && strings.TrimSpace(in.AskRun) == decision.RunID)
 				if answersRun || extra != "" {
 					msg := firstNonEmptyString(extra, content)
-					if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg); err == nil {
+					receipt, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg)
+					if supplementDelivered(receipt, err) {
 						if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
 							if _, rerr := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); rerr != nil {
 								base.Settled = true
@@ -427,7 +429,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 						base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(in.Lang, content))
 						base.RunID = decision.RunID
 						return content, base, true, nil
-					} else if !errors.Is(err, ErrNotFound) {
+					} else if err != nil && !errors.Is(err, ErrNotFound) {
 						return content, base, true, err
 					}
 				}
@@ -456,7 +458,8 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				(strings.TrimSpace(in.AskRun) != "" && strings.TrimSpace(in.AskRun) == decision.RunID)
 			if answersRun || extra != "" {
 				msg := firstNonEmptyString(extra, content)
-				if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg); err == nil {
+				receipt, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg)
+				if supplementDelivered(receipt, err) {
 					if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
 						if _, rerr := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); rerr != nil {
 							base.Settled = true
@@ -468,7 +471,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 					base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(in.Lang, content))
 					base.RunID = decision.RunID
 					return content, base, true, nil
-				} else if !errors.Is(err, ErrNotFound) {
+				} else if err != nil && !errors.Is(err, ErrNotFound) {
 					// An answer / extra instruction that never reached the run
 					// must not settle as "continued" — the person would think
 					// the words landed while the run never heard them.

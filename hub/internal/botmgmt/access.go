@@ -258,49 +258,45 @@ func (s *Service) loadForUser(ctx context.Context, tenantID, userID string) (rec
 }
 
 func (s *Service) CreateGrant(ctx context.Context, tenantID string, in Grant) (Grant, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load(ctx, tenantID)
+	var created Grant
+	_, err := s.mutateTenant(ctx, tenantID, func(rec *record) error {
+		item, err := normalizeGrant(in, rec.Grants)
+		if err != nil {
+			return err
+		}
+		item.ID = newBotID()
+		rec.Grants = append(rec.Grants, item)
+		created = item
+		return nil
+	})
 	if err != nil {
 		return Grant{}, err
 	}
-	item, err := normalizeGrant(in, rec.Grants)
-	if err != nil {
-		return Grant{}, err
-	}
-	item.ID = newBotID()
-	rec.Grants = append(rec.Grants, item)
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		return Grant{}, err
-	}
-	return item, nil
+	return created, nil
 }
 
 func (s *Service) DeleteGrant(ctx context.Context, tenantID, grantID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load(ctx, tenantID)
-	if err != nil {
-		return err
-	}
 	grantID = strings.TrimSpace(grantID)
-	next := rec.Grants[:0]
-	found := false
-	for _, item := range rec.Grants {
-		if item.ID == grantID {
-			found = true
-			continue
+	_, err := s.mutateTenant(ctx, tenantID, func(rec *record) error {
+		next := rec.Grants[:0]
+		found := false
+		for _, item := range rec.Grants {
+			if item.ID == grantID {
+				found = true
+				continue
+			}
+			next = append(next, item)
 		}
-		next = append(next, item)
-	}
-	if !found {
-		return ErrNotFound
-	}
-	if next == nil {
-		next = []Grant{}
-	}
-	rec.Grants = next
-	return s.save(ctx, tenantID, rec)
+		if !found {
+			return ErrNotFound
+		}
+		if next == nil {
+			next = []Grant{}
+		}
+		rec.Grants = next
+		return nil
+	})
+	return err
 }
 
 func (s *Service) BotsForUser(ctx context.Context, tenantID, userID string) ([]Bot, error) {

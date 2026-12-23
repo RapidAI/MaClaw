@@ -79,8 +79,18 @@ type srvRunRow struct {
 	ID             string            `json:"id"`
 	Status         string            `json:"status"`
 	WaitingForUser bool              `json:"waiting_for_user"`
+	Paused         bool              `json:"paused,omitempty"`
 	StartedAt      time.Time         `json:"started_at"`
 	Metadata       map[string]string `json:"metadata"`
+}
+
+// ActiveDesktopRunsReport wraps ActiveDesktopRuns with partial-degradation
+// metadata so clients know when one of the upstream sources (MaClawSrv runs or
+// commitments) failed and can preserve prior UI state instead of wiping cards.
+type ActiveDesktopRunsReport struct {
+	Items         []ActiveDesktopRun `json:"items"`
+	Degraded      bool               `json:"degraded,omitempty"`
+	PartialErrors []string           `json:"partial_errors,omitempty"`
 }
 
 // srvPendingAsk is the question a duty is parked on, as MaClawSrv
@@ -126,16 +136,27 @@ type srvCommitmentRow struct {
 // pending admissions, and MaClawSrv runs still marked running. A MaClawSrv
 // read failure leaves the Hub rows in place.
 func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID string) ([]ActiveDesktopRun, error) {
-	if s == nil {
-		return nil, ErrSettingsUnavailable
-	}
-	rec, err := s.loadForUser(ctx, tenantID, userID)
+	report, err := s.ActiveDesktopRunsWithMeta(ctx, tenantID, userID, botID)
 	if err != nil {
 		return nil, err
 	}
+	return report.Items, nil
+}
+
+// ActiveDesktopRunsWithMeta returns the merged active runs along with explicit
+// degradation flags if any remote MaClawSrv read failed.
+func (s *Service) ActiveDesktopRunsWithMeta(ctx context.Context, tenantID, userID, botID string) (ActiveDesktopRunsReport, error) {
+	var report ActiveDesktopRunsReport
+	if s == nil {
+		return report, ErrSettingsUnavailable
+	}
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return report, err
+	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 || rec.Bots[index].OwnerUserID != userID {
-		return nil, ErrNotFound
+		return report, ErrNotFound
 	}
 	botID = rec.Bots[index].ID
 	instanceID := strings.TrimSpace(rec.Bots[index].InstanceID)
@@ -257,7 +278,11 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 	s.mu.Unlock()
 
 	if instanceID != "" {
-		if rows, err := s.srvRunningRuns(ctx, tenantID, userID, instanceID, rec.Bots[index].NodeID); err == nil {
+		rows, err := s.srvRunningRuns(ctx, tenantID, userID, instanceID, rec.Bots[index].NodeID)
+		if err != nil {
+			report.Degraded = true
+			report.PartialErrors = append(report.PartialErrors, "srv_runs")
+		} else {
 			for _, run := range rows {
 				id := strings.TrimSpace(run.ID)
 				if id == "" {
@@ -272,6 +297,9 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 					for i := range items {
 						if items[i].RunID == id {
 							items[i].WaitingForUser = run.WaitingForUser
+							if run.Paused {
+								items[i].Paused = true
+							}
 							if items[i].ClientMessageID == "" && cmid != "" {
 								items[i].ClientMessageID = cmid
 							}
@@ -311,6 +339,7 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 					Task:            srvTask,
 					Phase:           strings.TrimSpace(run.Metadata["bot_phase"]),
 					WaitingForUser:  run.WaitingForUser,
+					Paused:          run.Paused,
 				}
 				if !run.StartedAt.IsZero() {
 					t := run.StartedAt
@@ -322,7 +351,11 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		}
 	}
 	if instanceID != "" {
-		if commitments, err := s.srvOpenCommitments(ctx, tenantID, userID, rec.Bots[index].NodeID); err == nil {
+		commitments, err := s.srvOpenCommitments(ctx, tenantID, userID, rec.Bots[index].NodeID)
+		if err != nil {
+			report.Degraded = true
+			report.PartialErrors = append(report.PartialErrors, "srv_commitments")
+		} else {
 			items = mergeCommitmentProjections(items, commitments, botID, instanceID)
 		}
 	}
@@ -344,7 +377,8 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		}
 		return a.After(b)
 	})
-	return items, nil
+	report.Items = items
+	return report, nil
 }
 
 // activeDesktopRunSortRank puts tasks waiting on the person's reply at the top,
@@ -393,6 +427,9 @@ func absorbDesktopReserve(items []ActiveDesktopRun, runID, cmid, srvTask string,
 		items[i].RunID = runID
 		items[i].Status = "running"
 		items[i].WaitingForUser = run.WaitingForUser
+		if run.Paused {
+			items[i].Paused = true
+		}
 		if items[i].ClientMessageID == "" && cmid != "" {
 			items[i].ClientMessageID = cmid
 		}
@@ -522,6 +559,8 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	switch row.CommitmentWaitReason {
 	case "user_input", "manual_review":
 		row.WaitingForUser = true
+	case "user_pause":
+		row.Paused = true
 	}
 	// The question the duty is parked on travels with it, so the task list can
 	// offer the answer next to the task instead of only naming the wait. A duty
@@ -731,23 +770,27 @@ func classifyCommitmentError(err error) error {
 
 // commandDesktopCommitment forwards one command to MaClawSrv's commitment
 // authority after validating the projection belongs to the bot.
-func (s *Service) commandDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, action string, body any) error {
+func (s *Service) commandDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, action string, body any) (srvCommitmentRow, error) {
+	var zero srvCommitmentRow
 	if s == nil {
-		return ErrSettingsUnavailable
+		return zero, ErrSettingsUnavailable
 	}
 	action = strings.Trim(strings.TrimSpace(action), "/")
 	if action == "" {
-		return ErrNotFound
+		return zero, ErrNotFound
 	}
-	_, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
+	projection, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
 	if err != nil {
-		return classifyCommitmentError(err)
+		return zero, classifyCommitmentError(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var out map[string]any
 	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/" + action
-	return classifyCommitmentError(s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out))
+	if err := classifyCommitmentError(s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out)); err != nil {
+		return zero, err
+	}
+	return projection, nil
 }
 
 // CancelDesktopCommitment forwards one user's cancel command to MaClawSrv's
@@ -780,18 +823,33 @@ func (s *Service) CancelDesktopCommitment(ctx context.Context, tenantID, userID,
 }
 
 func (s *Service) PauseDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
-	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "pause", map[string]any{"reason": "user_pause", "timeout_sec": 0})
+	_, err := s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "pause", map[string]any{"reason": "user_pause", "timeout_sec": 0})
+	return err
 }
 
 func (s *Service) ResumeDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
-	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "resume", map[string]string{})
+	projection, err := s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "resume", map[string]string{})
+	if err != nil {
+		return err
+	}
+	// Drop only this commitment's cached pause entry so sibling paused tasks on
+	// the same bot remain intact while ActiveDesktopRuns immediately reflects
+	// the resumed task.
+	if activeRunID := strings.TrimSpace(projection.ActiveRunID); activeRunID != "" {
+		s.runPauses.Delete(runPauseKey(tenantID, userID, botID, activeRunID))
+		if canonBot := strings.TrimSpace(projection.BotID); canonBot != "" && canonBot != strings.TrimSpace(botID) {
+			s.runPauses.Delete(runPauseKey(tenantID, userID, canonBot, activeRunID))
+		}
+	}
+	return nil
 }
 
 func (s *Service) ReprioritizeDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string, priority int) error {
 	if priority < -100 || priority > 100 {
 		return ErrInvalidInput
 	}
-	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "reprioritize", map[string]any{"priority": priority})
+	_, err := s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "reprioritize", map[string]any{"priority": priority})
+	return err
 }
 
 // AnswerDesktopCommitment records the person's answer. messageID is the
@@ -822,9 +880,12 @@ func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID,
 		(strings.TrimSpace(projection.WaitReason) == "user_input" || strings.TrimSpace(projection.WaitReason) == "manual_review")
 	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
 	releaseDesktop := handoffAsk || desktop.IsReturnControlMessage(answer) || s.personHasBotKeyboard(tenantID, userID, botID)
+	// Release keyboard takeover before posting when waiting on the person so
+	// MaClawSrv's immediate question_answered wakeup never races a stale hold,
+	// but keep desktop attention until the POST succeeds so a delivery error
+	// never leaves the user with a cleared banner and an undelivered answer.
 	if waitsOnPerson && releaseDesktop {
 		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
-		s.forgetDesktopAttention(tenantID, userID, botID)
 	}
 	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -832,10 +893,16 @@ func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID,
 	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/answers"
 	body := map[string]string{"answer": answer, "message_id": strings.TrimSpace(messageID)}
 	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out); err != nil {
-		return classifyCommitmentError(err)
+		classified := classifyCommitmentError(err)
+		if errors.Is(classified, ErrCommitmentClosed) && releaseDesktop {
+			s.forgetDesktopAttention(tenantID, userID, botID)
+		}
+		return classified
 	}
-	if !waitsOnPerson && releaseDesktop {
-		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+	if releaseDesktop {
+		if !waitsOnPerson {
+			s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+		}
 		s.forgetDesktopAttention(tenantID, userID, botID)
 	}
 	return nil

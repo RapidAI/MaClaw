@@ -135,11 +135,67 @@ func (s *Service) ensureQueueDrainLoop() {
 	})
 }
 
+func (s *Service) done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.closeMu.Lock()
+	if s.closeCh == nil {
+		s.closeCh = make(chan struct{})
+	}
+	ch := s.closeCh
+	s.closeMu.Unlock()
+	return ch
+}
+
+// Close signals background loops (queue drain, dispatch sweep, run watchers)
+// to exit cleanly during Hub shutdown. Safe to call multiple times.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.closeMu.Lock()
+	if s.closeCh == nil {
+		s.closeCh = make(chan struct{})
+	}
+	select {
+	case <-s.closeCh:
+	default:
+		close(s.closeCh)
+	}
+	s.closeMu.Unlock()
+}
+
+func (s *Service) sleepOrDone(d time.Duration) bool {
+	if d <= 0 {
+		select {
+		case <-s.done():
+			return false
+		default:
+			return true
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-s.done():
+		return false
+	}
+}
+
 func (s *Service) desktopQueueLoop() {
 	t := time.NewTicker(desktopQueueDrainEvery)
 	defer t.Stop()
-	for range t.C {
-		s.drainAllDesktopQueues()
+	done := s.done()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			s.drainAllDesktopQueues()
+		}
 	}
 }
 
@@ -954,10 +1010,11 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		// open a second job.
 		if item.RunID != "" {
 			text := firstNonEmptyString(item.Instruction, item.Content)
-			if _, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, text); err == nil {
+			receipt, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, text)
+			if supplementDelivered(receipt, err) {
 				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 				return nil
-			} else if !errors.Is(err, ErrNotFound) {
+			} else if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
 		}

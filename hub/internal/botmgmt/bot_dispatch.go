@@ -114,6 +114,11 @@ func (s *Service) kickDispatch(tenantID, userID string) {
 	if s == nil || !s.BotDispatch {
 		return
 	}
+	select {
+	case <-s.done():
+		return
+	default:
+	}
 	key := dispatchUserKey(tenantID, userID)
 	s.dispatch.mu.Lock()
 	s.dispatch.init()
@@ -148,9 +153,37 @@ func (s *Service) kickDispatch(tenantID, userID string) {
 func (s *Service) dispatchSweep() {
 	t := time.NewTicker(sweepEvery)
 	defer t.Stop()
-	for range t.C {
+	done := s.done()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		now := time.Now()
 		s.dispatch.mu.Lock()
 		s.dispatch.init()
+		// Evict expired GUI reader timestamps and wake history entries so
+		// long-running hubs do not leak unbounded map keys.
+		for k, ts := range s.dispatch.gui {
+			if now.Sub(ts) > guiReaderFresh*2 {
+				delete(s.dispatch.gui, k)
+			}
+		}
+		wakeCutoff := now.Add(-time.Hour)
+		for k, list := range s.dispatch.wakes {
+			kept := list[:0]
+			for _, ts := range list {
+				if ts.After(wakeCutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(s.dispatch.wakes, k)
+			} else {
+				s.dispatch.wakes[k] = kept
+			}
+		}
 		shard := s.dispatch.sweepShard
 		s.dispatch.sweepShard = (s.dispatch.sweepShard + 1) % sweepShards
 		users := make([][2]string, 0, len(s.dispatch.users))

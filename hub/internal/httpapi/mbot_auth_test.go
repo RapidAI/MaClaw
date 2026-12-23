@@ -304,7 +304,7 @@ func TestMbotEmailLoginSetsViewerCookie(t *testing.T) {
 		t.Fatalf("bearer principal ok=%v principal=%+v", ok, bearerPrincipal)
 	}
 
-	logout := MbotLogoutHandler()
+	logout := MbotLogoutHandler(identity)
 	logoutRec := httptest.NewRecorder()
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/mbot/auth/logout", nil)
 	logoutReq.AddCookie(cookie)
@@ -327,6 +327,15 @@ func TestMbotEmailLoginSetsViewerCookie(t *testing.T) {
 	list.ServeHTTP(after, afterReq)
 	if after.Code != http.StatusUnauthorized {
 		t.Fatalf("after logout status=%d body=%s", after.Code, after.Body.String())
+	}
+	// Replaying the original cookie value after logout must also be rejected
+	// because the server-side viewer token row was revoked.
+	replay := httptest.NewRecorder()
+	replayReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	replayReq.AddCookie(cookie)
+	list.ServeHTTP(replay, replayReq)
+	if replay.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed cookie after logout status=%d body=%s", replay.Code, replay.Body.String())
 	}
 
 	session := MbotSessionHandler(identity)

@@ -1235,6 +1235,13 @@ func (s tenantScopedSystemSettings) PlatformRegistryRepository() store.PlatformR
 	return nil
 }
 
+func (s tenantScopedSystemSettings) BotManagementRepository() store.BotManagementRepository {
+	if provider, ok := s.base.(store.BotManagementRepositoryProvider); ok {
+		return provider.BotManagementRepository()
+	}
+	return nil
+}
+
 func (s tenantScopedSystemSettings) LLMUsageRepository() store.LLMUsageRepository {
 	if provider, ok := s.base.(interface {
 		LLMUsageRepository() store.LLMUsageRepository

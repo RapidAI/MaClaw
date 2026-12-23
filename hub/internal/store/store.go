@@ -908,6 +908,7 @@ type ViewerTokenRepository interface {
 	Create(ctx context.Context, token *ViewerToken) error
 	GetByTokenHash(ctx context.Context, tokenHash string) (*ViewerToken, error)
 	ExtendExpiry(ctx context.Context, tokenID string, expiresAt time.Time) error
+	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
 	DeleteByUserID(ctx context.Context, userID string) (int64, error)
 }
 

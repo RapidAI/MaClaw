@@ -33895,10 +33895,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     flex-direction: column;
     gap: 16px;
     padding: 20px;
-    border: 1px solid var(--theme-border, #e6edf5);
     border-radius: var(--radius-lg, 12px);
     background: var(--theme-surface, #fff);
-    box-shadow: 0 16px 40px color-mix(in srgb, #000 22%, transparent);
+    box-shadow: 0 8px 24px color-mix(in srgb, #000 16%, transparent);
     animation: bubao-confirm-in 160ms ease-out;
 }
 @keyframes bubao-confirm-in {
@@ -34033,7 +34032,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     white-space: nowrap;
     font-size: 12px;
     line-height: 1.3;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
 }
 .bubao-chat__avatar {
     flex: 0 0 auto;
@@ -34151,6 +34150,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
    悬停淡洗。最大化 pressed 态给一层内描边，与主标题条的 active 样式同义。 */
 .bubao-chat__maximize,
 .bubao-chat__hide,
+.bubao-chat__sessions,
 .bubao-chat__clear {
     flex: 0 0 auto;
     display: inline-flex;
@@ -34254,23 +34254,26 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .bubao-chat__bar .task-bug-report-btn:disabled { cursor: progress; opacity: 0.72; }
 .bubao-chat__maximize:hover,
 .bubao-chat__hide:hover,
+.bubao-chat__sessions:hover,
 .bubao-chat__clear:hover {
-    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    background: color-mix(in srgb, var(--theme-text-muted, #64748b) 14%, transparent);
     color: var(--theme-text-primary, #1a1a1a);
 }
 .bubao-chat__maximize:focus-visible,
 .bubao-chat__hide:focus-visible,
+.bubao-chat__sessions:focus-visible,
 .bubao-chat__clear:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
 .bubao-chat__maximize[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    background: color-mix(in srgb, var(--theme-text-muted, #64748b) 14%, transparent);
     box-shadow: inset 0 0 0 1px var(--theme-border, #d5e0ef);
     color: var(--theme-text-primary, #1a1a1a);
 }
 .bubao-chat__maximize svg,
 .bubao-chat__hide svg,
+.bubao-chat__sessions svg,
 .bubao-chat__clear svg { display: block; }
 .bubao-chat__log {
     flex: 1;
@@ -35175,7 +35178,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .bubao-composer textarea::placeholder {
     /* Matches the agent composer's placeholder (--mc-muted → text-muted). */
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
 }
 
 /* 这台机器能接什么：交待之前就摆在那儿的一行小字。
@@ -35475,7 +35478,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     font-size: 12px;
     line-height: 1.2;
     white-space: nowrap;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
     user-select: none;
     flex-shrink: 0;
 }
@@ -35662,8 +35665,8 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .bubao-board__tool {
     flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     display: inline-flex;
     align-items: center;
@@ -35671,7 +35674,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     border: 0;
     border-radius: var(--radius-md, 8px);
     background: transparent;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
     cursor: pointer;
     transition: background 120ms ease, color 120ms ease;
 }
@@ -35717,7 +35720,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     font-weight: 600;
     letter-spacing: 0.04em;
     line-height: 1.4;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
 }
 /* The glyph in front of a section title: shape says what the section holds,
    tint says how much attention it asks for (live blue / waiting amber /
@@ -36045,7 +36048,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* The relative time on a row: how long ago Bubao set it up. */
 .bubao-task__ago {
     flex: 0 0 auto;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
     font-size: 0.786em;
     line-height: 1;
     white-space: nowrap;
@@ -36078,7 +36081,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .bubao-board__empty {
     margin: 0;
     max-width: 16em;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
     font-size: 0.857em;
     letter-spacing: 0.02em;
     line-height: 1.7;
@@ -36159,8 +36162,8 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
    outright: the × reveals on row hover, and stays visible while focused. */
 .bubao-task__delete {
     flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     display: inline-flex;
     align-items: center;
@@ -36168,9 +36171,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     border: 0;
     border-radius: var(--radius-md, 8px);
     background: transparent;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
     cursor: pointer;
-    opacity: 0;
+    opacity: 0.45;
     transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 .bubao-task-row:hover .bubao-task__delete,
@@ -36402,7 +36405,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     flex: 0 0 auto;
     display: inline-flex;
     gap: 2px;
-    opacity: 0;
+    opacity: 0.45;
     transition: opacity 120ms ease;
 }
 .bubao-task-row:hover .bubao-record__actions,
@@ -36546,7 +36549,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--theme-text-muted, #64748b);
     font-size: 0.786em;
     font-variant-numeric: tabular-nums;
     line-height: 1;
@@ -36562,7 +36565,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     flex: 0 0 auto;
     display: inline-flex;
     gap: 2px;
-    opacity: 0;
+    opacity: 0.45;
     transition: opacity 120ms ease;
 }
 .bubao-sched:hover .bubao-sched__actions,
@@ -36609,45 +36612,19 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     .bubao-board__record-list .bubao-task__ago { display: none; }
 }
 [data-ai-theme='dark'] .bubao-confirm__card {
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.46);
 }
 /* Dark card shadow: the agent composer's dark-surface pair — deeper drop, no
    white inset highlights. */
-[data-ai-theme='dark'] /* 补充目标提示条：这一句是递给某件在跑的活的。用户必须看见
-   它递给谁 —— 否则输入框里的话会被当成一句新活（意图分析就是这么读的）。 */
-.bubao-supplement {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border: 1px solid var(--theme-border, #e6edf5);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, transparent);
-    font-size: 12px;
-    color: var(--theme-text-secondary, #5b6b80);
-}
-.bubao-supplement__label {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.bubao-supplement button {
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-    color: var(--theme-primary, #2e75cb);
-    font: inherit;
-    padding: 2px 6px;
-    border-radius: 4px;
-}
-.bubao-supplement button:hover {
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
-}
-
-.bubao-composer {
+[data-ai-theme='dark'] .bubao-composer {
     box-shadow: 0 2px 12px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+@media (hover: none) {
+    .bubao-task__delete,
+    .bubao-record__actions,
+    .bubao-sched__actions {
+        opacity: 1;
+    }
 }
 [data-ai-theme='dark'] .bubao-composer__tool--attach,
 [data-ai-theme='dark'] .bubao-composer__tool--voice,
@@ -48527,32 +48504,319 @@ textarea.file-companion-queue-edit-input:focus-visible {
     opacity: 0.55;
 }
 
+/* 布宝汇报卡片：原 BubaoReportCard.tsx 内联样式迁出，跟随 chatFontSize 与主题 token。 */
+.bubao-report-card {
+    white-space: normal;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: min(100%, 46rem);
+    padding: 12px 14px;
+}
+.bubao-report-card__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 0.929em;
+}
+.bubao-report-card__badge {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    flex: none;
+    border-radius: 999px;
+    font-size: 0.857em;
+    font-weight: 700;
+    color: var(--theme-text-muted, #64748b);
+    background: var(--theme-surface-muted, #eef2f7);
+}
+.bubao-report-card__badge[data-tone="done"] {
+    color: var(--theme-success, #11813a);
+    background: color-mix(in srgb, var(--theme-success, #11813a) 14%, transparent);
+}
+.bubao-report-card__badge[data-tone="attention"] {
+    color: var(--theme-warning, #b26a00);
+    background: color-mix(in srgb, var(--theme-warning, #b26a00) 14%, transparent);
+}
+.bubao-report-card__takeover {
+    font-size: 0.857em;
+    line-height: 1.7;
+    color: var(--theme-warning, #b26a00);
+    background: color-mix(in srgb, var(--theme-warning, #b26a00) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--theme-warning, #b26a00) 32%, transparent);
+    border-radius: var(--radius-md, 8px);
+    padding: 8px 10px;
+}
+.bubao-report-card__conclusion {
+    font-size: 0.929em;
+    line-height: 1.7;
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-report-card__body {
+    font-size: 0.857em;
+    line-height: 1.7;
+    color: var(--theme-text-secondary, #5b6b80);
+    overflow-wrap: anywhere;
+    border-top: 1px solid var(--theme-border, #e6edf5);
+    padding-top: 8px;
+}
+.bubao-report-card__note {
+    font-size: 0.786em;
+    color: var(--theme-text-muted, #64748b);
+    margin-top: 4px;
+}
+.bubao-report-card__note--more {
+    margin-top: 6px;
+}
+
+/* 欢迎空态快捷示例：点击填入草稿框，不直接发送。 */
+.bubao-welcome-prompts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-width: min(100%, 42rem);
+    margin-top: 2px;
+}
+.bubao-welcome-prompt {
+    padding: 6px 12px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: 999px;
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-secondary, #5b6b80);
+    font: inherit;
+    font-size: 0.857em;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.bubao-welcome-prompt:hover {
+    border-color: var(--theme-primary, #2e75cb);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
+    color: var(--theme-primary-strong, #1e6bc5);
+}
+.bubao-welcome-prompt:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-welcome-prompt { transition: none; }
+}
+
 /* 布宝工作线（P1-2）：板面分层、资料索引与编辑表单。 */
 .bubao-lines { gap: 8px; }
-.bubao-line { border: 1px solid var(--theme-border); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--theme-surface); }
-.bubao-line__head { display: flex; align-items: center; gap: 6px; }
+.bubao-line {
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-lg, 12px);
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--theme-surface, #fff);
+}
+.bubao-line__head { display: flex; align-items: center; gap: 4px; }
+.bubao-line__toggle {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--theme-text-muted, #64748b);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-line__toggle:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-line__toggle:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
 .bubao-line__title { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.bubao-line__name { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bubao-line__goal { font-size: 11px; opacity: 0.72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bubao-line__brief { margin: 0; font-size: 11px; opacity: 0.8; white-space: pre-wrap; max-height: 4.5em; overflow: hidden; }
-.bubao-line__btn, .bubao-line__new { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 6px; font-size: 11px; }
-.bubao-line__btn:hover, .bubao-line__new:hover { background: var(--theme-hover, rgba(127, 127, 127, 0.14)); }
-.bubao-line__cards { display: flex; flex-direction: column; gap: 6px; }
-.bubao-line__empty { margin: 0; font-size: 11px; opacity: 0.65; }
+.bubao-line__name {
+    font-weight: 600;
+    font-size: 0.857em;
+    line-height: 1.4;
+    color: var(--theme-text-primary, #1a1a1a);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.bubao-line__goal {
+    font-size: 0.786em;
+    line-height: 1.4;
+    color: var(--theme-text-secondary, #5b6b80);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.bubao-line__brief {
+    display: -webkit-box;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font: inherit;
+    font-size: 0.786em;
+    line-height: 1.5;
+    color: var(--theme-text-secondary, #5b6b80);
+    white-space: pre-wrap;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    cursor: pointer;
+    border-radius: var(--radius-sm, 6px);
+}
+.bubao-line__brief--expanded {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+}
+.bubao-line__brief:hover {
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-line__brief:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+}
+.bubao-line__btn, .bubao-line__new {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    cursor: pointer;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm, 6px);
+    font: inherit;
+    font-size: 0.786em;
+    transition: background 120ms ease, color 120ms ease;
+}
+.bubao-line__btn:hover, .bubao-line__new:hover {
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-line__btn:focus-visible,
+.bubao-line__new:focus-visible,
+.bubao-line__attach:focus-visible,
+.bubao-line__input:focus-visible,
+.bubao-line__save:focus-visible,
+.bubao-line__cancel:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-line__cards {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+    padding-top: 6px;
+}
+/* 去除双层嵌套边框：工作线内卡片降级为轻量分隔行。 */
+.bubao-line__cards .bubao-card {
+    border: 0;
+    border-radius: var(--radius-md, 8px);
+    padding: 6px 4px;
+    background: transparent;
+}
+.bubao-line__cards .bubao-card + .bubao-card {
+    border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+}
+.bubao-line__empty {
+    margin: 0;
+    font-size: 0.786em;
+    color: var(--theme-text-muted, #64748b);
+}
 .bubao-line__materials { display: flex; flex-direction: column; gap: 4px; }
 .bubao-line__material-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
-.bubao-line__material { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.bubao-line__material {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.786em;
+    color: var(--theme-text-secondary, #5b6b80);
+}
 .bubao-line__material-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bubao-line__material-state { flex: none; font-size: 10px; padding: 1px 5px; border-radius: 999px; background: var(--theme-hover, rgba(127, 127, 127, 0.14)); }
-.bubao-line__material-state[data-invalid='true'] { color: var(--theme-danger); }
-.bubao-line__attach { font-size: 11px; border-radius: 6px; border: 1px solid var(--theme-border); background: transparent; color: inherit; padding: 2px 4px; max-width: 100%; }
-.bubao-line__editor { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--theme-border); border-radius: 10px; }
-.bubao-line__input { width: 100%; box-sizing: border-box; font-size: 12px; padding: 4px 6px; border: 1px solid var(--theme-border); border-radius: 6px; background: transparent; color: inherit; resize: vertical; font-family: inherit; }
-.bubao-line__error { margin: 0; font-size: 11px; color: var(--theme-danger); }
+.bubao-line__material-state {
+    flex: none;
+    font-size: 0.714em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-line__material-state[data-invalid='true'] {
+    color: var(--theme-danger, #dc1f25);
+    background: color-mix(in srgb, var(--theme-danger, #dc1f25) 10%, transparent);
+}
+.bubao-line__attach {
+    font: inherit;
+    font-size: 0.786em;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--theme-border, #e6edf5);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-secondary, #5b6b80);
+    padding: 3px 6px;
+    max-width: 100%;
+}
+.bubao-line__editor {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-md, 10px);
+    background: var(--theme-surface, #fff);
+}
+.bubao-line__input {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 0.857em;
+    padding: 5px 8px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #1a1a1a);
+    resize: vertical;
+    font-family: inherit;
+}
+.bubao-line__error { margin: 0; font-size: 0.786em; color: var(--theme-danger, #dc1f25); }
 .bubao-line__actions { display: flex; gap: 6px; }
-.bubao-line__save { border: 1px solid var(--theme-primary, #2e75cb); border-radius: 6px; background: var(--theme-primary, #2e75cb); color: #fff; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+.bubao-line__save {
+    border: 1px solid var(--mc-btn-primary-border, var(--theme-primary, #2e75cb));
+    border-radius: var(--radius-sm, 6px);
+    background: var(--mc-btn-primary-bg, var(--theme-primary, #2e75cb));
+    color: var(--mc-btn-primary-ink, #fff);
+    font: inherit;
+    font-size: 0.857em;
+    font-weight: 600;
+    padding: 4px 10px;
+    cursor: pointer;
+}
 .bubao-line__save:disabled, .bubao-line__cancel:disabled { opacity: 0.55; cursor: not-allowed; }
-.bubao-line__cancel { border: 1px solid var(--theme-border); border-radius: 6px; background: transparent; color: inherit; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+.bubao-line__cancel {
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--theme-text-secondary, #5b6b80);
+    font: inherit;
+    font-size: 0.857em;
+    padding: 4px 10px;
+    cursor: pointer;
+}
 
 /* G6: Skydive pointer label + painting canvas. The label is
    pointer-transparent; the canvas takes the pointer only while

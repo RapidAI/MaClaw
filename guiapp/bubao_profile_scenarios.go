@@ -32,17 +32,8 @@ type bubaoProfileScenario struct {
 	Grounding string
 }
 
-// bubaoProfileScenarioRegistry 是全部场景。顺序即界面上的切换顺序：旧五类在前。
+// bubaoProfileScenarioRegistry 是全部场景。顺序即界面上的切换顺序：可立即推进的任务在前，排期在最后。
 var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
-	{
-		ID:              bubaoProfileClassSchedule,
-		Title:           "定期汇总",
-		RequiredSlots:   []string{"project", "cadence"},
-		PromptSkeleton:  "在「{project}」里{verb}，并{schedule}",
-		DefaultMode:     "coding_dev",
-		SuggestSchedule: true,
-		Grounding:       "project",
-	},
 	{
 		ID:              bubaoProfileClassFinish,
 		Title:           "收尾",
@@ -57,24 +48,6 @@ var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
 		Title:           "交接",
 		RequiredSlots:   []string{"project", "handoff"},
 		PromptSkeleton:  "在「{project}」里{verb}，并写一份交接说明",
-		DefaultMode:     "coding_dev",
-		SuggestSchedule: false,
-		Grounding:       "project",
-	},
-	{
-		ID:              bubaoProfileClassVisibleResult,
-		Title:           "看产出",
-		RequiredSlots:   []string{"project", "deliverable"},
-		PromptSkeleton:  "把「{project}」做出一个能看的结果",
-		DefaultMode:     "coding_dev",
-		SuggestSchedule: false,
-		Grounding:       "project",
-	},
-	{
-		ID:              bubaoProfileClassRecentVisible,
-		Title:           "接着做",
-		RequiredSlots:   []string{"project", "deliverable"},
-		PromptSkeleton:  "在「{project}」里{verb}",
 		DefaultMode:     "coding_dev",
 		SuggestSchedule: false,
 		Grounding:       "project",
@@ -96,6 +69,33 @@ var bubaoProfileScenarioRegistry = []bubaoProfileScenario{
 		DefaultMode:     "chat",
 		SuggestSchedule: false,
 		Grounding:       "topic",
+	},
+	{
+		ID:              bubaoProfileClassVisibleResult,
+		Title:           "看产出",
+		RequiredSlots:   []string{"project", "deliverable"},
+		PromptSkeleton:  "把「{project}」做出一个能看的结果",
+		DefaultMode:     "coding_dev",
+		SuggestSchedule: false,
+		Grounding:       "project",
+	},
+	{
+		ID:              bubaoProfileClassRecentVisible,
+		Title:           "接着做",
+		RequiredSlots:   []string{"project", "deliverable"},
+		PromptSkeleton:  "在「{project}」里{verb}",
+		DefaultMode:     "coding_dev",
+		SuggestSchedule: false,
+		Grounding:       "project",
+	},
+	{
+		ID:              bubaoProfileClassSchedule,
+		Title:           "定期汇总",
+		RequiredSlots:   []string{"project", "cadence"},
+		PromptSkeleton:  "在「{project}」里{verb}，并{schedule}",
+		DefaultMode:     "coding_dev",
+		SuggestSchedule: true,
+		Grounding:       "project",
 	},
 }
 
@@ -231,10 +231,10 @@ func bubaoProfileFallbackTemplates(lang string) []BubaoProfileSuggestion {
 			Origin: "fallback",
 		},
 		{
-			Title:  bubaoProfileCardUI(lang, "Turn a repeated chore into a scheduled task", "把一件重复的活排成定时任务", "把一件重複的活排成定時任務"),
-			Prompt: bubaoProfileCardUI(lang, "Take something I do over and over and schedule it — first tell me what to schedule and how often.", "把一件我经常重复做的事排成定时任务，先告诉我要排什么、多久一次。", "把一件我經常重複做的事排成定時任務，先告訴我要排什麼、多久一次。"),
+			Title:  bubaoProfileCardUI(lang, "Wrap up a current task into a clear next-step plan", "把当前手头的工作梳理出下一步行动清单", "把目前手頭的工作梳理出下一步行動清單"),
+			Prompt: bubaoProfileCardUI(lang, "Review the work I am focusing on right now, summarize what is done and blocked, and propose the 3 highest-value next steps.", "梳理我眼下在推进的事情，总结已完成和卡点，给出最值得先做的 3 个下一步。", "梳理我眼下在推進的事情，總結已完成和卡點，給出最值得先做的 3 個下一步。"),
 			Mode:   "chat",
-			Class:  bubaoProfileClassSchedule,
+			Class:  bubaoProfileClassFinish,
 			Origin: "fallback",
 		},
 	}

@@ -2125,6 +2125,13 @@ func (f *fakePlatformViewerTokenRepo) ExtendExpiry(ctx context.Context, tokenID 
 	return nil
 }
 
+func (f *fakePlatformViewerTokenRepo) RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error {
+	_ = ctx
+	_ = tokenHash
+	_ = revokedAt
+	return nil
+}
+
 func (f *fakePlatformViewerTokenRepo) DeleteByUserID(ctx context.Context, userID string) (int64, error) {
 	_ = ctx
 	_ = userID

@@ -97,14 +97,48 @@ func (s *Service) ensureDesktopHydrated(tenantID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	rec, err := s.load(ctx, tenantID)
-	if err != nil {
-		return
+	var desktopState *desktopStateRecord
+	if repo := s.botMgmtRepo(); repo != nil {
+		row, found, err := repo.LoadDesktopState(ctx, tenantID)
+		if err != nil {
+			return
+		}
+		if found {
+			ds, err := desktopRowToRecord(row)
+			if err != nil {
+				return
+			}
+			desktopState = ds
+			if s.desktopStateVersion == nil {
+				s.desktopStateVersion = map[string]int64{}
+			}
+			s.desktopStateVersion[tenantID] = row.Version
+		} else {
+			// Fall back to full load once so any legacy system_settings blob is migrated.
+			rec, err := s.load(ctx, tenantID)
+			if err != nil {
+				return
+			}
+			desktopState = rec.Desktop
+			if row2, ok2, err2 := repo.LoadDesktopState(ctx, tenantID); err2 == nil && ok2 {
+				if s.desktopStateVersion == nil {
+					s.desktopStateVersion = map[string]int64{}
+				}
+				s.desktopStateVersion[tenantID] = row2.Version
+			}
+		}
+	} else {
+		rec, err := s.load(ctx, tenantID)
+		if err != nil {
+			return
+		}
+		desktopState = rec.Desktop
 	}
 	s.desktopHydrated[tenantID] = true
-	if rec.Desktop == nil {
+	if desktopState == nil {
 		return
 	}
+	rec := record{Desktop: desktopState}
 	now := s.now()
 	prefix := desktopTenantPrefix(tenantID)
 	for key, pin := range rec.Desktop.Pins {
@@ -287,12 +321,43 @@ func (s *Service) persistDesktopState(tenantID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	snap := s.desktopStateSnapshot(tenantID)
+	if repo := s.botMgmtRepo(); repo != nil {
+		row, err := desktopRecordToRow(tenantID, snap)
+		if err != nil {
+			log.Printf("[botmgmt] desktop state marshal failed: %v", err)
+			return
+		}
+		if s.desktopStateVersion == nil {
+			s.desktopStateVersion = map[string]int64{}
+		}
+		expected := s.desktopStateVersion[tenantID]
+		ver, err := repo.SaveDesktopStateCAS(ctx, tenantID, expected, row)
+		if err != nil {
+			// Refresh version once on CAS conflict (e.g. cleanup write from removeBot).
+			if cur, ok, loadErr := repo.LoadDesktopState(ctx, tenantID); loadErr == nil {
+				if ok {
+					expected = cur.Version
+				} else {
+					expected = 0
+				}
+				ver, err = repo.SaveDesktopStateCAS(ctx, tenantID, expected, row)
+			}
+		}
+		if err != nil {
+			log.Printf("[botmgmt] desktop state persist failed: %v", err)
+			return
+		}
+		s.desktopStateVersion[tenantID] = ver
+		return
+	}
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
 		log.Printf("[botmgmt] desktop state persist skipped: %v", err)
 		return
 	}
-	rec.Desktop = s.desktopStateSnapshot(tenantID)
+	rec.Desktop = snap
+	rec.desktopDirty = true
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		log.Printf("[botmgmt] desktop state persist failed: %v", err)
 	}
@@ -520,6 +585,7 @@ func dropPersistedBotDesktop(rec *record, tenantID, owner, botID string) {
 	if rec == nil || rec.Desktop == nil {
 		return
 	}
+	rec.desktopDirty = true
 	botID = strings.TrimSpace(botID)
 	owner = strings.TrimSpace(owner)
 	delete(rec.Desktop.Queues, desktopQueueKey(tenantID, owner, botID))
@@ -543,6 +609,7 @@ func dropPersistedDesktopHold(rec *record, viewKey string) {
 	if rec == nil || rec.Desktop == nil || viewKey == "" {
 		return
 	}
+	rec.desktopDirty = true
 	delete(rec.Desktop.Pins, viewKey)
 	delete(rec.Desktop.Views, viewKey)
 }
@@ -559,6 +626,7 @@ func clearPersistedKeyboardBy(rec *record, viewKey, botID string) {
 	if pin == nil || strings.TrimSpace(pin.KeyboardBy) != botID || botID == "" {
 		return
 	}
+	rec.desktopDirty = true
 	pin.KeyboardBy = ""
 }
 

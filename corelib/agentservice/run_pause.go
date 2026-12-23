@@ -134,6 +134,27 @@ func (r *runPauses) release(runID string) bool {
 	return true
 }
 
+func (s *Service) isRunPaused(runID string) bool {
+	if s == nil {
+		return false
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false
+	}
+	now := s.now()
+	s.pauses.mu.Lock()
+	defer s.pauses.mu.Unlock()
+	g, ok := s.pauses.gates[runID]
+	if !ok || g == nil {
+		return false
+	}
+	if !g.expires.IsZero() && now.After(g.expires) {
+		return false
+	}
+	return true
+}
+
 // PauseRun asks a running run to hold at its next step boundary. timeout <= 0
 // uses the configured default, except that a negative timeout means an
 // explicit indefinite user pause. Pausing an already

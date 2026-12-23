@@ -50,8 +50,8 @@ func TestBubaoProfileFallbackTemplatesFollowTheUILanguage(t *testing.T) {
 	if en[0].Title != "Write an announcement for external release" {
 		t.Fatalf("en content-piece title = %q", en[0].Title)
 	}
-	if en[2].Class != bubaoProfileClassSchedule || en[2].Title != "Turn a repeated chore into a scheduled task" {
-		t.Fatalf("en schedule template = %+v", en[2])
+	if en[2].Class != bubaoProfileClassFinish || en[2].Title != "Wrap up a current task into a clear next-step plan" {
+		t.Fatalf("en finish template = %+v", en[2])
 	}
 
 	// zh-Hant 是繁体（「發布」不是「发布」）。
@@ -66,8 +66,8 @@ func TestBubaoProfileFallbackTemplatesFollowTheUILanguage(t *testing.T) {
 		if hans[0].Title != "写一篇对外发布稿" || hans[0].Prompt != "用我手头的素材写一篇对外发布稿，先列提纲给我看。" {
 			t.Fatalf("zh-Hans(%q) content-piece = %+v, want today's wording verbatim", lang, hans[0])
 		}
-		if hans[2].Title != "把一件重复的活排成定时任务" {
-			t.Fatalf("zh-Hans(%q) schedule title = %q", lang, hans[2].Title)
+		if hans[2].Title != "把当前手头的工作梳理出下一步行动清单" {
+			t.Fatalf("zh-Hans(%q) finish title = %q", lang, hans[2].Title)
 		}
 	}
 }

@@ -2464,6 +2464,16 @@ func (s *IdentityService) AuthenticateViewer(ctx context.Context, rawToken strin
 	return &ViewerPrincipal{TenantID: tenantID, UserID: user.ID, Email: user.Email}, nil
 }
 
+// RevokeViewerToken revokes a single browser/client viewer token by its raw
+// secret without affecting other sessions belonging to the same user.
+func (s *IdentityService) RevokeViewerToken(ctx context.Context, rawToken string) error {
+	rawToken = strings.TrimSpace(rawToken)
+	if rawToken == "" || s == nil || s.viewerTok == nil {
+		return nil
+	}
+	return s.viewerTok.RevokeByTokenHash(ctx, hashToken(rawToken), time.Now().UTC())
+}
+
 func (s *IdentityService) createApprovedUser(ctx context.Context, email string) (*store.User, error) {
 	return s.createApprovedUserForTenant(ctx, tenantIDFromContext(ctx), email)
 }

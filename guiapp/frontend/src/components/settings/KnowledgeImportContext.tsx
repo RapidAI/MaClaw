@@ -1,9 +1,12 @@
 import {
+    Suspense,
     createContext,
+    lazy,
     useCallback,
     useContext,
     useEffect,
     useMemo,
+    useRef,
     useState,
     type ReactNode,
 } from 'react';
@@ -14,14 +17,17 @@ import { surfaceText } from '../../i18n/mnSurface';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { startVisibleInterval } from '../../utils/visibleInterval';
 import {
-    KnowledgeImportFloatingBar,
     isKnowledgeImportJobActive,
     isKnowledgeImportJobTerminal,
     mergeKnowledgeImportJobSnapshot,
     mergeKnowledgeImportProgress,
     type ImportJob,
     type KnowledgeImportTFunc,
-} from './KnowledgeImportDialog';
+} from './knowledgeImportState';
+
+const KnowledgeImportFloatingBar = lazy(() =>
+    import('./KnowledgeImportDialog').then((m) => ({ default: m.KnowledgeImportFloatingBar }))
+);
 
 const EXPAND_FLAG = 'maclaw.knowledgeImport.expand';
 export const KNOWLEDGE_IMPORT_EXPAND_EVENT = 'maclaw:knowledge-import-expand';
@@ -72,33 +78,44 @@ export function KnowledgeImportProvider({ children }: { children: ReactNode }) {
     const [job, setJob] = useState<ImportJob | null>(null);
     const [dialogOpen, setDialogOpen] = useState(false);
     const [dismissedJobId, setDismissedJobId] = useState('');
+    const jobRef = useRef<ImportJob | null>(null);
+    jobRef.current = job;
+    const dismissedJobIdRef = useRef('');
+    dismissedJobIdRef.current = dismissedJobId;
 
     const publishJob = useCallback((next: ImportJob | null) => {
         if (!next) {
-            setJob(prev => {
-                if (prev?.id && isKnowledgeImportJobTerminal(prev)) {
-                    setDismissedJobId(String(prev.id));
-                }
-                return null;
-            });
+            const prev = jobRef.current;
+            if (prev?.id && isKnowledgeImportJobTerminal(prev)) {
+                const id = String(prev.id);
+                dismissedJobIdRef.current = id;
+                setDismissedJobId(id);
+            }
+            jobRef.current = null;
+            setJob(null);
             return;
         }
-        setJob(prev => {
-            if (prev?.id && next.id && String(prev.id) === String(next.id)) {
-                return mergeKnowledgeImportJobSnapshot(prev, next);
-            }
-            return next;
-        });
-        if (next.id && next.id === dismissedJobId) {
+        const prev = jobRef.current;
+        const merged = prev?.id && next.id && String(prev.id) === String(next.id)
+            ? mergeKnowledgeImportJobSnapshot(prev, next)
+            : next;
+        jobRef.current = merged;
+        setJob(merged);
+        if (next.id && next.id === dismissedJobIdRef.current) {
+            dismissedJobIdRef.current = '';
             setDismissedJobId('');
         }
-    }, [dismissedJobId]);
+    }, []);
 
     const dismissTerminalJob = useCallback(() => {
-        setJob(prev => {
-            if (prev?.id) setDismissedJobId(String(prev.id));
-            return null;
-        });
+        const prev = jobRef.current;
+        if (prev?.id) {
+            const id = String(prev.id);
+            dismissedJobIdRef.current = id;
+            setDismissedJobId(id);
+        }
+        jobRef.current = null;
+        setJob(null);
     }, []);
 
     const requestExpand = useCallback(() => {
@@ -123,14 +140,14 @@ export function KnowledgeImportProvider({ children }: { children: ReactNode }) {
                 // Ignore events for a different job when one is already tracked,
                 // unless we have no job yet (fresh start / remount recovery).
                 if (prevId && prevId !== eventJobId) return prev;
-                if (eventJobId === dismissedJobId && !isKnowledgeImportJobActive({ status: data.status })) {
+                if (eventJobId === dismissedJobIdRef.current && !isKnowledgeImportJobActive({ status: data.status })) {
                     return prev;
                 }
                 return mergeKnowledgeImportProgress(prev, data);
             });
         });
         return () => { cleanup(); };
-    }, [dismissedJobId]);
+    }, []);
 
     // Polling fallback while job is running (dialog may be unmounted).
     useEffect(() => {
@@ -175,12 +192,14 @@ export function KnowledgeImportProvider({ children }: { children: ReactNode }) {
         <KnowledgeImportContext.Provider value={value}>
             {children}
             {showFloat && job && (
-                <KnowledgeImportFloatingBar
-                    job={job}
-                    t={t}
-                    onExpand={requestExpand}
-                    onDismiss={isKnowledgeImportJobTerminal(job) ? dismissTerminalJob : undefined}
-                />
+                <Suspense fallback={null}>
+                    <KnowledgeImportFloatingBar
+                        job={job}
+                        t={t}
+                        onExpand={requestExpand}
+                        onDismiss={isKnowledgeImportJobTerminal(job) ? dismissTerminalJob : undefined}
+                    />
+                </Suspense>
             )}
         </KnowledgeImportContext.Provider>
     );

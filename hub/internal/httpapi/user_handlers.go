@@ -99,6 +99,9 @@ func authenticateViewerOrMbotSession(r *http.Request, identity *auth.IdentitySer
 	if err != nil || cookie == nil || strings.TrimSpace(cookie.Value) == "" {
 		return nil, auth.ErrInvalidUserCredentials
 	}
+	if !checkMbotCookieCSRF(r) {
+		return nil, auth.ErrInvalidUserCredentials
+	}
 	principal, err := identity.AuthenticateViewer(r.Context(), strings.TrimSpace(cookie.Value))
 	if err != nil || principal == nil {
 		return nil, auth.ErrInvalidUserCredentials

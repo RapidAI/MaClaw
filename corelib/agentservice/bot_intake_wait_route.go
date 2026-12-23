@@ -252,17 +252,91 @@ func waitReplyPolarity(text string) string {
 	return ""
 }
 
-func waitOptionPolarity(option string) string {
+var waitOptionAffirmativePrefixes = []string{
+	"确认", "确定", "同意", "允许", "批准", "继续", "执行", "开始", "可以", "好的", "没问题",
+	"confirm", "continue", "proceed", "approve", "accept", "agree", "allow", "yes", "okay", "ok",
+}
+
+var waitOptionNegativePrefixes = []string{
+	"取消", "拒绝", "停止", "放弃", "终止", "撤回", "不要", "不行", "不用", "不是", "不对",
+	"不可以", "不同意", "不允许", "不确认", "不批准", "不执行", "不继续", "不保存", "不发送", "不删除", "不修改", "不开启", "不启用",
+	"暂不", "先不", "先停", "跳过", "忽略", "算了", "否",
+	"cancel", "reject", "stop", "abort", "decline", "deny", "skip", "nope", "no",
+}
+
+func isASCIIWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func hasOptionActionPrefix(clause, prefix string) bool {
+	if !strings.HasPrefix(clause, prefix) {
+		return false
+	}
+	if len(clause) == len(prefix) {
+		return true
+	}
+	// For ASCII prefixes (e.g. "no", "ok"), require a word boundary so "no"
+	// never matches "notebook" and "ok" never matches "okayish"/"oklahoma".
+	last := prefix[len(prefix)-1]
+	if isASCIIWordChar(last) && isASCIIWordChar(clause[len(prefix)]) {
+		return false
+	}
+	return true
+}
+
+func leadingOptionClause(option string) string {
 	low := strings.ToLower(strings.TrimSpace(option))
-	for word := range waitNegativeWords {
-		if strings.Contains(low, word) {
-			return "no"
+	// Strip parenthetical qualifiers like "继续执行（不覆盖旧文件）" so negative
+	// modifiers inside the explanation do not flip the primary action polarity.
+	if idx := strings.IndexAny(low, "（(,，:：-—|/"); idx > 0 {
+		low = low[:idx]
+	}
+	return strings.Trim(low, `。.!！?？~～,，;；:："'“”‘’ `)
+}
+
+func waitOptionPolarity(option string) string {
+	full := strings.Trim(strings.ToLower(strings.TrimSpace(option)), `。.!！?？~～,，;；:："'“”‘’ `)
+	if full == "" {
+		return ""
+	}
+	if waitAffirmativeWords[full] {
+		return "yes"
+	}
+	if waitNegativeWords[full] || full == "否" {
+		return "no"
+	}
+	clause := leadingOptionClause(option)
+	if clause == "" {
+		return ""
+	}
+	if waitAffirmativeWords[clause] {
+		return "yes"
+	}
+	if waitNegativeWords[clause] || clause == "否" {
+		return "no"
+	}
+	hasYes := false
+	for _, prefix := range waitOptionAffirmativePrefixes {
+		if hasOptionActionPrefix(clause, prefix) {
+			hasYes = true
+			break
 		}
 	}
-	for word := range waitAffirmativeWords {
-		if strings.Contains(low, word) {
-			return "yes"
+	hasNo := false
+	for _, prefix := range waitOptionNegativePrefixes {
+		if hasOptionActionPrefix(clause, prefix) {
+			hasNo = true
+			break
 		}
+	}
+	if hasYes && hasNo {
+		return ""
+	}
+	if hasYes {
+		return "yes"
+	}
+	if hasNo {
+		return "no"
 	}
 	return ""
 }
@@ -419,6 +493,27 @@ func latinWords(text string) []string {
 	})
 }
 
+// splitWaitClarifyTag extracts an optional trailing " [#<id>]" disambiguator
+// appended when multiple waiting tasks share the same truncated title.
+func splitWaitClarifyTag(label string) (title, idSuffix string) {
+	label = strings.TrimSpace(label)
+	if idx := strings.LastIndex(label, " [#"); idx > 0 && strings.HasSuffix(label, "]") {
+		suf := strings.TrimSpace(label[idx+3 : len(label)-1])
+		if suf != "" {
+			return strings.TrimSpace(label[:idx]), suf
+		}
+	}
+	return label, ""
+}
+
+func waitClarifyIDSuffix(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) <= 6 {
+		return id
+	}
+	return id[len(id)-6:]
+}
+
 // parseWaitClarifyReply reads the actionable clarify option back:
 // 回复「<task>」：<answer> or Reply to "<task>": <answer>.
 func parseWaitClarifyReply(content string) (title, answer string, ok bool) {
@@ -487,9 +582,14 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 			Reason: "clarify new task",
 		}, true
 	}
-	if title, answer, ok := parseWaitClarifyReply(content); ok {
+	if rawTitle, answer, ok := parseWaitClarifyReply(content); ok {
+		title, idSuffix := splitWaitClarifyTag(rawTitle)
 		for _, c := range append(append([]Commitment(nil), candidates...), rechecks...) {
-			if commitmentWaitTitle(c) != title {
+			if idSuffix != "" {
+				if waitClarifyIDSuffix(c.ID) != idSuffix {
+					continue
+				}
+			} else if commitmentWaitTitle(c) != title {
 				continue
 			}
 			if s.waitClarifyExpired(ctx, c.ID, title, answer) {
@@ -604,32 +704,56 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 	return s.waitReplyClarify(ctx, lang, ordered, content), true
 }
 
+const maxWaitClarifyOptions = 5
+
+// waitClarifyLabels builds up to maxWaitClarifyOptions unique display labels
+// shared by both the clarify prompt text and the clickable option buttons,
+// appending " [#<6-char-id-suffix>]" when truncated titles collide.
+func waitClarifyLabels(candidates []Commitment) []string {
+	titleCount := map[string]int{}
+	for _, c := range candidates {
+		if t := commitmentWaitTitle(c); t != "" {
+			titleCount[t]++
+		}
+	}
+	labels := make([]string, 0, maxWaitClarifyOptions)
+	seenIDs := map[string]bool{}
+	for _, c := range candidates {
+		if len(labels) >= maxWaitClarifyOptions {
+			break
+		}
+		title := commitmentWaitTitle(c)
+		if title == "" || seenIDs[c.ID] {
+			continue
+		}
+		seenIDs[c.ID] = true
+		label := title
+		if titleCount[title] > 1 && strings.TrimSpace(c.ID) != "" {
+			label = title + " [#" + waitClarifyIDSuffix(c.ID) + "]"
+		}
+		labels = append(labels, label)
+	}
+	return labels
+}
+
 // waitClarifyOptions are the actionable choices of a clarify card: clicking
 // one sends a message naming a task and carrying the original words, which
 // routeWaitingReply recognizes and routes deterministically.
 func waitClarifyOptions(lang string, candidates []Commitment, original string) []string {
 	original = strings.TrimSpace(original)
-	options := make([]string, 0, 3)
-	seen := map[string]bool{}
-	for _, c := range candidates {
-		if len(options) >= 2 {
-			break
-		}
-		title := commitmentWaitTitle(c)
-		if title == "" || seen[title] {
-			continue
-		}
-		seen[title] = true
+	labels := waitClarifyLabels(candidates)
+	options := make([]string, 0, len(labels)+1)
+	for _, label := range labels {
 		if intakePrefersChinese(lang, "") {
 			if original != "" {
-				options = append(options, "回复「"+title+"」："+original)
+				options = append(options, "回复「"+label+"」："+original)
 			} else {
-				options = append(options, "回复「"+title+"」")
+				options = append(options, "回复「"+label+"」")
 			}
 		} else if original != "" {
-			options = append(options, "Reply to \""+title+"\": "+original)
+			options = append(options, "Reply to \""+label+"\": "+original)
 		} else {
-			options = append(options, "Reply to \""+title+"\"")
+			options = append(options, "Reply to \""+label+"\"")
 		}
 	}
 	// The person may mean neither task. That choice must exist so a wrong
@@ -783,27 +907,28 @@ func (s *Service) waitClarifyExpired(ctx context.Context, commitmentID, title, a
 }
 
 func waitReplyClarifyIntake(lang string, candidates []Commitment, original string) BotIntake {
-	names := make([]string, 0, 2)
-	for _, c := range candidates {
-		if len(names) >= 2 {
-			break
-		}
-		title := commitmentWaitTitle(c)
-		if title != "" {
-			names = append(names, "「"+title+"」")
-		}
+	labels := waitClarifyLabels(candidates)
+	names := make([]string, 0, len(labels))
+	for _, label := range labels {
+		names = append(names, "「"+label+"」")
 	}
 	var text string
 	if intakePrefersChinese(lang, "") {
-		if len(names) >= 2 {
+		switch {
+		case len(names) > 2:
+			text = "这条消息是在回复 " + strings.Join(names, "、") + " 中的哪一项？点下面的对应选项、点任务里的回复按钮，或者直接说明是哪一项；如果是新任务，请直接说要做什么。"
+		case len(names) == 2:
 			text = "这条消息是在回复 " + names[0] + " 还是 " + names[1] + "？点下面的对应选项、点任务里的回复按钮，或者直接说明是哪一项；如果是新任务，请直接说要做什么。"
-		} else {
+		default:
 			text = "这条消息是在回复 " + strings.Join(names, "、") + " 吗？点下面的选项或任务里的回复按钮；如果是新任务，请直接说要做什么。"
 		}
 	} else {
-		if len(names) >= 2 {
+		switch {
+		case len(names) > 2:
+			text = "Is this a reply to " + strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1] + "? Pick the matching option below, pick the reply on the task, or say which one; if it is a new task, tell me what to do."
+		case len(names) == 2:
 			text = "Is this a reply to " + names[0] + " or " + names[1] + "? Pick the matching option below, pick the reply on the task, or say which one; if it is a new task, tell me what to do."
-		} else {
+		default:
 			text = "Is this a reply to " + strings.Join(names, " or ") + "? Pick the option below or the reply on the task, or say which one; if it is a new task, tell me what to do."
 		}
 	}

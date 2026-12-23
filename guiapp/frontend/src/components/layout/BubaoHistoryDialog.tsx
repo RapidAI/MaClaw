@@ -84,9 +84,34 @@ export const BubaoHistoryDialog = memo(function BubaoHistoryDialog({ lang, theme
         }
         dialog?.focus({ preventScroll: true });
         const onKey = (event: globalThis.KeyboardEvent) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            onCloseRef.current();
+            if (event.key === "Escape") {
+                event.preventDefault();
+                onCloseRef.current();
+                return;
+            }
+            if (event.key !== "Tab" || !dialog) return;
+            const focusables = Array.from(
+                dialog.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                ),
+            ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+            if (focusables.length === 0) {
+                event.preventDefault();
+                dialog.focus();
+                return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const current = document.activeElement as HTMLElement | null;
+            if (event.shiftKey) {
+                if (!current || current === first || !dialog.contains(current)) {
+                    event.preventDefault();
+                    last.focus();
+                }
+            } else if (!current || current === last || !dialog.contains(current)) {
+                event.preventDefault();
+                first.focus();
+            }
         };
         window.addEventListener("keydown", onKey);
         return () => {

@@ -68,12 +68,34 @@ function pdfjsStaticPlugin(): Plugin {
 function manualChunks(id: string): string | undefined {
   const normalized = id.replace(/\\/g, '/')
 
-  if (normalized.includes('/node_modules/')) {
-    if (normalized.includes('/katex/')) return 'katex'
-    if (normalized.includes('/cytoscape/')) return 'cytoscape'
+  if (
+    normalized.includes('/node_modules/react/') ||
+    normalized.includes('/node_modules/react-dom/') ||
+    normalized.includes('/node_modules/scheduler/')
+  ) {
+    return 'react-vendor'
+  }
+  if (normalized.includes('/node_modules/katex/')) return 'katex'
+  if (normalized.includes('/node_modules/cytoscape/')) return 'cytoscape'
+  if (normalized.includes('/node_modules/mermaid/')) return 'mermaid'
+  if (normalized.includes('/node_modules/docx-preview/')) return 'docx-preview'
+  if (normalized.includes('/node_modules/xlsx/')) return 'xlsx'
+  if (
+    normalized.includes('/node_modules/react-markdown/') ||
+    normalized.includes('/node_modules/unified/') ||
+    normalized.includes('/node_modules/remark-') ||
+    normalized.includes('/node_modules/rehype-') ||
+    normalized.includes('/node_modules/micromark') ||
+    normalized.includes('/node_modules/mdast-') ||
+    normalized.includes('/node_modules/hast-') ||
+    normalized.includes('/node_modules/unist-') ||
+    normalized.includes('/node_modules/vfile')
+  ) {
+    return 'markdown-vendor'
   }
 
   if (normalized.includes('/wailsjs/')) return 'wails'
+  if (normalized.includes('/src/components/ai/WorkbenchIcons.tsx')) return 'ui-icons'
 
   return undefined
 }

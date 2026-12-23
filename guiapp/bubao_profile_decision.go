@@ -143,18 +143,20 @@ func bubaoProfileProjectKey(project BubaoProfileProject) string {
 
 // bubaoProfileClassOf 是这份画像赢的那一类。
 //
-// 顺序与倾向那句话是同一把开关：反复且至少两个项目 → 排期；开工多于收尾
-// → 收尾；有冷掉的 → 交接；只剩一个项目 → 做出能看的结果；还有项目 →
-// 最近这一个；没有项目 → 空。
+// 优先级以「眼下最有价值的下一步」为准，而不是一律把用户往定时任务上推：
+// 有开了没收尾的项目 → 先收尾（finish）；有冷掉的项目 → 先交接（closeout）；
+// 只有在手头项目都已产出且没冷掉、同时确实存在未覆盖的真重复时 → 才推荐
+// 排期（schedule）；否则单项目看产出（visible-result），多项目接着做
+// （recent-visible）。
 func bubaoProfileClassOf(profile BubaoUserProfile) string {
 	started, shipped := bubaoProfileShippedCounts(profile.Projects)
 	switch {
-	case bubaoProfileHasScheduleRepeat(profile):
-		return bubaoProfileClassSchedule
 	case started > 0 && started > shipped:
 		return bubaoProfileClassFinish
 	case len(profile.Stalled) > 0:
 		return bubaoProfileClassCloseout
+	case bubaoProfileHasScheduleRepeat(profile):
+		return bubaoProfileClassSchedule
 	case len(profile.Projects) == 1:
 		return bubaoProfileClassVisibleResult
 	case len(profile.Projects) > 0:

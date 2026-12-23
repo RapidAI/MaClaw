@@ -1437,20 +1437,26 @@
   root.mbotChatStatus = function (runs) {
     var list = runs || [];
     var hasLive = false;
+    var hasPaused = false;
     for (var i = 0; i < list.length; i++) {
       var run = list[i];
       if (!run || run.stale) continue;
       var status = String(run.commitment_status || run.status || "").trim().toLowerCase();
-      if (status === "completed" || status === "closed") continue;
+      if (status === "completed" || status === "closed" || status === "cancelled" || status === "canceled") continue;
       var waitReason = String(run.commitment_wait_reason || "").trim().toLowerCase();
-      if (run.waiting_for_user || waitReason === "user_input" || waitReason === "manual_review") {
+      if (run.waiting_for_user || run.commitment_pending_ask || waitReason === "user_input" || waitReason === "manual_review") {
         return { tone: "waiting", text: "等你回复" };
+      }
+      if (run.paused === true || waitReason === "user_pause") {
+        hasPaused = true;
+        continue;
       }
       if ((run.run_id && (run.status === "running" || run.status === "queued")) || status === "in_progress" || status === "verifying") {
         hasLive = true;
       }
     }
     if (hasLive) return { tone: "working", text: "正在做" };
+    if (hasPaused) return { tone: "idle", text: "已暂停" };
     return { tone: "idle", text: "空闲" };
   };
 

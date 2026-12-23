@@ -124,6 +124,7 @@ func TestMbotShippedLogic(t *testing.T) {
 	}
 	script := `
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const code = fs.readFileSync(process.env.MBOT_LOGIC, "utf8");
 const sandbox = { console, URL, Intl, TextDecoder, TextEncoder, DataView, Uint8Array, ArrayBuffer, JSON };
@@ -439,7 +440,10 @@ console.log("SETTINGS modes=" + modes.join(",") + " ids=" + ids.join(",") + " sa
 const harness = fs.readFileSync(process.env.MBOT_HARNESS, "utf8").split(/\r?\n\/\/ SPLIT\r?\n/);
 if (harness.length !== 2) throw new Error("harness parts " + harness.length);
 vm.runInContext(harness[0], sandbox, { filename: "mbot-harness-prelude.js" });
-vm.runInContext(fs.readFileSync(process.env.MBOT_APP, "utf8"), sandbox, { filename: "mbot-app.js" });
+const appScripts = (process.env.MBOT_APP_SCRIPTS || process.env.MBOT_APP).split(path.delimiter).filter(Boolean);
+for (const scriptFile of appScripts) {
+  vm.runInContext(fs.readFileSync(scriptFile, "utf8"), sandbox, { filename: path.basename(scriptFile) });
+}
 vm.runInContext(harness[1], sandbox, { filename: "mbot-harness-assert.js" });
 console.log("PASS");
 `
@@ -447,10 +451,32 @@ console.log("PASS");
 	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	mbotModules := []string{
+		"mbot-transport.js",
+		"mbot-auth.js",
+		"mbot-chat.js",
+		"mbot-computer.js",
+		"mbot-rooms.js",
+		"mbot-settings.js",
+		"mbot-app.js",
+	}
+	var modulePaths []string
+	var pageBuf strings.Builder
+	for _, name := range mbotModules {
+		p := filepath.Join(root, "web", "mbot", name)
+		modulePaths = append(modulePaths, p)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pageBuf.Write(raw)
+		pageBuf.WriteByte('\n')
+	}
 	cmd := exec.Command(node, scriptPath)
 	cmd.Env = append(os.Environ(),
 		"MBOT_LOGIC="+logic,
 		"MBOT_APP="+filepath.Join(root, "web", "mbot", "mbot-app.js"),
+		"MBOT_APP_SCRIPTS="+strings.Join(modulePaths, string(os.PathListSeparator)),
 		"MBOT_HARNESS="+filepath.Join(root, "internal", "httpapi", "testdata", "mbot_app_harness.js"),
 	)
 	out, err := cmd.CombinedOutput()
@@ -461,11 +487,7 @@ console.log("PASS");
 	if !strings.Contains(string(out), "PASS") || !strings.Contains(string(out), "COMPUTER_APP ") {
 		t.Fatalf("realm output: %s", out)
 	}
-	app, err := os.ReadFile(filepath.Join(root, "web", "mbot", "mbot-app.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(app)
+	page := pageBuf.String()
 	for _, need := range []string{
 		"mbotH264VideoMessage",
 		"new VideoDecoder",

@@ -220,4 +220,39 @@ describe('布宝板面工作线', () => {
             task_path: 'D:/work/tasks/c',
         }));
     });
+
+    it('collapses a work line body and toggles brief expansion', async () => {
+        bubaoLinesMock.mockResolvedValue([
+            line({
+                id: 'l1',
+                name: '接口重构',
+                brief: '第一行口径\n第二行口径\n第三行口径\n第四行口径',
+                task_paths: ['D:/work/tasks/a'],
+                task_count: 1,
+            }),
+        ]);
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '接口重构一期', projectPath: 'D:/work/tasks/a', status: '进行中' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const brief = await screen.findByTestId('bubao-line-brief');
+        expect(brief.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(brief);
+        expect(screen.getByTestId('bubao-line-brief').getAttribute('aria-expanded')).toBe('true');
+
+        const toggle = screen.getByTestId('bubao-line-toggle');
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(screen.queryByTestId('bubao-line-brief')).toBeNull();
+        expect(screen.getByTestId('bubao-line').getAttribute('data-collapsed')).toBe('true');
+
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByTestId('bubao-line-brief')).toBeTruthy();
+    });
 });

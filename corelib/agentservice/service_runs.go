@@ -395,6 +395,9 @@ func (s *Service) enrichRun(run Run) (Run, error) {
 	if run.CompletedAt != nil {
 		run.DurationMs = run.CompletedAt.Sub(run.StartedAt).Milliseconds()
 	}
+	if run.Status == RunStatusRunning && s.isRunPaused(run.ID) {
+		run.Paused = true
+	}
 	s.fillBotTask(&run)
 	if strings.TrimSpace(run.AssistantMessageID) == "" {
 		return run, nil

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,6 +73,10 @@ func botViewerPrincipal(w http.ResponseWriter, r *http.Request, identity botAuth
 			writeError(w, http.StatusUnauthorized, "MACHINE_UNAUTHORIZED", "machine authorization required")
 			return nil, false
 		}
+		if !checkMbotCookieCSRF(r) {
+			writeError(w, http.StatusForbidden, "CSRF_REJECTED", "cross-site cookie write request rejected")
+			return nil, false
+		}
 		viewer, err := identity.AuthenticateViewer(r.Context(), strings.TrimSpace(cookie.Value))
 		if err != nil || viewer == nil {
 			writeError(w, http.StatusUnauthorized, "MACHINE_UNAUTHORIZED", "machine authorization required")
@@ -99,6 +105,86 @@ func botViewerPrincipal(w http.ResponseWriter, r *http.Request, identity botAuth
 		UserID:    viewer.UserID,
 		MachineID: strings.TrimSpace(r.Header.Get("X-Machine-ID")),
 	}, true
+}
+
+// checkMbotCookieCSRF rejects cross-site browser mutations authenticated solely
+// by the HttpOnly mbot_session cookie. Safe methods (GET/HEAD/OPTIONS) and
+// non-browser clients without Origin/Referer/Sec-Fetch-Site headers pass.
+func checkMbotCookieCSRF(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, "":
+		return true
+	}
+	if fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); fetchSite != "" {
+		switch fetchSite {
+		case "same-origin", "none":
+		default:
+			return false
+		}
+	}
+	expectedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if expectedHost != "" {
+		if comma := strings.IndexByte(expectedHost, ','); comma >= 0 {
+			expectedHost = strings.TrimSpace(expectedHost[:comma])
+		}
+	} else {
+		expectedHost = strings.TrimSpace(r.Host)
+	}
+	reqSecure := mbotSessionSecure(r)
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return false
+		}
+		u, err := url.Parse(origin)
+		if err != nil || strings.TrimSpace(u.Host) == "" {
+			return false
+		}
+		if reqSecure && !strings.EqualFold(u.Scheme, "https") {
+			return false
+		}
+		uHost := normalizeOriginHost(u.Host, strings.EqualFold(u.Scheme, "https"))
+		eHost := normalizeOriginHost(expectedHost, reqSecure || strings.EqualFold(u.Scheme, "https"))
+		if eHost != "" && !strings.EqualFold(uHost, eHost) {
+			return false
+		}
+		return true
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		u, err := url.Parse(referer)
+		if err != nil || strings.TrimSpace(u.Host) == "" {
+			return false
+		}
+		if reqSecure && !strings.EqualFold(u.Scheme, "https") {
+			return false
+		}
+		uHost := normalizeOriginHost(u.Host, strings.EqualFold(u.Scheme, "https"))
+		eHost := normalizeOriginHost(expectedHost, reqSecure || strings.EqualFold(u.Scheme, "https"))
+		if eHost != "" && !strings.EqualFold(uHost, eHost) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeOriginHost(host string, isHTTPS bool) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	h, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
+	}
+	if (isHTTPS && port == "443") || (!isHTTPS && port == "80") {
+		if strings.Contains(h, ":") {
+			return "[" + h + "]"
+		}
+		return h
+	}
+	return host
 }
 
 // GetBotAccessHandler GET /api/v1/bots/access
@@ -1406,15 +1492,21 @@ func GetBotActiveRunsHandler(svc *botmgmt.Service, identity botAuthenticator) ht
 			}
 			return
 		}
-		items, err := svc.ActiveDesktopRuns(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"))
+		report, err := svc.ActiveDesktopRunsWithMeta(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"))
 		if err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}
+		items := report.Items
 		if items == nil {
 			items = []botmgmt.ActiveDesktopRun{}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		payload := map[string]any{"items": items}
+		if report.Degraded {
+			payload["degraded"] = true
+			payload["partial_errors"] = report.PartialErrors
+		}
+		writeJSON(w, http.StatusOK, payload)
 	}
 }
 

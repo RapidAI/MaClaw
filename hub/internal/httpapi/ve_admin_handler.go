@@ -2296,6 +2296,14 @@ func (s defaultTenantAwareSystemSettings) PlatformRegistryRepository() store.Pla
 	return provider.PlatformRegistryRepository()
 }
 
+func (s defaultTenantAwareSystemSettings) BotManagementRepository() store.BotManagementRepository {
+	provider, ok := s.base.(store.BotManagementRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.BotManagementRepository()
+}
+
 func requireVEDigitalEmployeeAuthorization(w http.ResponseWriter, r *http.Request, system store.SystemSettingsRepository) bool {
 	if veAuthorizationActive(loadVEDigitalEmployeeAuthorization(r.Context(), system)) {
 		return true

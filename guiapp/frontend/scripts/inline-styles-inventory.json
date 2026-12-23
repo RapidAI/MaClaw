@@ -530,12 +530,6 @@
       "dynamicColor": 4
     },
     {
-      "file": "src/components/layout/BubaoReportCard.tsx",
-      "static": 1,
-      "dynamicLayout": 1,
-      "dynamicColor": 6
-    },
-    {
       "file": "src/components/layout/CloudAgentManage.tsx",
       "static": 5,
       "dynamicLayout": 0,

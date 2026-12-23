@@ -304,10 +304,24 @@ func MbotSessionHandler(identity *auth.IdentityService) http.HandlerFunc {
 	}
 }
 
-// MbotLogoutHandler clears only the browser session cookie. Other clients keep
-// their own viewer tokens, and this handler does not delete token rows.
-func MbotLogoutHandler() http.HandlerFunc {
+// MbotLogoutHandler revokes the browser session's viewer token (when identity
+// is provided) and clears the browser session cookie. Other clients keep their
+// own viewer tokens.
+func MbotLogoutHandler(identities ...*auth.IdentityService) http.HandlerFunc {
+	var identity *auth.IdentityService
+	if len(identities) > 0 {
+		identity = identities[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !checkMbotCookieCSRF(r) {
+			writeError(w, http.StatusForbidden, "CSRF_REJECTED", "cross-site logout request rejected")
+			return
+		}
+		if identity != nil {
+			if cookie, err := r.Cookie(mbotSessionCookie); err == nil && cookie != nil {
+				_ = identity.RevokeViewerToken(r.Context(), strings.TrimSpace(cookie.Value))
+			}
+		}
 		clearMbotSessionCookie(w, r)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}

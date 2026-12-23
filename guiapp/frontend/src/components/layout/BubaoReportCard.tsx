@@ -1,4 +1,4 @@
-import { memo, useCallback, type CSSProperties } from "react";
+import { memo, useCallback } from "react";
 import { OpenFileOrShowInFolder, ShowItemInFolder } from "../../../wailsjs/go/main/App";
 import { localizeText } from "../../i18n";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
@@ -9,70 +9,6 @@ import type { BubaoChatReport } from "./bubaoChat";
 
 const EMPTY_ATTACHMENTS: NonNullable<BubaoChatReport["attachments"]> = [];
 const EMPTY_SUGGESTIONS: NonNullable<BubaoChatReport["patrolSuggestions"]> = [];
-
-const CARD_STYLE: CSSProperties = {
-    whiteSpace: "normal",
-    display: "flex",
-    flexDirection: "column",
-    gap: 10,
-    maxWidth: "min(100%, 46rem)",
-    padding: "12px 14px",
-};
-
-const HEADER_STYLE: CSSProperties = { display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 13 };
-
-const BADGE_BASE_STYLE: CSSProperties = {
-    display: "inline-grid",
-    placeItems: "center",
-    width: 20,
-    height: 20,
-    flex: "none",
-    borderRadius: 999,
-    fontSize: 12,
-    fontWeight: 700,
-};
-
-const BADGE_STYLE_DONE: CSSProperties = {
-    ...BADGE_BASE_STYLE,
-    color: "var(--theme-success, #11813a)",
-    background: "color-mix(in srgb, var(--theme-success, #11813a) 14%, transparent)",
-};
-
-const BADGE_STYLE_ATTENTION: CSSProperties = {
-    ...BADGE_BASE_STYLE,
-    color: "var(--theme-warning, #b26a00)",
-    background: "color-mix(in srgb, var(--theme-warning, #b26a00) 14%, transparent)",
-};
-
-const BADGE_STYLE_DEFAULT: CSSProperties = {
-    ...BADGE_BASE_STYLE,
-    color: "var(--theme-text-muted, #94a3b8)",
-    background: "var(--theme-surface-muted, #eef2f7)",
-};
-
-const TAKEOVER_STYLE: CSSProperties = {
-    fontSize: 12,
-    lineHeight: 1.7,
-    color: "var(--theme-warning, #b26a00)",
-    background: "color-mix(in srgb, var(--theme-warning, #b26a00) 10%, transparent)",
-    border: "1px solid color-mix(in srgb, var(--theme-warning, #b26a00) 32%, transparent)",
-    borderRadius: 8,
-    padding: "8px 10px",
-};
-
-const CONCLUSION_STYLE: CSSProperties = { fontSize: 13, lineHeight: 1.7, color: "var(--theme-text-primary, #1a1a1a)" };
-
-const BODY_STYLE: CSSProperties = {
-    fontSize: 12,
-    lineHeight: 1.7,
-    color: "var(--theme-text-secondary, #5b6b80)",
-    overflowWrap: "anywhere",
-    borderTop: "1px solid var(--theme-border, #e6edf5)",
-    paddingTop: 8,
-};
-
-const REMOTE_NOTE_STYLE: CSSProperties = { fontSize: 11, color: "var(--theme-text-muted, #94a3b8)", marginTop: 4 };
-const TRUNCATED_NOTE_STYLE: CSSProperties = { fontSize: 11, color: "var(--theme-text-muted, #94a3b8)", marginTop: 6 };
 
 /** 布宝汇报一张卡片。
  *
@@ -106,28 +42,26 @@ export const BubaoReportCard = memo(function BubaoReportCard({
     const attachmentsTruncated = report.attachmentsTruncated === true && attachmentsTotal > attachments.length;
     const localTask = !report.location || report.location === "local";
     const tone = stewardReportTone(report.reason);
-    const badgeStyle = tone === "done" ? BADGE_STYLE_DONE : tone === "attention" ? BADGE_STYLE_ATTENTION : BADGE_STYLE_DEFAULT;
     const handleOpenTask = useCallback(() => {
         if (report.projectPath) onOpenTask(report.projectPath);
     }, [onOpenTask, report.projectPath]);
     return (
         <div
-            className="bubao-bubble"
+            className="bubao-bubble bubao-report-card"
             data-role="assistant"
             data-testid="bubao-report"
             data-reason={report.reason}
             data-tone={tone}
             data-host-authored="false"
-            style={CARD_STYLE}
         >
-            <div style={HEADER_STYLE}>
-                <span aria-hidden="true" style={badgeStyle}>
+            <div className="bubao-report-card__head">
+                <span aria-hidden="true" className="bubao-report-card__badge" data-tone={tone}>
                     {tone === "done" ? "✓" : tone === "attention" ? "!" : tone === "cancelled" ? "×" : "…"}
                 </span>
                 <span data-testid="bubao-report-status">{status}</span>
             </div>
             {report.reason === "takeover" ? (
-                <div data-testid="bubao-report-takeover" style={TAKEOVER_STYLE}>
+                <div data-testid="bubao-report-takeover" className="bubao-report-card__takeover">
                     {localizeText(
                         lang,
                         "Bubao retried this task and it still did not succeed. Please take over the task yourself.",
@@ -137,12 +71,12 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                 </div>
             ) : null}
             {conclusion ? (
-                <div data-testid="bubao-report-conclusion" style={CONCLUSION_STYLE}>
+                <div data-testid="bubao-report-conclusion" className="bubao-report-card__conclusion">
                     <MessageContentRenderer content={conclusion} theme={theme} />
                 </div>
             ) : null}
             {body ? (
-                <div data-testid="bubao-report-body" style={BODY_STYLE}>
+                <div data-testid="bubao-report-body" className="bubao-report-card__body">
                     <MessageContentRenderer content={body} theme={theme} />
                 </div>
             ) : null}
@@ -179,7 +113,7 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                                     </a>
                                 </div>
                                 {file.remote ? (
-                                    <div style={REMOTE_NOTE_STYLE}>
+                                    <div className="bubao-report-card__note">
                                         {localizeText(lang, "On another machine", "在另一台机器上", "在另一台機器上")}
                                     </div>
                                 ) : (
@@ -211,7 +145,7 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                         ))}
                     </div>
                     {attachmentsTruncated ? (
-                        <div data-testid="bubao-report-artifacts-more" style={TRUNCATED_NOTE_STYLE}>
+                        <div data-testid="bubao-report-artifacts-more" className="bubao-report-card__note bubao-report-card__note--more">
                             {localizeText(
                                 lang,
                                 (attachmentsTotal - attachments.length) + " more files are not listed",

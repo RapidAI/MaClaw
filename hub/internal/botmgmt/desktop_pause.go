@@ -38,7 +38,28 @@ func runPauseKey(tenantID, userID, botID, runID string) string {
 }
 
 // PauseDesktopRun pauses one of the owner's runs at its next step boundary.
+// When the run is backed by an active durable commitment, Hub bridges the
+// pause to Commitment pause (durable user_pause with no 30m auto-cancel) so
+// Run-level and Commitment-level controls never diverge.
 func (s *Service) PauseDesktopRun(ctx context.Context, tenantID, userID, botID, runID, reason string, timeoutSec int64) (*RunPauseState, error) {
+	if cid, canonBot := s.findActiveCommitmentForRun(ctx, tenantID, userID, botID, runID); cid != "" {
+		err := s.PauseDesktopCommitment(ctx, tenantID, userID, canonBot, cid)
+		if err == nil {
+			now := s.now()
+			st := &RunPauseState{
+				RunID:      strings.TrimSpace(runID),
+				Paused:     true,
+				PausedAt:   &now,
+				TimeoutSec: 0,
+				Reason:     "user_pause",
+			}
+			s.runPauses.Store(runPauseKey(tenantID, userID, canonBot, st.RunID), *st)
+			return st, nil
+		}
+		if !errors.Is(err, ErrSrvNotFound) && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCommitmentClosed) {
+			return nil, err
+		}
+	}
 	body := map[string]any{"reason": strings.TrimSpace(reason)}
 	if timeoutSec > 0 {
 		body["timeout_sec"] = timeoutSec
@@ -88,14 +109,51 @@ func (s *Service) ackDesktopScanOnSrv(tenantID, userID string, state *desktopAdm
 	_ = s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]any{}, nil)
 }
 
-// ResumeDesktopRun releases a paused run; the same run continues.
+// ResumeDesktopRun releases a paused run; the same run continues. When the
+// run is backed by a paused commitment, Hub delegates to Commitment resume.
 func (s *Service) ResumeDesktopRun(ctx context.Context, tenantID, userID, botID, runID string) (*RunPauseState, error) {
+	if cid, canonBot := s.findActiveCommitmentForRun(ctx, tenantID, userID, botID, runID); cid != "" {
+		err := s.ResumeDesktopCommitment(ctx, tenantID, userID, canonBot, cid)
+		if err == nil {
+			s.runPauses.Delete(runPauseKey(tenantID, userID, canonBot, strings.TrimSpace(runID)))
+			return &RunPauseState{RunID: strings.TrimSpace(runID), Paused: false}, nil
+		}
+		if !errors.Is(err, ErrSrvNotFound) && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCommitmentClosed) {
+			return nil, err
+		}
+	}
 	st, bot, err := s.runPauseCall(ctx, tenantID, userID, botID, runID, "resume", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
 	s.runPauses.Delete(runPauseKey(tenantID, userID, bot, strings.TrimSpace(runID)))
 	return st, nil
+}
+
+func (s *Service) findActiveCommitmentForRun(ctx context.Context, tenantID, userID, botID, runID string) (string, string) {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
+		return "", ""
+	}
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return "", ""
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 || rec.Bots[index].OwnerUserID != userID {
+		return "", ""
+	}
+	canonBot := rec.Bots[index].ID
+	commitments, err := s.srvOpenCommitments(ctx, tenantID, userID, rec.Bots[index].NodeID)
+	if err != nil {
+		return "", ""
+	}
+	for _, c := range commitments {
+		if strings.TrimSpace(c.ActiveRunID) == runID && !commitmentProjectionTerminal(c.Status) {
+			return strings.TrimSpace(c.ID), canonBot
+		}
+	}
+	return "", ""
 }
 
 func (s *Service) runPauseCall(ctx context.Context, tenantID, userID, botID, runID, verb string, body any) (*RunPauseState, string, error) {
@@ -181,6 +239,15 @@ func (s *Service) markPausedRuns(tenantID, userID, botID string, items []ActiveD
 		st := v.(RunPauseState)
 		i, ok := live[st.RunID]
 		if !ok || (st.ExpiresAt != nil && now.After(*st.ExpiresAt)) {
+			s.runPauses.Delete(key)
+			return true
+		}
+		// If the authoritative commitment projection shows this task is no
+		// longer in user_pause (e.g. resumed via ResumeDesktopCommitment or
+		// another client), evict the stale Hub pause cache instead of forcing
+		// Paused=true back onto a running task.
+		if items[i].CommitmentID != "" && items[i].CommitmentStatus != "" &&
+			items[i].CommitmentWaitReason != "user_pause" && st.Reason == "user_pause" {
 			s.runPauses.Delete(key)
 			return true
 		}

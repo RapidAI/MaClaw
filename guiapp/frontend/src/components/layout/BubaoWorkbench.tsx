@@ -3562,7 +3562,7 @@ export function BubaoWorkbench({
                         </button>
                         <button
                             type="button"
-                            className="bubao-chat__clear"
+                            className="bubao-chat__sessions"
                             data-testid="bubao-sessions"
                             {...windowNoDragRegionProps()}
                             onDoubleClick={stopWindowControlEvent}
@@ -3653,6 +3653,26 @@ export function BubaoWorkbench({
                                     "任務安排、系統設定、本機助手、雲端 Agent 和 MBot，都可以交給我。我負責安排；寫程式、改檔案、跑命令這些具體的事，交給對應的任務去做。刪除、改密鑰、部署或花錢之前，我會先問你。",
                                 )}</p>
                                 <p className="bubao-bubble" data-role="assistant">{localizeText(lang, "Tell me what to arrange.", "有要安排的，直接跟我说。", "有要安排的，直接跟我說。")}</p>
+                                <div className="bubao-welcome-prompts" data-testid="bubao-welcome-prompts">
+                                    {[
+                                        localizeText(lang, "Check which tasks are running now", "帮我看看现在有哪些任务在跑", "幫我看看現在有哪些任務在跑"),
+                                        localizeText(lang, "Schedule a weekly summary every Friday at 18:00", "每周五 18:00 定时整理本周进展", "每週五 18:00 定時整理本週進展"),
+                                        localizeText(lang, "Inspect current project status and suggest next steps", "排查当前项目进度，给出下一步建议", "排查目前專案進度，給出下一步建議"),
+                                    ].map((prompt) => (
+                                        <button
+                                            key={prompt}
+                                            type="button"
+                                            className="bubao-welcome-prompt"
+                                            data-testid="bubao-welcome-prompt"
+                                            onClick={() => {
+                                                setDraft(prompt);
+                                                draftRef.current?.focus();
+                                            }}
+                                        >
+                                            {prompt}
+                                        </button>
+                                    ))}
+                                </div>
                             </>
                         ) : null}
                         {threadMessages.map((bubble) => {

@@ -146,6 +146,14 @@ func (s userReferralMetricSystemSettings) PlatformRegistryRepository() store.Pla
 	return provider.PlatformRegistryRepository()
 }
 
+func (s userReferralMetricSystemSettings) BotManagementRepository() store.BotManagementRepository {
+	provider, ok := s.SystemSettingsRepository.(store.BotManagementRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.BotManagementRepository()
+}
+
 func (s userReferralMetricSystemSettings) TenantID() string {
 	if scoped, ok := s.SystemSettingsRepository.(interface{ TenantID() string }); ok {
 		return scoped.TenantID()
@@ -270,6 +278,14 @@ func (s tenantScopedSystemSettings) PlatformRegistryRepository() store.PlatformR
 		return nil
 	}
 	return provider.PlatformRegistryRepository()
+}
+
+func (s tenantScopedSystemSettings) BotManagementRepository() store.BotManagementRepository {
+	provider, ok := s.base.(store.BotManagementRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.BotManagementRepository()
 }
 
 func (s tenantScopedSystemSettings) key(key string) string {

@@ -570,6 +570,27 @@ func (s *Service) conversationHead(ctx context.Context, tenantID, userID string)
 	return lg.head, nil
 }
 
+// ConversationWake returns the current journal head and a channel that closes
+// as soon as any conversation entry for (tenantID, userID) changes. Used by
+// the unified SSE event stream (/api/v1/bots/events) to multiplex conversation
+// and overview updates without busy polling.
+func (s *Service) ConversationWake(ctx context.Context, tenantID, userID string) (int64, <-chan struct{}, error) {
+	if s == nil {
+		return 0, nil, ErrSettingsUnavailable
+	}
+	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
+		return 0, nil, err
+	}
+	h := s.conv()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lg, err := s.convLogLocked(ctx, h, tenantID, userID)
+	if err != nil {
+		return 0, nil, err
+	}
+	return lg.head, lg.wake, nil
+}
+
 // ReadConversation returns the person's entries changed after the cursor,
 // oldest change first. botID narrows to one bot. With wait > 0 and nothing
 // new, it holds the request until an entry changes or wait passes.

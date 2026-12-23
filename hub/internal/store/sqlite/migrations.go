@@ -1464,6 +1464,74 @@ func RunMigrations(db *sql.DB) error {
 			tenant_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (runtime_id, position)
 		);`,
+		// SYS-01/03: Domain-split bot_management tables (meta+CAS, bots, grants,
+		// high-frequency desktop_state, and AES-256-GCM encrypted secrets) replace
+		// the single bot_management JSON blob in system_settings.
+		`CREATE TABLE IF NOT EXISTS bot_management_meta (
+			tenant_id TEXT PRIMARY KEY,
+			version INTEGER NOT NULL DEFAULT 1,
+			base_url TEXT NOT NULL DEFAULT '',
+			maclaw_tenant_id TEXT NOT NULL DEFAULT '',
+			default_desktop_bot_limit INTEGER,
+			desktop_keepalive_minutes INTEGER,
+			extra_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS bot_management_bots (
+			tenant_id TEXT NOT NULL,
+			bot_id TEXT NOT NULL,
+			position INTEGER NOT NULL DEFAULT 0,
+			name TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			instance_id TEXT NOT NULL DEFAULT '',
+			owner_user_id TEXT NOT NULL DEFAULT '',
+			desktop_mode TEXT NOT NULL DEFAULT '',
+			node_id TEXT NOT NULL DEFAULT '',
+			computer_node_id TEXT NOT NULL DEFAULT '',
+			desktop_type TEXT NOT NULL DEFAULT '',
+			orientation TEXT NOT NULL DEFAULT '',
+			color TEXT NOT NULL DEFAULT '',
+			shape TEXT NOT NULL DEFAULT '',
+			network_json TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, bot_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_mgmt_bots_tenant_owner ON bot_management_bots(tenant_id, owner_user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_mgmt_bots_tenant_pos ON bot_management_bots(tenant_id, position);`,
+		`CREATE TABLE IF NOT EXISTS bot_management_grants (
+			tenant_id TEXT NOT NULL,
+			grant_id TEXT NOT NULL,
+			position INTEGER NOT NULL DEFAULT 0,
+			scope TEXT NOT NULL DEFAULT '',
+			target_id TEXT NOT NULL DEFAULT '',
+			desktop_bot_limit INTEGER,
+			updated_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, grant_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_mgmt_grants_tenant_scope ON bot_management_grants(tenant_id, scope, target_id);`,
+		`CREATE TABLE IF NOT EXISTS bot_management_desktop_state (
+			tenant_id TEXT PRIMARY KEY,
+			version INTEGER NOT NULL DEFAULT 1,
+			pins_json TEXT NOT NULL DEFAULT '{}',
+			views_json TEXT NOT NULL DEFAULT '{}',
+			viewed_json TEXT NOT NULL DEFAULT '{}',
+			userviewed_json TEXT NOT NULL DEFAULT '{}',
+			tasks_json TEXT NOT NULL DEFAULT '{}',
+			queues_json TEXT NOT NULL DEFAULT '{}',
+			ask_json TEXT NOT NULL DEFAULT '{}',
+			server_run_claims_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS bot_management_secrets (
+			tenant_id TEXT NOT NULL,
+			secret_kind TEXT NOT NULL,
+			secret_key TEXT NOT NULL DEFAULT '',
+			ciphertext TEXT NOT NULL DEFAULT '',
+			key_version INTEGER NOT NULL DEFAULT 1,
+			updated_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, secret_kind, secret_key)
+		);`,
 	}
 
 	for _, stmt := range stmts {

@@ -8,7 +8,6 @@ import { readSkydiveWorkBootFlag } from './components/skydive/skydiveWorkBootFla
 import { readSkydiveTextInputBootFlag } from './components/skydive/skydiveTextInputBootFlag'
 import { readSkydiveLabelBootFlag } from './components/skydive/skydiveLabelBootFlag'
 import { readSkydivePaintBootFlag } from './components/skydive/skydivePaintBootFlag'
-import { hydrateCompanionReaderState } from './components/filecompanion/companionReaderState'
 import { applyHostPlatformAttributes } from './utils/hostPlatform'
 import { DialogProvider } from './components/CustomDialog'
 import { ToastProvider } from './components/Toast'
@@ -47,13 +46,13 @@ if (isFileCompanionWindow || isSkydiveWorkWindow || isSkydiveTextInputWindow || 
 else publishStoredUIAppearance()
 
 installWindowDragHandler()
-// PDF mermaid rasterization is only needed when Go asks for a diagram PNG.
-// Loading the drawer statically pulled KaTeX (and its CSS) into the entry
-// chunk before React even started; keep it in a lazy chunk and install once
-// the chunk arrives.
-void import('./components/ai/mermaidPdfRaster')
-    .then(({ installMermaidPdfRaster }) => installMermaidPdfRaster())
-    .catch(() => { /* diagram raster stays unavailable; Go keeps fence source */ })
+// PDF mermaid rasterization is only needed in the main window when Go asks for
+// a diagram PNG. Skip auxiliary windows so they do not even fetch the listener.
+if (!isAuxiliaryWindow) {
+    void import('./components/ai/mermaidPdfRaster')
+        .then(({ installMermaidPdfRaster }) => installMermaidPdfRaster())
+        .catch(() => { /* diagram raster stays unavailable; Go keeps fence source */ })
+}
 // Install before the first render so the paint observer is buffered and the
 // first contentful paint is not missed. Auxiliary windows (companion,
 // skydive card) tag their milestones so the backend never treats them as
@@ -198,7 +197,7 @@ function renderApp() {
 // slow or missing host must not block startup: the render happens after a short
 // bound either way.
 const companionReaderState = isFileCompanionWindow
-    ? hydrateCompanionReaderState()
+    ? import('./components/filecompanion/companionReaderState').then((m) => m.hydrateCompanionReaderState())
     : Promise.resolve()
 void Promise.race([
     companionReaderState,

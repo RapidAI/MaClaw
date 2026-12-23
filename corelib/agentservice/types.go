@@ -275,6 +275,7 @@ type Run struct {
 	Error              string            `json:"error,omitempty"`
 	ResponseSource     string            `json:"response_source,omitempty"`
 	WaitingForUser     bool              `json:"waiting_for_user,omitempty"`
+	Paused             bool              `json:"paused,omitempty"`
 	DurationMs         int64             `json:"duration_ms,omitempty"`
 	StartedAt          time.Time         `json:"started_at"`
 	CompletedAt        *time.Time        `json:"completed_at,omitempty"`

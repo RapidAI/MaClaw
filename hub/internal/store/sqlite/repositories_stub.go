@@ -415,6 +415,12 @@ func (r *systemRepo) PlatformRegistryRepository() store.PlatformRegistryReposito
 	return NewPlatformRegistryRepository(r.db, r.readDB)
 }
 
+// BotManagementRepository returns the repository that stores bot_management
+// across domain-split tables (meta+CAS, bots, grants, desktop_state, encrypted secrets).
+func (r *systemRepo) BotManagementRepository() store.BotManagementRepository {
+	return NewBotManagementRepository(r.db, r.readDB)
+}
+
 func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key)
 	var value string
@@ -3081,6 +3087,16 @@ func (r *viewerTokenRepo) ExtendExpiry(ctx context.Context, tokenID string, expi
 		`UPDATE viewer_tokens SET expires_at = ? WHERE id = ?`,
 		expiresAt.Format(time.RFC3339),
 		tokenID,
+	)
+	return err
+}
+
+func (r *viewerTokenRepo) RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error {
+	_, err := r.db.ExecContext(
+		ctx,
+		`UPDATE viewer_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`,
+		revokedAt.UTC().Format(time.RFC3339),
+		tokenHash,
 	)
 	return err
 }

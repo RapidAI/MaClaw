@@ -21,13 +21,13 @@ func testProfileHasString(items []string, want string) bool {
 func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 	ids := bubaoProfileScenarioIDs()
 	want := []string{
-		bubaoProfileClassSchedule,
 		bubaoProfileClassFinish,
 		bubaoProfileClassCloseout,
-		bubaoProfileClassVisibleResult,
-		bubaoProfileClassRecentVisible,
 		bubaoProfileClassContentPiece,
 		bubaoProfileClassNewsBrief,
+		bubaoProfileClassVisibleResult,
+		bubaoProfileClassRecentVisible,
+		bubaoProfileClassSchedule,
 	}
 	if len(ids) != len(want) {
 		t.Fatalf("scenario ids = %v, want %v", ids, want)
@@ -58,8 +58,8 @@ func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 
 func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects(), "")
-	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
-		t.Fatalf("default class = %q, want schedule", bubaoProfileClassOf(profile))
+	if bubaoProfileClassOf(profile) != bubaoProfileClassCloseout {
+		t.Fatalf("default class = %q, want closeout", bubaoProfileClassOf(profile))
 	}
 	finishProj, ok := bubaoProfileProjectForClass(profile, bubaoProfileClassFinish)
 	if !ok || finishProj.Name != "报表工具" {
@@ -175,7 +175,7 @@ func TestBubaoProfileFallbackCardIsGenericAndCached(t *testing.T) {
 		}
 		classes[suggestion.Class] = true
 	}
-	for _, want := range []string{bubaoProfileClassContentPiece, bubaoProfileClassNewsBrief, bubaoProfileClassSchedule} {
+	for _, want := range []string{bubaoProfileClassContentPiece, bubaoProfileClassNewsBrief, bubaoProfileClassFinish} {
 		if !classes[want] {
 			t.Fatalf("fallback classes = %v, missing %q", classes, want)
 		}
