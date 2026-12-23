@@ -68,6 +68,29 @@ func TestSemanticHostContextFactsAndConstraints(t *testing.T) {
 	if hostConstraintDenies(constraints, "artifact.deliver.current_channel", map[string]string{"format": "voice"}) {
 		t.Fatalf("trusted lansenger group must not deny voice delivery: %#v", constraints)
 	}
+	for _, capID := range []tool.CapabilityID{
+		tool.CapabilityMessageReadMailbox,
+		tool.CapabilityMessageSendMailbox,
+		tool.CapabilityMessageConfigureMailbox,
+		tool.CapabilityMessageDeleteMailbox,
+		tool.CapabilityBuildVerifyLocal,
+		tool.CapabilityArtifactAcquireRemote,
+		tool.CapabilitySystemLaunchLocal,
+		tool.CapabilityAudioCaptureMicrophone,
+		tool.CapabilityBusinessDataRead,
+		tool.CapabilityBusinessDataMIS,
+		tool.CapabilityBusinessDataDatabase,
+	} {
+		if !hostConstraintDenies(constraints, string(capID), nil) {
+			t.Fatalf("group policy must deny sensitive builtin capability %s", capID)
+		}
+	}
+	// Dynamic MCP/Skill capabilities stay allowed by default in Lansenger group chats.
+	for _, dynCap := range []string{"x:mcp:demo:search", "x:skill:custom:run"} {
+		if hostConstraintDenies(constraints, dynCap, nil) {
+			t.Fatalf("group policy must allow dynamic capability %s by default", dynCap)
+		}
+	}
 }
 
 func TestSemanticGroupPermissionDeniesSearchOnManagedPath(t *testing.T) {

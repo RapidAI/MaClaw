@@ -161,9 +161,9 @@ func routingMissWantsHostAdapter(result intent.ClassificationResult) bool {
 // knowledge_search/memory_recall ranked below the cut, and the model had no
 // way to look up what the user had already saved. Read-only, zero-risk:
 // they answer from local stores and grant no capability.
-var routingMissReadOnlyFloor = map[string]bool{
-	"knowledge_search": true,
-	"memory_recall":    true,
+var routingMissReadOnlyFloorOrder = []string{
+	"knowledge_search",
+	"memory_recall",
 }
 
 // routingMissFloorDefinitions resolves the read-only floor directly from the
@@ -174,7 +174,7 @@ func (h *IMMessageHandler) routingMissFloorDefinitions() []map[string]interface{
 		return nil
 	}
 	var out []map[string]interface{}
-	for name := range routingMissReadOnlyFloor {
+	for _, name := range routingMissReadOnlyFloorOrder {
 		registered, ok := h.registry.Get(name)
 		if !ok || registered == nil || registered.Status != RegToolAvailable {
 			continue
@@ -216,7 +216,7 @@ func applyRoutingMissLeftoverTools(tools, allTools, floorCatalog []map[string]in
 	// boundary, which ran before this filter and must not be re-expanded:
 	// a group that denies knowledge or uses the narrowed memory view would
 	// otherwise get the full tools back through the floor.)
-	for name := range routingMissReadOnlyFloor {
+	for _, name := range routingMissReadOnlyFloorOrder {
 		if seen[name] {
 			continue
 		}
@@ -306,6 +306,9 @@ func semanticUnmetAllowsSelectedTurn(unmet []tool.UnmetNeed) bool {
 		return false
 	}
 	for _, item := range unmet {
+		if item.ReasonCode == tool.UnmetReasonPinnedProviderUnavailable {
+			return false
+		}
 		if semanticUnmetIsBudget(item) || semanticUnmetIsInstalledMCP(item) {
 			continue
 		}

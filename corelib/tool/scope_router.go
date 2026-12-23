@@ -123,44 +123,75 @@ func (r *Router) RouteForScopePlan(allTools []map[string]interface{}, plan ToolS
 
 	// Verify the admitted dependency closure. A dependency not included in
 	// AllowedNames is reported as a plan error rather than being auto-added.
+	// Three-color DFS memoizes clean subgraphs (O(V+E)) and marks any node
+	// whose dependency closure is broken so emit never outputs an orphan.
 	closureReady := true
-	var visit func(string, map[string]bool)
-	visit = func(name string, stack map[string]bool) {
-		if stack[name] {
+	const (
+		visitUnseen uint8 = iota
+		visitActive
+		visitOK
+		visitBroken
+	)
+	visitState := make(map[string]uint8, len(allowed))
+	var visit func(string) bool
+	visit = func(name string) bool {
+		switch visitState[name] {
+		case visitOK:
+			return true
+		case visitBroken:
+			return false
+		case visitActive:
 			closureReady = false
 			omitted[name] = "dependency_cycle"
-			return
+			visitState[name] = visitBroken
+			return false
 		}
 		if !allowed[name] {
 			closureReady = false
 			if _, exists := missing[name]; !exists {
 				missing[name] = "dependency_not_admitted"
 			}
-			return
+			visitState[name] = visitBroken
+			return false
 		}
 		if reason := omitted[name]; reason != "" {
 			closureReady = false
-			return
+			visitState[name] = visitBroken
+			return false
+		}
+		if missing[name] != "" {
+			closureReady = false
+			visitState[name] = visitBroken
+			return false
 		}
 		if _, ok := definitions[name]; !ok {
 			closureReady = false
 			missing[name] = "definition_missing"
-			return
+			visitState[name] = visitBroken
+			return false
 		}
-		nextStack := make(map[string]bool, len(stack)+1)
-		for k, v := range stack {
-			nextStack[k] = v
-		}
-		nextStack[name] = true
+		visitState[name] = visitActive
 		deps := append([]string(nil), plan.Dependencies[name]...)
 		sort.Strings(deps)
+		nodeOK := true
 		for _, dep := range deps {
 			dep = strings.TrimSpace(dep)
 			if dep == "" {
 				continue
 			}
-			visit(dep, nextStack)
+			if !visit(dep) {
+				nodeOK = false
+			}
 		}
+		if !nodeOK {
+			visitState[name] = visitBroken
+			if missing[name] == "" && omitted[name] == "" {
+				omitted[name] = "dependency_broken"
+			}
+			return false
+		}
+		visitState[name] = visitOK
+		return true
 	}
 
 	roots := sortedNames(required)
@@ -170,7 +201,7 @@ func (r *Router) RouteForScopePlan(allTools []map[string]interface{}, plan ToolS
 			missing[name] = "required_not_admitted"
 			continue
 		}
-		visit(name, nil)
+		visit(name)
 	}
 	// Include optional admitted names after required roots. They still receive
 	// dependency validation and deterministic ordering.
@@ -182,16 +213,17 @@ func (r *Router) RouteForScopePlan(allTools []map[string]interface{}, plan ToolS
 	}
 	sort.Strings(optional)
 	for _, name := range optional {
-		visit(name, nil)
+		visit(name)
 	}
 
-	// Topologically render only names that are actually usable. Required roots
-	// are visited first, so a selection budget cannot silently evict them.
+	// Topologically render only names whose full dependency closure is usable.
+	// Required roots are visited first, so a selection budget cannot silently
+	// evict them.
 	ordered := make([]string, 0, len(allowed))
 	seen := make(map[string]bool, len(allowed))
 	var emit func(string)
 	emit = func(name string) {
-		if seen[name] || !allowed[name] || missing[name] != "" || omitted[name] != "" {
+		if seen[name] || visitState[name] != visitOK || !allowed[name] || missing[name] != "" || omitted[name] != "" {
 			return
 		}
 		seen[name] = true
@@ -211,8 +243,13 @@ func (r *Router) RouteForScopePlan(allTools []map[string]interface{}, plan ToolS
 
 	maxSelections := plan.MaxSelections
 	if maxSelections < 0 {
-		result.Error = "max_selections_invalid"
+		if result.Error == "" {
+			result.Error = "max_selections_invalid"
+		} else {
+			result.Error += ",max_selections_invalid"
+		}
 		result.DependencyClosed = false
+		ordered = nil
 	} else if maxSelections > 0 && len(ordered) > maxSelections {
 		for _, name := range ordered[maxSelections:] {
 			omitted[name] = "selection_budget"
@@ -266,7 +303,6 @@ func (r *Router) RouteForScopePlanByAdapter(definitions map[string]map[string]in
 	if len(definitions) == 0 {
 		return r.RouteForScopePlan(nil, plan)
 	}
-	keys := make([]string, 0, len(definitions))
 	originals := make(map[string]map[string]interface{}, len(definitions))
 	allTools := make([]map[string]interface{}, 0, len(definitions))
 	for rawName, definition := range definitions {
@@ -274,7 +310,6 @@ func (r *Router) RouteForScopePlanByAdapter(definitions map[string]map[string]in
 		if name == "" {
 			continue
 		}
-		keys = append(keys, name)
 		// A map key is an identity claim, not a substitute for a renderable
 		// trusted definition. Malformed/nil entries must remain missing so a
 		// caller cannot make an incomplete scope appear valid by key alone.

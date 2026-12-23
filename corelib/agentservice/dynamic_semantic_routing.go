@@ -660,7 +660,7 @@ func (r DynamicSemanticRouting) ReconcileDynamicEffectReceiptSource(ctx context.
 	if source == nil {
 		return fmt.Errorf("dynamic effect receipt source is required")
 	}
-	if r.EffectCoordinator == nil {
+	if r.RouteState == nil || r.EffectCoordinator == nil {
 		return fmt.Errorf("dynamic semantic receipt settlement unavailable")
 	}
 	resolver, ok := r.EffectCoordinator.(DynamicExternalEffectOperationResolver)
@@ -1056,10 +1056,10 @@ func (s *coreDynamicSemanticSurface) Definitions() ([]map[string]interface{}, er
 	if err != nil {
 		return nil, fmt.Errorf("issue dynamic semantic grants: %w", err)
 	}
+	s.definitions = index
 	if len(out) == 0 {
 		return nil, nil
 	}
-	s.definitions = index
 	return out, nil
 }
 
@@ -1073,7 +1073,8 @@ func (s *coreDynamicSemanticSurface) Execute(ctx context.Context, principal Prin
 		return coretool.SelectionExecutionResult{}, false
 	}
 	functionName := strings.TrimSpace(name)
-	grant, ok := s.grants[functionName]
+	grant, isLive := s.grants[functionName]
+	ok := isLive
 	if !ok {
 		grant, ok = s.retiredGrants[functionName]
 	}
@@ -1089,8 +1090,11 @@ func (s *coreDynamicSemanticSurface) Execute(ctx context.Context, principal Prin
 	// The admission path below already validates the signature. Check the
 	// wall clock first so a grant that is still inside its window does not
 	// pay that HMAC twice. A window that has passed still classifies the
-	// error: only invocation_grant_expired is renewed.
-	if ctx.Err() == nil && s.routing.Issuer != nil && dynamicGrantWindowPassed(grant.ExpiresAt) {
+	// error: only invocation_grant_expired on a live grant is renewed.
+	// Retired grants go straight to the host-call journal / coordinator so
+	// transport retries for an already-executed callID can replay their
+	// durable result even after the original grant TTL has elapsed.
+	if isLive && ctx.Err() == nil && s.routing.Issuer != nil && dynamicGrantWindowPassed(grant.ExpiresAt) {
 		if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil && err.Error() == "invocation_grant_expired" {
 			renewed, renewErr := s.renewExpiredLiveGrant(functionName, grant)
 			if renewErr != nil {
@@ -1114,7 +1118,10 @@ func (s *coreDynamicSemanticSurface) Execute(ctx context.Context, principal Prin
 	}
 	fingerprint := s.routing.Issuer.Fingerprint(grant)
 	if s.routing.Coordinator != nil {
-		return s.executeCoordinated(ctx, principal, mcpProvider, skillProvider, grant, selection, canonical, canonicalErr, identity, requestDigest)
+		return s.executeCoordinated(ctx, principal, mcpProvider, skillProvider, grant, isLive, selection, canonical, canonicalErr, identity, requestDigest)
+	}
+	if canonicalErr != nil {
+		return s.rejectInvalidParameters(grant, canonicalErr), true
 	}
 	record, action, err := s.hostCalls.Acquire(identity, fingerprint, requestDigest, time.Now().UTC())
 	if err != nil {
@@ -1165,44 +1172,35 @@ func (s *coreDynamicSemanticSurface) Execute(ctx context.Context, principal Prin
 	return s.withSpentBudgetNote(result, selected.ID), true
 }
 
-func (s *coreDynamicSemanticSurface) executeCoordinated(ctx context.Context, principal Principal, mcpProvider MCPToolProvider, skillProvider SkillToolProvider, grant coretool.InvocationGrant, selection coretool.PlannedSelection, canonical coretool.CanonicalRequest, canonicalErr error, identity coretool.HostCallIdentity, requestDigest string) (coretool.SelectionExecutionResult, bool) {
+func (s *coreDynamicSemanticSurface) rejectInvalidParameters(grant coretool.InvocationGrant, canonicalErr error) coretool.SelectionExecutionResult {
+	// The canonicalizer localizes the failure against the rendered schema
+	// (code + field path + hint). Keep the grant live so a corrected retry can
+	// succeed; no provider ran and no effect occurred.
+	result := coretool.ParameterRejectionText(canonicalErr)
+	toolName := coretool.RenderedSemanticFunctionName(grant.AdapterName, grant.Token)
+	var perr *coretool.ParameterError
+	if errors.As(canonicalErr, &perr) {
+		log.Printf("[semantic-routing] tool %s parameter rejection code=%s path=%q hint=%q", toolName, perr.Code, perr.Path, perr.Hint)
+	} else {
+		log.Printf("[semantic-routing] tool %s parameter rejection: %v", toolName, canonicalErr)
+	}
+	if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil {
+		return coretool.SelectionExecutionResult{Result: "[system rejected] " + err.Error(), ReasonCode: err.Error()}
+	}
+	return coretool.SelectionExecutionResult{Result: result, ReasonCode: "parameter_schema_invalid"}
+}
+
+func (s *coreDynamicSemanticSurface) executeCoordinated(ctx context.Context, principal Principal, mcpProvider MCPToolProvider, skillProvider SkillToolProvider, grant coretool.InvocationGrant, isLive bool, selection coretool.PlannedSelection, canonical coretool.CanonicalRequest, canonicalErr error, identity coretool.HostCallIdentity, requestDigest string) (coretool.SelectionExecutionResult, bool) {
 	if s == nil || s.routing.Coordinator == nil {
 		return coretool.SelectionExecutionResult{Result: "[system rejected] semantic_execution_coordinator_unavailable", ReasonCode: "semantic_execution_coordinator_unavailable"}, true
 	}
 	if canonicalErr != nil {
-		// The canonicalizer localizes the failure against the rendered schema
-		// (code + field path + hint). Emitting that detail instead of a bare
-		// code is what stops a model from guessing the wrong field to drop —
-		// the 2026-12-03 online-help turn burned four rejections and the whole
-		// one-shot knowledge read on the bare text. The reason code stays
-		// parameter_schema_invalid: that is the coordinator's closed vocabulary.
-		result := coretool.ParameterRejectionText(canonicalErr)
-		// The model-visible text is not the only consumer: the server log
-		// needs the same shape detail, or every schema rejection is a silent
-		// dead end that must be recovered from the execution store by hand.
-		toolName := coretool.RenderedSemanticFunctionName(grant.AdapterName, grant.Token)
-		var perr *coretool.ParameterError
-		if errors.As(canonicalErr, &perr) {
-			log.Printf("[semantic-routing] tool %s parameter rejection code=%s path=%q hint=%q", toolName, perr.Code, perr.Path, perr.Hint)
-		} else {
-			log.Printf("[semantic-routing] tool %s parameter rejection: %v", toolName, canonicalErr)
-		}
+		return s.rejectInvalidParameters(grant, canonicalErr), true
+	}
+	if isLive {
 		if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil {
 			return coretool.SelectionExecutionResult{Result: "[system rejected] " + err.Error(), ReasonCode: err.Error()}, true
 		}
-		// A call that failed parameter validation executed NOTHING: no provider
-		// ran, no effect happened, and the identical request would
-		// deterministically re-reject. Spending the selection's one-shot
-		// attempt on it let a single stray argument permanently kill the tool
-		// for the rest of the turn (2026-12-03 online-help turns: limit, then
-		// result_types, each burning the whole knowledge read). Keep the grant
-		// live so a corrected retry — a fresh request on the same rendered
-		// surface — can succeed; the no-progress and same-tool-failure
-		// breakers bound a model that never corrects.
-		return coretool.SelectionExecutionResult{Result: result, ReasonCode: "parameter_schema_invalid"}, true
-	}
-	if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil {
-		return coretool.SelectionExecutionResult{Result: "[system rejected] " + err.Error(), ReasonCode: err.Error()}, true
 	}
 	admission := coretool.SemanticExecutionAdmission{Identity: identity, Grant: grant, RequestDigest: canonical.Digest, Scope: s.scope, Selection: selection, Now: time.Now().UTC()}
 	record, action, err := s.routing.Coordinator.Admit(admission)
@@ -1213,6 +1211,11 @@ func (s *coreDynamicSemanticSurface) executeCoordinated(ctx context.Context, pri
 	action = coretool.ResolveHostCallAcquireAction(action, record, admission.RequestDigest)
 	if result, done := coretool.HostCallAcquireTerminal(acquired, action, record, s.routing.ExecutionStore, s.scope, selection.ID); done {
 		return result, true
+	}
+	if !isLive {
+		if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil {
+			return coretool.SelectionExecutionResult{Result: "[system rejected] " + err.Error(), ReasonCode: err.Error()}, true
+		}
 	}
 	executionContext := WithDynamicSemanticAdmission(ctx, admission)
 	result := s.catalog.ExecuteSelectionWithEffects(executionContext, s.scope, principal, mcpProvider, skillProvider, s.routing.EffectCoordinator, selection, string(canonical.CanonicalJSON))
@@ -1374,12 +1377,12 @@ func (s *coreDynamicSemanticSurface) renewExpiredLiveGrant(name string, previous
 		successor, err = s.routing.Issuer.RenewExpired(previous, s.scope, s.plan, ttl, now, satisfied)
 		if err == nil && s.routeState != nil {
 			if _, retireErr := s.routeState.RetireMaterialization(s.scope, s.plan.ID, previous.Token, now); retireErr != nil {
-				log.Printf("[semantic-routing] retire expired materialization for %s selection %s: %v", name, previous.SelectionID, retireErr)
+				return coretool.InvocationGrant{}, fmt.Errorf("retire expired materialization for %s selection %s: %w", name, previous.SelectionID, retireErr)
 			}
 			if _, recordErr := s.routeState.RecordMaterialization(s.scope, s.plan.ID, coretool.RouteMaterialization{
 				FunctionName: successor.Token, Grant: successor, State: coretool.RouteMaterializationExposed,
 			}, now); recordErr != nil {
-				log.Printf("[semantic-routing] record renewed materialization for %s selection %s: %v", name, previous.SelectionID, recordErr)
+				return coretool.InvocationGrant{}, fmt.Errorf("record renewed materialization for %s selection %s: %w", name, previous.SelectionID, recordErr)
 			}
 		}
 	}
@@ -1571,9 +1574,6 @@ func (c *coreAgentCallbacks) ensureDynamicSemanticInitialized() bool {
 		return true
 	}
 	coretool.LogExplainTrace(plan.Trace)
-	if routing.SessionGoverned != nil {
-		routing.SessionGoverned.PersistGrantedPlan(request, routing.Registry, plan)
-	}
 	var expectedParent *coretool.RouteRevisionRef
 	var amendment *coretool.RouteAmendmentRef
 	if c.taskRelation.Kind == TaskRelationRefine {
@@ -1599,7 +1599,10 @@ func (c *coreAgentCallbacks) ensureDynamicSemanticInitialized() bool {
 	if err != nil {
 		return true
 	}
-	surface.hostServices = c.reviewedHostOwnedServices()
+	if routing.SessionGoverned != nil {
+		routing.SessionGoverned.PersistGrantedPlan(request, routing.Registry, plan)
+	}
+	surface.hostServices = hostServices
 	surface.replan = &coreDynamicSemanticReplanInput{
 		Needs: cloneDynamicCapabilityNeeds(resolution.Needs), Facts: cloneDynamicRoutingFacts(resolution.Facts),
 		Constraints: cloneDynamicRoutingConstraints(resolution.Constraints), RootTaskID: rootTaskID,
@@ -1721,7 +1724,7 @@ func (s *coreDynamicSemanticSurface) ReplanAfterBindingFailure(ctx context.Conte
 	}
 	mcpEntries, skillEntries, lifecycle, err := observeDynamicSemanticInventory(ctx, principal, mcp, skill)
 	if err != nil {
-		return nil, err
+		mcpEntries, skillEntries, lifecycle = nil, nil, DynamicCatalogLifecycle{}
 	}
 	catalogProjection, lifecycle, err := prepareReviewedDynamicSemanticCatalog(s.routing.Registry, mcpEntries, skillEntries, lifecycle, s.hostServices)
 	if err != nil {
@@ -1796,14 +1799,20 @@ func mergeDynamicCatalogLifecycles(values []DynamicCatalogLifecycle) DynamicCata
 			Kind: kind, State: coverage.State, ReasonCode: coverage.ReasonCode,
 			ObservedAt: coverage.ObservedAt, StaleUntil: coverage.StaleUntil,
 		})
-		if coverage.State == coretool.CatalogCoverageIncomplete {
+		switch coverage.State {
+		case coretool.CatalogCoverageComplete:
+		case coretool.CatalogCoverageStale:
+			if merged.State == coretool.CatalogCoverageComplete {
+				merged.State = coretool.CatalogCoverageStale
+				merged.ReasonCode = coretool.CatalogCoverageReasonStale
+				merged.StaleUntil = coverage.StaleUntil
+			} else if merged.State == coretool.CatalogCoverageStale && !coverage.StaleUntil.IsZero() && (merged.StaleUntil.IsZero() || coverage.StaleUntil.Before(merged.StaleUntil)) {
+				merged.StaleUntil = coverage.StaleUntil
+			}
+		default:
 			merged.State = coretool.CatalogCoverageIncomplete
-			merged.ReasonCode = strongerDynamicCoverageReason(merged.ReasonCode, coverage.ReasonCode)
+			merged.ReasonCode = strongerDynamicCoverageReason(merged.ReasonCode, firstNonEmptyDynamicReason(coverage.ReasonCode, coretool.CatalogCoverageReasonIncomplete))
 			merged.StaleUntil = time.Time{}
-		} else if coverage.State == coretool.CatalogCoverageStale && merged.State == coretool.CatalogCoverageComplete {
-			merged.State = coretool.CatalogCoverageStale
-			merged.ReasonCode = coretool.CatalogCoverageReasonStale
-			merged.StaleUntil = coverage.StaleUntil
 		}
 	}
 	sort.Slice(families, func(i, j int) bool { return families[i].Kind < families[j].Kind })

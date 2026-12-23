@@ -61,17 +61,15 @@ func (r *DynamicSemanticRoutingResources) StartContinuityProjectionWorker(ctx co
 		return fmt.Errorf("dynamic semantic routing resources are unavailable")
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.coordinator == nil {
-		r.mu.Unlock()
 		return fmt.Errorf("dynamic semantic execution coordinator is unavailable")
 	}
 	if r.continuityWorker == nil {
 		r.continuityWorker = coretool.NewContinuityProjectionWorker(r.coordinator, 0, 0)
 	}
-	worker := r.continuityWorker
-	r.mu.Unlock()
-	worker.SetLogger(logf)
-	return worker.Start(ctx)
+	r.continuityWorker.SetLogger(logf)
+	return r.continuityWorker.Start(ctx)
 }
 
 func OpenDynamicSemanticRoutingResources(dataRoot string) (*DynamicSemanticRoutingResources, error) {
@@ -129,23 +127,37 @@ func OpenDynamicSemanticRoutingResources(dataRoot string) (*DynamicSemanticRouti
 // control plane. Registry/Resolver/PolicyAdapter remain explicit so opening a
 // database never invents a capability family or a request semantic mapping.
 func (r *DynamicSemanticRoutingResources) Routing(registry *coretool.CapabilityRegistry, resolver DynamicCapabilityNeedResolver, policy DynamicCapabilityPolicyAdapter, ttl time.Duration, coordinators ...DynamicExternalEffectCoordinator) (DynamicSemanticRouting, error) {
-	if r == nil || r.grantStore == nil || r.executionStore == nil || r.routeState == nil || r.hostCalls == nil {
+	if r == nil {
 		return DynamicSemanticRouting{}, fmt.Errorf("dynamic semantic routing resources are unavailable")
 	}
-	issuer, err := coretool.NewInvocationIssuerWithStore(r.key, r.grantStore)
-	if err != nil {
-		return DynamicSemanticRouting{}, err
+	r.mu.Lock()
+	key := append([]byte(nil), r.key...)
+	coordinator := r.coordinator
+	grantStore := r.grantStore
+	executionStore := r.executionStore
+	routeState := r.routeState
+	hostCalls := r.hostCalls
+	if grantStore == nil || executionStore == nil || routeState == nil || hostCalls == nil {
+		r.mu.Unlock()
+		return DynamicSemanticRouting{}, fmt.Errorf("dynamic semantic routing resources are unavailable")
 	}
 	if r.sessionGoverned == nil {
 		r.sessionGoverned = NewSessionGovernedTaskStore()
 	}
+	sessionGoverned := r.sessionGoverned
+	r.mu.Unlock()
+
+	issuer, err := coretool.NewInvocationIssuerWithStore(key, grantStore)
+	if err != nil {
+		return DynamicSemanticRouting{}, err
+	}
 	// The tenant comes from the authenticated Principal at read time. An empty
 	// binding selects that trusted value, never a shared process-wide fallback.
-	r.sessionGoverned.BindCoordinator(r.coordinator, "")
+	sessionGoverned.BindCoordinator(coordinator, "")
 	routing := DynamicSemanticRouting{
-		Registry: registry, Resolver: resolver, Issuer: issuer, ExecutionStore: r.executionStore,
-		RouteState: r.routeState, HostCalls: r.hostCalls, Coordinator: r.coordinator, GrantTTL: ttl, PolicyAdapter: policy,
-		SessionGoverned: r.sessionGoverned,
+		Registry: registry, Resolver: resolver, Issuer: issuer, ExecutionStore: executionStore,
+		RouteState: routeState, HostCalls: hostCalls, Coordinator: coordinator, GrantTTL: ttl, PolicyAdapter: policy,
+		SessionGoverned: sessionGoverned,
 	}
 	bindSessionGovernedStore(&routing)
 	if len(coordinators) > 1 {
@@ -182,6 +194,7 @@ func (r *DynamicSemanticRoutingResources) Close() error {
 	coordinator := r.coordinator
 	worker := r.continuityWorker
 	r.continuityWorker = nil
+	r.effectCoordinator = nil
 	r.coordinator, r.grantStore, r.executionStore, r.routeState, r.hostCalls, r.key = nil, nil, nil, nil, nil, nil
 	r.mu.Unlock()
 	if worker != nil {
@@ -217,19 +230,42 @@ func loadOrCreateDynamicSemanticRoutingKey(path string) ([]byte, error) {
 	if _, err := io.ReadFull(cryptorand.Reader, key); err != nil {
 		return nil, fmt.Errorf("generate dynamic semantic signing key: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		if _, err := file.Write(key); err != nil {
-			_ = file.Close()
-			return nil, fmt.Errorf("write dynamic semantic signing key: %w", err)
-		}
-		if err := file.Close(); err != nil {
-			return nil, fmt.Errorf("close dynamic semantic signing key: %w", err)
-		}
-		return key, nil
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".signing-key-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create temp dynamic semantic signing key: %w", err)
 	}
-	if !os.IsExist(err) {
-		return nil, fmt.Errorf("create dynamic semantic signing key: %w", err)
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("chmod dynamic semantic signing key: %w", err)
+	}
+	if _, err := tmpFile.Write(key); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("write dynamic semantic signing key: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return nil, fmt.Errorf("sync dynamic semantic signing key: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("close dynamic semantic signing key: %w", err)
+	}
+	if err := os.Link(tmpPath, path); err == nil {
+		return key, nil
+	} else if !os.IsExist(err) {
+		// Fall back to atomic rename on filesystems without hard-link support.
+		if renameErr := os.Rename(tmpPath, path); renameErr == nil {
+			cleanupTmp = false
+			return key, nil
+		} else if !os.IsExist(renameErr) {
+			return nil, fmt.Errorf("publish dynamic semantic signing key: %w", renameErr)
+		}
 	}
 	return readDynamicSemanticRoutingKey(path)
 }

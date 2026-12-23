@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
@@ -14,10 +15,12 @@ import (
 // This is a thin adapter around corelib/tool.Router, bridging gui-local
 // types (ToolRegistry, SkillHubClient) to corelib interfaces.
 type ToolRouter struct {
-	inner     *tool.Router
-	generator *ToolDefinitionGenerator
-	hubClient *SkillHubClient
-	registry  *ToolRegistry
+	inner                 *tool.Router
+	generator             *ToolDefinitionGenerator
+	hubClient             *SkillHubClient
+	registry              *ToolRegistry
+	syncMu                sync.Mutex
+	syncedRegistryVersion uint64
 	// refreshSkillIndexOverride is test-only injection for transactional
 	// callers; production uses the checked core Router boundary.
 	refreshSkillIndexOverride func() error
@@ -34,10 +37,36 @@ func NewToolRouter(generator *ToolDefinitionGenerator) *ToolRouter {
 // SetRegistry sets the ToolRegistry used for dynamic builtin detection and
 // tag-based scoring. Internally converts to a corelib Registry adapter.
 func (r *ToolRouter) SetRegistry(reg *ToolRegistry) {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
 	r.registry = reg
 	if reg != nil {
+		r.syncedRegistryVersion = reg.Version()
 		r.inner.SetRegistry(guiRegistryAdapter(reg))
+	} else {
+		r.syncedRegistryVersion = 0
+		r.inner.SetRegistry(nil)
 	}
+}
+
+func (r *ToolRouter) syncRegistryIfNeeded() {
+	if r == nil || r.inner == nil {
+		return
+	}
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	reg := r.registry
+	if reg == nil {
+		return
+	}
+	ver := reg.Version()
+	if r.syncedRegistryVersion == ver {
+		return
+	}
+	// Hold syncMu across snapshot build and SetRegistry so a slower caller
+	// on an older version can never overwrite a newer registry snapshot.
+	r.inner.SetRegistry(guiRegistryAdapter(reg))
+	r.syncedRegistryVersion = ver
 }
 
 // SetHubClient sets the SkillHubClient used for recommendation matching.
@@ -45,6 +74,8 @@ func (r *ToolRouter) SetHubClient(client *SkillHubClient) {
 	r.hubClient = client
 	if client != nil {
 		r.inner.SetRecommender(&hubRecommenderAdapter{client: client})
+	} else {
+		r.inner.SetRecommender(nil)
 	}
 }
 
@@ -54,6 +85,7 @@ func (r *ToolRouter) Route(userMessage string, allTools []map[string]interface{}
 	if r == nil || r.inner == nil {
 		return nil
 	}
+	r.syncRegistryIfNeeded()
 	return r.inner.Route(userMessage, allTools)
 }
 
@@ -63,6 +95,7 @@ func (r *ToolRouter) RouteWithOptions(userMessage string, allTools []map[string]
 	if r == nil || r.inner == nil {
 		return nil
 	}
+	r.syncRegistryIfNeeded()
 	return r.inner.RouteWithOptions(userMessage, allTools, opts)
 }
 
@@ -112,6 +145,7 @@ func (r *ToolRouter) RecommendWithOptions(userMessage string, allTools []map[str
 	if r == nil || r.inner == nil {
 		return nil, tool.RoutingRecommendation{}
 	}
+	r.syncRegistryIfNeeded()
 	return r.inner.RecommendWithOptions(userMessage, allTools, opts)
 }
 
@@ -122,6 +156,7 @@ func (r *ToolRouter) RouteForSession(sessionID, userMessage string, allTools []m
 	if r == nil || r.inner == nil {
 		return nil
 	}
+	r.syncRegistryIfNeeded()
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return r.RouteWithOptions(userMessage, allTools, opts)

@@ -243,18 +243,6 @@ var BuiltinToolNames = map[string]bool{
 	"knowledge_import_files":     true,
 }
 
-func init() {
-	// Keep both the bootstrap and candidate catalog classified as builtin. The
-	// latter affects dynamic-slot accounting only; it does not make a candidate
-	// permanently visible.
-	for name := range CoreToolNames {
-		BuiltinToolNames[name] = true
-	}
-	for name := range LegacyCandidateToolNames {
-		BuiltinToolNames[name] = true
-	}
-}
-
 // IsBuiltinToolName returns true if the tool name is a known builtin tool (static fallback).
 func IsBuiltinToolName(name string) bool {
 	return BuiltinToolNames[name]
@@ -367,9 +355,10 @@ func hashBM25Docs(docs []bm25.Doc) [16]byte {
 type Router struct {
 	// mu protects configuration updates and lastRecommendation. Route calls
 	// snapshot configuration under mu and run scoring/inference unlocked.
-	mu          sync.Mutex
-	bm25CacheMu sync.Mutex
-	bm25Cache   []routerBM25CacheEntry
+	mu                 sync.Mutex
+	skillIndexMu       sync.Mutex
+	bm25CacheMu        sync.Mutex
+	bm25Cache          []routerBM25CacheEntry
 	generator          *DefinitionGenerator
 	registry           *Registry
 	recommender        SkillRecommender
@@ -395,11 +384,12 @@ type Router struct {
 }
 
 func NewRouter(generator *DefinitionGenerator) *Router {
+	skillBM25 := bm25.New()
 	return &Router{
 		generator:          generator,
 		bm25Index:          bm25.New(),
-		skillBM25:          bm25.New(),
-		skillIndexProvider: &bm25SkillIndexProvider{index: bm25.New()},
+		skillBM25:          skillBM25,
+		skillIndexProvider: &bm25SkillIndexProvider{index: skillBM25},
 	}
 }
 
@@ -499,7 +489,12 @@ func (s *routerRouteSnapshot) skillMatchScoreWithCapabilityConstraint(userMessag
 	if len(sorted) == 0 {
 		return 0, nil
 	}
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].score > sorted[j].score })
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].score != sorted[j].score {
+			return sorted[i].score > sorted[j].score
+		}
+		return sorted[i].name < sorted[j].name
+	})
 
 	if constrained {
 		filtered := sorted[:0]
@@ -542,7 +537,6 @@ func (s *routerRouteSnapshot) filterSkillsByConditions(matchedSkills []string, a
 	for _, name := range matchedSkills {
 		sk, ok := condByName[name]
 		if !ok {
-			filtered = append(filtered, name)
 			continue
 		}
 		if EvaluateToolConditionsForSkill(
@@ -582,7 +576,7 @@ func (s *routerRouteSnapshot) toolHeadInjectParams() (h *ToolHead, theta float64
 	return h, theta, k
 }
 
-func (s *routerRouteSnapshot) applyToolHeadCondKeep(condKeep map[string]bool, vec []float32) {
+func (s *routerRouteSnapshot) applyToolHeadCondKeep(condKeep map[string]bool, vec []float32, opts RouteOptions) {
 	if len(vec) == 0 || condKeep == nil {
 		return
 	}
@@ -602,6 +596,9 @@ func (s *routerRouteSnapshot) applyToolHeadCondKeep(condKeep map[string]bool, ve
 	kept := make([]string, 0, len(scores))
 	for _, sc := range scores {
 		if !uicToolNameActivatable(sc.Tool) {
+			continue
+		}
+		if opts.SkipUnifiedClassifier && !scoreEligibleConditionalToolNames[sc.Tool] && !preResolvedKeepsFailClosedTool(opts.PreResolved, sc.Tool) {
 			continue
 		}
 		condKeep[sc.Tool] = true
@@ -737,9 +734,9 @@ func (s *routerRouteSnapshot) matchRecommendations(msgTokens []string) map[strin
 // SetSkillProvider sets the SkillProvider used for skill-aware routing.
 func (r *Router) SetSkillProvider(provider SkillProvider) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.skillProvider = provider
-	_ = r.refreshSkillIndexChecked()
+	r.mu.Unlock()
+	_ = r.RefreshSkillIndexChecked()
 }
 
 // SetSkillIndexProvider replaces the derived skill index implementation. A
@@ -758,29 +755,6 @@ func (r *Router) SetSkillIndexProvider(provider SkillIndexProvider) {
 	r.skillIndexProvider = provider
 }
 
-// refreshSkillIndex rebuilds the skill BM25 index from the current SkillProvider.
-// Called once on SetSkillProvider; subsequent refreshes are triggered explicitly
-// via RefreshSkillIndex() to avoid rebuilding on every Route() call.
-func (r *Router) refreshSkillIndexChecked() error {
-	if r.skillProvider == nil {
-		return nil
-	}
-	skills := r.skillProvider.ListActiveSkills()
-	docs := make([]bm25.Doc, len(skills))
-	for i, s := range skills {
-		text := s.Name + " " + s.Description + " " + strings.Join(s.Triggers, " ")
-		docs[i] = bm25.Doc{ID: s.Name, Text: text}
-	}
-	if r.skillIndexProvider == nil {
-		r.skillIndexProvider = &bm25SkillIndexProvider{index: r.skillBM25}
-	}
-	return r.skillIndexProvider.Rebuild(docs)
-}
-
-func (r *Router) refreshSkillIndex() {
-	_ = r.refreshSkillIndexChecked()
-}
-
 // RefreshSkillIndex forces a rebuild of the skill BM25 index.
 // Call this after new skills are learned or existing skills are updated.
 func (r *Router) RefreshSkillIndex() {
@@ -788,16 +762,34 @@ func (r *Router) RefreshSkillIndex() {
 }
 
 // RefreshSkillIndexChecked rebuilds the derived skill index and exposes an
-// error-returning boundary for transactional callers. The current in-memory
-// BM25 implementation cannot fail, so it returns nil after rebuilding; future
-// index providers must propagate their rebuild error here rather than hiding it.
+// error-returning boundary for transactional callers. The snapshot of provider
+// pointers is taken under r.mu and the slow ListActiveSkills + Rebuild runs
+// under skillIndexMu so concurrent Route* calls are not blocked.
 func (r *Router) RefreshSkillIndexChecked() error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.refreshSkillIndexChecked()
+	skillProvider := r.skillProvider
+	if skillProvider == nil {
+		r.mu.Unlock()
+		return nil
+	}
+	if r.skillIndexProvider == nil {
+		r.skillIndexProvider = &bm25SkillIndexProvider{index: r.skillBM25}
+	}
+	indexProvider := r.skillIndexProvider
+	r.mu.Unlock()
+
+	r.skillIndexMu.Lock()
+	defer r.skillIndexMu.Unlock()
+	skills := skillProvider.ListActiveSkills()
+	docs := make([]bm25.Doc, len(skills))
+	for i, s := range skills {
+		text := s.Name + " " + s.Description + " " + strings.Join(s.Triggers, " ")
+		docs[i] = bm25.Doc{ID: s.Name, Text: text}
+	}
+	return indexProvider.Rebuild(docs)
 }
 
 // skillMatchScore computes the best skill match score for the given user message.
@@ -807,63 +799,8 @@ func (r *Router) skillMatchScore(userMessage string) (float64, []string) {
 }
 
 func (r *Router) skillMatchScoreWithCapabilityConstraint(userMessage string, requiredCapabilities []string, constrained bool) (float64, []string) {
-	if r.skillProvider == nil {
-		return 0, nil
-	}
-	// Index is built on SetSkillProvider / RefreshSkillIndex; no rebuild here.
-
-	provider := r.skillIndexProvider
-	if provider == nil {
-		provider = &bm25SkillIndexProvider{index: r.skillBM25}
-	}
-	scores := provider.Score(userMessage)
-	if len(scores) == 0 {
-		return 0, nil
-	}
-
-	// Find top-3 by score.
-	type entry struct {
-		name  string
-		score float64
-	}
-	var sorted []entry
-	for name, sc := range scores {
-		if sc > 0 {
-			sorted = append(sorted, entry{name, sc})
-		}
-	}
-	if len(sorted) == 0 {
-		return 0, nil
-	}
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].score > sorted[j].score })
-
-	if constrained {
-		filtered := sorted[:0]
-		for _, item := range sorted {
-			if skillMatchesCapabilityConstraint(r.skillProvider, item.name, requiredCapabilities) {
-				filtered = append(filtered, item)
-			}
-		}
-		sorted = filtered
-		if len(sorted) == 0 {
-			return 0, nil
-		}
-	}
-
-	// Normalize: clamp raw BM25 score to [0,1] using sigmoid-like mapping.
-	// Raw BM25 scores vary widely; a score > 1.0 indicates strong match.
-	bestRaw := sorted[0].score
-	normBest := clampFloat(bestRaw/3.0, 0, 1) // scale: 3.0 raw => 1.0 normalized
-
-	n := 3
-	if len(sorted) < n {
-		n = len(sorted)
-	}
-	names := make([]string, n)
-	for i := 0; i < n; i++ {
-		names[i] = sorted[i].name
-	}
-	return normBest, names
+	snap := r.snapshotForRoute()
+	return snap.skillMatchScoreWithCapabilityConstraint(userMessage, requiredCapabilities, constrained)
 }
 
 // buildAvailableToolsMap constructs a set of available tool names from the
@@ -883,51 +820,13 @@ func buildAvailableToolsMap(allTools []map[string]interface{}) map[string]bool {
 // conditions. Only skills whose conditions are satisfied (or have no conditions)
 // are retained.
 func (r *Router) filterSkillsByConditions(matchedSkills []string, availableTools map[string]bool) []string {
-	if r.skillProvider == nil {
-		return matchedSkills
-	}
-	// Build a lookup of skill conditions by name.
-	skills := r.skillProvider.ListActiveSkills()
-	condByName := make(map[string]*SkillSummary, len(skills))
-	for i := range skills {
-		condByName[skills[i].Name] = &skills[i]
-	}
-
-	filtered := make([]string, 0, len(matchedSkills))
-	for _, name := range matchedSkills {
-		s, ok := condByName[name]
-		if !ok {
-			// Skill not found in provider; include it defensively.
-			filtered = append(filtered, name)
-			continue
-		}
-		if EvaluateToolConditionsForSkill(
-			s.RequiresTools, s.FallbackForTools,
-			s.RequiresToolsets, s.FallbackForToolsets,
-			availableTools,
-		) {
-			filtered = append(filtered, name)
-		}
-	}
-	return filtered
+	snap := r.snapshotForRoute()
+	return snap.filterSkillsByConditions(matchedSkills, availableTools)
 }
 
 func (r *Router) matchedSkillCapabilities(matchedSkills []string) []string {
-	return matchedSkillCapabilitiesFromProvider(r.skillProvider, matchedSkills)
-}
-
-func (r *Router) enrichMatchedSkillTool(defs []map[string]interface{}, matchedSkills, skillCapabilities []string) []map[string]interface{} {
-	if len(matchedSkills) == 0 {
-		return defs
-	}
-	for i, def := range defs {
-		if ExtractToolName(def) == "manage_skill" {
-			out := append([]map[string]interface{}(nil), defs...)
-			out[i] = enrichRunSkillDescription(def, matchedSkills, skillCapabilities)
-			return out
-		}
-	}
-	return defs
+	snap := r.snapshotForRoute()
+	return snap.matchedSkillCapabilities(matchedSkills)
 }
 
 func matchedSkillCapabilitiesFromProvider(provider SkillProvider, matchedSkills []string) []string {
@@ -991,7 +890,7 @@ func skillMatchesCapabilityConstraint(provider SkillProvider, skillName string, 
 		}
 		return false
 	}
-	return true
+	return false
 }
 
 func skillCapabilityConstraintForUIC(result intent.ClassificationResult) ([]string, bool) {
@@ -1131,13 +1030,17 @@ func (r *Router) SetRecommender(recommender SkillRecommender) {
 // SetEmbedder configures the embedder for hybrid retrieval.
 // If emb is a NoopEmbedder, hybrid is disabled (set to nil).
 func (r *Router) SetEmbedder(emb embedding.Embedder) {
+	var hybrid *HybridRetriever
+	if !embedding.IsNoop(emb) {
+		hybrid = NewHybridRetriever(emb)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if embedding.IsNoop(emb) {
-		r.hybrid = nil
-		return
+	r.hybrid = hybrid
+	if r.toolHead != nil && (embedding.IsNoop(emb) || r.toolHead.CheckEmbedderOf(emb) != nil) {
+		log.Printf("[tool-head] clearing mismatched tool head after embedder change")
+		r.toolHead = nil
 	}
-	r.hybrid = NewHybridRetriever(emb)
 }
 
 // HybridActive returns true if hybrid retrieval is currently enabled.
@@ -1244,7 +1147,7 @@ func routeToolHeadVector(result intent.ClassificationResult, opts RouteOptions) 
 	if len(result.QueryVec) > 0 {
 		return result.QueryVec
 	}
-	if opts.PreResolved != nil && len(opts.PreResolved.QueryVec) > 0 {
+	if opts.PreResolved != nil && !intent.ClassificationIsModelDiscovery(*opts.PreResolved) && len(opts.PreResolved.QueryVec) > 0 {
 		return opts.PreResolved.QueryVec
 	}
 	return nil
@@ -1583,16 +1486,8 @@ func isLocalPathToken(s string) bool {
 // Builtin synthetic queries and host-owned extra tokens (profile names) are
 // always folded in so short follow-ups can match without a persisted store.
 func (r *Router) buildSearchText(name, description string) string {
-	var text string
-	if r.enrichStore != nil && r.registry != nil {
-		if t, ok := r.registry.Get(name); ok {
-			text = r.enrichStore.GetSearchText(*t)
-		}
-	}
-	if text == "" {
-		text = baseToolSearchText(name, description, r.tagsForTool(name))
-	}
-	return appendSearchQueries(text, r.searchTextExtra[name])
+	snap := r.snapshotForRoute()
+	return snap.buildSearchText(name, description)
 }
 
 // buildEmbeddingText returns the text used for embedding vector computation.
@@ -1606,20 +1501,16 @@ func (r *Router) buildEmbeddingText(name, description string) string {
 }
 
 func (r *Router) isBuiltin(name string) bool {
-	if r.registry != nil {
-		if t, ok := r.registry.Get(name); ok {
-			return t.Category == CategoryBuiltin || t.Category == CategoryNonCode
-		}
-		return false
-	}
-	return IsBuiltinToolName(name)
+	snap := r.snapshotForRoute()
+	return snap.isBuiltin(name)
 }
 
 func (r *Router) tagsForTool(name string) []string {
-	if r.registry == nil {
+	snap := r.snapshotForRoute()
+	if snap.registry == nil {
 		return nil
 	}
-	if t, ok := r.registry.Get(name); ok {
+	if t, ok := snap.registry.Get(name); ok {
 		return t.Tags
 	}
 	return nil
@@ -1763,41 +1654,8 @@ func (r *Router) lookupRouteClassification(userMessage string, opts RouteOptions
 	if r == nil {
 		return intent.ClassificationResult{}
 	}
-	// The discovery stand-in uses the clock label so a surface can be
-	// published. It is not a classification this router may activate.
-	// Dropping the pointer and continuing used to run embedding and BM25
-	// and constrain skills as if the turn were a clock request. An empty
-	// result leaves skills unconstrained and does not call the classifier.
-	if opts.PreResolved != nil && intent.ClassificationIsModelDiscovery(*opts.PreResolved) {
-		return intent.ClassificationResult{}
-	}
-	cached, hasCache := cachedRouteClassification(r.unifiedClassifier, userMessage, opts)
-	if opts.PreResolved != nil && classificationActivatesTools(*opts.PreResolved, routeCacheActivationMin(opts)) {
-		return *opts.PreResolved
-	}
-	if hasCache && classificationActivatesTools(cached, routeCacheActivationMin(opts)) {
-		return cached
-	}
-	if opts.SkipUnifiedClassifier {
-		return intent.ClassificationResult{}
-	}
-	if opts.PreResolved != nil {
-		return *opts.PreResolved
-	}
-	if r.unifiedClassifier == nil {
-		return intent.ClassificationResult{}
-	}
-	if opts.PreferEmbeddingOnly {
-		result := r.unifiedClassifier.ClassifyEmbeddingOnly(classificationCacheMessage(userMessage, opts))
-		if classificationActivatesTools(result, uicActivationThreshold) {
-			return result
-		}
-		if hasCache {
-			return cached
-		}
-		return result
-	}
-	return r.unifiedClassifier.Classify(classificationCacheMessage(userMessage, opts))
+	snap := r.snapshotForRoute()
+	return snap.lookupRouteClassification(userMessage, opts)
 }
 
 func uicToolNameActivatable(name string) bool {
@@ -1935,10 +1793,14 @@ func (r *Router) RouteForScope(allTools []map[string]interface{}, allowedNames [
 		}
 	}
 	selected := make([]map[string]interface{}, 0, len(allowed))
+	seen := make(map[string]bool, len(allowed))
 	for _, definition := range allTools {
-		if allowed[ExtractToolName(definition)] {
-			selected = append(selected, definition)
+		name := ExtractToolName(definition)
+		if name == "" || !allowed[name] || seen[name] {
+			continue
 		}
+		seen[name] = true
+		selected = append(selected, definition)
 	}
 	sort.SliceStable(selected, func(i, j int) bool { return ExtractToolName(selected[i]) < ExtractToolName(selected[j]) })
 	return selected
@@ -1949,9 +1811,10 @@ func (r *Router) RouteForScope(allTools []map[string]interface{}, allowedNames [
 // BuildLegacyAdapterPlan/RenderLegacyAdapterPlan, not treat this return value
 // as an authorization decision.
 func (r *Router) RouteWithOptions(userMessage string, allTools []map[string]interface{}, opts RouteOptions) []map[string]interface{} {
-	if r != nil {
-		r.legacyRouteCalls.Add(1)
+	if r == nil {
+		return nil
 	}
+	r.legacyRouteCalls.Add(1)
 	snap := r.snapshotForRoute()
 	selected, rec := r.routeWithOptionsUnlocked(&snap, userMessage, allTools, opts)
 	r.mu.Lock()
@@ -1981,6 +1844,7 @@ func (r *Router) RecommendWithOptions(userMessage string, allTools []map[string]
 	if r == nil {
 		return nil, RoutingRecommendation{}
 	}
+	r.legacyRouteCalls.Add(1)
 	snap := r.snapshotForRoute()
 	selected, rec := r.routeWithOptionsUnlocked(&snap, userMessage, allTools, opts)
 	r.mu.Lock()
@@ -2053,7 +1917,7 @@ func (r *Router) routeWithOptionsUnlocked(snap *routerRouteSnapshot, userMessage
 		// vector is used when the cached label copy has dropped QueryVec.
 		// Cyrillic (Mongolian) input skips the head (intent.BypassLocalHeads).
 		if toolHeadAllowedFor(userMessage) {
-			snap.applyToolHeadCondKeep(condKeep, routeToolHeadVector(uicResult, opts))
+			snap.applyToolHeadCondKeep(condKeep, routeToolHeadVector(uicResult, opts), opts)
 		}
 		uicKnowledgeWrite := !opts.SkipUnifiedClassifier && uicResult.Primary == intent.LabelKnowledgeWrite
 		for _, toolName := range classificationConditionalToolNames(uicResult) {
@@ -2105,7 +1969,7 @@ func (r *Router) routeWithOptionsUnlocked(snap *routerRouteSnapshot, userMessage
 		// UIC to activate. condKeep wins over condFilterOut below.
 		// Cyrillic (Mongolian) input skips the head (intent.BypassLocalHeads).
 		if toolHeadAllowedFor(userMessage) {
-			snap.applyToolHeadCondKeep(condKeep, routeToolHeadVector(uicResult, opts))
+			snap.applyToolHeadCondKeep(condKeep, routeToolHeadVector(uicResult, opts), opts)
 		}
 
 		// PreferEmbeddingOnly is L2 only. The legacy intent classifier is
@@ -2297,179 +2161,177 @@ func (r *Router) routeWithOptionsUnlocked(snap *routerRouteSnapshot, userMessage
 	matchedSkillCapabilities := snap.matchedSkillCapabilities(matchedSkills)
 	core = trimCoreToolsToBudget(core, condKeep, mustKeepCore)
 	remainingSlots := MaxToolBudget - len(core)
-	if len(candidates) == 0 || remainingSlots <= 0 {
-		rec := buildLegacyRoutingRecommendation(searchQuery, core, nil, nil, mustKeepCore, routeNow)
-		return core, rec
-	}
-
-	// Build/reuse a cached immutable BM25 index over candidate tool descriptions.
-	docs := make([]bm25.Doc, len(candidates))
-	candidateTexts := make(map[string]string, len(candidates))
-	embeddingTexts := make(map[string]string, len(candidates))
-	for i, t := range candidates {
-		name := candidateNames[i]
-		desc := ExtractToolDescription(t)
-		text := snap.buildSearchText(name, desc)
-		docs[i] = bm25.Doc{ID: name, Text: text}
-		candidateTexts[name] = text
-		embeddingTexts[name] = r.buildEmbeddingText(name, desc)
-	}
-	bm25Idx := r.bm25IndexForDocs(docs)
-
-	// Tokenize retrieval query (rewritten intent when present). Experience
-	// signals still use the original user tokens so personal patterns stick.
 	queryTokens := bm25.Tokenize(searchQuery)
 	userTokens := queryTokens
 	if userMessage != searchQuery {
 		userTokens = bm25.Tokenize(userMessage)
 	}
-	scores := bm25Idx.ScoreWithTokens(queryTokens)
-
-	// Fuse with vector scores when hybrid retrieval is active. Prefer the
-	// intent L2 RoleClassification vector when the turn already has one
-	// (same space as the tool head; saves a second embed).
-	if snap.hybrid != nil {
-		if len(uicResult.QueryVec) > 0 {
-			scores = snap.hybrid.FuseScoresWithQueryVec(searchQuery, uicResult.QueryVec, scores, embeddingTexts)
-		} else {
-			scores = snap.hybrid.FuseScores(searchQuery, scores, embeddingTexts)
-		}
-
-		// Debug log top-5 tools with fused scores.
-		type debugEntry struct {
-			name  string
-			score float64
-		}
-		debugList := make([]debugEntry, 0, len(scores))
-		for name, s := range scores {
-			debugList = append(debugList, debugEntry{name: name, score: s})
-		}
-		sort.Slice(debugList, func(i, j int) bool {
-			return debugList[i].score > debugList[j].score
-		})
-		n := 5
-		if len(debugList) < n {
-			n = len(debugList)
-		}
-		for i := 0; i < n; i++ {
-			log.Printf("[HybridRoute] #%d %s fused=%.4f", i+1, debugList[i].name, debugList[i].score)
-		}
-	}
-
-	// Three-signal scoring: retrieval + experience + priority + skill_match.
-	normScores := normalizeRetrievalScores(scores)
-
 	type scored struct {
 		index                 int
 		score                 float64
 		routingHintAdjustment float64
 	}
-	scoredList := make([]scored, len(candidates))
-	for i, name := range candidateNames {
-		retrievalScore := normScores[name]
-		var expScore float64
-		if snap.tracker != nil {
-			expScore = snap.tracker.ExperienceScore(name, userTokens)
+	var (
+		scoredList     []scored
+		rerankerResult []string
+		embeddingTexts map[string]string
+	)
+	if len(candidates) > 0 && remainingSlots > 0 {
+		// Build/reuse a cached immutable BM25 index over candidate tool descriptions.
+		docs := make([]bm25.Doc, len(candidates))
+		embeddingTexts = make(map[string]string, len(candidates))
+		for i, t := range candidates {
+			name := candidateNames[i]
+			desc := ExtractToolDescription(t)
+			text := snap.buildSearchText(name, desc)
+			docs[i] = bm25.Doc{ID: name, Text: text}
+			embeddingTexts[name] = r.buildEmbeddingText(name, desc)
 		}
-		var outcomeScore float64
-		if snap.tracker != nil {
-			outcomeScore = snap.tracker.ContextOutcomeScore(name, userTokens)
-		}
-		var priorityBonus float64
-		if snap.registry != nil {
-			if t, ok := snap.registry.Get(name); ok {
-				priorityBonus = clampFloat(float64(t.Priority)*0.1, 0, 1)
+		bm25Idx := r.bm25IndexForDocs(docs)
+
+		scores := bm25Idx.ScoreWithTokens(queryTokens)
+
+		// Fuse with vector scores when hybrid retrieval is active. Prefer the
+		// intent L2 RoleClassification vector when the turn already has one for
+		// the exact same query text (same space as the tool head; saves a second
+		// embed). When intent rewrite changed searchQuery, embed searchQuery
+		// directly instead of reusing the original message's vector.
+		if snap.hybrid != nil {
+			qvec := routeToolHeadVector(uicResult, opts)
+			if len(qvec) > 0 && strings.TrimSpace(searchQuery) == strings.TrimSpace(classificationCacheMessage(userMessage, opts).Text) {
+				scores = snap.hybrid.FuseScoresWithQueryVec(searchQuery, qvec, scores, embeddingTexts)
+			} else {
+				scores = snap.hybrid.FuseScores(searchQuery, scores, embeddingTexts)
+			}
+
+			// Debug log top-5 tools with fused scores.
+			type debugEntry struct {
+				name  string
+				score float64
+			}
+			debugList := make([]debugEntry, 0, len(scores))
+			for name, s := range scores {
+				debugList = append(debugList, debugEntry{name: name, score: s})
+			}
+			sort.Slice(debugList, func(i, j int) bool {
+				return debugList[i].score > debugList[j].score
+			})
+			n := 5
+			if len(debugList) < n {
+				n = len(debugList)
+			}
+			for i := 0; i < n; i++ {
+				log.Printf("[HybridRoute] #%d %s fused=%.4f", i+1, debugList[i].name, debugList[i].score)
 			}
 		}
-		var routingHintAdjustment float64
-		if snap.tracker != nil {
-			routingHintAdjustment = snap.tracker.RoutingHintAdjustment(name, userTokens)
-		}
 
-		var finalScore float64
-		if snap.skillProvider != nil && snap.tracker != nil {
-			// Four signals: retrieval + experience + outcome + priority. Dynamic
-			// Skill match data remains recommendation evidence, never a bonus for
-			// a legacy gateway candidate.
-			finalScore = 0.50*retrievalScore + 0.25*expScore + 0.15*outcomeScore + 0.10*priorityBonus
-		} else if snap.tracker != nil {
-			// Four signals: retrieval + experience + outcome + priority.
-			finalScore = 0.50*retrievalScore + 0.25*expScore + 0.15*outcomeScore + 0.10*priorityBonus
-		} else {
-			// No tracker: retrieval + priority.
-			finalScore = 0.9*retrievalScore + 0.1*priorityBonus
-		}
-		finalScore = clampFloat(finalScore+routingHintAdjustment, 0, 1)
+		// Three-signal scoring: retrieval + experience + priority + skill_match.
+		normScores := normalizeRetrievalScores(scores)
 
-		scoredList[i] = scored{index: i, score: finalScore, routingHintAdjustment: routingHintAdjustment}
-	}
-	sort.SliceStable(scoredList, func(i, j int) bool {
-		return scoredList[i].score > scoredList[j].score
-	})
-
-	// Rerank top candidates when reranker is configured and candidates exceed
-	// the remaining non-core slots. Core/session/conditional tools consume part
-	// of MaxToolBudget before candidate routing starts.
-	var rerankerResult []string
-	if snap.reranker != nil && len(scoredList) > remainingSlots {
-		// Take top-20 candidates for reranking.
-		rerankerCount := 20
-		if rerankerCount > len(scoredList) {
-			rerankerCount = len(scoredList)
-		}
-		summaries := make([]CandidateSummary, rerankerCount)
-		for i := 0; i < rerankerCount; i++ {
-			name := candidateNames[scoredList[i].index]
-			desc := ExtractToolDescription(candidates[scoredList[i].index])
-			var bodySummary string
+		scoredList = make([]scored, len(candidates))
+		for i, name := range candidateNames {
+			retrievalScore := normScores[name]
+			var expScore float64
+			if snap.tracker != nil {
+				expScore = snap.tracker.ExperienceScore(name, userTokens)
+			}
+			var outcomeScore float64
+			if snap.tracker != nil {
+				outcomeScore = snap.tracker.ContextOutcomeScore(name, userTokens)
+			}
+			var priorityBonus float64
 			if snap.registry != nil {
 				if t, ok := snap.registry.Get(name); ok {
-					bodySummary = t.BodySummary
+					priorityBonus = clampFloat(float64(t.Priority)*0.1, 0, 1)
 				}
 			}
-			summaries[i] = CandidateSummary{
-				Name:        name,
-				Description: desc,
-				BodySummary: bodySummary,
+			var routingHintAdjustment float64
+			if snap.tracker != nil {
+				routingHintAdjustment = snap.tracker.RoutingHintAdjustment(name, userTokens)
 			}
+
+			var finalScore float64
+			if snap.tracker != nil {
+				// Four signals: retrieval + experience + outcome + priority. Dynamic
+				// Skill match data remains recommendation evidence, never a bonus for
+				// a legacy gateway candidate.
+				finalScore = 0.50*retrievalScore + 0.25*expScore + 0.15*outcomeScore + 0.10*priorityBonus
+			} else {
+				// No tracker: retrieval + priority.
+				finalScore = 0.9*retrievalScore + 0.1*priorityBonus
+			}
+			finalScore = clampFloat(finalScore+routingHintAdjustment, 0, 1)
+
+			scoredList[i] = scored{index: i, score: finalScore, routingHintAdjustment: routingHintAdjustment}
 		}
+		sort.SliceStable(scoredList, func(i, j int) bool {
+			return scoredList[i].score > scoredList[j].score
+		})
 
-		// Prefer rewritten search query so listwise rerank aligns with hybrid retrieval.
-		reranked, err := snap.reranker.Rerank(searchQuery, summaries, 5)
-		if err != nil || len(reranked) == 0 {
-			if err != nil {
-				log.Printf("[Router] WARN: reranker failed: %v, falling back to fused scores", err)
+		// Rerank top candidates when reranker is configured and candidates exceed
+		// the remaining non-core slots. Core/session/conditional tools consume part
+		// of MaxToolBudget before candidate routing starts.
+		if snap.reranker != nil && len(scoredList) > remainingSlots {
+			// Take top-20 candidates for reranking.
+			rerankerCount := 20
+			if rerankerCount > len(scoredList) {
+				rerankerCount = len(scoredList)
 			}
-			// Fall back to fused score ordering; no change to scoredList.
-		} else {
-			rerankerResult = reranked
-			// Promote reranked results to front of scored list.
-			// Build a set of reranked names for quick lookup.
-			rerankedSet := make(map[string]bool, len(reranked))
-			for _, name := range reranked {
-				rerankedSet[name] = true
-			}
-
-			// Build new scored list: reranked first (in reranker order), then remaining by fused score.
-			newScored := make([]scored, 0, len(scoredList))
-			// Add reranked items first, in reranker order.
-			for _, name := range reranked {
-				for _, s := range scoredList {
-					if candidateNames[s.index] == name {
-						newScored = append(newScored, s)
-						break
+			summaries := make([]CandidateSummary, rerankerCount)
+			for i := 0; i < rerankerCount; i++ {
+				name := candidateNames[scoredList[i].index]
+				desc := ExtractToolDescription(candidates[scoredList[i].index])
+				var bodySummary string
+				if snap.registry != nil {
+					if t, ok := snap.registry.Get(name); ok {
+						bodySummary = t.BodySummary
 					}
 				}
-			}
-			// Supplement with remaining items from fused score list.
-			for _, s := range scoredList {
-				if !rerankedSet[candidateNames[s.index]] {
-					newScored = append(newScored, s)
+				summaries[i] = CandidateSummary{
+					Name:        name,
+					Description: desc,
+					BodySummary: bodySummary,
 				}
 			}
 
-			// If reranker returned < 5 results, the remaining are already supplemented from fused scores.
-			scoredList = newScored
+			// Prefer rewritten search query so listwise rerank aligns with hybrid retrieval.
+			reranked, err := snap.reranker.Rerank(searchQuery, summaries, 5)
+			if err != nil || len(reranked) == 0 {
+				if err != nil {
+					log.Printf("[Router] WARN: reranker failed: %v, falling back to fused scores", err)
+				}
+				// Fall back to fused score ordering; no change to scoredList.
+			} else {
+				rerankerResult = reranked
+				// Promote reranked results to front of scored list.
+				// Build a set of reranked names for quick lookup and deduplication.
+				rerankedSet := make(map[string]bool, len(reranked))
+
+				// Build new scored list: reranked first (in reranker order), then remaining by fused score.
+				newScored := make([]scored, 0, len(scoredList))
+				// Add reranked items first, in reranker order.
+				for _, name := range reranked {
+					if rerankedSet[name] {
+						continue
+					}
+					for _, s := range scoredList {
+						if candidateNames[s.index] == name {
+							rerankedSet[name] = true
+							newScored = append(newScored, s)
+							break
+						}
+					}
+				}
+				// Supplement with remaining items from fused score list.
+				for _, s := range scoredList {
+					if !rerankedSet[candidateNames[s.index]] {
+						newScored = append(newScored, s)
+					}
+				}
+
+				// If reranker returned < 5 results, the remaining are already supplemented from fused scores.
+				scoredList = newScored
+			}
 		}
 	}
 
@@ -2490,6 +2352,9 @@ func (r *Router) routeWithOptionsUnlocked(snap *routerRouteSnapshot, userMessage
 			break
 		}
 		name := candidateNames[s.index]
+		if resultNames[name] {
+			continue
+		}
 		// Do not pad the budget with zero-score noise (e.g. computer_* at 0),
 		// unless the listwise reranker explicitly promoted the tool.
 		if s.score < MinCandidateRouteScore && !rerankedKeep[name] {
@@ -2568,7 +2433,7 @@ func (r *Router) routeWithOptionsUnlocked(snap *routerRouteSnapshot, userMessage
 
 	go writeRouteLog(userMessage, len(allTools), len(core), len(candidates), snap.hybrid != nil, bodyAware, rankedNames, rankedScores, rankedRoutingHintAdjustments, selectedNames, suppressedNames, false, false, semanticScreenshotRequest, screenshotRequest, rerankerResult, skillScore, matchedSkills, matchedSkillCapabilities, skillCapabilityConstrained, skillRequiredCapabilities)
 
-	rec := buildLegacyRoutingRecommendation(searchQuery, result, rankedNames, rankedScores, mustKeepCore, routeNow)
+	rec := buildLegacyRoutingRecommendation(searchQuery, result, rankedNames, rankedScores, mustKeepCore, condKeep, routeNow)
 	return result, rec
 }
 
@@ -2586,7 +2451,7 @@ func withoutLegacyModelDynamicGateways(definitions []map[string]interface{}) []m
 	return filtered
 }
 
-func buildLegacyRoutingRecommendation(searchQuery string, selected []map[string]interface{}, rankedNames []string, rankedScores []float64, required map[string]bool, now time.Time) RoutingRecommendation {
+func buildLegacyRoutingRecommendation(searchQuery string, selected []map[string]interface{}, rankedNames []string, rankedScores []float64, required, condKeep map[string]bool, now time.Time) RoutingRecommendation {
 	recommendation := RoutingRecommendation{SearchQuery: strings.TrimSpace(searchQuery)}
 	scoreByName := make(map[string]float64, len(rankedNames))
 	for i, name := range rankedNames {
@@ -2606,7 +2471,7 @@ func buildLegacyRoutingRecommendation(searchQuery string, selected []map[string]
 		if LegacyBootstrapToolNames[name] {
 			reason = "bootstrap"
 			score = 1
-		} else if required[name] {
+		} else if required[name] || condKeep[name] {
 			reason = "current_turn_required"
 			score = 1
 		} else if legacyFallbackSurfaceTool(name) {
@@ -2734,10 +2599,11 @@ var knowledgeWriteToolNames = map[string]bool{
 }
 
 func (r *Router) matchRecommendations(msgTokens []string) map[string]interface{} {
-	if len(msgTokens) == 0 || r.recommender == nil {
+	if r == nil {
 		return nil
 	}
-	return matchSkillRecommendations(r.recommender.GetRecommendations(), msgTokens)
+	snap := r.snapshotForRoute()
+	return snap.matchRecommendations(msgTokens)
 }
 
 // SearchAndInstallSkillHint returns a tool definition for the search_and_install_skill hint.

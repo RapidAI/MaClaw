@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
@@ -91,6 +92,17 @@ type ToolRegistry struct {
 	mu       sync.RWMutex
 	tools    map[string]*RegisteredTool
 	onChange []func()
+	version  atomic.Uint64
+}
+
+// Version returns a monotonically increasing mutation counter incremented on
+// Register, Unregister, and UpdateStatus. Consumers such as ToolRouter use it
+// to lazily re-sync cached snapshots without polling or callback leaks.
+func (r *ToolRegistry) Version() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.version.Load()
 }
 
 func NewToolRegistry() *ToolRegistry {
@@ -154,6 +166,7 @@ func (r *ToolRegistry) Register(registered RegisteredTool) error {
 	r.mu.Lock()
 	cp := registered
 	r.tools[registered.Name] = &cp
+	r.version.Add(1)
 	cbs := append([]func(){}, r.onChange...)
 	r.mu.Unlock()
 	for _, fn := range cbs {
@@ -166,6 +179,9 @@ func (r *ToolRegistry) Unregister(name string) {
 	r.mu.Lock()
 	_, existed := r.tools[name]
 	delete(r.tools, name)
+	if existed {
+		r.version.Add(1)
+	}
 	cbs := append([]func(){}, r.onChange...)
 	r.mu.Unlock()
 	if existed {
@@ -325,6 +341,7 @@ func (r *ToolRegistry) UpdateStatus(name string, status RegToolStatus) {
 	r.mu.Lock()
 	if t, ok := r.tools[name]; ok {
 		t.Status = status
+		r.version.Add(1)
 	}
 	r.mu.Unlock()
 }

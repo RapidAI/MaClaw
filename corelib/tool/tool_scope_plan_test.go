@@ -76,3 +76,48 @@ func TestToolScopePlanFromToolPlanPreservesMissingArtifactProducer(t *testing.T)
 		t.Fatalf("missing artifact diagnostics = %#v", result)
 	}
 }
+
+
+func TestToolScopePlanFromToolPlanAvoidsSyntheticAdapterCycleOnAcyclicSelections(t *testing.T) {
+	// s1(bash) -> s2(read_file) -> s3(bash) is acyclic at the SelectionID level;
+	// projecting onto adapter names must not create a synthetic bash <-> read_file cycle.
+	plan := ToolPlan{
+		CatalogDigest:     "catalog-acyclic",
+		CatalogGeneration: 1,
+		Selections: []PlannedSelection{
+			{ID: "s1", AdapterName: "bash"},
+			{ID: "s2", AdapterName: "read_file", Requires: []string{"s1"}},
+			{ID: "s3", AdapterName: "bash", Requires: []string{"s2"}},
+		},
+	}
+	scope := ToolScopePlanFromToolPlan(plan, "scope-acyclic", 0)
+	result := NewRouter(nil).RouteForScopePlan([]map[string]interface{}{
+		scopeProjectionDefinition("bash"),
+		scopeProjectionDefinition("read_file"),
+	}, scope)
+	if !result.Valid || !result.DependencyClosed {
+		t.Fatalf("valid acyclic selection plan rejected as cycle: scope=%#v result=%#v", scope, result)
+	}
+}
+
+func TestToolScopePlanFromToolPlanRejectsRealSelectionCycle(t *testing.T) {
+	plan := ToolPlan{
+		CatalogDigest:     "catalog-cycle",
+		CatalogGeneration: 1,
+		Selections: []PlannedSelection{
+			{ID: "s1", AdapterName: "bash", Requires: []string{"s2"}},
+			{ID: "s2", AdapterName: "read_file", Requires: []string{"s1"}},
+		},
+	}
+	scope := ToolScopePlanFromToolPlan(plan, "scope-cycle", 0)
+	result := NewRouter(nil).RouteForScopePlan([]map[string]interface{}{
+		scopeProjectionDefinition("bash"),
+		scopeProjectionDefinition("read_file"),
+	}, scope)
+	if result.Valid || result.DependencyClosed {
+		t.Fatalf("real selection cycle must fail closed: scope=%#v result=%#v", scope, result)
+	}
+	if len(result.Omitted) < 2 {
+		t.Fatalf("expected both cycle nodes reported in Omitted (no silent drop), got %#v", result.Omitted)
+	}
+}

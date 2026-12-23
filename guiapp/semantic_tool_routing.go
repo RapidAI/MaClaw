@@ -4,7 +4,6 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -349,6 +348,34 @@ type semanticReplanInput struct {
 	// re-plans from the primary plus this list, so the previous grant is not
 	// dropped when the new label is the only one the resolver would mint.
 	Petitioned []intent.IntentLabel
+	// CurrentPickerAuthorized records that the original user turn carried a
+	// current local document picker selection alongside any staged image
+	// attachments. Replans and petitions run with empty userText and replay
+	// this trusted flag instead of re-parsing prose.
+	CurrentPickerAuthorized bool
+}
+
+// cloneForChild produces the next revision's replan envelope, preserving every
+// lineage-bearing field (including Petitioned, ConversationLookupReused,
+// BundleKey, SlimOffice, ShortDocumentEdit, BaselineWorkspace, and
+// CurrentPickerAuthorized) so child publications never silently drop parent
+// authority metadata.
+func (in semanticReplanInput) cloneForChild(bundleKey intent.IntentLabel, nextAttempts uint8) *semanticReplanInput {
+	return &semanticReplanInput{
+		UserID:                   in.UserID,
+		Channel:                  in.Channel,
+		RootTaskID:               in.RootTaskID,
+		Classification:           in.Classification,
+		Attachments:              cloneSemanticMessageAttachments(in.Attachments),
+		Attempts:                 nextAttempts,
+		ConversationLookupReused: in.ConversationLookupReused,
+		BundleKey:                bundleKey,
+		SlimOffice:               in.SlimOffice,
+		ShortDocumentEdit:        in.ShortDocumentEdit,
+		BaselineWorkspace:        in.BaselineWorkspace,
+		Petitioned:               append([]intent.IntentLabel(nil), in.Petitioned...),
+		CurrentPickerAuthorized:  in.CurrentPickerAuthorized,
+	}
 }
 
 type semanticRouteDiagnostic struct {
@@ -382,7 +409,12 @@ type semanticPlanPreparation struct {
 	// baselineWorkspace is the applyBaseline decision for this plan. Petition
 	// expansion replays it; need-id prefixes do not preserve a ceiling raise.
 	baselineWorkspace bool
-	policy            corelib.EffectiveRoutingPolicy
+	// resolvedClassification preserves the post-rewrite/post-release
+	// classification actually planned by semanticPlanForTurn..., including
+	// synthesized ModelDiscoveryClassification() when supplied was nil.
+	resolvedClassification  *intent.ClassificationResult
+	currentPickerAuthorized bool
+	policy                  corelib.EffectiveRoutingPolicy
 }
 
 func newIMSemanticCapabilityRegistry() *tool.CapabilityRegistry {
@@ -674,7 +706,10 @@ func semanticReadOnlyGovernedHint(result intent.ClassificationResult) bool {
 // Generate/coding secondaries never reach here: the classifier collapses
 // those composites to unknown before this gate.
 func semanticOfficeGovernedHint(result intent.ClassificationResult) bool {
-	if result.Primary != intent.LabelOffice || !result.Degraded {
+	if result.Primary != intent.LabelOffice {
+		return false
+	}
+	if !result.Degraded && (result.Layer == 3 || result.Layer == 23) {
 		return false
 	}
 	return result.Confidence >= semanticLookupHintFloor
@@ -777,7 +812,7 @@ func applySemanticRoutingMissFallback(ctx *LoopContext) {
 		markLoopRoutingMissHostAdapterLeftover(ctx, *ctx.Runtime.SemanticIntent)
 		return
 	}
-	markLoopRoutingMissChatLeftover(ctx, semanticChatProjection(*ctx.Runtime.SemanticIntent))
+	markLoopRoutingMissChatLeftover(ctx, *ctx.Runtime.SemanticIntent)
 }
 
 func semanticPlanErrorBlocksSession(err error) bool {
@@ -1899,10 +1934,6 @@ func semanticNeedsWithContractOnlyGraft(needs []tool.CapabilityNeed, providers [
 	anyExact := false
 	for _, capability := range capabilities {
 		fallback := fallbacks[capability]
-		for _, index := range fallback.indices {
-			out[index].Required = false
-			changed = true
-		}
 		grafts := installedMCPFallbackNeeds(capability, fallback.exposure, registry)
 		if fallbackNeedsAreExact(grafts) {
 			anyExact = true
@@ -1916,11 +1947,16 @@ func semanticNeedsWithContractOnlyGraft(needs []tool.CapabilityNeed, providers [
 		out = dropAmbientInformationLookup(out)
 	}
 	seenGraftID := map[string]bool{}
-	for _, grafts := range planned {
+	for idx, grafts := range planned {
 		// The shared family beside exact tools reintroduces that force-called
 		// winner. Use it only when nothing exact was available.
 		if anyExact && !fallbackNeedsAreExact(grafts) {
 			continue
+		}
+		fallback := fallbacks[capabilities[idx]]
+		for _, needIndex := range fallback.indices {
+			out[needIndex].Required = false
+			changed = true
 		}
 		for _, graft := range grafts {
 			if seenGraftID[graft.ID] || capabilityNeedPresent(out, graft.Capability) {
@@ -2327,21 +2363,63 @@ func semanticPetitionedLabels(ctx context.Context) []intent.IntentLabel {
 	return nil
 }
 
-func semanticPetitionedKeep(ctx context.Context) map[tool.CapabilityID]bool {
+type semanticCurrentPickerAuthorizedKey struct{}
+
+func withSemanticCurrentPickerAuthorized(ctx context.Context) context.Context {
 	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, semanticCurrentPickerAuthorizedKey{}, true)
+}
+
+func semanticCurrentPickerAuthorized(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	ok, _ := ctx.Value(semanticCurrentPickerAuthorizedKey{}).(bool)
+	return ok
+}
+
+func publishPreparedSemanticArtifacts(requestCtx context.Context, artifactStore tool.ArtifactStore, prepared *semanticPlanPreparation) error {
+	if prepared == nil || artifactStore == nil {
 		return nil
 	}
-	label, ok := ctx.Value(semanticPetitionedLabelKey{}).(intent.IntentLabel)
-	if !ok || label == "" {
+	for _, input := range prepared.documentInputs {
+		if err := semanticRoutingRequestErr(requestCtx); err != nil {
+			return err
+		}
+		if _, err := artifactStore.Publish(input.Payload); err != nil {
+			return fmt.Errorf("publish trusted document input: %w", err)
+		}
+	}
+	for _, input := range prepared.audioInputs {
+		if err := semanticRoutingRequestErr(requestCtx); err != nil {
+			return err
+		}
+		if _, err := artifactStore.Publish(input.Payload); err != nil {
+			return fmt.Errorf("publish trusted audio input: %w", err)
+		}
+	}
+	return nil
+}
+
+func semanticPetitionedKeep(ctx context.Context) map[tool.CapabilityID]bool {
+	labels := semanticPetitionedLabels(ctx)
+	if len(labels) == 0 {
 		return nil
 	}
-	templates := imSemanticIntentRuleSet[label]
-	if len(templates) == 0 {
-		return nil
-	}
-	keep := make(map[tool.CapabilityID]bool, len(templates))
-	for _, template := range templates {
-		keep[template.Capability] = true
+	var keep map[tool.CapabilityID]bool
+	for _, label := range labels {
+		templates := imSemanticIntentRuleSet[label]
+		if len(templates) == 0 {
+			continue
+		}
+		if keep == nil {
+			keep = make(map[tool.CapabilityID]bool, len(templates))
+		}
+		for _, template := range templates {
+			keep[template.Capability] = true
+		}
 	}
 	return keep
 }
@@ -2584,13 +2662,6 @@ func (h *IMMessageHandler) semanticCallSurfaceForSharedTurnWithContextAndAttachm
 	}
 	planningText := semanticManagedPlanningText(userText, loopHistory(ctx))
 	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithContextAndIdentityAndClassificationAndAttachmentsWithSession(requestCtx, userID, planningText, channel, rootTaskID, turnID, sessionID, semanticIntentFromLoopContext(ctx), attachments)
-	if handled && err == nil && surface != nil && ctx != nil && ctx.Runtime.SemanticIntent == nil && semanticSurfaceIsModelDiscovery(surface) {
-		copied := surface.replan.Classification
-		bindLoopSemanticIntent(ctx, &copied)
-	}
-	if handled && err == nil && surface != nil && ctx != nil && (surface.replan == nil || !intent.ClassificationIsModelDiscovery(surface.replan.Classification)) {
-		h.noteSemanticSessionResidueCandidate(ctx, userID, channel, userText, surface.plan)
-	}
 	if handled && err == nil && surface != nil && ctx != nil {
 		removeFence, current := ctx.RegisterSemanticTurnFence(turnGeneration, func() {
 			cancelSemanticCallSurface(surface)
@@ -2599,6 +2670,13 @@ func (h *IMMessageHandler) semanticCallSurfaceForSharedTurnWithContextAndAttachm
 			return nil, nil, true, fmt.Errorf("semantic_turn_replaced")
 		}
 		surface.removeTurnFence = removeFence
+		if ctx.Runtime.SemanticIntent == nil && semanticSurfaceIsModelDiscovery(surface) {
+			copied := surface.replan.Classification
+			bindLoopSemanticIntent(ctx, &copied)
+		}
+		if surface.replan == nil || !intent.ClassificationIsModelDiscovery(surface.replan.Classification) {
+			h.noteSemanticSessionResidueCandidate(ctx, userID, channel, userText, surface.plan)
+		}
 	}
 	if !handled && err == nil {
 		applySemanticChatProjection(ctx)
@@ -2723,7 +2801,9 @@ func (h *IMMessageHandler) openPreparedSemanticCallSurface(requestCtx context.Co
 		return nil, nil, fmt.Errorf("open semantic route state: %w", err)
 	}
 	classVal := intent.ClassificationResult{}
-	if classification != nil {
+	if prepared.resolvedClassification != nil {
+		classVal = *prepared.resolvedClassification
+	} else if classification != nil {
 		classVal = *classification
 	}
 	surface := &semanticCallSurface{
@@ -2731,24 +2811,12 @@ func (h *IMMessageHandler) openPreparedSemanticCallSurface(requestCtx context.Co
 		hostConnectionID: "agent-loop-surface:" + newSemanticEphemeralIdentity(),
 		completed:        make(map[string]bool), materialized: make(map[string]bool), schemas: prepared.definitions, parameterSchemas: prepared.schemas,
 		grants: make(map[string]tool.InvocationGrant), retiredGrants: make(map[string]tool.InvocationGrant), rendered: make(map[string]bool), artifacts: newSemanticArtifactBroker(scope, artifactStore, routeState, coordinator), pendingArtifacts: make(map[string][]tool.ArtifactPayload),
-		replan: &semanticReplanInput{UserID: userID, Channel: channel, RootTaskID: prepared.rootTaskID, Classification: classVal, Attachments: cloneSemanticMessageAttachments(attachments), ConversationLookupReused: prepared.conversationLookupReused, BundleKey: semanticArchetypeBundleKeyForTurn(classVal, userText), SlimOffice: semanticResidueSlimOfficeTurn(classVal, userText), ShortDocumentEdit: semanticResidueShortDocumentEdit(classVal, userText), BaselineWorkspace: prepared.baselineWorkspace},
+		replan: &semanticReplanInput{UserID: userID, Channel: channel, RootTaskID: prepared.rootTaskID, Classification: classVal, Attachments: cloneSemanticMessageAttachments(attachments), ConversationLookupReused: prepared.conversationLookupReused, BundleKey: semanticArchetypeBundleKeyForTurn(classVal, userText), SlimOffice: semanticResidueSlimOfficeTurn(classVal, userText), ShortDocumentEdit: semanticResidueShortDocumentEdit(classVal, userText), BaselineWorkspace: prepared.baselineWorkspace, CurrentPickerAuthorized: prepared.currentPickerAuthorized},
 	}
-	for _, input := range prepared.documentInputs {
-		if err := semanticRoutingRequestErr(requestCtx); err != nil {
-			return nil, nil, err
-		}
-		if _, err := artifactStore.Publish(input.Payload); err != nil {
-			return nil, nil, fmt.Errorf("publish trusted document input: %w", err)
-		}
+	if err := publishPreparedSemanticArtifacts(requestCtx, artifactStore, prepared); err != nil {
+		return nil, nil, err
 	}
-	for _, input := range prepared.audioInputs {
-		if err := semanticRoutingRequestErr(requestCtx); err != nil {
-			return nil, nil, err
-		}
-		if _, err := artifactStore.Publish(input.Payload); err != nil {
-			return nil, nil, fmt.Errorf("publish trusted audio input: %w", err)
-		}
-	}
+	retiredBefore := snapshotSemanticRetiredGrants(surface)
 	for _, materialization := range state.Materializations {
 		surface.materialized[materialization.Grant.SelectionID] = true
 		if err := tool.PlaceMaterializedGrant(materialization, surface.grants, surface.retiredGrants); err != nil {
@@ -2770,7 +2838,6 @@ func (h *IMMessageHandler) openPreparedSemanticCallSurface(requestCtx context.Co
 	// receipt, as well as a failed/unknown execution such as a rejected
 	// parameter schema. The gateway/outbox owns receipt reconciliation; failed
 	// selections require an explicit new route revision, never a stale retry.
-	retiredBefore := snapshotSemanticRetiredGrants(surface)
 	if err := tool.RetireConsumedLiveGrants(surface.grants, surface.retiredGrants, executor, scope, func(grant tool.InvocationGrant) error {
 		_, err := routeState.RetireMaterialization(scope, state.Plan.ID, grant.Token, time.Now().UTC())
 		if err != nil {
@@ -2981,7 +3048,18 @@ func semanticSelectionIsUnsettled(surface *semanticCallSurface, selectionID stri
 	if surface == nil {
 		return false
 	}
-	return tool.SelectionUnsettled(surface.executor, surface.scope, selectionID)
+	if tool.SelectionUnsettled(surface.executor, surface.scope, selectionID) {
+		return true
+	}
+	for _, fact := range surface.retiredFacts {
+		if fact.Grant.SelectionID != selectionID {
+			continue
+		}
+		if tool.SelectionUnsettled(surface.executor, fact.Scope, selectionID) {
+			return true
+		}
+	}
+	return false
 }
 
 // semanticSpentBudgetNote reports that the call which just succeeded spent the
@@ -3203,8 +3281,9 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		classification.RunnerUp = ""
 		classification.RunnerUpScore = 0
 	}
+	pickerAuthorized := hasCurrentLocalDocumentPickerInput(userText) || semanticCurrentPickerAuthorized(requestCtx)
 	activeDocumentUse := h.activeLocalDocumentUseForTurn(userID, channel, semanticDestination(requestCtx), userText)
-	if len(attachments) == 0 && activeDocumentUse == activeLocalDocumentReuse && activeDocumentContinuationIntent(classification, userText) {
+	if (len(attachments) == 0 || pickerAuthorized) && activeDocumentUse == activeLocalDocumentReuse && activeDocumentContinuationIntent(classification, userText) {
 		classification = classificationWithActiveDocumentRead(classification)
 	}
 	if replayed, ok := h.applySessionGovernedContinuation(userID, channel, semanticDestination(requestCtx), semanticWorkflowAgentLoop(requestCtx), classification, userText, attachments); ok {
@@ -3415,7 +3494,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// predicate called satisfiable still ends in trusted_document_input_missing
 	// (2026-10-11). Without a picker selection the attachment-count half still
 	// blocks the reuse it was written for.
-	if len(documentInputs) == 0 && (len(attachments) == 0 || hasCurrentLocalDocumentPickerInput(userText)) && activeDocumentUse == activeLocalDocumentReuse && semanticDocumentReadNeedPresent(needs) {
+	if len(documentInputs) == 0 && (len(attachments) == 0 || pickerAuthorized) && activeDocumentUse == activeLocalDocumentReuse && semanticDocumentReadNeedPresent(needs) {
 		activeInputs, active, activeErr := h.semanticActiveLocalDocumentInputsForTurn(rootTaskID, turnID, sessionID, userID, channel, semanticDestination(requestCtx))
 		if activeErr != nil {
 			return nil, true, activeErr
@@ -3609,7 +3688,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// remembering to add its intent label to an allowlist. See
 	// intent.CallerWantsDynamicLookup for what the rule does encode.
 	if semanticPermitsDynamicLookup(requestCtx, planning.Primary, slimOffice) {
-		needs = semanticNeedsWithDynamicLookupForProviders(needs, dynamicCatalog.Providers)
+		needs = semanticNeedsWithDynamicLookupForProviders(needs, providers)
 	}
 	defsByName["semantic_read_trusted_document"] = semanticTrustedDocumentReadDefinition()
 	semanticSchemas["semantic_read_trusted_document"] = map[string]interface{}{
@@ -4178,7 +4257,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// just a provider preference: mint the x:mcp:<server>:<tool> need and the
 	// impl-narrowed pin so the plan resolves to that binding or reports it
 	// unavailable instead of reaching a sibling behind a shared capability.
-	namedNeeds, namedPins := semanticNamedProviderNeeds(userText, registry, dynamicCatalog.Providers)
+	namedNeeds, namedPins := semanticNamedProviderNeeds(userText, registry, providers)
 	needs = append(needs, namedNeeds...)
 	providerPins = append(providerPins, namedPins...)
 	needs = semanticNeedsWithInstalledPlugins(needs, providers)
@@ -4214,11 +4293,14 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// before any tool was listed.
 	releaseInstalledMCPConfirmation(&plan)
 	scopePlan, scopeResult := validateSemanticToolScope(plan, defsByName, rootTaskID, sessionID, turnID)
+	resolvedClass := planning
 	preparation := &semanticPlanPreparation{
 		registry: registry, plan: plan, scopePlan: scopePlan, definitions: defsByName, schemas: semanticSchemas,
 		rootTaskID: rootTaskID, turnID: turnID, documentInputs: documentInputs, audioInputs: audioInputs,
 		conversationLookupReused: conversationLookupReused,
 		baselineWorkspace:        applyBaseline,
+		resolvedClassification:   &resolvedClass,
+		currentPickerAuthorized:  pickerAuthorized,
 		policy:                   policy,
 	}
 	// A managed family never falls through to old name routing: the caller sees
@@ -4231,6 +4313,11 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// open so the model loop can list the tools that published. A required
 	// host need, including record.update.worklog with no ready writer, still
 	// stops the turn.
+	if len(plan.Unmet) > 0 && semanticUnmetPinnedProvider(plan.Unmet) {
+		logSemanticUnmetWithInventory(plan.Unmet, dynamicInventory)
+		labels := semanticPinnedProviderLabels(providerPins, providers, dynamicInventory.mcpEntries)
+		return preparation, true, semanticPinnedProviderUnavailableError{Providers: labels, Unmet: plan.Unmet}
+	}
 	selectedDespiteUnmet := len(plan.Selections) > 0 && semanticUnmetAllowsSelectedTurn(plan.Unmet)
 	if len(plan.Unmet) > 0 && !selectedDespiteUnmet {
 		// Record what WAS installed at the moment a need went unserved.
@@ -4243,14 +4330,6 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		// installed side here the difference is unobservable from logs — which is
 		// what made this class of failure take hours to find.
 		logSemanticUnmetWithInventory(plan.Unmet, dynamicInventory)
-		if pinned := semanticUnmetPinnedProvider(plan.Unmet); pinned {
-			// The turn named the implementation. Saying the capability is
-			// uncovered would blame the catalog for a decision the pin made on
-			// purpose, and would leave the user believing their installed
-			// product is unusable.
-			labels := semanticPinnedProviderLabels(providerPins, providers, dynamicInventory.mcpEntries)
-			return preparation, true, semanticPinnedProviderUnavailableError{Providers: labels, Unmet: plan.Unmet}
-		}
 		return preparation, true, semanticUnmetNeedsError{Unmet: plan.Unmet}
 	}
 	if selectedDespiteUnmet && !semanticUnmetOnlyBudget(plan.Unmet) {
@@ -4515,184 +4594,6 @@ func ensureSemanticGrantPromptFence(prompt string) string {
 	return agentruntime.EnsureSemanticGrantPromptFence(prompt)
 }
 
-func semanticHostRejectResponse() *IMAgentResponse {
-	return &IMAgentResponse{
-		Text:           "当前能力目录未覆盖这项请求。",
-		Error:          "semantic_capability_unmet",
-		ResponseSource: "semantic_host_reject",
-	}
-}
-
-func semanticHostRejectResponseForClassifierProtocolFailure() *IMAgentResponse {
-	return &IMAgentResponse{
-		Text:           "意图识别服务返回了不符合协议的结果，本次未执行。请重试；若持续出现，请检查模型的结构化输出兼容性。",
-		Error:          "semantic_classifier_protocol_violation",
-		ResponseSource: "semantic_host_reject",
-	}
-}
-
-// semanticUnmappedCapabilityError names the label a turn was refused for.
-//
-// The label is carried as a value rather than left to be read back out of the
-// message, so the refusal a user sees can depend on which family was missing
-// without anything downstream parsing prose to find out.
-type semanticUnmappedCapabilityError struct {
-	Label intent.IntentLabel
-}
-
-func (e semanticUnmappedCapabilityError) Error() string {
-	return fmt.Sprintf("semantic route has unmapped capability label %q", e.Label)
-}
-
-// semanticHostRejectResponseForPlanError turns a planning failure into what the
-// user is told.
-//
-// Most unmapped families have nothing better to say than that the catalog does
-// not cover the request. workflow_task does: the work is available, just not
-// from here. Multi-phase projects are started from the workflow panel or
-// /workflow, and an ordinary message deliberately never auto-starts one
-// (im_entry_context.go). Answering "the capability catalog does not cover this
-// request" to someone asking for a business plan describes an internal
-// migration state and hides a route that exists.
-func semanticHostRejectResponseForPlanError(err error) *IMAgentResponse {
-	if semanticTrustedDocumentContextError(err) {
-		return &IMAgentResponse{
-			Text:           "之前选择的本地文档已变更、不可用或已过期。请重新选择该文档后再继续处理。",
-			Error:          "semantic_trusted_document_context_stale",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	if semanticTrustedDocumentInputMissingOrAmbiguous(err) {
-		return &IMAgentResponse{
-			Text:           "请在当前消息中重新选择一份要读取的文档；多个文档请先明确指定其中一份。",
-			Error:          "semantic_trusted_document_input_required",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	var unmapped semanticUnmappedCapabilityError
-	if errors.As(err, &unmapped) && unmapped.Label == intent.LabelWorkflowTask {
-		return &IMAgentResponse{
-			Text:           "这类多阶段任务要从工作流发起，普通对话不会自动启动它。用 /workflow 或界面上的工作流面板开始，就能按阶段推进。",
-			Error:          "semantic_workflow_entry_required",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	if errors.Is(err, errSemanticGenerateDeliveryConflict) {
-		return &IMAgentResponse{
-			Text:           "同一轮不能既按附件投递又生成新文档。分开说要发送哪份附件，或要生成什么内容。",
-			Error:          "semantic_generate_delivery_conflict",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	if semanticUnmetHasReason(err, "policy_denied") {
-		return &IMAgentResponse{
-			Text:           "当前渠道或策略不允许这项操作。",
-			Error:          "semantic_policy_denied",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	if semanticProducedDocumentError(err) {
-		return &IMAgentResponse{
-			Text:           "本任务已生成的文档已变更或不可用。这一轮不会另找文件，也不会重新投递。",
-			Error:          "semantic_produced_document_stale",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	// The turn named an implementation. Falling back to another backend without
-	// saying so is the one outcome the user explicitly ruled out, so name the
-	// product and stop rather than blaming catalog coverage.
-	var pinnedUnavailable semanticPinnedProviderUnavailableError
-	if errors.As(err, &pinnedUnavailable) {
-		subject := "你指定的实现"
-		if len(pinnedUnavailable.Providers) > 0 {
-			subject = strings.Join(pinnedUnavailable.Providers, "、")
-		}
-		return &IMAgentResponse{
-			Text:           subject + " 当前不可用（可能尚未完成连接，或该实现暂不支持这项能力），这一轮没有执行。已拒绝改用其他实现，避免结果来路不符你的要求。",
-			Error:          "semantic_pinned_provider_unavailable",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	if semanticUnmetHasReason(err, "artifact_dependency_missing") {
-		return &IMAgentResponse{
-			Text:           "这次投递没有绑定到本任务已经生成的那份文档。这一轮不会另选文件，也不会生成新文档。",
-			Error:          "semantic_artifact_dependency_missing",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	// An incomplete, stale, or not-ready observation is not proof that the
-	// capability is absent. no_feasible_provider stays on the generic catalog
-	// refusal, including when it is mixed with an availability reason: retry
-	// would not create the missing capability.
-	var unmet semanticUnmetNeedsError
-	if errors.As(err, &unmet) && semanticUnmetOnlyReasons(unmet.Unmet,
-		tool.CatalogCoverageReasonNotReady,
-		tool.CatalogCoverageReasonIncomplete,
-		tool.CatalogCoverageReasonStale) {
-		if semanticUnmetHasReason(err, tool.CatalogCoverageReasonNotReady) {
-			return &IMAgentResponse{
-				Text:           "外部服务尚未就绪，这一轮没有执行。请稍后重试。",
-				Error:          "semantic_provider_not_ready",
-				ResponseSource: "semantic_host_reject",
-			}
-		}
-		if semanticUnmetHasReason(err, tool.CatalogCoverageReasonIncomplete) {
-			return &IMAgentResponse{
-				Text:           "能力目录尚未准备完成，这一轮没有执行。请稍后重试。",
-				Error:          "semantic_catalog_incomplete",
-				ResponseSource: "semantic_host_reject",
-			}
-		}
-		return &IMAgentResponse{
-			Text:           "能力目录尚未完成刷新，这一轮没有执行。请稍后重试。",
-			Error:          "semantic_catalog_stale",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	return semanticHostRejectResponse()
-}
-
-// semanticHostRejectResponseForManagedSurfaceFailure preserves the user-facing
-// explanations for known planning outcomes while distinguishing an unavailable
-// managed control plane from a genuine catalog coverage miss.  In either case
-// the host, rather than the legacy tool router, owns the response.
-func semanticHostRejectResponseForManagedSurfaceFailure(err error) *IMAgentResponse {
-	if err == nil {
-		return &IMAgentResponse{
-			Text:           "受管工具面暂时不可用，请稍后重试。",
-			Error:          "semantic_surface_unavailable",
-			ResponseSource: "semantic_host_reject",
-		}
-	}
-	if errors.Is(err, errSemanticSessionCeilingSpent) {
-		return &IMAgentResponse{ResponseSource: "semantic_session_ceiling"}
-	}
-	if errors.Is(err, errSemanticAwaitingConfirmation) || errors.Is(err, errSemanticGenerateDeliveryConflict) ||
-		semanticTrustedDocumentInputError(err) || semanticProducedDocumentError(err) || semanticUnmetHasReason(err, "policy_denied") {
-		return semanticHostRejectResponseForPlanError(err)
-	}
-	var unmapped semanticUnmappedCapabilityError
-	if errors.As(err, &unmapped) {
-		return semanticHostRejectResponseForPlanError(err)
-	}
-	var unmet semanticUnmetNeedsError
-	if errors.As(err, &unmet) {
-		if semanticUnmetOnlyBudget(unmet.Unmet) {
-			return &IMAgentResponse{
-				Text:           "这次请求的步骤超出了本轮计划额度，没有开始执行。",
-				Error:          "semantic_plan_budget_exceeded",
-				ResponseSource: "semantic_host_reject",
-			}
-		}
-		return semanticHostRejectResponseForPlanError(err)
-	}
-	return &IMAgentResponse{
-		Text:           "受管工具面暂时不可用，请稍后重试。",
-		Error:          "semantic_surface_unavailable",
-		ResponseSource: "semantic_host_reject",
-	}
-}
-
 func semanticChannelCapabilityConstraints(channel string) []tool.RoutingConstraint {
 	return semanticHostRoutingConstraints(channel, false)
 }
@@ -4799,6 +4700,9 @@ func semanticHostContextConstraints(host semanticHostContext) []tool.RoutingCons
 		})
 	}
 	if host.GroupPolicyPresent {
+		// Group chats deny sensitive host-local / personal-account builtin
+		// capabilities; dynamic x:* (MCP/Skill) capabilities are intentionally
+		// allowed by default so newly installed MCP/Skill tools keep working.
 		for _, item := range []struct {
 			id         string
 			capability tool.CapabilityID
@@ -4818,8 +4722,12 @@ func semanticHostContextConstraints(host semanticHostContext) []tool.RoutingCons
 			{"group:deny-schedule.administer.local", tool.CapabilityScheduleAdministerLocal},
 			{"group:deny-security.audit.read", tool.CapabilitySecurityAuditRead},
 			{"group:deny-audio.transcribe.speech", tool.CapabilityAudioTranscribeSpeech},
+			{"group:deny-audio.capture.microphone", tool.CapabilityAudioCaptureMicrophone},
 			{"group:deny-visual.capture.desktop", "visual.capture.desktop"},
 			{"group:deny-shell.execute.local", tool.CapabilityShellExecuteLocal},
+			{"group:deny-build.verify.local", tool.CapabilityBuildVerifyLocal},
+			{"group:deny-artifact.acquire.remote", tool.CapabilityArtifactAcquireRemote},
+			{"group:deny-system.launch.local", tool.CapabilitySystemLaunchLocal},
 			{"group:deny-document.write.office", tool.CapabilityDocumentWriteOffice},
 			{"group:deny-agent.delegate.subtask", tool.CapabilityAgentDelegateSubtask},
 			{"group:deny-shell.execute.remote_host", tool.CapabilityShellExecuteRemoteHost},
@@ -4827,6 +4735,13 @@ func semanticHostContextConstraints(host semanticHostContext) []tool.RoutingCons
 			{"group:deny-computer.control.desktop", tool.CapabilityComputerControlDesktop},
 			{"group:deny-repo.mutate.vcs", tool.CapabilityRepoMutateVCS},
 			{"group:deny-message.send.im", tool.CapabilityMessageSendIM},
+			{"group:deny-message.read.mailbox", tool.CapabilityMessageReadMailbox},
+			{"group:deny-message.send.mailbox", tool.CapabilityMessageSendMailbox},
+			{"group:deny-message.configure.mailbox", tool.CapabilityMessageConfigureMailbox},
+			{"group:deny-message.delete.mailbox", tool.CapabilityMessageDeleteMailbox},
+			{"group:deny-business.data.read", tool.CapabilityBusinessDataRead},
+			{"group:deny-business.data.mis", tool.CapabilityBusinessDataMIS},
+			{"group:deny-business.data.database", tool.CapabilityBusinessDataDatabase},
 		} {
 			constraints = append(constraints, tool.RoutingConstraint{
 				ID: item.id, Capability: item.capability, Effect: "deny", Authority: tool.AuthorityChannel,
@@ -5148,7 +5063,10 @@ func (h *IMMessageHandler) semanticRouteDiagnosticForTurn(userID, userText, chan
 
 func (h *IMMessageHandler) semanticRouteDiagnosticForTurnWithContext(ctx *LoopContext, userID, userText, channel string, attachments []MessageAttachment) semanticRouteDiagnostic {
 	rootTaskID, turnID := semanticRoutingIdentity(ctx, userID, userText)
-	prepared, handled, err := h.semanticPlanForTurnWithClassificationAndAttachments(userID, userText, channel, rootTaskID, turnID, semanticIntentFromLoopContext(ctx), attachments)
+	requestCtx, cancel := semanticRoutingContext(ctx)
+	defer cancel()
+	sessionID := semanticRoutingSessionID(ctx, userID)
+	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachmentsWithSession(requestCtx, userID, userText, channel, rootTaskID, turnID, sessionID, semanticIntentFromLoopContext(ctx), attachments)
 	if !handled {
 		return semanticRouteDiagnostic{}
 	}
@@ -5592,6 +5510,12 @@ func semanticFailureReplanPlanContext(requestCtx context.Context, input semantic
 	if input.BaselineWorkspace {
 		planCtx = withSemanticForceBaselineWorkspace(planCtx)
 	}
+	if len(input.Petitioned) > 0 {
+		planCtx = withSemanticPetitionedLabels(planCtx, input.Petitioned)
+	}
+	if input.CurrentPickerAuthorized {
+		planCtx = withSemanticCurrentPickerAuthorized(planCtx)
+	}
 	return planCtx
 }
 
@@ -5651,7 +5575,7 @@ func (h *IMMessageHandler) replanSemanticCallSurfaceWithContext(requestCtx conte
 		}
 	}
 	return h.publishSemanticChildRevision(requestCtx, surface, prepared,
-		&semanticReplanInput{UserID: input.UserID, Channel: input.Channel, RootTaskID: input.RootTaskID, Classification: input.Classification, Attachments: cloneSemanticMessageAttachments(input.Attachments), Attempts: input.Attempts + 1, ConversationLookupReused: input.ConversationLookupReused, BundleKey: bundleKey, SlimOffice: input.SlimOffice, ShortDocumentEdit: input.ShortDocumentEdit, BaselineWorkspace: input.BaselineWorkspace},
+		input.cloneForChild(bundleKey, input.Attempts+1),
 		"replan", strings.TrimSpace(reasonCode))
 }
 
@@ -5720,6 +5644,9 @@ func (h *IMMessageHandler) publishSemanticChildRevision(requestCtx context.Conte
 		completed:        make(map[string]bool), materialized: make(map[string]bool), schemas: prepared.definitions, parameterSchemas: prepared.schemas,
 		grants: make(map[string]tool.InvocationGrant), retiredGrants: make(map[string]tool.InvocationGrant), rendered: make(map[string]bool), artifacts: newSemanticArtifactBroker(childScope, artifactStore, surface.routeState, surface.coordinator), pendingArtifacts: make(map[string][]tool.ArtifactPayload),
 		replan: childReplan,
+	}
+	if err := publishPreparedSemanticArtifacts(requestCtx, artifactStore, prepared); err != nil {
+		return nil, nil, err
 	}
 	// The retirement facts of this turn survive the succession: the grant is
 	// gone but the capability is not, and the execution record that says
@@ -6275,6 +6202,9 @@ func (h *IMMessageHandler) petitionExpandSemanticCallSurface(requestCtx context.
 		// the recorded drop for every lookup leg except the petitioned one.
 		planCtx = withSemanticPetitionKeptLookup(planCtx, label)
 	}
+	if input.CurrentPickerAuthorized {
+		planCtx = withSemanticCurrentPickerAuthorized(planCtx)
+	}
 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachmentsWithSession(
 		planCtx, input.UserID, "", input.Channel, input.RootTaskID,
 		semanticPetitionTurnID(surface.scope.TurnID, label), surface.scope.SessionID, &expanded, cloneSemanticMessageAttachments(input.Attachments),
@@ -6292,11 +6222,6 @@ func (h *IMMessageHandler) petitionExpandSemanticCallSurface(requestCtx context.
 	prepared.plan = agentservice.PreservePetitionParentAuthority(surface.plan, prepared.plan, imSemanticIntentRuleSet[label])
 	if target, ok := semanticPetitionTargetFromContext(requestCtx); ok && semanticSurfaceIsModelDiscovery(surface) && !correctsRoute {
 		relaxUnpetitionedDiscoveryPetitionSiblings(&prepared.plan, surface.plan, target)
-		scopePlan, scopeResult := validateSemanticToolScope(prepared.plan, prepared.definitions, prepared.rootTaskID, surface.scope.SessionID, prepared.turnID)
-		if !scopeResult.Valid {
-			return nil, nil, semanticScopeSurfaceError(scopePlan, scopeResult)
-		}
-		prepared.scopePlan = scopePlan
 	}
 	if correctsRoute {
 		prepared.plan = correction.apply(prepared.plan)
@@ -6307,6 +6232,11 @@ func (h *IMMessageHandler) petitionExpandSemanticCallSurface(requestCtx context.
 	} else if err := validateSemanticPetitionExpansion(surface.plan, prepared.plan, label); err != nil {
 		return nil, nil, err
 	}
+	scopePlan, scopeResult := validateSemanticToolScope(prepared.plan, prepared.definitions, prepared.rootTaskID, surface.scope.SessionID, prepared.turnID)
+	if !scopeResult.Valid {
+		return nil, nil, semanticScopeSurfaceError(scopePlan, scopeResult)
+	}
+	prepared.scopePlan = scopePlan
 	// The child keeps the parent's failure-replan attempt budget: a petition is
 	// not a binding failure, and the expanded classification must survive a
 	// later legitimate replan. The child's lookup legs — including the just
@@ -6321,7 +6251,7 @@ func (h *IMMessageHandler) petitionExpandSemanticCallSurface(requestCtx context.
 		traceReason = "petition_route_correct:" + strings.TrimSpace(string(label))
 	}
 	return h.publishSemanticChildRevision(requestCtx, surface, prepared,
-		&semanticReplanInput{UserID: input.UserID, Channel: input.Channel, RootTaskID: input.RootTaskID, Classification: expanded, Attachments: cloneSemanticMessageAttachments(input.Attachments), Attempts: input.Attempts, BundleKey: bundleKey, SlimOffice: input.SlimOffice, ShortDocumentEdit: childShortEdit, BaselineWorkspace: keepBaseline, Petitioned: petitionedLabels},
+		&semanticReplanInput{UserID: input.UserID, Channel: input.Channel, RootTaskID: input.RootTaskID, Classification: expanded, Attachments: cloneSemanticMessageAttachments(input.Attachments), Attempts: input.Attempts, BundleKey: bundleKey, SlimOffice: input.SlimOffice, ShortDocumentEdit: childShortEdit, BaselineWorkspace: keepBaseline, Petitioned: petitionedLabels, CurrentPickerAuthorized: input.CurrentPickerAuthorized},
 		"petition", traceReason)
 }
 

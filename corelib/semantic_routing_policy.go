@@ -188,24 +188,18 @@ func (p EffectiveRoutingPolicy) AllowsCatalogCoverage(state string) bool {
 		return true
 	}
 	// An incomplete snapshot may be used only by an explicitly read-only
-	// degraded policy. The caller still has to enforce the read-only effect
-	// ceiling; this method only answers the catalog half of that decision.
-	if !legacyPending && state == "incomplete" && p.AllowDegradedReadOnly {
-		return true
-	}
-	// RequireCatalogCoverage is intentionally fail-closed for all lifecycle
-	// states other than complete. When it is disabled, callers may opt into the
-	// same explicit degraded read-only path, but stale/unknown snapshots remain
-	// rejected so a failed refresh cannot masquerade as an empty catalog.
-	return !p.RequireCatalogCoverage && !legacyPending && state == "incomplete" && p.AllowDegradedReadOnly
+	// degraded policy (AllowDegradedReadOnly). Pending, stale, and unknown
+	// snapshots remain fail-closed so a failed refresh cannot masquerade as an
+	// empty catalog. The caller still enforces the read-only effect ceiling.
+	return !legacyPending && state == "incomplete" && p.AllowDegradedReadOnly
 }
 
 // WithinBudget validates planner output against the immutable request
-// budgets. Iterations are checked here even though the catalog planner only
-// consumes selections/schema tokens, so callers cannot accidentally treat a
-// zero or over-limit loop budget as executable.
+// budgets.
 func (p EffectiveRoutingPolicy) WithinBudget(selections, schemaTokens, iterations int) bool {
-	return p.Valid && selections >= 0 && schemaTokens >= 0 && iterations >= 0 &&
+	return p.Valid &&
+		p.MaxSelections > 0 && p.MaxSchemaTokens > 0 && p.MaxIterations > 0 &&
+		selections >= 0 && schemaTokens >= 0 && iterations >= 0 &&
 		selections <= p.MaxSelections && schemaTokens <= p.MaxSchemaTokens && iterations <= p.MaxIterations
 }
 
