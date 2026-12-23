@@ -26,6 +26,7 @@ import {
     isKnowledgeImportJobTerminal,
     mergeKnowledgeImportJobSnapshot,
     mergeKnowledgeImportProgress,
+    importJobStatusRank,
     type ImportFailedItem,
     type ImportJob,
     type ImportResult,

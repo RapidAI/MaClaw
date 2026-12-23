@@ -55,7 +55,7 @@ export function isKnowledgeImportJobTerminal(job: ImportJob | null | undefined):
     return st === 'completed' || st === 'failed';
 }
 
-function importJobStatusRank(status?: string): number {
+export function importJobStatusRank(status?: string): number {
     switch (String(status || '').toLowerCase()) {
         case 'failed': return 5;
         case 'completed': return 4;
