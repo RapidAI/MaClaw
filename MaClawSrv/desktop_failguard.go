@@ -120,6 +120,29 @@ func desktopErrorClass(out string, err error) string {
 	return ""
 }
 
+// desktopClearPublishConfirmBlock lifts any publish_needs_confirmation method
+// block once the person has approved publishing, so a policy refusal before
+// approval never permanently bans action=publish afterwards.
+func desktopClearPublishConfirmBlock(scope agentruntime.Scope) {
+	st := desktopRunFor(scope)
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for intent, class := range st.blocked {
+		if class == "publish_needs_confirmation" {
+			delete(st.blocked, intent)
+			delete(st.blockedAt, intent)
+		}
+	}
+	for key := range st.failures {
+		if strings.HasSuffix(key, "|publish_needs_confirmation") {
+			delete(st.failures, key)
+		}
+	}
+}
+
 // desktopFailClassCheck refuses a call whose intent class is blocked.
 func desktopFailClassCheck(scope agentruntime.Scope, action string, args map[string]any) error {
 	st := desktopRunFor(scope)

@@ -71,6 +71,74 @@ func (s *Service) shadowCreateCommitmentForRun(ctx context.Context, p Principal,
 	if created {
 		log.Printf("[commitment] shadow created commitment=%s run=%s bot=%s", c.ID, run.ID, botID)
 	}
+	clientMsgID := strings.TrimSpace(meta["client_message_id"])
+	if strings.TrimSpace(meta["schedule_task"]) == "" && strings.TrimSpace(sessionID) != "" && (clientMsgID == "" || !internalTurnClientMessageID(clientMsgID)) {
+		retireSupersededWaitingCommitmentsForSession(ctx, db, p.TenantID, p.UserID, sessionID, c.ID)
+	}
+}
+
+// retireSupersededWaitingCommitmentsForSession cleanly closes any stale
+// waiting (user_input / manual_review) commitments on the same chat session
+// once the user has sent a newer chat message in that session, preventing
+// ghost "等待回复" cards from lingering in the bot's task list. Background
+// waits (timer, external_job, recheck, user_pause) are never touched.
+func retireSupersededWaitingCommitmentsForSession(ctx context.Context, db *SQLiteStore, tenantID, userID, sessionID, keepID string) {
+	if db == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	items, err := db.ListCommitmentsForUser(ctx, tenantID, userID, 50)
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		if item.ID == keepID || strings.TrimSpace(item.SessionID) != strings.TrimSpace(sessionID) {
+			continue
+		}
+		if item.Status != CommitmentStatusWaiting || strings.TrimSpace(item.ActiveRunID) != "" {
+			continue
+		}
+		if item.WaitReason != CommitmentWaitUserInput && item.WaitReason != CommitmentWaitManualReview {
+			continue
+		}
+		if err := db.CancelCommitment(ctx, item.ID, "chat_reply", "superseded by newer chat message"); err == nil {
+			log.Printf("[commitment] retired superseded waiting commitment=%s session=%s keep=%s", item.ID, sessionID, keepID)
+		}
+	}
+}
+
+// retireWaitingCommitmentIfAnsweredInChat self-heals a residual waiting
+// (user_input / manual_review) commitment when the chat session already has a
+// newer real user message posted after the commitment parked.
+func retireWaitingCommitmentIfAnsweredInChat(ctx context.Context, db *SQLiteStore, c Commitment) bool {
+	if db == nil || c.Status != CommitmentStatusWaiting || strings.TrimSpace(c.ActiveRunID) != "" || strings.TrimSpace(c.SessionID) == "" {
+		return false
+	}
+	if c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview {
+		return false
+	}
+	if c.UpdatedAt.IsZero() {
+		return false
+	}
+	msgs, err := db.ListMessages(strings.TrimSpace(c.SessionID))
+	if err != nil {
+		return false
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role != MessageRoleUser || !m.CreatedAt.After(c.UpdatedAt) {
+			continue
+		}
+		cid := strings.TrimSpace(m.Metadata["client_message_id"])
+		if cid != "" && internalTurnClientMessageID(cid) {
+			continue
+		}
+		if err := db.CancelCommitment(ctx, c.ID, "chat_reply", "answered in chat"); err == nil {
+			log.Printf("[commitment] self-healed residual waiting commitment=%s answered by msg=%s in session=%s", c.ID, m.ID, c.SessionID)
+			return true
+		}
+		return false
+	}
+	return false
 }
 
 func commitmentWorkerID() string {
@@ -3665,6 +3733,12 @@ func (s *Service) ListCommitmentProjectionsForPrincipal(ctx context.Context, p P
 	}
 	out := make([]CommitmentProjection, 0, len(items))
 	for _, c := range items {
+		if retireWaitingCommitmentIfAnsweredInChat(ctx, db, c) {
+			c.Status = CommitmentStatusClosed
+			c.WaitReason = CommitmentWaitNone
+			c.CloseReason = "cancelled"
+			c.Blocker = "answered in chat"
+		}
 		projection := commitmentProjection(c)
 		attachCommitmentPendingAsk(ctx, db, &projection)
 		out = append(out, projection)

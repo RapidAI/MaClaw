@@ -604,6 +604,9 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 		desktopEmitStep(scope, desktopOwner(scope), args, desktopModelLabel(request), "", pubErr, 0, "guard")
 		return "", pubErr
 	}
+	if desktopPublishAllowed(ctx) {
+		desktopClearPublishConfirmBlock(desktopOwner(scope))
+	}
 	if failErr := desktopFailClassCheck(desktopOwner(scope), strings.ToLower(strings.TrimSpace(desktopArg(args, "action"))), args); failErr != nil && !escapeOK {
 		failErr = desktopGuardRefused(desktopOwner(scope), failErr)
 		log.Print(desktopStepLogLine(scope.UserID, args, "", failErr, 0) + " model=" + desktopModelLabel(request) + " " + desktopBudgetLogFields(desktopOwner(scope)) + " failclass=refused")

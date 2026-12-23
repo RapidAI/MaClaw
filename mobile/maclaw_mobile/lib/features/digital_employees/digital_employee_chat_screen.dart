@@ -147,13 +147,30 @@ class _DigitalEmployeeChatScreenState
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(widget.employee.name),
-            Text(
-              widget.employee.online ? s.online : s.offline,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
                     color: widget.employee.online
-                        ? scheme.secondary
-                        : scheme.onSurfaceVariant,
+                        ? MaClawColors.success
+                        : scheme.outline,
                   ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  widget.employee.online ? s.online : s.offline,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: widget.employee.online
+                            ? MaClawColors.success
+                            : scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
             ),
           ],
         ),
@@ -192,52 +209,115 @@ class _DigitalEmployeeChatScreenState
                   _EmployeeChatBubble(message: _messages[index]),
             ),
           ),
+          if (!sending && !unavailable && _messages.length <= 1)
+            SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                children: [
+                  for (final template in const [
+                    ('每日巡检', '请汇报当前负责环境的运行状态与待处理异常'),
+                    ('日志排障', '请排查最近一小时的错误日志并给出根因与修复建议'),
+                    ('代码审查', '请检查最新提交的改动，指出潜在风险与优化建议'),
+                    ('进度汇总', '请整理今天已完成的任务清单与下一步计划'),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ActionChip(
+                        avatar: Icon(
+                          Icons.bolt_rounded,
+                          size: 15,
+                          color: scheme.primary,
+                        ),
+                        label: Text(template.$1),
+                        onPressed: () {
+                          _inputController.text = template.$2;
+                          _inputController.selection =
+                              TextSelection.collapsed(
+                            offset: template.$2.length,
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
           if (sending)
             LinearProgressIndicator(
               minHeight: 2,
               backgroundColor: scheme.surfaceContainerHighest,
             ),
           ChatComposerDock(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                IconButton.outlined(
-                  tooltip: s.addAttachment,
-                  onPressed: sending || unavailable
-                      ? null
-                      : () => _showAttachmentMenu(context),
-                  icon: const Icon(Icons.attach_file),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: dark ? MaClawColors.darkCard : MaClawColors.lightCard,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: scheme.outlineVariant,
+                  width: 0.9,
                 ),
-                const SizedBox(width: 6),
-                IconButton.outlined(
-                  tooltip: _listening ? s.stopVoiceInput : s.voiceInput,
-                  onPressed: sending || unavailable ? null : _toggleVoice,
-                  icon: Icon(
-                    _listening ? Icons.stop : Icons.mic_none,
-                    color: _listening ? scheme.primary : null,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _inputController,
-                    minLines: 1,
-                    maxLines: 5,
-                    textInputAction: TextInputAction.newline,
-                    enabled: !sending && !unavailable,
-                    decoration: InputDecoration(
-                      hintText: s.chatHint,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    IconButton(
+                      tooltip: s.addAttachment,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: sending || unavailable
+                          ? null
+                          : () => _showAttachmentMenu(context),
+                      icon: const Icon(Icons.attach_file, size: 20),
                     ),
-                    onSubmitted: (_) => _send(),
-                  ),
+                    IconButton(
+                      tooltip: _listening ? s.stopVoiceInput : s.voiceInput,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: sending || unavailable ? null : _toggleVoice,
+                      icon: Icon(
+                        _listening ? Icons.stop : Icons.mic_none,
+                        size: 20,
+                        color: _listening ? scheme.primary : null,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: TextField(
+                        controller: _inputController,
+                        minLines: 1,
+                        maxLines: 5,
+                        textInputAction: TextInputAction.newline,
+                        enabled: !sending && !unavailable,
+                        decoration: InputDecoration(
+                          hintText: s.chatHint,
+                          isDense: true,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        onSubmitted: (_) => _send(),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: IconButton.filled(
+                        tooltip: s.send,
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size(36, 36),
+                          padding: EdgeInsets.zero,
+                        ),
+                        onPressed: sending || unavailable ? null : _send,
+                        icon: const Icon(Icons.arrow_upward, size: 18),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  tooltip: s.send,
-                  onPressed: sending || unavailable ? null : _send,
-                  icon: const Icon(Icons.arrow_upward),
-                ),
-              ],
+              ),
             ),
           ),
         ],

@@ -43,15 +43,15 @@ var desktopReasonCodes = map[string]bool{
 func desktopReasonSentence(code string) string {
 	switch code {
 	case desktopReasonPersonBusy:
-		return "你正在用这个桌面，我这边的桌面操作先停一下，等你交还了我再接着做。"
+		return "看到你正在操作桌面，我先暂停一下，等你用完我再接着处理。"
 	case desktopReasonTakeoverPending:
-		return "桌面已经交给你了，我这轮不再操作它，等你交还了我再继续。"
+		return "桌面控制权已经交给你了，处理完点一下交还，我立刻接着往下做。"
 	case desktopReasonRouteSubset:
-		return "这一轮可用工具里没有桌面命令，桌面这一步这一轮做不了。"
+		return "这一轮暂时无法操作桌面，稍后重试或告诉我你想怎么处理。"
 	case desktopReasonBudgetSpent:
-		return "这一轮桌面操作的额度已经用完，剩下的这一步这一轮做不了。"
+		return "这一轮操作次数已到上限，我先停在当前进度，说一声我继续。"
 	case desktopReasonLoginWall:
-		return "页面要登录或验证，需要你在浏览器里完成这一步。"
+		return "这边需要登录或验证一下，麻烦在浏览器里操作下，完成后我继续。"
 	default:
 		return ""
 	}

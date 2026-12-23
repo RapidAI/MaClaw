@@ -59,9 +59,43 @@ class _AccountMcpScreenState extends ConsumerState<AccountMcpScreen> {
               for (final s in _health?.servers ?? const <MobileMcpServerHealth>[])
                 s.id: s,
             };
+            final scheme = Theme.of(context).colorScheme;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: MetricKpiTile(
+                        icon: Icons.hub_outlined,
+                        label: '已配置 MCP',
+                        value: '${_servers.length}',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: MetricKpiTile(
+                        icon: Icons.monitor_heart_outlined,
+                        label: '健康节点',
+                        value: _health == null
+                            ? '未探测'
+                            : '${_health!.healthyCount}/${_health!.serverCount}',
+                        accent: _health != null && _health!.healthyCount > 0
+                            ? scheme.secondary
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: MetricKpiTile(
+                        icon: Icons.build_outlined,
+                        label: '可用工具',
+                        value: _health == null ? '—' : '${_health!.availableTools}',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 StatusBanner(
                   tone: StatusTone.info,
                   icon: Icons.info_outline,
@@ -90,6 +124,15 @@ class _AccountMcpScreenState extends ConsumerState<AccountMcpScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
+                const SettingsSectionHeader(title: '远程 MCP 节点'),
+                if (_servers.isEmpty) ...[
+                  const EmptyStatePanel(
+                    icon: Icons.hub_outlined,
+                    title: '尚未配置远程 MCP',
+                    message: '添加一个 HTTP(S) 远程 MCP 端点，让官方助手调用外部工具。',
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 for (var i = 0; i < _servers.length; i++) ...[
                   _McpServerCard(
                     server: _servers[i],
@@ -113,38 +156,47 @@ class _AccountMcpScreenState extends ConsumerState<AccountMcpScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                OutlinedButton.icon(
-                  onPressed: _saving
-                      ? null
-                      : () {
-                          setState(() {
-                            _servers = [
-                              ..._servers,
-                              MobileMcpServer(
-                                id: 'mcp-${DateTime.now().millisecondsSinceEpoch}',
-                                name: '新 MCP',
-                                endpointUrl: 'https://',
-                                authType: 'none',
-                              ),
-                            ];
-                          });
-                        },
-                  icon: const Icon(Icons.add),
-                  label: const Text('添加远程 MCP'),
+                const SettingsSectionHeader(title: '操作与健康诊断'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () {
+                                setState(() {
+                                  _servers = [
+                                    ..._servers,
+                                    MobileMcpServer(
+                                      id: 'mcp-${DateTime.now().millisecondsSinceEpoch}',
+                                      name: '新 MCP',
+                                      endpointUrl: 'https://',
+                                      authType: 'none',
+                                    ),
+                                  ];
+                                });
+                              },
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('添加远程 MCP'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: (_saving || _probing) ? null : _probeHealth,
+                        icon: _probing
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.monitor_heart_outlined, size: 18),
+                        label: Text(_probing ? '探测中…' : '探测健康'),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: (_saving || _probing) ? null : _probeHealth,
-                  icon: _probing
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.monitor_heart_outlined),
-                  label: Text(_probing ? '探测中…' : '探测健康'),
-                ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 FilledButton.icon(
                   onPressed: _saving ? null : () => _save(context),
                   icon: _saving

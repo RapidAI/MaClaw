@@ -490,9 +490,25 @@ func desktopRejectedMessage(payload []byte) string {
 		if message := strings.TrimSpace(parsed.Message); message != "" {
 			return message
 		}
-		if text, ok := parsed.Error.(string); ok && strings.TrimSpace(text) != "" {
-			return strings.TrimSpace(text)
+		switch errVal := parsed.Error.(type) {
+		case string:
+			if strings.TrimSpace(errVal) != "" {
+				return strings.TrimSpace(errVal)
+			}
+		case map[string]any:
+			if msg, ok := errVal["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg)
+			}
+			if code, ok := errVal["code"].(string); ok && strings.TrimSpace(code) != "" {
+				return strings.TrimSpace(code)
+			}
 		}
+	}
+	if raw := strings.TrimSpace(string(payload)); raw != "" && !strings.HasPrefix(raw, "<") {
+		if len(raw) > 160 {
+			raw = raw[:160]
+		}
+		return "desktop service rejected the request: " + raw
 	}
 	return "desktop service rejected the request"
 }

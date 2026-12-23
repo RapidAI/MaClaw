@@ -1507,6 +1507,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   Future<void> _talkStart() async {
     // A turn is already running: a second finger must not restart it.
     if (_busy || _talking) return;
+    FocusScope.of(context).unfocus();
     // Barge-in: a reply that is still being read out has to stop the
     // moment the person starts talking.
     _tts?.stop();
@@ -1974,7 +1975,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
               tts: _prefTts ?? _engine.ttsEngine,
             ),
           Expanded(
-            child: _messages.isEmpty && _liveWords.isEmpty
+            child: _messages.isEmpty && (_liveWords.isEmpty || _talkHeld)
                 ? _EmptyState(
                     // watch so account switch remounts chips against the
                     // new credential instead of keeping the previous goals.
@@ -1989,9 +1990,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
                     // The "load earlier" row sits on top of the history
                     // and the live bubble stays last: a running turn is
-                    // never buried under the turns before it.
+                    // never buried under the turns before it. When the
+                    // hold-to-talk DoubaoVoicePanel is visible, it already
+                    // displays the live transcript so we avoid duplicating it.
                     itemCount: _messages.length +
-                        (_liveWords.isEmpty ? 0 : 1) +
+                        (_liveWords.isNotEmpty && !_talkHeld ? 1 : 0) +
                         (_historyHasMore ? 1 : 0),
                     itemBuilder: (context, i) {
                       if (_historyHasMore && i == 0) {

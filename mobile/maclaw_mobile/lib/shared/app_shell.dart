@@ -9,6 +9,7 @@ import '../core/shared_intents/mobile_shared_intent.dart';
 import '../core/shared_intents/shared_intent_bootstrap.dart';
 import '../features/account/account_mcp_screen.dart';
 import '../features/account/account_skills_screen.dart';
+import '../features/account/system_doctor_screen.dart';
 import '../features/assistant/assistant_controller.dart';
 import '../features/auth/session_controller.dart';
 import '../features/bots/bots_controller.dart';
@@ -196,8 +197,11 @@ class _WorkspaceDrawer extends ConsumerWidget {
     final text = Theme.of(context).textTheme;
     final session = ref.watch(sessionControllerProvider).valueOrNull;
     final assistantTabs = ref.watch(assistantTabsProvider);
-    final userEmail = session?.email.trim() ?? '';
-    final planName = session?.bootstrap?.plan?.trim() ?? '';
+    final user = session?.bootstrap?.user;
+    final userLabel = (user?.email.trim().isNotEmpty ?? false)
+        ? user!.email.trim()
+        : (user?.phoneNumber.trim() ?? '');
+    final planName = session?.bootstrap?.entitlements.plan.trim() ?? '';
 
     void goRoute(String path) {
       Navigator.of(context).pop();
@@ -280,9 +284,9 @@ class _WorkspaceDrawer extends ConsumerWidget {
                             ],
                           ],
                         ),
-                        if (userEmail.isNotEmpty)
+                        if (userLabel.isNotEmpty)
                           Text(
-                            userEmail,
+                            userLabel,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: text.bodySmall?.copyWith(
@@ -364,6 +368,11 @@ class _WorkspaceDrawer extends ConsumerWidget {
                       Navigator.of(context).pop();
                       showLocalMemoryListSheet(context, ref);
                     },
+                  ),
+                  _DrawerNavItem(
+                    icon: Icons.health_and_safety_outlined,
+                    label: '系统诊断',
+                    onTap: () => pushSubpage(const SystemDoctorScreen()),
                   ),
                 ],
               ),

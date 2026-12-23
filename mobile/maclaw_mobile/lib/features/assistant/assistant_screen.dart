@@ -30,6 +30,7 @@ import 'assistant_employee_handoff.dart';
 import 'assistant_inline_card.dart';
 import 'assistant_input_history.dart';
 import 'assistant_markdown.dart';
+import 'assistant_slash_commands.dart';
 import 'assistant_ssh_quick_connect.dart';
 import 'assistant_voice_input.dart';
 import '../meeting_recording/meeting_recording_screen.dart';
@@ -864,16 +865,17 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton.filledTonal(
+          IconButton(
             tooltip: s.isZh ? '对话历史' : 'Chat history',
+            visualDensity: VisualDensity.compact,
             onPressed: () => _openHistorySheet(history),
-            icon: const Icon(Icons.history),
+            icon: const Icon(Icons.history, size: 21),
           ),
-          const SizedBox(width: 6),
-          IconButton.filledTonal(
+          IconButton(
             tooltip: s.isZh ? '我的记忆' : 'My memory',
+            visualDensity: VisualDensity.compact,
             onPressed: () => showLocalMemoryListSheet(context, ref),
-            icon: const Icon(Icons.psychology_outlined),
+            icon: const Icon(Icons.psychology_outlined, size: 21),
           ),
           if (ref
                   .watch(sessionControllerProvider)
@@ -881,21 +883,26 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                   ?.bootstrap
                   ?.features
                   .backendSshSessions ??
-              true) ...[
-            const SizedBox(width: 6),
-            IconButton.filledTonal(
+              true)
+            IconButton(
               tooltip: s.isZh ? '连服务器' : 'Connect server',
+              visualDensity: VisualDensity.compact,
               onPressed: () => _openSSHQuickConnect(),
-              icon: const Icon(Icons.terminal),
+              icon: const Icon(Icons.terminal, size: 20),
             ),
-          ],
-          const SizedBox(width: 6),
-          IconButton.filledTonal(
+          IconButton(
             tooltip: _listening
                 ? (s.isZh ? '停止语音输入' : 'Stop voice')
                 : (s.isZh ? '开始语音输入' : 'Start voice'),
+            visualDensity: VisualDensity.compact,
+            style: _listening
+                ? IconButton.styleFrom(
+                    backgroundColor: scheme.primaryContainer,
+                    foregroundColor: scheme.primary,
+                  )
+                : null,
             onPressed: _toggleVoiceInput,
-            icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+            icon: Icon(_listening ? Icons.mic : Icons.mic_none, size: 21),
           ),
         ],
       ),
@@ -929,7 +936,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           if (!hasConversation)
             result.when(
               data: (answer) => answer == null
-                  ? const _AssistantCompanionIntro()
+                  ? _AssistantCompanionIntro(
+                      onSelectPrompt: (text) {
+                        _setQuery(text);
+                        _inputFocusNode.requestFocus();
+                      },
+                      onToggleVoice: _toggleVoiceInput,
+                      onPickImage: _pickImage,
+                      onConnectServer: _openSSHQuickConnect,
+                    )
                   : _AssistantReplyBubble(
                       query: query,
                       answer: answer.answer,
@@ -1027,136 +1042,201 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     ),
                     const SizedBox(height: 6),
                   ],
-                  // Keep the primary text target on its own row. At phone
-                  // widths, fitting three import actions and two send actions
-                  // beside it leaves the field only a few pixels wide.
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _queryController,
-                          focusNode: _inputFocusNode,
-                          minLines: 1,
-                          maxLines: 5,
-                          textInputAction: TextInputAction.newline,
-                          onChanged: (value) => _setQuery(value),
-                          onSubmitted: (value) {
-                            if (value.trim().isEmpty || !assistantEnabled) {
-                              return;
-                            }
-                            _searchManually(value);
-                          },
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: s.saySomething,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide:
-                                  BorderSide(color: scheme.outlineVariant),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide: BorderSide(
-                                color: scheme.primary,
-                                width: 1.4,
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _queryController,
+                    builder: (context, value, _) => AssistantSlashCommandBar(
+                      inputText: value.text,
+                      onSelect: (cmd) {
+                        _setQuery(cmd.promptPrefix);
+                        _inputFocusNode.requestFocus();
+                      },
+                    ),
+                  ),
+                  // Doubao-style floating capsule composer: text field on top,
+                  // multimodal & background actions neatly docked underneath.
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF161F2E)
+                          : Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: _inputFocusNode.hasFocus
+                            ? scheme.primary.withValues(alpha: 0.7)
+                            : scheme.outlineVariant,
+                        width: _inputFocusNode.hasFocus ? 1.3 : 0.9,
+                      ),
+                      boxShadow: Theme.of(context).brightness == Brightness.dark
+                          ? null
+                          : [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.04),
+                                blurRadius: 12,
+                                offset: const Offset(0, 3),
                               ),
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 10,
-                            ),
-                            // Touch-first history: open list (no keyboard arrows).
-                            prefixIcon: IconButton(
-                              tooltip: s.recallInputHistory,
-                              onPressed: !hasRecall
-                                  ? null
-                                  : () => _openInputRecallSheet(
-                                        prompts: recallPrompts,
-                                        strings: s,
-                                      ),
-                              icon: Icon(
-                                Icons.history,
-                                color: hasRecall
-                                    ? (_historyBrowser.isBrowsing
-                                        ? scheme.primary
-                                        : null)
-                                    : scheme.onSurface.withValues(alpha: 0.28),
-                              ),
-                            ),
-                            // ↑ steps older; mic stays reachable with a fat hit target.
-                            suffixIcon: SizedBox(
-                              width: hasRecall ? 96 : 48,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  if (hasRecall)
-                                    IconButton(
-                                      tooltip: s.recallOlder,
-                                      onPressed: () =>
-                                          _recallOlder(recallPrompts),
-                                      icon: const Icon(
-                                        Icons.keyboard_arrow_up,
+                            ],
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _queryController,
+                                  focusNode: _inputFocusNode,
+                                  minLines: 1,
+                                  maxLines: 5,
+                                  textInputAction: TextInputAction.newline,
+                                  onChanged: (value) => _setQuery(value),
+                                  onSubmitted: (value) {
+                                    if (value.trim().isEmpty ||
+                                        !assistantEnabled) {
+                                      return;
+                                    }
+                                    _searchManually(value);
+                                  },
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    filled: false,
+                                    hintText: s.saySomething,
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 10,
+                                    ),
+                                    // Touch-first history: open list (no keyboard arrows).
+                                    prefixIcon: IconButton(
+                                      tooltip: s.recallInputHistory,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: !hasRecall
+                                          ? null
+                                          : () => _openInputRecallSheet(
+                                                prompts: recallPrompts,
+                                                strings: s,
+                                              ),
+                                      icon: Icon(
+                                        Icons.history,
+                                        size: 20,
+                                        color: hasRecall
+                                            ? (_historyBrowser.isBrowsing
+                                                ? scheme.primary
+                                                : scheme.onSurfaceVariant)
+                                            : scheme.onSurface
+                                                .withValues(alpha: 0.25),
                                       ),
                                     ),
-                                  IconButton(
-                                    tooltip: _listening ? '停止语音输入' : '语音输入',
-                                    onPressed: _toggleVoiceInput,
-                                    icon: Icon(
-                                      _listening ? Icons.mic : Icons.mic_none,
-                                      color: _listening ? scheme.primary : null,
+                                    // ↑ steps older; mic stays reachable with a fat hit target.
+                                    suffixIcon: SizedBox(
+                                      width: hasRecall ? 88 : 44,
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.end,
+                                        children: [
+                                          if (hasRecall)
+                                            IconButton(
+                                              tooltip: s.recallOlder,
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onPressed: () =>
+                                                  _recallOlder(recallPrompts),
+                                              icon: const Icon(
+                                                Icons.keyboard_arrow_up,
+                                                size: 20,
+                                              ),
+                                            ),
+                                          IconButton(
+                                            tooltip: _listening
+                                                ? '停止语音输入'
+                                                : '语音输入',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed: _toggleVoiceInput,
+                                            icon: Icon(
+                                              _listening
+                                                  ? Icons.mic
+                                                  : Icons.mic_none,
+                                              size: 20,
+                                              color: _listening
+                                                  ? scheme.primary
+                                                  : scheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    suffixIconConstraints: BoxConstraints(
+                                      minHeight: 42,
+                                      minWidth: hasRecall ? 88 : 44,
                                     ),
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
-                            suffixIconConstraints: BoxConstraints(
-                              minHeight: 48,
-                              minWidth: hasRecall ? 96 : 48,
-                            ),
+                              const SizedBox(width: 4),
+                              IconButton.filled(
+                                tooltip: '发送给 AI 助手',
+                                style: IconButton.styleFrom(
+                                  shape: const CircleBorder(),
+                                  minimumSize: const Size(38, 38),
+                                ),
+                                onPressed:
+                                    query.trim().isEmpty || !assistantEnabled
+                                        ? null
+                                        : () => _searchManually(query),
+                                icon: const Icon(Icons.arrow_upward, size: 20),
+                              ),
+                            ],
                           ),
-                        ),
+                          const Divider(height: 6, thickness: 0.6),
+                          Row(
+                            children: [
+                              IconButton(
+                                tooltip: '拍照提问',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _pickImage,
+                                icon: const Icon(
+                                  Icons.photo_camera_outlined,
+                                  size: 20,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '从相册选择截图',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _pickGalleryImage,
+                                icon: const Icon(
+                                  Icons.photo_library_outlined,
+                                  size: 20,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '导入截图或文件',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _pickFile,
+                                icon: const Icon(Icons.attach_file, size: 20),
+                              ),
+                              const Spacer(),
+                              IconButton.filledTonal(
+                                tooltip: '后台执行（长任务）',
+                                visualDensity: VisualDensity.compact,
+                                onPressed:
+                                    query.trim().isEmpty || !assistantEnabled
+                                        ? null
+                                        : () => _enqueueBackground(query),
+                                icon: const Icon(
+                                  Icons.schedule_send_outlined,
+                                  size: 19,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        tooltip: '发送给 AI 助手',
-                        onPressed: query.trim().isEmpty || !assistantEnabled
-                            ? null
-                            : () => _searchManually(query),
-                        icon: const Icon(Icons.arrow_upward),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      IconButton(
-                        tooltip: '拍照提问',
-                        onPressed: _pickImage,
-                        icon: const Icon(Icons.photo_camera_outlined),
-                      ),
-                      IconButton(
-                        tooltip: '从相册选择截图',
-                        onPressed: _pickGalleryImage,
-                        icon: const Icon(Icons.photo_library_outlined),
-                      ),
-                      IconButton(
-                        tooltip: '导入截图或文件',
-                        onPressed: _pickFile,
-                        icon: const Icon(Icons.attach_file),
-                      ),
-                      const Spacer(),
-                      IconButton.filledTonal(
-                        tooltip: '后台执行（长任务）',
-                        onPressed: query.trim().isEmpty || !assistantEnabled
-                            ? null
-                            : () => _enqueueBackground(query),
-                        icon: const Icon(Icons.schedule_send_outlined),
-                      ),
-                    ],
+                    ),
                   ),
                 ],
               );
@@ -1862,42 +1942,107 @@ class _MeetingRecordingConversationCard extends StatelessWidget {
 }
 
 class _AssistantCompanionIntro extends StatelessWidget {
-  const _AssistantCompanionIntro();
+  final ValueChanged<String>? onSelectPrompt;
+  final VoidCallback? onToggleVoice;
+  final VoidCallback? onPickImage;
+  final VoidCallback? onConnectServer;
+
+  const _AssistantCompanionIntro({
+    this.onSelectPrompt,
+    this.onToggleVoice,
+    this.onPickImage,
+    this.onConnectServer,
+  });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cards = <({
+      IconData icon,
+      String title,
+      String subtitle,
+      String prompt,
+    })>[
+      (
+        icon: Icons.travel_explore_outlined,
+        title: '联网核查',
+        subtitle: '检索最新资料并附来源',
+        prompt: '帮我联网核查这件事，列出核心结论并附上可核对的来源。',
+      ),
+      (
+        icon: Icons.article_outlined,
+        title: '写文档草稿',
+        subtitle: '生成结构化方案或纪要',
+        prompt: '帮我起草一份结构清晰的文档草稿，先列大纲再补充要点。',
+      ),
+      (
+        icon: Icons.manage_search_outlined,
+        title: '远程排障',
+        subtitle: '分析日志并给排查草案',
+        prompt: '帮我分析这段服务异常日志，说明风险并给出需要人工确认的排查命令。',
+      ),
+      (
+        icon: Icons.smart_toy_outlined,
+        title: '派发任务',
+        subtitle: '拆解步骤或转后台执行',
+        prompt: '帮我把这项工作拆成可执行步骤，并说明哪些适合交由后台或数字员工处理。',
+      ),
+    ];
+
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 24),
+        const SizedBox(height: 18),
         Center(
-          child: CircleAvatar(
-            radius: 28,
-            backgroundColor: scheme.primaryContainer.withValues(alpha: 0.7),
-            child: Icon(
-              Icons.auto_awesome,
-              color: scheme.primary,
-              size: 28,
+          child: Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  scheme.primaryContainer,
+                  scheme.primary.withValues(alpha: dark ? 0.35 : 0.16),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: scheme.primary.withValues(alpha: 0.2),
+              ),
+            ),
+            padding: const EdgeInsets.all(10),
+            child: Image.asset(
+              'assets/images/maclaw_logo.png',
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => Icon(
+                Icons.auto_awesome,
+                color: scheme.primary,
+                size: 28,
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Center(
           child: Text(
             'MaClaw AI 助手',
-            style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+            style: textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+            ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
+            constraints: const BoxConstraints(maxWidth: 330),
             child: Text(
-              '你好。像桌面端一样，直接和我聊就行——查资料、写草稿、看日志、派员工，想到什么说什么。',
+              '像桌面端一样，直接对话即可查资料、写草稿、看日志、派员工。',
               textAlign: TextAlign.center,
-              style: textTheme.bodyMedium?.copyWith(
+              style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
                 height: 1.45,
               ),
@@ -1905,29 +2050,107 @@ class _AssistantCompanionIntro extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 18),
+        GridView.count(
+          crossAxisCount: 2,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 2.15,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          children: [
+            for (final item in cards)
+              Material(
+                color: dark ? const Color(0xFF161F2E) : Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => onSelectPrompt?.call(item.prompt),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: scheme.outlineVariant,
+                        width: 0.85,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(item.icon, size: 16, color: scheme.primary),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  item.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.labelLarge?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            item.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
         // Capability labels kept for discoverability / tests.
-        const Center(
+        Center(
           child: Wrap(
             alignment: WrapAlignment.center,
             spacing: 8,
             runSpacing: 8,
             children: [
-              _AssistantCapabilityChip(icon: Icons.mic_none, label: '语音输入'),
+              _AssistantCapabilityChip(
+                icon: Icons.mic_none,
+                label: '语音输入',
+                onTap: onToggleVoice,
+              ),
               _AssistantCapabilityChip(
                 icon: Icons.travel_explore_outlined,
                 label: '助手联网',
+                onTap: () => onSelectPrompt?.call(
+                  '帮我联网核对这件事，并附上来源。',
+                ),
               ),
               _AssistantCapabilityChip(
                 icon: Icons.image_search_outlined,
                 label: '截图提问',
+                onTap: onPickImage,
               ),
               _AssistantCapabilityChip(
                 icon: Icons.article_outlined,
                 label: '文档草稿',
+                onTap: () => onSelectPrompt?.call(
+                  '帮我整理一份结构化文档草稿。',
+                ),
               ),
               _AssistantCapabilityChip(
                 icon: Icons.manage_search_outlined,
                 label: '远程排障',
+                onTap: onConnectServer,
               ),
             ],
           ),
@@ -1940,21 +2163,24 @@ class _AssistantCompanionIntro extends StatelessWidget {
 class _AssistantCapabilityChip extends StatelessWidget {
   final IconData icon;
   final String label;
+  final VoidCallback? onTap;
 
   const _AssistantCapabilityChip({
     required this.icon,
     required this.label,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Chip(
-      avatar: Icon(icon, size: 16, color: scheme.primary),
+    return ActionChip(
+      avatar: Icon(icon, size: 15, color: scheme.primary),
       label: Text(label),
       visualDensity: VisualDensity.compact,
-      side: BorderSide(color: scheme.outlineVariant),
+      side: BorderSide(color: scheme.outlineVariant, width: 0.8),
       backgroundColor: scheme.surface.withValues(alpha: 0.9),
+      onPressed: onTap ?? () {},
     );
   }
 }
@@ -2118,7 +2344,7 @@ class _AssistantTabStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return SizedBox(
-      height: 44,
+      height: 38,
       child: Row(
         children: [
           Expanded(
@@ -2130,13 +2356,15 @@ class _AssistantTabStrip extends StatelessWidget {
                 return InputChip(
                   selected: selected,
                   showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   avatar: Icon(
                     tab.primary ? Icons.chat_bubble_outline : Icons.tab,
-                    size: 18,
+                    size: 15,
                     color: selected ? scheme.primary : scheme.onSurfaceVariant,
                   ),
                   label: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 120),
+                    constraints: const BoxConstraints(maxWidth: 112),
                     child: Text(
                       tab.title,
                       overflow: TextOverflow.ellipsis,
@@ -2144,18 +2372,23 @@ class _AssistantTabStrip extends StatelessWidget {
                   ),
                   onPressed: () => onActivate(tab),
                   onDeleted: tab.primary ? null : () => onClose(tab),
-                  deleteIcon: const Icon(Icons.close, size: 18),
+                  deleteIcon: const Icon(Icons.close, size: 15),
                 );
               },
-              separatorBuilder: (context, index) => const SizedBox(width: 8),
+              separatorBuilder: (context, index) => const SizedBox(width: 6),
               itemCount: tabs.tabs.length,
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           IconButton.outlined(
             tooltip: '新建副对话',
+            visualDensity: VisualDensity.compact,
+            style: IconButton.styleFrom(
+              minimumSize: const Size(34, 34),
+              padding: EdgeInsets.zero,
+            ),
             onPressed: onAdd,
-            icon: const Icon(Icons.add),
+            icon: const Icon(Icons.add, size: 18),
           ),
         ],
       ),
@@ -2405,17 +2638,36 @@ class _AssistantReplyBubble extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Soft speaker label — keeps chat conversational, not form-like.
+        // Soft speaker label with subtle AI badge (Doubao / WorkBuddy style).
         Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 4),
-          child: Text(
-            streaming
-                ? AppStringsScope.of(context).assistantReplying
-                : AppStringsScope.of(context).assistantAnswer,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
+          padding: const EdgeInsets.only(left: 2, bottom: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(6),
                 ),
+                child: Icon(
+                  Icons.auto_awesome,
+                  size: 11,
+                  color: scheme.primary,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                streaming
+                    ? AppStringsScope.of(context).assistantReplying
+                    : AppStringsScope.of(context).assistantAnswer,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ],
           ),
         ),
         ChatBubble(
@@ -2507,22 +2759,48 @@ class _AssistantReplyBubble extends ConsumerWidget {
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Lightweight share/copy stay as text actions (low chrome).
+                    // Compact icon+label utility bar (Doubao / WorkBuddy style).
                     Wrap(
-                      spacing: 4,
+                      spacing: 2,
                       runSpacing: 0,
                       children: [
-                        TextButton(
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: scheme.onSurfaceVariant,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                          ),
                           onPressed: () =>
                               ref.read(assistantShareProvider).call(markdown),
-                          child: Text(AppStringsScope.of(context).shareResult),
+                          icon: const Icon(Icons.ios_share_outlined, size: 15),
+                          label: Text(AppStringsScope.of(context).shareResult),
                         ),
-                        TextButton(
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: scheme.onSurfaceVariant,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                          ),
                           onPressed: () =>
                               _copyMarkdown(context, ref, markdown),
-                          child: Text(AppStringsScope.of(context).copyResult),
+                          icon: const Icon(Icons.copy_outlined, size: 15),
+                          label: Text(AppStringsScope.of(context).copyResult),
                         ),
-                        TextButton(
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: scheme.onSurfaceVariant,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                          ),
                           onPressed: () {
                             final preview = display.trim();
                             final title = query.trim().isEmpty
@@ -2539,7 +2817,11 @@ class _AssistantReplyBubble extends ConsumerWidget {
                                   : preview,
                             );
                           },
-                          child: Text(
+                          icon: const Icon(
+                            Icons.bookmark_add_outlined,
+                            size: 15,
+                          ),
+                          label: Text(
                             AppStringsScope.of(context).isZh
                                 ? '记住'
                                 : 'Remember',

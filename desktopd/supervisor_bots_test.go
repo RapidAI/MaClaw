@@ -454,7 +454,7 @@ print(sum(a.startswith("--disable-features=") for a in bot), "--renderer-process
 print([a for a in main if a.startswith("--disable-features=")][0])
 print("IsolateOrigins" in [a for a in bot if a.startswith("--disable-features=")][0])
 `)
-	want := "1 True False\n--disable-features=TrackingProtection3pcd,ThirdPartyStoragePartitioning\nTrue"
+	want := "1 True False\n--disable-features=TrackingProtection3pcd,ThirdPartyStoragePartitioning,LocalNetworkAccessChecks,LocalNetworkAccessChecksSplitPermissions\nTrue"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

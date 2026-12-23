@@ -22,6 +22,7 @@ import '../tasks/mobile_jobs_provider.dart';
 import 'account_agent_status_card.dart';
 import 'card_store_sheet.dart';
 import 'llm_qr_authorization_screen.dart';
+import 'system_doctor_screen.dart';
 
 final mobileLlmServiceStatusProvider =
     FutureProvider.autoDispose<LlmServiceStatus?>((ref) async {
@@ -318,6 +319,9 @@ class AccountScreen extends ConsumerWidget {
                 ref.read(sessionControllerProvider.notifier).signOut(),
           )
         else ...[
+          SettingsSectionHeader(
+            title: s.isZh ? '账户与连接' : 'Account & Connection',
+          ),
           if (!isMobileLlmConfigured(bootstrap)) ...[
             ActionTile(
               icon: Icons.settings_suggest_outlined,
@@ -358,6 +362,24 @@ class AccountScreen extends ConsumerWidget {
               onPressed: () => _revokeThirdPartyLlmAuthorization(context, ref),
             ),
           ],
+          SettingsSectionHeader(
+            title: s.isZh ? '官方 Agent 与服务诊断' : 'Official Agent & Diagnostics',
+          ),
+          const AccountAgentStatusCard(),
+          const SizedBox(height: 12),
+          ActionTile(
+            icon: Icons.health_and_safety_outlined,
+            title: s.isZh ? '系统诊断中心' : 'System Doctor',
+            subtitle: s.isZh
+                ? '一键体检官方 Hub、远程 MCP、知识库、队列健康与安全边界状态。'
+                : 'Run one-tap diagnostics across Hub, MCP, knowledge base, queue, and security.',
+            actionLabel: s.isZh ? '打开体检' : 'Open Doctor',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SystemDoctorScreen(),
+              ),
+            ),
+          ),
           const SizedBox(height: 12),
           _ServiceStatusCard(bootstrap: bootstrap),
           const SizedBox(height: 12),
@@ -378,9 +400,9 @@ class AccountScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
           const _RealtimeLiveStatusCard(),
-          const SizedBox(height: 12),
-          const AccountAgentStatusCard(),
-          const SizedBox(height: 12),
+          SettingsSectionHeader(
+            title: s.isZh ? '配额与功能权益' : 'Quotas & Entitlements',
+          ),
           _FeatureStatusCard(features: bootstrap.features),
           const SizedBox(height: 12),
           _LimitStatusCard(
@@ -393,7 +415,9 @@ class AccountScreen extends ConsumerWidget {
           const SizedBox(height: 12),
           const _LivePlanCapsCard(),
         ],
-        const SizedBox(height: 12),
+        SettingsSectionHeader(
+          title: s.isZh ? '偏好与隐私安全' : 'Preferences & Privacy',
+        ),
         _PreferenceCard(preferences: preferences),
         const SizedBox(height: 12),
         ActionTile(

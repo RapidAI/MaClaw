@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
-import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, foldPlanConfirmation, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageHoldsTheComputer, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, orderDesktopTranscript, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
+import { addDesktopBot, BOT_HANDOFF_STALE_MS, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, foldPlanConfirmation, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageHoldsTheComputer, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, noteLiveDesktopBotIds, orderDesktopTranscript, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
 import type { DesktopBotMessage } from './desktopBots';
 
 beforeEach(() => {
@@ -518,6 +518,11 @@ describe('desktop bots', () => {
         expect(inProgressBotTasks('alice', now).map(task => [task.status, task.text])).toEqual([
             ['waiting', '登录邮箱'],
         ]);
+        // A handoff older than BOT_HANDOFF_STALE_MS ages out instead of lingering forever.
+        expect(inProgressBotTasks('alice', now + BOT_HANDOFF_STALE_MS + 1000)).toEqual([]);
+        // Deleted bots are omitted once live bot IDs are reported.
+        noteLiveDesktopBotIds('alice', ['bot_other']);
+        expect(inProgressBotTasks('alice', now)).toEqual([]);
     });
 
     it('keeps a turn this process admitted after the stale clock', () => {

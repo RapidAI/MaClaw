@@ -129,6 +129,18 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
     final risk = classifyCommandRisk(_commandController.text);
     final analysis = ref.watch(sshAnalysisProvider);
     final profiles = ref.watch(serverProfilesProvider);
+    final profileCount = profiles.valueOrNull?.length ?? 0;
+    final scheme = Theme.of(context).colorScheme;
+    final riskLabel = switch (risk) {
+      CommandRisk.normal => '常规',
+      CommandRisk.caution => '需谨慎',
+      CommandRisk.dangerous => '高风险',
+    };
+    final riskColor = switch (risk) {
+      CommandRisk.normal => scheme.secondary,
+      CommandRisk.caution => const Color(0xFFD97706),
+      CommandRisk.dangerous => scheme.error,
+    };
     return ScreenScaffold(
       title: '应急服务器',
       subtitle: 'Hub 凭据可走 hub_exec；否则由桌面 agent claim。AI 只解释日志与命令草案。',
@@ -138,6 +150,39 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
         icon: const Icon(Icons.sync),
       ),
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.dns_outlined,
+                label: '服务器档案',
+                value: '$profileCount',
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.shield_outlined,
+                label: '当前命令',
+                value: riskLabel,
+                accent: riskColor,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.auto_awesome_outlined,
+                label: 'AI 诊断',
+                value: analysis.isLoading
+                    ? '分析中'
+                    : (analysis.valueOrNull != null ? '已就绪' : '待触发'),
+                accent: analysis.valueOrNull != null ? scheme.secondary : null,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const SettingsSectionHeader(title: '服务器档案与凭据'),
         _ServerProfileCard(
           profiles: profiles,
           onRefresh: _refreshServerProfiles,
@@ -154,7 +199,8 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
             }
           },
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
+        const SettingsSectionHeader(title: '后台 SSH 会话'),
         _BackendSSHSessionCard(
           key: _backendSessionKey,
           profiles: profiles,
@@ -171,7 +217,8 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
                 );
           },
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
+        const SettingsSectionHeader(title: '命令风险校验与日志诊断'),
         _CommandRiskCard(
           controller: _commandController,
           risk: risk,

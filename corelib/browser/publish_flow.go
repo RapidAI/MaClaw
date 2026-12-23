@@ -373,6 +373,11 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 			// draft saved, post found); the budget is only a safety net.
 			budget = publishSafetyBudget(spec.StepBudget)
 		}
+		if st.name == "fill_body" && len(spec.Files) > 0 {
+			// Rich-text editors (e.g. Zhihu) upload inline [[img:N]] pictures
+			// during fill_body; 6 pictures never fit a flat 30s budget.
+			budget = maxDur(budget, minDur(time.Duration(len(spec.Files))*pictureWait+20*time.Second, 180*time.Second))
+		}
 		if st.name == "paste_images" {
 			// Each pasted picture waits for the site's upload (CSDN takes
 			// 5-15s a picture): three pictures never fit one 30s budget,

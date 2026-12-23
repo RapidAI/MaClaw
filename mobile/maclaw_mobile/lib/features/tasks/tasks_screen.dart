@@ -11,6 +11,7 @@ import '../auth/session_controller.dart';
 import '../digital_employees/digital_employee.dart';
 import '../digital_employees/digital_employees_controller.dart';
 import '../documents/documents_controller.dart';
+import 'approvals_center.dart';
 import 'mobile_jobs_provider.dart';
 
 /// Unified long-running task center (bottom tab "Tasks" / "后台").
@@ -32,6 +33,17 @@ class TasksScreen extends ConsumerWidget {
     );
     final showQuota = bootstrap?.limits != null || liveQuota.valueOrNull != null;
     final s = ref.watch(appStringsProvider);
+
+    final jobsSnapshot = hubJobs.valueOrNull;
+    final activeCount = jobsSnapshot?.activeCount ?? 0;
+    final totalCount = jobsSnapshot?.count ?? 0;
+    final failedCount = jobsSnapshot?.jobs
+            .where((job) =>
+                job.status.toLowerCase() == 'failed' ||
+                job.status.toLowerCase() == 'error')
+            .length ??
+        0;
+    final scheme = Theme.of(context).colorScheme;
 
     return ScreenScaffold(
       title: s.tasksTitle,
@@ -55,6 +67,39 @@ class TasksScreen extends ConsumerWidget {
         icon: const Icon(Icons.refresh),
       ),
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.play_circle_outline_rounded,
+                label: s.isZh ? '进行中' : 'Active',
+                value: '$activeCount',
+                accent: scheme.primary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.layers_outlined,
+                label: s.isZh ? '队列总数' : 'Total',
+                value: '$totalCount',
+                accent: scheme.secondary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.error_outline_rounded,
+                label: s.isZh ? '异常' : 'Failed',
+                value: '$failedCount',
+                accent: failedCount > 0 ? scheme.error : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        const PendingApprovalsCard(),
+        const SizedBox(height: 12),
         if (showQuota) ...[
           _QuotaCard(
             limits: limits,

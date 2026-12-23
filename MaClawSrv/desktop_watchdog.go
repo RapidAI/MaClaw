@@ -507,6 +507,13 @@ func desktopRunLang(run *agentservice.Run) string {
 // running game. Every stop reason therefore carries what the run left
 // behind.
 func desktopWatchdogReplyFor(w *watchdogRun) string {
+	// If the run is already waiting on human takeover or confirmation, do not
+	// contradict that prompt by appending "这件我没做成：接连几步都失败了...".
+	if code, _ := desktopReasonCodeOf(w.scope.RunID); code == desktopReasonTakeoverPending || code == desktopReasonPersonBusy || code == desktopReasonLoginWall {
+		if sent := desktopReasonSentence(code); sent != "" {
+			return sent
+		}
+	}
 	text := desktopWatchdogReply(w.stop)
 	if w.stop != "wall" && w.stop != "steps" && w.stop != "stalled" {
 		// A run that broke on failures or refusals still delivered
@@ -586,15 +593,15 @@ func desktopDeliveredArtifacts(runID string, wrote []string, lang string) string
 func desktopWatchdogReply(why string) string {
 	switch why {
 	case "loop":
-		return "这件我卡住了：同一步试了好几次都没推进，我先停在当前页面，没有重复提交任何东西。你看一眼或者换个说法告诉我，我接着做。"
+		return "这一步卡住了没推进下去，我先停在当前页面（没有重复提交），麻烦看一眼或换种方式告诉我。"
 	case "errors", "refused":
-		return "这件我没做成：接连几步都失败了，我先停下，没有重复提交任何东西。你看一下桌面，告诉我怎么继续。"
+		return "这一步连续几次没走通，我先停下来了（没有重复提交），麻烦看下当前页面告诉我怎么继续。"
 	case "stalled":
-		return "这件我停住了：很久没有可测的进展，我先收手，页面保持原样。你说一声我接着做。"
+		return "等了一会儿画面没有变化，我先暂停在这儿，需要继续时叫我一声。"
 	case "user":
-		return "这件已经停下（任务被取消），之后没有再操作，也没有重复提交任何东西。"
+		return "已经帮你停下了，后面没有再操作或重复提交。"
 	}
-	return "这件花的时间太长了，我先停在当前进度，没有重复提交任何东西。要继续的话跟我说一声。"
+	return "耗时有点长，我先停在当前进度（没有重复提交），需要继续时叫我一声。"
 }
 
 func desktopWatchdogEnd(runID string) {
@@ -742,12 +749,20 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 			msg.Content = desktopFailedRunReceipt(run, msg.Content, runErr, confirmed, key)
 		}
 		if !applied || outcome != before {
-			desktopApplyOutcome(msg, outcome, why)
 			if fix := desktopPostCorrection(run.ID, msg.Content); fix != "" && !strings.Contains(msg.Content, fix) {
-				msg.Content = fix + "\n" + msg.Content
+				if desktopContentIsStalePublishFailure(msg.Content) {
+					msg.Content = fix
+				} else {
+					msg.Content = fix + "\n" + msg.Content
+				}
 			} else if posted := desktopPostedNotice(run.ID, msg.Content); posted != "" && !strings.Contains(msg.Content, posted) {
-				msg.Content = posted + "\n" + msg.Content
+				if desktopContentIsStalePublishFailure(msg.Content) {
+					msg.Content = posted
+				} else {
+					msg.Content = posted + "\n" + msg.Content
+				}
 			}
+			desktopApplyOutcome(msg, outcome, why)
 		}
 		desktopApplyDeliveryGuards(run.ID, msg)
 		desktopSyncVisible(msg)
@@ -1702,6 +1717,41 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 			usedPost[strings.TrimSpace(unique[0].Identity)] = onlyPost
 			satisfied[onlyPost] = true
 		}
+	} else if postItems > 1 {
+		// Multi-site publish tasks (e.g. 小红书 + CSDN + 知乎) often omit
+		// item_id on each publish call. Mirror the fileItems > 1 1-to-1
+		// matching: pair each unused verified complete post with an open post
+		// item when every requested site is settled, so a 3-for-3 verified
+		// multi-site publish closes as done instead of unverified.
+		var open []string
+		for _, item := range items {
+			if item.Kind == desktopContractPost && !satisfied[item.ID] {
+				open = append(open, item.ID)
+			}
+		}
+		seen := map[string]bool{}
+		var free []desktopPostClaim
+		for _, claim := range desktopPostClaims(runID) {
+			if !claim.Complete {
+				continue
+			}
+			ident := strings.TrimSpace(claim.Identity)
+			if ident == "" || seen[ident] || strings.TrimSpace(claim.ItemID) != "" || usedPost[ident] != "" {
+				continue
+			}
+			seen[ident] = true
+			free = append(free, claim)
+		}
+		if len(free) > 0 && len(open) > 0 && (len(free) < len(open) || len(desktopTaskSitesPending(runID)) == 0) {
+			n := len(free)
+			if len(open) < n {
+				n = len(open)
+			}
+			for i := 0; i < n; i++ {
+				usedPost[strings.TrimSpace(free[i].Identity)] = open[i]
+				satisfied[open[i]] = true
+			}
+		}
 	}
 	if textItems == 1 && desktopVisibleTextDeliverable(runID, msg) {
 		satisfied[onlyText] = true
@@ -2054,10 +2104,27 @@ func desktopApplyOutcome(msg *agentservice.Message, outcome, why string) {
 	}
 }
 
+// desktopContentIsStalePublishFailure reports a reply that only carries a
+// generic/stale "missing publish proof" failure notice — when the host ledger
+// already has a verified live post for this run, replacing that stale notice
+// avoids printing contradictory "已确认发布" + "还缺发布成功的证据" in one bubble.
+func desktopContentIsStalePublishFailure(content string) bool {
+	c := strings.TrimSpace(content)
+	if c == "" {
+		return true
+	}
+	return strings.Contains(c, "还缺发布成功的证据") || strings.Contains(c, "这一步没能推进")
+}
+
 // desktopOutcomeNotice is the line put in front of a reply whose task is not
 // done ("" when the reply already says so, or nothing needs saying).
 func desktopOutcomeNotice(outcome, why, content string) string {
 	if outcome == "awaiting_user" || outcome == "done" || desktopOutcomeSaysNotDone.MatchString(content) {
+		return ""
+	}
+	// Do not prepend vague "这件还没完全做成" noise on top of a concrete
+	// confirmed publish result or an explicit human-action/takeover prompt.
+	if outcome == "partial" && (strings.Contains(content, "已确认发布") || strings.Contains(content, "已发布") || strings.Contains(content, "桌面已经交给你") || strings.Contains(content, "桌面控制权已经交给你") || strings.Contains(content, "就差你确认") || strings.Contains(content, "请先点「人类接管」") || strings.Contains(content, "需要登录或验证")) {
 		return ""
 	}
 	line := map[string]string{
@@ -2332,9 +2399,15 @@ func desktopPostedNotice(runID, content string) string {
 			if desktopReplyMentionsLink(content, show) {
 				continue
 			}
-			line := "已确认发布：" + e.Host
+			siteLabel := e.Host
+			if prof := browser.ProfileForURL(show); prof != nil {
+				if friendly := desktopSiteName(prof); friendly != "" {
+					siteLabel = friendly
+				}
+			}
+			line := "已发布到 " + siteLabel
 			if e.Title != "" {
-				line += "《" + e.Title + "》"
+				line += "：《" + e.Title + "》"
 			}
 			lines = append(lines, line+" "+show)
 		}

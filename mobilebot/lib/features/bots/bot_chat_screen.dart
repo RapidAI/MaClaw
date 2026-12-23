@@ -208,6 +208,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       return;
     }
     if (!supportsVoiceInput || _voice.busy || _voice.listening) return;
+    FocusScope.of(context).unfocus();
     _stopSingleReadback();
     _talk.start();
     _talkHeld = false;
@@ -1065,11 +1066,15 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
                             .withValues(alpha: 0.24),
                         alignment: Alignment.bottomCenter,
                         padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-                        child: DoubaoVoicePanel(
-                          level: _voice.level,
-                          cancelArmed: _talk.cancelArmed,
-                          transcript: _talkTranscript,
-                          elapsed: _talkElapsed,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.bottomCenter,
+                          child: DoubaoVoicePanel(
+                            level: _voice.level,
+                            cancelArmed: _talk.cancelArmed,
+                            transcript: _talkTranscript,
+                            elapsed: _talkElapsed,
+                          ),
                         ),
                       ),
                     ),
@@ -1269,34 +1274,36 @@ class _ComposerModeBar extends StatelessWidget {
           ? scheme.primaryContainer
           : scheme.surfaceContainerHigh.withValues(alpha: 0.72);
       final fg = active ? scheme.primary : scheme.onSurfaceVariant;
-      return InkWell(
-        key: key,
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: active
-                  ? scheme.primary.withValues(alpha: 0.45)
-                  : scheme.outlineVariant.withValues(alpha: 0.6),
-            ),
+      return Material(
+        color: bg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: active
+                ? scheme.primary.withValues(alpha: 0.45)
+                : scheme.outlineVariant.withValues(alpha: 0.6),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: fg),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: fg,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 14, color: fg),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: fg,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );

@@ -43,7 +43,7 @@ const desktopOutcomeJudgeSystem = "你只判断这一步的结果是否已经满
 	"用户消息附上的回复正文只说明回复里写了什么：要求只是在对话里回答问题、给建议或写一段话给用户看，回复正文已经答到时 ok 为 true，不需要截图；要求涉及桌面、网页、文件或发送时，回复正文不能当作已经做成的证据。用户要求把已有文件放到另一台机器、桌面或指定路径时，工具结果写明落地路径即算完成；不要因为没有把原文件用 deliver 再发回聊天而判未完成。对这份原文件，工具结果写 NOT ATTACHED 是没有重复发回，不是缺交付。\n" +
 	"web_search 和 web_fetch 的结果证明查到或读到的来源内容，但不证明文件已经生成或交付。bot_generate_pdf 的 Delivered 结果证明该 PDF 已由服务器生成并交给用户，不需要桌面截图证明这次交付。该结果里的「Server-checked PDF first-page text:」是服务器校验链路从交付的 PDF 第一页提取的文本，是对附件内容的直接校验：它与用户要求相符时，可以把对应 PDF 交付判为达成；它缺失或不足以证明正文时，只能说明缺少这部分证据。send_to_user 的结果证明这段文字已发给用户，不证明文件或桌面效果。\n" +
 	"例外：最后一条桌面结果是浏览器页面本身的读数（script ok: url … 或 probed page …）且要求是网页上的结果时，这段读数就是当前页面，不需要截图。\n" +
-	"gap 用一句用户使用的语言说明还缺什么。不要写步骤，不要声称已经完成。"
+	"gap 必须用自然、口语化、像真人同事沟通的简短一句话（不超过 40 字、使用用户的语言）说明最终没达成的原因或需要用户配合的地方；严禁出现任何内部机制或工具术语（如 publish_plan、发布计划、deliver、probe、读回、回执、本轮、工具被拒、给用户的回复等），也不要写操作步骤或声称已经完成。"
 
 // desktopOutcomeJudgeSystemPrompt binds the judge's user-facing gap sentence
 // to the user's message language instead of forcing Chinese.

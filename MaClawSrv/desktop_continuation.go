@@ -1,8 +1,14 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -158,6 +164,14 @@ func desktopTurnPublishApproved(request agentruntime.TurnRequest) bool {
 			approved = desktopPreapproveRe.MatchString(t) || desktopPublishIntentRe.MatchString(t)
 		}
 	}
+	// A run whose TaskSpec already parsed target publish sites from the
+	// user's original request (e.g. a multi-site run continuing to site 2/3
+	// after a takeover or restart) is already an approved publish task.
+	if !approved && strings.TrimSpace(request.Scope.RunID) != "" {
+		if desktopTaskSpecBase(request.Scope.RunID).namesASite() {
+			approved = true
+		}
+	}
 	key := desktopTurnMemKey(request, meta)
 	if key == "" {
 		return approved
@@ -170,9 +184,72 @@ func desktopTurnPublishApproved(request agentruntime.TurnRequest) bool {
 		mem = &desktopTurnMemory{}
 		desktopTurnMem[key] = mem
 	}
+	dataDir := desktopTurnDataDir(request)
 	if approved {
 		mem.approved, mem.approvedAt = true, now
+		desktopSavePublishApproval(dataDir, key, now)
 		return true
 	}
-	return mem.approved && now.Sub(mem.approvedAt) < desktopTurnMemoryTTL
+	if mem.approved && now.Sub(mem.approvedAt) < desktopTurnMemoryTTL {
+		return true
+	}
+	if at, ok := desktopLoadPublishApproval(dataDir, key, now); ok {
+		mem.approved, mem.approvedAt = true, at
+		return true
+	}
+	return false
+}
+
+func desktopPublishApprovalPath(dataDir, key string) string {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("MACLAW_SRV_DATA_DIR"))
+	}
+	if dir == "" && !testing.Testing() {
+		dir = filepath.Join(os.TempDir(), "maclawsrv-desktop-state")
+	}
+	if dir == "" || strings.TrimSpace(key) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(dir, "desktop-publish-approvals", hex.EncodeToString(sum[:16])+".json")
+}
+
+func desktopSavePublishApproval(dataDir, key string, at time.Time) {
+	path := desktopPublishApprovalPath(dataDir, key)
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	raw, err := json.Marshal(struct {
+		ApprovedAt time.Time `json:"approved_at"`
+	}{ApprovedAt: at})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, raw, 0o600)
+}
+
+func desktopLoadPublishApproval(dataDir, key string, now time.Time) (time.Time, bool) {
+	path := desktopPublishApprovalPath(dataDir, key)
+	if path == "" {
+		return time.Time{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var payload struct {
+		ApprovedAt time.Time `json:"approved_at"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.ApprovedAt.IsZero() {
+		return time.Time{}, false
+	}
+	if now.Sub(payload.ApprovedAt) >= desktopTurnMemoryTTL {
+		_ = os.Remove(path)
+		return time.Time{}, false
+	}
+	return payload.ApprovedAt, true
 }

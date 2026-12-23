@@ -18,6 +18,7 @@ import '../documents/documents_controller.dart';
 import 'digital_employee.dart';
 import 'digital_employee_chat_screen.dart';
 import 'digital_employees_controller.dart';
+import 'pinned_employees_provider.dart';
 
 typedef DigitalEmployeeResultTextAction = Future<void> Function(String text);
 
@@ -215,20 +216,85 @@ class _DigitalEmployeesScreenState
           ),
         if (handoff != null) const SizedBox(height: 12),
         employees.when(
-          data: (items) => items.isEmpty
-              ? _EmptyEmployees(sharedAllowed: shared)
-              : Column(
-                  children: [
-                    for (final employee in items) ...[
-                      _DigitalEmployeeCard(employee: employee),
-                      const SizedBox(height: 12),
-                    ],
-                  ],
+          data: (items) {
+            if (items.isEmpty) {
+              return _EmptyEmployees(sharedAllowed: shared);
+            }
+            final pinnedIds = ref.watch(pinnedDigitalEmployeesProvider);
+            final sortedItems = List<DigitalEmployee>.from(items)
+              ..sort((a, b) {
+                final ap = pinnedIds.contains(a.id) ? 0 : 1;
+                final bp = pinnedIds.contains(b.id) ? 0 : 1;
+                if (ap != bp) return ap.compareTo(bp);
+                final ao = a.online ? 0 : 1;
+                final bo = b.online ? 0 : 1;
+                return ao.compareTo(bo);
+              });
+            final quickTargets = sortedItems
+                .where((e) => pinnedIds.contains(e.id) || e.canSubmitTask)
+                .toList();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (quickTargets.isNotEmpty) ...[
+                  const SettingsSectionHeader(title: '置顶与在线直达'),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final employee in quickTargets)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ActionChip(
+                              avatar: Icon(
+                                pinnedIds.contains(employee.id)
+                                    ? Icons.star_rounded
+                                    : Icons.bolt_rounded,
+                                size: 16,
+                                color: pinnedIds.contains(employee.id)
+                                    ? const Color(0xFFD97706)
+                                    : Theme.of(context).colorScheme.primary,
+                              ),
+                              label: Text(employee.name),
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => DigitalEmployeeChatScreen(
+                                      employee: employee,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                SettingsSectionHeader(
+                  title: '数字员工列表',
+                  trailing: pinnedIds.isNotEmpty
+                      ? '已置顶 ${pinnedIds.length}'
+                      : '${sortedItems.length}',
                 ),
+                for (final employee in sortedItems) ...[
+                  _DigitalEmployeeCard(employee: employee),
+                  const SizedBox(height: 12),
+                ],
+              ],
+            );
+          },
           error: (error, _) => _EmployeeError(error: error),
           loading: () => const _EmployeeLoading(),
         ),
+        const SizedBox(height: 4),
+        const SettingsSectionHeader(title: '任务进度与历史'),
+        const _TaskStatusCard(),
         const SizedBox(height: 12),
+        const _TaskHistoryCard(),
+        const SizedBox(height: 14),
+        const SettingsSectionHeader(title: '权限与安全边界'),
         ActionTile(
           icon: Icons.security_outlined,
           title: s.accessPolicyActionTitle,
@@ -236,10 +302,6 @@ class _DigitalEmployeesScreenState
           actionLabel: s.viewPolicy,
           onPressed: () => _showAccessPolicy(context),
         ),
-        const SizedBox(height: 12),
-        const _TaskStatusCard(),
-        const SizedBox(height: 12),
-        const _TaskHistoryCard(),
       ],
     );
   }
@@ -632,6 +694,30 @@ class _DigitalEmployeeCard extends ConsumerWidget {
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: ref
+                            .watch(pinnedDigitalEmployeesProvider)
+                            .contains(employee.id)
+                        ? '取消置顶'
+                        : '置顶到快捷栏',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => ref
+                        .read(pinnedDigitalEmployeesProvider.notifier)
+                        .toggle(employee.id),
+                    icon: Icon(
+                      ref
+                              .watch(pinnedDigitalEmployeesProvider)
+                              .contains(employee.id)
+                          ? Icons.star_rounded
+                          : Icons.star_border_rounded,
+                      size: 20,
+                      color: ref
+                              .watch(pinnedDigitalEmployeesProvider)
+                              .contains(employee.id)
+                          ? const Color(0xFFD97706)
+                          : scheme.onSurfaceVariant,
                     ),
                   ),
                   _StatusChip(online: employee.online),

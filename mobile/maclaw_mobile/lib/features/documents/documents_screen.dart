@@ -8,6 +8,7 @@ import '../../core/security/mobile_redaction.dart';
 import '../../core/shared_intents/shared_intent_bootstrap.dart';
 import '../../l10n/app_strings.dart';
 import '../../shared/surface.dart';
+import '../account/account_agent_status_card.dart';
 import 'document_draft.dart';
 import 'document_original_image.dart';
 import 'documents_controller.dart';
@@ -42,6 +43,7 @@ class DocumentsScreen extends ConsumerStatefulWidget {
 class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
   String? _handledSharedIntentId;
   bool _deleteInFlight = false;
+  int _segment = 0;
 
   Future<void> _shareDraft(DocumentDraft draft) async {
     final s = ref.read(appStringsProvider);
@@ -165,50 +167,131 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(documentsControllerProvider);
+    final history = ref.watch(documentDraftHistoryProvider);
+    final liveQuota = ref.watch(documentQuotaProvider).valueOrNull;
     final s = ref.watch(appStringsProvider);
+    final scheme = Theme.of(context).colorScheme;
     _consumeSharedIntent(state);
+
+    final docCount = history.valueOrNull?.length ?? 0;
+    final usedMb = liveQuota != null
+        ? (liveQuota.documentQuotaUsedBytes / (1024 * 1024)).toStringAsFixed(1)
+        : '—';
+    final hasActiveDoc = state.valueOrNull?.draft != null;
+
     return ScreenScaffold(
       title: s.documentsTitle,
       subtitle: s.documentsSubtitle,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton.filledTonal(
+          IconButton(
             tooltip: s.refreshLibrary,
+            visualDensity: VisualDensity.compact,
             onPressed: () =>
                 ref.read(documentDraftHistoryProvider.notifier).refresh(),
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh, size: 21),
           ),
           IconButton.filledTonal(
             tooltip: s.importDocument,
+            visualDensity: VisualDensity.compact,
             onPressed: () => ref
                 .read(documentsControllerProvider.notifier)
                 .pickAndUploadDocument(),
-            icon: const Icon(Icons.upload_file_outlined),
+            icon: const Icon(Icons.upload_file_outlined, size: 20),
           ),
         ],
       ),
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.folder_copy_outlined,
+                label: s.isZh ? '云端文档' : 'Documents',
+                value: '$docCount',
+                accent: scheme.primary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.cloud_queue_outlined,
+                label: s.isZh ? '已用空间' : 'Used (MB)',
+                value: usedMb == '—' ? '—' : '${usedMb}M',
+                accent: scheme.secondary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: MetricKpiTile(
+                icon: Icons.visibility_outlined,
+                label: s.isZh ? '当前打开' : 'Active',
+                value: hasActiveDoc ? (s.isZh ? '已选' : 'Open') : '—',
+                accent: hasActiveDoc ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final entry in [
+                (0, s.isZh ? '全部' : 'All'),
+                (1, s.isZh ? '云端文档' : 'Cloud'),
+                (2, s.isZh ? '导入与预览' : 'Import'),
+                (3, s.isZh ? '知识库' : 'Knowledge'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _segment == entry.$1,
+                    onSelected: (_) => setState(() => _segment = entry.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
         StatusBanner(
           tone: StatusTone.info,
           icon: Icons.devices_outlined,
           message: s.documentsLibraryHint,
         ),
-        const SizedBox(height: 12),
-        _HubDocumentLibraryCard(
-          currentDraftId: state.valueOrNull?.draft?.id,
-          onOpen: (draft) async {
-            await ref
-                .read(documentsControllerProvider.notifier)
-                .selectDraft(draft);
-          },
-          onShare: (draft) => _shareDraft(draft),
-          onDelete: (draft) => _deleteDraft(draft),
-        ),
-        const SizedBox(height: 12),
-        const _MobileDocumentImportPanel(),
-        const SizedBox(height: 12),
-        state.when(
+        if (_segment == 0 || _segment == 3) ...[
+          SettingsSectionHeader(
+            title: s.isZh ? 'Hub 知识库状态' : 'Knowledge Base',
+          ),
+          const _DocumentKnowledgeStatusCard(),
+        ],
+        if (_segment == 0 || _segment == 1) ...[
+          SettingsSectionHeader(
+            title: s.isZh ? '云端资料库' : 'Cloud Library',
+            trailing: docCount > 0 ? '$docCount' : null,
+          ),
+          _HubDocumentLibraryCard(
+            currentDraftId: state.valueOrNull?.draft?.id,
+            onOpen: (draft) async {
+              await ref
+                  .read(documentsControllerProvider.notifier)
+                  .selectDraft(draft);
+            },
+            onShare: (draft) => _shareDraft(draft),
+            onDelete: (draft) => _deleteDraft(draft),
+          ),
+        ],
+        if (_segment == 0 || _segment == 2) ...[
+          SettingsSectionHeader(
+            title: s.isZh ? '导入与解析' : 'Import & Upload',
+          ),
+          const _MobileDocumentImportPanel(),
+          SettingsSectionHeader(
+            title: s.isZh ? '文档预览与操作' : 'Preview & Actions',
+          ),
+          state.when(
           data: (value) => Column(
             children: [
               if (value.operationError != null) ...[
@@ -292,7 +375,115 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
         ),
         const SizedBox(height: 12),
         const _DocumentAIProcessPanel(),
+        ],
       ],
+    );
+  }
+}
+
+class _DocumentKnowledgeStatusCard extends ConsumerWidget {
+  const _DocumentKnowledgeStatusCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appStringsProvider);
+    final status = ref.watch(accountKnowledgeStatusProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return status.when(
+      data: (value) {
+        if (value == null) {
+          return Card(
+            child: ListTile(
+              leading: Icon(Icons.menu_book_outlined, color: scheme.primary),
+              title: Text(s.isZh ? 'Hub 知识库' : 'Hub Knowledge Base'),
+              subtitle: Text(
+                s.isZh
+                    ? '当前未检测到知识库状态（需官方 Agent 已启用）'
+                    : 'Knowledge base status unavailable',
+              ),
+              trailing: IconButton(
+                tooltip: s.refresh,
+                onPressed: () => ref.invalidate(accountKnowledgeStatusProvider),
+                icon: const Icon(Icons.refresh, size: 18),
+              ),
+            ),
+          );
+        }
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: (value.available
+                            ? scheme.secondaryContainer
+                            : scheme.surfaceContainerHighest)
+                        .withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(9),
+                    child: Icon(
+                      value.available
+                          ? Icons.menu_book_rounded
+                          : Icons.menu_book_outlined,
+                      size: 20,
+                      color: value.available
+                          ? scheme.secondary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        value.available
+                            ? (s.isZh
+                                ? '知识库已就绪（${value.mode}）'
+                                : 'Knowledge Ready (${value.mode})')
+                            : (s.isZh ? '知识库未启用' : 'Knowledge Unavailable'),
+                        style: text.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        value.available
+                            ? (s.isZh
+                                ? '已索引来源 ${value.sources} 份 · 知识卡片 ${value.cards} 张'
+                                : '${value.sources} sources · ${value.cards} cards')
+                            : (value.message.isNotEmpty
+                                ? value.message
+                                : (s.isZh
+                                    ? '上传文档后将自动同步至 Hub 资料库'
+                                    : 'Upload documents to sync with Hub')),
+                        style: text.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: s.refresh,
+                  onPressed: () =>
+                      ref.invalidate(accountKnowledgeStatusProvider),
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+      loading: () => LoadingCard(
+        label: s.isZh ? '加载知识库状态…' : 'Loading knowledge base…',
+      ),
+      error: (_, __) => const SizedBox.shrink(),
     );
   }
 }

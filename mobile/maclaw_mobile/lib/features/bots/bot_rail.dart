@@ -51,7 +51,8 @@ class BotStatusBadge extends StatelessWidget {
     if (compact) {
       return Tooltip(message: label, child: icon);
     }
-    return Row(
+    final isActive = state != BotWorkState.idle;
+    final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         icon,
@@ -62,6 +63,15 @@ class BotStatusBadge extends StatelessWidget {
               ?.copyWith(color: color, fontWeight: FontWeight.w600),
         ),
       ],
+    );
+    if (!isActive) return row;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: row,
     );
   }
 }
@@ -78,12 +88,12 @@ class BotAvatar extends StatelessWidget {
   const BotAvatar({super.key, required this.bot, this.size = 36});
 
   static const _palette = [
-    Color(0xFF2D6B9F),
-    Color(0xFF317C6E),
-    Color(0xFF8A5A2D),
-    Color(0xFF5B4B9F),
-    Color(0xFF9F2D4A),
-    Color(0xFF2D7F9F),
+    Color(0xFF2563EB),
+    Color(0xFF0F766E),
+    Color(0xFF7C3AED),
+    Color(0xFFD97706),
+    Color(0xFFDB2777),
+    Color(0xFF0284C7),
   ];
 
   static Color colorForBot(String seed) {
@@ -142,62 +152,77 @@ class BotRailCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final previewText = (preview ?? '').trim();
-    return Material(
-      color: selected
-          ? scheme.primaryContainer.withValues(alpha: 0.42)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: selected
+            ? scheme.primaryContainer.withValues(alpha: dark ? 0.55 : 0.65)
+            : (dark ? MaClawColors.darkCard : MaClawColors.lightCard),
         borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: MaClawColors.spaceMd,
-            vertical: MaClawColors.spaceSm + 2,
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              BotAvatar(bot: bot, size: 34),
-              const SizedBox(width: MaClawColors.spaceMd),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
+              border: Border.all(
+                color: selected
+                    ? scheme.primary.withValues(alpha: 0.45)
+                    : scheme.outlineVariant,
+                width: 0.85,
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: MaClawColors.spaceMd,
+                vertical: MaClawColors.spaceMd,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BotAvatar(bot: bot, size: 40),
+                  const SizedBox(width: MaClawColors.spaceMd),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Text(
-                            bot.title,
-                            maxLines: 1,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                bot.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: MaClawColors.spaceSm),
+                            BotStatusBadge(state: state, compact: true),
+                          ],
+                        ),
+                        if (previewText.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            previewText,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: text.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: scheme.onSurface,
+                            style: text.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.3,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: MaClawColors.spaceSm),
-                        BotStatusBadge(state: state, compact: true),
+                        ],
                       ],
                     ),
-                    if (previewText.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        previewText,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          height: 1.3,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

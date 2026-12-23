@@ -244,42 +244,96 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(24, 28, 24, 32),
               children: [
-                const SizedBox(height: 12),
+                const SizedBox(height: 16),
                 Center(
-                  child: DecoratedBox(
+                  child: Container(
+                    width: 84,
+                    height: 84,
                     decoration: BoxDecoration(
-                      color: scheme.primaryContainer.withValues(alpha: 0.45),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          scheme.primaryContainer,
+                          scheme.primary.withValues(
+                            alpha: Theme.of(context).brightness ==
+                                    Brightness.dark
+                                ? 0.35
+                                : 0.16,
+                          ),
+                        ],
+                      ),
                       borderRadius:
-                          BorderRadius.circular(MaClawColors.radiusLg),
+                          BorderRadius.circular(MaClawColors.radiusXl),
                       border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.12),
+                        color: scheme.primary.withValues(alpha: 0.2),
                       ),
+                      boxShadow: Theme.of(context).brightness == Brightness.dark
+                          ? null
+                          : [
+                              BoxShadow(
+                                color: scheme.primary.withValues(alpha: 0.1),
+                                blurRadius: 18,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Image.asset(
-                        'assets/images/maclaw_logo.png',
-                        width: 72,
-                        height: 72,
-                        semanticLabel: 'MaClaw',
-                        fit: BoxFit.contain,
-                      ),
+                    padding: const EdgeInsets.all(14),
+                    child: Image.asset(
+                      'assets/images/maclaw_logo.png',
+                      semanticLabel: 'MaClaw',
+                      fit: BoxFit.contain,
                     ),
                   ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 20),
                 Text(
                   s.loginTitle,
                   textAlign: TextAlign.center,
                   style: text.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w700,
-                    letterSpacing: -0.01,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.verified_user_outlined,
+                          size: 14,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          s.isZh ? 'MaClaw 官方安全接入' : 'Official MaClaw Service',
+                          style: text.labelSmall?.copyWith(
+                            color: scheme.onPrimaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 24),
                 Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(MaClawColors.radiusLg),
+                    side: BorderSide(color: scheme.outlineVariant, width: 0.85),
+                  ),
                   child: Padding(
-                    padding: const EdgeInsets.all(MaClawColors.spaceLg),
+                    padding: const EdgeInsets.all(MaClawColors.spaceXl),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [

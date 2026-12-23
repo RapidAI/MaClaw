@@ -802,16 +802,50 @@ export function messageNeedsComputerTakeover(message: Pick<DesktopBotMessage, 'c
     return /(请|需要你|缺少)[^。！？\n]{0,12}(扫码|扫描二维码)/.test(text);
 }
 
+export const BOT_HANDOFF_STALE_MS = 24 * 60 * 60 * 1000;
+
+const knownLiveBotIds = new Map<string, Set<string>>();
+
+// noteLiveDesktopBotIds records the authoritative live bot IDs for an account
+// (from ListDesktopBots) so deleted bots' leftover localStorage transcripts
+// never haunt the MBot task monitor or rail badge.
+export function noteLiveDesktopBotIds(userId: string, botIds: string[]): void {
+    const key = desktopUserKey(userId);
+    const next = new Set(botIds.map(id => String(id || '').trim()).filter(Boolean));
+    const prev = knownLiveBotIds.get(key);
+    let changed = !prev || prev.size !== next.size;
+    if (!changed && prev) {
+        for (const id of next) {
+            if (!prev.has(id)) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    knownLiveBotIds.set(key, next);
+    if (!changed) return;
+    botTaskSnapshot = null;
+    if (typeof window !== 'undefined') {
+        try {
+            window.dispatchEvent(new CustomEvent(BOT_TRANSCRIPT_EVENT, { detail: { userId } }));
+        } catch {
+            // ignore in non-DOM test environments
+        }
+    }
+}
+
 // inProgressBotTasks is the task monitor's Bot tab. One read of the transcript
-// covers every bot. Finished replies and a pending bubble left behind by a
-// reload are omitted. A handoff whose HTTP turn already settled stays, because
-// the person still has the desktop. The task column is the arrangement or the
-// request, never the confirm, return, or secret control that started the turn.
+// covers every bot. Finished replies, a pending bubble left behind by a
+// reload, deleted bots, and stale handoffs (>24h) are omitted. A live handoff
+// whose HTTP turn already settled stays while the person still has the desktop.
 export function inProgressBotTasks(userId: string, now = Date.now()): InProgressBotTask[] {
-    const stored = readMessages()[desktopUserKey(userId)];
+    const userKey = desktopUserKey(userId);
+    const stored = readMessages()[userKey];
     if (!stored) return [];
+    const liveBots = knownLiveBotIds.get(userKey);
     const tasks: InProgressBotTask[] = [];
     for (const botId of Object.keys(stored)) {
+        if (liveBots && !liveBots.has(botId)) continue;
         const messages = transcriptMessages(stored[botId]);
         let handoff: InProgressBotTask | null = null;
         for (let index = 0; index < messages.length; index++) {
@@ -848,17 +882,22 @@ export function inProgressBotTasks(userId: string, now = Date.now()): InProgress
             }
             if (message.role !== 'assistant' || message.pending || sideNote(message)) continue;
             // A settled handoff stays in the list while the person still has
-            // the desktop. One they already returned is over: it must not
-            // keep the task marked as waiting for them.
+            // the desktop, up to BOT_HANDOFF_STALE_MS. One they already
+            // returned or abandoned days ago must not linger as waiting.
             if (messageHoldsTheComputer(message)) {
-                handoff = {
-                    id: message.id,
-                    botId,
-                    text: botTaskText(messages, index),
-                    phase: message.phase,
-                    status: 'waiting',
-                    startedAt: botMessageStartedAt(message.id),
-                };
+                const startedAt = botMessageStartedAt(message.id);
+                if (startedAt > 0 && now > startedAt && now - startedAt >= BOT_HANDOFF_STALE_MS) {
+                    handoff = null;
+                } else {
+                    handoff = {
+                        id: message.id,
+                        botId,
+                        text: botTaskText(messages, index),
+                        phase: message.phase,
+                        status: 'waiting',
+                        startedAt,
+                    };
+                }
             } else {
                 handoff = null;
             }
@@ -1476,6 +1515,7 @@ function transcriptMemoryKey(userKey: string, botId: string): string {
 
 export function resetDesktopBotTranscriptMemoryForTest(): void {
     failedTranscriptMemory.clear();
+    knownLiveBotIds.clear();
     invalidateMessagesCache();
 }
 

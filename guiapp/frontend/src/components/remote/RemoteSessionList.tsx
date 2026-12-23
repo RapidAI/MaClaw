@@ -10,7 +10,7 @@ import { DesktopBotAccess, ListBackgroundLoops, ListDesktopBots, StopBackgroundL
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { resolveSessionTab, visibleSessionTabs, type SessionTab } from "./sessionTabs";
 import { startVisibleInterval } from "../../utils/visibleInterval";
-import { type InProgressBotTask } from "../bots/desktopBots";
+import { noteLiveDesktopBotIds, type InProgressBotTask } from "../bots/desktopBots";
 import { currentLocalManagementTasks, subscribeLocalManagementTasks, tasksForBotMonitor } from "../bots/localManagementTasks";
 import { subscribeBotAccess } from "../bots/botOpenGate";
 
@@ -228,11 +228,14 @@ export function RemoteSessionList(props: Props) {
             ListDesktopBots().then((items) => {
                 if (cancelled) return;
                 const names: Record<string, string> = {};
+                const liveIds: string[] = [];
                 for (const item of items || []) {
                     const id = String(item?.id || "").trim();
                     const title = String(item?.title || "").trim();
+                    if (id) liveIds.push(id);
                     if (id && title) names[id] = title;
                 }
+                noteLiveDesktopBotIds(botUserId, liveIds);
                 setBotNames(current => sameBotNames(current, names) ? current : names);
             }).catch(() => { /* titles fall back to the bot id */ });
         };

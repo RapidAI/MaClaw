@@ -726,11 +726,17 @@ func desktopDriftCheck(scope agentruntime.Scope, action string, args map[string]
 		// on: a multi-site run parks every settled site, so the current
 		// record is gone exactly when the task is finished.
 		phase := desktopPublishRunPhase(scope.RunID, lastURL)
-		if err := desktopPublishPlanCheck(phase, action, args); err != nil {
-			if hasRec {
-				return fmt.Errorf("%v. %s", err, desktopPublishRecordText(rec))
+		// When a multi-site task spans several takeover/restart runs, earlier
+		// sites were settled in previous runs while this run settled the last
+		// site. Once this run has a verified live post, never deadlock finish.
+		skipPlanForLiveFinish := action == "finish" && hasRec && (rec.State == browser.PublishLive || rec.State == browser.PublishLiveIncomplete)
+		if !skipPlanForLiveFinish {
+			if err := desktopPublishPlanCheck(phase, action, args); err != nil {
+				if hasRec {
+					return fmt.Errorf("%v. %s", err, desktopPublishRecordText(rec))
+				}
+				return err
 			}
-			return err
 		}
 	}
 	if err := desktopAvoidListCheck(action, args, request); err != nil {
@@ -840,7 +846,11 @@ func desktopUnaskedFileCheck(action string, args map[string]any, request string)
 	case "deliver":
 		bad = true
 	case "file_write", "file_edit":
-		bad = !desktopScratchPathRe.MatchString(desktopArg(args, "path"))
+		p := strings.TrimSpace(desktopArg(args, "path"))
+		// A clean relative path resolves inside this run's own task folder
+		// (desktopApplyWorkdir); only absolute/home paths outside scratch are unasked.
+		isRelativeScratch := p != "" && !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~") && !strings.Contains(p, "..")
+		bad = !isRelativeScratch && !desktopScratchPathRe.MatchString(p)
 	case "bash":
 		bad = desktopUserDirWriteRe.MatchString(desktopArg(args, "command"))
 	}

@@ -263,35 +263,124 @@ class _BotRailPane extends ConsumerWidget {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
 
+    final hasDrawer = Scaffold.maybeOf(context)?.hasDrawer ?? false;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final runningCount =
+        bots.where((bot) => activity.isRunning(bot.id)).length;
+    final waitingCount = bots
+        .where((bot) => !activity.isRunning(bot.id) && activity.needsUser(bot.id))
+        .length;
+
     // The newest message of each bot is the rail preview, so a bot that is
     // mid-task shows what it is doing without being opened. A bot that never
     // talked falls back to its description.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            MaClawColors.spaceLg,
-            MaClawColors.spaceMd,
-            MaClawColors.spaceSm,
-            MaClawColors.spaceSm,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: dark ? MaClawColors.darkSurface : MaClawColors.lightCard,
+            border: Border(
+              bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.7),
+                width: 0.8,
+              ),
+            ),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Text(
-                  'Bot',
-                  style: text.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.01,
-                  ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  hasDrawer ? 8 : MaClawColors.spaceLg,
+                  8,
+                  MaClawColors.spaceSm,
+                  bots.isNotEmpty ? 4 : 8,
+                ),
+                child: Row(
+                  children: [
+                    if (hasDrawer) ...[
+                      IconButton(
+                        onPressed: () => Scaffold.maybeOf(context)?.openDrawer(),
+                        tooltip: '工作台导航',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.menu_rounded, size: 22),
+                      ),
+                      const SizedBox(width: 2),
+                    ],
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Text(
+                            'Bot',
+                            style: text.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          if (bots.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${bots.length}',
+                                style: text.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    IconButton.filledTonal(
+                      tooltip: '新建 Bot',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onCreate,
+                      icon: const Icon(Icons.add, size: 20),
+                    ),
+                  ],
                 ),
               ),
-              IconButton(
-                tooltip: '新建 Bot',
-                onPressed: onCreate,
-                icon: const Icon(Icons.add_circle_outline),
-              ),
+              if (bots.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    MaClawColors.spaceLg,
+                    0,
+                    MaClawColors.spaceLg,
+                    8,
+                  ),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      _BotSummaryPill(
+                        icon: Icons.smart_toy_outlined,
+                        label: '全部 ${bots.length}',
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      if (runningCount > 0)
+                        _BotSummaryPill(
+                          icon: Icons.bolt_rounded,
+                          label: '运行中 $runningCount',
+                          color: scheme.primary,
+                        ),
+                      if (waitingCount > 0)
+                        _BotSummaryPill(
+                          icon: Icons.notifications_active_outlined,
+                          label: '待确认 $waitingCount',
+                          color: MaClawColors.success,
+                        ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
@@ -353,6 +442,49 @@ class _BotRailPane extends ConsumerWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _BotSummaryPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _BotSummaryPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: color.withValues(alpha: 0.2),
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: text.labelSmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w600,
+              fontSize: 11,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

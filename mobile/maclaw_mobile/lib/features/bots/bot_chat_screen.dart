@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../shared/surface.dart';
 import '../../shared/theme.dart';
+import '../assistant/assistant_markdown.dart';
 import 'bot.dart';
 import 'bot_api.dart';
 import 'bot_inline_cards.dart';
@@ -174,34 +174,64 @@ class _BotChatHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        MaClawColors.spaceXl,
-        MaClawColors.spaceMd,
-        MaClawColors.spaceMd,
-        MaClawColors.spaceSm,
-      ),
-      child: Row(
-        children: [
-          BotAvatar(bot: bot, size: 34),
-          const SizedBox(width: MaClawColors.spaceMd),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  bot.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style:
-                      text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 2),
-                BotStatusBadge(state: workState),
-              ],
-            ),
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: dark ? MaClawColors.darkSurface : MaClawColors.lightCard,
+        border: Border(
+          bottom: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.7),
+            width: 0.8,
           ),
-        ],
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          MaClawColors.spaceLg,
+          MaClawColors.spaceSm,
+          MaClawColors.spaceMd,
+          MaClawColors.spaceSm,
+        ),
+        child: Row(
+          children: [
+            BotAvatar(bot: bot, size: 36),
+            const SizedBox(width: MaClawColors.spaceMd),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    bot.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      BotStatusBadge(state: workState, compact: true),
+                      if (bot.description.trim().isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            bot.description.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -231,11 +261,12 @@ class _BotEmptyConversation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final suggestions = _suggestionsFor(bot);
     return ListView(
       padding: const EdgeInsets.all(MaClawColors.spaceXl),
       children: [
-        const SizedBox(height: MaClawColors.spaceXl),
+        const SizedBox(height: MaClawColors.spaceLg),
         Center(child: BotAvatar(bot: bot, size: 60)),
         const SizedBox(height: MaClawColors.spaceLg),
         Center(
@@ -255,7 +286,7 @@ class _BotEmptyConversation extends StatelessWidget {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    height: 1.4,
+                    height: 1.45,
                   ),
             ),
           ),
@@ -263,19 +294,57 @@ class _BotEmptyConversation extends StatelessWidget {
         const SizedBox(height: MaClawColors.spaceXl),
         Text(
           '试试这样开始',
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
               ),
         ),
         const SizedBox(height: MaClawColors.spaceSm),
         for (final suggestion in suggestions)
           Padding(
             padding: const EdgeInsets.only(bottom: MaClawColors.spaceSm),
-            child: OutlinedButton(
-              onPressed: enabled ? () => onSend(suggestion) : null,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(suggestion),
+            child: Material(
+              color: dark ? MaClawColors.darkCard : MaClawColors.lightCard,
+              borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
+              child: InkWell(
+                onTap: enabled ? () => onSend(suggestion) : null,
+                borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(MaClawColors.radiusMd),
+                    border: Border.all(
+                      color: scheme.outlineVariant,
+                      width: 0.85,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.auto_awesome_outlined,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            suggestion,
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                        ),
+                        Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          size: 13,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -351,12 +420,7 @@ class _BotMessageRow extends StatelessWidget {
                   )
                 : ChatBubble(
                     text: message.content,
-                    body: MarkdownBody(
-                      data: message.content,
-                      selectable: true,
-                      styleSheet:
-                          MarkdownStyleSheet.fromTheme(Theme.of(context)),
-                    ),
+                    body: AssistantMarkdownBody(data: message.content),
                   ),
           for (final image in message.images)
             BotImageAttachment(
@@ -429,31 +493,57 @@ class _BotComposer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return ChatComposerDock(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: controller,
-              enabled: enabled,
-              minLines: 1,
-              maxLines: 5,
-              textInputAction: TextInputAction.newline,
-              decoration: const InputDecoration(
-                hintText: '给 Bot 派个任务…',
-                isDense: true,
-                border: OutlineInputBorder(),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: dark ? MaClawColors.darkCard : MaClawColors.lightCard,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: scheme.outlineVariant,
+            width: 0.9,
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  enabled: enabled,
+                  minLines: 1,
+                  maxLines: 5,
+                  textInputAction: TextInputAction.newline,
+                  decoration: const InputDecoration(
+                    hintText: '给 Bot 派个任务…',
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 6),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: IconButton.filled(
+                  onPressed: enabled ? () => onSend() : null,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(36, 36),
+                    padding: EdgeInsets.zero,
+                  ),
+                  icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                  tooltip: '发送',
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: MaClawColors.spaceSm),
-          IconButton.filled(
-            onPressed: enabled ? () => onSend() : null,
-            icon: const Icon(Icons.send, size: 18),
-            tooltip: '发送',
-          ),
-        ],
+        ),
       ),
     );
   }
