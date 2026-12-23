@@ -1050,7 +1050,9 @@ requireIncludes('guiapp/frontend/src/components/ai/aiAssistantStatusLabels.ts', 
 
 const criticalMarkers = [
   ['guiapp/frontend/src/App.tsx', 'AIAssistantPanel', 'AI assistant panel'],
-  ['guiapp/frontend/src/App.tsx', 'IMAuditPanel', 'IM audit/watch panel'],
+  // 2026-12-23: IMAuditPanel moved from App.tsx into the IM settings tab
+  // (IMSettingsPanel renders it); the marker follows the component.
+  ['guiapp/frontend/src/components/settings/IMSettingsPanel.tsx', 'IMAuditPanel', 'IM audit/watch panel'],
   ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'PetSettingsPanel', 'pet settings tab'],
   ['MCPPage', 'MCP main page'],
   ['GossipPage', 'gossip main page'],
