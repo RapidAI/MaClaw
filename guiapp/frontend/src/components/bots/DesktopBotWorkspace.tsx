@@ -3936,10 +3936,9 @@ function desktopBotCrossVisibleText(kind: string, text: string, order: string): 
     return desktopBotCrossTargetText(kind, botFeedSummary(visible) || visible);
 }
 
-// listCollapsed: the bots tab's sidebar collapse (header toggle / Ctrl+Shift+B)
-// tucks the WHOLE left toolbar away — nav rail AND this list pane. App passes
-// the shared navRailCollapsed state; the pane stays mounted (display:none) so
-// scroll position and row menus survive the expand.
+// listCollapsed: optional prop to hide the list pane while keeping it mounted
+// (display:none) so scroll position and row menus survive expand. Not tied to
+// App's navRailCollapsed so toggling the function rail keeps the bot list visible.
 export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { lang: string; userId: string; listCollapsed?: boolean }) {
     const text = copy(lang);
     const { showConfirm, showAlert, showPrompt } = useDialog();

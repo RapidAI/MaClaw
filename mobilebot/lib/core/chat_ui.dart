@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'locale.dart';
 import 'theme.dart';
@@ -704,11 +706,10 @@ String _citationDomainOf(String url) {
   return host.isEmpty ? trimmed : host;
 }
 
-/// Unified chat composer: rounded input field with attach/mic inside and
-/// supplement/stop around the filled send button. Every chat surface
-/// (bot chat, assistant, remote task, room chat) renders this so the typing
-/// experience is identical app-wide.
-class ChatComposer extends StatelessWidget {
+/// Unified chat composer: Doubao-inspired floating rounded capsule with
+/// optional top mode bar, one-tap keyboard/hold-to-talk bar switch,
+/// attach/mic inside, and supplement/stop around the filled send button.
+class ChatComposer extends StatefulWidget {
   final TextEditingController controller;
   final String hint;
   final bool sending;
@@ -768,6 +769,15 @@ class ChatComposer extends StatelessWidget {
   /// as a chip row above the input so the person sees what will be sent.
   final List<Widget> attachments;
 
+  /// Optional compact toolbar above the input capsule (for example, Plan Mode
+  /// toggle or quick shortcuts).
+  final Widget? topSlot;
+
+  /// When true and [onTalkStart] is provided, shows a Doubao-style toggle
+  /// button to switch between keyboard typing and a full-width hold-to-talk
+  /// capsule.
+  final bool enableVoiceBarToggle;
+
   /// Blocks attach and mic while an upload is running: one queue at a time,
   /// and a half-sent file must not be quoted in a message yet.
   final bool busy;
@@ -795,12 +805,43 @@ class ChatComposer extends StatelessWidget {
     this.onSupplement,
     this.onStop,
     this.attachments = const [],
+    this.topSlot,
+    this.enableVoiceBarToggle = false,
     this.busy = false,
   });
 
   @override
+  State<ChatComposer> createState() => _ChatComposerState();
+}
+
+class _ChatComposerState extends State<ChatComposer> {
+  bool _voiceBarMode = false;
+
+  @override
+  void didUpdateWidget(covariant ChatComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onTalkStart == null && _voiceBarMode) {
+      _voiceBarMode = false;
+    }
+  }
+
+  void _toggleVoiceBar() {
+    HapticFeedback.selectionClick();
+    if (!_voiceBarMode) {
+      FocusScope.of(context).unfocus();
+    }
+    setState(() => _voiceBarMode = !_voiceBarMode);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final canVoiceBar = widget.enableVoiceBarToggle && widget.onTalkStart != null;
+    final showVoiceBar = canVoiceBar && _voiceBarMode;
+
     return SafeArea(
       top: false,
       child: Padding(
@@ -809,135 +850,211 @@ class ChatComposer extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (listenStatus != null && listenStatus!.isNotEmpty)
+            if (widget.topSlot != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: widget.topSlot!,
+              ),
+            if (widget.listenStatus != null && widget.listenStatus!.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 16, right: 8, bottom: 4),
                 child: Text(
-                  listenStatus!,
+                  widget.listenStatus!,
                   key: const ValueKey('listen-status'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.primary,
                   ),
                 ),
               ),
-            if (attachments.isNotEmpty)
+            if (widget.attachments.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.only(left: 4, right: 4, bottom: 4),
+                padding: const EdgeInsets.only(left: 4, right: 4, bottom: 6),
                 child: Wrap(
                   key: const ValueKey('composer-attachments'),
                   spacing: 6,
                   runSpacing: 4,
-                  children: attachments,
+                  children: widget.attachments,
                 ),
               ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-            Expanded(
-              child: Container(
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(AppRadius.md + 6),
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.7),
+                Expanded(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    decoration: BoxDecoration(
+                      color: showVoiceBar && widget.listening
+                          ? (widget.talkCancelArmed
+                              ? scheme.errorContainer.withValues(alpha: 0.72)
+                              : scheme.primaryContainer.withValues(alpha: 0.78))
+                          : (isDark
+                              ? scheme.surfaceContainerHigh
+                              : scheme.surfaceContainerLowest),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: showVoiceBar && widget.listening
+                            ? (widget.talkCancelArmed
+                                ? scheme.error.withValues(alpha: 0.65)
+                                : scheme.primary.withValues(alpha: 0.55))
+                            : scheme.outlineVariant.withValues(
+                                alpha: isDark ? 0.65 : 0.75,
+                              ),
+                      ),
+                      boxShadow: isDark
+                          ? null
+                          : [
+                              BoxShadow(
+                                color: scheme.shadow.withValues(alpha: 0.05),
+                                blurRadius: 12,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (canVoiceBar)
+                          IconButton(
+                            key: const ValueKey('composer-voice-mode-toggle'),
+                            onPressed: (widget.busy || widget.listening)
+                                ? null
+                                : _toggleVoiceBar,
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              showVoiceBar
+                                  ? Icons.keyboard_alt_outlined
+                                  : Icons.graphic_eq_rounded,
+                              size: 20,
+                              color: showVoiceBar
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            tooltip: showVoiceBar
+                                ? (isZh ? '切回键盘输入' : 'Switch to keyboard')
+                                : (isZh ? '按住说话模式' : 'Hold-to-talk bar'),
+                          ),
+                        if (widget.onAttach != null && !showVoiceBar)
+                          IconButton(
+                            onPressed: widget.busy ? null : widget.onAttach,
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.attach_file, size: 20),
+                            tooltip:
+                                widget.attachTooltip ?? context.S.composerAttach,
+                          ),
+                        if (showVoiceBar)
+                          Expanded(
+                            child: _HoldToTalkBar(
+                              listening: widget.listening,
+                              cancelArmed: widget.talkCancelArmed,
+                              enabled: !widget.busy,
+                              onStart: widget.onTalkStart!,
+                              onMove: widget.onTalkMove,
+                              onEnd: widget.onTalkEnd,
+                              onCancel: widget.onTalkCancel,
+                            ),
+                          )
+                        else ...[
+                          Expanded(
+                            child: TextField(
+                              controller: widget.controller,
+                              minLines: 1,
+                              maxLines: 5,
+                              textInputAction: widget.textInputAction,
+                              onSubmitted: widget.onSubmitted,
+                              decoration: InputDecoration(
+                                hintText: widget.hint,
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.fromLTRB(
+                                  (widget.onAttach == null && !canVoiceBar)
+                                      ? 14
+                                      : 2,
+                                  12,
+                                  2,
+                                  12,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (widget.onTalkStart != null)
+                            _TalkMicButton(
+                              listening: widget.listening,
+                              level: widget.level,
+                              cancelArmed: widget.talkCancelArmed,
+                              enabled: !widget.busy,
+                              onStart: widget.onTalkStart!,
+                              onMove: widget.onTalkMove,
+                              onEnd: widget.onTalkEnd,
+                              onCancel: widget.onTalkCancel,
+                            )
+                          else if (widget.onMic != null)
+                            IconButton(
+                              onPressed: widget.busy ? null : widget.onMic,
+                              visualDensity: VisualDensity.compact,
+                              icon: _MicLevelIcon(
+                                listening: widget.listening,
+                                level: widget.level,
+                                color: widget.listening
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              tooltip: widget.listening
+                                  ? context.S.composerMicStop
+                                  : context.S.composerMicStart,
+                            ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                const SizedBox(width: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (onAttach != null)
+                    if (widget.onSupplement != null)
                       IconButton(
-                        onPressed: busy ? null : onAttach,
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.attach_file),
-                        tooltip: attachTooltip ?? context.S.composerAttach,
+                        onPressed: widget.onSupplement,
+                        icon: const Icon(Icons.playlist_add),
+                        tooltip: context.S.composerSupplement,
                       ),
-                    Expanded(
-                      child: TextField(
-                        controller: controller,
-                        minLines: 1,
-                        maxLines: 5,
-                        textInputAction: textInputAction,
-                        onSubmitted: onSubmitted,
-                        decoration: InputDecoration(
-                          hintText: hint,
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 2,
-                            vertical: 12,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (onTalkStart != null)
-                      _TalkMicButton(
-                        listening: listening,
-                        level: level,
-                        cancelArmed: talkCancelArmed,
-                        enabled: !busy,
-                        onStart: onTalkStart!,
-                        onMove: onTalkMove,
-                        onEnd: onTalkEnd,
-                        onCancel: onTalkCancel,
+                    if (!showVoiceBar)
+                      // The send button stays usable while a run executes — the
+                      // Hub queues the message (`queued` reply) behind the turn.
+                      IconButton.filled(
+                        onPressed: widget.sending && !widget.queueWhileSending
+                            ? null
+                            : widget.onSend,
+                        icon: widget.sending && !widget.queueWhileSending
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.onPrimary,
+                                ),
+                              )
+                            : const Icon(Icons.arrow_upward_rounded),
+                        tooltip: context.S.composerSend,
                       )
-                    else if (onMic != null)
+                    else if (widget.onAttach != null)
+                      IconButton.tonal(
+                        onPressed: widget.busy ? null : widget.onAttach,
+                        icon: const Icon(Icons.add_rounded),
+                        tooltip:
+                            widget.attachTooltip ?? context.S.composerAttach,
+                      ),
+                    if (widget.onStop != null)
                       IconButton(
-                        onPressed: busy ? null : onMic,
-                        visualDensity: VisualDensity.compact,
-                        icon: _MicLevelIcon(
-                          listening: listening,
-                          level: level,
-                          color: listening
-                              ? scheme.error
-                              : scheme.onSurfaceVariant,
-                        ),
-                        tooltip: listening
-                            ? context.S.composerMicStop
-                            : context.S.composerMicStart,
+                        onPressed: widget.onStop,
+                        icon: const Icon(Icons.stop),
+                        tooltip: context.S.composerStop,
                       ),
                   ],
                 ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (onSupplement != null)
-                  IconButton(
-                    onPressed: onSupplement,
-                    icon: const Icon(Icons.playlist_add),
-                    tooltip: context.S.composerSupplement,
-                  ),
-                // The send button stays usable while a run executes — the
-                // Hub queues the message (`queued` reply) behind the turn.
-                IconButton.filled(
-                  onPressed: sending && !queueWhileSending ? null : onSend,
-                  icon: sending && !queueWhileSending
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: scheme.onPrimary,
-                          ),
-                        )
-                      : const Icon(Icons.arrow_upward_rounded),
-                  tooltip: context.S.composerSend,
-                ),
-                if (onStop != null)
-                  IconButton(
-                    onPressed: onStop,
-                    icon: const Icon(Icons.stop),
-                    tooltip: context.S.composerStop,
-                  ),
               ],
-            ),
-          ],
             ),
           ],
         ),
@@ -994,11 +1111,20 @@ class _TalkMicButtonState extends State<_TalkMicButton> {
   /// not restart the turn (the ball would blink out and come back).
   int? _pointer;
 
+  @override
+  void didUpdateWidget(covariant _TalkMicButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cancelArmed != oldWidget.cancelArmed && widget.listening) {
+      HapticFeedback.selectionClick();
+    }
+  }
+
   void _onDown(PointerDownEvent event) {
     if (!widget.enabled) return;
     if (_pointer != null) return;
     _pointer = event.pointer;
     _originY = event.position.dy;
+    HapticFeedback.mediumImpact();
     widget.onStart();
   }
 
@@ -1012,6 +1138,7 @@ class _TalkMicButtonState extends State<_TalkMicButton> {
   void _onUp(PointerUpEvent event) {
     if (_pointer != event.pointer) return;
     _pointer = null;
+    HapticFeedback.lightImpact();
     // The button may have been disabled while the finger was down (an
     // upload is running, say). The press belongs to this button, so the
     // release has to end the talk: swallowing it would leave the page
@@ -1184,6 +1311,556 @@ class _LevelMic extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Doubao-style full-width hold-to-talk bar inside [ChatComposer].
+class _HoldToTalkBar extends StatefulWidget {
+  const _HoldToTalkBar({
+    required this.listening,
+    required this.cancelArmed,
+    required this.enabled,
+    required this.onStart,
+    required this.onMove,
+    required this.onEnd,
+    required this.onCancel,
+  });
+
+  final bool listening;
+  final bool cancelArmed;
+  final bool enabled;
+  final VoidCallback onStart;
+  final void Function(double upward)? onMove;
+  final VoidCallback? onEnd;
+  final VoidCallback? onCancel;
+
+  @override
+  State<_HoldToTalkBar> createState() => _HoldToTalkBarState();
+}
+
+class _HoldToTalkBarState extends State<_HoldToTalkBar> {
+  double _originY = 0;
+  int? _pointer;
+
+  bool get _pressed => _pointer != null;
+
+  @override
+  void didUpdateWidget(covariant _HoldToTalkBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cancelArmed != oldWidget.cancelArmed &&
+        (widget.listening || _pressed)) {
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _onDown(PointerDownEvent event) {
+    if (!widget.enabled || _pointer != null) return;
+    setState(() {
+      _pointer = event.pointer;
+      _originY = event.position.dy;
+    });
+    HapticFeedback.mediumImpact();
+    widget.onStart();
+  }
+
+  void _onMove(PointerMoveEvent event) {
+    if (!widget.enabled || _pointer != event.pointer) return;
+    final upward = _originY - event.position.dy;
+    widget.onMove?.call(upward > 0 ? upward : 0);
+  }
+
+  void _onUp(PointerUpEvent event) {
+    if (_pointer != event.pointer) return;
+    setState(() => _pointer = null);
+    HapticFeedback.lightImpact();
+    widget.onEnd?.call();
+  }
+
+  void _onCancel(PointerCancelEvent event) {
+    if (_pointer != event.pointer) return;
+    setState(() => _pointer = null);
+    widget.onCancel?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final active = widget.listening || _pressed;
+    final label = !active
+        ? (isZh ? '按住 说话' : 'Hold to talk')
+        : widget.cancelArmed
+            ? context.S.talkReleaseCancel
+            : context.S.talkReleaseToSend;
+    final fg = widget.cancelArmed
+        ? scheme.error
+        : active
+            ? scheme.primary
+            : scheme.onSurface;
+    return Listener(
+      key: const ValueKey('composer-hold-to-talk-bar'),
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _onDown,
+      onPointerMove: _onMove,
+      onPointerUp: _onUp,
+      onPointerCancel: _onCancel,
+      child: SizedBox(
+        height: 46,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              widget.cancelArmed
+                  ? Icons.close_rounded
+                  : active
+                      ? Icons.graphic_eq_rounded
+                      : Icons.mic_none_rounded,
+              size: 18,
+              color: fg,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Doubao-style floating voice capture panel shown while holding to talk.
+///
+/// Wraps [VoiceOrb] with a live recording timer badge and a live streaming
+/// transcript preview card so the person can verify recognition before lifting
+/// their finger.
+class DoubaoVoicePanel extends StatelessWidget {
+  const DoubaoVoicePanel({
+    super.key,
+    required this.level,
+    required this.cancelArmed,
+    this.transcript = '',
+    this.elapsed = Duration.zero,
+  });
+
+  final ValueListenable<double?>? level;
+  final bool cancelArmed;
+  final String transcript;
+  final Duration elapsed;
+
+  String _formatElapsed(Duration d) {
+    final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final secs = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final accent = cancelArmed ? scheme.error : scheme.primary;
+    final preview = transcript.trim();
+
+    return Container(
+      key: const ValueKey('doubao-voice-panel'),
+      constraints: const BoxConstraints(maxWidth: 320),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+      decoration: BoxDecoration(
+        color: (isDark ? scheme.surfaceContainerHigh : scheme.surface)
+            .withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(
+          color: accent.withValues(alpha: cancelArmed ? 0.5 : 0.25),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: scheme.shadow.withValues(alpha: 0.14),
+            blurRadius: 28,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: accent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  cancelArmed
+                      ? (isZh ? '准备取消' : 'Cancel armed')
+                      : '${isZh ? '聆听中' : 'Listening'} · ${_formatElapsed(elapsed)}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 48, maxHeight: 112),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: SingleChildScrollView(
+              reverse: true,
+              child: Text(
+                preview.isNotEmpty
+                    ? preview
+                    : (cancelArmed
+                        ? (isZh ? '松开手指即可取消本次语音' : 'Release to discard')
+                        : (isZh
+                            ? '请直接说，松开自动发送…'
+                            : 'Speak naturally, release to send…')),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: preview.isNotEmpty
+                      ? scheme.onSurface
+                      : scheme.onSurfaceVariant,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          VoiceOrb(level: level, cancelArmed: cancelArmed),
+          const SizedBox(height: 6),
+          Text(
+            cancelArmed
+                ? (isZh ? '下滑可恢复发送' : 'Slide back down to keep')
+                : (isZh ? '上滑取消发送' : 'Slide up to cancel'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Doubao-style active voice conversation banner pinned below the AppBar.
+class VoiceCallOverlayBar extends StatelessWidget {
+  const VoiceCallOverlayBar({
+    super.key,
+    required this.statusText,
+    required this.speaking,
+    required this.listening,
+    this.level,
+    this.onInterrupt,
+    required this.onExit,
+  });
+
+  final String statusText;
+  final bool speaking;
+  final bool listening;
+  final ValueListenable<double?>? level;
+  final VoidCallback? onInterrupt;
+  final VoidCallback onExit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final accent = speaking ? scheme.tertiary : scheme.primary;
+
+    return Container(
+      key: const ValueKey('voice-call-overlay-bar'),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        children: [
+          _MiniVoiceBars(
+            active: listening || speaking,
+            level: level,
+            color: accent,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              statusText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: accent,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (speaking && onInterrupt != null) ...[
+            const SizedBox(width: 6),
+            TextButton.icon(
+              onPressed: onInterrupt,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.pan_tool_alt_outlined, size: 14),
+              label: Text(isZh ? '打断' : 'Interrupt'),
+            ),
+          ],
+          const SizedBox(width: 4),
+          TextButton(
+            onPressed: onExit,
+            style: TextButton.styleFrom(
+              foregroundColor: scheme.error,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(isZh ? '退出' : 'End'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniVoiceBars extends StatelessWidget {
+  const _MiniVoiceBars({
+    required this.active,
+    required this.level,
+    required this.color,
+  });
+
+  final bool active;
+  final ValueListenable<double?>? level;
+  final Color color;
+
+  Widget _bars(double v) {
+    final clamped = active ? v.clamp(0.15, 1.0) : 0.15;
+    final heights = [0.55, 1.0, 0.72, 0.9];
+    return SizedBox(
+      height: 18,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          for (final h in heights)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
+              width: 3,
+              height: 4 + 13 * clamped * h,
+              margin: const EdgeInsets.symmetric(horizontal: 1.2),
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final source = level;
+    if (source == null) return _bars(active ? 0.55 : 0.15);
+    return ValueListenableBuilder<double?>(
+      valueListenable: source,
+      builder: (context, value, _) => _bars(value ?? (active ? 0.5 : 0.15)),
+    );
+  }
+}
+
+/// Subtle Doubao-style quick action bar under a completed assistant reply.
+class ChatMessageActions extends StatefulWidget {
+  const ChatMessageActions({
+    super.key,
+    required this.copyText,
+    this.speaking = false,
+    this.onToggleSpeak,
+    this.extraActions = const [],
+  });
+
+  final String copyText;
+  final bool speaking;
+  final VoidCallback? onToggleSpeak;
+  final List<Widget> extraActions;
+
+  @override
+  State<ChatMessageActions> createState() => _ChatMessageActionsState();
+}
+
+class _ChatMessageActionsState extends State<ChatMessageActions> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    final text = widget.copyText.trim();
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    HapticFeedback.lightImpact();
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _resetTimer?.cancel();
+    _resetTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final hasCopy = widget.copyText.trim().isNotEmpty;
+    if (!hasCopy &&
+        widget.onToggleSpeak == null &&
+        widget.extraActions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        spacing: 2,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (hasCopy)
+            _MsgActionChip(
+              icon: _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+              label: _copied
+                  ? (isZh ? '已复制' : 'Copied')
+                  : (isZh ? '复制' : 'Copy'),
+              color: _copied ? scheme.primary : scheme.onSurfaceVariant,
+              onTap: _copy,
+            ),
+          if (widget.onToggleSpeak != null)
+            _MsgActionChip(
+              icon: widget.speaking
+                  ? Icons.stop_circle_outlined
+                  : Icons.volume_up_outlined,
+              label: widget.speaking
+                  ? (isZh ? '停止朗读' : 'Stop')
+                  : (isZh ? '朗读' : 'Speak'),
+              color: widget.speaking ? scheme.primary : scheme.onSurfaceVariant,
+              onTap: widget.onToggleSpeak!,
+            ),
+          ...widget.extraActions,
+        ],
+      ),
+    );
+  }
+}
+
+class _MsgActionChip extends StatelessWidget {
+  const _MsgActionChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(color: color),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating circular button that jumps a scrolled-up chat back to the bottom.
+class ScrollToBottomButton extends StatelessWidget {
+  const ScrollToBottomButton({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    return Material(
+      color: isDark
+          ? scheme.surfaceContainerHigh
+          : scheme.surfaceContainerLowest,
+      elevation: 3,
+      shadowColor: scheme.shadow.withValues(alpha: 0.18),
+      shape: CircleBorder(
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Tooltip(
+          message: isZh ? '回到底部' : 'Scroll to bottom',
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 20,
+              color: scheme.onSurface,
+            ),
+          ),
+        ),
       ),
     );
   }

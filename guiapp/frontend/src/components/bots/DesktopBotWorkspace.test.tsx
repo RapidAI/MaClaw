@@ -853,11 +853,11 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(listRowOrder()).toEqual(['bot_1', 'bot_2', 'bot_3']));
     });
 
-    // The bots tab's sidebar toggle (header button / Ctrl+Shift+B) hides the
-    // WHOLE left toolbar: the nav rail (AppSidebarShell) AND this list pane.
-    // The pane stays mounted (display:none), so its scroll position and row
-    // menus survive the expand; the divider must hide with the list.
-    it('collapses the list pane with the sidebar and restores it on expand', async () => {
+    // Optional listCollapsed prop hides the list pane while keeping it mounted
+    // (display:none), so scroll position and row menus survive expand; the
+    // divider hides with the list. App.tsx intentionally does NOT tie this to
+    // navRailCollapsed so toggling the function rail keeps the bot list visible.
+    it('collapses the list pane when listCollapsed is set and restores it on expand', async () => {
         listBots.mockResolvedValue([
             { id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' },
         ]);
@@ -882,6 +882,17 @@ describe('DesktopBotWorkspace', () => {
         view.rerender(<DialogProvider><DesktopBotWorkspace lang="zh-Hans" userId="alice" /></DialogProvider>);
         expect(screen.getByLabelText('MBot')).toBe(pane);
         expect(workspace?.classList.contains('is-list-collapsed')).toBe(false);
+    });
+
+    it('keeps the MBot list visible in App.tsx when the nav rail collapses', () => {
+        const fromFrontend = join(process.cwd(), 'src/App.tsx');
+        const appPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/App.tsx');
+        const appSource = readFileSync(appPath, 'utf8');
+        const start = appSource.indexOf('<DesktopBotWorkspace');
+        expect(start).toBeGreaterThan(-1);
+        const end = appSource.indexOf('</Suspense>', start);
+        expect(end).toBeGreaterThan(start);
+        expect(appSource.slice(start, end)).not.toContain('listCollapsed');
     });
 
     it('keeps the order the person arranged', async () => {

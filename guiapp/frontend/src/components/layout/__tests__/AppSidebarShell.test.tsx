@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AppSidebarShell } from '../AppSidebarShell';
@@ -150,16 +153,36 @@ describe('AppSidebarShell collapse contract', () => {
         expect(screen.queryByTestId('task-pane-resize-handle')).toBeNull();
         expect(shell.getAttribute('data-nav-rail-collapsed')).toBe('true');
         expect(shell.getAttribute('data-task-pane-collapsed')).toBe('true');
+        expect(shell.getAttribute('data-shell-empty')).toBe('true');
     });
 
-    it('non-AI tabs never mount the task pane', () => {
+    it('non-AI tabs never mount the task pane and collapse to zero width', () => {
         setWindowWidth(1400);
-        const { shell, railMounted } = renderShell({ navTab: 'bots' });
+        const expanded = renderShell({ navTab: 'bots' });
 
-        expect(shell.style.width).toBe(`${SIDEBAR_NAV_RAIL_WIDTH}px`);
-        expect(railMounted()).toBe(true);
+        expect(expanded.shell.style.width).toBe(`${SIDEBAR_NAV_RAIL_WIDTH}px`);
+        expect(expanded.railMounted()).toBe(true);
         expect(screen.queryByTestId('task-pane-resize-handle')).toBeNull();
-        expect(shell.getAttribute('data-task-pane-collapsed')).toBeNull();
+        expect(expanded.shell.getAttribute('data-task-pane-collapsed')).toBeNull();
+        expect(expanded.shell.getAttribute('data-shell-empty')).toBeNull();
+        cleanup();
+
+        const collapsed = renderShell({ navTab: 'bots', navRailCollapsed: true });
+        expect(collapsed.shell.style.width).toBe('0px');
+        expect(collapsed.strip.style.width).toBe('0px');
+        expect(collapsed.shell.style.getPropertyValue('--mc-sidebar-shell-width')).toBe('0px');
+        expect(collapsed.railMounted()).toBe(false);
+        expect(collapsed.shell.getAttribute('data-nav-rail-collapsed')).toBe('true');
+        expect(collapsed.shell.getAttribute('data-shell-empty')).toBe('true');
+    });
+
+    it('non-AI tab CSS consumes --mc-sidebar-shell-width so collapsing frees the column', () => {
+        const here = dirname(fileURLToPath(import.meta.url));
+        const shellCss = readFileSync(resolve(here, '../../../styles/partials/110-mc-app-shell.css'), 'utf8');
+        expect(shellCss).toMatch(/#App\[data-nav-tab\]:not\(\[data-nav-tab='ai'\]\)\s*>\s*\.office-agent-shell\s*\{\s*width:\s*var\(--mc-sidebar-shell-width,\s*112px\)\s*!important;/);
+        expect(shellCss).toContain('width: var(--mc-sidebar-shell-width, 84px) !important;');
+        expect(shellCss).toContain('width: var(--mc-sidebar-shell-width, 64px) !important;');
+        expect(shellCss).toMatch(/#App\s*>\s*\.office-agent-shell\[data-shell-empty='true'\]\s*\{[^}]*border-right:\s*0;/);
     });
 
     it('follows resize events across breakpoint buckets without unmounting the pane', () => {

@@ -3761,6 +3761,17 @@ AGENT_BROWSER_POLICY = json.dumps({
     "HomepageLocation": "about:blank",
     "HomepageIsNewTabPage": False,
     "HideRestoreDialogEnabled": True,
+    # Public sites (e.g. JD's payment security widget on item.jd.com) probe
+    # 127.0.0.1 / localhost, which triggers Chromium's Local Network Access
+    # permission bubble ("wants to Access other apps and services on this
+    # device [Block] [Allow]"). That native bubble sits outside the DOM and
+    # blocks automated flows while also risking access to local desktop/CDP
+    # ports. Block public->local probes silently by policy so no prompt pops
+    # up; same-origin localhost pages still work normally.
+    "LocalNetworkAccessRestrictionsEnabled": True,
+    "LocalNetworkAccessBlockedForUrls": ["*"],
+    "LocalNetworkBlockedForUrls": ["*"],
+    "LoopbackNetworkBlockedForUrls": ["*"],
 }, indent=2, sort_keys=True) + "\n"
 
 # xfce4-notifyd draws popups over the screen the agent reads. It is not

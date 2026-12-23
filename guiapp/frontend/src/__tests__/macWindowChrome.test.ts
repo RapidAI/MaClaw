@@ -41,6 +41,7 @@ describe('macOS native window chrome', () => {
         expect(css).toContain('html[data-host-mac="true"] .file-companion-titlebar .file-companion-tool--close');
         expect(css).toContain("html[data-host-mac=\"true\"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .bubao-chat__bar");
         expect(css).toContain("#App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mc-ai-titlebar::before");
+        expect(css).toContain("#App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mth-row::before");
         expect(css).not.toContain("html[data-host-mac=\"true\"] #App[data-nav-tab='ai']:has(");
         expect(css).toMatch(/html\[data-host-mac="true"\] \{\s*--mc-mac-ai-titlebar-spacer:\s*calc\(/s);
         expect(css).toMatch(/html\[data-host-mac="true"\] \.file-companion-titlebar::before\s*\{[^}]*flex:\s*0 0 62px;/s);

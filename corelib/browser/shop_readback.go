@@ -211,9 +211,9 @@ func shopPaymentStatus(text string) string {
 		return "支付失败"
 	case strings.Contains(text, "订单已取消") || strings.Contains(text, "交易已取消") || strings.Contains(text, "交易关闭"):
 		return "订单已取消"
-	case strings.Contains(text, "支付成功") || strings.Contains(text, "付款成功"):
+	case strings.Contains(text, "支付成功") || strings.Contains(text, "付款成功") || strings.Contains(text, "已支付") || strings.Contains(text, "已付款"):
 		return "支付成功"
-	case strings.Contains(text, "等待发货") || strings.Contains(text, "待发货"):
+	case strings.Contains(text, "等待发货") || strings.Contains(text, "待发货") || strings.Contains(text, "等待收货") || strings.Contains(text, "正在出库") || strings.Contains(text, "商品出库"):
 		return "待发货"
 	case shopPaymentPendingRe.MatchString(text):
 		// Payment pending outranks bare submit success: “订单提交成功” only

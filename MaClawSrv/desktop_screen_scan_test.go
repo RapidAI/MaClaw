@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -130,5 +131,77 @@ func TestScreenScanVisionTierFiresWhenRulesBlind(t *testing.T) {
 	ask, hold := desktopProactivePaymentHold(context.Background(), scope)
 	if !hold || !ask.Takeover {
 		t.Fatalf("vision-positive screen did not fire the takeover: hold=%v ask=%+v", hold, ask)
+	}
+}
+
+func TestScreenScanPaymentNoteSurfacedOnceForTextModel(t *testing.T) {
+	scope := screenScanHarness(t, "run-scan-note")
+	t.Cleanup(func() { desktopClearScreenPaymentNote(scope.RunID) })
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{
+			URL:     "https://item.jd.com/10230510530111.html",
+			Context: "可口可乐 330ml*24听 商品详情 加入购物车 立即购买",
+		}
+	}
+	stubScreenScan(t, "支付成功\n在线支付：¥75.02\n送至：北京海淀区上地街道上地东路上地佳园8-1-202\n查看订单")
+
+	if _, hold := desktopProactivePaymentHold(context.Background(), scope); hold {
+		t.Fatal("payment success screen unexpectedly fired a takeover hold")
+	}
+	note := desktopConsumeScreenPaymentNote(scope.RunID)
+	if !strings.Contains(note, "支付成功") || !strings.Contains(note, "¥75.02") || !strings.Contains(note, "上地佳园") {
+		t.Fatalf("expected screen payment note with status/amount/address, got %q", note)
+	}
+	if again := desktopConsumeScreenPaymentNote(scope.RunID); again != "" {
+		t.Fatalf("screen payment note was surfaced twice: %q", again)
+	}
+	if refusal := desktopPaymentBuyRefusal(scope); !strings.Contains(refusal, "支付成功") {
+		t.Fatalf("desktopPaymentBuyRefusal did not guard against double-buy after screen-scan saw 支付成功: %q", refusal)
+	}
+	if desktopFinishClaimsUnverifiedPayment(scope, "购物成功，订单已支付成功，实付 ¥75.02。") {
+		t.Fatal("desktopFinishClaimsUnverifiedPayment rejected a truthful finish backed by host screen-scan 支付成功")
+	}
+}
+
+func TestScreenScanTextLLMFallbackWorksAcrossArbitraryShopSites(t *testing.T) {
+	scope := screenScanHarness(t, "run-scan-text-llm")
+	t.Cleanup(func() { desktopClearScreenPaymentNote(scope.RunID) })
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{
+			URL:     "https://shop.example.jp/checkout",
+			Context: "Product details",
+		}
+	}
+	stubScreenScan(t, "Thank you! Your order #JP-998877 has been placed and will arrive Tuesday. Total: $29.99")
+
+	key, err := desktopUserKey(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := corelib.MaclawLLMConfig{URL: "https://text-only.test/v1", Model: "text-only-flash"}
+	desktopScanVisionConfigs.Store(key, cfg)
+	t.Cleanup(func() { desktopScanVisionConfigs.Delete(key) })
+
+	// stubScreenScan returns nil PNG (or a text-only model), so the text-LLM
+	// classifier runs on the OCR text without needing site-specific keywords.
+	oldTextCall := desktopScreenClassifyText
+	called := false
+	desktopScreenClassifyText = func(ctx context.Context, _ corelib.MaclawLLMConfig, text string) desktopScreenVerdict {
+		called = true
+		if strings.Contains(text, "JP-998877") {
+			return desktopScreenVerdict{Success: true, OK: true}
+		}
+		return desktopScreenVerdict{OK: true}
+	}
+	t.Cleanup(func() { desktopScreenClassifyText = oldTextCall })
+
+	if _, hold := desktopProactivePaymentHold(context.Background(), scope); hold {
+		t.Fatal("paid confirmation screen unexpectedly fired takeover")
+	}
+	if !called {
+		t.Fatal("text-only LLM classifier fallback was not called for ambiguous non-keyword site")
+	}
+	if desktopFinishClaimsUnverifiedPayment(scope, "购物成功，订单已支付成功。") {
+		t.Fatal("finish guard rejected payment success verified by general text-LLM classifier")
 	}
 }

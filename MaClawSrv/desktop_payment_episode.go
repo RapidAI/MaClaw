@@ -279,8 +279,16 @@ func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
 			// that the payment step has to be handed back again.
 			return
 		default:
-			// A terminal episode is history. It is not rewritten here.
-			return
+			// A terminal episode from this run (or a passive revisit with no
+			// new purchase in this run) is history and is not rewritten here.
+			// When a brand-new shopping run has actively picked/bought a
+			// product, start a fresh awaiting_user manual episode so
+			// handoff-keepalive keeps the takeover alive and hand-back enters
+			// post-payment verification cleanly.
+			if runID == "" || runID == episode.OriginRunID || runID == episode.ContinuationRun ||
+				len(desktopPurchaseExpectationList(runID)) == 0 {
+				return
+			}
 		}
 	}
 	desktopStorePaymentEpisode(scope, desktopPaymentEpisode{
@@ -775,11 +783,14 @@ func desktopPaymentEpisodeSettleRun(runID string) (desktopPaymentEpisode, bool) 
 // comes from a new turn with no continuation ownership, which this check
 // leaves alone.
 func desktopPaymentBuyRefusal(scope agentruntime.Scope) string {
+	runID := strings.TrimSpace(scope.RunID)
+	if status, seen := desktopScreenPaymentSuccessSeen(runID); seen {
+		return "This run's screen already showed payment success (「" + status + "」). Do not buy, checkout, or submit again — navigate to the order list if you need the order number, then summarize the completed purchase for the user."
+	}
 	episode, ok := desktopPaymentEpisodeFor(scope)
 	if !ok {
 		return ""
 	}
-	runID := strings.TrimSpace(scope.RunID)
 	switch {
 	case episode.State == desktopPaymentCanceled && episode.ContinuationRun == runID:
 		return "The person explicitly canceled this payment. Do not submit the order, pay, or pick another product in this run; finish by reporting that the purchase was canceled."

@@ -9,6 +9,7 @@ class ScreenScaffold extends ConsumerWidget {
   final String title;
   final String subtitle;
   final List<Widget> children;
+  final Widget? leading;
   final Widget? trailing;
 
   const ScreenScaffold({
@@ -16,6 +17,7 @@ class ScreenScaffold extends ConsumerWidget {
     required this.title,
     required this.subtitle,
     required this.children,
+    this.leading,
     this.trailing,
   });
 
@@ -24,36 +26,53 @@ class ScreenScaffold extends ConsumerWidget {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final network = ref.watch(mobileNetworkStatusProvider);
+    final hasDrawer = Scaffold.maybeOf(context)?.hasDrawer ?? false;
+    final effectiveLeading = leading ??
+        (hasDrawer
+            ? IconButton(
+                onPressed: () => Scaffold.maybeOf(context)?.openDrawer(),
+                tooltip: '工作台导航',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.menu_rounded, size: 22),
+              )
+            : null);
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(
-        MaClawColors.spaceXl,
         MaClawColors.spaceLg,
-        MaClawColors.spaceXl,
+        MaClawColors.spaceMd,
+        MaClawColors.spaceLg,
         MaClawColors.spaceXxl,
       ),
       children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (effectiveLeading != null) ...[
+              effectiveLeading,
+              const SizedBox(width: 4),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     title,
-                    style: text.headlineSmall?.copyWith(
+                    style: text.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
-                      letterSpacing: -0.01,
+                      letterSpacing: -0.2,
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    subtitle,
-                    style: text.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      height: 1.4,
+                  if (subtitle.trim().isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        height: 1.38,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -63,7 +82,7 @@ class ScreenScaffold extends ConsumerWidget {
             ],
           ],
         ),
-        const SizedBox(height: MaClawColors.spaceXl),
+        const SizedBox(height: MaClawColors.spaceLg),
         _NetworkStatusBanner(status: network),
         if (network.valueOrNull?.offline == true ||
             network.valueOrNull?.restored == true)
@@ -125,7 +144,7 @@ class StatusBanner extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: colors.foreground, size: 20),
+            Icon(icon, color: colors.foreground, size: 19),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -175,22 +194,22 @@ _ToneColors _toneColors(ColorScheme scheme, StatusTone tone) {
     StatusTone.success => _ToneColors(
         background: scheme.secondaryContainer,
         foreground: scheme.onSecondaryContainer,
-        border: scheme.secondary.withValues(alpha: 0.28),
+        border: scheme.secondary.withValues(alpha: 0.25),
       ),
     StatusTone.danger => _ToneColors(
         background: scheme.errorContainer,
         foreground: scheme.onErrorContainer,
-        border: scheme.error.withValues(alpha: 0.28),
+        border: scheme.error.withValues(alpha: 0.25),
       ),
     StatusTone.warning => _ToneColors(
         background: scheme.tertiaryContainer,
         foreground: scheme.onTertiaryContainer,
-        border: scheme.tertiary.withValues(alpha: 0.28),
+        border: scheme.tertiary.withValues(alpha: 0.25),
       ),
     StatusTone.info => _ToneColors(
         background: scheme.primaryContainer.withValues(alpha: 0.55),
         foreground: scheme.onPrimaryContainer,
-        border: scheme.primary.withValues(alpha: 0.22),
+        border: scheme.primary.withValues(alpha: 0.2),
       ),
   };
 }
@@ -216,7 +235,7 @@ class SectionHeader extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     return Row(
       children: [
-        Icon(icon, color: scheme.primary, size: 20),
+        Icon(icon, color: scheme.primary, size: 19),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -231,6 +250,103 @@ class SectionHeader extends StatelessWidget {
           ),
         if (action != null) action!,
       ],
+    );
+  }
+}
+
+/// Subtle uppercase/medium group heading between card clusters (WorkBuddy style).
+class SettingsSectionHeader extends StatelessWidget {
+  final String title;
+  final String? trailing;
+
+  const SettingsSectionHeader({
+    super.key,
+    required this.title,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: text.labelLarge?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ),
+          if (trailing != null && trailing!.isNotEmpty)
+            Text(
+              trailing!,
+              style: text.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact KPI summary tile for Tasks / Workspace overview headers.
+class MetricKpiTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color? accent;
+
+  const MetricKpiTile({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final tone = accent ?? scheme.primary;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 15, color: tone),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: text.titleLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: scheme.onSurface,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -294,8 +410,8 @@ class EmptyStatePanel extends StatelessWidget {
           children: [
             DecoratedBox(
               decoration: BoxDecoration(
-                color: scheme.primaryContainer.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(10),
+                color: scheme.primaryContainer.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(10),
@@ -382,13 +498,12 @@ class InfoRow extends StatelessWidget {
   }
 }
 
-/// Immersive chat-style page: fixed header + scrollable body + docked composer.
-///
-/// Used by AI 助手 and can host any message list + input dock without nesting
-/// the composer inside a single scroll view.
+/// Immersive Doubao/WorkBuddy-style chat workspace:
+/// slim top bar + optional tab/context bar + scrollable stream + floating composer dock.
 class ChatWorkspaceScaffold extends ConsumerWidget {
   final String title;
   final String subtitle;
+  final Widget? leading;
   final Widget? trailing;
   final Widget? topBar;
   final Widget body;
@@ -400,6 +515,7 @@ class ChatWorkspaceScaffold extends ConsumerWidget {
     required this.subtitle,
     required this.body,
     required this.composer,
+    this.leading,
     this.trailing,
     this.topBar,
   });
@@ -408,73 +524,105 @@ class ChatWorkspaceScaffold extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final network = ref.watch(mobileNetworkStatusProvider);
     final showNetwork = network.valueOrNull?.offline == true ||
         network.valueOrNull?.restored == true;
+    final hasDrawer = Scaffold.maybeOf(context)?.hasDrawer ?? false;
+    final effectiveLeading = leading ??
+        (hasDrawer
+            ? IconButton(
+                onPressed: () => Scaffold.maybeOf(context)?.openDrawer(),
+                tooltip: '工作台导航',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.menu_rounded, size: 22),
+              )
+            : null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            MaClawColors.spaceXl,
-            MaClawColors.spaceMd,
-            MaClawColors.spaceXl,
-            MaClawColors.spaceSm,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: dark ? MaClawColors.darkSurface : MaClawColors.lightCard,
+            border: Border(
+              bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.7),
+                width: 0.8,
+              ),
+            ),
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  effectiveLeading != null ? 8 : MaClawColors.spaceLg,
+                  8,
+                  MaClawColors.spaceMd,
+                  topBar != null ? 4 : 8,
+                ),
+                child: Row(
                   children: [
-                    Text(
-                      title,
-                      style: text.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.01,
+                    if (effectiveLeading != null) ...[
+                      effectiveLeading,
+                      const SizedBox(width: 2),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          if (subtitle.trim().isNotEmpty)
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        height: 1.35,
-                      ),
-                    ),
+                    if (trailing != null) ...[
+                      const SizedBox(width: 4),
+                      trailing!,
+                    ],
                   ],
                 ),
               ),
-              if (trailing != null) ...[
-                const SizedBox(width: 8),
-                trailing!,
-              ],
+              if (topBar != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    MaClawColors.spaceLg,
+                    0,
+                    MaClawColors.spaceLg,
+                    8,
+                  ),
+                  child: topBar!,
+                ),
             ],
           ),
         ),
         if (showNetwork)
           Padding(
             padding: const EdgeInsets.fromLTRB(
-              MaClawColors.spaceXl,
-              0,
-              MaClawColors.spaceXl,
+              MaClawColors.spaceLg,
               MaClawColors.spaceSm,
+              MaClawColors.spaceLg,
+              0,
             ),
             child: _NetworkStatusBanner(status: network),
-          ),
-        if (topBar != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              MaClawColors.spaceXl,
-              0,
-              MaClawColors.spaceXl,
-              MaClawColors.spaceSm,
-            ),
-            child: topBar!,
           ),
         Expanded(child: body),
         ChatComposerDock(child: composer),
@@ -483,7 +631,7 @@ class ChatWorkspaceScaffold extends ConsumerWidget {
   }
 }
 
-/// Bottom dock for chat composers — elevated surface, top hairline border.
+/// Bottom dock for chat composers — clean translucent-feel surface above nav bar.
 class ChatComposerDock extends StatelessWidget {
   final Widget child;
 
@@ -493,21 +641,25 @@ class ChatComposerDock extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final bg = dark ? MaClawColors.darkSurface : MaClawColors.lightScaffold;
     return Material(
-      color: dark ? MaClawColors.darkElevated : scheme.surface,
+      color: bg,
       elevation: 0,
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border(
-            top: BorderSide(color: scheme.outlineVariant),
+            top: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.6),
+              width: 0.7,
+            ),
           ),
-          color: dark ? MaClawColors.darkElevated : scheme.surface,
+          color: bg,
         ),
         child: SafeArea(
           top: false,
-          minimum: const EdgeInsets.only(bottom: 2),
+          minimum: const EdgeInsets.only(bottom: 4),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
             child: child,
           ),
         ),
@@ -522,6 +674,7 @@ class ChatBubble extends StatelessWidget {
   final bool fromUser;
   final bool failed;
   final Widget? footer;
+
   /// When set, replaces the default plain-text body (e.g. Markdown).
   final Widget? body;
   final EdgeInsetsGeometry? margin;
@@ -540,22 +693,23 @@ class ChatBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final Color background;
     final Color foreground;
     final Color border;
 
     if (fromUser) {
-      background = scheme.primaryContainer;
-      foreground = scheme.onPrimaryContainer;
-      border = scheme.primary.withValues(alpha: 0.16);
+      background = dark ? scheme.primaryContainer : scheme.primary;
+      foreground = dark ? scheme.onPrimaryContainer : scheme.onPrimary;
+      border = dark
+          ? scheme.primary.withValues(alpha: 0.25)
+          : scheme.primary.withValues(alpha: 0.12);
     } else if (failed) {
       background = scheme.errorContainer;
       foreground = scheme.onErrorContainer;
       border = scheme.error.withValues(alpha: 0.22);
     } else {
-      final dark = Theme.of(context).brightness == Brightness.dark;
-      background =
-          dark ? MaClawColors.darkCard : scheme.surfaceContainerHighest;
+      background = dark ? MaClawColors.darkCard : MaClawColors.lightCard;
       foreground = scheme.onSurface;
       border = scheme.outlineVariant;
     }
@@ -565,23 +719,35 @@ class ChatBubble extends StatelessWidget {
           ? AlignmentDirectional.centerEnd
           : AlignmentDirectional.centerStart,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 620),
+        constraints: const BoxConstraints(maxWidth: 640),
         margin: margin ??
             EdgeInsets.only(
-              bottom: 10,
-              left: fromUser ? 40 : 0,
-              right: fromUser ? 0 : 28,
+              bottom: 12,
+              left: fromUser ? 44 : 0,
+              right: fromUser ? 0 : 12,
             ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        padding: EdgeInsets.symmetric(
+          horizontal: fromUser ? 15 : 16,
+          vertical: fromUser ? 11 : 13,
+        ),
         decoration: BoxDecoration(
           color: background,
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(14),
-            topRight: const Radius.circular(14),
-            bottomLeft: Radius.circular(fromUser ? 14 : 4),
-            bottomRight: Radius.circular(fromUser ? 4 : 14),
+            topLeft: const Radius.circular(18),
+            topRight: const Radius.circular(18),
+            bottomLeft: Radius.circular(fromUser ? 18 : 6),
+            bottomRight: Radius.circular(fromUser ? 6 : 18),
           ),
-          border: Border.all(color: border),
+          border: Border.all(color: border, width: 0.8),
+          boxShadow: (!fromUser && !dark && !failed)
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.03),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -591,7 +757,7 @@ class ChatBubble extends StatelessWidget {
                   text,
                   style: textTheme.bodyMedium?.copyWith(
                     color: foreground,
-                    height: 1.4,
+                    height: 1.48,
                   ),
                 ),
             if (footer != null) ...[
@@ -633,8 +799,8 @@ class ActionTile extends StatelessWidget {
           children: [
             DecoratedBox(
               decoration: BoxDecoration(
-                color: scheme.primaryContainer.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(10),
+                color: scheme.primaryContainer.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(10),

@@ -133,81 +133,111 @@ class AssistantMarkdownBody extends StatelessWidget {
     final ink = textColor ?? scheme.onSurface;
     final muted = scheme.onSurfaceVariant;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final codeBg =
-        dark ? MaClawColors.darkElevated : scheme.surfaceContainerHighest;
+    final codeBg = dark
+        ? MaClawColors.darkElevated
+        : scheme.surfaceContainerLow;
 
     final styleSheet = MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
-      p: textTheme.bodyMedium?.copyWith(color: ink, height: 1.45),
-      pPadding: const EdgeInsets.only(bottom: 6),
+      p: textTheme.bodyMedium?.copyWith(
+        color: ink,
+        fontSize: 14.5,
+        height: 1.56,
+      ),
+      pPadding: const EdgeInsets.only(bottom: 8),
       h1: textTheme.titleLarge?.copyWith(
         color: ink,
         fontWeight: FontWeight.w700,
-        height: 1.25,
+        height: 1.28,
       ),
-      h1Padding: const EdgeInsets.only(top: 4, bottom: 8),
+      h1Padding: const EdgeInsets.only(top: 6, bottom: 8),
       h2: textTheme.titleMedium?.copyWith(
         color: ink,
         fontWeight: FontWeight.w700,
-        height: 1.3,
+        height: 1.32,
       ),
-      h2Padding: const EdgeInsets.only(top: 4, bottom: 6),
+      h2Padding: const EdgeInsets.only(top: 6, bottom: 6),
       h3: textTheme.titleSmall?.copyWith(
         color: ink,
         fontWeight: FontWeight.w600,
-        height: 1.3,
+        height: 1.32,
       ),
-      h3Padding: const EdgeInsets.only(top: 2, bottom: 4),
+      h3Padding: const EdgeInsets.only(top: 4, bottom: 4),
       strong: textTheme.bodyMedium?.copyWith(
         color: ink,
+        fontSize: 14.5,
         fontWeight: FontWeight.w700,
       ),
       em: textTheme.bodyMedium?.copyWith(
         color: ink,
+        fontSize: 14.5,
         fontStyle: FontStyle.italic,
       ),
-      listBullet: textTheme.bodyMedium?.copyWith(color: ink, height: 1.4),
-      listIndent: 20,
-      blockquote: textTheme.bodyMedium?.copyWith(color: muted, height: 1.4),
-      blockquoteDecoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: scheme.primary.withValues(alpha: 0.45), width: 3),
-        ),
-        color: scheme.primaryContainer.withValues(alpha: 0.25),
+      listBullet: textTheme.bodyMedium?.copyWith(
+        color: scheme.primary,
+        fontWeight: FontWeight.w600,
+        height: 1.5,
       ),
-      blockquotePadding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+      listIndent: 20,
+      blockquote: textTheme.bodyMedium?.copyWith(
+        color: muted,
+        fontSize: 14,
+        height: 1.5,
+      ),
+      blockquoteDecoration: BoxDecoration(
+        borderRadius: const BorderRadius.horizontal(
+          right: Radius.circular(8),
+        ),
+        border: Border(
+          left: BorderSide(
+            color: scheme.primary.withValues(alpha: 0.55),
+            width: 3,
+          ),
+        ),
+        color: scheme.primaryContainer.withValues(alpha: 0.22),
+      ),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
       code: textTheme.bodySmall?.copyWith(
-        color: ink,
+        color: dark ? MaClawColors.brandBright : MaClawColors.brandDeep,
         fontFamily: 'monospace',
+        fontSize: 13,
         backgroundColor: codeBg,
       ),
       codeblockDecoration: BoxDecoration(
         color: codeBg,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.85),
+        ),
       ),
-      codeblockPadding: const EdgeInsets.all(10),
+      codeblockPadding: const EdgeInsets.all(12),
       tableHead: textTheme.labelLarge?.copyWith(
         color: ink,
         fontWeight: FontWeight.w700,
       ),
-      tableBody: textTheme.bodySmall?.copyWith(color: ink, height: 1.35),
+      tableBody: textTheme.bodySmall?.copyWith(color: ink, height: 1.42),
       tableBorder: TableBorder.all(
         color: scheme.outlineVariant,
-        width: 1,
-        borderRadius: BorderRadius.circular(6),
+        width: 0.85,
+        borderRadius: BorderRadius.circular(8),
       ),
       tableHeadAlign: TextAlign.left,
-      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      tableCellsDecoration: BoxDecoration(
+        color: dark
+            ? MaClawColors.darkSurface.withValues(alpha: 0.45)
+            : Colors.transparent,
+      ),
       tableColumnWidth: const IntrinsicColumnWidth(),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(
-          top: BorderSide(color: scheme.outlineVariant),
+          top: BorderSide(color: scheme.outlineVariant, width: 0.8),
         ),
       ),
       a: textTheme.bodyMedium?.copyWith(
         color: scheme.primary,
+        fontSize: 14.5,
         decoration: TextDecoration.underline,
-        decorationColor: scheme.primary.withValues(alpha: 0.5),
+        decorationColor: scheme.primary.withValues(alpha: 0.45),
       ),
     );
 

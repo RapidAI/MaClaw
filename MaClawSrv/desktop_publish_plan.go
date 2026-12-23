@@ -2,10 +2,11 @@ package main
 
 import (
 	"fmt"
-	"github.com/RapidAI/CodeClaw/corelib/agentruntime/promptparts"
+	"net/url"
 	"regexp"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime/promptparts"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
@@ -40,14 +41,49 @@ var desktopPublishPlan = map[desktopPublishPhase]struct {
 	// Leaving it off the list made Bot 2 run_5d1e7700 (2026-11-14) refuse the
 	// only call that could open the screen, then fail every publish as
 	// "the desktop will not start".
-	phaseResearch: {allow("probe", "script", "navigate", "bash", "job_status", "job_list", "file_read", "file_write", "file_edit", "file_list", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_mcp", "wait", "request_takeover", "publish", "check_inbox", "batch", "app_open", "open_screen"),
+	phaseResearch: {allow("probe", "script", "navigate", "bash", "job_status", "job_list", "file_read", "file_write", "file_edit", "file_list", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_mcp", "wait", "request_takeover", "publish", "check_inbox", "batch", "app_open", "app_list", "window_list", "open_screen"),
 		"call action=open_screen once, then read pages as text (probe/script/fetch with bash), prepare the title, the full body with [[img:N]] anchors and the picture files in this run's scratch folder ($TMPDIR in bash), then call action=publish"},
-	phaseCompose: {allow("bash", "job_status", "job_list", "file_read", "file_write", "file_edit", "file_list", "navigate", "probe", "request_takeover", "publish", "app_open", "open_screen"),
+	phaseCompose: {allow("bash", "job_status", "job_list", "file_read", "file_write", "file_edit", "file_list", "navigate", "probe", "request_takeover", "publish", "app_open", "app_list", "window_list", "open_screen"),
 		"if the screen is closed, call action=open_screen once. The editor is open: put everything in with action=publish (title=, body=, files=, verify_url=); it uploads, fills, submits and reads the post back"},
 	phaseSubmitted: {allow("probe", "navigate", "open_screen", "wait", "publish"),
 		"the submit was clicked but not confirmed: first use action=publish with check_posted=true and verify_url for a read-only list check. Only after that negative check may one repair retry use retry_unconfirmed=true; to continue another requested site, pass that site's editor_url explicitly. Never report the post as published without proof"},
 	phaseLive:       {allow(), "the post is published and verified: give the final answer now with the link"},
 	phaseIncomplete: {allow(), "the post is live but incomplete: give the final answer now with the link and say exactly what is missing"},
+}
+
+// desktopURLIsEditor reports whether rawURL points to a site's editor page:
+// either via its loadable SiteProfile.EditorURL (site-agnostic, no URL
+// keyword assumption) or via standard editor path/hash segments.
+func desktopURLIsEditor(rawURL string) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return false
+	}
+	if prof := browser.ProfileForURL(rawURL); prof != nil && strings.TrimSpace(prof.EditorURL) != "" {
+		if u1, err1 := url.Parse(rawURL); err1 == nil {
+			if u2, err2 := url.Parse(prof.EditorURL); err2 == nil {
+				p1 := strings.TrimRight(u1.Path, "/")
+				p2 := strings.TrimRight(u2.Path, "/")
+				if strings.EqualFold(u1.Host, u2.Host) && p2 != "" && (p1 == p2 || strings.HasPrefix(p1, p2+"/")) {
+					return true
+				}
+			}
+		}
+	}
+	base := strings.SplitN(rawURL, "?", 2)[0]
+	if desktopEditURLRe.MatchString(base) {
+		return true
+	}
+	if u, err := url.Parse(rawURL); err == nil && u.Fragment != "" {
+		frag := strings.SplitN(u.Fragment, "?", 2)[0]
+		if !strings.HasPrefix(frag, "/") {
+			frag = "/" + frag
+		}
+		if desktopEditURLRe.MatchString(frag) {
+			return true
+		}
+	}
+	return false
 }
 
 // desktopPublishPhaseOf derives the phase of a publish task.
@@ -62,7 +98,7 @@ func desktopPublishPhaseOf(rec desktopPublishRecord, hasRec bool, url string) de
 			return phaseSubmitted
 		}
 	}
-	if desktopEditURLRe.MatchString(strings.SplitN(url, "?", 2)[0]) {
+	if desktopURLIsEditor(url) {
 		return phaseCompose
 	}
 	return phaseResearch

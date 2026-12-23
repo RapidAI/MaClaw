@@ -160,6 +160,8 @@ func desktopClearRunFinishFacts(runID string) {
 	desktopRunFactMu.Unlock()
 	desktopContinueTried.Delete(runID)
 	desktopPersonEscalated.Delete(runID)
+	desktopClearSystemDialogState(runID)
+	desktopClearScreenPaymentNote(runID)
 	desktopBoughtProducts.Delete(runID)
 }
 
@@ -175,7 +177,7 @@ func desktopBlockerKind(class string) (kind string, self bool) {
 		return "payment_authorization", false
 	case "payment_canceled":
 		return "payment_canceled", false
-	case "publish_needs_confirmation":
+	case "publish_needs_confirmation", "consent_dialog":
 		return "permission", false
 	case "desktop_unavailable":
 		return "computer", false
@@ -634,6 +636,11 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		plainSentence = desktopSelectUserReport("", msg.Content)
 	}
 	if plainSentence != "" && fin.Status == "success" {
+		// If the model's own report already contains a structured Markdown
+		// table carrying every host-verified order ID, drop the redundant
+		// compact host 订单核对 table so the person does not read two back-to-
+		// back tables for the same order.
+		fin.Results = desktopDropRedundantOrderTable(fin.Results, plainSentence)
 		// The receipt already carries the measured publish line. A report
 		// that says the same thing again is the same result read twice, so
 		// only the lines that add something new are kept.
@@ -836,6 +843,48 @@ func desktopResultsPaymentSuccess(results []string) bool {
 		}
 	}
 	return false
+}
+
+// desktopDropRedundantOrderTable removes the host's compact 订单核对 table
+// from results when the model's own finish report already includes a Markdown
+// table containing every verified order number from that host table.
+func desktopDropRedundantOrderTable(results []string, report string) []string {
+	if !strings.Contains(report, "| ---") && !strings.Contains(report, "|---") {
+		return results
+	}
+	out := make([]string, 0, len(results))
+	for _, r := range results {
+		if strings.Contains(r, "订单核对：") && desktopReportCoversOrderTable(r, report) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func desktopReportCoversOrderTable(hostTable, report string) bool {
+	foundOrderID := false
+	for _, line := range strings.Split(hostTable, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "| 订单号 |") {
+			continue
+		}
+		cells := strings.Split(line, "|")
+		if len(cells) < 3 {
+			continue
+		}
+		for _, id := range strings.Split(strings.TrimSpace(cells[2]), "、") {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			foundOrderID = true
+			if !strings.Contains(report, id) {
+				return false
+			}
+		}
+	}
+	return foundOrderID
 }
 
 func desktopRunFailureSentence(f desktopRunFinish) string {

@@ -7,8 +7,15 @@ import '../core/api/mobile_credits.dart';
 import '../core/settings/app_preferences_model.dart';
 import '../core/shared_intents/mobile_shared_intent.dart';
 import '../core/shared_intents/shared_intent_bootstrap.dart';
+import '../features/account/account_mcp_screen.dart';
+import '../features/account/account_skills_screen.dart';
+import '../features/assistant/assistant_controller.dart';
 import '../features/auth/session_controller.dart';
+import '../features/bots/bots_controller.dart';
+import '../features/memory/local_memory_sheet.dart';
+import '../features/tasks/mobile_jobs_provider.dart';
 import '../l10n/app_strings.dart';
+import 'theme.dart';
 
 class AppShell extends ConsumerStatefulWidget {
   final Widget child;
@@ -56,6 +63,31 @@ class _AppShellState extends ConsumerState<AppShell> {
     });
   }
 
+  Widget _buildTabIcon(
+    MobileAppTab tab, {
+    required bool selected,
+    required int activeJobsCount,
+    required bool hasBotActivity,
+  }) {
+    final iconWidget = Icon(
+      selected ? (tab.selectedIcon ?? tab.icon) : tab.icon,
+      fill: selected ? 1 : 0,
+    );
+    if (tab.feature == 'tasks' && activeJobsCount > 0) {
+      return Badge(
+        label: Text(activeJobsCount > 99 ? '99+' : '$activeJobsCount'),
+        child: iconWidget,
+      );
+    }
+    if (tab.feature == 'bots' && hasBotActivity) {
+      return Badge(
+        smallSize: 8,
+        child: iconWidget,
+      );
+    }
+    return iconWidget;
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(sessionControllerProvider).valueOrNull;
@@ -68,6 +100,12 @@ class _AppShellState extends ConsumerState<AppShell> {
       strings: strings,
     );
 
+    final activeJobsCount =
+        ref.watch(mobileJobsProvider).valueOrNull?.activeCount ?? 0;
+    final botActivity = ref.watch(botActivityProvider);
+    final hasBotActivity =
+        botActivity.running.isNotEmpty || botActivity.awaitingUser.isNotEmpty;
+
     final location = GoRouterState.of(context).uri.path;
     final index = tabs.indexWhere((tab) => location.startsWith(tab.path));
     final selectedIndex = index < 0 ? 0 : index;
@@ -75,9 +113,16 @@ class _AppShellState extends ConsumerState<AppShell> {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final navColor = Theme.of(context).navigationBarTheme.backgroundColor ??
-        (dark ? const Color(0xFF161E28) : scheme.surface);
+        (dark ? MaClawColors.darkCard : scheme.surface);
     return Scaffold(
       resizeToAvoidBottomInset: true,
+      drawer: _WorkspaceDrawer(
+        currentPath: location,
+        tabs: tabs,
+        features: features,
+        activeJobsCount: activeJobsCount,
+        hasBotActivity: hasBotActivity,
+      ),
       body: SafeArea(
         bottom: false,
         child: widget.child,
@@ -89,7 +134,10 @@ class _AppShellState extends ConsumerState<AppShell> {
           decoration: BoxDecoration(
             color: navColor,
             border: Border(
-              top: BorderSide(color: scheme.outlineVariant),
+              top: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.75),
+                width: 0.8,
+              ),
             ),
           ),
           child: SafeArea(
@@ -100,9 +148,334 @@ class _AppShellState extends ConsumerState<AppShell> {
               destinations: [
                 for (final tab in tabs)
                   NavigationDestination(
-                    icon: Icon(tab.icon),
-                    selectedIcon: Icon(tab.selectedIcon ?? tab.icon, fill: 1),
+                    icon: _buildTabIcon(
+                      tab,
+                      selected: false,
+                      activeJobsCount: activeJobsCount,
+                      hasBotActivity: hasBotActivity,
+                    ),
+                    selectedIcon: _buildTabIcon(
+                      tab,
+                      selected: true,
+                      activeJobsCount: activeJobsCount,
+                      hasBotActivity: hasBotActivity,
+                    ),
                     label: tab.label,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// WorkBuddy & MacLaw-GUI aligned slide-out workspace navigation drawer.
+///
+/// Groups multi-tab AI conversations, core workspace tabs, and desktop-aligned
+/// extensions (Servers, MCP, Skills, Memory) in one clean lateral rail.
+class _WorkspaceDrawer extends ConsumerWidget {
+  final String currentPath;
+  final List<MobileAppTab> tabs;
+  final MobileFeatures features;
+  final int activeJobsCount;
+  final bool hasBotActivity;
+
+  const _WorkspaceDrawer({
+    required this.currentPath,
+    required this.tabs,
+    required this.features,
+    required this.activeJobsCount,
+    required this.hasBotActivity,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final session = ref.watch(sessionControllerProvider).valueOrNull;
+    final assistantTabs = ref.watch(assistantTabsProvider);
+    final userEmail = session?.email.trim() ?? '';
+    final planName = session?.bootstrap?.plan?.trim() ?? '';
+
+    void goRoute(String path) {
+      Navigator.of(context).pop();
+      context.go(path);
+    }
+
+    void pushSubpage(Widget page) {
+      Navigator.of(context).pop();
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(toolbarHeight: 48),
+            body: SafeArea(top: false, child: page),
+          ),
+        ),
+      );
+    }
+
+    return Drawer(
+      width: 304,
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 16, 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    padding: const EdgeInsets.all(6),
+                    child: Image.asset(
+                      'assets/images/maclaw_logo.png',
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => Icon(
+                        Icons.auto_awesome_rounded,
+                        color: scheme.primary,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              'MaClaw GO',
+                              style: text.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (planName.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  planName,
+                                  style: text.labelSmall?.copyWith(
+                                    color: scheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 10,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (userEmail.isNotEmpty)
+                          Text(
+                            userEmail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: FilledButton.tonalIcon(
+                onPressed: () {
+                  ref.read(assistantTabsProvider.notifier).addTab();
+                  goRoute('/assistant');
+                },
+                icon: const Icon(Icons.add_comment_outlined, size: 18),
+                label: const Text('新建 AI 对话'),
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                children: [
+                  _DrawerSectionLabel(label: '当前对话'),
+                  for (final tab in assistantTabs.tabs)
+                    _DrawerNavItem(
+                      icon: tab.primary
+                          ? Icons.chat_bubble_outline_rounded
+                          : Icons.forum_outlined,
+                      label: tab.title,
+                      selected: currentPath.startsWith('/assistant') &&
+                          assistantTabs.activeTabId == tab.id,
+                      onTap: () {
+                        ref.read(assistantTabsProvider.notifier).activate(tab.id);
+                        goRoute('/assistant');
+                      },
+                    ),
+                  const SizedBox(height: 10),
+                  _DrawerSectionLabel(label: '工作台'),
+                  for (final tab in tabs)
+                    _DrawerNavItem(
+                      icon: tab.icon,
+                      label: tab.label,
+                      selected: currentPath.startsWith(tab.path),
+                      badgeText: tab.feature == 'tasks' && activeJobsCount > 0
+                          ? '$activeJobsCount'
+                          : null,
+                      showDot: tab.feature == 'bots' && hasBotActivity,
+                      onTap: () => goRoute(tab.path),
+                    ),
+                  const SizedBox(height: 10),
+                  _DrawerSectionLabel(label: '扩展与工具'),
+                  if (features.backendSshSessions)
+                    _DrawerNavItem(
+                      icon: Icons.terminal_rounded,
+                      label: '远程服务器',
+                      selected: currentPath.startsWith('/servers'),
+                      onTap: () => goRoute('/servers'),
+                    ),
+                  _DrawerNavItem(
+                    icon: Icons.extension_outlined,
+                    label: 'MCP 连接器',
+                    onTap: () => pushSubpage(const AccountMcpScreen()),
+                  ),
+                  _DrawerNavItem(
+                    icon: Icons.auto_awesome_outlined,
+                    label: 'Agent 技能',
+                    onTap: () => pushSubpage(const AccountSkillsScreen()),
+                  ),
+                  _DrawerNavItem(
+                    icon: Icons.bookmarks_outlined,
+                    label: '我的记忆',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      showLocalMemoryListSheet(context, ref);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DrawerSectionLabel extends StatelessWidget {
+  final String label;
+
+  const _DrawerSectionLabel({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.3,
+            ),
+      ),
+    );
+  }
+}
+
+class _DrawerNavItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final String? badgeText;
+  final bool showDot;
+  final VoidCallback onTap;
+
+  const _DrawerNavItem({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.selected = false,
+    this.badgeText,
+    this.showDot = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      child: Material(
+        color: selected ? scheme.primaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 19,
+                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodyMedium?.copyWith(
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: selected
+                          ? scheme.onPrimaryContainer
+                          : scheme.onSurface,
+                    ),
+                  ),
+                ),
+                if (badgeText != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      badgeText!,
+                      style: text.labelSmall?.copyWith(
+                        color: scheme.onPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11,
+                      ),
+                    ),
+                  )
+                else if (showDot)
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: scheme.secondary,
+                      shape: BoxShape.circle,
+                    ),
                   ),
               ],
             ),
@@ -132,7 +505,7 @@ List<MobileAppTab> mobileAppTabsForFeatures(
   final s = strings ?? AppStrings.forLanguage(appLanguageChinese);
   final twin = usesDigitalTwinAssistant(bootstrap);
   final assistantLabel = twin ? s.tabTwin : s.tabAssistant;
-  // Bottom IA: assistant | documents | tasks | employees | account
+  // Bottom IA: assistant | documents | tasks | employees | bots | account
   final all = <MobileAppTab>[
     MobileAppTab(
       '/assistant',

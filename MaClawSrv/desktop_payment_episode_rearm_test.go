@@ -104,6 +104,42 @@ func TestManualEpisodeDoesNotRewriteATerminalEpisode(t *testing.T) {
 	}
 }
 
+// A brand-new shopping run that actively picked/bought a product starts a
+// fresh awaiting_user manual episode even when an older run left a terminal
+// episode (unverified/succeeded) on disk. Without this, handoff-keepalive
+// sees the old terminal state and kills the new takeover scene 30s later.
+func TestManualEpisodeStartsFreshForNewPurchaseAfterTerminalEpisode(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopLedgerRunKeys.Delete("run-old")
+		desktopLedgerRunKeys.Delete("run-new-buy")
+		desktopBoughtProducts.Delete("run-new-buy")
+	})
+
+	oldScope := paymentEpisodeScope("run-old")
+	desktopStorePaymentEpisode(oldScope, desktopPaymentEpisode{
+		State:       desktopPaymentUnverified,
+		UserStep:    desktopPaymentStepManual,
+		OriginRunID: "run-old",
+		Evidence:    "verification run ended without order/payment evidence",
+	})
+	newScope := paymentEpisodeScope("run-new-buy")
+	desktopStorePurchaseExpectations(newScope.RunID, []desktopPurchaseExpectation{
+		{Title: "可口可乐汽水330ml*24听", Price: "¥75.02", Bought: true},
+	})
+	desktopBeginManualPaymentEpisode(newScope)
+	episode, ok := desktopPaymentEpisodeFor(newScope)
+	if !ok {
+		t.Fatal("new payment episode was not stored")
+	}
+	if episode.State != desktopPaymentAwaitingUser || episode.UserStep != desktopPaymentStepManual || episode.OriginRunID != "run-new-buy" {
+		t.Fatalf("new purchase did not start fresh awaiting_user manual episode: %+v", episode)
+	}
+}
+
 // The hub pre-claim is stable across a retry of the same client turn but
 // exclusive across the independent fan-in paths. Once the winning run binds
 // the claim, it owns verification; an unstarted claim can be rolled back so

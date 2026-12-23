@@ -790,7 +790,7 @@ button[aria-busy='true']::after, [data-loading='true']::after {
   --office-muted: var(--theme-text-muted);
   --office-ink: var(--theme-text-primary);
 }
-.sidebar {
+.sidebar:not([data-shell-empty='true']) {
   background: var(--theme-surface) !important;
   border-right: 1px solid var(--theme-border) !important;
 }

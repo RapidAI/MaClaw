@@ -383,6 +383,14 @@ func (s *BrowserAgentSession) typeWithCandidates(candidates []string, text, cont
 			lastErr = err
 		}
 	}
+	if resolved != nil && resolved.BackendNodeID == 0 && attempts == 0 {
+		attempts++
+		used, err := s.typeRefFallback(resolved, text, appendText)
+		if err == nil {
+			return used, attempts, nil
+		}
+		lastErr = err
+	}
 	if lastErr != nil {
 		return "", attempts, lastErr
 	}

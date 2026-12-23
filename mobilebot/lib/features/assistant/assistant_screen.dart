@@ -8,11 +8,12 @@ import '../../core/chat_ui.dart'
     show
         AssistantAvatarState,
         ChatComposer,
+        ChatMessageActions,
         ChatRole,
         ChatTurn,
         CitationBlock,
-        SourceRow,
-        VoiceOrb;
+        DoubaoVoicePanel,
+        SourceRow;
 import '../../core/locale.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart';
@@ -282,6 +283,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// Fires when a press turns into a hold.
   Timer? _talkHoldTimer;
+  Timer? _talkElapsedTimer;
+  Duration _talkElapsed = Duration.zero;
 
   /// What the turn heard so far. The hypothesis is the live guess shown
   /// above the composer; the words are what the turn ends up sending.
@@ -411,6 +414,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _voice.dispose();
     _taskTimer?.cancel();
     _talkHoldTimer?.cancel();
+    _talkElapsedTimer?.cancel();
     _realtimeSub?.cancel();
     _realtimeSub = null;
     // Nobody waits for a push anymore: the channel goes with the page
@@ -1512,10 +1516,17 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     // touch: a quick tap (the words land in the composer) must not flash
     // a 96px ball for a third of a second.
     _talkHeld = false;
+    _talkElapsed = Duration.zero;
     _talkHoldTimer?.cancel();
+    _talkElapsedTimer?.cancel();
     _talkHoldTimer = Timer(_talk.holdDuration, () {
       if (!mounted || !_talking) return;
       setState(() => _talkHeld = true);
+      _talkElapsedTimer?.cancel();
+      _talkElapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !_talkHeld) return;
+        setState(() => _talkElapsed += const Duration(seconds: 1));
+      });
     });
     _talkEmpty = false;
     _talkFailed = false;
@@ -1531,8 +1542,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     // preferences are read first, or a turn that starts before the page
     // settled would use the default.
     await _engine.ensurePrefs();
+    // Finger may have been lifted or cancelled while prefs loaded; never
+    // start a zombie microphone session after release.
+    if (!mounted || !_talking) return;
     _liveTranscript = _engine.liveTranscript;
-    if (mounted) setState(() {});
+    setState(() {});
     await _voice.start();
   }
 
@@ -1555,6 +1569,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _talking = false;
     _talkHeld = false;
     _talkHoldTimer?.cancel();
+    _talkElapsedTimer?.cancel();
+    _talkElapsed = Duration.zero;
     final outcome = _talk.end();
     switch (outcome) {
       case TalkPressOutcome.cancelled:
@@ -1578,6 +1594,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     _talking = false;
     _talkHeld = false;
     _talkHoldTimer?.cancel();
+    _talkElapsedTimer?.cancel();
+    _talkElapsed = Duration.zero;
     _talk.abort();
     await _voice.cancel();
     _resetTalk();
@@ -1990,13 +2008,18 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     },
                   ),
           ),
-          // The talk ball floats above the composer. It takes the
+          // The talk panel floats above the composer. It takes the
           // transcript's room, never the composer's: the button the
           // finger is holding must not move.
           if (_talkHeld)
-            VoiceOrb(
-              level: _voice.level,
-              cancelArmed: _talk.cancelArmed,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: DoubaoVoicePanel(
+                level: _voice.level,
+                cancelArmed: _talk.cancelArmed,
+                transcript: _liveWords,
+                elapsed: _talkElapsed,
+              ),
             ),
           if (_tasks.isNotEmpty)
             _TaskStrip(tasks: _tasks, onCancel: _cancelTask),
@@ -2046,6 +2069,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             onTalkEnd: _talkEnd,
             onTalkCancel: _talkCancel,
             talkCancelArmed: _talk.cancelArmed,
+            enableVoiceBarToggle: _voiceSupported,
             listening: _voice.listening,
             level: _voice.level,
             listenStatus: _listenStatus(),
@@ -2223,6 +2247,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 icon: const Icon(Icons.refresh, size: 16),
                 label: Text(context.S.retry),
               ),
+            if (!m.pending && !m.failed && m.text.isNotEmpty)
+              ChatMessageActions(copyText: m.text),
           ],
         ],
       ),

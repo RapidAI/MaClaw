@@ -80,6 +80,12 @@ func desktopVisionText(ctx context.Context, png []byte, clickPixels bool) string
 	return strings.TrimSpace(desktopScreenVision(ctx, png, clickPixels))
 }
 
+// desktopScreenVisionTimeout caps local OCR/OmniParser observation on a
+// screenshot so a busy or slow model-service (e.g. one_model=true running
+// CPU embedding backfill) degrades cleanly to the bare screenshot instead of
+// burning the 90s desktop step timeout. Var so tests can override.
+var desktopScreenVisionTimeout = 20 * time.Second
+
 // screenVision runs the shared PP-OCRv6 and OmniParser weights on one
 // screenshot. Missing weights produce no text; the startup download fills
 // them in the same way as the embedding model.
@@ -90,6 +96,14 @@ func (m *srvAIModelManager) screenVision(ctx context.Context, png []byte, clickP
 	log.Printf("[desktop-screen] local OCR/OmniParser bytes=%d click_pixels=%v", len(png), clickPixels)
 	if ctx != nil && ctx.Err() != nil {
 		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if desktopScreenVisionTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, desktopScreenVisionTimeout)
+		defer cancel()
 	}
 	ocrReady := m.ocrTierReady()
 	mode := desktopScreenYOLOMode()

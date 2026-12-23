@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // desktopBotMetadataKey is set by Hub on an isolated bot's instance
@@ -40,6 +44,11 @@ const desktopElementMissingRefusal = "refused: takeover_for_missing_element — 
 
 var desktopPublishLoginRe = regexp.MustCompile(`(?i)登录|验证码|扫码|验证|captcha|log ?in|sign ?in|2fa`)
 
+// desktopSystemDialogTakeoverRe recognizes native browser/OS permission or
+// authentication dialogs that sit outside the page DOM and therefore cannot be
+// dismissed like an in-page website overlay.
+var desktopSystemDialogTakeoverRe = regexp.MustCompile(`(?i)系统弹窗|权限弹窗|浏览器(权限)?弹窗|权限请求|本地网络|密钥环|access other apps|local network|permission (prompt|dialog|bubble)|authentication required|keyring|wants to (access|open|use|show|know)`)
+
 const desktopPublishTakeoverRefusal = "refused: takeover_for_publish — publishing is approved for this task, so do not ask the person to click 发布. The editor is open: finish with ONE call action=publish (title, body, and upload/verify params as needed); it fills, clicks publish, confirms and reads the post back. Only ask for a takeover for a login, captcha or verification."
 
 func desktopIsolatedBot(scope agentruntime.Scope) bool {
@@ -47,11 +56,73 @@ func desktopIsolatedBot(scope agentruntime.Scope) bool {
 	return bot != ""
 }
 
+const desktopTakeoverClassifyPrompt = "Classify this desktop takeover request reason into exactly one label: " +
+	"login_wall (sign-in/account login needed), " +
+	"login_qr (QR code scan login), " +
+	"captcha_widget (captcha/slider/human verification), " +
+	"mfa (2FA/OTP/SMS verification code), " +
+	"payment_confirm (payment/checkout/cashier), " +
+	"consent_dialog (native browser permission prompt, OS auth/keyring dialog, or consent/terms prompt), " +
+	"publish_click (only asking the human to click a publish/post/submit button with no login/captcha issue), " +
+	"missing_element (cannot find a webpage button/element or blocked by an in-page website overlay/popup, NOT a native browser/OS permission dialog or login), " +
+	"computer_takeover (any other human desktop action). Answer with that one label and nothing else.\n\nReason: "
+
+// desktopClassifyTakeoverReason classifies a free-text takeover reason using
+// the turn's LLM when no structured takeover_kind was provided, avoiding
+// brittle language-specific keyword matching. Returns ("", false) when no LLM
+// is configured or the call fails. Tests may replace it.
+var desktopClassifyTakeoverReason = func(ctx context.Context, scope agentruntime.Scope, reason string) (string, bool) {
+	key, err := desktopUserKey(scope)
+	if err != nil || key == "" {
+		return "", false
+	}
+	raw, ok := desktopScanVisionConfigs.Load(key)
+	if !ok {
+		return "", false
+	}
+	cfg, _ := raw.(corelib.MaclawLLMConfig)
+	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return "", false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 10 * time.Second}
+	messages := []interface{}{map[string]interface{}{
+		"role":    "user",
+		"content": desktopTakeoverClassifyPrompt + strings.TrimSpace(reason),
+	}}
+	var resp *llm.Response
+	if strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic") {
+		resp, err = llm.DoAnthropicRequestWithOptions(cctx, cfg, messages, nil, client, llm.AnthropicMessagesRequestOptions{MaxTokens: 16})
+	} else {
+		resp, err = llm.DoOpenAIRequestWithOptions(cctx, cfg, messages, nil, client, llm.OpenAIChatRequestOptions{
+			PassThrough: map[string]interface{}{"max_tokens": 16},
+		})
+	}
+	if err != nil || resp == nil || len(resp.Choices) == 0 {
+		return "", false
+	}
+	ans := strings.ToLower(strings.TrimSpace(resp.Choices[0].Message.Content))
+	for _, label := range []string{
+		"publish_click", "missing_element",
+		"payment_confirm", "captcha_widget", "login_qr", "mfa", "login_wall", "consent_dialog", "computer_takeover",
+	} {
+		if strings.Contains(ans, label) {
+			return label, true
+		}
+	}
+	return "", false
+}
+
 // requestDesktopTakeover asks the person to do what the bot must not (log
 // in, 2FA, captcha). The bot's display is marked as taken over, so its own
 // later actions yield, and the reply carries the usual handoff: the GUI shows
 // the noVNC view of this bot's display and a hand back button.
 func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reason string) (string, error) {
+	return requestDesktopTakeoverWithKind(ctx, scope, reason, "")
+}
+
+func requestDesktopTakeoverWithKind(ctx context.Context, scope agentruntime.Scope, reason, kind string) (string, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return "", fmt.Errorf("request_takeover requires reason")
@@ -62,26 +133,49 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 	if desktopSupplementPending(scope) {
 		return desktopSupplementGuardNote, nil
 	}
-	// The class is the host's own reading of what the person has to do.
-	// The reason stays the model's own words: it goes to the human channel
-	// (the note below), never to the attention line the host speaks with.
-	class := desktopTakeoverAttentionClass(reason)
+	// Prefer the structured takeover_kind contract; when omitted, ask the
+	// turn's LLM to classify the reason semantically across any language;
+	// fall back to legacy regex/keyword rules only when no LLM is configured.
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	var class string
+	var publishOnly, missingElement bool
+	switch {
+	case desktopAttentionClassKnown(kind):
+		class = kind
+	default:
+		if label, ok := desktopClassifyTakeoverReason(ctx, scope, reason); ok {
+			switch label {
+			case "publish_click":
+				publishOnly = true
+				class = "computer_takeover"
+			case "missing_element":
+				missingElement = true
+				class = "computer_takeover"
+			default:
+				class = label
+			}
+		} else {
+			class = desktopTakeoverAttentionClass(reason)
+			publishOnly = desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason)
+			missingElement = desktopElementMissingRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) && !desktopSystemDialogTakeoverRe.MatchString(reason)
+		}
+	}
 	// A run whose own way is blocked (method blocked, goal blocked or out
 	// of budget, last step failed) may always hand the step to the person:
 	// refusing that too left run_854d0758 with no permitted way forward. A
 	// submit that already went out unconfirmed is still never handed over
 	// as "please publish" (that could post twice).
 	hardImpaired, _ := desktopRunHardImpaired(desktopOwner(scope))
-	if hardImpaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && desktopRunSubmittedUnconfirmed(scope) {
+	if hardImpaired && publishOnly && desktopRunSubmittedUnconfirmed(scope) {
 		hardImpaired = false
 	}
-	if !hardImpaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) && desktopPublishAllowed(ctx) {
+	if !hardImpaired && publishOnly && desktopPublishAllowed(ctx) {
 		return "", fmt.Errorf("%s", desktopPublishTakeoverRefusal)
 	}
-	if !hardImpaired && desktopElementMissingRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {
+	if !hardImpaired && missingElement {
 		return "", fmt.Errorf("%s", desktopElementMissingRefusal)
 	}
-	if desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {
+	if publishOnly {
 		if refusal := desktopLedgerTakeoverRefusal(scope); refusal != "" {
 			return "", fmt.Errorf("%s", refusal)
 		}

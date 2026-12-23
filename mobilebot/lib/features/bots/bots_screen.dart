@@ -14,12 +14,26 @@ import '../../core/ui_kit.dart';
 import 'widgets.dart';
 
 /// Bot 列表页 — 对应桌面 GUI 的 bot 侧栏。
-/// 版式：品牌 header + 渐变主视觉 + 白色 Bot 卡片，不在顶栏重复标题。
-class BotsScreen extends ConsumerWidget {
+/// 豆包式清爽空气感工作台：轻量欢迎头 + 实时运行态指示 + 快捷搜索 + 清晰卡片。
+class BotsScreen extends ConsumerStatefulWidget {
   const BotsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<BotsScreen> createState() => _BotsScreenState();
+}
+
+class _BotsScreenState extends ConsumerState<BotsScreen> {
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(botsProvider);
     return Scaffold(
       appBar: AppBar(
@@ -33,25 +47,25 @@ class BotsScreen extends ConsumerWidget {
         actions: [
           IconButton(
             tooltip: context.S.botsRetry,
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
             onPressed: () => ref.read(botsProvider.notifier).refresh(),
           ),
           const SizedBox(width: AppSpacing.xs),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showCreateSheet(context, ref),
-        icon: const Icon(Icons.add),
+        onPressed: () => _showCreateSheet(context),
+        icon: const Icon(Icons.add_rounded),
         label: Text(context.S.botsCreate),
       ),
       body: RefreshIndicator(
         onRefresh: () => ref.read(botsProvider.notifier).refresh(),
-        child: _buildBody(context, ref, state),
+        child: _buildBody(context, state),
       ),
     );
   }
 
-  Widget _buildBody(BuildContext context, WidgetRef ref, BotsState state) {
+  Widget _buildBody(BuildContext context, BotsState state) {
     if (state.loading && state.bots.isEmpty) {
       return const SkeletonList(itemCount: 5);
     }
@@ -95,15 +109,49 @@ class BotsScreen extends ConsumerWidget {
         ],
       );
     }
+    final showSearch = state.bots.length >= 3;
+    final q = showSearch ? _query.trim().toLowerCase() : '';
+    final visibleBots = q.isEmpty
+        ? state.bots
+        : state.bots
+            .where(
+              (b) =>
+                  b.title.toLowerCase().contains(q) ||
+                  b.description.toLowerCase().contains(q),
+            )
+            .toList();
+
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 104),
-      // header 占一行，卡片从第二行开始。
-      itemCount: state.bots.length + 1,
+      itemCount: visibleBots.length + 1 + (visibleBots.isEmpty ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == 0) {
-          return _HomeHeader(botCount: state.bots.length);
+          return _HomeHeader(
+            botCount: state.bots.length,
+            filteredCount: visibleBots.length,
+            showSearch: showSearch,
+            searchController: _searchCtrl,
+            query: _query,
+            onQueryChanged: (v) => setState(() => _query = v),
+            onClearQuery: () {
+              _searchCtrl.clear();
+              setState(() => _query = '');
+            },
+          );
         }
-        final bot = state.bots[index - 1];
+        if (visibleBots.isEmpty) {
+          final isZh =
+              Localizations.localeOf(context).languageCode.startsWith('zh');
+          return Padding(
+            padding: const EdgeInsets.only(top: 48),
+            child: EmptyState(
+              icon: Icons.search_off_rounded,
+              title: isZh ? '未找到匹配的 MBot' : 'No matching MBot',
+              hint: isZh ? '换个关键词试试' : 'Try a different keyword',
+            ),
+          );
+        }
+        final bot = visibleBots[index - 1];
         return Padding(
           padding: const EdgeInsets.fromLTRB(
             AppSpacing.lg,
@@ -117,7 +165,7 @@ class BotsScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _showCreateSheet(BuildContext context, WidgetRef ref) async {
+  Future<void> _showCreateSheet(BuildContext context) async {
     final created = await showModalBottomSheet<Bot>(
       context: context,
       isScrollControlled: true,
@@ -130,33 +178,201 @@ class BotsScreen extends ConsumerWidget {
   }
 }
 
-/// 列表顶部的主视觉：今天、正在跑的活儿、Bot 数量。工作状态接口不可用时
-/// 只用本地数据，不让首页卡在加载上。
+/// 豆包式轻量化工作台顶栏：空气感欢迎卡片 + 实时运行态胶囊 + 快捷搜索栏。
 class _HomeHeader extends ConsumerWidget {
   final int botCount;
+  final int filteredCount;
+  final bool showSearch;
+  final TextEditingController searchController;
+  final String query;
+  final ValueChanged<String> onQueryChanged;
+  final VoidCallback onClearQuery;
 
-  const _HomeHeader({required this.botCount});
+  const _HomeHeader({
+    required this.botCount,
+    required this.filteredCount,
+    required this.showSearch,
+    required this.searchController,
+    required this.query,
+    required this.onQueryChanged,
+    required this.onClearQuery,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final S = context.S;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
     final running = ref.watch(_runningCountProvider);
     final busy = running > 0;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        GradientHero(
-          icon: busy ? Icons.bolt_rounded : Icons.wb_sunny_outlined,
-          eyebrow: S.homeEyebrow,
-          title: busy ? S.homeHeroRunning(running) : S.homeHeroBots(botCount),
-          hint: busy ? S.homeHeroBots(botCount) : null,
+        Container(
+          margin: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.sm,
+            AppSpacing.lg,
+            AppSpacing.xs,
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 16, 16, 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: isDark
+                  ? [
+                      scheme.primaryContainer.withValues(alpha: 0.36),
+                      scheme.surfaceContainerHigh,
+                    ]
+                  : [
+                      scheme.primaryContainer.withValues(alpha: 0.55),
+                      scheme.surfaceContainerLowest,
+                    ],
+            ),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.65),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: busy
+                                ? const Color(0xFF22C55E)
+                                : scheme.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          S.homeEyebrow,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      busy
+                          ? S.homeHeroRunning(running)
+                          : S.homeHeroBots(botCount),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      busy
+                          ? S.homeHeroBots(botCount)
+                          : (isZh
+                              ? '点选任意 MBot，语音或文字下达电脑任务'
+                              : 'Pick an MBot to chat or run desktop tasks'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (busy)
+                FilledButton.tonalIcon(
+                  onPressed: () => context.go('/status'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                  ),
+                  icon: const Icon(Icons.bolt_rounded, size: 16),
+                  label: Text(isZh ? '查看进度' : 'Status'),
+                )
+              else
+                FilledButton.tonalIcon(
+                  onPressed: () => context.go('/assistant'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                  ),
+                  icon: const Icon(Icons.graphic_eq_rounded, size: 16),
+                  label: Text(isZh ? '语音对话' : 'Voice'),
+                ),
+            ],
+          ),
         ),
+        if (showSearch)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.sm,
+              AppSpacing.lg,
+              0,
+            ),
+            child: Container(
+              height: 42,
+              decoration: BoxDecoration(
+                color: isDark
+                    ? scheme.surfaceContainerHigh
+                    : scheme.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(21),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.65),
+                ),
+              ),
+              child: TextField(
+                controller: searchController,
+                onChanged: onQueryChanged,
+                textAlignVertical: TextAlignVertical.center,
+                decoration: InputDecoration(
+                  hintText: isZh ? '搜索 MBot 名称或简介…' : 'Search MBots…',
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  isDense: true,
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 19,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 17),
+                          onPressed: onClearQuery,
+                        ),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+              ),
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(
             AppSpacing.lg + AppSpacing.xs,
-            AppSpacing.lg,
+            AppSpacing.md + 2,
             AppSpacing.lg + AppSpacing.xs,
-            AppSpacing.sm - 2,
+            AppSpacing.sm,
           ),
           child: Row(
             children: [
@@ -166,18 +382,18 @@ class _HomeHeader extends ConsumerWidget {
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.6,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
               const Spacer(),
               Text(
-                '$botCount',
+                (!showSearch || query.trim().isEmpty)
+                    ? '$botCount'
+                    : '$filteredCount / $botCount',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: Theme.of(
-                    context,
-                  ).colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
                 ),
               ),
             ],
@@ -219,7 +435,21 @@ class _BotCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final api = ref.watch(botApiProvider);
+    final runs = api == null
+        ? const <ActiveRun>[]
+        : (ref.watch(_homeRunsProvider((api, bot.id))).value ??
+              const <ActiveRun>[]);
+    final runningCount = runs.length;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+
     final meta = <Widget>[
+      if (runningCount > 0)
+        AppBadge(
+          label: isZh ? '执行中 · $runningCount' : 'Running · $runningCount',
+          color: const Color(0xFF16A34A),
+          icon: Icons.bolt_rounded,
+        ),
       if (bot.primary)
         AppBadge(
           label: context.S.botsPrimaryMark,
@@ -250,9 +480,9 @@ class _BotCard extends ConsumerWidget {
                 children: [
                   BotAvatar(
                     bot: bot,
-                    radius: 25,
-                    // 主 Bot 有星点、有电脑的带电脑标识，与下方徽标一致。
+                    radius: 24,
                     showAttention: bot.primary,
+                    running: runningCount > 0,
                   ),
                   const SizedBox(width: AppSpacing.md + 2),
                   Expanded(
@@ -284,7 +514,11 @@ class _BotCard extends ConsumerWidget {
                         if (meta.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: AppSpacing.sm),
-                            child: Wrap(spacing: 6, runSpacing: 4, children: meta),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: meta,
+                            ),
                           ),
                       ],
                     ),
@@ -306,7 +540,7 @@ class _BotCard extends ConsumerWidget {
                           ),
                         ),
                       Icon(
-                        Icons.chevron_right,
+                        Icons.chevron_right_rounded,
                         size: 20,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -317,12 +551,12 @@ class _BotCard extends ConsumerWidget {
             ),
           ),
         )
-        .animate(delay: (index * 45).ms)
-        .fadeIn(duration: 260.ms)
+        .animate(delay: (index * 40).ms)
+        .fadeIn(duration: 240.ms)
         .slideY(
           begin: 0.03,
           end: 0,
-          duration: 260.ms,
+          duration: 240.ms,
           curve: Curves.easeOutCubic,
         );
   }

@@ -136,6 +136,51 @@ func (s *BrowserAgentSession) clickRefFallback(resolved *BrowserElementRef) (str
 	return fmt.Sprintf("%s (by %s at %.0f,%.0f)", resolved.Ref, how, p.X, p.Y), nil
 }
 
+// typeRefFallback focuses a selector-less ref by clicking its live center and
+// types into it via CDP Input.insertText, mirroring clickRefFallback so
+// probe refs without CSS selector candidates work reliably for action=type
+// instead of failing immediately with "no usable selector candidates".
+func (s *BrowserAgentSession) typeRefFallback(resolved *BrowserElementRef, text string, appendText bool) (string, error) {
+	if s == nil || s.session == nil {
+		return "", fmt.Errorf("browser session not connected")
+	}
+	p, how, err := s.session.refFallbackPoint(resolved)
+	if err != nil {
+		return "", err
+	}
+	if err := s.session.clickPoint(p.X, p.Y); err != nil {
+		return "", err
+	}
+	s.session.mu.Lock()
+	client := s.session.client
+	s.session.mu.Unlock()
+	if client == nil {
+		return "", fmt.Errorf("browser session not connected")
+	}
+	if !appendText {
+		// Select-all + Backspace clears standard inputs and contenteditable fields.
+		_, _ = client.Send("Input.dispatchKeyEvent", map[string]interface{}{
+			"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 2,
+		}, DefaultCmdTimeout)
+		_, _ = client.Send("Input.dispatchKeyEvent", map[string]interface{}{
+			"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 2,
+		}, DefaultCmdTimeout)
+		_, _ = client.Send("Input.dispatchKeyEvent", map[string]interface{}{
+			"type": "rawKeyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8,
+		}, DefaultCmdTimeout)
+		_, _ = client.Send("Input.dispatchKeyEvent", map[string]interface{}{
+			"type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8,
+		}, DefaultCmdTimeout)
+	}
+	if text != "" {
+		if _, err := client.Send("Input.insertText", map[string]interface{}{"text": text}, DefaultCmdTimeout); err != nil {
+			return "", fmt.Errorf("Input.insertText: %w", err)
+		}
+	}
+	log.Printf("[browser] ref %s had no selector; typed by %s at %.0f,%.0f", resolved.Ref, how, p.X, p.Y)
+	return fmt.Sprintf("%s (by %s at %.0f,%.0f)", resolved.Ref, how, p.X, p.Y), nil
+}
+
 // refFindableAgain reports a selector-less ref that the fallback can still
 // locate (by name or by its probe box).
 func refFindableAgain(r *BrowserElementRef) bool {

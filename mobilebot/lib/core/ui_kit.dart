@@ -326,6 +326,10 @@ class EmptyState extends StatelessWidget {
   /// whose title is its headline (the bot greeting) can raise it.
   final TextStyle? titleStyle;
 
+  /// Optional extra block below [action] (for example, quick-start prompt
+  /// cards on an empty chat screen).
+  final Widget? footer;
+
   const EmptyState({
     super.key,
     required this.icon,
@@ -335,14 +339,15 @@ class EmptyState extends StatelessWidget {
     this.leading,
     this.titleStyle,
     this.hintMaxLines,
+    this.footer,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -377,6 +382,7 @@ class EmptyState extends StatelessWidget {
               ),
             ],
             if (action != null) ...[const SizedBox(height: 16), action!],
+            if (footer != null) ...[const SizedBox(height: 22), footer!],
           ],
         ),
       ),

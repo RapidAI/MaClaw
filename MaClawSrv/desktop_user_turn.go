@@ -1,18 +1,23 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // One bot's open task. A run that stopped to ask keeps its goal here so the
@@ -797,18 +802,65 @@ func desktopFinishClaimsUnemittedUserAsk(text string) bool {
 // validation only rejects claims with none.
 var desktopPerfectivePaymentSuccessClaim = regexp.MustCompile(`(?:支付|付款|交易)(?:已经|已)?(?:成功|完成)|已(?:经)?(?:确认|完成)(?:了)?(?:支付|付款)|下单成功|订单提交成功`)
 
+const desktopPaymentClaimPrompt = "Does the following assistant reply affirmatively claim that a payment succeeded, was completed/confirmed, or that an order was successfully placed? " +
+	"Answer YES only if it affirmatively asserts success (in any language). Answer NO if it reports failure, cancellation, inability to verify, or is unrelated to payment/order completion. " +
+	"Answer with exactly YES or NO.\n\nReply:\n"
+
+// desktopClassifyPaymentSuccessClaim uses the turn's LLM to check whether a
+// finish reply affirmatively claims payment/order success (language-agnostic).
+// Returns (false, false) when no LLM is configured or the call fails. Tests
+// may replace it.
+var desktopClassifyPaymentSuccessClaim = func(scope agentruntime.Scope, text string) (claimed bool, ok bool) {
+	key, err := desktopUserKey(scope)
+	if err != nil || key == "" {
+		return false, false
+	}
+	raw, loaded := desktopScanVisionConfigs.Load(key)
+	if !loaded {
+		return false, false
+	}
+	cfg, _ := raw.(corelib.MaclawLLMConfig)
+	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return false, false
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 10 * time.Second}
+	messages := []interface{}{map[string]interface{}{
+		"role":    "user",
+		"content": desktopPaymentClaimPrompt + strings.TrimSpace(text),
+	}}
+	var resp *llm.Response
+	if strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic") {
+		resp, err = llm.DoAnthropicRequestWithOptions(cctx, cfg, messages, nil, client, llm.AnthropicMessagesRequestOptions{MaxTokens: 8})
+	} else {
+		resp, err = llm.DoOpenAIRequestWithOptions(cctx, cfg, messages, nil, client, llm.OpenAIChatRequestOptions{
+			PassThrough: map[string]interface{}{"max_tokens": 8},
+		})
+	}
+	if err != nil || resp == nil || len(resp.Choices) == 0 {
+		return false, false
+	}
+	ans := strings.ToUpper(strings.TrimSpace(resp.Choices[0].Message.Content))
+	if strings.Contains(ans, "YES") {
+		return true, true
+	}
+	if strings.Contains(ans, "NO") {
+		return false, true
+	}
+	return false, false
+}
+
 func desktopFinishClaimsUnverifiedPayment(scope agentruntime.Scope, text string) bool {
-	if !desktopPerfectivePaymentSuccessClaim.MatchString(strings.TrimSpace(text)) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
 		return false
 	}
-	if episode, ok := desktopPaymentEpisodeFor(scope); ok {
-		switch episode.State {
-		case desktopPaymentSucceeded:
-			return false
-		case desktopPaymentVerifying:
-			// The verification continuation may report success only through
-			// evidence; verification being open is not evidence.
-		}
+	// Check mechanical evidence first: when verified payment evidence exists,
+	// no claim check (LLM or regex) is needed.
+	episode, hasEpisode := desktopPaymentEpisodeFor(scope)
+	if hasEpisode && episode.State == desktopPaymentSucceeded {
+		return false
 	}
 	if rb, ok := desktopOrderSnapshots.Load(strings.TrimSpace(scope.RunID)); ok {
 		if shot, cast := rb.(browser.ShopReadback); cast {
@@ -818,7 +870,21 @@ func desktopFinishClaimsUnverifiedPayment(scope agentruntime.Scope, text string)
 			}
 		}
 	}
-	return true
+	if _, seen := desktopScreenPaymentSuccessSeen(scope.RunID); seen {
+		return false
+	}
+	// Only invoke the semantic LLM check when this run actually had purchase
+	// or payment activity (zero overhead on non-shopping runs), or when the
+	// fallback regex fires (so negated/nuanced sentences can be judged
+	// accurately without false positives).
+	hasPurchaseActivity := hasEpisode || len(desktopPurchaseExpectationList(scope.RunID)) > 0
+	regexMatch := desktopPerfectivePaymentSuccessClaim.MatchString(trimmed)
+	if hasPurchaseActivity || regexMatch {
+		if claimed, ok := desktopClassifyPaymentSuccessClaim(scope, trimmed); ok {
+			return claimed
+		}
+	}
+	return regexMatch
 }
 
 // A turn ends by declaring one outcome. The person sees Text. Note is the

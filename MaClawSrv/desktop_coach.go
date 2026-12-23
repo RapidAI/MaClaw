@@ -337,7 +337,7 @@ func desktopRichFill(ctx context.Context, scope agentruntime.Scope, args map[str
 		switch kind, host := desktopRichContext(ctxOut); {
 		case kind == "code" || kind == "field":
 			// markdown source editors and plain textareas keep the text as written
-		case desktopPlainNoteHostRe.MatchString(host):
+		case desktopIsPlainNoteHost(host):
 			text = browser.MarkdownPlain(text)
 			clip["text"] = text
 			parts = append(parts, "note editor keeps no formatting: Markdown markers removed, paragraphs kept")
@@ -505,6 +505,19 @@ func desktopVerifiedResult(p *desktopProgress, out string) bool {
 
 var desktopOfficeFileRe = regexp.MustCompile(`(?i)\.(docx?|odt|pdf|pptx?|xlsx?)\b|python-docx|\b(libreoffice|lowriter|soffice|pandoc)\b`)
 
+// desktopBashOfficeCreateRe matches shell commands that generate office
+// deliverables (Word/ODT/PPTX/XLSX or PDF-creation tools), without falsely
+// blocking commands that download, read, or extract figures from an existing
+// source PDF (e.g. arXiv / HuggingFace papers in $TMPDIR).
+var desktopBashOfficeCreateRe = regexp.MustCompile(`(?i)\.(docx?|odt|pptx?|xlsx?)\b|python-docx|\b(libreoffice|lowriter|soffice|pandoc|weasyprint|wkhtmltopdf|reportlab|fpdf)\b`)
+
+func desktopBashCreatesOfficeDoc(cmd string) bool {
+	if desktopBashOfficeCreateRe.MatchString(cmd) {
+		return true
+	}
+	return desktopUserDirWriteRe.MatchString(cmd) && desktopOfficeFileRe.MatchString(cmd)
+}
+
 // desktopAfterPublishCheck stops a run that has already published and read
 // back its article from starting a side job: writing a Word/PDF copy, opening
 // LibreOffice, and closing its recovery dialogs (run_ddcd9539 spent its last
@@ -541,9 +554,20 @@ func desktopAfterPublishCheck(scope agentruntime.Scope, action string, args map[
 // desktopRichFocusScript focuses the largest visible contenteditable (the
 // article body of Draft.js / ProseMirror / Quill editors) and reports whether
 // keyboard focus is in it.
-// desktopPlainNoteHostRe: note editors that show Markdown markers literally
-// and keep no bold or headings.
+// desktopPlainNoteHostRe: fallback for note editors that show Markdown
+// markers literally when no loadable SiteProfile declares BodyKind.
 var desktopPlainNoteHostRe = regexp.MustCompile(`(?i)(xiaohongshu|xhscdn|douyin|weibo|kuaishou)\.`)
+
+func desktopIsPlainNoteHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+	if prof := browser.ProfileForURL("https://" + host); prof != nil && strings.TrimSpace(prof.BodyKind) != "" {
+		return strings.EqualFold(strings.TrimSpace(prof.BodyKind), "plain")
+	}
+	return desktopPlainNoteHostRe.MatchString(host)
+}
 
 // desktopRichContextScript names the focused editor's kind and the host.
 const desktopRichContextScript = `const ae = document.activeElement;
@@ -734,9 +758,15 @@ func desktopDriftCheck(scope agentruntime.Scope, action string, args map[string]
 			return nil
 		}
 		return fmt.Errorf("refused: off_task_app — this is a browser task and the request did not ask for a desktop app. Do the work in the browser (page scripts, action=upload for files, rich_fill for text); use bash only for data and images")
-	case "bash", "file_write":
-		text := desktopArg(args, "command") + " " + desktopArg(args, "path")
+	case "file_write":
+		text := desktopArg(args, "path")
 		if !desktopOfficeFileRe.MatchString(text) || desktopAskedForFileRe.MatchString(request) {
+			return nil
+		}
+		return fmt.Errorf("refused: unasked_file — this is a browser task and the request did not ask for a document; do not make Word/PDF/office files. Put the text on the page directly (rich_fill)")
+	case "bash":
+		cmd := desktopArg(args, "command")
+		if !desktopBashCreatesOfficeDoc(cmd) || desktopAskedForFileRe.MatchString(request) {
 			return nil
 		}
 		return fmt.Errorf("refused: unasked_file — this is a browser task and the request did not ask for a document; do not make Word/PDF/office files. Put the text on the page directly (rich_fill)")

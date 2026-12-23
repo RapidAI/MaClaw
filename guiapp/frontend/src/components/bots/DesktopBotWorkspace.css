@@ -4492,14 +4492,14 @@
     }
 }
 
-/* list-pane collapsed (MBot 页签的侧栏折叠按钮 / Ctrl+Shift+B): the whole left
-   toolbar — nav rail AND this list — tucks away and the chat takes the freed
-   width. The pane stays mounted (display:none), so scroll position and row
-   menus come back untouched when it expands again. The divider is absolutely
-   positioned at the list edge, so it must hide with the list. Placed BEFORE
-   the narrow-panel block: its "list stays" test slices everything from that
-   marker to EOF, and the collapsed rules hide the list on purpose. Specificity
-   beats every non-collapsed rule, so order only keeps that test honest. */
+/* list-pane collapsed (optional listCollapsed prop): hides the list pane and
+   gives the chat the freed width. The pane stays mounted (display:none), so
+   scroll position and row menus come back untouched when it expands again. The
+   divider is absolutely positioned at the list edge, so it must hide with the
+   list. Placed BEFORE the narrow-panel block: its "list stays" test slices
+   everything from that marker to EOF, and the collapsed rules hide the list on
+   purpose. Specificity beats every non-collapsed rule, so order only keeps that
+   test honest. */
 .desktop-bot-workspace.is-list-collapsed {
     grid-template-columns: minmax(0, 1fr);
 }

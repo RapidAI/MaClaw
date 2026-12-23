@@ -328,7 +328,7 @@ export const AppSidebarShell = memo(({
                 '--wails-draggable': 'drag'
             } as any}></div>
 
-            <div className="sidebar office-agent-shell" style={{ '--wails-draggable': 'no-drag', '--mc-task-pane-width': `${taskManagementPaneWidth}px`, '--mc-sidebar-shell-width': `${shellWidth}px`, flexDirection: 'row', padding: 'var(--mc-sidebar-shell-padding, 0px)', width: `${shellWidth}px` } as any} data-ai-theme={aiThemeMode} data-ai-dark-scheme={aiThemeMode === 'dark' ? aiDarkSchemeId : undefined} data-ai-light-scheme={aiThemeMode === 'light' ? aiLightSchemeId : undefined} data-nav-rail-collapsed={navRailCollapsed ? 'true' : undefined} data-task-pane-collapsed={taskPaneCollapsed && navTab === 'ai' ? 'true' : undefined}>
+            <div className="sidebar office-agent-shell" style={{ '--wails-draggable': 'no-drag', '--mc-task-pane-width': `${taskManagementPaneWidth}px`, '--mc-sidebar-shell-width': `${shellWidth}px`, flexDirection: 'row', padding: 'var(--mc-sidebar-shell-padding, 0px)', width: `${shellWidth}px` } as any} data-ai-theme={aiThemeMode} data-ai-dark-scheme={aiThemeMode === 'dark' ? aiDarkSchemeId : undefined} data-ai-light-scheme={aiThemeMode === 'light' ? aiLightSchemeId : undefined} data-nav-rail-collapsed={navRailCollapsed ? 'true' : undefined} data-task-pane-collapsed={taskPaneCollapsed && navTab === 'ai' ? 'true' : undefined} data-shell-empty={shellWidth === 0 ? 'true' : undefined}>
                 {!navRailCollapsed && <SidebarNavRail
                     navTab={navTab}
                     brandInfo={brandInfo}

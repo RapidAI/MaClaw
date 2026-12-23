@@ -92,6 +92,15 @@ html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-na
   }
 }
 
+/* Non-AI tabs: when the nav rail is collapsed the main top header starts at
+   the window edge, so reserve the traffic-light gutter before the sidebar
+   toggle button and brand title (18px header padding + 68px spacer = 86px). */
+html[data-host-mac="true"] #App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mth-row::before {
+  content: "";
+  flex: 0 0 calc(var(--mc-mac-traffic-light-gutter, 78px) - 10px);
+  align-self: stretch;
+}
+
 /* File companion title bar: a leading flex spacer (8px padding + 8px gap + 62px
    spacer is about 78px) keeps the brand and tabs clear of the traffic lights
    while the title bar stays a drag handle. */

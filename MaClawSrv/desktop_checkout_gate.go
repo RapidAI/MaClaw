@@ -210,18 +210,67 @@ func desktopCashierAwaitingPayment(page browser.CheckoutPage) bool {
 	return desktopPaymentPendingText(page.Context)
 }
 
+// desktopPaymentDoneText reports terminal payment-completed or closed-trade
+// text. It always outranks pending/cashier text so post-payment pages never
+// re-trigger a takeover.
+func desktopPaymentDoneText(text string) bool {
+	for _, done := range []string{"支付成功", "付款成功", "交易成功", "交易关闭", "订单已取消"} {
+		if strings.Contains(text, done) {
+			return true
+		}
+	}
+	return false
+}
+
 // desktopPaymentPendingText reports payment-still-pending text, with success
 // and closed-trade text winning over it: the post-payment page keeps the
 // 立即支付 wording in recomendations and must not re-trigger the handoff the
 // verification continuation is reading.
 func desktopPaymentPendingText(text string) bool {
-	for _, done := range []string{"支付成功", "付款成功", "交易成功", "交易关闭", "订单已取消"} {
-		if strings.Contains(text, done) {
-			return false
-		}
+	if desktopPaymentDoneText(text) {
+		return false
 	}
 	for _, pending := range []string{"待付款", "待支付", "立即支付", "去支付", "去付款", "确认支付", "立即付款", "支付密码", "扫码支付", "pay now"} {
 		if strings.Contains(strings.ToLower(text), strings.ToLower(pending)) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopCashierPanelVisible reports an open payment/cashier panel whose
+// funding sources are on screen even when the bottom commit button (e.g.
+// 立即支付) is clipped below the viewport. Observed on JD bot5
+// (run_35dda4c4, 2026-12-23): on a 1280x800 display JD's embedded JD Pay
+// modal showed 支付安全保障中 + 京东支付 + 信用卡(1910) + 其他付款方式 + ¥33.90
+// while the red pay button sat just below the fold, so screen-scan judged
+// boundary=false for 8 minutes until the bot scrolled it into view.
+// Requires BOTH a cashier/gateway header AND a concrete payment instrument
+// so ordinary product pages mentioning 白条/分期 never false-trigger.
+func desktopCashierPanelVisible(text string) bool {
+	if desktopPaymentDoneText(text) {
+		return false
+	}
+	// Post-payment / fulfilled order-detail pages often display the payment
+	// method used (e.g. 京东支付 / 信用卡) alongside the paid total. Exclude
+	// them so viewing a past order never triggers a payment takeover.
+	for _, fulfilled := range []string{"待发货", "等待发货", "已发货", "待收货", "已签收", "已完成", "订单已完成", "已支付", "已付款"} {
+		if strings.Contains(text, fulfilled) {
+			return false
+		}
+	}
+	hasHeader := false
+	for _, hdr := range []string{"京东支付", "支付安全保障中", "支付宝收银台", "微信收银台", "收银台", "其他付款方式", "选择支付方式", "选择付款方式", "确认付款"} {
+		if strings.Contains(text, hdr) {
+			hasHeader = true
+			break
+		}
+	}
+	if !hasHeader {
+		return false
+	}
+	for _, inst := range []string{"信用卡(", "信用卡（", "储蓄卡(", "储蓄卡（", "银行卡", "更多银行卡", "钱包余额", "账户余额", "先享后付", "不分期", "京东白条", "花呗", "微信支付", "支付宝", "扫码支付", "支付密码"} {
+		if strings.Contains(text, inst) {
 			return true
 		}
 	}
@@ -272,10 +321,11 @@ func desktopPaymentVerbPresent(text string) bool {
 // handoff never fired). One rule, one verdict, for the same text.
 func desktopPaymentBoundaryRule(pageURL, text string) bool {
 	text = strings.TrimSpace(text)
-	if text == "" || !desktopPaymentPendingText(text) {
+	if text == "" || desktopPaymentDoneText(text) {
 		return false
 	}
-	if !desktopPaymentVerbPresent(text) {
+	hasPayAction := desktopPaymentPendingText(text) && desktopPaymentVerbPresent(text)
+	if !hasPayAction && !desktopCashierPanelVisible(text) {
 		return false
 	}
 	rb := browser.ParseShopPage(pageURL, text)
@@ -306,7 +356,7 @@ func desktopPaymentBoundaryAwaiting(page browser.CheckoutPage) bool {
 // glance (bot5 run_bce35ab2, 2026-12-03: scan read 待付款+立即支付 off the
 // screen yet boundary judged false, the first handoff never fired, the
 // person paid unguided, and the re-arm then asked the stale question).
-var desktopScreenAmountRe = regexp.MustCompile(`[¥￥]\s?\d+(?:\.\d{1,2})?`)
+var desktopScreenAmountRe = regexp.MustCompile(`(?:[¥￥€£₩]|US\$|HK\$|NT\$|\$)\s?\d[\d,]*(?:\.\d{1,2})?`)
 
 // desktopScreenPaymentBoundary is the boundary rule for screen-OCR text.
 // It is the SAME rule the page probe reads (desktopPaymentBoundaryRule): the
@@ -400,7 +450,8 @@ func desktopAttachedBrowserSession(scope agentruntime.Scope) *browser.BrowserAge
 // on without submitting escalates to the typed confirmation question.
 func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) (desktopCheckoutApproval, bool) {
 	page := desktopReadCheckoutPage(desktopAttachedBrowserSession(scope))
-	if strings.TrimSpace(page.Context) == "" {
+	hasPage := strings.TrimSpace(page.Context) != ""
+	if !hasPage && !desktopSystemDialogHasScreen(scope) {
 		return desktopCheckoutApproval{}, false
 	}
 	// Mechanical terminal evidence closes the episode whichever run observes
@@ -409,40 +460,46 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 	// the outcome must not depend on the model choosing the verification
 	// action. This runs before the quiet check because awaiting/verifying
 	// episodes are exactly the ones the evidence closes.
-	if status := browser.ParseShopPage(page.URL, page.Context).PaymentStatus; status != "" {
-		desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: status}), "proactive page scan payment_status")
+	if hasPage {
+		if status := browser.ParseShopPage(page.URL, page.Context).PaymentStatus; status != "" {
+			desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: status}), "proactive page scan payment_status")
+		}
 	}
-	// Screen OCR is the ground-truth net under the CDP scan: the checkout
-	// can escape the attached tab into another window or an unmanaged
+	// Screen OCR/screenshot is the ground-truth net under the CDP scan: the
+	// checkout can escape the attached tab into another window or an unmanaged
 	// browser instance (JD bot5 run_2ea3168e, 2026-12-03), and then every
-	// CDP guard is blind while the payment page fills the screen. OCR of
-	// the screen itself cannot diverge from what the person sees.
+	// CDP guard is blind while the payment page fills the screen.
 	screenText, screenPNG := desktopScreenScanCapture(ctx, scope)
 	screenBoundary := false
 	scanStatus := ""
-	if strings.TrimSpace(screenText) != "" {
-		scanStatus = browser.ParseShopPage("", screenText).PaymentStatus
-		screenBoundary = desktopScreenPaymentBoundary(screenText)
-		log.Printf("[screen-scan] judged run=%s text_len=%d payment_status=%q boundary=%v", scope.RunID, len(screenText), scanStatus, screenBoundary)
-	}
-	// The vision tier runs only when the rules found nothing: its cost is
-	// paid solely in the ambiguous cases the regexes cannot cover. Either
-	// positive fires — rules or classifier, whichever sees it first.
-	if !screenBoundary && scanStatus == "" {
-		if verdict := desktopScreenVisionVerdict(ctx, scope, screenPNG); verdict.OK {
-			log.Printf("[screen-scan] vision run=%s waiting=%v success=%v", scope.RunID, verdict.Waiting, verdict.Success)
-			if verdict.Success {
+	if strings.TrimSpace(screenText) != "" || len(screenPNG) > 0 {
+		// LLM-first semantic classification: site- and language-agnostic
+		// across any shopping platform or cashier UI. Cached per capture
+		// timestamp so it runs at most once per fresh screen capture.
+		if verdict := desktopScreenVisionVerdict(ctx, scope, screenText, screenPNG); verdict.OK {
+			log.Printf("[screen-scan] llm-primary run=%s waiting=%v success=%v failed=%v sysdialog=%v",
+				scope.RunID, verdict.Waiting, verdict.Success, verdict.Failed, verdict.SystemDialog)
+			switch {
+			case verdict.Success:
 				scanStatus = "支付成功"
-			}
-			if verdict.Waiting {
+			case verdict.Failed:
+				scanStatus = "支付失败"
+			case verdict.Waiting:
 				screenBoundary = true
 			}
+		} else if strings.TrimSpace(screenText) != "" {
+			// Deterministic fallback when no LLM config is available (e.g.
+			// unit tests) or the classifier call transiently failed.
+			scanStatus = browser.ParseShopPage("", screenText).PaymentStatus
+			screenBoundary = desktopScreenPaymentBoundary(screenText)
+			log.Printf("[screen-scan] fallback run=%s text_len=%d payment_status=%q boundary=%v", scope.RunID, len(screenText), scanStatus, screenBoundary)
 		}
 	}
 	if scanStatus != "" {
 		desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: scanStatus}), "proactive screen scan payment_status")
+		desktopRecordScreenPaymentNote(scope.RunID, scanStatus, screenText)
 	}
-	boundary := desktopPaymentBoundaryAwaiting(page) || screenBoundary
+	boundary := (hasPage && desktopPaymentBoundaryAwaiting(page)) || screenBoundary
 	if !desktopPaymentEpisodeQuiet(scope) {
 		// The awaiting-manual suppression covers a person MID-takeover. When
 		// they leave without paying — no success evidence above, the boundary
@@ -462,7 +519,7 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 		desktopResetReviewDwell(scope.RunID)
 		return desktopCheckoutApproval{Takeover: true}, true
 	}
-	if desktopOrderReviewAwaitingSubmit(page) {
+	if hasPage && desktopOrderReviewAwaitingSubmit(page) {
 		if desktopNoteReviewDwell(scope.RunID) >= desktopReviewDwellRounds {
 			desktopResetReviewDwell(scope.RunID)
 			target := browser.CheckoutTarget{

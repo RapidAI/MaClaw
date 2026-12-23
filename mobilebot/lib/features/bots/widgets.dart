@@ -42,13 +42,17 @@ class BotAvatar extends StatelessWidget {
   /// 正在跑的活。只在头像右上角盖一个点，不占卡片宽度。
   final bool showAttention;
 
+  /// Marks a bot that currently has an active run in flight: adds a crisp
+  /// live ring around the avatar and highlights the corner dot.
+  final bool running;
+
   const BotAvatar({
     super.key,
     required this.bot,
     this.radius = 20,
     this.showAttention = false,
+    this.running = false,
   });
-
 
   static const _palette = [
     Color(0xFF5B8DEF),
@@ -72,11 +76,19 @@ class BotAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final avatar = _shape();
-    if (!showAttention) return avatar;
+    final showDot = showAttention || running;
+    final core = running
+        ? Container(
+            padding: const EdgeInsets.all(2),
+            decoration: _runningRingDecoration(),
+            child: avatar,
+          )
+        : avatar;
+    if (!showDot) return core;
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        avatar,
+        core,
         Positioned(
           right: -2,
           top: -2,
@@ -84,7 +96,9 @@ class BotAvatar extends StatelessWidget {
             width: radius * 0.62,
             height: radius * 0.62,
             decoration: BoxDecoration(
-              color: const Color(0xFF3FA7A0),
+              color: running
+                  ? const Color(0xFF22C55E)
+                  : const Color(0xFF3FA7A0),
               shape: BoxShape.circle,
               border: Border.all(
                 color: Theme.of(context).colorScheme.surface,
@@ -97,6 +111,47 @@ class BotAvatar extends StatelessWidget {
     );
   }
 
+  BoxDecoration _runningRingDecoration() {
+    final border = Border.all(
+      color: const Color(0xFF22C55E).withValues(alpha: 0.78),
+      width: 1.8,
+    );
+    switch (bot.shape) {
+      case 'square':
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(radius * 0.52),
+          border: border,
+        );
+      case 'pill':
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(radius + 2),
+          border: border,
+        );
+      case 'leaf':
+        return BoxDecoration(
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(radius + 2),
+            topRight: Radius.circular(radius * 0.34),
+            bottomRight: Radius.circular(radius + 2),
+            bottomLeft: Radius.circular(radius * 0.34),
+          ),
+          border: border,
+        );
+      case 'blob':
+        return BoxDecoration(
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(radius * 0.98),
+            topRight: Radius.circular(radius * 0.62),
+            bottomLeft: Radius.circular(radius * 0.66),
+            bottomRight: Radius.circular(radius + 2),
+          ),
+          border: border,
+        );
+      default:
+        return BoxDecoration(shape: BoxShape.circle, border: border);
+    }
+  }
+
   Widget _shape() {
     final label = Text(
       bot.initials,
@@ -104,35 +159,117 @@ class BotAvatar extends StatelessWidget {
         color: Colors.white,
         fontWeight: FontWeight.w600,
         fontSize: radius * 0.7,
+        letterSpacing: -0.2,
       ),
     );
     final color = _color();
-    if (bot.shape == 'square') {
-      return Container(
-        width: radius * 2,
-        height: radius * 2,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(radius * 0.45),
-        ),
-        child: label,
-      );
+    final gradient = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [
+        Color.lerp(color, Colors.white, 0.12)!,
+        color,
+        Color.lerp(color, Colors.black, 0.14)!,
+      ],
+    );
+    final size = radius * 2;
+    switch (bot.shape) {
+      case 'square':
+        return Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(radius * 0.48),
+          ),
+          child: label,
+        );
+      case 'pill':
+        return Container(
+          width: radius * 2.5,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(radius),
+          ),
+          child: label,
+        );
+      case 'leaf':
+        return Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(radius),
+              topRight: Radius.circular(radius * 0.28),
+              bottomRight: Radius.circular(radius),
+              bottomLeft: Radius.circular(radius * 0.28),
+            ),
+          ),
+          child: label,
+        );
+      case 'blob':
+        return Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(radius * 0.95),
+              topRight: Radius.circular(radius * 0.58),
+              bottomLeft: Radius.circular(radius * 0.62),
+              bottomRight: Radius.circular(radius * 0.98),
+            ),
+          ),
+          child: label,
+        );
+      case 'cloud':
+        return ClipPath(
+          clipper: _CloudAvatarClipper(),
+          child: Container(
+            width: size,
+            height: size,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(gradient: gradient),
+            child: label,
+          ),
+        );
+      default:
+        return Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            shape: BoxShape.circle,
+          ),
+          child: label,
+        );
     }
-    if (bot.shape == 'pill') {
-      return Container(
-        width: radius * 2.6,
-        height: radius * 2,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(radius),
-        ),
-        child: label,
-      );
-    }
-    return CircleAvatar(radius: radius, backgroundColor: color, child: label);
   }
+}
+
+/// Soft four-lobe cloud silhouette mirroring the desktop GUI cloud avatar.
+class _CloudAvatarClipper extends CustomClipper<Path> {
+  @override
+  Path getClip(Size size) {
+    final w = size.width;
+    final h = size.height;
+    final path = Path()
+      ..addOval(Rect.fromCircle(center: Offset(w * 0.50, h * 0.34), radius: w * 0.30))
+      ..addOval(Rect.fromCircle(center: Offset(w * 0.30, h * 0.56), radius: w * 0.28))
+      ..addOval(Rect.fromCircle(center: Offset(w * 0.70, h * 0.56), radius: w * 0.28))
+      ..addOval(Rect.fromCircle(center: Offset(w * 0.50, h * 0.66), radius: w * 0.30));
+    return path;
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }
 
 Color runStatusColor(String status) => switch (status.toLowerCase()) {

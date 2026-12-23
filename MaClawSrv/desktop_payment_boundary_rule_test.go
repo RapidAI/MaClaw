@@ -37,6 +37,21 @@ func TestPaymentBoundaryRuleIsTheSameForPageAndScreen(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "embedded JD Pay cashier panel with bottom pay button clipped off-screen",
+			text: "item.jd.com/848851.html\n确认订单\n地东路上地佳园8-1-202\n农夫山泉 饮用天然水 550ml*24瓶 ¥33.90\n支付安全保障中\n京东支付 国家贴息\n中信银行信用卡(1910)\n不分期 0利息\n交通银行信用卡(8641)\n更多银行卡\n其他付款方式\n先享后付\n¥33.90",
+			want: true,
+		},
+		{
+			name: "product page mentioning installments without cashier panel",
+			text: "商品详情 农夫山泉 饮用天然水 ¥33.90\n白条3期免息 先享后付 加入购物车 立即购买",
+			want: false,
+		},
+		{
+			name: "completed order detail page showing past payment method",
+			text: "订单详情\n订单状态：已完成\n支付方式：京东支付\n中信银行信用卡(1910)\n实付款 ¥33.90",
+			want: false,
+		},
+		{
 			name: "labelled order total",
 			text: "商品结算\n收货人信息 张三 北京海淀区上地街道\n红牛饮料 500ml\n应付总额 ¥34.50\n立即支付",
 			want: true,
@@ -160,5 +175,50 @@ func TestScreenScanCacheExpires(t *testing.T) {
 	text, _ := desktopScreenScanCapture(context.Background(), scope)
 	if calls != 1 || text != "新文本" {
 		t.Fatalf("an expired cache entry was answered instead of a fresh capture: calls=%d text=%q", calls, text)
+	}
+}
+
+func TestScreenScanTimesOutAndBacksOffWithoutFailingRound(t *testing.T) {
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-scan-timeout", InstanceID: "inst-scan-timeout"}
+	key, err := desktopUserKey(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { desktopScreenScans.Delete(key) })
+	enableDesktopOCR(t)
+
+	oldTimeout := desktopScreenScanTimeout
+	desktopScreenScanTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { desktopScreenScanTimeout = oldTimeout })
+
+	calls := 0
+	oldCapture := desktopScreenCaptureOCRText
+	desktopScreenCaptureOCRText = func(ctx context.Context, _ agentruntime.Scope) (string, []byte) {
+		calls++
+		<-ctx.Done()
+		return "", nil
+	}
+	t.Cleanup(func() { desktopScreenCaptureOCRText = oldCapture })
+
+	start := time.Now()
+	text, _ := desktopScreenScanCapture(context.Background(), scope)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("screen scan did not respect timeout: took %s", elapsed)
+	}
+	if text != "" || calls != 1 {
+		t.Fatalf("unexpected result after timeout: calls=%d text=%q", calls, text)
+	}
+	ent, ok := desktopScreenScans.Load(key)
+	if !ok {
+		t.Fatal("timed-out scan did not record a backoff entry")
+	}
+	entry := ent.(desktopScreenScanEntry)
+	if entry.backoff != desktopScreenScanFailureBackoff {
+		t.Fatalf("backoff=%s, want %s", entry.backoff, desktopScreenScanFailureBackoff)
+	}
+	// Immediate second call hits backoff without re-calling OCR.
+	desktopScreenScanCapture(context.Background(), scope)
+	if calls != 1 {
+		t.Fatalf("backoff did not suppress immediate retry: calls=%d", calls)
 	}
 }

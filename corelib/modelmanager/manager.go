@@ -169,20 +169,37 @@ func (m *Manager[T]) Unload() {
 	m.unloadLocked()
 }
 
+// unloadCloseTimeout caps how long unloadLocked waits for a native model's
+// Close() before releasing m.mu. A hung CGo/ONNX close (observed 2026-12-23
+// on hub.mypapers.top during idle OCR unload) must not permanently deadlock
+// every future Acquire() on the model service. Var so tests can override.
+var unloadCloseTimeout = 30 * time.Second
+
 func (m *Manager[T]) unloadLocked() {
 	if !m.loaded {
 		return
 	}
 	log.Printf("[%s] unloading model (idle timeout)", m.name)
-	if m.close != nil {
-		m.close(m.model)
-	}
+	modelToClose := m.model
+	closeFn := m.close
 	var zero T
 	m.model = zero
 	m.loaded = false
 	if m.unloadTimer != nil {
 		m.unloadTimer.Stop()
 		m.unloadTimer = nil
+	}
+	if closeFn != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			closeFn(modelToClose)
+		}()
+		select {
+		case <-done:
+		case <-time.After(unloadCloseTimeout):
+			log.Printf("[%s] model close timed out after %s; releasing manager lock to avoid deadlock", m.name, unloadCloseTimeout)
+		}
 	}
 	releaseAfterUnload()
 }

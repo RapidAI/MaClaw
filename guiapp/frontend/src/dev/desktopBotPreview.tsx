@@ -282,9 +282,7 @@ createRoot(host).render(
                 handleWindowMaximizeToggle={() => {}}
                 windowMaximized={false}
             />
-            {/* ?list=0 exercises the bots-tab sidebar collapse (header toggle /
-                Ctrl+Shift+B): the whole left toolbar — nav rail AND this list —
-                tucks away and the chat takes the freed width. */}
+            {/* ?list=0 exercises the optional listCollapsed state of DesktopBotWorkspace. */}
             <DesktopBotWorkspace lang="zh-Hans" userId="preview" listCollapsed={params.get('list') === '0'} />
         </DialogProvider>
     </div>,

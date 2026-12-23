@@ -31705,7 +31705,7 @@ button[aria-busy='true']::after, [data-loading='true']::after {
   --office-muted: var(--theme-text-muted);
   --office-ink: var(--theme-text-primary);
 }
-.sidebar {
+.sidebar:not([data-shell-empty='true']) {
   background: var(--theme-surface) !important;
   border-right: 1px solid var(--theme-border) !important;
 }
@@ -41214,19 +41214,26 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 
 
-/* Task monitor layout: only the primary rail is needed outside the assistant.
-   The desktop assistant geometry below intentionally reserves a 339px task
-   pane, but that pane is not part of the backend task monitor. */
+/* Non-AI tab layout: only the primary rail is needed outside the assistant.
+   Read --mc-sidebar-shell-width (set by AppSidebarShell to 0px when collapsed,
+   or the breakpoint width when expanded) so collapsing the function rail on
+   MBot / Settings / etc. actually frees the left column instead of leaving a
+   blank 112px strip. */
 #App[data-nav-tab]:not([data-nav-tab='ai']) > .mc-sidebar-drag-strip,
 #App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell {
-  width: 112px !important;
-  min-width: 112px !important;
-  flex: 0 0 112px !important;
+  width: var(--mc-sidebar-shell-width, 112px) !important;
+  min-width: var(--mc-sidebar-shell-width, 112px) !important;
+  flex: 0 0 var(--mc-sidebar-shell-width, 112px) !important;
 }
 #App[data-nav-tab]:not([data-nav-tab='ai']) .mc-sidebar-shell {
   display: none !important;
   width: 0 !important;
   min-width: 0 !important;
+}
+#App > .office-agent-shell[data-shell-empty='true'] {
+  border-right: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 /* Shared non-AI page surface.  Keep utility pages on the same visual system
@@ -41261,17 +41268,17 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 @media (max-width: 1200px) {
   #App[data-nav-tab]:not([data-nav-tab='ai']) > .mc-sidebar-drag-strip,
   #App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell {
-    width: 84px !important;
-    min-width: 84px !important;
-    flex-basis: 84px !important;
+    width: var(--mc-sidebar-shell-width, 84px) !important;
+    min-width: var(--mc-sidebar-shell-width, 84px) !important;
+    flex-basis: var(--mc-sidebar-shell-width, 84px) !important;
   }
 }
 @media (max-width: 560px) {
   #App[data-nav-tab]:not([data-nav-tab='ai']) > .mc-sidebar-drag-strip,
   #App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell {
-    width: 64px !important;
-    min-width: 64px !important;
-    flex-basis: 64px !important;
+    width: var(--mc-sidebar-shell-width, 64px) !important;
+    min-width: var(--mc-sidebar-shell-width, 64px) !important;
+    flex-basis: var(--mc-sidebar-shell-width, 64px) !important;
   }
 }
 
@@ -54928,6 +54935,15 @@ html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-na
   html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .bubao-chat__bar {
     padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
   }
+}
+
+/* Non-AI tabs: when the nav rail is collapsed the main top header starts at
+   the window edge, so reserve the traffic-light gutter before the sidebar
+   toggle button and brand title (18px header padding + 68px spacer = 86px). */
+html[data-host-mac="true"] #App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mth-row::before {
+  content: "";
+  flex: 0 0 calc(var(--mc-mac-traffic-light-gutter, 78px) - 10px);
+  align-self: stretch;
 }
 
 /* File companion title bar: a leading flex spacer (8px padding + 8px gap + 62px

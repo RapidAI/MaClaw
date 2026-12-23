@@ -1057,7 +1057,9 @@ func (a srvAIModelEmbedderAdapter) Embed(text string) ([]float32, error) {
 	}
 	// The loaded model does not read download config. startDownload loads the
 	// live provider itself and uses this fallback only when none is installed.
-	vector, err := a.manager.embedText(context.Background(), corelib.AppConfig{}, text)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	vector, err := a.manager.embedText(ctx, corelib.AppConfig{}, text)
 	if errors.Is(err, errSrvAIModelNotReady) {
 		_ = a.manager.startDownload(srvAIModelEmbedding, corelib.AppConfigDefaults(), false)
 	}

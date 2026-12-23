@@ -181,8 +181,9 @@ print(fresh["restore_on_startup"], fresh["startup_urls"], bot["restore_on_startu
 print(kept["startup_urls"], kept["restore_on_startup"])
 policy = json.loads(sup.AGENT_BROWSER_POLICY)
 print(policy["NewTabPageLocation"], policy["HomepageLocation"], "RestoreOnStartup" in policy, "google.com" in sup.AGENT_BROWSER_POLICY)
+print(policy["LocalNetworkAccessRestrictionsEnabled"], policy["LocalNetworkAccessBlockedForUrls"], policy["LocalNetworkBlockedForUrls"], policy["LoopbackNetworkBlockedForUrls"])
 `)
-	if out != "1 ['about:blank'] 5\n['https://example.com/kept'] 4\nabout:blank about:blank False False" {
+	if out != "1 ['about:blank'] 5\n['https://example.com/kept'] 4\nabout:blank about:blank False False\nTrue ['*'] ['*'] ['*']" {
 		t.Fatalf("got %q", out)
 	}
 }

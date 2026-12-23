@@ -257,7 +257,8 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"note":               map[string]any{"type": "string", "description": "return_result: what to fix. accept_result: optional. action=finish: a note for you (a rule you followed). It is not shown to the person."},
 				"parent_id":          map[string]any{"type": "string", "description": "delegate: the assignment this one follows from."},
 				"reviewer":           map[string]any{"type": "string", "description": "delegate: a teammate bot that reviews the result (name, partial name or id)."},
-				"reason":             map[string]any{"type": "string", "description": "request_takeover: one short sentence for the person, what they need to do on this desktop (log in, enter the 2FA code, solve the captcha)."},
+				"reason":             map[string]any{"type": "string", "description": "request_takeover: one short sentence for the person, what they need to do on this desktop (log in, enter the 2FA code, solve the captcha, handle a system/permission dialog, or pay)."},
+				"takeover_kind":      map[string]any{"type": "string", "description": "request_takeover: structured category of why the person must step in — login_wall, login_qr, captcha_widget, mfa, payment_confirm, consent_dialog (native browser/OS permission or system dialog), or computer_takeover.", "enum": []string{"login_wall", "login_qr", "captcha_widget", "mfa", "payment_confirm", "consent_dialog", "computer_takeover"}},
 				"path":               map[string]any{"type": "string", "description": "Container path. file_read, file_write, file_edit, and file_list use it as the file; a relative path is inside this run's project folder. action=deliver attaches that existing file, such as report.pdf in the project folder. ~/x is /home/desktop/x."},
 				"user_location":      map[string]any{"type": "boolean", "description": "file_write: true only when the person asked for the file at that place (for example on their Desktop). Otherwise a write to the Desktop or home folder goes to this run's project folder."},
 				"output":             map[string]any{"type": "boolean", "description": "file_write and file_edit: set true when this file is a result for the person. The reply delivers that file. Omit it for notes, logs, and scratch files. A path named only in the reply text is not delivered."},
@@ -795,6 +796,8 @@ func desktopSpillLimit(action string) int {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "bash", "file_read", "script":
 		return desktopbot.ToolResultSpillRunes * 6
+	case "probe", "shop_readback", "screenshot", "app_probe", "app_list":
+		return desktopbot.ToolResultSpillRunes * 3
 	}
 	return desktopbot.ToolResultSpillRunes
 }
@@ -1086,6 +1089,14 @@ func desktopStepKey(runID, toolCallID string) string {
 func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[string]any) (out string, err error) {
 	principal := scope
 	scope = desktopOwner(scope)
+	defer func() {
+		if err != nil || strings.TrimSpace(out) == "" || strings.HasPrefix(out, "__ASK_USER__") {
+			return
+		}
+		if note := desktopConsumeScreenPaymentNote(scope.RunID); note != "" {
+			out += "\n" + note
+		}
+	}()
 	if person, pinned := desktopPinnedPerson(ctx); pinned {
 		scope.UserID = person.UserID
 		if person.TenantID != "" {
@@ -1130,7 +1141,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		return deliverDesktopDocument(ctx, scope, args)
 	}
 	if action == "request_takeover" {
-		return requestDesktopTakeover(ctx, scope, desktopArg(args, "reason"))
+		return requestDesktopTakeoverWithKind(ctx, scope, desktopArg(args, "reason"), desktopArg(args, "takeover_kind"))
 	}
 	if action == "request_scan" {
 		return requestDesktopQRScan(ctx, scope, desktopArg(args, "reason"), desktopArg(args, "direction"))
@@ -1166,6 +1177,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	if ask, hold := desktopProactivePaymentHold(ctx, scope); hold {
 		return desktopCheckoutPause(scope, ask)
 	}
+	if marker, hold := desktopProactiveSystemDialogHold(ctx, scope, action); hold {
+		return marker, nil
+	}
 	// An action that can change the display invalidates the cached screen
 	// OCR: the next round's boundary judgement must read the screen as it
 	// is then, not as it was before this action (JD 2026-12-03 04:08:54:
@@ -1173,7 +1187,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	// showed the product page, so the boundary was judged false three more
 	// times and the first handoff never fired).
 	if desktopScreenAffectingAction(action) {
-		defer desktopInvalidateScreenScan(scope)
+		defer desktopRefreshScreenScanAsync(scope)
 	}
 	if action == "navigate" && desktopArg(args, "url") == "" {
 		return "", fmt.Errorf("desktop navigate requires url")
@@ -1763,6 +1777,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		}
 	case "shop_submit":
 		defer beginDesktopActivity(scope.RunID, "正在提交订单")()
+		if text = desktopPaymentBuyRefusal(scope); text != "" {
+			break
+		}
 		result, submit, callErr := session.ShopSubmit()
 		if callErr != nil || result != nil {
 			// ShopSubmit reports through ShopSubmitResult and returns a nil

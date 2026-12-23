@@ -19,8 +19,17 @@ import '../../core/speech_readback.dart';
 import '../../core/speech_text.dart';
 import '../../core/voice_engine.dart';
 import '../../core/voice_session.dart';
+import '../../core/voice_talk.dart';
 import '../../core/chat_ui.dart'
-    show ChatComposer, ChatRole, ChatTurn, chatBubbleWidthFactor;
+    show
+        ChatComposer,
+        ChatMessageActions,
+        ChatRole,
+        ChatTurn,
+        DoubaoVoicePanel,
+        ScrollToBottomButton,
+        VoiceCallOverlayBar,
+        chatBubbleWidthFactor;
 import '../../core/locale.dart';
 import '../../l10n/gen/app_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -34,7 +43,6 @@ import 'send_trace.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart'
     show
-        BrandMark,
         EmptyState,
         LinkifiedText,
         SkeletonMessages,
@@ -77,6 +85,28 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   /// 没有可用引擎时退出语音助手，别再空转。
   late final VoiceSessionSink _talkSink = _BotTalkSink(this);
 
+  /// 按住说话（豆包式单轮对讲）的落地：实时预览识别词，松开即发。
+  late final VoiceSessionSink _holdTalkSink = _BotHoldTalkSink(this);
+  final _talk = TalkGesture();
+  bool _talkHeld = false;
+  Timer? _talkHoldTimer;
+  String _talkTranscript = '';
+  Timer? _talkTimer;
+  Duration _talkElapsed = Duration.zero;
+
+  /// MacLaw GUI 同步：先规划再执行 (`BotPhase.plan`) 开关。
+  bool _planMode = false;
+
+  /// 长对话滚动脱离底部时显示回底悬浮按钮。
+  bool _showScrollToBottom = false;
+
+  /// 单条消息朗读状态（非语音通话模式下的快捷朗读）。
+  String _speakingMessageId = '';
+  int _speakSeq = 0;
+
+  /// 本轮按住说话结束时是否直接发送（长按直接发送，短点进输入框编辑）。
+  bool _holdSendOnFinish = true;
+
   /// 语音助手模式（豆包式）：开启后自动聆听→识别即发送→朗读回复→再聆听。
   FlutterTts? _tts;
   bool _voiceMode = false;
@@ -108,7 +138,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       messages: _voiceMessages,
       mode: VoiceSessionMode.dictation,
       sink: ComposerVoiceSink(controller: _inputCtrl),
-      draftPrefix: () => _inputCtrl.text,
+      draftPrefix: () =>
+          _voice.mode == VoiceSessionMode.dictation ? _inputCtrl.text : '',
     )..onStateChanged = () {
         if (mounted) setState(() {});
       };
@@ -121,11 +152,15 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             state == AppLifecycleState.resumed ||
             state == AppLifecycleState.inactive;
         ref.read(botChatProvider.notifier).setForeground(foreground);
-        if (!foreground) _stopVoiceMode();
+        if (!foreground) {
+          _stopVoiceMode();
+          if (_talk.active) _onTalkCancel();
+        }
       },
     );
     // 发送键跟随输入框内容：有字就可点。
     _inputCtrl.addListener(_onInputChanged);
+    _scrollCtrl.addListener(_onScroll);
   }
 
   // 输入框重绘只为一件事：有字时发送键可点（见 build 里的 sending）。
@@ -133,17 +168,207 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     if (mounted) setState(() {});
   }
 
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final far = pos.maxScrollExtent - pos.pixels > 200;
+    if (far != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = far);
+    }
+  }
+
   @override
   void dispose() {
     _lifecycle.dispose();
+    _talkHoldTimer?.cancel();
+    _talkTimer?.cancel();
     // 先作废会话再拆输入框：stop() 的迟到回调不能写已释放的 controller。
     _voice.dispose();
     _tts?.stop();
     unawaited(_engine.stopSpeaking());
     _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
+    _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  /// 发送一条消息，自动附带当前的「先规划再执行」模式开关。
+  void _sendText(String raw, {BotPhase? phaseOverride}) {
+    final text = raw.trim();
+    if (text.isEmpty) return;
+    final phase = phaseOverride ?? (_planMode ? BotPhase.plan : null);
+    ref.read(botChatProvider.notifier).send(text, phase: phase);
+  }
+
+  /// 按住说话开始：切到对讲 sink，开启计时与实时转写浮层。
+  void _onTalkStart() {
+    if (_voiceMode) {
+      _voiceMic();
+      return;
+    }
+    if (!supportsVoiceInput || _voice.busy || _voice.listening) return;
+    _stopSingleReadback();
+    _talk.start();
+    _talkHeld = false;
+    _holdSendOnFinish = true;
+    _talkTranscript = '';
+    _talkElapsed = Duration.zero;
+    _talkHoldTimer?.cancel();
+    _talkHoldTimer = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted || !_talk.active) return;
+      setState(() => _talkHeld = true);
+    });
+    _talkTimer?.cancel();
+    _talkTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || !_talk.active) return;
+      setState(() => _talkElapsed += const Duration(seconds: 1));
+    });
+    _voice.mode = VoiceSessionMode.talk;
+    _voice.sink = _holdTalkSink;
+    setState(() {});
+    unawaited(_voice.start());
+  }
+
+  void _onTalkMove(double upward) {
+    if (!_talk.active) return;
+    final before = _talk.cancelArmed;
+    // TalkGesture.move expects negative dy when sliding upward.
+    _talk.move(-upward);
+    if (_talk.cancelArmed != before && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onTalkEnd() {
+    if (!_talk.active) return;
+    _talkHoldTimer?.cancel();
+    _talkTimer?.cancel();
+    _talkHeld = false;
+    final outcome = _talk.end();
+    setState(() {});
+    switch (outcome) {
+      case TalkPressOutcome.cancelled:
+        _talkTranscript = '';
+        _toast(context.S.talkTurnCancelled);
+        unawaited(_voice.cancel());
+      case TalkPressOutcome.hold:
+        _holdSendOnFinish = true;
+        unawaited(_voice.stop());
+      case TalkPressOutcome.tap:
+        _holdSendOnFinish = false;
+        unawaited(_voice.stop());
+    }
+  }
+
+  void _onTalkCancel() {
+    if (!_talk.active) return;
+    _talkHoldTimer?.cancel();
+    _talkTimer?.cancel();
+    _talkHeld = false;
+    _talk.abort();
+    _talkTranscript = '';
+    setState(() {});
+    unawaited(_voice.cancel());
+  }
+
+  void _onHoldTalkPartial(String text) {
+    if (!mounted || !_talk.active) return;
+    if (text != _talkTranscript) {
+      setState(() => _talkTranscript = text);
+    }
+  }
+
+  void _onHoldTalkFinished(String words) {
+    _talkHoldTimer?.cancel();
+    _talkTimer?.cancel();
+    _talkHeld = false;
+    if (_talk.active) _talk.abort();
+    _talkTranscript = '';
+    if (!mounted) return;
+    setState(() {});
+    final text = words.trim();
+    if (text.isEmpty) return;
+    if (_holdSendOnFinish) {
+      _sendText(text);
+    } else {
+      final current = _inputCtrl.text;
+      final merged = current.isEmpty ? text : '$current $text';
+      _inputCtrl.value = TextEditingValue(
+        text: merged,
+        selection: TextSelection.collapsed(offset: merged.length),
+      );
+    }
+  }
+
+  void _onHoldTalkFailed() {
+    _talkHoldTimer?.cancel();
+    _talkTimer?.cancel();
+    _talkHeld = false;
+    if (_talk.active) _talk.abort();
+    _talkTranscript = '';
+    if (mounted) setState(() {});
+  }
+
+  void _stopSingleReadback() {
+    _speakSeq++;
+    if (_speakingMessageId.isEmpty) return;
+    _speakingMessageId = '';
+    _tts?.stop();
+    unawaited(_engine.stopSpeaking());
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleSpeakMessage(ChatMessage msg) async {
+    if (_speakingMessageId == msg.id) {
+      _stopSingleReadback();
+      return;
+    }
+    if (!supportsVoiceOutput) return;
+    if (_voiceMode) _stopVoiceMode();
+    final text = plainTextForSpeech(msg.content);
+    if (text.isEmpty) return;
+    final seq = ++_speakSeq;
+    _tts?.stop();
+    unawaited(_engine.stopSpeaking());
+    final tts = _tts ??= FlutterTts();
+    noteSystemTtsReceiver(tts);
+    try {
+      await tts.setLanguage('zh-CN');
+      if (!mounted || seq != _speakSeq) return;
+      tts.setCompletionHandler(() {
+        if (mounted && seq == _speakSeq && _speakingMessageId == msg.id) {
+          setState(() => _speakingMessageId = '');
+        }
+      });
+      tts.setErrorHandler((_) {
+        if (mounted && seq == _speakSeq && _speakingMessageId == msg.id) {
+          setState(() => _speakingMessageId = '');
+        }
+      });
+      noteSystemTtsReceiver(tts);
+    } catch (_) {
+      // Fall back to local engine path inside speakReplyReadback.
+    }
+    if (!mounted || seq != _speakSeq) return;
+    setState(() => _speakingMessageId = msg.id);
+    final err = await speakReplyReadback(
+      _engine,
+      text,
+      onDone: () {
+        if (mounted && seq == _speakSeq && _speakingMessageId == msg.id) {
+          setState(() => _speakingMessageId = '');
+        }
+      },
+      systemTts: () => _tts,
+    );
+    if (err != null &&
+        err.isNotEmpty &&
+        mounted &&
+        seq == _speakSeq &&
+        _speakingMessageId == msg.id) {
+      setState(() => _speakingMessageId = '');
+    }
   }
 
   /// Toast wording for this page, read at each use so a language change
@@ -166,6 +391,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   /// engine taking over is the normal path here, not an error. A failure
   /// with no engine left is a toast.
   String? _listenStatusText() {
+    if (_talk.active) return null;
     final S = context.S;
     return _voice.statusText(
       listenSystem: S.chatListenSystem,
@@ -176,14 +402,6 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     );
   }
 
-  /// 输入框的麦克风：识别词进输入框，人来编辑和发送。
-  Future<void> _toggleListening() async {
-    if (_voiceMode) return;
-    _voice.mode = VoiceSessionMode.dictation;
-    _voice.sink = ComposerVoiceSink(controller: _inputCtrl);
-    await _voice.toggle();
-  }
-
   /// 语音助手开关。开：立即进入聆听循环；关：停 ASR+TTS，回到手动输入。
   Future<void> _toggleVoiceMode() async {
     if (_voiceMode) {
@@ -191,6 +409,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       return;
     }
     if (!supportsVoiceInput || !supportsVoiceOutput) return;
+    if (_talk.active) _onTalkCancel();
+    _stopSingleReadback();
     final S = context.S;
     final tts = _tts ??= FlutterTts();
     // Constructor replaces the process-wide channel handler. Register before
@@ -269,7 +489,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       _scheduleVoiceRelisten();
       return;
     }
-    ref.read(botChatProvider.notifier).send(text);
+    _sendText(text);
   }
 
   /// 语音助手的一轮聆听：开麦 → 识别 → 自动发送 → 播报 → 再聆听。
@@ -590,13 +810,60 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       // person is already near the bottom — someone reading older history
       // must not be yanked down on every long-poll merge.
       final position = _scrollCtrl.position;
-      if (position.maxScrollExtent - position.pixels > 400) return;
+      final gap = position.maxScrollExtent - position.pixels;
+      if (gap > 400) return;
+      if (gap <= 200 && _showScrollToBottom && mounted) {
+        setState(() => _showScrollToBottom = false);
+      }
       _scrollCtrl.animateTo(
         position.maxScrollExtent,
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeOut,
       );
     });
+  }
+
+  void _scrollToBottomNow() {
+    if (_showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = false);
+    }
+    if (!_scrollCtrl.hasClients) return;
+    _scrollCtrl.animateTo(
+      _scrollCtrl.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Future<void> _confirmClearLocalChat() async {
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(isZh ? '清空本地聊天记录' : 'Clear local chat'),
+        content: Text(
+          isZh
+              ? '仅清空本机屏幕上的历史消息，不会删除桌面端或云端的历史记录。'
+              : 'Clears the messages shown on this device only. History on the desktop stays intact.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.S.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(isZh ? '清空' : 'Clear'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      if (_showScrollToBottom) {
+        setState(() => _showScrollToBottom = false);
+      }
+      await ref.read(botChatProvider.notifier).send('/clear');
+    }
   }
 
   @override
@@ -608,22 +875,35 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       (_, next) => _onVoiceChatUpdate(next),
     );
     final state = ref.watch(botChatProvider);
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final hasComputer = botHasComputer(widget.bot.desktopMode);
+    final isRunning = state.sending || state.activeRunId != null;
+
     return Scaffold(
       key: _scaffoldKey,
-      endDrawer: Drawer(child: _BotListDrawer(currentBotId: widget.bot.id)),
+      drawer: Drawer(
+        child: _BotListDrawer(
+          currentBotId: widget.bot.id,
+          currentBotRunning: isRunning,
+        ),
+      ),
       appBar: AppBar(
         leading: IconButton(
           tooltip: context.S.cloudSessionList,
           onPressed: () {
             ref.read(botsProvider.notifier).refresh();
-            _scaffoldKey.currentState?.openEndDrawer();
+            _scaffoldKey.currentState?.openDrawer();
           },
           icon: const Icon(Icons.segment),
         ),
         titleSpacing: 0,
         title: Row(
           children: [
-            const BrandMark(size: 26, tile: true),
+            BotAvatar(
+              bot: widget.bot,
+              radius: 16,
+              running: isRunning,
+            ),
             const SizedBox(width: AppSpacing.sm + 2),
             Expanded(
               child: Column(
@@ -641,7 +921,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
                               : context.S.chatVoiceListening)
                         : _headerStatus(state),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: (state.sending || state.activeRunId != null)
+                      color: (isRunning || _voiceMode)
                           ? Theme.of(context).colorScheme.primary
                           : Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -652,7 +932,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
           ],
         ),
         actions: [
-          if (botHasComputer(widget.bot.desktopMode))
+          if (hasComputer)
             IconButton(
               tooltip: context.S.botsDesktopTooltip,
               icon: const Icon(Icons.desktop_windows_outlined),
@@ -673,24 +953,68 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
               ),
               onPressed: _toggleVoiceMode,
             ),
-          IconButton(
-            tooltip: context.S.chatStatusTooltip,
-            icon: const Icon(Icons.fact_check_outlined),
-            onPressed: () => context.push(
-              '/bot/${Uri.encodeComponent(widget.bot.id)}/status',
-            ),
-          ),
-          IconButton(
-            tooltip: context.S.chatSettingsTooltip,
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => context.push(
-              '/bot/${Uri.encodeComponent(widget.bot.id)}/settings',
-            ),
+          PopupMenuButton<String>(
+            tooltip: isZh ? '更多操作' : 'More',
+            icon: const Icon(Icons.more_horiz_rounded),
+            onSelected: (value) {
+              switch (value) {
+                case 'status':
+                  context.push(
+                    '/bot/${Uri.encodeComponent(widget.bot.id)}/status',
+                  );
+                case 'settings':
+                  context.push(
+                    '/bot/${Uri.encodeComponent(widget.bot.id)}/settings',
+                  );
+                case 'clear':
+                  unawaited(_confirmClearLocalChat());
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                value: 'status',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.fact_check_outlined, size: 20),
+                  title: Text(context.S.chatStatusTooltip),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'settings',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.settings_outlined, size: 20),
+                  title: Text(context.S.chatSettingsTooltip),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'clear',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.cleaning_services_outlined, size: 20),
+                  title: Text(isZh ? '清空本地记录' : 'Clear local chat'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
       body: Column(
         children: [
+          if (_voiceMode)
+            VoiceCallOverlayBar(
+              statusText: _ttsBusy
+                  ? '${context.S.chatVoiceSpeaking} · ${isZh ? '点击可打断' : 'Tap to interrupt'}'
+                  : context.S.chatVoiceListening,
+              speaking: _ttsBusy,
+              listening: _voice.listening,
+              level: _voice.level,
+              onInterrupt: _ttsBusy ? _voiceMic : null,
+              onExit: _stopVoiceMode,
+            ),
           if (state.error.isNotEmpty)
             MaterialBanner(
               content: Text(state.error),
@@ -703,9 +1027,55 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
               ],
             ),
           Expanded(
-            child: state.loadingHistory
-                ? const SkeletonMessages()
-                : _MessageList(scrollCtrl: _scrollCtrl, bot: widget.bot),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: state.loadingHistory
+                      ? const SkeletonMessages()
+                      : _MessageList(
+                          scrollCtrl: _scrollCtrl,
+                          bot: widget.bot,
+                          speakingMessageId: _speakingMessageId,
+                          onToggleSpeak: supportsVoiceOutput
+                              ? _toggleSpeakMessage
+                              : null,
+                          onPickPrompt: (prompt, {bool plan = false}) {
+                            _sendText(
+                              prompt,
+                              phaseOverride: plan ? BotPhase.plan : null,
+                            );
+                          },
+                        ),
+                ),
+                if (_showScrollToBottom &&
+                    !_talkHeld &&
+                    state.messages.isNotEmpty)
+                  Positioned(
+                    right: 14,
+                    bottom: 12,
+                    child: ScrollToBottomButton(onTap: _scrollToBottomNow),
+                  ),
+                if (_talk.active && _talkHeld)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Container(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .scrim
+                            .withValues(alpha: 0.24),
+                        alignment: Alignment.bottomCenter,
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+                        child: DoubaoVoicePanel(
+                          level: _voice.level,
+                          cancelArmed: _talk.cancelArmed,
+                          transcript: _talkTranscript,
+                          elapsed: _talkElapsed,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
           if (_uploadProgress != null)
             Padding(
@@ -767,24 +1137,43 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             controller: _inputCtrl,
             hint: _voice.listening
                 ? context.S.chatVoiceListening
-                : context.S.chatComposerHint,
+                : _planMode
+                    ? (isZh
+                        ? '描述任务目标，先生成执行计划…'
+                        : 'Describe your task to plan first…')
+                    : context.S.chatComposerHint,
             sending: state.sending && _inputCtrl.text.trim().isEmpty,
             onSend: () {
               final text = _inputCtrl.text;
               if (text.trim().isEmpty) return;
               _inputCtrl.clear();
-              ref.read(botChatProvider.notifier).send(text);
+              _sendText(text);
             },
             textInputAction: TextInputAction.newline,
-            onAttach:
-                botHasComputer(widget.bot.desktopMode) &&
-                    _uploadProgress == null
-                ? _attach
-                : null,
+            topSlot: _ComposerModeBar(
+              planMode: _planMode,
+              onTogglePlan: () {
+                HapticFeedback.selectionClick();
+                setState(() => _planMode = !_planMode);
+              },
+              hasComputer: hasComputer,
+              onOpenDesktop: () => context.push(
+                '/bot/${Uri.encodeComponent(widget.bot.id)}/desktop',
+              ),
+              showVoiceCallShortcut:
+                  supportsVoiceInput && supportsVoiceOutput && !_voiceMode,
+              onStartVoiceCall: _toggleVoiceMode,
+            ),
+            onAttach: hasComputer && _uploadProgress == null ? _attach : null,
             attachTooltip: context.S.chatAttachTooltip,
-            onMic: supportsVoiceInput
-                ? (_voiceMode ? _voiceMic : _toggleListening)
-                : null,
+            onMic: supportsVoiceInput && _voiceMode ? _voiceMic : null,
+            onTalkStart: supportsVoiceInput && !_voiceMode ? _onTalkStart : null,
+            onTalkMove: supportsVoiceInput && !_voiceMode ? _onTalkMove : null,
+            onTalkEnd: supportsVoiceInput && !_voiceMode ? _onTalkEnd : null,
+            onTalkCancel:
+                supportsVoiceInput && !_voiceMode ? _onTalkCancel : null,
+            talkCancelArmed: _talk.cancelArmed,
+            enableVoiceBarToggle: supportsVoiceInput && !_voiceMode,
             listening: _voice.listening,
             level: _voice.level,
             listenStatus: _listenStatusText(),
@@ -821,6 +1210,284 @@ class _BotTalkSink extends VoiceSessionSink {
   void onTurnFailed() => _state._stopVoiceMode();
 }
 
+/// 按住说话（单轮对讲）的落地：实时流式预览识别词，松开直接发送。
+class _BotHoldTalkSink extends VoiceSessionSink {
+  _BotHoldTalkSink(this._state);
+
+  final _BotChatScreenState _state;
+
+  @override
+  void onPreview(String preview) => _state._onHoldTalkPartial(preview);
+
+  @override
+  void onTurnText(
+    String words, {
+    required bool previewed,
+    required int audioMs,
+  }) =>
+      _state._onHoldTalkFinished(words);
+
+  @override
+  void onEmptyTurn({required int audioMs}) => _state._onHoldTalkFinished('');
+
+  @override
+  void onTurnFailed() => _state._onHoldTalkFailed();
+}
+
+/// MacLaw GUI 同步的输入栏顶部快捷模式条：先规划再执行、电脑画面、语音通话。
+class _ComposerModeBar extends StatelessWidget {
+  const _ComposerModeBar({
+    required this.planMode,
+    required this.onTogglePlan,
+    required this.hasComputer,
+    required this.onOpenDesktop,
+    required this.showVoiceCallShortcut,
+    required this.onStartVoiceCall,
+  });
+
+  final bool planMode;
+  final VoidCallback onTogglePlan;
+  final bool hasComputer;
+  final VoidCallback onOpenDesktop;
+  final bool showVoiceCallShortcut;
+  final VoidCallback onStartVoiceCall;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+
+    Widget pill({
+      Key? key,
+      required IconData icon,
+      required String label,
+      required bool active,
+      required VoidCallback onTap,
+    }) {
+      final bg = active
+          ? scheme.primaryContainer
+          : scheme.surfaceContainerHigh.withValues(alpha: 0.72);
+      final fg = active ? scheme.primary : scheme.onSurfaceVariant;
+      return InkWell(
+        key: key,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: active
+                  ? scheme.primary.withValues(alpha: 0.45)
+                  : scheme.outlineVariant.withValues(alpha: 0.6),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: fg,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          pill(
+            key: const ValueKey('composer-plan-mode-pill'),
+            icon: Icons.account_tree_outlined,
+            label: isZh ? '先规划再执行' : 'Plan first',
+            active: planMode,
+            onTap: onTogglePlan,
+          ),
+          if (hasComputer) ...[
+            const SizedBox(width: 8),
+            pill(
+              icon: Icons.desktop_windows_outlined,
+              label: isZh ? '电脑画面' : 'Desktop',
+              active: false,
+              onTap: onOpenDesktop,
+            ),
+          ],
+          if (showVoiceCallShortcut) ...[
+            const SizedBox(width: 8),
+            pill(
+              icon: Icons.headset_mic_outlined,
+              label: isZh ? '实时语音' : 'Voice call',
+              active: false,
+              onTap: onStartVoiceCall,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 豆包式空态快捷任务卡片网格。
+class _QuickPromptGrid extends StatelessWidget {
+  const _QuickPromptGrid({
+    required this.hasComputer,
+    required this.onPick,
+  });
+
+  final bool hasComputer;
+  final void Function(String prompt, {bool plan}) onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final items = hasComputer
+        ? [
+            (
+              Icons.account_tree_outlined,
+              isZh ? '先规划再执行' : 'Plan a task',
+              isZh ? '帮我拆解一个复杂任务，先出步骤再执行' : 'Break down a complex task step-by-step first',
+              isZh ? '帮我先制定一个执行计划：整理桌面文档并按类型归档。' : 'Create a plan first: organize desktop files by type.',
+              true,
+            ),
+            (
+              Icons.desktop_windows_outlined,
+              isZh ? '检查电脑状态' : 'Check desktop',
+              isZh ? '查看当前运行状态和最近工作文件' : 'Inspect current status and recent files',
+              isZh ? '帮我看看电脑当前的工作目录和正在运行的任务状态。' : 'Check the current workspace and running tasks on my computer.',
+              false,
+            ),
+            (
+              Icons.table_chart_outlined,
+              isZh ? '整理数据表格' : 'Build a sheet',
+              isZh ? '汇总资料生成结构化表格或报告' : 'Summarize notes into a clean table or report',
+              isZh ? '帮我整理一份结构化工作进度表格。' : 'Help me prepare a structured project status table.',
+              false,
+            ),
+            (
+              Icons.travel_explore_outlined,
+              isZh ? '调研并总结' : 'Research & brief',
+              isZh ? '搜集资料并提炼核心结论与建议' : 'Gather sources and distill key takeaways',
+              isZh ? '帮我调研一下最新行业动态，并整理成要点简报。' : 'Research the latest industry trends and write a concise brief.',
+              false,
+            ),
+          ]
+        : [
+            (
+              Icons.account_tree_outlined,
+              isZh ? '拆解工作计划' : 'Plan a project',
+              isZh ? '列出里程碑、风险点与行动项' : 'List milestones, risks, and next actions',
+              isZh ? '帮我拆解一份清晰的周度工作计划。' : 'Help me break down a clear weekly work plan.',
+              true,
+            ),
+            (
+              Icons.edit_note_rounded,
+              isZh ? '润色消息文档' : 'Polish writing',
+              isZh ? '把零散想法改写得专业、自然' : 'Rewrite rough notes clearly and naturally',
+              isZh ? '帮我润色一段对外沟通的说明文案。' : 'Help me polish an external announcement draft.',
+              false,
+            ),
+            (
+              Icons.summarize_outlined,
+              isZh ? '快速总结要点' : 'Summarize fast',
+              isZh ? '提炼长文结论与待办清单' : 'Extract key conclusions and action items',
+              isZh ? '请帮我把接下来的会议内容整理成结论和待办清单。' : 'Turn my upcoming meeting notes into decisions and action items.',
+              false,
+            ),
+            (
+              Icons.lightbulb_outline_rounded,
+              isZh ? '头脑风暴方案' : 'Brainstorm ideas',
+              isZh ? '多角度对比利弊与落地建议' : 'Compare options with pros and trade-offs',
+              isZh ? '帮我针对新功能做一轮方案对比和落地建议。' : 'Help me compare options and trade-offs for a new feature.',
+              false,
+            ),
+          ];
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final cardWidth = ((constraints.maxWidth - 10) / 2).clamp(
+            132.0,
+            200.0,
+          );
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final item in items)
+                SizedBox(
+                  width: cardWidth,
+              child: Material(
+                color: theme.brightness == Brightness.dark
+                    ? scheme.surfaceContainerHigh
+                    : scheme.surfaceContainerLowest,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.65),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => onPick(item.$4, plan: item.$5),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(item.$1, size: 16, color: scheme.primary),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                item.$2,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          item.$3,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
 /// Bumped whenever the transcript should scroll — driven by message count.
 // Declared dependencies keep this scoped into the bot route's ProviderScope
 // together with botChatProvider instead of mounting at the root container.
@@ -833,8 +1500,17 @@ final chatScrollTickProvider = Provider<int>((ref) {
 class _MessageList extends ConsumerWidget {
   final ScrollController scrollCtrl;
   final Bot bot;
+  final String speakingMessageId;
+  final ValueChanged<ChatMessage>? onToggleSpeak;
+  final void Function(String prompt, {bool plan}) onPickPrompt;
 
-  const _MessageList({required this.scrollCtrl, required this.bot});
+  const _MessageList({
+    required this.scrollCtrl,
+    required this.bot,
+    required this.speakingMessageId,
+    required this.onToggleSpeak,
+    required this.onPickPrompt,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -845,7 +1521,7 @@ class _MessageList extends ConsumerWidget {
       final theme = Theme.of(context);
       return EmptyState(
         icon: Icons.smart_toy_outlined,
-        leading: BotAvatar(bot: bot, radius: 28),
+        leading: BotAvatar(bot: bot, radius: 30),
         title: context.S.chatEmptyGreeting(bot.title),
         titleStyle: theme.textTheme.titleMedium?.copyWith(
           fontSize: 17,
@@ -854,6 +1530,10 @@ class _MessageList extends ConsumerWidget {
         ),
         hint: bot.description.isEmpty ? null : bot.description,
         hintMaxLines: 3,
+        footer: _QuickPromptGrid(
+          hasComputer: botHasComputer(bot.desktopMode),
+          onPick: onPickPrompt,
+        ),
       );
     }
     return ListView.builder(
@@ -868,6 +1548,10 @@ class _MessageList extends ConsumerWidget {
       itemBuilder: (context, index) => _MessageBubble(
         message: messages[index],
         bot: bot,
+        speaking: speakingMessageId == messages[index].id,
+        onToggleSpeak: onToggleSpeak == null
+            ? null
+            : () => onToggleSpeak!(messages[index]),
         // foldPlanConfirmation: a later confirm sentence folds the plan's
         // run-it chip — the arrangement was already approved once.
         planConfirmed: messages
@@ -882,11 +1566,15 @@ class _MessageBubble extends ConsumerWidget {
   final ChatMessage message;
   final Bot bot;
   final bool planConfirmed;
+  final bool speaking;
+  final VoidCallback? onToggleSpeak;
 
   const _MessageBubble({
     required this.message,
     required this.bot,
     this.planConfirmed = false,
+    this.speaking = false,
+    this.onToggleSpeak,
   });
 
   @override
@@ -1040,6 +1728,15 @@ class _MessageBubble extends ConsumerWidget {
                     !message.askResolved &&
                     isDesktopHandoffAsk(message)))
             _HandoffBanner(message: message, bot: bot),
+          if (!isUser &&
+              !message.pending &&
+              !message.failed &&
+              message.content.isNotEmpty)
+            ChatMessageActions(
+              copyText: message.content,
+              speaking: speaking,
+              onToggleSpeak: onToggleSpeak,
+            ),
         ],
       ),
     );
@@ -1551,16 +2248,21 @@ String _queueTag(ChatMessage message, AppLocalizations S) {
   return S.chatQueuedBusy;
 }
 
-/// Bot 聊天右侧的会话列表抽屉：全部 bot，色点 + 主用标记，点开切换会话。
-/// 右滑收回到会话是 Drawer 的原生手势；管理入口去 bot 列表页。
+/// Bot 聊天左侧的会话列表抽屉（豆包式）：6 形态 BotAvatar + 简介 + 主用标记，点开切换会话。
+/// 左滑收回到会话是 Drawer 的原生手势；管理入口去 bot 列表页。
 class _BotListDrawer extends ConsumerWidget {
-  const _BotListDrawer({required this.currentBotId});
+  const _BotListDrawer({
+    required this.currentBotId,
+    this.currentBotRunning = false,
+  });
 
   final String currentBotId;
+  final bool currentBotRunning;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final bots = ref.watch(botsProvider).bots;
     return SafeArea(
       child: Column(
@@ -1578,7 +2280,9 @@ class _BotListDrawer extends ConsumerWidget {
                 Expanded(
                   child: Text(
                     context.S.botsTitle,
-                    style: theme.textTheme.titleSmall,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -1597,47 +2301,80 @@ class _BotListDrawer extends ConsumerWidget {
                     child: Text(
                       context.S.botsEmptyTitle,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                   )
-                : ListView(
-                    children: [
-                      for (final bot in bots)
-                        ListTile(
-                          selected: bot.id == currentBotId,
-                          leading: Container(
-                            width: 14,
-                            height: 14,
-                            decoration: BoxDecoration(
-                              color: hexColor(bot.color),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          title: Text(
-                            bot.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: bot.primary
-                              ? Icon(
-                                  Icons.push_pin_outlined,
-                                  size: 16,
-                                  color: theme.colorScheme.primary,
-                                )
-                              : const Icon(Icons.chevron_right),
-                          onTap: () {
-                            // 先抓路由再关抽屉：pop 之后这个 element 就没用了。
-                            final router = GoRouter.of(context);
-                            Navigator.pop(context);
-                            if (bot.id != currentBotId) {
-                              router.push(
-                                '/bot/${Uri.encodeComponent(bot.id)}',
-                              );
-                            }
-                          },
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm,
+                      vertical: AppSpacing.sm,
+                    ),
+                    itemCount: bots.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 2),
+                    itemBuilder: (context, index) {
+                      final bot = bots[index];
+                      final selected = bot.id == currentBotId;
+                      return ListTile(
+                        selected: selected,
+                        selectedTileColor: scheme.primaryContainer.withValues(
+                          alpha: 0.45,
                         ),
-                    ],
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md,
+                          vertical: 2,
+                        ),
+                        leading: BotAvatar(
+                          bot: bot,
+                          radius: 17,
+                          running: selected && currentBotRunning,
+                        ),
+                        title: Text(
+                          bot.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: bot.description.isNotEmpty
+                            ? Text(
+                                bot.description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              )
+                            : null,
+                        trailing: bot.primary
+                            ? Icon(
+                                Icons.push_pin_outlined,
+                                size: 16,
+                                color: scheme.primary,
+                              )
+                            : Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        onTap: () {
+                          // 先抓路由再关抽屉：pop 之后这个 element 就没用了。
+                          final router = GoRouter.of(context);
+                          Navigator.pop(context);
+                          if (bot.id != currentBotId) {
+                            router.push(
+                              '/bot/${Uri.encodeComponent(bot.id)}',
+                            );
+                          }
+                        },
+                      );
+                    },
                   ),
           ),
         ],

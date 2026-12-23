@@ -308,7 +308,7 @@ var (
 	desktopTakeoverQRWords       = []string{"扫码", "二维码"}
 	desktopTakeoverMFAWords      = []string{"mfa", "二次验证", "动态口令", "动态密码", "双因素"}
 	desktopTakeoverLoginWords    = []string{"登录", "登陆", "账号", "sign in", "log in", "signin", "login"}
-	desktopTakeoverConsentWords  = []string{"同意授权", "同意条款", "点同意", "勾选同意", "允许访问", "cookie", "consent"}
+	desktopTakeoverConsentWords  = []string{"同意授权", "同意条款", "点同意", "勾选同意", "允许访问", "系统弹窗", "权限弹窗", "浏览器弹窗", "access other apps", "local network", "wants to access", "wants to open", "cookie", "consent"}
 	desktopAttentionKnownClasses = []string{
 		"login_wall", "captcha_widget", "mfa", "login_qr", "payment_confirm",
 		"consent_dialog", "computer_takeover", "login",

@@ -40,6 +40,42 @@ const DefaultLLMTimeout = 30 * time.Second
 // next probe outside it resumes normal tree authority.
 const treeEndpointFailureSkipWindow = 10 * time.Second
 
+// l2EmbedTimeout caps how long Layer 2 embedding may block a live turn when
+// Layer 3 (tree) is available. On CPU-only hosts where the shared model
+// service is busy with background knowledge backfill, an unbounded L2 embed
+// queued behind 20+ CPU sequences stalled turns for 3+ minutes before even
+// reaching RunLoop (observed 2026-12-23 on hub.mypapers.top). Var for tests.
+var l2EmbedTimeout = 5 * time.Second
+
+type l2EmbedOutcome struct {
+	result       ClassificationResult
+	confident    bool
+	queryVec     []float32
+	anchorMaxCos map[string]float64
+}
+
+func runL2EmbeddingWithTimeout(ctx context.Context, emb embedding.Embedder, anchors []intentAnchor, text string, timeout time.Duration) (l2EmbedOutcome, bool) {
+	if timeout <= 0 {
+		res, conf, qv, am := classifyByEmbeddingVecScores(emb, anchors, text)
+		return l2EmbedOutcome{result: res, confident: conf, queryVec: qv, anchorMaxCos: am}, true
+	}
+	ch := make(chan l2EmbedOutcome, 1)
+	go func() {
+		res, conf, qv, am := classifyByEmbeddingVecScores(emb, anchors, text)
+		ch <- l2EmbedOutcome{result: res, confident: conf, queryVec: qv, anchorMaxCos: am}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case out := <-ch:
+		return out, true
+	case <-timer.C:
+		return l2EmbedOutcome{}, false
+	case <-ctx.Done():
+		return l2EmbedOutcome{}, false
+	}
+}
+
 // Config holds initialization parameters for the UnifiedIntentClassifier.
 type Config struct {
 	Embedder       embedding.Embedder
@@ -451,8 +487,22 @@ func (u *UnifiedIntentClassifier) classifyContext(ctx context.Context, msg Messa
 		var confident bool
 		var queryVec []float32
 		var anchorMaxCos map[string]float64
-		l2Result, confident, queryVec, anchorMaxCos = classifyByEmbeddingVecScores(emb, anchors, msg.Text)
-		l2Ran = true
+		l2TimedOut := false
+		if canTree && strings.TrimSpace(msg.Text) != "" && l2EmbedTimeout > 0 {
+			if out, ok := runL2EmbeddingWithTimeout(ctx, emb, anchors, msg.Text, l2EmbedTimeout); ok {
+				l2Result, confident, queryVec, anchorMaxCos = out.result, out.confident, out.queryVec, out.anchorMaxCos
+				l2Ran = true
+			} else {
+				l2TimedOut = true
+				log.Printf("[UnifiedIntentClassifier] Layer 2 timed out after %s; escalating to tree: text_len=%d", l2EmbedTimeout, utf8.RuneCountInString(msg.Text))
+			}
+		} else {
+			l2Result, confident, queryVec, anchorMaxCos = classifyByEmbeddingVecScores(emb, anchors, msg.Text)
+			l2Ran = true
+		}
+		if l2TimedOut {
+			goto layer3
+		}
 		if len(queryVec) > 0 {
 			l2Result.QueryVec = append([]float32(nil), queryVec...)
 		}
@@ -529,6 +579,7 @@ func (u *UnifiedIntentClassifier) classifyContext(ctx context.Context, msg Messa
 		}
 	}
 
+layer3:
 	// L3 is reached only when embedding is unavailable or cannot separate the
 	// candidate intents with enough confidence. Empty text has nothing for
 	// the tree to read; the L2 branch above already returned when it ran.
