@@ -89,6 +89,12 @@ func skydiveWorkTestArm(t *testing.T, armed bool) {
 // test starts from a pristine card state.
 func skydiveWorkTestResetState(t *testing.T, win *application.WebviewWindow, ready bool) {
 	t.Helper()
+	prevHideMain, prevRevealMain := skydiveHideMainWindowFn, skydiveRevealMainWindowFn
+	skydiveHideMainWindowFn = func(a *App) { a.mainWindowHidden.Store(true) }
+	skydiveRevealMainWindowFn = func(a *App) { a.mainWindowHidden.Store(false) }
+	t.Cleanup(func() {
+		skydiveHideMainWindowFn, skydiveRevealMainWindowFn = prevHideMain, prevRevealMain
+	})
 	skydiveWorkMu.Lock()
 	skydiveWorkWin = win
 	skydiveWorkCardShown = false
@@ -108,6 +114,12 @@ func skydiveWorkTestResetState(t *testing.T, win *application.WebviewWindow, rea
 		skydiveWorkMu.Unlock()
 		skydiveWorkCardNativeShown.Store(false)
 		skydiveHidMainWindow.Store(false)
+		done := make(chan struct{})
+		skydiveWorkEnqueue(func() { close(done) })
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 	})
 }
 

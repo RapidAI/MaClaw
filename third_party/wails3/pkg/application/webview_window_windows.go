@@ -88,6 +88,10 @@ type windowsWebviewWindow struct {
 	showRequested     bool        // Track if show() was called before navigation completed
 	visibilityTimeout *time.Timer // Timeout to show window if navigation is delayed
 	windowShown       bool        // Track if window container has been shown
+	// keepRenderingHidden marks a hideKeepRendering state: the top-level HWND is
+	// hidden (and controller bounds collapsed for visual hosting) while the
+	// controller's IsVisible stays true for background capture/timers.
+	keepRenderingHidden bool
 	// Track whether content protection has been applied to the native window yet
 	contentProtectionApplied bool
 
@@ -1648,6 +1652,12 @@ func (w *windowsWebviewWindow) show() {
 	w32.ShowWindow(w.hwnd, w32.SW_SHOW)
 	w.windowShown = true
 	w.showRequested = true
+	if w.keepRenderingHidden {
+		if w.chromium != nil {
+			w.chromium.Resize()
+		}
+		w.keepRenderingHidden = false
+	}
 	w.updateContentProtection()
 
 	// Show WebView if navigation has completed
@@ -1701,10 +1711,30 @@ func (w *windowsWebviewWindow) showNoActivate() {
 	}
 }
 
+func (w *windowsWebviewWindow) hideKeepRendering() {
+	w.keepRenderingHidden = true
+	// Windowed WebView2 content lives in a child HWND chain and hides with the
+	// top-level HWND. Visual-hosted (WINDOW_TO_VISUAL) content lives in a
+	// DirectComposition tree whose input surface would otherwise keep hit-testing
+	// the hidden window's last rectangle: collapse controller bounds to 0x0
+	// instead of hiding the controller, so page visibility/timers/audio keep running.
+	if w.parent.options.Windows.WebView2CompositionHosting && w.chromium != nil && w.chromium.GetController() != nil {
+		w.chromium.ResizeWithBounds(&edge.Rect{Left: 0, Top: 0, Right: 0, Bottom: 0})
+	}
+	w32.ShowWindow(w.hwnd, w32.SW_HIDE)
+	w.windowShown = false
+	w.showRequested = false
+	if w.visibilityTimeout != nil {
+		w.visibilityTimeout.Stop()
+		w.visibilityTimeout = nil
+	}
+}
+
 func (w *windowsWebviewWindow) hide() {
 	w32.ShowWindow(w.hwnd, w32.SW_HIDE)
 	w.windowShown = false
 	w.showRequested = false
+	w.keepRenderingHidden = false
 
 	// Symmetric with show()'s chromium.Show(): under UseVisualHosting a bare
 	// SW_HIDE leaves the DirectComposition input surface hit-testing where the
@@ -2318,7 +2348,9 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 			bounds := &edge.Rect{Left: 0, Top: 0, Right: width, Bottom: height}
 			InvokeSync(func() {
 				time.Sleep(1 * time.Nanosecond)
-				w.chromium.ResizeWithBounds(bounds)
+				if !w.keepRenderingHidden {
+					w.chromium.ResizeWithBounds(bounds)
+				}
 				if reassertVisualHostAfterSize && (w.windowShown || w.showRequested) &&
 					w.chromium != nil && w.chromium.CompositionControllerReady() {
 					// Restoring a visual-hosted window from maximised can leave its

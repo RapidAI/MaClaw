@@ -581,6 +581,22 @@ func (w *WebviewWindow) Hide() Window {
 	return w
 }
 
+// HideKeepRendering hides the native window from the screen and taskbar while
+// keeping the WebView2 controller visible to Chromium. Background audio capture
+// and timers in the page therefore continue without hidden-page throttling or
+// freezing. On platforms without native support it falls back to Hide.
+func (w *WebviewWindow) HideKeepRendering() Window {
+	w.options.Hidden = true
+	if w.impl != nil {
+		if impl, ok := w.impl.(interface{ hideKeepRendering() }); ok {
+			InvokeSync(impl.hideKeepRendering)
+		} else {
+			InvokeSync(w.impl.hide)
+		}
+	}
+	return w
+}
+
 func (w *WebviewWindow) SetURL(s string) Window {
 	url, _ := assetserver.GetStartURL(s)
 	w.options.URL = url

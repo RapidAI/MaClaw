@@ -163,15 +163,6 @@ export function SkydiveRailButton() {
         if (!payload || typeof payload !== 'object') return;
         const status = payload as SkydiveStatusPayload;
         setSkydive(prev => reduceSkydiveStatus(prev, status));
-        // A fatal microphone failure reported by the work-card window lands
-        // on the restored main window's persistent error strip, not only in a
-        // transient toast.
-        const micError = typeof status.mic_error === 'string' ? status.mic_error.trim() : '';
-        if (micError && (status.armed === false || status.phase === 'off')) {
-            setToast(micError);
-            setLastError(micError);
-            setPanelOpen(true);
-        }
     }, []);
 
     useEffect(() => {
@@ -263,8 +254,9 @@ export function SkydiveRailButton() {
         const now = Date.now();
         if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
         lastLevelAtRef.current = now;
-        // Fallback rail capture (used until the shown work card claims the mic):
-        // mirror levels to the card on the shared event bus.
+        // The rail owns the mic for the whole session — the main window hides
+        // via HideKeepRendering (controller stays visible, timers unthrottled),
+        // and the work card draws its trace from these forwarded levels.
         if (typeof EventsEmit === 'function') {
             try { EventsEmit('skydive:levels', rms); } catch { /* event bus unavailable */ }
         }
@@ -293,12 +285,11 @@ export function SkydiveRailButton() {
         }
     }, [active, skydive.stopShortcutAvailable]);
 
-    // Rail owns the mic by default (and whenever the card is unavailable) so
-    // arming never waits on card readiness. Once the shown work card claims
-    // capture (mic_owner='work_card'), this effect's cleanup stops the rail
-    // capture before the card opens its own stream — no double capture.
+    // Capture stays in the main window's rail component for the entire session:
+    // no cross-window mic handoff, one stream and one partial clock. Hiding the
+    // main window uses HideKeepRendering so WebView timers/audio never suspend.
     useEffect(() => {
-        if (!active || skydive.micOwner === 'work_card') return;
+        if (!active) return;
         return startSkydivePartialCapture({
             onLevel: handleLevel,
             onError: (err) => {
@@ -327,7 +318,7 @@ export function SkydiveRailButton() {
                 }
             },
         });
-    }, [active, skydive.micOwner, applyStatus]);
+    }, [active, applyStatus]);
 
     // The floating work card is the single working interface: it stays
     // frontmost over the target app's window, so the rail panel — which

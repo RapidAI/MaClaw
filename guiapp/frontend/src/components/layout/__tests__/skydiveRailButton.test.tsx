@@ -325,39 +325,6 @@ describe('SkydiveRailButton consent panel', () => {
         expect(screen.queryByTestId('skydive-rail-panel')).toBeNull();
     });
 
-    it('yields mic capture to a claimed work card and resumes it when ownership returns to rail', async () => {
-        const button = await armViaPanel();
-        await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
-        act(() => {
-            statusHandler()!({ seq: 2, armed: true, phase: 'on', mic_owner: 'work_card', work_card_shown: true });
-        });
-        expect(mockState.captureCleanup).toHaveBeenCalledTimes(1);
-        expect(mockState.startCapture).toHaveBeenCalledTimes(1);
-        act(() => {
-            statusHandler()!({ seq: 3, armed: true, phase: 'acting', mic_owner: 'work_card', work_card_shown: true });
-        });
-        expect(mockState.startCapture).toHaveBeenCalledTimes(1);
-        act(() => {
-            statusHandler()!({ seq: 4, armed: true, phase: 'on', mic_owner: 'rail', work_card_shown: true });
-        });
-        expect(mockState.startCapture).toHaveBeenCalledTimes(2);
-        expect(button.getAttribute('aria-pressed')).toBe('true');
-    });
-
-    it('surfaces a work-card mic failure from status on the persistent panel strip', async () => {
-        const button = await armViaPanel();
-        act(() => {
-            statusHandler()!({
-                seq: 9, armed: false, phase: 'off', reason: 'mic_failed',
-                mic_owner: 'rail', mic_error: '麦克风已断开，Skydive 已关闭',
-            });
-        });
-        await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('false'));
-        expect(screen.getByTestId('skydive-rail-panel')).toBeTruthy();
-        expect(screen.getByTestId('skydive-panel-last-error').textContent).toContain('麦克风已断开');
-        expect(screen.getAllByRole('alert')).toHaveLength(1);
-    });
-
     it('broadcasts mic levels for the work card and keeps the capture across acting', async () => {
         const button = await armViaPanel();
         expect(screen.queryByTestId('skydive-rail-panel')).toBeNull();
@@ -365,8 +332,8 @@ describe('SkydiveRailButton consent panel', () => {
         act(() => {
             mockState.lastOptions?.onLevel?.(0.5);
         });
-        // Until the shown work card claims the mic (default micOwner='rail'),
-        // the rail's fallback capture mirrors levels on the shared bus.
+        // The rail keeps the single capture for the whole session and mirrors
+        // its levels to the work card over the shared event bus.
         expect(mockState.EventsEmit).toHaveBeenCalledWith('skydive:levels', 0.5);
 
         // The mic stays open across on→acting: same capture, no restart.

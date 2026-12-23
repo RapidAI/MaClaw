@@ -17,37 +17,21 @@ import {
 } from '../layout/skydiveStatus';
 import { appendSkydiveWaveLevel, SkydiveWaveform } from '../layout/SkydiveWaveform';
 import { SkydiveMark } from '../layout/SidebarNavIcons';
-import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 
 const WAVE_LEVEL_MIN_INTERVAL_MS = 80;
 
-type SkydiveWorkMicBinding = (...args: unknown[]) => unknown;
-
-/** Optional binding lookup through the wails3 window.go service proxy: older
- *  hosts or partial test mocks without the work-mic methods simply fall back
- *  to the rail's capture in the main window. */
-function skydiveWorkMicBinding(name: string): SkydiveWorkMicBinding | null {
+/** Esc stops the session only when this card window itself has keyboard focus
+ *  (the card is normally click-through/NOACTIVATE, so the always-available
+ *  gesture is the global stop chord printed on the card). Never bind Esc
+ *  globally: the operated app needs Esc for its own menus and dialogs. */
+function stopSkydiveFromWorkCard() {
     try {
         const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
-        const fn = app ? app[name] : undefined;
-        return typeof fn === 'function' ? (fn as SkydiveWorkMicBinding).bind(app) : null;
-    } catch {
-        return null;
-    }
-}
-
-function releaseSkydiveWorkMicToken(token: number) {
-    if (token <= 0) return;
-    const release = skydiveWorkMicBinding('SkydiveReleaseWorkCardMic');
-    if (!release) return;
-    try {
-        void Promise.resolve(release(token)).catch(() => {});
+        const disarm = app ? app.SkydiveDisarm : undefined;
+        if (typeof disarm === 'function') {
+            void Promise.resolve((disarm as (...args: unknown[]) => unknown).call(app)).catch(() => {});
+        }
     } catch { /* host unavailable */ }
-}
-
-function skydiveWorkMicErrorText(err: unknown): string {
-    const text = err instanceof Error ? err.message : String(err || '');
-    return text.trim() || '麦克风不可用，Skydive 已关闭';
 }
 
 /** The mini-bar's trace is a slimmer window of the same ring: 16 bars fill
@@ -78,23 +62,23 @@ function skydiveWorkCopy(phase: SkydiveState['phase']): { chip: string; desc: st
  *  The card is a pure HUD: the window is WS_EX_TRANSPARENT click-through
  *  (the same contract as the skydive circle), so it never eats a click
  *  aimed at the app below it. It renders NO interactive controls; stopping
- *  lives in the voice stop phrase and the global stop chord. While shown, the
- *  card owns the microphone capture so the MaClaw main window can stay hidden
- *  for the whole work session without suspending a hidden WebView's audio or
- *  timers. Until the card claims and reports live audio, the rail captures. */
+ *  lives in the voice stop phrase, the global stop chord (printed on the
+ *  card) or Esc when the card has focus. The microphone stays with the rail
+ *  in the main window: HideKeepRendering hides the main window's top-level
+ *  HWND without hiding its WebView controller, so capture timers/audio are
+ *  never throttled. Levels arrive on `skydive:levels` and heard text on
+ *  `skydive:partial` — the same display path the card used before. */
 export default function SkydiveWorkWindow() {
     const [skydive, setSkydive] = useState<SkydiveState>(SKYDIVE_INITIAL_STATE);
     const [pendingConfirmTick, setPendingConfirmTick] = useState(0);
     const [partial, setPartial] = useState('');
     const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
-    const [captureError, setCaptureError] = useState('');
     const lastLevelAtRef = useRef(0);
     const lastStatusSeqRef = useRef(-1);
     const lastUtteranceRef = useRef('');
     const phase = skydive.phase;
     const pressed = phase === 'on' || phase === 'acting';
-    const captureActive = pressed && skydive.workCardShown;
 
     const applyStatus = useCallback((payload: unknown) => {
         if (!payload || typeof payload !== 'object') return;
@@ -220,95 +204,18 @@ export default function SkydiveWorkWindow() {
             setCaption('');
         }
     }, [phase]);
-    // Work-card microphone ownership. Claim FIRST (which stops the rail's
-    // capture via mic_owner='work_card'), then open the card's own stream.
-    // Only an onReady graph report tells the backend to hide the main window;
-    // if the card fails to start, releasing the token hands capture back to
-    // the rail and restores the main window.
+
+    // Local Esc works whenever the card window has focus; the global stop
+    // chord printed on the card covers the normal click-through/no-focus state.
     useEffect(() => {
-        if (!captureActive) {
-            setCaptureError('');
-            return;
-        }
-        const claim = skydiveWorkMicBinding('SkydiveClaimWorkCardMic');
-        if (!claim) return;
-        let cancelled = false;
-        let claimToken = 0;
-        let cleanupCapture: (() => void) | undefined;
-        let fatalReported = false;
-        const reportFatal = (err: unknown) => {
-            if (fatalReported) return;
-            fatalReported = true;
-            const msg = skydiveWorkMicErrorText(err);
-            if (!cancelled) setCaptureError(msg);
-            const fail = skydiveWorkMicBinding('SkydiveWorkCardMicFailed');
-            if (fail) {
-                try { void Promise.resolve(fail(msg)).catch(() => {}); } catch { /* host unavailable */ }
-            } else {
-                // Older host without the reason-preserving binding: still
-                // disarm rather than leaving an armed session with no mic.
-                const disarm = skydiveWorkMicBinding('SkydiveDisarm');
-                if (disarm) {
-                    try { void Promise.resolve(disarm()).catch(() => releaseSkydiveWorkMicToken(claimToken)); } catch { releaseSkydiveWorkMicToken(claimToken); }
-                } else {
-                    releaseSkydiveWorkMicToken(claimToken);
-                }
-            }
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.repeat) return;
+            event.preventDefault();
+            stopSkydiveFromWorkCard();
         };
-        void Promise.resolve(claim()).then(rawToken => {
-            const token = typeof rawToken === 'number' && Number.isFinite(rawToken)
-                ? rawToken : Number(rawToken) || 0;
-            if (cancelled) {
-                releaseSkydiveWorkMicToken(token);
-                return;
-            }
-            if (token <= 0) return;
-            claimToken = token;
-            try {
-                cleanupCapture = startSkydivePartialCapture({
-                    onLevel: (rms) => {
-                        const now = Date.now();
-                        if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
-                        lastLevelAtRef.current = now;
-                        setLevels(prev => appendSkydiveWaveLevel(prev, rms));
-                    },
-                    onPartial: (text) => {
-                        const next = text.trim();
-                        if (!next) return;
-                        setPartial(next);
-                        lastUtteranceRef.current = next;
-                        setCaptureError('');
-                    },
-                    onCancelMark: () => {
-                        setPartial('');
-                        setCaption('');
-                        lastUtteranceRef.current = '';
-                    },
-                    onError: (err) => {
-                        const msg = skydiveWorkMicErrorText(err);
-                        if (/skydive is off/i.test(msg)) return;
-                        setCaptureError(msg);
-                    },
-                    onFatal: reportFatal,
-                    onReady: () => {
-                        if (cancelled) return;
-                        setCaptureError('');
-                        const live = skydiveWorkMicBinding('SkydiveWorkCardMicLive');
-                        if (live) {
-                            try { void Promise.resolve(live(token)).catch(() => {}); } catch { /* host unavailable */ }
-                        }
-                    },
-                });
-            } catch (err) {
-                reportFatal(err);
-            }
-        }).catch(() => {});
-        return () => {
-            cancelled = true;
-            cleanupCapture?.();
-            releaseSkydiveWorkMicToken(claimToken);
-        };
-    }, [captureActive]);
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     // A pending-confirm row must never linger past the session: the status
     // bump on disarm clears pendingConfirm through the reducer, but guard
@@ -340,10 +247,7 @@ export default function SkydiveWorkWindow() {
             : '';
         let miniText: string;
         let miniTone: 'normal' | 'confirm' | 'painting' = 'normal';
-        if (captureError) {
-            miniText = captureError;
-            miniTone = 'confirm';
-        } else if (pendingConfirm) {
+        if (pendingConfirm) {
             // The amber chip already says 待确认 + countdown; the live line
             // spends its ~20 visible runes on WHAT is parked and HOW to
             // answer, so an ellipsis never eats the response phrase.
@@ -359,7 +263,7 @@ export default function SkydiveWorkWindow() {
         }
         const stopHint = skydive.stopShortcutAvailable
             ? `说「停止」 · ${skydive.stopShortcutChord || 'Ctrl+Shift+M'}`
-            : '说「停止」或回侧栏关闭';
+            : '说「停止」或托盘恢复关闭';
         return (
             <div className="skydive-work skydive-work--compact" data-state={phase}>
                 <div className="skydive-panel skydive-work__card skydive-work__card--compact" data-testid="skydive-work-card-compact" tabIndex={-1}>
@@ -399,11 +303,6 @@ export default function SkydiveWorkWindow() {
                             {!skydive.stopShortcutAvailable && pressed && (
                                 <p className="skydive-panel__confirm" data-testid="skydive-work-stop-shortcut-unavailable" role="status">
                                     停止快捷键 {skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或从托盘恢复主窗口关闭
-                                </p>
-                            )}
-                            {captureError && (
-                                <p className="skydive-panel__confirm skydive-work__capture-error" data-testid="skydive-work-capture-error" role="status">
-                                    {captureError}
                                 </p>
                             )}
                             {pendingConfirm && (

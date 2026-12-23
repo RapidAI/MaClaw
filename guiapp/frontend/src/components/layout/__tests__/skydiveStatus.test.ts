@@ -45,7 +45,7 @@ describe('reduceSkydiveStatus', () => {
         expect(paused.phase).toBe('on');
         expect(paused.armed).toBe(true);
         expect(paused.sessionKey).toBe('sess');
-        expect(Object.keys(paused).sort()).toEqual(['armed', 'micError', 'micOwner', 'painting', 'pendingConfirm', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey', 'stopShortcutAvailable', 'stopShortcutChord', 'workCardCompact', 'workCardShown']);
+        expect(Object.keys(paused).sort()).toEqual(['armed', 'painting', 'pendingConfirm', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey', 'stopShortcutAvailable', 'stopShortcutChord', 'workCardCompact']);
         expect(paused.pendingConfirm).toBeNull();
     });
 
@@ -108,23 +108,4 @@ describe('reduceSkydiveStatus', () => {
         expect(reduceSkydiveStatus(next, null)).toBe(next);
     });
 
-    it('tracks mic ownership, native card visibility and mic error fields', () => {
-        const claimed = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
-            seq: 1, armed: true, phase: 'on', mic_owner: 'work_card', work_card_shown: true,
-        });
-        expect(claimed.micOwner).toBe('work_card');
-        expect(claimed.workCardShown).toBe(true);
-        const kept = reduceSkydiveStatus(claimed, { seq: 2, armed: true, phase: 'acting' });
-        expect(kept.micOwner).toBe('work_card');
-        expect(kept.workCardShown).toBe(true);
-        const failed = reduceSkydiveStatus(kept, {
-            seq: 3, armed: false, phase: 'off', mic_owner: 'rail', mic_error: '麦克风已断开',
-        });
-        expect(failed.micOwner).toBe('rail');
-        expect(failed.micError).toBe('麦克风已断开');
-        const nextArm = reduceSkydiveStatus(failed, {
-            seq: 4, armed: true, phase: 'on', mic_owner: 'rail', mic_error: '',
-        });
-        expect(nextArm.micError).toBe('');
-    });
 });

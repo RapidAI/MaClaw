@@ -11115,7 +11115,7 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
   全程**不 MoveFocus**），**不要再叠加 wails `win.Show()`**——后者是
   `SW_SHOW`，会激活卡片抢目标窗口焦点。与光标圆圈（`skydiveExTransparent`）同一契约：
   可交互的卡片会把打向下方的点击全部吃掉。卡片因此**不渲染任何交互控件**
-  （停止 = 语音「停止」短语、全局停止快捷键或系统托盘/恢复后的侧栏面板）。
+  （停止 = 语音「停止」短语、全局停止快捷键、卡片有焦点时的 Esc，或托盘/恢复后的侧栏面板）。
 - **居中跟随主窗口**：居中对象是**整个 `main` 窗口的矩形**，不是中间的内容
   列（几何中心落在聊天区是左轨+侧栏的自然结果，不等于"按内容列居中"）。
   wails3 的 Position/Size 在 Windows 上全是 DIP，直接做算术（`skydiveWorkOrigin`，
@@ -11153,42 +11153,44 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
   因此卡片不用隐藏，模型也看不到卡片遮挡内容；该原生路径失败/空白才回落 CAPTUREBLT +
   full scope，并用 `maskWorkCardInCapture`（矩形来自 `skydiveWorkCardScreenRect` →
   `GetWindowRect` 物理像素，经 `MapScreenToCapture` 映射到图片像素）在图片内填中性灰块。
-- **工作卡持有麦克风，首块音频就绪后才隐藏主窗口**（`skydive_work_mic.go`，2026-12-23）：
-  若把麦克风留在主窗口再 `a.hideMainWindow()`，wails `Hide()` 会调 `chromium.Hide()`
-  把 WebView2 controller 设为不可见并触发后台定时器节流（250ms 部分识别切片会变慢），
-  所以不能靠隐藏主窗口继续采集。握手顺序：
-  ① arm 时 `mic_owner='rail'`，rail 照旧先采集（卡片未就绪/创建失败也有可用麦克风）；
-  ② `showSkydiveWorkCardTask` 真正显示卡片后发布带 `work_card_shown=true` 的 status，
-  卡片组件据此调 `SkydiveClaimWorkCardMic()` 拿**单调递增 token**（每次 claim 都递增，
-  防止旧异步清理释放新 claim）；后端把 `mic_owner` 改成 `'work_card'` 并发 status，
-  rail 的采集 effect 依赖 `[active, skydive.micOwner]`，cleanup 停掉 rail 流后卡片才在
-  claim Promise resolve 后调 `startSkydivePartialCapture`——同一时刻只有一个采集流；
-  ③ 音频图与 partial timer 挂好后 `startSkydivePartialCapture` 新增 `onReady` 回调触发，
-  卡片调 `SkydiveWorkCardMicLive(token)`（校验当前 token 且 `skydiveWorkCardNativeShown`），
-  Go 端只在这一次调 `a.hideMainWindowForSkydive(token)`——它在 `skydiveMainHandoffMu`
-  锁内**再次复核 token/owner/armed/卡片在屏**后才 `a.hideMainWindow()`（正常隐藏并更新
-  `mainWindowHidden` 与托盘状态、不弹桌面宠物），防住 token 检查与隐藏之间的 disarm/re-arm
-  竞态；重复 live 不重复隐藏。
-  **恢复与兜底**：`skydiveWorkWindowSyncStatus` 在非 on/acting 意图时**同步**调
-  `restoreMainWindowAfterSkydive()`（不等可能排在慢窗口创建后的串行 hide 任务），卡片原生
-  hide 仍在队列里执行。只有 `skydiveHidMainWindow=true` 且 `mainWindowHidden` 仍为 true 才
-  调 `a.revealMainWindow()`：arm 前就已隐藏的主窗口不抢过来、不替你重新弹出；工作中用户
-  用托盘/宠物手动恢复了主窗口，停止时不重复弹也不抢焦点；`startupSuperseded` 或 ctx 已取消
-  （退出中 disarm）绝不恢复主窗口。卡片采集中途意外释放（组件卸载/`SkydiveReleaseWorkCardMic`
-  匹配当前 token）且会话仍 armed 时，`mic_owner` 退回 `'rail'` 并恢复主窗口让 rail 接手采集。
-  **token 与错误**：`SkydiveReleaseWorkCardMic(token)` / `SkydiveWorkCardMicLive(token)` 只认
-  `skydiveRT.workCardMicToken` 相等的请求；disarm 重置 `micOwner='rail'` 并递增 token 使迟到
-  live 失效。卡片 `onFatal` 调 `SkydiveWorkCardMicFailed(msg)`（`fail()` 本身只回调 `onFatal`
-  不自行 disarm；老宿主缺该绑定时回落 `SkydiveDisarm`）→ 先读当前 `skydiveRT.epoch`，再经
-  `skydiveDisarmWithReasonChecked` → `skydiveDisarmCoreChecked` 在**同一锁内**校验 epoch 未变
-  才写 `micError` 并执行 disarm 与后续释放——旧会话迟到的 fatal 不会误杀刚重开的新会话；
-  status 带 `mic_error`，
-  rail `applyStatus` 收到非空 `mic_error` 的 off 状态时设置 `toast`/`lastError`/`setPanelOpen(true)`，
-  主窗口恢复后持久错误条直接可见（下次 arm 清空）。卡片采集的非致命 `onError` 只显示在卡片
-  错误行/紧凑条 amber 行，不打断会话。
-- **停止提示不指向已隐藏的侧栏**：主窗口工作时隐藏，卡片底部提示在停止快捷键可用时写
-  `说「停止」或按 <chord> 停止`，快捷键不可用或快捷键注册失败的警告行改指
-  「语音“停止”或从托盘恢复主窗口关闭」，不再引导用户去找已被隐藏的布宝侧栏。
+- **麦克风始终留在 rail，主窗口用 `HideKeepRendering` 隐藏**（`skydive_work_main_window.go`，
+  2026-12-23 二次改，**推翻当天早些时候的“把采集搬进工作卡窗口”方案**）：
+  - **教训（真机故障）**：曾把 `startSkydivePartialCapture` 移进预热的工作卡窗口并在首块音频后
+    普通 `a.hideMainWindow()` 隐藏主窗口。现场诊断只有 `mic-open`/`worklet attached`/
+    `first-chunk`，之后说话**波形不动、35 秒无任何 partial、连 5s 停滞看门狗都没触发**——
+    分块回调与定时器一起停，是卡片 WebView 页在 Chromium 侧仍被视为后台/隐藏页导致任务节流/
+    冻结的表现；跨窗口交接还叠加了双采集短暂重叠、`SkydiveVADFeed` 全局单流串扰与 PCM
+    `skydivePartialReqSeq` 全局 CAS（各窗口本地 `reqId` 从 1 重数，`reqId<=cur` 静默返回 `""`）
+    多个脆弱点。**不要再把采集跨窗口移进卡片**：卡片是纯显示 HUD，从不调用
+    `startSkydivePartialCapture`。rail 的 `handleLevel` 照旧 `EventsEmit('skydive:levels', rms)`
+    （80ms 节流），卡片订阅它画波形；`SkydiveHearPartial` 发 `skydive:partial` 画转写。
+  - **主窗口隐藏不隐藏 WebView controller**：wails `Hide()` 会调 `chromium.Hide()`
+    （`PutIsVisible(false)`）使页面 `visibilityState=hidden` 触发后台定时器节流，所以不能用它
+    藏正在采集的主窗口。本地补丁新增 `WebviewWindow.HideKeepRendering()`（Windows
+    `windowsWebviewWindow.hideKeepRendering`）：先把 `keepRenderingHidden=true`；视觉托管
+    （`WebView2CompositionHosting`）先 `chromium.ResizeWithBounds(0x0)` 把 DirectComposition
+    输入面缩成 0（避免隐藏后留桌面点击死区），非视觉托管 WebView 在子 HWND 链里随父隐藏；
+    然后只 `ShowWindow(SW_HIDE)` 藏顶层 HWND，**绝不调 `chromium.Hide()`**——controller 的
+    `IsVisible` 保持 true，页面 `visibilityState` 仍是 `visible`，250ms 切片 `setInterval` 与
+    AudioWorklet 全速运行。WM_SIZE 在 `keepRenderingHidden` 时不重扩 controller bounds；普通
+    `hide()` 清该标志。恢复走 `show()`：在 `keepRenderingHidden` 时先 `w.chromium.Resize()`
+    还原 client rect 大小，再正常 `ShowWindow(SW_SHOW)` + `chromium.Show()`。非 Windows 无
+    原生分支，回落普通 `Hide()`（Windows 为本契约实现平台）。
+  - **显隐与恢复**：`showSkydiveWorkCardTask` 先 `skydiveWorkShowWindowFn(win)`（卡片已上屏）
+    再 `a.hideMainWindowForSkydive()` → `hideMainWindowKeepingCapture()`（`mainWindowHidden=true`、
+    `wails3MainWindow.HideKeepRendering()`，同步 taskbar badge 与托盘可见状态，不弹桌面宠物）。
+    `skydiveWorkWindowSyncStatus` 在非 on/acting 意图时**同步**调 `restoreMainWindowAfterSkydive()`
+    （不等串行队列）：仅当 `skydiveHidMainWindow=true` 且 `mainWindowHidden` 仍为 true 且非关机
+    （`startupSuperseded`/ctx 已取消不弹）才 `a.revealMainWindow()`；arm 前已隐藏、或工作中用户
+    用托盘手动恢复过的主窗口不重复弹/不抢焦点。卡片隐藏仍在串行队列里执行。
+- **Esc 与全局停止键提示**：卡片组件监听本窗口 `keydown` 的 `Escape`（忽略 `event.repeat`）调
+  `SkydiveDisarm`——**只在卡片窗口自己有焦点时生效，绝不全局注册 Esc**（目标软件需要 Esc
+  关自己的菜单/对话框；卡片平时 `WS_EX_TRANSPARENT|WS_EX_NOACTIVATE` 点击穿透且无焦点）。
+  日常停止靠全局停止快捷键（默认 `Ctrl+Shift+M`，配置键 `skydive_stop_shortcut`），底部提示
+  在快捷键可用时写 `说「停止」或按 <chord> 停止`，快捷键不可用/注册失败时改指「语音“停止”或
+  从托盘恢复主窗口关闭」，不引导用户去找已隐藏的布宝侧栏。arm/disarm 同时复位
+  `skydivePartialReqSeq` 与 `skydiveEarlyReqSeq`（修 early 序列跨会话不复位导致新页面 `reqId`
+  从 1 重数被后端 `reqId<=cur` 静默丢弃的隐患）。
 - **卡片去视觉闪烁**：`.skydive-work__card` 覆写
   `.skydive-panel__chip[data-state='on']::before { animation: none }` 与
   `.skydive-panel__stage > * { animation: none }`（只关卡片工作态的呼吸点与淡入上浮，
@@ -11297,10 +11299,10 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
 - 测试：`skydive_capture_exclusion_test.go`
   （`TestSkydiveReadForegroundKeepsWorkCardVisibleForThumbnail`、
   `TestSkydiveCaptureExclusionFullScopeNeverHidesWorkCard`、嵌套恢复顺序）、
-  `skydive_work_mic_test.go`（live 才隐藏主窗口/停止恢复/预隐藏与手动恢复/关机不弹/
-  token 防串/失败 `mic_error`/图片遮罩）与
-  `SkydiveWorkWindow.test.tsx` / `skydiveRailButton.test.tsx`（卡片 claim/onReady/释放/
-  延迟 claim 竞态/fatal 绑定、rail 让出与接回/持久错误条、CSS 去动画 pin）、
+  `skydive_work_main_window_test.go`（先显示卡片再隐藏主窗口/停止恢复/预隐藏与手动恢复/
+  关机不弹/early reqSeq 复位/图片遮罩）与
+  `SkydiveWorkWindow.test.tsx` / `skydiveRailButton.test.tsx`（卡片 Esc 停止、转发 `skydive:levels`
+  画波形、rail 单一采集跨 on→acting 不重启、CSS 去动画 pin）、
   `skydive_work_window_test.go` 的
   `TestSkydivePrewarmCreatesHiddenCardWindowOnce`、
   `frontend_startup_restart_test.go` 的主资产计数排除卡片窗口、
@@ -11327,9 +11329,9 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
   武装首块 watchdog——旧计数不清，停滞交接后的首块判定会 no-op，第二条死路
   要等下一个 stall tick 才暴露；stall watchdog 覆盖交接后新块流起来的停滞。
 - **没有静默 no-op**：`mediaDevices`/绑定缺失、流为 null、AudioContext
-  挂起（先 `resume()`，仍挂起才致命）全部走 `onFatal` → rail 回退采集调
-  `SkydiveMicFailed`，常驻工作卡采集调 `SkydiveWorkCardMicFailed(msg)`（带 `mic_error`
-  进 status，见工作卡片一节）。麦克风打开之后的每个 await 都有 `SKYDIVE_STAGE_TIMEOUT_MS`
+  挂起（先 `resume()`，仍挂起才致命）全部走 `onFatal` → rail 采集调
+  `SkydiveMicFailed`（卡片只显示，不自采集，fatal 由 rail 打开面板持久错误条并在主窗口恢复后
+  可见）。麦克风打开之后的每个 await 都有 `SKYDIVE_STAGE_TIMEOUT_MS`
   （3s）界（config 绑定、worklet 模块加载、resume）——8s 超时只护
   `getUserMedia`，而绑定 POST 在主线程服务，首开时卡片窗口创建占主线程几秒，
   无界 await 会让麦克风开着但图永不挂上。`addModule` 超时后落回

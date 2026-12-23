@@ -66,8 +66,8 @@ var (
 	// the operator already stopped is never resurrected around a
 	// screenshot.
 	skydiveWorkCardShown bool
-	// skydiveWorkCardNativeShown mirrors the card's on-screen state without
-	// taking skydiveWorkMu (skydiveStatusLocked reads it while holding skydiveRT.mu).
+	// skydiveWorkCardNativeShown mirrors the card's on-screen state for the
+	// screenshot exclusion/mask path without taking skydiveWorkMu.
 	skydiveWorkCardNativeShown atomic.Bool
 	// skydiveWorkCardWanted is the funnel's latest INTENT, written
 	// synchronously with the status stream. Deduping on shown instead
@@ -557,9 +557,10 @@ func (a *App) showSkydiveWorkCardTask() {
 	placeSkydiveWorkWindow()
 	skydiveWorkSetShown(true)
 	skydiveWorkShowWindowFn(win)
-	// Publish work_card_shown=true now that the card is really on screen; the
-	// card's React side claims the microphone only after seeing this flag.
-	skydivePublishStatusForApp(a)
+	// The card is on screen; hand the screen to it by hiding the main window's
+	// top-level shell while keeping the main WebView's controller visible so
+	// the rail's microphone capture continues without hidden-page throttling.
+	a.hideMainWindowForSkydive()
 }
 
 func hideSkydiveWorkCardTask() {

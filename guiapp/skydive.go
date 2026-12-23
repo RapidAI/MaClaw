@@ -287,15 +287,11 @@ type skydiveRuntime struct {
 	pendingForget     bool
 	pendingEpoch      uint64
 
-	statusSeq        uint64
-	reason           string
-	micOwner         string
-	workCardMicToken uint64
-	workCardMicLive  bool
-	micError         string
-	pendingWake      bool
-	wakeRunning      bool
-	wakeEpoch        uint64
+	statusSeq   uint64
+	reason      string
+	pendingWake bool
+	wakeRunning bool
+	wakeEpoch   uint64
 	// wakeCancelSeq is the control cancel sequence the running wake was
 	// claimed at. A cancel-mark phrase or a soft pause that lands before the
 	// worker starts (or while it observes) bumps cancelSeq, so the stale wake
@@ -663,9 +659,6 @@ func skydiveStatusLocked() map[string]any {
 		"painting": skydiveRT.painting,
 		// G5: mini-bar preference, read by the work card.
 		"work_card_compact": skydiveWorkCompactGet(),
-		"mic_owner":         skydiveMicOwnerLocked(),
-		"work_card_shown":   skydiveWorkCardNativeShown.Load(),
-		"mic_error":         skydiveRT.micError,
 	}
 	// The parked confirmation, when one is waiting. The key is omitted
 	// entirely when nothing is parked (a typed nil map would read as
@@ -702,17 +695,10 @@ func skydiveEmitStatusPayload(st map[string]any, app *App) {
 // skydivePublishStatus bumps the status sequence and emits skydive:status.
 // It must be called without skydiveRT.mu held.
 func skydivePublishStatus() map[string]any {
-	return skydivePublishStatusForApp(nil)
-}
-
-func skydivePublishStatusForApp(target *App) map[string]any {
 	skydiveRT.mu.Lock()
 	st := skydiveBumpStatusLocked()
 	app := skydiveRT.app
 	skydiveRT.mu.Unlock()
-	if target != nil {
-		app = target
-	}
 	skydiveEmitStatusPayload(st, app)
 	return st
 }
@@ -995,9 +981,6 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.pendingEpoch = 0
 	skydiveRT.actorGen++
 	skydiveRT.reason = ""
-	skydiveRT.micOwner = skydiveMicOwnerRail
-	skydiveRT.workCardMicLive = false
-	skydiveRT.micError = ""
 	skydiveRT.pendingWake = false
 	skydiveRT.wakeRunning = false
 	skydiveRT.wakeEpoch = epoch
@@ -1026,6 +1009,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.pointerBaseSet = false
 	skydiveActingUntil.Store(0)
 	skydivePartialReqSeq.Store(0)
+	skydiveEarlyReqSeq.Store(0)
 	done := make(chan struct{})
 	skydivePruneLoopDonesLocked()
 	skydiveRT.loopDones = append(skydiveRT.loopDones, done)
@@ -1045,24 +1029,10 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 // skydiveDisarmCore updates the runtime and cancels in-flight work. It does
 // not forget a paused or stopped session.
 func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
-	st, inFlight, _ := skydiveDisarmCoreChecked(reason, app, 0, "")
-	return st, inFlight
-}
-
-// skydiveDisarmCoreChecked disarms only when expectedEpoch (0 = unconditional)
-// still matches the live armed session's epoch. micErrorMsg, when non-empty,
-// is written in the same lock acquisition so a stale failure from an earlier
-// session cannot stamp or disarm a newly re-armed session.
-func skydiveDisarmCoreChecked(reason string, app *App, expectedEpoch uint64, micErrorMsg string) (map[string]any, int, bool) {
 	// M5: classify the terminal reason before touching the runtime; the
 	// mapping is pure and the outcome is recorded after the unlock.
 	outcome := skydiveOutcomeForReason(reason)
 	skydiveRT.mu.Lock()
-	if expectedEpoch != 0 && (!skydiveRT.armed || skydiveRT.epoch != expectedEpoch) {
-		st := skydiveStatusLocked()
-		skydiveRT.mu.Unlock()
-		return st, 0, false
-	}
 	skydiveRT.armed = false
 	skydiveRT.epoch++
 	skydiveCancelForControlLocked()
@@ -1086,14 +1056,6 @@ func skydiveDisarmCoreChecked(reason string, app *App, expectedEpoch uint64, mic
 	skydiveRT.pendingWake = false
 	skydiveRT.voicePartialGen = 0
 	skydiveRT.reason = reason
-	skydiveRT.micOwner = skydiveMicOwnerRail
-	skydiveRT.workCardMicLive = false
-	skydiveRT.workCardMicToken++
-	if micErrorMsg != "" {
-		skydiveRT.micError = micErrorMsg
-	} else if reason != skydiveReasonMicFailed {
-		skydiveRT.micError = ""
-	}
 	skydiveActingUntil.Store(0)
 	skydiveResetPartialsLocked()
 	skydiveRT.modelFailures = 0
@@ -1119,6 +1081,7 @@ func skydiveDisarmCoreChecked(reason string, app *App, expectedEpoch uint64, mic
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydivePartialReqSeq.Store(0)
+	skydiveEarlyReqSeq.Store(0)
 	inFlight := skydiveRT.inFlightTools
 	skydiveRT.pendingForget = false
 	if inFlight > 0 {
@@ -1156,7 +1119,7 @@ func skydiveDisarmCoreChecked(reason string, app *App, expectedEpoch uint64, mic
 	skydiveUnregisterTextInputShortcut(textInputShortcutChord)
 	skydiveUnregisterPaintShortcut(paintShortcutChord)
 	skydiveEmitStatusPayload(st, app)
-	return st, inFlight, true
+	return st, inFlight
 }
 
 func skydiveDisarmControl(reason string) {
@@ -1172,14 +1135,7 @@ func skydiveDisarmFromControl() {
 }
 
 func skydiveDisarmWithReason(a *App, reason string) (map[string]any, error) {
-	return skydiveDisarmWithReasonChecked(a, reason, 0, "")
-}
-
-func skydiveDisarmWithReasonChecked(a *App, reason string, expectedEpoch uint64, micErrorMsg string) (map[string]any, error) {
-	st, inFlight, disarmed := skydiveDisarmCoreChecked(reason, a, expectedEpoch, micErrorMsg)
-	if !disarmed {
-		return st, nil
-	}
+	st, inFlight := skydiveDisarmCore(reason, a)
 	if inFlight > 0 {
 		skydiveRT.mu.Lock()
 		if !skydiveRT.armed && skydiveRT.pendingRelease {

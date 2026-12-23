@@ -21,12 +21,6 @@ export interface SkydiveStatusPayload {
     work_card_compact?: boolean;
     /** G6: painting annotation mode suppresses dispatch. */
     painting?: boolean;
-    /** Microphone capture owner: 'rail' (main window) or 'work_card'. */
-    mic_owner?: string;
-    /** True once the native work-card window is on screen. */
-    work_card_shown?: boolean;
-    /** Fatal work-card microphone reason (shown in the restored rail panel). */
-    mic_error?: string;
 }
 
 export interface SkydivePendingConfirmPayload {
@@ -48,9 +42,6 @@ export interface SkydiveState {
     stopShortcutChord: string;
     workCardCompact: boolean;
     painting: boolean;
-    micOwner: string;
-    workCardShown: boolean;
-    micError: string;
 }
 
 export const SKYDIVE_INITIAL_STATE: SkydiveState = {
@@ -65,9 +56,6 @@ export const SKYDIVE_INITIAL_STATE: SkydiveState = {
     stopShortcutChord: '',
     workCardCompact: false,
     painting: false,
-    micOwner: 'rail',
-    workCardShown: false,
-    micError: '',
 };
 
 export function readSkydivePhase(status: SkydiveStatusPayload | null | undefined): SkydivePhase {
@@ -110,8 +98,5 @@ export function reduceSkydiveStatus(
         stopShortcutChord: typeof status.stop_shortcut === 'string' ? status.stop_shortcut : prev.stopShortcutChord,
         workCardCompact: typeof status.work_card_compact === 'boolean' ? status.work_card_compact : prev.workCardCompact,
         painting: typeof status.painting === 'boolean' ? status.painting : prev.painting,
-        micOwner: status.mic_owner === 'work_card' || status.mic_owner === 'rail' ? status.mic_owner : prev.micOwner,
-        workCardShown: typeof status.work_card_shown === 'boolean' ? status.work_card_shown : prev.workCardShown,
-        micError: typeof status.mic_error === 'string' ? status.mic_error : prev.micError,
     };
 }
