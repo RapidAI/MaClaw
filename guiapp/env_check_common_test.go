@@ -16,13 +16,13 @@ func TestBeginEnvCheckDeduplicatesAndSerializesForcedRuns(t *testing.T) {
 	// First non-forced run acquires the lock.
 	ok1, release1 := app.beginEnvCheck(false)
 	if !ok1 || release1 == nil {
-		t.Fatalf("first beginEnvCheck(false) = (%v, %v), want (true, non-nil)", ok1, release1)
+		t.Fatalf("first beginEnvCheck(false) = (%v, %v), want (true, non-nil)", ok1, release1 != nil)
 	}
 
 	// Concurrent non-forced run is deduplicated immediately.
 	ok2, release2 := app.beginEnvCheck(false)
 	if ok2 || release2 != nil {
-		t.Fatalf("concurrent beginEnvCheck(false) = (%v, %v), want (false, nil)", ok2, release2)
+		t.Fatalf("concurrent beginEnvCheck(false) = (%v, %v), want (false, nil)", ok2, release2 != nil)
 	}
 
 	// Concurrent forced run blocks until the first run releases, then proceeds.
@@ -58,13 +58,13 @@ func TestBeginEnvCheckDeduplicatesAndSerializesForcedRuns(t *testing.T) {
 	app.frontendEnvCheckDone.Store(true)
 	ok3, release3 := app.beginEnvCheck(false)
 	if ok3 || release3 != nil {
-		t.Fatalf("post-done beginEnvCheck(false) = (%v, %v), want (false, nil)", ok3, release3)
+		t.Fatalf("post-done beginEnvCheck(false) = (%v, %v), want (false, nil)", ok3, release3 != nil)
 	}
 
 	// Forced calls still run even after frontendEnvCheckDone is marked.
 	ok4, release4 := app.beginEnvCheck(true)
 	if !ok4 || release4 == nil {
-		t.Fatalf("post-done beginEnvCheck(true) = (%v, %v), want (true, non-nil)", ok4, release4)
+		t.Fatalf("post-done beginEnvCheck(true) = (%v, %v), want (true, non-nil)", ok4, release4 != nil)
 	}
 	release4()
 }
