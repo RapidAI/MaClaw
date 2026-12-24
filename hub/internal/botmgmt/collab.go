@@ -797,8 +797,8 @@ func (s *Service) CreateCollabInvite(ctx context.Context, tenantID, fromUserID, 
 	}
 	now := s.now().UTC().Format(time.RFC3339)
 	// One relationship per pair of accounts, whichever side invited first. A
-	// settled row from the same direction is dropped so a re-invite replaces
-	// it instead of stacking stale rejected/ignored history in the list.
+	// settled row is dropped in either direction so a re-invite replaces it
+	// instead of stacking stale rejected/ignored history in the list.
 	kept := make([]*CollabInvite, 0, len(rec.Collabs)+1)
 	for _, inv := range rec.Collabs {
 		if inv == nil {
@@ -809,9 +809,7 @@ func (s *Service) CreateCollabInvite(ctx context.Context, tenantID, fromUserID, 
 			if inv.Status == CollabPending || inv.Status == CollabAccepted {
 				return *inv, nil
 			}
-			if inv.FromUserID == fromUserID {
-				continue
-			}
+			continue
 		}
 		kept = append(kept, inv)
 	}
@@ -987,14 +985,14 @@ func dropCollabScopedState(rec *record, inviteID string) {
 
 // dropBotFromCollabs removes a deleted bot from every collaboration it was
 // shared in, forgets that bot's thread read stamps and sequence counters, and
-// drops its collaboration notes. Without this the inviter keeps a ghost member
-// in rooms, bell notices and mailbox lines for a bot that no longer exists.
+// drops its collaboration notes. This covers both a shared guest bot and an
+// inviter's own bot: either side's notes would otherwise keep pointing at a
+// bot that no longer exists (waking the other mailbox and failing replies).
 func dropBotFromCollabs(rec *record, botID string) {
 	if rec == nil || strings.TrimSpace(botID) == "" {
 		return
 	}
 	botID = strings.TrimSpace(botID)
-	expired := map[string]bool{}
 	var inviters []string
 	for _, inv := range rec.Collabs {
 		if inv == nil {
@@ -1017,19 +1015,15 @@ func dropBotFromCollabs(rec *record, botID string) {
 		} else {
 			inv.SharedBotIDs = kept
 		}
-		expired[inv.ID] = true
 		if owner := strings.TrimSpace(inv.FromUserID); owner != "" {
 			inviters = append(inviters, owner)
 		}
 	}
-	if len(expired) == 0 {
-		return
-	}
 	if len(rec.CrossNotes) > 0 {
 		kept := make([]BotCrossNote, 0, len(rec.CrossNotes))
 		for _, n := range rec.CrossNotes {
-			if expired[strings.TrimSpace(n.CollabID)] &&
-				(strings.TrimSpace(n.Target) == botID || strings.TrimSpace(n.From) == botID) {
+			if strings.TrimSpace(n.CollabID) != "" &&
+				(strings.TrimSpace(n.From) == botID || strings.TrimSpace(n.Target) == botID) {
 				continue
 			}
 			kept = append(kept, n)
@@ -1038,13 +1032,13 @@ func dropBotFromCollabs(rec *record, botID string) {
 	}
 	for key := range rec.CollabThreadSeen {
 		parts := strings.SplitN(key, "|", 3)
-		if len(parts) == 3 && strings.TrimSpace(parts[2]) == botID && expired[strings.TrimSpace(parts[1])] {
+		if len(parts) == 3 && strings.TrimSpace(parts[2]) == botID {
 			delete(rec.CollabThreadSeen, key)
 		}
 	}
 	for key := range rec.CollabSeqs {
 		parts := strings.SplitN(key, "|", 2)
-		if len(parts) == 2 && strings.TrimSpace(parts[1]) == botID && expired[strings.TrimSpace(parts[0])] {
+		if len(parts) == 2 && strings.TrimSpace(parts[1]) == botID {
 			delete(rec.CollabSeqs, key)
 		}
 	}
@@ -1084,6 +1078,42 @@ func (s *Service) CollabNotesByOwner(ctx context.Context, tenantID, inviteID str
 			continue
 		}
 		if len(onlyBots) > 0 && !onlyBots[strings.TrimSpace(n.From)] && !onlyBots[strings.TrimSpace(n.Target)] {
+			continue
+		}
+		owner, id := strings.TrimSpace(n.Owner), strings.TrimSpace(n.ID)
+		if owner == "" || id == "" {
+			continue
+		}
+		out[owner] = append(out[owner], id)
+	}
+	return out, nil
+}
+
+// CollabSharedBotNotes lists, per recipient account, the stored collaboration
+// messages sent by or addressed to botID. Deleting the bot drops those notes
+// with dropBotFromCollabs whether it was a shared guest bot or an inviter's
+// own bot, so the HTTP layer settles the bell rows raised for them instead of
+// leaving notices for a deleted bot.
+func (s *Service) CollabSharedBotNotes(ctx context.Context, tenantID, botID string) (map[string][]string, error) {
+	if s == nil {
+		return nil, ErrSettingsUnavailable
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil, ErrInvalidInput
+	}
+	s.mu.Lock()
+	rec, err := s.load(ctx, tenantID)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, n := range rec.CrossNotes {
+		if strings.TrimSpace(n.CollabID) == "" {
+			continue
+		}
+		if strings.TrimSpace(n.From) != botID && strings.TrimSpace(n.Target) != botID {
 			continue
 		}
 		owner, id := strings.TrimSpace(n.Owner), strings.TrimSpace(n.ID)
@@ -1326,5 +1356,16 @@ func collabNoteDeliverable(rec record, n BotCrossNote) bool {
 	if inv == nil || inv.Status != CollabAccepted {
 		return false
 	}
-	return collabHasBot(inv, collabNoteGuestBot(n, *inv))
+	guestBot := strings.TrimSpace(collabNoteGuestBot(n, *inv))
+	if guestBot == "" || !collabHasBot(inv, guestBot) || !botOwned(rec.Bots, inv.ToUserID, guestBot) {
+		return false
+	}
+	if strings.TrimSpace(n.Topic) != "collab" {
+		return true
+	}
+	inviterBot := strings.TrimSpace(n.From)
+	if strings.TrimSpace(n.FromUser) == strings.TrimSpace(inv.ToUserID) {
+		inviterBot = strings.TrimSpace(n.Target)
+	}
+	return inviterBot != "" && botOwned(rec.Bots, inv.FromUserID, inviterBot)
 }

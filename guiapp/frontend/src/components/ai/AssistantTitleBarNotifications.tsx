@@ -106,11 +106,27 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
             });
             if (hasCollab) refreshBotCollabInvites();
         };
+        // A revoke means the Hub already handled or deleted a notice; the
+        // invitation lists are the source of truth, so re-read them instead of
+        // leaving a handled pending row on screen until the next poll. A burst
+        // of revoked messages settles together in one refresh.
+        let revokeTimer: ReturnType<typeof setTimeout> | null = null;
+        const onRevoke = () => {
+            if (revokeTimer) return;
+            revokeTimer = setTimeout(() => {
+                revokeTimer = null;
+                refreshCompanionGroupInvites();
+                refreshBotCollabInvites();
+            }, 150);
+        };
         const unsubscribeNew = EventsOn("notification:new", onNew);
         const unsubscribeSync = EventsOn("notification:sync", onSync);
+        const unsubscribeRevoke = EventsOn("notification:revoke", onRevoke);
         return () => {
+            if (revokeTimer) clearTimeout(revokeTimer);
             if (typeof unsubscribeNew === "function") unsubscribeNew();
             if (typeof unsubscribeSync === "function") unsubscribeSync();
+            if (typeof unsubscribeRevoke === "function") unsubscribeRevoke();
         };
     }, [active]);
     const { hubNotifications, inviteCount, hubUnreadCount } = useMemo(
@@ -186,7 +202,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
     }, [panelOpen]);
     const resolvedSelected = selectedNotification
         ? notificationsWithInvites.find((item) => item.id === selectedNotification.id)
-            ?? (selectedNotification.groupInviteId ? null : selectedNotification)
+            ?? (selectedNotification.groupInviteId || selectedNotification.botCollabInviteId ? null : selectedNotification)
         : null;
     const openGroupInviteId = resolvedSelected?.groupInviteId || "";
     // One decision is in flight for the whole list. Every open invite's buttons

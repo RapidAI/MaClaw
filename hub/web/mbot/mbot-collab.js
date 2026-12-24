@@ -6,6 +6,7 @@
     var state = app.state;
     var $ = app.$;
     var dataJSON = app.dataJSON;
+    var mbotErrMessage = app.mbotErrMessage;
     if (!state.collabOverview) state.collabOverview = { entries: [], invites: [], incoming_pending: 0 };
     if (!state.collabItems) state.collabItems = [];
     if (!state.collabUnread) state.collabUnread = 0;
@@ -114,7 +115,10 @@
         for (var i = 0; i < state.bots.length; i++) {
           if (state.bots[i] && state.bots[i].id === botId) { found = true; break; }
         }
-        if (!found || !app.selectBot) return;
+        if (!found || !app.selectBot) {
+          if (app.toast) app.toast("找不到对应的协作会话，可能已结束。", "error");
+          return;
+        }
         setNotificationOpen(false);
         app.selectBot(botId);
       });
@@ -176,16 +180,16 @@
           reject.type = "button";
           reject.className = "ghost";
           reject.textContent = "拒绝";
-          reject.addEventListener("click", function (invite) {
-            return function () { respondInvite(invite.id, "reject", []); };
-          }(inv));
+          reject.addEventListener("click", function (invite, btn) {
+            return function () { respondInviteAction(invite.id, "reject", btn); };
+          }(inv, reject));
           var ignore = document.createElement("button");
           ignore.type = "button";
           ignore.className = "ghost";
           ignore.textContent = "忽略";
-          ignore.addEventListener("click", function (invite) {
-            return function () { respondInvite(invite.id, "ignore", []); };
-          }(inv));
+          ignore.addEventListener("click", function (invite, btn) {
+            return function () { respondInviteAction(invite.id, "ignore", btn); };
+          }(inv, ignore));
           actions.appendChild(accept);
           actions.appendChild(reject);
           actions.appendChild(ignore);
@@ -245,7 +249,7 @@
         state.collabOverview = res.data || { entries: [], invites: [], incoming_pending: 0 };
         app.applyCollabBots();
         if (app.renderBots) app.renderBots();
-        if (typeof state.collabSettingsDraw === "function") state.collabSettingsDraw();
+        if (typeof state.collabSettingsDraw === "function") state.collabSettingsDraw(state.collabOverview);
       }).catch(function () {});
     }
 
@@ -261,6 +265,22 @@
         }
         return res;
       }).catch(function () { return null; });
+    }
+
+    // Refuse/ignore from the bell or the settings row: a failed response must
+    // not look like it worked, and a double click must not fire twice.
+    function respondInviteAction(inviteId, action, btn) {
+      if (!inviteId) return null;
+      if (btn && btn.disabled) return null;
+      if (btn) btn.disabled = true;
+      return respondInvite(inviteId, action, []).then(function (res) {
+        if (btn) btn.disabled = false;
+        if (!res || res.status >= 400) {
+          var fallback = action === "reject" ? "没有拒绝成功，请再试一次" : "没有忽略成功，请再试一次";
+          if (app.toast) app.toast(mbotErrMessage(res, fallback), "error");
+        }
+        return res;
+      });
     }
 
     function closeBotPicker() {
@@ -435,18 +455,29 @@
       listHost.className = "collab-entry-list";
       body.appendChild(listHost);
 
-      function draw() {
+      function draw(preloaded) {
         if (body.dataset.collabGen !== String(gen)) return;
+        if (preloaded) {
+          paint(preloaded);
+          return;
+        }
         dataJSON("/api/v1/bot-collab").then(function (res) {
           if (body.dataset.collabGen !== String(gen)) return;
           if (!res || res.status >= 400) {
             listHost.textContent = "读不到友好用户列表";
             return;
           }
-          state.collabOverview = res.data || { entries: [] };
+          paint(res.data || { entries: [] });
+        }).catch(function () {
+          if (body.dataset.collabGen !== String(gen)) return;
+          listHost.textContent = "读不到友好用户列表";
+        });
+        function paint(data) {
+          if (body.dataset.collabGen !== String(gen)) return;
+          state.collabOverview = data || { entries: [] };
           app.applyCollabBots();
           if (app.renderBots) app.renderBots();
-          var entries = (res.data && res.data.entries) || [];
+          var entries = (data && data.entries) || [];
           listHost.textContent = "";
           if (!entries.length) {
             var empty = document.createElement("p");
@@ -523,16 +554,16 @@
               reject.type = "button";
               reject.className = "ghost";
               reject.textContent = "拒绝";
-              reject.addEventListener("click", function (item) {
-                return function () { respondInvite(item.invite_id, "reject", []); };
-              }(entry));
+              reject.addEventListener("click", function (item, btn) {
+                return function () { respondInviteAction(item.invite_id, "reject", btn); };
+              }(entry, reject));
               var ignore = document.createElement("button");
               ignore.type = "button";
               ignore.className = "ghost";
               ignore.textContent = "忽略";
-              ignore.addEventListener("click", function (item) {
-                return function () { respondInvite(item.invite_id, "ignore", []); };
-              }(entry));
+              ignore.addEventListener("click", function (item, btn) {
+                return function () { respondInviteAction(item.invite_id, "ignore", btn); };
+              }(entry, ignore));
               rowActions.appendChild(accept);
               rowActions.appendChild(reject);
               rowActions.appendChild(ignore);
@@ -541,24 +572,38 @@
               remove.type = "button";
               remove.className = "danger";
               remove.textContent = entry.direction === "outgoing" && entry.status === "pending" ? "撤销邀请" : "移除";
-              remove.addEventListener("click", function (item) {
+              var removeResult = document.createElement("span");
+              removeResult.className = "settings-save-result";
+              remove.addEventListener("click", function (item, btn, statusEl) {
                 return function () {
-                  dataJSON("/api/v1/bot-collab/invites/" + encodeURIComponent(item.invite_id), null, "DELETE").then(function () {
+                  if (btn.disabled) return;
+                  btn.disabled = true;
+                  statusEl.textContent = "";
+                  statusEl.classList.remove("is-error");
+                  dataJSON("/api/v1/bot-collab/invites/" + encodeURIComponent(item.invite_id), null, "DELETE").then(function (res) {
+                    btn.disabled = false;
+                    if (!res || res.status >= 400) {
+                      statusEl.textContent = mbotErrMessage(res, "没有移除成功，请再试一次");
+                      statusEl.classList.add("is-error");
+                      return;
+                    }
                     refreshNotifications();
                     refreshCollab();
                     if (app.loadBots) app.loadBots();
-                  }).catch(function () {});
+                  }).catch(function () {
+                    btn.disabled = false;
+                    statusEl.textContent = "网络不通，请再试一次";
+                    statusEl.classList.add("is-error");
+                  });
                 };
-              }(entry));
+              }(entry, remove, removeResult));
               rowActions.appendChild(remove);
+              rowActions.appendChild(removeResult);
             }
             if (rowActions.childNodes.length) row.appendChild(rowActions);
             listHost.appendChild(row);
           }
-        }).catch(function () {
-          if (body.dataset.collabGen !== String(gen)) return;
-          listHost.textContent = "读不到友好用户列表";
-        });
+        }
       }
       state.collabSettingsDraw = draw;
       draw();

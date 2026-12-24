@@ -61,6 +61,33 @@ describe('BotCollabChatDialog', () => {
         expect(input.value).toBe('');
     });
 
+    it('keeps text typed while a send is still in flight', async () => {
+        let finishSend: (() => void) | undefined;
+        const sent: BotCollabMessage[] = [];
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [outgoing]),
+            messages: vi.fn(async (_inviteId, _botId, after) => {
+                const entries = sent.filter((m) => m.seq > after);
+                return { entries, next: sent.reduce((max, m) => Math.max(max, m.seq), 0) };
+            }),
+            send: vi.fn((_inviteId, _botId, _direction, text, clientMessageId) => new Promise<void>((resolve) => {
+                finishSend = () => {
+                    sent.push({ id: clientMessageId, seq: 1, role: 'user', content: text, at: '' });
+                    resolve();
+                };
+            })),
+        };
+        render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: outgoing.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
+        const input = await screen.findByTestId('bot-collab-chat-input') as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: '第一条' } });
+        fireEvent.click(screen.getByTestId('bot-collab-chat-send'));
+        await waitFor(() => expect(api.send).toHaveBeenCalled());
+        fireEvent.change(input, { target: { value: '第二条' } });
+        finishSend?.();
+        await waitFor(() => expect(screen.getByText('第一条')).toBeTruthy());
+        expect(input.value).toBe('第二条');
+    });
+
     it('opens the target thread directly and replies as the invitee', async () => {
         const api = fakeApi();
         render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: incoming.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
@@ -111,5 +138,20 @@ describe('BotCollabChatDialog', () => {
         render(<BotCollabChatDialog api={api} onClose={() => {}} lang="zh" />);
         expect(await screen.findByTestId('bot-collab-chat-empty')).toBeTruthy();
         expect(screen.getByText('还没有协作会话')).toBeTruthy();
+    });
+    it("clears the initial load error after a later poll succeeds with an empty thread", async () => {
+        const messages = vi.fn()
+            .mockRejectedValueOnce(new Error("网络错误"))
+            .mockResolvedValue({ entries: [], next: 0 });
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [outgoing]),
+            messages,
+            send: vi.fn(async () => undefined),
+        };
+        render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: outgoing.id }} pollMs={20} onClose={() => {}} lang="zh" />);
+        expect(await screen.findByTestId("bot-collab-chat-load-error")).toBeTruthy();
+        await waitFor(() => expect(screen.queryByTestId("bot-collab-chat-load-error")).toBeNull());
+        expect(await screen.findByText("还没有消息，发一条消息开始协作。")).toBeTruthy();
+        expect(messages.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 });

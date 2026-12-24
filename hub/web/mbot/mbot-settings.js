@@ -298,6 +298,7 @@
     if (res && res.status) return fallback + "：" + res.status;
     return fallback;
   }
+  app.mbotErrMessage = mbotErrMessage;
   function mbotConfirm(message) {
     if (typeof window !== "undefined" && typeof window.confirm === "function") {
       return window.confirm(message);
@@ -2693,6 +2694,9 @@
   function openBotCreate() {
     var overlay = $("bot-create");
     overlay.classList.remove("hidden");
+    // A successful create leaves the button disabled while the overlay closes;
+    // the next open starts a fresh submission and must enable it again.
+    $("bot-create-submit").disabled = false;
     $("bot-create-error").textContent = "";
     $("bot-create-name").value = "";
     $("bot-create-desc").value = "";
@@ -2784,6 +2788,7 @@
       dataJSON("/api/v1/bots").then(function (list) {
         state.bots = (list.data && (list.data.items || list.data.bots)) || [];
         state.desktopQuota = (list.data && list.data.desktop_quota) || null;
+        if (app.applyCollabBots) app.applyCollabBots();
         app.renderBots();
         app.updateComputerButton();
         if (created.id) app.selectBot(created.id);

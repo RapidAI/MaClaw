@@ -31,7 +31,10 @@ var mbotHarness = {
   runImages: null,
   runFiles: null,
   collabOverview: null,
-  collabNotifications: null
+  collabNotifications: null,
+  nextInviteCreate: null,
+  nextInviteRespond: null,
+  nextInviteDelete: null
 };
 
 function PromiseSync(executor) {
@@ -181,6 +184,11 @@ function mbotMakeEl(tag) {
   el.addEventListener = function (type, fn) {
     (el._listeners[type] || (el._listeners[type] = [])).push(fn);
   };
+  // 真实 DOM 的 childNodes 与 children 在无文本节点时等价；部分渲染代码只问长度/遍历。
+  Object.defineProperty(el, "childNodes", {
+    configurable: true,
+    get: function () { return el.children; }
+  });
   el.appendChild = function (child) {
     child.parentNode = el;
     child.parentElement = el;
@@ -338,6 +346,30 @@ function mbotAnswer(rec) {
   if (url === "/api/v1/bot-collab/notifications" && method === "GET") {
     if (mbotHarness.collabNotifications) return { status: 200, data: mbotHarness.collabNotifications };
     return { status: 200, data: { items: [], unread: 0, invite_unread: 0, message_unread: 0 } };
+  }
+  if (method === "POST" && url === "/api/v1/bot-collab/invites") {
+    if (mbotHarness.nextInviteCreate) {
+      var scriptedInviteCreate = mbotHarness.nextInviteCreate;
+      mbotHarness.nextInviteCreate = null;
+      return scriptedInviteCreate;
+    }
+    return { status: 200, data: { invite: { id: "inv-new", status: "pending" } } };
+  }
+  if (method === "POST" && url.indexOf("/api/v1/bot-collab/invites/") === 0 && url.slice(-8) === "/respond") {
+    if (mbotHarness.nextInviteRespond) {
+      var scriptedInviteRespond = mbotHarness.nextInviteRespond;
+      mbotHarness.nextInviteRespond = null;
+      return scriptedInviteRespond;
+    }
+    return { status: 200, data: { ok: true } };
+  }
+  if (method === "DELETE" && url.indexOf("/api/v1/bot-collab/invites/") === 0) {
+    if (mbotHarness.nextInviteDelete) {
+      var scriptedInviteDelete = mbotHarness.nextInviteDelete;
+      mbotHarness.nextInviteDelete = null;
+      return scriptedInviteDelete;
+    }
+    return { status: 200, data: { ok: true } };
   }
   if (url.indexOf("/collab-features") >= 0) {
     if (mbotHarness.featuresBody) {
@@ -2599,3 +2631,116 @@ if (mbotCollabGetCount("/api/v1/bot-collab") !== pollCollabBefore + 1) {
   throw new Error("unchanged poll refreshed collaboration again: " + (mbotCollabGetCount("/api/v1/bot-collab") - pollCollabBefore));
 }
 console.log("COLLAB_POLL ok");
+
+// ───────── 打开友好用户设置页后，回到前台的概览刷新只应请求一次 ─────────
+mbotFlushReturnGuard();
+var friendsBody = mbotSettingsNav("友好用户");
+if (friendsBody.textContent.indexOf("添加友好用户") < 0) throw new Error("friends settings page did not render");
+var friendsCollabBefore = mbotCollabGetCount("/api/v1/bot-collab");
+for (var rf2 = 0; rf2 < returnFocusHandlers.length; rf2++) returnFocusHandlers[rf2]();
+if (mbotCollabGetCount("/api/v1/bot-collab") !== friendsCollabBefore + 1) {
+  throw new Error("friends refresh requested collaboration " + (mbotCollabGetCount("/api/v1/bot-collab") - friendsCollabBefore) + " times");
+}
+mbotFlushReturnGuard();
+console.log("COLLAB_SETTINGS ok");
+
+// ───────── 设置里新建机器人：协作伪机器人留在列表里，创建按钮可再次提交 ─────────
+if (!mbotHasBotRow("collab-in:inv-return-1:linux-1")) throw new Error("collaboration pseudo bot missing before creating a bot");
+mbotSettingsNav("机器人");
+mbotClick(mbotButtonIn(document.getElementById("settings-body"), "添加机器人", "bots add card button"));
+if (document.getElementById("bot-create-submit").disabled) throw new Error("bot create submit was disabled on open");
+document.getElementById("bot-create-name").value = "第二个机器人";
+(function (listeners) {
+  if (!listeners || !listeners.length) throw new Error("create form submit missing");
+  listeners[0]({ preventDefault: function () {} });
+})(document.getElementById("bot-create-form")._listeners && document.getElementById("bot-create-form")._listeners.submit);
+if (!mbotHasBotRow("collab-in:inv-return-1:linux-1") || !mbotHasBotRow("collab-in:inv-poll-2:linux-1")) {
+  throw new Error("creating a bot dropped the collaboration pseudo bots");
+}
+mbotClick(mbotButtonIn(document.getElementById("settings-body"), "添加机器人", "bots add card button"));
+if (document.getElementById("bot-create-submit").disabled) throw new Error("bot create submit stayed disabled after a successful create");
+mbotClick(document.getElementById("bot-create-close"));
+mbotClick(document.getElementById("settings-close"));
+console.log("COLLAB_CREATE_BOT ok");
+
+// ───────── 友好用户设置页：发送邀请/移除/拒绝失败必须提示，且不误刷新 ─────────
+mbotClick(document.getElementById("open-settings"));
+mbotHarness.collabOverview = {
+  entries: [
+    { invite_id: "inv-return-1", direction: "incoming", status: "accepted", contact: "alice@example.com", bots: [{ bot_id: "linux-1", name: "Linux机" }] },
+    { invite_id: "inv-reject-9", direction: "incoming", status: "pending", contact: "carol@example.com", bots: [] }
+  ],
+  invites: [],
+  incoming_pending: 1
+};
+mbotHarness.collabNotifications = { items: [], unread: 0, invite_unread: 1, message_unread: 0 };
+var friendsFailBody = mbotSettingsNav("友好用户");
+if (friendsFailBody.textContent.indexOf("alice@example.com") < 0 || friendsFailBody.textContent.indexOf("carol@example.com") < 0) {
+  throw new Error("friends entries did not render: " + friendsFailBody.textContent);
+}
+
+// 发送邀请被拒：错误原因写回卡片，输入不清空，按钮恢复可点。
+var inviteInput = mbotFind(friendsFailBody, function (el) { return el.tagName === "input"; }, "collab invite input");
+inviteInput.value = "nobody@example.com";
+mbotHarness.nextInviteCreate = { status: 404, data: { message: "没有找到这个用户，请确认对方已在 MaClaw 注册" } };
+var inviteSendBtn = mbotButtonIn(friendsFailBody, "发送邀请", "collab invite send");
+mbotClick(inviteSendBtn);
+if (inviteSendBtn.disabled) throw new Error("invite send button stayed disabled after failure");
+if (friendsFailBody.textContent.indexOf("没有发送成功，请再试一次：没有找到这个用户") < 0) {
+  throw new Error("invite failure message missing: " + friendsFailBody.textContent);
+}
+if (inviteInput.value !== "nobody@example.com") throw new Error("invite input cleared after failure");
+
+// 移除失败：保留该行并显示错误，不触发概览刷新；成功才刷新并移除该行。
+var removeBtn = mbotButtonIn(friendsFailBody, "移除", "collab remove");
+var collabBeforeRemoveFail = mbotCollabGetCount("/api/v1/bot-collab");
+mbotHarness.nextInviteDelete = { status: 500, data: { message: "服务器忙" } };
+mbotClick(removeBtn);
+if (removeBtn.disabled) throw new Error("remove button stayed disabled after failure");
+if (friendsFailBody.textContent.indexOf("没有移除成功，请再试一次：服务器忙") < 0) {
+  throw new Error("remove failure message missing: " + friendsFailBody.textContent);
+}
+if (mbotCollabGetCount("/api/v1/bot-collab") !== collabBeforeRemoveFail) {
+  throw new Error("failed remove refreshed collaboration " + (mbotCollabGetCount("/api/v1/bot-collab") - collabBeforeRemoveFail) + " times");
+}
+mbotHarness.collabOverview = {
+  entries: [{ invite_id: "inv-reject-9", direction: "incoming", status: "pending", contact: "carol@example.com", bots: [] }],
+  invites: [],
+  incoming_pending: 1
+};
+var collabBeforeRemoveOk = mbotCollabGetCount("/api/v1/bot-collab");
+mbotClick(removeBtn);
+if (mbotCollabGetCount("/api/v1/bot-collab") !== collabBeforeRemoveOk + 1) {
+  throw new Error("successful remove did not refresh collaboration");
+}
+if (friendsFailBody.textContent.indexOf("alice@example.com") >= 0) throw new Error("removed collaboration entry stayed rendered");
+if (friendsFailBody.textContent.indexOf("carol@example.com") < 0) throw new Error("remaining collaboration entry disappeared");
+
+// 拒绝失败：toast 报错，按钮恢复可点；成功后才刷新掉该邀请。
+var rejectBtn = mbotButtonIn(friendsFailBody, "拒绝", "collab reject");
+var toastStack = document.getElementById("toast-stack");
+var toastBeforeReject = toastStack.children.length;
+mbotHarness.nextInviteRespond = { status: 503, data: { message: "服务暂不可用" } };
+mbotClick(rejectBtn);
+if (rejectBtn.disabled) throw new Error("reject button stayed disabled after failure");
+if (toastStack.children.length !== toastBeforeReject + 1) {
+  throw new Error("reject failure did not raise a toast");
+}
+var rejectToast = toastStack.children[toastStack.children.length - 1];
+if (String(rejectToast.className || "").indexOf("is-error") < 0) throw new Error("reject failure toast is not an error");
+if (rejectToast.textContent.indexOf("没有拒绝成功，请再试一次：服务暂不可用") < 0) {
+  throw new Error("reject failure toast text " + rejectToast.textContent);
+}
+var respondCalls = mbotCalls("POST", "/api/v1/bot-collab/invites/inv-reject-9/respond");
+if (!respondCalls.length || respondCalls[respondCalls.length - 1].body.action !== "reject") {
+  throw new Error("reject did not post the respond action");
+}
+mbotHarness.collabOverview = { entries: [], invites: [], incoming_pending: 0 };
+var collabBeforeRejectOk = mbotCollabGetCount("/api/v1/bot-collab");
+mbotClick(rejectBtn);
+if (mbotCollabGetCount("/api/v1/bot-collab") !== collabBeforeRejectOk + 1) {
+  throw new Error("successful reject did not refresh collaboration");
+}
+if (friendsFailBody.textContent.indexOf("carol@example.com") >= 0) throw new Error("rejected invitation stayed rendered");
+mbotClick(document.getElementById("settings-close"));
+console.log("COLLAB_ACTION_ERRORS ok");

@@ -571,10 +571,17 @@ func ForceDeleteBotAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "bot id is required")
 			return
 		}
+		var notesByOwner map[string][]string
+		if n := botCollabNotifierFor(); n != nil {
+			notesByOwner, _ = svc.CollabSharedBotNotes(r.Context(), botTenantID(r), id)
+		}
 		result, err := svc.ForceDeleteBot(r.Context(), botTenantID(r), id)
 		if err != nil {
 			writeBotError(w, err)
 			return
+		}
+		if n := botCollabNotifierFor(); n != nil {
+			n.settleCollabMessages(r.Context(), notesByOwner)
 		}
 		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.force_delete", map[string]any{
 			"bot_id":           id,

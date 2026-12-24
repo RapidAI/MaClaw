@@ -641,9 +641,19 @@ func DeleteBotUserHandler(svc *botmgmt.Service, identity botAuthenticator) http.
 			}
 			return
 		}
-		if err := svc.DeleteBotForUser(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id")); err != nil {
+		botID := strings.TrimSpace(r.PathValue("id"))
+		var notesByOwner map[string][]string
+		if n := botCollabNotifierFor(); n != nil && botID != "" {
+			notesByOwner, _ = svc.CollabSharedBotNotes(r.Context(), principal.TenantID, botID)
+		}
+		if err := svc.DeleteBotForUser(r.Context(), principal.TenantID, principal.UserID, botID); err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
+		}
+		if n := botCollabNotifierFor(); n != nil {
+			// Deleting a bot closes every collaboration thread it took part
+			// in and drops its notes; settle the bell rows that pointed at them.
+			n.settleCollabMessages(r.Context(), notesByOwner)
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}

@@ -313,4 +313,52 @@ describe("AssistantTitleBarNotifications group invites", () => {
         expect(screen.queryByTestId("notification-item-notice-invite")).toBeNull();
         expect(screen.getByText("系统维护")).toBeTruthy();
     });
+
+    it("closes a collaboration invite detail after the pending row disappears", async () => {
+        list.mockResolvedValue([]);
+        let pending = [{
+            id: "inv-1",
+            from_contact: "alice@example.com",
+            to_contact: "bob@example.com",
+            created_at: new Date().toISOString(),
+        }];
+        const respondCollab = vi.fn(async () => { pending = []; });
+        const app = (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App;
+        app.ListBotCollabInvites = async () => pending;
+        app.RespondBotCollabInvite = (id: string, action: string, botIds: string[]) => respondCollab(id, action, botIds);
+        renderBell();
+        fireEvent.click(await screen.findByRole("button", { name: "2 条未读通知" }));
+        const row = await screen.findByTestId("notification-item-bot-collab:inv-1");
+        fireEvent.click(row);
+        fireEvent.click(await screen.findByTestId("notification-bot-collab-reject"));
+        await waitFor(() => expect(respondCollab).toHaveBeenCalledWith("inv-1", "reject", []));
+        await waitFor(() => expect(screen.queryByTestId("notification-detail")).toBeNull());
+        expect(screen.getByText("系统维护")).toBeTruthy();
+    });
+
+    it("refreshes both invitation lists when a notice is revoked", async () => {
+        let groupInvites: unknown[] = [invite];
+        list.mockImplementation(async () => groupInvites);
+        let collabInvites: unknown[] = [{
+            id: "inv-1",
+            from_contact: "alice@example.com",
+            to_contact: "bob@example.com",
+            created_at: new Date().toISOString(),
+        }];
+        const app = (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App;
+        app.ListBotCollabInvites = async () => collabInvites;
+        renderBell();
+        fireEvent.click(await screen.findByRole("button", { name: "3 条未读通知" }));
+        expect(await screen.findByTestId(`notification-item-companion-group:${invite.id}`)).toBeTruthy();
+        expect(await screen.findByTestId("notification-item-bot-collab:inv-1")).toBeTruthy();
+
+        groupInvites = [];
+        collabInvites = [];
+        await act(async () => {
+            emitRuntimeEvent("notification:revoke", "notice-handled-elsewhere");
+        });
+        await waitFor(() => expect(screen.queryByTestId(`notification-item-companion-group:${invite.id}`)).toBeNull(), { timeout: 3000 });
+        await waitFor(() => expect(screen.queryByTestId("notification-item-bot-collab:inv-1")).toBeNull(), { timeout: 3000 });
+        expect(screen.getByText("系统维护")).toBeTruthy();
+    });
 });

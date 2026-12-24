@@ -186,7 +186,8 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			if notifier != nil {
 				if overview, lerr := svc.ListCollabs(r.Context(), tenantID, userID); lerr == nil {
 					for _, prev := range overview.Invites {
-						if prev.FromUserID != userID || prev.ToUserID != toUserID {
+						samePair := (prev.FromUserID == userID && prev.ToUserID == toUserID) || (prev.FromUserID == toUserID && prev.ToUserID == userID)
+						if !samePair {
 							continue
 						}
 						if prev.Status == botmgmt.CollabRejected || prev.Status == botmgmt.CollabIgnored {

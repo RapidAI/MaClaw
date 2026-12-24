@@ -273,6 +273,11 @@ function ThreadChat({ thread, api, pollMs, lang }: { thread: BotCollabThread; ap
             nextSeqRef.current = page.next;
             return;
         }
+        // A later poll is just as authoritative as the first load: once it
+        // answers, the thread is no longer in its failed initial state even
+        // when the page carries no new rows.
+        loadedRef.current = true;
+        setLoadError('');
         const fresh = page.entries.filter((message) => !seenRef.current.has(message.id));
         if (fresh.length) {
             for (const message of fresh) seenRef.current.add(message.id);
@@ -345,11 +350,14 @@ function ThreadChat({ thread, api, pollMs, lang }: { thread: BotCollabThread; ap
         sendingRef.current = true;
         setSending(true);
         setNotice('');
+        const sentDraft = draft;
         const clientMessageId = newBotCollabClientMessageId();
         try {
             await api.send(thread.inviteId, thread.botId, thread.direction, text, clientMessageId);
-            setDraft('');
-            if (inputRef.current) inputRef.current.style.height = '';
+            // Only clear the text that was sent: anything typed while the send
+            // was in flight is the next message and must survive.
+            setDraft((prev) => (prev === sentDraft ? '' : prev));
+            if (inputRef.current && inputRef.current.value === sentDraft) inputRef.current.style.height = '';
             const optimistic: BotCollabMessage = {
                 id: clientMessageId,
                 seq: nextSeqRef.current + 1,

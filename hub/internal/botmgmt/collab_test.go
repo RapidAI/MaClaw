@@ -56,6 +56,38 @@ func TestCollabInviteAcceptAliasAndMessaging(t *testing.T) {
 	}
 }
 
+func TestCollabReverseReinviteCollapsesSettledPair(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	first, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", first.ID, "reject", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The other side inviting back replaces the settled row instead of leaving
+	// a rejected invitation beside the new pending one.
+	second, err := svc.CreateCollabInvite(ctx, "tenant-a", "bob", "bob@example.com", "alice", "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID == first.ID || second.Status != CollabPending {
+		t.Fatalf("reverse re-invite = %+v", second)
+	}
+	alice, _ := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if len(alice.Entries) != 1 || alice.Entries[0].InviteID != second.ID || alice.Entries[0].Direction != "incoming" {
+		t.Fatalf("alice entries after reverse re-invite = %+v", alice.Entries)
+	}
+	bob, _ := svc.ListCollabs(ctx, "tenant-a", "bob")
+	if len(bob.Entries) != 1 || bob.Entries[0].InviteID != second.ID || bob.Entries[0].Direction != "outgoing" {
+		t.Fatalf("bob entries after reverse re-invite = %+v", bob.Entries)
+	}
+	if got, err := svc.RespondCollabInvite(ctx, "tenant-a", "alice", second.ID, "accept", []string{"bot_a1"}); err != nil || got.Status != CollabAccepted {
+		t.Fatalf("accept reverse invite = %+v %v", got, err)
+	}
+}
+
 func TestCollabReinviteCollapsesUpdatesBotsAndCleansRooms(t *testing.T) {
 	svc := collabFixture(t)
 	ctx := context.Background()
@@ -551,6 +583,102 @@ func TestCollabDeleteSharedBotCleansCollaboration(t *testing.T) {
 	}
 	if _, ok := rec.CollabThreadSeen[collabThreadSeenKey("bob", inv.ID, "bot_b1")]; ok {
 		t.Fatalf("collab read stamp for deleted bot survived: %+v", rec.CollabThreadSeen)
+	}
+}
+
+func TestCollabDeleteInviterBotClearsGuestMailbox(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	outNote, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "来自邀请方机器人", "c-out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replyNote, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "collab:" + inv.ID + ":bot_a1", Text: "收到", CollabID: inv.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, true)
+	if err != nil || len(box) != 1 || box[0].ID != outNote.ID {
+		t.Fatalf("guest mailbox before delete = %+v %v", box, err)
+	}
+	notes, err := svc.CollabSharedBotNotes(ctx, "tenant-a", "bot_a1")
+	if err != nil || len(notes["bob"]) != 1 || notes["bob"][0] != outNote.ID || len(notes["alice"]) != 1 || notes["alice"][0] != replyNote.ID {
+		t.Fatalf("inviter bot notes before delete = %+v %v", notes, err)
+	}
+	if _, err := svc.ForceDeleteBot(ctx, "tenant-a", "bot_a1"); err != nil {
+		t.Fatalf("force delete inviter bot = %v", err)
+	}
+	box, err = svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, true)
+	if err != nil || len(box) != 0 {
+		t.Fatalf("guest mailbox kept deleted inviter bot note = %+v %v", box, err)
+	}
+	rec, err := svc.load(ctx, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range rec.CrossNotes {
+		if strings.TrimSpace(n.CollabID) != "" && (n.From == "bot_a1" || n.Target == "bot_a1") {
+			t.Fatalf("collab note for deleted inviter bot survived: %+v", n)
+		}
+	}
+	after, err := svc.CollabSharedBotNotes(ctx, "tenant-a", "bot_a1")
+	if err != nil || len(after) != 0 {
+		t.Fatalf("notes after deleting inviter bot = %+v %v", after, err)
+	}
+}
+
+func TestCollabDeleteDroppedGuestBotClearsOldThread(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	outNote, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "换机器人前的消息", "c-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b2"}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := svc.load(ctx, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, n := range rec.CrossNotes {
+		if n.ID == outNote.ID {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("old note should stay stored while the bot is unshared")
+	}
+	if _, err := svc.ForceDeleteBot(ctx, "tenant-a", "bot_b1"); err != nil {
+		t.Fatalf("force delete unshared bot = %v", err)
+	}
+	rec, err = svc.load(ctx, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range rec.CrossNotes {
+		if strings.TrimSpace(n.CollabID) == inv.ID && (n.From == "bot_b1" || n.Target == "bot_b1") {
+			t.Fatalf("old collab note for deleted bot survived: %+v", n)
+		}
+	}
+	after, err := svc.CollabSharedBotNotes(ctx, "tenant-a", "bot_b1")
+	if err != nil || len(after) != 0 {
+		t.Fatalf("notes after deleting unshared bot = %+v %v", after, err)
 	}
 }
 
