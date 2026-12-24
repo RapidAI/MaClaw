@@ -267,7 +267,7 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	}
 
 	// Step 3: User submits password via secret-fill -> next action MUST ask retention (一次/一天/一周/一月).
-	if err := desktopPayVaultStore("t1:u1", "654321", ""); err != nil {
+	if err := desktopPayVaultStore(desktopPayVaultScopeKey("t1:u1", "jd.com"), "654321", ""); err != nil {
 		t.Fatalf("store password: %v", err)
 	}
 	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "已完成支付密码安全提交", nil)
@@ -292,15 +292,31 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 		t.Fatalf("expected pass-through after retention set, got hold=%v marker=%s", hold, marker)
 	}
 
-	// Step 5: Brand-new shopping turn later -> MUST ask auto-pay again (reusing stored password).
+	// Step 5: Brand-new shopping turn on JD later -> MUST ask auto-pay again (reusing JD's stored password).
 	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "再去京东买一箱牛奶", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
-	if !hold || !strings.Contains(marker, "已有有效支付密码") || !strings.Contains(marker, "是否开启本次自动支付") {
-		t.Fatalf("expected auto-pay re-confirm with existing password note, got hold=%v marker=%s", hold, marker)
+	if !hold || !strings.Contains(marker, "京东") || !strings.Contains(marker, "已有该网站有效支付密码") || !strings.Contains(marker, "是否开启本次自动支付") {
+		t.Fatalf("expected auto-pay re-confirm with existing JD password note, got hold=%v marker=%s", hold, marker)
 	}
 	// Confirm auto-pay -> passes straight through without asking password/retention again!
 	desktopInitTurnAutoPay(scope, reqConfirm, "开启自动支付", nil)
 	if marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
-		t.Fatalf("expected direct pass-through when valid password already exists, got hold=%v marker=%s", hold, marker)
+		t.Fatalf("expected direct pass-through when valid JD password already exists, got hold=%v marker=%s", hold, marker)
+	}
+
+	// Step 6: Shopping turn WITHOUT site yet -> waits until site is confirmed (e.g. navigate to Taobao),
+	// then IMMEDIATELY asks auto-pay for Taobao and prompts for Taobao's own password (JD's password does NOT apply).
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "帮我买一箱苹果", nil)
+	if _, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
+		t.Fatalf("expected no auto-pay prompt before shopping site is confirmed")
+	}
+	marker, hold = desktopAutoPayPrecheck(scope, "navigate", map[string]any{"url": "https://www.taobao.com"})
+	if !hold || !strings.Contains(marker, "淘宝/天猫") || !strings.Contains(marker, "是否开启本次自动支付") {
+		t.Fatalf("expected immediate Taobao auto-pay prompt on site confirmation, got hold=%v marker=%s", hold, marker)
+	}
+	desktopInitTurnAutoPay(scope, reqConfirm, "开启自动支付", nil)
+	marker, hold = desktopAutoPayPrecheck(scope, "navigate", map[string]any{"url": "https://www.taobao.com"})
+	if !hold || !strings.Contains(marker, "淘宝/天猫") || !strings.Contains(marker, "PAYMENT_PASSWORD") {
+		t.Fatalf("expected Taobao-specific PAYMENT_PASSWORD prompt (isolated from JD), got hold=%v marker=%s", hold, marker)
 	}
 }

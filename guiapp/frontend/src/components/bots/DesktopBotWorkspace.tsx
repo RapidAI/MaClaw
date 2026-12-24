@@ -4581,7 +4581,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const identitySuppressClick = useRef(false);
     const identityDragRef = useRef<{ pointerId: number; startX: number; startY: number; originLeft: number; originTop: number; moved: boolean; scale: number } | null>(null);
     const secretOpenRef = useRef(false);
-    secretOpenRef.current = secretPrompt !== null;
+    // Scope to the currently selected bot so a pending secret card on another
+    // bot never silently blocks sending messages to this bot.
+    secretOpenRef.current = secretPrompt !== null && secretPrompt.botId === selectedId;
     const watchMisses = useRef<Record<string, number>>({});
     const watchEpochByBot = useRef<Record<string, number>>({});
     // The stage watches one bot at a time. A newer open replaces this before

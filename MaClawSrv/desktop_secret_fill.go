@@ -98,12 +98,13 @@ func (s *HTTPServer) handleDesktopSecretFill(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
-		owner := desktopPayVaultOwner(scope)
-		if err := desktopPayVaultStore(owner, in.Value, in.Retention); err != nil {
+		site := desktopInstanceShoppingSite(scope.InstanceID)
+		vaultKey := desktopPayVaultKeyForScope(scope, site)
+		if err := desktopPayVaultStore(vaultKey, in.Value, in.Retention); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "unavailable"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"filled": name, "stored": true})
+		writeJSON(w, http.StatusOK, map[string]any{"filled": name, "stored": true, "site": site})
 		return
 	}
 	if err := applyDesktopSecretFill(scope, in.Value); err != nil {

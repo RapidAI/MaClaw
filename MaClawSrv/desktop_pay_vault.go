@@ -266,6 +266,87 @@ func payVaultDeleteLocked(owner string) {
 	delete(payVaultMem, owner)
 }
 
+// normalizePayVaultSite canonicalizes a shopping site name or URL to a stable
+// site key (e.g. "jd.com", "taobao.com", "pinduoduo.com") so each shopping
+// platform stores its own payment password independently.
+func normalizePayVaultSite(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(s, "jd.com") || strings.Contains(s, "京东"):
+		return "jd.com"
+	case strings.Contains(s, "taobao.com") || strings.Contains(s, "tmall.com") || strings.Contains(s, "alipay.com") || strings.Contains(s, "淘宝") || strings.Contains(s, "天猫"):
+		return "taobao.com"
+	case strings.Contains(s, "pinduoduo.com") || strings.Contains(s, "yangkeduo.com") || strings.Contains(s, "拼多多"):
+		return "pinduoduo.com"
+	case strings.Contains(s, "meituan.com") || strings.Contains(s, "美团"):
+		return "meituan.com"
+	case strings.Contains(s, "ele.me") || strings.Contains(s, "饿了么"):
+		return "ele.me"
+	case strings.Contains(s, "suning.com") || strings.Contains(s, "苏宁"):
+		return "suning.com"
+	case strings.Contains(s, "vip.com") || strings.Contains(s, "唯品会"):
+		return "vip.com"
+	case strings.Contains(s, "amazon.") || strings.Contains(s, "亚马逊"):
+		return "amazon.com"
+	}
+	// Extract host from URL if present.
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		s = s[idx+3:]
+	}
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimPrefix(s, "www.")
+	if strings.Contains(s, ".") && !strings.ContainsAny(s, " \t\r\n") {
+		return s
+	}
+	return ""
+}
+
+func payVaultSiteLabel(site string) string {
+	switch normalizePayVaultSite(site) {
+	case "jd.com":
+		return "京东"
+	case "taobao.com":
+		return "淘宝/天猫"
+	case "pinduoduo.com":
+		return "拼多多"
+	case "meituan.com":
+		return "美团"
+	case "ele.me":
+		return "饿了么"
+	case "suning.com":
+		return "苏宁易购"
+	case "vip.com":
+		return "唯品会"
+	case "amazon.com":
+		return "亚马逊"
+	case "":
+		return ""
+	default:
+		return normalizePayVaultSite(site)
+	}
+}
+
+// desktopPayVaultScopeKey scopes a vault entry to (owner, site) when site is
+// known, so different shopping sites keep separate payment passwords.
+func desktopPayVaultScopeKey(owner, site string) string {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return ""
+	}
+	if s := normalizePayVaultSite(site); s != "" {
+		return owner + "::site::" + s
+	}
+	return owner
+}
+
 // desktopPayVaultStore encrypts and stores a user's payment password.
 // When retention is empty, it defaults to "pending" until the user chooses
 // 一次/一天/一周/一月. The plaintext is never logged or returned.

@@ -561,14 +561,26 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 		// For a new scheduled shopping task, ask before arming whether auto-pay
 		// should be enabled (and collect password + retention if enabled).
 		schedScope := agentruntime.Scope{TenantID: p.TenantID, UserID: p.UserID, InstanceID: instanceID}
+		site := desktopExtractShoppingSiteFromText(instruction)
+		if site == "" {
+			site = desktopInstanceShoppingSite(instanceID)
+		}
+		if site != "" {
+			desktopSetInstanceShoppingSite(instanceID, site)
+		}
+		siteLabel := payVaultSiteLabel(site)
 		turnState, _ := desktopAutoPayTurnState(schedScope)
-		owner := desktopPayVaultOwner(schedScope)
-		vs := desktopPayVaultStatus(owner)
+		vaultKey := desktopPayVaultKeyForScope(schedScope, site)
+		vs := desktopPayVaultStatus(vaultKey)
 		switch turnState {
 		case "unset":
-			q := "设置定时购物任务前，请确认该定时任务执行时是否开启自动支付？"
+			target := ""
+			if siteLabel != "" {
+				target = "（" + siteLabel + "）"
+			}
+			q := "设置定时购物任务" + target + "前，请确认该定时任务执行时是否开启自动支付？"
 			if vs.HasPassword && !vs.NeedsTTL {
-				q = "设置定时购物任务前，请确认该定时任务执行时是否开启自动支付？（已有有效支付密码，保留期限：" + payRetentionLabel(vs.Retention) + "）"
+				q = "设置定时购物任务" + target + "前，请确认该定时任务执行时是否开启自动支付？（已有该网站有效支付密码，保留期限：" + payRetentionLabel(vs.Retention) + "）"
 			}
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
 				Question:  q,
@@ -578,8 +590,12 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 			})
 		case "enabled":
 			if !vs.HasPassword {
+				q := "请通过下方安全卡片输入您的支付密码（加密安全存储，不会写入聊天记录）："
+				if siteLabel != "" {
+					q = "尚未保存【" + siteLabel + "】的支付密码，请通过下方安全卡片输入（加密安全存储，不会写入聊天记录）："
+				}
 				return agent.AskUserResultMarker(&agent.AskUserRequest{
-					Question:   "请通过下方安全卡片输入您的支付密码（加密安全存储，不会写入聊天记录）：",
+					Question:   q,
 					Context:    desktopAutoPaySecretContext,
 					InputType:  "secret",
 					SecretName: "PAYMENT_PASSWORD",
@@ -1214,6 +1230,9 @@ func desktopBotScheduleMessageMode(task *scheduler.ScheduledTask, noDesktop bool
 	}
 	if task != nil && task.AutoPay {
 		meta["auto_pay"] = "true"
+		if site := desktopExtractShoppingSiteFromText(task.Action); site != "" {
+			meta["auto_pay_site"] = site
+		}
 	}
 	if noDesktop {
 		// This bot has no computer. Marking the turn as a computer helper

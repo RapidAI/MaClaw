@@ -63,6 +63,47 @@ func parseAutoPayConfirmAnswer(text string) (enabled bool, decided bool) {
 	return false, false
 }
 
+func desktopExtractShoppingSiteFromText(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	if m := desktopShoppingHostRe.FindStringSubmatch(text); len(m) >= 2 {
+		return normalizePayVaultSite(m[1])
+	}
+	return normalizePayVaultSite(text)
+}
+
+func desktopCurrentShoppingSite(scope agentruntime.Scope, action string, args map[string]any) string {
+	if s := normalizePayVaultSite(desktopArg(args, "site")); s != "" {
+		return s
+	}
+	if strings.EqualFold(strings.TrimSpace(action), "navigate") {
+		if m := desktopShoppingHostRe.FindStringSubmatch(desktopArg(args, "url")); len(m) >= 2 {
+			return normalizePayVaultSite(m[1])
+		}
+	}
+	if s := desktopInstanceShoppingSite(scope.InstanceID); s != "" {
+		return s
+	}
+	if session := desktopAttachedBrowserSession(scope); session != nil {
+		if cur := strings.TrimSpace(session.CurrentURL()); cur != "" {
+			if m := desktopShoppingHostRe.FindStringSubmatch(cur); len(m) >= 2 {
+				return normalizePayVaultSite(m[1])
+			}
+		}
+	}
+	return ""
+}
+
+func desktopPayVaultKeyForScope(scope agentruntime.Scope, site string) string {
+	owner := desktopPayVaultOwner(scope)
+	if strings.TrimSpace(site) == "" {
+		site = desktopInstanceShoppingSite(scope.InstanceID)
+	}
+	return desktopPayVaultScopeKey(owner, site)
+}
+
 // desktopInitTurnAutoPay initializes auto-pay state at the start of an execute
 // turn:
 //   - Scheduled run with meta["auto_pay"]=="true": enables run-scoped auto-pay
@@ -77,6 +118,9 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 		ap := strings.TrimSpace(meta["auto_pay"])
 		enabled := strings.EqualFold(ap, "true") || ap == "1"
 		desktopSetRunAutoPay(scope.RunID, enabled, true)
+		if site := normalizePayVaultSite(meta["auto_pay_site"]); site != "" {
+			desktopSetInstanceShoppingSite(scope.InstanceID, site)
+		}
 		return
 	}
 	isAskReply := false
@@ -98,43 +142,63 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 		isAskReply = true
 	}
 
-	owner := desktopPayVaultOwner(scope)
+	// Capture any shopping site named by the user in this message (e.g. "去京东买" or replying "京东").
+	msgSite := desktopExtractShoppingSiteFromText(msgText)
+	site := msgSite
+	if site == "" {
+		site = desktopInstanceShoppingSite(scope.InstanceID)
+	}
+	vaultKey := desktopPayVaultKeyForScope(scope, site)
+
 	// Handle direct host-side state transitions for auto-pay questions.
 	if pendingCtx == desktopAutoPayConfirmContext || strings.Contains(pendingQ, "是否开启本次自动支付") || strings.Contains(pendingQ, "是否开启自动支付") {
 		if enabled, decided := parseAutoPayConfirmAnswer(msgText); decided {
 			desktopSetInstanceAutoPay(scope.InstanceID, enabled)
 			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+			if site != "" {
+				desktopSetInstanceShoppingSite(scope.InstanceID, site)
+			}
 			return
 		}
 	}
 	if pendingCtx == desktopAutoPayRetentionContext || strings.Contains(pendingQ, "密码保留多久") {
 		if _, ok := normalizePayRetention(msgText); ok {
-			_, _ = desktopPayVaultSetRetention(owner, msgText)
+			_, _ = desktopPayVaultSetRetention(vaultKey, msgText)
 			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
 			return
 		}
 	}
 	// Also handle a user answering the retention question right after secret submission
 	// even if pending_ask_user_context was cleared by an intermediate turn.
-	if vs := desktopPayVaultStatus(owner); vs.HasPassword && vs.NeedsTTL {
+	if vs := desktopPayVaultStatus(vaultKey); vs.HasPassword && vs.NeedsTTL {
 		if _, ok := normalizePayRetention(msgText); ok {
-			_, _ = desktopPayVaultSetRetention(owner, msgText)
+			_, _ = desktopPayVaultSetRetention(vaultKey, msgText)
 			return
 		}
 	}
 
 	if !isAskReply {
 		desktopResetInstanceAutoPay(scope.InstanceID)
-		desktopSetInstanceShoppingIntent(scope.InstanceID, desktopMessageHasShoppingIntent(msgText))
-	} else if desktopMessageHasShoppingIntent(msgText) {
-		desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+		hasShop := desktopMessageHasShoppingIntent(msgText)
+		desktopSetInstanceShoppingIntent(scope.InstanceID, hasShop)
+		if hasShop && msgSite != "" {
+			desktopSetInstanceShoppingSite(scope.InstanceID, msgSite)
+		}
+	} else {
+		if desktopMessageHasShoppingIntent(msgText) {
+			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+		}
+		if msgSite != "" {
+			desktopSetInstanceShoppingSite(scope.InstanceID, msgSite)
+		}
 	}
 }
 
 // desktopAutoPayPrecheck mechanically enforces the auto-shopping confirmation
-// sequence before a shopping action runs on an interactive turn:
-//  1. Ask whether to enable auto-pay (every new shopping intent)
-//  2. If enabled and no valid password stored -> show secure PAYMENT_PASSWORD card
+// sequence IMMEDIATELY once both shopping intent AND shopping site are confirmed
+// (before searching/browsing/checkout, so the user can confirm and walk away):
+//  1. Ask whether to enable auto-pay for this site (every new shopping intent)
+//  2. If enabled and no valid password stored for this site -> show secure PAYMENT_PASSWORD card
 //  3. Once password is stored with pending retention -> ask 一次/一天/一周/一月
 //
 // Scheduled runs (desktopUnattended) NEVER trigger this precheck.
@@ -153,17 +217,27 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 	if !desktopInstanceHasShoppingIntent(scope.InstanceID) {
 		return "", false
 	}
-	owner := desktopPayVaultOwner(scope)
+	site := desktopCurrentShoppingSite(scope, act, args)
+	if site != "" {
+		desktopSetInstanceShoppingSite(scope.InstanceID, site)
+	}
+	// Wait until the shopping site is confirmed so we check the right site's
+	// saved password immediately once the site is known.
+	if site == "" {
+		return "", false
+	}
 	turnState, scheduled := desktopAutoPayTurnState(scope)
 	if scheduled {
 		return "", false
 	}
-	vs := desktopPayVaultStatus(owner)
+	siteLabel := payVaultSiteLabel(site)
+	vaultKey := desktopPayVaultKeyForScope(scope, site)
+	vs := desktopPayVaultStatus(vaultKey)
 	switch turnState {
 	case "unset":
-		q := "检测到您的购物需求，是否开启本次自动支付？"
+		q := "检测到您将在【" + siteLabel + "】购物，是否开启本次自动支付？"
 		if vs.HasPassword && !vs.NeedsTTL {
-			q = "检测到您的购物需求（已有有效支付密码，保留期限：" + payRetentionLabel(vs.Retention) + "），是否开启本次自动支付？"
+			q = "检测到您将在【" + siteLabel + "】购物（已有该网站有效支付密码，保留期限：" + payRetentionLabel(vs.Retention) + "），是否开启本次自动支付？"
 		}
 		return agent.AskUserResultMarker(&agent.AskUserRequest{
 			Question:  q,
@@ -174,7 +248,7 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 	case "enabled":
 		if !vs.HasPassword {
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
-				Question:   "请通过下方安全卡片输入您的支付密码（加密安全存储，不会写入聊天记录）：",
+				Question:   "尚未保存【" + siteLabel + "】的支付密码，请通过下方安全卡片输入（加密安全存储，不会写入聊天记录）：",
 				Context:    desktopAutoPaySecretContext,
 				InputType:  "secret",
 				SecretName: "PAYMENT_PASSWORD",
@@ -182,7 +256,7 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 		}
 		if vs.NeedsTTL {
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
-				Question:  "支付密码已加密安全存储。请问支付密码保留多久？",
+				Question:  "【" + siteLabel + "】支付密码已加密安全存储。请问支付密码保留多久？",
 				Context:   desktopAutoPayRetentionContext,
 				InputType: "choice",
 				Options:   []string{"一次", "一天", "一周", "一月"},
@@ -193,16 +267,24 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 }
 
 // desktopAutoPayPromptNote returns a short high-priority system prompt note
-// when auto-pay is active and ready for this run.
+// guiding early site confirmation and auto-pay execution.
 func desktopAutoPayPromptNote(scope agentruntime.Scope) string {
-	if !desktopAutoPayActive(scope) {
-		return ""
+	site := desktopInstanceShoppingSite(scope.InstanceID)
+	siteLabel := payVaultSiteLabel(site)
+	if desktopAutoPayActive(scope) {
+		vs := desktopPayVaultStatus(desktopPayVaultKeyForScope(scope, site))
+		if vs.HasPassword && !vs.NeedsTTL {
+			prefix := "本轮"
+			if siteLabel != "" {
+				prefix = "【" + siteLabel + "】本轮"
+			}
+			return " [自动支付已就绪：" + prefix + "已授权自动支付且支付密码已安全存储（保留期限：" + payRetentionLabel(vs.Retention) + "）。请直接完成选品和下单（shop_submit），在收银台出现支付密码输入框时直接调用 desktop(action=\"shop_pay\") 自动填入密码并提交，不要要求人工接管，最后调用 shop_readback 核验支付结果。]"
+		}
 	}
-	vs := desktopPayVaultStatus(desktopPayVaultOwner(scope))
-	if !vs.HasPassword || vs.NeedsTTL {
-		return ""
+	if !desktopUnattended(scope.InstanceID) && desktopInstanceHasShoppingIntent(scope.InstanceID) && site == "" {
+		return " [购物自动支付提示：检测到用户有购物意图但尚未指定购物网站。请先确认目标购物网站（如京东/淘宝/拼多多等）；确认购物网站后系统会立即询问用户是否开启自动支付及设置该网站密码，方便用户确认完离开。]"
 	}
-	return " [自动支付已就绪：本轮已授权自动支付且支付密码已安全存储（保留期限：" + payRetentionLabel(vs.Retention) + "）。请直接完成选品和下单（shop_submit），在收银台出现支付密码输入框时直接调用 desktop(action=\"shop_pay\") 自动填入密码并提交，不要要求人工接管，最后调用 shop_readback 核验支付结果。]"
+	return ""
 }
 
 // desktopPayVaultOwner returns the stable per-person key for the payment
@@ -245,8 +327,30 @@ var (
 	desktopAutoPayByRun          = map[string]desktopAutoPayGrant{} // runID -> grant (scheduled or run-bound)
 	desktopAutoPayByInst         = map[string]desktopAutoPayGrant{} // instanceID -> grant (interactive purchase chain)
 	desktopAutoPayShoppingByInst = map[string]time.Time{}           // instanceID -> shopping intent detected timestamp
+	desktopAutoPaySiteByInst     = map[string]string{}              // instanceID -> confirmed shopping site key (e.g. "jd.com")
 	desktopAutoPayNow            = time.Now
 )
+
+func desktopSetInstanceShoppingSite(instanceID, site string) {
+	instanceID = strings.TrimSpace(instanceID)
+	site = normalizePayVaultSite(site)
+	if instanceID == "" || site == "" {
+		return
+	}
+	desktopAutoPayMu.Lock()
+	desktopAutoPaySiteByInst[instanceID] = site
+	desktopAutoPayMu.Unlock()
+}
+
+func desktopInstanceShoppingSite(instanceID string) string {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return ""
+	}
+	desktopAutoPayMu.Lock()
+	defer desktopAutoPayMu.Unlock()
+	return desktopAutoPaySiteByInst[instanceID]
+}
 
 func desktopSetInstanceShoppingIntent(instanceID string, active bool) {
 	instanceID = strings.TrimSpace(instanceID)
@@ -338,6 +442,7 @@ func desktopResetInstanceAutoPay(instanceID string) {
 	desktopAutoPayMu.Lock()
 	delete(desktopAutoPayByInst, instanceID)
 	delete(desktopAutoPayShoppingByInst, instanceID)
+	delete(desktopAutoPaySiteByInst, instanceID)
 	desktopAutoPayMu.Unlock()
 }
 
@@ -406,38 +511,44 @@ func desktopShopAutoPayAction(scope agentruntime.Scope, args map[string]any) (st
 	if mode == "" {
 		mode = "status"
 	}
-	owner := desktopPayVaultOwner(scope)
+	site := desktopCurrentShoppingSite(scope, "shop_autopay", args)
+	if site != "" {
+		desktopSetInstanceShoppingSite(scope.InstanceID, site)
+	}
+	vaultKey := desktopPayVaultKeyForScope(scope, site)
 	switch mode {
 	case "status":
-		return desktopFormatAutoPayStatus(scope, owner), nil
+		return desktopFormatAutoPayStatus(scope, vaultKey, site), nil
 	case "set_turn":
 		enabled := desktopArgBool(args, "enabled")
 		if desktopUnattended(scope.InstanceID) {
 			return "", fmt.Errorf("scheduled runs cannot change auto_pay at runtime; auto_pay is fixed when the schedule is created")
 		}
 		desktopSetInstanceAutoPay(scope.InstanceID, enabled)
-		return desktopFormatAutoPayStatus(scope, owner), nil
+		return desktopFormatAutoPayStatus(scope, vaultKey, site), nil
 	case "set_retention":
 		retention := strings.TrimSpace(desktopArg(args, "retention"))
 		if retention == "" {
 			retention = strings.TrimSpace(desktopArg(args, "text"))
 		}
-		if _, err := desktopPayVaultSetRetention(owner, retention); err != nil {
+		if _, err := desktopPayVaultSetRetention(vaultKey, retention); err != nil {
 			return "", err
 		}
-		return desktopFormatAutoPayStatus(scope, owner), nil
+		return desktopFormatAutoPayStatus(scope, vaultKey, site), nil
 	case "clear_password":
-		desktopPayVaultClear(owner)
-		return desktopFormatAutoPayStatus(scope, owner), nil
+		desktopPayVaultClear(vaultKey)
+		return desktopFormatAutoPayStatus(scope, vaultKey, site), nil
 	default:
 		return "", fmt.Errorf("shop_autopay mode must be status, set_turn, set_retention, or clear_password")
 	}
 }
 
-func desktopFormatAutoPayStatus(scope agentruntime.Scope, owner string) string {
-	vs := desktopPayVaultStatus(owner)
+func desktopFormatAutoPayStatus(scope agentruntime.Scope, vaultKey, site string) string {
+	vs := desktopPayVaultStatus(vaultKey)
 	turnState, scheduled := desktopAutoPayTurnState(scope)
 	payload := map[string]any{
+		"site":             site,
+		"site_label":       payVaultSiteLabel(site),
 		"turn_autopay":     turnState,
 		"scheduled":        scheduled,
 		"has_password":     vs.HasPassword,
@@ -489,10 +600,21 @@ func desktopShopPayAction(ctx context.Context, scope agentruntime.Scope, session
 	if session == nil || !session.DesktopConnected() {
 		return "", fmt.Errorf("浏览器未连接，无法自动输入支付密码。")
 	}
-	owner := desktopPayVaultOwner(scope)
-	password, retention, err := desktopPayVaultCheckout(owner)
+	site := desktopCurrentShoppingSite(scope, "shop_pay", args)
+	if site == "" && session != nil {
+		site = normalizePayVaultSite(session.CurrentURL())
+	}
+	vaultKey := desktopPayVaultKeyForScope(scope, site)
+	password, retention, err := desktopPayVaultCheckout(vaultKey)
+	if err != nil && site != "" {
+		// Backward-compatible fallback to owner-level key if stored without site.
+		if p2, r2, err2 := desktopPayVaultCheckout(desktopPayVaultOwner(scope)); err2 == nil {
+			password, retention, err = p2, r2, nil
+			vaultKey = desktopPayVaultOwner(scope)
+		}
+	}
 	if err != nil {
-		return "", fmt.Errorf("无法获取已保存的支付密码（未设置或已过期），请先通过安全卡片重新设置支付密码。")
+		return "", fmt.Errorf("无法获取该网站已保存的支付密码（未设置或已过期），请先通过安全卡片重新设置支付密码。")
 	}
 	// Focus the payment password field:
 	// 1. If x,y coordinates are supplied (e.g. for a custom/iframe 6-digit box), click them first.
@@ -543,7 +665,7 @@ func desktopShopPayAction(ctx context.Context, scope agentruntime.Scope, session
 		_, _, _ = session.ShopSubmit()
 	}
 
-	burned := desktopPayVaultMarkUsed(owner)
+	burned := desktopPayVaultMarkUsed(vaultKey)
 	browser.NoteRunCheckoutCommit(scope.RunID)
 	desktopMarkPaymentCommitAuthorized(scope)
 
