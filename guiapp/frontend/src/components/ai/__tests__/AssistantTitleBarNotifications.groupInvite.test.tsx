@@ -322,7 +322,7 @@ describe("AssistantTitleBarNotifications group invites", () => {
             to_contact: "bob@example.com",
             created_at: new Date().toISOString(),
         }];
-        const respondCollab = vi.fn(async () => { pending = []; });
+        const respondCollab = vi.fn(async (_id: string, _action: string, _botIds: string[]) => { pending = []; });
         const app = (window as unknown as { go: { main: { App: Record<string, unknown> } } }).go.main.App;
         app.ListBotCollabInvites = async () => pending;
         app.RespondBotCollabInvite = (id: string, action: string, botIds: string[]) => respondCollab(id, action, botIds);

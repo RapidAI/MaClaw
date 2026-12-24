@@ -38,7 +38,7 @@ describe('BotFriendsSettingsDialog', () => {
         );
 
         expect(screen.getByTestId('bot-settings-tab-friends')).toHaveAttribute('aria-selected', 'true');
-        expect(await screen.findByTestId('bot-friends-empty')).toHaveTextContent('还没有友好用户');
+        expect((await screen.findByTestId('bot-friends-empty')).textContent ?? '').toContain('还没有友好用户');
     });
 
     it('validates empty contact and sends invitation then refreshes list', async () => {
@@ -69,16 +69,16 @@ describe('BotFriendsSettingsDialog', () => {
         await screen.findByTestId('bot-friends-empty');
 
         fireEvent.click(screen.getByTestId('bot-friends-invite-submit'));
-        expect(screen.getByTestId('bot-friends-invite-notice')).toHaveTextContent('先输入对方的邮箱或手机号');
+        expect(screen.getByTestId('bot-friends-invite-notice').textContent ?? '').toContain('先输入对方的邮箱或手机号');
         expect(inviteFriend).not.toHaveBeenCalled();
 
         fireEvent.change(screen.getByTestId('bot-friends-contact-input'), { target: { value: 'bob@example.com' } });
         fireEvent.click(screen.getByTestId('bot-friends-invite-submit'));
 
         await waitFor(() => expect(inviteFriend).toHaveBeenCalledWith('bob@example.com'));
-        expect(await screen.findByTestId('bot-friends-entry-inv-new-1')).toHaveTextContent('bob@example.com');
-        expect(screen.getByTestId('bot-friends-entry-inv-new-1')).toHaveTextContent('等待对方处理');
-        expect(screen.getByTestId('bot-friends-invite-notice')).toHaveTextContent('邀请已发送');
+        expect((await screen.findByTestId('bot-friends-entry-inv-new-1')).textContent ?? '').toContain('bob@example.com');
+        expect(screen.getByTestId('bot-friends-entry-inv-new-1').textContent ?? '').toContain('等待对方处理');
+        expect(screen.getByTestId('bot-friends-invite-notice').textContent ?? '').toContain('邀请已发送');
     });
 
     it('lets user accept a pending incoming invite with selected MBots and remove an outgoing entry', async () => {
@@ -100,7 +100,7 @@ describe('BotFriendsSettingsDialog', () => {
                     status: 'accepted',
                     bots: [{ bot_id: 'bot-c', name: 'C', alias: 'C#carol@example.com' }],
                 },
-            ]),
+            ] as BotCollabFriendEntry[]),
             respondInvite,
             removeFriend,
         });
@@ -115,7 +115,7 @@ describe('BotFriendsSettingsDialog', () => {
         );
 
         await screen.findByTestId('bot-friends-entry-inv-in-1');
-        expect(screen.getByTestId('bot-friends-entry-inv-out-1')).toHaveTextContent('协作机器人：C#carol@example.com');
+        expect(screen.getByTestId('bot-friends-entry-inv-out-1').textContent ?? '').toContain('协作机器人：C#carol@example.com');
 
         fireEvent.click(screen.getByTestId('bot-friends-accept-inv-in-1'));
         await screen.findByTestId('bot-friends-picker-inv-in-1');
@@ -149,7 +149,7 @@ describe('BotFriendsSettingsDialog', () => {
                     bots: [{ bot_id: 'bot-1', name: '主力助手' }],
                     shared_bot_ids: ['bot-1'],
                 },
-            ]),
+            ] as BotCollabFriendEntry[]),
             respondInvite,
         });
 
@@ -168,7 +168,7 @@ describe('BotFriendsSettingsDialog', () => {
 
         fireEvent.click(screen.getByTestId('bot-friends-adjust-inv-acc-2'));
         await screen.findByTestId('bot-friends-picker-inv-acc-2');
-        expect(screen.getByTestId('bot-friends-pick-bot-1')).toBeChecked();
+        expect((screen.getByTestId('bot-friends-pick-bot-1') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(screen.getByTestId('bot-friends-pick-bot-2'));
         fireEvent.click(screen.getByTestId('bot-friends-picker-confirm-inv-acc-2'));
 
