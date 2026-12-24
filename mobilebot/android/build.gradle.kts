@@ -1,6 +1,10 @@
 allprojects {
     repositories {
         google()
+        // GitHub-hosted runners hit Maven Central 429s from the shared
+        // egress IP pool; Google's official mirror serves identical
+        // artifacts and is tried first, mavenCentral() stays as fallback.
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         mavenCentral()
     }
 }
