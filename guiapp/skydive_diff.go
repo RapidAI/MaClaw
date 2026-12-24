@@ -74,6 +74,8 @@ type skydiveFrame struct {
 	// (screen coordinates when meta is known).
 	changed      skydiveRect
 	changedRatio float64
+	// N3a: top-level foreground root handle at effect-capture time; 0 when unknown.
+	foregroundRoot uintptr
 }
 
 // skydiveCaptureFrame reads the current foreground crop. Tests replace it.

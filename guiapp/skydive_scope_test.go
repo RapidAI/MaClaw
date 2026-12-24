@@ -107,3 +107,80 @@ func TestSkydiveScopeOffBypasses(t *testing.T) {
 		t.Fatal("SCOPE=off still refused")
 	}
 }
+
+// N2: window geometry drift, minimization and out-of-root pixel clicks are
+// refused with skydiveReasonWindowGeometryChanged, while ref clicks tolerate
+// minor window movement and multi-monitor negative coordinates are supported.
+func TestSkydiveScopeCheckGeometryAndVisibility(t *testing.T) {
+	prevHit := skydiveHitTest
+	prevState := skydiveWindowStateFn
+	prevResolve := skydiveResolveRefPoint
+	t.Cleanup(func() {
+		skydiveHitTest = prevHit
+		skydiveWindowStateFn = prevState
+		skydiveResolveRefPoint = prevResolve
+	})
+	skydiveHitTest = func(int, int) (uintptr, bool) { return 42, true }
+	beat := &skydiveBeat{
+		foregroundRoot: 42,
+		observedRect:   skydiveRect{X: 100, Y: 100, W: 500, H: 400},
+	}
+	pixelCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": float64(200), "y": float64(200)}}
+
+	// Within tolerance (<= 8px): allowed.
+	skydiveWindowStateFn = func(uintptr) (skydiveRect, bool, bool, bool) {
+		return skydiveRect{X: 105, Y: 103, W: 500, H: 400}, true, false, true
+	}
+	if ok, reason := skydiveScopeCheckReason(beat, pixelCall); !ok || reason != "" {
+		t.Fatalf("within tolerance refused: ok=%v reason=%q", ok, reason)
+	}
+
+	// Moved beyond tolerance (> 8px): refused with window_geometry_changed.
+	skydiveWindowStateFn = func(uintptr) (skydiveRect, bool, bool, bool) {
+		return skydiveRect{X: 120, Y: 100, W: 500, H: 400}, true, false, true
+	}
+	if ok, reason := skydiveScopeCheckReason(beat, pixelCall); ok || reason != skydiveReasonWindowGeometryChanged {
+		t.Fatalf("geometry drift: ok=%v reason=%q, want false %q", ok, reason, skydiveReasonWindowGeometryChanged)
+	}
+
+	// Semantic ref click tolerates geometry drift as long as window is visible.
+	skydiveResolveRefPoint = func(string) (int, int, bool) { return 200, 200, true }
+	refCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}
+	if ok, reason := skydiveScopeCheckReason(beat, refCall); !ok || reason != "" {
+		t.Fatalf("ref click blocked by geometry drift: ok=%v reason=%q", ok, reason)
+	}
+
+	// Minimized window refuses both pixel and ref/keyboard actions.
+	skydiveWindowStateFn = func(uintptr) (skydiveRect, bool, bool, bool) {
+		return skydiveRect{}, true, true, true
+	}
+	if ok, reason := skydiveScopeCheckReason(beat, refCall); ok || reason != skydiveReasonWindowGeometryChanged {
+		t.Fatalf("minimized window allowed ref click: ok=%v reason=%q", ok, reason)
+	}
+	keyCall := skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}
+	if ok, reason := skydiveScopeCheckReason(beat, keyCall); ok || reason != skydiveReasonWindowGeometryChanged {
+		t.Fatalf("minimized window allowed key: ok=%v reason=%q", ok, reason)
+	}
+
+	// Pixel point outside current window rect is refused.
+	skydiveWindowStateFn = func(uintptr) (skydiveRect, bool, bool, bool) {
+		return skydiveRect{X: 100, Y: 100, W: 500, H: 400}, true, false, true
+	}
+	outsideCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": float64(700), "y": float64(200)}}
+	if ok, reason := skydiveScopeCheckReason(beat, outsideCall); ok || reason != skydiveReasonWindowGeometryChanged {
+		t.Fatalf("outside-root point allowed: ok=%v reason=%q", ok, reason)
+	}
+
+	// Multi-monitor negative physical coordinates inside a negative-X window are allowed.
+	negBeat := &skydiveBeat{
+		foregroundRoot: 42,
+		observedRect:   skydiveRect{X: -1000, Y: 100, W: 500, H: 400},
+	}
+	skydiveWindowStateFn = func(uintptr) (skydiveRect, bool, bool, bool) {
+		return skydiveRect{X: -1000, Y: 100, W: 500, H: 400}, true, false, true
+	}
+	negCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": float64(-800), "y": float64(250)}}
+	if ok, reason := skydiveScopeCheckReason(negBeat, negCall); !ok || reason != "" {
+		t.Fatalf("negative-monitor point refused: ok=%v reason=%q", ok, reason)
+	}
+}

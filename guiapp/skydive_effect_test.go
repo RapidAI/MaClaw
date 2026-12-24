@@ -199,3 +199,38 @@ func containsRune(s string, r rune) bool {
 	}
 	return false
 }
+
+// N3a: a small local change around the clicked point in a large window
+// (whole-window mean diff < 0.5) must be detected by the ROI check, while
+// an unrelated change far from the click stays unchanged.
+func TestSkydiveEffectVerdictForCallROIAndFocus(t *testing.T) {
+	before := skydiveEffectFrame(100, 0)
+	after := skydiveEffectFrame(100, 0)
+	// Mutate a 3x3 patch around grid cell (32, 18), which maps to (400, 300)
+	// in the 800x600 window. 9 cells * 80 / 2304 = 0.31 whole-window mean (< 2.0),
+	// while the 9x7 ROI mean is 9 * 80 / 63 = 11.4 (>= 3.5).
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -1; dx <= 1; dx++ {
+			after.pixels[(18+dy)*skydiveDiffGridW+(32+dx)] = 180
+		}
+	}
+	if got := skydiveEffectVerdict(before, after); got != skydiveEffectUnchanged {
+		t.Fatalf("whole-window verdict=%s want unchanged for small patch", got)
+	}
+	nearCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": float64(400), "y": float64(300)}}
+	if got := skydiveEffectVerdictForCall(before, after, nearCall); got != skydiveEffectChanged {
+		t.Fatalf("ROI near click verdict=%s want changed", got)
+	}
+	farCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": float64(50), "y": float64(50)}}
+	if got := skydiveEffectVerdictForCall(before, after, farCall); got != skydiveEffectUnchanged {
+		t.Fatalf("ROI far from patch verdict=%s want unchanged", got)
+	}
+
+	// Equal-sized window switch: foregroundRoot change counts as changed.
+	samePixels := skydiveEffectFrame(100, 0)
+	before.foregroundRoot = 100
+	samePixels.foregroundRoot = 200
+	if got := skydiveEffectVerdictForCall(before, samePixels, farCall); got != skydiveEffectChanged {
+		t.Fatalf("foregroundRoot switch verdict=%s want changed", got)
+	}
+}

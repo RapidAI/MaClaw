@@ -17,3 +17,7 @@ func skydiveForegroundWindowRoot() uintptr {
 func skydiveForegroundWindowRect() (x, y, w, h int, ok bool) {
 	return 0, 0, 0, 0, false
 }
+
+func skydiveWindowState(hwnd uintptr) (r skydiveRect, visible bool, minimized bool, ok bool) {
+	return skydiveRect{}, false, false, false
+}

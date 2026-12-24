@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -18,10 +19,13 @@ import (
 // successful commit bumps observeGen itself, so binding the mark to
 // observeGen would erase it before the next beat could see it.
 const (
-	skydiveEffectDefaultThreshold = 2.0
-	skydiveEffectFrameBudget      = 150 * time.Millisecond
-	skydiveEffectTotalBudget      = 300 * time.Millisecond
-	skydiveEffectDisarmStreak     = 2
+	skydiveEffectDefaultThreshold    = 2.0
+	skydiveEffectDefaultROIThreshold = 3.5
+	skydiveEffectROIHalfW            = 4
+	skydiveEffectROIHalfH            = 3
+	skydiveEffectFrameBudget         = 150 * time.Millisecond
+	skydiveEffectTotalBudget         = 300 * time.Millisecond
+	skydiveEffectDisarmStreak        = 2
 )
 
 const (
@@ -78,10 +82,81 @@ func skydiveGridMeanAbsDiff(prev, next, prevMask, nextMask []byte) float64 {
 	return sum / float64(counted)
 }
 
+func skydiveEffectROIEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_EFFECT_ROI"))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+func skydiveEffectROIThreshold() float64 {
+	raw := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_EFFECT_ROI_THRESHOLD"))
+	if raw == "" {
+		return skydiveEffectDefaultROIThreshold
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 {
+		return skydiveEffectDefaultROIThreshold
+	}
+	return v
+}
+
 // skydiveEffectCapture takes one exclusion-guarded frame for the effect
-// check. The caller measures the elapsed time for the hard budget.
+// check and tags it with the current foreground root handle. The caller
+// measures the elapsed time for the hard budget.
 func skydiveEffectCapture() (skydiveFrame, error) {
-	return skydiveReadForeground()
+	frame, err := skydiveReadForeground()
+	if err == nil {
+		frame.foregroundRoot = skydiveForegroundRoot()
+	}
+	return frame, err
+}
+
+// skydiveGridROIMeanAbsDiff computes the mean absolute luminance difference
+// over a local sub-grid centered at (gx, gy), skipping cells excluded by
+// either mask.
+func skydiveGridROIMeanAbsDiff(prev, next, prevMask, nextMask []byte, gx, gy int) (float64, int) {
+	if len(prev) != skydiveDiffGridW*skydiveDiffGridH || len(next) != len(prev) {
+		return 0, 0
+	}
+	minX := gx - skydiveEffectROIHalfW
+	if minX < 0 {
+		minX = 0
+	}
+	maxX := gx + skydiveEffectROIHalfW
+	if maxX >= skydiveDiffGridW {
+		maxX = skydiveDiffGridW - 1
+	}
+	minY := gy - skydiveEffectROIHalfH
+	if minY < 0 {
+		minY = 0
+	}
+	maxY := gy + skydiveEffectROIHalfH
+	if maxY >= skydiveDiffGridH {
+		maxY = skydiveDiffGridH - 1
+	}
+	var sum float64
+	var counted int
+	for y := minY; y <= maxY; y++ {
+		row := y * skydiveDiffGridW
+		for x := minX; x <= maxX; x++ {
+			idx := row + x
+			if skydiveMaskedAt(prevMask, idx) || skydiveMaskedAt(nextMask, idx) {
+				continue
+			}
+			diff := float64(next[idx]) - float64(prev[idx])
+			if diff < 0 {
+				diff = -diff
+			}
+			sum += diff
+			counted++
+		}
+	}
+	if counted == 0 {
+		return 0, 0
+	}
+	return sum / float64(counted), counted
 }
 
 // skydiveEffectVerdict compares the two frames around a dispatch. Frames
@@ -89,6 +164,16 @@ func skydiveEffectCapture() (skydiveFrame, error) {
 // different screen regions, so no comparison is meaningful; a missing mask
 // means the overlay backstop could not be applied. Both yield unknown.
 func skydiveEffectVerdict(before, after skydiveFrame) string {
+	return skydiveEffectVerdictForCall(before, after, skydiveToolCall{})
+}
+
+// skydiveEffectVerdictForCall extends skydiveEffectVerdict with N3a:
+// (1) a foreground root switch between equal-sized windows counts as
+// changed; (2) when the whole-window mean diff stays below threshold for a
+// targeted action, a local ROI around the action point is checked so small
+// controls (checkboxes, input carets) in large windows are not misclassified
+// as no_visible_effect.
+func skydiveEffectVerdictForCall(before, after skydiveFrame, call skydiveToolCall) string {
 	if len(before.pixels) == 0 || len(after.pixels) == 0 || before.mask == nil || after.mask == nil {
 		return skydiveEffectUnknown
 	}
@@ -96,8 +181,23 @@ func skydiveEffectVerdict(before, after skydiveFrame) string {
 		before.meta.Width != after.meta.Width || before.meta.Height != after.meta.Height {
 		return skydiveEffectUnknown
 	}
+	if before.foregroundRoot != 0 && after.foregroundRoot != 0 && before.foregroundRoot != after.foregroundRoot {
+		return skydiveEffectChanged
+	}
 	if skydiveGridMeanAbsDiff(before.pixels, after.pixels, before.mask, after.mask) >= skydiveEffectThreshold() {
 		return skydiveEffectChanged
+	}
+	if skydiveEffectROIEnabled() && call.Tool != "" && before.meta.Width > 0 && before.meta.Height > 0 {
+		if px, py, ok := skydiveCallPoint(call); ok {
+			if px >= before.meta.OriginX && px < before.meta.OriginX+before.meta.Width &&
+				py >= before.meta.OriginY && py < before.meta.OriginY+before.meta.Height {
+				gx := (px - before.meta.OriginX) * skydiveDiffGridW / before.meta.Width
+				gy := (py - before.meta.OriginY) * skydiveDiffGridH / before.meta.Height
+				if roiMean, counted := skydiveGridROIMeanAbsDiff(before.pixels, after.pixels, before.mask, after.mask, gx, gy); counted > 0 && roiMean >= skydiveEffectROIThreshold() {
+					return skydiveEffectChanged
+				}
+			}
+		}
 	}
 	return skydiveEffectUnchanged
 }
@@ -158,6 +258,7 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 	skydiveRT.lastNoEffect = true
 	streak := skydiveRT.noEffectStreak
 	skydiveRT.mu.Unlock()
+	log.Printf("[skydive] effect tool=%s verdict=%s streak=%d/%d local=%t", call.Tool, verdict, streak, skydiveEffectDisarmStreak, call.Local)
 	if streak >= skydiveEffectDisarmStreak {
 		skydiveDisarmControl(skydiveReasonNoEffect)
 	}

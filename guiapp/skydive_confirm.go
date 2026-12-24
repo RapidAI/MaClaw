@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -20,6 +21,11 @@ type skydivePendingConfirm struct {
 	call      skydiveToolCall
 	sig       string
 	expiresAt time.Time
+	// N1: bind the parked confirmation to the foreground window observed
+	// when the action was proposed, so a window switch or popup dialog
+	// arriving during the 10s confirm window cannot hijack the release.
+	observedRoot uintptr
+	observedRect skydiveRect
 	// timer fires the expiry sweeper. It lives and dies with this entry:
 	// every terminal path (release, cancel, disarm, arm reset, replacement
 	// by a newer park) stops it before clearing the entry, and the callback
@@ -114,10 +120,22 @@ func skydiveConfirmGate(beat *skydiveBeat, call skydiveToolCall) string {
 }
 
 func skydiveParkPendingConfirm(call skydiveToolCall, sig string) {
+	skydiveParkPendingConfirmForBeat(nil, call, sig)
+}
+
+func skydiveParkPendingConfirmForBeat(beat *skydiveBeat, call skydiveToolCall, sig string) {
+	var obsRoot uintptr
+	var obsRect skydiveRect
+	if beat != nil {
+		obsRoot = beat.foregroundRoot
+		obsRect = beat.observedRect
+	}
 	pending := &skydivePendingConfirm{
-		call:      call,
-		sig:       sig,
-		expiresAt: skydiveNowFn().Add(skydiveConfirmWindow),
+		call:         call,
+		sig:          sig,
+		expiresAt:    skydiveNowFn().Add(skydiveConfirmWindow),
+		observedRoot: obsRoot,
+		observedRect: obsRect,
 	}
 	skydiveRT.mu.Lock()
 	// A newer park replaces the old one: stop its timer first so the old
@@ -130,6 +148,7 @@ func skydiveParkPendingConfirm(call skydiveToolCall, sig string) {
 	}
 	pending.timer = time.AfterFunc(remaining, func() { skydivePendingConfirmExpire(pending) })
 	skydiveRT.mu.Unlock()
+	log.Printf("[skydive] confirm parked tool=%s summary=%q window=%s", call.Tool, skydivePendingConfirmSummary(call), skydiveConfirmWindow)
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: skydiveReasonConfirmPending, Tool: call.Tool})
 	// The work card must see the park at once; before this, a park only
 	// wrote a diagnostic and the operator had to guess what was waiting.
@@ -150,6 +169,7 @@ func skydivePendingConfirmExpire(pending *skydivePendingConfirm) {
 	skydiveRT.pendingConfirm = nil
 	pending.timer = nil
 	skydiveRT.mu.Unlock()
+	log.Printf("[skydive] confirm timeout tool=%s", pending.call.Tool)
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: "confirm_timeout", Tool: pending.call.Tool})
 	skydivePublishStatus()
 }
@@ -234,6 +254,24 @@ func skydiveReleasePendingConfirm(a *App, pending *skydivePendingConfirm) bool {
 	if !armed || epoch == 0 {
 		return true
 	}
+	// N1: verify the foreground window has not switched since the action
+	// was parked. A popup dialog or window switch during the confirm window
+	// invalidates the approval instead of sending Enter/Delete into the new
+	// window. Unknown roots (0) remain non-blocking.
+	curRoot := skydiveForegroundRoot()
+	if pending.observedRoot != 0 && curRoot != 0 && curRoot != pending.observedRoot {
+		log.Printf("[skydive] confirm refused tool=%s reason=%s observed_root=%#x current_root=%#x",
+			pending.call.Tool, skydiveReasonWindowChanged, pending.observedRoot, curRoot)
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: skydiveReasonWindowChanged, Tool: pending.call.Tool})
+		if a != nil {
+			a.ShowToast("前台窗口已切换，待确认操作已取消。", "warning")
+		}
+		return true
+	}
+	root := pending.observedRoot
+	if root == 0 {
+		root = curRoot
+	}
 	actorGen, ctx, cancel := skydiveBeginActorSince(epoch, cancelSeq)
 	if ctx == nil {
 		return true
@@ -245,7 +283,8 @@ func skydiveReleasePendingConfirm(a *App, pending *skydivePendingConfirm) bool {
 		observeGen:     skydiveMarkWakeObserved(),
 		source:         skydiveSourceVoice,
 		ownsChat:       true,
-		foregroundRoot: skydiveForegroundRoot(),
+		foregroundRoot: root,
+		observedRect:   pending.observedRect,
 		confirmed:      true,
 	}
 	if _, ok, _ := skydiveCommitAction(beat, pending.call); ok {

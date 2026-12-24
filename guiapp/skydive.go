@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"errors"
+	"log"
 	"runtime"
 	"strings"
 	"sync"
@@ -69,13 +70,15 @@ const (
 // on the same arm epoch and foreground window instead of spending another
 // full screenshot + UIA + OCR cycle on the unchanged screen.
 type skydiveObserveHandoff struct {
-	epoch    uint64
-	window   string
-	observed string
-	image    string
-	visionW  int
-	visionH  int
-	at       time.Time
+	epoch        uint64
+	window       string
+	observed     string
+	image        string
+	visionW      int
+	visionH      int
+	observedRoot uintptr
+	observedRect skydiveRect
+	at           time.Time
 }
 
 // skydiveStatusDimension is a fixed list of status reasons. Keeping the
@@ -102,8 +105,9 @@ const (
 	skydiveReasonTakeover       = "human_takeover"
 	skydiveReasonPointerMoved   = "pointer_moved"
 	skydiveReasonNoEffect       = "no_visible_effect"
-	skydiveReasonWindowChanged  = "window_changed"
-	skydiveReasonConfirmPending = "confirm_pending"
+	skydiveReasonWindowChanged         = "window_changed"
+	skydiveReasonWindowGeometryChanged = "window_geometry_changed"
+	skydiveReasonConfirmPending        = "confirm_pending"
 	skydiveReasonDestructive    = "destructive_denied"
 	skydiveReasonUIPIBlocked    = "uipi_blocked"
 )
@@ -740,7 +744,7 @@ func skydiveResetPartialsLocked() {
 	skydiveRT.handoffObserve = nil
 }
 
-func skydiveStashHandoffObserveLocked(epoch uint64, window, observed, image string, visionW, visionH int, at time.Time) {
+func skydiveStashHandoffObserveLocked(epoch uint64, window, observed, image string, visionW, visionH int, observedRoot uintptr, observedRect skydiveRect, at time.Time) {
 	if !skydiveRT.armed || skydiveRT.epoch != epoch || strings.TrimSpace(observed) == "" {
 		return
 	}
@@ -748,28 +752,30 @@ func skydiveStashHandoffObserveLocked(epoch uint64, window, observed, image stri
 		at = skydiveNowFn()
 	}
 	skydiveRT.handoffObserve = &skydiveObserveHandoff{
-		epoch:    epoch,
-		window:   window,
-		observed: observed,
-		image:    image,
-		visionW:  visionW,
-		visionH:  visionH,
-		at:       at,
+		epoch:        epoch,
+		window:       window,
+		observed:     observed,
+		image:        image,
+		visionW:      visionW,
+		visionH:      visionH,
+		observedRoot: observedRoot,
+		observedRect: observedRect,
+		at:           at,
 	}
 }
 
-func skydiveStashHandoffOnSpeechCancel(epoch, cancelSeq uint64, ctx context.Context, err error, window, observed, image string, visionW, visionH int, observeAt time.Time) {
+func skydiveStashHandoffOnSpeechCancel(epoch, cancelSeq uint64, ctx context.Context, err error, window, observed, image string, visionW, visionH int, observedRoot uintptr, observedRect skydiveRect, observeAt time.Time) {
 	if !errors.Is(err, context.Canceled) && (ctx == nil || !errors.Is(ctx.Err(), context.Canceled)) {
 		return
 	}
 	skydiveRT.mu.Lock()
 	if skydiveRT.armed && skydiveRT.epoch == epoch && skydiveRT.cancelSeq == cancelSeq && !skydiveDecisionSuppressedLocked(skydiveNowFn()) {
-		skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, observeAt)
+		skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, observedRoot, observedRect, observeAt)
 	}
 	skydiveRT.mu.Unlock()
 }
 
-func skydiveTakeHandoffObserve(epoch uint64, window, source string) (observed, image string, visionW, visionH int, at time.Time, ok bool) {
+func skydiveTakeHandoffObserve(epoch uint64, window, source string) (observed, image string, visionW, visionH int, observedRoot uintptr, observedRect skydiveRect, at time.Time, ok bool) {
 	skydiveRT.mu.Lock()
 	h := skydiveRT.handoffObserve
 	skydiveRT.handoffObserve = nil
@@ -779,10 +785,10 @@ func skydiveTakeHandoffObserve(epoch uint64, window, source string) (observed, i
 		now.Sub(h.at) >= 0 && now.Sub(h.at) <= skydiveObserveHandoffTTL
 	skydiveRT.mu.Unlock()
 	if !valid {
-		return "", "", 0, 0, time.Time{}, false
+		return "", "", 0, 0, 0, skydiveRect{}, time.Time{}, false
 	}
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: source, Reason: "observe_handoff"})
-	return h.observed, h.image, h.visionW, h.visionH, h.at, true
+	return h.observed, h.image, h.visionW, h.visionH, h.observedRoot, h.observedRect, h.at, true
 }
 
 // skydiveReleaseVoiceSlot finishes the current voice worker's turn. If a
@@ -1018,6 +1024,10 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveClearAllWakeObserved()
 	skydiveClearLanding()
 	skydiveEmitStatusPayload(st, a)
+	llmCfg := skydiveLLMConfig(a)
+	log.Printf("[skydive] armed epoch=%d session=%q model=%q url=%q vision=%t stop_shortcut=%q(%t) text_shortcut=%q paint_shortcut=%q",
+		epoch, resolvedSessionKey, llmCfg.Model, llmCfg.URL, llmCfg.SupportsVision,
+		stopShortcutChord, stopShortcutOK, textInputShortcutChord, paintShortcutChord)
 	skydiveResetVADStream()
 	go skydiveLoop(ctx, epoch, done)
 	if skydivePrewarmASR != nil {
@@ -1095,6 +1105,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	}
 	st := skydiveBumpStatusLocked()
 	skydiveRT.mu.Unlock()
+	log.Printf("[skydive] disarmed reason=%s outcome=%s in_flight=%d", reason, outcome, inFlight)
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "session_end", Reason: reason, Outcome: outcome})
 	skydiveClearLanding()
 	skydiveClearAllWakeObserved()
@@ -1196,6 +1207,7 @@ func (a *App) SkydivePause(seconds int) (map[string]any, error) {
 	st := skydiveBumpStatusLocked()
 	app := skydiveRT.app
 	skydiveRT.mu.Unlock()
+	log.Printf("[skydive] paused seconds=%d", seconds)
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "pause", Reason: "paused"})
 	skydiveEmitStatusPayload(st, app)
 	return st, nil
@@ -1209,6 +1221,7 @@ func (a *App) SkydiveResume() (map[string]any, error) {
 	st := skydiveBumpStatusLocked()
 	app := skydiveRT.app
 	skydiveRT.mu.Unlock()
+	log.Printf("[skydive] resumed")
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "pause", Reason: "resumed"})
 	skydiveEmitStatusPayload(st, app)
 	return st, nil

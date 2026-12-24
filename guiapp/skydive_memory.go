@@ -89,6 +89,8 @@ type skydiveDiagEntry struct {
 	// the item text.
 	WatchItemsBefore int `json:"watch_items_before,omitempty"`
 	WatchItemsAfter  int `json:"watch_items_after,omitempty"`
+	// N5: marks a beat/zoom diagnostic entry that used local screenshot zoom.
+	ZoomUsed bool `json:"zoom_used,omitempty"`
 }
 
 // skydiveRectString renders a nonzero changed rect as "x,y,w,h" for the
@@ -501,6 +503,7 @@ func (a *App) SkydiveDiagnostics() map[string]any {
 			"outcome":              e.Outcome,
 			"watch_items_before":     e.WatchItemsBefore,
 			"watch_items_after":      e.WatchItemsAfter,
+			"zoom_used":              e.ZoomUsed,
 		})
 	}
 	result := map[string]any{

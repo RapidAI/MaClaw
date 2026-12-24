@@ -282,3 +282,80 @@ func TestSkydivePendingConfirmSummary(t *testing.T) {
 		t.Fatalf("type summary = %q", got)
 	}
 }
+
+// N1: a parked confirmation must not release into a different foreground
+// window that appeared during the 10s confirmation window.
+func TestSkydiveConfirmRefusesWhenForegroundWindowChanged(t *testing.T) {
+	skydiveV6Arm(t)
+	prevRoot := skydiveForegroundRoot
+	t.Cleanup(func() { skydiveForegroundRoot = prevRoot })
+	var dispatched int
+	skydiveToolDispatch = func(skydiveToolCall) string { dispatched++; return "pressed enter" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	beat.foregroundRoot = 1001
+	beat.observedRect = skydiveRect{X: 10, Y: 20, W: 400, H: 300}
+	skydiveParkPendingConfirmForBeat(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+
+	// A popup or another window took focus before the operator said "确认".
+	skydiveForegroundRoot = func() uintptr { return 2002 }
+	if !skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("confirm phrase was not consumed")
+	}
+	if dispatched != 0 {
+		t.Fatalf("dispatched=%d, want 0 after foreground window changed", dispatched)
+	}
+	if skydiveStatusSnapshot()["pending_confirm"] != nil {
+		t.Fatal("pending_confirm was not cleared after refusal")
+	}
+}
+
+// N1: when the foreground window is unchanged, confirmation releases normally.
+func TestSkydiveConfirmAllowsSameForegroundWindow(t *testing.T) {
+	skydiveV6Arm(t)
+	prevRoot := skydiveForegroundRoot
+	prevState := skydiveWindowStateFn
+	t.Cleanup(func() {
+		skydiveForegroundRoot = prevRoot
+		skydiveWindowStateFn = prevState
+	})
+	var dispatched int
+	skydiveToolDispatch = func(skydiveToolCall) string { dispatched++; return "pressed enter" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	skydiveForegroundRoot = func() uintptr { return 1001 }
+	skydiveWindowStateFn = func(hwnd uintptr) (skydiveRect, bool, bool, bool) {
+		return skydiveRect{X: 10, Y: 20, W: 400, H: 300}, true, false, true
+	}
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	beat.foregroundRoot = 1001
+	beat.observedRect = skydiveRect{X: 10, Y: 20, W: 400, H: 300}
+	skydiveParkPendingConfirmForBeat(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+
+	if !skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("confirm phrase was not consumed")
+	}
+	if dispatched != 1 {
+		t.Fatalf("dispatched=%d, want 1 when foreground window unchanged", dispatched)
+	}
+}
+
+// N1: when observedRoot is unknown (0), confirmation remains non-blocking.
+func TestSkydiveConfirmAllowsWhenObservedRootUnknown(t *testing.T) {
+	skydiveV6Arm(t)
+	prevRoot := skydiveForegroundRoot
+	t.Cleanup(func() { skydiveForegroundRoot = prevRoot })
+	var dispatched int
+	skydiveToolDispatch = func(skydiveToolCall) string { dispatched++; return "pressed enter" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	skydiveForegroundRoot = func() uintptr { return 2002 }
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+	if !skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("confirm phrase was not consumed")
+	}
+	if dispatched != 1 {
+		t.Fatalf("dispatched=%d, want 1 when observed root unknown", dispatched)
+	}
+}

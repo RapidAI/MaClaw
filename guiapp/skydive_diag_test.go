@@ -49,8 +49,9 @@ func TestSkydiveOutcomeMappingExhaustive(t *testing.T) {
 		skydiveReasonWhitelist:      "blocked",
 		skydiveReasonDestructive:    "blocked",
 		skydiveReasonTakeover:       "blocked",
-		skydiveReasonWindowChanged:  "blocked",
-		skydiveReasonPointerMoved:   "blocked",
+		skydiveReasonWindowChanged:         "blocked",
+		skydiveReasonWindowGeometryChanged: "blocked",
+		skydiveReasonPointerMoved:          "blocked",
 		skydiveReasonUIPIBlocked:    "blocked",
 		skydiveReasonMicFailed:      "error",
 		skydiveReasonWindowHung:     "error",
@@ -62,8 +63,8 @@ func TestSkydiveOutcomeMappingExhaustive(t *testing.T) {
 		skydiveReasonNoEffect:       "error",
 		skydiveReasonPaused:         "paused",
 	}
-	if len(want) != 25 {
-		t.Fatalf("mapping table has %d reasons, want 25 (every skydiveReason* constant)", len(want))
+	if len(want) != 26 {
+		t.Fatalf("mapping table has %d reasons, want 26 (every skydiveReason* constant)", len(want))
 	}
 	for reason, outcome := range want {
 		if got := skydiveOutcomeForReason(reason); got != outcome {
@@ -85,8 +86,8 @@ func TestSkydiveOutcomeCoversEveryReasonConstant(t *testing.T) {
 		t.Fatal(err)
 	}
 	matches := regexp.MustCompile(`skydiveReason\w+\s*=\s*"([^"]+)"`).FindAllStringSubmatch(string(raw), -1)
-	if len(matches) != 25 {
-		t.Fatalf("found %d skydiveReason* constants in skydive.go, want 25", len(matches))
+	if len(matches) != 26 {
+		t.Fatalf("found %d skydiveReason* constants in skydive.go, want 26", len(matches))
 	}
 	for _, m := range matches {
 		if got := skydiveOutcomeForReason(m[1]); got == "other" {

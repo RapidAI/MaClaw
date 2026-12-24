@@ -2,6 +2,8 @@ package guiapp
 
 import (
 	"encoding/json"
+	"log"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -23,12 +25,205 @@ type skydiveActionPayload struct {
 	Ref    string                 `json:"ref"`
 	X      int                    `json:"x"`
 	Y      int                    `json:"y"`
+	Width  int                    `json:"width"`
+	Height int                    `json:"height"`
 	Text   string                 `json:"text"`
 	Key    string                 `json:"key"`
+	Keys   string                 `json:"keys"`
+	Window string                 `json:"window"`
+	Title  string                 `json:"title"`
+	DeltaX int                    `json:"delta_x"`
+	DeltaY int                    `json:"delta_y"`
 	Say    string                 `json:"say"`
 	Reason string                 `json:"reason"`
 	Done   bool                   `json:"done"`
 	Args   map[string]interface{} `json:"args"`
+}
+
+func skydiveArgRepairEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_ARG_REPAIR")), "off")
+}
+
+// skydiveParseFiniteInt extracts a finite integer from a JSON number or
+// (when repair is enabled) a numeric string such as "320" or "320.0".
+// NaN, Inf, and non-numeric strings are rejected.
+func skydiveParseFiniteInt(v interface{}, allowString bool) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return int(math.Round(n)), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return int(math.Round(f)), true
+	case string:
+		if !allowString {
+			return 0, false
+		}
+		s := strings.TrimSpace(n)
+		if s == "" {
+			return 0, false
+		}
+		if i, err := strconv.Atoi(s); err == nil {
+			return i, true
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return int(math.Round(f)), true
+	}
+	return 0, false
+}
+
+var skydiveNumericArgKeys = []string{
+	"x", "y", "width", "height", "delta_x", "delta_y",
+	"from_x", "from_y", "to_x", "to_y", "x1", "y1", "x2", "y2",
+}
+
+// skydiveDecodeActionPayloadMap decodes a JSON object map into a
+// skydiveActionPayload, conservatively repairing stringified args objects
+// and string-encoded numeric coordinates when MACLAW_SKYDIVE_ARG_REPAIR
+// is enabled (N4).
+func skydiveDecodeActionPayloadMap(m map[string]interface{}) (skydiveActionPayload, bool) {
+	if len(m) == 0 {
+		return skydiveActionPayload{}, false
+	}
+	repair := skydiveArgRepairEnabled()
+	var p skydiveActionPayload
+	p.Tool = skydiveArgString(m, "tool")
+	p.Ref = skydiveArgString(m, "ref")
+	p.Text = skydiveArgString(m, "text")
+	p.Key = skydiveArgString(m, "key")
+	p.Keys = skydiveArgString(m, "keys")
+	p.Window = skydiveArgString(m, "window")
+	p.Title = skydiveArgString(m, "title")
+	p.Say = skydiveArgString(m, "say")
+	p.Reason = skydiveArgString(m, "reason")
+	if b, ok := skydiveCheckBool(m["done"]); ok {
+		p.Done = b
+	}
+	if v, ok := m["x"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.X = n
+	}
+	if v, ok := m["y"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.Y = n
+	}
+	if v, ok := m["width"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.Width = n
+	}
+	if v, ok := m["height"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.Height = n
+	}
+	if v, ok := m["delta_x"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.DeltaX = n
+	}
+	if v, ok := m["delta_y"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.DeltaY = n
+	}
+	if rawArgs, ok := m["args"]; ok && rawArgs != nil {
+		switch a := rawArgs.(type) {
+		case map[string]interface{}:
+			p.Args = a
+		case string:
+			if repair {
+				trimmed := strings.TrimSpace(a)
+				if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+					var nested map[string]interface{}
+					if err := json.Unmarshal([]byte(trimmed), &nested); err == nil && nested != nil {
+						p.Args = nested
+					}
+				}
+			}
+		}
+	}
+	if p.Args != nil && repair {
+		for _, k := range skydiveNumericArgKeys {
+			if v, exists := p.Args[k]; exists && v != nil {
+				n, ok := skydiveParseFiniteInt(v, true)
+				if !ok {
+					return skydiveActionPayload{}, false
+				}
+				p.Args[k] = n
+			}
+		}
+	}
+	if strings.TrimSpace(p.Ref) == "" {
+		if _, hasX := m["x"]; hasX && m["x"] != nil {
+			if p.Args == nil {
+				p.Args = map[string]interface{}{}
+			}
+			if _, exists := p.Args["x"]; !exists {
+				p.Args["x"] = p.X
+			}
+		}
+		if _, hasY := m["y"]; hasY && m["y"] != nil {
+			if p.Args == nil {
+				p.Args = map[string]interface{}{}
+			}
+			if _, exists := p.Args["y"]; !exists {
+				p.Args["y"] = p.Y
+			}
+		}
+	}
+	if strings.TrimSpace(p.Tool) == "" && !p.Done {
+		return skydiveActionPayload{}, false
+	}
+	return p, true
+}
+
+func skydiveDecodeActionJSON(raw string) (skydiveActionPayload, bool) {
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return skydiveActionPayload{}, false
+	}
+	return skydiveDecodeActionPayloadMap(m)
+}
+
+func skydiveDecodeActionArrayJSON(raw string) ([]skydiveActionPayload, bool) {
+	var items []map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &items); err != nil || len(items) == 0 {
+		return nil, false
+	}
+	out := make([]skydiveActionPayload, 0, len(items))
+	for _, m := range items {
+		if p, ok := skydiveDecodeActionPayloadMap(m); ok {
+			out = append(out, p)
+		}
+	}
+	return out, len(out) > 0
 }
 
 func skydiveActionFromPayload(payload skydiveActionPayload) skydiveToolCall {
@@ -43,11 +238,68 @@ func skydiveActionFromPayload(payload skydiveActionPayload) skydiveToolCall {
 		args["x"] = payload.X
 		args["y"] = payload.Y
 	}
+	if _, ok := args["width"]; !ok && payload.Width != 0 {
+		args["width"] = payload.Width
+	}
+	if _, ok := args["height"]; !ok && payload.Height != 0 {
+		args["height"] = payload.Height
+	}
 	if payload.Text != "" {
 		args["text"] = payload.Text
 	}
-	if payload.Key != "" {
-		args["key"] = payload.Key
+	keyVal := strings.TrimSpace(payload.Key)
+	if keyVal == "" {
+		keyVal = strings.TrimSpace(payload.Keys)
+	}
+	if keyVal != "" {
+		if _, ok := args["key"]; !ok {
+			args["key"] = keyVal
+		}
+		if _, ok := args["keys"]; !ok {
+			args["keys"] = keyVal
+		}
+	} else {
+		if s, _ := args["key"].(string); strings.TrimSpace(s) != "" {
+			if _, ok := args["keys"]; !ok {
+				args["keys"] = strings.TrimSpace(s)
+			}
+		} else if s, _ := args["keys"].(string); strings.TrimSpace(s) != "" {
+			if _, ok := args["key"]; !ok {
+				args["key"] = strings.TrimSpace(s)
+			}
+		}
+	}
+	winVal := strings.TrimSpace(payload.Window)
+	if winVal == "" {
+		winVal = strings.TrimSpace(payload.Title)
+	}
+	if winVal != "" {
+		if _, ok := args["window"]; !ok {
+			args["window"] = winVal
+		}
+		if _, ok := args["title"]; !ok {
+			args["title"] = winVal
+		}
+	} else {
+		if s, _ := args["window"].(string); strings.TrimSpace(s) != "" {
+			if _, ok := args["title"]; !ok {
+				args["title"] = strings.TrimSpace(s)
+			}
+		} else if s, _ := args["title"].(string); strings.TrimSpace(s) != "" {
+			if _, ok := args["window"]; !ok {
+				args["window"] = strings.TrimSpace(s)
+			}
+		}
+	}
+	if payload.DeltaX != 0 {
+		if _, ok := args["delta_x"]; !ok {
+			args["delta_x"] = payload.DeltaX
+		}
+	}
+	if payload.DeltaY != 0 {
+		if _, ok := args["delta_y"]; !ok {
+			args["delta_y"] = payload.DeltaY
+		}
 	}
 	tool := strings.TrimSpace(payload.Tool)
 	if tool == "" {
@@ -56,20 +308,61 @@ func skydiveActionFromPayload(payload skydiveActionPayload) skydiveToolCall {
 	return skydiveToolCall{Tool: tool, Args: args, Done: payload.Done, Say: skydiveParseSay(payload.Say), Reason: skydiveParseReason(payload.Reason)}
 }
 
+// skydiveStripCodeFence removes a single outer markdown code fence
+// (``` or ```json / ```text) that models frequently wrap around DSL or JSON.
+func skydiveStripCodeFence(text string) string {
+	s := strings.TrimSpace(text)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return s
+	}
+	body := s[nl+1:]
+	if closeIdx := strings.LastIndex(body, "```"); closeIdx >= 0 {
+		body = body[:closeIdx]
+	}
+	return strings.TrimSpace(body)
+}
+
+func skydiveParseEmbeddedJSONActions(text string) []skydiveToolCall {
+	// Try JSON array first when an object array appears in prose.
+	if aStart := strings.Index(text, "["); aStart >= 0 {
+		if aEnd := strings.LastIndex(text, "]"); aEnd > aStart {
+			if payloads, ok := skydiveDecodeActionArrayJSON(text[aStart : aEnd+1]); ok {
+				out := make([]skydiveToolCall, 0, len(payloads))
+				for _, p := range payloads {
+					out = append(out, skydiveActionFromPayload(p))
+				}
+				return out
+			}
+		}
+	}
+	if oStart := strings.Index(text, "{"); oStart >= 0 {
+		if oEnd := strings.LastIndex(text, "}"); oEnd > oStart {
+			if payload, ok := skydiveDecodeActionJSON(text[oStart : oEnd+1]); ok {
+				return []skydiveToolCall{skydiveActionFromPayload(payload)}
+			}
+		}
+	}
+	return nil
+}
+
 // skydiveParseActions parses a model reply into one or more actions.
 // A leading '{' keeps the single-object JSON path, a leading '[' parses a
 // JSON array (A10 batch), and anything else goes through the row DSL when
 // enabled. A DSL failure records a diagnostic naming the bad line and
 // yields no actions.
 func skydiveParseActions(raw string) []skydiveToolCall {
-	text := strings.TrimSpace(raw)
+	text := skydiveStripCodeFence(raw)
 	if text == "" {
 		return nil
 	}
 	switch {
 	case strings.HasPrefix(text, "["):
-		var payloads []skydiveActionPayload
-		if err := json.Unmarshal([]byte(text), &payloads); err != nil {
+		payloads, ok := skydiveDecodeActionArrayJSON(text)
+		if !ok {
 			return nil
 		}
 		out := make([]skydiveToolCall, 0, len(payloads))
@@ -78,13 +371,23 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 		}
 		return out
 	case strings.HasPrefix(text, "{"):
-		if call := skydiveParseAction(raw); call.Tool != "" {
+		if call := skydiveParseAction(text); call.Tool != "" {
 			return []skydiveToolCall{call}
 		}
 		return nil
 	case skydiveDSLEnabled():
 		calls, badLine := skydiveParseRowDSL(text)
 		if badLine > 0 {
+			if embedded := skydiveParseEmbeddedJSONActions(text); len(embedded) > 0 {
+				log.Printf("[skydive] parse fallback=embedded_json calls=%d", len(embedded))
+				return embedded
+			}
+			badLineText := ""
+			if lines := strings.Split(text, "\n"); badLine-1 >= 0 && badLine-1 < len(lines) {
+				badLineText = skydiveTruncateRunes(skydiveOneLine(redactCredentialText(lines[badLine-1])), 80)
+			}
+			preview := skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 160)
+			log.Printf("[skydive] dsl_parse_error line=%d len=%d bad_line=%q preview=%q", badLine, len(text), badLineText, preview)
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "parse", Reason: "dsl_parse_error", Tool: "line " + strconv.Itoa(badLine)})
 			return nil
 		}
@@ -94,7 +397,7 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 	// JSON object; a genuine "none" or an unparseable reply yields no
 	// actions either way.
 	if !skydiveDSLEnabled() {
-		if call := skydiveParseAction(raw); call.Tool != "" && call.Tool != "none" {
+		if call := skydiveParseAction(text); call.Tool != "" && call.Tool != "none" {
 			return []skydiveToolCall{call}
 		}
 	}
@@ -113,8 +416,18 @@ func skydiveFirstAction(content string) skydiveToolCall {
 }
 
 func skydiveDSLInt(token string) (int, bool) {
-	n, err := strconv.Atoi(strings.TrimSpace(token))
-	return n, err == nil
+	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(token), ","))
+	if n, err := strconv.Atoi(s); err == nil {
+		return n, true
+	}
+	if !skydiveArgRepairEnabled() {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return int(math.Round(f)), true
 }
 
 // skydiveParseRowDSL parses one action per line. It returns the parsed
@@ -137,8 +450,19 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			continue
 		}
 		fields := strings.Fields(line)
-		verb := strings.ToLower(fields[0])
-		rest := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+		rawVerb := fields[0]
+		verb := strings.ToLower(rawVerb)
+		rest := strings.TrimSpace(strings.TrimPrefix(line, rawVerb))
+		if strings.HasPrefix(verb, "say:") || strings.HasPrefix(verb, "say：") {
+			suffix := strings.TrimPrefix(strings.TrimPrefix(rawVerb[3:], ":"), "：")
+			if suffix != "" && rest != "" {
+				rest = suffix + " " + rest
+			} else if suffix != "" {
+				rest = suffix
+			}
+			verb = "say"
+		}
+		verb = strings.TrimPrefix(verb, "computer_")
 		switch verb {
 		case "none":
 			call := skydiveToolCall{Tool: "none", Args: map[string]interface{}{}}
@@ -150,6 +474,24 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			out = append(out, call)
 		case "escalate":
 			call := skydiveToolCall{Tool: "escalate", Args: map[string]interface{}{}, Reason: skydiveParseReason(rest)}
+			flushSay(&call)
+			out = append(out, call)
+		case "zoom":
+			parts := strings.Fields(strings.NewReplacer(",", " ", "(", " ", ")", " ").Replace(rest))
+			if len(parts) != 4 {
+				return nil, lineNo
+			}
+			nums := make([]int, 4)
+			for i, p := range parts {
+				n, ok := skydiveDSLInt(p)
+				if !ok {
+					return nil, lineNo
+				}
+				nums[i] = n
+			}
+			call := skydiveToolCall{Tool: "zoom", Args: map[string]interface{}{
+				"x": nums[0], "y": nums[1], "width": nums[2], "height": nums[3],
+			}}
 			flushSay(&call)
 			out = append(out, call)
 		case "say":
@@ -190,11 +532,28 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			if rest == "" {
 				return nil, lineNo
 			}
-			call := skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"title": rest}}
+			// cuHandleFocus reads "window", while skydiveCaption reads "title".
+			call := skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"window": rest, "title": rest}}
+			flushSay(&call)
+			out = append(out, call)
+		case "select":
+			ref, ok := skydiveDSLRefToken(rest)
+			if !ok {
+				return nil, lineNo
+			}
+			call := skydiveToolCall{Tool: "computer_select", Args: map[string]interface{}{"ref": ref}}
+			flushSay(&call)
+			out = append(out, call)
+		case "scroll_into_view":
+			ref, ok := skydiveDSLRefToken(rest)
+			if !ok {
+				return nil, lineNo
+			}
+			call := skydiveToolCall{Tool: "computer_scroll_into_view", Args: map[string]interface{}{"ref": ref}}
 			flushSay(&call)
 			out = append(out, call)
 		case "drag":
-			parts := strings.Fields(rest)
+			parts := strings.Fields(strings.NewReplacer(",", " ", "(", " ", ")", " ").Replace(rest))
 			if len(parts) != 4 {
 				return nil, lineNo
 			}
@@ -206,7 +565,12 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 				}
 				nums[i] = n
 			}
-			call := skydiveToolCall{Tool: "computer_drag", Args: map[string]interface{}{"x1": nums[0], "y1": nums[1], "x2": nums[2], "y2": nums[3]}}
+			// cuHandleDrag reads from_x/from_y/to_x/to_y; keep x1/y1/x2/y2 for
+			// existing callers and tests.
+			call := skydiveToolCall{Tool: "computer_drag", Args: map[string]interface{}{
+				"from_x": nums[0], "from_y": nums[1], "to_x": nums[2], "to_y": nums[3],
+				"x1": nums[0], "y1": nums[1], "x2": nums[2], "y2": nums[3],
+			}}
 			flushSay(&call)
 			out = append(out, call)
 		default:
@@ -219,20 +583,51 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 	return out, 0
 }
 
-func skydiveDSLClick(rest string) (skydiveToolCall, bool) {
-	if strings.HasPrefix(rest, "ref:") {
-		name := strings.TrimSpace(strings.TrimPrefix(rest, "ref:"))
-		if name == "" {
-			return skydiveToolCall{}, false
-		}
-		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": name}}, true
+func skydiveDSLRefToken(rest string) (string, bool) {
+	s := strings.TrimSpace(rest)
+	if s == "" {
+		return "", false
 	}
-	parts := strings.Fields(rest)
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "ref:") {
+		name := strings.TrimSpace(s[4:])
+		return name, name != ""
+	}
+	if strings.HasPrefix(lower, "ref=") {
+		name := strings.TrimSpace(s[4:])
+		return name, name != ""
+	}
+	if skydiveLooksLikeBareRef(s) {
+		return strings.ToLower(s), true
+	}
+	return "", false
+}
+
+func skydiveLooksLikeBareRef(s string) bool {
+	if len(s) < 2 || (s[0] != 'e' && s[0] != 'E') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func skydiveDSLClick(rest string) (skydiveToolCall, bool) {
+	if ref, ok := skydiveDSLRefToken(rest); ok {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": ref}}, true
+	}
+	cleaned := strings.NewReplacer(",", " ", "(", " ", ")", " ").Replace(rest)
+	parts := strings.Fields(cleaned)
 	if len(parts) != 2 {
 		return skydiveToolCall{}, false
 	}
-	x, okX := skydiveDSLInt(parts[0])
-	y, okY := skydiveDSLInt(parts[1])
+	p0 := strings.TrimPrefix(strings.TrimPrefix(parts[0], "x="), "X=")
+	p1 := strings.TrimPrefix(strings.TrimPrefix(parts[1], "y="), "Y=")
+	x, okX := skydiveDSLInt(p0)
+	y, okY := skydiveDSLInt(p1)
 	if !okX || !okY {
 		return skydiveToolCall{}, false
 	}
@@ -240,13 +635,17 @@ func skydiveDSLClick(rest string) (skydiveToolCall, bool) {
 }
 
 func skydiveDSLScroll(rest string) (skydiveToolCall, bool) {
-	switch strings.ToLower(rest) {
+	switch strings.ToLower(strings.TrimSpace(rest)) {
 	case "up":
 		return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_y": -3}}, true
 	case "down":
 		return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_y": 3}}, true
+	case "left":
+		return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_x": -3}}, true
+	case "right":
+		return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_x": 3}}, true
 	}
-	parts := strings.Fields(rest)
+	parts := strings.Fields(strings.ReplaceAll(rest, ",", " "))
 	if len(parts) == 1 {
 		if dy, ok := skydiveDSLInt(parts[0]); ok {
 			return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_y": dy}}, true
@@ -254,6 +653,30 @@ func skydiveDSLScroll(rest string) (skydiveToolCall, bool) {
 		return skydiveToolCall{}, false
 	}
 	if len(parts) == 2 {
+		if n, ok := skydiveDSLInt(parts[1]); ok {
+			switch strings.ToLower(parts[0]) {
+			case "up":
+				if n > 0 {
+					n = -n
+				}
+				return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_y": n}}, true
+			case "down":
+				if n < 0 {
+					n = -n
+				}
+				return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_y": n}}, true
+			case "left":
+				if n > 0 {
+					n = -n
+				}
+				return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_x": n}}, true
+			case "right":
+				if n < 0 {
+					n = -n
+				}
+				return skydiveToolCall{Tool: "computer_scroll", Args: map[string]interface{}{"delta_x": n}}, true
+			}
+		}
 		dx, okX := skydiveDSLInt(parts[0])
 		dy, okY := skydiveDSLInt(parts[1])
 		if okX && okY {
@@ -264,8 +687,12 @@ func skydiveDSLScroll(rest string) (skydiveToolCall, bool) {
 }
 
 // skydiveDSLQuoted decodes a double-quoted string supporting backslash
-// escapes for n, backslash and double quote. Anything else is an error.
+// escapes for n, backslash and double quote. Chinese curly double quotes
+// (“...”) are normalized to ASCII double quotes. Anything else is an error.
 func skydiveDSLQuoted(rest string) (string, bool) {
+	if strings.HasPrefix(rest, "\u201c") && strings.HasSuffix(rest, "\u201d") {
+		rest = "\"" + strings.TrimSuffix(strings.TrimPrefix(rest, "\u201c"), "\u201d") + "\""
+	}
 	if len(rest) < 2 || rest[0] != 34 || rest[len(rest)-1] != 34 {
 		return "", false
 	}
