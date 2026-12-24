@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -669,6 +670,7 @@ func TestLocalACPTargetsAutoDiscoversAntigravityAndRespectsOverrides(t *testing.
 	if err := os.WriteFile(geminiBin, []byte("stub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	invalidateLocalACPDiscoveryCache()
 	geminiTarget, ok := localACPTargetByID("gemini")
 	if !ok || !geminiTarget.Enabled || !geminiTarget.AllowCloudBots || geminiTarget.Command != geminiBin {
 		t.Fatalf("newly installed gemini target = ok:%v %+v", ok, geminiTarget)
@@ -685,6 +687,93 @@ func TestLocalACPTargetsAutoDiscoversAntigravityAndRespectsOverrides(t *testing.
 	reAdded, ok := localACPTargetByID("antigravity")
 	if !ok || !reAdded.AllowCloudBots {
 		t.Fatalf("re-added antigravity = ok:%v %+v", ok, reAdded)
+	}
+}
+
+func TestLocalACPAutoDiscoverySkipsSameCommandUnderCustomID(t *testing.T) {
+	withLocalRelayDataDir(t)
+	tmp := t.TempDir()
+	localAppData := filepath.Join(tmp, "localappdata")
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(filepath.Join(localAppData, "agy", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyExe := filepath.Join(localAppData, "agy", "bin", "agy.exe")
+	if err := os.WriteFile(agyExe, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", filepath.Join(tmp, "empty-path"))
+	invalidateLocalACPDiscoveryCache()
+
+	// Manually write a pre-existing registry file (no dismissed_ids) where the
+	// user registered agy.exe acp under a custom ID with AllowCloudBots=false.
+	raw, err := json.Marshal(localACPTargetsFile{
+		Version: 1,
+		Targets: []LocalACPTarget{
+			builtinLocalACPTarget(),
+			{
+				ID: "my-agy", Name: "My Antigravity", Kind: "stdio",
+				Enabled: true, Command: agyExe, Args: []string{"acp"},
+				AllowCloudBots: false,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLocalRelayFileAtomic(localACPTargetsPath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := loadLocalACPTargets()
+	for _, item := range loaded {
+		if item.ID == "antigravity" {
+			t.Fatalf("auto-discovery duplicated agy.exe acp already configured under my-agy: %+v", loaded)
+		}
+	}
+}
+
+func TestLookPathNoExecSkipsRelativeAndNonLaunchableEntries(t *testing.T) {
+	tmp := t.TempDir()
+	realDir := filepath.Join(tmp, "real-bin")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.WriteFile(filepath.Join(realDir, "gemini.js"), []byte("console.log(1)"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(realDir, "gemini.cmd")
+		if err := os.WriteFile(want, []byte("@echo off\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATHEXT", ".JS;.CMD;.EXE")
+		t.Setenv("PATH", ".;relative\\dir;"+realDir)
+		if got := lookPathNoExec("gemini"); got != want {
+			t.Fatalf("lookPathNoExec = %q, want %q", got, want)
+		}
+	} else {
+		nonExecDir := filepath.Join(tmp, "non-exec")
+		if err := os.MkdirAll(nonExecDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nonExecDir, "gemini"), []byte("#!/bin/sh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(realDir, "gemini")
+		if err := os.WriteFile(want, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", ".:relative/dir:"+nonExecDir+":"+realDir)
+		if got := lookPathNoExec("gemini"); got != want {
+			t.Fatalf("lookPathNoExec = %q, want %q", got, want)
+		}
 	}
 }
 

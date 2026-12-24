@@ -245,11 +245,15 @@ func loadLocalACPTargetsLocked() []LocalACPTarget {
 
 // mergeAutoDiscoveredLocalACPTargets appends installed CLI ACP targets (such
 // as Antigravity `agy acp`) that are not already configured in the registry
-// and have not been explicitly dismissed by the user.
+// (by id or by command+args signature) and have not been explicitly dismissed.
 func mergeAutoDiscoveredLocalACPTargets(base []LocalACPTarget, dismissedIDs []string) []LocalACPTarget {
-	seen := make(map[string]bool, len(base))
+	seenIDs := make(map[string]bool, len(base))
+	seenCmds := make(map[string]bool, len(base))
 	for _, t := range base {
-		seen[strings.ToLower(strings.TrimSpace(t.ID))] = true
+		seenIDs[strings.ToLower(strings.TrimSpace(t.ID))] = true
+		if sig := localACPTargetCommandSig(t.Command, t.Args); sig != "" {
+			seenCmds[sig] = true
+		}
 	}
 	dismissed := make(map[string]bool, len(dismissedIDs))
 	for _, id := range dismissedIDs {
@@ -260,13 +264,31 @@ func mergeAutoDiscoveredLocalACPTargets(base []LocalACPTarget, dismissedIDs []st
 	out := append([]LocalACPTarget(nil), base...)
 	for _, dt := range autoDiscoveredLocalACPTargets() {
 		id := strings.ToLower(strings.TrimSpace(dt.ID))
-		if id == "" || seen[id] || dismissed[id] {
+		if id == "" || seenIDs[id] || dismissed[id] {
 			continue
 		}
-		seen[id] = true
+		if sig := localACPTargetCommandSig(dt.Command, dt.Args); sig != "" && seenCmds[sig] {
+			continue
+		}
+		seenIDs[id] = true
 		out = append(out, dt)
 	}
 	return out
+}
+
+func localACPTargetCommandSig(command string, args []string) string {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return ""
+	}
+	cmd = filepath.Clean(cmd)
+	if runtime.GOOS == "windows" {
+		cmd = strings.ToLower(cmd)
+	}
+	if len(args) == 0 {
+		return cmd
+	}
+	return cmd + "\x00" + strings.Join(args, "\x00")
 }
 
 func computeDismissedLocalACPTargetIDs(kept map[string]bool) []string {
@@ -341,6 +363,7 @@ func saveLocalACPTargets(list []LocalACPTarget) ([]LocalACPTarget, error) {
 	if err := writeLocalRelayFileAtomic(localACPTargetsPath(), raw, 0o600); err != nil {
 		return nil, err
 	}
+	invalidateLocalACPDiscoveryCache()
 	return normalized, nil
 }
 
@@ -525,6 +548,20 @@ type localACPDiscoveryEntry struct {
 	autoRegister bool
 }
 
+func isRunnableFile(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+		return false
+	}
+	return true
+}
+
 func resolveAgyCLIPath(home, localAppData string) string {
 	if found := lookPathNoExec("agy"); found != "" {
 		return found
@@ -547,7 +584,7 @@ func resolveAgyCLIPath(home, localAppData string) string {
 		paths = append(paths, "/usr/local/bin/agy", "/opt/homebrew/bin/agy")
 	}
 	for _, p := range paths {
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+		if isRunnableFile(p) {
 			return p
 		}
 	}
@@ -626,7 +663,7 @@ func localACPTargetDiscoveryEntries() []localACPDiscoveryEntry {
 			}
 			continue
 		}
-		if info, err := os.Stat(c.Command); err == nil && info.Mode().IsRegular() {
+		if isRunnableFile(c.Command) {
 			c.Exists = true
 			c.Detail = "文件存在（未验证协议）"
 		} else {
@@ -646,10 +683,42 @@ func localACPTargetDiscoveryCandidates() []LocalACPTargetCandidate {
 	return out
 }
 
+var localACPDiscoveryCache struct {
+	mu      sync.Mutex
+	key     string
+	at      time.Time
+	targets []LocalACPTarget
+}
+
+const localACPDiscoveryCacheTTL = 5 * time.Second
+
+func localACPDiscoveryEnvKey() string {
+	return os.Getenv("PATH") + "\x00" + os.Getenv("PATHEXT") + "\x00" + os.Getenv("LOCALAPPDATA") + "\x00" + os.Getenv("HOME") + "\x00" + os.Getenv("USERPROFILE")
+}
+
+func invalidateLocalACPDiscoveryCache() {
+	localACPDiscoveryCache.mu.Lock()
+	localACPDiscoveryCache.key = ""
+	localACPDiscoveryCache.at = time.Time{}
+	localACPDiscoveryCache.targets = nil
+	localACPDiscoveryCache.mu.Unlock()
+}
+
 // autoDiscoveredLocalACPTargets returns installed CLI ACP servers that are
 // immediately exposed to cloud bots (with AutoApprove off so tool permission
-// prompts inside the session remain gated on this computer).
+// prompts inside the session remain gated on this computer). Results are
+// cached briefly by environment key so hot-path relay loads do not rescan PATH.
 func autoDiscoveredLocalACPTargets() []LocalACPTarget {
+	key := localACPDiscoveryEnvKey()
+	now := time.Now()
+	localACPDiscoveryCache.mu.Lock()
+	if localACPDiscoveryCache.key == key && now.Sub(localACPDiscoveryCache.at) < localACPDiscoveryCacheTTL {
+		cached := cloneLocalACPTargets(localACPDiscoveryCache.targets)
+		localACPDiscoveryCache.mu.Unlock()
+		return cached
+	}
+	localACPDiscoveryCache.mu.Unlock()
+
 	entries := localACPTargetDiscoveryEntries()
 	out := make([]LocalACPTarget, 0, len(entries))
 	for _, e := range entries {
@@ -667,6 +736,24 @@ func autoDiscoveredLocalACPTargets() []LocalACPTarget {
 			AutoApprove:    false,
 		})
 	}
+	localACPDiscoveryCache.mu.Lock()
+	localACPDiscoveryCache.key = key
+	localACPDiscoveryCache.at = now
+	localACPDiscoveryCache.targets = cloneLocalACPTargets(out)
+	localACPDiscoveryCache.mu.Unlock()
+	return out
+}
+
+func cloneLocalACPTargets(list []LocalACPTarget) []LocalACPTarget {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]LocalACPTarget, len(list))
+	for i, t := range list {
+		t.Args = append([]string(nil), t.Args...)
+		t.AllowedRoots = append([]string(nil), t.AllowedRoots...)
+		out[i] = t
+	}
 	return out
 }
 
@@ -678,22 +765,30 @@ func lookPathNoExec(name string) string {
 		return ""
 	}
 	var exts []string
-	if len(os.Getenv("PATHEXT")) > 0 {
-		exts = strings.Split(os.Getenv("PATHEXT"), ";")
-	} else if os.PathSeparator == '\\' {
-		exts = []string{".exe", ".cmd", ".bat"}
+	if runtime.GOOS == "windows" {
+		allowed := map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
+		if raw := os.Getenv("PATHEXT"); len(raw) > 0 {
+			for _, ext := range strings.Split(raw, ";") {
+				ext = strings.ToLower(strings.TrimSpace(ext))
+				if allowed[ext] {
+					exts = append(exts, ext)
+				}
+			}
+		}
+		if len(exts) == 0 {
+			exts = []string{".exe", ".cmd", ".bat"}
+		}
 	} else {
 		exts = []string{""}
 	}
 	for _, dir := range filepath.SplitList(pathEnv) {
 		dir = strings.TrimSpace(dir)
-		if dir == "" {
+		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
 		for _, ext := range exts {
-			ext = strings.ToLower(strings.TrimSpace(ext))
 			candidate := filepath.Join(dir, name+ext)
-			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			if isRunnableFile(candidate) {
 				return candidate
 			}
 		}
@@ -885,6 +980,7 @@ func (a *App) SaveLocalACPTargets(targets []LocalACPTarget) map[string]any {
 // DiscoverLocalACPTargets lists likely local ACP entry points without running
 // any of them.
 func (a *App) DiscoverLocalACPTargets() map[string]any {
+	invalidateLocalACPDiscoveryCache()
 	return map[string]any{"ok": true, "candidates": localACPTargetDiscoveryCandidates()}
 }
 
