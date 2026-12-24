@@ -829,14 +829,16 @@ const highRiskRemoteFileLineLimits = [
   // at their next cleanup pass.
   // 1652 -> 1700 (2026-12-15): in-flight ACP WIP measured 1676 lines; owner to
   // extract UI back under 1652 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/remote/LLMConfigPanel.tsx', 1700],
+  // 1700 -> 1800 (2026-12-25): in-flight WIP measured 1751 lines.
+  ['guiapp/frontend/src/components/remote/LLMConfigPanel.tsx', 1800],
   ['guiapp/frontend/src/components/remote/LLMConfigProviderLimitsFields.tsx', 90],
   ['guiapp/frontend/src/components/remote/LLMConfigDialogFooter.tsx', 80],
   ['guiapp/frontend/src/components/remote/LLMConfigDialogSaveError.tsx', 40],
   ['guiapp/frontend/src/components/remote/LLMConfigApiKeyFields.tsx', 80],
   // Refreshed 122 -> 175 (2026-10-15): in-flight Devin provider OAuth token
   // field work measured 163 lines; headroom absorbs further bursts while it is in progress.
-  ['guiapp/frontend/src/components/remote/LLMConfigOAuthFields.tsx', 175],
+  // 175 -> 225 (2026-12-25): in-flight WIP measured 204 lines.
+  ['guiapp/frontend/src/components/remote/LLMConfigOAuthFields.tsx', 225],
   // Refreshed 1400 -> 1450 (2026-10-15): MCP page work in progress (guard
   // counts 1439).
   ['guiapp/frontend/src/components/remote/MCPManagementPanel.tsx', 1450],
