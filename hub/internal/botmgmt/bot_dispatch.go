@@ -749,6 +749,9 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		if answersOwnReport(rec.CrossNotes, n) {
 			continue
 		}
+		if progressOrRepeatedBlockedWake(rec.CrossNotes, n, now) {
+			continue
+		}
 		if _, ok := byBot[n.Target]; !ok {
 			order = append(order, n.Target)
 		}
@@ -788,6 +791,49 @@ func answersOwnReport(notes []BotCrossNote, n BotCrossNote) bool {
 	for _, p := range notes {
 		if p.ID == parent {
 			return mailboxKinds[p.Kind] && p.From == n.Target
+		}
+	}
+	return false
+}
+
+const blockedWakeCooldown = time.Hour
+
+// progressOrRepeatedBlockedWake keeps noisy non-terminal status reports in the
+// mailbox without starting redundant wake turns on the delegating bot:
+//   - "progress" reports are informational; waking on every round floods the
+//     target's task queue and produces repetitive status bubbles.
+//   - A repeated "blocked" report on the same assignment (reply_to) within
+//     blockedWakeCooldown after an earlier blocked report from the same bot
+//     already woke the target stays unread for the next turn without waking
+//     it again.
+// Terminal reports (done/failed/artifact/question/reply/info) still wake.
+func progressOrRepeatedBlockedWake(notes []BotCrossNote, n BotCrossNote, now time.Time) bool {
+	if n.Kind != "report" {
+		return false
+	}
+	topic := strings.ToLower(strings.TrimSpace(n.Topic))
+	if topic == "progress" {
+		return true
+	}
+	if topic != "blocked" {
+		return false
+	}
+	replyTo := strings.TrimSpace(n.ReplyTo)
+	if replyTo == "" {
+		return false
+	}
+	for _, p := range notes {
+		if p.ID == n.ID || p.Kind != "report" || p.From != n.From || p.Target != n.Target {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(p.Topic)) != "blocked" || strings.TrimSpace(p.ReplyTo) != replyTo {
+			continue
+		}
+		if strings.TrimSpace(p.WokenAt) == "" {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, p.WokenAt); err == nil && now.Sub(at) < blockedWakeCooldown {
+			return true
 		}
 	}
 	return false

@@ -42,6 +42,7 @@ import {
     applyStewardRoute,
     applyStewardTaskStatus,
     bubaoConnectorMatches,
+    applyModelDeleteTargetsToPlan,
     attachDeleteTargetsToPlan,
     attachStewardMBotRun,
     attachStewardProjectPath,
@@ -136,6 +137,7 @@ import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatche
 import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
+import { BubaoSelectDeleteTargets } from "../../../wailsjs/go/main/App";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { BubaoOrchestrationPanel } from "./BubaoOrchestrationPanel";
 import type { BubaoKanbanRow } from "./bubaoOrchestration";
@@ -2238,31 +2240,65 @@ export function BubaoWorkbench({
             return;
         }
         if (result.effects.includes("delete")) {
-            // 批量/按关键词从历史任务记录匹配到的真实删除目标：逐件调用 DeleteTask。
+            // 批量/按关键词从历史任务记录匹配到的真实删除目标：
+            // 1) 先落一条实时进度气泡，每删完 1 件原地更新进度；
+            // 2) 最多 4 路并发删除，跳过已终结任务多余的 BubaoStopTask IPC。
             const batchTargets = plan.deleteTargets;
             if (batchTargets && batchTargets.length > 0) {
+                const total = batchTargets.length;
+                const kw = plan.deleteKeyword || "";
+                const kwLabel = kw ? `和「${kw}」相关的` : "";
+                const progressText = (done: number) => localizeText(
+                    lang,
+                    `Deleting ${done}/${total} task(s)${kw ? ` matching "${kw}"` : ""}…`,
+                    `正在删除 ${done}/${total} 件${kwLabel}任务…`,
+                    `正在刪除 ${done}/${total} 件${kwLabel}任務…`,
+                );
+                const progressId = appendBubaoChatMessage("assistant", progressText(0));
+                updateBubaoChatMessage(progressId, progressText(0), { thinking: true });
+
+                let completed = 0;
                 let deleted = 0;
                 const failedNames: string[] = [];
-                for (const target of batchTargets) {
-                    try {
-                        await deleteBubaoTask(target.projectPath);
-                        deleted += 1;
-                        for (const row of getStewardTasks()) {
-                            if (row.projectPath && sameStewardPath(row.projectPath, target.projectPath)) {
-                                removeStewardTask(row.id);
+                const isSettledStatus = (s?: string) => {
+                    const lower = String(s || "").trim().toLowerCase();
+                    return s === "已完成" || s === "已取消" || s === "失败"
+                        || lower === "completed" || lower === "cancelled" || lower === "failed" || lower === "done";
+                };
+
+                // 2 路并发：兼顾批量删除速度与 Windows 下 SQLite/记忆库锁竞争。
+                const concurrency = Math.min(2, total);
+                let cursor = 0;
+                const worker = async () => {
+                    while (cursor < total) {
+                        const idx = cursor++;
+                        const target = batchTargets[idx];
+                        try {
+                            await deleteBubaoTask(target.projectPath, {
+                                skipStop: isSettledStatus(target.status),
+                            });
+                            deleted += 1;
+                            for (const row of getStewardTasks()) {
+                                if (row.projectPath && sameStewardPath(row.projectPath, target.projectPath)) {
+                                    removeStewardTask(row.id);
+                                }
                             }
+                        } catch {
+                            failedNames.push(target.name);
+                        } finally {
+                            completed += 1;
+                            updateBubaoChatMessage(progressId, progressText(completed), { thinking: true });
                         }
-                    } catch {
-                        failedNames.push(target.name);
                     }
-                }
-                const kw = plan.deleteKeyword || "";
+                };
+                await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
                 const summary = failedNames.length === 0
                     ? localizeText(
                         lang,
                         `Deleted ${deleted} task(s)${kw ? ` matching "${kw}"` : ""}.`,
-                        `已删除 ${deleted} 件${kw ? `和「${kw}」相关的` : ""}任务。`,
-                        `已刪除 ${deleted} 件${kw ? `和「${kw}」相關的` : ""}任務。`,
+                        `已删除 ${deleted} 件${kwLabel}任务。`,
+                        `已刪除 ${deleted} 件${kwLabel}任務。`,
                     )
                     : localizeText(
                         lang,
@@ -2270,7 +2306,7 @@ export function BubaoWorkbench({
                         `已删除 ${deleted} 件任务，有 ${failedNames.length} 件没删掉：${failedNames.join("、")}。`,
                         `已刪除 ${deleted} 件任務，有 ${failedNames.length} 件沒刪掉：${failedNames.join("、")}。`,
                     );
-                appendBubaoChatMessage("assistant", summary);
+                updateBubaoChatMessage(progressId, summary, { thinking: false });
                 return;
             }
             // 删除目标在计划里就定好了：答复、确认框和真删的是同一件 ——
@@ -2909,8 +2945,45 @@ export function BubaoWorkbench({
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang, opts?.kind);
-        if (plan.kind === "delete") {
-            attachDeleteTargetsToPlan(plan, catalog, lang);
+        if (plan.kind === "delete" && catalog.length > 0) {
+            let resolvedByModel = false;
+            try {
+                const candidateList = catalog
+                    .map((item, idx) => ({
+                        id: String(idx),
+                        name: (item.name || "").trim() || (item.project_path || "").trim(),
+                        status: item.status || "",
+                        projectPath: (item.project_path || "").trim(),
+                    }))
+                    .filter((item) => item.projectPath !== "")
+                    .slice(0, 200);
+                if (candidateList.length > 0 && typeof BubaoSelectDeleteTargets === "function") {
+                    const sel = await BubaoSelectDeleteTargets({
+                        text,
+                        lang: lang || "",
+                        candidates: candidateList.map(({ id, name, status }) => ({ id, name, status })),
+                    });
+                    if (sel && sel.used && Array.isArray(sel.ids)) {
+                        const byId = new Map(candidateList.map((c) => [c.id, c]));
+                        const targets = sel.ids
+                            .map((id) => byId.get(id))
+                            .filter((c): c is NonNullable<typeof c> => Boolean(c))
+                            .map((c) => ({ projectPath: c.projectPath, name: c.name, status: c.status }));
+                        // 若用户只是说「删掉这个」且板面已有明确 deleteTargetId，
+                        // 模型未选出任何历史记录且无 summary 时保留原单件删除行为。
+                        const keepBoardTarget = targets.length === 0 && !String(sel.summary || "").trim() && Boolean(plan.deleteTargetId);
+                        if (!keepBoardTarget) {
+                            applyModelDeleteTargetsToPlan(plan, targets, sel.summary, lang);
+                            resolvedByModel = true;
+                        }
+                    }
+                }
+            } catch {
+                // 模型不可用或离线预览：回落下方本地兜底。
+            }
+            if (!resolvedByModel && !plan.deleteTargetId) {
+                attachDeleteTargetsToPlan(plan, catalog, lang);
+            }
         }
         // Shadow-only intake observation: snapshot what the person saw before
         // this turn changes anything. The steward plan kind is the outcome

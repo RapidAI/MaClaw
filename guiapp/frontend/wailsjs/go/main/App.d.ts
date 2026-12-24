@@ -3181,6 +3181,9 @@ export function BubaoSteerTask(arg1:string,arg2:string):Promise<{ project_path?:
 // MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerPendingNote.
 export function BubaoSteerPendingNote(arg1:string):Promise<string>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_delete_select.go BubaoSelectDeleteTargets.
+export function BubaoSelectDeleteTargets(arg1:{ text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string }> }):Promise<{ ids: Array<string>; summary?: string; used: boolean; reason?: string }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
 export function BubaoTaskCapabilities(arg1:string):Promise<{ stop?: boolean; pause?: boolean; resume?: boolean; steer_append?: boolean; steer_redirect?: boolean; steer_next?: boolean; preempt?: boolean; queue_reorder?: boolean; queue_edit?: boolean; note?: string }>;
 export function BubaoTaskPauseState(arg1:string):Promise<{ project_path?: string; run_id?: string; paused?: boolean; held?: boolean; reason?: string; paused_at?: string; held_at?: string; expires_at?: string; timeout_sec?: number; outcome?: string }>;

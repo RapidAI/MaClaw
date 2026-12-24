@@ -253,4 +253,18 @@ describe('collaboration feed grouping', () => {
         expect(chip.tagName).toBe('BUTTON');
         expect(view.queryByTestId('desktop-bot-feed-summary')).toBeNull();
     });
+
+    it('strips reply_to and UTC/CST timestamp crumbs from the one-line summary', () => {
+        expect(botFeedSummary('仍在阻塞：本轮（12:00 UTC / 20:00 CST 前后）额度用尽 reply_to=note_653b268fa2afbd27')).toBe('仍在阻塞：本轮额度用尽');
+    });
+
+    it('collapses consecutive identical file-less lines inside an expanded group', () => {
+        const a = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '额度用尽' }, bots);
+        const first = botFeedLineOf(a.received, 'Bot 1', { feed: a.feed })!;
+        const second = { ...first, full: '额度用尽（最新一轮）' };
+        const view = render(<BotFeedGroup lines={[first, second]} />);
+        fireEvent.click((view.getByTestId('desktop-bot-feed-group') as HTMLDetailsElement).querySelector('summary')!);
+        expect(view.getByTestId('desktop-bot-feed-full').textContent).toContain('最新一轮');
+        expect(view.queryByTestId('desktop-bot-feed')).toBeNull();
+    });
 });

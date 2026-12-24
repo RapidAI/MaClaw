@@ -1211,3 +1211,33 @@ func TestHeldPaymentDelegateStaysHeld(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressAndRepeatedBlockedReportsDoNotSpamWake(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	d := BotCrossNote{ID: "note_del_1", Kind: "delegate", From: "bot_6", Target: "bot_1"}
+	prog := BotCrossNote{ID: "note_p1", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "progress", ReplyTo: d.ID}
+	if !progressOrRepeatedBlockedWake([]BotCrossNote{d, prog}, prog, now) {
+		t.Fatal("progress report must not wake target")
+	}
+
+	b1 := BotCrossNote{ID: "note_b1", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "blocked", ReplyTo: d.ID}
+	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1}, b1, now) {
+		t.Fatal("first blocked report on an assignment should wake target")
+	}
+
+	b1Woken := b1
+	b1Woken.WokenAt = now.Add(-30 * time.Minute).UTC().Format(time.RFC3339)
+	b2 := BotCrossNote{ID: "note_b2", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "blocked", ReplyTo: d.ID}
+	if !progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, b2}, b2, now) {
+		t.Fatal("repeated blocked report inside cooldown must not wake target again")
+	}
+
+	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, b2}, b2, now.Add(blockedWakeCooldown)) {
+		t.Fatal("blocked report after cooldown should be allowed to wake target again")
+	}
+
+	done := BotCrossNote{ID: "note_done", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "done", ReplyTo: d.ID}
+	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, done}, done, now) {
+		t.Fatal("terminal done report must still wake target")
+	}
+}

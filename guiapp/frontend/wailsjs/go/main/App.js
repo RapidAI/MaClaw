@@ -6331,6 +6331,11 @@ export function BubaoSteerPendingNote(arg1) {
   return window['go']['main']['App']['BubaoSteerPendingNote'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_delete_select.go BubaoSelectDeleteTargets.
+export function BubaoSelectDeleteTargets(arg1) {
+  return window['go']['main']['App']['BubaoSelectDeleteTargets'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
 export function BubaoTaskCapabilities(arg1) {
   return window['go']['main']['App']['BubaoTaskCapabilities'](arg1);

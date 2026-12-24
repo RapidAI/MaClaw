@@ -136,6 +136,8 @@ export function botFeedSummary(text: string): string {
     const human = first
         .replace(/\s*assignment\s*=\S+/ig, '')
         .replace(/\s*action\s*=\S+/ig, '')
+        .replace(/\s*reply_to\s*=\S+/ig, '')
+        .replace(/\s*[（(]\s*\d{1,2}:\d{2}\s*UTC(?:\s*\/\s*\d{1,2}:\d{2}\s*CST)?[^）)]*[）)]/ig, '')
         .replace(/\s*\/?\s*please\s*review\b/ig, '')
         .replace(/\s+/g, ' ')
         .trim();
@@ -369,6 +371,29 @@ export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpe
 // file download chips as plain rows (no nested cards). A one-report segment
 // does not repeat the row: the header already says direction, state and the
 // summary, so expanding only adds the file chips and the raw full text.
+// Collapse consecutive file-less rows that say the exact same thing
+// (same direction, kind, and summary), keeping the newest full text.
+function compactFeedLines(lines: BotFeedLineData[]): BotFeedLineData[] {
+    const out: BotFeedLineData[] = [];
+    for (const line of lines) {
+        const prev = out[out.length - 1];
+        if (
+            prev &&
+            !prev.files.length &&
+            !line.files.length &&
+            prev.from === line.from &&
+            prev.to === line.to &&
+            prev.kind === line.kind &&
+            prev.summary === line.summary
+        ) {
+            out[out.length - 1] = line;
+            continue;
+        }
+        out.push(line);
+    }
+    return out;
+}
+
 export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     if (!lines.length) return null;
     const newest = lines[lines.length - 1];
@@ -381,7 +406,8 @@ export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; 
     // The sender-side persisted line starts with "发给 X（…）："; the group
     // row already shows from → to, so the visible newest state is the brief.
     const brief = newest.summary.replace(/^发给\s+.+?（.+?）：/, '');
-    const single = lines.length === 1 ? lines[0] : null;
+    const visibleLines = compactFeedLines(lines);
+    const single = visibleLines.length === 1 ? visibleLines[0] : null;
     return (
         <details className={'desktop-bot-feed desktop-bot-feed-group' + (alert ? ' is-alert' : '')} data-testid="desktop-bot-feed-group" data-kind={newest.kind} data-alert={latestAlert?.kind}>
             <summary className="desktop-bot-feed__row desktop-bot-feed-group__row">
@@ -406,7 +432,7 @@ export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; 
                 </div>
             ) : (
                 <div className="desktop-bot-feed-group__items" data-testid="desktop-bot-feed-group-items">
-                    {lines.map((line, index) => <BotFeedLine key={`${line.from}-${line.to}-${index}`} line={line} onOpenFile={onOpenFile} />)}
+                    {visibleLines.map((line, index) => <BotFeedLine key={`${line.from}-${line.to}-${index}`} line={line} onOpenFile={onOpenFile} />)}
                 </div>
             )}
         </details>

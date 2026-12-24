@@ -78,11 +78,16 @@ export async function pauseBubaoTask(projectPath: string): Promise<BubaoPauseOut
  * 先停再删：还在跑的那一轮停下来，目录删了它也不会再落盘（后端启动时
  * 还会按 task.md 把目录里的那一件复活 —— 跑着的那一轮不能留着）。
  */
-export async function deleteBubaoTask(projectPath: string): Promise<void> {
-    try {
-        await BubaoStopTask(projectPath);
-    } catch {
-        // 不是 MCP 任务：没有 MCP 轮次可停，删除照做。
+export async function deleteBubaoTask(
+    projectPath: string,
+    options?: { skipStop?: boolean },
+): Promise<void> {
+    if (!options?.skipStop) {
+        try {
+            await BubaoStopTask(projectPath);
+        } catch {
+            // 不是 MCP 任务：没有 MCP 轮次可停，删除照做。
+        }
     }
     await DeleteTask(projectPath);
 }

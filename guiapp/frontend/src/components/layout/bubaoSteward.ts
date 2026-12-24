@@ -4271,6 +4271,7 @@ export function scheduleCadenceText(hour: number | undefined, minute: number | u
 export interface StewardDeleteTarget {
     projectPath: string;
     name: string;
+    status?: string;
 }
 
 /** 从「删除所有天气相关的任务」「delete all weather tasks」等自然语言里
@@ -4314,7 +4315,7 @@ export function extractDeleteKeyword(text: string): string {
  * 只匹配任务显示名和目录末段，绝不匹配父路径（避免 `tasks` / `maclaw` / 用户名等误删全部任务）。 */
 export function matchCatalogDeleteTargets(
     text: string,
-    catalog: readonly { name?: string; project_path?: string }[],
+    catalog: readonly { name?: string; project_path?: string; status?: string }[],
 ): { keyword: string; targets: StewardDeleteTarget[] } {
     const keyword = extractDeleteKeyword(text);
     if (!keyword) return { keyword: '', targets: [] };
@@ -4331,17 +4332,73 @@ export function matchCatalogDeleteTargets(
         const baseName = normalizedPath.split('/').pop() || '';
         if (name.toLowerCase().includes(needle) || baseName.toLowerCase().includes(needle)) {
             seen.add(key);
-            targets.push({ projectPath, name: name || baseName || projectPath });
+            targets.push({ projectPath, name: name || baseName || projectPath, status: item.status });
         }
     }
     return { keyword, targets };
+}
+
+/** 用模型选出的白名单目标直接填满 delete 计划（零关键词，语言无关）。 */
+export function applyModelDeleteTargetsToPlan(
+    plan: StewardPlan,
+    targets: StewardDeleteTarget[],
+    summary?: string,
+    lang?: string,
+): StewardPlan {
+    if (plan.kind !== 'delete') return plan;
+    const label = (summary || '').trim();
+    plan.deleteKeyword = label;
+    plan.deleteTargets = targets;
+    if (targets.length === 0) {
+        plan.needsConfirm = false;
+        plan.confirmQuestion = '';
+        plan.reply = localizeText(
+            lang,
+            label
+                ? `No tasks matching "${label}" were found; nothing was deleted.`
+                : 'No matching tasks were found in the task record; nothing was deleted.',
+            label
+                ? `任务记录里没有找到和「${label}」相关的任务，什么也没删。`
+                : '任务记录里没有找到符合条件的任务，什么也没删。',
+            label
+                ? `任務記錄裡沒有找到和「${label}」相關的任務，什麼也沒刪。`
+                : '任務記錄裡沒有找到符合條件的任務，什麼也沒刪。',
+        );
+        if (plan.facts) plan.facts.confirm = false;
+        return plan;
+    }
+    const previewNames = targets.slice(0, 6).map((t) => t.name).join('、');
+    const extra = targets.length > 6
+        ? localizeText(lang, ` and ${targets.length - 6} more`, ` 等共 ${targets.length} 件`, ` 等共 ${targets.length} 件`)
+        : '';
+    const desc = label
+        ? localizeText(lang, ` matching "${label}"`, `和「${label}」相关的`, `和「${label}」相關的`)
+        : '';
+    plan.needsConfirm = true;
+    plan.reply = localizeText(
+        lang,
+        `Found ${targets.length} task(s)${desc} (${previewNames}${extra}). Confirm and I will delete them.`,
+        `找到 ${targets.length} 件${desc}任务（${previewNames}${extra}）—— 你点一下确认，我就把它们都删掉。`,
+        `找到 ${targets.length} 件${desc}任務（${previewNames}${extra}）—— 你點一下確認，我就把它們都刪掉。`,
+    );
+    plan.confirmQuestion = localizeText(
+        lang,
+        `Delete ${targets.length} task(s)${desc} (${previewNames}${extra})? This cannot be undone.`,
+        `确认永久删除${desc} ${targets.length} 件任务？（${previewNames}${extra}）删除后撤不回来了。`,
+        `確認永久刪除${desc} ${targets.length} 件任務？（${previewNames}${extra}）刪除後撤不回來了。`,
+    );
+    if (plan.facts) {
+        plan.facts.confirm = true;
+        plan.facts.required = Array.from(new Set([...(plan.facts.required || []), ...(label ? [label] : []), String(targets.length)]));
+    }
+    return plan;
 }
 
 /** 把从历史任务记录（catalog）匹配到的删除目标挂到 delete 计划上，
  * 并把答复与确认问句改写为明确的件数和任务名预览。 */
 export function attachDeleteTargetsToPlan(
     plan: StewardPlan,
-    catalog: readonly { name?: string; project_path?: string }[],
+    catalog: readonly { name?: string; project_path?: string; status?: string }[],
     lang?: string,
 ): StewardPlan {
     if (plan.kind !== 'delete') return plan;
