@@ -41,6 +41,14 @@ type SyncRequest struct {
 	// PRIVATE-TOKEN header instead, so the flag decides how the runtime
 	// talks to the GitLab API.
 	GitLabBearer bool `json:"gitlab_bearer,omitempty"`
+	// RefreshToken, ExpiresAt, ClientID, ClientSecret and RedirectURI carry
+	// the optional OAuth refresh metadata for GitLab OAuth logins so the cloud
+	// runtime can automatically renew expired tokens without manual re-sync.
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresAt    int64  `json:"expires_at,omitempty"`
+	ClientID     string `json:"client_id,omitempty"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	RedirectURI  string `json:"redirect_uri,omitempty"`
 }
 
 // View is the redacted settings payload.

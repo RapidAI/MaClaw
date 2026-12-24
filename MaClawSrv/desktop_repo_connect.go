@@ -211,6 +211,9 @@ func repoAuthFailText(err error) string {
 func desktopRepoRepos(ctx context.Context, scope agentruntime.Scope, args map[string]interface{}) (string, error) {
 	service := repoService(stringArg(args, "host"))
 	bot := desktopRepoBot(scope)
+	if service == gitforge.GitLab {
+		_, _ = desktopRefreshGitLabOAuth(ctx, scope, false)
+	}
 	token, _ := desktopRepoServiceToken(scope, service)
 	if token == "" {
 		if note := desktopRepoAuthNote(bot, service); note != "" {
@@ -222,7 +225,13 @@ func desktopRepoRepos(ctx context.Context, scope agentruntime.Scope, args map[st
 	if err != nil {
 		return "", err
 	}
-	text, err := desktopRepoClient(scope, token, service).Visible(ctx, repo)
+	text, err := desktopRepoClientFor(scope, token, service, repo.API).Visible(ctx, repo)
+	if err != nil && service == gitforge.GitLab && isRepoUnauthorizedError(err) {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, true); ok && refreshed != "" {
+			token = refreshed
+			text, err = desktopRepoClientFor(scope, token, service, repo.API).Visible(ctx, repo)
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("%s", desktopScrubSecrets(err.Error(), map[string]string{gitforge.TokenEnv(service): token}))
 	}

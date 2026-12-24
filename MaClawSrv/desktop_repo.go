@@ -172,7 +172,7 @@ func desktopRepoSecrets(scope agentruntime.Scope) (github, gitlab, gitlabHost st
 
 func desktopRepoMissingToken(service string) error {
 	name := gitforge.TokenEnv(service)
-	return fmt.Errorf("还没有授权 %s。调用 action=connect，把返回的链接发给这个人，让他在页面上确认组织和权限。不要让他粘贴 token，也不要自己打开网站。自建 GitLab 先保存 GITLAB_HOST=https://主机", name)
+	return fmt.Errorf("还没有授权 %s。请先在 MaClaw 桌面端登录并授权给 MBot：[前往 GitHub / GitLab 连接](maclaw://nav/github)，或调用 action=connect 完成授权。回复用户时务必原样保留该链接，不要让他粘贴 token。", name)
 }
 
 func desktopRepoToken(service, github, gitlab string) (string, error) {
@@ -208,6 +208,11 @@ func desktopRepoAPI(ctx context.Context, scope agentruntime.Scope, action string
 	if err != nil {
 		return "", err
 	}
+	if repo.Service == gitforge.GitLab {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, false); ok && refreshed != "" {
+			gitlab = refreshed
+		}
+	}
 	token, err := desktopRepoToken(repo.Service, github, gitlab)
 	if err != nil {
 		return "", err
@@ -217,31 +222,39 @@ func desktopRepoAPI(ctx context.Context, scope agentruntime.Scope, action string
 			return "", err
 		}
 	}
-	client := desktopRepoClient(scope, token, repo.Service)
-	var text string
-	switch action {
-	case "whoami":
-		text, err = client.WhoAmI(ctx, repo)
-	case "issues":
-		text, err = client.Issues(ctx, repo, stringArg(args, "state"), repoLimit(args))
-	case "issue":
-		text, err = client.Issue(ctx, repo, stringArg(args, "number"))
-	case "request":
-		text, err = client.Request(ctx, repo, stringArg(args, "number"))
-	case "comment":
-		text, err = client.Comment(ctx, repo, stringArg(args, "number"), stringArg(args, "body"))
-	case "runs":
-		text, err = client.Runs(ctx, repo, stringArg(args, "ref"))
-	case "merge":
-		text, err = client.Merge(ctx, repo, stringArg(args, "number"))
-	case "run_log":
-		text, err = client.RunLog(ctx, repo, stringArg(args, "number"))
-	case "dispatch":
-		text, err = client.Dispatch(ctx, repo, stringArg(args, "workflow"), stringArg(args, "ref"))
-	case "release":
-		text, err = desktopRepoRelease(ctx, scope, client, repo, args)
-	default:
-		err = fmt.Errorf("unknown repo action %s", action)
+	runAPICall := func(tok string) (string, error) {
+		client := desktopRepoClientFor(scope, tok, repo.Service, repo.API)
+		switch action {
+		case "whoami":
+			return client.WhoAmI(ctx, repo)
+		case "issues":
+			return client.Issues(ctx, repo, stringArg(args, "state"), repoLimit(args))
+		case "issue":
+			return client.Issue(ctx, repo, stringArg(args, "number"))
+		case "request":
+			return client.Request(ctx, repo, stringArg(args, "number"))
+		case "comment":
+			return client.Comment(ctx, repo, stringArg(args, "number"), stringArg(args, "body"))
+		case "runs":
+			return client.Runs(ctx, repo, stringArg(args, "ref"))
+		case "merge":
+			return client.Merge(ctx, repo, stringArg(args, "number"))
+		case "run_log":
+			return client.RunLog(ctx, repo, stringArg(args, "number"))
+		case "dispatch":
+			return client.Dispatch(ctx, repo, stringArg(args, "workflow"), stringArg(args, "ref"))
+		case "release":
+			return desktopRepoRelease(ctx, scope, client, repo, args)
+		default:
+			return "", fmt.Errorf("unknown repo action %s", action)
+		}
+	}
+	text, err := runAPICall(token)
+	if err != nil && repo.Service == gitforge.GitLab && isRepoUnauthorizedError(err) {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, true); ok && refreshed != "" {
+			gitlab = refreshed
+			text, err = runAPICall(refreshed)
+		}
 	}
 	secrets := map[string]string{}
 	if github != "" {
@@ -306,6 +319,11 @@ func desktopRepoGit(ctx context.Context, scope agentruntime.Scope, action string
 	}
 	tokenEnv := ""
 	if action == "clone" || action == "pull" || action == "push" || action == "pushhead" || action == "sync" {
+		if repo.Service == gitforge.GitLab {
+			if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, false); ok && refreshed != "" {
+				gitlab = refreshed
+			}
+		}
 		if _, tokenErr := desktopRepoToken(repo.Service, github, gitlab); tokenErr != nil {
 			return "", tokenErr
 		}
@@ -332,7 +350,12 @@ func desktopRepoGit(ctx context.Context, scope agentruntime.Scope, action string
 	if tokenEnv != "" {
 		names = []string{tokenEnv}
 	}
-	text, err := desktopContainerBashSecrets(ctx, scope, script, names)
+	var text string
+	if tokenEnv != "" && repo.Clone != "" {
+		text, err = desktopRunContainerRepoScript(ctx, scope, repo.Clone, script, names)
+	} else {
+		text, err = desktopContainerBashSecrets(ctx, scope, script, names)
+	}
 	secrets := map[string]string{}
 	if github != "" {
 		secrets["GITHUB_TOKEN"] = github
@@ -539,6 +562,11 @@ func desktopRepoPR(ctx context.Context, scope agentruntime.Scope, args map[strin
 		return "", err
 	}
 	github, gitlab, _ := desktopRepoSecrets(scope)
+	if repo.Service == gitforge.GitLab {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, false); ok && refreshed != "" {
+			gitlab = refreshed
+		}
+	}
 	token, err := desktopRepoToken(repo.Service, github, gitlab)
 	if err != nil {
 		return "", err
@@ -547,7 +575,13 @@ func desktopRepoPR(ctx context.Context, scope agentruntime.Scope, args map[strin
 	if title == "" {
 		title = stringArg(args, "message")
 	}
-	opened, err := desktopRepoClient(scope, token, repo.Service).PullRequest(ctx, repo, head, base, title, stringArg(args, "body"))
+	opened, err := desktopRepoClientFor(scope, token, repo.Service, repo.API).PullRequest(ctx, repo, head, base, title, stringArg(args, "body"))
+	if err != nil && repo.Service == gitforge.GitLab && isRepoUnauthorizedError(err) {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, true); ok && refreshed != "" {
+			gitlab = refreshed
+			opened, err = desktopRepoClientFor(scope, refreshed, repo.Service, repo.API).PullRequest(ctx, repo, head, base, title, stringArg(args, "body"))
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -604,7 +638,7 @@ func desktopRepoCurl(ctx context.Context, scope agentruntime.Scope, repo gitforg
 	if err != nil {
 		return err
 	}
-	text, err := desktopContainerBashSecrets(ctx, scope, script, []string{gitforge.TokenEnv(repo.Service)})
+	text, err := desktopRunContainerRepoScript(ctx, scope, uploadURL, script, []string{gitforge.TokenEnv(repo.Service)})
 	github, gitlab, _ := desktopRepoSecrets(scope)
 	secrets := map[string]string{}
 	if github != "" {

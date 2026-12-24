@@ -5,6 +5,7 @@ package gitforge
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -66,20 +67,80 @@ type savedHost struct {
 	host string
 }
 
+// IsIntranetHost reports whether host (with or without :port) is a private /
+// intranet address: RFC1918, CGNAT (100.64/10), loopback, link-local, IPv6 ULA,
+// single-label hostnames (e.g. "gitlab"), or intranet suffixes (.local, .lan,
+// .internal, .corp, .home, .intranet, .localdomain).
+func IsIntranetHost(raw string) bool {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return false
+	}
+	if strings.Contains(host, "://") {
+		if u, err := url.Parse(host); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		}
+	} else {
+		if u, err := url.Parse("http://" + host); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		}
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Is4In6() {
+			addr = addr.Unmap()
+		}
+		if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+			return true
+		}
+		// Carrier-grade NAT 100.64.0.0/10 (Tailscale / corporate VPNs).
+		if addr.Is4() {
+			b := addr.As4()
+			if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+				return true
+			}
+		}
+		return false
+	}
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".local", ".lan", ".internal", ".corp", ".home", ".intranet", ".localdomain"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func allowedForgeScheme(scheme, hostname string) bool {
+	if strings.EqualFold(scheme, "https") {
+		return true
+	}
+	return strings.EqualFold(scheme, "http") && IsIntranetHost(hostname)
+}
+
 func parseGitLabHost(raw string) (*savedHost, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" {
-		return nil, fmt.Errorf("GITLAB_HOST must be an https origin")
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" || !allowedForgeScheme(parsed.Scheme, parsed.Hostname()) {
+		return nil, fmt.Errorf("GITLAB_HOST must be an https origin (or http for intranet hosts)")
 	}
 	if parsed.Path != "" && parsed.Path != "/" {
 		return nil, fmt.Errorf("GITLAB_HOST must be an origin, not a project path")
 	}
+	scheme := strings.ToLower(parsed.Scheme)
 	host := strings.ToLower(parsed.Hostname())
-	base := "https://" + host
+	base := scheme + "://" + host
 	if port := parsed.Port(); port != "" {
 		base += ":" + port
 		host += ":" + port
@@ -92,8 +153,8 @@ func parseURL(raw string, saved *savedHost) (Repo, error) {
 		return Repo{}, fmt.Errorf("use an https URL, not ssh")
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" {
-		return Repo{}, fmt.Errorf("repo URL must be https and must not carry a token")
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" || !allowedForgeScheme(parsed.Scheme, parsed.Hostname()) {
+		return Repo{}, fmt.Errorf("repo URL must be https (or http for intranet hosts) and must not carry a token")
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if port := parsed.Port(); port != "" {
@@ -102,8 +163,14 @@ func parseURL(raw string, saved *savedHost) (Repo, error) {
 	path := strings.Trim(parsed.EscapedPath(), "/")
 	switch host {
 	case "github.com", "www.github.com":
+		if !strings.EqualFold(parsed.Scheme, "https") {
+			return Repo{}, fmt.Errorf("repo URL must be https and must not carry a token")
+		}
 		return repoOn("https://github.com", "https://api.github.com", GitHub, path, true)
 	case "gitlab.com", "www.gitlab.com":
+		if !strings.EqualFold(parsed.Scheme, "https") {
+			return Repo{}, fmt.Errorf("repo URL must be https and must not carry a token")
+		}
 		return repoOn("https://gitlab.com", "https://gitlab.com/api/v4", GitLab, path, false)
 	default:
 		if saved != nil && host == saved.host {

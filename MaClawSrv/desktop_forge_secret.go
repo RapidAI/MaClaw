@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/botforge"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
 // desktopForgeSecretDir is the 0700 directory that keeps the owner's forge
@@ -25,7 +29,12 @@ type forgeSecretFile struct {
 	// GitLabBearer marks an OAuth token. A personal access token uses the
 	// PRIVATE-TOKEN header instead, so the header style travels with the
 	// credential.
-	GitLabBearer bool `json:"gitlab_bearer,omitempty"`
+	GitLabBearer bool   `json:"gitlab_bearer,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresAt    int64  `json:"expires_at,omitempty"`
+	ClientID     string `json:"client_id,omitempty"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	RedirectURI  string `json:"redirect_uri,omitempty"`
 }
 
 // forgeSecretSegment reports whether value can be one path segment. The
@@ -95,6 +104,11 @@ func writeDesktopForgeSecret(tenant, user, service string, sync botforge.SyncReq
 		Host:         strings.TrimSpace(sync.Host),
 		Token:        token,
 		GitLabBearer: sync.GitLabBearer,
+		RefreshToken: strings.TrimSpace(sync.RefreshToken),
+		ExpiresAt:    sync.ExpiresAt,
+		ClientID:     strings.TrimSpace(sync.ClientID),
+		ClientSecret: strings.TrimSpace(sync.ClientSecret),
+		RedirectURI:  strings.TrimSpace(sync.RedirectURI),
 	})
 	if err != nil {
 		return err

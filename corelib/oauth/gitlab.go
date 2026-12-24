@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/gitforge"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -67,20 +70,106 @@ func NormalizeGitLabOrigin(raw string) (string, error) {
 		raw = GitLabDefaultOrigin
 	}
 	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "ssh://") || strings.Contains(lower, "git@") {
-		return "", fmt.Errorf("GitLab 地址只接受 HTTPS，例如 https://gitlab.com")
+	if strings.HasPrefix(lower, "ssh://") || strings.Contains(lower, "git@") {
+		return "", fmt.Errorf("GitLab 地址只接受 HTTPS（内网地址可使用 HTTP），例如 https://gitlab.com")
 	}
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed == nil || parsed.Host == "" || !strings.EqualFold(parsed.Scheme, "https") {
-		return "", fmt.Errorf("GitLab 地址只接受 HTTPS，例如 https://gitlab.com")
+	if err != nil || parsed == nil || parsed.Host == "" {
+		return "", fmt.Errorf("GitLab 地址只接受 HTTPS（内网地址可使用 HTTP），例如 https://gitlab.com")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "https" && !(scheme == "http" && gitforge.IsIntranetHost(parsed.Hostname())) {
+		return "", fmt.Errorf("GitLab 地址只接受 HTTPS（内网地址可使用 HTTP），例如 https://gitlab.com")
 	}
 	if path := strings.Trim(parsed.Path, "/"); path != "" {
 		return "", fmt.Errorf("GitLab 地址只填站点地址（例如 https://gitlab.example.com），不要带仓库或页面路径")
 	}
-	return strings.ToLower(parsed.Scheme) + "://" + parsed.Host, nil
+	return scheme + "://" + parsed.Host, nil
+}
+
+// GitLabOAuthToken is the response payload from POST <origin>/oauth/token.
+type GitLabOAuthToken struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	CreatedAt    int64  `json:"created_at"`
+	Scope        string `json:"scope"`
+}
+
+// ExpiresAtUnix returns the absolute expiry timestamp in Unix seconds, or 0
+// when the server did not report an expiry.
+func (t GitLabOAuthToken) ExpiresAtUnix(now time.Time) int64 {
+	if t.ExpiresIn <= 0 {
+		return 0
+	}
+	if t.CreatedAt > 0 {
+		return t.CreatedAt + t.ExpiresIn
+	}
+	return now.Unix() + t.ExpiresIn
+}
+
+// RefreshGitLabOAuthToken exchanges a GitLab OAuth refresh_token for a fresh
+// access_token + rotated refresh_token at POST <origin>/oauth/token.
+// httpClient may be nil (uses DoNoFollow).
+func RefreshGitLabOAuthToken(ctx context.Context, httpClient *http.Client, origin, refreshToken, clientID, clientSecret, redirectURI string) (GitLabOAuthToken, error) {
+	normOrigin, err := NormalizeGitLabOrigin(origin)
+	if err != nil {
+		return GitLabOAuthToken{}, err
+	}
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return GitLabOAuthToken{}, fmt.Errorf("gitlab oauth refresh: refresh_token is empty")
+	}
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	if v := strings.TrimSpace(clientID); v != "" {
+		form.Set("client_id", v)
+	}
+	if v := strings.TrimSpace(clientSecret); v != "" {
+		form.Set("client_secret", v)
+	}
+	if v := strings.TrimSpace(redirectURI); v != "" {
+		form.Set("redirect_uri", v)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, normOrigin+"/oauth/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return GitLabOAuthToken{}, fmt.Errorf("gitlab oauth refresh: create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "MaClaw/1.0")
+
+	var resp *http.Response
+	if httpClient != nil {
+		resp, err = httpClient.Do(req)
+	} else {
+		resp, err = DoNoFollow(req)
+	}
+	if err != nil {
+		return GitLabOAuthToken{}, fmt.Errorf("gitlab oauth refresh: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return GitLabOAuthToken{}, fmt.Errorf("gitlab oauth refresh: read response: %w", err)
+	}
+	var out GitLabOAuthToken
+	if resp.StatusCode != http.StatusOK {
+		return GitLabOAuthToken{}, gitLabHTTPError(resp.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return GitLabOAuthToken{}, fmt.Errorf("gitlab oauth refresh: parse response: %w", err)
+	}
+	if strings.TrimSpace(out.AccessToken) == "" {
+		return GitLabOAuthToken{}, fmt.Errorf("gitlab oauth refresh: empty access_token in response")
+	}
+	return out, nil
 }
 
 // gitLabAPI does one authenticated api/v4 request and returns the body.

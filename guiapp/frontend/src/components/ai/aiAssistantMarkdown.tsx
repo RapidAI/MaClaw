@@ -510,7 +510,12 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
             if (safeHref && !insideLink) {
                 parts.push(<MarkdownExternalLink key={idx++} href={safeHref} color={t.linkColor} style={inlineWrapStyle}>{href}</MarkdownExternalLink>);
             } else if (navId && !insideLink) {
-                parts.push(<MarkdownExternalLink key={idx++} href={`maclaw://nav/${navId}`} color={t.linkColor} style={inlineWrapStyle}>{navId === "email" ? "前往邮件连接" : href}</MarkdownExternalLink>);
+                const navLabel = navId === "email"
+                    ? "前往邮件连接"
+                    : navId === "github"
+                        ? "前往 GitHub / GitLab 连接"
+                        : href;
+                parts.push(<MarkdownExternalLink key={idx++} href={`maclaw://nav/${navId}`} color={t.linkColor} style={inlineWrapStyle}>{navLabel}</MarkdownExternalLink>);
             } else {
                 pushPlainText(parts, href || raw, "t", keyRef);
             }

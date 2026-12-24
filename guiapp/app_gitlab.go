@@ -43,6 +43,44 @@ func (a *App) gitlabCredential() *oauth.StoredCredential {
 	return cred
 }
 
+// ensureFreshGitLabCredential renews an expiring GitLab OAuth credential on
+// the desktop and persists the rotated token pair. Non-OAuth (PAT) credentials
+// and tokens with >2 minutes remaining are returned unchanged.
+func (a *App) ensureFreshGitLabCredential(ctx context.Context, cred *oauth.StoredCredential) *oauth.StoredCredential {
+	if a == nil || a.credentialStore == nil || cred == nil {
+		return cred
+	}
+	if !strings.EqualFold(strings.TrimSpace(cred.Type), "oauth") || strings.TrimSpace(cred.RefreshToken) == "" {
+		return cred
+	}
+	now := time.Now()
+	if cred.ExpiresAt > 0 && now.Unix() < cred.ExpiresAt-120 {
+		return cred
+	}
+	origin := strings.TrimSpace(cred.BaseURL)
+	if origin == "" {
+		origin = oauth.GitLabDefaultOrigin
+	}
+	tok, err := oauth.RefreshGitLabOAuthToken(ctx, nil, origin, cred.RefreshToken, "", "", "")
+	if err != nil {
+		log.Printf("[gitlab] auto-refresh oauth token failed: %v", err)
+		return cred
+	}
+	updated := *cred
+	updated.AccessToken = strings.TrimSpace(tok.AccessToken)
+	if strings.TrimSpace(tok.RefreshToken) != "" {
+		updated.RefreshToken = strings.TrimSpace(tok.RefreshToken)
+	}
+	if exp := tok.ExpiresAtUnix(now); exp > 0 {
+		updated.ExpiresAt = exp
+	}
+	if err := a.credentialStore.Save(oauth.GitLabAccountProviderID, &updated); err != nil {
+		log.Printf("[gitlab] save refreshed oauth token failed: %v", err)
+		return cred
+	}
+	return &updated
+}
+
 // gitlabConnectionStatus builds the status view from the stored credential.
 func (a *App) gitlabConnectionStatus() GitLabConnectionStatus {
 	cred := a.gitlabCredential()
@@ -78,6 +116,7 @@ func (a *App) GetGitLabConnection(refresh bool) GitLabConnectionStatus {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	cred = a.ensureFreshGitLabCredential(ctx, cred)
 	user, err := oauth.FetchGitLabUser(ctx, cred.BaseURL, strings.TrimSpace(cred.AccessToken))
 	if err != nil {
 		log.Printf("[gitlab] connection refresh failed: %v", err)

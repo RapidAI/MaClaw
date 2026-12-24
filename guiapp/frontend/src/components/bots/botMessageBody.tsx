@@ -160,7 +160,12 @@ function chipAt(text: string, index: number): Chip | null {
             const value = nav[0].replace(TRAILING_PUNCT, '');
             const navId = parseGuiNavLink(value);
             if (navId) {
-                return { kind: 'nav', value, navId, label: navId === 'email' ? '前往邮件连接' : value, length: value.length };
+                const label = navId === 'email'
+                    ? '前往邮件连接'
+                    : navId === 'github'
+                        ? '前往 GitHub / GitLab 连接'
+                        : value;
+                return { kind: 'nav', value, navId, label, length: value.length };
             }
         }
     }

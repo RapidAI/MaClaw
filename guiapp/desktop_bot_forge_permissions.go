@@ -148,8 +148,9 @@ func (a *App) SetBotForgePermission(service string, granted bool) ([]map[string]
 	}
 	cred := a.botForgeCredential(service)
 	if cred == nil {
-		return nil, errors.New("还没有连接 " + botForgeServiceName(service) + "，请先在「接入 → GitHub & GitLab」里登录")
+		return nil, errors.New("还没有连接 " + botForgeServiceName(service) + "，请先登录并连接：[前往 GitHub / GitLab 连接](maclaw://nav/github)")
 	}
+	isGitLabOAuth := service == botforge.GitLab && strings.EqualFold(strings.TrimSpace(cred.Type), "oauth")
 	sync := botforge.SyncRequest{
 		Service: service,
 		Host:    botForgeHost(service, cred),
@@ -159,7 +160,11 @@ func (a *App) SetBotForgePermission(service string, granted bool) ([]map[string]
 		// runtime sends in the PRIVATE-TOKEN header, not as a bearer token.
 		// An OAuth credential uses the bearer header instead, so the flag
 		// follows the credential this desktop really holds.
-		GitLabBearer: service == botforge.GitLab && strings.EqualFold(strings.TrimSpace(cred.Type), "oauth"),
+		GitLabBearer: isGitLabOAuth,
+	}
+	if isGitLabOAuth {
+		sync.RefreshToken = strings.TrimSpace(cred.RefreshToken)
+		sync.ExpiresAt = cred.ExpiresAt
 	}
 	var view botforge.View
 	if err := a.desktopBotCall(context.Background(), http.MethodPut, path, sync, &view, 40*time.Second); err != nil {
