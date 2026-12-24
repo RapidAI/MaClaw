@@ -116,6 +116,8 @@ import {
     stewardRouteNeedsAnswer,
     stewardRouteQuestionText,
     stewardSessionKey,
+    stewardSmallTalkCandidate,
+    stewardSmallTalkFallbackReply,
     stewardTargetConfirmQuestion,
     stewardTargetName,
     subscribeStewardReports,
@@ -1494,13 +1496,16 @@ export function BubaoWorkbench({
         }
     }
 
-    /** 这条用户话属于哪件活。路径是建任务时给的，所以拿到路径再回填。 */
-    function tagUserBubble(path: string) {
-        const id = lastUserBubbleRef.current;
+    /** 这条用户话属于哪件活。路径是建任务时给的，所以拿到路径再回填。
+     * 异步并发发送时优先使用本轮捕获的 explicitId，避免后发消息覆盖 lastUserBubbleRef 导致串线。 */
+    function tagUserBubble(path: string, explicitId?: number) {
+        const id = explicitId && explicitId > 0 ? explicitId : lastUserBubbleRef.current;
         const key = bubaoTaskKeyForPath(path);
         if (!id || !key) return;
         updateBubaoChatMessage(id, "", { taskKey: key });
-        lastUserBubbleRef.current = 0;
+        if (lastUserBubbleRef.current === id) {
+            lastUserBubbleRef.current = 0;
+        }
     }
 
     /** 只看这件活的那条线。点行本身是「打开任务」（会把盖子收掉），
@@ -2090,7 +2095,7 @@ export function BubaoWorkbench({
         appendBubaoChatMessage("assistant", stewardBreakdownStartedReply(assignment, started, lang));
     }
 
-    async function finish(plan: StewardPlan, files: StewardFile[]) {
+    async function finish(plan: StewardPlan, files: StewardFile[], userBubbleId?: number) {
         // 跨任务调度：新开的每一件各自建任务、要调整的旧活各自收一条命令。
         if (plan.kind === "dispatch" && plan.dispatch) {
             await applyDispatchPlan(plan, plan.dispatch, files);
@@ -2189,7 +2194,7 @@ export function BubaoWorkbench({
         if (result.effects.includes("command")) {
             const victim = latestStewardTaskWithPath();
             if (victim?.projectPath) {
-                tagUserBubble(victim.projectPath);
+                tagUserBubble(victim.projectPath, userBubbleId);
                 // 任务正在运行中时，直接走分级插话（BubaoSteerTaskWithMode），
                 // 避免 mcpSendCommand 硬拒并提示「没有送达」。
                 const steerModeFn = optionalBubaoAppBinding<(p: string, t: string, k: string) => Promise<{ accepted?: boolean; note?: string }>>("BubaoSteerTaskWithMode");
@@ -2299,8 +2304,8 @@ export function BubaoWorkbench({
         }
         if (result.effects.includes("delete")) {
             // 批量/按关键词从历史任务记录匹配到的真实删除目标：
-            // 1) 先落一条实时进度气泡，每删完 1 件原地更新进度；
-            // 2) 最多 4 路并发删除，跳过已终结任务多余的 BubaoStopTask IPC。
+            // 1) 立即落一条实时文字进度气泡（不设 thinking: true，避免被盖成省略号）；
+            // 2) 放入后台异步 2 路并发执行，finish() 立即返回并解锁输入框，让用户马上能发下一条指令。
             const batchTargets = plan.deleteTargets;
             if (batchTargets && batchTargets.length > 0) {
                 const total = batchTargets.length;
@@ -2308,63 +2313,64 @@ export function BubaoWorkbench({
                 const kwLabel = kw ? `和「${kw}」相关的` : "";
                 const progressText = (done: number) => localizeText(
                     lang,
-                    `Deleting ${done}/${total} task(s)${kw ? ` matching "${kw}"` : ""}…`,
-                    `正在删除 ${done}/${total} 件${kwLabel}任务…`,
-                    `正在刪除 ${done}/${total} 件${kwLabel}任務…`,
+                    `Deleting ${done}/${total} task(s)${kw ? ` matching "${kw}"` : ""} in the background…`,
+                    `正在后台删除 ${done}/${total} 件${kwLabel}任务…`,
+                    `正在背景刪除 ${done}/${total} 件${kwLabel}任務…`,
                 );
                 const progressId = appendBubaoChatMessage("assistant", progressText(0));
-                updateBubaoChatMessage(progressId, progressText(0), { thinking: true });
 
-                let completed = 0;
-                let deleted = 0;
-                const failedNames: string[] = [];
-                const isSettledStatus = (s?: string) => {
-                    const lower = String(s || "").trim().toLowerCase();
-                    return s === "已完成" || s === "已取消" || s === "失败"
-                        || lower === "completed" || lower === "cancelled" || lower === "failed" || lower === "done";
-                };
+                void (async () => {
+                    let completed = 0;
+                    let deleted = 0;
+                    const failedNames: string[] = [];
+                    const isSettledStatus = (s?: string) => {
+                        const lower = String(s || "").trim().toLowerCase();
+                        return s === "已完成" || s === "已取消" || s === "失败"
+                            || lower === "completed" || lower === "cancelled" || lower === "failed" || lower === "done";
+                    };
 
-                // 2 路并发：兼顾批量删除速度与 Windows 下 SQLite/记忆库锁竞争。
-                const concurrency = Math.min(2, total);
-                let cursor = 0;
-                const worker = async () => {
-                    while (cursor < total) {
-                        const idx = cursor++;
-                        const target = batchTargets[idx];
-                        try {
-                            await deleteBubaoTask(target.projectPath, {
-                                skipStop: isSettledStatus(target.status),
-                            });
-                            deleted += 1;
-                            for (const row of getStewardTasks()) {
-                                if (row.projectPath && sameStewardPath(row.projectPath, target.projectPath)) {
-                                    removeStewardTask(row.id);
+                    // 2 路并发：兼顾批量删除速度与 Windows 下 SQLite/记忆库锁竞争。
+                    const concurrency = Math.min(2, total);
+                    let cursor = 0;
+                    const worker = async () => {
+                        while (cursor < total) {
+                            const idx = cursor++;
+                            const target = batchTargets[idx];
+                            try {
+                                await deleteBubaoTask(target.projectPath, {
+                                    skipStop: isSettledStatus(target.status),
+                                });
+                                deleted += 1;
+                                for (const row of getStewardTasks()) {
+                                    if (row.projectPath && sameStewardPath(row.projectPath, target.projectPath)) {
+                                        removeStewardTask(row.id);
+                                    }
                                 }
+                            } catch {
+                                failedNames.push(target.name);
+                            } finally {
+                                completed += 1;
+                                updateBubaoChatMessage(progressId, progressText(completed));
                             }
-                        } catch {
-                            failedNames.push(target.name);
-                        } finally {
-                            completed += 1;
-                            updateBubaoChatMessage(progressId, progressText(completed), { thinking: true });
                         }
-                    }
-                };
-                await Promise.all(Array.from({ length: concurrency }, () => worker()));
+                    };
+                    await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-                const summary = failedNames.length === 0
-                    ? localizeText(
-                        lang,
-                        `Deleted ${deleted} task(s)${kw ? ` matching "${kw}"` : ""}.`,
-                        `已删除 ${deleted} 件${kwLabel}任务。`,
-                        `已刪除 ${deleted} 件${kwLabel}任務。`,
-                    )
-                    : localizeText(
-                        lang,
-                        `Deleted ${deleted} task(s); failed to delete ${failedNames.length}: ${failedNames.join(", ")}.`,
-                        `已删除 ${deleted} 件任务，有 ${failedNames.length} 件没删掉：${failedNames.join("、")}。`,
-                        `已刪除 ${deleted} 件任務，有 ${failedNames.length} 件沒刪掉：${failedNames.join("、")}。`,
-                    );
-                updateBubaoChatMessage(progressId, summary, { thinking: false });
+                    const summary = failedNames.length === 0
+                        ? localizeText(
+                            lang,
+                            `Deleted ${deleted} task(s)${kw ? ` matching "${kw}"` : ""}.`,
+                            `已删除 ${deleted} 件${kwLabel}任务。`,
+                            `已刪除 ${deleted} 件${kwLabel}任務。`,
+                        )
+                        : localizeText(
+                            lang,
+                            `Deleted ${deleted} task(s); failed to delete ${failedNames.length}: ${failedNames.join(", ")}.`,
+                            `已删除 ${deleted} 件任务，有 ${failedNames.length} 件没删掉：${failedNames.join("、")}。`,
+                            `已刪除 ${deleted} 件任務，有 ${failedNames.length} 件沒刪掉：${failedNames.join("、")}。`,
+                        );
+                    updateBubaoChatMessage(progressId, summary);
+                })();
                 return;
             }
             // 删除目标在计划里就定好了：答复、确认框和真删的是同一件 ——
@@ -2435,7 +2441,7 @@ export function BubaoWorkbench({
                 if (path) {
                     attachStewardProjectPath(task.id, path);
                     // 这条用户话属于这件活：分道靠它。
-                    tagUserBubble(path);
+                    tagUserBubble(path, userBubbleId);
                 }
                 // 板面要显示这件活真的跑在哪个模型上。挑的那个没赶上时也得
                 // 说清 —— 不许让「回落」看起来像「照办了」。
@@ -3125,19 +3131,53 @@ export function BubaoWorkbench({
         // 清单问句也一样先不定稿：它要翻一遍任务记录，翻回来的那一句才
         // 是答案。
         const listTurn = plan.kind === "status_list";
-        const initialComposing = routeEligible || composableNow || statusTurn || censusTurn || listTurn;
+        // 闲聊回合（打招呼、寒暄、道谢、问布宝自己等）：直接由布宝在对话里回复，不建任务。
+        const smallTalkTurn = plan.kind === "small_talk";
+        const casualChatFn = optionalBubaoAppBinding<(req: {
+            text: string;
+            lang?: string;
+            force_chat?: boolean;
+            history?: Array<{ role: string; text: string }>;
+        }) => Promise<{ handled: boolean; reply?: string; source?: string; reason?: string }>>("BubaoCasualChat");
+        const initialComposing = routeEligible || composableNow || statusTurn || censusTurn || listTurn || smallTalkTurn;
         // 等结果的那几类回合：宿主手里没有话可说（plan.reply 是空的）—— 屏幕
         // 上放一个「在工作中」的动态指示，不落一句套话（「我数一下板面上有
         // 几件在跑」）。答案到了，那条气泡才变成答复。
-        const waitingTurn = statusTurn || censusTurn || listTurn;
+        const waitingTurn = statusTurn || censusTurn || listTurn || smallTalkTurn;
         const thinkingReply = waitingTurn && !plan.reply.trim();
         // 门过了的那一轮：宿主手里没有话可说 —— 它要先调查再判断，屏幕上先放
         // 一个动态指示，别落一句套话（「我看看这几件」）。不是调度回合就把宿主
         // 那句补回去。
         const dispatchCandidate = dispatchGate.length > 0;
-        const replyId = appendBubaoChatMessage("assistant", dispatchCandidate ? "" : plan.reply, undefined, {
-            composing: dispatchCandidate ? true : initialComposing,
-            thinking: dispatchCandidate ? true : thinkingReply,
+        // 潜在闲聊候选：短句、无附件、无明确派活/编码/文档动词时，先让模型判一次是不是闲聊，
+        // 避免先闪出一句「我交给任务了」。
+        const smallTalkCandidate = !smallTalkTurn
+            && !dispatchCandidate
+            && !!casualChatFn
+            && plan.kind === "create_task"
+            && files.length === 0
+            && !opts?.kind
+            && !opts?.local
+            && !opts?.workingDir
+            && stewardSmallTalkCandidate(text);
+        // 仅在真正要走闲聊模型时才快照历史：排除本轮刚落屏的用户气泡（避免后端再拼一次导致重复），
+        // 以及尚未定稿的 thinking/composing 占位气泡。
+        const currentUserBubbleId = lastUserBubbleRef.current;
+        const casualChatHistory = (smallTalkTurn || smallTalkCandidate) && casualChatFn
+            ? getBubaoChatMessages()
+                .filter((msg) => (msg.role === "user" || msg.role === "assistant")
+                    && msg.id !== currentUserBubbleId
+                    && !msg.briefing
+                    && !msg.thinking
+                    && !msg.composing
+                    && (msg.text || "").trim() !== "")
+                .slice(-10)
+                .map((msg) => ({ role: msg.role, text: (msg.text || "").trim() }))
+            : [];
+        const holdInitialReply = dispatchCandidate || smallTalkTurn || smallTalkCandidate;
+        const replyId = appendBubaoChatMessage("assistant", holdInitialReply ? "" : plan.reply, undefined, {
+            composing: holdInitialReply ? true : initialComposing,
+            thinking: holdInitialReply ? true : thinkingReply,
         });
         // 跨任务调度：调查 → 判断 → 确认门。认出来了这一轮自己走完。
         let dispatchOutcome: BubaoDispatchOutcome = { kind: "none" };
@@ -3187,6 +3227,39 @@ export function BubaoWorkbench({
             // 只调查不安排：答复已经落在那条气泡上了。
             markIdle();
             return;
+        }
+        // 闲聊：明确闲聊直接走闲聊模型（无模型时用本地自然兜底，绝不建任务）；
+        // 潜在闲聊候选由后端模型判断，判为闲聊则直接回复并结束，否则恢复宿主句继续派活。
+        if (smallTalkTurn || smallTalkCandidate) {
+            let chatReply = "";
+            let chatHandled = smallTalkTurn;
+            if (casualChatFn) {
+                try {
+                    const res = await casualChatFn({
+                        text,
+                        lang: lang || "",
+                        force_chat: smallTalkTurn,
+                        history: casualChatHistory,
+                    });
+                    if (turn !== turnSeqRef.current) return;
+                    const trimmedReply = (res?.reply || "").trim();
+                    if (res && res.handled && trimmedReply) {
+                        chatHandled = true;
+                        chatReply = trimmedReply;
+                    }
+                } catch {
+                    // 模型调用失败：smallTalkTurn 走本地兜底，smallTalkCandidate 退回正常建任务。
+                }
+            }
+            if (turn !== turnSeqRef.current) return;
+            if (chatHandled) {
+                const finalReply = chatReply || stewardSmallTalkFallbackReply(text, lang);
+                updateBubaoChatMessage(replyId, finalReply, { composing: false, thinking: false });
+                markIdle();
+                return;
+            }
+            // 不是闲聊：把宿主那句放回气泡，照常走后面的路由与建任务链路。
+            updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
         }
         if (!routeEligible) {
             // 配置意图先交给后端的运维执行循环：它按目录里的动作读现状、改配置、
@@ -3323,7 +3396,9 @@ export function BubaoWorkbench({
                 );
                 if (hint) appendBubaoChatMessage("assistant", hint);
             }
-            await finish(finalPlan, finalFiles);
+            // 命令已理解并落屏反馈：后台异步执行，随后在 finally 里统一 markIdle() 解锁输入。
+            const capturedUserBubbleId = lastUserBubbleRef.current;
+            void finish(finalPlan, finalFiles, capturedUserBubbleId);
         } finally {
             if (!keepWorking && turn === turnSeqRef.current) markIdle();
         }
@@ -3336,19 +3411,18 @@ export function BubaoWorkbench({
         pendingRef.current = null;
         pendingFilesRef.current = [];
         setPending(null);
-        try {
-            if (plan.opsToken) {
-                // 运维循环停在确认门上的动作：交给后端执行，不再派活。
-                const result = await bubaoOpsConfirm(plan.opsToken);
+        // 确认后立即进入后台执行并解锁输入，不再锁死发送按钮。
+        markIdle();
+        if (plan.opsToken) {
+            void (async () => {
+                const result = await bubaoOpsConfirm(plan.opsToken!);
                 const reply = (result?.reply || "").trim();
                 if (reply) appendBubaoChatMessage("assistant", reply);
                 void refreshPendingActions(true);
-                return;
-            }
-            await finish(plan, files);
-        } finally {
-            markIdle();
+            })();
+            return;
         }
+        void finish(plan, files);
     }
 
     function cancel() {

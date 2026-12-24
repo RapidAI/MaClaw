@@ -5061,10 +5061,10 @@ func TestInboundMCPRemoteCancelLeavesTheTailOpen(t *testing.T) {
 	if remoteCodingDependentsAfterStop("cancelled", "cancelled") != "" || remoteCodingDependentsAfterStop("canceled", "") != "" {
 		t.Fatal("cancel tail was recorded as a finished skip")
 	}
-	if remoteCodingDependentsAfterStop("failed", "exit status 1") != "skipped: prior step failed" {
+	if remoteCodingDependentsAfterStop("failed", "exit status 1") != "blocked: prior step failed" {
 		t.Fatal("failure tail")
 	}
-	if remoteCodingDependentsAfterStop("waiting_child", "waiting_child") != "skipped: prior step failed" {
+	if remoteCodingDependentsAfterStop("waiting_child", "waiting_child") != "blocked: prior step failed" {
 		t.Fatal("review tail")
 	}
 	approval := &RemoteCodingSubAgentResult{Status: "waiting_approval", Error: "scope_approval_required: external path"}
@@ -5079,7 +5079,7 @@ func TestInboundMCPRemoteCancelLeavesTheTailOpen(t *testing.T) {
 	if remoteCodingDependentsAfterStop("waiting_approval", "scope_approval_required") != "" {
 		t.Fatal("approval tail was recorded as a finished skip")
 	}
-	if remoteCodingDependentsAfterStop("success", "") != "" || remoteCodingDependentsAfterStop("failed", "max iterations reached (8/8)") != "" {
+	if remoteCodingDependentsAfterStop("success", "") != "" || remoteCodingDependentsAfterStop("failed", "max iterations reached (8/8)") != "" || remoteCodingDependentsAfterStop("failed", "mutation stalled: no workspace mutation in 88 iterations") != "" {
 		t.Fatal("open tail")
 	}
 	if !remoteCodingTurnNeedsInterrupt(false, &RemoteCodingSubAgentResult{Status: "cancelled"}) || !remoteCodingTurnNeedsInterrupt(true, nil) {

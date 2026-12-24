@@ -12,6 +12,7 @@ export const MINIMAX_CODE_PROVIDER = "MiniMax Code";
 export const MINIMAX_CODE_GLOBAL_PROVIDER = "MiniMax Code 国际版";
 export const CURSOR_PROVIDER = "Cursor";
 export const DEVECO_CODE_PROVIDER = "DevEco Code";
+export const GEMINI_ULTRA_PROVIDER = "Gemini Ultra";
 
 /** GUI and TUI display names for the Zhipu coding preset (one provider). */
 const ZHIPU_CODING_PROVIDER_NAMES = ["智谱编程", "智谱 GLM (Coding)", "Zhipu GLM Coding"];
@@ -36,11 +37,16 @@ export function isDevEcoProvider(name: string | null | undefined) {
     return (name || "").trim() === DEVECO_CODE_PROVIDER;
 }
 
+export function isGeminiUltraProvider(name: string | null | undefined) {
+    const trimmed = (name || "").trim().toLowerCase();
+    return trimmed === GEMINI_ULTRA_PROVIDER.toLowerCase() || trimmed === "google-ai-ultra";
+}
+
 // providerNameForModelFetch is the name the model-list call must pass through.
 // Qoder's two editions share one chat URL. MiniMax Code's bearer stays on the
 // agent host only when the backend can see which provider the row is.
 export function providerNameForModelFetch(name: string | null | undefined): string {
-    if (isQoderProvider(name) || isMiniMaxCodeProvider(name) || isDevEcoProvider(name)) return (name || "").trim();
+    if (isQoderProvider(name) || isMiniMaxCodeProvider(name) || isDevEcoProvider(name) || isGeminiUltraProvider(name)) return (name || "").trim();
     return "";
 }
 
@@ -93,6 +99,22 @@ function DevEcoLogo() {
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect width="24" height="24" rx="6" fill="#0A59F7"/>
             <path d="M9.6 7.6 5.2 12l4.4 4.4M14.4 7.6 18.8 12l-4.4 4.4" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
+        </svg>
+    );
+}
+
+/** Gemini four-point star mark in a blue-violet gradient tile. */
+function GeminiUltraLogo() {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <defs>
+                <linearGradient id="maclaw-gemini-ultra-grad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#4285F4"/>
+                    <stop offset="100%" stopColor="#9B72CB"/>
+                </linearGradient>
+            </defs>
+            <rect width="24" height="24" rx="6" fill="url(#maclaw-gemini-ultra-grad)"/>
+            <path d="M12 4.5c.6 4.2 3.3 6.9 7.5 7.5-4.2.6-6.9 3.3-7.5 7.5-.6-4.2-3.3-6.9-7.5-7.5 4.2-.6 6.9-3.3 7.5-7.5Z" fill="#fff"/>
         </svg>
     );
 }
@@ -262,6 +284,7 @@ export const PROVIDER_LOGOS: Record<string, React.ReactNode> = {
     ),
     [CURSOR_PROVIDER]: <CursorLogo />,
     [DEVECO_CODE_PROVIDER]: <DevEcoLogo />,
+    [GEMINI_ULTRA_PROVIDER]: <GeminiUltraLogo />,
     "GitHub Copilot": (
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M12 2.7a9.3 9.3 0 0 0-2.94 18.12c.47.09.64-.2.64-.45v-1.63c-2.61.57-3.16-1.1-3.16-1.1-.42-1.08-1.05-1.37-1.05-1.37-.86-.58.07-.57.07-.57.95.07 1.45.98 1.45.98.85 1.45 2.22 1.03 2.76.79.09-.61.33-1.03.6-1.27-2.08-.24-4.27-1.04-4.27-4.64 0-1.03.37-1.87.97-2.53-.1-.24-.42-1.2.09-2.5 0 0 .79-.25 2.56.97A8.9 8.9 0 0 1 12 7.42c.78 0 1.56.1 2.29.31 1.77-1.22 2.55-.97 2.55-.97.51 1.3.19 2.26.1 2.5.6.66.96 1.5.96 2.53 0 3.61-2.2 4.4-4.28 4.63.34.29.64.84.64 1.69v2.5c0 .25.17.55.65.45A9.3 9.3 0 0 0 12 2.7Z" fill="currentColor"/>

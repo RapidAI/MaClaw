@@ -1047,6 +1047,101 @@ func ApplyGeminiGenerateContentThinking(cfg MaclawLLMConfig, generationConfig ma
 	}
 }
 
+// GoogleInteractionsThinkingLevel returns the generation_config.thinking_level
+// for the Google Interactions API (Gemini Ultra). The Ultra plan models cannot
+// turn thinking off, so "off" maps to the cheapest supported level and the
+// requested level is clamped to the model's catalog levels, the same way pi's
+// clampThinkingLevel does for the fixed Ultra model list.
+func GoogleInteractionsThinkingLevel(cfg MaclawLLMConfig) string {
+	absorbConfiguredThinkingLevel(&cfg)
+	mode := normalizeReasoningMode(cfg.ThinkingMode)
+	if floor := rememberedThinkingFloor(cfg); floor != "" && mode == "disabled" {
+		mode = "enabled"
+		if !explicitThinkingEffort(cfg.ReasoningEffort) {
+			cfg.ReasoningEffort = floor
+		}
+	}
+	requested := "off"
+	switch strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)) {
+	case "none", "off", "false", "0":
+		// stays off (cheapest legal level)
+	case "minimal":
+		requested = "minimal"
+	case "low":
+		requested = "low"
+	case "medium":
+		requested = "medium"
+	case "high":
+		requested = "high"
+	case "xhigh":
+		requested = "xhigh"
+	case "max", "ultra":
+		requested = "max"
+	case "":
+		if mode == "enabled" {
+			requested = "medium"
+		}
+	}
+	if mode == "disabled" {
+		requested = "off"
+	}
+	return clampGoogleInteractionsLevel(cfg.UpstreamModel(), requested)
+}
+
+var googleInteractionsThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+func googleInteractionsSupportedLevels(model string) []string {
+	id := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.Contains(id, "helium"):
+		return []string{"minimal", "low", "medium", "high", "xhigh"}
+	case strings.Contains(id, "flash-lite"):
+		return []string{"minimal", "low", "medium", "high"}
+	case strings.Contains(id, "carbon"):
+		return []string{"low", "medium", "high"}
+	case strings.Contains(id, "hydrogen"), strings.Contains(id, "neon"):
+		return []string{"low", "medium", "high", "xhigh"}
+	default:
+		return []string{"low", "medium", "high", "xhigh"}
+	}
+}
+
+func clampGoogleInteractionsLevel(model, requested string) string {
+	supported := googleInteractionsSupportedLevels(model)
+	contains := func(level string) bool {
+		for _, item := range supported {
+			if item == level {
+				return true
+			}
+		}
+		return false
+	}
+	if contains(requested) {
+		return requested
+	}
+	requestedIndex := -1
+	for i, level := range googleInteractionsThinkingLevels {
+		if level == requested {
+			requestedIndex = i
+			break
+		}
+	}
+	if requestedIndex == -1 {
+		return supported[0]
+	}
+	for i := requestedIndex; i < len(googleInteractionsThinkingLevels); i++ {
+		if contains(googleInteractionsThinkingLevels[i]) {
+			return googleInteractionsThinkingLevels[i]
+		}
+	}
+	for i := requestedIndex - 1; i >= 0; i-- {
+		if contains(googleInteractionsThinkingLevels[i]) {
+			return googleInteractionsThinkingLevels[i]
+		}
+	}
+	return supported[0]
+}
+
 func geminiNativeThinkingWire(id string) string {
 	switch {
 	case strings.Contains(id, "gemini-2.5"):
@@ -1418,7 +1513,7 @@ func ProbeNeedsReasoningRoom(cfg MaclawLLMConfig) bool {
 	// Native generateContent has no /openai segment, so the OpenAI host
 	// check below does not see it. Gemini 3, Gemini 4, and 2.5 Pro still
 	// spend the first tokens on a trace when thinking cannot be disabled.
-	if cfg.IsGoogleProtocol() && !geminiThinkingCanDisable(cfg) {
+	if (cfg.IsGoogleProtocol() || cfg.IsGoogleInteractionsProtocol()) && !geminiThinkingCanDisable(cfg) {
 		return true
 	}
 	switch nativeVendorReasoningKind(cfg, ReasoningAPIChat) {

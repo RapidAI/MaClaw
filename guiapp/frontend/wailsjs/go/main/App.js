@@ -327,6 +327,10 @@ export function CancelDevEcoOAuth() {
   return window['go']['main']['App']['CancelDevEcoOAuth']();
 }
 
+export function CancelGeminiUltraOAuth() {
+  return window['go']['main']['App']['CancelGeminiUltraOAuth']();
+}
+
 export function CancelQoderOAuth() {
   return window['go']['main']['App']['CancelQoderOAuth']();
 }
@@ -6336,6 +6340,11 @@ export function BubaoSelectDeleteTargets(arg1) {
   return window['go']['main']['App']['BubaoSelectDeleteTargets'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_chat_reply.go BubaoCasualChat.
+export function BubaoCasualChat(arg1) {
+  return window['go']['main']['App']['BubaoCasualChat'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
 export function BubaoTaskCapabilities(arg1) {
   return window['go']['main']['App']['BubaoTaskCapabilities'](arg1);
@@ -6755,6 +6764,10 @@ export function StartCursorOAuth() {
 
 export function StartDevEcoOAuth() {
   return window['go']['main']['App']['StartDevEcoOAuth']();
+}
+
+export function StartGeminiUltraOAuth(arg1, arg2) {
+  return window['go']['main']['App']['StartGeminiUltraOAuth'](arg1, arg2);
 }
 
 export function StartQoderOAuth(arg1) {
@@ -7292,6 +7305,10 @@ export function WaitDevEcoOAuth() {
   return window['go']['main']['App']['WaitDevEcoOAuth']();
 }
 
+export function WaitGeminiUltraOAuth() {
+  return window['go']['main']['App']['WaitGeminiUltraOAuth']();
+}
+
 export function WaitQoderOAuth() {
   return window['go']['main']['App']['WaitQoderOAuth']();
 }
@@ -7805,6 +7822,10 @@ export function GetLocalACPTargets() {
 
 export function SaveLocalACPTargets(arg1) {
   return window['go']['main']['App']['SaveLocalACPTargets'](arg1);
+}
+
+export function DiscoverLocalACPProviders() {
+  return window['go']['main']['App']['DiscoverLocalACPProviders']();
 }
 
 export function DiscoverLocalACPTargets() {

@@ -190,6 +190,17 @@ func LLMRetrySwitchedInFlightStatus(attempt int, from, to corelib.MaclawLLMConfi
 	return llmRetryLiveStatus(phrase + fmt.Sprintf("正在重新请求（第 %d 次）。", attempt)), true
 }
 
+// LLMNextRequestSwitchedStatus is the live-status row emitted when a
+// user-initiated model switch takes effect at the boundary of the next LLM
+// request in an ongoing loop.
+func LLMNextRequestSwitchedStatus(from, to corelib.MaclawLLMConfig) (string, bool) {
+	phrase, ok := LLMSwitchPhrase(from, to)
+	if !ok {
+		return "", false
+	}
+	return llmRetryLiveStatus(phrase + "从本轮请求开始生效。"), true
+}
+
 func continuationAttempt(fast, extra int) int {
 	if extra > 0 {
 		return maxLLMRetries + extra

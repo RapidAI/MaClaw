@@ -924,7 +924,14 @@ applyI18n();
           applyFilter();
           searchInput.blur();
         } else if (event.key === 'Enter') {
-          var firstMatch = nav.querySelector('button[data-tab]:not(.hidden):not(.nav-filter-miss)');
+          var firstMatch = null;
+          var candidates = nav.querySelectorAll('button[data-tab]:not(.hidden):not(.nav-filter-miss)');
+          for (var ci = 0; ci < candidates.length; ci++) {
+            var candGroup = candidates[ci].closest ? candidates[ci].closest('.nav-group') : null;
+            if (candGroup && (candGroup.classList.contains('hidden') || candGroup.classList.contains('nav-group-filter-miss'))) continue;
+            firstMatch = candidates[ci];
+            break;
+          }
           if (firstMatch) {
             event.preventDefault();
             firstMatch.click();
@@ -1001,13 +1008,41 @@ applyI18n();
     };
     wireGroups();
 
-    // Observe dynamically appended nav items/groups from feature tab scripts
+    // Observe dynamically appended nav items/groups and programmatic active-tab changes
     if (typeof MutationObserver === 'function') {
-      var obs = new MutationObserver(function() {
-        wireGroups();
-        if (searchInput && searchInput.value.trim()) applyFilter();
+      var navSyncTimer = 0;
+      var lastActiveTab = '';
+      var initActiveBtn = nav.querySelector('button[data-tab].active');
+      if (initActiveBtn) lastActiveTab = initActiveBtn.dataset.tab || '';
+      var obs = new MutationObserver(function(records) {
+        var hasChildChange = false;
+        var hasButtonClassChange = false;
+        for (var ri = 0; ri < records.length; ri++) {
+          var rec = records[ri];
+          if (rec.type === 'childList') {
+            hasChildChange = true;
+          } else if (rec.type === 'attributes' && rec.target && rec.target.matches && rec.target.matches('button[data-tab]')) {
+            hasButtonClassChange = true;
+          }
+        }
+        if (hasChildChange) {
+          wireGroups();
+          if (searchInput && searchInput.value.trim()) applyFilter();
+        }
+        if (hasChildChange || hasButtonClassChange) {
+          clearTimeout(navSyncTimer);
+          navSyncTimer = setTimeout(function() {
+            var curActiveBtn = nav.querySelector('button[data-tab].active');
+            var curTab = curActiveBtn ? (curActiveBtn.dataset.tab || '') : '';
+            if (curTab !== lastActiveTab) {
+              lastActiveTab = curTab;
+              syncActiveGroup();
+            }
+            if (typeof syncTopCrumb === 'function') syncTopCrumb();
+          }, 24);
+        }
       });
-      obs.observe(nav, { childList: true, subtree: true });
+      obs.observe(nav, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     }
 
     var syncActiveGroup = function() {
@@ -1233,10 +1268,11 @@ applyI18n();
         topCrumb.style.display = 'none';
         return;
       }
-      var grp = activeBtn.closest ? activeBtn.closest('.hc-nav-group') : null;
-      var grpLabelEl = grp ? grp.querySelector('.hc-nav-group-label') : null;
+      var grp = activeBtn.closest ? activeBtn.closest('.nav-group') : null;
+      var grpLabelEl = grp ? grp.querySelector('.nav-group-label') : null;
       var grpText = grpLabelEl ? String(grpLabelEl.textContent || '').trim() : '';
-      var tabText = String(activeBtn.textContent || '').trim();
+      var titleEl = activeBtn.querySelector('span:not(.nav-icon)');
+      var tabText = String((titleEl ? titleEl.textContent : activeBtn.textContent) || '').trim();
       if (!tabText) {
         topCrumb.style.display = 'none';
         return;

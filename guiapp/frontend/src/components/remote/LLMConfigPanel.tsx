@@ -4,11 +4,11 @@ import { FetchCodeGenModels, FetchProviderModels, GetHubLLMServiceStatus, GetMac
 import { corelib } from '../../../wailsjs/go/models';
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { colors } from "./styles";
-import { HUB_SERVICE_PROVIDER_NAME, KNOWN_OPENAI_ENDPOINTS, LLM_CONFIG_LOAD_TIMEOUT_MS, NONE_PROVIDER, canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubCreditGrants, hubOfficialStatus, inputStyle, isOpenCodeProvider, isLocalImportProvider, isProviderTestCancelMessage, labelStyle, listProviderModelsForShare, mergeFetchedProviderModels, nextProviderModelChoices, probeProviderModelForShare, providerModelChoices, quickFillModelCatalog, readonlyStyle, withTimeout, type HubLLMServiceStatus, type LLMProvider } from "./LLMConfigPanelShared";
+import { HUB_SERVICE_PROVIDER_NAME, KNOWN_OPENAI_ENDPOINTS, LLM_CONFIG_LOAD_TIMEOUT_MS, NONE_PROVIDER, canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubCreditGrants, hubOfficialStatus, inputStyle, isACPProvider, isOpenCodeProvider, isLocalImportProvider, isProviderTestCancelMessage, labelStyle, listProviderModelsForShare, mergeFetchedProviderModels, nextProviderModelChoices, probeProviderModelForShare, providerModelChoices, quickFillModelCatalog, readonlyStyle, withTimeout, type HubLLMServiceStatus, type LLMProvider } from "./LLMConfigPanelShared";
 import { UsageDisplay } from "./UsageDisplay";
 import { TokenUsagePanel } from "./TokenUsagePanel";
 import { cancelNamedProviderOAuth, completeDevinPastedToken, promptKimiCodeDeviceLogin, runCodeGenSSOLogin, runProviderOAuthLogin } from "./providerOAuth";
-import { isCursorProvider, isDevEcoProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
+import { isCursorProvider, isDevEcoProvider, isGeminiUltraProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
 import { presetProviderDisplayName } from "./presetProviderLabel";
 import { localizeModelNote } from "../../config/providerCatalog";
 import { useDialog } from "../CustomDialog";
@@ -28,6 +28,7 @@ import { LLMConfigApiKeyFields } from "./LLMConfigApiKeyFields";
 import { LLMConfigCodeGenSSOFields } from "./LLMConfigCodeGenSSOFields";
 import { LLMConfigOAuthFields } from "./LLMConfigOAuthFields";
 import { LLMConfigHubOfficialCard } from "./LLMConfigHubOfficialCard";
+import { ACPProviderDiscoveryPicker, LLMConfigACPFields } from "./LLMConfigACPFields";
 import { hubCapabilityModelOptions } from "../../utils/capabilityModelLabel";
 import { isProviderShareExcluded, LLMConfigProviderShareHeading, TokenBankShareChipButton } from "./TokenBankShareChipButton";
 import { agentProviderSwitchConfirmCopy, agentProviderSwitchPlan, type AgentProviderSwitchPlan, type AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
@@ -182,12 +183,15 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
     const handleOAuthLogin = useCallback(async () => {
         const oauthAttempt = ++oauthAttemptRef.current;
-        const providerName = (dlgSelectedIdx !== null ? dlgProviders[dlgSelectedIdx]?.name : undefined) || "OpenAI";
+        const currentProvider = dlgSelectedIdx !== null ? dlgProviders[dlgSelectedIdx] : undefined;
+        const providerName = currentProvider?.name || "OpenAI";
         setOauthBusy(true);
         setDlgTestResult(null);
         try {
             const loginMessage = await runProviderOAuthLogin({
                 providerName,
+                oauthClientId: currentProvider?.oauth_client_id || "",
+                oauthClientSecret: currentProvider?.oauth_client_secret || "",
                 t,
                 showPrompt,
                 onDeviceHint: hint => {
@@ -1075,11 +1079,13 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
             setDlgTested(true);
             setDlgTestResult({
                 ok: true,
-                msg: `${testResult.message}\n${visionProbeInconclusive
-                    ? t("Vision support: not confirmed; please retry", "图片理解：未确认，请重试")
-                    : testResult.supports_vision
-                    ? t("Vision support: enabled", "图片理解：支持")
-                    : t("Vision support: disabled", "图片理解：不支持")}`,
+                msg: isACPProvider(sp)
+                    ? testResult.message
+                    : `${testResult.message}\n${visionProbeInconclusive
+                        ? t("Vision support: not confirmed; please retry", "图片理解：未确认，请重试")
+                        : testResult.supports_vision
+                        ? t("Vision support: enabled", "图片理解：支持")
+                        : t("Vision support: disabled", "图片理解：不支持")}`,
             });
             onStatusChange?.(true, true);
             onProviderChanged?.();
@@ -1307,6 +1313,24 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 })}
                                 {/* Never offer a destructive-looking empty state while the saved list is unresolved. */}
                                 {providerListReady && (
+                                    <ACPProviderDiscoveryPicker
+                                        existingProviders={dlgProviders}
+                                        t={t}
+                                        onAdd={(newProvider) => {
+                                            setDlgProviders(prev => {
+                                                const next = [...prev, newProvider];
+                                                setDlgSelectedIdx(next.length - 1);
+                                                return next;
+                                            });
+                                            setDlgHubSelected(false);
+                                            setDlgNonePicked(false);
+                                            setDlgDirty(true);
+                                            setDlgTested(false);
+                                            setDlgTestResult(null);
+                                        }}
+                                    />
+                                )}
+                                {providerListReady && (
                                     <button
                                         className={"llm-config-provider-chip llm-config-provider-chip--none" + (dlgIsNone && (!currentIsLocalImport || dlgNonePicked) ? " is-active" : "")}
                                         onClick={() => dlgSelectProvider(null)}
@@ -1361,6 +1385,33 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
                                 {/* Compact two-column form: 连接配置 | 认证与模型. One column
                                     stays when only the model section renders (imported agent). */}
+                                {isACPProvider(dlgProvider) ? (
+                                    <LLMConfigACPFields
+                                        provider={dlgProvider}
+                                        t={t}
+                                        onChange={(patch) => {
+                                            if (dlgSelectedIdx === null) return;
+                                            setDlgProviders(prev => prev.map((p, i) => i === dlgSelectedIdx ? { ...p, ...patch, connection_test_passed: false } : p));
+                                            setDlgDirty(true);
+                                            setDlgTested(false);
+                                            setDlgTestResult(null);
+                                        }}
+                                        onRemove={() => {
+                                            if (dlgSelectedIdx === null) return;
+                                            const removedIdx = dlgSelectedIdx;
+                                            setDlgProviders(prev => {
+                                                const next = prev.filter((_, i) => i !== removedIdx);
+                                                const curIdx = next.findIndex(p => p.name === currentName && !isLocalImportProvider(p));
+                                                setDlgSelectedIdx(curIdx >= 0 ? curIdx : null);
+                                                setDlgTested(curIdx >= 0 && next[curIdx].connection_test_passed === true);
+                                                return next;
+                                            });
+                                            setDlgDirty(true);
+                                            setDlgTestResult(null);
+                                        }}
+                                    />
+                                ) : (
+                                <>
                                 <div className="llm-config-form-columns">
                                 {!dlgProvider.import_source && (
                                 <div className="llm-config-form-section">
@@ -1473,6 +1524,11 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             onStatusChange?.(true, true);
                                             onProviderChanged?.();
                                             setDlgTestResult({ ok: true, msg: msg || t("Devin login successful", "Devin 登录成功") });
+                                        }}
+                                        onOAuthClientChange={(patch) => {
+                                            if (dlgSelectedIdx === null) return;
+                                            setDlgProviders(prev => prev.map((p, i) => i === dlgSelectedIdx ? { ...p, ...patch } : p));
+                                            setDlgDirty(true);
                                         }}
                                     />
                                 ) : dlgProvider.auth_type === "sso" ? (
@@ -1622,7 +1678,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                         persists. Kimi Code's gateway only admits approved
                                         coding-agent identities and the backend pins the official
                                         Kimi CLI identity. MiniMax Code clears agent_type the same way. */}
-                                    {!isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && !isMiniMaxCodeProvider(dlgProvider.name) && !isCursorProvider(dlgProvider.name) && !isDevEcoProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
+                                    {!isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && !isMiniMaxCodeProvider(dlgProvider.name) && !isCursorProvider(dlgProvider.name) && !isDevEcoProvider(dlgProvider.name) && !isGeminiUltraProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
                                         <label style={labelStyle}>User-Agent</label>
                                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                                             {KNOWN_USER_AGENTS.map(ua => (
@@ -1657,6 +1713,8 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                     </div>}
                                     </>}
                                 </div>
+                                )}
+                                </>
                                 )}
                             </div>
                         )}

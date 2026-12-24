@@ -2,6 +2,7 @@ import {
     CancelCodeGenSSOPolling,
     CancelCursorOAuth,
     CancelDevEcoOAuth,
+    CancelGeminiUltraOAuth,
     CancelGitHubCopilotOAuth,
     CancelKimiCodeOAuth,
     CancelMiniMaxCodeOAuth,
@@ -19,6 +20,7 @@ import {
     StartCodeGenProviderSSOEmbedded,
     StartCursorOAuth,
     StartDevEcoOAuth,
+    StartGeminiUltraOAuth,
     StartGitHubCopilotOAuth,
     StartKimiCodeOAuth,
     StartMiniMaxCodeOAuth,
@@ -34,6 +36,7 @@ import {
     WaitCodeGenSSOResult,
     WaitCursorOAuth,
     WaitDevEcoOAuth,
+    WaitGeminiUltraOAuth,
     WaitGitHubCopilotOAuth,
     WaitKimiCodeOAuth,
     WaitMiniMaxCodeOAuth,
@@ -46,6 +49,7 @@ import { copyKimiCodeUserCode } from "./LLMConfigOAuthFields";
 import {
     isCursorProvider,
     isDevEcoProvider,
+    isGeminiUltraProvider,
     isKimiCodeProvider,
     isMiniMaxCodeProvider,
     isLobsterAIProvider,
@@ -106,6 +110,10 @@ export function cancelNamedProviderOAuth(providerName?: string) {
         void CancelDevEcoOAuth();
         return;
     }
+    if (isGeminiUltraProvider(providerName)) {
+        void CancelGeminiUltraOAuth();
+        return;
+    }
     if (providerName === "xAI-Grok") {
         void CancelXAIOAuth();
         return;
@@ -149,6 +157,7 @@ export function cancelAllNativeOAuth() {
     CancelOpenAIOAuth();
     void CancelCursorOAuth();
     void CancelDevEcoOAuth();
+    void CancelGeminiUltraOAuth();
     void CancelXAIOAuth();
     void CancelDevinLogin();
     void CancelWorkBuddyOAuth();
@@ -191,6 +200,9 @@ export function oauthBrowserHelp(name: string, t: Translate): string {
     if (isDevEcoProvider(name)) {
         return t("Click below to sign in with your HUAWEI ID in the browser. After the redirect back, MaClaw finishes automatically.", "点击下方按钮，将在浏览器中打开华为账号登录页。登录并授权 DevEco Code 后页面会自动回跳，这里会完成登录，无需复制验证码。");
     }
+    if (isGeminiUltraProvider(name)) {
+        return t("Click below to sign in with your Google account and authorize Gemini Ultra in the browser. The built-in OAuth client is used unless you enter a custom one.", "点击下方按钮，在浏览器中使用 Google 账号完成 Gemini Ultra 授权。默认使用内置 OAuth 客户端，无需填写 Client ID。");
+    }
     return t("Click below to authorize with your OpenAI account in the browser.", "点击下方按钮，将在浏览器中完成 OpenAI 账号授权。");
 }
 
@@ -205,6 +217,7 @@ export function oauthSignInLabel(name: string, t: Translate): string {
     if (isTraeProvider(name)) return t("Sign in with Trae", "使用 Trae 账号登录");
     if (isLobsterAIProvider(name)) return t("Sign in with LobsterAI", "使用 LobsterAI 账号登录");
     if (isDevEcoProvider(name)) return t("Sign in with DevEco Code", "使用 DevEco Code 账号登录");
+    if (isGeminiUltraProvider(name)) return t("Sign in with Gemini Ultra", "使用 Gemini Ultra 登录");
     return t("Sign in with OpenAI", "使用 OpenAI 账号登录");
 }
 
@@ -318,6 +331,25 @@ export async function promptDevEcoBrowserLogin(t: Translate, onHint: (hint: stri
 }
 
 /**
+ * Runs the Gemini Ultra loopback OAuth + PKCE + DPoP login. Empty client
+ * credentials fall back to the saved, env, or built-in pi OAuth client.
+ */
+export async function promptGeminiUltraBrowserLogin(
+    clientID: string,
+    clientSecret: string,
+    t: Translate,
+    onHint: (hint: string) => void,
+): Promise<string> {
+    const info = await StartGeminiUltraOAuth(clientID.trim(), clientSecret.trim());
+    const manualURL = info.auth_url || "";
+    const opened = info.browser_opened
+        ? t("The browser is open. Approve the Gemini Ultra authorization.", "已打开浏览器，请完成 Gemini Ultra 账号授权。")
+        : t("The browser did not open. Open this page:", "浏览器未能自动打开，请打开此页面：");
+    onHint(`${opened}\n${manualURL}`);
+    return WaitGeminiUltraOAuth();
+}
+
+/**
  * Runs the Zhipu (智谱) online login — the same browser flow as the ZCode
  * CLI's "zcode login bigmodel". The approval page opens on its own. The hint
  * is also pushed through setTestResult because the zhipu provider renders the
@@ -364,12 +396,14 @@ type OAuthPrompt = (message: string, title?: string, options?: { placeholder?: s
  */
 export async function runProviderOAuthLogin(options: {
     providerName: string;
+    oauthClientId?: string;
+    oauthClientSecret?: string;
     t: Translate;
     showPrompt: OAuthPrompt;
     onDeviceHint: (hint: string) => void;
     setTestResult: (result: OAuthTestResult | null) => void;
 }): Promise<string | null> {
-    const { providerName, t, showPrompt, onDeviceHint, setTestResult } = options;
+    const { providerName, oauthClientId = "", oauthClientSecret = "", t, showPrompt, onDeviceHint, setTestResult } = options;
 
     if (providerName === "Anthropic") {
         const info = await StartAnthropicOAuth();
@@ -430,6 +464,9 @@ export async function runProviderOAuthLogin(options: {
     }
     if (isDevEcoProvider(providerName)) {
         return promptDevEcoBrowserLogin(t, onDeviceHint);
+    }
+    if (isGeminiUltraProvider(providerName)) {
+        return promptGeminiUltraBrowserLogin(oauthClientId, oauthClientSecret, t, onDeviceHint);
     }
     if (isKimiCodeProvider(providerName)) {
         return promptKimiCodeDeviceLogin(t, onDeviceHint);

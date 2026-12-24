@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -775,5 +776,129 @@ func TestRemoteCodingHooksUseLosslessCompaction(t *testing.T) {
 	hooks := cb.agent.buildRemoteCodingLoopHooks(cb)
 	if hooks.compactor == nil || cb.compactor == nil || !hooks.compactor.lossless {
 		t.Fatal("remote coding still lacks the lossless loop compactor")
+	}
+}
+
+// Regression for the 2026-12-24 T4 stall incident: when a coding subagent runs
+// with resumed session history, conversation[1] is an earlier task (e.g. T2)
+// while the active task (T4) sits after the restored history. Mid-task
+// compaction must anchor on the active task prompt rather than conversation[1]
+// so compaction never replaces T4 with T2.
+func TestSubAgentCompactionPreservesActiveTaskOverResumedHistory(t *testing.T) {
+	oldBase := maclawpath.BaseDir()
+	maclawpath.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { maclawpath.SetBaseDir(oldBase) })
+
+	oldTask := "请执行以下编码任务：\n\n## T2: 修复可立即处理的遗留问题\n" + strings.Repeat("old-history ", 80)
+	currentTask := "请执行以下编码任务：\n\n## T4: 新增 CI 配置与跨平台验证"
+
+	conversation := []interface{}{
+		map[string]interface{}{"role": "system", "content": "system prompt"},
+		// Prior session history (T2).
+		map[string]interface{}{"role": "user", "content": oldTask},
+		map[string]interface{}{"role": "assistant", "content": "T2 done", "tool_calls": []map[string]interface{}{{"id": "old_1", "type": "function", "function": map[string]interface{}{"name": "read_file", "arguments": "{}"}}}},
+		map[string]interface{}{"role": "tool", "tool_call_id": "old_1", "content": strings.Repeat("old-tool-output ", 200)},
+		map[string]interface{}{"role": "assistant", "content": "T2 finished"},
+		// Active task (T4) starts here.
+		map[string]interface{}{"role": "user", "content": currentTask},
+	}
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("t4_%d", i)
+		conversation = append(conversation,
+			map[string]interface{}{"role": "assistant", "content": "", "tool_calls": []map[string]interface{}{{"id": id, "type": "function", "function": map[string]interface{}{"name": "bash", "arguments": "{}"}}}},
+			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": fmt.Sprintf("t4-output-%d %s", i, strings.Repeat("x", 600))},
+		)
+	}
+
+	compactor := NewSubAgentCompactor(8000, nil, nil, nil, nil)
+	compactor.lossless = true
+	compactor.sessionKey = "coding-resumed"
+	compactor.SetTaskPrompt(currentTask)
+
+	compacted := compactor.Compact(conversation)
+	gotTask := taskContentOf(compacted)
+	if !strings.Contains(gotTask, "## T4: 新增 CI 配置与跨平台验证") {
+		t.Fatalf("compaction #1 lost active T4 task prompt: %q", gotTask)
+	}
+	if strings.Contains(gotTask, "## T2: 修复可立即处理的遗留问题") {
+		t.Fatalf("compaction #1 hijacked task prompt with resumed T2 history: %q", gotTask)
+	}
+	for _, msg := range compacted[2:] {
+		if strings.Contains(subAgentMsgText(msg), "old-tool-output") || strings.Contains(subAgentMsgText(msg), "T2 finished") {
+			t.Fatalf("recent window must not retain prior-task turns: %#v", msg)
+		}
+	}
+
+	// Second compaction on the already-compacted conversation must still anchor on T4.
+	for i := 8; i < 16; i++ {
+		id := fmt.Sprintf("t4_%d", i)
+		compacted = append(compacted,
+			map[string]interface{}{"role": "assistant", "content": "", "tool_calls": []map[string]interface{}{{"id": id, "type": "function", "function": map[string]interface{}{"name": "bash", "arguments": "{}"}}}},
+			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": fmt.Sprintf("t4-output-%d %s", i, strings.Repeat("y", 600))},
+		)
+	}
+	compacted2 := compactor.Compact(compacted)
+	gotTask2 := taskContentOf(compacted2)
+	if !strings.Contains(gotTask2, "## T4: 新增 CI 配置与跨平台验证") {
+		t.Fatalf("compaction #2 lost active T4 task prompt: %q", gotTask2)
+	}
+	if strings.Contains(gotTask2, "## T2: 修复可立即处理的遗留问题") {
+		t.Fatalf("compaction #2 leaked resumed T2 prompt: %q", gotTask2)
+	}
+}
+
+func TestSubAgentCompactionDropsHugeResumedHistoryEvenWhenActiveTaskHasFewTurns(t *testing.T) {
+	oldTask := "## T2: old task " + strings.Repeat("history ", 400)
+	currentTask := "## T4: current task"
+	conversation := []interface{}{
+		map[string]interface{}{"role": "system", "content": "system prompt"},
+		map[string]interface{}{"role": "user", "content": oldTask},
+		map[string]interface{}{"role": "assistant", "content": strings.Repeat("old-reply ", 400)},
+		map[string]interface{}{"role": "user", "content": currentTask},
+		map[string]interface{}{"role": "assistant", "content": "", "tool_calls": []map[string]interface{}{{"id": "cur_1", "type": "function", "function": map[string]interface{}{"name": "read_file", "arguments": "{}"}}}},
+		map[string]interface{}{"role": "tool", "tool_call_id": "cur_1", "content": "current-turn-output"},
+	}
+
+	compactor := NewSubAgentCompactor(8000, nil, nil, nil, nil)
+	compactor.SetTaskPrompt(currentTask)
+
+	compacted := compactor.Compact(conversation)
+	if len(compacted) != 4 {
+		t.Fatalf("expected [system, T4+summary, assistant, tool] (len 4), got len %d", len(compacted))
+	}
+	gotTask := taskContentOf(compacted)
+	if !strings.Contains(gotTask, "## T4: current task") || strings.Contains(gotTask, "## T2: old task") {
+		t.Fatalf("unexpected task content after dropping resumed history: %q", gotTask)
+	}
+}
+
+func TestSubAgentPerRoundCompactionPreservesActiveTaskOverResumedHistory(t *testing.T) {
+	oldBase := maclawpath.BaseDir()
+	maclawpath.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { maclawpath.SetBaseDir(oldBase) })
+	t.Setenv("MACLAW_HANDOFF_MEMO", "coding")
+	t.Setenv("MACLAW_CODING_MEMO_PER_ROUND", "1")
+
+	currentTask := "## T4: per-round active task"
+	conversation := []interface{}{
+		map[string]interface{}{"role": "system", "content": "system prompt"},
+		map[string]interface{}{"role": "user", "content": "## T2: stale resumed task"},
+		map[string]interface{}{"role": "assistant", "content": "T2 done"},
+		map[string]interface{}{"role": "user", "content": currentTask},
+		map[string]interface{}{"role": "assistant", "content": "", "tool_calls": []map[string]interface{}{{"id": "c1", "type": "function", "function": map[string]interface{}{"name": "read_file", "arguments": "{}"}}}},
+		map[string]interface{}{"role": "tool", "tool_call_id": "c1", "content": "active tool output"},
+	}
+	compactor := NewSubAgentCompactor(8000, func() []string { return []string{"ci.yml"} }, nil, nil, nil)
+	compactor.lossless = true
+	compactor.sessionKey = "coding-per-round-resumed"
+	compactor.SetTaskPrompt(currentTask)
+
+	got := compactor.collapsePerRound(conversation)
+	if len(got) != 2 {
+		t.Fatalf("per-round resumed fixture did not collapse: len=%d", len(got))
+	}
+	gotTask := taskContentOf(got)
+	if !strings.Contains(gotTask, "## T4: per-round active task") || strings.Contains(gotTask, "## T2: stale resumed task") {
+		t.Fatalf("per-round compaction hijacked task prompt: %q", gotTask)
 	}
 }

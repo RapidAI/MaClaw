@@ -2094,6 +2094,9 @@ export namespace corelib {
 	    max_output_tokens?: number;
 	    models?: string[];
 	    import_source?: string;
+	    acp_command?: string;
+	    acp_args?: string[];
+	    acp_cwd?: string;
 	    connection_test_passed?: boolean;
 	    is_custom?: boolean;
 	    is_hub_service?: boolean;
@@ -2126,6 +2129,9 @@ export namespace corelib {
 	        this.max_output_tokens = source["max_output_tokens"];
 	        this.models = source["models"];
 	        this.import_source = source["import_source"];
+	        this.acp_command = source["acp_command"];
+	        this.acp_args = source["acp_args"];
+	        this.acp_cwd = source["acp_cwd"];
 	        this.connection_test_passed = source["connection_test_passed"];
 	        this.is_custom = source["is_custom"];
 	        this.is_hub_service = source["is_hub_service"];

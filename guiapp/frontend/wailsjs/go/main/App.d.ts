@@ -165,6 +165,7 @@ export function CancelMiniMaxCodeOAuth():Promise<void>;
 
 export function CancelCursorOAuth():Promise<void>;
 export function CancelDevEcoOAuth():Promise<void>;
+export function CancelGeminiUltraOAuth():Promise<void>;
 export function CancelQoderOAuth():Promise<void>;
 export function CancelTraeOAuth():Promise<void>;
 export function CancelLobsterAIOAuth():Promise<void>;
@@ -3184,6 +3185,9 @@ export function BubaoSteerPendingNote(arg1:string):Promise<string>;
 // MANUAL SYNC: mirrors guiapp/bubao_delete_select.go BubaoSelectDeleteTargets.
 export function BubaoSelectDeleteTargets(arg1:{ text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string }> }):Promise<{ ids: Array<string>; summary?: string; used: boolean; reason?: string }>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_chat_reply.go BubaoCasualChat.
+export function BubaoCasualChat(arg1:{ text: string; lang?: string; force_chat?: boolean; history?: Array<{ role: string; text: string }> }):Promise<{ handled: boolean; reply?: string; source?: string; reason?: string }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
 export function BubaoTaskCapabilities(arg1:string):Promise<{ stop?: boolean; pause?: boolean; resume?: boolean; steer_append?: boolean; steer_redirect?: boolean; steer_next?: boolean; preempt?: boolean; queue_reorder?: boolean; queue_edit?: boolean; note?: string }>;
 export function BubaoTaskPauseState(arg1:string):Promise<{ project_path?: string; run_id?: string; paused?: boolean; held?: boolean; reason?: string; paused_at?: string; held_at?: string; expires_at?: string; timeout_sec?: number; outcome?: string }>;
@@ -3384,6 +3388,7 @@ export function StartMiniMaxCodeOAuth(arg1:string):Promise<{user_code:string; ve
 
 export function StartCursorOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartDevEcoOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
+export function StartGeminiUltraOAuth(arg1:string,arg2:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartQoderOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartTraeOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartLobsterAIOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
@@ -3649,6 +3654,7 @@ export function WaitMiniMaxCodeOAuth():Promise<string>;
 
 export function WaitCursorOAuth():Promise<string>;
 export function WaitDevEcoOAuth():Promise<string>;
+export function WaitGeminiUltraOAuth():Promise<string>;
 export function WaitQoderOAuth():Promise<string>;
 export function WaitTraeOAuth():Promise<string>;
 export function WaitLobsterAIOAuth():Promise<string>;
@@ -3874,6 +3880,8 @@ export function GetLocalACPTargets():Promise<any>;
 export function SaveLocalACPTargets(arg1:Array<any>):Promise<any>;
 
 export function DiscoverLocalACPTargets():Promise<any>;
+
+export function DiscoverLocalACPProviders():Promise<any>;
 
 export function ProbeLocalACPTarget(arg1:string, arg2:Array<string>, arg3:string, arg4:Record<string, string>):Promise<any>;
 

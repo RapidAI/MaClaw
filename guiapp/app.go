@@ -459,6 +459,8 @@ type App struct {
 	cursorOwnedGen          uint64                      // oauth generation owned by the Cursor login above
 	devecoLogin             *devecoLoginFlow            // in-progress DevEco Code browser login
 	devecoOwnedGen          uint64                      // oauth generation owned by the DevEco Code login above
+	geminiUltraLogin        *geminiUltraLoginFlow       // in-progress Gemini Ultra browser login
+	geminiUltraOwnedGen     uint64                      // oauth generation owned by the Gemini Ultra login above
 	traeLogin               *traeLoginFlow              // in-progress Trae device login
 	traeOwnedGen            uint64                      // oauth generation owned by the Trae login above
 	lobsterLogin            *lobsterLoginFlow           // in-progress LobsterAI browser login

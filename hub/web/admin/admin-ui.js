@@ -42,15 +42,21 @@
       button.setAttribute('aria-pressed', button.classList.contains('active') ? 'true' : 'false');
     });
   }
+  function isNavButtonHidden(button) {
+    if (!button || button.classList.contains('hidden') || button.classList.contains('nav-filter-miss')) return true;
+    var group = button.closest ? button.closest('.nav-group') : null;
+    if (!group) return false;
+    if (group.classList.contains('hidden') || group.classList.contains('nav-group-filter-miss')) return true;
+    if (group.classList.contains('is-collapsed') && !group.classList.contains('is-force-open')) return true;
+    return false;
+  }
   function enhanceAdminNavigation(root) {
     const scope = root || global.document;
     if (!scope || !scope.querySelectorAll) return;
     scope.querySelectorAll('.nav button[data-tab]').forEach(function(button) {
       const active = button.classList.contains('active');
       button.setAttribute('aria-current', active ? 'page' : 'false');
-      var group = button.closest('.nav-group');
-      const hidden = button.classList.contains('hidden') || !!(group && group.classList.contains('hidden'));
-      button.tabIndex = (active && !hidden) ? 0 : -1;
+      button.tabIndex = (active && !isNavButtonHidden(button)) ? 0 : -1;
     });
   }
   function bindAdminNavigationKeyboard() {
@@ -62,9 +68,7 @@
       const keys = ['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'Home', 'End'];
       if (keys.indexOf(event.key) === -1) return;
       const buttons = Array.prototype.slice.call(nav.querySelectorAll('button[data-tab]')).filter(function(btn) {
-        if (btn.classList.contains('hidden')) return false;
-        var group = btn.closest('.nav-group');
-        return !(group && group.classList.contains('hidden'));
+        return !isNavButtonHidden(btn);
       });
       const index = buttons.indexOf(global.document.activeElement);
       if (index < 0) return;
@@ -712,7 +716,14 @@
           applyNavFilter();
           searchInput.blur();
         } else if (event.key === 'Enter') {
-          var firstMatch = nav.querySelector('button[data-tab]:not(.hidden):not(.nav-filter-miss)');
+          var firstMatch = null;
+          var candidates = nav.querySelectorAll('button[data-tab]:not(.hidden):not(.nav-filter-miss)');
+          for (var ci = 0; ci < candidates.length; ci++) {
+            var candGroup = candidates[ci].closest ? candidates[ci].closest('.nav-group') : null;
+            if (candGroup && (candGroup.classList.contains('hidden') || candGroup.classList.contains('nav-group-filter-miss'))) continue;
+            firstMatch = candidates[ci];
+            break;
+          }
           if (firstMatch) {
             event.preventDefault();
             firstMatch.click();
@@ -805,6 +816,35 @@
       var btn = event.target && event.target.closest ? event.target.closest('button[data-tab]') : null;
       if (btn) setTimeout(syncActiveGroup, 20);
     });
+    if (typeof global.MutationObserver === 'function') {
+      var navActiveSyncTimer = 0;
+      var lastActiveTab = '';
+      var initActiveBtn = nav.querySelector('button[data-tab].active');
+      if (initActiveBtn) lastActiveTab = initActiveBtn.dataset.tab || '';
+      var navActiveObs = new global.MutationObserver(function(records) {
+        var changed = false;
+        for (var ri = 0; ri < records.length; ri++) {
+          var rec = records[ri];
+          if (rec.type === 'attributes' && rec.target && rec.target.matches && rec.target.matches('button[data-tab]')) {
+            changed = true;
+            break;
+          }
+        }
+        if (changed) {
+          clearTimeout(navActiveSyncTimer);
+          navActiveSyncTimer = setTimeout(function() {
+            var curActiveBtn = nav.querySelector('button[data-tab].active');
+            var curTab = curActiveBtn ? (curActiveBtn.dataset.tab || '') : '';
+            if (curTab !== lastActiveTab) {
+              lastActiveTab = curTab;
+              syncActiveGroup();
+              if (typeof syncTopCrumb === 'function') syncTopCrumb();
+            }
+          }, 24);
+        }
+      });
+      navActiveObs.observe(nav, { attributes: true, attributeFilter: ['class'], subtree: true });
+    }
 
     // Refresh localized labels when language changes
     var syncUiLabels = function() {
@@ -1058,7 +1098,8 @@
       var grp = activeBtn.closest ? activeBtn.closest('.nav-group') : null;
       var grpLabelEl = grp ? grp.querySelector('.nav-group-label') : null;
       var grpText = grpLabelEl ? String(grpLabelEl.textContent || '').trim() : '';
-      var tabText = String(activeBtn.textContent || '').trim();
+      var titleEl = activeBtn.querySelector('.nav-copy > span') || activeBtn.querySelector('span:not(.nav-icon)');
+      var tabText = String((titleEl ? titleEl.textContent : activeBtn.textContent) || '').trim();
       if (!tabText) {
         topCrumb.style.display = 'none';
         return;

@@ -74,9 +74,6 @@ mobile/dist/
 mobile/android/codeclaw-release.jks
 mobile/android/maclaw-release.jks
 mobile/android/signing.env.cmd
-mobile/maclaw_mobile/android/key.properties
-mobile/maclaw_mobile/android/*.jks
-mobile/maclaw_mobile/android/*.keystore
 # 2026-09-09 review: the rules above only match files directly under
 # android/, so a keystore placed in a subdirectory (e.g.
 # android/qa-signing/maclaw-mobile-qa.jks) was still committable. Signing
@@ -84,15 +81,6 @@ mobile/maclaw_mobile/android/*.keystore
 mobile/**/key.properties
 mobile/**/*.jks
 mobile/**/*.keystore
-mobile/maclaw_mobile/qa-signing/
-mobile/maclaw_mobile/docs/qa-builds/*
-!mobile/maclaw_mobile/docs/qa-builds/README.md
-!mobile/maclaw_mobile/docs/qa-builds/handoff-0.1.0+1.md
-!mobile/maclaw_mobile/docs/qa-builds/release-gates-notification-pending-final-20260710.log
-!mobile/maclaw_mobile/docs/qa-builds/runtime-boundary-20260706-backend-ssh-realtime.log
-!mobile/maclaw_mobile/docs/qa-builds/final-release-evidence-20260706-backend-ssh-realtime.log
-!mobile/maclaw_mobile/docs/qa-builds/android-api35-0.1.0+1/
-!mobile/maclaw_mobile/docs/qa-builds/android-api35-0.1.0+1/**
 guiapp/LegacyTaskOutput.csv
 RapidSpeech.cpp/*.rar
 tmp-hub-admin-check.js
@@ -299,7 +287,6 @@ graphify-out/
 /tui/Microsoft/
 /vscode-ext/.npm_cache/
 /third_party/shine-mp3/*.exe
-/mobile/maclaw_mobile/account2.xml
 # ClawMateMaker build outputs and icon scratch
 /ClawMateMaker/*.exe
 /ClawMateMaker/*.png
@@ -430,19 +417,12 @@ r17/
 # Ins-maclaw 本地构建产物
 /Ins-maclaw/Ins-maclaw.exe
 
-# Retired mobile line: ignore local Flutter build leftovers so deletion commits do not hit MAX_PATH
-mobile/maclaw_mobile/build/
-mobile/maclaw_mobile/.dart_tool/
 
 # scratch from CI log analysis
 /j.json
 /j2.json
 /rl.zip
 /build_number.bak
-mobile/maclaw_mobile/.tmp_*.log
-mobile/maclaw_mobile/android/*.iml
-mobile/maclaw_mobile/*.iml
-mobile/maclaw_mobile/.idea/
 
 # 部署/积分任务构建产物（带时间戳的临时目录）
 /build/deploy-*/
@@ -560,3 +540,12 @@ build/maclawsrv_node/
 build/*.scope
 build/*.scope*
 build/maclaw-hub.deploy*
+
+# pi source/reference downloads (scratch): 28MB tgz + extracted trees + helper
+# ps1 scripts. Never enter the repo.
+.scratch/pi-src.tgz
+.scratch/pi-src/
+.scratch/pi-ref-*/
+.scratch/download-pi-*.ps1
+.scratch/list-pi-*.ps1
+.scratch/overlay/

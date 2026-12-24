@@ -348,15 +348,15 @@ export function useOpenTaskModelChoice(args: {
                 showToast?.(saved.codingFollows || wroteEmpty
                     ? localizeText(
                         lang,
-                        "Coding follows the assigned coding model again. The next send uses it.",
-                        "编码已改回模型分配里的编码模型，下次发送时生效。",
-                        "編碼已改回模型分配裡的編碼模型，下次發送時生效。",
+                        "Coding follows the assigned coding model again. Takes effect from the next request.",
+                        "编码已改回模型分配里的编码模型，将从下一个请求开始生效。",
+                        "編碼已改回模型分配裡的編碼模型，將從下一個請求開始生效。",
                     )
                     : localizeText(
                         lang,
-                        "Saved this task's coding model. The next send uses it.",
-                        "已记住这个任务的编码模型，下次发送时生效。",
-                        "已記住這個任務的編碼模型，下次發送時生效。",
+                        "Saved this task's coding model. Takes effect from the next request.",
+                        "已记住这个任务的编码模型，将从下一个请求开始生效。",
+                        "已記住這個任務的編碼模型，將從下一個請求開始生效。",
                     ));
                 return;
             }
@@ -364,20 +364,20 @@ export function useOpenTaskModelChoice(args: {
                 ? localizeText(
                     lang,
                     isCodingTask
-                        ? "Review matches the coding model again. The next send uses it."
-                        : "This task follows model assignment again. The next send uses it.",
+                        ? "Review matches the coding model again. Takes effect from the next request."
+                        : "This task follows model assignment again. Takes effect from the next request.",
                     isCodingTask
-                        ? "审查已改回与编码相同，下次发送时生效。"
-                        : "这个任务已改回跟随模型分配，下次发送时生效。",
+                        ? "审查已改回与编码相同，将从下一个请求开始生效。"
+                        : "这个任务已改回跟随模型分配，将从下一个请求开始生效。",
                     isCodingTask
-                        ? "審查已改回與編碼相同，下次發送時生效。"
-                        : "這個任務已改回跟隨模型分配，下次發送時生效。",
+                        ? "審查已改回與編碼相同，將從下一個請求開始生效。"
+                        : "這個任務已改回跟隨模型分配，將從下一個請求開始生效。",
                 )
                 : localizeText(
                     lang,
-                    "Saved for this task. The next send uses it.",
-                    "已记住这个任务的模型，下次发送时生效。",
-                    "已記住這個任務的模型，下次發送時生效。",
+                    "Saved for this task. Takes effect from the next request.",
+                    "已记住这个任务的模型，将从下一个请求开始生效。",
+                    "已記住這個任務的模型，將從下一個請求開始生效。",
                 ));
         } finally {
             writingRef.current = false;

@@ -4971,6 +4971,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     const [responseActivityTimeoutSec, setResponseActivityTimeoutSec] = useState(DEFAULT_AGENT_TIMEOUT_SEC);
     const [initStatus, setInitStatus] = useState<AIAssistantInitStatus>("connecting");
     const [scrollToTopSeq, setScrollToTopSeq] = useState(0);
+    const [liveRoundSeq, setLiveRoundSeq] = useState(0);
     const [activeRound, setActiveRound] = useState<ActiveRound>(IDLE_ROUND);
     const [pendingTask, setPendingTask] = useState<AIAssistantPendingTask | null>(null);
     const [inFlightRoundVersion, setInFlightRoundVersion] = useState(0);
@@ -7024,6 +7025,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             }
             if (!isMatchingSessionOrActiveRequest(event, currentRound, activeSessionKeyForEvents())) return;
             if (!matchesActiveRequest(currentRound, event)) return;
+            setLiveRoundSeq(seq => seq + 1);
             resetResponseTimeoutForActiveRound();
             beginRoundStream(currentRound);
             ensureRoundPlaceholder(currentRound.generation);
@@ -9096,9 +9098,10 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         draftInputExternal: draftInput.external,
         trialReflectEnabled,
         scrollToTopSeq,
+        liveRoundSeq,
         agentView,
         chatTasks,
-    }), [messagesStore, progressStore, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, submittedPrompts, submittedPromptAttachments, draftInputValue, draftInput.external, trialReflectEnabled, scrollToTopSeq, agentView, chatTasks]);
+    }), [messagesStore, progressStore, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, submittedPrompts, submittedPromptAttachments, draftInputValue, draftInput.external, trialReflectEnabled, scrollToTopSeq, liveRoundSeq, agentView, chatTasks]);
 
     const deactivateRecordingSession = useCallback((messageId: string) => {
         const id = String(messageId || "").trim();
@@ -9143,7 +9146,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         waitForExpertSessionIdle,
     }), [browseFile, clearSelectedFile, setSelectedFiles, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, publishDraftInputValue, executeAction, doFetchNews, cancelSession, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle]);
 
-    return { get messages() { return messagesStore.get(); }, messagesStore, progressStore, submittedPrompts, submittedPromptAttachments, draftInputValue, get progressMessages() { return latestProgressMessagesRef.current; }, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, trialReflectEnabled, agentView, browseFile, clearSelectedFile, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, clearHistory, recordSubmittedPrompt, setDraftInputValue, publishDraftInputValue, executeAction, refreshNews: doFetchNews, scrollToTopSeq, cancelSession, injectSupplementary, guideLaunchReference, submitAgentView, dismissAgentView, panelState, panelActions };
+    return { get messages() { return messagesStore.get(); }, messagesStore, progressStore, submittedPrompts, submittedPromptAttachments, draftInputValue, get progressMessages() { return latestProgressMessagesRef.current; }, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, trialReflectEnabled, agentView, browseFile, clearSelectedFile, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, clearHistory, recordSubmittedPrompt, setDraftInputValue, publishDraftInputValue, executeAction, refreshNews: doFetchNews, scrollToTopSeq, liveRoundSeq, cancelSession, injectSupplementary, guideLaunchReference, submitAgentView, dismissAgentView, panelState, panelActions };
 }
 
 // Polyfill for Array.findLastIndex (not available in all environments)

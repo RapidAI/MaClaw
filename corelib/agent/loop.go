@@ -213,9 +213,10 @@ type LLMProviderFailover interface {
 	FailoverLLMProvider(ctx context.Context, current corelib.MaclawLLMConfig, err error) (corelib.MaclawLLMConfig, bool)
 }
 
-// LLMSelectionRefresh lets a host replace the model while a turn is waiting
-// to retry an unavailable service. The turn otherwise keeps the model it
-// started with, so a switch in settings is invisible until the next send.
+// LLMSelectionRefresh lets a host replace the model before the next LLM
+// request in a running loop (as well as while waiting to retry an unavailable
+// service). The currently in-flight request finishes untouched; when the saved
+// selection changes, the new model takes effect from the next outbound request.
 // ok is false when current is still the selection to keep.
 type LLMSelectionRefresh interface {
 	RefreshLLMSelection(current corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool)
@@ -2321,6 +2322,31 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				usage.Provider = cfg.ProviderName
 			}
 		}
+		// Apply a user-initiated model switch at the boundary of the next LLM
+		// request (never interrupting an in-flight request). Sanitize prior
+		// provider-bound reasoning/signature artifacts and refresh the system
+		// prompt so the new model starts with a clean, compatible surface.
+		if llmRequestAttempts > 0 {
+			if next, switched := refreshedLLMSelection(cb, cfg); switched {
+				before := cfg
+				cfg = next
+				route.Model = cfg.Model
+				route.Provider = cfg.ProviderName
+				route.Source = "user-switch"
+				route.Reason = "model switched before next request"
+				route.Applied = true
+				usage.Model = cfg.Model
+				usage.Provider = cfg.ProviderName
+				conversation = sanitizeConversationForModelSwitch(conversation)
+				replaceConversationSystemPrompt(conversation, cb.BuildSystemPrompt(userText, isFirstTurn))
+				consecutiveEmpty = 0
+				consecutiveTruncatedEmpty = 0
+				log.Printf("[agent-loop] model selection changed before next request from %q to %q (iteration=%d)", before.Model, cfg.Model, iteration)
+				if text, ok := LLMNextRequestSwitchedStatus(before, cfg); ok {
+					cb.OnProgress(text)
+				}
+			}
+		}
 
 		// Steer/replan: keep Goal and Settled, drop Live and unclosed Open.
 		// Must run before TransformConversation — GUI consumes the replan
@@ -3291,6 +3317,17 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 						rotated = true
 						rememberLLMSwitch(before, cfg, &switchedFrom, &haveSwitch)
 					}
+				}
+				if haveSwitch {
+					route.Model = cfg.Model
+					route.Provider = cfg.ProviderName
+					usage.Model = cfg.Model
+					usage.Provider = cfg.ProviderName
+					consecutiveEmpty = 0
+					consecutiveTruncatedEmpty = 0
+					conversation = sanitizeConversationForModelSwitch(conversation)
+					outboundBase = sanitizeConversationForModelSwitch(outboundBase)
+					reqConversation = sanitizeConversationForModelSwitch(reqConversation)
 				}
 				// A retry is a fresh HTTP operation, so it gets a fresh deadline from
 				// the active route. In particular, do not reuse an already-expired
@@ -7688,11 +7725,12 @@ func prepareToolsForToolSurfaceReceipt(cfg corelib.MaclawLLMConfig, tools []map[
 		return tools
 	}
 	prepared := llm.PrepareOpenCodeZenAgentTools(cfg, llm.PrepareOpenAIChatToolsForWire(cfg, tools))
-	if cfg.IsGoogleProtocol() {
-		// generateContent rejects additionalProperties and the same schema
-		// keywords the conservative OpenAI projection already removes. Freeze
-		// that reduction before the receipt, and the request builder applies it
-		// again so a caller that skipped this helper still matches.
+	if cfg.IsGoogleProtocol() || cfg.IsGoogleInteractionsProtocol() {
+		// generateContent / Interactions reject additionalProperties and the
+		// same schema keywords the conservative OpenAI projection already
+		// removes. Freeze that reduction before the receipt, and the request
+		// builder applies it again so a caller that skipped this helper still
+		// matches.
 		prepared = corelib.SanitizeCodeGenOpenAIChatTools(prepared)
 	}
 	return prepared

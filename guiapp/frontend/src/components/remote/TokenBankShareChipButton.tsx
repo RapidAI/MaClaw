@@ -10,8 +10,8 @@ import {
     fingerprintProviderKey,
     sameTokenBankAPI,
 } from '../../utils/hubcenterTokenBank';
-import { HUB_SERVICE_PROVIDER_NAME, type LLMProvider } from './LLMConfigPanelShared';
-import { isCursorProvider, isDevEcoProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider } from './providerLogos';
+import { HUB_SERVICE_PROVIDER_NAME, isACPProvider, type LLMProvider } from './LLMConfigPanelShared';
+import { isCursorProvider, isDevEcoProvider, isGeminiUltraProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider } from './providerLogos';
 import { presetProviderDisplayName } from './presetProviderLabel';
 
 /**
@@ -23,9 +23,10 @@ import { presetProviderDisplayName } from './presetProviderLabel';
  * account-session binding. Both share surfaces (the deposit list and the
  * config-card badge) read this predicate so they can never disagree.
  */
-export function isProviderShareExcluded(provider: { name?: unknown }): boolean {
+export function isProviderShareExcluded(provider: { name?: unknown; protocol?: unknown; url?: unknown }): boolean {
+    if (isACPProvider(provider as Pick<LLMProvider, "protocol" | "url">)) return true;
     const name = String(provider.name || '').trim();
-    return isQoderProvider(name) || isTraeProvider(name) || isLobsterAIProvider(name) || isCursorProvider(name) || isDevEcoProvider(name);
+    return isQoderProvider(name) || isTraeProvider(name) || isLobsterAIProvider(name) || isCursorProvider(name) || isDevEcoProvider(name) || isGeminiUltraProvider(name);
 }
 
 // One confirm and one share dialog at a time. A second row used to replace the

@@ -3,7 +3,7 @@ import { ImportCodexAuth } from '../../../wailsjs/go/main/App';
 import { ClipboardSetText } from '../../../wailsjs/runtime';
 import { colors } from './styles';
 import { labelStyle, type LLMProvider } from './LLMConfigPanelShared';
-import { isCursorProvider, isDevEcoProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
+import { isCursorProvider, isDevEcoProvider, isGeminiUltraProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
 
 type Translate = (en: string, zhHans: string, zhHant?: string) => string;
 
@@ -30,6 +30,7 @@ function oauthSignInLabel(name: string, t: Translate): string {
     if (isTraeProvider(name)) return t('Sign in with Trae', '\u4f7f\u7528 Trae \u8d26\u53f7\u767b\u5f55');
     if (isLobsterAIProvider(name)) return t('Sign in with LobsterAI', '\u4f7f\u7528 LobsterAI \u8d26\u53f7\u767b\u5f55');
     if (isDevEcoProvider(name)) return t('Sign in with DevEco Code', '\u4f7f\u7528 DevEco Code \u8d26\u53f7\u767b\u5f55');
+    if (isGeminiUltraProvider(name)) return t('Sign in with Gemini Ultra', '使用 Gemini Ultra 登录');
     return t('Sign in with OpenAI', '\u4f7f\u7528 OpenAI \u8d26\u53f7\u767b\u5f55');
 }
 
@@ -44,6 +45,7 @@ export function LLMConfigOAuthFields({
     onImported,
     onImportError,
     onDevinToken,
+    onOAuthClientChange,
 }: {
     provider: LLMProvider;
     oauthBusy: boolean;
@@ -55,12 +57,48 @@ export function LLMConfigOAuthFields({
     onImported: (msg: string) => Promise<void> | void;
     onImportError: (error: unknown) => void;
     onDevinToken?: (token: string) => Promise<void> | void;
+    onOAuthClientChange?: (patch: { oauth_client_id?: string; oauth_client_secret?: string }) => void;
 }) {
     const [devinToken, setDevinToken] = useState('');
     const [devinTokenBusy, setDevinTokenBusy] = useState(false);
+    const geminiUltra = isGeminiUltraProvider(provider.name);
     return (
         <div>
             <label style={labelStyle}>{t('Authentication', '\u8ba4\u8bc1\u65b9\u5f0f')}</label>
+            {geminiUltra && onOAuthClientChange ? (
+                <div style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div>
+                        <label style={labelStyle}>{t('OAuth Client ID (optional)', 'OAuth Client ID（可选）')}</label>
+                        <input
+                            type="text"
+                            value={provider.oauth_client_id || ''}
+                            spellCheck={false}
+                            disabled={oauthBusy}
+                            placeholder={t('Leave blank to use the built-in client', '留空则使用内置客户端')}
+                            onChange={e => onOAuthClientChange({ oauth_client_id: e.target.value })}
+                            style={{ width: '100%', fontSize: '0.78rem', padding: '7px 10px', boxSizing: 'border-box', border: `1px solid ${colors.border}`, borderRadius: 4, background: colors.surface, color: colors.text }}
+                        />
+                    </div>
+                    <div>
+                        <label style={labelStyle}>{t('OAuth Client Secret (optional)', 'OAuth Client Secret（可选）')}</label>
+                        <input
+                            type="password"
+                            value={provider.oauth_client_secret || ''}
+                            spellCheck={false}
+                            disabled={oauthBusy}
+                            placeholder={t('Leave blank for PKCE public client', 'PKCE 公共客户端可留空')}
+                            onChange={e => onOAuthClientChange({ oauth_client_secret: e.target.value })}
+                            style={{ width: '100%', fontSize: '0.78rem', padding: '7px 10px', boxSizing: 'border-box', border: `1px solid ${colors.border}`, borderRadius: 4, background: colors.surface, color: colors.text }}
+                        />
+                    </div>
+                    <p style={{ fontSize: '0.68rem', color: colors.textMuted, margin: 0, lineHeight: 1.4 }}>
+                        {t(
+                            'Signs in with the Google AI Ultra plan using a built-in Google desktop OAuth client (PKCE + DPoP). Leave both fields blank to use it; a custom client can be supplied here or via MACLAW_GOOGLE_AI_ULTRA_CLIENT_ID.',
+                            '通过内置的 Google 桌面端 OAuth 客户端登录 Google AI Ultra 计划（PKCE + DPoP）。两项留空即可直接使用；也可在此填写自定义客户端，或通过环境变量 MACLAW_GOOGLE_AI_ULTRA_CLIENT_ID 提供。',
+                        )}
+                    </p>
+                </div>
+            ) : null}
             {provider.key ? (
                 <div style={{
                     display: 'flex', alignItems: 'center', gap: 10,
@@ -76,7 +114,7 @@ export function LLMConfigOAuthFields({
                         border: `1px solid ${colors.primary}`, borderRadius: 4,
                         opacity: oauthBusy ? 0.5 : 1,
                     }}>
-                        {oauthBusy ? (provider.name === 'xAI-Grok' ? t('Waiting for browser authorization...', '\u7b49\u5f85\u6d4f\u89c8\u5668\u6388\u6743...') : t('Logging in...', '\u767b\u5f55\u4e2d...')) : t('Re-login', '\u91cd\u65b0\u767b\u5f55')}
+                        {oauthBusy ? (provider.name === 'xAI-Grok' || geminiUltra ? t('Waiting for browser authorization...', '\u7b49\u5f85\u6d4f\u89c8\u5668\u6388\u6743...') : t('Logging in...', '\u767b\u5f55\u4e2d...')) : t('Re-login', '\u91cd\u65b0\u767b\u5f55')}
                     </button>
                 </div>
             ) : (

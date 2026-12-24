@@ -5290,5 +5290,45 @@ describe('布宝开机给的那张画像卡', () => {
         expect(String(request.text || '')).toContain('让 MBot 整理周报');
         expect(String(request.text || '')).not.toContain('补一份部署说明');
     });
+
+    it('打招呼直连闲聊回复、不建任务、且 history 不重复携带当前用户消息', async () => {
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        const casualMock = vi.fn()
+            .mockResolvedValueOnce({ handled: true, reply: '你好呀！我在呢。', source: 'model' })
+            .mockResolvedValueOnce({ handled: true, reply: '不客气，随时叫我！', source: 'model' });
+        w.go = { main: { App: { ...(prevGo?.main?.App || {}), BubaoCasualChat: casualMock } } };
+        try {
+            bubaoCreateTaskMock.mockClear();
+            renderDesk();
+            await openWorkbench();
+
+            sendDraft('你好呀');
+            await waitFor(() => expect(casualMock).toHaveBeenCalledTimes(1));
+            await waitFor(() => expect(screen.getByText('你好呀！我在呢。')).toBeTruthy());
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            expect(casualMock.mock.calls[0][0]).toMatchObject({
+                text: '你好呀',
+                force_chat: true,
+                history: [],
+            });
+
+            sendDraft('谢谢啦');
+            await waitFor(() => expect(casualMock).toHaveBeenCalledTimes(2));
+            await waitFor(() => expect(screen.getByText('不客气，随时叫我！')).toBeTruthy());
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            expect(casualMock.mock.calls[1][0]).toMatchObject({
+                text: '谢谢啦',
+                force_chat: true,
+                history: [
+                    { role: 'user', text: '你好呀' },
+                    { role: 'assistant', text: '你好呀！我在呢。' },
+                ],
+            });
+        } finally {
+            w.go = prevGo;
+        }
+    });
 });
+
 

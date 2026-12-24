@@ -71,6 +71,7 @@
     if (document.getElementById('tab-problemreports')) return true;
     if (!contentGroup || !main) return false;
     const button = document.createElement('button');
+    button.type = 'button';
     button.dataset.tab = 'problemreports';
     const problemIcon = (typeof TAB_ICONS === 'object' && TAB_ICONS.problemreports) ? TAB_ICONS.problemreports : '<svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3z"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>';
     button.innerHTML = '<span class="nav-icon" aria-hidden="true">' + problemIcon + '</span><span data-i18n="navProblemReports"></span><small data-i18n="navProblemReportsDesc"></small>';

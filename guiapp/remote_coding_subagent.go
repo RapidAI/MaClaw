@@ -832,6 +832,9 @@ func (r *RemoteCodingSubAgent) executeTask(taskDescription, taskContext string) 
 			userContent = remoteCodingUserContent(r, userText)
 		}
 	}
+	if hooks != nil && hooks.compactor != nil {
+		hooks.compactor.SetTaskPrompt(userText)
+	}
 	loopResult = codingagent.Run(cb, userText, userContent, codingModelHistory(resume), r.httpClient, hooks)
 	result := loopResult
 	// Keep the reconciled outbound fill when the provider reports only its

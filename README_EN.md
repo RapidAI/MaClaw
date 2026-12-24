@@ -82,7 +82,15 @@ MBot is MaClaw's bot collaboration system (modeled on Grok Bot): the main bot is
 * **Hub message broker**: Messages between bots (done / blocked / progress / question / artifact) are persisted in the target bot's Hub mailbox until acked; Hub can wake a bot and drive its task even with no GUI running, and replays pending messages on reconnect
 * **Wake & resume**: When a teammate message arrives, an idle main bot is woken immediately and a busy one gets a merged queued wake; pause takes effect at the next step boundary and resume continues the same run with its conversation intact, with a timeout that cancels stale runs
 * **Safety boundary**: Only the main bot may control other bots; irreversible operations such as install/delete/pay/transfer require a second confirmation; private-key directories and sensitive files are refused for outbound sharing
-* **MaclawGo phone client**: A Flutter client (Android / iOS / HarmonyOS NEXT) sharing the same Hub transcript as the desktop — Markdown chat, image/file bubbles, ask cards and option chips, voice input, material upload, task status, activity feed, bot rooms, demo recording, long-term preferences, model settings, quotas, and multi-account switching; it can also view a bot's Linux desktop (noVNC / h264), wake/take over/hand back, and drive remote-control tasks
+* **MaclawGo phone client** (`mobilebot/`): A Flutter client (Android / iOS / HarmonyOS NEXT) sharing the same Hub transcript as the desktop — Markdown chat, image/file bubbles, ask cards and option chips, voice input, material upload, task status, activity feed, bot rooms, demo recording, goal tracking (health / relationships / finance / career), long-term preferences, model settings, quotas, and multi-account switching; it can also view a bot's Linux desktop (noVNC / h264), wake/take over/hand back, and drive remote-control tasks
+
+### Skydive — Talk While It Works the Foreground Window
+
+Skydive is desktop voice-driven computer control: a toggle in the sidebar (below MBot) arms it and pressing again stops it. While armed it watches the foreground window and listens to the microphone, **starting to click, type, and scroll before you finish the sentence**. It runs under its own `skydive` owner, so it never cancels your current chat or coding task.
+
+* **Voice-driven**: Local SenseVoice recognition, with its ASR prerequisites provisioned automatically on arm (the switch, plus a model download if missing); keep adding instructions as it works, or type follow-ups mid-task
+* **Three-layer feedback**: Entry and controls stay in the main window; a small always-on-top work card shows status, waveform, transcript, and action captions; an on-screen ring marks where each action lands, so feedback stays visible even when the target app covers the main window
+* **Safety boundary**: Only whitelisted computer-use actions, with payment, password, UAC, and credential screens blocked; moving the mouse or typing elsewhere hands control straight back, pause/stop and step caps still apply, and model speed, mouse speed, and custom instructions are tunable
 
 ### Enterprise Edition: Digital Workers
 
@@ -233,7 +241,7 @@ Switchable **Experts** (`guiapp/expert_*.go`) constrain behavior with role promp
 | **Hub Remote Access** | Self-hosted Hub admin console and remote-session APIs for cross-device collaboration |
 | **Cloud Agents** | Hub-provisioned cloud instances (session / coding) that run without your machine, with streaming view and resume from desktop or phone |
 | **MBot phone client (MaclawGo)** | Flutter client sharing the desktop bot transcript: chat, task status, activity feed, bot rooms, remote desktop screen |
-| **MaClaw Mobile** | A separate Flutter app (`mobile/maclaw_mobile/`) oriented to a personal assistant: screenshot/photo questions, document drafting, SSH sessions, digital employee entry, and quota management |
+| **Skydive** | Desktop voice control: talk while it clicks, types, and scrolls the foreground window, with an always-on-top work card and landing ring; its own owner, never interrupts the current task |
 | **VS Code ACP** | Built-in ACP host and VS Code extension assets for the coding workbench |
 | **Third-party device gateway** | Local HTTP gateway (default `127.0.0.1:18777`) for ESP32 and custom hardware (voice pairing, message poll) |
 | **REST API (MaClawSrv)** | Multi-tenant REST service for external programs, automation platforms, and control planes |

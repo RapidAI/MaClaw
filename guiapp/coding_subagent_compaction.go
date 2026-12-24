@@ -121,6 +121,86 @@ type SubAgentCompactor struct {
 	lossless        bool
 	sessionKey      string
 	onSpill         func(string)
+	taskPrompt      string
+}
+
+// SetTaskPrompt records the current turn's authoritative user prompt so
+// mid-task compaction anchors on this task rather than an older task carried
+// at conversation[1] by resumed session history.
+func (c *SubAgentCompactor) SetTaskPrompt(prompt string) {
+	if c == nil {
+		return
+	}
+	c.taskPrompt = strings.TrimSpace(prompt)
+}
+
+func (c *SubAgentCompactor) currentTaskIndex(conversation []interface{}) int {
+	if len(conversation) < 2 {
+		return -1
+	}
+	if c == nil || c.taskPrompt == "" {
+		return 1
+	}
+	for i := len(conversation) - 1; i >= 1; i-- {
+		if subAgentMsgRole(conversation[i]) != "user" {
+			continue
+		}
+		text := subAgentMsgText(conversation[i])
+		if strings.TrimSpace(text) == c.taskPrompt || stripSubAgentTaskDecorations(text) == c.taskPrompt {
+			return i
+		}
+	}
+	return 1
+}
+
+func subAgentMsgText(msg interface{}) string {
+	var raw interface{}
+	switch m := msg.(type) {
+	case map[string]interface{}:
+		raw = m["content"]
+	case map[string]string:
+		return m["content"]
+	default:
+		return ""
+	}
+	switch v := raw.(type) {
+	case string:
+		return v
+	case []interface{}:
+		var parts []string
+		for _, item := range v {
+			if block, ok := item.(map[string]interface{}); ok {
+				if t, ok := block["text"].(string); ok && t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	case []map[string]interface{}:
+		var parts []string
+		for _, block := range v {
+			if t, ok := block["text"].(string); ok && t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return ""
+	}
+}
+
+func stripSubAgentTaskDecorations(s string) string {
+	if idx := strings.Index(s, toolresult.HandleFooterMarker); idx >= 0 {
+		s = s[:idx]
+	}
+	const sep = "\n\n---\n\n"
+	if idx := strings.Index(s, sep+subAgentCompactionMarker); idx >= 0 {
+		s = s[:idx]
+	} else if idx := strings.Index(s, subAgentCompactionMarker); idx >= 0 {
+		s = strings.TrimRight(s[:idx], "\n- ")
+	}
+	s = agent.HandoffOutside(s)
+	return strings.TrimSpace(s)
 }
 
 // NewSubAgentCompactor creates a compactor for a coding task.
@@ -260,7 +340,11 @@ func (c *SubAgentCompactor) effectiveTriggerThreshold(conversation []interface{}
 	if rawThreshold <= maxCap {
 		return threshold
 	}
-	fixedBase := estimateConversationTokensForSubAgent(conversation[:2])
+	taskIdx := c.currentTaskIndex(conversation)
+	if taskIdx < 1 || taskIdx >= len(conversation) {
+		taskIdx = 1
+	}
+	fixedBase := estimateConversationTokensForSubAgent([]interface{}{conversation[0], conversation[taskIdx]})
 	minWithBase := fixedBase + c.keepTokenCap() + subAgentCompactionHysteresisTokens
 	if minWithBase > threshold {
 		threshold = minWithBase
@@ -368,10 +452,17 @@ func (c *SubAgentCompactor) Compact(conversation []interface{}) []interface{} {
 		return conversation
 	}
 
-	// Structure: [system, user(task), ...middle..., recent_window]
-	// Keep: system (idx 0) + user task (idx 1) + recent window
+	// Structure: [system, ...prior_history..., user(current_task), ...task_middle..., recent_window]
+	// Keep: system (idx 0) + current user task (taskIdx) + recent window of the current task.
+	// Anchoring on taskIdx prevents resumed session history at conversation[1]
+	// from replacing the active task prompt when mid-task compaction runs.
+	taskIdx := c.currentTaskIndex(conversation)
+	if taskIdx < 1 || taskIdx >= len(conversation) {
+		return c.finishCompact(conversation, conversation, 0)
+	}
+	minRecent := taskIdx + 1
 	systemMsg := conversation[0]
-	taskMsg := conversation[1]
+	taskMsg := conversation[taskIdx]
 
 	// Calculate recent window by counting assistant turns from the end.
 	// Each "turn" is: assistant message + N tool result messages.
@@ -382,9 +473,9 @@ func (c *SubAgentCompactor) Compact(conversation []interface{}) []interface{} {
 		turns = subAgentHandoffRecencyWindow
 	}
 	keepTokens := c.keepTokenCap()
-	recentStart := findSubAgentRecencyWindowStart(conversation, turns)
-	if recentStart < 2 {
-		recentStart = 2
+	recentStart := findSubAgentRecencyWindowStartFrom(conversation, turns, minRecent)
+	if recentStart < minRecent {
+		recentStart = minRecent
 	}
 	// Fit may already have dropped or truncated tool results. The shrink
 	// decision has to see that original, not the fitted slice compared with
@@ -392,39 +483,36 @@ func (c *SubAgentCompactor) Compact(conversation []interface{}) []interface{} {
 	// prompt away.
 	beforeFit := conversation
 	conversation, recentStart = fitSubAgentRecentWindow(conversation, recentStart, keepTokens)
-	if recentStart <= 2 {
+	if taskIdx == 1 && recentStart <= minRecent {
 		return c.finishCompact(beforeFit, conversation, 0)
 	}
 	recentWindow := conversation[recentStart:]
 
 	// Assemble compacted conversation.
-	// Merge the summary into the task message (user role) to avoid message
+	// Merge the summary into the current task message (user role) to avoid message
 	// alternation issues. The original task text + compaction summary together
 	// form the "what you need to know" context for subsequent turns.
 	// This guarantees: system → user(task+summary) → assistant → tool → ...
 	// which is valid for all LLM APIs (OpenAI, Anthropic, DeepSeek).
-	taskContent := ""
-	switch tm := taskMsg.(type) {
-	case map[string]interface{}:
-		taskContent, _ = tm["content"].(string)
-	case map[string]string:
-		taskContent = tm["content"]
-	}
-	middleSection := conversation[2:recentStart]
+	taskContent := subAgentMsgText(taskMsg)
+	// Only current-task turns after taskIdx belong to the summary/memo anchors;
+	// prior history before taskIdx is dropped cleanly (and preserved in the
+	// lossless spill handle) so older tasks cannot pollute the active memo.
+	middleSection := conversation[minRecent:recentStart]
 	var mergedContent string
 	if agent.HandoffMemoCoding() {
 		memo := c.memoFromAnchors(taskContent, middleSection)
 		if !memo.Usable() {
 			agent.NoteHandoffKeptExtraGroup()
-			moved := subAgentKeepOneExtraGroup(conversation, recentStart)
+			moved := subAgentKeepOneExtraGroupFrom(conversation, recentStart, minRecent)
 			if moved < recentStart {
 				recentStart = moved
 				recentWindow = conversation[recentStart:]
-				if recentStart <= 2 {
+				if taskIdx == 1 && recentStart <= minRecent {
 					log.Printf("[coding-subagent-compaction] memo %s kept_extra", memo.LengthNote())
 					return c.finishCompact(beforeFit, conversation, 0)
 				}
-				middleSection = conversation[2:recentStart]
+				middleSection = conversation[minRecent:recentStart]
 				memo = c.memoFromAnchors(taskContent, middleSection)
 			}
 		}
@@ -646,8 +734,12 @@ func (c *SubAgentCompactor) collapsePerRound(conversation []interface{}) []inter
 	if codingPerRoundBlocked(conversation) {
 		return conversation
 	}
+	taskIdx := c.currentTaskIndex(conversation)
+	if taskIdx < 1 || taskIdx >= len(conversation) {
+		return nil
+	}
 	hasTool := false
-	for _, msg := range conversation[2:] {
+	for _, msg := range conversation[taskIdx+1:] {
 		if subAgentMsgRole(msg) == "tool" {
 			hasTool = true
 			break
@@ -656,11 +748,8 @@ func (c *SubAgentCompactor) collapsePerRound(conversation []interface{}) []inter
 	if !hasTool {
 		return nil
 	}
-	taskContent := ""
-	if task, ok := conversation[1].(map[string]interface{}); ok {
-		taskContent, _ = task["content"].(string)
-	}
-	memo := c.memoFromAnchors(taskContent, conversation[2:])
+	taskContent := subAgentMsgText(conversation[taskIdx])
+	memo := c.memoFromAnchors(taskContent, conversation[taskIdx+1:])
 	if !memo.Usable() {
 		agent.NoteHandoffKeptExtraGroup()
 		return conversation
@@ -714,7 +803,14 @@ func codingPerRoundBlocked(conversation []interface{}) bool {
 }
 
 func subAgentKeepOneExtraGroup(conversation []interface{}, recentStart int) int {
-	for i := recentStart - 1; i >= 2; i-- {
+	return subAgentKeepOneExtraGroupFrom(conversation, recentStart, 2)
+}
+
+func subAgentKeepOneExtraGroupFrom(conversation []interface{}, recentStart, minStart int) int {
+	if minStart < 2 {
+		minStart = 2
+	}
+	for i := recentStart - 1; i >= minStart; i-- {
 		if subAgentMsgRole(conversation[i]) == "assistant" {
 			return i
 		}
@@ -726,8 +822,15 @@ func subAgentKeepOneExtraGroup(conversation []interface{}, recentStart int) int 
 // complete assistant turns. A "turn" = one assistant message + all following
 // tool result messages until the next assistant/user message.
 func findSubAgentRecencyWindowStart(conversation []interface{}, turnsToKeep int) int {
+	return findSubAgentRecencyWindowStartFrom(conversation, turnsToKeep, 2)
+}
+
+func findSubAgentRecencyWindowStartFrom(conversation []interface{}, turnsToKeep, minStart int) int {
+	if minStart < 2 {
+		minStart = 2
+	}
 	turnsFound := 0
-	for i := len(conversation) - 1; i >= 2; i-- {
+	for i := len(conversation) - 1; i >= minStart; i-- {
 		msg, ok := conversation[i].(map[string]interface{})
 		if !ok {
 			continue
@@ -740,8 +843,11 @@ func findSubAgentRecencyWindowStart(conversation []interface{}, turnsToKeep int)
 			}
 		}
 	}
-	// Couldn't find enough turns — keep everything from index 2
-	return 2
+	// Couldn't find enough turns — keep everything from minStart
+	if minStart > len(conversation) {
+		return len(conversation)
+	}
+	return minStart
 }
 
 // buildCompactionSummary creates a static summary of the compacted middle section.

@@ -58,6 +58,16 @@ type StoredCredential struct {
 	// was minted against; the chat headers reuse the same pair.
 	MachineID string `json:"machine_id,omitempty"`
 	DeviceID  string `json:"device_id,omitempty"`
+	// DPoPPrivateKey holds the PKCS#8 PEM-encoded ECDSA P-256 private key used
+	// to sign RFC 9449 DPoP proofs for DPoP-bound OAuth grants (Gemini Ultra).
+	DPoPPrivateKey string `json:"dpop_private_key,omitempty"`
+	// DPoPNonce is the latest DPoP-Nonce the token endpoint issued; reusing it
+	// saves a use_dpop_nonce round trip on the next refresh.
+	DPoPNonce string `json:"dpop_nonce,omitempty"`
+	// ClientID / ClientSecret hold user-supplied OAuth client credentials for
+	// providers that do not embed a built-in client identity.
+	ClientID     string `json:"client_id,omitempty"`
+	ClientSecret string `json:"client_secret,omitempty"`
 	// Account identity fields for connections where the credential IS the
 	// account (GitHub connection): captured once at login so the settings UI
 	// can render status without a network call.

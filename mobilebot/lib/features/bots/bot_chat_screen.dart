@@ -27,6 +27,7 @@ import '../../core/chat_ui.dart'
         ChatRole,
         ChatTurn,
         DoubaoVoicePanel,
+        MuseOptionList,
         ScrollToBottomButton,
         VoiceCallOverlayBar,
         chatBubbleWidthFactor;

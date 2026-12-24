@@ -10,6 +10,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
 	"github.com/RapidAI/CodeClaw/corelib/devecocode"
+	"github.com/RapidAI/CodeClaw/corelib/googleaiultra"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
 	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
@@ -41,6 +42,8 @@ func credentialStoreProviderID(provider corelib.MaclawLLMProvider) string {
 		return cursorcode.StoreID
 	case devecocode.IsProviderName(provider.Name) && kind.IsOAuth():
 		return devecocode.StoreID
+	case googleaiultra.IsProviderName(provider.Name) && kind.IsOAuth():
+		return googleaiultra.StoreID
 	case kimicode.IsProviderName(provider.Name) && kind.IsOAuth():
 		return kimicode.StoreID
 	case minimaxcode.IsProviderName(provider.Name) && kind.IsOAuth():
@@ -255,6 +258,39 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx context.Context, 
 				ExpiresAt:      refreshed.ExpiresAt,
 				UserID:         old.UserID,
 				Email:          old.Email,
+			}
+			syncCred = updated
+			log.Printf("[credential-store] refreshed %s token", storeID)
+			return updated, nil
+		case googleaiultra.StoreID:
+			// The refresh token is bound to the OAuth client that minted it;
+			// the client saved at login wins over the provider row.
+			clientID, clientSecret := geminiUltraRefreshClient(old, provider)
+			refreshed, refreshErr := googleaiultra.Refresh(ctx, clientID, clientSecret, old.RefreshToken, old.DPoPPrivateKey, old.DPoPNonce)
+			if refreshErr != nil {
+				return old, fmt.Errorf("token refresh failed: %w", refreshErr)
+			}
+			if strings.TrimSpace(clientID) == "" {
+				clientID = strings.TrimSpace(refreshed.ClientID)
+			}
+			if strings.TrimSpace(clientSecret) == "" {
+				clientSecret = strings.TrimSpace(refreshed.ClientSecret)
+			}
+			scopes := refreshed.Scope
+			if strings.TrimSpace(scopes) == "" {
+				scopes = old.Scopes
+			}
+			updated := &oauth.StoredCredential{
+				Type:           old.Type,
+				AccessToken:    refreshed.AccessToken,
+				RawAccessToken: refreshed.AccessToken,
+				RefreshToken:   refreshed.RefreshToken,
+				ExpiresAt:      time.Now().Unix() + int64(refreshed.ExpiresIn),
+				DPoPPrivateKey: old.DPoPPrivateKey,
+				DPoPNonce:      refreshed.DPoPNonce,
+				ClientID:       clientID,
+				ClientSecret:   clientSecret,
+				Scopes:         scopes,
 			}
 			syncCred = updated
 			log.Printf("[credential-store] refreshed %s token", storeID)
@@ -599,6 +635,8 @@ func (a *App) saveOAuthResultToStore(providerName string, result *oauth.TokenRes
 		storeID = kimicode.StoreID
 	case devecocode.Name:
 		storeID = devecocode.StoreID
+	case googleaiultra.Name:
+		storeID = googleaiultra.StoreID
 	case codegenProviderName:
 		storeID = "codegen"
 	default:

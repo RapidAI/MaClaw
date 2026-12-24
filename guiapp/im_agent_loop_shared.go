@@ -2796,6 +2796,17 @@ func (c *sharedAgentLoopCallbacks) RefreshLLMSelection(current corelib.MaclawLLM
 	if strings.TrimSpace(next.Model) == "" || strings.TrimSpace(next.URL) == "" {
 		return corelib.MaclawLLMConfig{}, false
 	}
+	// If tools already escalated this turn, keep the new model on its
+	// reasoning/escalated posture rather than downgrading back to a fast route.
+	if c.escalated && !c.semanticLightLookup() && (decision.Task == string(llm.TaskFast) || decision.Task == string(llm.TaskSummary) || decision.Task == string(llm.TaskIntent) || decision.Source == "aux") {
+		if upgraded := c.handler.escalateRoleConfig(base, next); strings.TrimSpace(upgraded.Model) != "" && strings.TrimSpace(upgraded.URL) != "" {
+			next = upgraded
+			decision.Task = string(llm.TaskReasoning)
+			decision.Model = upgraded.Model
+			decision.Provider = upgraded.ProviderName
+			decision.Escalated = true
+		}
+	}
 	// Remember the new baseline even when routing lands on the same endpoint,
 	// so the rest of this wait does not resolve the profile again.
 	c.roleBase = base
@@ -2804,6 +2815,9 @@ func (c *sharedAgentLoopCallbacks) RefreshLLMSelection(current corelib.MaclawLLM
 	}
 	c.llmCfg = next
 	c.route = decision
+	if c.handler.app != nil {
+		c.handler.app.recordLastModelRoute(c.route)
+	}
 	return next, true
 }
 
@@ -10251,7 +10265,11 @@ func (c *sharedAgentLoopCallbacks) executeTrustedDocumentRead(selection tool.Pla
 	// ToolReadDocument includes its resolved source path in the legacy result
 	// envelope. That private temp path must not become model context, so the
 	// semantic adapter returns a stable, path-free projection instead.
-	result := agent.ToolReadDocumentWithContext(args, c.handler.getMaclawLLMConfig().EffectiveContextTokens())
+	docContextTokens := c.llmCfg.EffectiveContextTokens()
+	if docContextTokens <= 0 {
+		docContextTokens = c.handler.getMaclawLLMConfig().EffectiveContextTokens()
+	}
+	result := agent.ToolReadDocumentWithContext(args, docContextTokens)
 	// A read that failed still comes back as a formatted body, so without
 	// asking the envelope the turn records the failure notice as the document.
 	if class, failed := agent.DocumentReadFailure(result); failed {

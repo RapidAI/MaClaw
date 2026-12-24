@@ -32,6 +32,8 @@ export type StewardKind =
     // 这一类**不由词表认**：说的是不是这类活，由模型读用户的话和板面来判
     // （后端 BubaoDispatchTrigger），宿主只认事实。
     | 'dispatch'
+    // 闲聊：打招呼、寒暄、道谢、问布宝自己或随口聊天，直接在对话里回复，不建任务。
+    | 'small_talk'
     | 'create_task';
 
 export type StewardEffect =
@@ -4088,7 +4090,139 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     // 「跟我说要安排的事」与清单问句（「龙芯开发相关的任务有哪些？」）：
     // 布宝自己翻任务清单，把对得上的名字念出来，不建任务。
     if (listQuestion) return 'status_list';
+    // 闲聊 / 打招呼 / 道谢 / 问布宝自己：直接在对话里自然回复，不建后台任务。
+    if (isStewardSmallTalkUtterance(text)) return 'small_talk';
     return 'create_task';
+}
+
+const SMALL_TALK_STRIP_EDGES = /^[\s，,。\.！!？?～~、…—\-·•]+|[\s，,。\.！!？?～~、…—\-·•]+$/gu;
+const SMALL_TALK_VOCATIVE_LEAD = /^(?:布宝|布寶|管家|小布|bubao)(?:[\s，,、！!？?：:]+|$)/i;
+const SMALL_TALK_VOCATIVE_TAIL = /(?:^|[\s，,、！!？?：:]+)(?:布宝|布寶|管家|小布|bubao)$/i;
+
+const SMALL_TALK_GREETING_RE = /^(?:(?:你|您)好(?:呀|啊|哇|哦|喔|呢|吗|嘛|哈|啦)?|嗨+|哈[喽啰咯]+|喂+|在(?:吗|不在|么|不|哪儿?|哪里)|早(?:上好|安)?|上午好|中午好|下午好|晚上好|晚安(?:呀|啊|啦)?|(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening|night)|morning|evening)(?:\s+there)?)$/i;
+const SMALL_TALK_SOCIAL_RE = /^(?:谢谢(?:你|您|啦|呀|啊)?|多谢(?:啦|了)?|感谢(?:你|您)?|谢了|辛苦了|辛苦啦|麻烦了|麻烦你了|不客气|没关系|好的|好嘞|好哒|好呀|好啊|知道了|明白|明白了|收到|懂了|嗯+|哦+|喔+|哈哈+|嘿嘿+|嘻嘻+|呵呵+|厉害|牛+|真棒|不错|可以|再见|拜拜|回头见|下回见|撤了|溜了|thanks|thank\s+you|thx|ty|bye+|goodbye|see\s+you|ok|okay|got\s+it|haha+|lol|nice|cool|great|awesome)$/i;
+const SMALL_TALK_META_RE = /^(?:你是谁|你是誰|你叫什么(?:名字)?|你叫什麼(?:名字)?|介绍一下你自己|自我介绍(?:一下)?|你能(?:做什么|干什么|干嘛|帮我做什么|帮我干什么|帮我干嘛)|你會什麼|你会什么|你会干什么|你会干嘛|你有什么功能|你有什麼功能|陪我聊(?:聊|聊天|会儿|一会|一下)?|聊聊天|闲聊(?:一下|一会儿)?|随便聊聊|讲个笑话|講個笑話|说个笑话|說個笑話|来个笑话|who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|what\s+can\s+you\s+do|tell\s+me\s+a\s+joke|let'?s\s+chat)$/i;
+
+function normalizeSmallTalkBody(text: string): string {
+    let body = (text || '').trim().replace(SMALL_TALK_STRIP_EDGES, '');
+    body = body.replace(SMALL_TALK_VOCATIVE_LEAD, '').replace(SMALL_TALK_STRIP_EDGES, '');
+    body = body.replace(SMALL_TALK_VOCATIVE_TAIL, '').replace(SMALL_TALK_STRIP_EDGES, '');
+    return body;
+}
+
+/** Recognizes clear greetings, social replies, and Bubao meta-chat so they
+ * never get dispatched as background tasks. */
+export function isStewardSmallTalkUtterance(text: string): boolean {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    if (Array.from(trimmed).length > 40) return false;
+    const body = normalizeSmallTalkBody(trimmed);
+    if (!body) {
+        // Pure vocative like "布宝" or "布宝！"
+        return /^(?:布宝|布寶|管家|小布|bubao)$/i.test(trimmed.replace(SMALL_TALK_STRIP_EDGES, ''));
+    }
+    return SMALL_TALK_GREETING_RE.test(body)
+        || SMALL_TALK_SOCIAL_RE.test(body)
+        || SMALL_TALK_META_RE.test(body);
+}
+
+const ACTIONABLE_TASK_CUE_RE = /帮我(?:做|写|查|搜|找|改|修|生成|整理|翻译|分析|总结|算|建|跑|发|下载|安装|配置|打开)|给我(?:做|写|查|搜|找|生成|整理|翻译|分析|总结)|生成|创建|新建|制作|下载|安装|扫描|抓取|爬取|汇总|统计|对比|评估|解决|改写|放到|保存|\b(?:create|build|write|fix|debug|search|find|analyze|summarize|translate|generate|download|install|run|execute|deploy)\b/i;
+
+/** Returns true when a create_task turn looks short and conversational enough
+ * to let the backend LLM decide whether it is casual chat before spawning a task. */
+export function stewardSmallTalkCandidate(text: string): boolean {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    if (Array.from(trimmed).length > 120) return false;
+    if (NEW_TASK_PATTERN.test(trimmed)) return false;
+    if (/https?:\/\/|```|[A-Za-z]:\\|\/[\w.-]+\/[\w.-]+/.test(trimmed)) return false;
+    if (domainVerb(trimmed)) return false;
+    if (stewardTopic(trimmed) !== 'plain') return false;
+    if (ACTIONABLE_TASK_CUE_RE.test(trimmed)) return false;
+    return true;
+}
+
+/** Local fallback reply for casual chat when the backend LLM is unavailable. */
+export function stewardSmallTalkFallbackReply(text: string, lang?: string): string {
+    const body = normalizeSmallTalkBody(text);
+    if (/^(?:早(?:上好|安)?|good\s+morning|morning)$/i.test(body)) {
+        return localizeText(
+            lang,
+            'Good morning! What are we tackling today, or just want to chat for a bit?',
+            '早安！今天打算先忙点什么，还是先随便聊聊？',
+            '早安！今天打算先忙點什麼，還是先隨便聊聊？',
+        );
+    }
+    if (/^(?:上午好|中午好|下午好|晚上好|good\s+(?:afternoon|evening)|evening)$/i.test(body)) {
+        return localizeText(
+            lang,
+            'Hi! Good to hear from you — want to chat for a bit or have something for me to arrange?',
+            '你好呀！这会儿想随便聊聊，还是有什么事需要我帮你安排？',
+            '你好呀！這會兒想隨便聊聊，還是有什麼事需要我幫你安排？',
+        );
+    }
+    if (/^(?:在(?:吗|不在|么|不|哪儿?|哪里))$/i.test(body)) {
+        return localizeText(
+            lang,
+            'I am right here! Go ahead whenever you are ready.',
+            '我在呢，随时都在！想聊两句或者有事直接说就行。',
+            '我在呢，隨時都在！想聊兩句或者有事直接說就行。',
+        );
+    }
+    if (/^(?:好的|好嘞|好哒|好呀|好啊|知道了|明白|明白了|收到|懂了|嗯+|哦+|喔+|ok|okay|got\s+it)$/i.test(body)) {
+        return localizeText(
+            lang,
+            'Got it! Let me know whenever you need me.',
+            '好嘞，有事随时叫我。',
+            '好嘞，有事隨時叫我。',
+        );
+    }
+    if (/^(?:哈哈+|嘿嘿+|嘻嘻+|呵呵+|厉害|牛+|真棒|不错|可以|haha+|lol|nice|cool|great|awesome)$/i.test(body)) {
+        return localizeText(
+            lang,
+            'Glad to hear that! Just holler if anything else comes up.',
+            '嘿嘿，能帮上忙就好！有需要随时再叫我。',
+            '嘿嘿，能幫上忙就好！有需要隨時再叫我。',
+        );
+    }
+    if (/^(?:晚安(?:呀|啊|啦)?|good\s+night)$/i.test(body)) {
+        return localizeText(
+            lang,
+            'Good night! Get some rest — I will be right here whenever you need me.',
+            '晚安，好好休息，有事随时再叫我。',
+            '晚安，好好休息，有事隨時再叫我。',
+        );
+    }
+    if (/^(?:谢谢|多谢|感谢|谢了|辛苦|麻烦|thanks|thank\s+you|thx|ty)/i.test(body)) {
+        return localizeText(
+            lang,
+            'You are welcome! Just let me know anytime you want to chat or hand something over.',
+            '不客气！随时想聊两句或者有事要我安排，直接叫我就行。',
+            '不客氣！隨時想聊兩句或者有事要我安排，直接叫我就行。',
+        );
+    }
+    if (/^(?:你是谁|你是誰|你叫什么|你叫什麼|介绍|自我介绍|你能|你会|你會|你有什么功能|你有什麼功能|who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|what\s+can\s+you\s+do)/i.test(body)) {
+        return localizeText(
+            lang,
+            'I am Bubao, your MaClaw steward. We can chat anytime, or you can hand me tasks like research, writing, coding, or reminders.',
+            '我是布宝，你的 MaClaw 管家。平时可以陪你聊聊天，也可以帮你查资料、写东西、写代码、管任务、跑定时提醒——想做什么直接说就行。',
+            '我是布寶，你的 MaClaw 管家。平時可以陪你聊聊天，也可以幫你查資料、寫東西、寫程式、管任務、跑定時提醒——想做什麼直接說就行。',
+        );
+    }
+    if (/^(?:再见|拜拜|回头见|下回见|撤了|溜了|bye+|goodbye|see\s+you)/i.test(body)) {
+        return localizeText(
+            lang,
+            'See you later! I will be right here whenever you are back.',
+            '拜拜，回见！我就在这儿守着，随时叫我。',
+            '拜拜，回見！我就在這兒守著，隨時叫我。',
+        );
+    }
+    return localizeText(
+        lang,
+        'Hi there! I am right here — feel free to chat, or tell me if there is something you want me to arrange.',
+        '你好呀！我在呢，想随便聊聊，或者有什么事要我帮你安排，直接说就行。',
+        '你好呀！我在呢，想隨便聊聊，或者有什麼事要我幫你安排，直接說就行。',
+    );
 }
 
 /**
@@ -4506,6 +4640,7 @@ export function stewardReplyIsComposable(plan: StewardPlan): boolean {
         && plan.kind !== 'status_census'
         && plan.kind !== 'status_list'
         && plan.kind !== 'dispatch'
+        && plan.kind !== 'small_talk'
         && plan.kind !== 'delete'
         && plan.kind !== 'pause'
         && plan.kind !== 'resume'
@@ -4737,7 +4872,9 @@ export function planStewardTurn(
 ): StewardPlan {
     const trimmed = text.trim();
     const attachmentOnly = !trimmed && files.length > 0;
-    const kind: StewardKind = forcedKind ?? (attachmentOnly || !trimmed ? 'create_task' : classify(trimmed, tasks));
+    const rawKind: StewardKind = forcedKind ?? (attachmentOnly || !trimmed ? 'create_task' : classify(trimmed, tasks));
+    // 带着附件发「你好呀」「好的」「收到」不能被当成闲聊吞掉，否则附件会被静默丢弃。
+    const kind: StewardKind = !forcedKind && rawKind === 'small_talk' && files.length > 0 ? 'create_task' : rawKind;
     const needsConfirm = kind === 'delete' || kind === 'secret' || kind === 'deploy' || kind === 'spend';
     let goal = trimmed;
     if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');
@@ -4776,14 +4913,14 @@ export function planStewardTurn(
             : kind === 'delete'
                 ? (deleteVictim?.name || deleteVictim?.goal || '')
                 : '';
-    const name = kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' ? '' : taskNameFromGoal(goal, lang);
+    const name = kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' || kind === 'small_talk' ? '' : taskNameFromGoal(goal, lang);
     // A status turn's reply is the board's own answer, built below; the
     // create receipt would only be built to be thrown away.
     // A census turn counts the board and a list turn reads the task list:
     // both answers are read back, not written here. While they are on their
     // way the screen shows a working indicator, not a placeholder sentence —
     // "I will count what is on the board" is filler the user never asked for.
-    let reply = kind === 'status_census' || kind === 'status_list' || kind === 'dispatch'
+    let reply = kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' || kind === 'small_talk'
         ? ''
         : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
@@ -4835,7 +4972,7 @@ export function planStewardTurn(
         facts: {
             intent: kind,
             task_name: name,
-            goal: needsConfirm || kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' ? '' : trimmed,
+            goal: needsConfirm || kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' || kind === 'small_talk' ? '' : trimmed,
             files: files.map((file) => file.name),
             schedule,
             resume: resumeLines,
@@ -5365,7 +5502,7 @@ export function commitStewardPlan(
     // the board used to leave a row named after the question on it.
     // A task list is the same: the list is the answer, and a row named
     // after the question is the junk this kind exists to stop.
-    if (plan.kind === 'status_query' || plan.kind === 'status_census' || plan.kind === 'status_list') {
+    if (plan.kind === 'status_query' || plan.kind === 'status_census' || plan.kind === 'status_list' || plan.kind === 'small_talk') {
         return { effects: [], task: null };
     }
     // A dispatch turn hands out nothing here: it opens several tasks and

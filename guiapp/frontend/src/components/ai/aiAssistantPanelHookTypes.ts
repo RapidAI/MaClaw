@@ -59,6 +59,8 @@ export interface AIAssistantPanelHookState {
     draftInputExternal?: boolean;
     trialReflectEnabled: boolean;
     scrollToTopSeq: number;
+    /** Increments on each outbound LLM request round in the active turn. */
+    liveRoundSeq?: number;
     agentView: AgentView | null;
     chatTasks: import("./chatTaskModel").ChatTaskView[];
 }

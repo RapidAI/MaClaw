@@ -1113,6 +1113,11 @@ type MaclawLLMProvider struct {
 	// Values: "codex", "claude_code", "opencode". The settings UI treats these
 	// as model-select-only (URL/key/protocol stay hidden).
 	ImportSource string `json:"import_source,omitempty"`
+	// Local ACP stdio endpoint configuration when Protocol == "acp".
+	// Multiple ACP providers may coexist with distinct IDs/names/URLs.
+	ACPCommand string   `json:"acp_command,omitempty"`
+	ACPArgs    []string `json:"acp_args,omitempty"`
+	ACPCwd     string   `json:"acp_cwd,omitempty"`
 	// ConnectionTestPassed is set only after the provider's current connection
 	// configuration has completed a successful test. Model assignment surfaces
 	// use it to avoid offering unverified providers for execution.
@@ -1142,7 +1147,9 @@ type MaclawLLMProvider struct {
 	// credential file kept the previous single-use refresh token.
 	OAuthIssuedAt                int64   `json:"oauth_issued_at,omitempty"`
 	OAuthAccessToken             string  `json:"oauth_access_token,omitempty"` // 原始 access_token（Responses API）；组织账单查询需要 Admin API Key，不能用该字段
-	WireAPI                      string  `json:"wire_api,omitempty"`           // "chat" or "responses"; empty defaults to "chat"
+	OAuthClientID                string  `json:"oauth_client_id,omitempty"`    // User-supplied OAuth client_id (e.g. Gemini Ultra)
+	OAuthClientSecret            string  `json:"oauth_client_secret,omitempty"`
+	WireAPI                      string  `json:"wire_api,omitempty"` // "chat" or "responses"; empty defaults to "chat"
 	InputPricePerMTokensRMB      float64 `json:"input_price_per_m_tokens_rmb,omitempty"`
 	OutputPricePerMTokensRMB     float64 `json:"output_price_per_m_tokens_rmb,omitempty"`
 	CacheReadPricePerMTokensRMB  float64 `json:"cache_read_price_per_m_tokens_rmb,omitempty"`
@@ -1178,22 +1185,25 @@ func (p MaclawLLMProvider) CodexSubscriptionOAuthToken() string {
 
 // MaclawLLMConfig 是 MaClaw 桌面 Agent 的 LLM 配置。
 type MaclawLLMConfig struct {
-	URL                          string  `json:"url"`
-	Key                          string  `json:"key"`
-	Model                        string  `json:"model"`
-	Protocol                     string  `json:"protocol,omitempty"`
-	ContextLength                int     `json:"context_length,omitempty"`
-	TimeoutSec                   int     `json:"timeout_sec,omitempty"`
-	MaxOutputTokens              int     `json:"max_output_tokens,omitempty"` // per-request output token limit; 0 = use system default
-	SupportsVision               bool    `json:"supports_vision"`
-	AgentType                    string  `json:"agent_type,omitempty"`    // "openclaw" (default) or "claude" → controls User-Agent header
-	WireAPI                      string  `json:"wire_api,omitempty"`      // "chat" or "responses"; empty defaults to "chat"
-	ProviderName                 string  `json:"provider_name,omitempty"` // human-readable provider name (e.g. "智谱编程")
-	ProviderID                   string  `json:"provider_id,omitempty"`   // stable shared-provider identity for usage attribution
-	InputPricePerMTokensRMB      float64 `json:"-"`
-	OutputPricePerMTokensRMB     float64 `json:"-"`
-	CacheReadPricePerMTokensRMB  float64 `json:"-"`
-	CacheWritePricePerMTokensRMB float64 `json:"-"`
+	URL                          string   `json:"url"`
+	Key                          string   `json:"key"`
+	Model                        string   `json:"model"`
+	Protocol                     string   `json:"protocol,omitempty"`
+	ContextLength                int      `json:"context_length,omitempty"`
+	TimeoutSec                   int      `json:"timeout_sec,omitempty"`
+	MaxOutputTokens              int      `json:"max_output_tokens,omitempty"` // per-request output token limit; 0 = use system default
+	SupportsVision               bool     `json:"supports_vision"`
+	AgentType                    string   `json:"agent_type,omitempty"`    // "openclaw" (default) or "claude" → controls User-Agent header
+	WireAPI                      string   `json:"wire_api,omitempty"`      // "chat" or "responses"; empty defaults to "chat"
+	ACPCommand                   string   `json:"acp_command,omitempty"`   // local ACP stdio executable when Protocol == "acp"
+	ACPArgs                      []string `json:"acp_args,omitempty"`      // local ACP stdio arguments when Protocol == "acp"
+	ACPCwd                       string   `json:"acp_cwd,omitempty"`       // local ACP working directory when Protocol == "acp"
+	ProviderName                 string   `json:"provider_name,omitempty"` // human-readable provider name (e.g. "智谱编程")
+	ProviderID                   string   `json:"provider_id,omitempty"`   // stable shared-provider identity for usage attribution
+	InputPricePerMTokensRMB      float64  `json:"-"`
+	OutputPricePerMTokensRMB     float64  `json:"-"`
+	CacheReadPricePerMTokensRMB  float64  `json:"-"`
+	CacheWritePricePerMTokensRMB float64  `json:"-"`
 	// Profile identifies the configured execution profile that produced this
 	// snapshot (assistant or coding). RouteSource is filled by a later routing
 	// layer when it replaces the profile's base model.
@@ -1311,6 +1321,17 @@ func (c MaclawLLMConfig) IsResponsesWebSocket() bool {
 func (c MaclawLLMConfig) IsGoogleProtocol() bool {
 	switch strings.ToLower(strings.TrimSpace(c.Protocol)) {
 	case "google", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsGoogleInteractionsProtocol reports the Google Interactions API wire
+// (v1beta/interactions:createPerUserQuota) used by Gemini Ultra OAuth logins.
+func (c MaclawLLMConfig) IsGoogleInteractionsProtocol() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Protocol)) {
+	case "google_interactions", "google-interactions":
 		return true
 	default:
 		return false

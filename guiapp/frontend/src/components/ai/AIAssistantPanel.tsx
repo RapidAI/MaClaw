@@ -5854,9 +5854,10 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const liveModelLatchRef = useRef<ReturnType<typeof resolveLiveModelTarget> | null>(null);
     const liveModelScopeRef = useRef("");
     const liveModelEditBeforeReadRef = useRef(false);
-    // The name belongs to this user message. A busy flag can drop between
-    // tool calls and come back; that is still the same send. The next user
-    // message is the next send, which is when a chip edit takes effect.
+    // The name belongs to the current in-flight LLM request. A busy flag can
+    // drop between tool calls and come back; when the backend advances to the
+    // next outbound LLM request (liveRoundSeq) or the user sends a new message,
+    // the latch resets so a mid-turn model switch is reflected immediately.
     const liveModelTurn = liveWorkActive || liveWorkStreaming;
     let liveModelUserKey = "";
     for (let index = displayMessages.length - 1; index >= 0; index -= 1) {
@@ -5865,7 +5866,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         liveModelUserKey = String(message.id || index);
         break;
     }
-    const liveModelScope = `${normalizeProjectSessionPath(activeAssistantTaskProp?.projectPath)}\0${liveModelUserKey}`;
+    const liveModelScope = `${normalizeProjectSessionPath(activeAssistantTaskProp?.projectPath)}\0${liveModelUserKey}\0${state.liveRoundSeq ?? 0}`;
     if (liveModelScopeRef.current !== liveModelScope) {
         liveModelScopeRef.current = liveModelScope;
         liveModelLatchRef.current = null;

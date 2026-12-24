@@ -26,6 +26,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/configfile"
 	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
 	"github.com/RapidAI/CodeClaw/corelib/devecocode"
+	"github.com/RapidAI/CodeClaw/corelib/googleaiultra"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llmreason"
@@ -334,6 +335,9 @@ func normalizeMaclawLLMProviders(providers []corelib.MaclawLLMProvider) []coreli
 		if devecocode.IsProviderName(provider.Name) {
 			provider = normalizeDevEcoProvider(provider, devEcoProvider())
 		}
+		if googleaiultra.IsProviderName(provider.Name) {
+			provider = normalizeGeminiUltraProvider(provider, geminiUltraProvider())
+		}
 		if corelib.MaclawLLMProviderNameEqual(provider.Name, configfile.ExternalAgentProviderOpenCode) {
 			provider = normalizeOpenCodeProvider(provider, openCodeDefaults)
 		}
@@ -437,6 +441,9 @@ func normalizeMaclawLLMProvider(provider corelib.MaclawLLMProvider) corelib.Macl
 	provider.URL = strings.TrimRight(strings.TrimSpace(provider.URL), "/")
 	provider.Key = strings.TrimSpace(provider.Key)
 	provider.Model = strings.TrimSpace(provider.Model)
+	if isACPLLMProvider(provider) {
+		provider = normalizeACPLLMProvider(provider)
+	}
 	provider.TimeoutSec = normalizeLLMTimeoutSec(provider.TimeoutSec)
 	provider.InputPricePerMTokensRMB = corelib.NormalizeLLMTokenPricePerMTokensRMB(provider.InputPricePerMTokensRMB, corelib.DefaultLLMInputPricePerMTokensRMB)
 	provider.OutputPricePerMTokensRMB = corelib.NormalizeLLMTokenPricePerMTokensRMB(provider.OutputPricePerMTokensRMB, corelib.DefaultLLMOutputPricePerMTokensRMB)
@@ -476,6 +483,12 @@ func normalizeMaclawLLMProvider(provider corelib.MaclawLLMProvider) corelib.Macl
 // connection. Login flows that also rewrite URL/model/protocol still clear
 // ConnectionTestPassed explicitly.
 func sameMaclawLLMProviderConnectionShape(a, b corelib.MaclawLLMProvider) bool {
+	if maclawLLMConnectionProtocol(a) == maclawLLMProtocolACP || maclawLLMConnectionProtocol(b) == maclawLLMProtocolACP {
+		return maclawLLMConnectionProtocol(a) == maclawLLMConnectionProtocol(b) &&
+			strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.URL), "/"), strings.TrimRight(strings.TrimSpace(b.URL), "/")) &&
+			strings.EqualFold(maclawLLMConnectionModel(a), maclawLLMConnectionModel(b)) &&
+			sameACPCommandSpec(a, b)
+	}
 	return strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.URL), "/"), strings.TrimRight(strings.TrimSpace(b.URL), "/")) &&
 		strings.EqualFold(maclawLLMConnectionModel(a), maclawLLMConnectionModel(b)) &&
 		maclawLLMConnectionProtocol(a) == maclawLLMConnectionProtocol(b) &&
@@ -487,6 +500,9 @@ func sameMaclawLLMProviderConnectionShape(a, b corelib.MaclawLLMProvider) bool {
 func sameMaclawLLMProviderConnection(a, b corelib.MaclawLLMProvider) bool {
 	if !sameMaclawLLMProviderConnectionShape(a, b) {
 		return false
+	}
+	if maclawLLMConnectionProtocol(a) == maclawLLMProtocolACP {
+		return true
 	}
 	if normalizeMaclawLLMAuthTypeKind(a.AuthType).IsOAuth() && normalizeMaclawLLMAuthTypeKind(b.AuthType).IsOAuth() {
 		return true
@@ -585,6 +601,9 @@ func maclawLLMProviderEligibleForAssignment(provider corelib.MaclawLLMProvider, 
 	current = strings.TrimSpace(current)
 	if current == "" || !corelib.MaclawLLMProviderNameEqual(provider.Name, current) {
 		return false
+	}
+	if isACPLLMProvider(provider) {
+		return strings.TrimSpace(provider.URL) != "" || strings.TrimSpace(provider.ACPCommand) != ""
 	}
 	return strings.TrimSpace(provider.Key) != "" ||
 		strings.TrimSpace(provider.OAuthAccessToken) != "" ||
@@ -1207,6 +1226,7 @@ func defaultMaclawLLMProviders() []corelib.MaclawLLMProvider {
 		traeProvider(trae.GlobalProfile()),
 		lobsterAIProvider(),
 		devEcoProvider(),
+		geminiUltraProvider(),
 		{Name: "Custom1", URL: "", Model: "", IsCustom: true, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 		{Name: "Custom2", URL: "", Model: "", IsCustom: true, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 	}
@@ -1884,6 +1904,9 @@ func (a *App) materializeMaclawLLMProviderWithThinking(p corelib.MaclawLLMProvid
 		SupportsVision:  p.SupportsVision,
 		AgentType:       p.AgentType,
 		WireAPI:         wireAPI,
+		ACPCommand:      p.ACPCommand,
+		ACPArgs:         append([]string(nil), p.ACPArgs...),
+		ACPCwd:          p.ACPCwd,
 		ProviderName:    p.Name,
 		ProviderID:      maclawLLMProviderIDForRead(p),
 		AuthType:        p.AuthType,
@@ -3359,7 +3382,7 @@ func mergeProfileModelsIntoProviderCatalogs(providers []corelib.MaclawLLMProvide
 }
 
 func (a *App) discoverMaclawLLMProviderModelIDs(provider corelib.MaclawLLMProvider) []string {
-	if a == nil {
+	if a == nil || isACPLLMProvider(provider) {
 		return nil
 	}
 	resolved := a.materializeMaclawLLMProvider(provider)
@@ -4609,6 +4632,64 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				}
 				return nil
 			}
+			if googleaiultra.Matches(p.Name, p.Protocol, p.URL) && (force || oauth.NeedsRefresh(p)) {
+				if strings.TrimSpace(p.RefreshToken) == "" {
+					if force && !oauth.NeedsRefresh(p) {
+						return nil
+					}
+					return fmt.Errorf("refresh_token is empty, please re-login (Gemini Ultra OAuth)")
+				}
+				var storedCred *oauth.StoredCredential
+				if a.credentialStore != nil {
+					if stored, err := a.credentialStore.Read(googleaiultra.StoreID); err == nil && stored != nil {
+						storedCred = stored
+					}
+				}
+				dpopKey := ""
+				dpopNonce := ""
+				if storedCred != nil {
+					dpopKey = storedCred.DPoPPrivateKey
+					dpopNonce = storedCred.DPoPNonce
+				}
+				// The refresh token is bound to the client that minted it, so
+				// the client saved with the login wins over the provider row.
+				clientID, clientSecret := geminiUltraRefreshClient(storedCred, p)
+				token, err := googleaiultra.Refresh(ctx, clientID, clientSecret, p.RefreshToken, dpopKey, dpopNonce)
+				if err != nil {
+					return fmt.Errorf("token refresh failed: %w", err)
+				}
+				data.Providers[i] = oauth.ApplyTokenResult(p, geminiUltraTokenResult(token))
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				if a.credentialStore != nil {
+					updatedCred := &oauth.StoredCredential{
+						Type:           "oauth",
+						AccessToken:    token.AccessToken,
+						RawAccessToken: token.AccessToken,
+						RefreshToken:   token.RefreshToken,
+						ExpiresAt:      data.Providers[i].TokenExpiresAt,
+						DPoPPrivateKey: dpopKey,
+						DPoPNonce:      token.DPoPNonce,
+						ClientID:       token.ClientID,
+						ClientSecret:   token.ClientSecret,
+						Scopes:         token.Scope,
+					}
+					if err := a.credentialStore.Modify(googleaiultra.StoreID, func(old *oauth.StoredCredential) (*oauth.StoredCredential, error) {
+						if old != nil {
+							if updatedCred.Scopes == "" {
+								updatedCred.Scopes = old.Scopes
+							}
+							updatedCred.UserID = old.UserID
+							updatedCred.Email = old.Email
+						}
+						return updatedCred, nil
+					}); err != nil {
+						log.Printf("[gemini-ultra] credential store update after refresh failed: %v", err)
+					}
+				}
+				return nil
+			}
 			if profile, ok := minimaxcode.ProfileFor(p.Name, p.URL); ok &&
 				minimaxcode.Matches(corelib.MaclawLLMConfig{ProviderName: p.Name, URL: p.URL, AuthType: p.AuthType}) &&
 				(force || oauth.NeedsRefresh(p)) {
@@ -4697,6 +4778,9 @@ func (a *App) TestMaclawLLM(llm corelib.MaclawLLMConfig) (corelib.MaclawLLMTestR
 	// reasoning summary before the settings dialog can close. Chat requests
 	// still use that setting. Always-on models keep thinking: they reject off.
 	llm = quietConnectionProbe(llm)
+	if isACPLLMConfig(llm) {
+		return a.testACPProviderLLM(llm)
+	}
 	log.Printf("[LLM] TestMaclawLLM: agent_type=%q user_agent=%q", llm.AgentType, llm.UserAgent())
 	url := strings.TrimRight(strings.TrimSpace(llm.URL), "/")
 	if url == "" {
@@ -5602,6 +5686,9 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 	}
 	if devecocode.Matches(llmCfg.ProviderName, baseURL) {
 		return pingDevEcoCode(llmCfg, authenticationFailuresAreOffline)
+	}
+	if googleaiultra.Matches(llmCfg.ProviderName, llmCfg.Protocol, baseURL) {
+		return a.pingGeminiUltra(llmCfg)
 	}
 	if lobsterai.IsProviderName(llmCfg.ProviderName) || lobsterai.IsAPIBase(llmCfg.URL) {
 		return pingLobsterAI(llmCfg, authenticationFailuresAreOffline)
@@ -8416,6 +8503,17 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 	if cursorcode.Matches(providerName, baseURL) {
 		items := make([]ProviderModelItem, 0, len(cursorcode.Models()))
 		for _, id := range cursorcode.Models() {
+			items = append(items, ProviderModelItem{ID: id, Name: id})
+		}
+		return items, nil
+	}
+
+	// Gemini Ultra uses a DPoP-bound per-user-quota OAuth grant; Google's
+	// /v1beta/models endpoint expects an API key instead.
+	if googleaiultra.IsProviderName(providerName) {
+		models := googleaiultra.DefaultModels()
+		items := make([]ProviderModelItem, 0, len(models))
+		for _, id := range models {
 			items = append(items, ProviderModelItem{ID: id, Name: id})
 		}
 		return items, nil

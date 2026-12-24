@@ -15,7 +15,10 @@ export interface LLMProvider {
     url: string;
     key: string;
     model: string;
-    protocol?: string; // "openai" (default) or "anthropic"
+    protocol?: string; // "openai" (default), "anthropic", or "acp"
+    acp_command?: string; // local ACP stdio executable path when protocol === "acp"
+    acp_args?: string[]; // local ACP stdio arguments when protocol === "acp"
+    acp_cwd?: string; // local ACP working directory when protocol === "acp"
     context_length?: number; // max context tokens (0 = default 128k)
     max_output_tokens?: number; // max output tokens per request (0 = system default 8192/16384)
     is_custom?: boolean;
@@ -27,6 +30,8 @@ export interface LLMProvider {
     refresh_token?: string;
     token_expires_at?: number;
     oauth_access_token?: string;
+    oauth_client_id?: string;
+    oauth_client_secret?: string;
     agent_type?: string; // "openclaw" (default) or "claude_code"
     /** Set when this provider was imported from a local coding agent. */
     import_source?: string;
@@ -75,6 +80,13 @@ export const NONE_PROVIDER = "__none__";
     lists them for selection, testing, or editing. */
 export function isLocalImportProvider(provider: Pick<LLMProvider, "import_source"> | null | undefined): boolean {
     return String(provider?.import_source || "").trim() !== "";
+}
+
+export function isACPProvider(provider: Pick<LLMProvider, "protocol" | "url"> | null | undefined): boolean {
+    if (!provider) return false;
+    const proto = String(provider.protocol || "").trim().toLowerCase();
+    if (proto === "acp") return true;
+    return String(provider.url || "").trim().toLowerCase().startsWith("acp://");
 }
 export const HUB_SERVICE_PROVIDER_NAME = "MaClaw\u5b98\u65b9"; // Must match Go hubServiceProviderName.
 export const LLM_CONFIG_LOAD_TIMEOUT_MS = 5000;

@@ -21,6 +21,9 @@ func (h *IMMessageHandler) doLLMRequest(cfg corelib.MaclawLLMConfig, messages []
 
 func (h *IMMessageHandler) doLLMRequestWithContext(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, tools []map[string]interface{}, httpClient *http.Client) (*llm.Response, error) {
 	ctx = llm.WithRequestTraceIfMissing(ctx, "im_llm")
+	if isACPLLMConfig(cfg) {
+		return doACPLLMRequest(ctx, cfg, messages, nil)
+	}
 	if cfg.IsResponsesAPI() {
 		return h.doResponsesAPILLMRequestWithContext(ctx, cfg, messages, tools, httpClient)
 	}

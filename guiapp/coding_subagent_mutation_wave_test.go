@@ -451,7 +451,7 @@ func TestCodingSubAgentBudgetNeverGatesOperationalInquiryOrGoalPlan(t *testing.T
 		{
 			name:   "goal plan phase",
 			task:   &TaskItem{Index: 1, Title: "plan goal", Kind: v2.TaskKindImplement, RequestKind: codingRequestImplementation},
-			reqCtx: "Goal continuation phase: plan",
+			reqCtx: "[系统续接][plan] 本轮只做规划",
 		},
 	}
 

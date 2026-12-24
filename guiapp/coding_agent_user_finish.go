@@ -1300,7 +1300,7 @@ func remoteCodingResultIsCancel(result *RemoteCodingSubAgentResult) bool {
 // interrupted; a prior-step skip would count them done. An iteration cap
 // leaves them for the next round. A real failure still records the skip.
 func remoteCodingDependentsAfterStop(status, errText string) string {
-	if remoteCodingHostSuccess(status) || remoteCodingResultIsUserCancel(status) || codingLoopIterationExhausted(errText) {
+	if remoteCodingHostSuccess(status) || remoteCodingResultIsUserCancel(status) || codingLoopIterationExhausted(errText) || codingLoopMutationStalled(errText) {
 		return ""
 	}
 	// A crash/expired-attempt interrupt leaves the tail pending, exactly like

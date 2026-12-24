@@ -318,6 +318,9 @@ func DoOpenAIRequestStreamWithOptions(
 		}
 		return DoGoogleRequestStreamWithOptions(ctx, cfg, messages, client, onToken, onReasoning, googleOpts)
 	}
+	if cfg.IsGoogleInteractionsProtocol() {
+		return DoGoogleInteractionsRequestStream(ctx, cfg, messages, client, onToken, onReasoning, opts)
+	}
 	// CodeGen opens an upstream SSE read for stream:true and aborts that read
 	// after 2m0s without a chunk ("upstream stream idle timeout after 2m0s").
 	// The SSE preamble arrives before any model byte, and streamingRequestContext

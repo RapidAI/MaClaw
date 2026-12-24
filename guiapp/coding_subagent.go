@@ -65,6 +65,7 @@ import (
 type CodingSubAgent struct {
 	handler      *IMMessageHandler // host — provides tool implementations
 	cfg          corelib.MaclawLLMConfig
+	roleBase     corelib.MaclawLLMConfig // baseline before route/hints; used to detect user model switches
 	httpClient   *http.Client
 	projectPath  string
 	commitTaskID string
@@ -548,6 +549,7 @@ func NewCodingSubAgent(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, h
 	return &CodingSubAgent{
 		handler:      handler,
 		cfg:          cfg,
+		roleBase:     cfg,
 		httpClient:   httpClient,
 		projectPath:  projectPath,
 		commitTaskID: newInFlightRecoveryRunID(),
@@ -824,7 +826,11 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 			userContent = codingSubAgentUserContent(s, userText)
 		}
 	}
-	loopResult = codingagent.Run(cb, userText, userContent, codingModelHistory(resume), s.httpClient, s.buildLoopHooks(cb))
+	hooks := s.buildLoopHooks(cb)
+	if hooks != nil && hooks.compactor != nil {
+		hooks.compactor.SetTaskPrompt(userText)
+	}
+	loopResult = codingagent.Run(cb, userText, userContent, codingModelHistory(resume), s.httpClient, hooks)
 	resumeDelta = loopResult.HistoryDelta
 	result := loopResult
 	// Record main loop turns first; seal outcome after optional post-loop verify/fix.
@@ -1675,6 +1681,66 @@ func (c *codingSubAgentCallbacks) RefreshLLMAuth(ctx context.Context) (corelib.M
 	c.subagent.cfg = applyLLMAuthKey(c.subagent.cfg, next)
 	cfg := c.GetLLMConfig()
 	return cfg, llmAuthKeyRotated(prev, cfg)
+}
+
+// RefreshLLMSelection implements agent.LLMSelectionRefresh for coding
+// subagents so a model switch in GUI (task pin or global coding/review
+// assignment) takes effect from the next LLM request without interrupting
+// the currently in-flight request.
+func (c *codingSubAgentCallbacks) RefreshLLMSelection(current corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil || c.subagent.handler.app == nil {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	roleBase := c.subagent.roleBase
+	if strings.TrimSpace(roleBase.Model) == "" || strings.TrimSpace(roleBase.URL) == "" {
+		roleBase = c.subagent.cfg
+	}
+	if strings.TrimSpace(roleBase.Model) == "" || strings.TrimSpace(roleBase.URL) == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if roleBase.RouteSource == mcpCallerModelRoute || c.subagent.cfg.RouteSource == mcpCallerModelRoute {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	userID := ""
+	if c.subagent.loopCtx != nil {
+		userID = strings.TrimSpace(c.subagent.loopCtx.UserID)
+	}
+	if userID == "" {
+		userID = strings.TrimSpace(c.subagent.permissionOwnerID)
+	}
+	isReview := c.subagent.reviewModelLocked || c.subagent.cfg.RouteSource == codingReviewModelRoute
+	role := codingModelRoleCoding
+	if isReview {
+		role = codingModelRoleReview
+	}
+	base := c.subagent.handler.resolveCodingSessionRole(userID, role, false)
+	if strings.TrimSpace(base.URL) == "" || strings.TrimSpace(base.Model) == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if isReview {
+		base.RouteSource = codingReviewModelRoute
+	}
+	if !agent.LLMSelectionChanged(roleBase, base) {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	next := base
+	h := c.subagent.handler
+	if !isReview {
+		if isHubManagedTurnConfig(h, next) {
+			next = attachHubWorkloadHints(next, llm.TaskReasoning, c.subagent.loopCtx)
+		} else if h.app != nil && h.app.ohModules.modelRouter != nil {
+			if routed := h.routeCodingLLMConfig(llm.TaskReasoning, next); strings.TrimSpace(routed.Model) != "" && strings.TrimSpace(routed.URL) != "" {
+				next = routed
+			}
+		}
+	}
+	next.EnablePromptCache = true
+	c.subagent.roleBase = base
+	if !agent.LLMSelectionChanged(current, next) {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	c.subagent.cfg = next
+	return next, true
 }
 
 // RouteTurn forces the reasoning path for coding subagent loops when a
@@ -22306,6 +22372,7 @@ func runTaskWithSubAgentRuntimeOptions(
 			if routed, locked := codingNestedChildLLMConfigFrom(handler, userID, cfg, reviewRole); locked {
 				cfg, reviewLocked = routed, true
 				sa.cfg = cfg
+				sa.roleBase = cfg
 			}
 		}
 		sa.role = reviewRole

@@ -1112,8 +1112,14 @@ body::before{display:none!important}
 #loginView .card{background:#ffffff;border:1px solid var(--line);box-shadow:var(--shadow-soft)}
 
 /* App shell layout */
-.app{grid-template-columns:256px minmax(0,1fr);transition:grid-template-columns .18s ease}
+.app{grid-template-columns:260px minmax(0,1fr);transition:grid-template-columns .18s ease}
 .side{
+  position:sticky;
+  top:0;
+  height:100vh;
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
   background:#ffffff;
   border-right:1px solid var(--line);
   padding:14px 12px 18px;
@@ -1121,14 +1127,43 @@ body::before{display:none!important}
 }
 .brand{
   position:relative;
-  padding:10px 10px 12px;
+  padding:11px 11px 12px;
   border-radius:12px;
   background:linear-gradient(180deg,#f8fafc 0%,#ffffff 100%);
   border:1px solid var(--line);
   box-shadow:none;
 }
-.brand h1{font-size:15px;letter-spacing:-.015em;color:var(--ink)}
-.brand p{font-size:11.5px;line-height:1.4;color:var(--muted);margin-top:3px}
+.brand-shell{display:flex;align-items:flex-start;gap:10px}
+.brand-mark{
+  width:38px;
+  height:38px;
+  border-radius:11px;
+  font-size:13px;
+  overflow:hidden;
+  box-shadow:0 6px 14px rgba(37,99,235,.16);
+}
+.brand-mark.has-logo{
+  background:#ffffff;
+  border:1px solid var(--line);
+  box-shadow:0 2px 6px rgba(15,23,42,.06);
+}
+.brand-copy{min-width:0;flex:1}
+.brand-copy .mini{
+  display:inline-flex;
+  align-items:center;
+  max-width:calc(100% - 30px);
+  padding:3px 7px;
+  margin:0 0 6px;
+  font-size:9.5px;
+  font-weight:750;
+  letter-spacing:.04em;
+  line-height:1.25;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.brand h1{font-size:15px;line-height:1.25;margin:0 0 3px;letter-spacing:-.015em;color:var(--ink)}
+.brand p{font-size:11.5px;line-height:1.45;color:var(--muted);margin:0}
 .brand .lang-row{margin-top:8px}
 
 /* Sidebar desktop collapse toggle button */
@@ -1136,12 +1171,12 @@ body::before{display:none!important}
   display:inline-flex;
   align-items:center;
   justify-content:center;
-  width:28px;
-  height:28px;
-  min-width:28px;
-  min-height:28px;
+  width:26px;
+  height:26px;
+  min-width:26px;
+  min-height:26px;
   padding:0;
-  border-radius:8px;
+  border-radius:7px;
   border:1px solid var(--line);
   background:#ffffff;
   color:#475569;
@@ -1150,7 +1185,7 @@ body::before{display:none!important}
   transition:background .15s ease,border-color .15s ease,color .15s ease;
 }
 .admin-side-toggle:hover{background:#f1f5f9;border-color:var(--line-strong);color:var(--ink)}
-.brand .admin-side-toggle{position:absolute;top:10px;right:10px}
+.brand .admin-side-toggle{position:absolute;top:10px;right:10px;z-index:2}
 .admin-side-expand-btn{display:none;margin-right:8px;flex-shrink:0}
 body.admin-sidebar-collapsed .app{grid-template-columns:0 minmax(0,1fr)}
 body.admin-sidebar-collapsed .side{
@@ -1249,7 +1284,15 @@ body.admin-sidebar-collapsed .admin-side-expand-btn{display:inline-flex}
 .nav-search-empty.is-visible{display:block}
 
 /* Compact, calm sidebar navigation */
-.nav{gap:2px}
+.nav{
+  display:grid;
+  grid-template-columns:1fr!important;
+  align-content:start;
+  flex:1 1 auto!important;
+  min-height:0!important;
+  overflow-y:auto!important;
+  gap:2px;
+}
 .nav .nav-group{gap:2px;margin-top:2px}
 .nav .nav-group.is-follow{margin-top:8px;padding-top:8px;border-top:1px solid #eef2f7}
 .nav .nav-group-label{
@@ -1289,62 +1332,107 @@ body.admin-sidebar-collapsed .admin-side-expand-btn{display:inline-flex}
 .nav .nav-group.nav-group-filter-miss{display:none!important}
 
 .nav button[data-tab]{
-  min-height:38px;
-  padding:6px 10px;
-  border-radius:9px;
+  position:relative;
+  min-height:44px;
+  padding:0;
+  border-radius:10px;
   border:1px solid transparent;
   background:transparent;
-  gap:9px;
   box-shadow:none;
   transition:background .14s ease,color .14s ease,border-color .14s ease;
+}
+.nav button[data-tab] .nav-row{
+  display:grid;
+  grid-template-columns:32px minmax(0,1fr);
+  align-items:center;
+  column-gap:10px;
+  padding:7px 10px 7px 12px;
+}
+.nav button[data-tab]::before{
+  content:"";
+  position:absolute;
+  left:4px;
+  top:9px;
+  bottom:9px;
+  width:3px;
+  height:auto;
+  border:0;
+  border-radius:999px;
+  background:#2563eb;
+  box-shadow:none;
+  opacity:0;
+  transform:scaleY(.6);
+  transition:opacity .15s ease,transform .15s ease;
+  pointer-events:none;
 }
 .nav button[data-tab]:hover{
   background:#f1f5f9;
   border-color:transparent;
   transform:none;
 }
-.nav button[data-tab]::before{
-  width:24px;
-  height:24px;
-  flex-basis:24px;
-  border-radius:7px;
-  border:1px solid #e6ebf2;
+.nav button[data-tab]:hover::before{
+  opacity:0;
+}
+.nav button[data-tab] .nav-icon{
+  width:32px;
+  height:32px;
+  border-radius:9px;
+  border:1px solid #e2e8f0;
   background:#f8fafc;
+  color:#64748b;
   box-shadow:none;
+  transform:none;
 }
-.nav button[data-tab]::after{
-  width:13px;
-  height:13px;
-  left:15.5px;
+.nav button[data-tab] .nav-icon svg{
+  width:16px;
+  height:16px;
 }
-.nav button[data-tab] .nav-copy{gap:1px}
+.nav button[data-tab]:hover .nav-icon{
+  background:#ffffff;
+  border-color:#cbd5e1;
+  color:#2563eb;
+  transform:none;
+}
+.nav button[data-tab] .nav-copy{display:grid;gap:1px;min-width:0}
 .nav button[data-tab] .nav-copy span{
   font-size:13px;
-  font-weight:580;
+  font-weight:600;
   line-height:1.25;
   color:#334155;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
 }
 .nav button[data-tab] .nav-copy small{
   font-size:11px;
-  line-height:1.25;
+  line-height:1.3;
   color:#94a3b8;
   white-space:nowrap;
   overflow:hidden;
   text-overflow:ellipsis;
 }
+.nav button[data-tab]:hover .nav-copy span{
+  color:#0f172a;
+}
 .nav button[data-tab].active{
   background:var(--accent-soft);
   border-color:var(--accent-line);
   color:var(--accent-2);
-  box-shadow:none;
+  box-shadow:0 1px 2px rgba(37,99,235,.06);
 }
 .nav button[data-tab].active::before{
-  background:#dbeafe;
-  border-color:#93c5fd;
+  opacity:1;
+  transform:scaleY(1);
+}
+.nav button[data-tab].active .nav-icon{
+  background:#2563eb;
+  border-color:#2563eb;
+  color:#ffffff;
+  box-shadow:0 4px 10px rgba(37,99,235,.22);
 }
 .nav button[data-tab].active .nav-copy span{
   color:#1d4ed8;
-  font-weight:680;
+  font-weight:700;
 }
 .nav button[data-tab].active .nav-copy small{
   color:#3b82f6;
@@ -1534,8 +1622,6 @@ button,.btn-primary,.btn-secondary,.btn-ghost,.btn-danger{
 }
 @media (max-width:960px){
   .app{grid-template-columns:1fr!important}
-  body.admin-sidebar-collapsed .side{padding:14px 12px 18px;opacity:1;pointer-events:auto;border-right:0}
-  .admin-side-toggle,.admin-side-expand-btn{display:none!important}
   .top{position:static}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -2426,20 +2512,28 @@ input[type="radio"]{
   .side .brand .admin-side-toggle{
     display:inline-flex!important;
   }
-  .side{
+  .side,
+  body.admin-sidebar-collapsed .side{
     position:fixed!important;
     inset:0 auto 0 0!important;
     width:276px!important;
     max-width:84vw!important;
     height:100vh!important;
+    height:100dvh!important;
     max-height:100vh!important;
+    max-height:100dvh!important;
+    padding:14px 12px 18px!important;
+    border-right:0!important;
+    opacity:1!important;
+    pointer-events:auto!important;
     z-index:60!important;
     transform:translateX(-104%);
     transition:transform .2s cubic-bezier(.22,1,.36,1);
     box-shadow:0 20px 50px rgba(15,23,42,.22)!important;
     display:flex!important;
   }
-  body.admin-drawer-open .side{
+  body.admin-drawer-open .side,
+  body.admin-sidebar-collapsed.admin-drawer-open .side{
     transform:translateX(0);
   }
   body.admin-drawer-open .admin-drawer-backdrop{
@@ -3064,7 +3158,11 @@ body.admin-compact .item{
   padding:10px 12px!important;
 }
 body.admin-compact .side .nav button[data-tab]{
-  padding:6px 10px!important;
+  min-height:40px;
+  padding:0!important;
+}
+body.admin-compact .side .nav button[data-tab] .nav-row{
+  padding:5px 10px 5px 12px!important;
 }
 body.admin-compact table th,
 body.admin-compact table td{

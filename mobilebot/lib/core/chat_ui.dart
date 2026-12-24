@@ -1106,7 +1106,7 @@ class _ChatComposerState extends State<ChatComposer> {
                             child: InkWell(
                               key: const ValueKey('composer-voice-stop'),
                               customBorder: const CircleBorder(),
-                              onPressed: widget.busy
+                              onTap: widget.busy
                                   ? null
                                   : () {
                                       HapticFeedback.lightImpact();
@@ -1284,7 +1284,7 @@ class _ChatComposerState extends State<ChatComposer> {
                               ),
                             )
                           else if (widget.onAttach != null)
-                            IconButton.tonal(
+                            IconButton.filledTonal(
                               onPressed: widget.busy ? null : widget.onAttach,
                               icon: const Icon(Icons.add_rounded),
                               tooltip: widget.attachTooltip ??
@@ -1965,7 +1965,7 @@ class DoubaoVoicePanel extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  borderRadius: AppRadius.pill,
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -2009,7 +2009,7 @@ class DoubaoVoicePanel extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    borderRadius: AppRadius.pill,
                   ),
                   child: Text(
                     engineLabel,

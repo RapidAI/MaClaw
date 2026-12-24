@@ -1049,7 +1049,9 @@ func (h *IMMessageHandler) doLLMRequestStream(
 	var resp *llm.Response
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		if cfg.IsResponsesWebSocket() {
+		if isACPLLMConfig(cfg) {
+			resp, err = doACPLLMRequest(scheduledCtx, cfg, messages, meteredOnToken)
+		} else if cfg.IsResponsesWebSocket() {
 			resp, err = h.doResponsesWSLLMRequestStream(scheduledCtx, cfg, messages, tools, httpClient, meteredOnToken, metrics)
 		} else if cfg.IsResponsesAPI() {
 			resp, err = h.doResponsesAPILLMRequestStream(scheduledCtx, cfg, messages, tools, httpClient, meteredOnToken, metrics)
@@ -1064,7 +1066,7 @@ func (h *IMMessageHandler) doLLMRequestStream(
 		// is the desktop chat send, so the same refusal has to be retried
 		// here too. A refusal arrives before any token; once text or
 		// reasoning has been shown, a second send would duplicate it.
-		if err == nil || attempt == 1 || tokenBuffer.Emitted() {
+		if err == nil || attempt == 1 || tokenBuffer.Emitted() || isACPLLMConfig(cfg) {
 			break
 		}
 		next, ok := llm.ConfigAfterThinkingRejection(cfg, err)

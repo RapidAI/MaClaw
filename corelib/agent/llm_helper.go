@@ -545,6 +545,23 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 	if cfg.IsGoogleProtocol() {
 		return doSimpleGoogleRequest(ctx, cfg, messages, client, options)
 	}
+	if cfg.IsGoogleInteractionsProtocol() {
+		resp, err := llm.DoGoogleInteractionsRequest(ctx, cfg, messages, client, llm.OpenAIChatRequestOptions{Stream: false})
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil || len(resp.Choices) == 0 {
+			return nil, fmt.Errorf("no response from model")
+		}
+		text := resp.Choices[0].Message.Content
+		if text == "" {
+			text = resp.Choices[0].Message.ReasoningContent
+		}
+		if text == "" {
+			return nil, fmt.Errorf("no response from model")
+		}
+		return &LLMSimpleResponse{Content: StripThinkingTags(text)}, nil
+	}
 	resp, err := doSimpleOpenAIRequestOnce(ctx, cfg, messages, client, options)
 	// HTTP 400 is not an outer transport retry. A thinking-off refusal still
 	// has one legal-effort retry, matching the non-stream Do helper.

@@ -4794,9 +4794,9 @@ function App() {
             // Toast notification
             const shownProvider = presetProviderDisplayName(lang, providerName);
             const toastMsg = localizeText(
-                `Switched to "${shownProvider}". Effective on next AI request.`,
-                `已切换为「${providerName}」，下次 AI 对话时生效`,
-                `已切換為「${providerName}」，下次 AI 對話時生效`,
+                `Switched to "${shownProvider}". Takes effect from the next request.`,
+                `已切换为「${providerName}」，将从下一个请求开始生效`,
+                `已切換為「${providerName}」，將從下一個請求開始生效`,
             );
             showToastMessage?.(toastMsg);
         }).catch((err) => {
@@ -4975,9 +4975,9 @@ function App() {
         callBackend(() => SetMaclawLLMCurrentModel(next)).then(() => {
             void refreshSidebarTokenUsage();
             const toastMsg = localizeText(
-                `Model switched to "${next}". Effective on next AI request.`,
-                `已切换模型为「${next}」，下次 AI 对话时生效`,
-                `已切換模型為「${next}」，下次 AI 對話時生效`,
+                `Model switched to "${next}". Takes effect from the next request.`,
+                `已切换模型为「${next}」，将从下一个请求开始生效`,
+                `已切換模型為「${next}」，將從下一個請求開始生效`,
             );
             showToastMessage?.(toastMsg);
         }).catch((err) => {
@@ -5223,9 +5223,9 @@ function App() {
                     ));
                 } else {
                     showToastMessage?.(localizeText(
-                        `Switched to "${model}". The next session will use it.`,
-                        `已切换为「${model}」，下次会话将使用该模型。`,
-                        `已切換為「${model}」，下次會話將使用該模型。`,
+                        `Switched to "${model}". Takes effect from the next request.`,
+                        `已切换为「${model}」，将从下一个请求开始生效。`,
+                        `已切換為「${model}」，將從下一個請求開始生效。`,
                     ));
                 }
             }

@@ -3075,6 +3075,9 @@ func DoOpenAIRequestWithOptions(
 		}
 		return DoGoogleRequestWithOptions(ctx, cfg, messages, client, googleOpts)
 	}
+	if cfg.IsGoogleInteractionsProtocol() {
+		return DoGoogleInteractionsRequest(ctx, cfg, messages, client, opts)
+	}
 	result, _, err := doOpenAIRequestRawWithOptions(ctx, cfg, messages, client, opts)
 	if next, ok := ConfigAfterThinkingRejection(cfg, err); ok {
 		result, _, err = doOpenAIRequestRawWithOptions(ctx, next, messages, client, opts)
@@ -3123,6 +3126,10 @@ func doOpenAIRequestRawWithOptions(ctx context.Context, cfg corelib.MaclawLLMCon
 			return nil, nil, err
 		}
 		resp, err := DoGoogleRequestWithOptions(ctx, cfg, messages, client, googleOpts)
+		return resp, nil, err
+	}
+	if cfg.IsGoogleInteractionsProtocol() {
+		resp, err := DoGoogleInteractionsRequest(ctx, cfg, messages, client, opts)
 		return resp, nil, err
 	}
 	tools := opts.Tools

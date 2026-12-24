@@ -3234,7 +3234,11 @@
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
+/* 板面正文是单层纵向 flex 滚动容器：每个分区都必须 flex: 0 0 auto，
+   否则当下方任务记录超出可视高度时，flexbox 会把带 min-height: 0 的上方
+   分区（如「进行中」）压扁成 0px，导致卡片与任务记录标题叠在一起。 */
 .bubao-board__section {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     gap: 6px;
