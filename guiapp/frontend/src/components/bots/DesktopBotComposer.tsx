@@ -26,6 +26,12 @@ interface DesktopBotComposerProps {
     onChange: (next: string) => void;
     onSubmit: () => void;
     disabled?: boolean;
+    /** Explanation shown as tooltip when send is disabled (e.g. pending secret card). */
+    disabledReason?: string;
+    /** Explanation shown as tooltip when holdSend blocks submission (e.g. uploading attachment). */
+    holdSendReason?: string;
+    /** Optional callback when the user clicks the send area while disabled (e.g. scroll to secret card). */
+    onDisabledSendClick?: () => void;
     /** Unsent text belongs to one bot. When the open bot changes during an
      *  ↑↓ history walk, the text that bot should keep is handed back here
      *  and is not written into the bot now on screen. */
@@ -68,6 +74,9 @@ export function DesktopBotComposer({
     onChange,
     onSubmit,
     disabled = false,
+    disabledReason,
+    holdSendReason,
+    onDisabledSendClick,
     onLeaveBotDraft,
     placeholder,
     ariaLabel,
@@ -378,7 +387,33 @@ export function DesktopBotComposer({
             {onVoiceText && voiceInput.error ? (
                 <span className="desktop-bot-chat__voice-error" role="status" title={voiceInput.error}>{voiceInput.error}</span>
             ) : null}
-            <button type="submit" className="desktop-bot-chat__send" data-testid="desktop-bot-send" disabled={(!effectiveValue.trim() && !readyWithoutText) || disabled || holdSend}>{sendLabel}</button>
+            {(() => {
+                const emptyInput = !effectiveValue.trim() && !readyWithoutText;
+                const sendDisabled = emptyInput || disabled || holdSend;
+                const sendTip = disabled
+                    ? (disabledReason || localizeText(lang, 'Sending is temporarily locked', '当前暂时无法发送', '目前暫時無法傳送'))
+                    : holdSend
+                        ? (holdSendReason || localizeText(lang, 'Wait for attachments to finish uploading or remove failed ones first', '附件正在上传或上传失败，请等待完成或移除后再发送', '附件正在上傳或上傳失敗，請等待完成或移除後再傳送'))
+                        : emptyInput
+                            ? localizeText(lang, 'Enter a message first', '请先输入内容后再发送', '請先輸入內容後再傳送')
+                            : undefined;
+                return (
+                    <span
+                        className={`desktop-bot-chat__send-wrap${sendDisabled ? ' is-disabled' : ''}`}
+                        data-testid="desktop-bot-send-wrap"
+                        data-tooltip={sendDisabled && sendTip ? sendTip : undefined}
+                        onClick={disabled && onDisabledSendClick ? () => onDisabledSendClick() : undefined}
+                    >
+                        <button
+                            type="submit"
+                            className="desktop-bot-chat__send"
+                            data-testid="desktop-bot-send"
+                            disabled={sendDisabled}
+                            aria-description={sendDisabled && sendTip ? sendTip : undefined}
+                        >{sendLabel}</button>
+                    </span>
+                );
+            })()}
         </form>
     );
 }

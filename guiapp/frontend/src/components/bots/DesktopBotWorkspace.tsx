@@ -1933,6 +1933,7 @@ function copy(lang: string) {
             unreadTag: (count: number) => `${count} new message${count === 1 ? '' : 's'}`,
             confirm: 'Run this arrangement',
             secretHint: 'Use the password box below. Do not paste it into the chat.',
+            secretSendLocked: 'Complete or cancel the password card above before sending a message.',
             secretSave: 'Save',
             secretCancel: 'Cancel',
             retryConnect: 'Retry connection',
@@ -2351,6 +2352,7 @@ ${command}`,
             unreadTag: (count: number) => `${count} 條未看訊息`,
             confirm: '按這個安排執行',
             secretHint: '密碼請用下面的密碼框，不要貼進對話。',
+            secretSendLocked: '上方有待處理的密鑰卡片，請先填寫「儲存」或點擊「取消」後再傳送。',
             secretSave: '儲存',
             secretCancel: '取消',
             retryConnect: '重試連接',
@@ -2772,6 +2774,7 @@ ${command}`,
         unreadTag: (count: number) => `${count} 条未看消息`,
         confirm: '按这个安排执行',
         secretHint: '密码请用下面的密码框，不要贴进对话。',
+        secretSendLocked: '上方有待处理的密钥卡片，请先填写「保存」或点击「取消」后再发送。',
         secretSave: '保存',
         secretCancel: '取消',
         retryConnect: '重试连接',
@@ -11843,6 +11846,15 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 void send(content);
                             }}
                             disabled={!!secretForSelected}
+                            disabledReason={secretForSelected ? text.secretSendLocked : undefined}
+                            onDisabledSendClick={secretForSelected ? () => {
+                                const card = document.querySelector('[data-testid="desktop-bot-secret"]');
+                                if (card instanceof HTMLElement) {
+                                    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                    const input = card.querySelector('input');
+                                    if (input instanceof HTMLInputElement) input.focus();
+                                }
+                            } : undefined}
                             placeholder={text.messageTo(selected.title)}
                             ariaLabel={text.messageTo(selected.title)}
                             sendLabel={text.send}

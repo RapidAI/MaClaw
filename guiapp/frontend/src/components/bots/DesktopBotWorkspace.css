@@ -3280,6 +3280,40 @@
     outline: none;
 }
 
+.desktop-bot-chat__send-wrap {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+}
+
+.desktop-bot-chat__send-wrap.is-disabled {
+    cursor: not-allowed;
+}
+
+.desktop-bot-chat__send-wrap.is-disabled .desktop-bot-chat__send:disabled {
+    pointer-events: none;
+}
+
+.desktop-bot-chat__send-wrap[data-tooltip]:hover::after,
+.desktop-bot-chat__send-wrap[data-tooltip]:focus-within::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    width: max-content;
+    max-width: 280px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--theme-text-primary, #1f2937);
+    color: var(--theme-surface, #fff);
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: normal;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+    pointer-events: none;
+    z-index: 20;
+}
+
 .desktop-bot-chat__send {
     flex: 0 0 auto;
     border: 1px solid transparent;

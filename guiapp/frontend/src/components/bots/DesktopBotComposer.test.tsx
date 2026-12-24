@@ -340,4 +340,50 @@ describe('DesktopBotComposer', () => {
         await waitFor(() => expect((mic as HTMLButtonElement).disabled).toBe(true));
         expect(spoken).toEqual([]);
     });
+
+    it('exposes disabled tooltip reasons and triggers onDisabledSendClick when locked by a secret card', () => {
+        const onDisabledClick = vi.fn();
+        const reason = '上方有待处理的密钥卡片，请先填写「保存」或点击「取消」后再发送。';
+        const { rerender } = render(
+            <DesktopBotComposer
+                userId="alice"
+                botId="bot_1"
+                lang="zh-Hans"
+                value="给 znsoft@163.com 发邮件"
+                onChange={() => undefined}
+                onSubmit={() => undefined}
+                disabled
+                disabledReason={reason}
+                onDisabledSendClick={onDisabledClick}
+                placeholder="给 Bot 6 发消息"
+                ariaLabel="给 Bot 6 发消息"
+                sendLabel="发送"
+            />,
+        );
+        const wrap = screen.getByTestId('desktop-bot-send-wrap');
+        const btn = screen.getByTestId('desktop-bot-send') as HTMLButtonElement;
+        expect(btn.disabled).toBe(true);
+        expect(wrap.getAttribute('data-tooltip')).toBe(reason);
+        expect(btn.getAttribute('aria-description')).toBe(reason);
+        fireEvent.click(wrap);
+        expect(onDisabledClick).toHaveBeenCalledTimes(1);
+
+        // When unlocked with text, tooltip clears and button becomes enabled.
+        rerender(
+            <DesktopBotComposer
+                userId="alice"
+                botId="bot_1"
+                lang="zh-Hans"
+                value="给 znsoft@163.com 发邮件"
+                onChange={() => undefined}
+                onSubmit={() => undefined}
+                disabled={false}
+                placeholder="给 Bot 6 发消息"
+                ariaLabel="给 Bot 6 发消息"
+                sendLabel="发送"
+            />,
+        );
+        expect((screen.getByTestId('desktop-bot-send') as HTMLButtonElement).disabled).toBe(false);
+        expect(screen.getByTestId('desktop-bot-send-wrap').getAttribute('data-tooltip')).toBeNull();
+    });
 });
