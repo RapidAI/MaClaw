@@ -1471,9 +1471,13 @@ requireIncludes('guiapp/hub_llm_service.go', 'syncHubLLMServiceStatusToConfig(st
 requireIncludes('guiapp/hub_llm_service.go', 'syncHubLLMServiceStatusToConfig(serviceStatus, false)', 'Hub LLM redemption uses atomic config patch');
 requireExcludes('guiapp/hub_llm_service.go', 'a.SaveConfig(', 'Hub LLM service full-config save; use PatchConfig');
 requireIncludes('guiapp/tui_mode.go', 'a.app.PatchConfig(func(cfg *corelib.AppConfig) {', 'TUI single-field config save uses atomic config patch');
-requireIncludes('guiapp/platform_windows.go', 'PatchConfigFields(map[string]interface{}{"env_check_done": true, "pause_env_check": true})', 'Windows env-check completion uses atomic config patch');
-requireIncludes('guiapp/platform_linux.go', 'PatchConfigFields(map[string]interface{}{"env_check_done": true, "pause_env_check": true})', 'Linux env-check completion uses atomic config patch');
-requireIncludes('guiapp/platform_darwin.go', 'PatchConfigFields(map[string]interface{}{"env_check_done": true, "pause_env_check": true})', 'Darwin env-check completion uses atomic config patch');
+// 2026-12-24: the env-check completion atomic patch was consolidated into the
+// shared markEnvCheckComplete helper (guiapp/env_check_common.go); the platform
+// files call it. The markers follow the helper + each call site.
+requireIncludes('guiapp/env_check_common.go', 'func (a *App) markEnvCheckComplete()', 'shared env-check completion uses atomic config patch');
+requireIncludes('guiapp/platform_windows.go', 'a.markEnvCheckComplete()', 'Windows env-check completion uses atomic config patch');
+requireIncludes('guiapp/platform_linux.go', 'a.markEnvCheckComplete()', 'Linux env-check completion uses atomic config patch');
+requireIncludes('guiapp/platform_darwin.go', 'a.markEnvCheckComplete()', 'Darwin env-check completion uses atomic config patch');
 requireIncludes('guiapp/frontend/src/components/modals/InstallLocationSelector.tsx', 'var(--theme-surface)', 'install location theme-aware surface');
 requireIncludes('guiapp/frontend/src/components/modals/InstallSkillList.tsx', 'selectedSkillsToInstall.includes(skill.name)', 'install skill selection state');
 requireIncludes('guiapp/frontend/src/components/modals/InstallSkillList.tsx', 'setSelectedSkillsToInstall', 'install skill selection update');
