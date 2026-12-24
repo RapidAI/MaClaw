@@ -178,6 +178,10 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
           _paused = true;
           _stopRefresh();
           unawaited(_closeStream());
+          final d = _dictation;
+          if (d != null && (d.listening || d.recognizing || d.preparing)) {
+            unawaited(d.cancel());
+          }
         }
       },
     );

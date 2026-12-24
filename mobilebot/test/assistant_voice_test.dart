@@ -343,6 +343,12 @@ void main() {
         ),
         isTrue,
       );
+      expect(systemListenErrorRequiresFallback('error_network'), isTrue);
+      expect(systemListenErrorRequiresFallback('error_server'), isTrue);
+      expect(systemListenErrorRequiresFallback('error_audio'), isTrue);
+      expect(systemListenErrorRequiresFallback('error_no_match'), isFalse);
+      expect(systemListenErrorRequiresFallback('error_speech_timeout'), isFalse);
+      expect(systemListenErrorRequiresFallback(''), isFalse);
     });
 
     test('only done and notListening end the listen turn', () {

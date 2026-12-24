@@ -810,3 +810,46 @@ func TestDesktopTaskSendToUserFillsFromRunMetadata(t *testing.T) {
 		t.Fatalf("saved backfill = %#v", pending)
 	}
 }
+
+func TestDesktopTaskQueryFallsBackToActiveSchedulesForSpecificHintWhenNoRuns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/bot-schedules"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"s1","name":"spark1-base96-save-cv5-patrol","action":"patrol spark1","interval_minutes":10,"day_of_week":-1,"status":"active"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"items":[],"runs":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots:   []Bot{{ID: "bot_1", Name: "Bot 1", InstanceID: "inst_1", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	got, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_1", "核对完成了吗？", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "spark1-base96-save-cv5-patrol") {
+		t.Fatalf("expected active schedule in reply instead of idle sentence, got %q", got)
+	}
+}

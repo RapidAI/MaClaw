@@ -391,7 +391,7 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 			}
 		}
 		if len(matched) == 0 {
-			if desktopTaskHintAsksSchedules(hint) {
+			if desktopTaskHintAsksSchedules(hint) || len(items) == 0 {
 				if schedText := s.desktopScheduleStatusLine(ctx, tenantID, userID, botID, lang); schedText != "" {
 					return schedText, items, nil
 				}

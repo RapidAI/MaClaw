@@ -2871,6 +2871,7 @@ func (c *remoteCodingCallbacks) noteRemoteWaveMutated() {
 	}
 	c.waveEditWatermark = len(c.fileEdits)
 	c.waveEditSeqWatermark = c.lastEditSeq
+	c.wrapUpWaveGranted = false
 }
 
 // IterationExtensionGuidance hands the loop the wrap-up directive right after

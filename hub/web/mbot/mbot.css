@@ -3296,4 +3296,69 @@ button.msg-copy.is-copied { color: var(--ok); }
   to { opacity: 0.96; transform: none; }
 }
 
+/* ---------- Round 15: theme-aware scrollbars, overlay polish, and form ergonomics ---------- */
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--primary);
+}
+input[type="file"]::file-selector-button {
+  margin-right: 10px;
+  padding: 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+input[type="file"]::file-selector-button:hover {
+  background: var(--panel-hover);
+  border-color: var(--primary);
+}
+.room-thread,
+.notification-list,
+.collab-picker-bots,
+.lightbox-text,
+.mentions {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.notify-badge,
+.notification-time,
+.ssh-badge,
+.bot-card-meta {
+  font-variant-numeric: tabular-nums;
+}
+.notifications,
+.collab-picker {
+  box-shadow: var(--shadow-lg);
+  animation: overlay-in .16s ease-out;
+}
+.collab-picker-row,
+.collab-entry,
+.ssh-card,
+.bot-card,
+.capability-row {
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.collab-picker-row:hover {
+  background: var(--panel-soft);
+  border-color: var(--primary);
+}
+.collab-entry:hover,
+.ssh-card:hover {
+  border-color: var(--line-strong);
+}
+.collab-empty {
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--panel-soft);
+  padding: 22px 16px;
+}
+
+
 

@@ -15,6 +15,7 @@ import { cloudSafePathLabel, cloudWorkspaceRootFromPath, isCloudWorkspaceFilePat
 import { type Theme } from "./aiAssistantPanelTheme";
 import { ChatBubbleFrame, CHAT_SPEAKER_LABEL_GAP, userChatBubbleBackground } from "./ChatBubbleFrame";
 import { renderScreenshotPreview } from "./aiAssistantMarkdownMedia";
+import { parseGuiNavLink } from "../../utils/guiNavLink";
 import {
     findMarkdownImage,
     inlineHasNestedMarkup,
@@ -315,7 +316,7 @@ function renderCodeBlockText(text: string, t: Theme): React.ReactNode[] {
     return parts;
 }
 // One compiled pattern for every chat line. Recursion saves and restores lastIndex.
-const inlineMarkdownRestoredPattern = /(`[^`]*[A-Za-z]:\\[^`]+`)|(`[^`]*(?:~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^`]+`)|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^\s*][^*]*?\*)|(\[[^\]]+\]\([^)]+\))|([A-Za-z]:\\[^\n\r*?"<>|,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\\)(?=[`'"\u2018\u2019\u201c\u201d\s,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\]]|$)|([A-Za-z]:\\[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|([A-Za-z]:\\[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\\])(?=[\s,;:!?\u3000-\u303f\u4e00-\u9fff\uff00-\uffef`'"\u2018\u2019\u201c\u201d()\[\]]|$)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[\w/.\-\\]+)|(https?:\/\/[^\s<>\[\]"'，。；：！？、）】》」』]+)|(\\`[^`\s]*?\\`)|(\\`)/g;
+const inlineMarkdownRestoredPattern = /(`[^`]*[A-Za-z]:\\[^`]+`)|(`[^`]*(?:~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^`]+`)|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^\s*][^*]*?\*)|(\[[^\]]+\]\([^)]+\))|([A-Za-z]:\\[^\n\r*?"<>|,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\\)(?=[`'"\u2018\u2019\u201c\u201d\s,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\]]|$)|([A-Za-z]:\\[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|([A-Za-z]:\\[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\\])(?=[\s,;:!?\u3000-\u303f\u4e00-\u9fff\uff00-\uffef`'"\u2018\u2019\u201c\u201d()\[\]]|$)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[\w/.\-\\]+)|((?:https?|maclaw|MACLAW):\/\/[^\s<>\[\]"'，。；：！？、）】》」』]+)|(\\`[^`\s]*?\\`)|(\\`)/g;
 
 function renderLinkLabel(label: string, href: string, t: Theme, quietCode: boolean, keyRef: { n: number }): React.ReactNode {
     const shown = visibleMarkdownLinkLabel(label, href);
@@ -475,9 +476,12 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
             if (read) {
                 if (read.end > re.lastIndex) re.lastIndex = read.end;
                 const safeHref = safeHttpURL(read.url);
+                const navId = !safeHref ? parseGuiNavLink(read.url) : null;
                 const label = renderLinkLabel(read.label, safeHref || read.url, t, quietCode, keyRef);
                 if (safeHref) {
                     parts.push(<MarkdownExternalLink key={idx++} href={safeHref} color={t.linkColor} style={inlineWrapStyle}>{label}</MarkdownExternalLink>);
+                } else if (navId) {
+                    parts.push(<MarkdownExternalLink key={idx++} href={`maclaw://nav/${navId}`} color={t.linkColor} style={inlineWrapStyle}>{label}</MarkdownExternalLink>);
                 } else if (looksLikeFilePath(read.url)) {
                     const filePath = stripPathWrapping(read.url);
                     parts.push(<a key={idx++} href="#" onClick={(event) => openFileInFolder(event, filePath)} style={{ color: t.pathColor, textDecoration: "underline", textDecorationStyle: "dotted", textUnderlineOffset: "2px", cursor: "pointer", ...inlineWrapStyle }} title={cloudSafePathLabel(filePath)}>{label}</a>);
@@ -502,8 +506,11 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
             const href = trimAutolink(raw);
             if (href.length !== raw.length) re.lastIndex -= raw.length - href.length;
             const safeHref = safeHttpURL(href);
+            const navId = !safeHref ? parseGuiNavLink(href) : null;
             if (safeHref && !insideLink) {
                 parts.push(<MarkdownExternalLink key={idx++} href={safeHref} color={t.linkColor} style={inlineWrapStyle}>{href}</MarkdownExternalLink>);
+            } else if (navId && !insideLink) {
+                parts.push(<MarkdownExternalLink key={idx++} href={`maclaw://nav/${navId}`} color={t.linkColor} style={inlineWrapStyle}>{navId === "email" ? "前往邮件连接" : href}</MarkdownExternalLink>);
             } else {
                 pushPlainText(parts, href || raw, "t", keyRef);
             }

@@ -2,3 +2,16 @@
 body{background:linear-gradient(180deg,#fbfcfe 0%,#f5f7fa 100%);color:var(--ink)}body::before{background-size:48px 48px;opacity:.7}.shell{width:min(1200px,calc(100% - 32px));padding-top:32px}.mark,.lang button.active,.button.primary,.official-action,.redeem-notice::before{background:#2563eb;box-shadow:0 10px 22px rgba(37,99,235,.16)}.brand-title strong,.status-account,h1,.section-title h2,.option h3{color:var(--ink-strong);letter-spacing:0}.status-panel,.hero,.option,.redeem-notice,.note,.lang{border-radius:10px;border-color:var(--line);box-shadow:var(--shadow-soft);background:#fff}.status-head{background:#fff;border-color:var(--line)}.metric{background:#f8fafc;border-color:var(--line);padding:16px}.metric strong{font-size:22px}.hero{min-height:210px;padding:32px 36px}.hero::before{background:linear-gradient(110deg,#fff 0%,#f8fbff 58%,#eef7f4 100%)}.hero::after{background:linear-gradient(135deg,rgba(37,99,235,.08),rgba(15,159,143,.08));transform:none;right:-12%;width:42%;border-left:1px solid #dbe7ff}.button,.path,.disabled-action,.official-action{border-radius:8px}.button{min-height:42px}.button.primary.active{background:#1d4ed8}.option{padding:24px}.option.selected{border-color:#bcd3ff;box-shadow:0 0 0 3px rgba(37,99,235,.09),var(--shadow-soft)}.option.featured{border-color:#b7d8ca;box-shadow:0 0 0 3px rgba(20,125,88,.09),var(--shadow-soft)}.step{background:#eef5ff;color:#1d4ed8;border-color:#cfe0ff}.tag.ready{background:var(--green-soft);border-color:#cbe9db}.tag.pending{background:var(--amber-soft)}.checklist li::before{background:#2563eb}.redeem-notice{border-left-color:#2563eb}.note{border-left-color:#147d58}:focus-visible{outline:3px solid rgba(37,99,235,.34);outline-offset:2px}
 @media (max-width:900px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.hero::after{display:none}}
 @media (max-width:640px){.shell{width:min(100% - 24px,1200px)}header{flex-wrap:wrap}.hero{padding:24px}.option{padding:20px}.official-action{width:100%;text-align:center}.metric-grid{grid-template-columns:1fr}}
+
+/* Round 13: calm elevation, tabular numerals, and subtle card feedback */
+:root{--shadow:0 10px 28px rgba(15,23,42,.06);--shadow-soft:0 2px 10px rgba(15,23,42,.045);--shadow-tight:0 1px 3px rgba(15,23,42,.05)}
+.mark,.lang button.active,.button.primary,.official-action,.redeem-notice::before{box-shadow:0 2px 10px rgba(37,99,235,.16)}
+.metric,.metric strong,.step{font-variant-numeric:tabular-nums}
+.option,.metric,.button,.lang button,.official-action{transition:background-color .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease}
+.option:hover{border-color:#b9c7da;box-shadow:0 6px 18px rgba(15,23,42,.06);transform:none}
+.metric:hover{border-color:#cbd5e1;background:#ffffff}
+.lang button:hover:not(.active){background:#f8fafc;color:var(--ink-strong)}
+.button:hover:not(:disabled){border-color:#b9c7da}
+.button.primary:hover:not(:disabled),.official-action:hover{background:#1d4ed8;box-shadow:0 4px 14px rgba(37,99,235,.22)}
+.button:disabled{opacity:.55;cursor:not-allowed}
+*{scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}

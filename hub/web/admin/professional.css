@@ -2461,3 +2461,823 @@ input[type="radio"]{
     padding:26px 24px;
   }
 }
+
+/* ==========================================================================
+   Round 5: Global Ergonomics, Breadcrumb, Scrollbars & Remaining Tabs Polish
+   ========================================================================== */
+
+/* 27. Calm Custom Scrollbars, Focus Rings & Smooth Tab Reveal */
+.side .nav,
+.table-wrap,
+.console,
+pre,
+textarea,
+.modal-card{
+  scrollbar-width:thin;
+  scrollbar-color:#cbd5e1 transparent;
+}
+.side .nav::-webkit-scrollbar,
+.table-wrap::-webkit-scrollbar,
+.console::-webkit-scrollbar,
+pre::-webkit-scrollbar,
+textarea::-webkit-scrollbar,
+.modal-card::-webkit-scrollbar{
+  width:6px;
+  height:6px;
+}
+.side .nav::-webkit-scrollbar-thumb,
+.table-wrap::-webkit-scrollbar-thumb,
+.console::-webkit-scrollbar-thumb,
+pre::-webkit-scrollbar-thumb,
+textarea::-webkit-scrollbar-thumb,
+.modal-card::-webkit-scrollbar-thumb{
+  background:#cbd5e1;
+  border-radius:999px;
+}
+.side .nav::-webkit-scrollbar-thumb:hover,
+.table-wrap::-webkit-scrollbar-thumb:hover,
+.console::-webkit-scrollbar-thumb:hover,
+pre::-webkit-scrollbar-thumb:hover,
+textarea::-webkit-scrollbar-thumb:hover{
+  background:#94a3b8;
+}
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible{
+  outline:none;
+  box-shadow:0 0 0 3px rgba(37,99,235,.18)!important;
+}
+@keyframes adminPanelReveal{
+  from{opacity:0;transform:translateY(3px)}
+  to{opacity:1;transform:translateY(0)}
+}
+.panel.active{
+  animation:adminPanelReveal .16s cubic-bezier(.22,1,.36,1);
+}
+@media (prefers-reduced-motion:reduce){
+  .panel.active{animation:none}
+}
+
+/* 28. Topbar Context Breadcrumb Pill */
+.admin-top-crumb{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 10px;
+  border-radius:999px;
+  border:1px solid #dbe4f0;
+  background:#f8fafc;
+  color:#475569;
+  font-size:12px;
+  font-weight:600;
+  line-height:1.2;
+  white-space:nowrap;
+  max-width:340px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.admin-top-crumb .crumb-sep{
+  color:#94a3b8;
+  font-weight:400;
+}
+.admin-top-crumb .crumb-leaf{
+  color:#0f172a;
+  font-weight:650;
+}
+@media (max-width:720px){
+  .admin-top-crumb{display:none}
+}
+
+/* 29. Tab: Overview Config Assistant & Tenant Summary */
+#tab-overview #overviewConfigAgent{
+  border-radius:14px;
+  border:1px solid #dbe4f0;
+  background:linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);
+}
+#tab-overview .overview-assistant-mark{
+  background:linear-gradient(135deg,#2563eb 0%,#1d4ed8 100%);
+  color:#ffffff;
+  font-weight:750;
+  letter-spacing:.03em;
+  box-shadow:0 4px 10px rgba(37,99,235,.22);
+}
+#tab-overview .overview-assistant-prompts button{
+  height:28px;
+  min-height:28px;
+  padding:0 10px;
+  border-radius:999px;
+  border:1px solid #dbe4f0;
+  background:#f8fafc;
+  color:#334155;
+  font-size:12px;
+  font-weight:550;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+#tab-overview .overview-assistant-prompts button:hover{
+  border-color:#93c5fd;
+  background:#eff6ff;
+  color:#1d4ed8;
+}
+#tab-overview #configAgentComposer{
+  border:1px solid #dbe4f0;
+  border-radius:12px;
+  background:#ffffff;
+  padding:8px;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+#tab-overview #configAgentComposer:focus-within{
+  border-color:#3b82f6;
+  box-shadow:0 0 0 3px rgba(37,99,235,.12);
+}
+#tab-overview .overview-summary-grid .item{
+  border:1px solid #e6ebf2;
+  border-radius:11px;
+  background:#f8fafc;
+}
+
+/* 30. Tab: Security Center (#tab-security) */
+#tab-security #secSubTabs{
+  display:inline-flex!important;
+  flex-wrap:wrap;
+  gap:4px!important;
+  padding:4px;
+  border:1px solid var(--line);
+  border-radius:11px;
+  background:#f1f5f9;
+  margin:0 0 14px!important;
+}
+#tab-security #secSubTabs button{
+  height:30px;
+  min-height:30px;
+  padding:0 12px;
+  border-radius:8px;
+  border:1px solid transparent;
+  font-size:12.5px;
+  font-weight:600;
+  box-shadow:none;
+}
+#tab-security #secSubTabs button.btn-secondary{
+  background:#ffffff;
+  color:var(--accent-2);
+  border-color:#dbe4f0;
+  box-shadow:0 1px 2px rgba(15,23,42,.06);
+}
+#tab-security #secSubTabs button.btn-ghost{
+  background:transparent;
+  color:#475569;
+}
+#tab-security #secContextMenu > div{
+  border-radius:6px;
+  margin:0 4px;
+  transition:background .12s ease;
+}
+#tab-security #secContextMenu > div:hover{
+  background:#f1f5f9;
+}
+#tab-security #secAuditControls{
+  padding:12px 14px;
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+}
+@media (max-width:1040px){
+  #tab-security #secTopBar,
+  #tab-security #secManagementPane > div:nth-child(2){
+    grid-template-columns:1fr!important;
+  }
+}
+
+/* 31. Tab: Cloud Agents (#tab-cloud-agents) */
+#tab-cloud-agents{
+  display:grid;
+  gap:14px;
+}
+#tab-cloud-agents:not(.active){
+  display:none;
+}
+#tab-cloud-agents .cag-card{
+  border:1px solid #e6ebf2;
+  border-radius:13px;
+  background:#ffffff;
+}
+#tab-cloud-agents .cag-org-tree{
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+  padding:10px 12px;
+}
+
+/* 32. Tab: Console (#tab-console) Dark Terminal Surface */
+#tab-console #output.console{
+  background:#0f172a!important;
+  color:#e2e8f0!important;
+  border:1px solid #1e293b!important;
+  border-radius:12px!important;
+  padding:14px 16px!important;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;
+  line-height:1.65;
+  min-height:240px;
+  max-height:65vh;
+  overflow:auto;
+  scrollbar-color:#475569 transparent;
+}
+#tab-console .console-head-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+}
+
+/* 33. Calm Empty States & Unified Pagination */
+.list > .hint:only-child{
+  padding:20px 16px;
+  border:1px dashed #cbd5e1;
+  border-radius:12px;
+  background:#f8fafc;
+  color:#64748b;
+  text-align:center;
+}
+.pager{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-top:12px;
+  padding-top:10px;
+  border-top:1px solid #eef2f7;
+}
+.pager-meta{
+  font-size:12px;
+  color:#64748b;
+  font-variant-numeric:tabular-nums;
+}
+.pager-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+}
+
+/* ==========================================================================
+   Round 6: IM Channels, Card Store, File Inputs & Disabled State Polish
+   ========================================================================== */
+
+/* 34. Modern File Upload Input & Disabled Control States */
+input[type="file"]{
+  padding:5px 8px;
+  font-size:12.5px;
+  color:#475569;
+  background:#f8fafc;
+  border:1px dashed #cbd5e1;
+  border-radius:10px;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease;
+}
+input[type="file"]:hover{
+  border-color:#93c5fd;
+  background:#eff6ff;
+}
+input[type="file"]::file-selector-button{
+  margin-right:10px;
+  padding:5px 11px;
+  border:1px solid #cbd5e1;
+  border-radius:7px;
+  background:#ffffff;
+  color:#1e293b;
+  font-size:12px;
+  font-weight:600;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+input[type="file"]::file-selector-button:hover{
+  border-color:#93c5fd;
+  background:#f8fafc;
+  color:var(--accent-2);
+}
+input[type="number"]{
+  font-variant-numeric:tabular-nums;
+}
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled{
+  opacity:.54;
+  cursor:not-allowed;
+}
+
+/* 35. Tab: IM Channels (#tab-im) */
+#tab-im .im-sidebar{
+  padding:8px;
+  border:1px solid var(--line);
+  border-radius:13px;
+  background:#f8fafc;
+  align-self:start;
+}
+#tab-im .im-sidebar button{
+  border:1px solid transparent;
+  border-radius:10px;
+  background:transparent;
+  transition:background .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease;
+}
+#tab-im .im-sidebar button:hover{
+  background:#ffffff;
+  border-color:#e2e8f0;
+}
+#tab-im .im-sidebar button.active{
+  background:#ffffff;
+  border-color:#bfdbfe;
+  color:var(--accent-2);
+  box-shadow:0 1px 3px rgba(15,23,42,.06);
+}
+#tab-im .im-pane .hint{
+  border:1px solid #dbeafe;
+  border-left:3px solid #3b82f6;
+  border-radius:10px;
+  background:#f8fbff;
+  padding:12px 14px;
+}
+@media (max-width:960px){
+  #tab-im .im-layout{
+    grid-template-columns:1fr!important;
+  }
+  #tab-im .im-sidebar{
+    display:flex;
+    flex-wrap:nowrap;
+    overflow-x:auto;
+    gap:6px;
+  }
+  #tab-im .im-sidebar button{
+    flex:0 0 auto;
+    min-width:128px;
+  }
+}
+
+/* 36. Tab: Card Store (#tab-cardstore) */
+#tab-cardstore .card-store-pane .metrics .metric strong{
+  font-variant-numeric:tabular-nums;
+}
+#tab-cardstore #cardStoreSoldCards > *{
+  border:1px solid #e6ebf2;
+  border-radius:11px;
+  background:#ffffff;
+  transition:border-color .14s ease;
+}
+#tab-cardstore #cardStoreSoldCards > *:hover{
+  border-color:#bfdbfe;
+}
+
+/* ==========================================================================
+   Round 7: Tenants, Governance, Referrals, Invitations & LLM Providers Polish
+   ========================================================================== */
+
+/* 37. Tab: Tenants (#tab-tenants) */
+#tab-tenants .tenant-stat{
+  border:1px solid #e2e8f0;
+  border-radius:12px;
+  background:#f8fafc;
+}
+#tab-tenants .tenant-stat-value{
+  font-variant-numeric:tabular-nums;
+}
+#tab-tenants .tenant-form-section-label{
+  font-size:11.5px;
+  font-weight:700;
+  letter-spacing:.05em;
+  text-transform:uppercase;
+  color:#475569;
+  margin-bottom:8px;
+}
+#tab-tenants .tenant-list-toolbar{
+  padding:12px 14px;
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+  margin-bottom:12px;
+}
+
+/* 38. Tab: Governance (#tab-governance) */
+#tab-governance .governance-quick-card{
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  border:1px solid #e6ebf2;
+  border-radius:12px;
+  background:#f8fafc;
+}
+#tab-governance .governance-quick-card .actions{
+  margin-top:10px;
+}
+
+/* 39. Tab: User Referrals (#tab-userreferrals) */
+#tab-userreferrals .user-referral-metrics__controls{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+#tab-userreferrals .user-referral-metrics__controls select{
+  width:auto;
+  min-width:130px;
+}
+#userReferralDetailOverlay{
+  backdrop-filter:blur(4px);
+  -webkit-backdrop-filter:blur(4px);
+}
+
+/* 40. Tab: Invitation Codes (#tab-invitationcodes) */
+#tab-invitationcodes .item > .head{
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+}
+#tab-invitationcodes .item > .head > div:first-child{
+  margin-right:auto;
+}
+
+/* 41. Tab: LLM Providers (#tab-llmproviders) */
+#tab-llmproviders .mono{
+  background:#f8fafc;
+  font-size:12.5px;
+  line-height:1.5;
+  word-break:break-all;
+}
+#llmProviderModalOverlay{
+  backdrop-filter:blur(4px);
+  -webkit-backdrop-filter:blur(4px);
+}
+#llmProviderExtraBody{
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;
+}
+
+/* ==========================================================================
+   Round 8: Center, Marketplace, Online Help, Failure Logs & Knowledge Polish
+   ========================================================================== */
+
+/* 42. Tab: Center Registration (#tab-center) */
+#tab-center .mono{
+  display:flex;
+  align-items:center;
+  min-height:34px;
+  padding:7px 10px;
+  border:1px solid #e2e8f0;
+  border-radius:9px;
+  background:#f8fafc;
+  font-size:12.5px;
+  line-height:1.45;
+  color:#0f172a;
+  word-break:break-all;
+}
+#tab-center #centerRegisteredNotice{
+  border:1px solid #bbf7d0;
+  border-left:3px solid #16a34a;
+  background:#f0fdf4;
+  border-radius:10px;
+  padding:12px 14px;
+}
+
+/* 43. Tab: Capability Marketplace (#tab-marketplace) */
+#tab-marketplace .subtab-bar{
+  display:inline-flex!important;
+  flex-wrap:wrap;
+  gap:4px!important;
+  padding:4px!important;
+  border:1px solid var(--line)!important;
+  border-bottom:1px solid var(--line)!important;
+  border-radius:11px!important;
+  background:#f1f5f9!important;
+  margin-bottom:16px!important;
+}
+#tab-marketplace .mp-category-tabs{
+  display:inline-flex;
+  flex-wrap:wrap;
+  gap:4px!important;
+  padding:4px;
+  border:1px solid var(--line);
+  border-radius:11px;
+  background:#f1f5f9;
+}
+#tab-marketplace .mp-category-tabs button{
+  height:30px;
+  min-height:30px;
+  padding:0 11px;
+  border-radius:8px;
+  border:1px solid transparent;
+  font-size:12px;
+  font-weight:600;
+  box-shadow:none;
+}
+#tab-marketplace .mp-category-tabs button.mp-category-tab-active,
+#tab-marketplace .mp-category-tabs button[aria-pressed="true"]{
+  background:#ffffff;
+  color:var(--accent-2);
+  border-color:#dbe4f0;
+  box-shadow:0 1px 2px rgba(15,23,42,.06);
+}
+#tab-marketplace #marketplaceCapabilitiesList > *,
+#tab-marketplace #marketplaceSearchResults > *{
+  border:1px solid #e6ebf2;
+  border-radius:12px;
+  background:#ffffff;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+#tab-marketplace #marketplaceCapabilitiesList > *:hover,
+#tab-marketplace #marketplaceSearchResults > *:hover{
+  border-color:#bfdbfe;
+  box-shadow:0 6px 16px rgba(15,23,42,.05);
+}
+#mcpEditorOverlay,
+#workflowRejectOverlay{
+  backdrop-filter:blur(4px);
+  -webkit-backdrop-filter:blur(4px);
+}
+
+/* 44. Tab: Online Help (#tab-onlinehelp) */
+#tab-onlinehelp .oh-runtime{
+  border:1px solid #dbe4f0;
+  border-radius:13px;
+  background:#f8fafc;
+}
+#tab-onlinehelp .oh-add-panel{
+  padding:14px;
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+}
+#tab-onlinehelp .oh-knowledge-list{
+  margin-top:12px;
+}
+
+/* 45. Tabs: Failure Logs (#tab-failurelogs) & Knowledge (#tab-knowledge) */
+#tab-failurelogs .failure-log-filter,
+#tab-knowledge > .item:first-of-type{
+  border:1px solid #e2e8f0;
+  border-radius:12px;
+  background:#f8fafc;
+}
+
+/* ==========================================================================
+   Round 9: Compact Density Mode, Clickable KPI Strip & Machines Polish
+   ========================================================================== */
+
+/* 46. Topbar Density Toggle & Compact Mode (body.admin-compact) */
+.admin-density-btn{
+  width:32px!important;
+  height:32px!important;
+  min-width:32px!important;
+  min-height:32px!important;
+  padding:0!important;
+  border-radius:9px!important;
+  border:1px solid #d8e0ec!important;
+  background:#ffffff!important;
+  color:#475569!important;
+  display:inline-flex!important;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+.admin-density-btn:hover{
+  border-color:#93c5fd!important;
+  background:#f8fafc!important;
+  color:#0f172a!important;
+}
+.admin-density-btn[aria-pressed="true"]{
+  border-color:#93c5fd!important;
+  background:#eff6ff!important;
+  color:var(--accent-2)!important;
+}
+body.admin-compact .main{
+  padding:14px 18px 28px!important;
+}
+body.admin-compact .metrics{
+  gap:8px!important;
+  margin-bottom:12px!important;
+}
+body.admin-compact .metrics .metric{
+  padding:10px 12px!important;
+}
+body.admin-compact .panel.card{
+  padding:14px 16px!important;
+}
+body.admin-compact .item{
+  padding:10px 12px!important;
+}
+body.admin-compact .side .nav button[data-tab]{
+  padding:6px 10px!important;
+}
+body.admin-compact table th,
+body.admin-compact table td{
+  padding:6px 10px!important;
+  font-size:12px!important;
+}
+
+/* 47. Clickable Top KPI Strip Shortcuts */
+.metrics .metric.is-clickable{
+  cursor:pointer;
+  transition:border-color .15s ease,transform .15s ease,box-shadow .15s ease;
+}
+.metrics .metric.is-clickable:hover{
+  border-color:#93c5fd!important;
+  transform:translateY(-1px);
+  box-shadow:0 6px 16px rgba(37,99,235,.07)!important;
+}
+
+/* 48. Tab: Machines (#tab-machines) */
+#tab-machines > .actions{
+  flex-wrap:wrap;
+  padding:10px 12px;
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+}
+#tab-machines #adaptivePromptFleet:empty{
+  display:none;
+}
+#tab-machines .table{
+  overflow-x:auto;
+}
+
+/* ==========================================================================
+   Round 10: Scroll-Spy Pills, Narrow Sticky Topbar & Print-Friendly Layout
+   ========================================================================== */
+
+/* 49. Active Scroll-Spy State for In-Page Section Jump Pills */
+.page-section-pill.is-active{
+  background:#eff6ff!important;
+  border-color:#93c5fd!important;
+  color:var(--accent-2)!important;
+  box-shadow:0 1px 2px rgba(37,99,235,.08);
+}
+
+/* 50. Sticky Frosted Topbar on Narrow/Split Viewports (<=960px) */
+@media (max-width:960px){
+  .main > .top{
+    position:sticky;
+    top:0;
+    z-index:35;
+    background:rgba(248,250,252,.92);
+    backdrop-filter:blur(8px);
+    -webkit-backdrop-filter:blur(8px);
+    padding:10px 0;
+    margin:-10px 0 10px;
+    border-bottom:1px solid #e2e8f0;
+  }
+}
+
+/* 51. Clean Print-Friendly Output (@media print) */
+@media print{
+  .side,
+  .topbar,
+  .page-section-pills,
+  .admin-back-to-top,
+  .admin-drawer-backdrop,
+  .admin-side-expand-btn,
+  .mono-copy-btn,
+  .pw-toggle-btn{
+    display:none!important;
+  }
+  .app{
+    display:block!important;
+  }
+  .main{
+    padding:0!important;
+    max-width:none!important;
+  }
+  .panel.card,
+  .item{
+    box-shadow:none!important;
+    border-color:#cbd5e1!important;
+    break-inside:avoid;
+  }
+}
+
+/* ==========================================================================
+   Round 11: Unified Dynamic Modals, Disclosures & Quick-Search Trigger
+   ========================================================================== */
+
+/* 52. Unified Dynamic Modal Backdrop & Reveal Animation */
+@keyframes adminModalReveal{
+  from{opacity:0;transform:translateY(6px) scale(.985)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.session-modal-overlay{
+  backdrop-filter:blur(4px);
+  -webkit-backdrop-filter:blur(4px);
+}
+.session-modal{
+  border-radius:16px!important;
+  border:1px solid #dbe4f0!important;
+  box-shadow:0 24px 60px rgba(15,23,42,.2)!important;
+  animation:adminModalReveal .16s cubic-bezier(.22,1,.36,1);
+}
+.session-modal .close-btn{
+  border-radius:8px;
+  transition:background .14s ease,color .14s ease;
+}
+.session-modal .close-btn:hover{
+  background:#f1f5f9;
+  color:#0f172a;
+}
+@media (prefers-reduced-motion:reduce){
+  .session-modal{animation:none}
+}
+
+/* 53. Cohesive Disclosures (<details>), Cloud Workspace Chips & Badges */
+details > summary{
+  cursor:pointer;
+  user-select:none;
+  transition:color .14s ease,background .14s ease;
+}
+details > summary:hover{
+  color:var(--accent-2);
+}
+.cws-acl-chips{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+}
+.badge{
+  font-variant-numeric:tabular-nums;
+  vertical-align:middle;
+}
+
+/* 54. Topbar Quick-Search Trigger (visible when sidebar collapsed or narrow) */
+.admin-quick-search-btn{
+  display:none!important;
+  align-items:center;
+  gap:6px;
+  height:32px!important;
+  min-height:32px!important;
+  padding:0 10px!important;
+  border-radius:9px!important;
+  border:1px solid #d8e0ec!important;
+  background:#ffffff!important;
+  color:#475569!important;
+  font-size:12px!important;
+  font-weight:600!important;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+.admin-quick-search-btn:hover{
+  border-color:#93c5fd!important;
+  background:#f8fafc!important;
+  color:#0f172a!important;
+}
+.admin-quick-search-btn kbd{
+  font-family:inherit;
+  font-size:10.5px;
+  font-weight:700;
+  padding:1px 5px;
+  border-radius:5px;
+  border:1px solid #dbe4f0;
+  background:#f1f5f9;
+  color:#64748b;
+}
+body.admin-sidebar-collapsed .admin-quick-search-btn{
+  display:inline-flex!important;
+}
+@media (max-width:960px){
+  .admin-quick-search-btn{
+    display:inline-flex!important;
+  }
+  .admin-quick-search-btn kbd{
+    display:none;
+  }
+}
+
+/* ==========================================================================
+   Round 17: Table Scroll Cues, Tactile Button Press, and Code Wrap Safety
+   ========================================================================== */
+.table-wrap{
+  background:
+    linear-gradient(90deg,#ffffff 30%,rgba(255,255,255,0)) left center,
+    linear-gradient(90deg,rgba(255,255,255,0),#ffffff 70%) right center,
+    radial-gradient(farthest-side at 0 50%,rgba(15,23,42,.12),rgba(15,23,42,0)) left center,
+    radial-gradient(farthest-side at 100% 50%,rgba(15,23,42,.12),rgba(15,23,42,0)) right center;
+  background-repeat:no-repeat;
+  background-size:28px 100%,28px 100%,10px 100%,10px 100%;
+  background-attachment:local,local,scroll,scroll;
+}
+table td,.badge,.metric .val{
+  font-variant-numeric:tabular-nums;
+}
+.btn-primary:active:not(:disabled),
+.btn-ghost:active:not(:disabled),
+.btn-danger:active:not(:disabled),
+.admin-density-btn:active,
+.admin-quick-search-btn:active{
+  transform:scale(.985);
+}
+.modal-card code,
+.session-modal code,
+.card code{
+  overflow-wrap:anywhere;
+}
+@media (prefers-reduced-motion:reduce){
+  .btn-primary:active:not(:disabled),
+  .btn-ghost:active:not(:disabled),
+  .btn-danger:active:not(:disabled){
+    transform:none;
+  }
+}

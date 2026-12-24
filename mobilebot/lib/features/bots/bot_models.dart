@@ -1405,6 +1405,100 @@ class QueueView {
   );
 }
 
+/// One shared MBot attached to a friendly-user collaboration entry.
+class BotCollabFriendBot {
+  final String botId;
+  final String name;
+  final String alias;
+  final String pseudoId;
+
+  const BotCollabFriendBot({
+    this.botId = '',
+    this.name = '',
+    this.alias = '',
+    this.pseudoId = '',
+  });
+
+  factory BotCollabFriendBot.fromJson(Map<String, dynamic> json) {
+    final botId = syncTextAny(json['bot_id'], json['botId']).trim();
+    final name = syncText(json['name']).trim();
+    return BotCollabFriendBot(
+      botId: botId,
+      name: name.isEmpty ? botId : name,
+      alias: syncText(json['alias']).trim(),
+      pseudoId: syncTextAny(json['pseudo_id'], json['pseudoId']).trim(),
+    );
+  }
+}
+
+/// One friendly-user collaboration entry from `GET /api/v1/bot-collab`.
+class BotCollabFriendEntry {
+  final String inviteId;
+  final String userId;
+  final String contact;
+  final String direction; // 'outgoing' | 'incoming'
+  final String status; // 'pending' | 'accepted' | 'rejected' | 'ignored'
+  final List<BotCollabFriendBot> bots;
+  final List<String> sharedBotIds;
+
+  const BotCollabFriendEntry({
+    this.inviteId = '',
+    this.userId = '',
+    this.contact = '',
+    this.direction = 'outgoing',
+    this.status = '',
+    this.bots = const [],
+    this.sharedBotIds = const [],
+  });
+}
+
+/// Parse `GET /api/v1/bot-collab` overview payload into deduplicated entries.
+List<BotCollabFriendEntry> parseCollabFriends(Map<String, dynamic> payload) {
+  final sharedByInvite = <String, List<String>>{};
+  for (final raw in syncList(payload['invites'])) {
+    if (raw is! Map) continue;
+    final id = syncText(raw['id']).trim();
+    if (id.isEmpty) continue;
+    final ids = <String>[
+      for (final item in syncList(raw['shared_bot_ids']))
+        if (item.toString().trim().isNotEmpty) item.toString().trim(),
+    ];
+    sharedByInvite[id] = ids;
+  }
+  final out = <BotCollabFriendEntry>[];
+  final seen = <String>{};
+  for (final raw in syncList(payload['entries'])) {
+    if (raw is! Map) continue;
+    final inviteId = syncTextAny(raw['invite_id'], raw['inviteId']).trim();
+    if (inviteId.isEmpty || !seen.add(inviteId)) continue;
+    final dirRaw = syncText(raw['direction']).trim().toLowerCase();
+    final direction = dirRaw == 'incoming' ? 'incoming' : 'outgoing';
+    final bots = <BotCollabFriendBot>[
+      for (final b in syncList(raw['bots']))
+        if (b is Map)
+          BotCollabFriendBot.fromJson(Map<String, dynamic>.from(b)),
+    ].where((b) => b.botId.isNotEmpty).toList();
+    final shared = sharedByInvite[inviteId];
+    final sharedBotIds = (shared != null && shared.isNotEmpty)
+        ? shared
+        : [for (final b in bots) b.botId];
+    final userId = syncTextAny(raw['user_id'], raw['userId']).trim();
+    final contact = syncText(raw['contact']).trim();
+    out.add(
+      BotCollabFriendEntry(
+        inviteId: inviteId,
+        userId: userId,
+        contact: contact.isEmpty ? userId : contact,
+        direction: direction,
+        status: syncText(raw['status']).trim().toLowerCase(),
+        bots: bots,
+        sharedBotIds: sharedBotIds,
+      ),
+    );
+  }
+  return out;
+}
+
 /// One timer from `GET .../schedules`. The clock lives on the server.
 class BotSchedule {
   final String id;

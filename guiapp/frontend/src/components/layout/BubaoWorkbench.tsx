@@ -3619,7 +3619,7 @@ export function BubaoWorkbench({
                                     title={thread.name}
                                     onClick={() => switchThread(thread.key)}
                                 >
-                                    {thread.name}
+                                    <span className="bubao-thread__name">{thread.name}</span>
                                     <span className="bubao-thread__count">{thread.count}</span>
                                 </button>
                             ))}
@@ -4135,6 +4135,9 @@ export function BubaoWorkbench({
                         } else if (event.key === "Home" || event.key === "End") {
                             event.preventDefault();
                             stepBoardWidth(event.key === "Home" ? BUBAO_BOARD_MIN_WIDTH : BUBAO_BOARD_MAX_WIDTH);
+                        } else if (event.key === "Enter") {
+                            event.preventDefault();
+                            setBoardWidth(null);
                         }
                     }}
                 />
@@ -4179,36 +4182,51 @@ export function BubaoWorkbench({
                         {pending.dispatch && (
                             <div className="bubao-confirm__dispatch" data-testid="bubao-dispatch-plan">
                                 {pending.dispatch.findings.length > 0 && (
-                                    <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-findings">
-                                        {pending.dispatch.findings.map((finding, index) => (
-                                            <li key={`${finding.scope || "整体"}-${index}`} data-testid="bubao-dispatch-finding">
-                                                {finding.scope ? `${finding.scope}：` : ""}{finding.note}
-                                            </li>
-                                        ))}
-                                    </ul>
+                                    <div className="bubao-confirm__section">
+                                        <div className="bubao-confirm__section-label">
+                                            {localizeText(lang, "Findings", "现状判断", "現狀判斷")}
+                                        </div>
+                                        <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-findings">
+                                            {pending.dispatch.findings.map((finding, index) => (
+                                                <li key={`${finding.scope || "整体"}-${index}`} data-testid="bubao-dispatch-finding">
+                                                    {finding.scope ? `${finding.scope}：` : ""}{finding.note}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
                                 )}
                                 {pending.dispatch.newTasks.length > 0 && (
-                                    <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-new-tasks">
-                                        {pending.dispatch.newTasks.map((task) => (
-                                            <li key={task.name} data-testid="bubao-dispatch-new-task">
-                                                <span className="bubao-confirm__piece-name">{task.name}</span>
-                                                <span className="bubao-confirm__piece-goal">
-                                                    {task.goal}
-                                                    {task.project ? ` · ${task.project}` : ""}
-                                                </span>
-                                            </li>
-                                        ))}
-                                    </ul>
+                                    <div className="bubao-confirm__section">
+                                        <div className="bubao-confirm__section-label">
+                                            {localizeText(lang, "New tasks", "新建任务", "新建任務")}
+                                        </div>
+                                        <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-new-tasks">
+                                            {pending.dispatch.newTasks.map((task) => (
+                                                <li key={task.name} data-testid="bubao-dispatch-new-task">
+                                                    <span className="bubao-confirm__piece-name">{task.name}</span>
+                                                    <span className="bubao-confirm__piece-goal">
+                                                        {task.goal}
+                                                        {task.project ? ` · ${task.project}` : ""}
+                                                    </span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
                                 )}
                                 {pending.dispatch.adjustments.length > 0 && (
-                                    <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-adjustments">
-                                        {pending.dispatch.adjustments.map((adjustment) => (
-                                            <li key={`${adjustment.task}-${adjustment.command}`} data-testid="bubao-dispatch-adjustment">
-                                                <span className="bubao-confirm__piece-name">{adjustment.task}</span>
-                                                <span className="bubao-confirm__piece-goal">{adjustment.command}</span>
-                                            </li>
-                                        ))}
-                                    </ul>
+                                    <div className="bubao-confirm__section">
+                                        <div className="bubao-confirm__section-label">
+                                            {localizeText(lang, "Adjustments", "调整已有任务", "調整已有任務")}
+                                        </div>
+                                        <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-adjustments">
+                                            {pending.dispatch.adjustments.map((adjustment) => (
+                                                <li key={`${adjustment.task}-${adjustment.command}`} data-testid="bubao-dispatch-adjustment">
+                                                    <span className="bubao-confirm__piece-name">{adjustment.task}</span>
+                                                    <span className="bubao-confirm__piece-goal">{adjustment.command}</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
                                 )}
                             </div>
                         )}

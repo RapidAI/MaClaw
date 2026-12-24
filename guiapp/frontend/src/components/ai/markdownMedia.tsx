@@ -1,5 +1,6 @@
 import React, { useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
+import { openGuiNav, parseGuiNavLink } from "../../utils/guiNavLink";
 import { useChatMediaMenu } from "./chatMediaMenu";
 
 /**
@@ -245,6 +246,41 @@ export function MarkdownExternalLink({
     style?: CSSProperties;
     children: React.ReactNode;
 }) {
+    const navId = parseGuiNavLink(href);
+    if (navId) {
+        return (
+            <button
+                type="button"
+                data-testid="markdown-nav-button"
+                data-nav-id={navId}
+                title={href}
+                onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void openGuiNav(navId);
+                }}
+                style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: "2px 10px",
+                    margin: "0 2px",
+                    borderRadius: 6,
+                    border: "1px solid currentColor",
+                    background: "transparent",
+                    color: color || "var(--theme-accent, #2563eb)",
+                    fontSize: "0.92em",
+                    fontWeight: 500,
+                    lineHeight: 1.4,
+                    cursor: "pointer",
+                    verticalAlign: "baseline",
+                    ...style,
+                }}
+            >
+                {children}
+            </button>
+        );
+    }
     const safe = safeHttpURL(href);
     if (!safe) {
         return <span style={{ color, ...style }}>{children}</span>;

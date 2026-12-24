@@ -437,6 +437,25 @@ describe('布宝工作台 board', () => {
         expect(tip.length).toBeLessThanOrEqual('长目标\n'.length + 300);
         expect(tip.endsWith('…')).toBe(true);
     });
+
+    it('clears the board search query via the inline clear button while keeping search open', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'a', name: '甲任务', place: 'local' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        fireEvent.click(screen.getByTestId('bubao-board-search'));
+        const input = screen.getByTestId('bubao-board-search-input') as HTMLInputElement;
+        expect(screen.queryByTestId('bubao-board-search-clear')).toBeNull();
+        fireEvent.change(input, { target: { value: '甲' } });
+        const clearBtn = screen.getByTestId('bubao-board-search-clear');
+        fireEvent.click(clearBtn);
+        expect((screen.getByTestId('bubao-board-search-input') as HTMLInputElement).value).toBe('');
+        expect(screen.queryByTestId('bubao-board-search-clear')).toBeNull();
+    });
 });
 
 describe('bubaoCloudAgentInstanceId', () => {

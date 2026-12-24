@@ -720,12 +720,12 @@ func desktopRecoveryStartPublish(scope agentruntime.Scope, spec *browser.Publish
 		bodyLen = bodyMax
 	}
 	req, _ := json.Marshal(desktopRecPublishSpec{Pictures: len(spec.Files), Body: bodyLen, BodyMax: bodyMax, Title: desktopRecHash(spec.Title)})
-	var checkFn func(pinned, now string) error
-	if !att.trial {
+	checkFn := desktopRecPublishCheck
+	if att.trial {
 		// Trials intentionally test a small picture subset (trial_pictures=1..3)
-		// and never submit; enforcing the full pinned picture count on a trial
-		// creates a Catch-22 when the caller passes 1..3 files for the trial.
-		checkFn = desktopRecPublishCheck
+		// and never submit; passing a nil Check falls back to exact string equality
+		// in recovery.Acquire, so pass an explicit no-op Check for trials.
+		checkFn = func(_, _ string) error { return nil }
 	}
 	lease, g, err := eng.Acquire(att.sk, recovery.AttemptRequest{Goal: att.goal, Surface: att.surface, Method: "publish", Strategy: att.strategy, Run: scope.RunID, Consequential: !att.trial, Spec: string(req), Check: checkFn})
 	if err != nil {

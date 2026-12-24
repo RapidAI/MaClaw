@@ -214,7 +214,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       _voiceMic();
       return;
     }
-    if (!supportsVoiceInput || _voice.busy || _voice.listening) return;
+    if (!supportsVoiceInput || _talkFinalizing || _voice.busy || _voice.listening) return;
     FocusScope.of(context).unfocus();
     _stopSingleReadback();
     _talk.start();
@@ -278,7 +278,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
           _talkTranscript = '';
           setState(() {});
           _deliverHoldTalkWords(pendingWords, send: true);
-          unawaited(_voice.stop());
+          unawaited(_voice.cancel());
           return;
         }
         if (pendingEmpty) {
@@ -286,7 +286,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
           _talkTranscript = '';
           setState(() {});
           _toast(context.S.chatNotHeard);
-          unawaited(_voice.stop());
+          unawaited(_voice.cancel());
           return;
         }
         _talkFinalizing = wasHeld;
@@ -303,14 +303,14 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
           _talkTranscript = '';
           setState(() {});
           _deliverHoldTalkWords(pendingWords, send: false);
-          unawaited(_voice.stop());
+          unawaited(_voice.cancel());
           return;
         }
         if (pendingEmpty) {
           _talkTranscript = '';
           setState(() {});
           _toast(context.S.chatNotHeard);
-          unawaited(_voice.stop());
+          unawaited(_voice.cancel());
           return;
         }
         setState(() {});

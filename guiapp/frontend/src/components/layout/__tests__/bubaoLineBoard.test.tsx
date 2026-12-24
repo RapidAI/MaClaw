@@ -255,4 +255,20 @@ describe('布宝板面工作线', () => {
         expect(toggle.getAttribute('aria-expanded')).toBe('true');
         expect(screen.getByTestId('bubao-line-brief')).toBeTruthy();
     });
+
+    it('closes the inline work line editor on Escape without leaking', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[row({ id: 'c', name: '无关任务', projectPath: 'D:/work/tasks/c' })]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        fireEvent.click(screen.getByTestId('bubao-board-line-new'));
+        const nameInput = screen.getByTestId('bubao-line-input-name');
+        expect(screen.getByTestId('bubao-line-editor')).toBeTruthy();
+        fireEvent.keyDown(nameInput, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-line-editor')).toBeNull();
+    });
 });

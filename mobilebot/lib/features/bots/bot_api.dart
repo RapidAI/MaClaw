@@ -1188,6 +1188,61 @@ class BotApi {
     return ComputerResult.fromJson(out);
   }
 
+  /// `GET /api/v1/bot-collab` — list all outgoing and incoming friendly-user
+  /// collaboration entries.
+  Future<List<BotCollabFriendEntry>> collabFriends() async {
+    final data = await _client.guard(
+      () => _client.dio.get<Map<String, dynamic>>(
+        '/api/v1/bot-collab',
+        options: _client.opts(),
+      ),
+    );
+    return parseCollabFriends(data);
+  }
+
+  /// `POST /api/v1/bot-collab/invites {"contact"}` — invite a friendly user by
+  /// email or phone number.
+  Future<void> inviteCollabFriend(String contact) async {
+    await _client.guard(
+      () => _client.dio.post<Map<String, dynamic>>(
+        '/api/v1/bot-collab/invites',
+        data: {'contact': contact.trim()},
+        options: _client.opts(),
+      ),
+    );
+  }
+
+  /// `POST /api/v1/bot-collab/invites/{id}/respond {"action", "bot_ids"}` —
+  /// accept (or update shared bots), reject, or ignore an invitation.
+  Future<void> respondCollabInvite(
+    String inviteId,
+    String action, {
+    List<String> botIds = const [],
+  }) async {
+    final cleanedIds = [
+      for (final id in botIds)
+        if (id.trim().isNotEmpty) id.trim(),
+    ];
+    await _client.guard(
+      () => _client.dio.post<Map<String, dynamic>>(
+        '/api/v1/bot-collab/invites/${Uri.encodeComponent(inviteId.trim())}/respond',
+        data: {'action': action.trim().toLowerCase(), 'bot_ids': cleanedIds},
+        options: _client.opts(),
+      ),
+    );
+  }
+
+  /// `DELETE /api/v1/bot-collab/invites/{id}` — cancel a pending invite or
+  /// remove an existing friendly-user collaboration.
+  Future<void> removeCollabFriend(String inviteId) async {
+    await _client.guard(
+      () => _client.dio.delete<Map<String, dynamic>>(
+        '/api/v1/bot-collab/invites/${Uri.encodeComponent(inviteId.trim())}',
+        options: _client.opts(),
+      ),
+    );
+  }
+
   String absoluteUrl(String pathOrUrl) => _client.absoluteUrl(pathOrUrl);
 }
 

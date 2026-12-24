@@ -22,7 +22,9 @@ const blockingNoticeFnJS = `(() => {
     if (!d.body) continue;
     for (const e of d.body.querySelectorAll('p,span,div,li,h1,h2,h3,h4,label,strong,em,a,button,[role=alert],[role=status]')) {
       if (out.length >= 3) break;
-      if (e.children.length > 3 || e.closest('[contenteditable=true],textarea,.CodeMirror,.ProseMirror')) continue;
+      if (e.children.length > 3 || e.closest('[contenteditable=true],textarea,.CodeMirror,.ProseMirror,pre,code,[class*=hljs i]')) continue;
+      const isAlert = e.matches('[role=alert],[role=status]') || !!e.closest('[role=alert],[role=status],[class*=alert i],[class*=toast i],[class*=notice i]');
+      if (!isAlert && e.closest('article,[class*=preview i],[class*=markdown i]')) continue;
       const t = (e.innerText || '').replace(/\s+/g, ' ').trim();
       if (t.length < 4 || t.length > 80 || !re.test(t) || /^(cookie|隐私|privacy)/i.test(t)) continue;
       if (!vis(e) || out.some(o => o.includes(t) || t.includes(o))) continue;

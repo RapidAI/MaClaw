@@ -337,7 +337,7 @@ vi.mock('../../../wailsjs/runtime', () => ({
     },
 }));
 
-import { DesktopBotWorkspace, setDesktopBotParallelRuns, formatCreated, handleDesktopBotReport as persistDesktopBotReport, handleDesktopBotResult as persistDesktopBotResult, handleDesktopBotSupplementState, handleDesktopBotView as persistDesktopBotView, sshStatusLabel, sshStatusTone, handoffStepOf } from './DesktopBotWorkspace';
+import { DesktopBotWorkspace, desktopBotBubbleBody, setDesktopBotParallelRuns, formatCreated, handleDesktopBotReport as persistDesktopBotReport, handleDesktopBotResult as persistDesktopBotResult, handleDesktopBotSupplementState, handleDesktopBotView as persistDesktopBotView, sshStatusLabel, sshStatusTone, handoffStepOf } from './DesktopBotWorkspace';
 
 // Direct store-level calls describe the same desktop the GUI's own watch
 // later reports, so they update liveWatchView exactly like the events do.
@@ -9072,5 +9072,17 @@ describe('handoffStepOf', () => {
 
     it('names no step without rows', () => {
         expect(handoffStepOf(undefined)).toBe('');
+    });
+});
+
+describe('HTML gateway error formatting', () => {
+    it('rewrites raw nginx 502 HTML into a concise localized message', () => {
+        const html = '<html> <head><title>502 Bad Gateway</title></head> <body> <center><h1>502 Bad Gateway</h1></center> <hr><center>nginx/1.17.8</center> </body> </html>';
+        expect(desktopBotBubbleBody(html, true, '', 'zh-Hans')).toBe('服务暂时不可用（502 Bad Gateway），请稍后重试。');
+        expect(desktopBotBubbleBody(html, true, '', 'en')).toBe('Service temporarily unavailable (502 Bad Gateway). Please try again shortly.');
+    });
+
+    it('falls back cleanly for HTML error pages without a title', () => {
+        expect(desktopBotBubbleBody('<html><body>boom</body></html>', true, '', 'zh-Hans')).toBe('服务暂时不可用，请稍后重试。');
     });
 });

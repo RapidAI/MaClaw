@@ -1971,6 +1971,13 @@ func desktopLongJobReconcileWaitingCommitment(ctx context.Context, svc *agentser
 		return svc.CloseCommitmentUnrecoverable(ctx, c.ID, "后台任务记录已经丢失，无法核实最终状态")
 	}
 	if j.Status == "cancelled" || j.Status == "unwatched" {
+		if next := desktopLongJobFollowSuperseded(j); next != nil && next.ID != j.ID {
+			if desktopLongJobOpen(next) {
+				desktopLongJobScheduleCommitmentRescan(svc, c.ID, next.ID, next.SourceRun, time.Now().UTC().Add(2*time.Minute))
+				return nil
+			}
+			return desktopLongJobReconcileWaitingCommitment(ctx, svc, c, next, next.SourceRun)
+		}
 		detail := "后台任务已取消或停止托管"
 		if strings.TrimSpace(j.EndReason) != "" {
 			detail += "：" + strings.TrimSpace(j.EndReason)
@@ -2201,6 +2208,13 @@ func desktopLongJobKeepsRunning(j *desktopLongJob) bool {
 // that job: the run can finish once it has delivered the result.
 func desktopLongJobOutcome(runID string) (string, string, bool) {
 	j := desktopLongJobForRun(runID)
+	if j == nil {
+		// A periodic watch turn for a still-running background job must keep
+		// task_outcome="running" so finishCommitmentForRun does not close the
+		// commitment as completed while the job is still running, and so
+		// desktopReconcileDelivery does not run deliverable extraction on it.
+		j = desktopLongJobWatchParent(runID)
+	}
 	if j == nil || (j.Status != "running" && j.Status != "stalled") {
 		return "", "", false
 	}

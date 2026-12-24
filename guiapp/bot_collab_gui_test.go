@@ -108,3 +108,58 @@ func TestBotCollabValidBotIDRejectsControlChars(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBotCollabFriendsReadsEntriesAndSharedBotIDs(t *testing.T) {
+	body := []byte(`{
+		"entries": [
+			{
+				"invite_id": "inv-out-1", "user_id": "u-bob", "contact": "bob@example.com",
+				"direction": "outgoing", "status": "accepted",
+				"bots": [{"bot_id": "bot_b", "name": "检索助手", "alias": "检索助手#bob@example.com", "pseudo_id": "collab:inv-out-1:bot_b"}]
+			},
+			{
+				"invite_id": "inv-in-1", "user_id": "u-alice", "contact": "alice@example.com",
+				"direction": "incoming", "status": "accepted",
+				"bots": [{"bot_id": "bot_a", "name": "我的助手"}]
+			}
+		],
+		"invites": [
+			{"id": "inv-in-1", "shared_bot_ids": ["bot_a", "bot_a2"]}
+		]
+	}`)
+	entries, err := parseBotCollabFriends(body)
+	if err != nil {
+		t.Fatalf("parse friends: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v, want 2", entries)
+	}
+	if entries[0].InviteID != "inv-out-1" || entries[0].Direction != "outgoing" || entries[0].Status != "accepted" {
+		t.Fatalf("first entry = %+v", entries[0])
+	}
+	if len(entries[0].Bots) != 1 || entries[0].Bots[0].Alias != "检索助手#bob@example.com" {
+		t.Fatalf("first entry bots = %+v", entries[0].Bots)
+	}
+	if entries[1].InviteID != "inv-in-1" || entries[1].Direction != "incoming" {
+		t.Fatalf("second entry = %+v", entries[1])
+	}
+	if len(entries[1].SharedBotIDs) != 2 || entries[1].SharedBotIDs[1] != "bot_a2" {
+		t.Fatalf("second entry shared_bot_ids = %+v", entries[1].SharedBotIDs)
+	}
+}
+
+func TestInviteAndRemoveBotCollabFriendValidateInput(t *testing.T) {
+	var a App
+	if err := a.InviteBotCollabFriend("   "); err == nil || !strings.Contains(err.Error(), "邮箱或手机号") {
+		t.Fatalf("empty contact err = %v", err)
+	}
+	if err := a.InviteBotCollabFriend("bad\ncontact"); err == nil || !strings.Contains(err.Error(), "邮箱或手机号") {
+		t.Fatalf("control char contact err = %v", err)
+	}
+	if err := a.RemoveBotCollabFriend(""); err == nil || !strings.Contains(err.Error(), "协作邀请") {
+		t.Fatalf("empty inviteID err = %v", err)
+	}
+	if err := a.RemoveBotCollabFriend("../bad"); err == nil {
+		t.Fatal("invalid inviteID accepted")
+	}
+}

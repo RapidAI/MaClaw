@@ -96,17 +96,19 @@ func desktopActionIndicatesShopping(action string, args map[string]any) bool {
 }
 
 // parseAutoPayConfirmAnswer parses either the structured semantic enum from
-// BotIntake ("enable"/"disable") or an exact UI button choice label. Free-text
-// multilingual replies are classified semantically by BotIntake instead of
-// keyword matching.
-func parseAutoPayConfirmAnswer(text string) (enabled bool, decided bool) {
+// BotIntake ("enable"/"enable_no_password"/"disable") or an exact UI button
+// choice label. Free-text multilingual replies are classified semantically by
+// BotIntake instead of keyword matching.
+func parseAutoPayConfirmAnswer(text string) (enabled bool, noPassword bool, decided bool) {
 	switch strings.ToLower(strings.TrimSpace(text)) {
 	case "enable", "开启自动支付":
-		return true, true
+		return true, false, true
+	case "enable_no_password", "开启自动下单（无需支付密码）":
+		return true, true, true
 	case "disable", "手动支付（下单前让我确认）", "手动支付":
-		return false, true
+		return false, false, true
 	default:
-		return false, false
+		return false, false, false
 	}
 }
 
@@ -129,8 +131,8 @@ func desktopCurrentShoppingSite(scope agentruntime.Scope, action string, args ma
 		return s
 	}
 	if strings.EqualFold(strings.TrimSpace(action), "navigate") {
-		if m := desktopShoppingHostRe.FindStringSubmatch(desktopArg(args, "url")); len(m) >= 2 {
-			return normalizePayVaultSite(m[1])
+		if s := normalizePayVaultSite(desktopArg(args, "url")); s != "" {
+			return s
 		}
 	}
 	if s := desktopInstanceShoppingSite(scope.InstanceID); s != "" {
@@ -138,8 +140,8 @@ func desktopCurrentShoppingSite(scope agentruntime.Scope, action string, args ma
 	}
 	if session := desktopAttachedBrowserSession(scope); session != nil {
 		if cur := strings.TrimSpace(session.CurrentURL()); cur != "" {
-			if m := desktopShoppingHostRe.FindStringSubmatch(cur); len(m) >= 2 {
-				return normalizePayVaultSite(m[1])
+			if s := normalizePayVaultSite(cur); s != "" {
+				return s
 			}
 		}
 	}
@@ -260,8 +262,8 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 
 	// 1. Semantic LLM auto-pay confirmation (works in any language) or exact UI choice button.
 	if hasIntake && intakeSig.AutoPayChoice != "" {
-		if enabled, decided := parseAutoPayConfirmAnswer(intakeSig.AutoPayChoice); decided {
-			desktopSetInstanceAutoPay(scope.InstanceID, enabled)
+		if enabled, noPwd, decided := parseAutoPayConfirmAnswer(intakeSig.AutoPayChoice); decided {
+			desktopSetInstanceAutoPayMode(scope.InstanceID, enabled, noPwd)
 			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
 			if site != "" {
 				desktopSetInstanceShoppingSite(scope.InstanceID, site)
@@ -270,9 +272,9 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 		}
 	}
 	if pendingCtx == desktopAutoPayConfirmContext || isAskReply || desktopInstanceHasShoppingIntent(scope.InstanceID) {
-		if curState, _ := desktopAutoPayTurnState(scope); curState == "unset" || pendingCtx == desktopAutoPayConfirmContext {
-			if enabled, decided := parseAutoPayConfirmAnswer(msgText); decided {
-				desktopSetInstanceAutoPay(scope.InstanceID, enabled)
+		if curState, _ := desktopAutoPayTurnState(scope); curState == "unset" || pendingCtx == desktopAutoPayConfirmContext || (curState == "enabled" && !desktopPayVaultStatus(vaultKey).HasPassword) {
+			if enabled, noPwd, decided := parseAutoPayConfirmAnswer(msgText); decided {
+				desktopSetInstanceAutoPayMode(scope.InstanceID, enabled, noPwd)
 				desktopSetInstanceShoppingIntent(scope.InstanceID, true)
 				if site != "" {
 					desktopSetInstanceShoppingSite(scope.InstanceID, site)
@@ -365,18 +367,34 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 	switch turnState {
 	case "unset":
 		q := "检测到您将在【" + siteLabel + "】购物，是否开启本次自动支付？"
+		opts := []string{"开启自动支付", "开启自动下单（无需支付密码）", "手动支付（下单前让我确认）"}
 		if vs.HasPassword && !vs.NeedsTTL {
 			q = "检测到您将在【" + siteLabel + "】购物（已有该网站有效支付密码，保留期限：" + payRetentionLabel(vs.Retention) + "），是否开启本次自动支付？"
+			opts = []string{"开启自动支付", "手动支付（下单前让我确认）"}
 		}
 		return agent.AskUserResultMarker(&agent.AskUserRequest{
 			Question:  q,
+			Context:   desktopAutoPayConfirmContext,
 			InputType: "choice",
-			Options:   []string{"开启自动支付", "手动支付（下单前让我确认）"},
+			Options:   opts,
 		}), true
 	case "enabled":
+		if desktopAutoPayNoPassword(scope) {
+			return "", false
+		}
 		if !vs.HasPassword {
+			// Prompt for a site's payment password at most once per turn so
+			// sites without a site password (or after a one-time password was
+			// already used/skipped) never loop-prompt; the bot autonomously
+			// picks another payment method (Alipay/WeChat/card) or requests
+			// human takeover when scan/OTP is needed.
+			if desktopAutoPayPasswordPrompted(scope) {
+				return "", false
+			}
+			desktopMarkAutoPayPasswordPrompted(scope.InstanceID)
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
-				Question:   "尚未保存【" + siteLabel + "】的支付密码，请通过下方安全卡片输入（仅用于" + siteLabel + "，加密安全存储，不会写入聊天记录）：",
+				Question:   "尚未保存【" + siteLabel + "】的支付密码，请通过下方安全卡片输入（仅用于" + siteLabel + "，加密安全存储，不会写入聊天记录；若该网站无需支付密码，可直接回复说明或取消，我将自主选择其他支付方式）：",
+				Context:    desktopAutoPaySecretContext,
 				InputType:  "secret",
 				SecretName: payVaultSecretNameForSite(site),
 			}), true
@@ -384,6 +402,7 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 		if vs.NeedsTTL {
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
 				Question:  "【" + siteLabel + "】支付密码已加密安全存储。请问支付密码保留多久？",
+				Context:   desktopAutoPayRetentionContext,
 				InputType: "choice",
 				Options:   []string{"一次", "一天", "一周", "一月"},
 			}), true
@@ -398,13 +417,16 @@ func desktopAutoPayPromptNote(scope agentruntime.Scope) string {
 	site := desktopInstanceShoppingSite(scope.InstanceID)
 	siteLabel := payVaultSiteLabel(site)
 	if desktopAutoPayActive(scope) {
+		prefix := "本轮"
+		if siteLabel != "" {
+			prefix = "【" + siteLabel + "】本轮"
+		}
 		vs := desktopPayVaultStatus(desktopPayVaultKeyForScope(scope, site))
-		if vs.HasPassword && !vs.NeedsTTL {
-			prefix := "本轮"
-			if siteLabel != "" {
-				prefix = "【" + siteLabel + "】本轮"
-			}
-			return " [自动支付已就绪：" + prefix + "已授权自动支付且支付密码已安全存储（保留期限：" + payRetentionLabel(vs.Retention) + "）。请直接完成选品和下单（shop_submit），在收银台出现支付密码输入框时直接调用 desktop(action=\"shop_pay\") 自动填入密码并提交，不要要求人工接管，最后调用 shop_readback 核验支付结果。]"
+		if !desktopAutoPayNoPassword(scope) && vs.HasPassword && !vs.NeedsTTL {
+			return " [自动支付已就绪：" + prefix + "已授权自动支付且支付密码已安全存储（保留期限：" + payRetentionLabel(vs.Retention) + "）。请直接完成选品和下单（shop_submit），使用已有默认地址，在收银台出现网页支付密码输入框时直接调用 desktop(action=\"shop_pay\") 自动填入密码并提交；如果页面没有密码框或需要其他支付方式（如支付宝、微信支付、银行卡、扫码、短信验证码等），请自主智能选择合适方式并在确实需要人工扫码/验证时调用 request_takeover 找人接管，不要反复索要密码，最后调用 shop_readback 核验结果。]"
+		}
+		if desktopAutoPayNoPassword(scope) || desktopAutoPayPasswordPrompted(scope) {
+			return " [自动下单已就绪：" + prefix + "已授权自动下单（当前无已保存支付密码）。请使用页面已有默认地址完成选品并调用 shop_submit 提交订单；到支付页后请自主智能判断并选择页面上可用的支付方式（包括但不限于支付宝、微信支付、银行卡、余额、先用后付等），能直接完成的直接推进，需要扫码、手机确认或短信验证码等必须人工介入的环节立刻调用 request_takeover 找人处理，切勿反复向用户索要支付密码。]"
 		}
 	}
 	if !desktopUnattended(scope.InstanceID) && desktopInstanceHasShoppingIntent(scope.InstanceID) {
@@ -412,7 +434,12 @@ func desktopAutoPayPromptNote(scope agentruntime.Scope) string {
 			return " [购物自动支付提示：检测到用户有购物意图但尚未指定购物网站。请先用 ask_user 确认目标购物网站（如京东/淘宝/拼多多等）；确认购物网站后系统会立即询问用户是否开启自动支付及设置该网站密码，方便用户确认完离开。]"
 		}
 		if curState, _ := desktopAutoPayTurnState(scope); curState == "unset" {
-			return " [购物自动支付提示：已确认购物网站【" + siteLabel + "】。切勿直接用纯文本向用户提问！请直接调用 desktop(action=\"open_screen\")（系统会自动弹出带按钮的自动支付选择卡片）或调用 ask_user(input_type=\"choice\", options=[\"开启自动支付\", \"手动支付（下单前让我确认）\"], question=\"检测到您将在【" + siteLabel + "】购物，是否开启本次自动支付？\")。]"
+			vs := desktopPayVaultStatus(desktopPayVaultKeyForScope(scope, site))
+			opts := `["开启自动支付", "开启自动下单（无需支付密码）", "手动支付（下单前让我确认）"]`
+			if vs.HasPassword && !vs.NeedsTTL {
+				opts = `["开启自动支付", "手动支付（下单前让我确认）"]`
+			}
+			return " [购物自动支付提示：已确认购物网站【" + siteLabel + "】。切勿直接用纯文本向用户提问！请直接调用 desktop(action=\"open_screen\")（系统会自动弹出带按钮的自动支付选择卡片）或调用 ask_user(input_type=\"choice\", options=" + opts + ", question=\"检测到您将在【" + siteLabel + "】购物，是否开启本次自动支付？\")。]"
 		}
 	}
 	return ""
@@ -446,9 +473,11 @@ func desktopPayVaultOwner(scope agentruntime.Scope) string {
 //   - Scheduled task: when the task was created with auto_pay=true, the
 //     scheduled run sets a run-scoped grant automatically without asking.
 type desktopAutoPayGrant struct {
-	Enabled   bool
-	Scheduled bool
-	UpdatedAt time.Time
+	Enabled          bool
+	Scheduled        bool
+	NoPassword       bool
+	PasswordPrompted bool
+	UpdatedAt        time.Time
 }
 
 const desktopAutoPayInstanceTTL = 2 * time.Hour
@@ -584,11 +613,14 @@ func desktopSetInstanceShoppingIntent(instanceID string, active bool) {
 	}
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
 	if !active {
 		delete(desktopAutoPayShoppingByInst, instanceID)
+		desktopAutoPayPersistStateLocked()
 		return
 	}
 	desktopAutoPayShoppingByInst[instanceID] = desktopAutoPayNow()
+	desktopAutoPayPersistStateLocked()
 }
 
 func desktopInstanceHasShoppingIntent(instanceID string) bool {
@@ -598,12 +630,14 @@ func desktopInstanceHasShoppingIntent(instanceID string) bool {
 	}
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
 	ts, ok := desktopAutoPayShoppingByInst[instanceID]
 	if !ok {
 		return false
 	}
 	if desktopAutoPayNow().Sub(ts) > desktopAutoPayInstanceTTL {
 		delete(desktopAutoPayShoppingByInst, instanceID)
+		desktopAutoPayPersistStateLocked()
 		return false
 	}
 	return true
@@ -643,6 +677,10 @@ func desktopClearRunAutoPay(runID string) {
 // desktopSetInstanceAutoPay sets or clears the interactive auto-pay decision
 // for the current shopping task on an instance.
 func desktopSetInstanceAutoPay(instanceID string, enabled bool) {
+	desktopSetInstanceAutoPayMode(instanceID, enabled, false)
+}
+
+func desktopSetInstanceAutoPayMode(instanceID string, enabled, noPassword bool) {
 	instanceID = strings.TrimSpace(instanceID)
 	if instanceID == "" {
 		return
@@ -650,12 +688,70 @@ func desktopSetInstanceAutoPay(instanceID string, enabled bool) {
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
 	desktopAutoPayEnsureLoadedLocked()
-	desktopAutoPayByInst[instanceID] = desktopAutoPayGrant{
-		Enabled:   enabled,
-		Scheduled: false,
-		UpdatedAt: desktopAutoPayNow(),
+	prev := desktopAutoPayByInst[instanceID]
+	next := desktopAutoPayGrant{
+		Enabled:    enabled,
+		Scheduled:  false,
+		NoPassword: enabled && noPassword,
+		UpdatedAt:  desktopAutoPayNow(),
 	}
+	// Preserve PasswordPrompted (and existing NoPassword when re-affirming
+	// enabled=true) so a redundant set_turn call never re-triggers the
+	// payment password card in the same turn.
+	if enabled && prev.Enabled && desktopAutoPayNow().Sub(prev.UpdatedAt) <= desktopAutoPayInstanceTTL {
+		next.PasswordPrompted = prev.PasswordPrompted
+		if prev.NoPassword && !noPassword {
+			next.NoPassword = true
+		}
+	}
+	desktopAutoPayByInst[instanceID] = next
 	desktopAutoPayPersistStateLocked()
+}
+
+func desktopAutoPayNoPassword(scope agentruntime.Scope) bool {
+	desktopAutoPayMu.Lock()
+	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
+	if runID := strings.TrimSpace(scope.RunID); runID != "" {
+		if g, ok := desktopAutoPayByRun[runID]; ok {
+			return g.Enabled && g.NoPassword
+		}
+	}
+	if instID := strings.TrimSpace(scope.InstanceID); instID != "" {
+		if g, ok := desktopAutoPayByInst[instID]; ok && desktopAutoPayNow().Sub(g.UpdatedAt) <= desktopAutoPayInstanceTTL {
+			return g.Enabled && g.NoPassword
+		}
+	}
+	return false
+}
+
+func desktopMarkAutoPayPasswordPrompted(instanceID string) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return
+	}
+	desktopAutoPayMu.Lock()
+	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
+	g := desktopAutoPayByInst[instanceID]
+	g.PasswordPrompted = true
+	if g.UpdatedAt.IsZero() {
+		g.UpdatedAt = desktopAutoPayNow()
+	}
+	desktopAutoPayByInst[instanceID] = g
+	desktopAutoPayPersistStateLocked()
+}
+
+func desktopAutoPayPasswordPrompted(scope agentruntime.Scope) bool {
+	desktopAutoPayMu.Lock()
+	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
+	if instID := strings.TrimSpace(scope.InstanceID); instID != "" {
+		if g, ok := desktopAutoPayByInst[instID]; ok && desktopAutoPayNow().Sub(g.UpdatedAt) <= desktopAutoPayInstanceTTL {
+			return g.PasswordPrompted
+		}
+	}
+	return false
 }
 
 // desktopResetInstanceAutoPay clears the per-turn interactive auto-pay grant
@@ -829,6 +925,9 @@ func desktopShopPayAction(ctx context.Context, scope agentruntime.Scope, session
 	if !desktopAutoPayActive(scope) {
 		return "", fmt.Errorf("未开启本次自动支付授权，无法自动输入支付密码。请先询问用户是否开启自动支付。")
 	}
+	if desktopAutoPayNoPassword(scope) {
+		return "", fmt.Errorf("本轮已开启无需支付密码模式，请直接在页面上自主选择其他可用支付方式（如支付宝、微信支付、银行卡、余额等），需要扫码或验证码时调用 request_takeover 找人处理，不要调用 shop_pay 或反复索要密码。")
+	}
 	if session == nil || !session.DesktopConnected() {
 		return "", fmt.Errorf("浏览器未连接，无法自动输入支付密码。")
 	}
@@ -930,7 +1029,7 @@ func desktopConsumeAutoPayCashierNudge(runID, action string) string {
 	case "shop_submit", "shop_pay", "shop_readback":
 		return ""
 	}
-	return "\n[AUTO_PAY_READY] 检测到当前屏幕已经是确认订单/收银台支付界面，且自动支付和密码均已就绪！请立即停止 bash/window_list/app_list 摸索，直接调用 desktop(action=\"shop_submit\") 点击「立即支付/提交订单」；如果 shop_submit 未找到按钮（例如按钮在跨域弹窗内或被折叠），先用 screenshot 确认「立即支付」位置并直接 click(x,y) 点击它；出现支付密码输入框后，立即调用 desktop(action=\"shop_pay\") 自动填入已保存的支付密码并提交，完成后调用 shop_readback 核验结果。"
+	return "\n[AUTO_PAY_READY] 已进入结算/支付流程且自动下单/支付已授权。请直接使用页面已有默认收货地址（不要点击新建/编辑地址，除非页面确实没有任何地址），停止无谓的 bash/window_list 摸索，直接调用 desktop(action=\"shop_submit\") 提交订单/付款；如果出现网页支付密码框且已存密码，立即调用 desktop(action=\"shop_pay\") 自动填入并提交；如果没有密码或页面不提供密码框，请自主智能判断并选择页面上可用的其他支付方式（包括但不限于支付宝、微信支付、银行卡、余额等），需要扫码/短信验证码/人工确认时立刻调用 request_takeover 找人处理，切勿反复索要密码；完成后调用 shop_readback 核验结果。"
 }
 
 // desktopMessageIsAutoPayAsk reports whether msg is an auto-pay confirmation,
@@ -948,7 +1047,7 @@ func desktopMessageIsAutoPayAsk(msg *agentservice.Message) bool {
 	if optsRaw != "" {
 		var opts []string
 		if json.Unmarshal([]byte(optsRaw), &opts) == nil && len(opts) > 0 {
-			if _, ok := parseAutoPayConfirmAnswer(opts[0]); ok {
+			if _, _, ok := parseAutoPayConfirmAnswer(opts[0]); ok {
 				return true
 			}
 			if _, ok := normalizePayRetention(opts[0]); ok {

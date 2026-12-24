@@ -252,8 +252,8 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	})
 	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "Buy me the cheapest drink on JD", nil)
 	marker, hold := desktopAutoPayPrecheck(scope, "open_screen", nil)
-	if !hold || !strings.Contains(marker, "是否开启本次自动支付") {
-		t.Fatalf("expected auto-pay confirm ask, got hold=%v marker=%s", hold, marker)
+	if !hold || !strings.Contains(marker, "是否开启本次自动支付") || !strings.Contains(marker, desktopAutoPayConfirmContext) {
+		t.Fatalf("expected auto-pay confirm ask with context, got hold=%v marker=%s", hold, marker)
 	}
 
 	// Step 2: User confirms auto-pay in any language (classified semantically by BotIntake) -> PAYMENT_PASSWORD_JD_COM card.
@@ -273,8 +273,8 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	})
 	desktopInitTurnAutoPay(scope, reqConfirm, "Yes, enable auto pay please", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
-	if !hold || !strings.Contains(marker, "PAYMENT_PASSWORD_JD_COM") {
-		t.Fatalf("expected PAYMENT_PASSWORD_JD_COM secret card ask, got hold=%v marker=%s", hold, marker)
+	if !hold || !strings.Contains(marker, "PAYMENT_PASSWORD_JD_COM") || !strings.Contains(marker, desktopAutoPaySecretContext) {
+		t.Fatalf("expected PAYMENT_PASSWORD_JD_COM secret card ask with context, got hold=%v marker=%s", hold, marker)
 	}
 
 	// Step 3: User submits password via guiapp metadata (bot_secret_name=PAYMENT_PASSWORD_JD_COM)
@@ -291,8 +291,8 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	}
 	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "已在本机保存 PAYMENT_PASSWORD_JD_COM。", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
-	if !hold || !strings.Contains(marker, "密码保留多久") {
-		t.Fatalf("expected retention ask, got hold=%v marker=%s", hold, marker)
+	if !hold || !strings.Contains(marker, "密码保留多久") || !strings.Contains(marker, desktopAutoPayRetentionContext) {
+		t.Fatalf("expected retention ask with context, got hold=%v marker=%s", hold, marker)
 	}
 
 	// Step 4: User answers retention in Japanese (classified semantically by BotIntake -> "week") -> pass through!
@@ -350,5 +350,101 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	marker, hold = desktopAutoPayPrecheck(scope, "navigate", map[string]any{"url": "https://www.taobao.com"})
 	if !hold || !strings.Contains(marker, "淘宝/天猫") || !strings.Contains(marker, "PAYMENT_PASSWORD_TAOBAO_COM") {
 		t.Fatalf("expected Taobao-specific PAYMENT_PASSWORD_TAOBAO_COM prompt (isolated from JD), got hold=%v marker=%s", hold, marker)
+	}
+	// If the user skips/continues without saving a password, we must NOT loop-prompt
+	// for the password a second time in the same turn — even if shop_autopay(set_turn, enabled=true)
+	// is called redundantly.
+	desktopSetInstanceAutoPay(scope.InstanceID, true)
+	if marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
+		t.Fatalf("expected no second password prompt in same turn, got hold=%v marker=%s", hold, marker)
+	}
+
+	// Step 7: Site without payment password (e.g. dangdang.com) -> user says no password needed
+	// (semantic BotIntake auto_pay_choice="enable_no_password") -> passes straight through without forcing a password card!
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:           "new",
+		ShoppingIntent: true,
+		ShoppingSite:   "dangdang.com",
+	})
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "在当当买本书", nil)
+	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
+	if !hold || !strings.Contains(marker, "dangdang.com") || !strings.Contains(marker, "无需支付密码") {
+		t.Fatalf("expected dangdang auto-pay card with no-password option, got hold=%v marker=%s", hold, marker)
+	}
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:          "continue",
+		AutoPayChoice: "enable_no_password",
+	})
+	desktopInitTurnAutoPay(scope, reqConfirm, "当当没有支付密码，直接下单，需要扫码再找我", nil)
+	if marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
+		t.Fatalf("expected no-password auto-order mode to pass straight through, got hold=%v marker=%s", hold, marker)
+	}
+	if !desktopAutoPayActive(scope) || !desktopAutoPayNoPassword(scope) {
+		t.Fatalf("expected auto-pay active with NoPassword=true")
+	}
+	if _, err := desktopShopPayAction(context.Background(), scope, nil, "", nil); err == nil || !strings.Contains(err.Error(), "无需支付密码模式") {
+		t.Fatalf("expected shop_pay in no-password mode to guide alternative payment methods, got err=%v", err)
+	}
+}
+
+func TestPayVaultRegistrableDomainNormalization(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://checkoutb.dangdang.com/checkout.aspx?id=1", "dangdang.com"},
+		{"https://product.dangdang.com/29881234.html", "dangdang.com"},
+		{"https://www.rakuten.co.jp/item/1", "rakuten.co.jp"},
+		{"https://item.jd.com/10001.html", "jd.com"},
+		{"https://mobile.yangkeduo.com/order_checkout.html", "pinduoduo.com"},
+		{"https://cart.taobao.com/cart.htm", "taobao.com"},
+		{"https://detail.tmall.com/item.htm", "taobao.com"},
+		{"https://www.amazon.co.uk/dp/B001", "amazon.com"},
+		{"https://shop.argos.co.uk/product/1", "argos.co.uk"},
+		{"chrome://newtab", ""},
+		{"about:blank", ""},
+		{"http://127.0.0.1:8080/test", ""},
+		{"http://localhost:3000/shop", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizePayVaultSite(tc.in); got != tc.want {
+			t.Errorf("normalizePayVaultSite(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDesktopAutoPayShoppingIntentPersistsAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := desktopPayVaultDir
+	desktopPayVaultDir = dir
+	t.Cleanup(func() {
+		desktopPayVaultDir = oldDir
+		desktopAutoPayMu.Lock()
+		desktopAutoPayLoadedDir = ""
+		desktopAutoPayMu.Unlock()
+	})
+
+	instID := "inst-persist-reload-1"
+	desktopSetInstanceShoppingIntent(instID, true)
+	desktopSetInstanceShoppingSite(instID, "https://checkoutb.dangdang.com/checkout.aspx")
+	desktopSetInstanceAutoPayMode(instID, true, true)
+
+	// Simulate process restart by clearing in-memory maps and reload sentinel.
+	desktopAutoPayMu.Lock()
+	delete(desktopAutoPayShoppingByInst, instID)
+	delete(desktopAutoPaySiteByInst, instID)
+	delete(desktopAutoPayByInst, instID)
+	desktopAutoPayLoadedDir = ""
+	desktopAutoPayMu.Unlock()
+
+	if !desktopInstanceHasShoppingIntent(instID) {
+		t.Fatalf("expected shopping intent to persist across reload")
+	}
+	if got := desktopInstanceShoppingSite(instID); got != "dangdang.com" {
+		t.Fatalf("expected persisted normalized site dangdang.com, got %q", got)
+	}
+	scope := agentruntime.Scope{InstanceID: instID}
+	if !desktopAutoPayActive(scope) || !desktopAutoPayNoPassword(scope) {
+		t.Fatalf("expected auto-pay grant with NoPassword=true to persist across reload")
 	}
 }

@@ -601,12 +601,16 @@ func (s *MemoryStore) DeleteSession(tenantID, userID, instanceID, sessionID stri
 
 func (s *MemoryStore) reviseMessageLocked(v Message) {
 	items := s.messages[v.SessionID]
-	for i := range items {
-		if items[i].ID == v.ID {
-			items[i] = v
-			s.messages[v.SessionID] = items
-			s.touchMessagesRewrite(v.SessionID)
-			return
+	if strings.TrimSpace(v.ID) == "" {
+		v.ID = NewID("msg")
+	} else {
+		for i := range items {
+			if items[i].ID == v.ID {
+				items[i] = v
+				s.messages[v.SessionID] = items
+				s.touchMessagesRewrite(v.SessionID)
+				return
+			}
 		}
 	}
 	s.messages[v.SessionID] = append(items, v)

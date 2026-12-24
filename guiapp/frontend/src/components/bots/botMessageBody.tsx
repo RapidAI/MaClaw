@@ -2,6 +2,7 @@ import { createContext, memo, useContext, type MouseEvent, type ReactNode } from
 import { AssistantMermaidDiagram, isMermaidCodeFence } from '../ai/AssistantMermaidDiagram';
 import { lightTheme } from '../ai/aiAssistantPanelTheme';
 import { parseMarkdownTableCells } from '../ai/aiAssistantMarkdownTable';
+import { openGuiNav, parseGuiNavLink, type GuiNavId } from '../../utils/guiNavLink';
 
 // Bot replies often arrive as raw Markdown. The transcript stores that text
 // unchanged and only formats assistant bubbles here.
@@ -33,7 +34,7 @@ export function botMessageIsStructured(text: string): boolean {
         || text.includes('```')
         || /(^|\n)[ \t]*~{3,}/.test(text)
         || /\[[^\]\n]+\]\([^)\n]+\)/.test(text)
-        || /https?:\/\/\S+/.test(text)
+        || /(?:https?|maclaw):\/\/\S+/i.test(text)
         || /\*\*[^*\n]+\*\*/.test(text)
         || /~~[^~\n]+~~/.test(text)
         || /\*[^*\n]+\*/.test(text)
@@ -108,12 +109,13 @@ function bodyCells(line: string): string[] | null {
 // view changes. Paths are matched only under well-known roots so ordinary
 // prose like "a/b" stays text.
 const URL_AT = /https?:\/\/[^\s<>()\[\]{}"'`\u3000-\u303f\uff01-\uff0f\uff1a-\uff20]+/y;
-const MD_LINK_AT = /\[([^\]\n]{1,80})\]\((https?:\/\/[^\s)]+)\)/y;
+const NAV_URL_AT = /maclaw:\/\/nav\/[a-z0-9-]+\/?/iy;
+const MD_LINK_AT = /\[([^\]\n]{1,80})\]\(((?:https?|maclaw):\/\/[^\s)]+)\)/iy;
 const PATH_AT = /(?:~\/|\/(?:Users|home|tmp|var|opt|data|workspace|Volumes|private|mnt|srv)\/|[A-Za-z]:\\)[^\s`"'<>\u3000-\u303f\uff01-\uff0f\uff1a-\uff20]+/y;
 const HASH_AT = /[0-9a-f]{7,40}(?![0-9A-Za-z_])/y;
 const TRAILING_PUNCT = /[.,;:!?'")\]]+$/;
 
-type Chip = { kind: 'link' | 'path' | 'commit'; value: string; label: string; length: number };
+type Chip = { kind: 'link' | 'nav' | 'path' | 'commit'; value: string; navId?: GuiNavId; label: string; length: number };
 
 function boundaryBefore(text: string, index: number): boolean {
     return index === 0 || !/[A-Za-z0-9_\/.\-#@]/.test(text[index - 1]);
@@ -139,10 +141,29 @@ function chipAt(text: string, index: number): Chip | null {
     if (text[index] === '[') {
         MD_LINK_AT.lastIndex = index;
         const md = MD_LINK_AT.exec(text);
-        if (md) return { kind: 'link', value: md[2], label: md[1], length: md[0].length };
+        if (md) {
+            const navId = parseGuiNavLink(md[2]);
+            if (navId) {
+                return { kind: 'nav', value: md[2], navId, label: md[1], length: md[0].length };
+            }
+            if (/^https?:\/\//i.test(md[2])) {
+                return { kind: 'link', value: md[2], label: md[1], length: md[0].length };
+            }
+        }
     }
     if (!boundaryBefore(text, index)) return null;
     const ch = text[index];
+    if (ch === 'm' || ch === 'M') {
+        NAV_URL_AT.lastIndex = index;
+        const nav = NAV_URL_AT.exec(text);
+        if (nav) {
+            const value = nav[0].replace(TRAILING_PUNCT, '');
+            const navId = parseGuiNavLink(value);
+            if (navId) {
+                return { kind: 'nav', value, navId, label: navId === 'email' ? '前往邮件连接' : value, length: value.length };
+            }
+        }
+    }
     if (ch === 'h') {
         URL_AT.lastIndex = index;
         const url = URL_AT.exec(text);
@@ -194,6 +215,23 @@ export const BotChipContext = createContext<BotChipHandlers>({});
 
 function BotChip({ chip }: { chip: Chip }) {
     const handlers = useContext(BotChipContext);
+    if (chip.kind === 'nav' && chip.navId) {
+        const targetId = chip.navId;
+        return (
+            <button
+                type="button"
+                className="desktop-bot-chat__chip desktop-bot-chat__chip--nav"
+                data-testid="bot-chip-nav"
+                data-nav-id={targetId}
+                title={chip.value}
+                onClick={event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void openGuiNav(targetId);
+                }}
+            >{chip.label}</button>
+        );
+    }
     if (chip.kind === 'link') {
         return (
             <a

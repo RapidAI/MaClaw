@@ -1556,4 +1556,603 @@ input[type="radio"]{
   }
 }
 
+/* ==========================================================================
+   Round 5: Global Ergonomics, Breadcrumb, Scrollbars & Remaining Tabs Polish
+   ========================================================================== */
+
+/* 21. Calm Custom Scrollbars, Focus Rings & Smooth Tab Reveal */
+.side .nav,
+.table-wrap,
+.console,
+pre,
+textarea,
+.modal-card{
+  scrollbar-width:thin;
+  scrollbar-color:#cbd5e1 transparent;
+}
+.side .nav::-webkit-scrollbar,
+.table-wrap::-webkit-scrollbar,
+.console::-webkit-scrollbar,
+pre::-webkit-scrollbar,
+textarea::-webkit-scrollbar,
+.modal-card::-webkit-scrollbar{
+  width:6px;
+  height:6px;
+}
+.side .nav::-webkit-scrollbar-thumb,
+.table-wrap::-webkit-scrollbar-thumb,
+.console::-webkit-scrollbar-thumb,
+pre::-webkit-scrollbar-thumb,
+textarea::-webkit-scrollbar-thumb,
+.modal-card::-webkit-scrollbar-thumb{
+  background:#cbd5e1;
+  border-radius:999px;
+}
+.side .nav::-webkit-scrollbar-thumb:hover,
+.table-wrap::-webkit-scrollbar-thumb:hover,
+.console::-webkit-scrollbar-thumb:hover,
+pre::-webkit-scrollbar-thumb:hover,
+textarea::-webkit-scrollbar-thumb:hover{
+  background:#94a3b8;
+}
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible{
+  outline:none;
+  box-shadow:0 0 0 3px rgba(37,99,235,.18)!important;
+}
+@keyframes hcPanelReveal{
+  from{opacity:0;transform:translateY(3px)}
+  to{opacity:1;transform:translateY(0)}
+}
+.panel.active{
+  animation:hcPanelReveal .16s cubic-bezier(.22,1,.36,1);
+}
+@media (prefers-reduced-motion:reduce){
+  .panel.active{animation:none}
+}
+
+/* 22. Topbar Context Breadcrumb Pill */
+.hc-top-crumb{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 10px;
+  border-radius:999px;
+  border:1px solid #dbe4f0;
+  background:#f8fafc;
+  color:#475569;
+  font-size:12px;
+  font-weight:600;
+  line-height:1.2;
+  white-space:nowrap;
+  max-width:340px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.hc-top-crumb .crumb-sep{
+  color:#94a3b8;
+  font-weight:400;
+}
+.hc-top-crumb .crumb-leaf{
+  color:#0f172a;
+  font-weight:650;
+}
+@media (max-width:720px){
+  .hc-top-crumb{display:none}
+}
+
+/* 23. Tab: Skill Market (#tab-skillmarket) */
+#tab-skillmarket .sm-section{
+  border:1px solid #e6ebf2!important;
+  border-radius:14px!important;
+  background:#ffffff!important;
+  box-shadow:none!important;
+}
+#tab-skillmarket .sm-section-kicker{
+  display:inline-flex;
+  align-items:center;
+  padding:2px 8px;
+  border-radius:999px;
+  background:#eff6ff;
+  color:#1d4ed8;
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:.05em;
+  margin-bottom:6px;
+}
+#tab-skillmarket .sm-toolbar{
+  padding:10px 12px;
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+}
+#tab-skillmarket .sm-config-card{
+  border-radius:12px;
+  background:#ffffff;
+}
+
+/* 24. Tab: Compute Market (#tab-computemarket) */
+#tab-computemarket .cm-stats-filter-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+  gap:10px;
+  padding:14px!important;
+  border:1px solid #e2e8f0!important;
+  border-radius:12px!important;
+  background:#f8fafc!important;
+}
+#tab-computemarket .cm-qr-preview{
+  border:1px solid #dbe4f0;
+  border-radius:10px;
+  padding:4px;
+  background:#ffffff;
+}
+
+/* 25. Calm Empty States, Stage Cards & Unified Pagination */
+.list > .hint:only-child{
+  padding:20px 16px!important;
+  border:1px dashed #cbd5e1!important;
+  border-radius:12px!important;
+  background:#f8fafc!important;
+  color:#64748b!important;
+  text-align:center;
+}
+.pager{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-top:12px;
+  padding-top:10px;
+  border-top:1px solid #eef2f7;
+}
+.pager-meta{
+  font-size:12px;
+  color:#64748b;
+  font-variant-numeric:tabular-nums;
+}
+.pager-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+}
+.pager-actions button{
+  height:30px!important;
+  min-height:30px!important;
+  min-width:34px!important;
+  padding:0 10px!important;
+  border-radius:8px!important;
+}
+
+/* ==========================================================================
+   Round 6: File Inputs, Pet/Expert Market, Industry, Redeem Cards & News
+   ========================================================================== */
+
+/* 26. Modern File Upload Input & Disabled Control States */
+input[type="file"]{
+  padding:5px 8px;
+  font-size:12.5px;
+  color:#475569;
+  background:#f8fafc;
+  border:1px dashed #cbd5e1;
+  border-radius:10px;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease;
+}
+input[type="file"]:hover{
+  border-color:#93c5fd;
+  background:#eff6ff;
+}
+input[type="file"]::file-selector-button{
+  margin-right:10px;
+  padding:5px 11px;
+  border:1px solid #cbd5e1;
+  border-radius:7px;
+  background:#ffffff;
+  color:#1e293b;
+  font-size:12px;
+  font-weight:600;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+input[type="file"]::file-selector-button:hover{
+  border-color:#93c5fd;
+  background:#f8fafc;
+  color:#1d4ed8;
+}
+input[type="number"]{
+  font-variant-numeric:tabular-nums;
+}
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled{
+  opacity:.54;
+  cursor:not-allowed;
+}
+
+/* 27. Tabs: Pet Store (#tab-petstore) & AI Expert Market (#tab-expertmarket) */
+#tab-expertmarket .expert-market-categories{
+  padding:14px 16px!important;
+  border:1px solid #e2e8f0!important;
+  border-radius:13px!important;
+  background:#f8fafc!important;
+  margin-bottom:14px;
+}
+#tab-petstore .pet-admin-grid > *,
+#tab-expertmarket .pet-admin-grid > *{
+  border:1px solid #e6ebf2!important;
+  border-radius:13px!important;
+  background:#ffffff!important;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+#tab-petstore .pet-admin-grid > *:hover,
+#tab-expertmarket .pet-admin-grid > *:hover{
+  border-color:#bfdbfe!important;
+  box-shadow:0 6px 16px rgba(15,23,42,.05)!important;
+}
+#expertMarketOwnerDialog{
+  backdrop-filter:blur(4px);
+  -webkit-backdrop-filter:blur(4px);
+}
+#expertMarketOwnerDialog .expert-market-dialog{
+  border-radius:16px!important;
+  border:1px solid #dbe4f0!important;
+  box-shadow:0 24px 60px rgba(15,23,42,.2)!important;
+}
+
+/* 28. Tab: Industry Management (#tab-industrymanagement) */
+#tab-industrymanagement > .grid2{
+  align-items:start;
+}
+
+/* 29. Tab: Redeem Cards (#tab-redeemcards) */
+#tab-redeemcards .stage-card{
+  padding:16px!important;
+  border:1px solid #e2e8f0!important;
+  border-radius:13px!important;
+  background:#f8fafc!important;
+}
+#tab-redeemcards #redeemCardsStatus{
+  max-width:220px;
+}
+
+/* 30. Tab: News (#tab-news) */
+#tab-news #newsEditor{
+  border:1px solid #bfdbfe!important;
+  border-radius:13px!important;
+  background:#fbfdff!important;
+  padding:16px!important;
+  margin-bottom:14px;
+}
+#tab-news #newsPager{
+  justify-content:flex-end;
+  align-items:center;
+  margin-top:12px;
+  padding-top:10px;
+  border-top:1px solid #eef2f7;
+}
+#tab-news #newsPageInfo{
+  font-size:12px;
+  color:#64748b;
+  font-variant-numeric:tabular-nums;
+}
+
+/* ==========================================================================
+   Round 7: Console Terminal, Route Query, Hubs, Policies, Gossip & SkillHub
+   ========================================================================== */
+
+/* 31. Tab: Console (#tab-console) Dark Terminal Surface */
+#tab-console #output.console{
+  background:#0f172a!important;
+  color:#e2e8f0!important;
+  border:1px solid #1e293b!important;
+  border-radius:12px!important;
+  padding:14px 16px!important;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;
+  line-height:1.65;
+  min-height:240px;
+  max-height:65vh;
+  overflow:auto;
+  scrollbar-color:#475569 transparent;
+}
+#tab-console .hc-console-head-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+}
+
+/* 32. Tabs: Route Query (#tab-routequery) & Hubs (#tab-hubs) Summary Cards */
+#tab-routequery .route-query-summary .item,
+#tab-hubs .hub-runtime-summary .item{
+  border:1px solid #e2e8f0!important;
+  border-radius:12px!important;
+  background:#f8fafc!important;
+}
+#tab-routequery .route-query-summary .item strong,
+#tab-hubs .hub-runtime-summary .item strong{
+  font-variant-numeric:tabular-nums;
+  font-size:22px;
+  line-height:1.25;
+  color:#0f172a;
+}
+
+/* 33. Tab: SkillHub & MCP Catalog (#tab-skillhub) */
+#tab-skillhub .import-card{
+  border:1px solid #e2e8f0!important;
+  border-radius:13px!important;
+  background:#f8fafc!important;
+}
+#tab-skillhub .code-textarea{
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;
+  background:#ffffff;
+}
+#tab-skillhub .mcp-secret-panel{
+  padding:12px 14px;
+  border:1px solid #e2e8f0;
+  border-radius:11px;
+  background:#f8fafc;
+}
+
+/* 34. Unified Pagers for Gossip (#gossipPager) & SkillHub (#skillhubPager) */
+#gossipPager,
+#skillhubPager{
+  justify-content:flex-end;
+  align-items:center;
+  margin-top:12px;
+  padding-top:10px;
+  border-top:1px solid #eef2f7;
+}
+#gossipPageInfo,
+#skillhubPageInfo{
+  font-size:12px;
+  color:#64748b;
+  font-variant-numeric:tabular-nums;
+}
+
+/* ==========================================================================
+   Round 9: Compact Density Mode & Clickable KPI Strip Shortcuts
+   ========================================================================== */
+
+/* 35. Topbar Density Toggle & Compact Mode (body.hc-compact) */
+.hc-density-btn{
+  width:32px!important;
+  height:32px!important;
+  min-width:32px!important;
+  min-height:32px!important;
+  padding:0!important;
+  border-radius:9px!important;
+  border:1px solid #d8e0ec!important;
+  background:#ffffff!important;
+  color:#475569!important;
+  display:inline-flex!important;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+.hc-density-btn:hover{
+  border-color:#93c5fd!important;
+  background:#f8fafc!important;
+  color:#0f172a!important;
+}
+.hc-density-btn[aria-pressed="true"]{
+  border-color:#93c5fd!important;
+  background:#eff6ff!important;
+  color:#1d4ed8!important;
+}
+body.hc-compact .main{
+  padding:14px 18px 28px!important;
+}
+body.hc-compact .metrics{
+  gap:8px!important;
+  margin-bottom:12px!important;
+}
+body.hc-compact .metrics .metric{
+  padding:10px 12px!important;
+}
+body.hc-compact .panel.card{
+  padding:14px 16px!important;
+}
+body.hc-compact .item{
+  padding:10px 12px!important;
+}
+body.hc-compact .side .nav button[data-tab]{
+  padding:6px 10px!important;
+}
+body.hc-compact table th,
+body.hc-compact table td{
+  padding:6px 10px!important;
+  font-size:12px!important;
+}
+
+/* 36. Clickable Top KPI Strip Shortcuts */
+.metrics .metric.is-clickable{
+  cursor:pointer;
+  transition:border-color .15s ease,transform .15s ease,box-shadow .15s ease;
+}
+.metrics .metric.is-clickable:hover{
+  border-color:#93c5fd!important;
+  transform:translateY(-1px);
+  box-shadow:0 6px 16px rgba(37,99,235,.07)!important;
+}
+
+/* ==========================================================================
+   Round 10: Scroll-Spy Pills, Narrow Sticky Topbar & Print-Friendly Layout
+   ========================================================================== */
+
+/* 37. Active Scroll-Spy State for In-Page Section Jump Pills */
+.hc-section-pill.is-active{
+  background:#eff6ff!important;
+  border-color:#93c5fd!important;
+  color:#1d4ed8!important;
+  box-shadow:0 1px 2px rgba(37,99,235,.08);
+}
+
+/* 38. Sticky Frosted Topbar on Narrow/Split Viewports (<=960px) */
+@media (max-width:960px){
+  .app .main > .top{
+    position:sticky;
+    top:0;
+    z-index:35;
+    background:rgba(248,250,252,.92);
+    backdrop-filter:blur(8px);
+    -webkit-backdrop-filter:blur(8px);
+    padding:10px 0;
+    margin:-10px 0 10px;
+    border-bottom:1px solid #e2e8f0;
+  }
+}
+
+/* 39. Clean Print-Friendly Output (@media print) */
+@media print{
+  .side,
+  .topbar,
+  .hc-section-pills,
+  .hc-back-to-top,
+  .hc-drawer-backdrop,
+  .hc-side-expand-btn,
+  .hc-mono-copy-btn,
+  .hc-pw-toggle-btn{
+    display:none!important;
+  }
+  .app{
+    display:block!important;
+  }
+  .main{
+    padding:0!important;
+    max-width:none!important;
+  }
+  .panel.card,
+  .item{
+    box-shadow:none!important;
+    border-color:#cbd5e1!important;
+    break-inside:avoid;
+  }
+}
+
+/* ==========================================================================
+   Round 11: Unified Dynamic Modals, Disclosures & Quick-Search Trigger
+   ========================================================================== */
+
+/* 40. Unified Dynamic Modal Reveal Animation & Frosted Glass */
+@keyframes hcModalReveal{
+  from{opacity:0;transform:translateY(6px) scale(.985)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.modal-overlay,
+.session-modal-overlay{
+  backdrop-filter:blur(4px);
+  -webkit-backdrop-filter:blur(4px);
+}
+.modal-card,
+.session-modal,
+#expertMarketOwnerDialog .expert-market-dialog{
+  animation:hcModalReveal .16s cubic-bezier(.22,1,.36,1);
+}
+@media (prefers-reduced-motion:reduce){
+  .modal-card,
+  .session-modal,
+  #expertMarketOwnerDialog .expert-market-dialog{animation:none}
+}
+
+/* 41. Cohesive Disclosures (<details>) & Badges */
+details > summary{
+  cursor:pointer;
+  user-select:none;
+  transition:color .14s ease,background .14s ease;
+}
+details > summary:hover{
+  color:#1d4ed8;
+}
+.badge{
+  font-variant-numeric:tabular-nums;
+  vertical-align:middle;
+}
+
+/* 42. Topbar Quick-Search Trigger (visible when sidebar collapsed or narrow) */
+.hc-quick-search-btn{
+  display:none!important;
+  align-items:center;
+  gap:6px;
+  height:32px!important;
+  min-height:32px!important;
+  padding:0 10px!important;
+  border-radius:9px!important;
+  border:1px solid #d8e0ec!important;
+  background:#ffffff!important;
+  color:#475569!important;
+  font-size:12px!important;
+  font-weight:600!important;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease,color .14s ease;
+}
+.hc-quick-search-btn:hover{
+  border-color:#93c5fd!important;
+  background:#f8fafc!important;
+  color:#0f172a!important;
+}
+.hc-quick-search-btn kbd{
+  font-family:inherit;
+  font-size:10.5px;
+  font-weight:700;
+  padding:1px 5px;
+  border-radius:5px;
+  border:1px solid #dbe4f0;
+  background:#f1f5f9;
+  color:#64748b;
+}
+body.hc-sidebar-collapsed .hc-quick-search-btn{
+  display:inline-flex!important;
+}
+@media (max-width:960px){
+  .hc-quick-search-btn{
+    display:inline-flex!important;
+  }
+  .hc-quick-search-btn kbd{
+    display:none;
+  }
+}
+
+/* ==========================================================================
+   Round 17: Table Scroll Cues, Tactile Button Press, and Code Wrap Safety
+   ========================================================================== */
+.table-wrap{
+  background:
+    linear-gradient(90deg,#ffffff 30%,rgba(255,255,255,0)) left center,
+    linear-gradient(90deg,rgba(255,255,255,0),#ffffff 70%) right center,
+    radial-gradient(farthest-side at 0 50%,rgba(15,23,42,.12),rgba(15,23,42,0)) left center,
+    radial-gradient(farthest-side at 100% 50%,rgba(15,23,42,.12),rgba(15,23,42,0)) right center;
+  background-repeat:no-repeat;
+  background-size:28px 100%,28px 100%,10px 100%,10px 100%;
+  background-attachment:local,local,scroll,scroll;
+}
+table td,.badge,.metric .val{
+  font-variant-numeric:tabular-nums;
+}
+.btn-primary:active:not(:disabled),
+.btn-ghost:active:not(:disabled),
+.btn-danger:active:not(:disabled),
+.hc-density-btn:active,
+.hc-quick-search-btn:active{
+  transform:scale(.985);
+}
+.modal-card code,
+.session-modal code,
+.card code{
+  overflow-wrap:anywhere;
+}
+@media (prefers-reduced-motion:reduce){
+  .btn-primary:active:not(:disabled),
+  .btn-ghost:active:not(:disabled),
+  .btn-danger:active:not(:disabled){
+    transform:none;
+  }
+}
+
+
 

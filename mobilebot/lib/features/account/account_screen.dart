@@ -154,6 +154,25 @@ class AccountScreen extends ConsumerWidget {
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () => showProfileSheet(context),
                 ),
+                const Divider(indent: 68),
+                ListTile(
+                  leading: _SettingsIcon(
+                    icon: Icons.people_outline,
+                    color: const Color(0xFF0EA5E9),
+                  ),
+                  title: Text(
+                    Localizations.localeOf(context).languageCode.startsWith('zh')
+                        ? '友好用户'
+                        : 'Friendly users',
+                  ),
+                  subtitle: Text(
+                    Localizations.localeOf(context).languageCode.startsWith('zh')
+                        ? '邀请协作好友与管理开放的 MBot'
+                        : 'Invite friends and manage shared MBots',
+                  ),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => context.push('/friends'),
+                ),
                 if (supportsVoiceInput || supportsVoiceOutput) ...[
                   const Divider(indent: 68),
                   ListTile(

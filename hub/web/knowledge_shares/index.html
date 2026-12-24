@@ -630,6 +630,20 @@
         scroll-behavior: auto;
       }
     }
+
+    /* Round 14: calm elevation, focus rings, tabular numerals, and thin scrollbars */
+    :root { --shadow: 0 2px 10px rgba(15, 23, 42, 0.05); }
+    * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    input[type="checkbox"], input[type="radio"] { accent-color: #2563eb; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 3px solid rgba(37, 99, 235, 0.34);
+      outline-offset: 2px;
+    }
+    .summary-grid, .pager-copy, .pager-actions { font-variant-numeric: tabular-nums; }
+    button, input, textarea, select {
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
   </style>
 </head>
 <body>

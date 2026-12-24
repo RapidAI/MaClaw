@@ -138,6 +138,29 @@
       .shell { width: 100%; padding: 0; }
       .hero, .section { box-shadow: none; break-inside: avoid; }
     }
+
+    /* Round 15: calm elevation, interactive link feedback, focus rings, and thin scrollbars */
+    * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    .section { box-shadow: 0 2px 10px rgba(15, 23, 42, .045); }
+    .button-link, .quick a, .toc a, .intro-card, .path-card, .flow-card, .table-card {
+      transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+    }
+    .button-link:hover, .quick a:hover {
+      border-color: #93c5fd;
+      background: var(--primary-soft);
+      color: var(--primary-strong);
+    }
+    .button-link.primary:hover {
+      border-color: var(--primary-strong);
+      background: var(--primary-strong);
+      color: #fff;
+    }
+    .intro-card:hover, .path-card:hover, .flow-card:hover, .table-card:hover {
+      border-color: #cbd5e1;
+      background: #fff;
+    }
+    .flow-card em { font-variant-numeric: tabular-nums; }
+    a:focus-visible, button:focus-visible { outline: 3px solid rgba(37, 99, 235, .34); outline-offset: 2px; }
   </style>
 </head>
 <body>

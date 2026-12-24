@@ -16,5 +16,8 @@ func (s *HTTPServer) SetMailboxSecretDir(dir string, executor *agentservice.Core
 	}
 	if executor != nil {
 		executor.MailboxSecretDir = dir
+		if executor.MailboxRelayFallback == nil {
+			executor.MailboxRelayFallback = mailboxRelayFallbackViaHub
+		}
 	}
 }

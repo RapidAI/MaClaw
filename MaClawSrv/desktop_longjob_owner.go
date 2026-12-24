@@ -119,6 +119,44 @@ func desktopLongJobReconcileRun(runID, conclusion string) {
 	}
 }
 
+// desktopLongJobSupersedePrefix marks an abandoned job whose duty moved to a
+// newer job id.
+const desktopLongJobSupersedePrefix = "superseded by "
+
+// desktopLongJobFollowSuperseded follows "superseded by <jobID>" chains to the
+// newest replacement job record so commitment reconciliation never closes a
+// duty whose replacement job is still running or finished cleanly.
+func desktopLongJobFollowSuperseded(j *desktopLongJob) *desktopLongJob {
+	if j == nil {
+		return nil
+	}
+	seen := map[string]bool{j.ID: true}
+	cur := j
+	for i := 0; i < 8; i++ {
+		if cur.Status != "cancelled" {
+			break
+		}
+		reason := strings.TrimSpace(cur.EndReason)
+		if !strings.HasPrefix(reason, desktopLongJobSupersedePrefix) {
+			break
+		}
+		nextID := strings.TrimSpace(strings.TrimPrefix(reason, desktopLongJobSupersedePrefix))
+		if nextID == "" || seen[nextID] {
+			break
+		}
+		seen[nextID] = true
+		next := desktopLongJobGet(nextID)
+		if next == nil {
+			break
+		}
+		cur = next
+	}
+	if cur.ID == j.ID {
+		return nil
+	}
+	return cur
+}
+
 // desktopLongJobSupersede retires open jobs of the same goal or the same
 // owner when a new one starts. A relaunch must not leave the old watches
 // posting. A job declared keep_running is left alone.
@@ -142,7 +180,7 @@ func desktopLongJobSupersede(j *desktopLongJob) {
 		if desktopLongJobShouldStopProcess(other) {
 			desktopLongJobKillProcess(context.Background(), other)
 		}
-		desktopLongJobAbandon(other, "superseded by "+j.ID)
+		desktopLongJobAbandon(other, desktopLongJobSupersedePrefix+j.ID)
 		log.Printf("[desktop-longjob] job=%s superseded by %s", other.ID, j.ID)
 	}
 }

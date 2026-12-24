@@ -1167,9 +1167,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	log.Printf("[coding-subagent] task T%d finished: status=%s iterations=%d tools=%d err=%q",
 		taskDisplayNumber(task), status, result.Iterations, result.ToolCalls, errMsg)
 	var interactiveAcceptance CodingInteractiveAcceptance
-	if status == TaskExecPassed {
-		summary, interactiveAcceptance = s.finishCodingInteractiveAcceptance(task, summary, cb, userID, inquiry, goalTurn)
-	}
+	summary, interactiveAcceptance = s.finishCodingInteractiveAcceptance(task, status, summary, cb, userID, inquiry, goalTurn)
 	if s.onProgress != nil && !(status == TaskExecFailed && codingLoopIterationExhausted(errMsg)) {
 		event := newCodingAgentTaskEvent(codingAgentEventPhaseResult, task, taskTitle, "")
 		event.Detail = string(status)
@@ -1437,6 +1435,14 @@ type codingSubAgentCallbacks struct {
 	hasWaveGitBaseline     bool
 	gitBaselineUnavailable bool
 	waveGitBaseline        string
+	// hasWaveSnapshotBaseline / waveSnapshotBaseline record the on-disk
+	// baseline of paths in fileSnapshots before the current wave's first bash
+	// command (and any snapshot delta already counted in the wave), so
+	// untracked files and non-git workspaces detect bash edits without altering
+	// fileSnapshots (which collectFileDriftAudit relies on) and without
+	// false-positiving in subsequent read-only waves.
+	hasWaveSnapshotBaseline bool
+	waveSnapshotBaseline    map[string]codingFileSnapshot
 	// pendingExtensionGuidance holds the wrap-up directive until the loop asks
 	// for it right after granting the wave (IterationExtensionGuidanceSource).
 	pendingExtensionGuidance string
@@ -2158,7 +2164,7 @@ func (c *codingSubAgentCallbacks) TurnIterationCeiling(iteration int) (int, bool
 	if c.subagent.nestDepth > 0 || c.subagent.horizonPosture {
 		return 0, false
 	}
-	if !codingTaskGateExpectsMutation(c.task) {
+	if !c.expectsMutation() {
 		return 0, false
 	}
 	c.mu.Lock()
@@ -2248,7 +2254,7 @@ func (c *codingSubAgentCallbacks) wrapUpWaveExplorationBlock(toolName string, ar
 	if c.subagent != nil && c.subagent.nestDepth > 0 {
 		return ""
 	}
-	if !codingTaskGateExpectsMutation(c.task) {
+	if !c.expectsMutation() {
 		return ""
 	}
 	c.mu.Lock()
@@ -2320,12 +2326,16 @@ func (c *codingSubAgentCallbacks) IterationRefusalReport(used, _ int) (prompt, e
 }
 
 // codingTaskGateExpectsMutation reports whether the task contract expects
-// workspace writes, so a mutation-free wave reads as a stall. Verify joins
-// explore and review on the exempt side: a verification step legitimately
-// finishes without touching a file. A nil task carries no contract to judge,
-// and an empty kind is the legacy implement posture.
+// workspace writes, so a mutation-free wave reads as a stall. Operational
+// (run/build/test/demo) and read-only inquiry requests strip write tools and
+// forbid source edits by contract, so they are exempt alongside explore,
+// review, and verify task kinds. A nil task carries no contract to judge, and
+// an empty kind on an implementation request is the legacy implement posture.
 func codingTaskGateExpectsMutation(task *TaskItem) bool {
 	if task == nil {
+		return false
+	}
+	if codingTaskLooksOperational(task) || codingTaskLooksInquiry(task) {
 		return false
 	}
 	switch v2.NormalizeTaskKind(task.Kind) {
@@ -2335,49 +2345,178 @@ func codingTaskGateExpectsMutation(task *TaskItem) bool {
 	return false
 }
 
+// expectsMutation combines the task contract check with callback-scoped
+// read-only phases (such as host /goal planning turns).
+func (c *codingSubAgentCallbacks) expectsMutation() bool {
+	if c == nil || c.task == nil {
+		return false
+	}
+	if taskIsGoalPlanPhase(c.task, c.reqCtx) {
+		return false
+	}
+	return codingTaskGateExpectsMutation(c.task)
+}
+
 // detectBashGitMutation checks whether bash commands ran in the current wave
-// modified the git working tree since waveGitBaseline. Returns true and
-// records the mutation if the fingerprint changed.
+// modified the workspace — first via the git working-tree fingerprint when
+// available, and then via recorded read/write file snapshots so bash edits to
+// untracked files or non-git workspaces are also detected.
 func (c *codingSubAgentCallbacks) detectBashGitMutation() bool {
 	if c == nil {
 		return false
 	}
 	c.mu.Lock()
-	checkGit := c.bashRanInWave && c.hasWaveGitBaseline
+	bashRan := c.bashRanInWave
+	checkGit := bashRan && c.hasWaveGitBaseline
 	baseline := c.waveGitBaseline
 	projPath := c.projectPath()
 	c.mu.Unlock()
-	if !checkGit || projPath == "" {
+	if !bashRan {
 		return false
 	}
-	current, ok := captureCodingWorkspaceGitFingerprint(projPath)
-	if !ok || current == baseline {
+	if checkGit && projPath != "" {
+		if current, ok := captureCodingWorkspaceGitFingerprint(projPath); ok && current != baseline {
+			c.mu.Lock()
+			updated := c.bashRanInWave && c.hasWaveGitBaseline && c.waveGitBaseline == baseline
+			if updated {
+				c.waveGitBaseline = current
+				c.bashRanInWave = false
+				c.mutationEventCount++
+				c.lastMutationLoopIteration = c.lastLoopIteration
+				c.wrapUpUnlockedReadPaths = nil
+			}
+			mutated := updated || c.mutationEventCount != c.waveMutationWatermark
+			c.mu.Unlock()
+			return mutated
+		}
+	}
+	return c.detectBashSnapshotMutation()
+}
+
+// detectBashSnapshotMutation detects bash-driven modifications (or deletions)
+// to files already snapshotted in c.fileSnapshots. This covers untracked (??)
+// files inside a git repo (which git diff ignores and git status --porcelain
+// reports identically before/after edits) as well as non-git workspaces.
+func (c *codingSubAgentCallbacks) detectBashSnapshotMutation() bool {
+	if c == nil {
 		return false
 	}
 	c.mu.Lock()
-	updated := c.bashRanInWave && c.hasWaveGitBaseline && c.waveGitBaseline == baseline
-	if updated {
-		c.waveGitBaseline = current
+	if !c.bashRanInWave || len(c.fileSnapshots) == 0 {
+		c.mu.Unlock()
+		return false
+	}
+	snapshots := make(map[string]codingFileSnapshot, len(c.fileSnapshots))
+	for k, v := range c.fileSnapshots {
+		snapshots[k] = v
+	}
+	waveBase := make(map[string]codingFileSnapshot, len(c.waveSnapshotBaseline))
+	for k, v := range c.waveSnapshotBaseline {
+		waveBase[k] = v
+	}
+	c.mu.Unlock()
+
+	type snapshotDelta struct {
+		orig codingFileSnapshot
+		cur  codingFileSnapshot
+	}
+	changed := make(map[string]snapshotDelta)
+	for path, orig := range snapshots {
+		base := orig
+		if w, ok := waveBase[path]; ok {
+			base = w
+		}
+		cur, err := snapshotCodingFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && base != (codingFileSnapshot{}) {
+				changed[path] = snapshotDelta{orig: orig, cur: codingFileSnapshot{}}
+			}
+			continue
+		}
+		if cur != base {
+			changed[path] = snapshotDelta{orig: orig, cur: cur}
+		}
+	}
+	if len(changed) == 0 {
+		return false
+	}
+	c.mu.Lock()
+	applied := false
+	for path, delta := range changed {
+		// Skip paths refreshed concurrently by trackReadFile/refreshFileSnapshot.
+		if curOrig, ok := c.fileSnapshots[path]; !ok || curOrig != delta.orig {
+			continue
+		}
+		if c.waveSnapshotBaseline == nil {
+			c.waveSnapshotBaseline = make(map[string]codingFileSnapshot, len(changed))
+		}
+		c.waveSnapshotBaseline[path] = delta.cur
+		applied = true
+	}
+	if applied && c.bashRanInWave {
 		c.bashRanInWave = false
 		c.mutationEventCount++
 		c.lastMutationLoopIteration = c.lastLoopIteration
 		c.wrapUpUnlockedReadPaths = nil
 	}
-	mutated := updated || c.mutationEventCount != c.waveMutationWatermark
+	mutated := c.mutationEventCount != c.waveMutationWatermark
 	c.mu.Unlock()
 	return mutated
 }
 
+// recordExternalMutation marks a non-local mutating action (such as an SSH
+// upload to a remote build/test host) as progress for the wave stall gate
+// without adding a synthetic entry to local filesModified.
+func (c *codingSubAgentCallbacks) recordExternalMutation() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.mutationEventCount++
+	c.lastMutationLoopIteration = c.lastLoopIteration
+	c.wrapUpUnlockedReadPaths = nil
+	c.mu.Unlock()
+}
+
+// trackSSHExecution records command and mutation evidence from the built-in
+// ssh tool so remote build/test/launch runs satisfy operational and
+// verification quality gates just like local bash commands.
+func (c *codingSubAgentCallbacks) trackSSHExecution(args map[string]interface{}, text string, succeeded bool) {
+	if c == nil {
+		return
+	}
+	switch classifySSHToolAction(sshStringArg(args, "action")) {
+	case sshToolActionExec, sshToolActionExecBackground:
+		if cmd := strings.TrimSpace(sshStringArg(args, "command")); cmd != "" {
+			c.trackCommandResult(map[string]interface{}{"command": cmd}, text, succeeded)
+		}
+	case sshToolActionConnect:
+		if cmd := strings.TrimSpace(sshStringArg(args, "initial_command")); cmd != "" {
+			c.trackCommandResult(map[string]interface{}{"command": cmd}, text, succeeded)
+		}
+	case sshToolActionDownload:
+		if succeeded {
+			if path := strings.TrimSpace(sshStringArg(args, "local_path")); path != "" {
+				c.trackFile(path)
+			}
+		}
+	case sshToolActionUpload:
+		if succeeded {
+			c.recordExternalMutation()
+		}
+	}
+}
+
 // mutationStalledWave reports whether the wave that just ended wrote nothing,
 // and whether the one-shot wrap-up wave is still available. Only tasks whose
-// contract expects a change are judged; explore, verify, and review steps
-// legitimately finish without touching a file, a nil task carries no
-// contract to judge, and nested children keep their documented
-// small-budget-without-wave-bound contract (their explorer role is what the
-// old wave bound hurt). The watermark starts at the loop's first extension,
-// so a first wave of pure groundwork is already judged — an implementation
-// task that reads for a full wave without one write is the spin this gate
-// exists to stop.
+// contract expects a change are judged; operational, inquiry, goal-plan,
+// explore, verify, and review steps legitimately finish without touching a
+// file, a nil task carries no contract to judge, and nested children keep
+// their documented small-budget-without-wave-bound contract (their explorer
+// role is what the old wave bound hurt). The watermark starts at the loop's
+// first extension, so a first wave of pure groundwork is already judged — an
+// implementation task that reads for a full wave without one write is the spin
+// this gate exists to stop.
 func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
 	if c == nil {
 		return false, false
@@ -2387,7 +2526,7 @@ func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
 		c.mu.Unlock()
 		return false, false
 	}
-	if !codingTaskGateExpectsMutation(c.task) {
+	if !c.expectsMutation() {
 		c.mu.Unlock()
 		return false, false
 	}
@@ -2409,9 +2548,12 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.waveMutationWatermark = c.mutationEventCount
+	c.wrapUpWaveGranted = false
 	c.bashRanInWave = false
 	c.hasWaveGitBaseline = false
 	c.waveGitBaseline = ""
+	c.hasWaveSnapshotBaseline = false
+	c.waveSnapshotBaseline = nil
 	c.wrapUpUnlockedReadPaths = nil
 }
 
@@ -2448,14 +2590,52 @@ func (c *codingSubAgentCallbacks) ensureWaveGitBaseline() {
 	if c == nil {
 		return
 	}
+	if (c.subagent != nil && c.subagent.nestDepth > 0) || !c.expectsMutation() {
+		return
+	}
 	c.mu.Lock()
 	c.bashRanInWave = true
-	if c.hasWaveGitBaseline || c.gitBaselineUnavailable {
-		c.mu.Unlock()
-		return
+	needGit := !c.hasWaveGitBaseline && !c.gitBaselineUnavailable
+	needSnap := !c.hasWaveSnapshotBaseline
+	var snapPaths map[string]codingFileSnapshot
+	if needSnap && len(c.fileSnapshots) > 0 {
+		snapPaths = make(map[string]codingFileSnapshot, len(c.fileSnapshots))
+		for k, v := range c.fileSnapshots {
+			snapPaths[k] = v
+		}
 	}
 	projPath := c.projectPath()
 	c.mu.Unlock()
+
+	if needSnap {
+		baseline := make(map[string]codingFileSnapshot, len(snapPaths))
+		for path := range snapPaths {
+			if cur, err := snapshotCodingFile(path); err == nil {
+				baseline[path] = cur
+			} else if errors.Is(err, os.ErrNotExist) {
+				baseline[path] = codingFileSnapshot{}
+			}
+		}
+		c.mu.Lock()
+		if !c.hasWaveSnapshotBaseline {
+			c.hasWaveSnapshotBaseline = true
+			if len(baseline) > 0 {
+				if c.waveSnapshotBaseline == nil {
+					c.waveSnapshotBaseline = make(map[string]codingFileSnapshot, len(baseline))
+				}
+				for path, snap := range baseline {
+					if curOrig, ok := c.fileSnapshots[path]; ok && curOrig == snapPaths[path] {
+						c.waveSnapshotBaseline[path] = snap
+					}
+				}
+			}
+		}
+		c.mu.Unlock()
+	}
+
+	if !needGit {
+		return
+	}
 	if fp, ok := captureCodingWorkspaceGitFingerprint(projPath); ok {
 		c.mu.Lock()
 		if !c.hasWaveGitBaseline {
@@ -3958,11 +4138,7 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		}
 		text := h.toolSSH(args)
 		succeeded := !codingSSHResultLooksFailed(text)
-		if succeeded && classifySSHToolAction(sshStringArg(args, "action")) == sshToolActionDownload {
-			if path := strings.TrimSpace(sshStringArg(args, "local_path")); path != "" {
-				c.trackFile(path)
-			}
-		}
+		c.trackSSHExecution(args, text, succeeded)
 		return codingToolExecutionResult{Text: text, Outcome: codingOutcomeFromSuccess(succeeded)}
 	case "download_file":
 		if h == nil {
@@ -6861,9 +7037,21 @@ func (c *codingSubAgentCallbacks) trackReadFile(path string) {
 		c.fileSnapshots = make(map[string]codingFileSnapshot)
 	}
 	key := canonicalCodingPath(path)
+	if c.bashRanInWave {
+		waveBase, hasWaveBase := c.waveSnapshotBaseline[key]
+		prev, hadPrev := c.fileSnapshots[key]
+		if (hasWaveBase && snap != waveBase) || (!hasWaveBase && hadPrev && snap != prev) {
+			c.mutationEventCount++
+			c.lastMutationLoopIteration = c.lastLoopIteration
+			c.wrapUpUnlockedReadPaths = nil
+		}
+	}
 	c.dropCodegraphFileCacheIfChangedLocked(key, snap)
 	c.filesRead[key] = true
 	c.fileSnapshots[key] = snap
+	if c.waveSnapshotBaseline != nil {
+		c.waveSnapshotBaseline[key] = snap
+	}
 	seq := c.nextEventSeqLocked()
 	if c.firstReadSeq == 0 {
 		c.firstReadSeq = seq
@@ -7945,6 +8133,7 @@ func (c *codingSubAgentCallbacks) refreshFileSnapshot(path string) {
 	c.dropCodegraphFileCacheIfChangedLocked(key, snap)
 	c.filesRead[key] = true
 	c.fileSnapshots[key] = snap
+	delete(c.waveSnapshotBaseline, key)
 }
 
 // collectFileDriftAudit re-snapshots every file the agent read or wrote and
@@ -20192,7 +20381,8 @@ func isOperationalLaunchOrBuildSegment(segment []string) bool {
 	switch base {
 	case "start", "start-process", "invoke-item", "ii", "open", "xdg-open":
 		return true
-	case "make", "mingw32-make", "gmake", "ninja", "msbuild", "cmake",
+	case "make", "mingw32-make", "gmake", "ninja", "msbuild", "cmake", "ctest",
+		"pytest", "vitest", "jest",
 		"cl", "g++", "gcc", "clang", "clang++", "rustc", "javac", "mvn", "gradle", "flutter":
 		return true
 	case "go":

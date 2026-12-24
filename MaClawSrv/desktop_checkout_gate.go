@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"regexp"
 	"strconv"
@@ -479,18 +481,32 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 	// episodes are exactly the ones the evidence closes.
 	if hasPage {
 		rb := browser.ParseShopPage(page.URL, page.Context)
-		if ep, ok := desktopPaymentEpisodeFor(scope); ok && ep.State == desktopPaymentVerifying && ep.ContinuationRun == strings.TrimSpace(scope.RunID) {
-			rb = desktopNarrowOrderListToPurchase(scope, rb)
+		runID := strings.TrimSpace(scope.RunID)
+		ep, hasEp := desktopPaymentEpisodeFor(scope)
+		epState := ""
+		if hasEp {
+			epState = string(ep.State)
 		}
-		if status := strings.TrimSpace(rb.PaymentStatus); status != "" {
+		pageSig := desktopProactivePageSig(epState, page.URL, page.Context)
+		samePage := runID != "" && desktopProactivePageAlreadyScanned(runID, pageSig)
+		if !samePage {
+			if hasEp && ep.State == desktopPaymentVerifying && ep.ContinuationRun == runID {
+				rb = desktopNarrowOrderListToPurchase(scope, rb)
+			}
 			if state := desktopPaymentReadbackEvidence(rb); state != "" {
 				desktopClosePaymentEpisode(scope, state, "proactive page scan payment_status")
 				desktopNoteOrderReadback(scope, rb)
 			} else {
 				desktopObservePaymentReadback(scope, rb)
+				if (!hasEp || ep.State != desktopPaymentSucceeded) {
+					if after, ok := desktopPaymentEpisodeFor(scope); ok && after.State == desktopPaymentSucceeded {
+						desktopNoteOrderReadback(scope, rb)
+					}
+				}
 			}
-		} else {
-			desktopObservePaymentReadback(scope, rb)
+			if runID != "" {
+				desktopRememberProactivePageScan(runID, pageSig)
+			}
 		}
 	}
 	// Screen OCR/screenshot is the ground-truth net under the CDP scan: the
@@ -646,6 +662,17 @@ func desktopCheckoutPause(scope agentruntime.Scope, approval desktopCheckoutAppr
 	// to pay for an order they already replaced.
 	if desktopSupplementPending(scope) {
 		return desktopSupplementGuardNote, nil
+	}
+	if !desktopUnattended(scope.InstanceID) {
+		if turnState, _ := desktopAutoPayTurnState(scope); turnState == "unset" {
+			if site := desktopCurrentShoppingSite(scope, "probe", nil); site != "" {
+				desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+				desktopSetInstanceShoppingSite(scope.InstanceID, site)
+				if ask, ok := desktopAutoPayPrecheck(scope, "probe", nil); ok {
+					return ask, nil
+				}
+			}
+		}
 	}
 	if approval.Takeover {
 		if episode, ok := desktopPaymentEpisodeFor(scope); ok && episode.State == desktopPaymentVerifying {
@@ -1205,8 +1232,32 @@ func desktopShopSnapshotUseful(rb browser.ShopReadback) bool {
 	return strings.TrimSpace(rb.PaymentStatus) != "" || strings.TrimSpace(rb.Address) != "" || strings.TrimSpace(rb.Total) != "" || len(rb.OrderIDs) > 0 || len(rb.Lines) > 0
 }
 
+var desktopProactivePageScanSeen sync.Map // runID -> last scanned page signature
+
+func desktopProactivePageSig(epState, rawURL, pageText string) string {
+	sum := sha256.Sum256([]byte(epState + "\x00" + strings.TrimSpace(rawURL) + "\x00" + strings.TrimSpace(pageText)))
+	return hex.EncodeToString(sum[:8])
+}
+
+func desktopProactivePageAlreadyScanned(runID, sig string) bool {
+	if runID == "" || sig == "" {
+		return false
+	}
+	prev, ok := desktopProactivePageScanSeen.Load(runID)
+	return ok && prev == sig
+}
+
+func desktopRememberProactivePageScan(runID, sig string) {
+	if runID == "" || sig == "" {
+		return
+	}
+	desktopProactivePageScanSeen.Store(runID, sig)
+}
+
 func desktopOrderSnapshotClear(runID string) {
-	desktopOrderSnapshots.Delete(strings.TrimSpace(runID))
+	id := strings.TrimSpace(runID)
+	desktopOrderSnapshots.Delete(id)
+	desktopProactivePageScanSeen.Delete(id)
 }
 
 // desktopOrderLineIsAddress reports whether a priced row is the delivery

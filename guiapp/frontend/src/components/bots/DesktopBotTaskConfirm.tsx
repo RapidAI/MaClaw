@@ -223,7 +223,7 @@ export function DesktopBotTaskConfirm({
                                     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                                         event.preventDefault();
                                         submitDraft();
-                                    } else if (event.key === 'Escape' && hasOptions) {
+                                    } else if (event.key === 'Escape' && (hasOptions || onConfirmComplete)) {
                                         event.preventDefault();
                                         onToggleFree(false);
                                     }

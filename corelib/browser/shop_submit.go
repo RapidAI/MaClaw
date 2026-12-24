@@ -38,8 +38,8 @@ const shopSubmitScanJS = `(() => {
     return !(st && (st.display === 'none' || st.visibility === 'hidden'));
   };
   const textOf = el => norm(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.title || '');
-  const finalRe = /^(提交订单|确认订单并支付|立即支付|立即付款|去支付|去付款|确认支付|提交并支付|pay now|place (your )?order|submit order)(\s*[:：]?\s*[¥￥$]?\s*[\d.,]+)?$/i;
-  const looseRe = /提交订单|确认订单并支付|立即支付|立即付款|去支付|去付款|确认支付|pay now|place (your )?order|submit order/i;
+  const finalRe = /^(提交订单|确认订单并支付|立即支付|立即付款|去支付|去付款|确认支付|确认付款|提交并支付|pay now|place (your )?order|submit order)(\s*[:：]?\s*[¥￥$]?\s*[\d.,]+){0,2}$/i;
+  const looseRe = /提交订单|确认订单并支付|立即支付|立即付款|去支付|去付款|确认支付|确认付款|pay now|place (your )?order|submit order/i;
   const navRe = /去结算|领券结算|proceed to checkout|加入购物车|立即购买|add to cart|buy now/i;
   const disabledOf = el => !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /\b(disabled|grey)\b/i.test(el.className || ''));
   const found = [];
@@ -55,6 +55,7 @@ const shopSubmitScanJS = `(() => {
     const r = el.getBoundingClientRect();
     let score = r.width * r.height;
     if (finalRe.test(t)) score *= 3;
+    if (/[¥￥$]\s*\d/.test(t)) score *= 1.5;
     if (/^(提交订单|place (your )?order)/i.test(t)) score *= 2;
     if (score > bestScore) { best = el; bestLabel = t; bestScore = score; }
   };

@@ -1770,6 +1770,9 @@ func TestCompleteCommitmentMarksUnverifiedWaitingDone(t *testing.T) {
 	if got.UnverifiedReason != "payment result was not mechanically verified" {
 		t.Fatalf("expected unverified_reason to be persisted on waiting commitment, got %q", got.UnverifiedReason)
 	}
+	if _, err := store.ScheduleWakeup(ctx, c.ID, "reminder-key-1", "waiting_reminder", `{}`, time.Now().Add(30*time.Minute)); err != nil {
+		t.Fatalf("ScheduleWakeup: %v", err)
+	}
 
 	if err := store.CompleteCommitment(ctx, c.ID, "user", "confirmed_completed_by_user"); err != nil {
 		t.Fatalf("CompleteCommitment: %v", err)
@@ -1781,8 +1784,15 @@ func TestCompleteCommitmentMarksUnverifiedWaitingDone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCommitment after complete: %v", err)
 	}
-	if done.Status != CommitmentStatusCompleted || done.WaitReason != CommitmentWaitNone || done.UnverifiedReason != "" || done.CompletedAt.IsZero() {
-		t.Fatalf("expected completed commitment with cleared unverified_reason, got %#v", done)
+	if done.Status != CommitmentStatusCompleted || done.WaitReason != CommitmentWaitNone || done.UnverifiedReason != "" || done.CompletedAt.IsZero() || !done.NextWakeAt.IsZero() {
+		t.Fatalf("expected completed commitment with cleared unverified_reason and wakeups, got %#v", done)
+	}
+	var pendingWakeups int
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND status IN ('pending','claimed')`, c.ID).Scan(&pendingWakeups); err != nil {
+		t.Fatalf("count pending wakeups: %v", err)
+	}
+	if pendingWakeups != 0 {
+		t.Fatalf("expected all pending wakeups cancelled on CompleteCommitment, got %d", pendingWakeups)
 	}
 }
 

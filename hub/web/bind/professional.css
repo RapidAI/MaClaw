@@ -8,3 +8,19 @@ body{background:linear-gradient(180deg,#fbfcfe 0%,#f5f7fa 100%);color:var(--text
 .result,.warn-box{border-radius:8px;border-style:solid}.result.info{background:#f8fafc;border-color:var(--line);color:#4b5563}.result.success{background:#eaf7f1;color:var(--ok)}.result.error{background:#fff0f0;color:var(--danger)}.warn-box{background:#fff8ed;color:var(--warn)}.badge{border-radius:999px}:focus-visible{outline:3px solid rgba(37,99,235,.34);outline-offset:2px}
 body.embed{padding:0;background:#fff}body.embed .container{border:0;border-radius:0;box-shadow:none}
 @media (max-width:560px){body{padding:12px}.header,.panel{padding-left:18px;padding-right:18px}.code-row{display:grid}.code-row .btn{width:100%}.channel-select{grid-template-columns:1fr;display:grid}}
+
+/* Round 13: calm elevation, smooth interactions, and tabular numerals */
+:root{--shadow:0 10px 28px rgba(15,23,42,.06)}
+input[type="checkbox"],input[type="radio"]{accent-color:#2563eb}
+.container{border-radius:12px}
+.tabs button,input,.btn,.channel-select button{transition:background-color .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease}
+input,.badge{font-variant-numeric:tabular-nums}
+.btn-primary{box-shadow:0 2px 8px rgba(37,99,235,.18)}
+.btn-primary:hover{box-shadow:0 4px 12px rgba(37,99,235,.22)}
+.btn-secondary:hover{background:#f8fafc;border-color:#b9c7da}
+.btn-danger:hover{background:#fee2e2;border-color:#fca5a5}
+.btn:disabled,button:disabled{opacity:.55;cursor:not-allowed}
+.channel-select button:hover:not(.active){background:#f8fafc;border-color:#b9c7da;color:#243244}
+@keyframes bindResultIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.result,.warn-box{animation:bindResultIn .18s ease}
+@media (prefers-reduced-motion:reduce){.result,.warn-box{animation:none}}

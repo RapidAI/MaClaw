@@ -2431,11 +2431,14 @@ func (s *SQLiteStore) completeCommitmentOnce(ctx context.Context, commitmentID, 
 	if _, err := tx.ExecContext(ctx, `UPDATE worker_leases SET status='finished',expires_at=? WHERE commitment_id=? AND status='active'`, now.Unix(), commitmentID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE wakeups SET status='cancelled',fired_at=? WHERE commitment_id=? AND status IN ('pending','claimed')`, now.Unix(), commitmentID); err != nil {
+		return err
+	}
 	verificationJSON := commitmentVerificationJSON("user_confirm", CommitmentVerificationInput{
 		Evidence:      reason,
 		EvidenceClass: VerificationEvidenceHostObserved,
 	}, now.Unix())
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason='',next_action='',open_question='',blocker='',active_run_id='',verification_json=?,unverified_reason='',completed_at=?,updated_at=? WHERE id=?`, CommitmentStatusCompleted, CommitmentWaitNone, CommitmentHealthHealthy, verificationJSON, now.Unix(), now.Unix(), commitmentID)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason='',next_action='',open_question='',blocker='',active_run_id='',next_wake_at=0,wake_reason='',default_answer='',default_apply_at=0,verification_json=?,unverified_reason='',completed_at=?,updated_at=? WHERE id=?`, CommitmentStatusCompleted, CommitmentWaitNone, CommitmentHealthHealthy, verificationJSON, now.Unix(), now.Unix(), commitmentID)
 	if err != nil {
 		return err
 	}

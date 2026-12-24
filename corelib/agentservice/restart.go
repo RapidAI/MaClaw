@@ -524,7 +524,15 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	// so this run is escalated for manual review instead of replayed blindly.
 	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
 		if summary, err := db.DesktopStepRecoverySummary(run.ID); err == nil && len(summary.UnknownEffects) > 0 {
-			s.endInterrupted(p, run, "服务重启后发现上一个操作的结果不确定。为避免重复执行，我先停在这里；请确认后让我继续。")
+			if s.commitmentStillAlive(run) {
+				// The commitment supervisor will automatically run a
+				// verification turn to check the side effect and continue.
+				// Stay silent in user chat until an actual decision or final
+				// outcome is needed.
+				s.endInterruptedWithNotice(p, run, "", false)
+			} else {
+				s.endInterrupted(p, run, "服务重启后发现上一个操作的结果不确定。为避免重复执行，我先停在这里；请确认后让我继续。")
+			}
 			if lease, leaseErr := db.LatestLeaseForRun(context.Background(), run.ID); leaseErr == nil {
 				_ = db.AppendCommitmentEvent(context.Background(), lease.CommitmentID, "unknown_side_effect_blocked", "maclawsrv", `{"run_id":`+quoteJSON(run.ID)+`,"unknown_count":`+fmt.Sprintf("%d", len(summary.UnknownEffects))+`}`)
 			}
@@ -1249,6 +1257,10 @@ func (s *Service) interruptedCompletionAssessment(run *Run) (CommitmentVerificat
 }
 
 func (s *Service) endInterrupted(p Principal, run Run, text string) {
+	s.endInterruptedWithNotice(p, run, text, true)
+}
+
+func (s *Service) endInterruptedWithNotice(p Principal, run Run, text string, notify bool) {
 	outcome := TaskOutcomeBlocked
 	evidence := runRestartStoppedError
 	verificationFacts := ""
@@ -1257,45 +1269,52 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 		recoveredVerification = assessment
 		outcome = TaskOutcomeDone
 		text = restartNoticeAlreadyComplete
+		notify = true
 		evidence = strings.TrimSpace(assessment.Evidence)
 		if evidence == "" {
 			evidence = "host measurements show the commitment was already complete"
 		}
 		verificationFacts = MarshalVerificationFacts(s.durableRunVerificationFacts(run))
 	}
-	if text == restartNoticeStopped && s.commitmentStillAlive(run) {
+	if notify && text == restartNoticeStopped && s.commitmentStillAlive(run) {
 		// The duty is still alive: it was not lost even though THIS run
 		// cannot continue. Saying "没法接着做" here is what made a task
 		// that was still alive read as dead.
 		text = restartNoticeKeptGoing
 	}
 	attempt := restartAttemptOf(run)
-	msg := Message{
-		ID: NewID("msg"), SessionID: run.SessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: run.InstanceID,
-		Role: MessageRoleAssistant, OutputType: "text/plain", Content: text,
-		Metadata: map[string]string{
-			"send_to_user": text, "restart_notice": "1",
-			"task_outcome": outcome, "task_outcome_evidence": evidence,
-			"restart_run_id": run.ID, "restart_attempt": strconv.Itoa(attempt),
-		},
-		CreatedAt: s.now(),
-	}
-	// One interruption is one sentence. Two paths can end the same run (the
-	// startup resume and the reconciliation that follows it), and the person
-	// must not read the same line three times. The run state and the
-	// commitment projection still happen; only the second copy of the
-	// sentence is dropped, and the run points at the sentence that was
-	// actually written.
-	if existing, sent := s.restartNoticeSent(run.SessionID, run.ID, attempt, text); sent {
-		msg.ID = existing
-	} else {
-		_ = s.store.SaveMessage(msg)
+	msgID := ""
+	if notify && strings.TrimSpace(text) != "" {
+		msg := Message{
+			ID: NewID("msg"), SessionID: run.SessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: run.InstanceID,
+			Role: MessageRoleAssistant, OutputType: "text/plain", Content: text,
+			Metadata: map[string]string{
+				"send_to_user": text, "restart_notice": "1",
+				"task_outcome": outcome, "task_outcome_evidence": evidence,
+				"restart_run_id": run.ID, "restart_attempt": strconv.Itoa(attempt),
+			},
+			CreatedAt: s.now(),
+		}
+		// One interruption is one sentence. Two paths can end the same run (the
+		// startup resume and the reconciliation that follows it), and the person
+		// must not read the same line three times. The run state and the
+		// commitment projection still happen; only the second copy of the
+		// sentence is dropped, and the run points at the sentence that was
+		// actually written.
+		if existing, sent := s.restartNoticeSent(run.SessionID, run.ID, attempt, text); sent {
+			msg.ID = existing
+		} else {
+			_ = s.store.SaveMessage(msg)
+		}
+		msgID = msg.ID
 	}
 	completed := s.now()
 	run.Status = RunStatusFailed
 	run.Error = runRestartStoppedError
 	run.CompletedAt = &completed
-	run.AssistantMessageID = msg.ID
+	if msgID != "" {
+		run.AssistantMessageID = msgID
+	}
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
 	}
@@ -1304,14 +1323,18 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	if verificationFacts != "" {
 		run.Metadata[VerificationFactsKey] = verificationFacts
 	}
-	run.Metadata["send_to_user"] = text
+	if notify && strings.TrimSpace(text) != "" {
+		run.Metadata["send_to_user"] = text
+	}
 	_ = s.store.SaveRun(run)
 	// The line the person reads is the chat, not this session record. The
 	// restart notice is the ONLY channel for it: the commitment's own
 	// notification is skipped for a run that ended because of a restart
 	// (queueCommitmentRunNotification), so without this the person would
 	// read nothing at all about the interruption.
-	s.offerRestartNotice(run, attempt, text)
+	if notify && strings.TrimSpace(text) != "" {
+		s.offerRestartNotice(run, attempt, text)
+	}
 	// A restart resume can itself fail before another execution attempt is
 	// admitted. The original lease has usually been expired by startup
 	// reconciliation, so project the terminal outcome through the recovery

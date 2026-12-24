@@ -82,15 +82,22 @@ var (
 	lastError string
 )
 
-func setErr(err error) *C.char {
+func recordErr(err error) {
 	muErr.Lock()
 	defer muErr.Unlock()
 	if err == nil {
 		lastError = ""
-		return nil
+		return
 	}
 	lastError = err.Error()
-	return C.CString(lastError)
+}
+
+func setErr(err error) *C.char {
+	recordErr(err)
+	if err == nil {
+		return nil
+	}
+	return C.CString(err.Error())
 }
 
 func cbytes(b []byte, outLen *C.int) *C.char {
@@ -101,6 +108,13 @@ func cbytes(b []byte, outLen *C.int) *C.char {
 		return nil
 	}
 	p := C.malloc(C.size_t(len(b)))
+	if p == nil {
+		if outLen != nil {
+			*outLen = 0
+		}
+		recordErr(errString("voice: out of memory"))
+		return nil
+	}
 	copy(unsafe.Slice((*byte)(p), len(b)), b)
 	if outLen != nil {
 		*outLen = C.int(len(b))
@@ -158,11 +172,12 @@ func VoiceUnloadTTS() {
 func VoiceTTS(text *C.char, speed C.double, outLen *C.int) *C.char {
 	muTTS.Lock()
 	defer muTTS.Unlock()
-	if ttsMgr == nil {
-		return setErr(errString("voice: tts not loaded"))
-	}
 	if outLen != nil {
 		*outLen = 0
+	}
+	if ttsMgr == nil {
+		recordErr(errString("voice: tts not loaded"))
+		return nil
 	}
 	s := C.GoString(text)
 	sp := float32(speed)
@@ -173,21 +188,21 @@ func VoiceTTS(text *C.char, speed C.double, outLen *C.int) *C.char {
 	for _, chunk := range tts.SplitSpeechChunks(s, tts.MaxSafeSpeechChunkRunes) {
 		part, _, err := ttsMgr.SynthesizeAudioAtSpeed(chunk, sp)
 		if err != nil {
-			setErr(err)
+			recordErr(err)
 			return nil
 		}
 		pcm = append(pcm, part...)
 	}
 	if len(pcm) == 0 {
-		setErr(errString("voice: empty synthesis"))
+		recordErr(errString("voice: empty synthesis"))
 		return nil
 	}
 	var buf bytes.Buffer
 	if err := kokoro.WriteWAVTo(&buf, pcm, kokoro.DefaultSampleRate); err != nil {
-		setErr(err)
+		recordErr(err)
 		return nil
 	}
-	setErr(nil)
+	recordErr(nil)
 	return cbytes(buf.Bytes(), outLen)
 }
 
@@ -225,23 +240,24 @@ func VoiceASR(pcm *C.char, pcmLen C.int) *C.char {
 	muASR.Lock()
 	defer muASR.Unlock()
 	if asrMgr == nil {
-		return setErr(errString("voice: asr not loaded"))
-	}
-	raw := C.GoBytes(unsafe.Pointer(pcm), pcmLen)
-	if len(raw) < 2 {
-		setErr(errString("voice: empty pcm"))
+		recordErr(errString("voice: asr not loaded"))
 		return nil
 	}
+	if pcm == nil || pcmLen < 2 {
+		recordErr(errString("voice: empty pcm"))
+		return nil
+	}
+	raw := C.GoBytes(unsafe.Pointer(pcm), pcmLen)
 	samples := make([]float32, len(raw)/2)
 	for i := range samples {
 		samples[i] = float32(int16(binary.LittleEndian.Uint16(raw[i*2:]))) / 32768
 	}
 	text, err := asrMgr.Transcribe(samples)
 	if err != nil {
-		setErr(err)
+		recordErr(err)
 		return nil
 	}
-	setErr(nil)
+	recordErr(nil)
 	return C.CString(text)
 }
 

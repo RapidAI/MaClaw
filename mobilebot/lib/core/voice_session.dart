@@ -199,12 +199,14 @@ class VoiceSessionController {
 
   int _gen = 0;
   Timer? _watchdog;
+  Timer? _emptyGraceTimer;
   bool _uiReset = false;
   String _prefix = '';
   String _words = '';
   DateTime? _lastSystemLevelPublish;
   Completer<void>? _localTurnDone;
   bool _localCancelled = false;
+  bool _localStopRequested = false;
   Completer<void>? _finalResultWaiter;
   int _startToken = 0;
   bool _cancelRequested = false;
@@ -401,17 +403,43 @@ class VoiceSessionController {
     _watchdog = null;
   }
 
+  void _cancelEmptyGrace() {
+    _emptyGraceTimer?.cancel();
+    _emptyGraceTimer = null;
+  }
+
+  void _armEmptyGrace(int gen) {
+    if (_emptyGraceTimer != null || _delivered) return;
+    _emptyGraceTimer = Timer(kSystemEmptyTurnGrace, () {
+      _emptyGraceTimer = null;
+      if (!_owns(gen) || _delivered) return;
+      if (_words.trim().isNotEmpty) {
+        _finishTurn(_words);
+        return;
+      }
+      _retire();
+      _completeFinalWaiter();
+      level.value = null;
+      listening = false;
+      _notify();
+      _delivered = true;
+      _reportEmpty(0);
+    });
+  }
+
   /// Retires the current generation: late callbacks of this session no longer
   /// write the composer, and the watchdog gives up.
   void _retire() {
     _gen++;
     _uiReset = false;
     _cancelWatchdog();
+    _cancelEmptyGrace();
   }
 
   /// Drops the listening chrome without retiring the generation.
   void _markUiReset() {
     _uiReset = true;
+    level.value = null;
     listening = false;
     _notify();
   }
@@ -502,6 +530,7 @@ class VoiceSessionController {
         await _stopPlatform(discard: true);
         return;
       }
+      _localStopRequested = true;
       listening = false;
       level.value = null;
       _notify();
@@ -748,10 +777,18 @@ class VoiceSessionController {
                 _finishTurn(_words);
                 return;
               }
-              // The platform is done, but a terminal state or the final
-              // hypothesis may still be in the channel. Only reset the
-              // chrome; the watchdog keeps this generation and falls back.
+              if (systemListenErrorRequiresFallback(code)) {
+                // Recognizer/network/server failed mid-session: fall back to
+                // local SenseVoice immediately instead of stalling.
+                _systemReason = code;
+                unawaited(_recoverSilent(token));
+                return;
+              }
+              // Normal empty/no-match error: reset the chrome, keep the
+              // generation open briefly for a trailing finalResult, and
+              // report an empty turn if the watchdog was already disarmed.
               _markUiReset();
+              if (_watchdog == null) _armEmptyGrace(gen);
             },
             onStatus: (status) {
               if (!_owns(gen)) return;
@@ -765,6 +802,7 @@ class VoiceSessionController {
               }
               _completeFinalWaiter();
               _markUiReset();
+              if (_watchdog == null) _armEmptyGrace(gen);
             },
           )
           .timeout(kSystemInitTimeout);
@@ -968,6 +1006,7 @@ class VoiceSessionController {
     final turnDone = Completer<void>();
     _localTurnDone = turnDone;
     _localCancelled = false;
+    _localStopRequested = false;
     try {
       final pcm = await _capturePcm(token);
       if (_localCancelled || _startAborted(token)) return;
@@ -1047,6 +1086,7 @@ class VoiceSessionController {
     final msg = messages();
     final granted = await recorder.hasPermission();
     if (_startAborted(token)) return null;
+    if (_localStopRequested) return Uint8List(0);
     if (!granted) {
       toast(msg.micPermission);
       return null;
@@ -1061,16 +1101,18 @@ class VoiceSessionController {
         ),
       );
     } on Object {
-      if (!_startAborted(token)) toast(msg.micOpenFailed);
+      if (!_startAborted(token) && !_localStopRequested) {
+        toast(msg.micOpenFailed);
+      }
       return null;
     }
-    if (_startAborted(token)) {
+    if (_startAborted(token) || _localStopRequested) {
       try {
         await recorder.stop();
       } on Object {
         // Already stopped.
       }
-      return null;
+      return _localStopRequested ? Uint8List(0) : null;
     }
     _begin(AsrEngine.local);
     level.value = 0;
@@ -1083,7 +1125,9 @@ class VoiceSessionController {
     var stopped = false;
     try {
       await for (final chunk in stream) {
-        if (!listening || _disposed || _localCancelled) break;
+        if (!listening || _disposed || _localCancelled || _localStopRequested) {
+          break;
+        }
         buf.add(chunk);
         var sum = 0.0;
         final n = chunk.length ~/ 2;
@@ -1241,6 +1285,8 @@ class ComposerDictation {
       );
 
   Future<void> toggle() => _session.toggle();
+
+  Future<void> cancel() => _session.cancel();
 
   void dispose() => _session.dispose();
 }

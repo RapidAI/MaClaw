@@ -255,17 +255,21 @@ func payVaultDeleteLocked(owner string) {
 	delete(payVaultMem, owner)
 }
 
-// normalizePayVaultSite canonicalizes a shopping site name or URL to a stable
 // normalizePayVaultSite maps a URL or canonical hostname into a normalized
-// site key (e.g. "jd.com", "taobao.com", "pinduoduo.com") using structural
-// domain normalization (no natural-language keyword matching).
+// registrable domain key (e.g. "jd.com", "taobao.com", "pinduoduo.com",
+// "dangdang.com", "rakuten.co.jp") using structural domain normalization
+// (no natural-language keyword matching, no site-by-site hardcoding).
 func normalizePayVaultSite(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
 	}
-	// Extract host from URL if present.
+	// Reject non-web schemes (chrome://, about:, file://, data:, etc.).
 	if idx := strings.Index(s, "://"); idx >= 0 {
+		scheme := s[:idx]
+		if scheme != "http" && scheme != "https" {
+			return ""
+		}
 		s = s[idx+3:]
 	}
 	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
@@ -274,33 +278,42 @@ func normalizePayVaultSite(raw string) string {
 	if idx := strings.IndexByte(s, ':'); idx >= 0 {
 		s = s[:idx]
 	}
-	s = strings.TrimPrefix(s, "www.")
+	s = strings.TrimSuffix(strings.TrimPrefix(s, "www."), ".")
 	if !strings.Contains(s, ".") || strings.ContainsAny(s, " \t\r\n") {
+		return ""
+	}
+	if s == "localhost" || strings.HasPrefix(s, "127.") || strings.HasPrefix(s, "192.168.") || strings.HasPrefix(s, "10.") {
 		return ""
 	}
 	// Map sibling domain aliases of the same payment ecosystem to one vault key.
 	switch {
-	case s == "jd.com" || strings.HasSuffix(s, ".jd.com"):
-		return "jd.com"
-	case s == "taobao.com" || strings.HasSuffix(s, ".taobao.com") ||
-		s == "tmall.com" || strings.HasSuffix(s, ".tmall.com") ||
+	case s == "tmall.com" || strings.HasSuffix(s, ".tmall.com") ||
 		s == "alipay.com" || strings.HasSuffix(s, ".alipay.com"):
 		return "taobao.com"
-	case s == "pinduoduo.com" || strings.HasSuffix(s, ".pinduoduo.com") ||
-		s == "yangkeduo.com" || strings.HasSuffix(s, ".yangkeduo.com"):
+	case s == "yangkeduo.com" || strings.HasSuffix(s, ".yangkeduo.com"):
 		return "pinduoduo.com"
-	case s == "meituan.com" || strings.HasSuffix(s, ".meituan.com"):
-		return "meituan.com"
-	case s == "ele.me" || strings.HasSuffix(s, ".ele.me"):
-		return "ele.me"
-	case s == "suning.com" || strings.HasSuffix(s, ".suning.com"):
-		return "suning.com"
-	case s == "vip.com" || strings.HasSuffix(s, ".vip.com"):
-		return "vip.com"
 	case s == "amazon.com" || strings.HasSuffix(s, ".amazon.com") || strings.Contains(s, ".amazon.") || strings.HasPrefix(s, "amazon."):
 		return "amazon.com"
 	}
-	return s
+	return payVaultRegistrableDomain(s)
+}
+
+// payVaultRegistrableDomain reduces subdomains like "checkoutb.dangdang.com" or
+// "item.jd.com" to "dangdang.com" / "jd.com", preserving common two-part public
+// suffixes such as ".com.cn", ".co.jp", ".co.uk", ".com.au".
+func payVaultRegistrableDomain(host string) string {
+	parts := strings.Split(host, ".")
+	if len(parts) <= 2 {
+		return host
+	}
+	last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
+	switch last2 {
+	case "com.cn", "net.cn", "org.cn", "gov.cn", "co.jp", "ne.jp", "or.jp", "co.uk", "org.uk", "com.au", "com.hk", "com.tw", "co.kr", "com.sg", "com.my", "com.br":
+		if len(parts) >= 3 {
+			return strings.Join(parts[len(parts)-3:], ".")
+		}
+	}
+	return last2
 }
 
 func payVaultSiteLabel(site string) string {

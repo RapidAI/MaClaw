@@ -180,6 +180,11 @@ type Service struct {
 	// download/artifact string pools these entries are already structured
 	// VerificationFact values because GradeProbeResult owns their polarity.
 	runProbeFacts sync.Map
+	// deferredCommitmentNotice holds WorkerLease values for runs whose
+	// commitment notification was deferred until FinishExecution persists
+	// the canonical receipt (so the notice sees the final AssistantMessageID
+	// instead of falling back to a generic manual_review line).
+	deferredCommitmentNotice sync.Map
 	// runDownloadedFactsMu serializes append/read of the per-run fact slices:
 	// concurrent tool.result events and the terminal reader would otherwise
 	// race on the shared slice header.

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
+	"github.com/RapidAI/CodeClaw/corelib/botmailbox"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/corelib/mcp"
 )
@@ -678,6 +679,13 @@ func (a *App) localRelayMCP(ctx context.Context, serverID, toolName, argsJSON st
 }
 
 func (a *App) localRelayMCPHost(ctx context.Context, toolName, argsJSON string) (string, error) {
+	// mailbox_relay is gated by the person's explicit Bot Mailbox Permission
+	// on Hub rather than the MCP task-service switch, so cloud bots can relay
+	// granted mailbox operations through this computer when the cloud server
+	// cannot directly reach OAuth/IMAP/SMTP (e.g. Gmail from Mainland China).
+	if strings.EqualFold(strings.TrimSpace(toolName), botmailbox.RelayToolName) {
+		return a.localRelayMailbox(ctx, argsJSON)
+	}
 	// knowledge_search is read-only access to the person's own knowledge base:
 	// it rides the same consent envelope as the relay's file access rather than
 	// the MCP task-service switch, which gates the power to create and drive tasks.

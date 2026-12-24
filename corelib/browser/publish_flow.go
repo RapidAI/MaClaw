@@ -1821,41 +1821,53 @@ func (p *publishRun) clickSubmit() error {
 
 // submitControl is the backend node the next submit click would press: the
 // newest visible submit button, so a panel's own confirm (added after the
-// editor's button) is the one named.
+// editor's button) is the one named. Declared SubmitTexts are tried first; if
+// none match on the live page (e.g. a site renamed its button or a caller
+// carried over a label from another site), it falls back to generic submit-verb
+// discovery so any site's visible submit button is still found.
 func (p *publishRun) submitControl() (int, error) {
-	var hits []*domNode
-	var err error
-	if !p.discoverSubmit {
-		hits, err = p.findByText(p.spec.SubmitTexts, true)
-	} else {
-		want := map[string]bool{}
-		for _, t := range p.spec.SubmitTexts {
-			want[normText(t)] = true
+	pickVisible := func(hits []*domNode) int {
+		for i := len(hits) - 1; i >= 0; i-- {
+			if _, _, berr := p.boxCenter(map[string]interface{}{"backendNodeId": hits[i].BackendNodeID}); berr == nil {
+				return hits[i].BackendNodeID
+			}
 		}
-		hits, err = p.findWhere(func(n *domNode, txt string) bool {
-			if want[txt] {
+		return 0
+	}
+	if !p.discoverSubmit && len(p.spec.SubmitTexts) > 0 {
+		hits, err := p.findByText(p.spec.SubmitTexts, true)
+		if err != nil {
+			return 0, err
+		}
+		if id := pickVisible(hits); id != 0 {
+			return id, nil
+		}
+	}
+	want := map[string]bool{}
+	for _, t := range p.spec.SubmitTexts {
+		want[normText(t)] = true
+	}
+	hits, err := p.findWhere(func(n *domNode, txt string) bool {
+		if want[txt] {
+			return true
+		}
+		// Links are navigation ("Posts", "Published (3)"): exact only.
+		if n.NodeName == "A" || len([]rune(txt)) > 10 || submitNot.MatchString(txt) {
+			return false
+		}
+		low := strings.ToLower(txt)
+		for _, v := range submitVerbs {
+			if strings.HasPrefix(low, v) {
 				return true
 			}
-			// Links are navigation ("Posts", "Published (3)"): exact only.
-			if n.NodeName == "A" || len([]rune(txt)) > 10 || submitNot.MatchString(txt) {
-				return false
-			}
-			low := strings.ToLower(txt)
-			for _, v := range submitVerbs {
-				if strings.HasPrefix(low, v) {
-					return true
-				}
-			}
-			return false
-		}, true)
-	}
+		}
+		return false
+	}, true)
 	if err != nil {
 		return 0, err
 	}
-	for i := len(hits) - 1; i >= 0; i-- {
-		if _, _, berr := p.boxCenter(map[string]interface{}{"backendNodeId": hits[i].BackendNodeID}); berr == nil {
-			return hits[i].BackendNodeID, nil
-		}
+	if id := pickVisible(hits); id != 0 {
+		return id, nil
 	}
 	return 0, fmt.Errorf("no visible enabled submit button (tried %q and labels starting with a submit verb); pass submit_texts", strings.Join(p.spec.SubmitTexts, "/"))
 }
@@ -2021,7 +2033,7 @@ func (p *publishRun) submit() (string, error) {
 		return "", err
 	}
 	confirmed := false
-	extra, panels := 0, 0
+	extra, panels, panelAttempts := 0, 0, 0
 	panelNote := ""
 	lastClick := time.Now()
 	submitSince := clickedAt
@@ -2030,6 +2042,14 @@ func (p *publishRun) submit() (string, error) {
 	deadline := time.Now().Add(p.spec.StepBudget)
 	for time.Now().Before(deadline) {
 		time.Sleep(500 * time.Millisecond)
+		panelChecked, panelOpen := false, false
+		isOpenPanel := func() bool {
+			if !panelChecked {
+				panelOpen = p.hasOpenPanel()
+				panelChecked = true
+			}
+			return panelOpen
+		}
 		// The site's answer to the publish write is the signal: a refused
 		// write ends the wait with the site's own reason. While a settings
 		// panel is still open and unconfirmed (e.g. pressing Enter in a tag
@@ -2038,7 +2058,7 @@ func (p *publishRun) submit() (string, error) {
 		// aborting on a pre-confirm error.
 		if p.net != nil {
 			if f := p.net.failedSince(submitSince); len(f) > 0 {
-				if panels > 0 || !p.hasOpenPanel() {
+				if panels > 0 || !isOpenPanel() {
 					return "", fmt.Errorf("clicked submit and the site refused it: %s; %s", strings.Join(f, "; "), p.afterSubmitState(clickedAt))
 				}
 			}
@@ -2067,7 +2087,7 @@ func (p *publishRun) submit() (string, error) {
 			p.toastSeen = m
 			return "page says " + m, nil
 		}
-		if !confirmed && len(p.spec.ConfirmTexts) > 0 {
+		if !confirmed && !p.panelConfirmed && len(p.spec.ConfirmTexts) > 0 && !isOpenPanel() {
 			if p.clickText(p.spec.ConfirmTexts, true) == nil {
 				confirmed = true
 				lastClick = time.Now()
@@ -2076,13 +2096,14 @@ func (p *publishRun) submit() (string, error) {
 		}
 		// Many sites answer the first click with a settings panel holding
 		// required fields and its own publish button: fill and confirm it.
-		if panels < 3 && time.Since(lastClick) > 1500*time.Millisecond {
+		if panels < 3 && panelAttempts < 3 && time.Since(lastClick) > 1500*time.Millisecond {
 			if d, ok := p.handlePanel(); d != "" {
 				panelNote = d
+				panelAttempts++
+				lastClick = time.Now()
 				if ok {
 					panels++
 					p.panelConfirmed = true
-					lastClick = time.Now()
 					submitSince = lastClick
 					continue
 				}

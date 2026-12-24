@@ -117,6 +117,31 @@ func (s *Service) PersistRunReceipt(run *Run, msg *Message) error {
 	if s == nil || s.store == nil || run == nil || msg == nil {
 		return nil
 	}
+	if strings.TrimSpace(msg.ID) == "" {
+		if id := strings.TrimSpace(run.AssistantMessageID); id != "" {
+			msg.ID = id
+		} else {
+			msg.ID = NewID("msg")
+		}
+	}
+	if strings.TrimSpace(run.AssistantMessageID) == "" {
+		run.AssistantMessageID = msg.ID
+	}
+	if strings.TrimSpace(msg.SessionID) == "" {
+		msg.SessionID = run.SessionID
+	}
+	if strings.TrimSpace(msg.TenantID) == "" {
+		msg.TenantID = run.TenantID
+	}
+	if strings.TrimSpace(msg.UserID) == "" {
+		msg.UserID = run.UserID
+	}
+	if strings.TrimSpace(msg.InstanceID) == "" {
+		msg.InstanceID = run.InstanceID
+	}
+	if strings.TrimSpace(msg.OutputType) == "" {
+		msg.OutputType = "text/plain"
+	}
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
 	}
@@ -148,17 +173,23 @@ func (s *Service) PersistRunReceipt(run *Run, msg *Message) error {
 	}
 	finalMeta[ReceiptFinalKey] = "1"
 	run.Metadata = finalMeta
+	var err error
 	if both, ok := s.store.(interface {
 		ReviseRunReceipt(Message, Run) error
 	}); ok {
-		return both.ReviseRunReceipt(*msg, *run)
-	}
-	if rev, ok := s.store.(interface{ ReviseMessage(Message) error }); ok {
-		if err := rev.ReviseMessage(*msg); err != nil {
-			return err
+		err = both.ReviseRunReceipt(*msg, *run)
+	} else {
+		if rev, ok := s.store.(interface{ ReviseMessage(Message) error }); ok {
+			if revErr := rev.ReviseMessage(*msg); revErr != nil {
+				return revErr
+			}
 		}
+		err = s.store.SaveRun(*run)
 	}
-	return s.store.SaveRun(*run)
+	if err == nil {
+		s.flushDeferredCommitmentNotification(run)
+	}
+	return err
 }
 
 var runReceiptInFlight sync.Map

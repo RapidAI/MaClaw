@@ -86,6 +86,7 @@ export const BubaoHistoryDialog = memo(function BubaoHistoryDialog({ lang, theme
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 onCloseRef.current();
                 return;
             }
@@ -113,9 +114,9 @@ export const BubaoHistoryDialog = memo(function BubaoHistoryDialog({ lang, theme
                 first.focus();
             }
         };
-        window.addEventListener("keydown", onKey);
+        window.addEventListener("keydown", onKey, true);
         return () => {
-            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onKey, true);
             const back = returnFocusRef.current;
             returnFocusRef.current = null;
             if (back?.isConnected) back.focus();

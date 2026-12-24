@@ -299,8 +299,8 @@ func acceptanceRoleIsWorker(role codingSubAgentRole) bool {
 	return role == "" || role == codingRoleWorker
 }
 
-func (s *CodingSubAgent) finishCodingInteractiveAcceptance(task *TaskItem, summary string, cb *codingSubAgentCallbacks, userID string, inquiry, goalTurn bool) (string, CodingInteractiveAcceptance) {
-	if s == nil || !codingAcceptanceHookActive() {
+func (s *CodingSubAgent) finishCodingInteractiveAcceptance(task *TaskItem, status TaskExecStatus, summary string, cb *codingSubAgentCallbacks, userID string, inquiry, goalTurn bool) (string, CodingInteractiveAcceptance) {
+	if s == nil || status != TaskExecPassed || !codingAcceptanceHookActive() {
 		return summary, CodingInteractiveAcceptance{}
 	}
 	return s.applyCodingInteractiveAcceptance(task, summary, cb, userID, inquiry, goalTurn)
@@ -470,7 +470,7 @@ func (s *CodingSubAgent) applyCodingInteractiveAcceptance(task *TaskItem, summar
 	if choice.kind == acceptanceKindWeb && driven.Launch != "" {
 		writeAcceptanceBufferFile(project, "page.txt", driven.Launch)
 	}
-	if driven.Kind == acceptanceKindNone && driven.Status == acceptanceStatusSkipped && brief == nil && !acceptanceExcusePresent(summary) {
+	if driven.Kind == acceptanceKindNone && driven.Status == acceptanceStatusSkipped && brief == nil {
 		return summary, driven
 	}
 	return spliceAcceptanceSummary(summary, driven), driven

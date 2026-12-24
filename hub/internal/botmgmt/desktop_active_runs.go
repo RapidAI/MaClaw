@@ -801,34 +801,17 @@ func (s *Service) commandDesktopCommitment(ctx context.Context, tenantID, userID
 // hold, and attention banner owned by that task so cancelling a handoff task
 // from the task list never leaves the desktop pinned.
 func (s *Service) CancelDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
-	if s == nil {
-		return ErrSettingsUnavailable
-	}
-	projection, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
-	if err != nil {
-		return classifyCommitmentError(err)
-	}
-	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	var out map[string]any
-	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/cancel"
-	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"reason": "user_cancelled"}, &out); err != nil {
-		return classifyCommitmentError(err)
-	}
-	activeRunID := strings.TrimSpace(projection.ActiveRunID)
-	s.clearStoppedDesktopRun(tenantID, userID, botID, activeRunID)
-	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
-	if activeRunID != "" || handoffAsk || s.personHasBotKeyboard(tenantID, userID, botID) {
-		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
-		s.forgetDesktopAttention(tenantID, userID, botID)
-	}
-	return nil
+	return s.terminateDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "cancel", "user_cancelled")
 }
 
 // CompleteDesktopCommitment forwards a person's confirmation that a waiting or
 // unverified commitment is already done to MaClawSrv's commitment authority
 // and releases any local pause/handoff state owned by that task.
 func (s *Service) CompleteDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
+	return s.terminateDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "complete", "confirmed_completed_by_user")
+}
+
+func (s *Service) terminateDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, action, reason string) error {
 	if s == nil {
 		return ErrSettingsUnavailable
 	}
@@ -839,8 +822,8 @@ func (s *Service) CompleteDesktopCommitment(ctx context.Context, tenantID, userI
 	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var out map[string]any
-	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/complete"
-	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"reason": "confirmed_completed_by_user"}, &out); err != nil {
+	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/" + action
+	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"reason": reason}, &out); err != nil {
 		return classifyCommitmentError(err)
 	}
 	activeRunID := strings.TrimSpace(projection.ActiveRunID)

@@ -1036,20 +1036,65 @@ func TestAcceptanceCLIEarlyExitSummaryNoise(t *testing.T) {
 			permissionOwnerID:   userID,
 		}
 	}
-	// Speculative CLI probe exiting within 1.5s without a brief or excuse must
-	// keep Kind=none and not pollute a plain summary with CLI-probe noise.
+	// Speculative CLI probe exiting within 1.5s without an explicit acceptance
+	// brief must keep Kind=none and not pollute the summary in any language.
 	plain := "SDK 封装与端到端测试已完成。"
 	summary, acc := newAgent().applyCodingInteractiveAcceptance(nil, plain, cb, userID, false, false)
 	if acc.Kind != acceptanceKindNone || acc.Status != acceptanceStatusSkipped || !strings.Contains(acc.Reason, "1.5") {
 		t.Fatalf("cli early exit acc=%+v", acc)
 	}
 	if summary != plain {
-		t.Fatalf("plain summary must not be polluted by speculative cli exit note: %q", summary)
+		t.Fatalf("summary must not be polluted by speculative cli exit note: %q", summary)
 	}
-	// When the model made an excuse, the CLI exit note still replaces the excuse.
-	summary, acc = newAgent().applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, userID, false, false)
-	if acc.Kind != acceptanceKindNone || !strings.Contains(summary, "1.5") || strings.Contains(summary, "无法注入按键") {
-		t.Fatalf("excuse summary should record cli exit: acc=%+v\n%s", acc, summary)
+	// When the model explicitly submitted an interactive acceptance brief,
+	// record the CLI exit reason structurally (independent of summary language).
+	cbWithBrief := &codingSubAgentCallbacks{
+		commandsRun:     cb.commandsRun,
+		acceptanceBrief: &codingAcceptanceBrief{Launch: exe},
+	}
+	summary, acc = newAgent().applyCodingInteractiveAcceptance(nil, "Interactive check requested.", cbWithBrief, userID, false, false)
+	if acc.Kind != acceptanceKindNone || acc.Status != acceptanceStatusSkipped || !strings.Contains(summary, "1.5") {
+		t.Fatalf("explicit brief should record cli exit: acc=%+v\n%s", acc, summary)
+	}
+}
+
+func TestFinishCodingInteractiveAcceptanceSkipsFailedTurn(t *testing.T) {
+	lockAcceptanceHooks(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "qmrt_ops_parity.exe")
+	acceptanceWritePE(t, exe, acceptanceImageSubsystemCUI)
+	sess := &scriptedConsole{exitWithin: true}
+	acceptanceConsoleDriver = sess
+	cb := &codingSubAgentCallbacks{commandsRun: []CodingSubAgentCommandResult{{
+		Command: "cmake --build . && qmrt_ops_parity.exe", WorkingDir: dir,
+	}}}
+	userID := "acceptance-failed-turn"
+	h := &IMMessageHandler{}
+	h.sessionLoops.Store(userID, &sessionLoopState{windowHeld: true})
+	var events []string
+	agent := &CodingSubAgent{
+		handler:             h,
+		projectPath:         dir,
+		turnCtx:             context.Background(),
+		acceptanceTurnStart: time.Now(),
+		permissionOwnerID:   userID,
+		onProgress: func(msg string) {
+			events = append(events, msg)
+		},
+	}
+	errSummary := "同一页结果已经返回，停止重复读取。"
+	summary, acc := agent.finishCodingInteractiveAcceptance(nil, TaskExecFailed, errSummary, cb, userID, false, false)
+	if summary != errSummary {
+		t.Fatalf("failed turn summary was altered: got %q want %q", summary, errSummary)
+	}
+	if acc.Kind != "" || acc.Status != "" || acc.Launch != "" || acc.Reason != "" || len(acc.Checks) != 0 {
+		t.Fatalf("failed turn must not run acceptance: %+v", acc)
+	}
+	if sess.startCount != 0 {
+		t.Fatalf("failed turn must not launch candidate executable: starts=%d", sess.startCount)
+	}
+	if len(events) != 0 {
+		t.Fatalf("failed turn must not emit verifying_ui events: %v", events)
 	}
 }
 

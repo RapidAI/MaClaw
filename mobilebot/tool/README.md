@@ -2,7 +2,7 @@
 
 ## 应用图标（MaclawGo）
 
-- **源图**：`guiapp\build\appicon.png`（1024×1024，圆角透明外角 + 白色外边距，可见内容只占约 76%）。
+- **源图**：`mobilebot\assets\icon\appicon.png`（1024×1024，圆角透明外角、居中对称的 MaclawGo 独立源图）。
 - **生成命令**（在仓库根目录执行）：
 
   ```bat

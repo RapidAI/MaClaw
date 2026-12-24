@@ -176,6 +176,32 @@
     body.lang-mn [data-lang="en"] { display: inline; }
     body.lang-mn [data-lang="mn"] { display: inline; }
     body.lang-mn [data-lang="en"]:has(~ [data-lang="mn"]) { display: none; }
+
+    /* Round 14: calm elevation, tabular leaderboard numbers, focus rings, and empty state */
+    :root {
+      --shadow-hero: 0 8px 26px rgba(15, 23, 42, 0.06);
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+      --shadow-card-hover: 0 8px 22px rgba(15, 23, 42, 0.07);
+    }
+    * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    .hero-stat-value, .podium-metric strong, .rank-badge, .rank-value, .pg-info {
+      font-variant-numeric: tabular-nums;
+    }
+    .hero-stat { transition: background-color 0.15s ease; }
+    .hero-stat:hover { background: #fbfdff; }
+    .podium-card:hover { transform: translateY(-2px); }
+    .rank-card:hover { transform: translateY(-2px); }
+    .empty {
+      padding: 56px 24px;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius);
+      background: rgba(255, 255, 255, 0.72);
+    }
+    button:focus-visible { outline: 3px solid rgba(37, 99, 235, 0.34); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      .podium-card:hover, .rank-card:hover { transform: none; }
+      .loading::before { animation-duration: 1.6s; }
+    }
   </style>
 </head>
 <body class="lang-zh">

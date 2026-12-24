@@ -872,4 +872,19 @@ func TestDifferentMultiQuerySearchesAreDifferentPages(t *testing.T) {
 	if !ok1 || !ok2 || singleID == multiOneID {
 		t.Fatalf("single query and multi-query must stay distinct: single=%q multi=%q", singleID, multiOneID)
 	}
+	// Header fallback: when args omit queries, the formatted header still supplies the identity.
+	headerOnly := toolCallRecord{
+		name:    "read_tool_result",
+		args:    `{"id":"cp1","offset":0}`,
+		result:  "[tool_result_read]\nid: cp1\noffset: 0\nqueries: [\"todo\"]\nreturned_matches: 1\ntruncated: false\n\n---\nhit\n--- end ---\n",
+		success: true,
+	}
+	headerID, ok3 := spilledPageIdentity(headerOnly)
+	if !ok3 || headerID != multiOneID {
+		t.Fatalf("header queries fallback mismatch: got %q want %q ok=%v", headerID, multiOneID, ok3)
+	}
+	// parseSpilledPageIdentity must round-trip multi-query identities cleanly.
+	if h, off, q, ok := parseSpilledPageIdentity(ids[0]); !ok || h != "cp1" || off != 0 || q == "" {
+		t.Fatalf("parseSpilledPageIdentity failed on multi-query id %q: h=%q off=%d q=%q ok=%v", ids[0], h, off, q, ok)
+	}
 }

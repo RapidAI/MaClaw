@@ -1389,3 +1389,35 @@ a:focus-visible,
     transform: none;
   }
 }
+
+/* Round 12: Calm Elevation, Tabular Numerals, Order Hover & Dialog Reveal */
+:root {
+  --shadow: 0 10px 26px rgba(15, 23, 42, .06);
+  --soft-shadow: 0 2px 8px rgba(15, 23, 42, .04);
+}
+.price,
+.order-row,
+.payment-detail__head strong,
+.payment-action-card strong,
+.order-info dd {
+  font-variant-numeric: tabular-nums;
+}
+.order-row {
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.order-row:hover {
+  border-color: #bfdbfe;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .04);
+}
+@keyframes csDialogIn {
+  from { opacity: 0; transform: translateY(6px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.order-dialog__panel {
+  animation: csDialogIn .16s cubic-bezier(.22, 1, .36, 1);
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .order-dialog__panel { animation: none; }
+}

@@ -65,6 +65,28 @@ type BotCollabThreadPage struct {
 	Next    int                `json:"next"`
 }
 
+// BotCollabFriendBot is one shared MBot attached to a friendly-user entry.
+type BotCollabFriendBot struct {
+	BotID    string `json:"bot_id"`
+	Name     string `json:"name"`
+	Alias    string `json:"alias,omitempty"`
+	PseudoID string `json:"pseudo_id,omitempty"`
+}
+
+// BotCollabFriendEntry is one friendly-user collaboration entry shown in
+// the MBot Settings -> 友好用户 tab.
+type BotCollabFriendEntry struct {
+	InviteID     string               `json:"invite_id"`
+	UserID       string               `json:"user_id,omitempty"`
+	Contact      string               `json:"contact"`
+	Direction    string               `json:"direction"`
+	Status       string               `json:"status"`
+	CreatedAt    string               `json:"created_at,omitempty"`
+	UpdatedAt    string               `json:"updated_at,omitempty"`
+	Bots         []BotCollabFriendBot `json:"bots"`
+	SharedBotIDs []string             `json:"shared_bot_ids,omitempty"`
+}
+
 var botCollabInviteIDMatch = regexp.MustCompile(`^[A-Za-z0-9_:-]{4,120}$`)
 
 // ListBotCollabInvites returns the pending collaboration invitations for the
@@ -290,6 +312,161 @@ func (a *App) MarkBotCollabThreadRead(inviteID, botID, seenAt string) error {
 		return botCollabCallError(err)
 	}
 	return nil
+}
+
+// ListBotCollabFriends returns all friendly-user collaboration entries
+// (outgoing and incoming, pending/accepted/rejected/ignored) for the
+// signed-in user.
+func (a *App) ListBotCollabFriends() ([]BotCollabFriendEntry, error) {
+	empty := []BotCollabFriendEntry{}
+	if a == nil {
+		return empty, nil
+	}
+	hub, viewer, err := a.fileCompanionHubLogin()
+	if err != nil {
+		return empty, err
+	}
+	body, err := a.fileCompanionHubJSON(http.MethodGet, hub+"/api/v1/bot-collab", viewer, nil)
+	if err != nil {
+		return empty, botCollabCallError(err)
+	}
+	entries, err := parseBotCollabFriends(body)
+	if err != nil {
+		return empty, err
+	}
+	return entries, nil
+}
+
+// InviteBotCollabFriend sends a friendly-user collaboration invitation to the
+// given email address or phone number.
+func (a *App) InviteBotCollabFriend(contact string) error {
+	contact = strings.TrimSpace(contact)
+	if contact == "" {
+		return errors.New("请输入对方的邮箱或手机号")
+	}
+	if !botCollabValidBotID(contact) {
+		return errors.New("请输入有效的邮箱或手机号")
+	}
+	if a == nil {
+		return errors.New("请先登录 MaClaw Hub")
+	}
+	hub, viewer, err := a.fileCompanionHubLogin()
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{"contact": contact})
+	_, err = a.fileCompanionHubJSON(http.MethodPost, hub+"/api/v1/bot-collab/invites", viewer, payload)
+	if err != nil {
+		return botCollabCallError(err)
+	}
+	return nil
+}
+
+// RemoveBotCollabFriend cancels a pending outgoing invitation or removes an
+// existing friendly-user collaboration entry.
+func (a *App) RemoveBotCollabFriend(inviteID string) error {
+	inviteID = strings.TrimSpace(inviteID)
+	if !botCollabInviteIDMatch.MatchString(inviteID) {
+		return errors.New("没有找到协作邀请")
+	}
+	if a == nil {
+		return errors.New("请先登录 MaClaw Hub")
+	}
+	hub, viewer, err := a.fileCompanionHubLogin()
+	if err != nil {
+		return err
+	}
+	_, err = a.fileCompanionHubJSON(http.MethodDelete, hub+"/api/v1/bot-collab/invites/"+url.PathEscape(inviteID), viewer, nil)
+	if err != nil {
+		return botCollabCallError(err)
+	}
+	return nil
+}
+
+func parseBotCollabFriends(body []byte) ([]BotCollabFriendEntry, error) {
+	var payload struct {
+		Entries []struct {
+			InviteID  string `json:"invite_id"`
+			UserID    string `json:"user_id"`
+			Contact   string `json:"contact"`
+			Direction string `json:"direction"`
+			Status    string `json:"status"`
+			CreatedAt string `json:"created_at"`
+			UpdatedAt string `json:"updated_at"`
+			Bots      []struct {
+				BotID    string `json:"bot_id"`
+				Name     string `json:"name"`
+				Alias    string `json:"alias"`
+				PseudoID string `json:"pseudo_id"`
+			} `json:"bots"`
+		} `json:"entries"`
+		Invites []struct {
+			ID           string   `json:"id"`
+			SharedBotIDs []string `json:"shared_bot_ids"`
+		} `json:"invites"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return nil, errors.New("读不到友好用户列表")
+	}
+	sharedByInvite := make(map[string][]string, len(payload.Invites))
+	for _, inv := range payload.Invites {
+		id := strings.TrimSpace(inv.ID)
+		if id == "" {
+			continue
+		}
+		cleaned := make([]string, 0, len(inv.SharedBotIDs))
+		for _, bid := range inv.SharedBotIDs {
+			if bid = strings.TrimSpace(bid); bid != "" {
+				cleaned = append(cleaned, bid)
+			}
+		}
+		sharedByInvite[id] = cleaned
+	}
+	out := make([]BotCollabFriendEntry, 0, len(payload.Entries))
+	seen := make(map[string]bool, len(payload.Entries))
+	for _, row := range payload.Entries {
+		inviteID := strings.TrimSpace(row.InviteID)
+		if inviteID == "" || seen[inviteID] {
+			continue
+		}
+		seen[inviteID] = true
+		direction := strings.ToLower(strings.TrimSpace(row.Direction))
+		if direction != "incoming" {
+			direction = "outgoing"
+		}
+		bots := make([]BotCollabFriendBot, 0, len(row.Bots))
+		for _, b := range row.Bots {
+			bid := strings.TrimSpace(b.BotID)
+			if bid == "" {
+				continue
+			}
+			bots = append(bots, BotCollabFriendBot{
+				BotID:    bid,
+				Name:     firstNonEmptyBotCollab(b.Name, bid),
+				Alias:    strings.TrimSpace(b.Alias),
+				PseudoID: strings.TrimSpace(b.PseudoID),
+			})
+		}
+		shared := sharedByInvite[inviteID]
+		if len(shared) == 0 && len(bots) > 0 {
+			shared = make([]string, 0, len(bots))
+			for _, b := range bots {
+				shared = append(shared, b.BotID)
+			}
+		}
+		out = append(out, BotCollabFriendEntry{
+			InviteID:     inviteID,
+			UserID:       strings.TrimSpace(row.UserID),
+			Contact:      firstNonEmptyBotCollab(row.Contact, row.UserID),
+			Direction:    direction,
+			Status:       strings.ToLower(strings.TrimSpace(row.Status)),
+			CreatedAt:    strings.TrimSpace(row.CreatedAt),
+			UpdatedAt:    strings.TrimSpace(row.UpdatedAt),
+			Bots:         bots,
+			SharedBotIDs: shared,
+		})
+	}
+	return out, nil
 }
 
 func botCollabValidBotID(id string) bool {

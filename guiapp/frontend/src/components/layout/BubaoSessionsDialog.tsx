@@ -109,6 +109,8 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
     const [view, setView] = useState<BubaoChatSessionView | null>(null);
     const [viewLoading, setViewLoading] = useState(false);
     const [resuming, setResuming] = useState(false);
+    const resumingRef = useRef(false);
+    resumingRef.current = resuming;
     const dialogRef = useRef<HTMLDivElement>(null);
     const returnFocusRef = useRef<HTMLElement | null>(null);
     const onCloseRef = useRef(onClose);
@@ -129,7 +131,8 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
         const onKey = (event: globalThis.KeyboardEvent) => {
             if (event.key === "Escape") {
                 event.preventDefault();
-                onCloseRef.current();
+                event.stopPropagation();
+                if (!resumingRef.current) onCloseRef.current();
                 return;
             }
             if (event.key !== "Tab" || !dialog) return;
@@ -156,10 +159,10 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
                 first.focus();
             }
         };
-        window.addEventListener("keydown", onKey);
+        window.addEventListener("keydown", onKey, true);
         return () => {
             mountedRef.current = false;
-            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onKey, true);
             const back = returnFocusRef.current;
             returnFocusRef.current = null;
             if (back?.isConnected) back.focus();
@@ -254,6 +257,10 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
                     <div className="bubao-history__empty" data-testid="bubao-sessions-empty">
                         {localizeText(lang, "No previous sessions", "还没有上一场", "還沒有上一場")}
                     </div>
+                ) : viewLoading && !view ? (
+                    <div className="bubao-history__empty" data-testid="bubao-session-loading">
+                        {localizeText(lang, "Loading...", "加载中…", "載入中…")}
+                    </div>
                 ) : view ? (
                     <div className="bubao-sessions__view" data-testid="bubao-session-view">
                         <div className="bubao-sessions__viewbar">
@@ -261,6 +268,7 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
                                 type="button"
                                 className="bubao-history__more"
                                 data-testid="bubao-session-back"
+                                disabled={resuming}
                                 onClick={handleBack}
                             >
                                 {localizeText(lang, "Back", "返回列表", "返回列表")}
@@ -272,7 +280,9 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
                                 disabled={resuming}
                                 onClick={handleResume}
                             >
-                                {localizeText(lang, "Continue this chat", "接着这场聊", "接著這場聊")}
+                                {resuming
+                                    ? localizeText(lang, "Continuing...", "切换中…", "切換中…")
+                                    : localizeText(lang, "Continue this chat", "接着这场聊", "接著這場聊")}
                             </button>
                         </div>
                         {viewLoading ? (

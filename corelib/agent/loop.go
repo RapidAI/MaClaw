@@ -7163,13 +7163,15 @@ func foldedSearchRune(r rune) rune {
 	return best
 }
 
-func headerSearchQuery(result string) string {
-	fence := strings.Index(result, "\n---\n")
-	header := result
-	if fence >= 0 {
-		header = result[:fence]
+func resultHeader(result string) string {
+	if fence := strings.Index(result, "\n---\n"); fence >= 0 {
+		return result[:fence]
 	}
-	for _, line := range strings.Split(header, "\n") {
+	return result
+}
+
+func headerSearchQuery(result string) string {
+	for _, line := range strings.Split(resultHeader(result), "\n") {
 		line = strings.TrimSpace(line)
 		rest, ok := strings.CutPrefix(line, "query:")
 		if !ok {
@@ -7185,12 +7187,7 @@ func headerSearchQuery(result string) string {
 }
 
 func headerSearchQueries(result string) []string {
-	fence := strings.Index(result, "\n---\n")
-	header := result
-	if fence >= 0 {
-		header = result[:fence]
-	}
-	for _, line := range strings.Split(header, "\n") {
+	for _, line := range strings.Split(resultHeader(result), "\n") {
 		line = strings.TrimSpace(line)
 		rest, ok := strings.CutPrefix(line, "queries:")
 		if !ok {

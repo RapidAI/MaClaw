@@ -179,6 +179,15 @@ func desktopDocumentXML(content string) string {
 	return body.String()
 }
 
+// desktopRefuseBrokenPDF runs all server-side PDF quality gates before a PDF
+// is delivered to the person: blank first page and images overflowing the page.
+func desktopRefuseBrokenPDF(name string, raw []byte) error {
+	if err := desktopRefuseBlankPDF(name, raw); err != nil {
+		return err
+	}
+	return desktopRefuseOverflowImagePDF(name, raw)
+}
+
 // desktopRefuseBlankPDF rejects a delivered PDF whose first page carries no
 // text. A LibreOffice headless export inserts a blank cover when the source
 // opened on a title/empty page; the person then opens a file that starts on
@@ -199,4 +208,41 @@ func desktopRefuseBlankPDF(name string, raw []byte) error {
 		return fmt.Errorf("refused: blank_first_page — the PDF %s starts on an empty page, so it is not delivered. Regenerate it without a cover page, a leading page break, or an empty first paragraph (prefer bot_generate_pdf, which renders Markdown straight to the page), then deliver again", name)
 	}
 	return nil
+}
+
+// desktopRefuseOverflowImagePDF rejects a delivered PDF whose embedded images
+// spill past the page bounds. LibreOffice Writer HTML import ignores CSS
+// max-width:100% and lays out <img> at raw 96-DPI pixels (1px = 0.75pt), so
+// unscaled figures overflow A4 pages and get clipped on the right/bottom.
+func desktopRefuseOverflowImagePDF(name string, raw []byte) error {
+	if !strings.HasSuffix(strings.ToLower(name), ".pdf") || len(raw) == 0 {
+		return nil
+	}
+	overflows, err := agent.PDFOverflowImages(raw)
+	if err != nil || len(overflows) == 0 {
+		return nil
+	}
+	seen := map[int]bool{}
+	var pages []string
+	for _, ov := range overflows {
+		if seen[ov.Page] {
+			continue
+		}
+		seen[ov.Page] = true
+		if len(pages) < 8 {
+			pages = append(pages, fmt.Sprintf("%d", ov.Page))
+		}
+	}
+	pageList := strings.Join(pages, ", ")
+	if len(seen) > len(pages) {
+		pageList += fmt.Sprintf(" (+%d more)", len(seen)-len(pages))
+	}
+	first := overflows[0]
+	return fmt.Errorf(
+		"refused: image_overflow_page — the PDF %s has %d image(s) overflowing the page on page(s) [%s] (e.g. page %d image %s renders %.0fx%.0fpt, overflow +%.0fpt X / +%.0fpt Y on a %.0fx%.0fpt page), so it is not delivered. "+
+			"LibreOffice HTML-to-PDF ignores CSS max-width/width percentages and renders <img> at raw pixels (1px = 0.75pt). "+
+			"Fix it by either building a .docx with python-docx add_picture(path, width=Inches(6.0)) and converting with soffice --headless --convert-to pdf, "+
+			"or setting explicit HTML attributes width and height on every <img> (width <= 600, preserving aspect ratio; flatten transparent PNGs onto white), then regenerate and deliver again",
+		name, len(overflows), pageList, first.Page, first.ImageName, first.ImgWidth, first.ImgHeight, first.OverflowX, first.OverflowY, first.PageWidth, first.PageHeight,
+	)
 }

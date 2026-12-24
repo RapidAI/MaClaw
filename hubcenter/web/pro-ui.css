@@ -338,3 +338,108 @@ input::placeholder, textarea::placeholder { color: #9aa4b2 !important; opacity: 
 @media (max-width: 1180px) {
   .app .main > .top { position: static; background: transparent; border-bottom: 0; backdrop-filter: none; margin: 0 auto 22px; padding: 0; }
 }
+
+/* ==========================================================================
+   Round 12: Portal Surface Calibration (Home, Market, Developer, Gossip, etc.)
+   ========================================================================== */
+:root {
+  --shadow: 0 8px 22px rgba(15, 23, 42, .07) !important;
+  --shadow-soft: 0 1px 3px rgba(15, 23, 42, .05) !important;
+}
+.panel:hover, .search-panel:hover, .content-panel:hover, .item:hover {
+  transform: none !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+input[type="checkbox"], input[type="radio"] {
+  accent-color: #2563eb;
+}
+input[type="file"] {
+  padding: 5px 8px !important;
+  font-size: 12.5px;
+  color: #475569;
+  background: #f8fafc !important;
+  border: 1px dashed #cbd5e1 !important;
+  border-radius: 10px !important;
+  cursor: pointer;
+}
+input[type="file"]::file-selector-button {
+  margin-right: 10px;
+  padding: 5px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+input[type="file"]::file-selector-button:hover {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+details > summary {
+  cursor: pointer;
+  user-select: none;
+  transition: color .14s ease;
+}
+details > summary:hover {
+  color: #1d4ed8;
+}
+.empty, .state {
+  border-style: dashed !important;
+  border-color: #cbd5e1 !important;
+  background: #f8fafc !important;
+  color: #64748b !important;
+}
+
+/* ==========================================================================
+   Round 16: Portal Scrollbars, Tabular Metrics, Table Hover, and Focus Polish
+   ========================================================================== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+.stat .val,
+.detail-item .val,
+.auth-metric .val,
+input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+.table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f8fafc;
+}
+table tbody tr:hover td {
+  background: #f8fbff;
+}
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: .56;
+  cursor: not-allowed;
+}
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 3px solid rgba(37, 99, 235, .34);
+  outline-offset: 2px;
+}
+@media print {
+  .topbar, .nav-actions, .lang-switch, .toast-stack {
+    display: none !important;
+  }
+}

@@ -47,33 +47,46 @@ func (s *Service) OwnerMailboxView(ctx context.Context, tenantID, ownerUserID st
 // only the redacted grant row. A push failure is returned as Warning so the
 // person can repair the synchronization without granting the mailbox again.
 func (s *Service) GrantOwnerMailbox(ctx context.Context, tenantID, ownerUserID string, sync botmailbox.SyncRequest) (botmailbox.View, error) {
-	view, err := s.grantOwnerMailbox(ctx, tenantID, ownerUserID, sync)
+	view, superseded, err := s.grantOwnerMailbox(ctx, tenantID, ownerUserID, sync)
 	if err != nil {
 		return botmailbox.View{}, err
 	}
+	// Push first so newer MaClawSrv instances atomically replace superseded
+	// same-name+same-address accounts without any zero-mailbox window. Only if
+	// push fails (e.g. older MaClawSrv rejecting duplicate_name) delete the
+	// superseded IDs and retry once.
 	if pushErr := s.pushOwnerMailboxGrant(ctx, tenantID, ownerUserID, sync); pushErr != nil {
-		view.Warning = pushErr.Error()
+		if len(superseded) > 0 {
+			for _, oldID := range superseded {
+				_ = s.deleteOwnerMailboxOnSrv(ctx, tenantID, ownerUserID, oldID)
+			}
+			if retryErr := s.pushOwnerMailboxGrant(ctx, tenantID, ownerUserID, sync); retryErr != nil {
+				view.Warning = retryErr.Error()
+			}
+		} else {
+			view.Warning = pushErr.Error()
+		}
 	}
 	return view, nil
 }
 
-func (s *Service) grantOwnerMailbox(ctx context.Context, tenantID, ownerUserID string, sync botmailbox.SyncRequest) (botmailbox.View, error) {
+func (s *Service) grantOwnerMailbox(ctx context.Context, tenantID, ownerUserID string, sync botmailbox.SyncRequest) (botmailbox.View, []string, error) {
 	if s == nil || s.System == nil {
-		return botmailbox.View{}, ErrSettingsUnavailable
+		return botmailbox.View{}, nil, ErrSettingsUnavailable
 	}
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	if ownerUserID == "" {
-		return botmailbox.View{}, fmt.Errorf("%w: user is required", ErrInvalidInput)
+		return botmailbox.View{}, nil, fmt.Errorf("%w: user is required", ErrInvalidInput)
 	}
 	if err := validateOwnerMailboxSync(sync); err != nil {
-		return botmailbox.View{}, err
+		return botmailbox.View{}, nil, err
 	}
 	now := s.now().UTC().Format(time.RFC3339)
 	s.mu.Lock()
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
 		s.mu.Unlock()
-		return botmailbox.View{}, err
+		return botmailbox.View{}, nil, err
 	}
 	if rec.OwnerMailboxGrants == nil {
 		rec.OwnerMailboxGrants = map[string]map[string]botmailbox.Grant{}
@@ -81,13 +94,29 @@ func (s *Service) grantOwnerMailbox(ctx context.Context, tenantID, ownerUserID s
 	if rec.OwnerMailboxGrants[ownerUserID] == nil {
 		rec.OwnerMailboxGrants[ownerUserID] = map[string]botmailbox.Grant{}
 	}
+	// Prune any superseded grant for the same mailbox (same name + address,
+	// different ID) so re-adding a local mailbox does not leave a stale twin
+	// that blocks MaClawSrv upsert with duplicate_name.
+	inName := strings.TrimSpace(sync.Account.Name)
+	inAddr := strings.TrimSpace(sync.Account.Address)
+	var superseded []string
+	for id, existing := range rec.OwnerMailboxGrants[ownerUserID] {
+		if id == sync.Account.ID {
+			continue
+		}
+		if strings.TrimSpace(existing.Name) == inName && strings.EqualFold(strings.TrimSpace(existing.Address), inAddr) {
+			superseded = append(superseded, id)
+			delete(rec.OwnerMailboxGrants[ownerUserID], id)
+		}
+	}
 	rec.OwnerMailboxGrants[ownerUserID][sync.Account.ID] = botmailbox.GrantOf(sync.Account, now)
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		s.mu.Unlock()
-		return botmailbox.View{}, err
+		return botmailbox.View{}, nil, err
 	}
 	s.mu.Unlock()
-	return s.OwnerMailboxView(ctx, tenantID, ownerUserID)
+	view, err := s.OwnerMailboxView(ctx, tenantID, ownerUserID)
+	return view, superseded, err
 }
 
 func validateOwnerMailboxSync(sync botmailbox.SyncRequest) error {

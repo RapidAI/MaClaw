@@ -57,6 +57,13 @@ func (c *coreAgentCallbacks) desktopDeliverablesApply() bool {
 	if c == nil || !desktopDeliverablesEnabled() {
 		return false
 	}
+	// A periodic check-in turn while a background long job is still running
+	// has no final deliverables to extract; running the extractor on the
+	// watcher prompt wastes a model call and can fail with non-JSON output,
+	// turning a silent NO_UPDATE check into an unverified/paused turn.
+	if strings.TrimSpace(c.messageMetadata["long_job_watch"]) == "check" {
+		return false
+	}
 	// A plan describes the work. It does not deliver the outputs. Execute
 	// does, with or without a computer, including a mailbox wake.
 	if strings.TrimSpace(c.messageMetadata["bot_phase"]) != "execute" {

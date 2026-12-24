@@ -3288,12 +3288,10 @@ const desktopBotAdmitBudget = 45 * time.Minute
 // desktopHubNotReachedError: the call never reached Hub. The connection was
 // refused or failed before a request was sent, or the proxy in front of Hub
 // answered a gateway error with its own page — what a Hub redeploy looks like
-// for its ~20 seconds (papers 2026-11-11 20:27:43–20:28:03: Bot 3's turn was
-// answered 「服务端连不上」 and never reached Hub or MaClawSrv). It reads as the
-// old message so the chat wording is unchanged.
+// for its ~20 seconds.
 type desktopHubNotReachedError struct{}
 
-func (desktopHubNotReachedError) Error() string { return "MaClawSrv 不可达" }
+func (desktopHubNotReachedError) Error() string { return "Hub 服务暂时不可达" }
 
 func desktopBotNotReached(err error) bool {
 	var e desktopHubNotReachedError

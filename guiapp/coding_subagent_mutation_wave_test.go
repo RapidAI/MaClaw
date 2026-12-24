@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -143,6 +144,15 @@ func TestCodingSubAgentBudgetRecoversWhenWrapUpWaveMutates(t *testing.T) {
 	if extra := cb.ExtendIterationBudget(308, 258); extra != codingSubAgentPerTaskMaxIterations {
 		t.Fatalf("post-wrap-up mutating extension = %d, want %d", extra, codingSubAgentPerTaskMaxIterations)
 	}
+	// Recovering into a normal wave must clear wrapUpWaveGranted so read-only
+	// tools are not immediately blocked at the start of the new wave.
+	if reason := cb.wrapUpWaveExplorationBlock("read_file", nil); reason != "" {
+		t.Fatalf("read_file must stay unblocked after recovering from wrap-up wave, got %q", reason)
+	}
+	// A later independent stalled wave gets a fresh wrap-up wave, not instant refusal.
+	if extra := cb.ExtendIterationBudget(388, 320); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("later independent stall after recovery = %d, want fresh wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+	}
 }
 
 // TestRemoteCodingBudgetMirrorGateOnRootWorkerWaves pins the remote mirror of
@@ -178,6 +188,20 @@ func TestRemoteCodingBudgetMirrorGateOnRootWorkerWaves(t *testing.T) {
 	}
 	if mutating.IterationExtensionGuidance() != "" {
 		t.Fatalf("a mutating wave must not carry the wrap-up directive")
+	}
+
+	// Recovering from a remote wrap-up wave resets the per-stall fence.
+	recovering := mk(codingRoleWorker, 0)
+	if extra := recovering.ExtendIterationBudget(300, 250); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("remote first stalled wave = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+	}
+	recovering.IterationExtensionGuidance()
+	recovering.trackRemoteFileChanged("src/fix.go", false)
+	if extra := recovering.ExtendIterationBudget(308, 258); extra != recovering.GetMaxIterations() {
+		t.Fatalf("remote post-wrap-up mutating extension = %d, want normal refill", extra)
+	}
+	if extra := recovering.ExtendIterationBudget(388, 320); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("remote later independent stall after recovery = %d, want fresh wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
 	}
 
 	// Read-only contracts and nested children keep their documented budgets.
@@ -399,4 +423,271 @@ func TestCodingSubAgentMutationGateDetectsBashGitWrites(t *testing.T) {
 	if extra := cb2.ExtendIterationBudget(80, 10); extra != codingSubAgentPerTaskMaxIterations {
 		t.Fatalf("bash-mutating wave extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
 	}
+}
+
+// Operational (run/build/test/demo), read-only inquiry, and host /goal plan
+// turns strip write tools or forbid source edits by contract. Even when their
+// task Kind defaults to implement, the mutation-stall gate must never force an
+// early ceiling, inject a wrap-up edit directive, block read-only tools, or
+// refuse wave refills. Regression for the 2026-12-24 Kylin ARM64 test failure.
+func TestCodingSubAgentBudgetNeverGatesOperationalInquiryOrGoalPlan(t *testing.T) {
+	cases := []struct {
+		name   string
+		task   *TaskItem
+		reqCtx string
+	}{
+		{
+			name: "operational with implement kind",
+			task: &TaskItem{Index: 1, Title: "在kylin 服务器上测试arm64", Kind: v2.TaskKindImplement, RequestKind: codingRequestOperational},
+		},
+		{
+			name: "operational with empty kind",
+			task: &TaskItem{Index: 1, Title: "run demo", RequestKind: codingRequestOperational},
+		},
+		{
+			name: "inquiry with implement kind",
+			task: &TaskItem{Index: 1, Title: "explain architecture", Kind: v2.TaskKindImplement, RequestKind: codingRequestInquiry},
+		},
+		{
+			name:   "goal plan phase",
+			task:   &TaskItem{Index: 1, Title: "plan goal", Kind: v2.TaskKindImplement, RequestKind: codingRequestImplementation},
+			reqCtx: "Goal continuation phase: plan",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cb := &codingSubAgentCallbacks{
+				subagent: &CodingSubAgent{projectPath: t.TempDir()},
+				task:     tc.task,
+				reqCtx:   tc.reqCtx,
+			}
+			if _, apply := cb.TurnIterationCeiling(codingSubAgentMutationStallCheckIterations); apply {
+				t.Fatalf("exempt turn %q must not trigger early stall ceiling at %d", tc.name, codingSubAgentMutationStallCheckIterations)
+			}
+			if extra := cb.ExtendIterationBudget(80, 80); extra != codingSubAgentPerTaskMaxIterations {
+				t.Fatalf("exempt turn %q wave 1 extension = %d, want normal refill %d", tc.name, extra, codingSubAgentPerTaskMaxIterations)
+			}
+			if d := cb.IterationExtensionGuidance(); d != "" {
+				t.Fatalf("exempt turn %q must not receive a mutation wrap-up directive, got %q", tc.name, d)
+			}
+			if extra := cb.ExtendIterationBudget(160, 160); extra != codingSubAgentPerTaskMaxIterations {
+				t.Fatalf("exempt turn %q wave 2 extension = %d, want normal refill %d", tc.name, extra, codingSubAgentPerTaskMaxIterations)
+			}
+			if reason := cb.wrapUpWaveExplorationBlock("read_file", nil); reason != "" {
+				t.Fatalf("exempt turn %q must not block read_file, got %q", tc.name, reason)
+			}
+		})
+	}
+}
+
+// Bash-driven edits to untracked (??) files inside a git repo (which git diff
+// ignores and git status --porcelain reports identically before and after) as
+// well as edits in non-git workspaces must still be detected via fileSnapshots
+// without hiding drift from collectFileDriftAudit or double-counting in later
+// read-only waves.
+func TestCodingSubAgentMutationGateDetectsBashWritesToUntrackedAndNonGitFiles(t *testing.T) {
+	t.Run("untracked file in git repo", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Cleanup(func() {
+			_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+				if err == nil && info != nil && !info.IsDir() {
+					_ = os.Chmod(p, 0o666)
+				}
+				return nil
+			})
+		})
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		runGit("init")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		tracked := filepath.Join(dir, "tracked.txt")
+		if err := os.WriteFile(tracked, []byte("init\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "tracked.txt")
+		runGit("commit", "-m", "init")
+
+		untracked := filepath.Join(dir, "README.md")
+		if err := os.WriteFile(untracked, []byte("before\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: dir},
+			task:     &TaskItem{Index: 1, Title: "update docs", Kind: v2.TaskKindImplement},
+		}
+		cb.trackReadFile(untracked)
+		cb.ensureWaveGitBaseline()
+
+		// Modify the untracked file via bash (git status --porcelain still prints ?? README.md).
+		if err := os.WriteFile(untracked, []byte("after\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if extra := cb.ExtendIterationBudget(80, 20); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("bash write to untracked file extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+
+		// A subsequent wave with only a read-only bash call must not double-count wave 1's edit.
+		cb.ensureWaveGitBaseline()
+		if extra := cb.ExtendIterationBudget(160, 40); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("subsequent read-only bash wave extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+
+		// collectFileDriftAudit must still report the untracked file as read-only drift.
+		_, readOnlyDrift := cb.collectFileDriftAudit()
+		if len(readOnlyDrift) != 1 {
+			t.Fatalf("collectFileDriftAudit readOnly = %v, want 1 drifted file", readOnlyDrift)
+		}
+	})
+
+	t.Run("non-git workspace", func(t *testing.T) {
+		dir := t.TempDir()
+		doc := filepath.Join(dir, "notes.md")
+		if err := os.WriteFile(doc, []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: dir},
+			task:     &TaskItem{Index: 1, Title: "update notes", Kind: v2.TaskKindImplement},
+		}
+		cb.trackReadFile(doc)
+		if extra := cb.ExtendIterationBudget(80, 20); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("initial read-only wave extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+		cb.ensureWaveGitBaseline()
+		if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": doc}); reason == "" {
+			t.Fatalf("expected read_file blocked before bash write in non-git workspace")
+		}
+		if err := os.WriteFile(doc, []byte("v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": doc}); reason != "" {
+			t.Fatalf("expected read_file unblocked after bash write in non-git workspace, got %q", reason)
+		}
+		if extra := cb.ExtendIterationBudget(88, 25); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("post-wrap-up bash write extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+	})
+
+	t.Run("external mutation via ssh upload", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir()},
+			task:     &TaskItem{Index: 1, Title: "deploy and test on remote", Kind: v2.TaskKindImplement},
+		}
+		if extra := cb.ExtendIterationBudget(80, 30); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("initial stalled wave = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+		cb.recordExternalMutation()
+		if reason := cb.wrapUpWaveExplorationBlock("read_file", nil); reason != "" {
+			t.Fatalf("expected read_file unblocked after external mutation, got %q", reason)
+		}
+		if extra := cb.ExtendIterationBudget(88, 35); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("post-upload wave extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+	})
+
+	t.Run("tracked git bash edit does not false-positive in next read-only wave", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Cleanup(func() {
+			_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+				if err == nil && info != nil && !info.IsDir() {
+					_ = os.Chmod(p, 0o666)
+				}
+				return nil
+			})
+		})
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		runGit("init")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		tracked := filepath.Join(dir, "main.go")
+		if err := os.WriteFile(tracked, []byte("package main // v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "main.go")
+		runGit("commit", "-m", "init")
+
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: dir},
+			task:     &TaskItem{Index: 1, Title: "implement", Kind: v2.TaskKindImplement},
+		}
+		cb.trackReadFile(tracked)
+		cb.ensureWaveGitBaseline()
+		// Wave 1 modifies tracked file via bash -> detected via git fast-path.
+		if err := os.WriteFile(tracked, []byte("package main // v2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if extra := cb.ExtendIterationBudget(80, 20); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("wave 1 tracked bash edit = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+		// Wave 2 runs only a read-only bash command: snapshot baseline captured
+		// before wave 2 bash sees v2 on disk, so wave 1's edit must not count again.
+		cb.ensureWaveGitBaseline()
+		if extra := cb.ExtendIterationBudget(160, 40); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("wave 2 read-only bash after wave 1 git edit = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+	})
+
+	t.Run("re-reading file after bash edit preserves mutation evidence", func(t *testing.T) {
+		dir := t.TempDir()
+		doc := filepath.Join(dir, "README.md")
+		if err := os.WriteFile(doc, []byte("before\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: dir},
+			task:     &TaskItem{Index: 1, Title: "update docs", Kind: v2.TaskKindImplement},
+		}
+		cb.trackReadFile(doc)
+		cb.ensureWaveGitBaseline()
+		// Bash modifies the file, then model calls read_file to verify before wave boundary.
+		if err := os.WriteFile(doc, []byte("after\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cb.trackReadFile(doc)
+		if extra := cb.ExtendIterationBudget(80, 20); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("bash edit followed by verification read_file = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+	})
+
+	t.Run("ssh exec records remote build/test command evidence for operational quality gate", func(t *testing.T) {
+		task := &TaskItem{
+			Index:                 1,
+			Title:                 "在kylin 服务器上测试arm64",
+			Kind:                  v2.TaskKindImplement,
+			RequestKind:           codingRequestOperational,
+			OperationalAcceptance: codingOperationalAcceptanceLaunch,
+		}
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir()},
+			task:     task,
+		}
+		// Local bash only inspected files; actual build/test ran over ssh.
+		cb.trackCommandResult(map[string]interface{}{"command": "Get-ChildItem"}, "README.md", true)
+		cb.trackSSHExecution(map[string]interface{}{
+			"action":  "exec",
+			"command": "cd ~/kylin_t8/repo_t3/b-t3 && ctest --output-on-failure",
+		}, "100% tests passed, 0 tests failed out of 20", true)
+		audit := collectSubAgentAudit(cb)
+		status, summary, issues := summarizeOperationalSubAgentQualityForTask(task, audit, agent.LoopResult{ToolCalls: 2})
+		if status != codingSubAgentQualityPassed || issues != 0 {
+			t.Fatalf("operational quality with ssh ctest = (%s, %q, %d), want passed", status, summary, issues)
+		}
+	})
 }

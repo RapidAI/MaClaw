@@ -155,9 +155,10 @@ type CoreAgentExecutor struct {
 	MailboxSecretDir      string
 	// MailboxToolReader and MailboxToolSender replace the network dialer.
 	// Tests inject them so a mailbox tool never dials the public internet.
-	MailboxToolReader mailbox.MailReader
-	MailboxToolSender mailbox.MailSender
-	mailboxDrafts     *mailbox.DraftStore
+	MailboxToolReader    mailbox.MailReader
+	MailboxToolSender    mailbox.MailSender
+	MailboxRelayFallback MailboxRelayFunc
+	mailboxDrafts        *mailbox.DraftStore
 	// mailboxReviews records an uncertain external send so a later turn cannot
 	// replay it. The key is principal + session. It is not a Hub record.
 	mailboxReviews map[string]mailboxExternalReview

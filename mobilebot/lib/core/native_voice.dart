@@ -223,9 +223,11 @@ class NativeVoice {
 
   static String? _goString(Pointer<Char> p) {
     if (p == nullptr) return null;
-    final s = p.cast<Utf8>().toDartString();
-    _dylib.lookupFunction<_FreeC, _FreeD>('VoiceFree')(p.cast());
-    return s;
+    try {
+      return p.cast<Utf8>().toDartString();
+    } finally {
+      _dylib.lookupFunction<_FreeC, _FreeD>('VoiceFree')(p.cast());
+    }
   }
 
   /// `VoiceLoadTTS(model, voiceDir, voiceId)` — nil pointer means OK.
@@ -253,12 +255,13 @@ class NativeVoice {
       if (out == nullptr) {
         throw StateError(lastError() ?? 'kokoro synthesize failed');
       }
-      final n = len.value;
-      final bytes = Uint8List.fromList(
-        out.cast<Uint8>().asTypedList(n).toList(),
-      );
-      _dylib.lookupFunction<_FreeC, _FreeD>('VoiceFree')(out.cast());
-      return bytes;
+      try {
+        final n = len.value;
+        if (n <= 0) return Uint8List(0);
+        return Uint8List.fromList(out.cast<Uint8>().asTypedList(n));
+      } finally {
+        _dylib.lookupFunction<_FreeC, _FreeD>('VoiceFree')(out.cast());
+      }
     } finally {
       malloc.free(t);
       calloc.free(len);
@@ -278,6 +281,7 @@ class NativeVoice {
 
   /// `VoiceASR(pcm16@16k mono, len)` → transcript, or throws.
   static String asr(Uint8List pcm16) {
+    if (pcm16.isEmpty) return '';
     final fn = _dylib.lookupFunction<_AsrC, _AsrD>('VoiceASR');
     final buf = malloc<Char>(pcm16.length);
     buf.cast<Uint8>().asTypedList(pcm16.length).setAll(0, pcm16);
@@ -286,9 +290,7 @@ class NativeVoice {
       if (out == nullptr) {
         throw StateError(lastError() ?? 'sensevoice transcribe failed');
       }
-      final s = out.cast<Utf8>().toDartString();
-      _dylib.lookupFunction<_FreeC, _FreeD>('VoiceFree')(out.cast());
-      return s;
+      return _goString(out) ?? '';
     } finally {
       malloc.free(buf);
     }

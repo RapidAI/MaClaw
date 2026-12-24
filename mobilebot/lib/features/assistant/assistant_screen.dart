@@ -1533,8 +1533,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   /// The finger went down on the mic.
   Future<void> _talkStart() async {
-    // A turn is already running: a second finger must not restart it.
-    if (_busy || _talking) return;
+    // A turn is already running or finalizing: a second press must not restart it.
+    if (_busy || _talking || _talkFinalizing || _voice.recognizing) return;
     FocusScope.of(context).unfocus();
     // Barge-in: a reply that is still being read out has to stop the
     // moment the person starts talking.
@@ -1617,6 +1617,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         if (mounted) setState(() {});
         try {
           await _voice.stop();
+          if (!mounted) return;
           _finishTalk(send: true);
         } finally {
           _talkFinalizing = false;
@@ -1625,6 +1626,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         _talkFinalizing = false;
         if (mounted) setState(() {});
         await _voice.stop();
+        if (!mounted) return;
         _finishTalk(send: false);
     }
     if (mounted) setState(() {});

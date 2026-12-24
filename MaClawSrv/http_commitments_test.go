@@ -112,4 +112,27 @@ func TestCommitmentUserAPIOwnershipCommandsAndEvents(t *testing.T) {
 	if got.Status != agentservice.CommitmentStatusClosed || got.CloseReason != "cancelled" {
 		t.Fatalf("cancelled commitment=%#v", got)
 	}
+
+	c2, _, err := store.CreateCommitmentIdempotent(ctx, agentservice.CreateCommitmentInput{
+		MessageID: "msg-http-2", TenantID: tenant.ID, UserID: user.ID, BotID: "bot",
+		Title: "核对京东订单", Request: "核对京东订单",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = do(http.MethodPost, "/api/v1/commitments/"+c2.ID+"/complete", `{"reason":"已核对完成"}`, otherToken)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("cross-user complete status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = do(http.MethodPost, "/api/v1/commitments/"+c2.ID+"/complete", `{"reason":"已核对完成"}`, token)
+	if w.Code != http.StatusOK {
+		t.Fatalf("complete status=%d body=%s", w.Code, w.Body.String())
+	}
+	got2, err := store.GetCommitment(ctx, c2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Status != agentservice.CommitmentStatusCompleted || got2.WaitReason != agentservice.CommitmentWaitNone {
+		t.Fatalf("completed commitment=%#v", got2)
+	}
 }

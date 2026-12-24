@@ -766,6 +766,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 		}
 		desktopApplyDeliveryGuards(run.ID, msg)
 		desktopSyncVisible(msg)
+		desktopFoldLongReportToFile(msg)
 		status = string(run.Status)
 		if outcome != "" {
 			status += " outcome=" + outcome
@@ -836,16 +837,37 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 		}
 	}
 	if msg == nil {
-		msg = &agentservice.Message{SessionID: run.SessionID, InstanceID: run.InstanceID, Role: agentservice.MessageRoleAssistant, CreatedAt: time.Now()}
-		if failed && strings.TrimSpace(run.AssistantMessageID) != "" {
+		msg = &agentservice.Message{
+			SessionID:  run.SessionID,
+			TenantID:   run.TenantID,
+			UserID:     run.UserID,
+			InstanceID: run.InstanceID,
+			Role:       agentservice.MessageRoleAssistant,
+			OutputType: "text/plain",
+			CreatedAt:  time.Now(),
+		}
+		if strings.TrimSpace(run.AssistantMessageID) != "" {
 			// The service already stored this run's assistant message (the
 			// agent's last words). Keep its identity, so the receipt revises
 			// that row instead of adding a second one beside it.
-			msg.ID = run.AssistantMessageID
-			msg.TenantID = run.TenantID
-			msg.UserID = run.UserID
-			msg.OutputType = "text/plain"
+			msg.ID = strings.TrimSpace(run.AssistantMessageID)
 		}
+	}
+	if strings.TrimSpace(msg.ID) == "" {
+		if id := strings.TrimSpace(run.AssistantMessageID); id != "" {
+			msg.ID = id
+		} else {
+			msg.ID = agentservice.NewID("msg")
+		}
+	}
+	if strings.TrimSpace(msg.TenantID) == "" {
+		msg.TenantID = run.TenantID
+	}
+	if strings.TrimSpace(msg.UserID) == "" {
+		msg.UserID = run.UserID
+	}
+	if strings.TrimSpace(msg.OutputType) == "" {
+		msg.OutputType = "text/plain"
 	}
 	if strings.TrimSpace(msg.Content) == "" {
 		msg.Content = text
@@ -857,6 +879,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	desktopApplyOutcome(msg, outcome, why)
 	desktopApplyDeliveryGuards(run.ID, msg)
 	desktopSyncVisible(msg)
+	desktopFoldLongReportToFile(msg)
 	desktopLedgerAdd(key, desktopLedgerEntry{Kind: "run_end", Run: run.ID, Detail: status + " receipt_by_srv"})
 	log.Printf("[watchdog] run=%s ended without a reply; srv receipt sent (status=%s)", run.ID, status)
 	return msg

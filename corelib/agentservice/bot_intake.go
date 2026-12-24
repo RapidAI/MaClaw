@@ -227,7 +227,7 @@ func BotIntakeResponseFormat() map[string]any {
 					"shopping_site":   map[string]any{"type": "string"},
 					"auto_pay_choice": map[string]any{
 						"type": "string",
-						"enum": []string{"", "enable", "disable"},
+						"enum": []string{"", "enable", "enable_no_password", "disable"},
 					},
 					"pay_retention": map[string]any{
 						"type": "string",
@@ -296,7 +296,7 @@ Fields:
 - spec: false by default. Set true ONLY when a multi-step deliverable genuinely lacks an un-inferable required fact that cannot be defaulted (e.g. missing recipient or ambiguous target). Never open a spec for defaults like length, public audience, draft vs publish, login state, or payment confirmation. An open spec is listed under "spec already open".
 - shopping_intent: true when the user wants to buy, order, checkout, or pay on any shopping/e-commerce/delivery platform (in ANY language); otherwise false.
 - shopping_site: when a shopping platform/website is mentioned (in ANY language), its canonical domain (e.g. "jd.com", "pinduoduo.com", "taobao.com", "amazon.com", "meituan.com", "rakuten.co.jp"), otherwise "".
-- auto_pay_choice: when the user is answering whether to enable auto-pay (in ANY language), "enable" or "disable"; otherwise "".
+- auto_pay_choice: when the user is answering whether to enable auto-pay or says the site has no payment password (in ANY language), "enable", "enable_no_password" (auto-order without a payment password, e.g. site has no payment password / QR / skip password), or "disable"; otherwise "".
 - pay_retention: when the user is answering how long to keep a payment password (in ANY language), one of "once", "day", "week", "month"; otherwise "".
 
 Decision priority (apply in order, semantically in ANY language — never rely on fixed keywords):
@@ -342,7 +342,7 @@ Fields:
 - instruction: work order (for new/supplement/change — preserve explicit actions verbatim; the worker has a desktop browser and can publish/operate websites directly, never weaken into "draft if no channel"), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
 - told: for kind "reply", your natural conversational response in the user's language.
 - pace: direct|reply|ask|schedule|status; phase: "execute"; spec: false.
-- shopping_intent: true if buying/ordering/paying on a shopping site (any language); shopping_site: canonical domain (e.g. jd.com, pinduoduo.com, taobao.com, amazon.com) or ""; auto_pay_choice: enable|disable|""; pay_retention: once|day|week|month|"".
+- shopping_intent: true if buying/ordering/paying on a shopping site (any language); shopping_site: canonical domain (e.g. jd.com, pinduoduo.com, taobao.com, amazon.com) or ""; auto_pay_choice: enable|enable_no_password|disable|""; pay_retention: once|day|week|month|"".
 
 Rules:
 - Answering an open waiting_for commitment question -> continue/supplement with that commitment id (never new).

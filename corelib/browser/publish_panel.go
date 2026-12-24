@@ -147,14 +147,21 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
     const input = [...r.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable=true]')].find(__vis);
     const radios = [...r.querySelectorAll('input[type=radio],[role=radio]')];
     const select = r.querySelector('select');
-    let chips = [...r.querySelectorAll('[class*=tag i],[class*=chip i],[class*=selected i]')].filter(e => __vis(e) && z(e.innerText) && !/添加|add|\+/i.test(z(e.innerText))).length;
+    const popSel = '[class*=popover i],[class*=dropdown i],[role=listbox],[role=menu]';
+    const hintRe = /请选择|暂无|至少|最多|请先|输入|回车|select|enter|required|empty|[0-9]+\/[0-9]+/i;
+    let chips = [...r.querySelectorAll('[class*=tag i],[class*=chip i],[class*=selected i]')].filter(e => {
+      if (!__vis(e) || e.closest(popSel)) return false;
+      const t = labelText(e.innerText);
+      return t && !/添加|add|\+/i.test(t) && !settingLabel(t) && !hintRe.test(t);
+    }).length;
     if (kind === 'tags' && chips === 0) {
       // Sites rename their chip classes. In a tag row, a small visible leaf
       // that is neither the label nor the add control is an existing tag;
       // do not rely on class names when deciding whether to add duplicates.
       chips = [...r.querySelectorAll('span,div')].filter(e => {
+        if (!__vis(e) || e.closest(popSel)) return false;
         const t = labelText(e.innerText);
-        return __vis(e) && t.length > 0 && t.length <= 24 && !e.querySelector(ctlSel) && !settingLabel(t) && !/^(\+|＋)?(添加|新增|add)/i.test(t);
+        return t.length > 0 && t.length <= 24 && !e.querySelector(ctlSel) && !settingLabel(t) && !/^(\+|＋)?(添加|新增|add)/i.test(t) && !hintRe.test(t);
       }).length;
     }
     let empty = true;
@@ -432,6 +439,7 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 				left = append(left, f.Label+" (no tags in the spec or content)")
 				continue
 			}
+			hasChip := false
 			for _, tag := range vals {
 				obj, _ := p.element(panelFieldControlJS(f.I))
 				if obj == "" || !f.Input {
@@ -448,16 +456,40 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 					left = append(left, f.Label+" (no input appeared)")
 					break
 				}
+				// Clear any leftover uncommitted search text from a previous
+				// tag attempt before typing the next tag.
+				p.clearInput(obj)
 				if err := p.typeInto(obj, tag, false); err == nil {
-					// The site's own suggestion is the choice: CSDN's
-					// tag picker lists the tags to pick from and Enter
-					// alone leaves the text in the search box.
-					if !p.clickInlineSuggestion(tag) {
-						_ = p.key("Enter", "Enter", 13, 0, nil)
+					// Give async suggestion dropdowns a brief window to render
+					// before falling back to Enter.
+					clicked := false
+					for attempt := 0; attempt < 4; attempt++ {
+						time.Sleep(150 * time.Millisecond)
+						if p.clickInlineSuggestion(tag) {
+							clicked = true
+							break
+						}
 					}
-					did = append(did, f.Label+"="+tag)
+					committed := clicked
+					if !clicked {
+						_ = p.key("Enter", "Enter", 13, 0, nil)
+						committed = p.waitTagCommittedInField(f.I, 600*time.Millisecond)
+					}
+					if committed {
+						hasChip = true
+						did = append(did, f.Label+"="+tag)
+					}
 				}
-				p.waitTagCommitted(tag, 600*time.Millisecond)
+			}
+			// Fallback for sites whose tag picker only accepts preset/recommended
+			// tags from its own taxonomy (rejecting arbitrary typed words): clear
+			// any leftover search text so the default preset list reappears, ensure
+			// the picker is open, and click a visible selectable tag option until
+			// the tag row actually holds a committed chip.
+			if !hasChip || !p.panelFieldHasChips(f.I) {
+				if picked := p.pickPresetTagInField(f.I); picked != "" {
+					did = append(did, f.Label+"="+picked)
+				}
 			}
 		case f.Kind == "summary":
 			val := p.panelSummary()
@@ -610,6 +642,165 @@ func (p *publishRun) clickInlineSuggestion(tag string) bool {
 	return true
 }
 
+// clearInput empties a text input/textarea and fires input/change events so
+// React/Vue search pickers reset their filter before the next query or preset
+// fallback.
+func (p *publishRun) clearInput(obj string) {
+	if obj == "" {
+		return
+	}
+	_, _ = p.call(obj, `function(){
+  if (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') {
+    if (!this.value) return '';
+    const proto = this.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(this, ''); else this.value = '';
+    this.dispatchEvent(new Event('input', {bubbles: true}));
+    this.dispatchEvent(new Event('change', {bubbles: true}));
+  } else if (this.isContentEditable) {
+    if (!this.innerText) return '';
+    this.innerText = '';
+    this.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+  return '1';
+}`)
+}
+
+// panelFieldHasChips reports whether the panel's tag row [data-mc-field=i]
+// currently holds at least one committed tag chip. Scoped to the row itself so
+// matching words in the article preview behind the modal never count as tags.
+func (p *publishRun) panelFieldHasChips(fieldIdx int) bool {
+	expr := `(() => {` + publishHelpersJS + `
+  const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
+  const labelText = t => z(t).replace(/^[*＊•·]+/, '');
+  const ctlSel = 'input,textarea,select,button,[role=button],[contenteditable=true]';
+  const popSel = '[class*=popover i],[class*=dropdown i],[role=listbox],[role=menu]';
+  const hintRe = /请选择|暂无|至少|最多|请先|输入|回车|select|enter|required|empty|[0-9]+\/[0-9]+/i;
+  const settingLabel = t => /^(文章)?(标签|话题|关键词|摘要|简介|封面|分类专栏|分类|栏目|类型|可见范围)|^((article|post)\s*)?(tags?|topics?|keywords?|summary|description|cover|category|type|visibility)(\b|:)/i.test(t);
+  const r = document.querySelector('[data-mc-field="` + fmt.Sprint(fieldIdx) + `"]');
+  if (!r) return '';
+  let chips = [...r.querySelectorAll('[class*=tag i],[class*=chip i],[class*=selected i]')].filter(e => {
+    if (!__vis(e) || e.closest(popSel)) return false;
+    const t = labelText(e.innerText);
+    return t && !/添加|add|\+/i.test(t) && !settingLabel(t) && !hintRe.test(t);
+  }).length;
+  if (chips === 0) {
+    chips = [...r.querySelectorAll('span,div')].filter(e => {
+      if (!__vis(e) || e.closest(popSel)) return false;
+      const t = labelText(e.innerText);
+      return t.length > 0 && t.length <= 24 && !e.querySelector(ctlSel) && !settingLabel(t) && !/^(\+|＋)?(添加|新增|add)/i.test(t) && !hintRe.test(t);
+    }).length;
+  }
+  return chips > 0 ? '1' : '';
+})()`
+	v, _ := p.evalWithin(expr, 2*time.Second)
+	return v == "1"
+}
+
+// waitTagCommittedInField waits until the tag row holds a chip, or the budget
+// is spent. It returns whether a chip was observed.
+func (p *publishRun) waitTagCommittedInField(fieldIdx int, budget time.Duration) bool {
+	deadline := time.Now().Add(budget)
+	for {
+		if p.panelFieldHasChips(fieldIdx) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// pickPresetTagInField selects a visible preset/recommended tag option inside
+// an open tag-picker popover when typed tags were not accepted by a
+// taxonomy-constrained picker. It ensures the picker is open, clears any
+// leftover search filter so default recommendations reappear, and tries up to
+// 4 distinct visible options (preferring non-tab/non-category items first)
+// until the tag row holds a committed chip.
+func (p *publishRun) pickPresetTagInField(fieldIdx int) string {
+	// Ensure a tag picker popover or search input is open.
+	hasOpenPicker, _ := p.evalWithin(`(() => {`+publishHelpersJS+`
+  for (const pop of __all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]')) {
+    if (__vis(pop)) return '1';
+  }
+  return '';
+})()`, 2*time.Second)
+	if hasOpenPicker != "1" {
+		if add, _ := p.element(panelFieldAddJS(fieldIdx)); add != "" {
+			if err := p.clickObject(add); err != nil {
+				_, _ = p.call(add, `function(){ this.click(); }`)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	// Clear any search input inside open popovers or the tag row so default
+	// preset/recommended tags reappear instead of an empty search result.
+	defer func() {
+		_, _ = p.evalWithin(`document.querySelectorAll('[data-mc-tag-tried]').forEach(e => e.removeAttribute('data-mc-tag-tried'))`, 2*time.Second)
+	}()
+	cleared, _ := p.evalWithin(`(() => {`+publishHelpersJS+`
+  const roots = [...__all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]')].filter(__vis);
+  const row = document.querySelector('[data-mc-field="`+fmt.Sprint(fieldIdx)+`"]');
+  if (row) roots.push(row);
+  let cleared = 0;
+  for (const root of roots) {
+    for (const inp of root.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox]),textarea')) {
+      if (!__vis(inp) || !inp.value) continue;
+      const proto = inp.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(inp, ''); else inp.value = '';
+      inp.dispatchEvent(new Event('input', {bubbles: true}));
+      inp.dispatchEvent(new Event('change', {bubbles: true}));
+      cleared++;
+    }
+  }
+  document.querySelectorAll('[data-mc-tag-tried]').forEach(e => e.removeAttribute('data-mc-tag-tried'));
+  return String(cleared);
+})()`, 2*time.Second)
+	if cleared != "" && cleared != "0" {
+		time.Sleep(350 * time.Millisecond)
+	}
+
+	for attempt := 0; attempt < 4; attempt++ {
+		obj, err := p.element(`(() => {
+` + publishHelpersJS + `
+  const z = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const skip = /^(推荐|标签|热门|全部|添加|新建|取消|确定|关闭|搜索|返回|更多|展开|收起|暂无|没有|recommend|tags?|all|add|cancel|close|search|none|empty)$/i;
+  const panel = document.querySelector('[data-mc-panel]');
+  const isNav = el => !!el.closest('[role=tablist],[role=tab],[class*=tab i],[class*=nav i],[class*=header i],[class*=left i],[class*=aside i],[class*=category i],[class*=cate i],[class*=sidebar i]');
+  const pickFrom = (allowNav) => {
+    for (const pop of __all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]')) {
+      if (!__vis(pop) || (panel && pop.contains(panel))) continue;
+      for (const el of pop.querySelectorAll('[role=option], li, span, a, button')) {
+        if (!__vis(el) || el.disabled || el.children.length > 1 || el.hasAttribute('data-mc-tag-tried') || el.hasAttribute('data-mc-confirm')) continue;
+        if (!allowNav && isNav(el)) continue;
+        const t = z(el.innerText);
+        if (!t || t.length < 2 || t.length > 18 || skip.test(t) || /[0-9]+\/[0-9]+/.test(t) || /请|输入|回车|搜索|enter/i.test(t)) continue;
+        return el;
+      }
+    }
+    return null;
+  };
+  const chosen = pickFrom(false) || pickFrom(true);
+  if (chosen) chosen.setAttribute('data-mc-tag-tried', '1');
+  return chosen;
+})()`)
+		if err != nil || obj == "" {
+			break
+		}
+		label, _ := p.call(obj, `function(){ return String(this.innerText || '').trim(); }`)
+		if err := p.clickObject(obj); err != nil {
+			_, _ = p.call(obj, `function(){ this.click(); }`)
+		}
+		time.Sleep(350 * time.Millisecond)
+		if p.panelFieldHasChips(fieldIdx) {
+			return strings.TrimSpace(label)
+		}
+	}
+	return ""
+}
+
 // tagCommitted: the tag is now a chip on the page (the site's own picker
 // took it). The suggestion that was clicked is not a chip: it lives in a
 // popover and disappears with the choice.
@@ -720,22 +911,23 @@ func (p *publishRun) hasOpenPanel() bool {
 // fields inside a settings panel (e.g. a tag picker dropdown that overlaps
 // the panel's bottom confirm button) without closing the panel itself.
 func (p *publishRun) dismissPanelPopovers() {
-	_, _ = p.evalWithin(`(() => {
+	_, _ = p.evalWithin(`(() => {`+publishHelpersJS+`
   const a = document.activeElement;
   if (a && typeof a.blur === 'function' && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) a.blur();
   const panel = document.querySelector('[data-mc-panel]');
   if (!panel) return '';
-  // Click any explicit close control inside a nested popover/dropdown (not the modal's own header close).
-  for (const pop of document.querySelectorAll('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i]')) {
-    if (pop === panel || pop.contains(panel)) continue;
-    const cs = getComputedStyle(pop);
-    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-    const closeBtn = pop.querySelector('[class*=close i], button[aria-label*=close i], button[aria-label*=关闭]');
-    if (closeBtn && typeof closeBtn.click === 'function') { closeBtn.click(); return 'popover_close'; }
+  // Click any explicit close control inside a nested visible popover/dropdown
+  // (never the modal's own header close, and never a chip/tag remove icon).
+  for (const pop of __all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i]')) {
+    if (pop === panel || pop.contains(panel) || !__vis(pop)) continue;
+    for (const closeBtn of pop.querySelectorAll('[class*=close i], button[aria-label*=close i], button[aria-label*=关闭]')) {
+      if (!__vis(closeBtn) || closeBtn.closest('[class*=tag i],[class*=chip i],[class*=selected i]')) continue;
+      if (typeof closeBtn.click === 'function') { closeBtn.click(); return 'popover_close'; }
+    }
   }
   // Clicking the panel's own title/header (never a button/input/close icon) dismisses click-outside popovers.
   const hdr = panel.querySelector('h1,h2,h3,h4,[class*=title i],[class*=header i]');
-  if (hdr && !hdr.closest('button,a,input,[class*=close i]')) {
+  if (hdr && __vis(hdr) && !hdr.closest('button,a,input,[class*=close i]')) {
     const r = hdr.getBoundingClientRect();
     if (r.width > 20 && r.height > 8) {
       hdr.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, clientX: r.left + 12, clientY: r.top + r.height / 2}));
@@ -820,9 +1012,23 @@ func (p *publishRun) panelCover() string {
 	p.coverSet = true
 	// Wait until the panel shows the cover (its upload answered) before
 	// the confirm click; the site reads the cover at that click.
+	// Some editors open an intermediate image-crop / cover-preview sub-dialog
+	// (e.g. "图片编辑 / 封面图预览 / 确认上传") after setFileInputFiles;
+	// click its confirm control once so the cover actually uploads and the
+	// sub-dialog does not block the publish button underneath.
+	cropConfirmed := false
 	end := time.Now().Add(15 * time.Second)
 	for time.Now().Before(end) {
 		time.Sleep(400 * time.Millisecond)
+		if !cropConfirmed {
+			if obj, _ := p.element(panelCoverConfirmJS); obj != "" {
+				if err := p.clickObject(obj); err != nil {
+					_, _ = p.call(obj, `function(){ this.click(); }`)
+				}
+				cropConfirmed = true
+				time.Sleep(400 * time.Millisecond)
+			}
+		}
 		if v, _ := p.eval(panelCoverShownJS); v == "1" {
 			p.rep.fact("cover_set", 1)
 			return "cover (first picture)"
@@ -831,6 +1037,24 @@ func (p *publishRun) panelCover() string {
 	p.quietUploads(5 * time.Second)
 	return "cover (first picture, not shown yet)"
 }
+
+// panelCoverConfirmJS locates a visible confirm button inside a cover
+// crop/preview sub-dialog (never the publish panel's own [data-mc-confirm]).
+const panelCoverConfirmJS = `(() => {
+` + publishHelpersJS + `
+  const z = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const re = /^(确认上传|确认裁剪|完成裁剪|保存封面|裁剪并上传|确认使用|使用此图|confirm upload|apply crop|save cover)$/i;
+  for (const sel of ['button, [role=button], a', 'span, div']) {
+    for (const el of __all(sel)) {
+      if (!__vis(el) || el.disabled || el.hasAttribute('data-mc-confirm')) continue;
+      if (el.children.length > 2) continue;
+      const t = z(el.innerText || el.value);
+      if (!t || t.length > 20 || !re.test(t)) continue;
+      return el.closest('button, [role=button], a') || el;
+    }
+  }
+  return null;
+})()`
 
 // panelCoverShownJS: the open panel shows a cover picture.
 const panelCoverShownJS = `(() => { const p0 = document.querySelector('[data-mc-panel]'); if (!p0) return '0'; const pn = p0.closest('[role=dialog],.el-dialog,.modal,[class*=modal i],[class*=dialog i],[class*=drawer i]') || p0; for (const e of pn.querySelectorAll('input[type=file]')) { const box = (e.parentElement && e.parentElement.closest('[class*=cover i],[class*=upload i]')) || e.parentElement; if (box && [...box.querySelectorAll('img')].some(i => /^(https?|blob|data):/.test(i.src))) return '1'; } return '0'; })()`

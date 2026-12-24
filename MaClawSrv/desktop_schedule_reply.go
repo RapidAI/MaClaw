@@ -191,6 +191,16 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		desktopScheduleReplyLog(run, "no draft")
 		return
 	}
+	if stripped, silent := desktopStripSilentToken(draft); silent {
+		desktopScheduleReplyLog(run, "silent token")
+		msg.Content = ""
+		if msg.Metadata != nil {
+			msg.Metadata["send_to_user"] = ""
+		}
+		return
+	} else if stripped != draft {
+		draft = stripped
+	}
 	// A round that says the same thing as the previous round says nothing
 	// new. The host's own long-job watcher has this gate (NO_UPDATE), but
 	// a bot-registered timer had only the prompt, so a "still cannot

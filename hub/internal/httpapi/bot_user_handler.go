@@ -799,6 +799,18 @@ func botAdmissionWireResponse(admission botmgmt.BotAdmission) (int, map[string]a
 	if sendToUser != "" {
 		body["send_to_user"] = sendToUser
 	}
+	if q := strings.TrimSpace(admission.Reply.AskUserQuestion); q != "" {
+		body["ask_user_question"] = q
+	}
+	if t := strings.TrimSpace(admission.Reply.AskUserInputType); t != "" {
+		body["ask_user_input_type"] = t
+	}
+	if s := strings.TrimSpace(admission.Reply.AskUserSecretName); s != "" {
+		body["ask_user_secret_name"] = s
+	}
+	if o := strings.TrimSpace(admission.Reply.AskUserOptionsJSON); o != "" {
+		body["ask_user_options_json"] = o
+	}
 	return status, body
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -11,11 +12,47 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
+// desktopPublishUsableDraft reports whether rawURL is a real editor draft
+// worth resuming (never a post-list verify page or a redirected alternate
+// editor whose selectors the profile does not support).
+func desktopPublishUsableDraft(rawURL, verifyURL string, prof *browser.SiteProfile) bool {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return false
+	}
+	norm := func(s string) string {
+		s = strings.TrimSpace(s)
+		if i := strings.IndexAny(s, "?#"); i >= 0 {
+			s = s[:i]
+		}
+		return strings.TrimRight(strings.ToLower(s), "/")
+	}
+	nu := norm(u)
+	if verifyURL != "" && nu == norm(verifyURL) {
+		return false
+	}
+	if prof != nil {
+		if prof.VerifyURL != "" && nu == norm(prof.VerifyURL) {
+			return false
+		}
+		for _, pat := range prof.EditorRedirects {
+			if re, err := regexp.Compile(pat); err == nil && re.MatchString(u) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // desktopPublishLatestDraft is the newest recorded draft worth resuming.
 // The record appends drafts in the order attempts left them.
 func desktopPublishLatestDraft(drafts []string) string {
+	return desktopPublishLatestUsableDraft(drafts, "", nil)
+}
+
+func desktopPublishLatestUsableDraft(drafts []string, verifyURL string, prof *browser.SiteProfile) string {
 	for i := len(drafts) - 1; i >= 0; i-- {
-		if d := strings.TrimSpace(drafts[i]); d != "" {
+		if d := strings.TrimSpace(drafts[i]); d != "" && desktopPublishUsableDraft(d, verifyURL, prof) {
 			return d
 		}
 	}
@@ -128,7 +165,7 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	if rec, ok := desktopPublishRecordOf(scope.RunID); ok && (rec.Site == "" || site == "" || strings.EqualFold(rec.Site, site)) {
 		spec.OwnDrafts = append([]string(nil), rec.Drafts...)
 		if spec.DraftURL == "" {
-			spec.DraftURL = desktopPublishLatestDraft(spec.OwnDrafts)
+			spec.DraftURL = desktopPublishLatestUsableDraft(spec.OwnDrafts, spec.VerifyURL, prof)
 		}
 	}
 	spec.ReuseDraft = desktopArgBool(args, "reuse_draft") || spec.DraftURL != ""

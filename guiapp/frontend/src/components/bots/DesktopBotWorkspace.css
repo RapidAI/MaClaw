@@ -7298,6 +7298,129 @@ button.desktop-bot-feed__file { cursor: pointer; }
     background: var(--theme-success);
 }
 .bot-room-chat__answered:empty { display: none; }
+
+/* 友好用户设置页 (BotFriendsSettingsDialog) */
+.bot-friends__invite-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 12px;
+}
+.bot-friends__invite-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.bot-friends__invite-row .form-input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.bot-friends__invite-row .btn-primary {
+    flex: none;
+    white-space: nowrap;
+}
+.bot-friends__error-box {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+}
+.bot-friends__list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.bot-friends__entry {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface);
+}
+.bot-friends__entry-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.bot-friends__contact {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--theme-text-primary);
+    word-break: break-all;
+}
+.bot-friends__status {
+    flex: none;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+}
+.bot-friends__status--accepted {
+    background: color-mix(in srgb, var(--theme-success, #22c55e) 16%, transparent);
+    color: var(--theme-success, #16a34a);
+}
+.bot-friends__status--pending {
+    background: color-mix(in srgb, var(--theme-primary, #3b82f6) 14%, transparent);
+    color: var(--theme-primary, #2563eb);
+}
+.bot-friends__status--rejected {
+    background: color-mix(in srgb, var(--theme-danger, #ef4444) 14%, transparent);
+    color: var(--theme-danger, #dc2626);
+}
+.bot-friends__bots {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--theme-text-secondary);
+    line-height: 1.5;
+}
+.bot-friends__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.bot-friends__picker {
+    margin-top: 4px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--theme-border-subtle);
+    background: var(--theme-surface-muted);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.bot-friends__picker-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--theme-text-primary);
+}
+.bot-friends__picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.bot-friends__picker-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--theme-text-primary);
+    cursor: pointer;
+}
+.bot-friends__picker-item input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--theme-primary);
+}
+[data-ai-theme='dark'] .bot-friends__entry {
+    background: color-mix(in srgb, var(--theme-surface) 92%, #fff 4%);
+}
 .bot-room-chat__mentions {
     list-style: none;
     margin: -2px 0 0;
@@ -7612,6 +7735,13 @@ button.desktop-bot-feed__file { cursor: pointer; }
 }
 
 .desktop-bot-chat__chip--link::before { content: "🔗"; margin-right: 4px; }
+.desktop-bot-chat__chip--nav {
+    font-weight: 500;
+    color: var(--theme-accent, #2563eb);
+    border-color: color-mix(in srgb, var(--theme-accent, #2563eb) 45%, transparent);
+    background: color-mix(in srgb, var(--theme-accent, #2563eb) 8%, transparent);
+}
+.desktop-bot-chat__chip--nav::before { content: "↗"; margin-right: 4px; }
 .desktop-bot-chat__chip--path::before { content: "📄"; margin-right: 4px; }
 .desktop-bot-chat__chip--commit { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .desktop-bot-chat__chip:hover { border-color: currentColor; }

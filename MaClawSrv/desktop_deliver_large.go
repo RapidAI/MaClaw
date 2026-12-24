@@ -147,6 +147,9 @@ func deliverDesktopLargeAtItem(ctx context.Context, scope agentruntime.Scope, re
 	if len(raw) != size {
 		return "", fmt.Errorf("desktop file changed while it was read; deliver it again")
 	}
+	if err := desktopRefuseBrokenPDF(name, raw); err != nil {
+		return "", err
+	}
 	text, err := desktopSayFile(ctx, scope, name, raw)
 	if err != nil {
 		return "", err

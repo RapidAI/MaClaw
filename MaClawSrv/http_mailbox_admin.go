@@ -85,6 +85,28 @@ func (s *HTTPServer) handleAdminUpsertMailboxAccount(w http.ResponseWriter, r *h
 	auth := in.Account.Auth
 	provider := in.Account.Provider
 	signatureID := in.Account.SignatureID
+	// When the owner deletes and re-adds the same mailbox locally (same name
+	// and same address, new account ID), replace the superseded cloud copy
+	// instead of failing UpsertAccount with duplicate_name.
+	inName := strings.TrimSpace(in.Account.Name)
+	inAddr := strings.ToLower(strings.TrimSpace(in.Account.Address))
+	var supersededIDs []string
+	if inName != "" && inAddr != "" {
+		filtered := make([]mailbox.Account, 0, len(accounts))
+		for _, acc := range accounts {
+			if acc.ID != in.Account.ID &&
+				strings.TrimSpace(acc.Name) == inName &&
+				strings.EqualFold(strings.TrimSpace(acc.Address), inAddr) {
+				supersededIDs = append(supersededIDs, acc.ID)
+				if acc.Default {
+					makeDefault = true
+				}
+				continue
+			}
+			filtered = append(filtered, acc)
+		}
+		accounts = filtered
+	}
 	nextAccounts, saved, err := mailbox.UpsertAccount(accounts, mailbox.SaveRequest{
 		ID: in.Account.ID, Name: in.Account.Name, Address: in.Account.Address,
 		Enabled: &enabled, MakeDefault: &makeDefault,
@@ -109,6 +131,13 @@ func (s *HTTPServer) handleAdminUpsertMailboxAccount(w http.ResponseWriter, r *h
 	if err != nil {
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return
+	}
+	if strings.TrimSpace(s.mailboxSecretDir) != "" {
+		for _, oldID := range supersededIDs {
+			for _, side := range []string{mailbox.SideInbound, mailbox.SideOutbound} {
+				_ = agentservice.DeleteMailboxSecret(s.mailboxSecretDir, p.TenantID, p.UserID, oldID, side)
+			}
+		}
 	}
 	_ = s.recordAdminAudit(r.Context(), "admin.bot_mailbox_upserted", "mailbox", saved.ID, map[string]string{"tenant_id": p.TenantID, "user_id": p.UserID, "remote_ip": requestClientIP(r)})
 	writeJSON(w, http.StatusOK, map[string]any{"account": botmailbox.GrantOf(saved, out.UpdatedAt.UTC().Format(time.RFC3339))})

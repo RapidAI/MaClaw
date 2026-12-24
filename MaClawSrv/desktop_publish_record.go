@@ -389,10 +389,16 @@ func desktopRecordPublish(scope agentruntime.Scope, spec browser.PublishSpec, re
 				r.Errors = r.Errors[len(r.Errors)-desktopRecordErrMax:]
 			}
 		}
-		if rep != nil && rep.EditorPage != "" && !desktopStrIn(r.Drafts, rep.EditorPage) {
-			r.Drafts = append(r.Drafts, rep.EditorPage)
-			if len(r.Drafts) > 4 {
-				r.Drafts = r.Drafts[len(r.Drafts)-4:]
+		if rep != nil && rep.EditorPage != "" && rep.State != browser.PublishNoEditor {
+			prof := browser.ProfileForURL(spec.EditorURL)
+			if prof == nil {
+				prof = browser.ProfileForURL(rep.EditorPage)
+			}
+			if desktopPublishUsableDraft(rep.EditorPage, spec.VerifyURL, prof) && !desktopStrIn(r.Drafts, rep.EditorPage) {
+				r.Drafts = append(r.Drafts, rep.EditorPage)
+				if len(r.Drafts) > 4 {
+					r.Drafts = r.Drafts[len(r.Drafts)-4:]
+				}
 			}
 		}
 		if rep != nil {

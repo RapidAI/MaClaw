@@ -206,6 +206,18 @@
   .js .rv{opacity:0;transform:translateY(16px);transition:opacity .6s ease,transform .6s ease}
   .js .rv.on{opacity:1;transform:none}
   @media(prefers-reduced-motion:reduce){.js .rv{opacity:1;transform:none;transition:none}}
+
+  /* Round 14: calm elevation, tabular stats, table hover, and print cleanup */
+  :root{--shadow:0 8px 24px rgba(15,23,42,.065);--shadow-lg:0 14px 34px rgba(15,23,42,.09)}
+  *{scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}
+  .stat b{font-variant-numeric:tabular-nums}
+  .card:hover{transform:translateY(-2px)}
+  .pillar:hover,.cite:hover,.dl-card:hover{transform:translateY(-2px)}
+  .art-panel{box-shadow:0 14px 40px rgba(15,23,42,.07),0 1px 3px rgba(15,23,42,.04)}
+  table.cmp{box-shadow:var(--shadow-sm)}
+  table.cmp tbody tr:hover th,table.cmp tbody tr:hover td{background:#f8fbff}
+  a:focus-visible,button:focus-visible{outline:3px solid rgba(37,99,235,.34);outline-offset:2px}
+  @media print{.nav,.dl-tabs{display:none!important}section{padding:28px 0}}
 </style>
 </head>
 <body>

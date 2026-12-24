@@ -32,10 +32,10 @@ const MENU_ITEM_BASE_STYLE: CSSProperties = {
     flexDirection: "column",
     alignItems: "flex-start",
     justifyContent: "center",
-    gap: "1px",
-    padding: "5px 7px",
+    gap: "2px",
+    padding: "6px 8px",
     border: "none",
-    borderRadius: 4,
+    borderRadius: 7,
     fontSize: "12px",
     textAlign: "left",
     cursor: "pointer",
@@ -135,18 +135,20 @@ export const BubaoPermissionModeMenu = memo(function BubaoPermissionModeMenu({
         };
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
                 setMenuOpen(false);
                 triggerRef.current?.focus();
             }
         };
         const handleReposition = () => updateMenuPosition();
         document.addEventListener("pointerdown", handlePointerDown);
-        document.addEventListener("keydown", handleKeyDown);
+        document.addEventListener("keydown", handleKeyDown, true);
         window.addEventListener("resize", handleReposition);
         window.addEventListener("scroll", handleReposition, true);
         return () => {
             document.removeEventListener("pointerdown", handlePointerDown);
-            document.removeEventListener("keydown", handleKeyDown);
+            document.removeEventListener("keydown", handleKeyDown, true);
             window.removeEventListener("resize", handleReposition);
             window.removeEventListener("scroll", handleReposition, true);
         };
@@ -261,11 +263,11 @@ export const BubaoPermissionModeMenu = memo(function BubaoPermissionModeMenu({
                         width: "214px",
                         maxHeight: `${menuPosition.maxHeight}px`,
                         overflowY: "auto",
-                        padding: "4px",
+                        padding: "5px",
                         border: `1px solid ${theme.fieldBorder}`,
-                        borderRadius: 6,
+                        borderRadius: 10,
                         background: theme.bg,
-                        boxShadow: "0 4px 8px rgba(15, 23, 42, 0.14)",
+                        boxShadow: dark ? "0 12px 32px rgba(0, 0, 0, 0.48)" : "0 8px 24px rgba(15, 23, 42, 0.14)",
                     }}
                 >
                     {options.map((option) => {
@@ -328,7 +330,7 @@ export const BubaoPermissionModeMenu = memo(function BubaoPermissionModeMenu({
                     showWorkspaceOption
                     persistenceNote={localizeText(
                         lang,
-                        "This applies only in the Bubao workbench to tasks dispatched afterwards; it resets to Ask each time after restart. Routine tool calls skip prompts; deleting, publishing, messaging others, and secrets still ask, and account sign-in or payment stays with you.",
+                        "This applies only in the Bubao workbench to tasks dispatched afterwards; it resets to Follow global after restart. Routine tool calls skip prompts; deleting, publishing, messaging others, and secrets still ask, and account sign-in or payment stays with you.",
                         "只在布宝工作台生效，且只作用于之后派发的新任务；重启应用后恢复为「跟随全局」。常规工具调用免确认；删除、对外发布/发送、密钥等仍需确认，登录账号与付款始终由你本人操作。",
                         "只在布寶工作台生效，且只作用於之後派發的新任務；重啟應用後恢復為「跟隨全域」。常規工具呼叫免確認；刪除、對外發布/傳送、密鑰等仍需確認，登入帳號與付款始終由你本人操作。",
                     )}

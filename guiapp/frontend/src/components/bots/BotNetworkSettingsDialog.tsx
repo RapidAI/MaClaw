@@ -151,9 +151,9 @@ export function validateProxyUrl(raw: string): ProxyUrlError {
     return '';
 }
 
-export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'notification' | 'permission' | 'im' | 'search' | 'knowledge';
+export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'notification' | 'permission' | 'im' | 'friends' | 'search' | 'knowledge';
 
-export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; notification?: string; permission?: string; im?: string; search?: string; knowledge?: string };
+export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; notification?: string; permission?: string; im?: string; friends?: string; search?: string; knowledge?: string };
 
 function ModelTabIcon() {
     return (
@@ -278,6 +278,17 @@ function KnowledgeTabIcon() {
     );
 }
 
+function FriendsTabIcon() {
+    return (
+        <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="6" cy="5.2" r="2.3" />
+            <path d="M1.8 13.2c.5-2.2 2.1-3.4 4.2-3.4s3.7 1.2 4.2 3.4" />
+            <circle cx="11.4" cy="5.8" r="1.7" />
+            <path d="M11.6 9.8c1.3.2 2.3 1.1 2.7 2.8" />
+        </svg>
+    );
+}
+
 /** The tab strip shared by the tabs of the Settings dialog. Each tab saves on its own. */
 export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
     active: BotSettingsTab;
@@ -299,6 +310,7 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
         ...(labels.notification ? [{ id: 'notification' as BotSettingsTab, icon: <NotificationTabIcon /> }] : []),
         ...(labels.permission ? [{ id: 'permission' as BotSettingsTab, icon: <PermissionTabIcon /> }] : []),
         ...(labels.im ? [{ id: 'im' as BotSettingsTab, icon: <IMTabIcon /> }] : []),
+        ...(labels.friends ? [{ id: 'friends' as BotSettingsTab, icon: <FriendsTabIcon /> }] : []),
     ];
 
     // A tablist is one stop in the tab order; arrow keys move between its tabs.

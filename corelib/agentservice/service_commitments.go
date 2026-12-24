@@ -336,7 +336,15 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if run.Status == RunStatusInterrupted || run.Status == RunStatusPaused || run.Status == RunStatusFailed {
 		s.saveCommitmentTerminalCheckpoint(db, lease, run)
 	}
-	s.queueCommitmentRunNotification(db, lease, run)
+	if RunReceiptInFlight(run.ID) {
+		// FinishExecution is about to write the canonical receipt via
+		// PersistRunReceipt. Defer the notification until that write lands so
+		// it sees the receipt's AssistantMessageID instead of emitting a
+		// premature fallback bubble (e.g. "任务需要你确认后再继续。" on HTTP 402).
+		s.deferredCommitmentNotice.Store(run.ID, lease)
+	} else {
+		s.queueCommitmentRunNotification(db, lease, run)
+	}
 	if c, err := db.GetCommitment(context.Background(), lease.CommitmentID); err == nil {
 		s.ensureManualReviewRecovery(context.Background(), db, c, time.Minute)
 		s.ensureWaitingCommitmentReminder(context.Background(), db, c, 30*time.Minute)
@@ -792,10 +800,12 @@ func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease,
 	}
 	stillWaitingForAnswer := c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput
 	question := ""
-	if c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitUserInput || c.WaitReason == CommitmentWaitManualReview) {
+	if c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitUserInput || (c.WaitReason == CommitmentWaitManualReview && run.Status != RunStatusFailed)) {
 		// A run that parked without naming the question keeps the one on
 		// the record (and its contract): it is still the question this duty
 		// is waiting on, and a question nobody can name helps nobody.
+		// A failed run (e.g. HTTP 402) that fell into manual_review did NOT
+		// ask a question and must clear any previously-answered open_question.
 		question = s.askQuestionOfRun(run)
 		if question == "" {
 			return
@@ -881,7 +891,7 @@ func (s *Service) answerPolicyOfRun(c Commitment, run *Run, question string) (st
 // question, and putting one in the record would send the decision model
 // after a question nobody asked.
 func (s *Service) askQuestionOfRun(run *Run) string {
-	if run == nil || s.store == nil {
+	if run == nil || s.store == nil || run.Status == RunStatusFailed {
 		return ""
 	}
 	outcome := strings.TrimSpace(run.Metadata[TaskOutcomeKey])
@@ -2042,6 +2052,29 @@ func commitmentSilentMessage(msg *Message) bool {
 		return true
 	}
 	return commitmentNotificationIsSilent(msg.Metadata["send_to_user"])
+}
+
+// flushDeferredCommitmentNotification runs a commitment notification that was
+// held while RunReceiptInFlight(run.ID) was true. Called after PersistRunReceipt
+// (or when FinishExecution returns) so the notification observes the final
+// AssistantMessageID and never races ahead of the host's failure receipt.
+func (s *Service) flushDeferredCommitmentNotification(run *Run) {
+	if s == nil || run == nil || strings.TrimSpace(run.ID) == "" {
+		return
+	}
+	raw, ok := s.deferredCommitmentNotice.LoadAndDelete(run.ID)
+	if !ok {
+		return
+	}
+	lease, ok := raw.(WorkerLease)
+	if !ok {
+		return
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	s.queueCommitmentRunNotification(db, lease, run)
 }
 
 // queueCommitmentRunNotification writes the user-visible delivery fact before
@@ -3540,6 +3573,17 @@ func (s *Service) CompleteCommitment(ctx context.Context, p Principal, commitmen
 	}
 	if err := db.CompleteCommitment(ctx, commitmentID, "user", reason); err != nil {
 		return err
+	}
+	if s.store != nil && strings.TrimSpace(c.SessionID) != "" {
+		if instanceID, instErr := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID); instErr == nil && strings.TrimSpace(instanceID) != "" {
+			if sess, getErr := s.store.GetSession(c.TenantID, c.UserID, instanceID, c.SessionID); getErr == nil {
+				if sess.PendingAsk == nil || strings.TrimSpace(c.OpenQuestion) == "" || pendingAskAnswersQuestion(sess.PendingAsk, c.OpenQuestion) {
+					sess.PendingAsk = nil
+					sess.Metadata = clearPendingAskUserMetadata(sess.Metadata)
+					_ = s.store.SaveSession(sess)
+				}
+			}
+		}
 	}
 	s.notifyCommitmentControl(context.Background(), commitmentID, "complete")
 	return nil

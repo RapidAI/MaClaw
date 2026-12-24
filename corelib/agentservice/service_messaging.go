@@ -922,6 +922,11 @@ func (s *Service) PostMessageAsync(ctx context.Context, p Principal, instanceID,
 			}
 			if admittedRunID != "" {
 				ClearRunReceiptInFlight(admittedRunID)
+				finishRun := run
+				if finishRun == nil {
+					finishRun = admittedRun
+				}
+				s.flushDeferredCommitmentNotification(finishRun)
 			}
 			select {
 			case doneCh <- execErr:

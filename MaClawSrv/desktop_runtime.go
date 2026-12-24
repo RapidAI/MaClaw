@@ -759,6 +759,9 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	recNote := desktopRecoveryAfter(scope, recAtt, out, err, took)
 	coach := desktopProgressNote(desktopOwner(scope), actionName, out, err)
 	if err == nil && !strings.HasPrefix(out, "__ASK_USER__") {
+		if (actionName == "shop_buy" || actionName == "shop_checkout") && desktopAutoPayActive(desktopOwner(scope)) {
+			desktopNoteAutoPayCashierReady(desktopOwner(scope).RunID)
+		}
 		out = spillDesktopToolText(ctx, scope, out, actionName)
 		out += recNote + repeatWarn + failWarn + coach + desktopConsumeAutoPayCashierNudge(scope.RunID, actionName)
 	} else if failWarn != "" || recNote != "" {
@@ -955,10 +958,10 @@ const desktopDocumentPrompt = "Office documents (Word, report, illustrated docum
 	"To check a downloaded picture, use ImageMagick identify (installed); older desktops may lack file and xxd. " +
 	"Save it under /home/desktop/Desktop with a fixed name, insert pictures with their file paths (add_picture), and print the saved path and size in the same step. " +
 	"If that step fails, fix the error it printed and run it again; do not rewrite the whole script for each small change. " +
-	"For a PDF, prefer the bot_generate_pdf tool when it is offered: it renders Markdown straight to the page and never adds a cover. A picture goes in that Markdown as its own line ![caption](https://public-image); public PNG, JPEG, GIF, WebP, and BMP are downloaded and embedded. If you build a PDF on the desktop instead, do not put a page break, a blank paragraph, or an empty first section before the body text, and a LibreOffice export must not start on a title page. After exporting, run pdftotext -f 1 -l 1 on the file and confirm the first page has text; if it is blank, fix the document and regenerate it, because a PDF that opens on an empty page is refused at deliver. " +
+	"For a PDF, prefer the bot_generate_pdf tool when it is offered: it renders Markdown straight to the page and never adds a cover. A picture goes in that Markdown as its own line ![caption](https://public-image); public PNG, JPEG, GIF, WebP, and BMP are downloaded and embedded. If you build a PDF on the desktop instead (for example with local images), build a .docx via python-docx with explicit add_picture(path, width=Inches(6.0)) and convert with soffice --headless --convert-to pdf — do NOT rely on HTML CSS max-width:100% with LibreOffice, because LibreOffice ignores CSS max-width on <img> and renders raw pixels (1px = 0.75pt) which overflows A4 pages; if you must convert HTML with LibreOffice, set explicit HTML width/height attributes on every <img> (width <= 600, keeping aspect ratio) and flatten transparent PNGs onto a white background. Do not put a page break, a blank paragraph, or an empty first section before the body text, and a LibreOffice export must not start on a title page. After exporting, run pdftotext -f 1 -l 1 on the file and confirm the first page has text; a PDF that opens on an empty page or has images overflowing the page is refused at deliver. " +
 	"Do not type the document into the LibreOffice window key by key, and do not drive its Save As dialog. " +
 	"Before reporting, app_open with program libreoffice and the saved path so the front window shows the finished document: the result check compares your report with that screen, and a run whose screen still shows an older page is sent back. " +
-	"deliver attaches a file of any size up to 8 MB as it is, so insert pictures at a readable size (about 1600 px wide is plenty) and never shrink a finished document just to deliver it. " +
+	"deliver attaches a file of any size up to 8 MB as it is, so insert pictures at a readable size (about 1600 px source resolution is plenty, with display width still fitted to the page) and never shrink a finished document just to deliver it. " +
 	"Do not write your own CDP/DevTools or headless-browser scripts in bash to read or screenshot pages; use navigate, probe, script, and screenshot, which work on the visible browser and are faster. " +
 	"The person watches this desktop: when you write or edit a document, open it visibly in its program (app_open, e.g. lowriter ~/Desktop/file.docx) so its window is in front, and keep the browser behind unless the step is a browser step; headless conversion is only for the final export. " +
 	"If LibreOffice shows a document-recovery, tip, or first-start dialog, answer that dialog; never delete ~/.config/libreoffice or other profile folders, which hold the person's settings. " +
@@ -4638,7 +4641,7 @@ func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime 
 	if text, skip := desktopSkipInboundDeliver(ctx, scope, name, filePath, raw, true); skip {
 		return text, nil
 	}
-	if err := desktopRefuseBlankPDF(name, raw); err != nil {
+	if err := desktopRefuseBrokenPDF(name, raw); err != nil {
 		return "", err
 	}
 	if desktopShotSlotFrom(ctx) == nil {

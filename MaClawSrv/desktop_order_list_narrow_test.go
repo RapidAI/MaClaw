@@ -402,3 +402,59 @@ func TestProactivePaymentHoldNarrowsMultiOrderListWithoutShopReadback(t *testing
 		t.Fatalf("proactive page scan must narrow multi-order list and close episode as succeeded, got state=%q evidence=%q", after.State, after.Evidence)
 	}
 }
+
+func TestProactivePaymentHoldDeduplicatesUnchangedOrderListPage(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	tmpDir := t.TempDir()
+	desktopLedgerDir = func() string { return tmpDir }
+	originRun := "run-proactive-dedupe-origin"
+	verifyRun := "run-proactive-dedupe-verify"
+	desktopBoughtProducts.Delete(originRun)
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopBoughtProducts.Delete(originRun)
+		for _, id := range []string{originRun, verifyRun} {
+			desktopLedgerRunKeys.Delete(id)
+			browser.ClearRunCheckoutCommit(id)
+			desktopOrderSnapshotClear(id)
+		}
+	})
+
+	origin := agentruntime.Scope{TenantID: "t-dedupe", UserID: "u-dedupe", InstanceID: "inst-dedupe", RunID: originRun}
+	verify := origin
+	verify.RunID = verifyRun
+
+	desktopRememberPickedProduct(originRun, "Completely Different Item", "¥9.99")
+	desktopRememberBoughtProduct(originRun, "Completely Different Item", "¥9.99")
+	desktopBeginManualPaymentEpisode(origin)
+	episode, ok := desktopPaymentEpisodeFor(origin)
+	if !ok {
+		t.Fatalf("expected payment episode")
+	}
+	episode.State = desktopPaymentVerifying
+	episode.ContinuationRun = verifyRun
+	desktopStorePaymentEpisode(verify, episode)
+
+	oldMatch := desktopMatchOrderListLLM
+	t.Cleanup(func() { desktopMatchOrderListLLM = oldMatch })
+	matchCalls := 0
+	desktopMatchOrderListLLM = func(_ agentruntime.Scope, _ desktopPaymentEpisode, _ []browser.ShopOrder) (int, bool) {
+		matchCalls++
+		return -1, false
+	}
+
+	prevPage := desktopReadCheckoutPage
+	t.Cleanup(func() { desktopReadCheckoutPage = prevPage })
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{
+			URL:     "https://order.jd.com/center/list.action",
+			Context: jdOrderListText,
+		}
+	}
+
+	desktopProactivePaymentHold(context.Background(), verify)
+	desktopProactivePaymentHold(context.Background(), verify)
+	if matchCalls != 1 {
+		t.Fatalf("expected unchanged order list page to invoke semantic matcher once, got %d", matchCalls)
+	}
+}

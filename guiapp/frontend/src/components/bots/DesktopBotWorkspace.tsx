@@ -260,6 +260,7 @@ import { BotMotionSettingsDialog } from './BotMotionSettingsDialog';
 import { BotNotificationSettingsDialog } from './BotNotificationSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
+import { BotFriendsSettingsDialog } from './BotFriendsSettingsDialog';
 import { BotSearchEngineSettingsDialog } from './BotSearchEngineSettingsDialog';
 import { BotKnowledgeSettingsDialog } from './BotKnowledgeSettingsDialog';
 import { TaskResultArtifacts } from '../ai/assistantTaskArtifacts';
@@ -2166,6 +2167,7 @@ ${command}`,
             settingsTabNotification: 'Alerts',
             settingsTabPermission: 'Permissions',
             settingsTabIM: 'IM',
+            settingsTabFriends: 'Friendly users',
             settingsTabSearch: 'Search',
             settingsTabKnowledge: 'Knowledge',
             pcTitle: 'Cloud computer',
@@ -2579,6 +2581,7 @@ ${command}`,
             settingsTabNotification: '通知提醒',
             settingsTabPermission: '權限',
             settingsTabIM: 'IM',
+            settingsTabFriends: '友好用戶',
             settingsTabSearch: '搜尋引擎',
             settingsTabKnowledge: '知識庫',
             pcTitle: '雲端電腦',
@@ -2990,6 +2993,7 @@ ${command}`,
         settingsTabNotification: '通知提醒',
         settingsTabPermission: '权限',
         settingsTabIM: 'IM',
+        settingsTabFriends: '友好用户',
         settingsTabSearch: '搜索引擎',
         settingsTabKnowledge: '知识库',
         pcTitle: '云电脑',
@@ -3093,6 +3097,26 @@ function friendlyFailure(raw: string, lang: string): string {
     }
     if (/COMMITMENT_CLOSED|already finished or closed|这项任务已结束/i.test(detail)) {
         return localizeText(lang, 'This task has already ended and no longer needs a reply.', '这项任务已结束，无需再回复。', '這項任務已結束，無需再回覆。');
+    }
+    if (/<(?:!doctype\s+html|html\b|head\b|body\b)/i.test(detail)) {
+        const titleMatch = detail.match(/<title[^>]*>([^<]+)<\/title>/i);
+        const h1Match = detail.match(/<h1[^>]*>([^<]+)<\/h1>/i);
+        const rawLabel = (titleMatch?.[1] || h1Match?.[1] || '').replace(/\s+/g, ' ').trim();
+        const label = rawLabel.length > 80 ? `${rawLabel.slice(0, 79)}…` : rawLabel;
+        if (label) {
+            return localizeText(
+                lang,
+                `Service temporarily unavailable (${label}). Please try again shortly.`,
+                `服务暂时不可用（${label}），请稍后重试。`,
+                `服務暫時不可用（${label}），請稍後重試。`,
+            );
+        }
+        return localizeText(
+            lang,
+            'Service temporarily unavailable. Please try again shortly.',
+            '服务暂时不可用，请稍后重试。',
+            '服務暫時不可用，請稍後重試。',
+        );
     }
     if (/unavailable|不可达/i.test(detail)) {
         return localizeText(lang, 'This one did not go through — I cannot reach my server right now. Please try sending it again in a moment.', '这条没送到——我这边暂时连不上我的服务器。麻烦稍后再发一次。', '這條沒送到——我這邊暫時連不上我的伺服器。麻煩稍後再發一次。');
@@ -4182,6 +4206,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const [notifyOpen, setNotifyOpen] = useState(false);
     const [permissionOpen, setPermissionOpen] = useState(false);
     const [imOpen, setImOpen] = useState(false);
+    const [friendsOpen, setFriendsOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
     const [knowledgeOpen, setKnowledgeOpen] = useState(false);
     const [desktopOpen, setDesktopOpen] = useState(false);
@@ -7472,7 +7497,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 setSSHNotice(prev => prev && prev.error ? null : prev);
             }).catch((error: unknown) => {
                 if (!live || gen !== sshLoadGen.current) return;
-                const msg = error instanceof Error && error.message ? error.message : text.unavailable;
+                const msg = friendlyFailure(failureMessage(error), lang) || text.unavailable;
                 setSSHNotice(prev => (prev && prev.error && prev.text === msg ? prev : { text: msg, error: true }));
             });
         };
@@ -8333,6 +8358,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setToolsOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
+        setFriendsOpen(false);
         setLlmNotice('');
         try {
             const [current, rawProviders, nodes] = await Promise.all([
@@ -8374,6 +8400,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setVoiceOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
+        setFriendsOpen(false);
         setNetNotice('');
         setNetNoticeTone('error');
         setNetBotNotice('');
@@ -8406,6 +8433,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setVoiceOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
+        setFriendsOpen(false);
         setNetNotice('');
         setNetNoticeTone('error');
         setNetBotNotice('');
@@ -8437,6 +8465,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setVoiceOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
+        setFriendsOpen(false);
         setPcNotice('');
         setPcBusy(null);
         try {
@@ -8480,6 +8509,24 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     };
 
     const switchSettingsTab = (tab: BotSettingsTab) => {
+        if (tab === 'friends') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setMotionOpen(false);
+            setNotifyOpen(false);
+            setPermissionOpen(false);
+            setImOpen(false);
+            setSearchOpen(false);
+            setKnowledgeOpen(false);
+            setFriendsOpen(true);
+            return;
+        }
+        setFriendsOpen(false);
         if (tab === 'knowledge') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -8620,7 +8667,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, notification: text.settingsTabNotification, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch, knowledge: text.settingsTabKnowledge };
+    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, notification: text.settingsTabNotification, permission: text.settingsTabPermission, im: text.settingsTabIM, friends: text.settingsTabFriends, search: text.settingsTabSearch, knowledge: text.settingsTabKnowledge };
 
     const submitNetwork = async (route: DesktopProxyModeValue, proxyUrl: string) => {
         if (netSaving) return;
@@ -11514,7 +11561,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 // short bubbles; attachments, options and cards stay on the last one.
                                 const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(fullBody) : [fullBody];
                                 const body = beats[beats.length - 1];
-                                const structured = message.role === 'assistant' && !message.failed && botMessageIsStructured(body);
+                                const structured = message.role === 'assistant' && ((!message.failed && botMessageIsStructured(body)) || /maclaw:\/\/nav\/[a-z0-9-]+/i.test(body));
                                 const gatedDelegate = !!(message.crossNoteId && message.confirm === 'confirm');
                                 const feedLine = !gatedDelegate && message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
                                     ? botFeedLineOf(message.content || '', selected.title, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
@@ -11976,7 +12023,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const commitmentId = (row.commitment_id || '').trim();
                                         const commitmentLiveWait = row.commitment_status !== 'in_progress' && row.commitment_status !== 'completed' && row.commitment_status !== 'closed';
                                         const needsAnswer = !!commitmentId && waitsOnPerson && commitmentLiveWait;
-                                        const showConfirmBlock = needsAnswer && !!pendingAsk;
+                                        const showConfirmBlock = needsAnswer && (!!pendingAsk || unverifiedConfirm);
                                         const inlineOpen = !!commitmentId && !!taskFreeReplyOpen[commitmentId];
                                         const askKey = commitmentId ? taskAskFingerprint(commitmentId, fullQuestion, pendingAsk?.options) : '';
                                         const multiPicks = askKey ? (taskMultiPicks[askKey] || []) : [];
@@ -12881,6 +12928,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     lang={lang}
                     tabs={<BotSettingsTabs active="im" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setImOpen(false)}
+                />
+            ) : null}
+            {friendsOpen ? (
+                <BotFriendsSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="friends" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setFriendsOpen(false)}
                 />
             ) : null}
             {searchOpen ? (

@@ -259,9 +259,11 @@ func desktopPlainResult(s string) string {
 
 // desktopUserReportMaxRunes bounds a chat result report. It is deliberately
 // far above the receipt-status length: when the requested deliverable is
-// itself text (a status report, a comparison, a summary), that text is the
-// deliverable rather than model prose to be hidden.
-const desktopUserReportMaxRunes = 4000
+// itself text (a status report, a comparison, a research plan, a summary),
+// that text is the deliverable rather than model prose to be hidden. 4000
+// runes truncated a 5026-rune research plan mid-Markdown ("**P4 …", Bot 1
+// 2026-12-24), so the safety ceiling is set high enough for full reports.
+const desktopUserReportMaxRunes = 32000
 
 // desktopUserReportProcessLog recognizes a process/log tail pasted as the
 // final assistant body. A prose report may mention epochs or metrics; this

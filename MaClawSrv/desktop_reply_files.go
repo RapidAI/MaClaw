@@ -197,6 +197,10 @@ func autoDeliverReplyFiles(ctx context.Context, scope agentruntime.Scope, msg *a
 			failures = append(failures, desktopReplyFailure(desktopOutputTooLarge, filePath, desktopDeliverTooLargeError(len(raw))))
 			continue
 		}
+		if err := desktopRefuseBrokenPDF(name, raw); err != nil {
+			failures = append(failures, desktopReplyFailure(desktopOutputFailed, filePath, err))
+			continue
+		}
 		if len(raw) > desktopReplyOutputMaxBytes-total || base64.StdEncoding.EncodedLen(len(raw)) > desktopHubReplyFileMax {
 			if err = desktopDeliverOutputBeyondReply(ctx, scope, filePath, name, raw); err != nil {
 				failures = append(failures, desktopReplyFailure(desktopReplyFailureCode(err), filePath, err))

@@ -169,6 +169,17 @@
   html:not([data-i18n-ready]) body{visibility:hidden}
   .lang-btn{margin-right:4px;background:transparent;border:1px solid var(--line);color:#475569;font-size:13px;font-weight:600;padding:7px 11px;border-radius:8px;cursor:pointer;font-family:inherit;line-height:1.4}
   .lang-btn:hover,.lang-btn[aria-pressed="true"]{color:var(--brand);border-color:#bfdbfe;background:var(--brand-soft)}
+
+  /* Round 16: calm elevation, tabular stats, subtle link motion, and print cleanup */
+  :root{--shadow:0 8px 24px rgba(15,23,42,.065);--shadow-lg:0 14px 34px rgba(15,23,42,.09)}
+  *{scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}
+  .stat b{font-variant-numeric:tabular-nums}
+  .card:hover,.pillar:hover{transform:translateY(-2px)}
+  .art-panel{box-shadow:0 14px 40px rgba(15,23,42,.07),0 1px 3px rgba(15,23,42,.04)}
+  .qlink .go svg{transition:transform .16s ease}
+  .qlink:hover .go svg{transform:translateX(3px)}
+  a:focus-visible,button:focus-visible{outline:3px solid rgba(37,99,235,.34);outline-offset:2px}
+  @media print{.nav{display:none!important}section{padding:28px 0}}
 </style>
 <noscript><style>body{visibility:visible!important}</style></noscript>
 </head>

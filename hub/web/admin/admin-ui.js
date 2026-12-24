@@ -519,6 +519,7 @@
 
   var NAV_COLLAPSED_GROUPS_KEY = 'hub_admin_nav_collapsed_v1';
   var SIDEBAR_COLLAPSED_KEY = 'hub_admin_sidebar_collapsed_v1';
+  var DENSITY_COMPACT_KEY = 'hub_admin_density_compact_v1';
 
   function workspaceUiText(key) {
     var lang = 'en';
@@ -533,7 +534,11 @@
       searchEmpty: zh ? '\u672a\u627e\u5230\u5339\u914d\u7684\u529f\u80fd' : (mn ? '\u0422\u0430\u0430\u0440\u0430\u0445 \u0446\u044d\u0441 \u043e\u043b\u0434\u0441\u043e\u043d\u0433\u04af\u0439' : 'No matching menu items'),
       clearSearch: zh ? '\u6e05\u7a7a\u641c\u7d22' : 'Clear search',
       collapseSide: zh ? '\u6536\u8d77\u4fa7\u8fb9\u680f' : 'Collapse sidebar',
-      expandSide: zh ? '\u5c55\u5f00\u4fa7\u8fb9\u680f' : 'Expand sidebar'
+      expandSide: zh ? '\u5c55\u5f00\u4fa7\u8fb9\u680f' : 'Expand sidebar',
+      copy: zh ? '\u590d\u5236' : (mn ? '\u0425\u0443\u0443\u043b\u0430\u0445' : 'Copy'),
+      copied: zh ? '\u5df2\u590d\u5236' : (mn ? '\u0425\u0443\u0443\u043b\u0441\u0430\u043d' : 'Copied'),
+      compactOn: zh ? '\u5207\u6362\u4e3a\u7d27\u51d1\u89c6\u56fe' : 'Switch to compact view',
+      compactOff: zh ? '\u5207\u6362\u4e3a\u8212\u9002\u89c6\u56fe' : 'Switch to comfortable view'
     };
     return dict[key] || '';
   }
@@ -739,9 +744,15 @@
       var inField = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
       if (isModK || (!inField && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === '/')) {
         event.preventDefault();
-        if (document.body.classList.contains('admin-sidebar-collapsed')) applySidebarState(false);
-        searchInput.focus();
-        searchInput.select();
+        if (isNarrowViewport()) {
+          setDrawerOpen(true);
+        } else if (document.body.classList.contains('admin-sidebar-collapsed')) {
+          applySidebarState(false);
+        }
+        setTimeout(function() {
+          searchInput.focus();
+          searchInput.select();
+        }, 30);
       }
     });
 
@@ -832,18 +843,18 @@
       }
       bar.innerHTML = '';
       var cards = section.querySelectorAll(':scope > .item');
-      var count = 0;
+      var pairs = [];
       cards.forEach(function(card) {
         if (card.classList.contains('hidden') || card.hidden) return;
         var titleEl = card.querySelector('.item-title');
         var label = titleEl ? String(titleEl.textContent || '').trim() : '';
         if (!label) return;
-        count++;
         var pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'page-section-pill';
         pill.textContent = label;
         pill.addEventListener('click', function() {
+          pairs.forEach(function(p) { p.pill.classList.toggle('is-active', p.pill === pill); });
           try {
             card.scrollIntoView({ behavior: 'smooth', block: 'start' });
           } catch (_) {
@@ -855,13 +866,36 @@
           setTimeout(function() { card.classList.remove('section-flash'); }, 1100);
         });
         bar.appendChild(pill);
+        pairs.push({ card: card, pill: pill });
       });
-      bar.classList.toggle('hidden', count < 3);
+      if (pairs.length > 0) pairs[0].pill.classList.add('is-active');
+      bar._sectionPairs = pairs;
+      bar.classList.toggle('hidden', pairs.length < 3);
     };
+
+    var syncSectionScrollSpy = function() {
+      ['tab-system', 'tab-virtualemployees'].forEach(function(id) {
+        var sec = document.getElementById(id);
+        if (!sec || !sec.classList.contains('active')) return;
+        var bar = sec.querySelector(':scope > .page-section-pills');
+        var pairs = bar && bar._sectionPairs;
+        if (!pairs || pairs.length < 3) return;
+        var activeIdx = 0;
+        for (var i = 0; i < pairs.length; i++) {
+          var rect = pairs[i].card.getBoundingClientRect();
+          if (rect.top <= 160) activeIdx = i;
+        }
+        for (var j = 0; j < pairs.length; j++) {
+          pairs[j].pill.classList.toggle('is-active', j === activeIdx);
+        }
+      });
+    };
+    global.addEventListener('scroll', syncSectionScrollSpy, { passive: true });
 
     var rebuildSectionJumpBars = function() {
       buildSectionJumpBar('tab-system');
       buildSectionJumpBar('tab-virtualemployees');
+      syncSectionScrollSpy();
     };
 
     // 6. One-click copy buttons for key read-only endpoint mono fields
@@ -1000,20 +1034,226 @@
       pwObserver.observe(document.body, { childList: true, subtree: true });
     }
 
+    // 10. Topbar active group/page breadcrumb pill & Console copy button
+    var topCrumb = document.getElementById('adminTopCrumb');
+    if (!topCrumb && topBar) {
+      topCrumb = document.createElement('div');
+      topCrumb.id = 'adminTopCrumb';
+      topCrumb.className = 'admin-top-crumb';
+      topCrumb.setAttribute('aria-live', 'polite');
+      var topLeft = topBar.querySelector('.top-left');
+      if (topLeft) {
+        topLeft.appendChild(topCrumb);
+      } else {
+        topBar.insertBefore(topCrumb, topBar.firstChild);
+      }
+    }
+    var syncTopCrumb = function() {
+      if (!topCrumb) return;
+      var activeBtn = nav.querySelector('button[data-tab].active');
+      if (!activeBtn) {
+        topCrumb.style.display = 'none';
+        return;
+      }
+      var grp = activeBtn.closest ? activeBtn.closest('.nav-group') : null;
+      var grpLabelEl = grp ? grp.querySelector('.nav-group-label') : null;
+      var grpText = grpLabelEl ? String(grpLabelEl.textContent || '').trim() : '';
+      var tabText = String(activeBtn.textContent || '').trim();
+      if (!tabText) {
+        topCrumb.style.display = 'none';
+        return;
+      }
+      topCrumb.style.display = '';
+      topCrumb.textContent = '';
+      if (grpText) {
+        var gSpan = document.createElement('span');
+        gSpan.textContent = grpText;
+        var sep = document.createElement('span');
+        sep.className = 'crumb-sep';
+        sep.textContent = '/';
+        topCrumb.appendChild(gSpan);
+        topCrumb.appendChild(sep);
+      }
+      var leaf = document.createElement('span');
+      leaf.className = 'crumb-leaf';
+      leaf.textContent = tabText;
+      topCrumb.appendChild(leaf);
+    };
+
+    var consolePanel = document.getElementById('tab-console');
+    var consoleOut = document.getElementById('output');
+    if (consolePanel && consoleOut && !document.getElementById('consoleCopyBtn')) {
+      var cHead = consolePanel.querySelector('.head');
+      var clearBtnEl = cHead ? cHead.querySelector('button') : null;
+      if (cHead && clearBtnEl) {
+        var actionsWrap = document.createElement('div');
+        actionsWrap.className = 'console-head-actions';
+        var copyConsoleBtn = document.createElement('button');
+        copyConsoleBtn.type = 'button';
+        copyConsoleBtn.id = 'consoleCopyBtn';
+        copyConsoleBtn.className = 'btn-ghost';
+        copyConsoleBtn.style.height = '34px';
+        copyConsoleBtn.style.padding = '0 12px';
+        copyConsoleBtn.style.fontSize = '12px';
+        copyConsoleBtn.textContent = workspaceUiText('copy');
+        copyConsoleBtn.addEventListener('click', function() {
+          var txt = String(consoleOut.textContent || '').trim();
+          if (!txt) return;
+          var done = function() {
+            copyConsoleBtn.textContent = workspaceUiText('copied');
+            setTimeout(function() { copyConsoleBtn.textContent = workspaceUiText('copy'); }, 1500);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(done).catch(done);
+          } else {
+            done();
+          }
+        });
+        cHead.insertBefore(actionsWrap, clearBtnEl);
+        actionsWrap.appendChild(copyConsoleBtn);
+        actionsWrap.appendChild(clearBtnEl);
+      }
+    }
+
+    bindEnterFn('marketplaceSearchQuery', 'searchMarketplaceExternal');
+    bindEnterFn('machineEmailSearch', 'searchMachinesByEmail');
+
+    // 11. Topbar compact density toggle & clickable KPI strip shortcuts
+    var topbarActions = document.querySelector('.main .top .topbar');
+    var densityBtn = document.getElementById('adminDensityBtn');
+    var applyDensity = function(compact) {
+      document.body.classList.toggle('admin-compact', !!compact);
+      if (densityBtn) {
+        densityBtn.setAttribute('aria-pressed', compact ? 'true' : 'false');
+        var label = workspaceUiText(compact ? 'compactOff' : 'compactOn');
+        densityBtn.title = label;
+        densityBtn.setAttribute('aria-label', label);
+      }
+      try { if (global.localStorage) global.localStorage.setItem(DENSITY_COMPACT_KEY, compact ? '1' : '0'); } catch (_) {}
+    };
+    if (topbarActions && !densityBtn) {
+      densityBtn = document.createElement('button');
+      densityBtn.type = 'button';
+      densityBtn.id = 'adminDensityBtn';
+      densityBtn.className = 'admin-density-btn';
+      densityBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11"/><path d="M2.5 8h11"/><path d="M2.5 12h11"/></svg>';
+      densityBtn.addEventListener('click', function() {
+        applyDensity(!document.body.classList.contains('admin-compact'));
+      });
+      var langSwitch = topbarActions.querySelector('.lang-switch');
+      if (langSwitch && langSwitch.nextSibling) {
+        topbarActions.insertBefore(densityBtn, langSwitch.nextSibling);
+      } else {
+        topbarActions.insertBefore(densityBtn, topbarActions.firstChild);
+      }
+    }
+    var quickSearchBtn = document.getElementById('adminQuickSearchBtn');
+    if (topbarActions && !quickSearchBtn) {
+      quickSearchBtn = document.createElement('button');
+      quickSearchBtn.type = 'button';
+      quickSearchBtn.id = 'adminQuickSearchBtn';
+      quickSearchBtn.className = 'admin-quick-search-btn';
+      quickSearchBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14"/></svg><kbd>Ctrl+K</kbd>';
+      quickSearchBtn.title = workspaceUiText('searchPlaceholder');
+      quickSearchBtn.setAttribute('aria-label', workspaceUiText('searchPlaceholder'));
+      quickSearchBtn.addEventListener('click', function() {
+        if (isNarrowViewport()) {
+          setDrawerOpen(true);
+        } else if (document.body.classList.contains('admin-sidebar-collapsed')) {
+          applySidebarState(false);
+        }
+        setTimeout(function() {
+          if (searchInput) {
+            searchInput.focus();
+            searchInput.select();
+          }
+        }, 40);
+      });
+      topbarActions.insertBefore(quickSearchBtn, topbarActions.firstChild);
+    }
+    try {
+      applyDensity(global.localStorage && global.localStorage.getItem(DENSITY_COMPACT_KEY) === '1');
+    } catch (_) { applyDensity(false); }
+
+    var kpiTargets = [
+      { heroId: 'centerStatusHero', tab: 'center' },
+      { heroId: 'machineCountHero', tab: 'machines' },
+      { heroId: 'blockedCountHero', tab: 'governance' },
+      { heroId: 'inviteCountHero', tab: 'governance' },
+      { heroId: 'digitalEmployeeHero', tab: 'virtualemployees' }
+    ];
+    kpiTargets.forEach(function(item) {
+      var heroEl = document.getElementById(item.heroId);
+      var card = heroEl && heroEl.closest ? heroEl.closest('.metric') : null;
+      if (!card || card.dataset.kpiBound === '1') return;
+      card.dataset.kpiBound = '1';
+      card.classList.add('is-clickable');
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      var jump = function() {
+        var targetBtn = nav.querySelector('button[data-tab="' + item.tab + '"]:not(.hidden)');
+        if (targetBtn) targetBtn.click();
+      };
+      card.addEventListener('click', jump);
+      card.addEventListener('keydown', function(event) {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); jump(); }
+      });
+    });
+
     nav.addEventListener('click', function(event) {
       var btn = event.target && event.target.closest ? event.target.closest('button[data-tab]') : null;
       if (btn) {
         if (isNarrowViewport()) setDrawerOpen(false);
-        setTimeout(rebuildSectionJumpBars, 80);
+        if ((global.scrollY || document.documentElement.scrollTop || 0) > 120) {
+          global.scrollTo(0, 0);
+        }
+        setTimeout(function() {
+          rebuildSectionJumpBars();
+          syncTopCrumb();
+        }, 80);
       }
     });
-    document.querySelectorAll('.lang-btn').forEach(function(btn) {
-      btn.addEventListener('click', function() { setTimeout(syncUiLabels, 60); });
+    document.querySelectorAll('.lang-btn, .lang-switch button').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        setTimeout(function() {
+          syncUiLabels();
+          syncTopCrumb();
+          var cCopy = document.getElementById('consoleCopyBtn');
+          if (cCopy) cCopy.textContent = workspaceUiText('copy');
+          applyDensity(document.body.classList.contains('admin-compact'));
+        }, 60);
+      });
+    });
+    // 12. Global Escape key closes the topmost open modal cleanly
+    document.addEventListener('keydown', function(event) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      var openDialogs = document.querySelectorAll('dialog[open]');
+      if (openDialogs.length) {
+        var topDlg = openDialogs[openDialogs.length - 1];
+        if (typeof topDlg.close === 'function') topDlg.close();
+        return;
+      }
+      var overlays = document.querySelectorAll('.session-modal-overlay, .modal-overlay');
+      for (var i = overlays.length - 1; i >= 0; i--) {
+        var ov = overlays[i];
+        if (!ov || ov.classList.contains('hidden') || ov.hidden) continue;
+        var st = global.getComputedStyle ? global.getComputedStyle(ov) : null;
+        if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
+        var closeBtn = ov.querySelector('.session-modal-close, .modal-close, button[data-close], button[aria-label="Close"]');
+        if (closeBtn) {
+          closeBtn.click();
+        } else {
+          ov.click();
+        }
+        event.preventDefault();
+        return;
+      }
     });
     setTimeout(function() {
       syncUiLabels();
       syncActiveGroup();
       enhancePasswordFields(document);
+      syncTopCrumb();
     }, 180);
     setTimeout(rebuildSectionJumpBars, 650);
   }

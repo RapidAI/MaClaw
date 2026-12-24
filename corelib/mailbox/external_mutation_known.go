@@ -91,6 +91,7 @@ var externalMutationKnownFragments = []string{
 	MsgAuth,
 	MsgTLS,
 	MsgConnect,
+	MsgOAuthConnect,
 	MsgRejected,
 	MsgCancelled,
 	MsgDeleteCancelled,

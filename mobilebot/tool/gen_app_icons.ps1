@@ -1,6 +1,6 @@
 # Regenerate the MaclawGo launcher icons so the badge fills the icon.
 #
-# Source: guiapp\build\appicon.png (1024x1024, transparent corners, white margin).
+# Source: mobilebot\assets\icon\appicon.png (1024x1024, transparent corners, centered).
 # The script crops to the visible content (alpha > 10), keeps a small margin,
 # then scales up for every Android mipmap and every iOS AppIcon slot.
 #
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-if (-not $Source) { $Source = Join-Path $repo 'guiapp\build\appicon.png' }
+if (-not $Source) { $Source = Join-Path $repo 'mobilebot\assets\icon\appicon.png' }
 $androidRes = Join-Path $repo 'mobilebot\android\app\src\main\res'
 $iosSet = Join-Path $repo 'mobilebot\ios\Runner\Assets.xcassets\AppIcon.appiconset'
 
@@ -216,8 +216,13 @@ function Get-FrameCoverage([System.Drawing.Bitmap]$bmp) {
             for ($x = 0; $x -lt $w; $x++) {
                 $i = $row + $x * 4
                 $b = $bytes[$i]; $g = $bytes[$i + 1]; $r = $bytes[$i + 2]; $a = $bytes[$i + 3]
-                # Dark teal outline: blue > green > red, all well below white.
-                $frame = ($a -gt 200) -and ($r -lt 100) -and ($g -lt 140) -and ($b -lt 150) -and ($b -gt $r)
+                # Dark teal outline: blue > green > red, well below white.
+                # For small icons (<= 64px), a sleek thin frame anti-aliases lighter against white.
+                $frame = if ($w -le 64) {
+                    ($a -gt 200) -and ($r -lt 215) -and ($g -lt 230) -and ($b -lt 232) -and ($b -gt $r + 3)
+                } else {
+                    ($a -gt 200) -and ($r -lt 100) -and ($g -lt 140) -and ($b -lt 150) -and ($b -gt $r)
+                }
                 if (-not $frame) { continue }
                 if ($x -ge $midFrom -and $x -lt $midTo) {
                     if ($y -lt $minY) { $minY = $y }

@@ -442,6 +442,8 @@ function BubaoBoardPanelImpl({
     // 的变化。退订用 EventsOn 自己的返回值 —— EventsOff(事件名) 会把
     // App 角标等别的订阅者一起摘掉。
     const schedules = useSyncExternalStore(subscribeBubaoSchedules, getBubaoSchedules, getBubaoSchedules);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+
     useEffect(() => {
         void refreshBubaoSchedules();
         return EventsOn("scheduled-tasks-changed", () => {
@@ -1334,7 +1336,24 @@ function BubaoBoardPanelImpl({
         if (!lineEditingId) return null;
         const editing = lineEditingId !== "new";
         return (
-            <div className="bubao-line__editor" data-testid="bubao-line-editor" data-editing={lineEditingId}>
+            <div
+                className="bubao-line__editor"
+                data-testid="bubao-line-editor"
+                data-editing={lineEditingId}
+                onKeyDown={(event) => {
+                    if (event.key === "Escape" && !lineSaving) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setLineEditingId("");
+                        setLineError("");
+                        return;
+                    }
+                    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !lineSaving && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        void saveLine();
+                    }
+                }}
+            >
                 <input
                     className="bubao-line__input"
                     data-testid="bubao-line-input-name"
@@ -1380,17 +1399,6 @@ function BubaoBoardPanelImpl({
                 <div className="bubao-line__actions">
                     <button
                         type="button"
-                        className="bubao-line__save"
-                        data-testid="bubao-line-save"
-                        disabled={lineSaving}
-                        onClick={() => { void saveLine(); }}
-                    >
-                        {editing
-                            ? localizeText(lang, "Save work line", "保存工作线", "儲存工作線")
-                            : localizeText(lang, "Create work line", "新建工作线", "新建工作線")}
-                    </button>
-                    <button
-                        type="button"
                         className="bubao-line__cancel"
                         data-testid="bubao-line-cancel"
                         disabled={lineSaving}
@@ -1400,6 +1408,19 @@ function BubaoBoardPanelImpl({
                         }}
                     >
                         {localizeText(lang, "Cancel", "取消", "取消")}
+                    </button>
+                    <button
+                        type="button"
+                        className="bubao-line__save"
+                        data-testid="bubao-line-save"
+                        disabled={lineSaving}
+                        onClick={() => { void saveLine(); }}
+                    >
+                        {lineSaving
+                            ? localizeText(lang, "Saving...", "保存中…", "儲存中…")
+                            : editing
+                                ? localizeText(lang, "Save work line", "保存工作线", "儲存工作線")
+                                : localizeText(lang, "Create work line", "新建工作线", "新建工作線")}
                     </button>
                 </div>
             </div>
@@ -1659,25 +1680,43 @@ function BubaoBoardPanelImpl({
             </header>
             <div className="bubao-board__body">
             {searchOpen && (
-                <input
-                    className="bubao-board__search"
-                    data-testid="bubao-board-search-input"
-                    aria-label={searchLabel}
-                    placeholder={searchLabel}
-                    autoFocus
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                        if (event.key !== "Escape") return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        if (query) {
-                            setQuery("");
-                        } else {
-                            setSearchOpen(false);
-                        }
-                    }}
-                />
+                <div className="bubao-board__search-wrap">
+                    <input
+                        ref={searchInputRef}
+                        className="bubao-board__search"
+                        data-testid="bubao-board-search-input"
+                        aria-label={searchLabel}
+                        placeholder={searchLabel}
+                        autoFocus
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key !== "Escape") return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (query) {
+                                setQuery("");
+                            } else {
+                                setSearchOpen(false);
+                            }
+                        }}
+                    />
+                    {query && (
+                        <button
+                            type="button"
+                            className="bubao-board__search-clear"
+                            data-testid="bubao-board-search-clear"
+                            aria-label={localizeText(lang, "Clear search", "清空搜索", "清空搜尋")}
+                            title={localizeText(lang, "Clear search", "清空搜索", "清空搜尋")}
+                            onClick={() => {
+                                setQuery("");
+                                searchInputRef.current?.focus();
+                            }}
+                        >
+                            &times;
+                        </button>
+                    )}
+                </div>
             )}
             {renderLineLayers()}
             {rows.length === 0 ? (

@@ -40,6 +40,11 @@ const Duration kSystemInitTimeout = Duration(seconds: 15);
 /// `finalResult` before retiring the session and delivering `_words`.
 const Duration kSystemStopFinalWait = Duration(milliseconds: 350);
 
+/// Grace period after a terminal status (`done`/`notListening`) or no-match
+/// error with empty words before reporting an empty turn, giving any trailing
+/// `finalResult` in the platform channel a chance to arrive.
+const Duration kSystemEmptyTurnGrace = Duration(milliseconds: 350);
+
 /// Minimum local PCM capture length (16 kHz, 16-bit mono = 32 bytes/ms).
 /// 400ms (12,800 bytes) allows short Chinese commands like "好的", "继续", "停".
 const int kLocalMinPcmBytes = 12800;
@@ -322,19 +327,14 @@ bool systemListenOnDeviceUnsupported(String errorCode) {
       code.contains('on_device');
 }
 
-/// True when this probe already proves the platform recognizer cannot
-/// produce text. Callers must fall back (or toast) immediately instead of
-/// waiting out [kListenSilentWatchdog]. A timed-out probe is unavailable:
-/// `locales()` that never completes is a missing recognizer, not a slow one.
-bool systemListenUnavailable(SystemListenProbe probe) {
-  if (probe.timedOut) return true;
-  if (!probe.permissionGranted) return true;
-  if (probe.localeCount <= 0) return true;
-  if (probe.permanentError) return true;
-  final code = probe.errorCode.trim().toLowerCase();
+/// Whether [errorCode] indicates a broken, blocked, or unreachable system
+/// recognizer (rather than a normal silent/no-match turn) that should trigger
+/// fallback to the local engine.
+bool systemListenErrorRequiresFallback(String errorCode) {
+  final code = errorCode.trim().toLowerCase();
   if (code.isEmpty) return false;
   // error_no_match / error_speech_timeout are a finished empty turn, not
-  // a missing recognizer. Those stay on the watchdog / status path.
+  // a missing or broken recognizer.
   return code == 'recognizernotavailable' ||
       code == 'error_language_not_supported' ||
       code == 'error_language_unavailable' ||
@@ -347,6 +347,18 @@ bool systemListenUnavailable(SystemListenProbe probe) {
       code == 'error_recognizer_busy' ||
       code == 'error_insufficient_permissions' ||
       code == 'error_audio';
+}
+
+/// True when this probe already proves the platform recognizer cannot
+/// produce text. Callers must fall back (or toast) immediately instead of
+/// waiting out [kListenSilentWatchdog]. A timed-out probe is unavailable:
+/// `locales()` that never completes is a missing recognizer, not a slow one.
+bool systemListenUnavailable(SystemListenProbe probe) {
+  if (probe.timedOut) return true;
+  if (!probe.permissionGranted) return true;
+  if (probe.localeCount <= 0) return true;
+  if (probe.permanentError) return true;
+  return systemListenErrorRequiresFallback(probe.errorCode);
 }
 
 /// One decision for both chat pages. Already falling back once returns

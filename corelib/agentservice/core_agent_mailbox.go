@@ -70,10 +70,12 @@ func (e *CoreAgentExecutor) mailboxSecrets(principal Principal) mailbox.SecretRe
 		return e.MailboxSecretResolver
 	}
 	dir := ""
+	allowRelay := false
 	if e != nil {
 		dir = e.MailboxSecretDir
+		allowRelay = e.MailboxRelayFallback != nil
 	}
-	return mailboxFileResolver(dir, principal.TenantID, principal.UserID)
+	return mailboxFileResolver(dir, principal.TenantID, principal.UserID, allowRelay)
 }
 
 func (e *CoreAgentExecutor) mailboxHost(ctx context.Context, req ExecuteRequest, budget *mailbox.TurnBudget) *mailbox.Host {
@@ -81,7 +83,7 @@ func (e *CoreAgentExecutor) mailboxHost(ctx context.Context, req ExecuteRequest,
 		ctx = context.Background()
 	}
 	_ = ctx
-	reader, sender := mailboxPeers(e)
+	reader, sender := mailboxPeersFor(e, req.Principal, req.Instance)
 	attachMailboxRefresh(e, req.Principal, reader)
 	principal := memoryOwnerIDForPrincipal(req.Principal)
 	session := strings.TrimSpace(req.Session.ID)
@@ -103,7 +105,7 @@ func (e *CoreAgentExecutor) mailboxHost(ctx context.Context, req ExecuteRequest,
 	}
 }
 
-func mailboxPeers(e *CoreAgentExecutor) (mailbox.MailReader, mailbox.MailSender) {
+func mailboxPeersFor(e *CoreAgentExecutor, principal Principal, instance Instance) (mailbox.MailReader, mailbox.MailSender) {
 	var reader mailbox.MailReader
 	var sender mailbox.MailSender
 	if e != nil {
@@ -114,6 +116,15 @@ func mailboxPeers(e *CoreAgentExecutor) (mailbox.MailReader, mailbox.MailSender)
 	// leaves both nil and uses one network dialer for IMAP and SMTP.
 	if reader == nil && sender == nil {
 		dialer := mailbox.NewNetDialer()
+		if e != nil && e.MailboxRelayFallback != nil {
+			peer := &relayFallbackMailboxPeer{
+				direct:    dialer,
+				relay:     e.MailboxRelayFallback,
+				principal: principal,
+				instance:  instance,
+			}
+			return peer, peer
+		}
 		return dialer, dialer
 	}
 	return reader, sender
@@ -123,8 +134,14 @@ func mailboxPeers(e *CoreAgentExecutor) (mailbox.MailReader, mailbox.MailSender)
 // access that failed. A login saved since the token was read is used instead,
 // because refreshing the rejected token would revoke that login.
 func attachMailboxRefresh(e *CoreAgentExecutor, principal Principal, reader mailbox.MailReader) {
-	dialer, ok := reader.(*mailbox.NetDialer)
-	if !ok || e == nil {
+	var dialer *mailbox.NetDialer
+	switch r := reader.(type) {
+	case *mailbox.NetDialer:
+		dialer = r
+	case *relayFallbackMailboxPeer:
+		dialer = r.direct
+	}
+	if dialer == nil || e == nil {
 		return
 	}
 	dialer.ReplaceSecret = func(ctx context.Context, account mailbox.Account, rejected string) (string, error) {
@@ -171,7 +188,7 @@ func (c *coreAgentCallbacks) mailboxRuntime() *mailbox.Host {
 	if c.mailboxHost != nil {
 		return c.mailboxHost
 	}
-	reader, sender := mailboxPeers(c.executor)
+	reader, sender := mailboxPeersFor(c.executor, c.principal, c.instance)
 	if c.executor != nil {
 		attachMailboxRefresh(c.executor, c.principal, reader)
 	}
@@ -407,7 +424,7 @@ func configureMailboxErr(err error, secret string) string {
 	return text
 }
 
-func mailboxFileResolver(dir, tenant, user string) mailbox.SecretResolver {
+func mailboxFileResolver(dir, tenant, user string, allowRelayFallback bool) mailbox.SecretResolver {
 	return func(ctx context.Context, ref string) (string, error) {
 		path, err := mailboxSecretPath(dir, tenant, user, ref)
 		if err != nil {
@@ -428,9 +445,23 @@ func mailboxFileResolver(dir, tenant, user string) mailbox.SecretResolver {
 			}
 			return string(next), nil
 		}
-		current, updated, err := mailbox.MaterializeForAccess(ctx, secret, readLatest, time.Now())
+		now := time.Now()
+		oauthProvider := oauthSecretProvider(secret)
+		if allowRelayFallback && oauthProvider != "" && mailboxOAuthInRelayCooldown(oauthProvider, now) {
+			return mailboxRelayPendingSecret, nil
+		}
+		current, updated, err := mailboxRefreshSecret(ctx, secret, readLatest, now)
 		if err != nil {
+			if allowRelayFallback && isMailboxConnectErr(err) {
+				if oauthProvider != "" {
+					noteMailboxOAuthConnectFailure(oauthProvider, now)
+				}
+				return mailboxRelayPendingSecret, nil
+			}
 			return "", err
+		}
+		if oauthProvider != "" {
+			clearMailboxOAuthConnectFailure(oauthProvider)
 		}
 		current, updated = mailbox.ClaimOAuthUpdate(ctx, secret, current, updated, readLatest, time.Now())
 		if updated != "" {

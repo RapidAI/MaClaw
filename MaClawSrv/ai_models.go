@@ -409,6 +409,9 @@ func (s *HTTPServer) decorateAssistantMessageMetadata(ctx context.Context, p age
 	if msg.Metadata != nil {
 		desktopNoteModelSentToUser(run.ID, msg.Metadata["send_to_user"])
 	}
+	if jid := strings.TrimSpace(run.Metadata["long_job_id"]); jid != "" {
+		desktopLongJobNoteWatchRun(run.ID, jid)
+	}
 	var out map[string]string
 	if desktopPostHasNoDesktop(run.Metadata, inst.Metadata) {
 		out = noDesktopTaskOutcomeMetadata(msg)

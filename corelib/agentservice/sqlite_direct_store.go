@@ -436,6 +436,12 @@ func sqliteDeleteRuns(ctx context.Context, q sqlq, where string, args []any, ses
 }
 
 func sqliteReviseMessage(ctx context.Context, q sqlq, v Message) error {
+	if strings.TrimSpace(v.ID) == "" {
+		// Never match existing rows with an empty ID: two receipts without IDs
+		// would collide and overwrite an earlier row out of chronological order.
+		v.ID = NewID("msg")
+		return sqliteSaveMessage(ctx, q, v)
+	}
 	payload, err := json.Marshal(freezeMessage(v))
 	if err != nil {
 		return err

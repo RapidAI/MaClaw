@@ -287,12 +287,12 @@ func postOAuthToken(ctx context.Context, endpoint string, form url.Values) (oaut
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := oauthHTTP.Do(req)
 	if err != nil {
-		return oauthToken{}, classErr("connect", MsgConnect)
+		return oauthToken{}, classErr("connect", MsgOAuthConnect)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
-		return oauthToken{}, classErr("connect", MsgConnect)
+		return oauthToken{}, classErr("connect", MsgOAuthConnect)
 	}
 	var payload struct {
 		AccessToken  string `json:"access_token"`
@@ -810,7 +810,7 @@ func waitOAuthRefresh(ctx context.Context, flight *oauthRefreshFlight) (string, 
 		select {
 		case <-flight.done:
 		default:
-			return "", classErr("connect", MsgConnect)
+			return "", classErr("connect", MsgOAuthConnect)
 		}
 	}
 	if flight.err != nil {

@@ -19,6 +19,7 @@ import 'core/theme.dart';
 import 'core/ui_kit.dart';
 import 'l10n/gen/app_localizations.dart';
 import 'features/account/account_screen.dart';
+import 'features/account/friends_screen.dart';
 import 'features/account/update_dialog.dart';
 import 'features/assistant/assistant_screen.dart';
 import 'features/auth/login_screen.dart';
@@ -202,6 +203,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(path: '/llm-settings', builder: (_, _) => const BotLLMScreen()),
+      GoRoute(path: '/friends', builder: (_, _) => const FriendsScreen()),
       GoRoute(path: '/rooms', builder: (_, _) => const RoomsScreen()),
       GoRoute(
         path: '/rooms/:rid',
