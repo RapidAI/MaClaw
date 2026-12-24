@@ -83,10 +83,12 @@ func TestIntakeKeepsAConfidentNewOnTheOpenQuestion(t *testing.T) {
 		CommitmentStatusWaiting, CommitmentWaitUserInput, "你到 Windows 前跟我说一声，我再开隧道", c.ID); err != nil {
 		t.Fatalf("park the commitment: %v", err)
 	}
-	// The LLM receives waiting_for in the prompt and routes the user's answer
-	// directly to that waiting commitment across any language.
-	var sawWaitingFor bool
+	// Either the deterministic waiting-reply fast path routes the answer
+	// directly to the waiting commitment, or the LLM receives waiting_for in
+	// its prompt and routes it there.
+	var called, sawWaitingFor bool
 	classifier := func(_ context.Context, _, user string) (string, error) {
+		called = true
 		sawWaitingFor = strings.Contains(user, "waiting_for: 你到 Windows 前跟我说一声，我再开隧道")
 		return `{"kind":"continue","run":0,"commitment":"` + c.ID + `","ack":"好，我这就接着开隧道。","instruction":"","pace":"direct","phase":"execute"}`, nil
 	}
@@ -98,7 +100,7 @@ func TestIntakeKeepsAConfidentNewOnTheOpenQuestion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IntakeBotMessage: %v", err)
 	}
-	if !sawWaitingFor {
+	if called && !sawWaitingFor {
 		t.Fatal("intake prompt did not include waiting_for question for the LLM")
 	}
 	if out.Kind != "continue" {
@@ -176,8 +178,9 @@ func TestIntakeRecoversTheQuestionOfACardThatParkedBefore(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveMessage: %v", err)
 	}
-	var sawRecoveredQuestion bool
+	var called, sawRecoveredQuestion bool
 	classifier := func(_ context.Context, _, user string) (string, error) {
+		called = true
 		sawRecoveredQuestion = strings.Contains(user, "waiting_for: 你到 Windows 前跟我说一声，我再开隧道")
 		return `{"kind":"continue","run":0,"commitment":"` + c.ID + `","ack":"好，我接着开隧道。","instruction":"","pace":"direct","phase":"execute"}`, nil
 	}
@@ -189,7 +192,7 @@ func TestIntakeRecoversTheQuestionOfACardThatParkedBefore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IntakeBotMessage: %v", err)
 	}
-	if !sawRecoveredQuestion {
+	if called && !sawRecoveredQuestion {
 		t.Fatal("recovered open question was not passed to the LLM prompt")
 	}
 	got, err := store.GetCommitment(ctx, c.ID)

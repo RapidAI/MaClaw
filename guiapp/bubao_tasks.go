@@ -91,6 +91,11 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 		result["queue_limit"] = view.QueueLimit
 		result["queue_notice"] = bubaoQueueRestartNotice
 	}
+	// 统一控制能力位与暂停态（Milestone 1）：前端按能力位渲染按钮。
+	result["controls"] = bubaoControlsForView(nil, view)
+	if pause := bubaoLocalPauseStateForPath(view.ProjectPath); pause.Paused {
+		result["pause"] = pause
+	}
 	return result
 }
 
@@ -443,6 +448,21 @@ func (a *App) BubaoRunMBotTask(req BubaoMBotTaskRequest) (map[string]any, error)
 // A task the user stopped on purpose is not news: they already know. It
 // leaves the watch list so the watcher does not report it back.
 func (a *App) BubaoStopTask(projectPath string) (map[string]any, error) {
+	if botID, runID, isMbot := parseBubaoMbotPath(projectPath); isMbot {
+		if runID == "" {
+			return nil, errors.New("MBot 任务缺少 run_id，无法中止")
+		}
+		if err := a.CancelDesktopBotRun(botID, runID); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"project_path": projectPath,
+			"status":       mcpStatusCancelled,
+			"location":     "mbot",
+		}, nil
+	}
+	// 先释放可能挂在步骤边界的暂停门，避免 stop 时卡在暂停等待上。
+	bubaoReleaseLocalPause(normalizeProjectSessionPath(projectPath), "cancelled")
 	view, err := a.mcpStopTask(context.Background(), projectPath)
 	if err != nil {
 		return nil, err

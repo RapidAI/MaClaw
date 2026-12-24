@@ -153,8 +153,8 @@ func TestIntakeFailsSafeWhenClassifierMissesWithOpenQuestion(t *testing.T) {
 	if out.Kind == "new" {
 		t.Fatalf("classifier outage must not open a duplicate task: %+v", out)
 	}
-	if out.Kind != "ask" || !out.Spec {
-		t.Fatalf("expected fail-safe ask/spec, got %+v", out)
+	if !(out.Kind == "continue" && out.CommitmentID == c.ID) && !(out.Kind == "ask" && out.Spec) {
+		t.Fatalf("expected direct continue on %s or fail-safe ask/spec, got %+v", c.ID, out)
 	}
 }
 

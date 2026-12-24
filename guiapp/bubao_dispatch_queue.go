@@ -498,6 +498,10 @@ func (a *App) bubaoQueueRunEntry(entry *bubaoDispatchEntry) {
 			payload[key] = value
 		}
 	}
+	// 晋升重绑定钩子（Milestone 3）：把工作线归属、依赖关系等从合成路径迁移到真实路径。
+	if realPath, _ := payload["project_path"].(string); strings.TrimSpace(realPath) != "" && !strings.EqualFold(realPath, entry.ID) {
+		a.fireBubaoQueuePromoteHooks(entry.ID, realPath)
+	}
 	if err != nil {
 		payload["status"] = mcpStatusFailed
 		payload["failed"] = true
@@ -562,8 +566,8 @@ func (a *App) bubaoQueueCancelQueuedView(projectPath string) (mcpTaskView, bool)
 }
 
 // bubaoDispatchObserve releases the concurrency slot when a task reaches a
-// terminal status. Queued synthetic views and running/parked views are left
-// alone.
+// terminal status, settles unconsumed steer tickets, drains any queued
+// next-round steer, and resolves downstream line dependencies.
 func (a *App) bubaoDispatchObserve(view mcpTaskView) {
 	if a == nil {
 		return
@@ -575,17 +579,56 @@ func (a *App) bubaoDispatchObserve(view mcpTaskView) {
 	if !bubaoDispatchTerminalStatus(view.Status) {
 		return
 	}
-	a.bubaoDispatchRelease(path)
+	released := a.bubaoDispatchRelease(path)
+	bubaoSettleUnconsumedSteers(path)
+	if !released {
+		return
+	}
+	// 仅在刚从活跃槽位释放（即本次确实是从运行落入终态）时触发后续动作，
+	// 避免对已终结任务重复轮询反复触发下一轮或重复解锁通知。
+	normStatus := strings.ToLower(strings.TrimSpace(view.Status))
+	if normStatus == mcpStatusCompleted || normStatus == "done" {
+		if _, drained := a.bubaoDrainNextRoundSteer(path); drained {
+			return
+		}
+	}
+	if depRes, err := a.BubaoLineOnUpstreamSettled(path, view.Status); err == nil {
+		for _, unlocked := range depRes.UnlockedTasks {
+			text := "前置任务已完成，已自动解锁该任务"
+			if unlocked.HandoffSummary != "" {
+				text += "。\n" + unlocked.HandoffSummary
+			}
+			_, _ = a.BubaoLineAppendFeed(BubaoLineFeedItem{
+				LineID:         unlocked.LineID,
+				TaskPath:       unlocked.TaskPath,
+				Speaker:        "system",
+				Kind:           "report",
+				Text:           text,
+				SourceTaskPath: path,
+			})
+		}
+		for _, blocked := range depRes.BlockedItems {
+			_, _ = a.BubaoLineAppendFeed(BubaoLineFeedItem{
+				LineID:         blocked.LineID,
+				TaskPath:       blocked.TaskPath,
+				Speaker:        "system",
+				Kind:           "report",
+				Text:           "前置任务失败或已取消，已暂停解锁该下游任务，请决策重试或跳过",
+				SourceTaskPath: path,
+			})
+		}
+	}
 }
 
-// bubaoDispatchRelease frees one task path's slot and pumps the queue.
-func (a *App) bubaoDispatchRelease(path string) {
+// bubaoDispatchRelease frees one task path's slot, pumps the queue, and
+// reports whether the task was actively holding a slot before release.
+func (a *App) bubaoDispatchRelease(path string) bool {
 	if a == nil {
-		return
+		return false
 	}
 	path = normalizeProjectSessionPath(path)
 	if path == "" || bubaoQueuePathIsQueued(path) {
-		return
+		return false
 	}
 	a.bubaoQueueMu.Lock()
 	released := false
@@ -597,6 +640,7 @@ func (a *App) bubaoDispatchRelease(path string) {
 	if released {
 		a.bubaoQueuePump()
 	}
+	return released
 }
 
 // runDispatchJob executes one job exactly as the old direct paths did.

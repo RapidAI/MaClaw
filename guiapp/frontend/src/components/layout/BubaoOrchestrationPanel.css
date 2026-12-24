@@ -1,0 +1,209 @@
+.bubao-orchestration-modal {
+    width: min(980px, 92vw);
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden;
+}
+
+.bubao-orchestration {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 360px;
+    max-height: 68vh;
+    overflow: hidden;
+}
+
+.bubao-orchestration__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+}
+
+.bubao-orchestration__tabs {
+    display: inline-flex;
+    gap: 6px;
+}
+
+.bubao-orchestration__tabs button,
+.bubao-orchestration__pause-all,
+.bubao-kanban-card__actions button,
+.bubao-orchestration__steer-bar button {
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.28));
+    background: var(--surface-secondary, transparent);
+    color: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.bubao-orchestration__tabs button.is-active {
+    background: var(--accent, #2563eb);
+    border-color: var(--accent, #2563eb);
+    color: #fff;
+}
+
+.bubao-orchestration__pause-all {
+    border-color: rgba(220, 38, 38, 0.45);
+    color: #dc2626;
+}
+
+.bubao-orchestration__banner {
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--surface-subtle, rgba(37, 99, 235, 0.08));
+    font-size: 12px;
+}
+
+.bubao-orchestration__kanban {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+    flex: 1;
+    min-height: 220px;
+    overflow-y: auto;
+}
+
+@media (max-width: 820px) {
+    .bubao-orchestration__kanban {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.bubao-kanban-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 8px;
+    background: var(--surface-subtle, rgba(128, 128, 128, 0.08));
+    min-width: 0;
+}
+
+.bubao-kanban-col__title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0.85;
+}
+
+.bubao-kanban-col__count {
+    font-variant-numeric: tabular-nums;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--border-subtle, rgba(128, 128, 128, 0.2));
+    font-size: 11px;
+}
+
+.bubao-kanban-col__cards {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.bubao-kanban-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
+    background: var(--surface-primary, rgba(255, 255, 255, 0.04));
+}
+
+.bubao-kanban-card__name {
+    border: none;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 0;
+    cursor: pointer;
+    word-break: break-word;
+}
+
+.bubao-kanban-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.bubao-kanban-card__actions button {
+    padding: 2px 6px;
+    font-size: 11px;
+}
+
+.bubao-orchestration__thread {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    min-height: 220px;
+    overflow: hidden;
+}
+
+.bubao-orchestration__thread-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+}
+
+.bubao-orchestration__feed {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 8px;
+    background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
+}
+
+.bubao-feed-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    background: var(--surface-primary, rgba(255, 255, 255, 0.04));
+}
+
+.bubao-feed-item[data-kind="process"] {
+    opacity: 0.72;
+    border-left: 2px dashed var(--border-subtle, rgba(128, 128, 128, 0.35));
+}
+
+.bubao-orchestration__empty {
+    margin: 0;
+    opacity: 0.65;
+    font-size: 12px;
+}
+
+.bubao-orchestration__steer-bar {
+    display: grid;
+    grid-template-columns: minmax(120px, 160px) 110px minmax(0, 1fr) auto;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+}
+
+.bubao-orchestration__steer-bar select,
+.bubao-orchestration__steer-bar input {
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.28));
+    background: var(--surface-primary, transparent);
+    color: inherit;
+    font-size: 12px;
+}

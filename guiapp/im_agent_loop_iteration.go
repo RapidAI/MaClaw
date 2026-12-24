@@ -17,6 +17,10 @@ func (h *IMMessageHandler) prepareAgentLoopIteration(ctx *LoopContext, userID, u
 		ctx.SetLoopState(LoopStateStopped)
 		return conversation, true, ""
 	}
+	if h.waitIfBubaoPaused(ctx, userID) {
+		ctx.SetLoopState(LoopStateStopped)
+		return conversation, true, ""
+	}
 	if h.traceService != nil && ctx.RunID != "" {
 		h.traceService.UpdateRun(ctx.RunID, TraceRunStatusRunning, firstNonEmptyTraceText(ctx.Description, userText), "")
 	}
@@ -76,6 +80,7 @@ func (h *IMMessageHandler) appendPendingSteerInjections(userID string, conversat
 		}
 	}
 	if injected, ok := h.pendingInjection.LoadAndDelete(userID); ok {
+		bubaoMarkSteerTicketsConsumed(userID, iteration)
 		raw, _ := injected.(string)
 		for _, pending := range splitPendingInjections(raw) {
 			if isGuideLaunchReferenceInjection(pending) {

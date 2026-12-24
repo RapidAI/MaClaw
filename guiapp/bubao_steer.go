@@ -2,7 +2,9 @@ package guiapp
 
 import (
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 )
 
 // 布宝插需求：任务在跑的时候，用户补一句新要求或改方向。
@@ -91,9 +93,27 @@ func (a *App) BubaoSteerTask(projectPath, text string) (map[string]any, error) {
 		"run_id":       view.RunID,
 		"accepted":     queued,
 		"running":      running,
+		"kind":         BubaoSteerKindAppend,
+	}
+	steerID := ""
+	if queued {
+		steerID = fmt.Sprintf("steer-%d", bubaoSteerTicketSeq.Add(1))
+		bubaoRecordSteerTicket(userID, &BubaoSteerTicket{
+			ID:          steerID,
+			ProjectPath: path,
+			RunID:       view.RunID,
+			Kind:        BubaoSteerKindAppend,
+			Text:        supplement,
+			Status:      BubaoSteerStatusQueued,
+			QueuedAt:    bubaoSteerNow().UTC().Format(time.RFC3339),
+			Note:        "已排队，将在下一步迭代边界消费",
+		})
+		result["steer_id"] = steerID
+		result["status"] = BubaoSteerStatusQueued
 	}
 	if !queued {
 		// 写不进去：这一轮已经封口，或者队列被换掉了。这是能说的实话。
+		result["status"] = BubaoSteerStatusUnconsumed
 		result["reason"] = "这一轮已经收不到新的调整了，稍后再试一次"
 	}
 	return result, nil

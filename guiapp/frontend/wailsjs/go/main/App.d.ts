@@ -3181,6 +3181,44 @@ export function BubaoSteerTask(arg1:string,arg2:string):Promise<{ project_path?:
 // MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerPendingNote.
 export function BubaoSteerPendingNote(arg1:string):Promise<string>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
+export function BubaoTaskCapabilities(arg1:string):Promise<{ stop?: boolean; pause?: boolean; resume?: boolean; steer_append?: boolean; steer_redirect?: boolean; steer_next?: boolean; preempt?: boolean; queue_reorder?: boolean; queue_edit?: boolean; note?: string }>;
+export function BubaoTaskPauseState(arg1:string):Promise<{ project_path?: string; run_id?: string; paused?: boolean; held?: boolean; reason?: string; paused_at?: string; held_at?: string; expires_at?: string; timeout_sec?: number; outcome?: string }>;
+export function BubaoPauseTask(arg1:string,arg2:string,arg3:number):Promise<{ project_path?: string; run_id?: string; paused?: boolean; held?: boolean; reason?: string; paused_at?: string; held_at?: string; expires_at?: string; timeout_sec?: number; outcome?: string }>;
+export function BubaoResumeTask(arg1:string):Promise<{ project_path?: string; run_id?: string; paused?: boolean; held?: boolean; outcome?: string }>;
+export function BubaoPauseAllTasks(arg1:string):Promise<{ total?: number; paused?: number; failed?: number; summary?: string; items?: Array<{ project_path?: string; name?: string; ok?: boolean; held?: boolean; error?: string }> }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_steer_v2.go (Milestone 2).
+export function BubaoSteerTaskWithMode(arg1:string,arg2:string,arg3:string):Promise<{ steer_id?: string; project_path?: string; task_id?: string; run_id?: string; kind?: string; status?: string; accepted?: boolean; running?: boolean; preempted?: boolean; reason?: string; note?: string }>;
+export function BubaoSteerTickets(arg1:string):Promise<Array<{ id?: string; project_path?: string; run_id?: string; kind?: string; text?: string; status?: string; iteration?: number; queued_at?: string; consumed_at?: string; note?: string }>>;
+export function BubaoDrainNextRoundSteer(arg1:string):Promise<string>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_queue_ops.go (Milestone 3).
+export function BubaoQueueList():Promise<Array<{ id?: string; name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; position?: number; limit?: number; created_at?: string; notice?: string }>>;
+export function BubaoQueueReorder(arg1:string,arg2:number):Promise<Array<{ id?: string; name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; position?: number; limit?: number; created_at?: string; notice?: string }>>;
+export function BubaoQueueEdit(arg1:string,arg2:string,arg3:string):Promise<{ id?: string; name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; position?: number; limit?: number; created_at?: string; notice?: string }>;
+export function BubaoCheckWorkingDirConflict(arg1:string):Promise<{ has_conflict?: boolean; working_dir?: string; running?: Array<string>; queued?: Array<string>; suggestion?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_line_collab.go & bubao_line_thread.go (Milestone 4 & 5).
+export function BubaoLineRegisterArtifact(arg1:string,arg2:string,arg3:string,arg4:string):Promise<{ line_id?: string; task_path?: string; file_name?: string; path?: string; role?: string; rev?: number; digest?: string; remote?: boolean; exists?: boolean; updated?: boolean; stale_downstreams?: Array<string>; added_at?: string }>;
+export function BubaoLineArtifacts(arg1:string):Promise<Array<{ line_id?: string; task_path?: string; file_name?: string; path?: string; role?: string; rev?: number; digest?: string; remote?: boolean; exists?: boolean; added_at?: string }>>;
+export function BubaoLineSetDeps(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<{ line_id?: string; task_path?: string; depends_on_path?: string; required_rev?: number; status?: string; updated_at?: string }>>;
+export function BubaoLineListDeps(arg1:string):Promise<Array<{ line_id?: string; task_path?: string; depends_on_path?: string; required_rev?: number; status?: string; updated_at?: string }>>;
+export function BubaoLineOnUpstreamSettled(arg1:string,arg2:string):Promise<{ upstream_path?: string; status?: string; unlocked_tasks?: Array<{ line_id?: string; task_path?: string; handoff_summary?: string }>; blocked_tasks?: Array<string> }>;
+export function BubaoLineAppendFeed(arg1:{ id?: string; line_id: string; task_path?: string; task_name?: string; speaker?: string; kind?: string; text: string; source_task_path?: string; created_at?: string }):Promise<Record<string, any>>;
+export function BubaoLineFeed(arg1:string,arg2:number,arg3:boolean):Promise<Array<{ id?: string; line_id?: string; task_path?: string; task_name?: string; speaker?: string; kind?: string; text?: string; source_task_path?: string; created_at?: string }>>;
+export function BubaoLineMentionCommand(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<{ steer_id?: string; project_path?: string; kind?: string; status?: string; accepted?: boolean; running?: boolean; note?: string }>;
+export function BubaoForwardTaskResult(arg1:{ line_id?: string; source_task_path: string; source_task_name?: string; target_task_path: string; target_task_name?: string; summary: string; steer_kind?: string; confirm: boolean }):Promise<{ ok?: boolean; needs_confirm?: boolean; preview?: string; delivery?: string; steer_id?: string; note?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_orchestration_m6.go (Milestone 6).
+export function BubaoLineAcceptanceSummary(arg1:string):Promise<{ line_id?: string; line_name?: string; all_settled?: boolean; total?: number; completed?: number; failed?: number; running?: number; tasks?: Array<{ project_path?: string; name?: string; status?: string; error?: string; artifacts?: Array<Record<string, any>> }>; artifacts?: Array<Record<string, any>> }>;
+export function BubaoRejectSubtask(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
+export function BubaoSetTaskBudget(arg1:{ target_key: string; max_rounds?: number; max_duration_sec?: number; max_cost_cents?: number; pause_on_exceed?: boolean }):Promise<void>;
+export function BubaoCheckTaskBudget(arg1:string,arg2:number,arg3:number,arg4:number):Promise<{ target_key?: string; exceeded?: boolean; paused?: boolean; reason?: string }>;
+export function BubaoListPlaybooks():Promise<Array<{ id?: string; name?: string; description?: string; steps?: Array<{ name?: string; prompt?: string; mode?: string; depends_on?: Array<string> }>; created_at?: string; updated_at?: string }>>;
+export function BubaoSavePlaybook(arg1:{ id?: string; name: string; description?: string; steps: Array<{ name: string; prompt: string; mode?: string; depends_on?: Array<string> }> }):Promise<Record<string, any>>;
+export function BubaoDeletePlaybook(arg1:string):Promise<void>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataCatalog.
 export function BubaoDataCatalog():Promise<Array<{ id?: string; title?: string; summary?: string; actions?: Array<{ id?: string; domain?: string; title?: string; summary?: string; requires_confirm?: boolean; destructive?: boolean }> }>>;
 

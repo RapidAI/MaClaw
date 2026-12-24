@@ -3,6 +3,7 @@ package agentservice
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,5 +114,21 @@ func TestIntakeKeepsAWorkOrderThatLooksLikeAQuestion(t *testing.T) {
 	}
 	if got.Kind != "new" || got.Instruction != "把这份报告改成 PDF" {
 		t.Fatalf("the work question became %+v", got)
+	}
+}
+
+// Both the primary and fallback intake prompts must keep "status" scoped to
+// the live task table (no history/deliverables), so follow-up questions about
+// delivered work route to the worker instead of returning "nothing running".
+func TestIntakeStatusPromptsExcludeDeliverableFollowUps(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"primary":  botIntakeSystem,
+		"fallback": botIntakeFallbackSystem,
+	} {
+		for _, sub := range []string{"live task table", "verification", "quality"} {
+			if !strings.Contains(prompt, sub) {
+				t.Fatalf("%s prompt missing %q", name, sub)
+			}
+		}
 	}
 }

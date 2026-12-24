@@ -338,6 +338,10 @@ func (a *App) bubaoLineDBLocked() (*sql.DB, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		if err := migrateBubaoLineCollabSchema(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		a.bubaoLineDB = &bubaoLineDatabase{db: db, path: path}
 	}
 	return a.bubaoLineDB.db, nil

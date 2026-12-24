@@ -6331,6 +6331,100 @@ export function BubaoSteerPendingNote(arg1) {
   return window['go']['main']['App']['BubaoSteerPendingNote'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
+export function BubaoTaskCapabilities(arg1) {
+  return window['go']['main']['App']['BubaoTaskCapabilities'](arg1);
+}
+export function BubaoTaskPauseState(arg1) {
+  return window['go']['main']['App']['BubaoTaskPauseState'](arg1);
+}
+export function BubaoPauseTask(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BubaoPauseTask'](arg1, arg2, arg3);
+}
+export function BubaoResumeTask(arg1) {
+  return window['go']['main']['App']['BubaoResumeTask'](arg1);
+}
+export function BubaoPauseAllTasks(arg1) {
+  return window['go']['main']['App']['BubaoPauseAllTasks'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_steer_v2.go (Milestone 2).
+export function BubaoSteerTaskWithMode(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BubaoSteerTaskWithMode'](arg1, arg2, arg3);
+}
+export function BubaoSteerTickets(arg1) {
+  return window['go']['main']['App']['BubaoSteerTickets'](arg1);
+}
+export function BubaoDrainNextRoundSteer(arg1) {
+  return window['go']['main']['App']['BubaoDrainNextRoundSteer'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_queue_ops.go (Milestone 3).
+export function BubaoQueueList() {
+  return window['go']['main']['App']['BubaoQueueList']();
+}
+export function BubaoQueueReorder(arg1, arg2) {
+  return window['go']['main']['App']['BubaoQueueReorder'](arg1, arg2);
+}
+export function BubaoQueueEdit(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BubaoQueueEdit'](arg1, arg2, arg3);
+}
+export function BubaoCheckWorkingDirConflict(arg1) {
+  return window['go']['main']['App']['BubaoCheckWorkingDirConflict'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_line_collab.go & bubao_line_thread.go (Milestone 4 & 5).
+export function BubaoLineRegisterArtifact(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['BubaoLineRegisterArtifact'](arg1, arg2, arg3, arg4);
+}
+export function BubaoLineArtifacts(arg1) {
+  return window['go']['main']['App']['BubaoLineArtifacts'](arg1);
+}
+export function BubaoLineSetDeps(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BubaoLineSetDeps'](arg1, arg2, arg3);
+}
+export function BubaoLineListDeps(arg1) {
+  return window['go']['main']['App']['BubaoLineListDeps'](arg1);
+}
+export function BubaoLineOnUpstreamSettled(arg1, arg2) {
+  return window['go']['main']['App']['BubaoLineOnUpstreamSettled'](arg1, arg2);
+}
+export function BubaoLineAppendFeed(arg1) {
+  return window['go']['main']['App']['BubaoLineAppendFeed'](arg1);
+}
+export function BubaoLineFeed(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BubaoLineFeed'](arg1, arg2, arg3);
+}
+export function BubaoLineMentionCommand(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['BubaoLineMentionCommand'](arg1, arg2, arg3, arg4, arg5);
+}
+export function BubaoForwardTaskResult(arg1) {
+  return window['go']['main']['App']['BubaoForwardTaskResult'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_orchestration_m6.go (Milestone 6).
+export function BubaoLineAcceptanceSummary(arg1) {
+  return window['go']['main']['App']['BubaoLineAcceptanceSummary'](arg1);
+}
+export function BubaoRejectSubtask(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BubaoRejectSubtask'](arg1, arg2, arg3);
+}
+export function BubaoSetTaskBudget(arg1) {
+  return window['go']['main']['App']['BubaoSetTaskBudget'](arg1);
+}
+export function BubaoCheckTaskBudget(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['BubaoCheckTaskBudget'](arg1, arg2, arg3, arg4);
+}
+export function BubaoListPlaybooks() {
+  return window['go']['main']['App']['BubaoListPlaybooks']();
+}
+export function BubaoSavePlaybook(arg1) {
+  return window['go']['main']['App']['BubaoSavePlaybook'](arg1);
+}
+export function BubaoDeletePlaybook(arg1) {
+  return window['go']['main']['App']['BubaoDeletePlaybook'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataCatalog.
 export function BubaoDataCatalog() {
   return window['go']['main']['App']['BubaoDataCatalog']();

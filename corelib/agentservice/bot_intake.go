@@ -286,7 +286,7 @@ Fields:
 - commitment: exact id of the matching open commitment under "open commitments", or "" when none applies. Never invent an id.
 - instruction:
   * For new / supplement / change: the concrete, self-contained work order for the worker (for supplement/change, the whole updated order). Preserve the user's concrete actions verbatim; the worker has a full desktop browser and can operate websites and publish directly — never weaken an explicit action (such as posting/publishing/ordering) into "prepare a draft" or "publish if a channel is available, otherwise output copyable text".
-  * For status: "" when asking about general/all tasks; "__schedules__" when asking specifically about timers/schedules; ONLY the concise target task name/topic when asking about one specific task.
+  * For status: "" when asking about general/all live tasks; "__schedules__" when asking specifically about timers/schedules; ONLY the concise target task name/topic when asking about one specific task's live state.
   * For reply / stop / pause / continue / ask: "" (except when nothing is running and a user tells you to proceed with a concrete work plan from earlier messages — see new below).
 - told: when kind is reply, write your complete, warm, natural conversational response here in the user's language (multi-sentence is fine when helpful, matching the persona and recent conversation). For non-reply kinds, leave "" or match ack.
 - pace: direct, reply, ask, schedule, or status.
@@ -303,9 +303,11 @@ Decision priority (apply in order, semantically in ANY language — never rely o
 1. Answering an open question from the assistant:
    - Check "waiting_for" under "open commitments" and the bot's last question in "earlier messages".
    - If the message answers that question (however brief: confirmation, choice, value, or instruction), route to that commitment (kind "continue" or "supplement" with that commitment id) or that running task — NEVER kind "new".
-2. Status, progress, result, task-list, or schedule inquiry -> kind "status":
-   - Any question asking whether work is done, how far along a task is, what results were produced, how many or which tasks are running/waiting/queued, or what timers/schedules exist — in ANY language, whether general or naming a specific task.
-   - NEVER open a new task for a status question. Only if the message ALSO explicitly orders new work to perform should it be kind "new".
+2. Live task-table state or schedule inquiry -> kind "status":
+   - "status" ONLY reads the live task table (active/queued/paused/waiting runs and timers/schedules). It has NO access to conversation history, workspace, or delivered artifacts.
+   - Use kind "status" ONLY when asking whether a task is currently running/queued/paused/waiting (or whether a running task has finished), how far along an active task is, how many or which tasks are active, or what timers/schedules exist — in ANY language.
+   - Do NOT use "status" for questions about the substance, details, verification, testing, quality, UX, visuals, or reasoning of already-delivered or previously discussed work (e.g. whether it was actually run/tested, whether quality/experience was polished, how a result works, or why something behaves a certain way). Those require conversation history/workspace/action -> route them to kind "new" (phase "execute").
+   - NEVER open a new task for a pure live-status question. Only if the message asks about delivered content/verification/details OR explicitly orders new work should it be kind "new".
 3. Casual chat, greetings, thanks, reactions, banter, feelings, questions about you, or pure open-ended discussion that asks for NO action or tool work -> kind "reply":
    - Handle conversationally in "told" (and "ack") in the user's language. NEVER open a task (instruction="").
    - IMPORTANT: Distinguish pure chat/opinion/small-talk ("reply") from requests that ask you to DO work or use tools ("new"). If the user asks you to search the web/memory/knowledge/files/email/SSH/DB/MCP, inspect/modify code or models, train/tune/evaluate, compare architectures for their project, fetch data, or operate the computer, that is work -> kind "new".
@@ -346,7 +348,8 @@ Fields:
 
 Rules:
 - Answering an open waiting_for commitment question -> continue/supplement with that commitment id (never new).
-- Asking task progress, completion, results, running count, or schedules (in any language) -> kind "status". Never new.
+- Asking live task progress, running/queued/waiting state, active task count/list, or schedules (in any language) -> kind "status". Never new. (Note: "status" only sees the live task table, not chat history or deliverables.)
+- Questions about the substance, verification, testing, quality, UX, visuals, or details of already-delivered work (e.g. whether it was actually run/tested or polished) -> kind "new" with concrete "instruction" so the worker answers from context/workspace.
 - Greetings, thanks, feelings, jokes, or casual chat asking for NO action/tools -> kind "reply" with a natural response in "told" and "ack" (instruction=""). Never new.
 - Actionable work request, tool lookup, coding/research/experiment, or proceeding with concrete work discussed right before (when nothing is running) -> kind "new" with concrete "instruction" and natural "ack". A complete new work order is new even when it resembles a running task ("重庆天气，生成pdf" is kind new with run 0).
 - Controlling a running task/commitment -> supplement/change/stop/pause/continue with matching run or commitment. Revising a running task's constraint/selection (price range, product pick, quantity, address; "重新找…/换成…") -> supplement/change on that run, never new. Bare continue with nothing running and no concrete recent work -> kind "reply".

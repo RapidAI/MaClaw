@@ -556,7 +556,19 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		// Pass the model-extracted target topic directly: an empty instruction
 		// means "all / general status" across every language without needing
 		// language-specific stopword stripping on raw user prose.
-		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, strings.TrimSpace(decision.Instruction), desktopSteerLang(in.Lang, content))
+		hint := strings.TrimSpace(decision.Instruction)
+		lang := desktopSteerLang(in.Lang, content)
+		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, hint, lang)
+		if err == nil && desktopTaskHint(hint) != "" && !desktopTaskHintIsScheduleToken(hint) && !desktopTaskHintAsksSchedules(hint) && text == desktopTaskIdleSentence(lang) {
+			// The task table is empty and has no record of this specific
+			// non-schedule topic (e.g. a follow-up question about already
+			// delivered work). Let the worker handle the original message
+			// with conversation history and workspace instead of replying
+			// that nothing is running.
+			traceBot(in.BotID, "status_miss_to_worker", nil, "hint", hint)
+			decision.Instruction = ""
+			break
+		}
 		if err != nil || strings.TrimSpace(text) == "" {
 			// The status could not be read. A question about running work
 			// still asks for no new work, so it is answered with the

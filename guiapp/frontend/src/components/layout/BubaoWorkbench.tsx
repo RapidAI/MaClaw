@@ -136,6 +136,8 @@ import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIn
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
+import { BubaoOrchestrationPanel } from "./BubaoOrchestrationPanel";
+import type { BubaoKanbanRow } from "./bubaoOrchestration";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
 import { cloudAgentCatalog, cloudAgentsFromList, openCloudAgent } from "./cloudAgentAssistant";
@@ -3431,8 +3433,39 @@ export function BubaoWorkbench({
     // BubaoBoardPanel 是 memo 组件、其余 props（board/handlers）都已收敛，
     // 这两份也必须按引用稳定：聊天每来一个 token 都会重渲染工作台，
     // 现造的 JSX/对象会把面板的 memo 击穿，整块板面跟着重渲染。
+    const [orchestrationOpen, setOrchestrationOpen] = useState(false);
+    const orchestrationRows = useMemo<BubaoKanbanRow[]>(() => (
+        board
+            .filter((row) => row.projectPath)
+            .map((row) => ({
+                id: row.id,
+                projectPath: row.projectPath || "",
+                name: row.name,
+                status: row.status,
+                controls: row.status === "排队中"
+                    ? { stop: true, queue_reorder: true, queue_edit: true }
+                    : row.status === "进行中"
+                        ? { stop: true, pause: true, steer_append: true, steer_redirect: true, steer_next: true, preempt: true }
+                        : row.status === "已暂停"
+                            ? { stop: true, resume: true, steer_next: true }
+                            : { steer_next: true },
+            }))
+    ), [board]);
     const boardHeaderExtra = useMemo(() => (
         <>
+            <button
+                type="button"
+                className="bubao-chat__orchestration-toggle"
+                data-testid="bubao-orchestration-toggle"
+                {...windowNoDragRegionProps()}
+                aria-pressed={orchestrationOpen}
+                aria-label="指挥舱"
+                title="打开多任务指挥舱（看板 / 协作 / 一键全停）"
+                onClick={() => setOrchestrationOpen((open) => !open)}
+                onDoubleClick={stopWindowControlEvent}
+            >
+                {orchestrationOpen ? "收起指挥舱" : "指挥舱"}
+            </button>
             {onToggleMaximize && (
                 <button
                     type="button"
@@ -3463,7 +3496,7 @@ export function BubaoWorkbench({
                 </button>
             )}
         </>
-    ), [maximized, lang, onToggleMaximize, onHideWindow]);
+    ), [orchestrationOpen, maximized, lang, onToggleMaximize, onHideWindow]);
     const boardHeaderBarProps = useMemo(() => ({
         ...windowDragHandleProps(true, { userSelect: "none" }),
         onDoubleClick: () => { onToggleMaximize?.(); },
@@ -4155,6 +4188,39 @@ export function BubaoWorkbench({
                     headerBarProps={boardHeaderBarProps}
                 />
             </section>
+            {orchestrationOpen && (
+                <div
+                    className="bubao-confirm"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="布宝多任务指挥舱"
+                    onClick={() => setOrchestrationOpen(false)}
+                    onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                            event.stopPropagation();
+                            setOrchestrationOpen(false);
+                        }
+                    }}
+                >
+                    <div className="bubao-confirm__card bubao-orchestration-modal" onClick={(event) => event.stopPropagation()}>
+                        <BubaoOrchestrationPanel
+                            rows={orchestrationRows}
+                            onSelectTask={(projectPath) => {
+                                const task = board.find((item) => item.projectPath === projectPath);
+                                setOrchestrationOpen(false);
+                                if (task) handleBoardFocusThread(task);
+                            }}
+                            onStopTask={(projectPath) => {
+                                const task = board.find((item) => item.projectPath === projectPath);
+                                if (task) void handleBoardRemove(task);
+                            }}
+                        />
+                        <div className="bubao-confirm__actions">
+                            <button type="button" onClick={() => setOrchestrationOpen(false)}>关闭</button>
+                        </div>
+                    </div>
+                </div>
+            )}
             {pending && (
                 <div
                     className="bubao-confirm"

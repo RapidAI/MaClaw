@@ -168,6 +168,11 @@ type BubaoTaskProgressView struct {
 	Incidents  []BubaoTaskProgressIncident  `json:"incidents,omitempty"`
 	Candidates []BubaoTaskProgressCandidate `json:"candidates,omitempty"`
 	Text       string                       `json:"text,omitempty"`
+
+	// 统一控制能力位、暂停态与插话票据（Milestone 1 & 2）
+	Controls *BubaoTaskControls `json:"controls,omitempty"`
+	Pause    *BubaoPauseState   `json:"pause,omitempty"`
+	Steers   []BubaoSteerTicket `json:"steers,omitempty"`
 }
 
 // bubaoTaskProgressOptions 是构造视图时宿主补充的事实。
@@ -250,6 +255,15 @@ func (a *App) bubaoTaskProgress(req BubaoTaskProgressRequest, snap *bubaoProgres
 		LastActivity: bubaoProgressLastActivity(a, view.ProjectPath, snap),
 		Incidents:    a.bubaoProgressOpenIncidents(view.ProjectPath, view.TaskID, snap),
 	})
+	controls := bubaoControlsForView(a, view)
+	progress.Controls = &controls
+	if pause := bubaoLocalPauseStateForPath(view.ProjectPath); pause.Paused {
+		p := pause
+		progress.Pause = &p
+	}
+	if steers := a.BubaoSteerTickets(view.ProjectPath); len(steers) > 0 {
+		progress.Steers = steers
+	}
 	if bubaoProgressCacheTTL > 0 {
 		bubaoProgressCache.Lock()
 		if bubaoProgressCache.items == nil {
