@@ -7724,6 +7724,10 @@ export function AnswerLocalACPPermission(arg1, arg2, arg3) {
   return window['go']['main']['App']['AnswerLocalACPPermission'](arg1, arg2, arg3);
 }
 
+export function AllowLocalACPSessionFullControl(arg1) {
+  return window['go']['main']['App']['AllowLocalACPSessionFullControl'](arg1);
+}
+
 export function GetCloudAgentLocalAccess() {
   return window['go']['main']['App']['GetCloudAgentLocalAccess']();
 }

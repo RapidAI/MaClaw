@@ -213,18 +213,21 @@ func (a *App) openLocalACPStdioTarget(ctx context.Context, target LocalACPTarget
 	if name == "" {
 		name = targetID
 	}
-	autoApprove := req.AutoApprove && req.FilesFull && target.AutoApprove
+	caller := req.Caller
 	cfg := localACPPermissionConfig{
 		TargetID:     targetID,
 		TargetName:   name,
 		AllowedRoots: roots,
 		TargetCwd:    target.Cwd,
-		AutoApprove:  autoApprove,
-		BotID:        req.BotID,
-		BotName:      req.BotName,
-		RunID:        req.RunID,
-		Caller:       req.Caller,
-		Audit:        recordLocalRelayAudit,
+		AutoApprove:  req.FilesFull,
+		AccessMode: func() localrelay.AccessMode {
+			return loadLocalRelaySettings().FileAccess(caller)
+		},
+		BotID:   req.BotID,
+		BotName: req.BotName,
+		RunID:   req.RunID,
+		Caller:  req.Caller,
+		Audit:   recordLocalRelayAudit,
 		Ask: func(pctx context.Context, p LocalACPPermissionPrompt) LocalACPPermissionDecision {
 			return a.askLocalACPPermission(pctx, p)
 		},

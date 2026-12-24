@@ -763,6 +763,7 @@ func (a *App) SaveBotLocalAccess(in localrelay.Settings) (*BotLocalAccessState, 
 	// another caller (the cloud agent) or for the other half of the access
 	// keep waiting for the person.
 	settleLocalRelayPromptsFor(s, localrelay.CallerMBot)
+	settleLocalACPPermissionsFor(s, localrelay.CallerMBot)
 	a.startLocalRelay()
 	nudgeLocalRelay()
 	return localRelaySnapshot(s), nil

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
-import { AnswerLocalACPPermission, GetPendingLocalACPPermissions } from '../../../wailsjs/go/main/App';
+import { AllowLocalACPSessionFullControl, AnswerLocalACPPermission, GetPendingLocalACPPermissions } from '../../../wailsjs/go/main/App';
 import { localizeText } from '../../i18n';
 import { startVisibleInterval } from '../../utils/visibleInterval';
 
@@ -26,6 +26,14 @@ export type LocalACPPermissionPromptData = {
     created_at?: string;
 };
 
+function isAllowOption(opt: LocalACPPermissionOption): boolean {
+    return (opt.kind || '').trim().toLowerCase().startsWith('allow');
+}
+
+function isRejectOption(opt: LocalACPPermissionOption): boolean {
+    return (opt.kind || '').trim().toLowerCase().startsWith('reject');
+}
+
 /**
  * A permission request raised by a local ACP agent (for example Antigravity)
  * during a cloud-bot session. It is answered here, on this computer, and
@@ -35,6 +43,8 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
     const [queue, setQueue] = useState<LocalACPPermissionPromptData[]>([]);
     const [now, setNow] = useState(() => Date.now());
     const [seen] = useState(() => new Map<string, number>());
+    const [sessionFullBusy, setSessionFullBusy] = useState(false);
+    const [sessionFullError, setSessionFullError] = useState('');
 
     useEffect(() => {
         const add = (p: LocalACPPermissionPromptData) => {
@@ -58,6 +68,9 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
         return startVisibleInterval(() => setNow(Date.now()), 1000);
     }, [hasPending]);
 
+    const currentID = queue[0]?.id;
+    useEffect(() => { setSessionFullError(''); }, [currentID]);
+
     const p = queue[0];
     if (!p) return null;
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant ?? zh);
@@ -68,10 +81,33 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
     const createdMs = p.created_at ? Date.parse(p.created_at) : NaN;
     const deadline = (Number.isFinite(createdMs) ? createdMs : (seen.get(p.id) || now)) + seconds * 1000;
     const left = Math.max(0, Math.ceil((deadline - now) / 1000));
+    const options = p.options || [];
+    const hasRejectOption = options.some(isRejectOption);
+    const hasAllowOption = options.some(isAllowOption);
+    // Keep reject/secondary buttons on the left and allow/primary buttons on the right.
+    const orderedOptions = [
+        ...options.filter((opt) => !isAllowOption(opt)),
+        ...options.filter(isAllowOption),
+    ];
     const answer = (optionID: string, cancelled: boolean) => {
+        if (sessionFullBusy) return;
         seen.delete(p.id);
         setQueue((q) => q.filter((x) => x.id !== p.id));
         void AnswerLocalACPPermission(p.id, optionID, cancelled).catch(() => {});
+    };
+    const allowSessionFullControl = async () => {
+        if (sessionFullBusy) return;
+        setSessionFullBusy(true);
+        setSessionFullError('');
+        try {
+            await AllowLocalACPSessionFullControl(p.id);
+            seen.delete(p.id);
+            setQueue((q) => q.filter((x) => x.id !== p.id));
+        } catch (error) {
+            setSessionFullError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setSessionFullBusy(false);
+        }
     };
     const title = L(
         'Allow "' + target + '" to run this action on this computer?',
@@ -97,17 +133,35 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
                         {L('No answer in ' + left + 's counts as refused.', left + ' 秒内不回答视为拒绝。', left + ' 秒內不回答視為拒絕。')}
                         {queue.length > 1 ? ' (+' + (queue.length - 1) + ')' : ''}
                     </p>
+                    {hasAllowOption ? (
+                        <p className="bot-llm-dialog__subhint">
+                            <button
+                                type="button"
+                                className="btn-link"
+                                data-testid="local-acp-session-full"
+                                disabled={sessionFullBusy}
+                                onClick={() => { void allowSessionFullControl(); }}
+                            >
+                                {L('Switch this session to full control', '当前会话改为完全控制', '目前工作階段改為完全控制')}
+                            </button>
+                            {L(' Allow this and later actions in the current session without asking.', ' 本次会话后续操作不再询问，仅对当前会话生效。', ' 本次工作階段後續操作不再詢問，僅對目前工作階段生效。')}
+                        </p>
+                    ) : null}
+                    {sessionFullError ? <p className="bot-llm-dialog__notice" role="status">{sessionFullError}</p> : null}
                 </div>
                 <div className="modal-footer custom-dialog__footer">
-                    <button type="button" className="btn-secondary" data-testid="local-acp-deny" onClick={() => answer('', true)}>
-                        {L('Refuse', '拒绝', '拒絕')}
-                    </button>
-                    {(p.options || []).map((opt) => (
+                    {!hasRejectOption ? (
+                        <button type="button" className="btn-secondary" data-testid="local-acp-deny" disabled={sessionFullBusy} onClick={() => answer('', true)}>
+                            {L('Refuse', '拒绝', '拒絕')}
+                        </button>
+                    ) : null}
+                    {orderedOptions.map((opt) => (
                         <button
                             key={opt.option_id}
                             type="button"
-                            className={(opt.kind || '').startsWith('allow') ? 'btn-primary' : 'btn-secondary'}
+                            className={isAllowOption(opt) ? 'btn-primary' : 'btn-secondary'}
                             data-testid={'local-acp-option-' + opt.option_id}
+                            disabled={sessionFullBusy}
                             onClick={() => answer(opt.option_id, false)}
                         >
                             {opt.name || opt.option_id}

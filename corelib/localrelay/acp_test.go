@@ -328,6 +328,16 @@ func TestAgentACPAutoApproveRequiresFilesFull(t *testing.T) {
 	if got := run(t, "full"); !got.AutoApprove || !got.FilesFull {
 		t.Fatalf("full caller: %+v, want AutoApprove=true FilesFull=true", got)
 	}
+
+	// Even when the target's own AutoApprove flag is false, full control
+	// on local resources lets the caller use the target without prompting.
+	targets[0].AutoApprove = false
+	if got := run(t, "ask"); got.AutoApprove || got.FilesFull {
+		t.Fatalf("ask caller (target.AutoApprove=false): %+v, want AutoApprove=false FilesFull=false", got)
+	}
+	if got := run(t, "full"); !got.AutoApprove || !got.FilesFull {
+		t.Fatalf("full caller (target.AutoApprove=false): %+v, want AutoApprove=true FilesFull=true", got)
+	}
 }
 
 func TestBrokerMintACPGrantAllowsRepeatedStreams(t *testing.T) {

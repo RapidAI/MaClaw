@@ -26,6 +26,17 @@ function words(lang: string) {
             'MBot 在云端运行。经由本机 MaClaw 中转，它们可以读写这台电脑上的文件，也可以访问这台电脑所在网络里的机器（例如内网 GPU 服务器）。下面的权限决定要不要先询问。已有文件不会被覆盖。',
             'MBot 在雲端執行。經由本機 MaClaw 中轉，它們可以讀寫這台電腦上的檔案，也可以存取這台電腦所在網路裡的機器（例如內網 GPU 伺服器）。下面的權限決定要不要先詢問。已有檔案不會被覆蓋。'),
         permission: L('Permission', '权限', '權限'),
+        authMode: L('Authorization mode', '授权方式', '授權方式'),
+        authModeAskHint: L(
+            'Ask before an MBot accesses new local folders, intranet hosts, MCP servers, or runs actions in a local ACP session. This is the default.',
+            '默认。MBot 调用本机新文件夹、内网主机、MCP 服务或本地 ACP 工具前先询问确认。',
+            '預設。MBot 呼叫本機新資料夾、內網主機、MCP 服務或本機 ACP 工具前先詢問確認。',
+        ),
+        authModeFullHint: L(
+            'Like Full Control in the assistant composer: MBots can use local files, network, MCP servers, and local ACP tools directly without asking each time. The file size limit still applies, and existing files are still never overwritten.',
+            '类似助手输入区的完全控制：MBot 可直接调用本机文件、网络、MCP 与本地 ACP 工具（含会话内操作），不再逐次弹窗询问。单个文件上限仍然有效，已有文件仍不会被覆盖。',
+            '類似助手輸入區的完全控制：MBot 可直接呼叫本機檔案、網路、MCP 與本機 ACP 工具（含工作階段內操作），不再逐次彈窗詢問。單一檔案上限仍然有效，已有檔案仍不會被覆蓋。',
+        ),
         filesMode: L('MBot file access', 'MBot 文件访问', 'MBot 檔案存取'),
         networkMode: L('MBot network access', 'MBot 网络访问', 'MBot 網路存取'),
         ask: L('Ask', '询问', '詢問'),
@@ -34,11 +45,11 @@ function words(lang: string) {
             '写入本地文件，或访问新的文件夹和主机之前先询问。这是默认。',
             '寫入本機檔案，或存取新的資料夾和主機之前先詢問。這是預設。',
         ),
-        full: L('Full access', '完全权限', '完全權限'),
+        full: L('Full control', '完全控制', '完全控制'),
         fullHint: L(
-            'Do not ask. MBots can write files on this computer and reach its files and network directly. The size limit still applies, and existing files are still never overwritten.',
-            '不再询问。MBot 可以直接写入本地文件，并访问这台电脑上的文件和网络。单个文件上限仍然有效，已有文件仍不会被覆盖。',
-            '不再詢問。MBot 可以直接寫入本機檔案，並存取這台電腦上的檔案和網路。單一檔案上限仍然有效，已有檔案仍不會被覆蓋。',
+            'Do not ask. MBots can write files on this computer and reach its files, network, MCP, and local ACP tools directly. The size limit still applies, and existing files are still never overwritten.',
+            '不再询问。MBot 可以直接写入本地文件，并直接调用这台电脑上的文件、网络、MCP 和本地 ACP 工具。单个文件上限仍然有效，已有文件仍不会被覆盖。',
+            '不再詢問。MBot 可以直接寫入本機檔案，並直接呼叫這台電腦上的檔案、網路、MCP 和本機 ACP 工具。單一檔案上限仍然有效，已有檔案仍不會被覆蓋。',
         ),
         denied: L('Denied', '禁止', '禁止'),
         deniedHint: L(
@@ -50,14 +61,14 @@ function words(lang: string) {
         linkOff: L('Not connected to the server yet.', '尚未连上服务器。', '尚未連上伺服器。'),
         files: L('Allow MBots to use files on this computer', '允许 MBot 使用本机文件', '允許 MBot 使用本機檔案'),
         folders: L('Allowed folders', '允许的文件夹', '允許的資料夾'),
-        foldersHint: L('Unchecked folders are not the default place to write. MBots save into MaClaw/<bot name>. Ask confirms every other place; Full access writes there without asking.', '未勾选「可写」的不是默认写入位置。MBot 默认保存到 MaClaw/<MBot 名称>。询问时，其他位置会先问你；完全权限则直接写入。', '未勾選「可寫」的不是預設寫入位置。MBot 預設儲存到 MaClaw/<MBot 名稱>。詢問時，其他位置會先問你；完全權限則直接寫入。'),
+        foldersHint: L('Unchecked folders are not the default place to write. MBots save into MaClaw/<bot name>. Ask confirms every other place; Full control writes there without asking.', '未勾选「可写」的不是默认写入位置。MBot 默认保存到 MaClaw/<MBot 名称>。询问时，其他位置会先问你；完全控制则直接写入。', '未勾選「可寫」的不是預設寫入位置。MBot 預設儲存到 MaClaw/<MBot 名稱>。詢問時，其他位置會先問你；完全控制則直接寫入。'),
         write: L('write', '可写', '可寫'),
         remove: L('Remove', '移除', '移除'),
         add: L('Add folder…', '添加文件夹…', '新增資料夾…'),
         maxSize: L('Max file size (MB)', '单个文件上限（MB）', '單一檔案上限（MB）'),
         network: L('Allow MBots to reach this computer’s network', '允许 MBot 经本机访问内网', '允許 MBot 經本機存取內網'),
         netAllow: L('Pre-approved hosts (one per line)', '预先允许的主机（每行一个）', '預先允許的主機（每行一個）'),
-        netHint: L('e.g. 192.168.1.0/24, 10.0.0.5:22, gpu.lab:22,8888. Ask confirms a host that is not listed. Full access connects without asking.', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。询问时，未列出的主机会先问你；完全权限则直接连接。', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。詢問時，未列出的主機會先問你；完全權限則直接連線。'),
+        netHint: L('e.g. 192.168.1.0/24, 10.0.0.5:22, gpu.lab:22,8888. Ask confirms a host that is not listed. Full control connects without asking.', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。询问时，未列出的主机会先问你；完全控制则直接连接。', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。詢問時，未列出的主機會先問你；完全控制則直接連線。'),
         idle: L('Close idle tunnels after (minutes)', '隧道空闲多久后关闭（分钟）', '通道閒置多久後關閉（分鐘）'),
         confirm: L('Wait for my answer (seconds)', '询问等待时间（秒）', '詢問等待時間（秒）'),
         mcpAllow: L('Allowed MCP servers', '已允许的 MCP 服务', '已允許的 MCP 服務'),
@@ -122,9 +133,31 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
     const mbotAccess = (draft?.callers || {}).mbot || {};
     const filesMode = localAccessMode(mbotAccess.files, legacyMode);
     const networkMode = localAccessMode(mbotAccess.network, legacyMode);
+    const authMode: 'ask' | 'full' = filesMode === 'full' && networkMode === 'full' ? 'full' : 'ask';
     const credentials = state?.credentials || [];
     const audit = state?.audit || [];
     const mcpAllow = draft?.mcp_allow || [];
+
+    const updateAuthMode = (value: 'ask' | 'full') => {
+        setDraft(d => {
+            if (!d) return d;
+            const legacy = localPermission(d.permission);
+            const current = (d.callers && d.callers.mbot) || {};
+            const curFiles = localAccessMode(current.files, legacy);
+            const curNetwork = localAccessMode(current.network, legacy);
+            const nextMbot = value === 'full'
+                ? { files: 'full' as const, network: 'full' as const }
+                : {
+                    files: curFiles === 'denied' ? ('denied' as const) : ('ask' as const),
+                    network: curNetwork === 'denied' ? ('denied' as const) : ('ask' as const),
+                };
+            return {
+                ...d,
+                permission: value,
+                callers: { ...(d.callers || {}), mbot: nextMbot },
+            };
+        });
+    };
 
     const updateMode = (kind: 'files' | 'network', value: BotLocalAccessMode) => {
         setDraft(d => {
@@ -258,6 +291,30 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                     {state ? <p className="bot-llm-dialog__status" data-testid="bot-local-link">{state.connected ? w.linkOn : (w.linkOff + (state.link_error ? ' (' + state.link_error + ')' : ''))}</p> : null}
                     {!draft ? <p className="bot-llm-dialog__subhint">{w.loading}</p> : (
                         <>
+                            <div className="bot-local-dialog__permission" role="radiogroup" aria-label={w.authMode} data-testid="bot-local-auth-mode">
+                                <p className="bot-llm-dialog__label">{w.authMode}</p>
+                                {(['ask', 'full'] as const).map(mode => (
+                                    <div
+                                        className={'bot-llm-dialog__option' + (authMode === mode ? ' is-selected' : '') + (saving ? ' is-disabled' : '')}
+                                        key={mode}
+                                        onClick={() => { if (!saving) updateAuthMode(mode); }}
+                                    >
+                                        <label className="bot-llm-dialog__radio">
+                                            <input
+                                                type="radio"
+                                                name="bot-local-auth-mode"
+                                                value={mode}
+                                                checked={authMode === mode}
+                                                disabled={saving}
+                                                data-testid={'bot-local-auth-mode-' + mode}
+                                                onChange={() => updateAuthMode(mode)}
+                                            />
+                                            <span>{mode === 'ask' ? w.ask : w.full}</span>
+                                        </label>
+                                        <p className="bot-llm-dialog__subhint">{mode === 'ask' ? w.authModeAskHint : w.authModeFullHint}</p>
+                                    </div>
+                                ))}
+                            </div>
                             {renderModes('files', w.filesMode, filesMode)}
                             <div className="bot-setting-row">
                                 <div className="bot-setting-row__text">

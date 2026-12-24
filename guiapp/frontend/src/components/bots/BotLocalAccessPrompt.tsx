@@ -86,7 +86,14 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
         try {
             const state: BotLocalAccessState = await GetBotLocalAccess();
             if (!state?.settings) throw new Error(L('Could not read the current permission.', '读不到当前权限。', '讀不到目前權限。'));
-            await SaveBotLocalAccess({ ...state.settings, permission: 'full' });
+            await SaveBotLocalAccess({
+                ...state.settings,
+                permission: 'full',
+                callers: {
+                    ...(state.settings.callers || {}),
+                    mbot: { files: 'full', network: 'full' },
+                },
+            });
             setQueue(q => q.filter(x => x.id !== p.id));
         } catch (error) {
             setFullError(error instanceof Error ? error.message : String(error));
@@ -105,10 +112,12 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
                     {p.remote ? <p className="bot-llm-dialog__subhint">{L('Cloud side:', '云端位置：', '雲端位置：')} {p.remote}</p> : null}
                     {notes.length ? <p className="bot-llm-dialog__subhint">{notes.join(' · ')}</p> : null}
                     <p className="bot-llm-dialog__subhint">{L(`No answer in ${left}s counts as no.`, `${left} 秒内不回答视为拒绝。`, `${left} 秒內不回答視為拒絕。`)}{queue.length > 1 ? ` (+${queue.length - 1})` : ''}</p>
-                    <p className="bot-llm-dialog__subhint">
-                        <button type="button" className="btn-link" data-testid="bot-local-full" disabled={fullBusy} onClick={() => { void allowFull(); }}>{L('Switch to full access', '改为完全权限', '改為完全權限')}</button>
-                        {L(' Later writes and local access will not ask.', ' 之后写入和访问本地资源都不再询问。', ' 之後寫入和存取本機資源都不再詢問。')}
-                    </p>
+                    {p.caller !== 'cloud-agent' ? (
+                        <p className="bot-llm-dialog__subhint">
+                            <button type="button" className="btn-link" data-testid="bot-local-full" disabled={fullBusy} onClick={() => { void allowFull(); }}>{L('Switch to full control', '改为完全控制', '改為完全控制')}</button>
+                            {L(' Later writes and local access will not ask.', ' 之后写入和访问本地资源都不再询问。', ' 之後寫入和存取本機資源都不再詢問。')}
+                        </p>
+                    ) : null}
                     {fullError ? <p className="bot-llm-dialog__notice" role="status">{fullError}</p> : null}
                 </div>
                 <div className="modal-footer custom-dialog__footer">

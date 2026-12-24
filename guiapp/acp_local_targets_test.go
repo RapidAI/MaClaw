@@ -1413,3 +1413,143 @@ func TestLocalRelayCwdAllowedResolvesSymlinkedAncestor(t *testing.T) {
 		t.Fatal("path inside allowed_roots was rejected")
 	}
 }
+
+func TestLocalRelayACPSessionFullControlAutoApprovesCurrentAndSubsequent(t *testing.T) {
+	exe := localACPHelperExe(t)
+	proc, err := startLocalACPAgentProcess(exe, localACPHelperArgs, t.TempDir(), localACPHelperEnv(nil))
+	if err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	app := &App{}
+	audit := &testACPAuditLog{}
+	var askCount atomic.Int32
+	conn := newLocalACPProcessConn(proc, localACPPermissionConfig{
+		TargetID: "session-full-target", TargetName: "Antigravity",
+		BotID: "b9", BotName: "Bot 9", Caller: string(localrelay.CallerMBot),
+		Timeout: 4 * time.Second,
+		Ask: func(ctx context.Context, p LocalACPPermissionPrompt) LocalACPPermissionDecision {
+			askCount.Add(1)
+			return app.askLocalACPPermission(ctx, p)
+		},
+		Audit: audit.add,
+	}, nil)
+	defer conn.Close()
+	lr := newACPLineReader(conn)
+
+	// First request pops a permission prompt.
+	writeACPConnLine(t, conn, map[string]any{
+		"jsonrpc": "2.0", "id": 80, "method": "test/ask_permission",
+		"params": map[string]any{"test_id": "sf1", "option_kinds": []string{"allow_once", "reject_once"}},
+	})
+	var pending []LocalACPPermissionPrompt
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		pending = app.GetPendingLocalACPPermissions()
+		if len(pending) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(pending) == 0 {
+		t.Fatal("first permission question never appeared")
+	}
+
+	// Switch the current session to full control right from the prompt.
+	if err := app.AllowLocalACPSessionFullControl(pending[0].ID); err != nil {
+		t.Fatalf("AllowLocalACPSessionFullControl: %v", err)
+	}
+	res := waitACPPermissionResult(t, lr, "sf1")
+	if res["outcome"] != "selected" || res["option_id"] != "allow_once" {
+		t.Fatalf("first result = %+v, want allow_once", res)
+	}
+
+	// Second request on the same session must auto-approve without asking again.
+	writeACPConnLine(t, conn, map[string]any{
+		"jsonrpc": "2.0", "id": 81, "method": "test/ask_permission",
+		"params": map[string]any{"test_id": "sf2", "option_kinds": []string{"allow_once", "reject_once"}},
+	})
+	res2 := waitACPPermissionResult(t, lr, "sf2")
+	if res2["outcome"] != "selected" || res2["option_id"] != "allow_once" {
+		t.Fatalf("second result = %+v, want allow_once", res2)
+	}
+	if got := askCount.Load(); got != 1 {
+		t.Fatalf("askCount = %d, want 1 (second request should auto-approve)", got)
+	}
+	if !audit.has("acp_session_full_control", "enabled") {
+		t.Fatalf("audit missing acp_session_full_control/enabled: %+v", audit.events)
+	}
+	if !audit.has("acp_permission", "auto_approve") {
+		t.Fatalf("audit missing acp_permission/auto_approve: %+v", audit.events)
+	}
+}
+
+func TestLocalRelayACPLivePolicySwitchRevokesFullControlAndDenies(t *testing.T) {
+	exe := localACPHelperExe(t)
+	proc, err := startLocalACPAgentProcess(exe, localACPHelperArgs, t.TempDir(), localACPHelperEnv(nil))
+	if err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	var modeMu sync.Mutex
+	mode := localrelay.AccessModeFull
+	getMode := func() localrelay.AccessMode {
+		modeMu.Lock()
+		defer modeMu.Unlock()
+		return mode
+	}
+	setMode := func(m localrelay.AccessMode) {
+		modeMu.Lock()
+		mode = m
+		modeMu.Unlock()
+	}
+
+	queue := newTestACPAskQueue()
+	audit := &testACPAuditLog{}
+	conn := newLocalACPProcessConn(proc, localACPPermissionConfig{
+		TargetID: "live-policy-target", TargetName: "Antigravity",
+		AutoApprove: true, AccessMode: getMode,
+		Timeout: 3 * time.Second, Ask: queue.ask, Audit: audit.add,
+	}, nil)
+	defer conn.Close()
+	lr := newACPLineReader(conn)
+
+	// 1. Starts in full control: auto-approves without asking.
+	writeACPConnLine(t, conn, map[string]any{
+		"jsonrpc": "2.0", "id": 90, "method": "test/ask_permission",
+		"params": map[string]any{"test_id": "lp1", "option_kinds": []string{"allow_once", "reject_once"}},
+	})
+	res := waitACPPermissionResult(t, lr, "lp1")
+	if res["outcome"] != "selected" || res["option_id"] != "allow_once" {
+		t.Fatalf("full mode result = %+v, want allow_once", res)
+	}
+	if queue.asks.Load() != 0 {
+		t.Fatalf("full mode asked %d times, want 0", queue.asks.Load())
+	}
+
+	// 2. Switching back to ask restores prompting on the live session.
+	setMode(localrelay.AccessModeAsk)
+	writeACPConnLine(t, conn, map[string]any{
+		"jsonrpc": "2.0", "id": 91, "method": "test/ask_permission",
+		"params": map[string]any{"test_id": "lp2", "option_kinds": []string{"allow_once", "reject_once"}},
+	})
+	_ = queue.nextPrompt(t, 3*time.Second)
+	queue.answers <- LocalACPPermissionDecision{OptionID: "allow_once", Reason: "user"}
+	res = waitACPPermissionResult(t, lr, "lp2")
+	if res["outcome"] != "selected" || res["option_id"] != "allow_once" {
+		t.Fatalf("ask mode result = %+v, want allow_once", res)
+	}
+
+	// 3. Even after session full control is enabled, switching policy to denied refuses immediately.
+	conn.enableSessionFullControl()
+	setMode(localrelay.AccessModeDenied)
+	writeACPConnLine(t, conn, map[string]any{
+		"jsonrpc": "2.0", "id": 92, "method": "test/ask_permission",
+		"params": map[string]any{"test_id": "lp3", "option_kinds": []string{"allow_once", "reject_once"}},
+	})
+	res = waitACPPermissionResult(t, lr, "lp3")
+	if res["outcome"] != "selected" || res["option_id"] != "reject_once" {
+		t.Fatalf("denied mode result = %+v, want reject_once", res)
+	}
+	if queue.asks.Load() != 1 {
+		t.Fatalf("denied mode asked again: asks=%d, want 1", queue.asks.Load())
+	}
+}

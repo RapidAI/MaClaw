@@ -58,21 +58,41 @@ type LocalACPPermissionPrompt struct {
 	BotID      string                     `json:"bot_id,omitempty"`
 	BotName    string                     `json:"bot_name,omitempty"`
 	RunID      string                     `json:"run_id,omitempty"`
+	Caller     string                     `json:"caller,omitempty"`
 	Seconds    int                        `json:"seconds"`
 	CreatedAt  string                     `json:"created_at,omitempty"`
+}
+
+type localACPConnContextKey struct{}
+
+func withLocalACPConn(ctx context.Context, conn *localACPProcessConn) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, localACPConnContextKey{}, conn)
+}
+
+func localACPConnFromContext(ctx context.Context) *localACPProcessConn {
+	if ctx == nil {
+		return nil
+	}
+	conn, _ := ctx.Value(localACPConnContextKey{}).(*localACPProcessConn)
+	return conn
 }
 
 // LocalACPPermissionDecision is the answer that goes back to the agent.
 type LocalACPPermissionDecision struct {
 	OptionID  string
 	Cancelled bool
-	// Reason is "user", "timeout", "cancelled", "closed" or "no_prompt".
+	// Reason is "user", "timeout", "cancelled", "closed", "no_prompt",
+	// "session_full_control", "full_control" or "denied".
 	Reason string
 }
 
 type localACPPermissionPending struct {
 	prompt LocalACPPermissionPrompt
 	answer chan LocalACPPermissionDecision
+	conn   *localACPProcessConn
 }
 
 var localACPPermissionState struct {
@@ -111,11 +131,27 @@ func (a *App) askLocalACPPermission(ctx context.Context, p LocalACPPermissionPro
 		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	ch := make(chan LocalACPPermissionDecision, 1)
+	conn := localACPConnFromContext(ctx)
 	localACPPermissionState.mu.Lock()
+	if conn != nil {
+		if conn.isDenied() {
+			localACPPermissionState.mu.Unlock()
+			return LocalACPPermissionDecision{Cancelled: true, Reason: "denied"}
+		}
+		if conn.isAutoApprove() {
+			localACPPermissionState.mu.Unlock()
+			opt := localACPChooseAllowOption(p.Options)
+			reason := "full_control"
+			if conn.sessionFullControl.Load() {
+				reason = "session_full_control"
+			}
+			return LocalACPPermissionDecision{OptionID: opt, Cancelled: opt == "", Reason: reason}
+		}
+	}
 	if localACPPermissionState.pending == nil {
 		localACPPermissionState.pending = map[string]localACPPermissionPending{}
 	}
-	localACPPermissionState.pending[p.ID] = localACPPermissionPending{prompt: p, answer: ch}
+	localACPPermissionState.pending[p.ID] = localACPPermissionPending{prompt: p, answer: ch, conn: conn}
 	localACPPermissionState.mu.Unlock()
 	defer func() {
 		localACPPermissionState.mu.Lock()
@@ -200,6 +236,115 @@ func (a *App) AnswerLocalACPPermission(id, optionID string, cancelled bool) erro
 	return nil
 }
 
+// AllowLocalACPSessionFullControl switches the current local ACP session to
+// full control, immediately allowing the pending question and any other
+// pending questions in the same session, and auto-approving all subsequent
+// permission requests until that session ends.
+func (a *App) AllowLocalACPSessionFullControl(id string) error {
+	id = strings.TrimSpace(id)
+	type resolved struct {
+		ch       chan LocalACPPermissionDecision
+		decision LocalACPPermissionDecision
+	}
+	var toSend []resolved
+	var conn *localACPProcessConn
+	var toolName string
+
+	localACPPermissionState.mu.Lock()
+	pending, ok := localACPPermissionState.pending[id]
+	if !ok {
+		localACPPermissionState.mu.Unlock()
+		return fmt.Errorf("这个权限请求已经结束（超时或已回答）")
+	}
+	allowOpt := localACPChooseAllowOption(pending.prompt.Options)
+	if allowOpt == "" {
+		localACPPermissionState.mu.Unlock()
+		return fmt.Errorf("这个权限请求没有可允许的选项")
+	}
+	conn = pending.conn
+	if conn != nil && conn.isDenied() {
+		localACPPermissionState.mu.Unlock()
+		return fmt.Errorf("已禁止该调用方访问本机资源")
+	}
+	toolName = pending.prompt.ToolName
+	if conn != nil {
+		conn.enableSessionFullControl()
+		for _, item := range localACPPermissionState.pending {
+			if item.conn != conn {
+				continue
+			}
+			opt := localACPChooseAllowOption(item.prompt.Options)
+			if opt == "" {
+				continue
+			}
+			toSend = append(toSend, resolved{
+				ch:       item.answer,
+				decision: LocalACPPermissionDecision{OptionID: opt, Reason: "session_full_control"},
+			})
+		}
+	} else {
+		toSend = append(toSend, resolved{
+			ch:       pending.answer,
+			decision: LocalACPPermissionDecision{OptionID: allowOpt, Reason: "session_full_control"},
+		})
+	}
+	localACPPermissionState.mu.Unlock()
+
+	if conn != nil {
+		conn.audit("acp_session_full_control", toolName, "enabled", "user")
+	}
+	for _, item := range toSend {
+		select {
+		case item.ch <- item.decision:
+		default:
+		}
+	}
+	return nil
+}
+
+// settleLocalACPPermissionsFor releases pending local ACP permission questions
+// for one caller when the user switches that caller's local access setting to
+// full control or denied.
+func settleLocalACPPermissionsFor(s localrelay.Settings, caller localrelay.Caller) {
+	mode := s.FileAccess(string(caller))
+	if mode != localrelay.AccessModeFull && mode != localrelay.AccessModeDenied {
+		return
+	}
+	type resolved struct {
+		ch       chan LocalACPPermissionDecision
+		decision LocalACPPermissionDecision
+	}
+	var toSend []resolved
+	localACPPermissionState.mu.Lock()
+	for _, item := range localACPPermissionState.pending {
+		if localrelay.CallerOf(item.prompt.Caller) != caller {
+			continue
+		}
+		if mode == localrelay.AccessModeFull {
+			opt := localACPChooseAllowOption(item.prompt.Options)
+			if opt == "" {
+				continue
+			}
+			toSend = append(toSend, resolved{
+				ch:       item.answer,
+				decision: LocalACPPermissionDecision{OptionID: opt, Reason: "full_control"},
+			})
+		} else {
+			toSend = append(toSend, resolved{
+				ch:       item.answer,
+				decision: LocalACPPermissionDecision{Cancelled: true, Reason: "denied"},
+			})
+		}
+	}
+	localACPPermissionState.mu.Unlock()
+	for _, item := range toSend {
+		select {
+		case item.ch <- item.decision:
+		default:
+		}
+	}
+}
+
 // GetPendingLocalACPPermissions lists permission questions still waiting, for
 // a view that mounted after they were raised.
 func (a *App) GetPendingLocalACPPermissions() []LocalACPPermissionPrompt {
@@ -226,6 +371,7 @@ type localACPPermissionConfig struct {
 	AllowedRoots []string
 	TargetCwd    string
 	AutoApprove  bool
+	AccessMode   func() localrelay.AccessMode
 	BotID        string
 	BotName      string
 	RunID        string
@@ -264,10 +410,41 @@ type localACPProcessConn struct {
 
 	agentMu sync.Mutex
 
-	permMu  sync.Mutex
-	pending map[string]*localACPPendingPermission
+	permMu             sync.Mutex
+	pending            map[string]*localACPPendingPermission
+	sessionFullControl atomic.Bool
 
 	release func()
+}
+
+func (c *localACPProcessConn) enableSessionFullControl() {
+	if c != nil {
+		c.sessionFullControl.Store(true)
+	}
+}
+
+func (c *localACPProcessConn) isDenied() bool {
+	if c == nil || c.cfg.AccessMode == nil {
+		return false
+	}
+	return c.cfg.AccessMode() == localrelay.AccessModeDenied
+}
+
+func (c *localACPProcessConn) isAutoApprove() bool {
+	if c == nil {
+		return false
+	}
+	if c.cfg.AccessMode != nil {
+		switch c.cfg.AccessMode() {
+		case localrelay.AccessModeDenied:
+			return false
+		case localrelay.AccessModeFull:
+			return true
+		default:
+			return c.sessionFullControl.Load()
+		}
+	}
+	return c.cfg.AutoApprove || c.sessionFullControl.Load()
 }
 
 func newLocalACPProcessConn(proc *localACPProcess, cfg localACPPermissionConfig, release func()) *localACPProcessConn {
@@ -493,7 +670,17 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 	}
 	c.permMu.Unlock()
 
-	if c.cfg.AutoApprove {
+	if c.isDenied() {
+		c.audit("acp_permission", toolName, "denied", "caller_denied")
+		reject := localACPChooseRejectOption(options)
+		if err := c.writeAgentJSON(localACPPermissionResultMessage(rawID, reject, reject == "")); err != nil {
+			c.failClosed(err)
+			return false
+		}
+		return true
+	}
+
+	if c.isAutoApprove() {
 		optionID := localACPChooseAllowOption(options)
 		result := "auto_approve"
 		errText := ""
@@ -521,6 +708,7 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 		BotID:      c.cfg.BotID,
 		BotName:    c.cfg.BotName,
 		RunID:      c.cfg.RunID,
+		Caller:     c.cfg.Caller,
 		Seconds:    int(c.cfg.Timeout / time.Second),
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
@@ -543,7 +731,7 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 			c.resolvePermission(key, LocalACPPermissionDecision{Cancelled: true, Reason: "no_prompt"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(c.ctx, timeout)
+		ctx, cancel := context.WithTimeout(withLocalACPConn(c.ctx, c), timeout)
 		defer cancel()
 		decision := ask(ctx, prompt)
 		c.resolvePermission(key, decision)
@@ -623,6 +811,11 @@ func localACPChooseAllowOption(options []LocalACPPermissionOption) string {
 			if strings.EqualFold(opt.Kind, want) {
 				return opt.OptionID
 			}
+		}
+	}
+	for _, opt := range options {
+		if strings.HasPrefix(strings.ToLower(opt.Kind), "allow") {
+			return opt.OptionID
 		}
 	}
 	return ""

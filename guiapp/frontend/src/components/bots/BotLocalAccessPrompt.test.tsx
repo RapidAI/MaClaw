@@ -73,4 +73,11 @@ describe('access prompt full permission', () => {
         expect(answer).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByTestId('bot-local-prompt')).toBeNull());
     });
+
+    it('hides the MBot full-control shortcut when a cloud-agent asks', async () => {
+        getPending.mockResolvedValue([{ ...prompt, caller: 'cloud-agent', bot_name: 'Cloud' }]);
+        render(<BotLocalAccessPrompt lang="zh" />);
+        expect(await screen.findByTestId('bot-local-prompt')).toBeTruthy();
+        expect(screen.queryByTestId('bot-local-full')).toBeNull();
+    });
 });

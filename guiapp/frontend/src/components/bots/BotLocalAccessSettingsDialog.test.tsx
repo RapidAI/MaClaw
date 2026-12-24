@@ -49,8 +49,28 @@ describe('Bot local access permission', () => {
         expect((screen.getByTestId('bot-local-files-mode-full') as HTMLInputElement).checked).toBe(false);
         expect((await networkAsk).checked).toBe(true);
         expect((screen.getByTestId('bot-local-confirm') as HTMLInputElement).disabled).toBe(false);
+        expect((screen.getByTestId('bot-local-auth-mode-ask') as HTMLInputElement).checked).toBe(true);
+        expect((screen.getByTestId('bot-local-auth-mode-full') as HTMLInputElement).checked).toBe(false);
         expect(screen.getByTestId('bot-local-files-mode').getAttribute('role')).toBe('radiogroup');
-        expect(screen.getAllByText('完全权限').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('完全控制').length).toBeGreaterThan(0);
+    });
+
+    it('switches both files and network to full control via the top-level authorization mode', async () => {
+        getAccess.mockResolvedValue({ settings: { ...settings, permission: 'ask' }, connected: true, home: '' });
+        const onClose = vi.fn();
+        render(<BotLocalAccessSettingsDialog heading="设置" lang="zh" onClose={onClose} />);
+        fireEvent.click(await screen.findByTestId('bot-local-auth-mode-full'));
+        expect((screen.getByTestId('bot-local-auth-mode-full') as HTMLInputElement).checked).toBe(true);
+        expect((screen.getByTestId('bot-local-files-mode-full') as HTMLInputElement).checked).toBe(true);
+        expect((screen.getByTestId('bot-local-network-mode-full') as HTMLInputElement).checked).toBe(true);
+        expect(screen.queryByTestId('bot-local-confirm')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-local-save'));
+        await waitFor(() => expect(saveAccess).toHaveBeenCalled());
+        expect(saveAccess.mock.calls[0][0]).toMatchObject({
+            permission: 'full',
+            callers: { mbot: { files: 'full', network: 'full' } },
+        });
+        await waitFor(() => expect(onClose).toHaveBeenCalled());
     });
 
     it('saves full access for both kinds and no longer waits for an answer', async () => {

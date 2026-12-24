@@ -28,8 +28,9 @@ import (
 
 // ACPOpenRequest names the local ACP target a relay request approved.
 // Target is normalized (never empty). FilesFull is the caller's file access;
-// AutoApprove is true only when the target enables it AND the caller has full
-// file access, so a cloud AutoApprove setting can never bypass the local gate.
+// AutoApprove follows FilesFull so that enabling full control for local
+// resources lets the caller use local ACP targets without repeated prompts,
+// while ask mode always prompts locally.
 type ACPOpenRequest struct {
 	Target       string
 	TargetName   string
@@ -726,7 +727,7 @@ func (a *Agent) acp(ctx context.Context, stream net.Conn, s Settings, req Reques
 		TargetName:   targetName,
 		Kind:         target.Kind,
 		AllowedRoots: append([]string(nil), target.AllowedRoots...),
-		AutoApprove:  target.AutoApprove && filesFull,
+		AutoApprove:  filesFull,
 		FilesFull:    filesFull,
 		BotID:        req.BotID,
 		BotName:      req.BotName,

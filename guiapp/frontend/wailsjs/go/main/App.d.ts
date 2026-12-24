@@ -3840,6 +3840,8 @@ export function GetPendingLocalACPPermissions():Promise<Array<any>>;
 
 export function AnswerLocalACPPermission(arg1:string, arg2:string, arg3:boolean):Promise<void>;
 
+export function AllowLocalACPSessionFullControl(arg1:string):Promise<void>;
+
 export function GetCloudAgentLocalAccess():Promise<{ files: string; network: string; roots: Array<{ path: string; name?: string; write: boolean }>; net_allow: Array<string>; online: boolean }>;
 
 export function SaveCloudAgentLocalAccess(arg1:any):Promise<{ files: string; network: string; roots: Array<{ path: string; name?: string; write: boolean }>; net_allow: Array<string>; online: boolean }>;
