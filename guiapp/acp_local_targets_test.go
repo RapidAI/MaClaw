@@ -579,6 +579,115 @@ func TestLocalACPTargetDiscoveryDoesNotExecuteCandidate(t *testing.T) {
 	}
 }
 
+func TestLocalACPTargetsAutoDiscoversAntigravityAndRespectsOverrides(t *testing.T) {
+	withLocalRelayDataDir(t)
+	tmp := t.TempDir()
+	localAppData := filepath.Join(tmp, "localappdata")
+	home := filepath.Join(tmp, "home")
+	pathDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(filepath.Join(localAppData, "agy", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pathDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyExe := filepath.Join(localAppData, "agy", "bin", "agy.exe")
+	if err := os.WriteFile(agyExe, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// agentapi.bat is not an ACP server and must not be auto-registered.
+	agentapiBat := filepath.Join(home, ".gemini", "antigravity-cli", "bin", "agentapi.bat")
+	if err := os.WriteFile(agentapiBat, []byte("@echo off\r\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", pathDir)
+
+	// Without local_acp_targets.json, maclaw and antigravity are both visible
+	// and advertised to cloud bots, with AutoApprove off.
+	loaded := loadLocalACPTargets()
+	byID := map[string]LocalACPTarget{}
+	for _, item := range loaded {
+		byID[item.ID] = item
+	}
+	ag, ok := byID["antigravity"]
+	if !ok {
+		t.Fatalf("expected auto-discovered antigravity target, got %+v", loaded)
+	}
+	if !ag.Enabled || !ag.AllowCloudBots || ag.AutoApprove || ag.Command != agyExe || len(ag.Args) != 1 || ag.Args[0] != "acp" {
+		t.Fatalf("auto-discovered antigravity = %+v", ag)
+	}
+	if _, leaked := byID["antigravity-cli"]; leaked {
+		t.Fatalf("agentapi wrapper must not be auto-registered: %+v", loaded)
+	}
+
+	// localRelaySettingsWithACPTargets exposes antigravity as available.
+	app := &App{}
+	relaySettings := localRelaySettingsWithACPTargets(app, localrelay.Settings{FilesEnabled: true})
+	foundRelayAG := false
+	for _, rt := range relaySettings.ACPTargets {
+		if rt.ID == "antigravity" {
+			foundRelayAG = true
+			if !rt.Enabled || !rt.AllowCloudBots || !rt.Available {
+				t.Fatalf("relay antigravity target = %+v, want enabled+allow_cloud_bots+available", rt)
+			}
+		}
+	}
+	if !foundRelayAG {
+		t.Fatalf("relay ACPTargets missing antigravity: %+v", relaySettings.ACPTargets)
+	}
+
+	// Explicit opt-out (disabled or allow_cloud_bots=false) is preserved.
+	ag.AllowCloudBots = false
+	if _, err := saveLocalACPTargets([]LocalACPTarget{builtinLocalACPTarget(), ag}); err != nil {
+		t.Fatalf("saveLocalACPTargets override: %v", err)
+	}
+	afterOverride, ok := localACPTargetByID("antigravity")
+	if !ok || afterOverride.AllowCloudBots {
+		t.Fatalf("override not preserved: ok=%v target=%+v", ok, afterOverride)
+	}
+
+	// Explicit deletion records antigravity in dismissed_ids so it stays gone.
+	if _, err := saveLocalACPTargets([]LocalACPTarget{builtinLocalACPTarget()}); err != nil {
+		t.Fatalf("saveLocalACPTargets dismiss: %v", err)
+	}
+	if _, stillThere := localACPTargetByID("antigravity"); stillThere {
+		t.Fatalf("dismissed antigravity target reappeared")
+	}
+
+	// Installing a new CLI later (gemini on PATH) is auto-discovered even when
+	// local_acp_targets.json already exists with another target dismissed.
+	geminiBin := filepath.Join(pathDir, "gemini.exe")
+	if runtime.GOOS != "windows" {
+		geminiBin = filepath.Join(pathDir, "gemini")
+	}
+	if err := os.WriteFile(geminiBin, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	geminiTarget, ok := localACPTargetByID("gemini")
+	if !ok || !geminiTarget.Enabled || !geminiTarget.AllowCloudBots || geminiTarget.Command != geminiBin {
+		t.Fatalf("newly installed gemini target = ok:%v %+v", ok, geminiTarget)
+	}
+	if _, stillDismissed := localACPTargetByID("antigravity"); stillDismissed {
+		t.Fatalf("dismissed antigravity target should stay dismissed when gemini appears")
+	}
+
+	// Re-adding antigravity clears it from dismissed_ids.
+	ag.AllowCloudBots = true
+	if _, err := saveLocalACPTargets([]LocalACPTarget{builtinLocalACPTarget(), ag}); err != nil {
+		t.Fatalf("saveLocalACPTargets re-add: %v", err)
+	}
+	reAdded, ok := localACPTargetByID("antigravity")
+	if !ok || !reAdded.AllowCloudBots {
+		t.Fatalf("re-added antigravity = ok:%v %+v", ok, reAdded)
+	}
+}
+
 func TestProbeLocalACPTargetHandshake(t *testing.T) {
 	exe := localACPHelperExe(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

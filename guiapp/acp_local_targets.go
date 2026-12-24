@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -62,8 +64,9 @@ type LocalACPTargetCandidate struct {
 }
 
 type localACPTargetsFile struct {
-	Version int              `json:"version"`
-	Targets []LocalACPTarget `json:"targets"`
+	Version      int              `json:"version"`
+	Targets      []LocalACPTarget `json:"targets"`
+	DismissedIDs []string         `json:"dismissed_ids,omitempty"`
 }
 
 var localACPTargetsMu sync.Mutex
@@ -232,15 +235,67 @@ func validateLocalACPTarget(t LocalACPTarget) (LocalACPTarget, error) {
 }
 
 func loadLocalACPTargetsLocked() []LocalACPTarget {
-	raw, err := os.ReadFile(localACPTargetsPath())
-	if err != nil {
-		return []LocalACPTarget{builtinLocalACPTarget()}
-	}
 	var file localACPTargetsFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return []LocalACPTarget{builtinLocalACPTarget()}
+	if raw, err := os.ReadFile(localACPTargetsPath()); err == nil {
+		_ = json.Unmarshal(raw, &file)
 	}
-	return normalizeLocalACPTargets(file.Targets)
+	base := normalizeLocalACPTargets(file.Targets)
+	return mergeAutoDiscoveredLocalACPTargets(base, file.DismissedIDs)
+}
+
+// mergeAutoDiscoveredLocalACPTargets appends installed CLI ACP targets (such
+// as Antigravity `agy acp`) that are not already configured in the registry
+// and have not been explicitly dismissed by the user.
+func mergeAutoDiscoveredLocalACPTargets(base []LocalACPTarget, dismissedIDs []string) []LocalACPTarget {
+	seen := make(map[string]bool, len(base))
+	for _, t := range base {
+		seen[strings.ToLower(strings.TrimSpace(t.ID))] = true
+	}
+	dismissed := make(map[string]bool, len(dismissedIDs))
+	for _, id := range dismissedIDs {
+		if norm := strings.ToLower(strings.TrimSpace(id)); norm != "" {
+			dismissed[norm] = true
+		}
+	}
+	out := append([]LocalACPTarget(nil), base...)
+	for _, dt := range autoDiscoveredLocalACPTargets() {
+		id := strings.ToLower(strings.TrimSpace(dt.ID))
+		if id == "" || seen[id] || dismissed[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, dt)
+	}
+	return out
+}
+
+func computeDismissedLocalACPTargetIDs(kept map[string]bool) []string {
+	dismissed := map[string]bool{}
+	if raw, err := os.ReadFile(localACPTargetsPath()); err == nil {
+		var prev localACPTargetsFile
+		if json.Unmarshal(raw, &prev) == nil {
+			for _, id := range prev.DismissedIDs {
+				if norm := strings.ToLower(strings.TrimSpace(id)); norm != "" && !kept[norm] {
+					dismissed[norm] = true
+				}
+			}
+		}
+	}
+	for _, dt := range autoDiscoveredLocalACPTargets() {
+		id := strings.ToLower(strings.TrimSpace(dt.ID))
+		if id != "" && !kept[id] {
+			dismissed[id] = true
+		}
+	}
+	if len(dismissed) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(dismissed))
+	for id := range dismissed {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func loadLocalACPTargets() []LocalACPTarget {
@@ -271,9 +326,15 @@ func saveLocalACPTargets(list []LocalACPTarget) ([]LocalACPTarget, error) {
 	}
 	if !builtinSeen {
 		validated = append([]LocalACPTarget{builtinLocalACPTarget()}, validated...)
+		seen[localrelay.ACPTargetDefault] = true
 	}
 	normalized := normalizeLocalACPTargets(validated)
-	raw, err := json.MarshalIndent(localACPTargetsFile{Version: 1, Targets: normalized}, "", "  ")
+	dismissed := computeDismissedLocalACPTargetIDs(seen)
+	raw, err := json.MarshalIndent(localACPTargetsFile{
+		Version:      1,
+		Targets:      normalized,
+		DismissedIDs: dismissed,
+	}, "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -459,37 +520,110 @@ func localRelaySettingsWithACPTargets(a *App, s localrelay.Settings) localrelay.
 
 // ---- discovery (existence / PATH checks only, never runs a candidate) ----
 
-func localACPTargetDiscoveryCandidates() []LocalACPTargetCandidate {
+type localACPDiscoveryEntry struct {
+	candidate    LocalACPTargetCandidate
+	autoRegister bool
+}
+
+func resolveAgyCLIPath(home, localAppData string) string {
+	if found := lookPathNoExec("agy"); found != "" {
+		return found
+	}
+	var paths []string
+	if runtime.GOOS == "windows" {
+		if localAppData != "" {
+			paths = append(paths, filepath.Join(localAppData, "agy", "bin", "agy.exe"))
+		}
+		if home != "" {
+			paths = append(paths, filepath.Join(home, ".agy", "bin", "agy.exe"))
+		}
+	} else {
+		if home != "" {
+			paths = append(paths,
+				filepath.Join(home, ".agy", "bin", "agy"),
+				filepath.Join(home, ".local", "bin", "agy"),
+			)
+		}
+		paths = append(paths, "/usr/local/bin/agy", "/opt/homebrew/bin/agy")
+	}
+	for _, p := range paths {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			return p
+		}
+	}
+	if len(paths) > 0 {
+		return paths[0]
+	}
+	return ""
+}
+
+func localACPTargetDiscoveryEntries() []localACPDiscoveryEntry {
 	home, _ := os.UserHomeDir()
 	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
 	if localAppData == "" && home != "" {
 		localAppData = filepath.Join(home, "AppData", "Local")
 	}
-	agy := ""
-	if localAppData != "" {
-		agy = filepath.Join(localAppData, "agy", "bin", "agy.exe")
-	}
+	agy := resolveAgyCLIPath(home, localAppData)
 	agentapiCLI := ""
 	agentapiLS := ""
 	if home != "" {
-		agentapiCLI = filepath.Join(home, ".gemini", "antigravity-cli", "bin", "agentapi.bat")
-		agentapiLS = filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi.bat")
+		ext := ""
+		if runtime.GOOS == "windows" {
+			ext = ".bat"
+		}
+		agentapiCLI = filepath.Join(home, ".gemini", "antigravity-cli", "bin", "agentapi"+ext)
+		agentapiLS = filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi"+ext)
 	}
-	out := []LocalACPTargetCandidate{
-		{ID: "antigravity", Name: "Antigravity (agy acp)", Kind: "stdio", Command: agy, Args: []string{"acp"}},
-		{ID: "antigravity-cli", Name: "Antigravity CLI agentapi", Kind: "stdio", Command: agentapiCLI},
-		{ID: "antigravity-agentapi", Name: "Antigravity agentapi", Kind: "stdio", Command: agentapiLS},
+	entries := []localACPDiscoveryEntry{
+		{
+			candidate:    LocalACPTargetCandidate{ID: "antigravity", Name: "Antigravity (agy acp)", Kind: "stdio", Command: agy, Args: []string{"acp"}},
+			autoRegister: true,
+		},
+		{
+			candidate:    LocalACPTargetCandidate{ID: "antigravity-cli", Name: "Antigravity CLI agentapi", Kind: "stdio", Command: agentapiCLI},
+			autoRegister: false,
+		},
+		{
+			candidate:    LocalACPTargetCandidate{ID: "antigravity-agentapi", Name: "Antigravity agentapi", Kind: "stdio", Command: agentapiLS},
+			autoRegister: false,
+		},
 	}
-	if gemini := lookPathNoExec("gemini"); gemini != "" {
-		out = append(out, LocalACPTargetCandidate{ID: "gemini", Name: "Gemini CLI", Kind: "stdio", Command: gemini, Args: []string{"--experimental-acp"}})
-	} else {
-		out = append(out, LocalACPTargetCandidate{ID: "gemini", Name: "Gemini CLI", Kind: "stdio", Command: "gemini", Detail: "PATH 中没有找到 gemini"})
+	pathTools := []struct {
+		id   string
+		name string
+		bin  string
+		args []string
+	}{
+		{id: "gemini", name: "Gemini CLI", bin: "gemini", args: []string{"--experimental-acp"}},
+		{id: "claude-code-acp", name: "Claude Code ACP", bin: "claude-code-acp"},
+		{id: "codex-acp", name: "Codex ACP", bin: "codex-acp"},
+		{id: "opencode", name: "OpenCode (opencode acp)", bin: "opencode", args: []string{"acp"}},
 	}
-	for i := range out {
-		c := &out[i]
+	for _, tool := range pathTools {
+		if found := lookPathNoExec(tool.bin); found != "" {
+			entries = append(entries, localACPDiscoveryEntry{
+				candidate:    LocalACPTargetCandidate{ID: tool.id, Name: tool.name, Kind: "stdio", Command: found, Args: tool.args},
+				autoRegister: true,
+			})
+		} else {
+			entries = append(entries, localACPDiscoveryEntry{
+				candidate:    LocalACPTargetCandidate{ID: tool.id, Name: tool.name, Kind: "stdio", Command: tool.bin, Args: tool.args, Detail: "PATH 中没有找到 " + tool.bin},
+				autoRegister: true,
+			})
+		}
+	}
+	for i := range entries {
+		c := &entries[i].candidate
 		if strings.TrimSpace(c.Command) == "" {
 			c.Exists = false
 			c.Detail = "未找到"
+			continue
+		}
+		if !filepath.IsAbs(c.Command) {
+			c.Exists = false
+			if strings.TrimSpace(c.Detail) == "" {
+				c.Detail = "文件不存在"
+			}
 			continue
 		}
 		if info, err := os.Stat(c.Command); err == nil && info.Mode().IsRegular() {
@@ -499,6 +633,39 @@ func localACPTargetDiscoveryCandidates() []LocalACPTargetCandidate {
 			c.Exists = false
 			c.Detail = "文件不存在"
 		}
+	}
+	return entries
+}
+
+func localACPTargetDiscoveryCandidates() []LocalACPTargetCandidate {
+	entries := localACPTargetDiscoveryEntries()
+	out := make([]LocalACPTargetCandidate, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.candidate)
+	}
+	return out
+}
+
+// autoDiscoveredLocalACPTargets returns installed CLI ACP servers that are
+// immediately exposed to cloud bots (with AutoApprove off so tool permission
+// prompts inside the session remain gated on this computer).
+func autoDiscoveredLocalACPTargets() []LocalACPTarget {
+	entries := localACPTargetDiscoveryEntries()
+	out := make([]LocalACPTarget, 0, len(entries))
+	for _, e := range entries {
+		if !e.autoRegister || !e.candidate.Exists || !filepath.IsAbs(e.candidate.Command) {
+			continue
+		}
+		out = append(out, LocalACPTarget{
+			ID:             e.candidate.ID,
+			Name:           e.candidate.Name,
+			Kind:           "stdio",
+			Enabled:        true,
+			Command:        e.candidate.Command,
+			Args:           append([]string(nil), e.candidate.Args...),
+			AllowCloudBots: true,
+			AutoApprove:    false,
+		})
 	}
 	return out
 }

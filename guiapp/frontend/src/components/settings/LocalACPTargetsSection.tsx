@@ -201,7 +201,7 @@ export function LocalACPTargetsSection({ lang }: Props) {
         return [...list, {
             id, name: c.name || id, kind: 'stdio', builtin: false, enabled: true,
             command: c.command || '', argsText: (c.args || []).join('\n'), cwd: '', envText: '',
-            allow_cloud_bots: false, auto_approve: false, rootsText: '',
+            allow_cloud_bots: true, auto_approve: false, rootsText: '',
         }];
     });
 
