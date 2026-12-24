@@ -77,7 +77,7 @@ func NormalizeGitLabOrigin(raw string) (string, error) {
 		raw = "https://" + raw
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed == nil || parsed.Host == "" {
+	if err != nil || parsed == nil || parsed.User != nil || parsed.Host == "" {
 		return "", fmt.Errorf("GitLab 地址只接受 HTTPS（内网地址可使用 HTTP），例如 https://gitlab.com")
 	}
 	scheme := strings.ToLower(parsed.Scheme)

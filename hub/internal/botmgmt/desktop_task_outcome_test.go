@@ -216,6 +216,27 @@ func TestDesktopOutcomeSentenceSkipsMaClawSrvPartialLead(t *testing.T) {
 	}
 }
 
+// Commitment verification already prepends "这件还不能确认已经完成：系统没有拿到可核验的结果证据…";
+// Hub must not stack "这件还不能确认已经完成，请以实际结果为准。" on top of it.
+func TestDesktopOutcomeSentenceSkipsCommitmentUnverifiedLead(t *testing.T) {
+	srv := "这件还不能确认已经完成：系统没有拿到可核验的结果证据，不能只凭执行自述视为完成。\n已查到结果。"
+	if got := desktopOutcomeSentence("unverified", srv, nil); got != srv {
+		t.Fatalf("stacked unverified lead: %q", got)
+	}
+	if got := desktopOutcomePrefix("unverified", srv); got != srv {
+		t.Fatalf("prefix stacked unverified lead: %q", got)
+	}
+	// Language-independent structured marker prevents stacking even when the
+	// reply text is in another language or uses different phrasing.
+	english := "Verification unavailable: no host evidence was recorded."
+	if got := desktopOutcomeSentence("unverified", english, map[string]string{"task_outcome_notice_attached": "1"}); got != english {
+		t.Fatalf("stacked lead despite notice_attached marker: %q", got)
+	}
+	if got := desktopOutcomeSentence("unverified", english, map[string]string{"commitment_verification_downgraded_from": "done"}); got != english {
+		t.Fatalf("stacked lead despite downgraded marker: %q", got)
+	}
+}
+
 func TestDesktopOutcomePrefixDoesNotStack(t *testing.T) {
 	already := "只做完了一部分，还没有完成。\n这件还没完全做成，只完成了一部分。"
 	if got := desktopOutcomePrefix("partial", already); got != already {

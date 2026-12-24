@@ -1124,6 +1124,25 @@ const desktopUndeliveredSentence = "这件没做完：结束时没有交回可�
 // the task effect was not verified. The reply's own text stays after it.
 const desktopUnverifiedSentence = "这件还不能确认已经完成，请以实际结果为准。"
 
+// desktopCommitmentUnverifiedPrefix is the prefix agentservice prepends when
+// it downgrades a completion claim that lacks host verification evidence.
+const desktopCommitmentUnverifiedPrefix = "这件还不能确认已经完成："
+
+func desktopNoticeAttached(meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta[agentservice.TaskOutcomeNoticeAttached])) {
+	case "1", "true", "yes":
+		return true
+	}
+	return strings.TrimSpace(meta[agentservice.CommitmentVerificationDowngradedKey]) != ""
+}
+
+func desktopHasUnverifiedNotice(text string) bool {
+	return strings.Contains(text, desktopUnverifiedSentence) || strings.Contains(text, desktopCommitmentUnverifiedPrefix)
+}
+
 // deliveredOutputNames is files the deliver tool placed on the reply, with
 // bytes. A process screenshot is not one, and neither is a name or a media
 // id without bytes. The request text is not consulted.
@@ -2066,11 +2085,17 @@ func desktopSyncVisible(msg *agentservice.Message) {
 	if outcome == agentservice.TaskOutcomeUnverified || outcome == agentservice.TaskOutcomePartial {
 		content := strings.TrimSpace(msg.Content)
 		send := strings.TrimSpace(msg.Metadata["send_to_user"])
-		notice := desktopUnverifiedSentence
+		// Do not short-circuit on TaskOutcomeNoticeAttached here:
+		// desktopApplyOutcome sets that flag after prepending to msg.Content
+		// without updating send_to_user, and this helper's job is precisely
+		// to sync the noticed receipt into send_to_user.
+		var alreadyNoticed bool
 		if outcome == agentservice.TaskOutcomePartial {
-			notice = "这件还没完全做成"
+			alreadyNoticed = strings.Contains(send, "这件还没完全做成")
+		} else {
+			alreadyNoticed = desktopHasUnverifiedNotice(send)
 		}
-		if content != "" && !strings.Contains(send, notice) {
+		if content != "" && !alreadyNoticed {
 			msg.Metadata["send_to_user"] = content
 			msg.Metadata["send_to_user_kind"] = "report"
 		}
@@ -2103,7 +2128,7 @@ func desktopLedgerRunPost(entries []desktopLedgerEntry, runID string) (desktopLe
 }
 
 // desktopOutcomeSaysNotDone: the reply already tells the person it is not done.
-var desktopOutcomeSaysNotDone = regexp.MustCompile(`没做成|没做完|未完成|没有完成|还没完成|没发出|未发布|没有发布|没发布|未提交|没有提交|未确认|还差|未执行|没有执行|没执行|没能完成|没有启动|没启动`)
+var desktopOutcomeSaysNotDone = regexp.MustCompile(`没做成|没做完|未完成|没有完成|还没完成|还不能确认已经完成|没发出|未发布|没有发布|没发布|未提交|没有提交|未确认|还差|未执行|没有执行|没执行|没能完成|没有启动|没启动`)
 
 // desktopApplyOutcome marks a reply whose task is not done (blocked,
 // partial, not_submitted, unconfirmed, awaiting_user) and, unless the reply
@@ -2123,8 +2148,12 @@ func desktopApplyOutcome(msg *agentservice.Message, outcome, why string) {
 	if desktopMessageIsMachineOrigin(msg.Metadata) {
 		return
 	}
+	if desktopNoticeAttached(msg.Metadata) {
+		return
+	}
 	if line := desktopOutcomeNotice(outcome, why, msg.Content); line != "" {
 		msg.Content = line + "\n" + msg.Content
+		msg.Metadata[agentservice.TaskOutcomeNoticeAttached] = "1"
 	}
 }
 

@@ -311,7 +311,7 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 		c, commitmentErr := db.GetCommitment(context.Background(), lease.CommitmentID)
 		externalRequired := true
 		if commitmentErr == nil {
-			externalRequired = commitmentRequiresExternalEvidence(c)
+			externalRequired = commitmentRequiresExternalEvidenceForRun(c, run)
 		}
 		verification = s.assessRunVerificationEvidence(run, c, externalRequired)
 	}
@@ -1754,7 +1754,12 @@ func (s *Service) assessRunVerificationEvidence(run *Run, c Commitment, external
 	// cannot prove an irreversible effect happened. A strict gap demotes the
 	// whole assessment back to none, so the receipt boundary treats it exactly
 	// like a no-evidence completion claim.
-	coverage := assessAcceptanceCriteriaCoverage(c.AcceptanceCriteria, structuredFacts)
+	var coverage []CriterionCoverage
+	if declaredEffects, declared := runRequiredEffects(run); declared {
+		coverage = assessDeclaredEffectsCoverage(declaredEffects, structuredFacts)
+	} else {
+		coverage = assessAcceptanceCriteriaCoverage(c.AcceptanceCriteria, structuredFacts)
+	}
 	if len(coverage) == 0 {
 		return input
 	}
@@ -1854,7 +1859,7 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	}
 	externalRequired := true
 	if commitmentKnown {
-		externalRequired = commitmentRequiresExternalEvidence(c)
+		externalRequired = commitmentRequiresExternalEvidenceForRun(c, run)
 	}
 	verification := s.assessRunVerificationEvidence(run, c, externalRequired)
 	// The evidence branch is only for grades that may verify completion. A
@@ -1922,6 +1927,8 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	} else {
 		msg.Metadata["send_to_user"] = strings.TrimSpace(msg.Content)
 	}
+	msg.Metadata[TaskOutcomeNoticeAttached] = "1"
+	run.Metadata[TaskOutcomeNoticeAttached] = "1"
 	if strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "" {
 		msg.Metadata["send_to_user_kind"] = "report"
 	}
@@ -2980,7 +2987,7 @@ func (s *Service) ProjectTerminalRunOutcomeForWaitingCommitment(ctx context.Cont
 	}
 	verification := CommitmentVerificationInput{}
 	if run.Status == RunStatusSucceeded {
-		verification = s.assessRunVerificationEvidence(&run, c, commitmentRequiresExternalEvidence(c))
+		verification = s.assessRunVerificationEvidence(&run, c, commitmentRequiresExternalEvidenceForRun(c, &run))
 	}
 	err = db.ProjectRecoveredRunOutcomeWithVerification(ctx, c.ID, c.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, verification)
 	if errors.Is(err, ErrStaleCommitmentEpoch) {

@@ -167,6 +167,7 @@ var desktopSrvOutcomeLeads = []string{
 	"这件还没提交，内容没有发出去。",
 	"提交后没能确认结果，我没有重复提交，请以页面上的实际状态为准。",
 	desktopUnverifiedSentence,
+	"这件还不能确认已经完成：",
 	"后台任务还在跑，我会定时查看进度并告诉你。",
 }
 
@@ -206,6 +207,20 @@ func desktopOutcomePrefix(outcome, text string) string {
 	return line + " " + text
 }
 
+// desktopNoticeAttached reports the structured metadata marker written by
+// MaClawSrv / agentservice when a terminal outcome notice has already been
+// prepended to the reply, so Hub does not need to match natural-language text.
+func desktopNoticeAttached(meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta["task_outcome_notice_attached"])) {
+	case "1", "true", "yes":
+		return true
+	}
+	return strings.TrimSpace(meta["commitment_verification_downgraded_from"]) != ""
+}
+
 // desktopOutcomeSentence puts the not-done line in front of the sentence the
 // run spoke (send_to_user), so every client that shows only that sentence —
 // older GUIs included — says the task is not finished. The run's own prose
@@ -226,7 +241,7 @@ func desktopOutcomeSentence(outcome, sentence string, meta map[string]string) st
 		return desktopbot.StripCommandText(sentence)
 	}
 	line := desktopOutcomeStatusLine(outcome, false, false)
-	if line == "" || sentence == "" || desktopOutcomeAlreadyLed(outcome, sentence) {
+	if line == "" || sentence == "" || desktopNoticeAttached(meta) || desktopOutcomeAlreadyLed(outcome, sentence) {
 		return sentence
 	}
 	// A run the bot continues by itself (outcome_next=improve, a follow-up

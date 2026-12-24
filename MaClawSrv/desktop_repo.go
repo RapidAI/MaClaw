@@ -353,6 +353,12 @@ func desktopRepoGit(ctx context.Context, scope agentruntime.Scope, action string
 	var text string
 	if tokenEnv != "" && repo.Clone != "" {
 		text, err = desktopRunContainerRepoScript(ctx, scope, repo.Clone, script, names)
+		if err != nil && repo.Service == gitforge.GitLab && isRepoUnauthorizedError(fmt.Errorf("%s %s", text, err.Error())) {
+			if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, true); ok && refreshed != "" {
+				gitlab = refreshed
+				text, err = desktopRunContainerRepoScript(ctx, scope, repo.Clone, script, names)
+			}
+		}
 	} else {
 		text, err = desktopContainerBashSecrets(ctx, scope, script, names)
 	}

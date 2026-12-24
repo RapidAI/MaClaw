@@ -1,18 +1,14 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/botforge"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
-	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
 // desktopForgeSecretDir is the 0700 directory that keeps the owner's forge

@@ -17,8 +17,9 @@ import (
 // which runs after the model's last reply, so a confident reply cannot hide
 // the measured outcome.
 const (
-	TaskOutcomeKey       = "task_outcome"
-	TaskOutcomeNoticeKey = "task_outcome_notice"
+	TaskOutcomeKey            = "task_outcome"
+	TaskOutcomeNoticeKey      = "task_outcome_notice"
+	TaskOutcomeNoticeAttached = "task_outcome_notice_attached"
 	// ReceiptPendingKey marks a terminal run whose finish hook has not
 	// committed the reconciled receipt yet. ReceiptFinalKey replaces it
 	// when that write succeeds.
@@ -68,7 +69,7 @@ func applyTaskOutcome(run *Run, msg *Message) string {
 		run.Metadata = map[string]string{}
 	}
 	run.Metadata[TaskOutcomeKey] = outcome
-	for _, key := range []string{"outcome_status", "outcome_results", "outcome_blocker", "outcome_unblock", "outcome_next", "outcome_plan", "outcome_remediated", "outcome_record", CommitmentMachineTargetKey, TaskOutcomeEvidenceKey, VerificationFactsKey, VerificationEvidenceClassKey} {
+	for _, key := range []string{"outcome_status", "outcome_results", "outcome_blocker", "outcome_unblock", "outcome_next", "outcome_plan", "outcome_remediated", "outcome_record", CommitmentMachineTargetKey, TaskOutcomeEvidenceKey, TaskOutcomeNoticeAttached, RequiredEffectsKey, VerificationFactsKey, VerificationEvidenceClassKey} {
 		if v := strings.TrimSpace(msg.Metadata[key]); v != "" {
 			run.Metadata[key] = v
 		}

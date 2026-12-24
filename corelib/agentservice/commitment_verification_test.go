@@ -841,3 +841,162 @@ func TestGradeProbeResult(t *testing.T) {
 		t.Fatalf("real target absence no longer counts negative: %+v", targetMissing)
 	}
 }
+
+func TestReadOnlyInspectionRequestsDoNotRequireExternalEffectEvidence(t *testing.T) {
+	readOnlyCases := []string{
+		// Real Bot 7 regression (2026-12-24): viewing a GitHub repo's commits & releases
+		"打开 GitHub 仓库 github.com/rapidai/maclaw，查看该仓库的主要内容：README 介绍、项目用途、主要目录与文件结构、star/fork 情况、最近提交与发布记录等，并给出简要总结。",
+		"查看 github.com/rapidai/maclaw 的提交和发布",
+		"查看后台的发布记录和下载统计",
+		"检查最近提交和部署状态",
+		"查看合并提交和历史发布",
+		"view recent commits and release history",
+		"check payment status and download link",
+		"inspect deploy log and install guide",
+	}
+	for _, req := range readOnlyCases {
+		c := Commitment{OriginalRequest: req, CurrentSpec: req}
+		if commitmentRequiresExternalEvidence(c) {
+			t.Errorf("read-only request falsely required external evidence: %q", req)
+		}
+		if effects := criterionExternalEffects(req); len(effects) > 0 {
+			t.Errorf("read-only request falsely matched external effects %+v: %q", effects, req)
+		}
+	}
+
+	actionCases := []struct {
+		req      string
+		wantKind string
+	}{
+		{"查看小红书账号状态，然后发布一篇文章", "publish_confirmed"},
+		{"发布文章到知乎", "publish_confirmed"},
+		{"发布指南到官网", "publish_confirmed"},
+		{"查看仓库并提交 PR", "submit_verified"},
+		{"提交报告给老板", "submit_verified"},
+		{"查看价格后下单购买", "payment_confirmed"},
+		{"在最近提交的代码里修复 bug 并提交", "submit_verified"},
+		{"检查测试通过后部署到生产环境", "deploy_verified"},
+		{"帮我查看这个页面的下载和安装说明，并下载安装包", "download_verified"},
+		{"下载日志并排查问题", "download_verified"},
+		{"上传日志到排障平台", "upload_verified"},
+		{"删除日志和临时目录", "delete_verified"},
+		{"删除目录 /tmp/old", "delete_verified"},
+		{"发布一篇安装指南", "publish_confirmed"},
+		{"check the draft and then publish it", "publish_confirmed"},
+		{"check the draft and publish it", "publish_confirmed"},
+		{"check the price and pay", "payment_confirmed"},
+	}
+	for _, tc := range actionCases {
+		c := Commitment{OriginalRequest: tc.req, CurrentSpec: tc.req}
+		if !commitmentRequiresExternalEvidence(c) {
+			t.Errorf("external action request missed external evidence requirement: %q", tc.req)
+		}
+		effects := criterionExternalEffects(tc.req)
+		found := false
+		for _, eff := range effects {
+			if eff.Kind == tc.wantKind {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("external action request %q expected effect %q, got %+v", tc.req, tc.wantKind, effects)
+		}
+	}
+}
+
+func TestGitHubRepoInspectionCompletesWithoutUnverifiedWarning(t *testing.T) {
+	ctx := context.Background()
+	facts := []VerificationFact{{Kind: "desktop_steps_succeeded", Source: "desktop_host", Summary: "桌面执行器观察到工具步骤成功结束"}}
+	executor := &verificationTestExecutor{metadata: map[string]string{
+		TaskOutcomeKey:       TaskOutcomeDone,
+		VerificationFactsKey: MarshalVerificationFacts(facts),
+	}}
+	svc, store, p, inst, sess := setupCommitmentVerificationService(t, executor)
+	defer svc.Close()
+
+	req := "打开 GitHub 仓库 github.com/rapidai/maclaw，查看该仓库的主要内容：README 介绍、项目用途、主要目录与文件结构、star/fork 情况、最近提交与发布记录等，并给出简要总结。"
+	run, msg, err := svc.PostMessage(ctx, p, inst.ID, sess.ID, PostMessageInput{Content: req, Metadata: map[string]string{"bot_id": inst.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != RunStatusSucceeded || run.Metadata[TaskOutcomeKey] != TaskOutcomeDone {
+		t.Fatalf("read-only GitHub inspection was downgraded: status=%s meta=%#v", run.Status, run.Metadata)
+	}
+	if msg == nil || strings.Contains(msg.Content, "还不能确认已经完成") || strings.Contains(msg.Metadata["send_to_user"], "还不能确认已经完成") {
+		t.Fatalf("read-only GitHub inspection received unverified warning: %#v", msg)
+	}
+	if strings.Contains(msg.Content, "还没有逐项核验最终结果") {
+		t.Fatalf("read-only GitHub inspection received external-effect caveat: %#v", msg)
+	}
+	commitments, err := store.ListCommitments(ctx, 10)
+	if err != nil || len(commitments) != 1 {
+		t.Fatalf("commitments=%#v err=%v", commitments, err)
+	}
+	if commitments[0].Status != CommitmentStatusCompleted || commitments[0].WaitReason != CommitmentWaitNone {
+		t.Fatalf("read-only GitHub inspection commitment did not complete: %#v", commitments[0])
+	}
+}
+
+func TestStructuredRequiredEffectsOverrideKeywordHeuristics(t *testing.T) {
+	ctx := context.Background()
+	// Request contains strong publish/submit keywords, but explicitly declares
+	// required_effects="none" (read-only). It must complete without unverified
+	// downgrade or keyword scanning.
+	readOnlyExec := &verificationTestExecutor{metadata: map[string]string{
+		TaskOutcomeKey:     TaskOutcomeDone,
+		RequiredEffectsKey: "none",
+	}}
+	svc, store, p, inst, sess := setupCommitmentVerificationService(t, readOnlyExec)
+	defer svc.Close()
+
+	run, msg, err := svc.PostMessage(ctx, p, inst.ID, sess.ID, PostMessageInput{
+		Content:  "查看并整理发布和提交记录",
+		Metadata: map[string]string{"bot_id": inst.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != RunStatusSucceeded || run.Metadata[TaskOutcomeKey] != TaskOutcomeDone {
+		t.Fatalf("declared read-only run downgraded: status=%s meta=%#v", run.Status, run.Metadata)
+	}
+	if strings.Contains(msg.Content, "还不能确认已经完成") {
+		t.Fatalf("declared read-only run got unverified warning: %q", msg.Content)
+	}
+	if cs, _ := store.ListCommitments(ctx, 10); len(cs) != 1 || cs[0].Status != CommitmentStatusCompleted {
+		t.Fatalf("declared read-only commitment=%#v", cs)
+	}
+
+	// Conversely, a non-Chinese/non-English request with NO keywords at all
+	// MUST still be downgraded when it declares required_effects=["publish_confirmed"]
+	// without a matching direct host fact.
+	publishExec := &verificationTestExecutor{metadata: map[string]string{
+		TaskOutcomeKey:     TaskOutcomeDone,
+		RequiredEffectsKey: `["publish_confirmed"]`,
+	}}
+	svc2, _, p2, inst2, sess2 := setupCommitmentVerificationService(t, publishExec)
+	defer svc2.Close()
+
+	run2, msg2, err := svc2.PostMessage(ctx, p2, inst2.ID, sess2.ID, PostMessageInput{
+		Content:  "記事を公開して",
+		Metadata: map[string]string{"bot_id": inst2.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run2.Status != RunStatusPaused || run2.Metadata[TaskOutcomeKey] != TaskOutcomeUnverified {
+		t.Fatalf("declared publish_confirmed without fact was not downgraded: status=%s meta=%#v", run2.Status, run2.Metadata)
+	}
+	if run2.Metadata[TaskOutcomeNoticeAttached] != "1" || msg2.Metadata[TaskOutcomeNoticeAttached] != "1" {
+		t.Fatalf("expected task_outcome_notice_attached=1, run=%#v msg=%#v", run2.Metadata, msg2.Metadata)
+	}
+
+	// Negative probe fact contradicts declared publish_confirmed effect.
+	cov := assessDeclaredEffectsCoverage(
+		[]criterionEffect{{Kind: "publish_confirmed", Strict: true}},
+		[]VerificationFact{{Kind: "publish_failed", Source: "verification_probe", Summary: "not found"}},
+	)
+	if len(cov) != 1 || cov[0].Coverage != "contradicted" {
+		t.Fatalf("expected contradicted coverage, got %#v", cov)
+	}
+}

@@ -112,7 +112,7 @@ func desktopRepoRelayDialLive(ctx context.Context, scope agentruntime.Scope, hos
 		HubURL: client.baseURL,
 		Token:  reply.Token,
 	}
-	return dialer.Dial(ctx, host, port)
+	return dialer.Dial(ctx)
 }
 
 func splitDialHostPort(address string) (string, int, error) {
@@ -166,8 +166,7 @@ func desktopRepoHTTPClientFor(scope agentruntime.Scope, targetURL string) *http.
 	directDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
+		DisableKeepAlives:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -222,40 +221,58 @@ func repoTargetHost(raw string) string {
 	return u.Hostname()
 }
 
+func isSocksProxyFailure(text string, err error) bool {
+	combined := strings.ToLower(text)
+	if err != nil {
+		combined += " " + strings.ToLower(err.Error())
+	}
+	return strings.Contains(combined, "127.0.0.1") ||
+		strings.Contains(combined, "socks") ||
+		strings.Contains(combined, "proxy")
+}
+
+func runContainerRepoScriptViaSocks(ctx context.Context, scope agentruntime.Scope, script string, secretNames []string) (string, error) {
+	port, err := desktopRepoEnsureSocksPort(ctx, scope, false)
+	if err != nil {
+		return "", err
+	}
+	text, runErr := desktopContainerBashSecrets(ctx, scope, desktopRepoSocksEnvPrefix(port)+script, secretNames)
+	if runErr != nil && isSocksProxyFailure(text, runErr) {
+		// Cached SOCKS listener may have expired after idle timeout; reopen once.
+		desktopRepoDropSocksPort(scope)
+		if port2, err2 := desktopRepoEnsureSocksPort(ctx, scope, true); err2 == nil {
+			return desktopContainerBashSecrets(ctx, scope, desktopRepoSocksEnvPrefix(port2)+script, secretNames)
+		}
+	}
+	return text, runErr
+}
+
 // desktopRunContainerRepoScript executes a git or curl script inside the cloud
 // desktop container, automatically routing intranet hosts (and unreachable
 // public hosts on network failure) through the owner's local-relay SOCKS5 proxy.
 func desktopRunContainerRepoScript(ctx context.Context, scope agentruntime.Scope, targetURL, script string, secretNames []string) (string, error) {
-	intranet := gitforge.IsIntranetHost(repoTargetHost(targetURL))
-	if intranet && (desktopHubConfigured() || localRelayTestEnabled) {
-		port, err := desktopRepoEnsureSocksPort(ctx, scope, false)
-		if err != nil {
-			return "", fmt.Errorf("无法通过本机中继连接内网仓库（%s）：%v。请确认 MaClaw 桌面端在线且允许本地网络访问。", repoTargetHost(targetURL), err)
+	host := repoTargetHost(targetURL)
+	relayReady := desktopHubConfigured() || localRelayTestEnabled
+	if gitforge.IsIntranetHost(host) && relayReady {
+		text, err := runContainerRepoScriptViaSocks(ctx, scope, script, secretNames)
+		if err != nil && strings.Contains(err.Error(), "local relay") {
+			return "", fmt.Errorf("无法通过本机中继连接内网仓库（%s）：%v。请确认 MaClaw 桌面端在线且允许本地网络访问。", host, err)
 		}
-		text, runErr := desktopContainerBashSecrets(ctx, scope, desktopRepoSocksEnvPrefix(port)+script, secretNames)
-		if runErr != nil && (strings.Contains(text, "127.0.0.1") || strings.Contains(strings.ToLower(text), "socks")) {
-			// Cached SOCKS listener may have expired after idle timeout; reopen once.
-			desktopRepoDropSocksPort(scope)
-			if port2, err2 := desktopRepoEnsureSocksPort(ctx, scope, true); err2 == nil {
-				return desktopContainerBashSecrets(ctx, scope, desktopRepoSocksEnvPrefix(port2)+script, secretNames)
-			}
-		}
-		return text, runErr
+		return text, err
 	}
 
 	text, err := desktopContainerBashSecrets(ctx, scope, script, secretNames)
 	if err == nil {
 		return text, nil
 	}
-	combined := text + " " + err.Error()
-	if !isRepoDialNetworkError(fmt.Errorf("%s", combined)) || (!desktopHubConfigured() && !localRelayTestEnabled) {
+	if !relayReady || !isRepoDialNetworkError(fmt.Errorf("%s %s", text, err.Error())) {
 		return text, err
 	}
-	port, socksErr := desktopRepoEnsureSocksPort(ctx, scope, false)
-	if socksErr != nil {
+	proxyText, proxyErr := runContainerRepoScriptViaSocks(ctx, scope, script, secretNames)
+	if proxyErr != nil && proxyText == "" {
 		return text, err
 	}
-	return desktopContainerBashSecrets(ctx, scope, desktopRepoSocksEnvPrefix(port)+script, secretNames)
+	return proxyText, proxyErr
 }
 
 var (
@@ -343,5 +360,17 @@ func isRepoUnauthorizedError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "401") || strings.Contains(msg, "unauthorized") || strings.Contains(msg, "invalid_token") || strings.Contains(msg, "expired")
+	for _, needle := range []string{
+		"401",
+		"unauthorized",
+		"invalid_token",
+		"token has expired",
+		"http basic: access denied",
+		"authentication failed",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }

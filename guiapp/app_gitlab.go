@@ -74,7 +74,16 @@ func (a *App) ensureFreshGitLabCredential(ctx context.Context, cred *oauth.Store
 	if exp := tok.ExpiresAtUnix(now); exp > 0 {
 		updated.ExpiresAt = exp
 	}
-	if err := a.credentialStore.Save(oauth.GitLabAccountProviderID, &updated); err != nil {
+	if err := a.credentialStore.Modify(oauth.GitLabAccountProviderID, func(old *oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		if old == nil {
+			return nil, nil
+		}
+		cp := *old
+		cp.AccessToken = updated.AccessToken
+		cp.RefreshToken = updated.RefreshToken
+		cp.ExpiresAt = updated.ExpiresAt
+		return &cp, nil
+	}); err != nil {
 		log.Printf("[gitlab] save refreshed oauth token failed: %v", err)
 		return cred
 	}

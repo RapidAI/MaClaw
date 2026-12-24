@@ -49,13 +49,13 @@ func (s *Service) verificationProbePlanForRun(run *Run) (verificationProbePlan, 
 	if err != nil {
 		return verificationProbePlan{}, false
 	}
-	commitment, err := db.GetCommitment(context.Background(), lease.CommitmentID)
-	if err != nil || !commitmentRequiresExternalEvidence(commitment) {
-		return verificationProbePlan{}, false
-	}
 	stored := run
 	if current, getErr := db.GetRun(run.TenantID, run.UserID, run.InstanceID, run.ID); getErr == nil {
 		stored = &current
+	}
+	commitment, err := db.GetCommitment(context.Background(), lease.CommitmentID)
+	if err != nil || !commitmentRequiresExternalEvidenceForRun(commitment, stored) {
+		return verificationProbePlan{}, false
 	}
 	facts := structuredVerificationFactsForRun(stored)
 	for _, fact := range s.inMemoryMeasuredVerificationFacts(run.ID) {
@@ -82,7 +82,12 @@ func (s *Service) verificationProbePlanForRun(run *Run) (verificationProbePlan, 
 			facts = append(facts, fact)
 		}
 	}
-	coverage := assessAcceptanceCriteriaCoverage(commitment.AcceptanceCriteria, facts)
+	var coverage []CriterionCoverage
+	if declaredEffects, declared := runRequiredEffects(stored); declared {
+		coverage = assessDeclaredEffectsCoverage(declaredEffects, facts)
+	} else {
+		coverage = assessAcceptanceCriteriaCoverage(commitment.AcceptanceCriteria, facts)
+	}
 	plan := verificationProbePlan{commitment: commitment, coverage: coverage}
 	seen := map[string]bool{}
 	for _, cov := range coverage {

@@ -1234,7 +1234,7 @@ func (s *Service) interruptedCompletionAssessment(run *Run) (CommitmentVerificat
 	if err != nil || commitment.Status == CommitmentStatusCompleted || commitment.Status == CommitmentStatusClosed {
 		return CommitmentVerificationInput{}, false
 	}
-	assessment := s.assessRunVerificationEvidence(run, commitment, commitmentRequiresExternalEvidence(commitment))
+	assessment := s.assessRunVerificationEvidence(run, commitment, commitmentRequiresExternalEvidenceForRun(commitment, run))
 	if !verificationEvidenceAccepted(assessment.EvidenceClass) || len(assessment.Criteria) == 0 {
 		return CommitmentVerificationInput{}, false
 	}

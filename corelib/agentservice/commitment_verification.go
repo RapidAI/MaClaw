@@ -12,6 +12,7 @@ const (
 	VerificationFactsKey                = "verification_facts"
 	VerificationEvidenceClassKey        = "verification_evidence_class"
 	TaskOutcomeEvidenceKey              = "task_outcome_evidence"
+	RequiredEffectsKey                  = "required_effects"
 	CommitmentVerificationEvidenceKey   = "commitment_verification_evidence"
 	CommitmentUnverifiedReasonKey       = "commitment_unverified_reason"
 	CommitmentVerificationDowngradedKey = "commitment_verification_downgraded_from"
@@ -210,11 +211,83 @@ var commitmentExternalActionTokens = []string{
 	"publish", "post", "email", "download", "install", "deploy", "pay", "payment", "order", "purchase", "delete", "submit", "upload",
 }
 
+// commitmentMetadataTopicSuffixes are status/statistics/process noun heads
+// that never act as the direct object of an external mutation (“发布状态”,
+// “删除进度”, “下载次数”, “payment status”).
+var commitmentMetadataTopicSuffixes = []string{
+	"情况", "状态", "时间", "日期", "次数", "统计", "详情", "明细", "进度", "方式", "流程", "步骤", "规范", "架构", "量",
+	"status", "stats", "count", "date", "time",
+}
+
+// commitmentHistoryTopicSuffixes are history/record noun heads (“发布记录”,
+// “提交历史”, “购买记录”, “release history”). Deletions (“删除记录”, “删除历史”)
+// are excluded because a record or history can itself be deleted.
+var commitmentHistoryTopicSuffixes = []string{
+	"记录", "历史",
+	"history", "record", "records",
+}
+
+// commitmentLogTopicSuffixes are log noun heads (“发布日志”, “提交日志”,
+// “部署日志”). Delete/download/upload are excluded because logs are commonly
+// deleted, downloaded, or uploaded directly (“删除日志”, “下载日志”, “上传日志”).
+var commitmentLogTopicSuffixes = []string{
+	"日志",
+	"log", "logs",
+}
+
+// commitmentLocationTopicSuffixes are link/path/directory noun heads (“下载链接”,
+// “安装目录”, “下载地址”, “download link”). Deletions (“删除目录”) are excluded.
+var commitmentLocationTopicSuffixes = []string{
+	"链接", "地址", "路径", "目录",
+	"link", "url",
+}
+
 // commitmentDocumentTopicSuffixes marks the token occurrence as the topic of a
-// document being authored rather than the act itself: “写一篇安装指南” needs no
-// install evidence, because the deliverable is the text. Action verbs are not
-// suppressed this way — “发布指南” still publishes something.
-var commitmentDocumentTopicSuffixes = []string{"指南", "教程", "文档", "文章", "报告", "分析", "攻略", "说明", "简介", "论文", "模板", "稿", "draft", "guide", "tutorial"}
+// document being authored rather than the act itself (“写一篇安装指南”,
+// “部署文档”). Verbs that directly publish, submit, download, upload, or
+// delete a document (“发布文章”, “发布指南”, “提交报告”, “下载文档”) are NOT
+// suppressed by this list.
+var commitmentDocumentTopicSuffixes = []string{
+	"指南", "教程", "文档", "文章", "报告", "分析", "攻略", "说明", "简介", "论文", "模板", "稿",
+	"draft", "guide", "tutorial",
+}
+
+// commitmentPastRecordPrefixes marks a token occurrence as a noun phrase
+// referring to existing/past items (“最近提交”, “历史发布”, “recent commits”)
+// rather than an imperative command to perform an external action.
+var commitmentPastRecordPrefixes = []string{
+	"最近", "近期", "最新", "历史", "以往", "过往", "之前", "以前", "上次", "历次", "已有", "现有",
+	"recent", "latest", "past", "previous", "last",
+}
+
+// commitmentReadOnlyVerbs introduce an inspection sub-clause whose objects are
+// read rather than mutated (“查看该仓库的提交与发布记录”, “检查下载和安装情况”).
+// When an imperative chaining marker (“并”, “然后”, “后”, “and”, “then”, …)
+// appears between the read-only verb and the action token, the token still
+// counts as a real external action (“查看价格后下单购买”, “check and publish”).
+var commitmentReadOnlyVerbs = []string{
+	"查看", "查询", "检查", "看看", "看下", "看一下", "查下", "查一下",
+	"了解", "统计", "汇总", "盘点", "梳理", "浏览", "阅读", "检索", "搜索", "列出",
+	"look up", "lookup", "check", "view", "inspect", "read", "browse", "list", "search", "summarize", "review",
+}
+
+var commitmentActionChainTriggers = []string{
+	"然后", "接着", "之后", "顺便", "帮我", "随后", "进而", "同时", "并且", "并", "再", "请", "后",
+	"and then", "then", "also", "and",
+}
+
+// commitmentReadOnlyCompoundReplacer neutralizes common noun compounds
+// containing “后”, “并”, or “请” so read-only phrases like “查看后台的发布记录”
+// or “查看合并提交” stay read-only.
+var commitmentReadOnlyCompoundReplacer = strings.NewReplacer(
+	"最后", "  ",
+	"后台", "  ",
+	"售后", "  ",
+	"后续", "  ",
+	"背后", "  ",
+	"合并", "  ",
+	"申请", "  ",
+)
 
 func asciiTokenText(token string) bool {
 	for i := 0; i < len(token); i++ {
@@ -247,14 +320,178 @@ func tokenOccurrenceIsolated(lower, token string, pos int) bool {
 	return true
 }
 
-func tokenOccurrenceIsDocumentTopic(lower, token string, pos int) bool {
-	rest := lower[pos+len(token):]
-	for _, suffix := range commitmentDocumentTopicSuffixes {
+func matchesTopicSuffixList(rest, trimmedASCII, token string, suffixes []string) bool {
+	for _, suffix := range suffixes {
+		if asciiTokenText(suffix) {
+			candidate := rest
+			if asciiTokenText(token) {
+				candidate = trimmedASCII
+			}
+			if strings.HasPrefix(candidate, suffix) {
+				if len(candidate) == len(suffix) || !asciiWordByte(candidate[len(suffix)]) {
+					return true
+				}
+			}
+			continue
+		}
 		if strings.HasPrefix(rest, suffix) {
 			return true
 		}
 	}
 	return false
+}
+
+func tokenOccurrenceIsDocumentTopic(lower, token string, pos int) bool {
+	rest := lower[pos+len(token):]
+	if rest == "" {
+		return false
+	}
+	trimmedASCII := strings.TrimLeft(rest, " -_")
+	if matchesTopicSuffixList(rest, trimmedASCII, token, commitmentMetadataTopicSuffixes) {
+		return true
+	}
+	switch token {
+	case "删除", "delete":
+		// Records, histories, logs, directories, and documents can all be
+		// directly deleted, so only non-deletable metadata suffixes suppress.
+		return false
+	case "上传", "upload":
+		return matchesTopicSuffixList(rest, trimmedASCII, token, commitmentLocationTopicSuffixes)
+	case "下载", "download":
+		return matchesTopicSuffixList(rest, trimmedASCII, token, commitmentHistoryTopicSuffixes) ||
+			matchesTopicSuffixList(rest, trimmedASCII, token, commitmentLocationTopicSuffixes)
+	case "发布", "发表", "publish", "post", "提交", "submit":
+		return matchesTopicSuffixList(rest, trimmedASCII, token, commitmentHistoryTopicSuffixes) ||
+			matchesTopicSuffixList(rest, trimmedASCII, token, commitmentLogTopicSuffixes) ||
+			matchesTopicSuffixList(rest, trimmedASCII, token, commitmentLocationTopicSuffixes)
+	default:
+		return matchesTopicSuffixList(rest, trimmedASCII, token, commitmentHistoryTopicSuffixes) ||
+			matchesTopicSuffixList(rest, trimmedASCII, token, commitmentLogTopicSuffixes) ||
+			matchesTopicSuffixList(rest, trimmedASCII, token, commitmentLocationTopicSuffixes) ||
+			matchesTopicSuffixList(rest, trimmedASCII, token, commitmentDocumentTopicSuffixes)
+	}
+}
+
+func tokenOccurrenceHasPastRecordPrefix(lower, token string, pos int) bool {
+	prefix := strings.TrimRight(lower[:pos], " \t")
+	if prefix == "" {
+		return false
+	}
+	// Strip an optional possessive particle “的” (“最近的提交”, “历史的发布”).
+	prefixNoDe := strings.TrimSuffix(prefix, "的")
+	for _, marker := range commitmentPastRecordPrefixes {
+		if asciiTokenText(marker) {
+			if !asciiTokenText(token) {
+				continue
+			}
+			if strings.HasSuffix(prefix, marker) {
+				start := len(prefix) - len(marker)
+				if start == 0 || !asciiWordByte(prefix[start-1]) {
+					return true
+				}
+			}
+			continue
+		}
+		if strings.HasSuffix(prefix, marker) || strings.HasSuffix(prefixNoDe, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func subClauseStartBefore(lower string, pos int) int {
+	subStart := 0
+	for _, sep := range []string{"，", ",", "；", ";", "。", "\n", "！", "!", "？", "?"} {
+		if idx := strings.LastIndex(lower[:pos], sep); idx >= 0 {
+			if next := idx + len(sep); next > subStart {
+				subStart = next
+			}
+		}
+	}
+	return subStart
+}
+
+func betweenContainsActionChain(between string) bool {
+	if strings.TrimSpace(between) == "" {
+		return false
+	}
+	sanitized := commitmentReadOnlyCompoundReplacer.Replace(between)
+	for _, trigger := range commitmentActionChainTriggers {
+		if asciiTokenText(trigger) {
+			start := 0
+			for {
+				idx := strings.Index(sanitized[start:], trigger)
+				if idx < 0 {
+					break
+				}
+				p := start + idx
+				if tokenOccurrenceIsolated(sanitized, trigger, p) {
+					return true
+				}
+				start = p + len(trigger)
+			}
+			continue
+		}
+		if strings.Contains(sanitized, trigger) {
+			return true
+		}
+	}
+	return false
+}
+
+func tokenOccurrenceInReadOnlyInspection(lower string, pos int) bool {
+	subStart := subClauseStartBefore(lower, pos)
+	before := lower[subStart:pos]
+	if strings.TrimSpace(before) == "" {
+		return false
+	}
+	verbEnd := -1
+	for _, verb := range commitmentReadOnlyVerbs {
+		if asciiTokenText(verb) {
+			start := 0
+			for {
+				idx := strings.Index(before[start:], verb)
+				if idx < 0 {
+					break
+				}
+				p := start + idx
+				if tokenOccurrenceIsolated(before, verb, p) {
+					if end := p + len(verb); end > verbEnd {
+						verbEnd = end
+					}
+				}
+				start = p + len(verb)
+			}
+			continue
+		}
+		if idx := strings.LastIndex(before, verb); idx >= 0 {
+			if end := idx + len(verb); end > verbEnd {
+				verbEnd = end
+			}
+		}
+	}
+	if verbEnd < 0 {
+		return false
+	}
+	return !betweenContainsActionChain(before[verbEnd:])
+}
+
+func tokenOccurrenceIsExternalAction(lower, token string, pos int) bool {
+	// “发给我/发送给我” is ordinary response delivery, not an external
+	// send. The same words with another recipient remain external.
+	if (token == "发给" || token == "发送给") && strings.HasPrefix(lower[pos+len(token):], "我") {
+		return false
+	}
+	if !tokenOccurrenceIsolated(lower, token, pos) {
+		return false
+	}
+	if tokenOccurrenceIsDocumentTopic(lower, token, pos) ||
+		tokenOccurrenceHasPastRecordPrefix(lower, token, pos) ||
+		tokenOccurrenceInReadOnlyInspection(lower, pos) ||
+		tokenOccurrenceNegated(lower, token, pos) {
+		return false
+	}
+	return true
 }
 
 var commitmentNegationTokens = []string{"不要", "别", "不得", "禁止", "无需", "不准", "不能", "do not", "don't", "never"}
@@ -287,23 +524,155 @@ func commitmentClauseRequiresExternalAction(clause string) bool {
 				break
 			}
 			pos := start + idx
-			// “发给我/发送给我” is ordinary response delivery, not an external
-			// send. The same words with another recipient remain external.
-			if (token == "发给" || token == "发送给") && strings.HasPrefix(lower[pos+len(token):], "我") {
-				start = pos + len(token)
-				continue
-			}
-			if !tokenOccurrenceIsolated(lower, token, pos) || tokenOccurrenceIsDocumentTopic(lower, token, pos) {
-				start = pos + len(token)
-				continue
-			}
-			if !tokenOccurrenceNegated(lower, token, pos) {
+			if tokenOccurrenceIsExternalAction(lower, token, pos) {
 				return true
 			}
 			start = pos + len(token)
 		}
 	}
 	return false
+}
+
+// parseRequiredEffects decodes a language-independent declaration of external
+// effects required by a run (e.g. `["publish_confirmed"]`, `"publish_confirmed"`,
+// or `"none"` / `"[]"` for a read-only run). When declared is true, callers
+// must NOT fall back to keyword scanning of natural-language request text.
+func parseRequiredEffects(raw string) ([]criterionEffect, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	strictByKind := map[string]bool{}
+	for _, group := range criterionEffectGroups {
+		strictByKind[group.kind] = group.strict
+	}
+	lower := strings.ToLower(raw)
+	if lower == "none" || lower == "[]" {
+		return nil, true
+	}
+	var names []string
+	if strings.HasPrefix(raw, "[") {
+		if err := json.Unmarshal([]byte(raw), &names); err != nil {
+			return nil, false
+		}
+		if len(names) == 0 {
+			return nil, true
+		}
+	} else {
+		names = strings.Split(raw, ",")
+	}
+	seen := map[string]bool{}
+	var out []criterionEffect
+	hasNone := false
+	for _, name := range names {
+		kind := strings.ToLower(strings.TrimSpace(name))
+		if kind == "" {
+			continue
+		}
+		if kind == "none" {
+			hasNone = true
+			continue
+		}
+		strict, ok := strictByKind[kind]
+		if !ok || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		out = append(out, criterionEffect{Kind: kind, Strict: strict})
+	}
+	if len(out) > 0 {
+		return out, true
+	}
+	if hasNone {
+		return nil, true
+	}
+	return nil, false
+}
+
+// runRequiredEffects reads the structured required_effects metadata declared
+// on the run (when present).
+func runRequiredEffects(run *Run) ([]criterionEffect, bool) {
+	if run == nil || run.Metadata == nil {
+		return nil, false
+	}
+	return parseRequiredEffects(run.Metadata[RequiredEffectsKey])
+}
+
+// commitmentRequiresExternalEvidenceForRun prefers structured required_effects
+// metadata on the run over the legacy keyword heuristic.
+func commitmentRequiresExternalEvidenceForRun(c Commitment, run *Run) bool {
+	if effects, declared := runRequiredEffects(run); declared {
+		return len(effects) > 0
+	}
+	return commitmentRequiresExternalEvidence(c)
+}
+
+// assessDeclaredEffectsCoverage evaluates coverage strictly from declared
+// effect kinds and observed facts, with no natural-language keyword matching.
+func assessDeclaredEffectsCoverage(effects []criterionEffect, facts []VerificationFact) []CriterionCoverage {
+	if len(effects) == 0 {
+		return nil
+	}
+	directKinds := map[string]bool{}
+	hasInferred := false
+	hasDirect := false
+	for _, fact := range facts {
+		if directVerificationFactKind(fact.Kind) {
+			hasDirect = true
+			directKinds[fact.Kind] = true
+		} else {
+			hasInferred = true
+		}
+	}
+	hasGenericMeasurement := false
+	for kind := range directKinds {
+		if genericMeasurementFactKinds[kind] {
+			hasGenericMeasurement = true
+			break
+		}
+	}
+	out := make([]CriterionCoverage, 0, len(effects))
+	for _, effect := range effects {
+		cov := CriterionCoverage{
+			Criterion:     effect.Kind,
+			ExpectedKinds: []string{effect.Kind},
+		}
+		if effect.Strict {
+			cov.ExpectedKind = effect.Kind
+		}
+		contradicted := false
+		for _, fact := range facts {
+			if !negativeVerificationFactKind(fact.Kind) {
+				continue
+			}
+			for _, positive := range negativeFactPositiveKinds(fact.Kind) {
+				if effect.Kind == positive {
+					contradicted = true
+					break
+				}
+			}
+			if contradicted {
+				break
+			}
+		}
+		switch {
+		case contradicted:
+			cov.Coverage = "contradicted"
+			cov.MissingKinds = []string{effect.Kind}
+		case directKinds[effect.Kind]:
+			cov.Coverage = "direct"
+		case !effect.Strict && hasGenericMeasurement:
+			cov.Coverage = "direct"
+		case hasInferred || hasDirect:
+			cov.Coverage = "inferred"
+			cov.MissingKinds = []string{effect.Kind}
+		default:
+			cov.Coverage = "none"
+			cov.MissingKinds = []string{effect.Kind}
+		}
+		out = append(out, cov)
+	}
+	return out
 }
 
 // commitmentRequiresExternalEvidence is deliberately narrow. A pure answer is
@@ -414,7 +783,7 @@ func strictTokenPresent(lower, token string) bool {
 			return false
 		}
 		pos := start + idx
-		if tokenOccurrenceIsolated(lower, token, pos) && !tokenOccurrenceIsDocumentTopic(lower, token, pos) && !tokenOccurrenceNegated(lower, token, pos) {
+		if tokenOccurrenceIsExternalAction(lower, token, pos) {
 			return true
 		}
 		start = pos + len(token)
@@ -461,11 +830,7 @@ func effectTokenPresent(lower, token string) bool {
 			return false
 		}
 		pos := start + idx
-		if (token == "发给" || token == "发送给") && strings.HasPrefix(lower[pos+len(token):], "我") {
-			start = pos + len(token)
-			continue
-		}
-		if tokenOccurrenceIsolated(lower, token, pos) && !tokenOccurrenceIsDocumentTopic(lower, token, pos) && !tokenOccurrenceNegated(lower, token, pos) {
+		if tokenOccurrenceIsExternalAction(lower, token, pos) {
 			return true
 		}
 		start = pos + len(token)
