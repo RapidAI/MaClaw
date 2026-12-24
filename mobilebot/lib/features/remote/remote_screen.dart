@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +9,7 @@ import '../../core/locale.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart';
 import '../bots/bots_controller.dart' show failureMessage;
+import 'coding_session_widgets.dart' show FourDotPulseIndicator;
 import 'remote_api.dart';
 import 'remote_models.dart';
 import 'remote_task_screen.dart' show taskStateBadge;
@@ -192,7 +194,13 @@ class _RemoteBody extends ConsumerWidget {
     return RefreshIndicator(
       onRefresh: () => _refreshAll(ref, selected),
       child: ListView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + 16,
+        ),
         children: [
           if (snapshot.invites.isNotEmpty) ...[
             SectionHeader(title: context.S.rcSectionInvites, dense: true),
@@ -284,22 +292,31 @@ class _ScopeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
     return Material(
       color: selected
-          ? scheme.primaryContainer.withValues(alpha: 0.55)
-          : scheme.surface,
+          ? scheme.primary.withValues(alpha: isDark ? 0.16 : 0.1)
+          : (isDark ? AppTheme.sheetDark : Colors.white),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.md),
         side: BorderSide(
           color: selected
-              ? scheme.primary.withValues(alpha: 0.45)
-              : scheme.outlineVariant.withValues(alpha: 0.7),
+              ? scheme.primary.withValues(alpha: isDark ? 0.45 : 0.4)
+              : (isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : scheme.outlineVariant.withValues(alpha: 0.65)),
         ),
       ),
       child: InkWell(
-        onTap: onTap,
+        onTap: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
         borderRadius: BorderRadius.circular(AppRadius.md),
         child: Padding(
           padding: const EdgeInsets.symmetric(
@@ -763,8 +780,10 @@ class _MachineRow extends ConsumerWidget {
                     ),
                   ],
                   selected: {selected},
-                  onSelectionChanged: (v) =>
-                      setDialogState(() => selected = v.first),
+                  onSelectionChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    setDialogState(() => selected = v.first);
+                  },
                 ),
               ],
             ),
@@ -1315,10 +1334,13 @@ class _TaskCard extends ConsumerWidget {
     return Card(
           child: InkWell(
             borderRadius: BorderRadius.circular(AppRadius.lg),
-            onTap: () => context.push(
-              remoteTaskLocation(grant.id, task.path, task.title),
-              extra: (grant: grant, taskPath: task.path, taskName: task.title),
-            ),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              context.push(
+                remoteTaskLocation(grant.id, task.path, task.title),
+                extra: (grant: grant, taskPath: task.path, taskName: task.title),
+              );
+            },
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.md - 2,
@@ -1442,6 +1464,16 @@ class _TaskCard extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(width: AppSpacing.xs),
+                  if (task.running) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: FourDotPulseIndicator(
+                        color: stateColor,
+                        size: 12,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                  ],
                   Icon(
                     Icons.chevron_right,
                     size: 18,

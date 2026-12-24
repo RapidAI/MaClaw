@@ -8,6 +8,7 @@ import {
     answeredSinceLast, applyMention, ATTENTION_LABEL, attentionOf, botName, defaultCollabApi, mentionCandidates, mentionQuery,
     type Attention, type BotRef, type CollabApi, type Room, type SaidItem,
 } from './botCollab';
+import { defaultBotCollabChatApi, type BotCollabThread } from './botCollabChat';
 
 const ROOM_POLL_MS = 4000;
 
@@ -94,12 +95,13 @@ function clockText(iso: unknown, lang: string): string {
 }
 
 /** Group rooms: list, create/edit (members, attention), and a room chat with @mentions. */
-export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs = ROOM_POLL_MS, lang = 'zh-Hans' }: {
+export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs = ROOM_POLL_MS, lang = 'zh-Hans', loadThreads = () => defaultBotCollabChatApi.threads() }: {
     bots: BotRef[];
     onClose: () => void;
     api?: CollabApi;
     pollMs?: number;
     lang?: string;
+    loadThreads?: () => Promise<BotCollabThread[]>;
 }) {
     const titleId = useId();
     const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -107,6 +109,30 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
     const [openId, setOpenId] = useState('');
     const [editing, setEditing] = useState<Room | 'new' | null>(null);
     const [notice, setNotice] = useState('');
+    const [guestBots, setGuestBots] = useState<BotRef[]>([]);
+    // Friendly-user guest bots shared with my accepted invitations join the
+    // member picker under their alias (原bot名#被邀请方用户id). They are
+    // optional: a failed read simply leaves the account's own bots.
+    useEffect(() => {
+        let live = true;
+        void (async () => {
+            try {
+                const threads = await loadThreads();
+                if (!live) return;
+                const rows: BotRef[] = [];
+                for (const thread of threads || []) {
+                    if (thread.direction !== 'outgoing' || !thread.botId) continue;
+                    rows.push({ id: thread.botId, title: thread.title || thread.botId, guest: true });
+                }
+                setGuestBots(rows);
+            } catch { /* guest bots are optional */ }
+        })();
+        return () => { live = false; };
+        /* eslint-disable-next-line react-hooks/exhaustive-deps */
+    }, []);
+    const allBots: BotRef[] = guestBots.length
+        ? [...bots, ...guestBots.filter(guest => !bots.some(bot => bot.id === guest.id))]
+        : bots;
     // Two-step delete: the first click arms the row's button, the second one
     // within the window really deletes, and the arm expires on its own so a
     // stray click can never take a room down unconfirmed.
@@ -179,12 +205,12 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
                 </div>
                 <div className="modal-body custom-dialog__body">
                     {editing ? (
-                        <RoomEditor room={editing === 'new' ? null : editing} bots={bots} api={api} lang={lang}
+                        <RoomEditor room={editing === 'new' ? null : editing} bots={allBots} api={api} lang={lang}
                             onDone={async saved => { setEditing(null); await reload(); if (saved) setOpenId(saved.id); }} />
                     ) : open ? (
                         // key per room: a room switch remounts, so the transcript,
                         // the half-typed draft and the woken list never leak across rooms.
-                        <RoomChat key={open.id} room={open} bots={bots} api={api} pollMs={pollMs} lang={lang} />
+                        <RoomChat key={open.id} room={open} bots={allBots} api={api} pollMs={pollMs} lang={lang} />
                     ) : (
                         <>
                             {rooms.length === 0 ? (
@@ -199,8 +225,8 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
                             ) : null}
                             <ul className="bot-rooms__list">
                                 {rooms.map(r => {
-                                    const names = r.members.map(m => botName(bots, m, lang));
-                                    const stack = r.members.slice(0, 3).map(id => ({ id, title: bots.find(b => b.id === id)?.title || id }));
+                                    const names = r.members.map(m => botName(allBots, m, lang));
+                                    const stack = r.members.slice(0, 3).map(id => ({ id, title: allBots.find(b => b.id === id)?.title || id }));
                                     return (
                                         <li key={r.id} className="bot-rooms__item">
                                             <button type="button" className="bot-rooms__open" data-testid={`bot-room-open-${r.id}`} onClick={() => setOpenId(r.id)}>
@@ -255,7 +281,8 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
 
 function RoomEditor({ room, bots, api, onDone, lang }: { room: Room | null; bots: BotRef[]; api: CollabApi; onDone: (saved: Room | null) => void; lang: string }) {
     const [name, setName] = useState(room?.name || '');
-    const [members, setMembers] = useState<string[]>(room?.members || bots.map(b => b.id));
+    // A new room starts with the account's own bots; guest bots are opt-in.
+    const [members, setMembers] = useState<string[]>(room?.members || bots.filter(b => !b.guest).map(b => b.id));
     const [attention, setAttention] = useState<Record<string, Attention>>(() => {
         const out: Record<string, Attention> = {};
         for (const b of bots) out[b.id] = room ? attentionOf(room, b) : (b.primary ? 'all' : 'mentions');

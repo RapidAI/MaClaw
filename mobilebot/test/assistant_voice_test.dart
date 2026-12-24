@@ -409,5 +409,37 @@ void main() {
         isTrue,
       );
     });
+
+    test('system init timeout gives permission prompts enough room', () {
+      expect(kSystemInitTimeout, greaterThanOrEqualTo(const Duration(seconds: 10)));
+      expect(kSystemStopFinalWait, greaterThanOrEqualTo(const Duration(milliseconds: 200)));
+      expect(kLocalMinPcmBytes, lessThanOrEqualTo(16000));
+    });
+
+    test('system sound level dB maps Android and iOS ranges onto 0..1', () {
+      expect(normalizeSystemSoundLevel(double.nan), 0);
+      expect(normalizeSystemSoundLevel(-2, isIos: false), closeTo(0.0, 1e-9));
+      expect(normalizeSystemSoundLevel(4, isIos: false), closeTo(0.5, 1e-9));
+      expect(normalizeSystemSoundLevel(10, isIos: false), closeTo(1.0, 1e-9));
+      expect(normalizeSystemSoundLevel(-50, isIos: true), closeTo(0.0, 1e-9));
+      expect(normalizeSystemSoundLevel(-25, isIos: true), closeTo(0.5, 1e-9));
+      // Loud iOS speech (-11..0 dB) must stay high instead of dropping to 0.
+      expect(normalizeSystemSoundLevel(-5, isIos: true), closeTo(0.9, 1e-9));
+      expect(normalizeSystemSoundLevel(-8), closeTo(0.84, 1e-9));
+    });
+
+    test('cleanAsrTranscript strips SenseVoice tags and keeps short commands', () {
+      expect(
+        cleanAsrTranscript('<|zh|><|NEUTRAL|><|Speech|><|woitn|>好的'),
+        '好的',
+      );
+      expect(isUsableAsrTranscript('好'), isTrue);
+      expect(isUsableAsrTranscript('停'), isTrue);
+      expect(isUsableAsrTranscript('1'), isTrue);
+      expect(isUsableAsrTranscript('<|zh|>好。'), isTrue);
+      expect(isUsableAsrTranscript('OK'), isTrue);
+      expect(isUsableAsrTranscript('   。。。  '), isFalse);
+      expect(isUsableAsrTranscript('<|zh|><|NEUTRAL|>'), isFalse);
+    });
   });
 }

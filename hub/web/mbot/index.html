@@ -36,37 +36,85 @@
 
   <div id="app" class="shell hidden" data-layout="wide" data-list="open" data-computer="open">
     <aside id="bot-list" class="list">
-      <div class="pane-head"><strong>机器人</strong><button type="button" id="list-close" class="icon-btn" title="收起列表" aria-label="收起列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg></button></div>
-      <div class="list-search"><input id="bot-search" type="search" placeholder="搜索机器人" aria-label="搜索机器人"></div>
+      <div class="pane-head list-head">
+        <strong>机器人</strong>
+        <span id="bot-count" class="pane-count hidden" aria-hidden="true">0</span>
+        <button type="button" id="theme-toggle" class="icon-btn" title="切换主题（跟随系统）" aria-label="切换主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+        <button type="button" id="list-close" class="icon-btn" title="收起列表" aria-label="收起列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg></button>
+      </div>
+      <div class="list-search">
+        <span class="list-search-wrap">
+          <svg class="list-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+          <input id="bot-search" type="search" placeholder="搜索机器人" aria-label="搜索机器人">
+          <kbd class="list-search-kbd" aria-hidden="true">Ctrl K</kbd>
+        </span>
+      </div>
       <div id="bot-rows" class="bot-list"></div>
+      <div id="list-credits" class="list-credits hidden" data-notice="">
+        <button type="button" id="list-credits-open" class="list-credits-readout" title="查看额度详情">
+          <svg class="list-credits-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M9 10h6M9 14h6"/></svg>
+          <span id="list-credits-label" class="list-credits-label">免费额度</span>
+          <span id="list-credits-value" class="list-credits-value"></span>
+        </button>
+        <a id="list-credits-topup" class="list-credits-topup" href="/get-credits/" target="_blank" rel="noopener" title="兑换额度" aria-label="兑换额度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a>
+      </div>
       <div class="list-foot">
         <button type="button" id="add-bot" data-testid="add-bot" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加机器人</button>
         <button type="button" id="open-settings" data-testid="desktop-bot-llm" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.2 5.2l1.9 1.9M16.9 16.9l1.9 1.9M18.8 5.2l-1.9 1.9M7.1 16.9l-1.9 1.9"/></svg>设置</button>
       </div>
     </aside>
+    <div id="list-resize" class="pane-resize pane-resize--list" role="separator" aria-orientation="vertical" aria-label="调整列表宽度" tabindex="0"></div>
     <section class="chat">
       <div class="chat-head">
         <button type="button" id="list-open" class="icon-btn hidden" title="机器人列表" aria-label="打开机器人列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <span id="chat-avatar" class="chat-avatar" aria-hidden="true"></span>
-        <strong id="chat-title">选择一个机器人</strong>
-        <span id="chat-status" class="chat-status" data-tone="idle"><i aria-hidden="true"></i><span id="chat-status-text">空闲</span></span>
-        <button type="button" id="open-rooms" class="tool-btn hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.2" r="3.2"/><path d="M3.4 19.2c.7-3.2 3-5.2 5.6-5.2s4.9 2 5.6 5.2"/><circle cx="17.2" cy="9.4" r="2.5"/><path d="M15.8 14.6c2.4.4 4.2 2.2 4.8 4.6"/></svg>群聊</button>
-        <button type="button" id="computer-toggle" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg>电脑</button>
+        <div class="chat-head-id">
+          <strong id="chat-title">选择一个机器人</strong>
+          <span id="chat-status" class="chat-status" data-tone="idle"><i aria-hidden="true"></i><span id="chat-status-text">空闲</span></span>
+        </div>
+        <div class="chat-head-actions">
+          <button type="button" id="chat-search-toggle" class="icon-btn" title="搜索当前对话 (Ctrl+F)" aria-label="搜索当前对话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></button>
+          <button type="button" id="chat-export" class="icon-btn" title="导出当前对话为 Markdown" aria-label="导出当前对话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></button>
+          <button type="button" id="sound-toggle" class="icon-btn" title="回复提示音：关闭" aria-label="切换回复提示音" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
+          <button type="button" id="open-notifications" class="tool-btn bell-btn hidden" title="消息" aria-label="消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>消息</span><span id="notification-badge" class="notify-badge hidden">0</span></button>
+          <button type="button" id="open-rooms" class="tool-btn hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.2" r="3.2"/><path d="M3.4 19.2c.7-3.2 3-5.2 5.6-5.2s4.9 2 5.6 5.2"/><circle cx="17.2" cy="9.4" r="2.5"/><path d="M15.8 14.6c2.4.4 4.2 2.2 4.8 4.6"/></svg><span>群聊</span></button>
+          <button type="button" id="computer-toggle" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg><span>电脑</span></button>
+        </div>
+      </div>
+      <div id="chat-search-bar" class="chat-search-bar hidden" role="search" aria-label="搜索对话消息">
+        <input id="chat-search-input" type="search" placeholder="搜索当前对话消息…" autocomplete="off">
+        <span id="chat-search-count" class="chat-search-count"></span>
+        <button type="button" id="chat-search-prev" class="icon-btn" title="上一条" aria-label="上一条"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
+        <button type="button" id="chat-search-next" class="icon-btn" title="下一条" aria-label="下一条"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+        <button type="button" id="chat-search-close" class="icon-btn" title="关闭搜索" aria-label="关闭搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
       </div>
       <p id="chat-offline" class="chat-offline hidden" role="status">连接中断，正在重连…</p>
-      <div id="thread" class="thread" role="log" aria-live="polite" aria-label="对话"></div>
+      <div class="thread-wrap">
+        <div id="thread" class="thread" role="log" aria-live="polite" aria-label="对话"></div>
+        <button type="button" id="thread-scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"/></svg></button>
+      </div>
       <div id="thread-suggestions" class="thread-suggestions hidden" aria-label="建议"></div>
       <p id="chat-processing" class="chat-processing hidden" role="status">
         <button type="button" id="chat-pause" class="chat-processing-mark" aria-label="暂停它正在做的活" title="暂停"></button>
         <span id="chat-processing-label" class="chat-processing-label"></span>
         <span id="chat-processing-status" class="chat-processing-status hidden"></span>
       </p>
-      <form id="composer" class="composer">
-        <textarea id="composer-text" placeholder="发一条消息"></textarea>
-        <button type="submit" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
+      <form id="composer" class="composer is-empty">
+        <div class="composer-box">
+          <div id="composer-materials" class="composer-materials hidden" aria-label="已选素材"></div>
+          <textarea id="composer-text" rows="1" placeholder="发一条消息"></textarea>
+          <div class="composer-bar">
+            <div class="composer-tools">
+              <input id="composer-files" type="file" multiple class="hidden" aria-hidden="true">
+              <button type="button" id="composer-attach" class="icon-btn composer-attach-btn" title="上传素材文件（支持拖拽或粘贴）" aria-label="上传素材文件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+            </div>
+            <button type="submit" id="composer-send" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
+          </div>
+        </div>
       </form>
-      <p id="composer-hint" class="composer-hint">Enter 发送，Shift+Enter 换行，↑↓ 翻看历史。</p>
+      <p id="composer-hint" class="composer-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>↑↓</kbd> 历史 · 拖拽或粘贴上传素材</p>
     </section>
+    <div id="computer-resize" class="pane-resize pane-resize--computer" role="separator" aria-orientation="vertical" aria-label="调整面板宽度" tabindex="0"></div>
     <aside id="computer" class="computer">
       <div class="pane-head computer-head">
         <span id="computer-avatar" class="computer-avatar" aria-hidden="true"></span>
@@ -105,6 +153,23 @@
     </aside>
   </div>
 
+  <div id="bot-row-menu" class="bot-row-menu hidden" role="menu" aria-label="机器人操作"></div>
+
+  <div id="artifact-lightbox" class="overlay hidden">
+    <div class="lightbox-card">
+      <div class="pane-head">
+        <strong id="lightbox-title">预览</strong>
+        <button type="button" id="lightbox-copy" class="tool-btn hidden">复制内容</button>
+        <a id="lightbox-download" class="tool-btn" download="image.png">下载</a>
+        <button type="button" id="lightbox-close" class="icon-btn" title="关闭预览" aria-label="关闭预览"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" alt="">
+        <pre id="lightbox-text" class="lightbox-text hidden"></pre>
+      </div>
+    </div>
+  </div>
+
   <div id="settings" class="overlay hidden">
     <div class="settings">
       <nav id="settings-nav"></nav>
@@ -112,6 +177,32 @@
         <div class="pane-head"><strong id="settings-title">设置</strong><button type="button" id="settings-close" class="icon-btn" title="关闭设置" aria-label="关闭设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>
         <div id="settings-body" class="settings-body"></div>
       </section>
+    </div>
+  </div>
+
+  <div id="notifications" class="overlay hidden">
+    <div class="notifications">
+      <div class="pane-head">
+        <strong>消息</strong>
+        <button type="button" id="notifications-close" class="icon-btn" title="关闭消息" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div id="notification-list" class="notification-list" role="log" aria-live="polite" aria-label="消息列表"></div>
+    </div>
+  </div>
+
+  <div id="collab-picker" class="overlay hidden">
+    <div class="collab-picker">
+      <div class="pane-head">
+        <strong>选择参与协作的 MBot</strong>
+        <button type="button" id="collab-picker-close" class="icon-btn" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <p class="collab-picker-hint">选中的机器人可以与对方的机器人协作；它们只能在本协作内通信，不能把协作内容转发给未被邀请的机器人。</p>
+      <div id="collab-picker-bots" class="collab-picker-bots"></div>
+      <p id="collab-picker-error" class="login-error" role="alert"></p>
+      <div class="row">
+        <button type="button" id="collab-picker-cancel" class="ghost">取消</button>
+        <button type="button" id="collab-picker-confirm" class="primary">确认协作</button>
+      </div>
     </div>
   </div>
 
@@ -125,9 +216,14 @@
       <div id="room-list" class="room-list"></div>
       <div id="room-thread" class="room-thread" role="log" aria-live="polite" aria-label="群聊消息"></div>
       <div id="room-mentions" class="mentions hidden" role="listbox" aria-label="点名机器人"></div>
-      <form id="room-composer" class="composer">
-        <textarea id="room-text" placeholder="说点什么，@ 可以点名 MBot"></textarea>
-        <button type="submit" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
+      <form id="room-composer" class="composer is-empty">
+        <div class="composer-box">
+          <textarea id="room-text" rows="1" placeholder="说点什么，@ 可以点名 MBot"></textarea>
+          <div class="composer-bar">
+            <span class="composer-room-tip">输入 @ 点名机器人</span>
+            <button type="submit" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
+          </div>
+        </div>
       </form>
     </div>
   </div>
@@ -164,6 +260,8 @@
     </div>
   </div>
 
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
+
   <script src="/mbot/mbot-logic.js"></script>
   <script src="/mbot/mbot-transport.js"></script>
   <script src="/mbot/mbot-auth.js"></script>
@@ -171,6 +269,7 @@
   <script src="/mbot/mbot-computer.js"></script>
   <script src="/mbot/mbot-rooms.js"></script>
   <script src="/mbot/mbot-settings.js"></script>
+<script src="/mbot/mbot-collab.js"></script>
   <script src="/mbot/mbot-app.js"></script>
 </body>
 </html>

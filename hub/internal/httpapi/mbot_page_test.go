@@ -163,6 +163,28 @@ const send = w.mbotSendMessage("bot 1", "你好", "turn-1");
 if (send.method !== "POST" || send.url !== "/api/v1/bots/bot%201/messages") throw new Error("send url " + send.url);
 if (!send.body || send.body.content !== "你好" || send.body.text || send.body.client_message_id !== "turn-1") throw new Error("send body " + JSON.stringify(send.body));
 if (!send.headers || send.headers.Prefer !== "respond-async") throw new Error("send prefer " + JSON.stringify(send.headers));
+if (!w.mbotIsCollabBotId("collab:inv:bot") || !w.mbotIsCollabBotId("collab-in:inv:bot") || w.mbotIsCollabBotId("bot 1")) throw new Error("collab id");
+const collabPoll = w.mbotConversationPoll("collab-in:inv 1:bot:2", 4);
+if (collabPoll.url !== "/api/v1/bot-collab/invites/inv%201/messages?bot_id=bot%3A2&after=4") throw new Error("collab poll " + collabPoll.url);
+const collabSend = w.mbotSendMessage("collab-in:inv 1:bot:2", "你好", "c-1");
+if (!collabSend.body || collabSend.body.from_bot_id !== "bot:2" || collabSend.body.bot_id !== "" || collabSend.body.text !== "你好" || collabSend.body.client_message_id !== "c-1") throw new Error("collab send " + JSON.stringify(collabSend.body));
+const guestSend = w.mbotSendMessage("collab:inv 1:bot:2", "你好", "c-2");
+if (guestSend.body.bot_id !== "bot:2" || guestSend.body.from_bot_id !== "") throw new Error("guest send " + JSON.stringify(guestSend.body));
+const threadRead = w.mbotCollabThreadRead("collab-in:inv 1:bot:2");
+if (!threadRead || threadRead.url !== "/api/v1/bot-collab/notifications/read" || threadRead.method !== "POST" || threadRead.body.invite_id !== "inv 1" || threadRead.body.bot_id !== "bot:2" || Object.prototype.hasOwnProperty.call(threadRead.body, "seen_at")) throw new Error("collab thread read " + JSON.stringify(threadRead));
+const stampedRead = w.mbotCollabThreadRead("collab:inv 1:bot:2", "2026-01-02T03:04:05Z");
+if (!stampedRead || stampedRead.body.invite_id !== "inv 1" || stampedRead.body.bot_id !== "bot:2" || stampedRead.body.seen_at !== "2026-01-02T03:04:05Z") throw new Error("collab thread stamped read " + JSON.stringify(stampedRead));
+if (w.mbotCollabThreadRead("bot 1") !== null) throw new Error("plain bot thread read");
+const collabPage = w.mbotCollabPage("collab-in:inv 1:bot:2", { entries: [{ id: "c-1", bot_id: "bot:2", created_seq: 1, kind: "message", data: { role: "user", content: "你好" } }], next: 1 });
+if (collabPage.entries[0].bot_id !== "collab-in:inv 1:bot:2" || collabPage.entries[0].id !== "c-1" || collabPage.next !== 1) throw new Error("collab page " + JSON.stringify(collabPage));
+const plainPage = w.mbotCollabPage("bot 1", { entries: [{ id: "m1", bot_id: "bot 1" }] });
+if (plainPage.entries[0].bot_id !== "bot 1") throw new Error("plain page");
+const roomBots = w.mbotRoomBotChoices([
+  { id: "own1", name: "我的机器人" },
+  { id: "collab:inv1:guest1", name: "GuestBot#bob@example.com", collab: true, collab_bot: "guest1" },
+  { id: "collab-in:inv2:own1", name: "own1 协作", collab: true, collab_bot: "own1" }
+]);
+if (roomBots.length !== 2 || roomBots[0].id !== "own1" || roomBots[1].id !== "guest1" || roomBots[1].name !== "GuestBot#bob@example.com") throw new Error("room bots " + JSON.stringify(roomBots));
 const socket = w.mbotPictureSocket({ novnc_url: "/api/v1/desktop-handoff/tok/vnc.html?autoconnect=1", direct_url: "http://evil.example/vnc.html" }, "https://hub.example/mbot");
 if (socket !== "wss://hub.example/api/v1/desktop-handoff/tok/h264") throw new Error("socket " + socket);
 if (socket.indexOf("?") >= 0 || socket.indexOf("input") >= 0) throw new Error("query " + socket);
@@ -458,6 +480,7 @@ console.log("PASS");
 		"mbot-computer.js",
 		"mbot-rooms.js",
 		"mbot-settings.js",
+		"mbot-collab.js",
 		"mbot-app.js",
 	}
 	var modulePaths []string

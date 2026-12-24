@@ -78,16 +78,37 @@ func applyDesktopSecretFill(scope agentruntime.Scope, value string) error {
 
 func (s *HTTPServer) handleDesktopSecretFill(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
 	var in struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
+		Name      string `json:"name"`
+		Value     string `json:"value"`
+		Retention string `json:"retention,omitempty"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
+	name := strings.TrimSpace(in.Name)
 	scope := agentruntime.Scope{TenantID: p.TenantID, UserID: p.UserID, InstanceID: r.PathValue("instanceId")}
+	if strings.EqualFold(name, "PAYMENT_PASSWORD") {
+		if s != nil && s.svc != nil {
+			if inst, err := s.svc.GetInstance(r.Context(), p, r.PathValue("instanceId")); err == nil && inst != nil {
+				if resolved, _, scopeErr := desktopScopeForTurn(agentruntime.TurnRequest{
+					Scope: scope,
+					Input: agentservice.ExecuteRequest{Instance: *inst},
+				}); scopeErr == nil {
+					scope = resolved
+				}
+			}
+		}
+		owner := desktopPayVaultOwner(scope)
+		if err := desktopPayVaultStore(owner, in.Value, in.Retention); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"filled": name, "stored": true})
+		return
+	}
 	if err := applyDesktopSecretFill(scope, in.Value); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"filled": strings.TrimSpace(in.Name)})
+	writeJSON(w, http.StatusOK, map[string]string{"filled": name})
 }

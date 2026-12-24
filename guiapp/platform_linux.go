@@ -5,18 +5,16 @@ package guiapp
 
 import (
 	"fmt"
-	"github.com/RapidAI/CodeClaw/corelib"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/pyenv"
 	wails_runtime "github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
@@ -96,40 +94,44 @@ func (a *App) RunEnvironmentCheckCLI() {
 	// TODO: Port logic from CheckEnvironment
 }
 
-// detectMissingCoreTools performs a lightweight check for core runtime dependencies.
-// Returns the name of the first missing tool, or "" if all present.
-// Also checks private install paths that may not yet be in PATH.
+// findInstalledLinuxNode locates an existing node binary in PATH or standard
+// Linux locations without spawning subprocesses.
+func (a *App) findInstalledLinuxNode() string {
+	if p, err := exec.LookPath("node"); err == nil && p != "" {
+		return p
+	}
+	localBinDir := filepath.Join(privateToolsDirForApp(a), "bin")
+	for _, fullPath := range []string{
+		filepath.Join(localBinDir, "node"),
+		"/usr/local/bin/node",
+		"/usr/bin/node",
+	} {
+		if fi, err := os.Stat(fullPath); err == nil && !fi.IsDir() {
+			return fullPath
+		}
+	}
+	return ""
+}
+
+// detectMissingCoreTools performs a zero-subprocess (<5ms) check for required
+// core runtime dependencies (private Python/uv/venv and Node.js).
 func (a *App) detectMissingCoreTools() string {
-	pySt := pyenv.Detect()
-	if missing := missingPythonRuntimeComponent(pySt); missing != "" {
+	if missing := missingPythonRuntimeComponentFast(); missing != "" {
 		return missing
 	}
-	if _, err := exec.LookPath("git"); err != nil {
-		// Check standard locations
-		if _, statErr := os.Stat("/usr/bin/git"); statErr != nil {
-			return "Git"
-		}
-	}
-	if _, err := exec.LookPath("node"); err != nil {
-		privateBin := filepath.Join(privateToolsDirForApp(a), "bin", "node")
-		if _, statErr := os.Stat(privateBin); statErr == nil {
-			return "" // Private node exists — PATH will be set up later
-		}
-		if _, statErr := os.Stat("/usr/local/bin/node"); statErr == nil {
-			return ""
-		}
+	if a.findInstalledLinuxNode() == "" {
 		return "Node.js"
 	}
 	return ""
 }
 
-// CheckEnvironment checks and installs base environment (Node.js).
-// External programming tools are no longer supported, so nothing else runs after
-// the base check.
+// CheckEnvironment checks and installs required base environment components
+// (Node.js and private Python/uv/venv) independently and in parallel, with
+// persistent fingerprint caching on warm startups and automatic self-healing
+// repair when any component is missing or corrupted.
 func (a *App) CheckEnvironment(force bool) {
 	noteEnvironmentCheckEntry()
 	go func() {
-		// If in init mode, always force
 		if a.IsInitMode {
 			force = true
 			a.log(a.tr("Init mode: Forcing environment check (ignoring configuration)."))
@@ -142,147 +144,130 @@ func (a *App) CheckEnvironment(force bool) {
 			a.log(a.tr("Detected missing data directory. Forcing environment check..."))
 		}
 
+		shouldRun, release := a.beginEnvCheck(force)
+		if !shouldRun {
+			return
+		}
+		defer release()
+
+		localNodeDir := privateToolsDirForApp(a)
+		localBinDir := filepath.Join(localNodeDir, "bin")
+		if envPath, changed := appendMissingPathEntries(os.Getenv("PATH"),
+			localBinDir, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"); changed {
+			_ = os.Setenv("PATH", envPath)
+		}
+
+		needNode := true
+		needPython := true
+		var prevCache *EnvCheckCache
+
 		if force {
 			a.log(a.tr("Forced environment check triggered (ignoring configuration)."))
 		} else {
-			// Check config first
 			config, err := a.LoadConfig()
-			if err == nil && config.PauseEnvCheck {
-				// Even when paused, verify core tools are still accessible (<100ms).
-				coreMissing := a.detectMissingCoreTools()
-				if coreMissing == "" {
-					a.log(a.tr("Skipping base environment check (core tools verified)."))
+			if err == nil && config.PauseEnvCheck && config.EnvCheckDone {
+				eval := a.evaluateEnvCheckCache()
+				prevCache = eval.Cache
+				if eval.Valid {
+					applyCachedProcessPaths(eval.Cache)
+					if eval.Refreshed {
+						a.log(a.tr("Environment cache refreshed (core tools verified)."))
+					} else {
+						a.log(a.tr("Skipping base environment check (cached core tools verified)."))
+					}
 					a.emitEvent("env-check-done")
+					a.startBackgroundEnvHealthProbe(eval.Cache)
 					return
 				}
-				a.log(a.tr("Core tool missing: %s. Re-running environment setup...", coreMissing))
+				needNode = eval.NeedNode
+				needPython = eval.NeedPython
+				a.log(a.tr("Environment repair needed (%s). Automatically repairing...", eval.Reason))
+			} else {
+				a.log(a.tr("First-time environment check: verifying and installing all required components..."))
 			}
 		}
 
 		a.log(a.tr("Checking base environment..."))
 
-		localNodeDir := privateToolsDirForApp(a)
-		localBinDir := filepath.Join(localNodeDir, "bin")
+		// Node.js and private Python/uv/venv are independent — run needed ones in parallel.
+		var (
+			nodePath  string
+			nodeVer   string
+			nodeReady bool
+			pySt      pyenv.Status
+			wg        sync.WaitGroup
+		)
 
-		// 1. Setup PATH
-		envPath := os.Getenv("PATH")
-		commonPaths := []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
-
-		// Add local node bin to PATH
-		commonPaths = append([]string{localBinDir}, commonPaths...)
-
-		newPathParts := strings.Split(envPath, ":")
-		pathChanged := false
-		for _, p := range commonPaths {
-			if !contains(newPathParts, p) {
-				newPathParts = append([]string{p}, newPathParts...) // Prepend for priority
-				pathChanged = true
-			}
-		}
-
-		if pathChanged {
-			envPath = strings.Join(newPathParts, ":")
-			os.Setenv("PATH", envPath)
-			a.log(a.tr("Updated PATH: ") + envPath)
-		}
-
-		// 2. Search for Node.js
-		a.log(a.tr("Checking Node.js..."))
-		nodePath, err := exec.LookPath("node")
-		if err != nil {
-			for _, p := range commonPaths {
-				fullPath := filepath.Join(p, "node")
-				if _, err := os.Stat(fullPath); err == nil {
-					nodePath = fullPath
-					break
+		if needNode {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				nodePath, nodeVer, nodeReady = a.ensureLinuxNodeJS(localNodeDir, localBinDir)
+			}()
+		} else {
+			if prevCache != nil {
+				if c, ok := prevCache.Components["node"]; ok && c.Path != "" {
+					nodePath = c.Path
+					nodeVer = c.Version
 				}
 			}
-		}
-
-		// 3. If still not found, try to install
-		if nodePath == "" {
-			a.log(a.tr("Node.js not found. Attempting manual installation..."))
-			if err := a.installNodeJSManually(localNodeDir); err != nil {
-				a.log(a.tr("Manual installation failed: ") + err.Error())
-				a.emitEvent("env-check-done")
-				return
-			}
-			a.log(a.tr("Node.js manually installed to ") + localNodeDir)
-
-			// Ensure the freshly installed bin dir is on PATH so npm lookup succeeds.
-			a.updatePathForNode()
-
-			// Re-check for node
-			localNodePath := filepath.Join(localBinDir, "node")
-			if _, err := os.Stat(localNodePath); err == nil {
-				nodePath = localNodePath
-			}
-
 			if nodePath == "" {
-				a.log(a.tr("Node.js installation completed but binary not found."))
-				a.emitEvent("env-check-done")
-				return
+				nodePath = a.findInstalledLinuxNode()
 			}
+			nodeReady = nodePath != ""
+		}
 
-			// Verify the installed binary actually runs.
-			verifyCmd := exec.Command(nodePath, "--version")
-			if out, err := verifyCmd.Output(); err != nil {
-				a.log(a.tr("Node.js binary exists but failed to run: ") + err.Error())
-				// Remove the broken installation so next launch retries.
-				os.RemoveAll(localNodeDir)
-				a.emitEvent("env-check-done")
-				return
-			} else {
-				a.log(a.tr("Node.js installed: %s (%s)", strings.TrimSpace(string(out)), nodePath))
-			}
+		if needPython {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				pySt = a.ensurePythonRuntimeForEnvironmentCheck("Checking Python environment...")
+			}()
 		} else {
-			// Get Node.js version
-			cmd := exec.Command(nodePath, "--version")
-			if out, err := cmd.Output(); err == nil {
-				a.log(a.tr("Node.js found: %s (%s)", strings.TrimSpace(string(out)), nodePath))
-			} else {
-				a.log(a.tr("Node.js found at: ") + nodePath)
-			}
+			pySt = pyenv.DetectFast()
 		}
-
-		// 4. Check for npm
-		a.log(a.tr("Checking npm..."))
-		npmPath, err := exec.LookPath("npm")
-		if err != nil {
-			localNpmPath := filepath.Join(localBinDir, "npm")
-			if _, err := os.Stat(localNpmPath); err == nil {
-				npmPath = localNpmPath
-			}
-		}
-
-		if npmPath == "" {
-			a.log(a.tr("ERR npm not found. Check Node.js installation."))
-			a.emitEvent("env-check-done")
-			return
-		}
-
-		// Get npm version
-		npmCmd := exec.Command(npmPath, "--version")
-		if out, err := npmCmd.Output(); err == nil {
-			a.log(a.tr("OK npm found: %s (%s)", strings.TrimSpace(string(out)), npmPath))
-		} else {
-			a.log(a.tr("OK npm found at: ") + npmPath)
-		}
+		wg.Wait()
 
 		a.log(a.tr("OK Base environment check complete."))
 
-		// ===== Check and Install Python =====
-		pySt := a.ensurePythonRuntimeForEnvironmentCheck("Checking Python environment...")
-
-		// Only mark env check done if the full Python runtime is available.
-		if pythonRuntimeReady(pySt) {
-			_, _ = a.PatchConfigFields(map[string]interface{}{"env_check_done": true, "pause_env_check": true})
+		if nodeReady && nodePath != "" && pySt.Error == "" && pythonRuntimeReady(pySt) {
+			if cache := buildEnvCheckCache(nodePath, nodeVer, "", pySt, false); cache != nil {
+				_ = a.saveEnvCheckCache(cache)
+			}
+			a.markEnvCheckComplete()
 		} else {
-			a.log(a.tr("Python runtime incomplete — environment check will retry on next startup."))
+			a.invalidateEnvCheckCache()
+			a.log(a.tr("Some components failed — environment check will retry on next startup."))
 		}
 
 		a.emitEvent("env-check-done")
 	}()
+}
+
+func (a *App) ensureLinuxNodeJS(localNodeDir, localBinDir string) (nodePath, version string, ok bool) {
+	a.log(a.tr("Checking Node.js..."))
+	if p := a.findInstalledLinuxNode(); p != "" {
+		if ver, err := verifyBinaryVersion(p, "--version"); err == nil {
+			a.log(a.tr("Node.js found: %s (%s)", ver, p))
+			return p, ver, true
+		}
+	}
+
+	a.log(a.tr("Node.js not found. Attempting manual installation..."))
+	if err := a.installNodeJSManually(localNodeDir); err != nil {
+		a.log(a.tr("Manual installation failed: ") + err.Error())
+		return "", "", false
+	}
+	a.updatePathForNode()
+	localNodePath := filepath.Join(localBinDir, "node")
+	ver, err := verifyBinaryVersion(localNodePath, "--version")
+	if err != nil {
+		a.log(a.tr("Node.js binary exists but failed to run: ") + err.Error())
+		_ = os.RemoveAll(localNodeDir)
+		return "", "", false
+	}
+	a.log(a.tr("Node.js installed: %s (%s)", ver, localNodePath))
+	return localNodePath, ver, true
 }
 
 // InstallToolOnDemand installs a specific tool when user clicks on it
@@ -312,106 +297,45 @@ func (a *App) updatePathForNode() {
 }
 
 func (a *App) installNodeJSManually(targetDir string) error {
-	// Simple download and unpack for Linux (assuming x64 for now, or detect)
-	nodeVersion := corelib.RequiredNodeVersion
 	arch := "x64"
 	if runtime.GOARCH == "arm64" {
 		arch = "arm64"
 	}
 
-	fileName := fmt.Sprintf("node-v%s-linux-%s.tar.gz", nodeVersion, arch)
-	url := fmt.Sprintf("https://nodejs.org/dist/v%s/%s", nodeVersion, fileName)
-	if normalizeAppLanguageKind(a.CurrentLanguage).IsChinese() {
-		url = fmt.Sprintf("https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v%s/%s", nodeVersion, fileName)
-	}
-
-	a.log(a.tr("Downloading Node.js from %s...", url))
+	urls, fileName := nodeDownloadURLs("linux", arch, normalizeAppLanguageKind(a.CurrentLanguage).IsChinese())
+	a.log(a.tr("Downloading Node.js %s for %s...", corelib.RequiredNodeVersion, arch))
 
 	tempDir := a.GetTempDir()
 	tarPath := filepath.Join(tempDir, fileName)
-
-	// Download
-	if err := a.downloadFile(tarPath, url); err != nil {
+	if err := a.downloadFileWithRetry(tarPath, urls); err != nil {
 		return err
 	}
 	defer os.Remove(tarPath)
 
 	a.log(a.tr("Extracting Node.js..."))
+	stageDir := targetDir + ".staging"
+	_ = os.RemoveAll(stageDir)
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		return fmt.Errorf("failed to create staging dir: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
 
-	// Ensure target dir exists
-	os.MkdirAll(targetDir, 0755)
-
-	// Use tar command to extract
-	cmd := exec.Command("tar", "-xzf", tarPath, "--strip-components=1", "-C", targetDir)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
+	cmd := exec.Command("tar", "-xzf", tarPath, "--strip-components=1", "-C", stageDir)
+	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("tar failed: %s\n%s", err, string(output))
 	}
 
-	return nil
-}
-
-func (a *App) downloadFile(dlPath string, url string) error {
-	a.log(fmt.Sprintf("Requesting URL: %s", url))
-
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create download request: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-
-	transport := &http.Transport{
-		TLSHandshakeTimeout:   30 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		DisableKeepAlives:     true,
-	}
-	client := &http.Client{Transport: transport}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("network error during download: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.Request.URL.String() != url {
-		a.log(fmt.Sprintf("Redirected to: %s", resp.Request.URL.String()))
+	if _, err := verifyBinaryVersion(filepath.Join(stageDir, "bin", "node"), "--version"); err != nil {
+		return fmt.Errorf("extracted Node.js verification failed: %w", err)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status: %s", resp.Status)
+	_ = os.RemoveAll(targetDir)
+	if err := os.MkdirAll(filepath.Dir(targetDir), 0755); err != nil {
+		return fmt.Errorf("failed to create target parent dir: %w", err)
 	}
-
-	out, err := os.Create(dlPath)
-	if err != nil {
-		return fmt.Errorf("failed to create local file: %w", err)
+	if err := os.Rename(stageDir, targetDir); err != nil {
+		return fmt.Errorf("failed to move Node.js into place: %w", err)
 	}
-	defer out.Close()
-
-	size := resp.ContentLength
-	var downloaded int64
-	buffer := make([]byte, 32768)
-	lastReport := time.Now()
-
-	for {
-		n, err := resp.Body.Read(buffer)
-		if n > 0 {
-			out.Write(buffer[:n])
-			downloaded += int64(n)
-			if size > 0 && time.Since(lastReport) > 500*time.Millisecond {
-				percent := float64(downloaded) / float64(size) * 100
-				a.log(a.tr("Downloading (%.1f%%): %d/%d bytes", percent, downloaded, size))
-				lastReport = time.Now()
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("interrupted download: %v", err)
-		}
-	}
-
-	out.Sync()
 	return nil
 }
 

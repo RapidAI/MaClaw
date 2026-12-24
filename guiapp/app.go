@@ -285,9 +285,11 @@ type App struct {
 	// fileCompanionNotesReview caches whether reader notes wait for host
 	// review. The discussion watcher only answers approved notes there.
 	fileCompanionNotesReview atomic.Bool
-	installingNode           bool      // Flag to prevent concurrent Node.js installation
-	installingGit            bool      // Flag to prevent concurrent Git installation
-	nodeInstallDone          chan bool // Channel to signal Node.js installation completion
+	envCheckMu               sync.Mutex    // Serializes CheckEnvironment runs across frontend/backend triggers
+	envCheckRunning          bool          // True while a CheckEnvironment run is active
+	envCheckDoneCh           chan struct{} // Closed when the active CheckEnvironment run completes
+	envBgProbeDone           atomic.Bool   // Ensures background health probe runs at most once per startup
+	envAutoRepairTriggered   atomic.Bool   // Prevents infinite background auto-repair loops when offline
 	installMutex             sync.Mutex
 	// legacyInstallResults stores the latest structured outcome for the
 	// compatibility InstallSkill API. The Wails method historically returns
@@ -965,7 +967,6 @@ func NewApp() *App {
 	app := &App{
 		ctx:               nil,
 		downloadCancelers: make(map[string]*downloadCanceler),
-		nodeInstallDone:   make(chan bool, 1), // Buffered channel to signal Node.js installation completion
 		toolInstallLocks:  make(map[string]bool),
 		floatingAssistant: nil,
 		managers:          NewAppManagers(bgCtx),

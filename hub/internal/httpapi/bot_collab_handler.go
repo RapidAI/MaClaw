@@ -1,0 +1,418 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
+)
+
+// BotCollabHandler serves 友好用户 (friendly-user) collaboration:
+//
+//	GET    /api/v1/bot-collab
+//	POST   /api/v1/bot-collab/invites                       {contact}
+//	POST   /api/v1/bot-collab/invites/{id}/respond          {action, bot_ids}
+//	DELETE /api/v1/bot-collab/invites/{id}
+//	GET    /api/v1/bot-collab/invites/{id}/messages         ?bot_id=&after=
+//	POST   /api/v1/bot-collab/invites/{id}/messages         {bot_id, from_bot_id, text, client_message_id}
+//	GET    /api/v1/bot-collab/notifications
+//	POST   /api/v1/bot-collab/notifications/read            {seen_at, invite_id?, bot_id?}
+func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.IdentityService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, ident)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		tenantID, userID := principal.TenantID, principal.UserID
+		path := r.URL.Path
+
+		if r.Method == http.MethodPost && strings.HasSuffix(path, "/notifications/read") {
+			var in struct {
+				SeenAt   string `json:"seen_at"`
+				InviteID string `json:"invite_id"`
+				BotID    string `json:"bot_id"`
+			}
+			if r.Body != nil {
+				_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in)
+			}
+			inviteID := strings.TrimSpace(in.InviteID)
+			botID := strings.TrimSpace(in.BotID)
+			if inviteID != "" || botID != "" {
+				if inviteID == "" || botID == "" {
+					writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration read request")
+					return
+				}
+				if err := svc.MarkCollabThreadRead(r.Context(), tenantID, userID, inviteID, botID, in.SeenAt); err != nil {
+					writeBotCollabError(w, r, principal, err)
+					return
+				}
+			} else if err := svc.MarkCollabMessagesRead(r.Context(), tenantID, userID, in.SeenAt); err != nil {
+				writeBotUserError(w, r, principal, err, "")
+				return
+			}
+			// Settle the Hub bell rows for the messages this read covers, so
+			// reading on one client clears the unread notice on the other.
+			if n := botCollabNotifierFor(); n != nil {
+				if notices, err := svc.CollabNoticesReadBy(r.Context(), tenantID, userID, inviteID, botID, in.SeenAt); err == nil {
+					ids := make([]string, 0, len(notices))
+					for _, notice := range notices {
+						ids = append(ids, notice.ID)
+					}
+					n.settleMessages(r.Context(), ids, userID)
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+
+		if strings.HasSuffix(path, "/notifications") {
+			overview, err := svc.ListCollabs(r.Context(), tenantID, userID)
+			if err != nil {
+				writeBotUserError(w, r, principal, err, "")
+				return
+			}
+			items := make([]map[string]any, 0)
+			unread := 0
+			for _, inv := range overview.Invites {
+				if inv.ToUserID == userID && inv.Status == botmgmt.CollabPending {
+					unread++
+					items = append(items, map[string]any{
+						"id":         inv.ID,
+						"kind":       "invite",
+						"title":      "协作邀请",
+						"content":    inv.FromContact + " 邀请你成为协作好友，请选择接受、拒绝或忽略。",
+						"created_at": inv.CreatedAt,
+						"invite":     inv,
+					})
+				} else if inv.FromUserID == userID && inv.Status != botmgmt.CollabPending && inv.Status != "" {
+					statusText := map[string]string{
+						botmgmt.CollabAccepted: "已接受",
+						botmgmt.CollabRejected: "已拒绝",
+						botmgmt.CollabIgnored:  "已忽略",
+					}[inv.Status]
+					if statusText == "" {
+						continue
+					}
+					items = append(items, map[string]any{
+						"id":         inv.ID + ":result",
+						"kind":       "result",
+						"title":      "协作邀请" + statusText,
+						"content":    inv.ToContact + " " + statusText + "你的协作邀请。",
+						"created_at": inv.UpdatedAt,
+						"invite":     inv,
+					})
+				}
+			}
+			for _, notice := range overview.RecentMessages {
+				if notice.ID == "" || notice.BotID == "" {
+					continue
+				}
+				content := notice.FromName
+				if content == "" {
+					content = "对方"
+				}
+				if notice.Preview != "" {
+					content += "：" + notice.Preview
+				}
+				items = append(items, map[string]any{
+					"id":         "msg:" + notice.ID,
+					"kind":       "message",
+					"title":      "协作消息",
+					"content":    content,
+					"created_at": notice.CreatedAt,
+					"bot_id":     notice.BotID,
+					"invite_id":  notice.InviteID,
+				})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"items":          items,
+				"unread":         unread + overview.UnseenMessages,
+				"invite_unread":  unread,
+				"message_unread": overview.UnseenMessages,
+			})
+			return
+		}
+
+		if r.Method == http.MethodGet && strings.HasSuffix(path, "/bot-collab") {
+			overview, err := svc.ListCollabs(r.Context(), tenantID, userID)
+			if err != nil {
+				writeBotUserError(w, r, principal, err, "")
+				return
+			}
+			writeJSON(w, http.StatusOK, overview)
+			return
+		}
+
+		if r.Method == http.MethodPost && strings.HasSuffix(path, "/invites") {
+			var in struct {
+				Contact string `json:"contact"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration invitation")
+				return
+			}
+			contact := strings.TrimSpace(in.Contact)
+			if strings.Contains(contact, "@") {
+				contact = strings.ToLower(contact)
+			}
+			if contact == "" {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "请输入对方的邮箱或手机号")
+				return
+			}
+			if idSvc == nil {
+				writeError(w, http.StatusServiceUnavailable, "IDENTITY_UNAVAILABLE", "Identity service is unavailable")
+				return
+			}
+			toUserID := companionContactUserID(r.Context(), idSvc, tenantID, contact)
+			if toUserID == "" {
+				writeError(w, http.StatusNotFound, "COLLAB_USER_NOT_FOUND", "没有找到这个用户，请确认对方已在 MaClaw 注册")
+				return
+			}
+			if toUserID == userID {
+				writeError(w, http.StatusBadRequest, "COLLAB_SELF", "不能邀请自己")
+				return
+			}
+			fromContact := botCollabContact(r.Context(), idSvc, userID)
+			notifier := botCollabNotifierFor()
+			var replaced []botmgmt.CollabInvite
+			if notifier != nil {
+				if overview, lerr := svc.ListCollabs(r.Context(), tenantID, userID); lerr == nil {
+					for _, prev := range overview.Invites {
+						if prev.FromUserID != userID || prev.ToUserID != toUserID {
+							continue
+						}
+						if prev.Status == botmgmt.CollabRejected || prev.Status == botmgmt.CollabIgnored {
+							replaced = append(replaced, prev)
+						}
+					}
+				}
+			}
+			inv, err := svc.CreateCollabInvite(r.Context(), tenantID, userID, fromContact, toUserID, contact)
+			if err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			if notifier != nil {
+				for _, prev := range replaced {
+					if prev.ID == inv.ID {
+						continue
+					}
+					if _, gerr := svc.GetCollabInvite(r.Context(), tenantID, prev.ID); errors.Is(gerr, botmgmt.ErrNotFound) {
+						notifier.settleResult(r.Context(), prev)
+					}
+				}
+				notifier.notifyInvite(r.Context(), inv)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"invite": inv})
+			return
+		}
+
+		rest := strings.TrimPrefix(path, "/api/v1/bot-collab/invites/")
+		inviteID, tail, _ := strings.Cut(rest, "/")
+		if inviteID == "" {
+			writeError(w, http.StatusNotFound, "COLLAB_INVITE_NOT_FOUND", "collaboration invitation not found")
+			return
+		}
+
+		switch {
+		case r.Method == http.MethodGet && tail == "messages":
+			botID := strings.TrimSpace(r.URL.Query().Get("bot_id"))
+			msgs, err := svc.ListCollabMessages(r.Context(), tenantID, userID, inviteID, botID)
+			if err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			after, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("after")))
+			entries := make([]map[string]any, 0, len(msgs))
+			next := after
+			for _, m := range msgs {
+				if m.Seq <= after {
+					continue
+				}
+				next = m.Seq
+				entries = append(entries, map[string]any{
+					"id":          m.ID,
+					"bot_id":      botID,
+					"at":          m.At,
+					"created_seq": m.Seq,
+					"kind":        "message",
+					"data":        map[string]any{"role": m.Role, "content": m.Content},
+				})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "next": next})
+		case r.Method == http.MethodPost && tail == "respond":
+			var in struct {
+				Action string   `json:"action"`
+				BotIDs []string `json:"bot_ids"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&in); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration response")
+				return
+			}
+			var previous botmgmt.CollabInvite
+			if botCollabNotifierFor() != nil {
+				previous, _ = svc.GetCollabInvite(r.Context(), tenantID, inviteID)
+			}
+			inv, err := svc.RespondCollabInvite(r.Context(), tenantID, userID, inviteID, in.Action, in.BotIDs)
+			if err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			if n := botCollabNotifierFor(); n != nil {
+				n.settleInvite(r.Context(), inv)
+				n.notifyResult(r.Context(), inv, botCollabResultLabels(r.Context(), svc, tenantID, inv)...)
+				// A re-accept that stops sharing a bot closes its thread:
+				// settle the bell rows of messages that side can no longer open.
+				if dropped := collabDroppedBots(previous, inv); len(dropped) > 0 {
+					if notes, err := svc.CollabNotesByOwner(r.Context(), tenantID, inv.ID, dropped...); err == nil {
+						n.settleCollabMessages(r.Context(), notes)
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"invite": inv})
+		case r.Method == http.MethodPost && tail == "messages":
+			var in struct {
+				BotID           string `json:"bot_id"`
+				FromBotID       string `json:"from_bot_id"`
+				Text            string `json:"text"`
+				Content         string `json:"content"`
+				ClientMessageID string `json:"client_message_id"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration message")
+				return
+			}
+			text := in.Text
+			if strings.TrimSpace(text) == "" {
+				text = in.Content
+			}
+			note, err := svc.SendCollabMessage(r.Context(), tenantID, userID, inviteID, in.FromBotID, in.BotID, text, in.ClientMessageID)
+			if err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			if n := botCollabNotifierFor(); n != nil {
+				n.notifyMessage(r.Context(), note)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": note})
+		case r.Method == http.MethodDelete && tail == "":
+			victim, gerr := svc.GetCollabInvite(r.Context(), tenantID, inviteID)
+			var notesByOwner map[string][]string
+			if n := botCollabNotifierFor(); n != nil {
+				notesByOwner, _ = svc.CollabNotesByOwner(r.Context(), tenantID, inviteID)
+			}
+			if err := svc.DeleteCollabInvite(r.Context(), tenantID, userID, inviteID); err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			if n := botCollabNotifierFor(); n != nil {
+				if gerr == nil {
+					n.settleInvite(r.Context(), victim)
+					n.settleResult(r.Context(), victim)
+				}
+				n.settleCollabMessages(r.Context(), notesByOwner)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			writeError(w, http.StatusNotFound, "COLLAB_ROUTE_NOT_FOUND", "unknown collaboration route")
+		}
+	}
+}
+
+// botCollabResultLabels names the bots an accepted invitation shares the way
+// the inviter sees them (原bot名#被邀请方用户id) so the result notice never
+// shows internal bot ids. Nil (falling back to ids) when the overview cannot
+// be read.
+func botCollabResultLabels(ctx context.Context, svc *botmgmt.Service, tenantID string, inv botmgmt.CollabInvite) []string {
+	if svc == nil || inv.Status != botmgmt.CollabAccepted || len(inv.SharedBotIDs) == 0 || inv.FromUserID == "" {
+		return nil
+	}
+	overview, err := svc.ListCollabs(ctx, tenantID, inv.FromUserID)
+	if err != nil {
+		return nil
+	}
+	for _, entry := range overview.Entries {
+		if entry.InviteID != inv.ID || entry.Direction != "outgoing" {
+			continue
+		}
+		out := make([]string, 0, len(entry.Bots))
+		for _, b := range entry.Bots {
+			label := strings.TrimSpace(b.Alias)
+			if label == "" {
+				label = strings.TrimSpace(b.Name)
+			}
+			if label != "" {
+				out = append(out, label)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// collabDroppedBots lists the guest bots a re-accepted invitation no longer
+// shares, comparing the previous stored selection with the new one.
+func collabDroppedBots(prev, next botmgmt.CollabInvite) []string {
+	if prev.ID == "" || prev.ID != next.ID || len(prev.SharedBotIDs) == 0 {
+		return nil
+	}
+	keep := make(map[string]bool, len(next.SharedBotIDs))
+	for _, id := range next.SharedBotIDs {
+		keep[strings.TrimSpace(id)] = true
+	}
+	var dropped []string
+	for _, id := range prev.SharedBotIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !keep[id] {
+			dropped = append(dropped, id)
+		}
+	}
+	return dropped
+}
+
+func botCollabContact(ctx context.Context, identity *auth.IdentityService, userID string) string {
+	if identity == nil {
+		return strings.TrimSpace(userID)
+	}
+	repo := identity.UsersRepo()
+	if repo == nil {
+		return strings.TrimSpace(userID)
+	}
+	user, err := repo.GetByID(ctx, strings.TrimSpace(userID))
+	if err != nil || user == nil {
+		return strings.TrimSpace(userID)
+	}
+	email := strings.TrimSpace(user.Email)
+	if strings.Contains(email, "@") {
+		return email
+	}
+	if digits := companionDigits(email); len(digits) >= 6 {
+		return digits
+	}
+	return strings.TrimSpace(userID)
+}
+
+func writeBotCollabError(w http.ResponseWriter, r *http.Request, principal *auth.MachinePrincipal, err error) {
+	switch {
+	case errors.Is(err, botmgmt.ErrCollabIsolation):
+		writeError(w, http.StatusForbidden, "COLLAB_ISOLATION", "被邀请的 MBot 只能在本协作内通信，不能转发给未被邀请的 MBot")
+	case errors.Is(err, botmgmt.ErrNotFound):
+		writeError(w, http.StatusNotFound, "COLLAB_INVITE_NOT_FOUND", "collaboration invitation not found")
+	case errors.Is(err, botmgmt.ErrNoSuchBot):
+		writeError(w, http.StatusBadRequest, "BOT_NOT_FOUND", botmgmt.ErrNoSuchBot.Error())
+	case errors.Is(err, botmgmt.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration request")
+	default:
+		writeBotUserError(w, r, principal, err, "")
+	}
+}

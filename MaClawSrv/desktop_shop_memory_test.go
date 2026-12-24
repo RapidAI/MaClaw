@@ -111,3 +111,37 @@ func TestDesktopPurchaseExpectationBuyWithoutPickAppends(t *testing.T) {
 		t.Fatalf("direct second buy must append, not overwrite: %+v", list)
 	}
 }
+
+func TestDesktopPurchaseExpectationPriceOnlyBuyKeepsPickedTitle(t *testing.T) {
+	runID := "run_test_cartmem_price_only"
+	desktopBoughtProducts.Delete(runID)
+	t.Cleanup(func() { desktopBoughtProducts.Delete(runID) })
+	// JD's new product page sets document.title to "¥1.8 | ¥3.8". shop_buy
+	// must not overwrite the real picked product title with that price string,
+	// and must still mark the picked product as bought so the payment episode
+	// keeps the product name for order-list narrowing.
+	desktopRememberPickedProduct(runID, "风味花果茶蓝莓汁果味饮料 360ml*1瓶", "¥1.80")
+	desktopRememberBoughtProduct(runID, "¥1.8 | ¥3.8", "¥1.80")
+	bought := desktopBoughtExpectations(desktopPurchaseExpectations(runID))
+	if len(bought) != 1 || bought[0].Title != "风味花果茶蓝莓汁果味饮料 360ml*1瓶" || bought[0].Price != "¥1.80" {
+		t.Fatalf("price-only buy must preserve picked title and mark bought: %+v", bought)
+	}
+}
+
+func TestDesktopPurchaseExpectationPriceOnlyBuyWithoutPickIsIgnored(t *testing.T) {
+	runID := "run_test_cartmem_price_only_nopick"
+	desktopBoughtProducts.Delete(runID)
+	t.Cleanup(func() { desktopBoughtProducts.Delete(runID) })
+	desktopRememberBoughtProduct(runID, "¥1.8 | ¥3.8", "¥1.80")
+	if got := desktopPurchaseExpectations(runID); len(got) != 0 {
+		t.Fatalf("price-only title must not be stored without a pick: %+v", got)
+	}
+}
+
+func TestDesktopSameShoppingTitleHandlesShopTagSymmetrically(t *testing.T) {
+	a := "【京喜自营】风味花果茶蓝莓汁果味饮料 蓝莓汁360ml*1瓶"
+	b := "风味花果茶蓝莓汁果味饮料 360ml*1瓶 包邮"
+	if !desktopSameShoppingTitle(a, b) || !desktopSameShoppingTitle(b, a) {
+		t.Fatalf("titles with leading shop tag should match in both directions: %q vs %q", a, b)
+	}
+}

@@ -961,6 +961,7 @@ func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error
 	if reason == "" {
 		reason = say("中途出了问题", "中途出了問題", "something went wrong midway")
 	}
+	reason = strings.TrimRight(strings.TrimSpace(reason), "。.")
 	text := say("这件我没做完：", "這件我沒做完：", "I didn't finish this: ") + reason + "。"
 	// A refused model request is why the run stopped, and the receipt is
 	// the only thing the person reads afterwards. Without this the person

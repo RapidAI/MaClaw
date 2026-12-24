@@ -1417,6 +1417,8 @@ func PostDesktopNotifyHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "instance, user and text are required")
 			case botNameErrorStatus(err) != 0:
 				writeError(w, botNameErrorStatus(err), botNameErrorCode(err), err.Error())
+			case errors.Is(err, botmgmt.ErrCollabIsolation):
+				writeError(w, http.StatusForbidden, "COLLAB_ISOLATION", "被邀请的 MBot 只能在本协作内通信，不能转发给未被邀请的 MBot")
 			case errors.Is(err, botmgmt.ErrNotFound), errors.Is(err, botmgmt.ErrNoSuchBot):
 				writeError(w, http.StatusNotFound, "BOT_NOT_FOUND", "no such bot")
 			case errors.Is(err, botmgmt.ErrRateLimited):
@@ -1427,6 +1429,13 @@ func PostDesktopNotifyHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeError(w, http.StatusBadGateway, "DOCKER_SERVICE_REQUEST_FAILED", "notify failed")
 			}
 			return
+		}
+		// A collaboration reply from a desktop run reaches the peer's bell the
+		// same way a message typed in the MBot thread does.
+		if note.CollabID != "" && !note.Duplicate {
+			if n := botCollabNotifierFor(); n != nil {
+				n.notifyMessage(r.Context(), note)
+			}
 		}
 		writeJSON(w, http.StatusOK, note)
 	}
@@ -1865,6 +1874,8 @@ func PostDesktopDelegateHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "only the main bot can delegate" + teamText, "team": team})
 			case botNameErrorStatus(err) != 0:
 				writeJSON(w, botNameErrorStatus(err), map[string]any{"error": err.Error(), "code": botNameErrorCode(err), "team": team})
+			case errors.Is(err, botmgmt.ErrCollabIsolation):
+				writeError(w, http.StatusForbidden, "COLLAB_ISOLATION", "被邀请的 MBot 只能在本协作内通信，不能转发给未被邀请的 MBot")
 			case errors.Is(err, botmgmt.ErrNoSuchBot), errors.Is(err, botmgmt.ErrNotFound):
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "no such bot" + teamText, "team": team})
 			case errors.Is(err, botmgmt.ErrInvalidInput):
@@ -1873,6 +1884,11 @@ func PostDesktopDelegateHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeError(w, http.StatusBadGateway, "DOCKER_SERVICE_REQUEST_FAILED", "delegate failed")
 			}
 			return
+		}
+		if note.CollabID != "" && !note.Duplicate {
+			if n := botCollabNotifierFor(); n != nil {
+				n.notifyMessage(r.Context(), note)
+			}
 		}
 		writeJSON(w, http.StatusOK, note)
 	}

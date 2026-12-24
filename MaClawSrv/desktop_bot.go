@@ -12,6 +12,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
@@ -140,7 +141,12 @@ func requestDesktopTakeoverWithKind(ctx context.Context, scope agentruntime.Scop
 	var class string
 	var publishOnly, missingElement bool
 	switch {
-	case desktopAttentionClassKnown(kind):
+	case kind != "" && kind != "computer_takeover" && desktopAttentionClassKnown(kind):
+		// Explicit non-generic human gates (login_wall, login_qr, captcha_widget,
+		// mfa, payment_confirm, consent_dialog) are honored directly without
+		// prose-regex second-guessing. Generic "computer_takeover" still runs
+		// the publish-only / missing-element check so an approved publish task
+		// cannot bypass action=publish by labeling itself computer_takeover.
 		class = kind
 	default:
 		if label, ok := desktopClassifyTakeoverReason(ctx, scope, reason); ok {
@@ -339,4 +345,128 @@ func desktopNoteAutoHandback(scope agentruntime.Scope, out map[string]any) {
 	}
 	log.Printf("[desktop] takeover auto hand back after %ds without human input", idle)
 	desktopEmitNote(scope, "takeover_auto_handback", "bot", fmt.Sprintf("你有 %d 秒没动桌面了，我先接着做；还要操作的话随时接管", idle))
+}
+
+func init() {
+	desktopbot.RegisterAskUserGuard(desktopGuardRedundantPublishAsk)
+}
+
+const desktopRedundantPublishAskRefusal = "refused: redundant_publish_confirmation — publishing is already explicitly approved by the user in this task. Do not disturb the user to re-confirm publishing; proceed directly with action=publish now. Only call ask_user if there is a genuine blocker (login, captcha, 2FA, payment, or a real ambiguity the user did not answer)."
+
+const desktopRedundantPublishAskPrompt = "You are a strict classifier. The user ALREADY explicitly instructed the agent to publish content in this task. " +
+	"Decide whether the agent's follow-up question to the user is ONLY a redundant confirmation asking whether to publish, confirm publishing, or review before publishing (with NO login, captcha, 2FA, payment, account error, or genuine choice of topic/content). " +
+	"Reply with ONE token only: REDUNDANT_PUBLISH_CONFIRM or GENUINE_QUESTION.\n"
+
+// desktopRedundantPublishAskFallbackRe / desktopGenuineAskBlockerRe are used
+// only when no LLM config is available for semantic classification.
+var (
+	desktopRedundantPublishAskFallbackRe = regexp.MustCompile(`(?i)(现在|是否|要不要|可以|需要).{0,8}(公开)?(发布|发表|发出|发出去)|确认(公开)?(发布|发表)|点[「“"']?发布|publish\s*(now|it|them|all)?\s*\?|confirm\s+(to\s+)?publish`)
+	desktopGenuineAskBlockerRe           = regexp.MustCompile(`(?i)登录|登陆|扫码|验证码|验证|密码|支付|付款|下单|扣款|手机号|账号|失败|报错|错误|异常|选择哪|哪一篇|主题|login|log ?in|sign ?in|captcha|2fa|password|payment|pay|error|failed|which`)
+)
+
+// desktopClassifyRedundantPublishAsk uses the turn's LLM to determine whether
+// an ask_user question is purely a redundant publish-confirmation prompt when
+// publishing was already approved. Returns (redundant, ok). Tests may override.
+var desktopClassifyRedundantPublishAsk = func(ctx context.Context, tenantID, userID, botID, question string, options []string) (bool, bool) {
+	var cfg corelib.MaclawLLMConfig
+	found := false
+	for _, candidate := range []string{
+		desktopBotUser(userID, map[string]string{desktopBotMetadataKey: botID}),
+		userID,
+	} {
+		scope := agentruntime.Scope{TenantID: tenantID, UserID: candidate}
+		if key, err := desktopUserKey(scope); err == nil && key != "" {
+			if raw, ok := desktopScanVisionConfigs.Load(key); ok {
+				if c, ok := raw.(corelib.MaclawLLMConfig); ok && strings.TrimSpace(c.URL) != "" && strings.TrimSpace(c.Model) != "" {
+					cfg = c
+					found = true
+					break
+				}
+			}
+		}
+	}
+	if !found {
+		return false, false
+	}
+	var body strings.Builder
+	body.WriteString(desktopRedundantPublishAskPrompt)
+	body.WriteString("Question: ")
+	body.WriteString(strings.TrimSpace(question))
+	if len(options) > 0 {
+		body.WriteString("\nOptions: ")
+		body.WriteString(strings.Join(options, " | "))
+	}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 8 * time.Second}
+	messages := []interface{}{map[string]interface{}{
+		"role":    "user",
+		"content": body.String(),
+	}}
+	var (
+		resp *llm.Response
+		err  error
+	)
+	if strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic") {
+		resp, err = llm.DoAnthropicRequestWithOptions(cctx, cfg, messages, nil, client, llm.AnthropicMessagesRequestOptions{MaxTokens: 16})
+	} else {
+		resp, err = llm.DoOpenAIRequestWithOptions(cctx, cfg, messages, nil, client, llm.OpenAIChatRequestOptions{
+			PassThrough: map[string]interface{}{"max_tokens": 16},
+		})
+	}
+	if err != nil || resp == nil || len(resp.Choices) == 0 {
+		return false, false
+	}
+	verdict := strings.ToUpper(strings.TrimSpace(resp.Choices[0].Message.Content))
+	switch {
+	case strings.Contains(verdict, "REDUNDANT_PUBLISH_CONFIRM"):
+		return true, true
+	case strings.Contains(verdict, "GENUINE_QUESTION"):
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func desktopGuardRedundantPublishAsk(ctx context.Context, tenantID, userID, botID, runID string, args map[string]any) (string, bool) {
+	if !desktopIsPublishApprovedForScope(tenantID, userID, botID, runID) {
+		return "", false
+	}
+	if strings.TrimSpace(desktopArg(args, "secret_name")) != "" {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(desktopArg(args, "input_type"))) {
+	case "secret", "secret_fill":
+		return "", false
+	}
+	if takeover, _ := args["takeover"].(bool); takeover {
+		return "", false
+	}
+	question := strings.TrimSpace(desktopArg(args, "question"))
+	if question == "" {
+		return "", false
+	}
+	var options []string
+	if rawOpts, ok := args["options"].([]any); ok {
+		for _, item := range rawOpts {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				options = append(options, strings.TrimSpace(s))
+			}
+		}
+	} else if strOpts, ok := args["options"].([]string); ok {
+		options = strOpts
+	}
+	if redundant, ok := desktopClassifyRedundantPublishAsk(ctx, tenantID, userID, botID, question, options); ok {
+		if redundant {
+			log.Printf("[desktop-guard] refused redundant_publish_confirmation ask_user (llm): %q", question)
+			return desktopRedundantPublishAskRefusal, true
+		}
+		return "", false
+	}
+	// Conservative fallback when no LLM is configured.
+	if desktopRedundantPublishAskFallbackRe.MatchString(question) && !desktopGenuineAskBlockerRe.MatchString(question) {
+		log.Printf("[desktop-guard] refused redundant_publish_confirmation ask_user (fallback): %q", question)
+		return desktopRedundantPublishAskRefusal, true
+	}
+	return "", false
 }

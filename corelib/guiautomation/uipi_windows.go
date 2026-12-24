@@ -41,10 +41,11 @@ const (
 	uipiIntegritySystem     uint32 = 0x4000
 	uipiIntegrityUIAccess   uint32 = 0x5000
 
-	uipiTokenIntegrityLevel       uint32 = 25
-	uipiProcessQueryLimited      uint32 = 0x1000
-	uipiProcessQueryInformation  uint32 = 0x1000
-	uipiGA_ROOT                   uint32 = 2
+	uipiTokenIntegrityLevel uint32 = 25
+	uipiTokenQuery          uint32 = 0x0008
+	uipiProcessQueryLimited uint32 = 0x1000
+	uipiGA_ROOT             uint32 = 2
+	uipiErrInsufficientBuf         = syscall.Errno(122)
 )
 
 type uipiPOINT struct {
@@ -134,16 +135,17 @@ func uipiOwnIntegrity() (uint32, error) {
 
 func uipiTokenIntegrity(process uintptr) (uint32, error) {
 	var token uintptr
-	ok, _, _ := uipiProcOpenProcessToken.Call(process, uintptr(uipiProcessQueryInformation), uintptr(unsafe.Pointer(&token)))
+	ok, _, _ := uipiProcOpenProcessToken.Call(process, uintptr(uipiTokenQuery), uintptr(unsafe.Pointer(&token)))
 	if ok == 0 || token == 0 {
 		return 0, fmt.Errorf("OpenProcessToken failed")
 	}
 	defer uipiProcCloseHandle.Call(token)
 	var bufLen uint32
-	// First call with a nil buffer to size it.
-	ok, _, _ = uipiProcGetTokenInformation.Call(token, uintptr(uipiTokenIntegrityLevel), 0, uintptr(unsafe.Pointer(&bufLen)), uintptr(unsafe.Pointer(&bufLen)))
-	if ok == 0 {
-		return 0, fmt.Errorf("GetTokenInformation sizing failed")
+	// First call with a nil buffer and 0 length to size it; Windows returns
+	// FALSE with ERROR_INSUFFICIENT_BUFFER (122) and writes bufLen.
+	ok, _, lastErr := uipiProcGetTokenInformation.Call(token, uintptr(uipiTokenIntegrityLevel), 0, 0, uintptr(unsafe.Pointer(&bufLen)))
+	if ok == 0 && lastErr != uipiErrInsufficientBuf {
+		return 0, fmt.Errorf("GetTokenInformation sizing failed: %v", lastErr)
 	}
 	if bufLen == 0 {
 		return 0, fmt.Errorf("GetTokenInformation returned zero length")
@@ -181,8 +183,12 @@ func uipiProcessIntegrity(pid uint32) (uint32, string, error) {
 }
 
 func uipiWindowFromPoint(px, py int) uintptr {
-	pt := uipiPOINT{X: int32(px), Y: int32(py)}
-	r, _, _ := uipiProcWindowFromPoint.Call(uintptr(unsafe.Pointer(&pt)))
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		r, _, _ := uipiProcWindowFromPoint.Call(uintptr(uint32(int32(px))), uintptr(uint32(int32(py))))
+		return r
+	}
+	pt := uintptr(uint32(int32(px))) | (uintptr(uint32(int32(py))) << 32)
+	r, _, _ := uipiProcWindowFromPoint.Call(pt)
 	return r
 }
 

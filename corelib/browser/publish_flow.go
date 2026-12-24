@@ -1345,8 +1345,24 @@ func (p *publishRun) titleOverLimit() (int, int) {
 
 func (p *publishRun) fillBody() (string, error) {
 	if p.bodyKind() == "markdown" {
-		return p.fillMarkdown()
+		out, err := p.fillMarkdown()
+		if err == nil {
+			return out, nil
+		}
+		// If markdown was declared but the actual page element is a
+		// contenteditable rich-text editor that read back 0 chars, fall back
+		// to rich-text filling instead of dead-ending on a mismatched editor.
+		if strings.Contains(err.Error(), "read back 0 chars") {
+			if obj, _ := p.element(p.bodyExpr()); obj != "" {
+				if v, _ := p.call(obj, `function() { return this.isContentEditable ? 'yes' : 'no'; }`); v == "yes" {
+					p.kind = "rich"
+					goto richOrPlain
+				}
+			}
+		}
+		return "", err
 	}
+richOrPlain:
 	// Pictures that went to a gallery (note-style sites) leave a plain
 	// caption body: those editors do not keep bold or headings.
 	// A multi-paragraph plain body in a contenteditable goes in as <p>

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// Latin/digit typeface bundled with the app (assets/fonts, see pubspec).
 /// CJK glyphs fall back to the platform font automatically, so Chinese text
@@ -34,8 +35,9 @@ class AppTheme {
   /// indigo for every action. Both lightness levels share the same hue
   /// family so a screenshot of either is recognisably the same product.
   static const canvasLight = Color(0xFFF6F7FB);
-  static const canvasDark = Color(0xFF0E1116);
-  static const sheetDark = Color(0xFF171B22);
+  static const canvasDark = Color(0xFF0A0C10);
+  static const sheetDark = Color(0xFF14161B);
+  static const navDark = Color(0xFF0E1015);
 
   static ThemeData light() => _base(Brightness.light);
   static ThemeData dark() => _base(Brightness.dark);
@@ -56,7 +58,9 @@ class AppTheme {
     final outline = scheme.outlineVariant;
     // Borders are hairlines: the sheet's own contrast separates cards, so a
     // heavy outline would only add noise.
-    final hairline = outline.withValues(alpha: isDark ? 0.5 : 0.9);
+    final hairline = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : outline.withValues(alpha: 0.85);
 
     return ThemeData(
       useMaterial3: true,
@@ -64,6 +68,9 @@ class AppTheme {
       scaffoldBackgroundColor: isDark ? canvasDark : canvasLight,
       fontFamily: appFontFamily,
       visualDensity: VisualDensity.adaptivePlatformDensity,
+      splashFactory: InkSparkle.splashFactory,
+      splashColor: scheme.primary.withValues(alpha: 0.08),
+      highlightColor: scheme.onSurface.withValues(alpha: 0.04),
       textTheme: _textTheme(scheme),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
@@ -75,12 +82,22 @@ class AppTheme {
       ),
       appBarTheme: AppBarTheme(
         centerTitle: false,
-        // The canvas colour, not surface: a translucent surface tint would
-        // grey the header once content scrolls under it.
-        backgroundColor: isDark ? sheetDark : Colors.white,
-        surfaceTintColor: isDark ? sheetDark : Colors.white,
+        // Match the dark editorial canvas seamlessly without a heavy seam.
+        backgroundColor: isDark ? canvasDark : Colors.white,
+        surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
         elevation: 0,
+        systemOverlayStyle: isDark
+            ? SystemUiOverlayStyle.light.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: navDark,
+                systemNavigationBarIconBrightness: Brightness.light,
+              )
+            : SystemUiOverlayStyle.dark.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: Colors.white,
+                systemNavigationBarIconBrightness: Brightness.dark,
+              ),
         titleSpacing: AppSpacing.lg,
         titleTextStyle: TextStyle(
           fontSize: 20,
@@ -96,7 +113,7 @@ class AppTheme {
         clipBehavior: Clip.antiAlias,
         color: cardColor,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.xl),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
           side: BorderSide(color: hairline),
         ),
       ),
@@ -140,20 +157,18 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: isDark
-            ? scheme.surfaceContainerHigh
-            : scheme.surfaceContainerLow,
+        fillColor: isDark ? sheetDark : scheme.surfaceContainerLow,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.lg,
           vertical: 14,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          borderSide: BorderSide(color: outline.withValues(alpha: 0.6)),
+          borderSide: BorderSide(color: hairline),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          borderSide: BorderSide(color: outline.withValues(alpha: 0.6)),
+          borderSide: BorderSide(color: hairline),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
@@ -221,6 +236,14 @@ class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        elevation: 4,
+        backgroundColor: isDark ? const Color(0xFF1F232C) : const Color(0xFF181B22),
+        contentTextStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+          fontFamily: appFontFamily,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
@@ -252,9 +275,10 @@ class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 68,
-        backgroundColor: isDark ? sheetDark : Colors.white,
-        surfaceTintColor: isDark ? sheetDark : Colors.white,
+        height: 64,
+        backgroundColor: isDark ? navDark : Colors.white,
+        surfaceTintColor: Colors.transparent,
+        indicatorColor: scheme.primary.withValues(alpha: isDark ? 0.16 : 0.12),
         elevation: 0,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
@@ -276,7 +300,9 @@ class AppTheme {
         }),
       ),
       dividerTheme: DividerThemeData(
-        color: outline.withValues(alpha: 0.5),
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.07)
+            : outline.withValues(alpha: 0.45),
         thickness: 1,
         space: 1,
       ),

@@ -46,7 +46,26 @@ type BotCrossNote struct {
 	MessageKind string `json:"message_kind,omitempty"`
 	Text        string `json:"text"`
 	Order       string `json:"order,omitempty"`
-	CreatedAt   string `json:"created_at"`
+	// CollabID names the 友好用户 collaboration this note belongs to. A guest
+	// bot shared for collaboration may only receive and send notes carrying
+	// the collaboration it was shared under; see collab.go.
+	CollabID string `json:"collab_id,omitempty"`
+	// ClientID is the sending client's message id for a collaboration message
+	// composed in the MBot web UI. It lets the thread echo carry the same id
+	// the UI already painted, so a poll merges the bubble instead of duplicating
+	// it; an empty value is a note without a client echo.
+	ClientID string `json:"client_id,omitempty"`
+	// CollabSeq is this note's position in its collaboration thread. It is
+	// allocated from a monotonic per-thread counter (record.CollabSeqs), so
+	// trimming older notes from the mailbox never renumbers the thread and
+	// makes an incremental reader's after cursor skip new messages.
+	CollabSeq int `json:"collab_seq,omitempty"`
+	// FromUser and FromName remember which person (and how they are labelled)
+	// sent a cross-person collaboration note, so the receiver's mailbox can
+	// show "原bot名#对方id" without a second lookup.
+	FromUser  string `json:"from_user,omitempty"`
+	FromName  string `json:"from_name,omitempty"`
+	CreatedAt string `json:"created_at"`
 	// StartedAt is the single claim that a client may admit this note.
 	// Empty means no client has started it. RunID is filled after 202.
 	StartedAt string `json:"started_at,omitempty"`
@@ -273,6 +292,32 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 	rec.CrossNotes = pruneCrossNotes(rec.CrossNotes, s.now())
 	switch kind {
 	case "notify", "delegate":
+		// Friendly-user collaboration notes (a shared guest bot answering inside
+		// its collaboration, or an inviter's bot messaging a shared guest bot)
+		// are built here under the collaboration boundary; anything outside it
+		// is refused before a note exists.
+		if note, changed, wake, handled, herr := collabCrossTalkLocked(&rec, s.now(), userID, fromBotID, in, kind, false, true); handled {
+			if herr != nil {
+				return BotCrossNote{}, herr
+			}
+			if !changed {
+				if strings.TrimSpace(in.Key) != "" {
+					note.Duplicate = true
+				}
+				held = false
+				s.mu.Unlock()
+				return note, nil
+			}
+			if err := s.save(ctx, tenantID, rec); err != nil {
+				return BotCrossNote{}, err
+			}
+			held = false
+			s.mu.Unlock()
+			if wake != "" {
+				s.kickDispatch(tenantID, wake)
+			}
+			return note, nil
+		}
 		if !botOwned(rec.Bots, userID, fromBotID) {
 			return BotCrossNote{}, ErrNotFound
 		}
@@ -383,6 +428,28 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 		}
 		return note, nil
 	case "report":
+		if note, changed, wake, handled, herr := collabCrossTalkLocked(&rec, s.now(), userID, fromBotID, in, "report", true, false); handled {
+			if herr != nil {
+				return BotCrossNote{}, herr
+			}
+			if !changed {
+				if strings.TrimSpace(in.Key) != "" {
+					note.Duplicate = true
+				}
+				held = false
+				s.mu.Unlock()
+				return note, nil
+			}
+			if err := s.save(ctx, tenantID, rec); err != nil {
+				return BotCrossNote{}, err
+			}
+			held = false
+			s.mu.Unlock()
+			if wake != "" {
+				s.kickDispatch(tenantID, wake)
+			}
+			return note, nil
+		}
 		note, changed, err := s.reportLocked(&rec, userID, fromBotID, in)
 		if err != nil || !changed {
 			return note, err
@@ -644,6 +711,32 @@ func (s *Service) PostBotReportFromInstance(ctx context.Context, tenantID, userI
 	if from == "" {
 		s.mu.Unlock()
 		return BotCrossNote{}, ErrNotFound
+	}
+	// Friendly-user collaboration: a shared guest bot answering inside its
+	// collaboration (notify_main kind=reply with reply_to) or an inviter's bot
+	// messaging a shared guest bot. The rule of record is the collaboration id,
+	// not the account boundary, so these notes skip reportLocked.
+	if note, changed, wake, handled, herr := collabCrossTalkLocked(&rec, s.now(), userID, from, in, "report", true, false); handled {
+		if herr != nil {
+			s.mu.Unlock()
+			return BotCrossNote{}, herr
+		}
+		if !changed {
+			if strings.TrimSpace(in.Key) != "" {
+				note.Duplicate = true
+			}
+			s.mu.Unlock()
+			return note, nil
+		}
+		if err := s.save(ctx, tenantID, rec); err != nil {
+			s.mu.Unlock()
+			return BotCrossNote{}, err
+		}
+		s.mu.Unlock()
+		if wake != "" {
+			s.kickDispatch(tenantID, wake)
+		}
+		return note, nil
 	}
 	// A target given by name resolves to that bot's id (Hub or local bot).
 	in.Target = resolveParticipant(rec, userID, in.Target) // reportLocked says why a name fits no bot
@@ -1115,7 +1208,7 @@ func (s *Service) mailboxLocked(ctx context.Context, tenantID string, rec *recor
 	}
 	out := []BotCrossNote{}
 	for _, n := range rec.CrossNotes {
-		if n.Owner == userID && n.Target == id && mailboxKinds[n.Kind] && (all || n.AckedAt == "") {
+		if n.Owner == userID && n.Target == id && mailboxKinds[n.Kind] && (all || n.AckedAt == "") && collabNoteDeliverable(*rec, n) {
 			out = append(out, n)
 		}
 	}

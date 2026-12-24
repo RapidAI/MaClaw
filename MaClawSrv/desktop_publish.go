@@ -97,17 +97,6 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	if spec.EditURL == "" {
 		spec.EditURL = ts.EditURL
 	}
-	// A new post opens a fresh editor. A retry in the same run resumes the
-	// newest draft its earlier publish call left instead of opening another
-	// editor; a draft the person asked to continue can be named explicitly
-	// with draft_url (or reuse_draft=true when the tab already shows it).
-	if rec, ok := desktopPublishRecordOf(scope.RunID); ok {
-		spec.OwnDrafts = append([]string(nil), rec.Drafts...)
-		if spec.DraftURL == "" {
-			spec.DraftURL = desktopPublishLatestDraft(spec.OwnDrafts)
-		}
-	}
-	spec.ReuseDraft = desktopArgBool(args, "reuse_draft") || spec.DraftURL != ""
 	prof := ts.Profile
 	if prof == nil {
 		prof = desktopProfileForLink(spec.EditorURL)
@@ -115,12 +104,10 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	if prof == nil {
 		prof = desktopProfileForLink(session.CurrentURL())
 	}
-	if err := desktopPublishSiteConsistency(prof, spec); err != nil {
-		return "", err
-	}
-	// The task's target site chooses the experience. The open tab does not:
-	// after one site of a multi-site request finishes, that tab is often still
-	// open while the next site's publish is being composed.
+	// The task's target site chooses the experience and the per-site publish
+	// record. Switching the active record by resolved site (even on continuation
+	// turns where TaskSpec did not re-list all sites) prevents Site A's drafts
+	// or PlannedImages from leaking into Site B.
 	site := ""
 	if prof != nil {
 		site = prof.ID
@@ -130,6 +117,35 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	}
 	if site == "" {
 		site = siteExpKey(session.CurrentURL())
+	}
+	if site != "" {
+		desktopPublishUseSite(scope.RunID, site)
+	}
+	// A new post opens a fresh editor. A retry in the same run resumes the
+	// newest draft its earlier publish call left instead of opening another
+	// editor; a draft the person asked to continue can be named explicitly
+	// with draft_url (or reuse_draft=true when the tab already shows it).
+	if rec, ok := desktopPublishRecordOf(scope.RunID); ok && (rec.Site == "" || site == "" || strings.EqualFold(rec.Site, site)) {
+		spec.OwnDrafts = append([]string(nil), rec.Drafts...)
+		if spec.DraftURL == "" {
+			spec.DraftURL = desktopPublishLatestDraft(spec.OwnDrafts)
+		}
+	}
+	spec.ReuseDraft = desktopArgBool(args, "reuse_draft") || spec.DraftURL != ""
+	if err := desktopPublishSiteConsistency(prof, spec); err != nil {
+		return "", err
+	}
+	// For a new post on a profiled site, always use the profile's canonical
+	// EditorURL instead of a model-guessed alternate URL on the same site
+	// (e.g. mp.csdn.net/mp_blog/creation/editor instead of editor.csdn.net/md/,
+	// or a creator homepage): the profile's BodyKind, selectors, and image
+	// mode are verified for its canonical editor.
+	if prof != nil && prof.EditorURL != "" && !spec.ReuseDraft {
+		if spec.EditorURL == "" {
+			spec.EditorURL = prof.EditorURL
+		} else if ep := desktopProfileForLink(spec.EditorURL); ep != nil && strings.EqualFold(ep.ID, prof.ID) && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(spec.EditorURL)), strings.ToLower(strings.TrimSpace(prof.EditorURL))) {
+			spec.EditorURL = prof.EditorURL
+		}
 	}
 	exp := siteExpLoad(site)
 	// The site's verified experience first; the profile fills what it lacks.
@@ -189,10 +205,11 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 			return "", fmt.Errorf("publish not started: %s (nothing was filled or posted)", why)
 		}
 	}
-	// The pictures a run planned stay planned: a retry that passes fewer
-	// files would publish without them (BILI-cv53625427 dropped all three
-	// on its third call and passed read-back).
-	if r, ok := desktopPublishRecordOf(scope.RunID); ok && r.PlannedImages > len(spec.Files) {
+	// The pictures a site planned stay planned: a retry on the SAME site that
+	// passes fewer files would publish without them (BILI-cv53625427 dropped
+	// all three on its third call and passed read-back). Different sites in a
+	// multi-site run may legitimately carry different picture counts.
+	if r, ok := desktopPublishRecordOf(scope.RunID); ok && (r.Site == "" || site == "" || strings.EqualFold(r.Site, site)) && r.PlannedImages > len(spec.Files) {
 		return "", fmt.Errorf("publish refused: an earlier publish call in this run planned %d picture(s) and this one passes %d; pass every planned picture file again (nothing was filled or posted)", r.PlannedImages, len(spec.Files))
 	}
 	spec.MinImages = len(spec.Files)

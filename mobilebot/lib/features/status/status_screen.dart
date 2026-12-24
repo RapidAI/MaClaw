@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -229,7 +230,14 @@ class _ActiveRunCard extends ConsumerWidget {
             child: Text(context.S.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.pop(context, true);
+            },
             child: Text(context.S.stop),
           ),
         ],
@@ -426,12 +434,16 @@ class _PillSegments extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       height: 44,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh,
+        color: isDark ? AppTheme.sheetDark : scheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(AppRadius.md + 4),
+        border: isDark
+            ? Border.all(color: Colors.white.withValues(alpha: 0.08))
+            : null,
       ),
       child: Row(
         children: [
@@ -440,7 +452,10 @@ class _PillSegments extends StatelessWidget {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
-                  if (i != index) onChanged(i);
+                  if (i != index) {
+                    HapticFeedback.selectionClick();
+                    onChanged(i);
+                  }
                 },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 180),

@@ -15,6 +15,7 @@ func desktopPublishSettled(runID string) (string, bool) {
 	if base := desktopTaskSpecBase(runID); len(base.Sites) > 1 {
 		if len(desktopTaskSitesPending(runID)) == 0 {
 			if recs := desktopPublishRunRecords(runID); len(recs) > 0 {
+				desktopClearSessionTaskSpecByRun(runID)
 				return desktopReplyMulti(base, recs, nil, ""), true
 			}
 		}

@@ -40,6 +40,9 @@ import 'bot_chat_controller.dart';
 import 'bot_models.dart';
 import 'bots_controller.dart';
 import 'send_trace.dart';
+import '../goals/goals_screen.dart';
+import '../ideas/ideas_screen.dart';
+import '../rooms/rooms_screen.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart'
     show
@@ -89,6 +92,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   late final VoiceSessionSink _holdTalkSink = _BotHoldTalkSink(this);
   final _talk = TalkGesture();
   bool _talkHeld = false;
+  bool _talkFinalizing = false;
   Timer? _talkHoldTimer;
   String _talkTranscript = '';
   Timer? _talkTimer;
@@ -225,6 +229,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       if (!mounted || !_talk.active) return;
       setState(() => _talkElapsed += const Duration(seconds: 1));
     });
+    _voice.holdToTalk = true;
     _voice.mode = VoiceSessionMode.talk;
     _voice.sink = _holdTalkSink;
     setState(() {});
@@ -245,19 +250,30 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     if (!_talk.active) return;
     _talkHoldTimer?.cancel();
     _talkTimer?.cancel();
+    final wasHeld = _talkHeld;
     _talkHeld = false;
+    _voice.holdToTalk = false;
     final outcome = _talk.end();
-    setState(() {});
     switch (outcome) {
       case TalkPressOutcome.cancelled:
+        _talkFinalizing = false;
         _talkTranscript = '';
+        setState(() {});
         _toast(context.S.talkTurnCancelled);
         unawaited(_voice.cancel());
       case TalkPressOutcome.hold:
         _holdSendOnFinish = true;
-        unawaited(_voice.stop());
+        _talkFinalizing = wasHeld;
+        setState(() {});
+        unawaited(_voice.stop().whenComplete(() {
+          if (mounted && _talkFinalizing) {
+            setState(() => _talkFinalizing = false);
+          }
+        }));
       case TalkPressOutcome.tap:
         _holdSendOnFinish = false;
+        _talkFinalizing = false;
+        setState(() {});
         unawaited(_voice.stop());
     }
   }
@@ -267,6 +283,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _talkHoldTimer?.cancel();
     _talkTimer?.cancel();
     _talkHeld = false;
+    _talkFinalizing = false;
+    _voice.holdToTalk = false;
     _talk.abort();
     _talkTranscript = '';
     setState(() {});
@@ -284,12 +302,16 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _talkHoldTimer?.cancel();
     _talkTimer?.cancel();
     _talkHeld = false;
+    _talkFinalizing = false;
     if (_talk.active) _talk.abort();
     _talkTranscript = '';
     if (!mounted) return;
     setState(() {});
     final text = words.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      _toast(context.S.chatNotHeard);
+      return;
+    }
     if (_holdSendOnFinish) {
       _sendText(text);
     } else {
@@ -306,6 +328,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _talkHoldTimer?.cancel();
     _talkTimer?.cancel();
     _talkHeld = false;
+    _talkFinalizing = false;
     if (_talk.active) _talk.abort();
     _talkTranscript = '';
     if (mounted) setState(() {});
@@ -496,6 +519,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   /// 语音助手的一轮聆听：开麦 → 识别 → 自动发送 → 播报 → 再聆听。
   Future<void> _voiceListen() async {
     if (!_voiceMode || _voice.listening || _ttsBusy) return;
+    _voice.holdToTalk = false;
     _voice.mode = VoiceSessionMode.talk;
     _voice.sink = _talkSink;
     await _voice.start();
@@ -632,7 +656,6 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             maxLines: 4,
             decoration: InputDecoration(
               hintText: S.chatSupplementHint,
-              border: const OutlineInputBorder(),
             ),
           ),
           actions: [
@@ -853,7 +876,14 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             child: Text(context.S.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.pop(context, true);
+            },
             child: Text(isZh ? '清空' : 'Clear'),
           ),
         ],
@@ -933,24 +963,58 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
           ],
         ),
         actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Material(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF23262F)
+                  : Theme.of(context).colorScheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(18),
+              child: InkWell(
+                key: const ValueKey('bot-chat-invite-pill'),
+                borderRadius: BorderRadius.circular(18),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => RoomsScreen(
+                        initialInvitedBotId: widget.bot.id,
+                      ),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    isZh ? '邀请' : 'Invite',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
           if (hasComputer)
             IconButton(
               tooltip: context.S.botsDesktopTooltip,
               icon: const Icon(Icons.desktop_windows_outlined),
-              onPressed: () => context.push(
-                '/bot/${Uri.encodeComponent(widget.bot.id)}/desktop',
-              ),
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                context.push(
+                  '/bot/${Uri.encodeComponent(widget.bot.id)}/desktop',
+                );
+              },
             ),
-          if (supportsVoiceInput && supportsVoiceOutput)
+          if (_voiceMode && supportsVoiceInput && supportsVoiceOutput)
             IconButton(
-              tooltip: _voiceMode
-                  ? context.S.chatVoiceAssistantOff
-                  : context.S.chatVoiceAssistantOn,
+              tooltip: context.S.chatVoiceAssistantOff,
               icon: Icon(
-                _voiceMode ? Icons.headset : Icons.headset_outlined,
-                color: _voiceMode
-                    ? Theme.of(context).colorScheme.primary
-                    : null,
+                Icons.headset,
+                color: Theme.of(context).colorScheme.primary,
               ),
               onPressed: _toggleVoiceMode,
             ),
@@ -958,7 +1022,28 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             tooltip: isZh ? '更多操作' : 'More',
             icon: const Icon(Icons.more_horiz_rounded),
             onSelected: (value) {
+              HapticFeedback.selectionClick();
               switch (value) {
+                case 'ideas':
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => IdeasScreen(
+                        botTitle: widget.bot.title,
+                        onPickPrompt: (prompt) => _sendText(prompt),
+                      ),
+                    ),
+                  );
+                case 'goals':
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => GoalsScreen(
+                        botTitle: widget.bot.title,
+                        onPickPrompt: (prompt) => _sendText(prompt),
+                      ),
+                    ),
+                  );
+                case 'voice':
+                  _toggleVoiceMode();
                 case 'status':
                   context.push(
                     '/bot/${Uri.encodeComponent(widget.bot.id)}/status',
@@ -972,6 +1057,42 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
               }
             },
             itemBuilder: (context) => [
+              PopupMenuItem(
+                value: 'ideas',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.lightbulb_outline_rounded, size: 20),
+                  title: Text(isZh ? '点子灵感' : 'Ideas'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'goals',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.check_box_outlined, size: 20),
+                  title: Text(isZh ? '目标追踪' : 'Goals'),
+                ),
+              ),
+              if (supportsVoiceInput && supportsVoiceOutput)
+                PopupMenuItem(
+                  value: 'voice',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      _voiceMode ? Icons.headset : Icons.headset_outlined,
+                      size: 20,
+                    ),
+                    title: Text(
+                      _voiceMode
+                          ? context.S.chatVoiceAssistantOff
+                          : context.S.chatVoiceAssistantOn,
+                    ),
+                  ),
+                ),
+              const PopupMenuDivider(),
               PopupMenuItem(
                 value: 'status',
                 child: ListTile(
@@ -1056,7 +1177,9 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
                     bottom: 12,
                     child: ScrollToBottomButton(onTap: _scrollToBottomNow),
                   ),
-                if (_talk.active && _talkHeld)
+                if ((_talk.active && _talkHeld) ||
+                    _talkFinalizing ||
+                    (!_voiceMode && (_voice.recognizing || _voice.preparing)))
                   Positioned.fill(
                     child: IgnorePointer(
                       child: Container(
@@ -1074,6 +1197,11 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
                             cancelArmed: _talk.cancelArmed,
                             transcript: _talkTranscript,
                             elapsed: _talkElapsed,
+                            recognizing: _voice.recognizing || _talkFinalizing,
+                            preparing: _voice.preparing,
+                            engineLabel: _voice.activeAsr == AsrEngine.local
+                                ? context.S.vsAsrLocal
+                                : context.S.vsAsrSystem,
                           ),
                         ),
                       ),
@@ -1178,8 +1306,10 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             onTalkCancel:
                 supportsVoiceInput && !_voiceMode ? _onTalkCancel : null,
             talkCancelArmed: _talk.cancelArmed,
+            talkActive: _talk.active,
             enableVoiceBarToggle: supportsVoiceInput && !_voiceMode,
             listening: _voice.listening,
+            recognizing: _voice.recognizing || _voice.preparing,
             level: _voice.level,
             listenStatus: _listenStatusText(),
             onSupplement: state.activeRunId != null ? _supplement : null,
@@ -1545,6 +1675,7 @@ class _MessageList extends ConsumerWidget {
     }
     return ListView.builder(
       controller: scrollCtrl,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.lg,
         AppSpacing.md,
@@ -1552,18 +1683,84 @@ class _MessageList extends ConsumerWidget {
         AppSpacing.sm,
       ),
       itemCount: messages.length,
-      itemBuilder: (context, index) => _MessageBubble(
-        message: messages[index],
-        bot: bot,
-        speaking: speakingMessageId == messages[index].id,
-        onToggleSpeak: onToggleSpeak == null
-            ? null
-            : () => onToggleSpeak!(messages[index]),
-        // foldPlanConfirmation: a later confirm sentence folds the plan's
-        // run-it chip — the arrangement was already approved once.
-        planConfirmed: messages
-            .skip(index + 1)
-            .any((m) => m.isUser && m.content == botConfirmTaskText),
+      itemBuilder: (context, index) {
+        final msg = messages[index];
+        final prev = index > 0 ? messages[index - 1] : null;
+        final showTimestamp = _shouldShowTimestamp(prev?.at, msg.at);
+        final inferredSelected = _inferSelectedOption(messages, index);
+        final bubble = _MessageBubble(
+          message: msg,
+          bot: bot,
+          speaking: speakingMessageId == msg.id,
+          onToggleSpeak: onToggleSpeak == null
+              ? null
+              : () => onToggleSpeak!(msg),
+          inferredSelectedOption: inferredSelected,
+          // foldPlanConfirmation: a later confirm sentence folds the plan's
+          // run-it chip — the arrangement was already approved once.
+          planConfirmed: messages
+              .skip(index + 1)
+              .any((m) => m.isUser && m.content == botConfirmTaskText),
+        );
+        if (!showTimestamp || msg.at == null) return bubble;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _MuseTimeDivider(at: msg.at!),
+            bubble,
+          ],
+        );
+      },
+    );
+  }
+
+  static bool _shouldShowTimestamp(DateTime? prev, DateTime? current) {
+    if (current == null) return false;
+    if (prev == null) return true;
+    return current.difference(prev).inMinutes.abs() >= 5;
+  }
+
+  /// Backward-compatible fallback: if an older synced message has
+  /// `optionsUsed == true` without `selectedOption`, match the next user turn.
+  static String _inferSelectedOption(List<ChatMessage> messages, int index) {
+    final msg = messages[index];
+    if (msg.selectedOption.trim().isNotEmpty) return msg.selectedOption.trim();
+    if (msg.options.isEmpty) return '';
+    for (var i = index + 1; i < messages.length; i++) {
+      final candidate = messages[i];
+      if (!candidate.isUser) continue;
+      final text = candidate.content.trim();
+      for (final opt in msg.options) {
+        if (opt.trim() == text) return opt.trim();
+      }
+      break;
+    }
+    return '';
+  }
+}
+
+class _MuseTimeDivider extends StatelessWidget {
+  final DateTime at;
+
+  const _MuseTimeDivider({required this.at});
+
+  @override
+  Widget build(BuildContext context) {
+    final local = at.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 10),
+      child: Center(
+        child: Text(
+          '$hh:$mm',
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(
+              alpha: 0.72,
+            ),
+            fontSize: 11.5,
+          ),
+        ),
       ),
     );
   }
@@ -1575,6 +1772,7 @@ class _MessageBubble extends ConsumerWidget {
   final bool planConfirmed;
   final bool speaking;
   final VoidCallback? onToggleSpeak;
+  final String inferredSelectedOption;
 
   const _MessageBubble({
     required this.message,
@@ -1582,6 +1780,7 @@ class _MessageBubble extends ConsumerWidget {
     this.planConfirmed = false,
     this.speaking = false,
     this.onToggleSpeak,
+    this.inferredSelectedOption = '',
   });
 
   @override
@@ -1607,15 +1806,17 @@ class _MessageBubble extends ConsumerWidget {
         children: [
           if (message.content.isNotEmpty)
             isUser
-                ? LinkifiedText(
-                    message.content,
-                    style: TextStyle(color: textColor, height: 1.4),
-                    linkStyle: TextStyle(
-                      color: textColor,
-                      height: 1.4,
-                      fontWeight: FontWeight.w600,
-                      decoration: TextDecoration.underline,
-                      decorationColor: textColor,
+                ? SelectionArea(
+                    child: LinkifiedText(
+                      message.content,
+                      style: TextStyle(color: textColor, height: 1.4),
+                      linkStyle: TextStyle(
+                        color: textColor,
+                        height: 1.4,
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.underline,
+                        decorationColor: textColor,
+                      ),
                     ),
                   )
                 : MermaidMarkdown(
@@ -1708,22 +1909,16 @@ class _MessageBubble extends ConsumerWidget {
             isDesktopHandoffAsk(message)
                 ? _TakeoverCard(message: message, bot: bot)
                 : _AskCard(message: message),
-          if (message.options.isNotEmpty && !message.optionsUsed)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final option in message.options)
-                    ActionChip(
-                      label: Text(option),
-                      onPressed: () => ref
-                          .read(botChatProvider.notifier)
-                          .pickOption(message, option),
-                    ),
-                ],
-              ),
+          if (message.options.isNotEmpty)
+            MuseOptionList(
+              options: message.options,
+              used: message.optionsUsed || inferredSelectedOption.isNotEmpty,
+              selectedOption: message.selectedOption.trim().isNotEmpty
+                  ? message.selectedOption
+                  : inferredSelectedOption,
+              onSelect: (option) => ref
+                  .read(botChatProvider.notifier)
+                  .pickOption(message, option),
             ),
           // A pending handoff ask already shows the takeover card — the
           // banner would repeat the same reason under it. The banner stays
@@ -1735,26 +1930,50 @@ class _MessageBubble extends ConsumerWidget {
                     !message.askResolved &&
                     isDesktopHandoffAsk(message)))
             _HandoffBanner(message: message, bot: bot),
-          if (!isUser &&
-              !message.pending &&
-              !message.failed &&
-              message.content.isNotEmpty)
+          if (!isUser && !message.pending && message.content.trim().isNotEmpty)
             ChatMessageActions(
               copyText: message.content,
               speaking: speaking,
-              onToggleSpeak: onToggleSpeak,
+              onToggleSpeak: message.failed ? null : onToggleSpeak,
             ),
         ],
       ),
     );
-    if (!message.failed) return bubble;
+    final copyableBubble = message.content.trim().isEmpty
+        ? bubble
+        : GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onLongPress: () async {
+              final isZh = Localizations.localeOf(context)
+                  .languageCode
+                  .startsWith('zh');
+              await Clipboard.setData(
+                ClipboardData(text: message.content.trim()),
+              );
+              HapticFeedback.lightImpact();
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(isZh ? '已复制消息' : 'Message copied')),
+              );
+            },
+            child: bubble,
+          );
+    if (!message.failed && !(isUser && message.content.trim().isNotEmpty)) {
+      return copyableBubble;
+    }
     return Column(
       crossAxisAlignment: isUser
           ? CrossAxisAlignment.end
           : CrossAxisAlignment.start,
       children: [
-        bubble,
-        _FailedSendLine(message: message, maxWidth: bubbleWidth),
+        copyableBubble,
+        if (isUser && message.content.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: ChatMessageActions(copyText: message.content),
+          ),
+        if (message.failed)
+          _FailedSendLine(message: message, maxWidth: bubbleWidth),
       ],
     );
   }
@@ -2114,7 +2333,6 @@ class _AskCardState extends ConsumerState<_AskCard> {
                       hintText: question.isSecret
                           ? context.S.chatSecretHint
                           : context.S.chatAnswerHint,
-                      border: const OutlineInputBorder(),
                     ),
                   ),
                 ),

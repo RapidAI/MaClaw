@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"log"
 	"strings"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
@@ -24,7 +25,64 @@ const computerUseVisionMaxBytes = 1_200_000
 // images. Tests leave this false so observe stays on OmniParser/OCR.
 var computerUseVisionFn = func() bool { return false }
 
+// skydiveVisionOverrides binds a goroutine-local vision flag while Skydive
+// observes or builds model messages, so Skydive honors its own pinned LLM
+// profile's SupportsVision instead of leaking the main assistant/computer_use
+// profile's vision capability into Skydive (or vice versa).
+var (
+	skydiveVisionOverrideMu sync.Mutex
+	skydiveVisionOverrides  = map[uint64][]bool{}
+)
+
+func pushSkydiveVisionOverride(supports bool) {
+	id := computerUseGoroutineID()
+	if id == 0 {
+		return
+	}
+	skydiveVisionOverrideMu.Lock()
+	skydiveVisionOverrides[id] = append(skydiveVisionOverrides[id], supports)
+	skydiveVisionOverrideMu.Unlock()
+}
+
+func popSkydiveVisionOverride() {
+	id := computerUseGoroutineID()
+	if id == 0 {
+		return
+	}
+	skydiveVisionOverrideMu.Lock()
+	stack := skydiveVisionOverrides[id]
+	if len(stack) <= 1 {
+		delete(skydiveVisionOverrides, id)
+	} else {
+		skydiveVisionOverrides[id] = stack[:len(stack)-1]
+	}
+	skydiveVisionOverrideMu.Unlock()
+}
+
+func boundSkydiveVisionOverride() (bool, bool) {
+	id := computerUseGoroutineID()
+	if id == 0 {
+		return false, false
+	}
+	skydiveVisionOverrideMu.Lock()
+	defer skydiveVisionOverrideMu.Unlock()
+	stack := skydiveVisionOverrides[id]
+	if len(stack) == 0 {
+		return false, false
+	}
+	return stack[len(stack)-1], true
+}
+
+func callWithSkydiveVision(supports bool, fn func()) {
+	pushSkydiveVisionOverride(supports)
+	defer popSkydiveVisionOverride()
+	fn()
+}
+
 func computerUseLLMSupportsVision() bool {
+	if v, ok := boundSkydiveVisionOverride(); ok {
+		return v
+	}
 	globalComputerUse.mu.Lock()
 	known := globalComputerUse.turnVisionKnown
 	turn := globalComputerUse.turnVision

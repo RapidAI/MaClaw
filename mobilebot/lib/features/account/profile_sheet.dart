@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme.dart';
+import '../../core/ui_kit.dart' show SkeletonBox;
 import '../assistant/assistant_api.dart';
 
 /// 用户画像 — bottom sheet opened from 我的.
@@ -158,6 +159,10 @@ class _ProfileSheetState extends ConsumerState<_ProfileSheet> {
             child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('清空'),
           ),
@@ -223,8 +228,16 @@ class _ProfileSheetState extends ConsumerState<_ProfileSheet> {
               const SizedBox(height: AppSpacing.md),
               if (_loading)
                 const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 32),
-                  child: Center(child: CircularProgressIndicator()),
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Column(
+                    children: [
+                      SkeletonBox(width: double.infinity, height: 52),
+                      SizedBox(height: AppSpacing.sm),
+                      SkeletonBox(width: double.infinity, height: 52),
+                      SizedBox(height: AppSpacing.sm),
+                      SkeletonBox(width: double.infinity, height: 52),
+                    ],
+                  ),
                 )
               else if (_error != null && _rows.isEmpty)
                 Padding(

@@ -34,7 +34,7 @@ export const defaultCollabApi: CollabApi = {
 
 export const FEATURES_OFF: CollabFeatures = { assignments: false, peer_review: false, say: false, rooms: false };
 
-export type BotRef = { id: string; title: string; primary?: boolean };
+export type BotRef = { id: string; title: string; primary?: boolean; guest?: boolean };
 
 export function botName(bots: BotRef[], id: string, lang = 'zh-Hans'): string {
     if (id === 'human') return tailText(lang, 'Me', '我');

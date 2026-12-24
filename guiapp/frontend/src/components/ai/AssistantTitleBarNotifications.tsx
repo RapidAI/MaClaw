@@ -9,7 +9,9 @@ import { asNotificationCategory, NotificationPanel } from "./NotificationPanel";
 import { refreshCompanionGroupInvites, useCompanionGroupInvites } from "./CompanionGroupInvites";
 import { useNotifications, type AdminNotification } from "./useNotifications";
 import { NotificationUrgentToast } from "./NotificationUrgentToast";
-import { COMPANION_GROUP_INVITE_SOURCE, groupInviteElsewhereText, groupInviteGroupID } from "./AssistantTitleBarNotifications.groupInvite";
+import { COMPANION_GROUP_INVITE_SOURCE, groupInviteElsewhereText } from "./AssistantTitleBarNotifications.groupInvite";
+import { BOT_COLLAB_INVITE_SOURCE, refreshBotCollabInvites, useBotCollabInvites } from "./BotCollabInvites";
+import { foldInviteNotifications, mergeInviteRows } from "./AssistantTitleBarNotifications.invites";
 import { useShareActions } from "./AssistantTitleBarNotifications.shareActions";
 
 export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNotifications({
@@ -40,6 +42,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
         dismissUrgentToast,
     } = useNotifications();
     const { notices: groupInvites, decide: decideGroupInvite, busyId: groupInviteBusyId, error: groupInviteError, listError: groupInviteListError } = useCompanionGroupInvites(active, lang);
+    const { notices: botCollabNotices } = useBotCollabInvites(active, lang);
     const [remoteBusy, setRemoteBusy] = useState(false);
     const [remoteError, setRemoteError] = useState("");
     // A successful invite decision is sticky: the buttons stay settled so a
@@ -86,6 +89,9 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
             if (record.source === COMPANION_GROUP_INVITE_SOURCE || record.Source === COMPANION_GROUP_INVITE_SOURCE) {
                 refreshCompanionGroupInvites();
             }
+            if (record.source === BOT_COLLAB_INVITE_SOURCE || record.Source === BOT_COLLAB_INVITE_SOURCE) {
+                refreshBotCollabInvites();
+            }
         };
         const onSync = (payload: unknown) => {
             const items = Array.isArray(payload) ? payload : [];
@@ -94,6 +100,11 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
                 return record.source === COMPANION_GROUP_INVITE_SOURCE || record.Source === COMPANION_GROUP_INVITE_SOURCE;
             });
             if (hasInvite) refreshCompanionGroupInvites();
+            const hasCollab = items.some((item) => {
+                const record = item && typeof item === "object" ? item as Record<string, unknown> : {};
+                return record.source === BOT_COLLAB_INVITE_SOURCE || record.Source === BOT_COLLAB_INVITE_SOURCE;
+            });
+            if (hasCollab) refreshBotCollabInvites();
         };
         const unsubscribeNew = EventsOn("notification:new", onNew);
         const unsubscribeSync = EventsOn("notification:sync", onSync);
@@ -102,40 +113,13 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
             if (typeof unsubscribeSync === "function") unsubscribeSync();
         };
     }, [active]);
-    // An invite notice is redundant only while its invite row is on screen. If
-    // the list could not be read, the notice is the only copy left: keep it and
-    // make it actionable so the person can still answer from here.
-    const hubNotifications = useMemo(() => {
-        const shownGroups = new Set(groupInvites.map((invite) => invite.groupInviteId || ""));
-        const out: AdminNotification[] = [];
-        for (const notice of notifications) {
-            const groupID = groupInviteGroupID(notice);
-            if (groupID && shownGroups.has(groupID)) continue;
-            out.push(groupID ? { ...notice, groupInviteId: groupID } : notice);
-        }
-        return out;
-    }, [groupInvites, notifications]);
-    const notificationsWithInvites = useMemo(
-        () => [...groupInvites, ...hubNotifications],
-        [groupInvites, hubNotifications],
+    const { hubNotifications, inviteCount, hubUnreadCount } = useMemo(
+        () => foldInviteNotifications(notifications, groupInvites, botCollabNotices),
+        [groupInvites, botCollabNotices, notifications],
     );
-    // The badge counts what the bell actually lists, once per invitation group.
-    // Taking the group set from both sources keeps the number steady while the
-    // pending list and the delivery notice arrive at different moments.
-    const inviteCount = useMemo(() => {
-        const groups = new Set<string>();
-        for (const invite of groupInvites) {
-            if (invite.groupInviteId) groups.add(invite.groupInviteId);
-        }
-        for (const notice of notifications) {
-            const groupID = groupInviteGroupID(notice);
-            if (groupID) groups.add(groupID);
-        }
-        return groups.size;
-    }, [groupInvites, notifications]);
-    const hubUnreadCount = useMemo(
-        () => hubNotifications.filter((notice) => !notice.is_read && !groupInviteGroupID(notice)).length,
-        [hubNotifications],
+    const notificationsWithInvites = useMemo(
+        () => mergeInviteRows(groupInvites, botCollabNotices, hubNotifications),
+        [groupInvites, botCollabNotices, hubNotifications],
     );
     const [selectedNotification, setSelectedNotification] = useState<AdminNotification | null>(null);
     // Clear the selection and close the panel: a successful share action puts
@@ -149,7 +133,7 @@ export const AssistantTitleBarNotifications = memo(function AssistantTitleBarNot
     // rather than a fresh object identity on every render.
     const { resetShareErrors } = share;
     const handleSelectNotification = useCallback((notification: AdminNotification) => {
-        if (!notification.groupInviteId && !notification.is_read) markRead(notification.id);
+        if (!notification.groupInviteId && !notification.botCollabInviteId && !notification.is_read) markRead(notification.id);
         resetShareErrors();
         setSelectedNotification(notification);
     }, [markRead, resetShareErrors]);

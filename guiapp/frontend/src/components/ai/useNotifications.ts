@@ -24,6 +24,8 @@ export interface AdminNotification {
   created_at: string; // ISO8601
   /** Set for a reading-group invite merged into the bell. Not a Hub notice id. */
   groupInviteId?: string;
+  /** Set for a 友好用户 collaboration invite merged into the bell. */
+  botCollabInviteId?: string;
   /** Hub subsystem that raised this notice, e.g. "companion_group_invite". */
   source?: string;
   /** Identifier of the raising record within that subsystem. */

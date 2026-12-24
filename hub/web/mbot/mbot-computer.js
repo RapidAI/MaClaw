@@ -797,7 +797,7 @@
     }
     if (!state.computerOpen || !bot) return;
     if (state.computerTab === "details") renderDetailPanel();
-    else if (state.computerTab === "tasks") { renderTasksPanel(); pollRuns(); }
+    else if (state.computerTab === "tasks") { renderTasksPanel(); pollRuns(); loadSSHState(); }
     else if (state.computerTab === "schedules") loadSchedules();
     else if (state.computerTab === "artifacts") loadArtifacts();
   }
@@ -820,6 +820,35 @@
       sheet.appendChild(dd);
     }
     host.appendChild(sheet);
+    if (!mbotIsCollabBotId(bot.id) && typeof app.openSettingsPage === "function") {
+      var quickWrap = document.createElement("div");
+      quickWrap.className = "detail-quick-actions";
+      var quickTitle = document.createElement("div");
+      quickTitle.className = "detail-quick-title";
+      quickTitle.textContent = "快捷管理";
+      quickWrap.appendChild(quickTitle);
+      var grid = document.createElement("div");
+      grid.className = "detail-quick-grid";
+      var shortcuts = [
+        { label: "编辑机器人", page: "bots" },
+        { label: "对话风格", page: "style" },
+        { label: "记忆与人设", page: "memory" },
+        { label: "知识库", page: "knowledge" },
+        { label: "网络设置", page: "network" }
+      ];
+      for (var si = 0; si < shortcuts.length; si++) {
+        (function (sc) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "detail-quick-btn";
+          btn.textContent = sc.label;
+          btn.addEventListener("click", function () { app.openSettingsPage(sc.page); });
+          grid.appendChild(btn);
+        })(shortcuts[si]);
+      }
+      quickWrap.appendChild(grid);
+      host.appendChild(quickWrap);
+    }
   }
 
   // ---------- 任务面板 ----------
@@ -989,13 +1018,14 @@
     var host = $("panel-tasks");
     if (!bot) { host.textContent = ""; lastRenderedTasksJSON = ""; return; }
     var runs = state.runsByBot[bot.id] || [];
+    var ssh = (state.sshByBot && state.sshByBot[bot.id]) || null;
     var active = typeof document !== "undefined" ? document.activeElement : null;
     var activeDraftKey = (active && active.dataset && active.dataset.taskDraftKey) ? String(active.dataset.taskDraftKey) : "";
     var activeStart = activeDraftKey && typeof active.selectionStart === "number" ? active.selectionStart : -1;
     var activeEnd = activeDraftKey && typeof active.selectionEnd === "number" ? active.selectionEnd : -1;
     var degraded = !!(state.runsDegradedByBot && state.runsDegradedByBot[bot.id]);
     var snap = "";
-    try { snap = bot.id + "|" + (degraded ? "1" : "0") + "|" + JSON.stringify(runs); } catch (e) { snap = ""; }
+    try { snap = bot.id + "|" + (degraded ? "1" : "0") + "|" + JSON.stringify(runs) + "|" + JSON.stringify(ssh); } catch (e) { snap = ""; }
     if (!force && activeDraftKey && snap && snap === lastRenderedTasksJSON) {
       return;
     }
@@ -1012,11 +1042,12 @@
       empty.className = "computer-empty";
       empty.textContent = "这个机器人现在没有在做的任务。";
       host.appendChild(empty);
-      return;
+    } else {
+      for (var i = 0; i < runs.length; i++) {
+        host.appendChild(computerRunRow(bot, runs[i]));
+      }
     }
-    for (var i = 0; i < runs.length; i++) {
-      host.appendChild(computerRunRow(bot, runs[i]));
-    }
+    renderSSHSection(host, bot, ssh);
     if (activeDraftKey && typeof host.querySelector === "function") {
       var restored = host.querySelector('input[data-task-draft-key="' + activeDraftKey.replace(/"/g, '\\"') + '"]');
       if (restored && typeof restored.focus === "function") {
@@ -1035,6 +1066,169 @@
   var taskReplyBusy = {};
   var taskReplyNote = {};
   var taskAnswerSeq = 0;
+  var taskSuppOpen = {};
+  var taskSuppDrafts = {};
+  var taskSuppBusy = {};
+  var taskSuppNote = {};
+
+  function submitTaskSupplement(bot, run, text) {
+    var content = String(text || "").trim();
+    var runId = String((run && run.run_id) || "").trim();
+    if (!content || !runId || taskSuppBusy[runId]) return;
+    taskSuppBusy[runId] = true;
+    taskSuppNote[runId] = { text: "正在发送补充指令…", error: false };
+    renderTasksPanel(true);
+    json("/api/v1/bots/" + encodeURIComponent(bot.id) + "/runs/" + encodeURIComponent(runId) + "/supplement", { content: content }, "POST").then(function (res) {
+      delete taskSuppBusy[runId];
+      if (!res || res.status >= 400) {
+        taskSuppNote[runId] = { text: extractTaskErr(res, "补充指令发送失败"), error: true };
+        renderTasksPanel(true);
+        return;
+      }
+      delete taskSuppDrafts[runId];
+      delete taskSuppOpen[runId];
+      taskSuppNote[runId] = { text: "已发送补充指令", error: false };
+      renderTasksPanel(true);
+      invalidateRunsPoll();
+      pollRuns();
+    }, function () {
+      delete taskSuppBusy[runId];
+      taskSuppNote[runId] = { text: "网络异常，补充指令未发出", error: true };
+      renderTasksPanel(true);
+    });
+  }
+
+  function loadSSHState() {
+    var bot = app.selectedBot();
+    if (!bot || mbotIsCollabBotId(bot.id) || state.computerTab !== "tasks" || !state.computerOpen) return;
+    if (!state.sshByBot) state.sshByBot = {};
+    api("/api/v1/bots/" + encodeURIComponent(bot.id) + "/ssh/state", { method: "GET" }).then(function (res) {
+      if (state.selected !== bot.id || state.computerTab !== "tasks") return;
+      if (!res || res.status >= 400) {
+        delete state.sshByBot[bot.id];
+        return;
+      }
+      res.json().then(function (data) {
+        if (state.selected !== bot.id || state.computerTab !== "tasks") return;
+        state.sshByBot[bot.id] = data || { sessions: [], background_tasks: [] };
+        renderTasksPanel();
+      }).catch(function () {});
+    }).catch(function () {});
+  }
+
+  function renderSSHSection(host, bot, ssh) {
+    if (!ssh || typeof ssh !== "object") return;
+    var sessions = Array.isArray(ssh.sessions) ? ssh.sessions : [];
+    var bgTasks = Array.isArray(ssh.background_tasks) ? ssh.background_tasks : [];
+    if (!sessions.length && !bgTasks.length) return;
+
+    var sec = document.createElement("div");
+    sec.className = "ssh-section";
+
+    var head = document.createElement("div");
+    head.className = "ssh-section-head";
+    var title = document.createElement("strong");
+    title.textContent = "SSH 会话与后台进程";
+    head.appendChild(title);
+    var refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "tool-btn";
+    refreshBtn.textContent = "刷新";
+    refreshBtn.addEventListener("click", loadSSHState);
+    head.appendChild(refreshBtn);
+    sec.appendChild(head);
+
+    sessions.forEach(function (s) {
+      var card = document.createElement("div");
+      card.className = "ssh-card";
+      var top = document.createElement("div");
+      top.className = "ssh-card-head";
+      var name = document.createElement("strong");
+      name.textContent = s.host_label || s.host_id || s.session_id || "SSH 会话";
+      top.appendChild(name);
+      if (s.status) {
+        var badge = document.createElement("span");
+        badge.className = "ssh-badge" + (String(s.status).toLowerCase() === "active" || String(s.status).toLowerCase() === "open" ? " is-live" : "");
+        badge.textContent = s.status;
+        top.appendChild(badge);
+      }
+      card.appendChild(top);
+      if (s.last_output) {
+        var out = document.createElement("p");
+        out.className = "ssh-card-output";
+        out.textContent = mbotClip(String(s.last_output).trim(), 120);
+        card.appendChild(out);
+      }
+      if (s.session_id) {
+        var act = document.createElement("div");
+        act.className = "ssh-card-actions";
+        var closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "tool-btn danger";
+        closeBtn.textContent = "关闭会话";
+        closeBtn.addEventListener("click", function () {
+          closeBtn.disabled = true;
+          json("/api/v1/bots/" + encodeURIComponent(bot.id) + "/ssh/sessions/" + encodeURIComponent(s.session_id) + "/close", {}, "POST").then(function () {
+            loadSSHState();
+          }, function () {
+            closeBtn.disabled = false;
+          });
+        });
+        act.appendChild(closeBtn);
+        card.appendChild(act);
+      }
+      sec.appendChild(card);
+    });
+
+    bgTasks.forEach(function (t) {
+      var card = document.createElement("div");
+      card.className = "ssh-card";
+      var top = document.createElement("div");
+      top.className = "ssh-card-head";
+      var cmd = document.createElement("strong");
+      cmd.textContent = mbotClip(t.command || t.task_id || "后台任务", 64);
+      top.appendChild(cmd);
+      if (t.status) {
+        var badge = document.createElement("span");
+        badge.className = "ssh-badge" + (String(t.status).toLowerCase() === "running" ? " is-live" : "");
+        badge.textContent = t.status;
+        top.appendChild(badge);
+      }
+      card.appendChild(top);
+      var metaParts = [];
+      if (t.task_role) metaParts.push(t.task_role);
+      if (t.pid) metaParts.push("PID " + t.pid);
+      if (t.started_at) metaParts.push(t.started_at);
+      if (metaParts.length) {
+        var meta = document.createElement("p");
+        meta.className = "ssh-card-meta";
+        meta.textContent = metaParts.join(" · ");
+        card.appendChild(meta);
+      }
+      if (t.task_id) {
+        var act = document.createElement("div");
+        act.className = "ssh-card-actions";
+        var killBtn = document.createElement("button");
+        killBtn.type = "button";
+        killBtn.className = "tool-btn danger";
+        killBtn.textContent = "终止进程";
+        killBtn.addEventListener("click", function () {
+          if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm("确认终止该远端后台进程吗？")) return;
+          killBtn.disabled = true;
+          json("/api/v1/bots/" + encodeURIComponent(bot.id) + "/ssh/background-tasks/" + encodeURIComponent(t.task_id) + "/kill", {}, "POST").then(function () {
+            loadSSHState();
+          }, function () {
+            killBtn.disabled = false;
+          });
+        });
+        act.appendChild(killBtn);
+        card.appendChild(act);
+      }
+      sec.appendChild(card);
+    });
+
+    host.appendChild(sec);
+  }
 
   function taskAskKey(cid, question, options) {
     var q = String(question || "").trim().replace(/\s+/g, " ");
@@ -1355,17 +1549,73 @@
       main.appendChild(ask);
     }
     var rowKey = cid || String(run.run_id || "");
+    var runIdClean = String(run.run_id || "").trim();
+    var canSupplement = Boolean(runIdClean) && !isTerminal;
     if (!showAsk && rowKey && taskReplyNote[rowKey] && taskReplyNote[rowKey].text) {
       var rowNoteEl = document.createElement("p");
       rowNoteEl.className = "run-ask-note" + (taskReplyNote[rowKey].error ? " is-error" : "");
       rowNoteEl.textContent = taskReplyNote[rowKey].text;
       main.appendChild(rowNoteEl);
     }
+    if (canSupplement && taskSuppOpen[runIdClean]) {
+      var suppBusy = !!taskSuppBusy[runIdClean];
+      var suppDraftKey = "supp:" + runIdClean;
+      var suppBar = document.createElement("div");
+      suppBar.className = "run-supplement-bar";
+      var suppInput = document.createElement("input");
+      suppInput.type = "text";
+      suppInput.className = "run-ask-input run-supplement-input";
+      suppInput.dataset.taskDraftKey = suppDraftKey;
+      suppInput.placeholder = "向运行中的任务补充说明或纠偏…";
+      suppInput.value = taskSuppDrafts[runIdClean] || "";
+      suppInput.disabled = suppBusy;
+      var suppSend = document.createElement("button");
+      suppSend.type = "button";
+      suppSend.className = "tool-btn run-ask-send";
+      suppSend.disabled = suppBusy || !String(suppInput.value || "").trim();
+      suppSend.textContent = suppBusy ? "发送中…" : "发送";
+      suppInput.addEventListener("input", function () {
+        taskSuppDrafts[runIdClean] = suppInput.value;
+        suppSend.disabled = suppBusy || !String(suppInput.value || "").trim();
+      });
+      suppInput.addEventListener("keydown", function (e) {
+        if (e && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+          if (e.preventDefault) e.preventDefault();
+          submitTaskSupplement(bot, run, suppInput.value);
+        } else if (e && e.key === "Escape") {
+          if (e.preventDefault) e.preventDefault();
+          delete taskSuppOpen[runIdClean];
+          renderTasksPanel(true);
+        }
+      });
+      suppSend.addEventListener("click", function () {
+        submitTaskSupplement(bot, run, suppInput.value);
+      });
+      var suppClose = document.createElement("button");
+      suppClose.type = "button";
+      suppClose.className = "tool-btn run-ask-other";
+      suppClose.disabled = suppBusy;
+      suppClose.textContent = "收起";
+      suppClose.addEventListener("click", function () {
+        delete taskSuppOpen[runIdClean];
+        renderTasksPanel(true);
+      });
+      suppBar.appendChild(suppInput);
+      suppBar.appendChild(suppClose);
+      suppBar.appendChild(suppSend);
+      main.appendChild(suppBar);
+    }
+    if (runIdClean && taskSuppNote[runIdClean] && taskSuppNote[runIdClean].text) {
+      var suppNoteEl = document.createElement("p");
+      suppNoteEl.className = "run-ask-note" + (taskSuppNote[runIdClean].error ? " is-error" : "");
+      suppNoteEl.textContent = taskSuppNote[runIdClean].text;
+      main.appendChild(suppNoteEl);
+    }
     row.appendChild(main);
     var actions = document.createElement("div");
     actions.className = "run-actions";
     var userPaused = run.paused === true || waitReason === "user_pause";
-    var hasRunId = Boolean(run.run_id && String(run.run_id).trim());
+    var hasRunId = Boolean(runIdClean);
     if (hasRunId || cid) {
       var rowBusy = !!(rowKey && taskReplyBusy[rowKey]);
       var pauseAction = userPaused ? "resume" : "pause";
@@ -1398,6 +1648,54 @@
         });
       });
       actions.appendChild(toggle);
+      if (canSupplement) {
+        var suppBtn = document.createElement("button");
+        suppBtn.type = "button";
+        suppBtn.className = "tool-btn";
+        suppBtn.disabled = rowBusy;
+        suppBtn.textContent = "补充指令";
+        suppBtn.addEventListener("click", function () {
+          taskSuppOpen[runIdClean] = !taskSuppOpen[runIdClean];
+          renderTasksPanel(true);
+          if (taskSuppOpen[runIdClean]) {
+            var hostEl = $("panel-tasks");
+            if (hostEl && typeof hostEl.querySelector === "function") {
+              var inp = hostEl.querySelector('input[data-task-draft-key="supp:' + runIdClean.replace(/"/g, '\\"') + '"]');
+              if (inp && typeof inp.focus === "function") inp.focus();
+            }
+          }
+        });
+        actions.appendChild(suppBtn);
+      }
+      if (cid && !isTerminal && String(run.status || "").toLowerCase() !== "running") {
+        var prio = document.createElement("button");
+        prio.type = "button";
+        prio.className = "tool-btn";
+        prio.disabled = rowBusy;
+        prio.textContent = "优先执行";
+        prio.addEventListener("click", function () {
+          if (rowKey && taskReplyBusy[rowKey]) return;
+          if (rowKey) taskReplyBusy[rowKey] = true;
+          renderTasksPanel(true);
+          var prioReq = mbotCommitmentAction(bot.id, cid, "reprioritize");
+          json(prioReq.url, prioReq.body, prioReq.method).then(function (res) {
+            if (rowKey) delete taskReplyBusy[rowKey];
+            if (!res || res.status >= 400) {
+              if (rowKey) taskReplyNote[rowKey] = { text: extractTaskErr(res, "优先执行失败"), error: true };
+              renderTasksPanel(true);
+              return;
+            }
+            if (rowKey) delete taskReplyNote[rowKey];
+            invalidateRunsPoll();
+            pollRuns();
+          }, function () {
+            if (rowKey) delete taskReplyBusy[rowKey];
+            if (rowKey) taskReplyNote[rowKey] = { text: "网络异常，操作未生效，请重试", error: true };
+            renderTasksPanel(true);
+          });
+        });
+        actions.appendChild(prio);
+      }
       var stop = document.createElement("button");
       stop.type = "button";
       stop.className = "tool-btn";
@@ -1572,18 +1870,75 @@
     }
   }
 
+  var artifactFilter = "all";
+
+  function isPreviewableTextArtifact(file) {
+    if (!file) return false;
+    var mime = String(file.mime || "").toLowerCase();
+    if (mime.indexOf("text/") === 0 || mime === "application/json" || mime === "application/xml" || mime === "application/javascript") return true;
+    var name = String(file.name || "").toLowerCase();
+    return /\.(txt|md|markdown|json|csv|tsv|log|yaml|yml|toml|ini|xml|html|htm|css|js|jsx|ts|tsx|py|go|rs|java|c|cpp|h|sh|sql)$/.test(name);
+  }
+
+  function decodeBase64UTF8(b64) {
+    try {
+      if (typeof atob !== "function") return "";
+      var bin = atob(String(b64 || ""));
+      if (typeof TextDecoder === "function" && typeof Uint8Array === "function") {
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      }
+      return bin;
+    } catch (e) {
+      return "";
+    }
+  }
+
   function renderArtifactsPanel() {
     var bot = app.selectedBot();
     var host = $("panel-artifacts");
     if (!bot) { host.textContent = ""; return; }
     var runs = state.runsByBot[bot.id] || [];
     host.textContent = "";
+
+    var totalImages = 0;
+    var totalFiles = 0;
+    for (var c = 0; c < runs.length; c++) {
+      var cm = runs[c] && runs[c].run_id ? state.mediaByRun[runs[c].run_id] : null;
+      if (!cm) continue;
+      totalImages += (cm.images && cm.images.length) || 0;
+      totalFiles += (cm.files && cm.files.length) || 0;
+    }
+    if (totalImages + totalFiles > 0) {
+      var bar = document.createElement("div");
+      bar.className = "artifacts-filter-bar";
+      [
+        { id: "all", label: "全部 (" + (totalImages + totalFiles) + ")" },
+        { id: "images", label: "图片 (" + totalImages + ")" },
+        { id: "files", label: "文件 (" + totalFiles + ")" }
+      ].forEach(function (tab) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "artifacts-filter-btn" + (artifactFilter === tab.id ? " is-active" : "");
+        b.textContent = tab.label;
+        b.addEventListener("click", function () {
+          artifactFilter = tab.id;
+          renderArtifactsPanel();
+        });
+        bar.appendChild(b);
+      });
+      host.appendChild(bar);
+    }
+
     var shown = 0;
     for (var i = 0; i < runs.length && shown < 8; i++) {
       var run = runs[i];
       var media = run && run.run_id ? state.mediaByRun[run.run_id] : null;
       if (!media) continue;
-      if (!media.files.length && !media.images.length) continue;
+      var imgs = artifactFilter === "files" ? [] : (media.images || []);
+      var fls = artifactFilter === "images" ? [] : (media.files || []);
+      if (!imgs.length && !fls.length) continue;
       shown++;
       var group = document.createElement("div");
       group.className = "computer-artifacts";
@@ -1592,35 +1947,128 @@
       title.className = "artifacts-title";
       title.textContent = mbotClip(run.task || run.run_id, 40);
       group.appendChild(title);
-      for (var im = 0; im < media.images.length; im++) {
-        var image = media.images[im];
-        if (!image || !image.data) continue;
-        var thumb = document.createElement("img");
-        thumb.className = "artifact-thumb";
-        thumb.alt = image.name || "";
-        thumb.src = "data:" + (image.mime || "image/png") + ";base64," + image.data;
-        group.appendChild(thumb);
+      for (var im = 0; im < imgs.length; im++) {
+        (function (image) {
+          if (!image || !image.data) return;
+          var dataUrl = "data:" + (image.mime || "image/png") + ";base64," + image.data;
+          var thumb = document.createElement("img");
+          thumb.className = "artifact-thumb";
+          thumb.alt = image.name || "产出图片";
+          thumb.title = "点击查看大图";
+          thumb.src = dataUrl;
+          thumb.addEventListener("click", function () {
+            openArtifactLightbox(dataUrl, image.name || "产出图片");
+          });
+          group.appendChild(thumb);
+        })(imgs[im]);
       }
-      for (var fi = 0; fi < media.files.length; fi++) {
-        var file = media.files[fi];
-        if (!file || !file.data) continue;
-        var link = document.createElement("a");
-        link.className = "artifact-file";
-        link.textContent = file.name || "文件";
-        link.href = "data:" + (file.mime || "application/octet-stream") + ";base64," + file.data;
-        link.setAttribute("download", file.name || "file");
-        group.appendChild(link);
+      for (var fi = 0; fi < fls.length; fi++) {
+        (function (file) {
+          if (!file || !file.data) return;
+          var dataUrl = "data:" + (file.mime || "application/octet-stream") + ";base64," + file.data;
+          var fileRow = document.createElement("div");
+          fileRow.className = "artifact-file-row";
+          var link = document.createElement("a");
+          link.className = "artifact-file";
+          link.textContent = file.name || "文件";
+          link.href = dataUrl;
+          link.setAttribute("download", file.name || "file");
+          fileRow.appendChild(link);
+          if (isPreviewableTextArtifact(file)) {
+            var prevBtn = document.createElement("button");
+            prevBtn.type = "button";
+            prevBtn.className = "tool-btn artifact-preview-btn";
+            prevBtn.textContent = "预览";
+            prevBtn.addEventListener("click", function () {
+              openArtifactTextPreview(decodeBase64UTF8(file.data), dataUrl, file.name || "文件");
+            });
+            fileRow.appendChild(prevBtn);
+          }
+          group.appendChild(fileRow);
+        })(fls[fi]);
       }
       host.appendChild(group);
     }
     if (!shown) {
       var empty = document.createElement("p");
       empty.className = "computer-empty";
-      empty.textContent = "还没有产出物。任务做完会出现在这里。";
+      empty.textContent = totalImages + totalFiles > 0 ? "当前分类下没有产出物。" : "还没有产出物。任务做完会出现在这里。";
       host.appendChild(empty);
     }
   }
 
+  var activeLightboxText = "";
+
+  function openArtifactLightbox(src, name) {
+    var box = $("artifact-lightbox");
+    var img = $("lightbox-img");
+    var txt = $("lightbox-text");
+    var copyBtn = $("lightbox-copy");
+    var title = $("lightbox-title");
+    var dl = $("lightbox-download");
+    if (!box || !img) return;
+    activeLightboxText = "";
+    img.classList.remove("hidden");
+    img.src = src;
+    img.alt = name || "图片预览";
+    if (txt) { txt.textContent = ""; txt.classList.add("hidden"); }
+    if (copyBtn) copyBtn.classList.add("hidden");
+    if (title) title.textContent = name || "图片预览";
+    if (dl) {
+      dl.href = src;
+      dl.setAttribute("download", name || "artifact.png");
+    }
+    box.classList.remove("hidden");
+  }
+
+  function openArtifactTextPreview(text, dataUrl, name) {
+    var box = $("artifact-lightbox");
+    var img = $("lightbox-img");
+    var txt = $("lightbox-text");
+    var copyBtn = $("lightbox-copy");
+    var title = $("lightbox-title");
+    var dl = $("lightbox-download");
+    if (!box || !txt) return;
+    activeLightboxText = String(text || "");
+    if (img) img.classList.add("hidden");
+    txt.textContent = activeLightboxText || "（空文件）";
+    txt.classList.remove("hidden");
+    if (copyBtn) {
+      copyBtn.textContent = "复制内容";
+      copyBtn.classList.remove("hidden");
+    }
+    if (title) title.textContent = name || "文件预览";
+    if (dl) {
+      dl.href = dataUrl;
+      dl.setAttribute("download", name || "file.txt");
+    }
+    box.classList.remove("hidden");
+  }
+
+  function closeArtifactLightbox() {
+    var box = $("artifact-lightbox");
+    if (box) box.classList.add("hidden");
+  }
+  var lbCopy = $("lightbox-copy");
+  if (lbCopy) {
+    lbCopy.addEventListener("click", function () {
+      if (!activeLightboxText) return;
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(activeLightboxText).then(function () {
+          lbCopy.textContent = "已复制";
+          setTimeout(function () { lbCopy.textContent = "复制内容"; }, 1800);
+        }).catch(function () {});
+      }
+    });
+  }
+  var lbClose = $("lightbox-close");
+  if (lbClose) lbClose.addEventListener("click", closeArtifactLightbox);
+  var lbOverlay = $("artifact-lightbox");
+  if (lbOverlay) {
+    lbOverlay.addEventListener("click", function (e) {
+      if (e && e.target === lbOverlay) closeArtifactLightbox();
+    });
+  }
 
     app.stopPicture = stopPicture;
     app.openComputer = openComputer;
@@ -1637,5 +2085,6 @@
     app.applyRunsPayload = applyRunsPayload;
     app.pollRuns = pollRuns;
     app.liveRunsOf = liveRunsOf;
+    app.closeArtifactLightbox = closeArtifactLightbox;
   };
 })(typeof window !== "undefined" ? window : globalThis);

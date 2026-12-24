@@ -296,7 +296,7 @@ func desktopRecLineage(request agentruntime.TurnRequest, scope agentruntime.Scop
 	}
 	desktopRecStateMu.Unlock()
 	sk := desktopRecoveryScope(scope)
-	l, err := desktopRecovery().Lineage(sk, desktopRecConversation(request, scope), desktopMessageText(request))
+	l, err := desktopRecovery().Lineage(sk, desktopRecConversation(request, scope), desktopTaskRequestText(request))
 	if err != nil {
 		return "", fmt.Errorf("recovery: refused: the task ledger is unavailable (%v); nothing was done", err)
 	}

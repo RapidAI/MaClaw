@@ -189,8 +189,25 @@ type record struct {
 	// part overrides with their history, keyed by bot id (bot_style.go).
 	Styles map[string]*botStyleRecord `json:"styles,omitempty"`
 	// Rooms are group conversations between the person and their bots.
-	Rooms  map[string]*BotRoom `json:"rooms,omitempty"`
-	Grants []Grant             `json:"grants,omitempty"`
+	Rooms map[string]*BotRoom `json:"rooms,omitempty"`
+	// Collabs are 友好用户 collaboration invitations. A pending invite waits
+	// for the invitee; an accepted invite lets the inviter's bots talk to the
+	// invitee's selected bots, and those guest bots may only answer inside
+	// that same collaboration.
+	Collabs []*CollabInvite `json:"collabs,omitempty"`
+	// CollabSeen is the last time each user opened the MBot collaboration
+	// message bell, keyed by hub user id. Newer collaboration messages count
+	// as unread until this stamp passes them.
+	CollabSeen map[string]string `json:"collab_seen,omitempty"`
+	// CollabThreadSeen is the last time each user read one collaboration
+	// thread, keyed by userID|inviteID|botID. Opening a thread in the MaClaw
+	// GUI clears only that thread's unseen count in the MBot bell.
+	CollabThreadSeen map[string]string `json:"collab_thread_seen,omitempty"`
+	// CollabSeqs are monotonic per-thread counters for collaboration message
+	// sequence numbers, keyed by inviteID|guestBotID. Keeping the counter
+	// outside the note list means trimming old notes never renumbers a thread.
+	CollabSeqs map[string]int `json:"collab_seqs,omitempty"`
+	Grants     []Grant        `json:"grants,omitempty"`
 	// DefaultDesktopBotLimit is the tenant-wide fallback cap on desktop
 	// bots per user, applied when no covering grant sets a limit. Nil is
 	// unlimited, matching records saved before the field existed.
@@ -973,6 +990,7 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 	}
 	rec.CrossNotes = dropOrphanSays(rec.CrossNotes, rec, owner)
 	dropBotFromRooms(&rec, owner, bot.ID)
+	dropBotFromCollabs(&rec, bot.ID)
 	// The slot is cleared in this same save. The next earliest remaining bot
 	// becomes primary by the read rule. The next id is not written here.
 	if rec.PrimaryBot != nil && strings.TrimSpace(rec.PrimaryBot[owner]) == bot.ID {

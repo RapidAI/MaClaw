@@ -280,6 +280,7 @@ import { PLUGIN_AUTHOR_DEFAULT_COMMAND, PLUGIN_AUTHOR_EXPERT_ID } from './compon
 import { BotLocalAccessPrompt } from './components/bots/BotLocalAccessPrompt';
 import { LocalACPPermissionPrompt } from './components/bots/LocalACPPermissionPrompt';
 import { AndroidQRScanDialog } from './components/bots/AndroidQRScanDialog';
+import { BotCollabChatHost } from './components/bots/collab/BotCollabChatHost';
 import type { PendingExpertOpen } from './components/ai/usePendingAssistantTabOpen';
 
 const APP_VERSION = appVersion
@@ -7847,6 +7848,7 @@ ${instruction}`;
                 <div key={toastKey} className="toast" style={{ animationDuration: `${toastDuration}ms` }}>{toastMessage}</div>
             )}
             <AndroidQRScanDialog />
+            <BotCollabChatHost lang={lang} />
                 </div>
             </div>
         </div>

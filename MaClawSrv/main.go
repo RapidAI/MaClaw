@@ -321,6 +321,7 @@ func runServer(ctx context.Context) error {
 	// owner can reuse the desktop's GitHub/GitLab login after a restart.
 	desktopForgeSecretDir = filepath.Join(dataRoot, "forge-secrets")
 	desktopRepoAuthDir = filepath.Join(dataRoot, "desktop-repo-auth")
+	desktopPayVaultDir = filepath.Join(dataRoot, "pay-vault")
 	// Route database tool audit events into the central tenant audit chain
 	// (replaces the per-user JSONL fallback inside the executor).
 	wireDatabaseAuditSink(svc, executor)

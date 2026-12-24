@@ -71,6 +71,7 @@ type BotIntakeSchedule struct {
 	Hour            *int   `json:"hour,omitempty"`
 	Minute          *int   `json:"minute,omitempty"`
 	DayOfWeek       *int   `json:"day_of_week,omitempty"`
+	AutoPay         *bool  `json:"auto_pay,omitempty"`
 }
 
 // BotIntake is the decision.
@@ -268,7 +269,7 @@ Fields:
 - run: 1-based number of the matching running task under "running tasks", or 0 when none applies.
 - commitment: exact id of the matching open commitment under "open commitments", or "" when none applies. Never invent an id.
 - instruction:
-  * For new / supplement / change: the concrete, self-contained work order for the worker (for supplement/change, the whole updated order).
+  * For new / supplement / change: the concrete, self-contained work order for the worker (for supplement/change, the whole updated order). Preserve the user's concrete actions verbatim; the worker has a full desktop browser and can operate websites and publish directly — never weaken an explicit action (such as posting/publishing/ordering) into "prepare a draft" or "publish if a channel is available, otherwise output copyable text".
   * For status: "" when asking about general/all tasks; "__schedules__" when asking specifically about timers/schedules; ONLY the concise target task name/topic when asking about one specific task.
   * For reply / stop / pause / continue / ask: "" (except when nothing is running and a user tells you to proceed with a concrete work plan from earlier messages — see new below).
 - told: when kind is reply, write your complete, warm, natural conversational response here in the user's language (multi-sentence is fine when helpful, matching the persona and recent conversation). For non-reply kinds, leave "" or match ack.
@@ -318,7 +319,7 @@ Fields:
 - kind: new|supplement|change|stop|pause|continue|reply|ask|schedule|status.
 - run: matching 1-based running task number or 0.
 - commitment: matching open commitment id or "".
-- instruction: work order (for new/supplement/change), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
+- instruction: work order (for new/supplement/change — preserve explicit actions verbatim; the worker has a desktop browser and can publish/operate websites directly, never weaken into "draft if no channel"), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
 - told: for kind "reply", your natural conversational response in the user's language.
 - pace: direct|reply|ask|schedule|status; phase: "execute"; spec: false.
 

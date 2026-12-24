@@ -55,7 +55,7 @@ class _BubaoStatusScreenState extends ConsumerState<BubaoStatusScreen> {
       body: RefreshIndicator(
         onRefresh: () => ref.read(bubaoStatusProvider.notifier).refresh(),
         child: status.when(
-          loading: () => const _BubaoList(children: [AppLoading()]),
+          loading: () => const SkeletonList(itemCount: 4),
           error: (error, _) => _BubaoList(
             children: [
               EmptyState(

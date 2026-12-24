@@ -18,9 +18,9 @@
 ///
 /// The two modes differ in what ends a turn, and in what an empty turn
 /// means.
-/// - [VoiceSessionMode.dictation] ends the turn on the first recognized
-///   words. The words are already in the composer; the person edits and
-///   sends them. An empty turn is reported with a toast.
+/// - [VoiceSessionMode.dictation] streams partial hypotheses into the
+///   composer and ends the turn on `finalResult`, terminal status, or
+///   explicit stop. An empty turn is reported with a toast.
 /// - [VoiceSessionMode.talk] ends the turn on the final result or on the
 ///   terminal status, so a partial hypothesis never gets sent on its own.
 ///   An empty turn is not a failure: the page listens again, silently.
@@ -163,6 +163,12 @@ class VoiceSessionController {
   /// the words itself) without giving up the microphone session.
   VoiceSessionMode mode;
 
+  /// Whether the user is actively holding a push-to-talk button.
+  ///
+  /// While true, local PCM capture will not auto-stop on short thinking
+  /// pauses (1.6s silence) — it records until release or [kLocalMaxCaptureMs].
+  bool holdToTalk = false;
+
   /// Where the words go. Mutable for the same reason as [mode].
   VoiceSessionSink sink;
 
@@ -173,8 +179,8 @@ class VoiceSessionController {
   final stt.SpeechToText _speech = stt.SpeechToText();
   AudioRecorder? _recorder;
 
-  /// Live PCM level for the composer meter. Null means this path has no
-  /// samples (system recognition) — the composer pulses instead.
+  /// Live audio level (0..1) for the composer meter and VoiceOrb. Populated
+  /// from both local PCM RMS and system `onSoundLevelChange` dB.
   final ValueNotifier<double?> level = ValueNotifier<double?>(null);
 
   bool listening = false;
@@ -196,6 +202,13 @@ class VoiceSessionController {
   bool _uiReset = false;
   String _prefix = '';
   String _words = '';
+  DateTime? _lastSystemLevelPublish;
+  Completer<void>? _localTurnDone;
+  bool _localCancelled = false;
+  Completer<void>? _finalResultWaiter;
+  int _startToken = 0;
+  bool _cancelRequested = false;
+  bool _cloudRetryActive = false;
 
   /// Whether this turn already handed its text to the sink.
   ///
@@ -273,15 +286,18 @@ class VoiceSessionController {
     // The live path captures the composer draft when the turn starts; the
     // seam has no turn, so it reads it now.
     if (draftPrefix != null) _prefix = draftPrefix!();
-    _words = words;
+    final cleaned = cleanAsrTranscript(words);
+    _words = cleaned;
     // A result opens a turn of its own.
     _delivered = false;
-    sink.onPreview(applyRecognitionHypothesis(_prefix, words));
-    if (mode == VoiceSessionMode.dictation) {
-      if (words.trim().isNotEmpty) _finishTurn(words);
-      return;
+    sink.onPreview(applyRecognitionHypothesis(_prefix, cleaned));
+    if (finalResult) {
+      if (cleaned.isNotEmpty) {
+        _finishTurn(cleaned);
+      } else if (mode == VoiceSessionMode.talk) {
+        _finishTurn('');
+      }
     }
-    if (finalResult) _finishTurn(words);
   }
 
   /// Test seam: takes the engine's stage slot, the way a local turn does.
@@ -308,7 +324,7 @@ class VoiceSessionController {
   void debugSystemStatus(String status) {
     if (_disposed) return;
     if (!listenStatusEndsTurn(status)) return;
-    if (mode == VoiceSessionMode.talk && _words.trim().isNotEmpty) {
+    if (_words.trim().isNotEmpty) {
       _finishTurn(_words);
       return;
     }
@@ -409,10 +425,13 @@ class VoiceSessionController {
         uiReset: _uiReset,
       );
 
-  void _armWatchdog(int gen) {
+  bool _startAborted(int token) =>
+      _disposed || _cancelRequested || token != _startToken;
+
+  void _armWatchdog(int gen, int token) {
     _cancelWatchdog();
     _watchdog = Timer(kListenSilentWatchdog, () {
-      if (_disposed ||
+      if (_startAborted(token) ||
           !listenWatchdogStillOwns(
             armedGen: gen,
             currentGen: _gen,
@@ -421,7 +440,7 @@ class VoiceSessionController {
           )) {
         return;
       }
-      unawaited(_recoverSilent());
+      unawaited(_recoverSilent(token));
     });
   }
 
@@ -439,9 +458,12 @@ class VoiceSessionController {
   /// microphone and the second one looks like "the level does not move".
   Future<void> start() async {
     if (_disposed || listening || _busy || !voiceInputSupported) return;
+    final token = ++_startToken;
+    _cancelRequested = false;
+    _cloudRetryActive = false;
     _busy = true;
     try {
-      await _startOnce();
+      await _startOnce(token);
     } finally {
       _busy = false;
     }
@@ -462,23 +484,98 @@ class VoiceSessionController {
 
   Future<void> _close({required bool deliver}) async {
     if (_disposed) return;
+    // Local SenseVoice path: stopping capture must let `_localDictate` finish
+    // transcribing the recorded PCM and deliver its transcript before `stop()`
+    // returns, rather than emitting a premature empty turn.
+    final localDone = _localTurnDone;
+    if (activeAsr == AsrEngine.local && localDone != null) {
+      if (!deliver) {
+        _cancelRequested = true;
+        _startToken++;
+        _localCancelled = true;
+        _retire();
+        level.value = null;
+        listening = false;
+        recognizing = false;
+        _words = '';
+        _notify();
+        await _stopPlatform(discard: true);
+        return;
+      }
+      listening = false;
+      level.value = null;
+      _notify();
+      try {
+        await _recorder?.stop();
+      } on Object {
+        // Already stopped.
+      }
+      await localDone.future;
+      return;
+    }
+
+    // Invalidate any in-flight `start()` so releasing or cancelling before the
+    // microphone opens never leaves a zombie session behind.
+    _cancelRequested = true;
+    _startToken++;
+
+    if (!deliver) {
+      _retire();
+      _completeFinalWaiter();
+      await _stopPlatform(discard: true);
+      level.value = null;
+      listening = false;
+      recognizing = false;
+      _words = '';
+      _notify();
+      return;
+    }
+
+    // System ASR stop: ask the recognizer to finalize BEFORE retiring `_gen`,
+    // and wait briefly for a trailing `finalResult` so releasing a hold-to-talk
+    // button does not drop the last spoken words.
+    if (listening && !_delivered) {
+      final waiter = Completer<void>();
+      _finalResultWaiter = waiter;
+      await _stopPlatform(discard: false);
+      if (!waiter.isCompleted && !_delivered && !_disposed) {
+        try {
+          await waiter.future.timeout(kSystemStopFinalWait);
+        } on TimeoutException {
+          // Use the best partial collected so far.
+        }
+      }
+      if (identical(_finalResultWaiter, waiter)) {
+        _finalResultWaiter = null;
+      }
+    } else {
+      await _stopPlatform(discard: false);
+    }
+
+    if (_disposed) return;
     final words = _words;
     _retire();
-    await _stopPlatform(discard: !deliver);
     level.value = null;
     listening = false;
     recognizing = false;
     _words = '';
     _notify();
-    if (!deliver) return;
-    if (mode != VoiceSessionMode.talk) return;
     // The final result already ended the turn and delivered the words.
     if (_delivered) return;
-    _delivered = true;
     if (words.trim().isNotEmpty) {
+      _delivered = true;
       sink.onTurnText(words.trim(), previewed: true, audioMs: 0);
-    } else {
+    } else if (mode == VoiceSessionMode.talk) {
+      _delivered = true;
       sink.onEmptyTurn(audioMs: 0);
+    }
+  }
+
+  void _completeFinalWaiter() {
+    final waiter = _finalResultWaiter;
+    _finalResultWaiter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete();
     }
   }
 
@@ -507,26 +604,30 @@ class VoiceSessionController {
     }
   }
 
-  Future<void> _startOnce() async {
+  Future<void> _startOnce(int token) async {
     // The draft the turn starts on. The talk mode strips the live
     // hypothesis with it before it sends the words.
     _prefix = draftPrefix?.call() ?? '';
     await engine.ensurePrefs();
+    if (_startAborted(token)) return;
+    final localReadyInitial = await engine.localAsrReady();
+    if (_startAborted(token)) return;
     final choice = decideAsrFallback(
       systemStarted: false,
-      localReady: await engine.localAsrReady(),
+      localReady: localReadyInitial,
       alreadyFellBack: false,
       engine: engine.asrEngine,
     );
     if (choice != AsrFallbackChoice.local) {
       // 选了本地但模型缺失/校验未过时，localAsrReady 一直是 false。
       // 先试系统识别，别只 toast「稍后再试」就结束。
-      final started = await _startSystem();
-      if (started) return;
+      final started = await _startSystem(token);
+      if (started || _startAborted(token) || _cloudRetryActive) return;
       // The system recognizer never came up. Ask again: the model may have
       // finished downloading while initialize() was in flight. An old false
       // here would short-circuit the local path below.
       final readyNow = await engine.localAsrReady();
+      if (_startAborted(token)) return;
       if (decideAsrFallback(
             systemStarted: false,
             localReady: readyNow,
@@ -534,14 +635,17 @@ class VoiceSessionController {
             engine: engine.asrEngine,
           ) ==
           AsrFallbackChoice.retryLater) {
-        await _fallbackLocal(localReady: false);
+        await _fallbackLocal(localReady: false, token: token);
         return;
       }
+      await _fallbackLocal(localReady: readyNow, token: token);
+      return;
     }
-    await _fallbackLocal(localReady: await engine.localAsrReady());
+    await _fallbackLocal(localReady: localReadyInitial, token: token);
   }
 
-  Future<void> _recoverSilent() async {
+  Future<void> _recoverSilent(int token) async {
+    if (_startAborted(token)) return;
     // Retire first: stop()'s late terminal state must not clear the local
     // capture that starts right after.
     _retire();
@@ -549,10 +653,14 @@ class VoiceSessionController {
     level.value = null;
     listening = false;
     _notify();
-    await _fallbackLocal(localReady: await engine.localAsrReady());
+    if (_startAborted(token)) return;
+    final ready = await engine.localAsrReady();
+    if (_startAborted(token)) return;
+    await _fallbackLocal(localReady: ready, token: token);
   }
 
-  Future<void> _fallbackLocal({required bool localReady}) async {
+  Future<void> _fallbackLocal({required bool localReady, required int token}) async {
+    if (_startAborted(token)) return;
     activeAsr = AsrEngine.local;
     // A new turn: the words of the last one are not delivered again.
     _delivered = false;
@@ -574,7 +682,7 @@ class VoiceSessionController {
       sink.onTurnFailed();
       return;
     }
-    await _localDictate();
+    await _localDictate(token);
   }
 
   /// Why the system recognizer did not come up, when it said so. Only a
@@ -588,20 +696,58 @@ class VoiceSessionController {
   /// the default (usually cloud) recognizer, which hears nothing on a phone
   /// without GMS or network. A phone with no on-device model refuses that
   /// attempt outright, so the second try keeps the default recognizer.
-  Future<bool> _startSystem() async {
-    if (await _startSystemWith(onDevice: true)) return true;
-    if (_disposed) return false;
-    return _startSystemWith(onDevice: false);
+  Future<bool> _startSystem(int token) async {
+    if (_startAborted(token)) return false;
+    if (await _startSystemWith(onDevice: true, token: token)) return true;
+    if (_startAborted(token) || _cloudRetryActive) return false;
+    return _startSystemWith(onDevice: false, token: token);
   }
 
-  Future<bool> _startSystemWith({required bool onDevice}) async {
+  /// Retries the default (cloud) system recognizer after an asynchronous
+  /// `onDevice: true` refusal, falling back to local SenseVoice if that also
+  /// fails.
+  Future<void> _retrySystemCloud(int token) async {
+    if (_cloudRetryActive || _startAborted(token)) return;
+    _cloudRetryActive = true;
+    try {
+      _retire();
+      await _stopPlatform(discard: true);
+      level.value = null;
+      listening = false;
+      _notify();
+      if (_startAborted(token)) return;
+      if (await _startSystemWith(onDevice: false, token: token)) return;
+      if (_startAborted(token)) return;
+      final ready = await engine.localAsrReady();
+      if (_startAborted(token)) return;
+      await _fallbackLocal(localReady: ready, token: token);
+    } finally {
+      _cloudRetryActive = false;
+    }
+  }
+
+  Future<bool> _startSystemWith({required bool onDevice, required int token}) async {
+    if (_startAborted(token)) return false;
     final gen = ++_gen;
     final bool ok;
     try {
       ok = await _speech
           .initialize(
-            onError: (_) {
+            onError: (err) {
               if (!_owns(gen)) return;
+              final code = err.errorMsg;
+              if (onDevice &&
+                  systemListenOnDeviceUnsupported(code) &&
+                  _words.trim().isEmpty) {
+                // On-device model missing/unsupported: retry default system
+                // recognizer immediately instead of waiting out the watchdog.
+                unawaited(_retrySystemCloud(token));
+                return;
+              }
+              if (_words.trim().isNotEmpty) {
+                _finishTurn(_words);
+                return;
+              }
               // The platform is done, but a terminal state or the final
               // hypothesis may still be in the channel. Only reset the
               // chrome; the watchdog keeps this generation and falls back.
@@ -613,35 +759,34 @@ class VoiceSessionController {
                 _cancelWatchdog();
                 return;
               }
-              // The terminal status can arrive before the final result. In
-              // talk mode the words collected so far are the turn; in
-              // dictation mode the late result still has to land, so only
-              // the chrome is dropped.
-              if (mode == VoiceSessionMode.talk && _words.trim().isNotEmpty) {
+              if (_words.trim().isNotEmpty) {
                 _finishTurn(_words);
                 return;
               }
+              _completeFinalWaiter();
               _markUiReset();
             },
           )
-          .timeout(kSystemListenProbeTimeout);
+          .timeout(kSystemInitTimeout);
     } on Object catch (e) {
       _systemReason = '$e';
       _retire();
       return false;
     }
-    if (!ok || _disposed) return false;
+    if (!ok || _startAborted(token)) return false;
     _prefix = draftPrefix?.call() ?? '';
     _words = '';
+    _lastSystemLevelPublish = null;
     final fallbackLocaleId = localeId();
     _uiReset = false;
     try {
       // initialize() returning true still does not prove a recognizer
       // exists: speech_to_text 7.x drops the platform bool and Android
       // answers success(true) with a null recognizer. Probe before opening
-      // the mic so a missing recognizer falls back immediately.
-      final before = await _probe(fallbackLocaleId);
-      if (_disposed) return false;
+      // the mic so a missing recognizer falls back immediately, ignoring any
+      // stale lastError left over from a previous session or on-device attempt.
+      final before = await _probe(fallbackLocaleId, ignoreStaleError: true);
+      if (_startAborted(token)) return false;
       if (systemListenUnavailable(before.probe)) {
         _systemReason = systemListenProbeReason(before.probe);
         _retire();
@@ -661,25 +806,35 @@ class VoiceSessionController {
           listenMode: stt.ListenMode.dictation,
           onDevice: params.onDevice,
         ),
-        onSoundLevelChange: (_) => _cancelWatchdog(),
+        onSoundLevelChange: (db) {
+          if (!_owns(gen) || _disposed) return;
+          _cancelWatchdog();
+          final now = DateTime.now();
+          if (shouldPublishListenLevel(
+            now: now,
+            lastPublish: _lastSystemLevelPublish,
+          )) {
+            level.value = normalizeSystemSoundLevel(
+              db,
+              isIos: defaultTargetPlatform == TargetPlatform.iOS ||
+                  defaultTargetPlatform == TargetPlatform.macOS,
+            );
+            _lastSystemLevelPublish = now;
+          }
+        },
         onResult: (result) {
           if (!_owns(gen) || _disposed) return;
           _cancelWatchdog();
-          final words = result.recognizedWords;
-          _words = words;
-          sink.onPreview(applyRecognitionHypothesis(_prefix, words));
-          if (mode == VoiceSessionMode.dictation) {
-            // Words are on screen: retire so the watchdog cannot open a
-            // second mic for the same utterance.
-            if (words.trim().isNotEmpty) {
-              _finishTurn(words);
-            }
-            return;
+          final words = cleanAsrTranscript(result.recognizedWords);
+          if (words.isNotEmpty) {
+            _words = words;
+            sink.onPreview(applyRecognitionHypothesis(_prefix, words));
           }
-          // Talk mode: a partial is not the turn. The final result, or the
-          // terminal status, ends it.
+          // Both dictation and talk modes stream partials live and finish on
+          // `finalResult` (or terminal status / explicit stop) so multi-word
+          // sentences are never truncated after the first syllable.
           if (result.finalResult) {
-            _finishTurn(words);
+            _finishTurn(_words);
           }
         },
       );
@@ -690,12 +845,22 @@ class VoiceSessionController {
       _notify();
       return false;
     }
-    if (_disposed) return false;
+    if (_startAborted(token) || (onDevice && _cloudRetryActive)) {
+      if (_startAborted(token) && !listening) {
+        unawaited(_stopPlatform(discard: true));
+      }
+      return false;
+    }
     // listen() returned normally, which still does not prove a recognizer
     // exists. Probe once more: a recognizer that died, lost permission or
     // lost its languages must fall back now, not after the watchdog.
     final after = await _probe(fallbackLocaleId);
-    if (_disposed) return false;
+    if (_startAborted(token) || (onDevice && _cloudRetryActive)) {
+      if (_startAborted(token) && !listening) {
+        unawaited(_stopPlatform(discard: true));
+      }
+      return false;
+    }
     if (systemListenUnavailable(after.probe)) {
       _systemReason = systemListenProbeReason(after.probe);
       _retire();
@@ -708,7 +873,7 @@ class VoiceSessionController {
       _notify();
       return false;
     }
-    _armWatchdog(gen);
+    _armWatchdog(gen, token);
     return true;
   }
 
@@ -716,10 +881,11 @@ class VoiceSessionController {
   /// and the page is told what was heard.
   void _finishTurn(String words) {
     _retire();
+    _completeFinalWaiter();
     level.value = null;
     listening = false;
     _notify();
-    final text = words.trim();
+    final text = cleanAsrTranscript(words);
     _delivered = true;
     if (text.isEmpty) {
       _reportEmpty(0);
@@ -746,8 +912,9 @@ class VoiceSessionController {
   }
 
   Future<({SystemListenProbe probe, String? localeId})> _probe(
-    String fallbackLocaleId,
-  ) async {
+    String fallbackLocaleId, {
+    bool ignoreStaleError = false,
+  }) async {
     var granted = false;
     var timedOut = false;
     try {
@@ -767,7 +934,7 @@ class VoiceSessionController {
         locales = const [];
       }
     }
-    final err = _speech.lastError;
+    final err = ignoreStaleError ? null : _speech.lastError;
     return (
       probe: SystemListenProbe(
         permissionGranted: timedOut || granted,
@@ -780,9 +947,11 @@ class VoiceSessionController {
     );
   }
 
-  Future<void> _localDictate() async {
+  Future<void> _localDictate(int token) async {
     final msg = messages();
-    if (!await engine.localAsrReady()) {
+    final ready = await engine.localAsrReady();
+    if (_startAborted(token)) return;
+    if (!ready) {
       if (!nativeVoiceSupported()) {
         toast(msg.missingEngine);
         sink.onTurnFailed();
@@ -793,75 +962,90 @@ class VoiceSessionController {
       sink.onTurnFailed();
       return;
     }
-    final pcm = await _capturePcm();
-    if (pcm == null || _disposed) {
-      // The capture already said why (no permission, mic would not open).
-      sink.onTurnFailed();
-      return;
-    }
-    final audioMs = pcm.length ~/ 32;
-    if (pcm.length < 32000) {
-      _reportEmpty(audioMs);
-      return;
-    }
-    _setRecognizing(true);
-    _installStageHandler();
+    final wasHoldToTalk = holdToTalk;
+    final turnDone = Completer<void>();
+    _localTurnDone = turnDone;
+    _localCancelled = false;
     try {
-      final text = (await engine.transcribe(pcm)).trim();
-      if (RegExp(r'[\w一-鿿]{2,}').hasMatch(text)) {
-        _delivered = true;
-        sink.onTurnText(text, previewed: false, audioMs: audioMs);
-      } else {
-        _reportEmpty(audioMs);
-      }
-    } on Object catch (error) {
-      // Say what the engine said: "识别失败" alone left a downloaded model
-      // that fails to load indistinguishable from a silent microphone.
-      final reason = '$error'.trim();
-      if (!await engine.localAsrReady()) {
-        // Weights were dropped by a failed verification. Retry the system
-        // path only when the user chose local and we came from system.
-        if (engine.asrEngine == AsrEngine.local) {
-          if (await _startSystem()) return;
-        }
-        if (!nativeVoiceSupported()) {
-          toast(msg.missingEngine);
-          sink.onTurnFailed();
-          return;
-        }
-        onLocalModelNeeded();
-        toast(msg.downloading);
+      final pcm = await _capturePcm(token);
+      if (_localCancelled || _startAborted(token)) return;
+      if (pcm == null) {
+        // The capture already said why (no permission, mic would not open).
         sink.onTurnFailed();
         return;
       }
-      if (mode == VoiceSessionMode.dictation) {
-        toast(
-          reason.isEmpty
-              ? msg.transcribeFailed
-              : msg.transcribeFailedWith(reason),
-        );
+      final audioMs = pcm.length ~/ 32;
+      if (pcm.length < kLocalMinPcmBytes) {
+        _reportEmpty(audioMs);
         return;
       }
-      // A timeout is not "nothing was heard": the person waited a minute and
-      // a half for an answer. Say so — in talk mode too, where a failed turn
-      // would otherwise be silent.
-      if (error is VoiceTimeout) {
-        toast(msg.transcribeFailedWith(reason));
+      _setRecognizing(true);
+      _installStageHandler();
+      try {
+        final text = cleanAsrTranscript(await engine.transcribe(pcm));
+        if (_localCancelled || _disposed) return;
+        if (isUsableAsrTranscript(text)) {
+          _delivered = true;
+          sink.onTurnText(text, previewed: false, audioMs: audioMs);
+        } else {
+          _reportEmpty(audioMs);
+        }
+      } on Object catch (error) {
+        if (_localCancelled || _disposed) return;
+        // Say what the engine said: "识别失败" alone left a downloaded model
+        // that fails to load indistinguishable from a silent microphone.
+        final reason = '$error'.trim();
+        if (!await engine.localAsrReady()) {
+          // Weights were dropped by a failed verification. Retry the system
+          // path only when the user chose local and we came from system.
+          if (engine.asrEngine == AsrEngine.local) {
+            if (await _startSystem(token)) return;
+          }
+          if (!nativeVoiceSupported()) {
+            toast(msg.missingEngine);
+            sink.onTurnFailed();
+            return;
+          }
+          onLocalModelNeeded();
+          toast(msg.downloading);
+          sink.onTurnFailed();
+          return;
+        }
+        if (mode == VoiceSessionMode.dictation || wasHoldToTalk) {
+          toast(
+            reason.isEmpty
+                ? msg.transcribeFailed
+                : msg.transcribeFailedWith(reason),
+          );
+          sink.onTurnFailed();
+          return;
+        }
+        // A timeout is not "nothing was heard": the person waited a minute and
+        // a half for an answer. Say so — in talk mode too, where a failed turn
+        // would otherwise be silent.
+        if (error is VoiceTimeout) {
+          toast(msg.transcribeFailedWith(reason));
+        }
+        // Talk mode: a failed transcription is not a reason to leave the
+        // voice assistant. Listen again, quietly.
+        sink.onEmptyTurn(audioMs: audioMs);
+      } finally {
+        _removeStageHandler();
+        _preparing = false;
+        _setRecognizing(false);
       }
-      // Talk mode: a failed transcription is not a reason to leave the
-      // voice assistant. Listen again, quietly.
-      sink.onEmptyTurn(audioMs: audioMs);
     } finally {
-      _removeStageHandler();
-      _preparing = false;
-      _setRecognizing(false);
+      if (!turnDone.isCompleted) turnDone.complete();
+      if (identical(_localTurnDone, turnDone)) _localTurnDone = null;
     }
   }
 
-  Future<Uint8List?> _capturePcm() async {
+  Future<Uint8List?> _capturePcm(int token) async {
     final recorder = _recorder ??= sharedRecorder();
     final msg = messages();
-    if (!await recorder.hasPermission()) {
+    final granted = await recorder.hasPermission();
+    if (_startAborted(token)) return null;
+    if (!granted) {
       toast(msg.micPermission);
       return null;
     }
@@ -875,21 +1059,29 @@ class VoiceSessionController {
         ),
       );
     } on Object {
-      toast(msg.micOpenFailed);
+      if (!_startAborted(token)) toast(msg.micOpenFailed);
       return null;
     }
-    if (!_disposed) {
-      _begin(AsrEngine.local);
-      level.value = 0;
+    if (_startAborted(token)) {
+      try {
+        await recorder.stop();
+      } on Object {
+        // Already stopped.
+      }
+      return null;
     }
+    _begin(AsrEngine.local);
+    level.value = 0;
     final buf = BytesBuilder(copy: false);
+    var hasSpeech = false;
     var lastLoud = DateTime.now();
     DateTime? lastLevelPublish;
     double? lastRms;
     var levelPending = false;
+    var stopped = false;
     try {
       await for (final chunk in stream) {
-        if (!listening || _disposed) break;
+        if (!listening || _disposed || _localCancelled) break;
         buf.add(chunk);
         var sum = 0.0;
         final n = chunk.length ~/ 2;
@@ -909,11 +1101,28 @@ class VoiceSessionController {
           level.value = normalizeListenLevel(rms);
           lastLevelPublish = now;
         }
-        if (rms > 400) lastLoud = now;
+        if (rms > kLocalSpeechRmsThreshold) {
+          hasSpeech = true;
+          lastLoud = now;
+        }
         final totalMs = buf.length / 32;
         final silenceMs = now.difference(lastLoud).inMilliseconds;
-        if ((totalMs > 700 && silenceMs > 1200) || totalMs > 20000) {
-          await recorder.stop();
+        // While holding a push-to-talk button, never cut off the user on short
+        // thinking pauses; only cap at the max duration.
+        final shouldAutoStop = holdToTalk
+            ? totalMs > kLocalMaxCaptureMs
+            : (hasSpeech &&
+                    totalMs > 600 &&
+                    silenceMs > kLocalPostSpeechSilenceMs) ||
+                (!hasSpeech && totalMs > kLocalNoSpeechTimeoutMs) ||
+                totalMs > kLocalMaxCaptureMs;
+        if (shouldAutoStop) {
+          stopped = true;
+          try {
+            await recorder.stop();
+          } on Object {
+            // Already stopped.
+          }
           break;
         }
       }
@@ -925,7 +1134,13 @@ class VoiceSessionController {
       // One frame so the last level paints before it is cleared.
       await Future<void>.delayed(kListenLevelFlushHold);
     }
-    await recorder.stop();
+    if (!stopped) {
+      try {
+        await recorder.stop();
+      } on Object {
+        // Already stopped.
+      }
+    }
     if (!_disposed) {
       level.value = null;
       listening = false;
@@ -936,7 +1151,16 @@ class VoiceSessionController {
 
   void dispose() {
     _disposed = true;
+    _cancelRequested = true;
+    _startToken++;
+    _localCancelled = true;
     _retire();
+    _completeFinalWaiter();
+    final localDone = _localTurnDone;
+    _localTurnDone = null;
+    if (localDone != null && !localDone.isCompleted) {
+      localDone.complete();
+    }
     listening = false;
     recognizing = false;
     level.value = null;
@@ -978,6 +1202,7 @@ class ComposerDictation {
   ValueListenable<double?> get level => _session.level;
   bool get listening => _session.listening;
   bool get recognizing => _session.recognizing;
+  bool get preparing => _session.preparing;
   AsrEngine get activeAsr => _session.activeAsr;
 
   /// The page repaints when a status line changes.

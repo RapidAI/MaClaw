@@ -4000,12 +4000,16 @@ func (c *coreAgentCallbacks) executeToolStructuredUnguarded(name, argsJSON strin
 	case "ask_user":
 		// Remember this one question. Only a later message that names its
 		// id or its run runs in execute; a new order is judged again.
+		botID := ""
+		if c != nil && c.messageMetadata != nil {
+			botID = c.messageMetadata["bot_id"]
+		}
 		if c != nil && strings.TrimSpace(c.messageMetadata["bot_phase"]) == "plan" {
-			botID := ""
-			if c.messageMetadata != nil {
-				botID = c.messageMetadata["bot_id"]
-			}
 			desktopbot.NotePlanAsk(c.principal.TenantID, c.principal.UserID, botID, agentruntime.ToolCallID(c.parentContext()), c.runID)
+		} else if c != nil && strings.TrimSpace(botID) != "" {
+			if refusal, blocked := desktopbot.CheckAskUserGuard(c.parentContext(), c.principal.TenantID, c.principal.UserID, botID, c.runID, args); blocked {
+				return agent.ToolExecutionResult{Result: refusal, Outcome: agent.ToolExecutionOutcomeError}
+			}
 		}
 		return toolTextResult(agent.ToolAskUser(args))
 	case "task":

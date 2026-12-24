@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"log"
 	"os"
 	"strings"
 
@@ -38,7 +39,7 @@ func skydiveUIPIToolGated(tool string) bool {
 // mapping, with the handler's pixel-click policy gates). Without a point
 // the caller falls back to checking the foreground window.
 func skydiveUIPICheckPoint(call skydiveToolCall) (int, int, bool) {
-	sess := cuSession()
+	sess := skydiveActiveSession()
 	if sess == nil {
 		return 0, 0, false
 	}
@@ -56,7 +57,10 @@ func skydiveUIPICheckPoint(call skydiveToolCall) (int, int, bool) {
 		if !sess.AllowPixelClick() {
 			return 0, 0, false
 		}
-		return skydiveUIPIPixelPoint(sess, call.Args, "from_x", "from_y")
+		if px, py, ok := skydiveUIPIPixelPoint(sess, call.Args, "from_x", "from_y"); ok {
+			return px, py, true
+		}
+		return skydiveUIPIPixelPoint(sess, call.Args, "x1", "y1")
 	case "computer_scroll":
 		if ref := guiStrArg(call.Args, "ref", ""); ref != "" {
 			return skydiveUIPIRefPoint(sess, ref)
@@ -110,7 +114,11 @@ func skydiveUIPICheck(call skydiveToolCall) (bool, string) {
 		return true, ""
 	}
 	px, py, hasPoint := skydiveUIPICheckPoint(call)
-	return skydiveUIPIPrecheck(px, py, hasPoint)
+	allowed, human := skydiveUIPIPrecheck(px, py, hasPoint)
+	if !allowed {
+		log.Printf("[skydive] uipi blocked tool=%s has_pt=%t pt=(%d,%d) reason=%q", call.Tool, hasPoint, px, py, human)
+	}
+	return allowed, human
 }
 
 // skydiveUIPINotifyBlocked surfaces a readable refusal to the operator.

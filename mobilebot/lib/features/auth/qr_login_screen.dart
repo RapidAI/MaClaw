@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -7,7 +8,6 @@ import '../../core/hub_config.dart';
 import '../../core/locale.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
-import '../../core/ui_kit.dart';
 import 'desktop_auth_qr.dart';
 
 /// What a scanned QR is for.
@@ -240,9 +240,18 @@ class _QrLoginScreenState extends ConsumerState<QrLoginScreen> {
     for (final barcode in capture.barcodes) {
       final value = barcode.rawValue?.trim() ?? '';
       if (value.isEmpty) continue;
+      HapticFeedback.mediumImpact();
       _submit(value);
       return;
     }
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    HapticFeedback.selectionClick();
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (!mounted || text.isEmpty) return;
+    _manualCtrl.text = text;
   }
 
   @override
@@ -251,22 +260,15 @@ class _QrLoginScreenState extends ConsumerState<QrLoginScreen> {
     final scheme = theme.colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            const BrandMark(size: 26, tile: true),
-            const SizedBox(width: AppSpacing.sm + 2),
-            Flexible(
-              child: Text(
-                _isAuthorize ? '授权设备' : context.S.scanToSignIn,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
+        title: Text(
+          _isAuthorize ? '授权设备' : context.S.scanToSignIn,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
       ),
       body: SafeArea(
         child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.fromLTRB(
             AppSpacing.xl,
             AppSpacing.lg,
@@ -315,16 +317,21 @@ class _QrLoginScreenState extends ConsumerState<QrLoginScreen> {
               decoration: InputDecoration(
                 labelText: context.S.qrPasteLabel,
                 prefixIcon: const Icon(Icons.qr_code_2_outlined),
-                border: const OutlineInputBorder(
-                  borderRadius: BorderRadius.all(
-                    Radius.circular(AppRadius.md),
-                  ),
+                suffixIcon: IconButton(
+                  tooltip: '粘贴',
+                  icon: const Icon(Icons.content_paste_rounded, size: 19),
+                  onPressed: _submitting ? null : _pasteFromClipboard,
                 ),
               ),
             ),
             const SizedBox(height: AppSpacing.md),
             FilledButton.icon(
-              onPressed: _submitting ? null : () => _submit(_manualCtrl.text),
+              onPressed: _submitting
+                  ? null
+                  : () {
+                      HapticFeedback.lightImpact();
+                      _submit(_manualCtrl.text);
+                    },
               icon: _submitting
                   ? const SizedBox.square(
                       dimension: 18,

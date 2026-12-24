@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -246,6 +247,7 @@ func skydiveRunLocalDecision(a *App, epoch uint64, text string, call skydiveTool
 	}
 	window := skydiveForegroundTitle()
 	if computeruse.TitleBlocked(window) {
+		log.Printf("[skydive] local skip reason=security_window source=%s tool=%s window=%q", source, call.Tool, window)
 		skydiveSetReason(skydiveReasonSecurityWindow)
 		return
 	}
@@ -257,6 +259,7 @@ func skydiveRunLocalDecision(a *App, epoch uint64, text string, call skydiveTool
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
 		}
+		log.Printf("[skydive] local skip reason=observe_refused source=%s tool=%s window=%q out=%q", source, call.Tool, window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {

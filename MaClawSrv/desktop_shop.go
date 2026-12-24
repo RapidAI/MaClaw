@@ -38,19 +38,72 @@ func desktopCompactShoppingText(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 
+// desktopLooksLikeProductTitle rejects price-only or punctuation-only page
+// titles (such as JD's dynamic "¥1.8 | ¥3.8" document.title) so they never
+// overwrite a real picked product title or poison payment episode items.
+func desktopLooksLikeProductTitle(s string) bool {
+	s = desktopCompactShoppingText(s)
+	if s == "" {
+		return false
+	}
+	letters := 0
+	for _, f := range strings.Fields(s) {
+		switch strings.ToLower(strings.Trim(f, "¥￥$€£|/-:：,，.。()（）[]【】")) {
+		case "rmb", "cny", "usd", "hkd", "eur", "gbp", "jpy":
+			continue
+		}
+		for _, r := range f {
+			if unicode.IsLetter(r) {
+				letters++
+				if letters >= 2 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func desktopStripLeadingShopTag(s string) string {
+	for {
+		s = strings.TrimSpace(s)
+		if strings.HasPrefix(s, "【") {
+			if idx := strings.Index(s, "】"); idx > 0 {
+				s = s[idx+len("】"):]
+				continue
+			}
+		}
+		if strings.HasPrefix(s, "[") {
+			if idx := strings.Index(s, "]"); idx > 0 {
+				s = s[idx+1:]
+				continue
+			}
+		}
+		return strings.TrimSpace(s)
+	}
+}
+
 func desktopSameShoppingTitle(a, b string) bool {
-	a, b = strings.ToLower(desktopCompactShoppingText(a)), strings.ToLower(desktopCompactShoppingText(b))
+	a = strings.ToLower(desktopStripLeadingShopTag(desktopCompactShoppingText(a)))
+	b = strings.ToLower(desktopStripLeadingShopTag(desktopCompactShoppingText(b)))
 	if a == "" || b == "" {
 		return false
 	}
 	if a == b || strings.Contains(a, b) || strings.Contains(b, a) {
 		return true
 	}
-	head := []rune(a)
-	if len(head) > 12 {
-		head = head[:12]
+	headA := []rune(a)
+	if len(headA) > 12 {
+		headA = headA[:12]
 	}
-	return len(head) >= 6 && strings.Contains(b, string(head))
+	if len(headA) >= 6 && strings.Contains(b, string(headA)) {
+		return true
+	}
+	headB := []rune(b)
+	if len(headB) > 12 {
+		headB = headB[:12]
+	}
+	return len(headB) >= 6 && strings.Contains(a, string(headB))
 }
 
 func desktopPurchaseExpectationList(runID string) []desktopPurchaseExpectation {
@@ -82,7 +135,7 @@ func desktopRememberPickedProduct(runID, title, price string) {
 	runID = strings.TrimSpace(runID)
 	title = desktopCompactShoppingText(title)
 	price = strings.TrimSpace(price)
-	if runID == "" || title == "" {
+	if runID == "" || !desktopLooksLikeProductTitle(title) {
 		return
 	}
 	list := desktopPurchaseExpectationList(runID)
@@ -107,10 +160,25 @@ func desktopRememberBoughtProduct(runID, product string, price ...string) {
 	if len(price) > 0 {
 		p = strings.TrimSpace(price[0])
 	}
-	if runID == "" || product == "" {
+	if runID == "" {
 		return
 	}
 	list := desktopPurchaseExpectationList(runID)
+	if !desktopLooksLikeProductTitle(product) {
+		// Product pages sometimes expose a price-only document.title
+		// (e.g. JD's "¥1.8 | ¥3.8"). Never overwrite a real picked title
+		// with it, and still mark the latest unbought pick as bought so
+		// the payment episode keeps the real product name for order-list
+		// verification.
+		if len(list) > 0 && !list[len(list)-1].Bought {
+			if p != "" {
+				list[len(list)-1].Price = p
+			}
+			list[len(list)-1].Bought = true
+			desktopStorePurchaseExpectations(runID, list)
+		}
+		return
+	}
 	for i := range list {
 		if desktopSameShoppingTitle(list[i].Title, product) {
 			list = desktopUpdatePurchaseExpectation(list, i, product, p)
@@ -342,6 +410,17 @@ func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgent
 	text := string(body)
 	if check := desktopShopOrderVerification(scope, rb); check != "" {
 		text += "\n" + check
+	}
+	// If the run reached the order-confirm page without a valid bought product
+	// title (for example, direct navigation to a product page whose title was
+	// price-only), capture the confirmed line items so the upcoming payment
+	// episode can still narrow the order list after hand-back.
+	if strings.EqualFold(strings.TrimSpace(rb.Kind), "review") && rb.SubmitControl &&
+		len(rb.Lines) > 0 && len(rb.Lines) <= 5 &&
+		len(desktopBoughtExpectations(desktopPurchaseExpectations(scope.RunID))) == 0 {
+		for _, line := range rb.Lines {
+			desktopRememberBoughtProduct(scope.RunID, line.Title, line.Price)
+		}
 	}
 	// The run learns only from this text, and the ledger prompt was fixed at
 	// turn start: it never hears that its own readback just closed the

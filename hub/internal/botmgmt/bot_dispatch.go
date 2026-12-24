@@ -42,7 +42,7 @@ const (
 	// starts a run used to leave that mark set, so the person's line was
 	// not tried again. Three admits, then one visible line in the room.
 	roomAdmitTries = 3
-	sweepEvery = 2 * time.Minute
+	sweepEvery     = 2 * time.Minute
 	// sweepShards spreads idle users across ticks so one tick no longer takes
 	// botmgmt's global lock once per user seen since boot (CPU-9). A user with
 	// an active retry or a queued re-kick is still swept every tick.
@@ -53,15 +53,15 @@ const (
 )
 
 type botDispatchState struct {
-	mu      sync.Mutex
-	running map[string]bool
-	again   map[string]bool
-	retries map[string]int
-	timer   map[string]*time.Timer
-	gui     map[string]time.Time
-	wakes   map[string][]time.Time
-	fails   map[string]int
-	users   map[string][2]string
+	mu         sync.Mutex
+	running    map[string]bool
+	again      map[string]bool
+	retries    map[string]int
+	timer      map[string]*time.Timer
+	gui        map[string]time.Time
+	wakes      map[string][]time.Time
+	fails      map[string]int
+	users      map[string][2]string
 	sweep      bool
 	sweepShard int
 	// saved marks tenant|user pairs already on the persisted roster.
@@ -866,11 +866,22 @@ func (s *Service) PostBotDelegateFromInstance(ctx context.Context, tenantID, use
 	if from == "" {
 		return BotCrossNote{}, ErrNotFound
 	}
-	id, rerr := resolveParticipantErr(rec, userID, in.Target)
-	if rerr != nil {
-		return BotCrossNote{}, rerr
+	// Collaboration targets are resolved and checked by PostBotCrossTalk
+	// under the collaboration boundary: a shared guest bot may only address
+	// its inviter's bots, and an inviter's bot may address a shared guest bot.
+	if len(collabSharedInvites(rec, userID, from)) > 0 {
+		inv, _, _, rerr := resolveCollabReplyForGuest(rec, userID, from, in.CollabID, in.ReplyTo, in.Target, true)
+		if rerr != nil || inv == nil {
+			return BotCrossNote{}, ErrCollabIsolation
+		}
+		in.CollabID = inv.ID
+	} else if _, guestID := collabGuestTarget(rec, userID, in.Target); guestID == "" {
+		id, rerr := resolveParticipantErr(rec, userID, in.Target)
+		if rerr != nil {
+			return BotCrossNote{}, rerr
+		}
+		in.Target = id
 	}
-	in.Target = id
 	in.Kind = "delegate"
 	return s.PostBotCrossTalk(ctx, tenantID, userID, from, in)
 }

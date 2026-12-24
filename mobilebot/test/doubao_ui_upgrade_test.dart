@@ -212,7 +212,119 @@ void main() {
     expect(find.text('准备取消'), findsOneWidget);
     expect(find.text('松开取消'), findsOneWidget);
 
-    // Unmount so VoiceOrb's breathing ticker stops cleanly.
+    // Recognizing state with engine badge stays visible after release.
+    await tester.pumpWidget(
+      l10nApp(
+        child: const Scaffold(
+          body: Center(
+            child: DoubaoVoicePanel(
+              level: null,
+              cancelArmed: false,
+              transcript: '',
+              recognizing: true,
+              engineLabel: '本地识别',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('正在识别语音…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('doubao-voice-engine')), findsOneWidget);
+    expect(find.text('本地识别'), findsOneWidget);
+    expect(find.byKey(const ValueKey('doubao-voice-recognizing')), findsOneWidget);
+
+    // Unmount so tickers stop cleanly.
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('ChatComposer keeps hold-to-talk mic mounted while talkActive and shows recognizing spinner', (
+    tester,
+  ) async {
+    final ctrl = TextEditingController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      l10nApp(
+        child: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: ChatComposer(
+              controller: ctrl,
+              hint: '输入消息',
+              sending: false,
+              onSend: () {},
+              onTalkStart: () {},
+              onTalkEnd: () {},
+              listening: true,
+              talkActive: true,
+              recognizing: true,
+              listenStatus: '本地识别中…',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Must NOT swap to composer-muse-voice-strip while finger is down (talkActive).
+    expect(find.byKey(const ValueKey('composer-muse-voice-strip')), findsNothing);
+    expect(find.byKey(const ValueKey('listen-status-spinner')), findsOneWidget);
+    expect(find.text('本地识别中…'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('ChatComposer voice strip discard, stop, and send dispatch to onMic during dictation', (
+    tester,
+  ) async {
+    final ctrl = TextEditingController(text: '听写草稿');
+    addTearDown(ctrl.dispose);
+    var micTaps = 0;
+    var sends = 0;
+    var talkEnds = 0;
+    var talkCancels = 0;
+
+    await tester.pumpWidget(
+      l10nApp(
+        child: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: ChatComposer(
+              controller: ctrl,
+              hint: '输入消息',
+              sending: false,
+              onSend: () => sends++,
+              onMic: () => micTaps++,
+              onTalkStart: () {},
+              onTalkEnd: () => talkEnds++,
+              onTalkCancel: () => talkCancels++,
+              listening: true,
+              talkActive: false,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byKey(const ValueKey('composer-muse-voice-strip')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('composer-voice-stop')));
+    await tester.pump();
+    expect(micTaps, 1);
+    expect(talkEnds, 0);
+
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.pump();
+    expect(micTaps, 2);
+    expect(sends, 1);
+    expect(talkEnds, 0);
+
+    await tester.tap(find.byKey(const ValueKey('composer-voice-discard')));
+    await tester.pump();
+    expect(micTaps, 3);
+    expect(talkCancels, 0);
+    expect(ctrl.text, isEmpty);
+
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

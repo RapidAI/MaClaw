@@ -355,6 +355,12 @@ func (p *publishRun) inputImageHere(obj string, k int) error {
 	before := p.imgCount(obj)
 	var tried []string
 	for inputIndex := 0; inputIndex < 4; inputIndex++ {
+		if inputIndex > 0 && p.imgCount(obj) > before {
+			// A slow upload from the previous file input just landed; do not
+			// upload a second copy through the next input element.
+			time.Sleep(300 * time.Millisecond)
+			return nil
+		}
 		inputObj, err := p.element("(() => {" + publishHelpersJS + " return __all('[data-mc-file=\"" + fmt.Sprint(inputIndex) + "\"]')[0] || null; })()")
 		if err != nil || inputObj == "" {
 			break
@@ -426,13 +432,76 @@ func (p *publishRun) waitInputImageUpload(t0 time.Time, k int) error {
 	return fmt.Errorf("picture %d upload did not finish within %s", k+1, pictureWait)
 }
 
+var richPasteBlockEndRe = regexp.MustCompile(`(?i)</(?:p|h[1-6]|ul|ol|pre|blockquote|table|div)>|<hr\s*/?>`)
+
+// splitRichHTMLChunks splits a large HTML segment at top-level block closing
+// tags so rich-text editors (Draft.js / ProseMirror / Slate) never freeze the
+// browser main thread and trigger CDP Runtime.callFunctionOn timeouts on a
+// single giant paste event.
+func splitRichHTMLChunks(h string, maxRunes int) []string {
+	if maxRunes <= 0 || len([]rune(h)) <= maxRunes {
+		return []string{h}
+	}
+	locs := richPasteBlockEndRe.FindAllStringIndex(h, -1)
+	if len(locs) < 2 {
+		return []string{h}
+	}
+	var chunks []string
+	start := 0
+	for i, loc := range locs {
+		end := loc[1]
+		part := h[start:end]
+		// Flush when this chunk reaches the target size, or on the last match
+		// if trailing text follows.
+		if len([]rune(part)) >= maxRunes || i == len(locs)-1 {
+			if strings.TrimSpace(part) != "" {
+				chunks = append(chunks, part)
+			}
+			start = end
+		}
+	}
+	if start < len(h) {
+		if tail := h[start:]; strings.TrimSpace(tail) != "" {
+			chunks = append(chunks, tail)
+		}
+	}
+	if len(chunks) == 0 {
+		return []string{h}
+	}
+	return chunks
+}
+
 func (p *publishRun) pasteHTML(obj, h, text string) error {
 	if strings.TrimSpace(text) == "" && !strings.Contains(h, "<") {
 		return nil
 	}
-	_, err := p.send("Runtime.callFunctionOn", map[string]interface{}{"objectId": obj, "functionDeclaration": publishPasteHTMLFn, "arguments": []map[string]interface{}{{"value": h}, {"value": text}}, "returnByValue": true})
+	chunks := []string{h}
+	if strings.Contains(h, "<") && len([]rune(h)) > 1200 {
+		chunks = splitRichHTMLChunks(h, 1000)
+	}
+	for idx, chunk := range chunks {
+		chunkText := text
+		if len(chunks) > 1 {
+			chunkText = ""
+			if idx == 0 && !strings.Contains(chunk, "<") {
+				chunkText = chunk
+			}
+		}
+		_, err := p.send("Runtime.callFunctionOn", map[string]interface{}{
+			"objectId":            obj,
+			"functionDeclaration": publishPasteHTMLFn,
+			"arguments":           []map[string]interface{}{{"value": chunk}, {"value": chunkText}},
+			"returnByValue":       true,
+		})
+		if err != nil {
+			return err
+		}
+		if len(chunks) > 1 {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
 	time.Sleep(250 * time.Millisecond)
-	return err
+	return nil
 }
 
 // fillRich writes a structured body into a rich editor: each segment pasted
@@ -464,10 +533,17 @@ func (p *publishRun) fillRich(obj string) (string, error) {
 			k := p.doc.anchors[i]
 			var inputErr error
 			if inputPaste {
+				beforeImg := p.imgCount(obj)
 				if err := p.inputImageHere(obj, k); err == nil {
 					continue
 				} else {
 					inputErr = err
+					// If the file input already inserted an <img> into the editor
+					// before timing out or failing upload verification, do not
+					// fall back to pasteFile — pasting would insert a duplicate.
+					if p.imgCount(obj) > beforeImg {
+						return "", inputErr
+					}
 				}
 			}
 			if err := p.pasteFile(obj, k); err != nil {

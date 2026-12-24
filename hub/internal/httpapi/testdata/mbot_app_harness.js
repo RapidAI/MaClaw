@@ -29,7 +29,9 @@ var mbotHarness = {
   activeRuns: null,
   scheduleList: null,
   runImages: null,
-  runFiles: null
+  runFiles: null,
+  collabOverview: null,
+  collabNotifications: null
 };
 
 function PromiseSync(executor) {
@@ -328,6 +330,14 @@ function mbotAnswer(rec) {
         ]
       }
     };
+  }
+  if (url === "/api/v1/bot-collab" && method === "GET") {
+    if (mbotHarness.collabOverview) return { status: 200, data: mbotHarness.collabOverview };
+    return { status: 200, data: { entries: [], invites: [], incoming_pending: 0 } };
+  }
+  if (url === "/api/v1/bot-collab/notifications" && method === "GET") {
+    if (mbotHarness.collabNotifications) return { status: 200, data: mbotHarness.collabNotifications };
+    return { status: 200, data: { items: [], unread: 0, invite_unread: 0, message_unread: 0 } };
   }
   if (url.indexOf("/collab-features") >= 0) {
     if (mbotHarness.featuresBody) {
@@ -2480,3 +2490,112 @@ if (document.getElementById("bot-create").className.indexOf("hidden") < 0) throw
 mbotClick(document.getElementById("settings-close"));
 if (document.getElementById("settings").className.indexOf("hidden") < 0) throw new Error("settings did not close");
 console.log("SETTINGS_PAGES ok");
+
+// ───────── 协作邀请在另一台设备被接受：回到前台立即出现伪机器人，且只刷新一次 ─────────
+function mbotCollabGetCount(path) {
+  var n = 0;
+  for (var i = 0; i < mbotHarness.calls.length; i++) {
+    if (mbotHarness.calls[i].method === "GET" && mbotHarness.calls[i].url === path) n++;
+  }
+  return n;
+}
+function mbotFlushReturnGuard() {
+  var guards = mbotHarness.timers.filter(function (timer) { return timer.ms === 100; });
+  for (var i = 0; i < guards.length; i++) {
+    mbotHarness.timers = mbotHarness.timers.filter(function (timer) { return timer !== guards[i]; });
+    guards[i].fn();
+  }
+}
+function mbotHasBotRow(id) {
+  var kids = document.getElementById("bot-rows").children || [];
+  for (var i = 0; i < kids.length; i++) {
+    if (kids[i].dataset && kids[i].dataset.botId === id) return kids[i];
+  }
+  return null;
+}
+mbotFlushReturnGuard();
+var returnFocusHandlers = window.windowListeners.focus || [];
+if (!returnFocusHandlers.length) throw new Error("the page does not watch for the window coming back");
+// 先停在「待处理」：回到前台刷新后仍不该出现协作伪机器人。
+mbotHarness.collabOverview = {
+  entries: [{ invite_id: "inv-return-1", direction: "incoming", status: "pending", contact: "alice@example.com", bots: [] }],
+  invites: [],
+  incoming_pending: 1
+};
+mbotHarness.collabNotifications = { items: [], unread: 0, invite_unread: 1, message_unread: 0 };
+var pendingCollabBefore = mbotCollabGetCount("/api/v1/bot-collab");
+var pendingNoticeBefore = mbotCollabGetCount("/api/v1/bot-collab/notifications");
+for (var rf0 = 0; rf0 < returnFocusHandlers.length; rf0++) returnFocusHandlers[rf0]();
+if (mbotCollabGetCount("/api/v1/bot-collab") !== pendingCollabBefore + 1) {
+  throw new Error("pending return collab requests " + (mbotCollabGetCount("/api/v1/bot-collab") - pendingCollabBefore));
+}
+if (mbotCollabGetCount("/api/v1/bot-collab/notifications") !== pendingNoticeBefore + 1) {
+  throw new Error("pending return notification requests " + (mbotCollabGetCount("/api/v1/bot-collab/notifications") - pendingNoticeBefore));
+}
+if (mbotHasBotRow("collab-in:inv-return-1:linux-1")) {
+  throw new Error("pending invite rendered a collaboration pseudo bot");
+}
+// 另一台设备接受了邀请并开放 linux-1；冷却过后回到前台。
+mbotFlushReturnGuard();
+mbotHarness.collabOverview = {
+  entries: [{ invite_id: "inv-return-1", direction: "incoming", status: "accepted", contact: "alice@example.com", bots: [{ bot_id: "linux-1", name: "Linux机" }] }],
+  invites: [],
+  incoming_pending: 0
+};
+mbotHarness.collabNotifications = { items: [], unread: 0, invite_unread: 0, message_unread: 0 };
+var acceptedCollabBefore = mbotCollabGetCount("/api/v1/bot-collab");
+var acceptedNoticeBefore = mbotCollabGetCount("/api/v1/bot-collab/notifications");
+// 真浏览器里一次回到前台：visibilitychange(visible) 与 window focus 先后触发。
+var returnVisibility = document._listeners.visibilitychange || [];
+for (var rv = 0; rv < returnVisibility.length; rv++) returnVisibility[rv]();
+for (var rf1 = 0; rf1 < returnFocusHandlers.length; rf1++) returnFocusHandlers[rf1]();
+if (mbotCollabGetCount("/api/v1/bot-collab") !== acceptedCollabBefore + 1) {
+  throw new Error("return refreshed collaboration " + (mbotCollabGetCount("/api/v1/bot-collab") - acceptedCollabBefore) + " times");
+}
+if (mbotCollabGetCount("/api/v1/bot-collab/notifications") !== acceptedNoticeBefore + 1) {
+  throw new Error("return refreshed notifications " + (mbotCollabGetCount("/api/v1/bot-collab/notifications") - acceptedNoticeBefore) + " times");
+}
+var acceptedPseudo = mbotHasBotRow("collab-in:inv-return-1:linux-1");
+if (!acceptedPseudo) throw new Error("accepted collaboration did not appear as a pseudo bot on return");
+if (acceptedPseudo.textContent.indexOf("Linux机 · 与 alice@example.com 协作") < 0) {
+  throw new Error("pseudo bot label " + acceptedPseudo.textContent);
+}
+console.log("COLLAB_RETURN ok");
+
+// ───────── 停留前台时：轮询看到协作关系变化才补拉概览，不变不重复请求 ─────────
+var collabIntervals = mbotHarness.intervals.filter(function (timer) { return timer.ms === 5000; });
+if (!collabIntervals.length) throw new Error("the collaboration poll is not scheduled");
+var collabPollTimer = collabIntervals[collabIntervals.length - 1];
+var previousReturnOverview = mbotHarness.collabOverview;
+mbotHarness.collabOverview = {
+  entries: previousReturnOverview.entries.concat([
+    { invite_id: "inv-poll-2", direction: "incoming", status: "accepted", contact: "bob@example.com", bots: [{ bot_id: "linux-1", name: "Linux机" }] }
+  ]),
+  invites: [],
+  incoming_pending: 0
+};
+mbotHarness.collabNotifications = {
+  items: [{ id: "inv-poll-2:result", kind: "result", title: "协作邀请已接受", content: "bob 已接受你的协作邀请。", created_at: "2026-12-24T01:00:00Z" }],
+  unread: 0, invite_unread: 0, message_unread: 0
+};
+var pollCollabBefore = mbotCollabGetCount("/api/v1/bot-collab");
+var pollNoticeBefore = mbotCollabGetCount("/api/v1/bot-collab/notifications");
+collabPollTimer.fn();
+if (mbotCollabGetCount("/api/v1/bot-collab/notifications") !== pollNoticeBefore + 1) {
+  throw new Error("poll did not refresh notifications");
+}
+if (mbotCollabGetCount("/api/v1/bot-collab") !== pollCollabBefore + 1) {
+  throw new Error("poll did not refresh collaboration after relationship change: " + (mbotCollabGetCount("/api/v1/bot-collab") - pollCollabBefore));
+}
+if (!mbotHasBotRow("collab-in:inv-poll-2:linux-1")) {
+  throw new Error("poll did not render the newly accepted collaboration pseudo bot");
+}
+// 同样的通知再轮询一次：关系没变，不再请求协作概览。
+collabPollTimer.fn();
+if (mbotCollabGetCount("/api/v1/bot-collab/notifications") !== pollNoticeBefore + 2) {
+  throw new Error("second poll did not refresh notifications");
+}
+if (mbotCollabGetCount("/api/v1/bot-collab") !== pollCollabBefore + 1) {
+  throw new Error("unchanged poll refreshed collaboration again: " + (mbotCollabGetCount("/api/v1/bot-collab") - pollCollabBefore));
+}
+console.log("COLLAB_POLL ok");

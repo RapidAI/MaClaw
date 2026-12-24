@@ -410,13 +410,15 @@ class BotChatController extends Notifier<ChatState> {
       }
       final isPatch =
           data['patch'] == true ||
-          (data.keys.length <= 3 &&
+          (data.keys.length <= 4 &&
               (data.containsKey('askResolved') ||
-                  data.containsKey('optionsUsed')));
+                  data.containsKey('optionsUsed') ||
+                  data.containsKey('selectedOption')));
       if (isPatch) {
         if (index >= 0) {
           final seq = _entryDisplaySeq(entry);
           final currentSeq = messages[index].syncSeq;
+          final patchedSelected = syncText(data['selectedOption']);
           messages[index] = messages[index].copyWith(
             askResolved: data['askResolved'] == true
                 ? true
@@ -424,6 +426,9 @@ class BotChatController extends Notifier<ChatState> {
             optionsUsed: data['optionsUsed'] == true
                 ? true
                 : messages[index].optionsUsed,
+            selectedOption: patchedSelected.isNotEmpty
+                ? patchedSelected
+                : messages[index].selectedOption,
             syncSeq: currentSeq > 0 && (seq <= 0 || currentSeq < seq)
                 ? currentSeq
                 : seq,
@@ -1483,13 +1488,16 @@ class BotChatController extends Notifier<ChatState> {
           ? null
           : message.conversation,
     );
-    if (sent) _patchFlags(message.id, optionsUsed: true);
+    if (sent) {
+      _patchFlags(message.id, optionsUsed: true, selectedOption: option);
+    }
   }
 
   void _patchFlags(
     String messageId, {
     bool askResolved = false,
     bool optionsUsed = false,
+    String selectedOption = '',
   }) {
     final messages = [
       for (final m in state.messages)
@@ -1497,6 +1505,9 @@ class BotChatController extends Notifier<ChatState> {
             ? m.copyWith(
                 askResolved: askResolved ? true : m.askResolved,
                 optionsUsed: optionsUsed ? true : m.optionsUsed,
+                selectedOption: selectedOption.isNotEmpty
+                    ? selectedOption
+                    : m.selectedOption,
               )
             : m,
     ];
@@ -1504,6 +1515,7 @@ class BotChatController extends Notifier<ChatState> {
     final flags = <String, dynamic>{};
     if (askResolved) flags['askResolved'] = true;
     if (optionsUsed) flags['optionsUsed'] = true;
+    if (selectedOption.isNotEmpty) flags['selectedOption'] = selectedOption;
     if (flags.isEmpty) return;
     // botApiProvider is null the moment the session drops — _api's `!` would
     // throw synchronously here, escaping into an unhandled async error.

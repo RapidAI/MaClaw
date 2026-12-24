@@ -509,14 +509,8 @@ func (a *App) RunEnvironmentCheckCLI() {
 		}
 	}
 
-	// ===== STEP 4: Local Node Environment Setup =====
-	fmt.Println("\n[4/5] Step 4: Local Node.js Environment Setup")
-	fmt.Println("--------------------------------------")
-	a.ensureLocalNodeBinary()
-	fmt.Println("-Local Node.js environment configured")
-
-	// ===== STEP 5: Python Runtime Setup =====
-	fmt.Println("\n[5/5] Step 5: Python Runtime Setup")
+	// ===== STEP 4: Python Runtime Setup =====
+	fmt.Println("\n[4/4] Step 4: Python Runtime Setup")
 	fmt.Println("--------------------------------------")
 	pySt := a.ensurePythonRuntimeForEnvironmentCheckCLI()
 
@@ -539,7 +533,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 	}
 
 	if pythonRuntimeReady(pySt) {
-		_, _ = a.PatchConfigFields(map[string]interface{}{"env_check_done": true, "pause_env_check": true})
+		a.markEnvCheckComplete()
 	} else {
 		fmt.Println("\n-Base environment setup incomplete. It will retry on next startup.")
 		return
@@ -548,40 +542,94 @@ func (a *App) RunEnvironmentCheckCLI() {
 	fmt.Println("\n-Base environment setup completed!")
 }
 
-// detectMissingCoreTools performs a lightweight (<100ms) check for core runtime
-// dependencies. Returns the name of the first missing tool, or "" if all present.
-// This runs on every startup regardless of PauseEnvCheck — detection is free,
-// only installation is expensive.
-func (a *App) detectMissingCoreTools() string {
-	if !a.isVCRedistInstalledQuiet() {
-		return "Visual C++ Redistributable"
+// findInstalledWindowsNode locates an existing node.exe in PATH or common
+// Windows install directories without spawning any subprocess.
+func (a *App) findInstalledWindowsNode() string {
+	if p, err := exec.LookPath("node"); err == nil && p != "" {
+		return p
 	}
-	// Python — the most commonly lost dependency (PATH changes, uninstall, Store stub)
-	pySt := pyenv.Detect()
-	if missing := missingPythonRuntimeComponent(pySt); missing != "" {
-		return missing
-	}
-	// Git — needed for version control and some skills
-	if _, err := exec.LookPath("git"); err != nil {
-		// Also check standard install location (not in PATH but present on disk)
-		if _, statErr := os.Stat(`C:\Program Files\Git\cmd\git.exe`); statErr != nil {
-			return "Git"
-		}
-	}
-	// Node.js — needed for some skills and tools
-	if _, err := exec.LookPath("node"); err != nil {
-		// Check private install location
-		privateNode := filepath.Join(privateToolsDirForApp(a), "node.exe")
-		if _, statErr := os.Stat(privateNode); statErr != nil {
-			return "Node.js"
+	candidates := append(windowsNodeCandidates(), filepath.Join(privateToolsDirForApp(a), "node.exe"))
+	for _, p := range candidates {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
 		}
 	}
 	return ""
 }
 
-// CheckEnvironment checks and installs base environment (Node.js, Git, VC++ Runtime).
-// External programming tools are no longer supported, so nothing else runs after
-// the base check.
+// findInstalledWindowsGit locates an existing git.exe in PATH or common
+// Windows install directories without spawning any subprocess.
+func findInstalledWindowsGit() string {
+	if p, err := exec.LookPath("git"); err == nil && p != "" {
+		return p
+	}
+	programFiles, programFilesX86 := windowsProgramFilesDirs()
+	candidates := []string{
+		filepath.Join(programFiles, "Git", "cmd", "git.exe"),
+		filepath.Join(programFilesX86, "Git", "cmd", "git.exe"),
+	}
+	if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+		candidates = append(candidates, filepath.Join(local, "Programs", "Git", "cmd", "git.exe"))
+	}
+	candidates = append(candidates, windowsLocalInstallCandidates("git.exe")...)
+	for _, p := range candidates {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// prependDirToProcessPath ensures dir is present on the current process PATH.
+func prependDirToProcessPath(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	currentPath := os.Getenv("PATH")
+	for _, part := range strings.Split(currentPath, string(os.PathListSeparator)) {
+		if strings.EqualFold(strings.TrimSpace(part), dir) {
+			return false
+		}
+	}
+	if currentPath == "" {
+		_ = os.Setenv("PATH", dir)
+	} else {
+		_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+currentPath)
+	}
+	return true
+}
+
+// detectMissingCoreTools performs a zero-subprocess (<5ms) check for required
+// core runtime dependencies (private Python/uv/venv and Node.js). When tools
+// exist outside PATH, it also enriches the current process PATH so downstream
+// callers can locate them immediately.
+func (a *App) detectMissingCoreTools() string {
+	if missing := missingPythonRuntimeComponentFast(); missing != "" {
+		return missing
+	}
+	nodePath := a.findInstalledWindowsNode()
+	if nodePath == "" {
+		return "Node.js"
+	}
+	prependDirToProcessPath(filepath.Dir(nodePath))
+	if gitPath := findInstalledWindowsGit(); gitPath != "" {
+		prependDirToProcessPath(filepath.Dir(gitPath))
+	}
+	return ""
+}
+
+// CheckEnvironment checks and installs required base environment components
+// (VC++ Runtime, Node.js, Git, and private Python/uv/venv).
+//
+// Lifecycle:
+//   - First run (or force): runs the complete check & installation pass, verifies
+//     executability, and persists file fingerprints to env_check_cache.json.
+//   - Subsequent startups: validates env_check_cache.json in ~1ms (zero subprocesses),
+//     emits env-check-done immediately, and runs a non-blocking background health
+//     probe that auto-repairs if any binary was corrupted in-place.
+//   - Missing or corrupted components: runs targeted self-healing repair only for
+//     the affected component(s), then refreshes the cache.
 func (a *App) CheckEnvironment(force bool) {
 	noteEnvironmentCheckEntry()
 	go func() {
@@ -590,84 +638,154 @@ func (a *App) CheckEnvironment(force bool) {
 			a.log(a.tr("Init mode: Forcing environment check (ignoring configuration)."))
 		}
 
+		shouldRun, release := a.beginEnvCheck(force)
+		if !shouldRun {
+			return
+		}
+		defer release()
+
+		needVC := true
+		needNode := true
+		needGit := true
+		needPython := true
+		isTargetedRepair := false
+		var prevCache *EnvCheckCache
+
 		if force {
 			a.log(a.tr("Forced environment check triggered (ignoring configuration)."))
 			a.log(a.tr("Checking base environment..."))
 		} else {
 			config, err := a.LoadConfig()
-			if err == nil {
-				if config.PauseEnvCheck && config.EnvCheckDone {
-					coreMissing := a.detectMissingCoreTools()
-					if coreMissing == "" {
-						a.log(a.tr("Skipping base environment check (core tools verified)."))
-						log.Printf("[startup-trace] emitting env-check-done (skip path)")
-						a.emitEvent("env-check-done")
-						return
+			if err == nil && config.PauseEnvCheck && config.EnvCheckDone {
+				eval := a.evaluateEnvCheckCache()
+				prevCache = eval.Cache
+				if eval.Valid {
+					applyCachedProcessPaths(eval.Cache)
+					if eval.Refreshed {
+						a.log(a.tr("Environment cache refreshed (core tools verified)."))
+					} else {
+						a.log(a.tr("Skipping base environment check (cached core tools verified)."))
 					}
-					a.log(a.tr("Core tool missing: %s. Re-running environment setup...", coreMissing))
-				}
-			} else {
-				coreMissing := a.detectMissingCoreTools()
-				if coreMissing == "" {
-					a.log(a.tr("Config/data directory not initialized, but core tools are verified. Skipping system package installation."))
-					a.ensureLocalNodeBinary()
-					log.Printf("[startup-trace] emitting env-check-done (config-missing skip path)")
+					log.Printf("[startup-trace] emitting env-check-done (cache skip path)")
 					a.emitEvent("env-check-done")
+					a.startBackgroundEnvHealthProbe(eval.Cache)
 					return
 				}
-				a.log(a.tr("Config not loaded yet, but core tool missing: %s. Running environment setup...", coreMissing))
+				// Cache missed or detected corruption: repair only affected domains
+				// unless the cache file itself was missing/invalid.
+				needNode = eval.NeedNode
+				needPython = eval.NeedPython
+				if !(eval.NeedNode && eval.NeedPython) {
+					needVC = false
+					needGit = false
+					isTargetedRepair = true
+				}
+				a.log(a.tr("Environment repair needed (%s). Automatically repairing...", eval.Reason))
+			} else {
+				// First run (no config or env_check_done=false): always run full check.
+				a.log(a.tr("First-time environment check: verifying and installing all required components..."))
 			}
 		}
 
-		// Each component is installed independently — one failure does not block others.
-		// Track overall success to decide whether to mark env_check_done.
+		// Run the UAC-free private Python/uv/venv setup concurrently with the
+		// sequential Windows UAC installers (VC++ -> Node.js -> Git) so UAC
+		// prompts never overlap while total first-run setup time is cut sharply.
+		var (
+			pySt pyenv.Status
+			pyWG sync.WaitGroup
+		)
+		if needPython {
+			pyWG.Add(1)
+			go func() {
+				defer pyWG.Done()
+				pySt = a.ensurePythonRuntimeForEnvironmentCheck("[4/4] Checking Python environment...")
+			}()
+		} else {
+			pySt = pyenv.DetectFast()
+		}
+
 		allSuccess := true
+		vcOK := true
+		if !needVC && prevCache != nil {
+			vcOK = prevCache.VCRedistOK
+		}
 
 		// ===== 1. Visual C++ Redistributable =====
-		a.log(a.tr("[1/4] Checking Visual C++ Redistributable..."))
-		if !a.isVCRedistInstalled() {
-			a.log(a.tr("Visual C++ Redistributable not found. Installing..."))
-			if err := a.installVCRedist(); err != nil {
-				a.log(a.tr("WARNING: Failed to install VC Redistributable: %v", err))
-				// Non-critical: continue with other components
+		if needVC {
+			a.log(a.tr("[1/4] Checking Visual C++ Redistributable..."))
+			if !a.isVCRedistInstalledQuiet() {
+				a.log(a.tr("Visual C++ Redistributable not found. Installing..."))
+				if err := a.installVCRedist(); err != nil {
+					a.log(a.tr("WARNING: Failed to install VC Redistributable: %v", err))
+					vcOK = false
+				} else {
+					a.log(a.tr("Visual C++ Redistributable installed successfully."))
+				}
 			} else {
-				a.log(a.tr("Visual C++ Redistributable installed successfully."))
+				a.log(a.tr("Visual C++ Redistributable is already installed."))
 			}
-		} else {
-			a.log(a.tr("Visual C++ Redistributable is already installed."))
 		}
 
 		// ===== 2. Node.js =====
-		a.log(a.tr("[2/4] Checking Node.js..."))
-		nodeInstalled := a.ensureNodeJS()
-		if nodeInstalled {
-			a.updatePathForNode()
+		nodePath := ""
+		nodeVer := ""
+		if needNode {
+			a.log(a.tr("[2/4] Checking Node.js..."))
+			var nodeInstalled bool
+			nodePath, nodeVer, nodeInstalled = a.ensureNodeJS()
+			if nodeInstalled {
+				a.updatePathForNode()
+			} else {
+				a.log(a.tr("WARNING: Node.js installation failed. Some features may not work."))
+				allSuccess = false
+			}
 		} else {
-			a.log(a.tr("WARNING: Node.js installation failed. Some features may not work."))
-			allSuccess = false
-			// Continue — Python and Git don't depend on Node.js
+			if prevCache != nil {
+				if c, ok := prevCache.Components["node"]; ok && c.Path != "" {
+					nodePath = c.Path
+					nodeVer = c.Version
+				}
+			}
+			if nodePath == "" {
+				nodePath = a.findInstalledWindowsNode()
+			}
+			if nodePath != "" {
+				prependDirToProcessPath(filepath.Dir(nodePath))
+			} else {
+				allSuccess = false
+			}
 		}
 
 		// ===== 3. Git =====
-		a.log(a.tr("[3/4] Checking Git..."))
-		a.ensureGit()
-
-		// ===== 4. Python =====
-		if nodeInstalled {
-			a.ensureLocalNodeBinary()
+		if needGit {
+			a.log(a.tr("[3/4] Checking Git..."))
+			a.ensureGit()
+		}
+		gitPath := findInstalledWindowsGit()
+		if gitPath != "" {
+			prependDirToProcessPath(filepath.Dir(gitPath))
 		}
 
-		pySt := a.ensurePythonRuntimeForEnvironmentCheck("[4/4] Checking Python environment...")
+		// Wait for the concurrent Python setup to finish.
+		pyWG.Wait()
 		if pySt.Error != "" {
 			allSuccess = false
 		}
 
-		a.log(a.tr("— Base environment check complete."))
-
-		// Only mark env check done if all critical components are available.
-		if allSuccess && pythonRuntimeReady(pySt) {
-			_, _ = a.PatchConfigFields(map[string]interface{}{"env_check_done": true, "pause_env_check": true})
+		if isTargetedRepair {
+			a.log(a.tr("— Environment auto-repair complete."))
 		} else {
+			a.log(a.tr("— Base environment check complete."))
+		}
+
+		// Only persist cache & mark env check done if all critical components are verified ready.
+		if allSuccess && pythonRuntimeReady(pySt) && nodePath != "" {
+			if cache := buildEnvCheckCache(nodePath, nodeVer, gitPath, pySt, vcOK); cache != nil {
+				_ = a.saveEnvCheckCache(cache)
+			}
+			a.markEnvCheckComplete()
+		} else {
+			a.invalidateEnvCheckCache()
 			a.log(a.tr("Some components failed — environment check will retry on next startup."))
 		}
 
@@ -676,98 +794,51 @@ func (a *App) CheckEnvironment(force bool) {
 	}()
 }
 
-// ensureNodeJS checks and installs Node.js. Returns true if Node.js is available after this call.
-func (a *App) ensureNodeJS() bool {
-	nodeCmd := exec.Command("node", "--version")
-	nodeCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	nodeOutput, nodeErr := nodeCmd.Output()
-
-	if nodeErr == nil {
-		a.log(a.tr("Node.js found: %s", strings.TrimSpace(string(nodeOutput))))
-		return true
-	}
-
-	a.installMutex.Lock()
-	if a.installingNode {
-		a.log(a.tr("Node.js installation already in progress, waiting for completion..."))
-		a.installMutex.Unlock()
-		select {
-		case <-a.nodeInstallDone:
-			a.log(a.tr("Node.js installation completed by another process."))
-			return true
-		case <-time.After(10 * time.Minute):
-			a.log(a.tr("ERROR: Timeout waiting for Node.js installation to complete."))
-			return false
+// ensureNodeJS checks and installs Node.js, returning the verified binary path and version.
+func (a *App) ensureNodeJS() (nodePath, version string, ok bool) {
+	if p := a.findInstalledWindowsNode(); p != "" {
+		prependDirToProcessPath(filepath.Dir(p))
+		if ver, err := verifyBinaryVersion(p, "--version"); err == nil {
+			a.log(a.tr("Node.js found: %s", ver))
+			return p, ver, true
 		}
 	}
-
-	a.installingNode = true
-	a.installMutex.Unlock()
 
 	a.log(a.tr("Node.js not found. Downloading and installing..."))
 	if err := a.installNodeJS(); err != nil {
 		a.log(a.tr("Failed to install Node.js: ") + err.Error())
-		a.installMutex.Lock()
-		a.installingNode = false
-		a.installMutex.Unlock()
-		return false
+		return "", "", false
 	}
-	a.log(a.tr("Node.js installed successfully."))
-
-	a.installMutex.Lock()
-	a.installingNode = false
-	a.installMutex.Unlock()
-
-	select {
-	case a.nodeInstallDone <- true:
-	default:
+	a.updatePathForNode()
+	if p := a.findInstalledWindowsNode(); p != "" {
+		if ver, err := verifyBinaryVersion(p, "--version"); err == nil {
+			a.log(a.tr("Node.js installed successfully (%s).", ver))
+			return p, ver, true
+		}
 	}
-	return true
+	a.log(a.tr("Node.js installer finished, but node.exe could not be verified."))
+	return "", "", false
 }
 
 // ensureGit checks and installs Git. Git failure is non-critical.
 func (a *App) ensureGit() {
-	if gitPath, err := exec.LookPath("git"); err == nil {
-		gitCmd := exec.Command(gitPath, "--version")
-		gitCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		if out, err := gitCmd.Output(); err == nil {
-			a.log(a.tr("Git found: %s", strings.TrimSpace(string(out))))
+	if gitPath := findInstalledWindowsGit(); gitPath != "" {
+		prependDirToProcessPath(filepath.Dir(gitPath))
+		if ver, err := verifyBinaryVersion(gitPath, "--version"); err == nil {
+			a.log(a.tr("Git found: %s", ver))
 		} else {
 			a.log(a.tr("Git found at: %s", gitPath))
 		}
 		return
 	}
 
-	// Check standard install location not in PATH
-	if _, err := os.Stat(`C:\Program Files\Git\cmd\git.exe`); err == nil {
-		a.updatePathForGit()
-		a.log(a.tr("Git found in standard location."))
-		return
-	}
-
-	a.installMutex.Lock()
-	if a.installingGit {
-		a.log(a.tr("Git installation already in progress, skipping..."))
-		a.installMutex.Unlock()
-		time.Sleep(5 * time.Second)
-		return
-	}
-	a.installingGit = true
-	a.installMutex.Unlock()
-
 	a.log(a.tr("Git not found. Downloading and installing..."))
 	if err := a.installGitBash(); err != nil {
 		a.log(a.tr("WARNING: Failed to install Git: %v", err))
-		a.installMutex.Lock()
-		a.installingGit = false
-		a.installMutex.Unlock()
 		return
 	}
 	a.log(a.tr("Git installed successfully."))
 	a.updatePathForGit()
-	a.installMutex.Lock()
-	a.installingGit = false
-	a.installMutex.Unlock()
 }
 
 // InstallToolOnDemand installs a specific tool when user clicks on it
@@ -1032,36 +1103,26 @@ func (a *App) updatePathForNode() {
 }
 
 func (a *App) installNodeJS() error {
-	arch := os.Getenv("PROCESSOR_ARCHITECTURE")
 	nodeArch := "x64"
-	if arch == "ARM64" || os.Getenv("PROCESSOR_ARCHITEW6432") == "ARM64" {
+	if isWindowsARM64() {
 		nodeArch = "arm64"
 	}
 
-	nodeVersion := corelib.RequiredNodeVersion
-	fileName := fmt.Sprintf("node-v%s-%s.msi", nodeVersion, nodeArch)
-
-	// Build prioritized URL list based on user region
-	officialURL := fmt.Sprintf("https://nodejs.org/dist/v%s/%s", nodeVersion, fileName)
-	var urls []string
-	if normalizeAppLanguageKind(a.CurrentLanguage).IsChinese() && nodeArch != "arm64" {
-		tunaURL := fmt.Sprintf("https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v%s/%s", nodeVersion, fileName)
-		npmmirrorURL := fmt.Sprintf("https://cdn.npmmirror.com/binaries/node/v%s/%s", nodeVersion, fileName)
-		urls = []string{tunaURL, npmmirrorURL, officialURL}
-	} else {
-		urls = []string{officialURL}
-	}
-
-	a.log(a.tr("Downloading Node.js %s for %s...", nodeVersion, nodeArch))
+	urls, fileName := nodeDownloadURLs("windows", nodeArch, normalizeAppLanguageKind(a.CurrentLanguage).IsChinese())
+	a.log(a.tr("Downloading Node.js %s for %s...", corelib.RequiredNodeVersion, nodeArch))
 
 	tempDir := a.GetTempDir()
 	msiPath := filepath.Join(tempDir, fileName)
+	defer func() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			_ = os.Remove(msiPath)
+		}()
+	}()
 
 	if err := a.downloadFileWithRetry(msiPath, urls); err != nil {
 		return fmt.Errorf("error downloading Node.js installer: %w", err)
 	}
-
-	time.Sleep(500 * time.Millisecond)
 
 	a.log(a.tr("Installing Node.js (this may take a moment, please grant administrator permission if prompted)..."))
 
@@ -1075,53 +1136,23 @@ func (a *App) installNodeJS() error {
 	}
 
 	a.log(a.tr("Waiting for Node.js installation to complete..."))
-	nodePath := `C:\Program Files\nodejs\node.exe`
 	maxWaitTime := 5 * time.Minute
-	checkInterval := 2 * time.Second
-	elapsed := time.Duration(0)
+	checkInterval := 1500 * time.Millisecond
+	deadline := time.Now().Add(maxWaitTime)
 
-	for elapsed < maxWaitTime {
-		if _, err := os.Stat(nodePath); err == nil {
-			a.log(a.tr("Node.js installation completed successfully."))
-
-			a.log(a.tr("Verifying npm availability..."))
-			npmReady := false
-			npmWaitTime := 30 * time.Second
-			npmCheckInterval := 1 * time.Second
-			npmElapsed := time.Duration(0)
-
-			for npmElapsed < npmWaitTime {
-				npmCmd := exec.Command("npm", "--version")
-				npmCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
-				if err := npmCmd.Run(); err == nil {
-					a.log(a.tr("npm is ready."))
-					npmReady = true
-					break
-				}
-				time.Sleep(npmCheckInterval)
-				npmElapsed += npmCheckInterval
+	for time.Now().Before(deadline) {
+		if nodePath := a.findInstalledWindowsNode(); nodePath != "" {
+			if ver, vErr := verifyBinaryVersion(nodePath, "--version"); vErr == nil {
+				prependDirToProcessPath(filepath.Dir(nodePath))
+				a.updatePathForNode()
+				a.log(a.tr("Node.js installation completed successfully: %s", ver))
+				return nil
 			}
-
-			if !npmReady {
-				a.log(a.tr("Warning: npm verification timed out, but continuing anyway..."))
-			}
-
-			time.Sleep(2 * time.Second)
-
-			go func() {
-				time.Sleep(5 * time.Second)
-				os.Remove(msiPath)
-			}()
-
-			return nil
 		}
 		time.Sleep(checkInterval)
-		elapsed += checkInterval
 	}
 
-	a.log(a.tr("Warning: Node.js installation verification timed out. Please check if Node.js was installed correctly."))
-	os.Remove(msiPath)
-	return nil
+	return fmt.Errorf("Node.js installation verification timed out after %v", maxWaitTime)
 }
 
 func (a *App) updatePathForGit() {
@@ -1171,6 +1202,11 @@ func (a *App) isVCRedistInstalledVerbose(verbose bool) bool {
 		}
 		if verbose {
 			a.log("VC Redist check: Registry API value not installed")
+		}
+		return false
+	} else if errors.Is(err, registry.ErrNotExist) {
+		if verbose {
+			a.log("VC Redist check: Registry key not found")
 		}
 		return false
 	} else {
@@ -1295,39 +1331,26 @@ func (a *App) installVCRedist() error {
 		return errors.New(errMsg)
 	}
 
-	fmt.Println("  -Installer launched successfully")
-	fmt.Println("  -Waiting for installation to complete...")
 	a.log(a.tr("Waiting for installation to complete..."))
 
-	maxRetries := 10
-	installed := false
-	for i := 0; i < maxRetries; i++ {
-		time.Sleep(5 * time.Second)
-
-		if a.isVCRedistInstalled() {
-			installed = true
-			fmt.Println("  -Installation verified successfully")
-			a.log(a.tr("-Visual C++ Redistributable installed and verified successfully."))
-			break
-		}
-
-		if i < maxRetries-1 {
-			fmt.Printf("  -Still waiting... (%d/%d)\n", i+2, maxRetries)
-		}
-	}
-
-	go func() {
-		time.Sleep(5 * time.Second)
-		os.Remove(exePath)
+	defer func() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			_ = os.Remove(exePath)
+		}()
 	}()
 
-	if !installed {
-		errMsg := fmt.Sprintf("VC Redistributable installation verification failed after %d attempts", maxRetries)
-		fmt.Printf("  -%s\n", errMsg)
-		return errors.New(errMsg)
+	maxWait := 90 * time.Second
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(1500 * time.Millisecond)
+		if a.isVCRedistInstalledQuiet() {
+			a.log(a.tr("-Visual C++ Redistributable installed and verified successfully."))
+			return nil
+		}
 	}
 
-	return nil
+	return fmt.Errorf("VC Redistributable installation verification timed out after %v", maxWait)
 }
 
 func (a *App) installGitBash() error {
@@ -1378,153 +1401,29 @@ func (a *App) installGitBash() error {
 	}
 
 	a.log(a.tr("Waiting for Git installation to complete..."))
-	gitPath := `C:\Program Files\Git\cmd\git.exe`
+	defer func() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			_ = os.Remove(exePath)
+		}()
+	}()
+
 	maxWaitTime := 5 * time.Minute
-	checkInterval := 2 * time.Second
-	elapsed := time.Duration(0)
+	checkInterval := 1500 * time.Millisecond
+	deadline := time.Now().Add(maxWaitTime)
 
-	for elapsed < maxWaitTime {
-		if _, err := os.Stat(gitPath); err == nil {
-			a.log(a.tr("Git installation completed successfully."))
-			time.Sleep(2 * time.Second)
-
-			go func() {
-				time.Sleep(5 * time.Second)
-				os.Remove(exePath)
-			}()
-
-			return nil
-		}
-		time.Sleep(checkInterval)
-		elapsed += checkInterval
-	}
-
-	a.log(a.tr("Warning: Git installation verification timed out. Please check if Git was installed correctly."))
-	os.Remove(exePath)
-	return nil
-}
-
-func (a *App) downloadFile(destPath string, url string) error {
-	return a.downloadFileWithRetry(destPath, []string{url})
-}
-
-// downloadFileWithRetry downloads from multiple URLs with retry and fallback.
-// Used by Node.js, Git, and VC++ installers.
-func (a *App) downloadFileWithRetry(destPath string, urls []string) error {
-	if len(urls) == 0 {
-		return fmt.Errorf("no download URLs provided")
-	}
-
-	var lastErr error
-	for i, url := range urls {
-		const maxRetries = 2
-		for attempt := 0; attempt <= maxRetries; attempt++ {
-			if attempt > 0 {
-				backoff := time.Duration(3*(1<<(attempt-1))) * time.Second
-				a.log(a.tr("Download failed, retrying in %ds (%d/%d)...", int(backoff.Seconds()), attempt, maxRetries))
-				time.Sleep(backoff)
-			}
-
-			err := a.downloadFileSingle(destPath, url)
-			if err == nil {
+	for time.Now().Before(deadline) {
+		if gitPath := findInstalledWindowsGit(); gitPath != "" {
+			if ver, vErr := verifyBinaryVersion(gitPath, "--version"); vErr == nil {
+				prependDirToProcessPath(filepath.Dir(gitPath))
+				a.log(a.tr("Git installation completed successfully: %s", ver))
 				return nil
 			}
-			lastErr = err
-
-			// Unrecoverable errors: switch to next source immediately
-			if a.isDownloadUnrecoverable(err) && i < len(urls)-1 {
-				a.log(a.tr("Source %d unavailable, trying next source...", i+1))
-				break
-			}
 		}
-	}
-	return lastErr
-}
-
-// isDownloadUnrecoverable checks if a download error should trigger immediate fallback.
-func (a *App) isDownloadUnrecoverable(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	patterns := []string{
-		"connection refused", "connection reset", "no such host",
-		"network is unreachable", "tls handshake timeout",
-		"connectex:", "wsarecv:", "certificate",
-		"host unreachable", "no route to host",
-		"status: 403", "status: 404", "status: 401",
-	}
-	for _, pat := range patterns {
-		if strings.Contains(msg, pat) {
-			return true
-		}
-	}
-	return false
-}
-
-// downloadFileSingle performs a single HTTP download attempt with proper timeouts.
-func (a *App) downloadFileSingle(destPath string, url string) error {
-	a.log(fmt.Sprintf("Downloading: %s", url))
-
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create download request: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-
-	transport := &http.Transport{
-		TLSHandshakeTimeout:   30 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		DisableKeepAlives:     true,
+		time.Sleep(checkInterval)
 	}
 
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   15 * time.Minute, // Total download timeout — prevents infinite hang
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("network error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status: %s", resp.Status)
-	}
-
-	size := resp.ContentLength
-	out, err := os.Create(destPath)
-	if err != nil {
-		return fmt.Errorf("failed to create local file: %w", err)
-	}
-	defer out.Close()
-
-	var downloaded int64
-	buffer := make([]byte, 64*1024)
-	lastReport := time.Now()
-
-	for {
-		n, readErr := resp.Body.Read(buffer)
-		if n > 0 {
-			out.Write(buffer[:n])
-			downloaded += int64(n)
-			if size > 0 && time.Since(lastReport) > 2*time.Second {
-				percent := float64(downloaded) / float64(size) * 100
-				a.log(a.tr("Downloading... %.1f%% (%.1f MB)", percent, float64(downloaded)/(1024*1024)))
-				lastReport = time.Now()
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return fmt.Errorf("download interrupted: %v", readErr)
-		}
-	}
-
-	out.Sync()
-	return nil
+	return fmt.Errorf("Git installation verification timed out after %v", maxWaitTime)
 }
 
 func (a *App) restartApp() {
@@ -1749,54 +1648,7 @@ func resolveCmdExe() string {
 	return `C:\Windows\System32\cmd.exe`
 }
 
-func (a *App) ensureLocalNodeBinary() {
-	localNodeDir := privateToolsDirForApp(a)
 
-	if err := os.MkdirAll(localNodeDir, 0755); err != nil {
-		a.log("Failed to create local tools dir: " + err.Error())
-		return
-	}
-
-	localNodeExe := filepath.Join(localNodeDir, "node.exe")
-
-	if _, err := os.Stat(localNodeExe); err == nil {
-		return
-	}
-
-	systemNode, err := exec.LookPath("node")
-	if err != nil {
-		commonPaths := []string{
-			`C:\Program Files\nodejs\node.exe`,
-			filepath.Join(os.Getenv("AppData"), "npm", "node.exe"),
-		}
-		for _, p := range commonPaths {
-			if _, err := os.Stat(p); err == nil {
-				systemNode = p
-				break
-			}
-		}
-	}
-
-	if systemNode == "" {
-		a.log("Warning: Could not find system node.exe to copy to local tool dir.")
-		return
-	}
-
-	a.log(fmt.Sprintf("Copying node.exe from %s to %s to ensure wrapper compatibility...", systemNode, localNodeExe))
-
-	input, err := os.ReadFile(systemNode)
-	if err != nil {
-		a.log("Failed to read system node.exe: " + err.Error())
-		return
-	}
-
-	if err := os.WriteFile(localNodeExe, input, 0755); err != nil {
-		a.log("Failed to write local node.exe: " + err.Error())
-		return
-	}
-
-	a.log("Successfully copied node.exe to local directory.")
-}
 
 // installerLaunchAttempts / installerLaunchRetryDelay bound the transient
 // launch retry. A just-downloaded installer is a prime target for antivirus

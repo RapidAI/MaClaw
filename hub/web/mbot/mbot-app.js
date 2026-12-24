@@ -135,7 +135,7 @@
   function syncTransport() {
     if (!transport) return;
     transport.configure({
-      botId: state.selected || "",
+      botId: mbotIsCollabBotId(state.selected) ? "" : (state.selected || ""),
       after: state.after || 0,
       overviewAfter: state.overviewHead || 0,
       roomId: state.roomsOpen ? (state.roomId || "") : "",
@@ -217,6 +217,7 @@
     app.invalidateProfileChips();
     app.ensureProfileChips();
     app.loadBots();
+    if (app.loadSidebarCredits) app.loadSidebarCredits();
     if (transport && typeof window.EventSource === "function") {
       syncTransport();
       transport.start();
@@ -228,7 +229,7 @@
 
   // Initialize registered domain modules in dependency order.
   var registry = window.__mbotModules || {};
-  var order = ["auth", "chat", "computer", "rooms", "settings"];
+  var order = ["auth", "chat", "computer", "rooms", "settings", "collab"];
   for (var mi = 0; mi < order.length; mi++) {
     if (typeof registry[order[mi]] === "function") {
       registry[order[mi]](app);
@@ -273,6 +274,179 @@
       transport.stop();
     });
   }
+
+  // ── 主题切换（跟随系统 / 浅色 / 深色） ──
+  function readStorage(key) {
+    try { return window.localStorage ? window.localStorage.getItem(key) : ""; } catch (e) { return ""; }
+  }
+  function writeStorage(key, val) {
+    try { if (window.localStorage) { if (val) window.localStorage.setItem(key, val); else window.localStorage.removeItem(key); } } catch (e) {}
+  }
+  function applyTheme(mode) {
+    var rootEl = document.documentElement;
+    if (rootEl && rootEl.dataset) {
+      if (mode === "light" || mode === "dark") rootEl.dataset.theme = mode;
+      else delete rootEl.dataset.theme;
+    }
+    var btn = $("theme-toggle");
+    if (btn) {
+      var label = mode === "dark" ? "深色模式（点击跟随系统）" : (mode === "light" ? "浅色模式（点击切换深色）" : "跟随系统外观（点击切换浅色）");
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+      btn.dataset.mode = mode || "system";
+      var svg = mode === "dark"
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+        : (mode === "light"
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>');
+      btn.innerHTML = svg;
+    }
+  }
+  var savedTheme = readStorage("mbot_theme");
+  applyTheme(savedTheme === "light" || savedTheme === "dark" ? savedTheme : "");
+  var themeToggleBtn = $("theme-toggle");
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener("click", function () {
+      var cur = themeToggleBtn.dataset.mode || "system";
+      var next = cur === "system" ? "light" : (cur === "light" ? "dark" : "");
+      writeStorage("mbot_theme", next);
+      applyTheme(next);
+    });
+  }
+
+  // ── 侧栏与右侧工作面板拖拽调宽 ──
+  function bindPaneResize(handleId, cssVar, storageKey, minPx, maxPx, invert) {
+    var handle = $(handleId);
+    var shell = $("app");
+    if (!handle || !shell || !shell.style) return;
+    var saved = parseInt(readStorage(storageKey), 10);
+    if (saved >= minPx && saved <= maxPx) shell.style.setProperty(cssVar, saved + "px");
+    handle.addEventListener("pointerdown", function (e) {
+      if (mbotLayoutMode(window.innerWidth) !== "wide") return;
+      if (e && e.preventDefault) e.preventDefault();
+      var startX = e.clientX || 0;
+      var computed = (typeof window.getComputedStyle === "function") ? parseInt(window.getComputedStyle(shell).getPropertyValue(cssVar), 10) : 0;
+      var startW = (computed >= minPx && computed <= maxPx) ? computed : (invert ? 440 : 284);
+      handle.classList.add("is-dragging");
+      function onMove(ev) {
+        var dx = (ev.clientX || 0) - startX;
+        var nextW = Math.round(Math.max(minPx, Math.min(maxPx, startW + (invert ? -dx : dx))));
+        shell.style.setProperty(cssVar, nextW + "px");
+      }
+      function onUp() {
+        handle.classList.remove("is-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        var finalW = parseInt(shell.style.getPropertyValue(cssVar), 10);
+        if (finalW >= minPx && finalW <= maxPx) writeStorage(storageKey, String(finalW));
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+  bindPaneResize("list-resize", "--list-width", "mbot_list_w", 236, 420, false);
+  bindPaneResize("computer-resize", "--computer-width", "mbot_computer_w", 340, 620, true);
+
+  document.addEventListener("keydown", function (e) {
+    if (!e || e.key !== "Escape") return;
+    var lb = $("artifact-lightbox");
+    if (lb && !lb.classList.contains("hidden")) {
+      if (app.closeArtifactLightbox) app.closeArtifactLightbox();
+      e.mbotHandled = true;
+      return;
+    }
+    var rowMenu = $("bot-row-menu");
+    if (rowMenu && !rowMenu.classList.contains("hidden")) {
+      if (app.closeBotRowMenu) app.closeBotRowMenu();
+      e.mbotHandled = true;
+      return;
+    }
+    if (app.closeChatSearch && app.closeChatSearch()) {
+      e.mbotHandled = true;
+    }
+  });
+
+  // ---------- 全局轻量 Toast 提示 ----------
+  function showToast(message, tone) {
+    var stack = $("toast-stack");
+    if (!stack || !message) return;
+    var item = document.createElement("div");
+    item.className = "toast-item" + (tone === "ok" ? " is-ok" : tone === "error" ? " is-error" : "");
+    item.textContent = String(message);
+    stack.appendChild(item);
+    window.setTimeout(function () {
+      if (item.classList) item.classList.add("is-leaving");
+      window.setTimeout(function () {
+        if (item.parentNode && item.parentNode.removeChild) item.parentNode.removeChild(item);
+      }, 220);
+    }, 2400);
+  }
+  app.toast = showToast;
+
+  // ---------- 后台回复提示音开关（Web Audio 轻量提示音） ----------
+  var SOUND_KEY = "mbot_notify_sound";
+  function isNotifySoundOn() {
+    try { return typeof localStorage !== "undefined" && localStorage.getItem(SOUND_KEY) === "1"; }
+    catch (e) { return false; }
+  }
+  function playNotifyChime(force) {
+    if (!force && !isNotifySoundOn()) return;
+    try {
+      var Ctx = (typeof window !== "undefined") && (window.AudioContext || window.webkitAudioContext);
+      if (!Ctx) return;
+      var ctx = new Ctx();
+      var now = ctx.currentTime;
+      var notes = [659.25, 880];
+      for (var n = 0; n < notes.length; n++) {
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(notes[n], now + n * 0.11);
+        gain.gain.setValueAtTime(0.0001, now + n * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.06, now + n * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + n * 0.11 + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + n * 0.11);
+        osc.stop(now + n * 0.11 + 0.2);
+      }
+    } catch (e) {}
+  }
+  app.playNotifyChime = playNotifyChime;
+  function syncSoundButton() {
+    var btn = $("sound-toggle");
+    if (!btn) return;
+    var on = isNotifySoundOn();
+    btn.classList.toggle("is-on", on);
+    btn.title = on ? "回复提示音：已开启（点击关闭）" : "回复提示音：已关闭（点击开启）";
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  syncSoundButton();
+  var soundBtn = $("sound-toggle");
+  if (soundBtn) {
+    soundBtn.addEventListener("click", function () {
+      var next = !isNotifySoundOn();
+      try { if (typeof localStorage !== "undefined") localStorage.setItem(SOUND_KEY, next ? "1" : "0"); } catch (e) {}
+      syncSoundButton();
+      if (next) playNotifyChime(true);
+      showToast(next ? "已开启回复提示音" : "已关闭回复提示音", "info");
+    });
+  }
+
+  // ---------- 全局快捷键：Ctrl/Cmd + F 打开对话内搜索 ----------
+  document.addEventListener("keydown", function (e) {
+    if (!e) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && String(e.key || "").toLowerCase() === "f") {
+      if (!state.selected) return;
+      var overlays = ["settings", "rooms", "bot-create", "notifications", "collab-picker", "shortcuts", "artifact-lightbox"];
+      for (var oi = 0; oi < overlays.length; oi++) {
+        var ov = $(overlays[oi]);
+        if (ov && !ov.classList.contains("hidden")) return;
+      }
+      if (e.preventDefault) e.preventDefault();
+      if (app.openChatSearch) app.openChatSearch();
+    }
+  });
 
   window.addEventListener("resize", app.applyLayout);
   var urlTenant = app.mbotQueryParam(window.location.href, "tenant_id");

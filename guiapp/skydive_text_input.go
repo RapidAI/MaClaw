@@ -233,17 +233,23 @@ func centerSkydiveTextInputWindow(win *application.WebviewWindow) {
 	win.SetPosition(x, y)
 }
 
-// SkydiveSubmitTextInput feeds typed text through the voice pipeline
-// (partial, then finish) and returns focus to the operated window.
+// SkydiveSubmitTextInput hides the input window and restores focus to the
+// operated window BEFORE feeding the finalized typed command through the
+// voice pipeline. Running HearPartial+Finish before hiding raced the focus
+// hand-back: the worker observed the text-input window itself instead of
+// the operated app, and the speculative partial could also consume the
+// sentence before Finish ran.
 func (a *App) SkydiveSubmitTextInput(text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
-	_ = a.SkydiveHearPartial(text)
-	_ = a.SkydiveFinishUtterance(text)
+	log.Printf("[skydive] text_input submit armed=%t text=%q", skydiveArmed(), skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 	a.hideSkydiveTextInputWindow()
-	return nil
+	if a != nil && skydiveArmed() {
+		a.emitEvent("skydive:partial", map[string]any{"text": text})
+	}
+	return a.SkydiveFinishUtterance(text)
 }
 
 // SkydiveHideTextInputWindow dismisses the input window without

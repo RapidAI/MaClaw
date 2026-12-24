@@ -220,3 +220,127 @@ func TestOrderListKeepsThePagePaymentStatus(t *testing.T) {
 		t.Fatalf("next=%q", narrowed.Next)
 	}
 }
+
+// Reproduces the 2026-12-24 Bot 2 JD incident: shop_pick recorded the real
+// drink title, shop_buy read JD's price-only document.title ("¥1.8 | ¥3.8").
+// The payment episode must preserve the picked product title so post-payment
+// order-list readback narrows to the paid order and closes the episode as
+// succeeded instead of unverified.
+func TestOrderListNarrowsAndVerifiesAfterPriceOnlyBuyTitle(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	originRun := "run-jd-origin-price-title"
+	verifyRun := "run-jd-verify-price-title"
+	desktopBoughtProducts.Delete(originRun)
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopBoughtProducts.Delete(originRun)
+		for _, id := range []string{originRun, verifyRun} {
+			desktopLedgerRunKeys.Delete(id)
+			browser.ClearRunCheckoutCommit(id)
+			desktopOrderSnapshotClear(id)
+		}
+	})
+
+	origin := agentruntime.Scope{TenantID: "t-price-title", UserID: "u-price-title", InstanceID: "inst-price-title", RunID: originRun}
+	verify := origin
+	verify.RunID = verifyRun
+
+	desktopRememberPickedProduct(originRun, "风味花果茶蓝莓汁果味饮料 360ml*1瓶", "¥1.80")
+	desktopRememberBoughtProduct(originRun, "¥1.8 | ¥3.8", "¥1.80")
+	desktopBeginManualPaymentEpisode(origin)
+
+	episode, ok := desktopPaymentEpisodeFor(origin)
+	if !ok || len(episode.Items) != 1 || episode.Items[0].Title != "风味花果茶蓝莓汁果味饮料 360ml*1瓶" {
+		t.Fatalf("episode items=%+v", episode.Items)
+	}
+	episode.CreatedAt = time.Date(2026, 12, 6, 7, 14, 45, 0, time.Local)
+	episode.State = desktopPaymentVerifying
+	episode.ContinuationRun = verifyRun
+	desktopStorePaymentEpisode(verify, episode)
+
+	rb := browser.ParseShopPage("https://order.jd.com/center/list.action", jdOrderListText)
+	narrowed := desktopNarrowOrderListToPurchase(verify, rb)
+	if len(narrowed.OrderIDs) != 1 || narrowed.OrderIDs[0] != "3704000000000023" {
+		t.Fatalf("narrowed order numbers=%v", narrowed.OrderIDs)
+	}
+	desktopObservePaymentReadback(verify, narrowed)
+	after, ok := desktopPaymentEpisodeFor(verify)
+	if !ok || after.State != desktopPaymentSucceeded {
+		t.Fatalf("payment episode must close as succeeded, got state=%q evidence=%q", after.State, after.Evidence)
+	}
+}
+
+// On a new shopping site whose order titles are rephrased, timestamps are
+// localized/relative, and status wording is outside the fixed vocabulary
+// (e.g. Amazon "Preparing for shipment" or Taobao "买家已付款"), the semantic
+// LLM fallback narrows the order list and verifies the payment outcome.
+func TestOrderListSemanticLLMFallbackForArbitraryShopSite(t *testing.T) {
+	run := "run-order-list-semantic-llm"
+	finishRunSteps(t, run)
+	scope := paymentFinishEpisode(t, run, "")
+	desktopOrderListEpisode(t, scope, "Organic Fruit Tea Drink")
+
+	oldMatch := desktopMatchOrderListLLM
+	oldStatus := desktopClassifyOrderPaymentStatus
+	t.Cleanup(func() {
+		desktopMatchOrderListLLM = oldMatch
+		desktopClassifyOrderPaymentStatus = oldStatus
+	})
+	matchCalls := 0
+	desktopMatchOrderListLLM = func(_ agentruntime.Scope, _ desktopPaymentEpisode, orders []browser.ShopOrder) (int, bool) {
+		matchCalls++
+		if len(orders) != 2 {
+			t.Fatalf("expected 2 orders, got %d", len(orders))
+		}
+		return 0, true
+	}
+	statusCalls := 0
+	desktopClassifyOrderPaymentStatus = func(_ agentruntime.Scope, rb browser.ShopReadback) (desktopPaymentEpisodeState, bool) {
+		statusCalls++
+		if rb.PaymentStatus != "Preparing for shipment" {
+			t.Fatalf("unexpected status passed to semantic classifier: %q", rb.PaymentStatus)
+		}
+		return desktopPaymentSucceeded, true
+	}
+
+	rb := browser.ShopReadback{
+		Site: "shop.example.com",
+		Kind: "orders",
+		Orders: []browser.ShopOrder{
+			{
+				ID:            "ORD-2026-NEW",
+				Time:          "Just now",
+				PaymentStatus: "Preparing for shipment",
+				Total:         "$1.80",
+				Items:         []browser.ShopLine{{Title: "Blueberry Herbal Tea 360ml", Price: "$1.80"}},
+			},
+			{
+				ID:            "ORD-2026-OLD",
+				Time:          "2 days ago",
+				PaymentStatus: "Delivered",
+				Total:         "$12.00",
+				Items:         []browser.ShopLine{{Title: "USB-C Cable 2m", Price: "$12.00"}},
+			},
+		},
+		OrderIDs: []string{"ORD-2026-NEW", "ORD-2026-OLD"},
+	}
+
+	narrowed := desktopNarrowOrderListToPurchase(scope, rb)
+	if matchCalls != 1 {
+		t.Fatalf("expected semantic order matcher to be called once, got %d", matchCalls)
+	}
+	if len(narrowed.OrderIDs) != 1 || narrowed.OrderIDs[0] != "ORD-2026-NEW" {
+		t.Fatalf("expected semantic narrowing to ORD-2026-NEW, got %v", narrowed.OrderIDs)
+	}
+
+	desktopObservePaymentReadback(scope, narrowed)
+	if statusCalls != 1 {
+		t.Fatalf("expected semantic status classifier to be called once, got %d", statusCalls)
+	}
+	after, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || after.State != desktopPaymentSucceeded {
+		t.Fatalf("expected episode closed as succeeded, got state=%q evidence=%q", after.State, after.Evidence)
+	}
+}

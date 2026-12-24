@@ -43,7 +43,7 @@ func TestRecordDomainSplitStripsSecretsAndRoundTrips(t *testing.T) {
 			},
 		},
 		OwnerWebSearchStrategy: map[string]corelib.WebSearchStrategy{
-			"u1": {BraveAPIKey: "brave-secret-123"},
+			"u1": {Engines: []corelib.WebSearchEngineConfig{{ID: "brave", APIKey: "brave-secret-123"}}},
 		},
 		HubIdentities: map[string]srvHubIdentity{
 			"public": {HubURL: "hub-endpoint", DesktopToken: "desk-token-secret", State: "delivered"},
@@ -86,8 +86,8 @@ func TestRecordDomainSplitStripsSecretsAndRoundTrips(t *testing.T) {
 	if len(restored.LLM.Providers) != 1 || restored.LLM.Providers[0].Key != "sk-llm-secret" {
 		t.Fatalf("llm provider key restore mismatch")
 	}
-	if restored.OwnerWebSearchStrategy["u1"].BraveAPIKey != "brave-secret-123" {
-		t.Fatalf("web search secret restore mismatch")
+	if got := restored.OwnerWebSearchStrategy["u1"].Engines; len(got) != 1 || got[0].APIKey != "brave-secret-123" {
+		t.Fatalf("web search secret restore mismatch: %+v", got)
 	}
 	if restored.HubIdentities["public"].DesktopToken != "desk-token-secret" {
 		t.Fatalf("hub identity token restore mismatch")

@@ -217,6 +217,7 @@ func normalizeCheckoutText(s string) string {
 
 type checkoutExecutionPermit struct {
 	amount  string
+	autoPay bool
 	expires time.Time
 }
 
@@ -238,6 +239,23 @@ func (s *BrowserAgentSession) grantCheckoutExecutionPermit(amount string, ttl ti
 	}
 	s.mu.Lock()
 	s.checkoutPermit = &checkoutExecutionPermit{amount: amount, expires: checkoutNow().Add(ttl)}
+	s.mu.Unlock()
+}
+
+// GrantAutoPayExecutionPermit mints a short-lived, session-bound execution
+// permit when the person has explicitly authorized auto-pay for this purchase
+// or scheduled task. It is single-use and expires in 30 seconds.
+func (s *BrowserAgentSession) GrantAutoPayExecutionPermit(pageText string) {
+	if s == nil {
+		return
+	}
+	amount := payableAmount(pageText)
+	s.mu.Lock()
+	s.checkoutPermit = &checkoutExecutionPermit{
+		amount:  amount,
+		autoPay: true,
+		expires: checkoutNow().Add(checkoutExecutionPermitTTL),
+	}
 	s.mu.Unlock()
 }
 
@@ -637,7 +655,10 @@ func (s *BrowserAgentSession) consumeCheckoutForExecution(pageText string) error
 			permit = nil
 		}
 		if permit != nil {
-			err := validateCheckoutAmount(permit.amount, pageText)
+			var err error
+			if !permit.autoPay {
+				err = validateCheckoutAmount(permit.amount, pageText)
+			}
 			if err == nil {
 				s.checkoutPermit = nil
 			}

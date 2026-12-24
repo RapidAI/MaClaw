@@ -909,6 +909,14 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("PUT /api/v1/bot-rooms/{rid}", BotRoomsHandler(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/bot-rooms/{rid}", BotRoomsHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bot-rooms/{rid}/messages", BotRoomsHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bot-collab", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("GET /api/v1/bot-collab/notifications", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("POST /api/v1/bot-collab/notifications/read", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("POST /api/v1/bot-collab/invites", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("POST /api/v1/bot-collab/invites/{id}/respond", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("DELETE /api/v1/bot-collab/invites/{id}", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("GET /api/v1/bot-collab/invites/{id}/messages", BotCollabHandler(botSvc, identity, identity))
+	mux.HandleFunc("POST /api/v1/bot-collab/invites/{id}/messages", BotCollabHandler(botSvc, identity, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/style", BotStyleHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/{id}/style", BotStyleHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/style/rollback", BotStyleHandler(botSvc, identity))
@@ -1994,6 +2002,7 @@ func NewRouterWithReadDB(
 		// Reading-group invitations ride this notification system so an invitee
 		// who is offline still receives them on the next connect.
 		ConfigureCompanionGroupInviteNotifier(identity, notifSvc)
+		ConfigureBotCollabNotifier(identity, notifSvc)
 		rc := registerRemoteControl(mux, hubDB, identity, deviceSvc, notifSvc, botSvc)
 		if cloudSvc := cloudagent.New(hubDB, system); cloudSvc != nil {
 			// Same security directory bot management uses. cloudagent does not call botmgmt.

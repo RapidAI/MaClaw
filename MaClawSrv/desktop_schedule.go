@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -271,6 +272,9 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 		if decision.Schedule.DayOfWeek != nil {
 			fields["day_of_week"] = day
 		}
+		if decision.Schedule.AutoPay != nil {
+			fields["auto_pay"] = *decision.Schedule.AutoPay
+		}
 		if err := mgr.Update(matchedID, fields); err != nil {
 			return err
 		}
@@ -290,6 +294,10 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 	if name == "" {
 		name = clipScheduleName(action)
 	}
+	autoPay := false
+	if decision.Schedule.AutoPay != nil {
+		autoPay = *decision.Schedule.AutoPay
+	}
 	id, err := mgr.Add(scheduler.ScheduledTask{
 		Name:            name,
 		Action:          action,
@@ -302,6 +310,7 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 		// row would catch that slot up on the next start, so a deploy after
 		// 08:00 would run every daily bot timer at once.
 		TaskType:        scheduler.TaskTypeReminder,
+		AutoPay:         autoPay,
 		Hour:            hour,
 		Minute:          minute,
 		DayOfWeek:       day,
@@ -539,6 +548,58 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 	if daySet {
 		sched.DayOfWeek = &day
 	}
+	if rawAutoPay, ok := args["auto_pay"]; ok {
+		var ap bool
+		switch v := rawAutoPay.(type) {
+		case bool:
+			ap = v
+		case string:
+			ap = strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
+		}
+		sched.AutoPay = &ap
+	} else if !exists && desktopMessageHasShoppingIntent(instruction) {
+		// For a new scheduled shopping task, ask before arming whether auto-pay
+		// should be enabled (and collect password + retention if enabled).
+		schedScope := agentruntime.Scope{TenantID: p.TenantID, UserID: p.UserID, InstanceID: instanceID}
+		turnState, _ := desktopAutoPayTurnState(schedScope)
+		owner := desktopPayVaultOwner(schedScope)
+		vs := desktopPayVaultStatus(owner)
+		switch turnState {
+		case "unset":
+			q := "设置定时购物任务前，请确认该定时任务执行时是否开启自动支付？"
+			if vs.HasPassword && !vs.NeedsTTL {
+				q = "设置定时购物任务前，请确认该定时任务执行时是否开启自动支付？（已有有效支付密码，保留期限：" + payRetentionLabel(vs.Retention) + "）"
+			}
+			return agent.AskUserResultMarker(&agent.AskUserRequest{
+				Question:  q,
+				Context:   desktopAutoPayConfirmContext,
+				InputType: "choice",
+				Options:   []string{"开启自动支付", "不开启自动支付"},
+			})
+		case "enabled":
+			if !vs.HasPassword {
+				return agent.AskUserResultMarker(&agent.AskUserRequest{
+					Question:   "请通过下方安全卡片输入您的支付密码（加密安全存储，不会写入聊天记录）：",
+					Context:    desktopAutoPaySecretContext,
+					InputType:  "secret",
+					SecretName: "PAYMENT_PASSWORD",
+				})
+			}
+			if vs.NeedsTTL {
+				return agent.AskUserResultMarker(&agent.AskUserRequest{
+					Question:  "支付密码已加密安全存储。请问支付密码保留多久？",
+					Context:   desktopAutoPayRetentionContext,
+					InputType: "choice",
+					Options:   []string{"一次", "一天", "一周", "一月"},
+				})
+			}
+			ap := true
+			sched.AutoPay = &ap
+		case "disabled":
+			ap := false
+			sched.AutoPay = &ap
+		}
+	}
 	if exists {
 		if current := desktopBotTimerByName(mgr, instanceID, botID, name); current != nil && desktopBotScheduleUnchanged(current, instruction, sched) {
 			return "已是 " + name + "，" + desktopBotScheduleWhen(*current) + "。" + clipScheduleText(current.Action, 200)
@@ -581,6 +642,9 @@ func desktopBotScheduleUnchanged(task *scheduler.ScheduledTask, instruction stri
 		}
 	}
 	if sched.DayOfWeek != nil && *sched.DayOfWeek != task.DayOfWeek {
+		return false
+	}
+	if sched.AutoPay != nil && *sched.AutoPay != task.AutoPay {
 		return false
 	}
 	return true
@@ -1075,6 +1139,9 @@ func desktopBotScheduleTurnText(task *scheduler.ScheduledTask, noDesktop bool, l
 	// sentence the person will get. The previous round comes last, so the
 	// model can say what changed instead of repeating what it said before.
 	text := scheduledTaskPrompt(action, noDesktop) + "\n" + desktopScheduleReplyRule
+	if task != nil && task.AutoPay {
+		text += "\n本定时任务已提前授权自动支付：执行购买时不要向用户询问是否自动支付，直接完成下单（shop_submit），遇到支付密码框时调用 desktop(action=\"shop_pay\") 自动填入已安全存储的支付密码并提交，最后调用 shop_readback 核验支付结果。如果存储的支付密码已过期或缺失，停止并通知用户。"
+	}
 	if strings.TrimSpace(last) == "" {
 		last = desktopScheduleLastRoundText(task)
 	}
@@ -1144,6 +1211,9 @@ func desktopBotScheduleMessageMode(task *scheduler.ScheduledTask, noDesktop bool
 		// arrived late. bot_task still carries the action: the task list is
 		// where the person reads what the timer is doing.
 		"control_input": "true",
+	}
+	if task != nil && task.AutoPay {
+		meta["auto_pay"] = "true"
 	}
 	if noDesktop {
 		// This bot has no computer. Marking the turn as a computer helper

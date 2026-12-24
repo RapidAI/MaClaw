@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../bots/bot_models.dart';
 import '../bots/bots_controller.dart';
+import '../bots/widgets.dart' show BotAvatar;
 import '../../core/chat_ui.dart' show ChatComposer;
 import '../../core/locale.dart';
 import '../../core/theme.dart';
@@ -17,129 +19,530 @@ final _roomsProvider = FutureProvider.autoDispose<List<BotRoom>>((ref) async {
   return api.rooms();
 });
 
-/// Bot 房间列表 — 桌面 GUI BotRoomsDialog 的手机版：人 + 多个 Bot 的群聊，
-/// 每条发言按成员 attention（all/mentions/off）唤醒对应 Bot。
-class RoomsScreen extends ConsumerWidget {
-  const RoomsScreen({super.key});
+/// Bot 协作与互联界面 — 参考 Muse 互联风格：
+/// 顶部互联说明 + 蓝色主按钮创建协作房间；下方展示现有协作房间，以及可搜索、
+/// 一键「邀请 / 已选中」的 Bot 列表。
+class RoomsScreen extends ConsumerStatefulWidget {
+  final String? initialInvitedBotId;
+
+  const RoomsScreen({super.key, this.initialInvitedBotId});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<RoomsScreen> createState() => _RoomsScreenState();
+}
+
+class _RoomsScreenState extends ConsumerState<RoomsScreen> {
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+  final Set<String> _invitedBotIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialInvitedBotId?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _invitedBotIds.add(initial);
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openEditor(
+    BuildContext context,
+    List<Bot> bots,
+    BotRoom? room, {
+    Set<String>? initialMembers,
+  }) async {
+    final changed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => RoomEditorSheet(
+        bots: bots,
+        room: room,
+        initialMembers: initialMembers,
+      ),
+    );
+    if (changed == true) {
+      if (mounted && initialMembers != null) {
+        setState(() => _invitedBotIds.clear());
+      }
+      ref.invalidate(_roomsProvider);
+    }
+  }
+
+  void _copyCollabInvite(BuildContext context, List<BotRoom> rooms, bool isZh) {
+    HapticFeedback.selectionClick();
+    final roomSummary = rooms.isEmpty
+        ? (isZh ? '邀请你加入 MaClaw Bot 协作空间，一起协同处理任务。' : 'Join my MaClaw Bot collaboration workspace.')
+        : (isZh
+              ? '邀请你加入 MaClaw Bot 协作房间「${rooms.first.name.isEmpty ? context.S.roomUnnamed : rooms.first.name}」。'
+              : 'Join MaClaw Bot room "${rooms.first.name}".');
+    Clipboard.setData(ClipboardData(text: roomSummary));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(isZh ? '已复制协作邀请信息' : 'Copied collaboration invite'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
     final data = ref.watch(_roomsProvider);
     final bots = ref.watch(botsProvider).bots;
+    final q = _query.trim().toLowerCase();
+
+    final filteredBots = q.isEmpty
+        ? bots
+        : bots
+              .where(
+                (b) =>
+                    b.title.toLowerCase().contains(q) ||
+                    b.id.toLowerCase().contains(q),
+              )
+              .toList();
+
     return Scaffold(
+      backgroundColor: isDark ? const Color(0xFF0A0C10) : scheme.surface,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
         title: Row(
           children: [
-            const BrandMark(size: 26, tile: true),
-            const SizedBox(width: AppSpacing.sm + 2),
+            const BrandMark(size: 24, tile: true),
+            const SizedBox(width: AppSpacing.sm),
             Text(context.S.stBotRooms),
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openEditor(context, ref, bots, null),
-        icon: const Icon(Icons.add),
-        label: Text(context.S.roomNew),
+        actions: [
+          IconButton(
+            tooltip: isZh ? '分享协作邀请' : 'Share invite',
+            icon: const Icon(Icons.ios_share_rounded, size: 20),
+            onPressed: () =>
+                _copyCollabInvite(context, data.valueOrNull ?? const [], isZh),
+          ),
+          const SizedBox(width: 4),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: () async {
           ref.invalidate(_roomsProvider);
+          ref.read(botsProvider.notifier).refresh();
           try {
             await ref.read(_roomsProvider.future);
           } on Object {
             // Error state renders via data.when(error:).
           }
         },
-        child: data.when(
-          loading: () => const SkeletonList(itemCount: 5),
-          error: (error, _) => ListView(
-            children: [
-              const SizedBox(height: 120),
-              EmptyState(
-                icon: Icons.cloud_off_rounded,
-                title: failureMessage(error),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 36),
+          children: [
+            // Hero section matching Muse's editorial Interconnect layout
+            Text(
+              isZh ? 'Bot 协作与互联' : 'Bot Collaboration',
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.3,
               ),
-            ],
-          ),
-          data: (rooms) {
-            if (rooms.isEmpty) {
-              return ListView(
-                children: [
-                  const SizedBox(height: 140),
-                  EmptyState(
-                    icon: Icons.groups_outlined,
-                    title: context.S.roomEmptyTitle,
-                    hint: context.S.roomEmptyHint,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              isZh
+                  ? '把多个 Bot 组织进同一协作空间，按成员关注策略（全部 / 仅@提及 / 关闭）协同处理任务，并在需要确认前保持可控。'
+                  : 'Bring multiple Bots into one shared workspace with per-member attention rules (All / Mentions / Off) and clear handoffs.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.65)
+                    : scheme.onSurfaceVariant,
+                height: 1.52,
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF0A84FF),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24),
                   ),
-                ],
-              );
-            }
-            return ListView.builder(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.sm,
-                AppSpacing.lg,
-                104,
+                ),
+                onPressed: () => _openEditor(
+                  context,
+                  bots,
+                  null,
+                  initialMembers: _invitedBotIds.isEmpty
+                      ? null
+                      : Set<String>.from(_invitedBotIds),
+                ),
+                child: Text(
+                  _invitedBotIds.isEmpty
+                      ? context.S.roomNew
+                      : (isZh
+                            ? '创建协作房间（已选 ${_invitedBotIds.length} 位 Bot）'
+                            : 'Create Room (${_invitedBotIds.length} Bots)'),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
-              itemCount: rooms.length,
-              itemBuilder: (context, index) {
-                final room = rooms[index];
-                final memberNames = [
-                  for (final id in room.members)
-                    bots.where((b) => b.id == id).firstOrNull?.title ?? id,
-                ].join('、');
-                return Card(
-                  margin: const EdgeInsets.only(bottom: AppSpacing.sm + 2),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    leading: _RoomMark(
-                      label: room.name.isEmpty
-                          ? context.S.roomInitial
-                          : room.name.characters.first,
+            ),
+            const SizedBox(height: 22),
+            Divider(
+              height: 1,
+              thickness: 0.8,
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.1)
+                  : scheme.outlineVariant.withValues(alpha: 0.55),
+            ),
+            const SizedBox(height: 18),
+
+            // Search bar (filters both rooms & bots)
+            TextField(
+              controller: _searchCtrl,
+              onChanged: (v) => setState(() => _query = v),
+              decoration: InputDecoration(
+                hintText: isZh ? '搜索 Bot 或协作房间' : 'Search Bots or rooms',
+                prefixIcon: const Icon(Icons.person_search_outlined, size: 20),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() => _query = '');
+                        },
+                      )
+                    : null,
+                filled: true,
+                fillColor: isDark
+                    ? const Color(0xFF16181E)
+                    : scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : scheme.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : scheme.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // Existing collaboration rooms
+            data.when(
+              loading: () => const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: SkeletonList(itemCount: 2),
+              ),
+              error: (error, _) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: EmptyState(
+                  icon: Icons.cloud_off_rounded,
+                  title: failureMessage(error),
+                ),
+              ),
+              data: (rooms) {
+                final filteredRooms = q.isEmpty
+                    ? rooms
+                    : rooms.where((r) {
+                        if (r.name.toLowerCase().contains(q)) return true;
+                        return r.members.any((id) {
+                          final b = bots.where((x) => x.id == id).firstOrNull;
+                          return id.toLowerCase().contains(q) ||
+                              (b?.title.toLowerCase().contains(q) ?? false);
+                        });
+                      }).toList();
+                if (filteredRooms.isEmpty) return const SizedBox.shrink();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isZh
+                          ? '协作房间 (${filteredRooms.length})'
+                          : 'Collaboration Rooms (${filteredRooms.length})',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                    title: Text(
+                    const SizedBox(height: 10),
+                    for (final room in filteredRooms) ...[
+                      _MuseRoomRow(
+                        room: room,
+                        bots: bots,
+                        isDark: isDark,
+                        onOpen: () => context.push(
+                          '/rooms/${Uri.encodeComponent(room.id)}',
+                          extra: room,
+                        ),
+                        onEdit: () => _openEditor(context, bots, room),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    const SizedBox(height: 14),
+                  ],
+                );
+              },
+            ),
+
+            // Discoverable / Invitable Bots (Muse recommended users style)
+            Text(
+              isZh ? '可邀请协作的 Bot' : 'Bots Available to Collaborate',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (filteredBots.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Text(
+                  isZh ? '未找到匹配的 Bot' : 'No matching Bots found',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              for (final bot in filteredBots)
+                _MuseBotInviteRow(
+                  bot: bot,
+                  invited: _invitedBotIds.contains(bot.id),
+                  isDark: isDark,
+                  isZh: isZh,
+                  onToggleInvite: () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      if (_invitedBotIds.contains(bot.id)) {
+                        _invitedBotIds.remove(bot.id);
+                      } else {
+                        _invitedBotIds.add(bot.id);
+                      }
+                    });
+                  },
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MuseRoomRow extends StatelessWidget {
+  final BotRoom room;
+  final List<Bot> bots;
+  final bool isDark;
+  final VoidCallback onOpen;
+  final VoidCallback onEdit;
+
+  const _MuseRoomRow({
+    required this.room,
+    required this.bots,
+    required this.isDark,
+    required this.onOpen,
+    required this.onEdit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final memberNames = [
+      for (final id in room.members)
+        bots.where((b) => b.id == id).firstOrNull?.title ?? id,
+    ].join('、');
+
+    return Material(
+      color: isDark ? const Color(0xFF151820) : scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: InkWell(
+        onTap: onOpen,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              _RoomMark(
+                label: room.name.isEmpty
+                    ? context.S.roomInitial
+                    : room.name.characters.first,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
                       room.name.isEmpty ? context.S.roomUnnamed : room.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                    subtitle: Text(
+                    const SizedBox(height: 2),
+                    Text(
                       memberNames.isEmpty
                           ? context.S.roomNoMembers
                           : memberNames,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: isDark
+                            ? Colors.white54
+                            : scheme.onSurfaceVariant,
+                      ),
                     ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.tune),
-                      tooltip: context.S.roomEdit,
-                      onPressed: () => _openEditor(context, ref, bots, room),
-                    ),
-                    onTap: () => context.push(
-                      '/rooms/${Uri.encodeComponent(room.id)}',
-                      extra: room,
-                    ),
-                  ),
-                );
-              },
-            );
-          },
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.tune_rounded, size: 19),
+                tooltip: context.S.roomEdit,
+                onPressed: onEdit,
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+}
 
-  Future<void> _openEditor(
-    BuildContext context,
-    WidgetRef ref,
-    List<Bot> bots,
-    BotRoom? room,
-  ) async {
-    final changed = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => RoomEditorSheet(bots: bots, room: room),
+class _MuseBotInviteRow extends StatelessWidget {
+  final Bot bot;
+  final bool invited;
+  final bool isDark;
+  final bool isZh;
+  final VoidCallback onToggleInvite;
+
+  const _MuseBotInviteRow({
+    required this.bot,
+    required this.invited,
+    required this.isDark,
+    required this.isZh,
+    required this.onToggleInvite,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          BotAvatar(bot: bot, radius: 22),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  bot.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  invited
+                      ? (isZh ? '已选中加入协作' : 'Selected for room')
+                      : '@${bot.id}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: invited
+                        ? const Color(0xFF38BDF8)
+                        : (isDark
+                              ? Colors.white54
+                              : scheme.onSurfaceVariant),
+                    fontWeight: invited ? FontWeight.w500 : FontWeight.w400,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          if (invited)
+            InkWell(
+              onTap: onToggleInvite,
+              borderRadius: BorderRadius.circular(22),
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Color(0xFF0A84FF),
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  Icons.check_rounded,
+                  size: 20,
+                  color: Colors.white,
+                ),
+              ),
+            )
+          else
+            InkWell(
+              onTap: onToggleInvite,
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF23262F)
+                      : scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  isZh ? '邀请' : 'Invite',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
-    if (changed == true) ref.invalidate(_roomsProvider);
   }
 }
 
@@ -175,8 +578,14 @@ class _RoomMark extends StatelessWidget {
 class RoomEditorSheet extends ConsumerStatefulWidget {
   final List<Bot> bots;
   final BotRoom? room;
+  final Set<String>? initialMembers;
 
-  const RoomEditorSheet({super.key, required this.bots, this.room});
+  const RoomEditorSheet({
+    super.key,
+    required this.bots,
+    this.room,
+    this.initialMembers,
+  });
 
   @override
   ConsumerState<RoomEditorSheet> createState() => _RoomEditorSheetState();
@@ -192,7 +601,10 @@ class _RoomEditorSheetState extends ConsumerState<RoomEditorSheet> {
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.room?.name ?? '');
-    _members = {...(widget.room?.members ?? const <String>[])};
+    _members = {
+      ...(widget.room?.members ?? const <String>[]),
+      ...(widget.initialMembers ?? const <String>{}),
+    };
     _attention = {...(widget.room?.attention ?? const <String, String>{})};
   }
 
@@ -248,7 +660,14 @@ class _RoomEditorSheetState extends ConsumerState<RoomEditorSheet> {
             child: Text(S.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.of(context).pop(true);
+            },
             child: Text(S.roomDelete),
           ),
         ],
@@ -562,116 +981,185 @@ class _RoomTranscript extends ConsumerWidget {
             }
             return RefreshIndicator(
               onRefresh: () => _refresh(ref),
-              child: ListView.builder(
-                controller: scrollCtrl,
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                itemCount: notes.length,
-                itemBuilder: (context, index) {
-                  final note = notes[index];
-                  final mine = note.isMine;
-                  return Align(
-                    alignment: mine
-                        ? Alignment.centerRight
-                        : Alignment.centerLeft,
-                    child: Container(
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.of(context).size.width * 0.82,
-                      ),
-                      margin: const EdgeInsets.only(bottom: AppSpacing.md),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: mine
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.only(
-                          topLeft: Radius.circular(mine ? 20 : 8),
-                          topRight: const Radius.circular(20),
-                          bottomLeft: Radius.circular(mine ? 20 : 8),
-                          bottomRight: Radius.circular(mine ? 6 : 8),
+              child: SelectionArea(
+                child: ListView.builder(
+                  controller: scrollCtrl,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  itemCount: notes.length,
+                  itemBuilder: (context, index) {
+                    final note = notes[index];
+                    final mine = note.isMine;
+                    final isDark = theme.brightness == Brightness.dark;
+                    final isZh = Localizations.localeOf(context)
+                        .languageCode
+                        .startsWith('zh');
+
+                    void copyNote() {
+                      if (note.text.trim().isEmpty) return;
+                      HapticFeedback.selectionClick();
+                      Clipboard.setData(ClipboardData(text: note.text));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(isZh ? '已复制消息内容' : 'Copied message'),
+                          duration: const Duration(seconds: 1),
                         ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (!mine)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: AppSpacing.xs / 2),
-                              child: Text(
-                                _botName(note.from),
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.primary,
-                                ),
-                              ),
-                            ),
-                          LinkifiedText(
-                            note.text,
-                            style: TextStyle(
-                              color: mine
-                                  ? theme.colorScheme.onPrimary
-                                  : theme.colorScheme.onSurface,
-                              height: 1.35,
-                            ),
-                            linkStyle: mine
-                                ? TextStyle(
-                                    color: theme.colorScheme.onPrimary,
-                                    height: 1.35,
-                                    fontWeight: FontWeight.w600,
-                                    decoration: TextDecoration.underline,
-                                    decorationColor:
-                                        theme.colorScheme.onPrimary,
-                                  )
-                                : null,
+                      );
+                    }
+
+                    return Align(
+                      alignment: mine
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: GestureDetector(
+                        onLongPress: copyNote,
+                        child: Container(
+                          constraints: BoxConstraints(
+                            maxWidth: MediaQuery.of(context).size.width * 0.84,
                           ),
-                          if (note.files.isNotEmpty)
-                            Wrap(
-                              spacing: 6,
-                              children: [
-                                for (final name in note.files)
-                                  ActionChip(
-                                    avatar: const Icon(
-                                      Icons.attach_file,
-                                      size: 14,
-                                    ),
-                                    label: Text(
-                                      name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    onPressed: () => shareInboxFile(
-                                      context,
-                                      ref,
-                                      note.from,
-                                      note.id,
-                                      name,
+                          margin: const EdgeInsets.only(bottom: AppSpacing.md),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 11,
+                          ),
+                          decoration: BoxDecoration(
+                            color: mine
+                                ? (isDark
+                                      ? const Color(0xFF0A84FF)
+                                      : theme.colorScheme.primary)
+                                : (isDark
+                                      ? const Color(0xFF171A21)
+                                      : theme.colorScheme.surfaceContainerHigh),
+                            border: mine
+                                ? null
+                                : Border.all(
+                                    color: isDark
+                                        ? Colors.white.withValues(alpha: 0.08)
+                                        : theme.colorScheme.outlineVariant
+                                              .withValues(alpha: 0.45),
+                                  ),
+                            borderRadius: BorderRadius.only(
+                              topLeft: const Radius.circular(18),
+                              topRight: const Radius.circular(18),
+                              bottomLeft: Radius.circular(mine ? 18 : 6),
+                              bottomRight: Radius.circular(mine ? 6 : 18),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (!mine)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Text(
+                                    _botName(note.from),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: isDark
+                                          ? const Color(0xFF38BDF8)
+                                          : theme.colorScheme.primary,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                              ],
-                            ),
-                          if (note.createdAt != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: AppSpacing.xs / 2),
-                              child: Text(
-                                DateFormat(
-                                  'MM-dd HH:mm',
-                                ).format(note.createdAt!.toLocal()),
+                                ),
+                              LinkifiedText(
+                                note.text,
                                 style: TextStyle(
-                                  fontSize: 10.5,
                                   color: mine
-                                      ? theme.colorScheme.onPrimary.withValues(
-                                          alpha: 0.7,
-                                        )
-                                      : theme.colorScheme.onSurfaceVariant,
+                                      ? Colors.white
+                                      : theme.colorScheme.onSurface,
+                                  height: 1.45,
+                                ),
+                                linkStyle: mine
+                                    ? const TextStyle(
+                                        color: Colors.white,
+                                        height: 1.45,
+                                        fontWeight: FontWeight.w600,
+                                        decoration: TextDecoration.underline,
+                                        decorationColor: Colors.white,
+                                      )
+                                    : null,
+                              ),
+                              if (note.files.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Wrap(
+                                    spacing: 6,
+                                    children: [
+                                      for (final name in note.files)
+                                        ActionChip(
+                                          avatar: const Icon(
+                                            Icons.attach_file,
+                                            size: 14,
+                                          ),
+                                          label: Text(
+                                            name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          onPressed: () => shareInboxFile(
+                                            context,
+                                            ref,
+                                            note.from,
+                                            note.id,
+                                            name,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (note.createdAt != null)
+                                      Text(
+                                        DateFormat(
+                                          'MM-dd HH:mm',
+                                        ).format(note.createdAt!.toLocal()),
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: mine
+                                              ? Colors.white.withValues(
+                                                  alpha: 0.72,
+                                                )
+                                              : theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                        ),
+                                      ),
+                                    if (note.text.trim().isNotEmpty) ...[
+                                      const SizedBox(width: 8),
+                                      InkWell(
+                                        onTap: copyNote,
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(2),
+                                          child: Icon(
+                                            Icons.copy_rounded,
+                                            size: 13,
+                                            color: mine
+                                                ? Colors.white.withValues(
+                                                    alpha: 0.78,
+                                                  )
+                                                : theme
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
-                            ),
-                        ],
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             );
           },

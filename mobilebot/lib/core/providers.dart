@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -137,3 +138,41 @@ void noteAuthFailure(Ref ref, Object error) {
     ref.read(sessionProvider.notifier).expireActive();
   }
 }
+
+/// User-selectable appearance mode persisted in SharedPreferences.
+class ThemeModeController extends Notifier<ThemeMode> {
+  static const _prefKey = 'mobilebot.themeMode';
+
+  @override
+  ThemeMode build() {
+    Future.microtask(_load);
+    return ThemeMode.system;
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefKey);
+    final parsed = switch (raw) {
+      'dark' => ThemeMode.dark,
+      'light' => ThemeMode.light,
+      _ => ThemeMode.system,
+    };
+    if (parsed != state) state = parsed;
+  }
+
+  Future<void> set(ThemeMode mode) async {
+    if (mode == state) return;
+    state = mode;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+    await prefs.setString(_prefKey, raw);
+  }
+}
+
+final appThemeModeProvider = NotifierProvider<ThemeModeController, ThemeMode>(
+  ThemeModeController.new,
+);

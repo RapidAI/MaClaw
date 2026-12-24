@@ -19,7 +19,7 @@ enum AsrFallbackChoice { system, local, retryLater }
 /// does not leave the composer stuck at 聆听中.
 const Duration kListenSilentWatchdog = Duration(milliseconds: 2500);
 
-/// Bound for one `hasPermission` / `locales` / `initialize` call.
+/// Bound for one `hasPermission` / `locales` probe call.
 ///
 /// speech_to_text 7.4 on API 33+ answers `locales()` only from
 /// `checkRecognitionSupport`. When on-device recognition is missing, or
@@ -28,20 +28,49 @@ const Duration kListenSilentWatchdog = Duration(milliseconds: 2500);
 /// back now, do not wait for the silent watchdog.
 const Duration kSystemListenProbeTimeout = Duration(milliseconds: 800);
 
+/// Bound for `SpeechToText.initialize()`.
+///
+/// Unlike `locales()`, `initialize()` can display the OS microphone / speech
+/// permission dialog on first tap or cold-bind the OEM RecognitionService.
+/// Using the 800ms probe timeout here would abort while the user is still
+/// reading the permission prompt.
+const Duration kSystemInitTimeout = Duration(seconds: 15);
+
+/// How long `stop()` waits for the platform recognizer to emit a trailing
+/// `finalResult` before retiring the session and delivering `_words`.
+const Duration kSystemStopFinalWait = Duration(milliseconds: 350);
+
+/// Minimum local PCM capture length (16 kHz, 16-bit mono = 32 bytes/ms).
+/// 400ms (12,800 bytes) allows short Chinese commands like "好的", "继续", "停".
+const int kLocalMinPcmBytes = 12800;
+
+/// Maximum local PCM capture duration in milliseconds (60 seconds).
+const int kLocalMaxCaptureMs = 60000;
+
+/// RMS energy threshold for local VAD speech detection (lowered from 400 so
+/// soft voices and low-gain microphones are not prematurely cut off).
+const double kLocalSpeechRmsThreshold = 240;
+
+/// Silence duration after speech before hands-free local capture auto-stops.
+const int kLocalPostSpeechSilenceMs = 1600;
+
+/// Maximum wait when no speech has been detected yet in hands-free local capture.
+const int kLocalNoSpeechTimeoutMs = 5000;
+
 /// Upper bound for one system-recognition turn. speech_to_text 7.4 treats
 /// this as a maximum the plugin will enforce; some OEMs stop sooner anyway.
 /// Leaving it null lets those OEMs apply a few-second platform default.
-const Duration kSystemListenFor = Duration(seconds: 30);
+const Duration kSystemListenFor = Duration(seconds: 60);
 
 /// Silence after speech before the recognizer should end the turn. Android's
 /// plugin only writes EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS when
 /// this is set; null falls back to the OEM window (often 1–3s, and the
 /// plugin's own end-of-speech timer defaults to 1s). It cannot be lengthened
 /// past what the recognizer itself allows.
-const Duration kSystemPauseFor = Duration(milliseconds: 2500);
+const Duration kSystemPauseFor = Duration(milliseconds: 3000);
 
 /// PCM16 RMS at or above this is treated as a full bar. Matches the
-/// loudness gate in the capture loop (`rms > 400` counts as speech).
+/// loudness gate in the capture loop.
 const double kPcmRmsFullScale = 4000;
 
 /// Maps a PCM16 RMS (or any non-negative level) onto 0..1 for the composer
@@ -56,6 +85,44 @@ double? normalizeListenLevel(
   final n = rms / fullScale;
   if (n >= 1) return 1;
   return n;
+}
+
+/// Maps `speech_to_text`'s `onSoundLevelChange` dB value onto 0..1.
+///
+/// Android reports roughly `-2..10` dB; iOS/macOS report roughly `-50..0` dB.
+/// Pass [isIos] when known so loud iOS speech (`-11..0` dB) never collides
+/// with the Android scale. When omitted, values below `-2.5` use the iOS scale.
+double normalizeSystemSoundLevel(double levelDb, {bool? isIos}) {
+  if (levelDb.isNaN || !levelDb.isFinite) return 0;
+  final useIosScale = isIos ?? (levelDb < -2.5);
+  if (useIosScale) {
+    // iOS/macOS scale: typically -50 (silent) .. 0 (loud).
+    return ((levelDb + 50) / 50).clamp(0.0, 1.0);
+  }
+  // Android scale: typically -2 (silent) .. 10 (loud).
+  return ((levelDb + 2) / 12).clamp(0.0, 1.0);
+}
+
+/// Strips SenseVoice special metadata tags (e.g. `<|zh|>`, `<|NEUTRAL|>`,
+/// `<|Speech|>`, `<|woitn|>`) and trims whitespace from a raw transcript.
+String cleanAsrTranscript(String raw) {
+  return raw
+      .replaceAll(RegExp(r'<\|[^|]*\|>'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+/// Whether [text] contains usable speech content rather than pure noise or
+/// punctuation. Accepts single CJK/Kana/Hangul characters (e.g. "好", "停"),
+/// single digits (e.g. "1", "2"), and 2+ Latin letters.
+bool isUsableAsrTranscript(String text) {
+  final cleaned = cleanAsrTranscript(text);
+  if (cleaned.isEmpty) return false;
+  if (RegExp(r'[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\d]')
+      .hasMatch(cleaned)) {
+    return true;
+  }
+  return RegExp(r'[A-Za-z]{2,}').hasMatch(cleaned);
 }
 
 /// Minimum gap between composer-meter writes. PCM arrives in ~32ms chunks;

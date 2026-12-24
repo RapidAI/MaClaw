@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"log"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -236,6 +238,7 @@ func skydiveTakeoverJudge(call skydiveToolCall) (string, bool) {
 		return "", false
 	}
 	if keysHeld || buttonHeld {
+		log.Printf("[skydive] takeover blocked tool=%s reason=%s keys_held=%t button_held=%t", call.Tool, skydiveReasonTakeover, keysHeld, buttonHeld)
 		return skydiveReasonTakeover, true
 	}
 	skydiveRT.mu.Lock()
@@ -250,7 +253,10 @@ func skydiveTakeoverJudge(call skydiveToolCall) (string, bool) {
 	}
 	dx := float64(x - baseX)
 	dy := float64(y - baseY)
-	if dx*dx+dy*dy > float64(skydiveTakeoverMovePx()*skydiveTakeoverMovePx()) {
+	limit := skydiveTakeoverMovePx()
+	if dx*dx+dy*dy > float64(limit*limit) {
+		log.Printf("[skydive] takeover blocked tool=%s reason=%s from=(%d,%d) to=(%d,%d) dist_px=%.1f limit_px=%d",
+			call.Tool, skydiveReasonPointerMoved, baseX, baseY, x, y, math.Hypot(dx, dy), limit)
 		// Take the operator's current position as the new anchor, so one
 		// takeover does not block every later action.
 		skydiveTakeoverSetPointerBase(x, y)

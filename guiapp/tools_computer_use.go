@@ -1875,6 +1875,9 @@ func cuHandleFocus(args map[string]interface{}) string {
 		defer release()
 	}
 	window := guiStrArg(args, "window", "")
+	if window == "" {
+		window = guiStrArg(args, "title", "")
+	}
 	// cuIntArg reads a number that arrived as a string too: a model may
 	// quote the id it got from computer_windows.
 	windowID := cuIntArg(args, "id")
@@ -2498,6 +2501,9 @@ func cuHandleKey(args map[string]interface{}) string {
 	}
 	raw := guiStrArg(args, "keys", "")
 	if raw == "" {
+		raw = guiStrArg(args, "key", "")
+	}
+	if raw == "" {
 		return "computer_key: missing keys"
 	}
 	keys := splitKeyCombo(raw)
@@ -3046,6 +3052,20 @@ func cuResolveDragPoint(sess *computeruse.Session, args map[string]interface{}, 
 	}
 	x := guiIntArg(args, xKey, 0)
 	y := guiIntArg(args, yKey, 0)
+	if !cuHasArg(args, xKey) && !cuHasArg(args, yKey) {
+		switch xKey {
+		case "from_x":
+			if cuHasArg(args, "x1") || cuHasArg(args, "y1") {
+				x = guiIntArg(args, "x1", 0)
+				y = guiIntArg(args, "y1", 0)
+			}
+		case "to_x":
+			if cuHasArg(args, "x2") || cuHasArg(args, "y2") {
+				x = guiIntArg(args, "x2", 0)
+				y = guiIntArg(args, "y2", 0)
+			}
+		}
+	}
 	x, y = sess.MapVisionClick(x, y)
 	x, y = sess.MapCaptureClick(x, y)
 	return cuDragEnd{x: x, y: y, pixel: true}, nil

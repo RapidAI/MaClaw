@@ -130,8 +130,21 @@ func (s *Service) sayWith(ctx context.Context, tenantID, userID, from, room, tex
 	if err != nil {
 		return BotCrossNote{}, err
 	}
+	var guestInv *CollabInvite
 	if !botOwned(rec.Bots, userID, from) {
-		return BotCrossNote{}, ErrNotFound
+		// A friendly-user guest bot may speak only inside a room its inviter
+		// put it in, and only under the collaboration that shared it.
+		if room != "" {
+			for _, inv := range collabSharedInvites(rec, userID, from) {
+				if r := roomOf(rec, inv.FromUserID, room); r != nil && r.hasMember(from) {
+					guestInv = inv
+					break
+				}
+			}
+		}
+		if guestInv == nil {
+			return BotCrossNote{}, ErrNotFound
+		}
 	}
 	// A deleted id is not a speaker. Drop its lines before the repeat check
 	// and the cap, so a new bot that reused the display name is not told
@@ -143,8 +156,24 @@ func (s *Service) sayWith(ctx context.Context, tenantID, userID, from, room, tex
 			return BotCrossNote{}, &WorkerSayError{AssignmentID: a.ID, Router: a.From}
 		}
 	}
+	noteOwner := userID
+	if guestInv != nil {
+		noteOwner = guestInv.FromUserID
+	}
 	if room != "" {
-		r := roomOf(rec, userID, room)
+		r := roomOf(rec, noteOwner, room)
+		if r == nil && guestInv == nil {
+			// This bot belongs to the invitee, so it is owned by userID, but the
+			// room belongs to the inviter who put the guest bot in it.
+			for _, inv := range collabSharedInvites(rec, userID, from) {
+				if rr := roomOf(rec, inv.FromUserID, room); rr != nil && rr.hasMember(from) {
+					guestInv = inv
+					noteOwner = inv.FromUserID
+					r = rr
+					break
+				}
+			}
+		}
 		if r == nil {
 			return BotCrossNote{}, ErrNotFound
 		}
@@ -153,7 +182,7 @@ func (s *Service) sayWith(ctx context.Context, tenantID, userID, from, room, tex
 		}
 		target = "room:" + r.ID
 	}
-	if prior := keyedNote(rec.CrossNotes, userID, from, key); prior != nil {
+	if prior := keyedNote(rec.CrossNotes, noteOwner, from, key); prior != nil {
 		out := *prior
 		out.Duplicate = true
 		return out, nil
@@ -162,7 +191,7 @@ func (s *Service) sayWith(ctx context.Context, tenantID, userID, from, room, tex
 	recent := 0
 	for i := len(rec.CrossNotes) - 1; i >= 0; i-- {
 		n := rec.CrossNotes[i]
-		if n.Owner != userID || (n.Kind != "say" && n.Kind != "room") {
+		if n.Owner != noteOwner || (n.Kind != "say" && n.Kind != "room") {
 			continue
 		}
 		stamp, err := time.Parse(time.RFC3339, n.CreatedAt)
@@ -184,13 +213,16 @@ func (s *Service) sayWith(ctx context.Context, tenantID, userID, from, room, tex
 	if recent >= sayPerHour {
 		return BotCrossNote{}, ErrRateLimited
 	}
-	note := BotCrossNote{ID: newCrossNoteID(), Owner: userID, From: from, Target: target, Kind: "say", MessageKind: speechKind(messageKind), Key: strings.TrimSpace(key), Text: text, Files: files, CreatedAt: now.UTC().Format(time.RFC3339)}
+	note := BotCrossNote{ID: newCrossNoteID(), Owner: noteOwner, From: from, Target: target, Kind: "say", MessageKind: speechKind(messageKind), Key: strings.TrimSpace(key), Text: text, Files: files, CreatedAt: now.UTC().Format(time.RFC3339)}
+	if guestInv != nil {
+		note.CollabID = guestInv.ID
+	}
 	var answered []string
 	if room != "" {
-		answered = RoomAnsweredBy(rec.CrossNotes, userID, target)
+		answered = RoomAnsweredBy(rec.CrossNotes, noteOwner, target)
 	}
 	rec.CrossNotes = append(rec.CrossNotes, note)
-	rec.CrossNotes = capCrossNotes(rec.CrossNotes, rec, userID)
+	rec.CrossNotes = capCrossNotes(rec.CrossNotes, rec, noteOwner)
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return BotCrossNote{}, err
 	}
@@ -207,7 +239,13 @@ func noteLeftByGoneBot(rec record, userID string, n BotCrossNote) bool {
 	}
 	switch n.Kind {
 	case "say":
-		return strings.TrimSpace(n.From) != "human" && !participantOwned(rec, userID, n.From)
+		if strings.TrimSpace(n.From) == "human" {
+			return false
+		}
+		if n.CollabID != "" && collabGuestInvite(rec, userID, n.From) != nil {
+			return false
+		}
+		return !participantOwned(rec, userID, n.From)
 	case "delegate", "result":
 		target := strings.TrimSpace(n.Target)
 		return target != "" && !participantOwned(rec, userID, target)
@@ -299,7 +337,7 @@ func (s *Service) ListSaid(ctx context.Context, tenantID, userID, room string) (
 		// A say belongs to the speaker's bot id. "Bot 1" is only the name the
 		// person sees; a new bot that reuses that name has a new id and does
 		// not inherit a deleted id's lines (2026-11-14).
-		if n.Kind == "say" && n.From != "human" && !participantOwned(rec, userID, n.From) {
+		if n.Kind == "say" && n.From != "human" && !participantOwned(rec, userID, n.From) && !(n.CollabID != "" && collabGuestInvite(rec, userID, n.From) != nil) {
 			continue
 		}
 		out = append(out, n)

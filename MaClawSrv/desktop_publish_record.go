@@ -89,6 +89,11 @@ var (
 	// desktopPublishDone: the records of the other sites a multi-site run
 	// already worked on (run id -> records), guarded by the same lock.
 	desktopPublishDone = map[string][]desktopPublishRecord{}
+	// desktopPublishActiveSite remembers which site desktopPublishUseSite
+	// selected for a run even before the first record update creates a row,
+	// so the created record always carries its site and never gets stolen
+	// when the run later switches to a second site.
+	desktopPublishActiveSite = map[string]string{}
 )
 
 // desktopPublishUseSite makes site the run's current record: the current
@@ -100,8 +105,9 @@ func desktopPublishUseSite(runID, site string) {
 	}
 	desktopPublishRecordsMu.Lock()
 	defer desktopPublishRecordsMu.Unlock()
+	desktopPublishActiveSite[runID] = site
 	cur := desktopPublishRecords[runID]
-	if cur != nil && (cur.Site == site || cur.Site == "") {
+	if cur != nil && (cur.Site == site || (cur.Site == "" && len(cur.Drafts) == 0 && cur.PlannedImages == 0 && cur.URL == "")) {
 		cur.Site = site
 		return
 	}
@@ -165,6 +171,7 @@ func desktopPublishRunTake(runID string) []desktopPublishRecord {
 	}
 	delete(desktopPublishDone, runID)
 	delete(desktopPublishRecords, runID)
+	delete(desktopPublishActiveSite, runID)
 	return out
 }
 
@@ -325,6 +332,7 @@ func desktopPublishRecordTake(runID string) (desktopPublishRecord, bool) {
 	}
 	delete(desktopPublishRecords, runID)
 	delete(desktopPublishDone, runID)
+	delete(desktopPublishActiveSite, runID)
 	return *r, true
 }
 
@@ -337,8 +345,10 @@ func desktopPublishRecordUpdate(scope agentruntime.Scope, fn func(r *desktopPubl
 	desktopPublishRecordsMu.Lock()
 	r, ok := desktopPublishRecords[scope.RunID]
 	if !ok {
-		r = &desktopPublishRecord{}
+		r = &desktopPublishRecord{Site: desktopPublishActiveSite[scope.RunID]}
 		desktopPublishRecords[scope.RunID] = r
+	} else if r.Site == "" {
+		r.Site = desktopPublishActiveSite[scope.RunID]
 	}
 	fn(r)
 	r.Updated = time.Now()
@@ -360,6 +370,10 @@ func desktopRecordPublish(scope agentruntime.Scope, spec browser.PublishSpec, re
 		if r.Site == "" {
 			if p := browser.ProfileForURL(spec.EditorURL); p != nil {
 				r.Site = p.ID
+			} else if rep != nil {
+				if p := browser.ProfileForURL(rep.ResultURL); p != nil {
+					r.Site = p.ID
+				}
 			}
 		}
 		if len(spec.Files) > r.PlannedImages {

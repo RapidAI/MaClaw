@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
   end_date TEXT NOT NULL DEFAULT '',
   task_type TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT '',
+  auto_pay INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT '',
   last_run_at TEXT NOT NULL DEFAULT '',
@@ -125,12 +126,18 @@ func migrateScheduledTaskSchema(db *sql.DB) error {
 			if err := rebuildScheduledTasksFromJSON(db, cols["position"]); err != nil {
 				return err
 			}
-			// The rebuilt table carries the current schema, including kind.
+			// The rebuilt table carries the current schema, including kind and auto_pay.
 			cols["kind"] = true
+			cols["auto_pay"] = true
 		}
 		if !cols["kind"] {
 			if _, err := db.Exec(`ALTER TABLE scheduled_tasks ADD COLUMN kind TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("scheduler: task kind column: %w", err)
+			}
+		}
+		if !cols["auto_pay"] {
+			if _, err := db.Exec(`ALTER TABLE scheduled_tasks ADD COLUMN auto_pay INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return fmt.Errorf("scheduler: task auto_pay column: %w", err)
 			}
 		}
 		if _, err := db.Exec(`
@@ -254,7 +261,7 @@ func loadScheduledTaskRows(db *sql.DB, orderByPosition bool) ([]ScheduledTask, e
 	}
 	rows, err := db.Query(`SELECT id, position, bot_profile_id, instance_id, owner_tenant_id, owner_user_id,
 		desktop_bot_id, desktop_bot_owner, name, action, hour, minute, day_of_week, day_of_month,
-		interval_minutes, start_date, end_date, task_type, kind, status, created_at, last_run_at, next_run_at,
+		interval_minutes, start_date, end_date, task_type, kind, auto_pay, status, created_at, last_run_at, next_run_at,
 		run_count, last_result, last_error, delivery_enabled, delivery_channel, delivery_bot_profile_id,
 		delivery_on, delivery_prefix, delivery_fail_on_error
 		FROM scheduled_tasks ORDER BY ` + order)
@@ -285,17 +292,18 @@ func scanScheduledTask(rows *sql.Rows) (ScheduledTask, error) {
 	var task ScheduledTask
 	var position int
 	var created, lastRun, nextRun string
-	var enabled, failOnError int
+	var enabled, failOnError, autoPay int
 	var channel, bot, on, prefix string
 	err := rows.Scan(
 		&task.ID, &position, &task.BotProfileID, &task.InstanceID, &task.OwnerTenantID, &task.OwnerUserID,
 		&task.DesktopBotID, &task.DesktopBotOwner, &task.Name, &task.Action, &task.Hour, &task.Minute, &task.DayOfWeek, &task.DayOfMonth,
-		&task.IntervalMinutes, &task.StartDate, &task.EndDate, &task.TaskType, &task.Kind, &task.Status, &created, &lastRun, &nextRun,
+		&task.IntervalMinutes, &task.StartDate, &task.EndDate, &task.TaskType, &task.Kind, &autoPay, &task.Status, &created, &lastRun, &nextRun,
 		&task.RunCount, &task.LastResult, &task.LastError, &enabled, &channel, &bot, &on, &prefix, &failOnError,
 	)
 	if err != nil {
 		return ScheduledTask{}, err
 	}
+	task.AutoPay = autoPay != 0
 	task.CreatedAt = parseTaskTime(created)
 	task.LastRunAt = parseTaskTimePtr(lastRun)
 	task.NextRunAt = parseTaskTimePtr(nextRun)
@@ -451,10 +459,10 @@ func insertScheduledTaskRows(tx *sql.Tx, tasks []ScheduledTask, updated []string
 	taskStmt, err := tx.Prepare(`INSERT INTO scheduled_tasks(
 			id, position, updated_at, bot_profile_id, instance_id, owner_tenant_id, owner_user_id,
 			desktop_bot_id, desktop_bot_owner, name, action, hour, minute, day_of_week, day_of_month,
-			interval_minutes, start_date, end_date, task_type, kind, status, created_at, last_run_at, next_run_at,
+			interval_minutes, start_date, end_date, task_type, kind, auto_pay, status, created_at, last_run_at, next_run_at,
 			run_count, last_result, last_error, delivery_enabled, delivery_channel, delivery_bot_profile_id,
 			delivery_on, delivery_prefix, delivery_fail_on_error
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -489,10 +497,14 @@ func insertScheduledTaskRows(tx *sql.Tx, tasks []ScheduledTask, updated []string
 		if i < len(updated) {
 			stamp = updated[i]
 		}
+		autoPay := 0
+		if task.AutoPay {
+			autoPay = 1
+		}
 		if _, err := taskStmt.Exec(
 			task.ID, i, stamp, task.BotProfileID, task.InstanceID, task.OwnerTenantID, task.OwnerUserID,
 			task.DesktopBotID, task.DesktopBotOwner, task.Name, task.Action, task.Hour, task.Minute, task.DayOfWeek, task.DayOfMonth,
-			task.IntervalMinutes, task.StartDate, task.EndDate, task.TaskType, task.Kind, task.Status, formatTaskTime(task.CreatedAt), formatTaskTimePtr(task.LastRunAt), formatTaskTimePtr(task.NextRunAt),
+			task.IntervalMinutes, task.StartDate, task.EndDate, task.TaskType, task.Kind, autoPay, task.Status, formatTaskTime(task.CreatedAt), formatTaskTimePtr(task.LastRunAt), formatTaskTimePtr(task.NextRunAt),
 			task.RunCount, task.LastResult, task.LastError, enabled, channel, bot, on, prefix, fail,
 		); err != nil {
 			return err

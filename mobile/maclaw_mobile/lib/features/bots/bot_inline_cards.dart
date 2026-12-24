@@ -60,9 +60,28 @@ class _BotPlanConfirmCardState extends State<BotPlanConfirmCard> {
                   color: scheme.primary,
                 ),
                 const SizedBox(width: MaClawColors.spaceSm),
-                Text(
-                  'Bot 给出了执行方案',
-                  style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                Expanded(
+                  child: Text(
+                    'Bot 给出了执行方案',
+                    style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '复制方案',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: widget.plan));
+                    HapticFeedback.lightImpact();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('已复制执行方案')),
+                    );
+                  },
+                  icon: Icon(
+                    Icons.content_copy_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),

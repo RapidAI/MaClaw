@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -49,15 +50,57 @@ class AccountScreen extends ConsumerWidget {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + 16,
+        ),
         children: [
           if (active != null) _AccountCard(account: active, active: true),
           const SizedBox(height: AppSpacing.md),
           const _CreditsCard(),
-          const SizedBox(height: AppSpacing.md),
+          SectionHeader(
+            title: Localizations.localeOf(context).languageCode.startsWith('zh')
+                ? '工作台'
+                : 'Workspace',
+          ),
           Card(
             child: Column(
               children: [
+                ListTile(
+                  leading: _SettingsIcon(
+                    icon: Icons.auto_awesome_outlined,
+                    color: const Color(0xFF0A84FF),
+                  ),
+                  title: Text(context.S.tabAssistant),
+                  subtitle: Text(context.S.asstEmptyHint),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => context.push('/assistant'),
+                ),
+                const Divider(indent: 68),
+                ListTile(
+                  leading: _SettingsIcon(
+                    icon: Icons.groups_outlined,
+                    color: const Color(0xFF22C55E),
+                  ),
+                  title: Text(context.S.stBotRooms),
+                  subtitle: Text(context.S.roomEmptyHint),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => context.push('/rooms'),
+                ),
+                const Divider(indent: 68),
+                ListTile(
+                  leading: _SettingsIcon(
+                    icon: Icons.fact_check_outlined,
+                    color: const Color(0xFFF59E0B),
+                  ),
+                  title: Text(context.S.tabStatus),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => context.push('/status'),
+                ),
+                const Divider(indent: 68),
                 ListTile(
                   leading: _SettingsIcon(
                     icon: Icons.connected_tv_outlined,
@@ -79,7 +122,17 @@ class AccountScreen extends ConsumerWidget {
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () => context.push('/cloud'),
                 ),
-                const Divider(indent: 68),
+              ],
+            ),
+          ),
+          SectionHeader(
+            title: Localizations.localeOf(context).languageCode.startsWith('zh')
+                ? '偏好与体验'
+                : 'Preferences',
+          ),
+          Card(
+            child: Column(
+              children: [
                 ListTile(
                   leading: _SettingsIcon(
                     icon: Icons.psychology_alt_outlined,
@@ -119,19 +172,23 @@ class AccountScreen extends ConsumerWidget {
                     ),
                   ),
                 ],
-                if (supportsSideloadUpdate) ...[
-                  const Divider(indent: 68),
-                  ListTile(
-                    leading: _SettingsIcon(
-                      icon: Icons.system_update_alt,
-                      color: theme.colorScheme.secondary,
-                    ),
-                    title: Text(context.S.checkUpdate),
-                    subtitle: Text(context.S.acCheckUpdateHint),
-                    trailing: const Icon(Icons.chevron_right, size: 20),
-                    onTap: () => showUpdateSheet(context),
+                const Divider(indent: 68),
+                ListTile(
+                  leading: _SettingsIcon(
+                    icon: Icons.contrast_rounded,
+                    color: const Color(0xFF8B5CF6),
                   ),
-                ],
+                  title: Text(
+                    Localizations.localeOf(context).languageCode.startsWith('zh')
+                        ? '外观主题'
+                        : 'Appearance',
+                  ),
+                  subtitle: Text(
+                    _themeModeLabel(context, ref.watch(appThemeModeProvider)),
+                  ),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => _pickThemeMode(context, ref),
+                ),
                 const Divider(indent: 68),
                 ListTile(
                   leading: _SettingsIcon(
@@ -148,7 +205,30 @@ class AccountScreen extends ConsumerWidget {
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () => _pickLanguage(context, ref),
                 ),
-                const Divider(indent: 68),
+              ],
+            ),
+          ),
+          SectionHeader(
+            title: Localizations.localeOf(context).languageCode.startsWith('zh')
+                ? '系统与关于'
+                : 'System',
+          ),
+          Card(
+            child: Column(
+              children: [
+                if (supportsSideloadUpdate) ...[
+                  ListTile(
+                    leading: _SettingsIcon(
+                      icon: Icons.system_update_alt,
+                      color: theme.colorScheme.secondary,
+                    ),
+                    title: Text(context.S.checkUpdate),
+                    subtitle: Text(context.S.acCheckUpdateHint),
+                    trailing: const Icon(Icons.chevron_right, size: 20),
+                    onTap: () => showUpdateSheet(context),
+                  ),
+                  const Divider(indent: 68),
+                ],
                 ListTile(
                   leading: _SettingsIcon(
                     icon: Icons.info_outline,
@@ -196,6 +276,59 @@ class AccountScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  String _themeModeLabel(BuildContext context, ThemeMode mode) {
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    return switch (mode) {
+      ThemeMode.dark => isZh ? '深色模式' : 'Dark',
+      ThemeMode.light => isZh ? '浅色模式' : 'Light',
+      ThemeMode.system => isZh ? '跟随系统' : 'System',
+    };
+  }
+
+  Future<void> _pickThemeMode(BuildContext context, WidgetRef ref) async {
+    final current = ref.read(appThemeModeProvider);
+    final chosen = await showModalBottomSheet<ThemeMode>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final mode in const [
+              ThemeMode.system,
+              ThemeMode.dark,
+              ThemeMode.light,
+            ])
+              ListTile(
+                leading: Icon(
+                  switch (mode) {
+                    ThemeMode.system => Icons.brightness_auto_outlined,
+                    ThemeMode.dark => Icons.dark_mode_outlined,
+                    ThemeMode.light => Icons.light_mode_outlined,
+                  },
+                  color: Theme.of(sheetContext).colorScheme.primary,
+                ),
+                title: Text(_themeModeLabel(sheetContext, mode)),
+                trailing: mode == current
+                    ? Icon(
+                        Icons.check,
+                        color: Theme.of(sheetContext).colorScheme.primary,
+                      )
+                    : null,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(sheetContext).pop(mode);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+    if (chosen != null && chosen != current) {
+      await ref.read(appThemeModeProvider.notifier).set(chosen);
+    }
   }
 
   /// 语言选择 sheet — 每个选项用它自己的语言显示名字。
@@ -254,7 +387,14 @@ class AccountScreen extends ConsumerWidget {
             child: Text(context.S.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.of(context).pop(true);
+            },
             child: Text(context.S.acSignOutAction),
           ),
         ],
@@ -510,7 +650,14 @@ class _AccountTile extends ConsumerWidget {
             child: Text(context.S.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.of(context).pop(true);
+            },
             child: Text(context.S.acRemove),
           ),
         ],

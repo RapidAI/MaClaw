@@ -63,6 +63,10 @@ type ScheduledTask struct {
 	// "bubao_patrol" routes to the patrol pipeline without building a
 	// "[自动执行定时任务]" prompt. TaskType still owns the catch-up policy.
 	Kind string `json:"kind,omitempty"`
+	// AutoPay indicates this scheduled shopping task was pre-authorized by the
+	// user for automatic checkout and payment password fill without prompting
+	// at execution time.
+	AutoPay bool `json:"auto_pay,omitempty"`
 	// Delivery optionally pushes the agent result to an IM channel target
 	// (e.g. Lansenger group or user). Nil/disabled = no structured push.
 	Delivery   *TaskDelivery `json:"delivery,omitempty"`
@@ -1039,6 +1043,9 @@ func (m *Manager) writeTask(id string, args map[string]interface{}, status strin
 		}
 		if v, ok := args["kind"].(string); ok {
 			next.Kind = strings.TrimSpace(v)
+		}
+		if v, ok := args["auto_pay"].(bool); ok {
+			next.AutoPay = v
 		}
 		if raw, ok := args["delivery"]; ok {
 			// Explicit null / empty clears delivery.

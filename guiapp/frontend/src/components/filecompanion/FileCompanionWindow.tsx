@@ -98,6 +98,7 @@ import { companionDiskPreviewRevision, companionPreviewEpochOnReopen } from "./c
 import { rememberCompanionRequestEpoch, rememberCompanionRequestId } from "./companionRequestRetention";
 import { isWindowDragArmTarget, windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { AssistantTitleBarNotifications } from "../ai/AssistantTitleBarNotifications";
+import { BotCollabChatHost } from "../bots/collab/BotCollabChatHost";
 import { BugReportButton } from "../ai/BugReportButton";
 import { CompanionAppearanceProvider, useCompanionAppearance } from "./useCompanionAppearance";
 import { companionProjectExportJSON, companionProjectMarksJSON, loadPdfBookmarks, PDF_BOOKMARKS_CHANGED_EVENT, savePdfBookmarks } from "./pdfBookmarks";
@@ -8200,6 +8201,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     </form>
                 </div>
             ) : null}
+            <BotCollabChatHost lang={uiLang} />
         </div>
     );
 }

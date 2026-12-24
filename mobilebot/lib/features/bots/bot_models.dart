@@ -1032,6 +1032,7 @@ class ChatMessage {
   final bool askResolved;
   final List<String> options;
   final bool optionsUsed;
+  final String selectedOption;
   final List<BotReplyImage> images;
   final List<BotReplyFile> files;
 
@@ -1073,6 +1074,7 @@ class ChatMessage {
     this.askResolved = false,
     this.options = const [],
     this.optionsUsed = false,
+    this.selectedOption = '',
     this.images = const [],
     this.files = const [],
     this.runId = '',
@@ -1094,6 +1096,7 @@ class ChatMessage {
     bool? queueHeld,
     bool? askResolved,
     bool? optionsUsed,
+    String? selectedOption,
     List<BotReplyImage>? images,
     List<BotReplyFile>? files,
     List<String>? localFilePaths,
@@ -1123,6 +1126,7 @@ class ChatMessage {
     askResolved: askResolved ?? this.askResolved,
     options: options,
     optionsUsed: optionsUsed ?? this.optionsUsed,
+    selectedOption: selectedOption ?? this.selectedOption,
     images: images ?? this.images,
     files: files ?? this.files,
     localFilePaths: localFilePaths ?? this.localFilePaths,
@@ -1156,6 +1160,7 @@ class ChatMessage {
     if (queued) out['queued'] = true;
     if (options.isNotEmpty) out['options'] = options;
     if (optionsUsed) out['optionsUsed'] = true;
+    if (selectedOption.isNotEmpty) out['selectedOption'] = selectedOption;
     if (askResolved) out['askResolved'] = true;
     if (question.isAnswerable) {
       out['askUser'] = {
@@ -1225,6 +1230,7 @@ class ChatMessage {
         for (final item in syncList(data['options'])) item.toString().trim(),
       ].where((s) => s.isNotEmpty).toList(),
       optionsUsed: data['optionsUsed'] == true,
+      selectedOption: syncText(data['selectedOption']),
       images: [
         for (final item in syncList(data['images']))
           if (item is Map)

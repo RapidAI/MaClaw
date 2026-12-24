@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -181,7 +182,14 @@ class _CloudScreenState extends ConsumerState<CloudScreen> {
           return RefreshIndicator(
             onRefresh: () async => ref.invalidate(cloudInstancesProvider),
             child: ListView.separated(
-              padding: const EdgeInsets.all(AppSpacing.lg),
+              keyboardDismissBehavior:
+                  ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.lg,
+                AppSpacing.lg,
+                AppSpacing.xxl + 16,
+              ),
               itemCount: data.instances.length,
               separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
               itemBuilder: (context, index) =>
@@ -217,27 +225,41 @@ class _InstanceCard extends ConsumerWidget {
                     instance.name.isEmpty
                         ? context.S.cloudUntitled
                         : instance.name,
-                    style: theme.textTheme.titleSmall,
-                  ),
-                ),
-                if (status.isNotEmpty)
-                  Text(
-                    status,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.colorScheme.primary,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                ),
+                if (status.isNotEmpty) ...[
+                  const SizedBox(width: AppSpacing.sm),
+                  AppBadge(
+                    label: status,
+                    color: theme.colorScheme.primary,
+                  ),
+                ],
               ],
             ),
-            const SizedBox(height: AppSpacing.sm),
+            const SizedBox(height: AppSpacing.sm + 2),
             Row(
               children: [
-                TextButton(
-                  onPressed: () => showCloudCreateTask(context, ref, instance),
-                  child: Text(context.S.cloudNewTask),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                  ),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    showCloudCreateTask(context, ref, instance);
+                  },
+                  icon: const Icon(Icons.add_rounded, size: 16),
+                  label: Text(context.S.cloudNewTask),
                 ),
               ],
             ),
+            const SizedBox(height: AppSpacing.xs),
             tasks.when(
               loading: () => const LinearProgressIndicator(),
               error: (error, _) => Text(
@@ -281,7 +303,10 @@ class _InstanceCard extends ConsumerWidget {
                             const Icon(Icons.chevron_right),
                           ],
                         ),
-                        onTap: () => openCloudTask(context, instance, task),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          openCloudTask(context, instance, task);
+                        },
                       ),
                   ],
                 );
@@ -776,6 +801,8 @@ class _CloudTaskScreenState extends ConsumerState<CloudTaskScreen> {
                 ? _CloudMessage(text: context.S.cloudNoHistory)
                 : ListView.builder(
                     controller: _scroll,
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.all(AppSpacing.lg),
                     // 计数行在有已载窗口时恒显示（含全量 4/4），按钮仅在有
                     // 更早页时出现——远控详情页同一套信息结构。
@@ -1216,8 +1243,12 @@ class _CloudTaskDrawer extends ConsumerWidget {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
             ),
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.pop(context, true);
+            },
             child: Text(context.S.cloudDelete),
           ),
         ],
@@ -1259,27 +1290,34 @@ class _CloudTaskDrawer extends ConsumerWidget {
     CloudTask task,
   ) async {
     final controller = TextEditingController(text: task.title);
-    final title = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(context.S.cloudRenameTask),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(hintText: context.S.cloudNameHint),
+    final String? title;
+    try {
+      title = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(context.S.cloudRenameTask),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => Navigator.pop(context, controller.text),
+            decoration: InputDecoration(hintText: context.S.cloudNameHint),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.S.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, controller.text),
+              child: Text(context.S.cloudRename),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.S.cancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: Text(context.S.cloudRename),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      controller.dispose();
+    }
     if (title == null || title.trim().isEmpty || title.trim() == task.title) {
       return;
     }
@@ -1410,28 +1448,34 @@ class _CloudMarkdownText extends StatelessWidget {
   }
 }
 
-Future<String?> _ask(BuildContext context, String title) {
+Future<String?> _ask(BuildContext context, String title) async {
   final controller = TextEditingController();
-  return showDialog<String>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        decoration: InputDecoration(hintText: context.S.cloudNameHint),
+  try {
+    return await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => Navigator.pop(context, controller.text),
+          decoration: InputDecoration(hintText: context.S.cloudNameHint),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.S.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: Text(context.S.cloudCreate),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(context.S.cancel),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, controller.text),
-          child: Text(context.S.cloudCreate),
-        ),
-      ],
-    ),
-  );
+    );
+  } finally {
+    controller.dispose();
+  }
 }
 

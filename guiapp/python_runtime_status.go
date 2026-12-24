@@ -37,6 +37,12 @@ func pythonRuntimeReady(st pyenv.Status) bool {
 	return missingPythonRuntimeComponent(st) == ""
 }
 
+// missingPythonRuntimeComponentFast performs a zero-subprocess filesystem check
+// for private Python, private uv, and venv readiness (used on the startup fast path).
+func missingPythonRuntimeComponentFast() string {
+	return missingPythonRuntimeComponent(pyenv.DetectFast())
+}
+
 func (a *App) logPythonRuntimeCheck(message string) {
 	log.Printf("[env-check] %s", message)
 	a.log(message)
@@ -48,7 +54,7 @@ func (a *App) ensurePythonRuntimeForEnvironmentCheck(checkMessage string) pyenv.
 	if checkMessage != "" {
 		a.logPythonRuntimeCheck(a.tr(checkMessage))
 	}
-	pySt := pyenv.Detect()
+	pySt := pyenv.Verify()
 	if pythonRuntimeReady(pySt) {
 		label := "system"
 		if pySt.IsPrivate {
@@ -83,7 +89,7 @@ func (a *App) ensurePythonRuntimeForEnvironmentCheck(checkMessage string) pyenv.
 func (a *App) ensurePythonRuntimeForEnvironmentCheckCLI() pyenv.Status {
 	pyenv.SetUseChinaMirror(normalizeAppLanguageKind(a.CurrentLanguage).IsChinese())
 
-	pySt := pyenv.Detect()
+	pySt := pyenv.Verify()
 	if pythonRuntimeReady(pySt) {
 		label := "system"
 		if pySt.IsPrivate {

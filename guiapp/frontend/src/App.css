@@ -29254,6 +29254,35 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 }
 .ndet-invite-error { margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--theme-danger); }
 .ndet-invite-note { margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--theme-text-muted); }
+/* Friendly-user collaboration invite: pick which MBots join before accepting. */
+.ndet-collab-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+}
+.ndet-collab-picker .ndet-invite-note { margin: 0; }
+.ndet-collab-bot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--theme-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--theme-surface);
+  color: var(--theme-text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.ndet-collab-bot-row:hover {
+  background: var(--theme-surface-muted);
+  border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border));
+}
+.ndet-collab-bot-row input { accent-color: var(--theme-primary); }
+.ndet-collab-picker .ndet-invite-actions { margin-top: 6px; }
 
 /* Markdown body */
 .notification-markdown-content {

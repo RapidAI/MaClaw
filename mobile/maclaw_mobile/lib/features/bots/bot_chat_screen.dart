@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../shared/surface.dart';
@@ -373,17 +376,36 @@ class _BotMessageRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
 
+    Future<void> copyMessage() async {
+      final trimmed = message.content.trim();
+      if (trimmed.isEmpty) return;
+      await Clipboard.setData(ClipboardData(text: trimmed));
+      HapticFeedback.lightImpact();
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已复制消息')),
+      );
+    }
+
     if (message.isUser) {
       return Padding(
         padding: const EdgeInsets.only(bottom: MaClawColors.spaceMd),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            ChatBubble(
-              text: message.content,
-              fromUser: true,
-              failed: message.failed,
+            GestureDetector(
+              onLongPress: message.content.trim().isEmpty ? null : copyMessage,
+              child: ChatBubble(
+                text: message.content,
+                fromUser: true,
+                failed: message.failed,
+              ),
             ),
+            if (message.content.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2, right: 4),
+                child: _BotCopyAction(textToCopy: message.content),
+              ),
             if (message.failed && message.attentionReason.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: MaClawColors.spaceXs),
@@ -418,9 +440,15 @@ class _BotMessageRow extends StatelessWidget {
                     onConfirm: onConfirmPlan,
                     onSend: onSend,
                   )
-                : ChatBubble(
-                    text: message.content,
-                    body: AssistantMarkdownBody(data: message.content),
+                : GestureDetector(
+                    onLongPress: copyMessage,
+                    child: ChatBubble(
+                      text: message.content,
+                      body: AssistantMarkdownBody(data: message.content),
+                      footer: message.pending
+                          ? null
+                          : _BotCopyAction(textToCopy: message.content),
+                    ),
                   ),
           for (final image in message.images)
             BotImageAttachment(
@@ -543,6 +571,70 @@ class _BotComposer extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BotCopyAction extends StatefulWidget {
+  final String textToCopy;
+
+  const _BotCopyAction({required this.textToCopy});
+
+  @override
+  State<_BotCopyAction> createState() => _BotCopyActionState();
+}
+
+class _BotCopyActionState extends State<_BotCopyAction> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    final value = widget.textToCopy.trim();
+    if (value.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: value));
+    HapticFeedback.lightImpact();
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _resetTimer?.cancel();
+    _resetTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = _copied ? scheme.primary : scheme.onSurfaceVariant;
+    return InkWell(
+      onTap: _copy,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+              size: 13,
+              color: color,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              _copied ? '已复制' : '复制',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: color,
+                    fontWeight: FontWeight.w500,
+                  ),
+            ),
+          ],
         ),
       ),
     );

@@ -35,6 +35,7 @@ import '../../core/ui_kit.dart'
         openExternalUrl;
 import '../bots/widgets.dart' show runStatusColor;
 import 'activity_rows.dart';
+import 'coding_session_widgets.dart';
 import 'history_rows.dart';
 import 'remote_api.dart';
 import 'remote_attachments.dart';
@@ -777,6 +778,8 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
           content: TextField(
             controller: ctrl,
             autofocus: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => Navigator.pop(context, ctrl.text.trim()),
             decoration: const InputDecoration(),
           ),
           actions: [
@@ -840,7 +843,14 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
             child: Text(context.S.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.of(context).pop(true);
+            },
             child: Text(context.S.stop),
           ),
         ],
@@ -1148,12 +1158,36 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
     final theme = Theme.of(context);
     final detail = _detail;
     final canOperate = widget.grant.canOperate;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
     final title = detail?.task.title.isNotEmpty == true
         ? detail!.task.title
         : (widget.taskName.isNotEmpty
               ? widget.taskName
               : context.S.rtDefaultTaskName);
     final task = detail?.task;
+    final sessionFilePaths = <String>{
+      if (detail != null)
+        for (final m in detail.messages) ...m.filePaths,
+      ..._cappedTailFiles(),
+    }.toList();
+    final totalFilesCount =
+        (detail?.artifacts.length ?? 0) + sessionFilePaths.length;
+    final liveActivityRows = foldActivityRows(
+      _live,
+      labels: ActivityRowLabels(
+        confirmInvalid: context.S.rtConfirmInvalid,
+        confirmRequired: context.S.rtConfirmRequired,
+        failures: context.S.rtFailures(_live.trialFailures),
+      ),
+      historyTexts: _historyTailTexts(),
+      recovery: _recovery,
+    );
+    final backgroundTasks = extractBackgroundTasks(
+      task: task,
+      activityRows: liveActivityRows,
+      isZh: isZh,
+    );
+    final isReconnecting = _rewatching || _live.gap;
     return Scaffold(
       key: _scaffoldKey,
       endDrawer: Drawer(
@@ -1211,15 +1245,52 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
                 ],
               ],
             ),
-            Text(
-              '${widget.grant.title} · ${widget.grant.permissionLabel(context.S)}',
-              style: theme.textTheme.labelSmall,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    '${widget.grant.title} · ${widget.grant.permissionLabel(context.S)}',
+                    style: theme.textTheme.labelSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (isReconnecting || task?.running == true) ...[
+                  const SizedBox(width: 6),
+                  FourDotPulseIndicator(
+                    color: isReconnecting
+                        ? const Color(0xFFF59E0B)
+                        : theme.colorScheme.primary,
+                    size: 10,
+                  ),
+                  if (isReconnecting) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      isZh ? '重连中…' : 'Reconnecting…',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: const Color(0xFFF59E0B),
+                      ),
+                    ),
+                  ],
+                ],
+              ],
             ),
           ],
         ),
         actions: [
+          if (totalFilesCount > 0) ...[
+            CodingSessionFileCountPill(
+              count: totalFilesCount,
+              onTap: () => showCodingFilesSheet(
+                context,
+                artifacts: detail?.artifacts ?? const [],
+                filePaths: sessionFilePaths,
+                onOpen: _fetchAndOpen,
+                onFetch: _fetchAndShare,
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
           IconButton(
             tooltip: context.S.refresh,
             icon: const Icon(Icons.refresh),
@@ -1322,6 +1393,8 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
                     child: ListView(
                       key: const ValueKey('remote-task-transcript'),
                       controller: _scrollCtrl,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.all(AppSpacing.md),
                       children: [
                         if (_degraded)
@@ -1439,6 +1512,16 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
                     onOpen: _fetchAndOpen,
                     downloading: _downloading,
                   ),
+                if (backgroundTasks.isNotEmpty)
+                  CodingBackgroundTasksBar(
+                    tasks: backgroundTasks,
+                    onTap: () => showBackgroundTasksSheet(
+                      context,
+                      tasks: backgroundTasks,
+                      onRefresh: _load,
+                      onStop: canOperate ? _stop : null,
+                    ),
+                  ),
                 if (canOperate)
                   ChatComposer(
                     controller: _inputCtrl,
@@ -1459,6 +1542,8 @@ class _RemoteTaskScreenState extends ConsumerState<RemoteTaskScreen> {
                     busy: _uploading,
                     onMic: supportsVoiceInput ? _toggleDictation : null,
                     listening: _dictation?.listening ?? false,
+                    recognizing: (_dictation?.recognizing ?? false) ||
+                        (_dictation?.preparing ?? false),
                     level: _dictation?.level,
                     listenStatus: _dictation?.statusText(
                       listenSystem: context.S.chatListenSystem,
@@ -1881,10 +1966,26 @@ class _ActivityTimelineState extends State<_ActivityTimeline> {
     if (summary.noteCount > 0) {
       parts.add(context.S.rtActivityNotes(summary.noteCount));
     }
+    final isDark = theme.brightness == Brightness.dark;
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final toolSummary = formatToolActivitySummary(
+      [
+        for (final row in typed)
+          if (row.kind == ActivityRowKind.tool)
+            row.toolAction.isNotEmpty
+                ? row.toolAction
+                : (row.toolName.isNotEmpty ? row.toolName : row.title),
+      ],
+      isZh: isZh,
+    );
     return Container(
       decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+        color: isDark ? const Color(0xFF14161B) : scheme.surface,
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.1)
+              : scheme.outlineVariant.withValues(alpha: 0.7),
+        ),
         borderRadius: BorderRadius.circular(AppRadius.md),
       ),
       child: Column(
@@ -1896,31 +1997,51 @@ class _ActivityTimelineState extends State<_ActivityTimeline> {
             borderRadius: BorderRadius.circular(AppRadius.md),
             child: Padding(
               padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.sm,
-                vertical: AppSpacing.sm,
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm + 2,
               ),
               child: Row(
                 children: [
                   Icon(
-                    Icons.account_tree_outlined,
-                    size: 14,
+                    Icons.layers_outlined,
+                    size: 16,
                     color: scheme.onSurfaceVariant,
                   ),
-                  const SizedBox(width: AppSpacing.xs + 2),
+                  const SizedBox(width: AppSpacing.sm),
                   Expanded(
-                    child: Text(
-                      parts.isEmpty
-                          ? context.S.rtActivityRunning
-                          : parts.join(' · '),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurface,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          parts.isEmpty
+                              ? context.S.rtActivityRunning
+                              : parts.join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (toolSummary.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            toolSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                   Icon(
-                    open ? Icons.expand_less : Icons.expand_more,
+                    open
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.chevron_right_rounded,
                     size: 18,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -2755,6 +2876,23 @@ class _AssistantTurn extends StatelessWidget {
               padding: const EdgeInsets.only(top: AppSpacing.sm),
               child: _StatusChip(status: message.resultStatus),
             ),
+          if (message.filePaths.length >= 2) ...[
+            const SizedBox(height: AppSpacing.sm),
+            CodingFilesSummaryCard(
+              fileCount: message.filePaths.length,
+              subtitle: message.filePaths
+                  .take(2)
+                  .map((p) => p.split(RegExp(r'[/\\]')).last)
+                  .join(', '),
+              onTap: () => showCodingFilesSheet(
+                context,
+                artifacts: const [],
+                filePaths: message.filePaths,
+                onOpen: onOpen,
+                onFetch: onFetch,
+              ),
+            ),
+          ],
           if (message.filePaths.isNotEmpty) ...[
             const SizedBox(height: AppSpacing.sm),
             for (final path in message.filePaths)
@@ -2765,6 +2903,8 @@ class _AssistantTurn extends StatelessWidget {
                 onOpen: () => onOpen(path),
               ),
           ],
+          if (display.answer.isNotEmpty)
+            CodingCopyFooterRow(text: display.answer),
         ],
       ),
     );

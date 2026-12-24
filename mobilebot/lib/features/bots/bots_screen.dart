@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -45,6 +46,16 @@ class _BotsScreenState extends ConsumerState<BotsScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: context.S.tabAssistant,
+            icon: const Icon(Icons.auto_awesome_outlined),
+            onPressed: () => context.push('/assistant'),
+          ),
+          IconButton(
+            tooltip: context.S.stBotRooms,
+            icon: const Icon(Icons.groups_outlined),
+            onPressed: () => context.push('/rooms'),
+          ),
           IconButton(
             tooltip: context.S.botsRetry,
             icon: const Icon(Icons.refresh_rounded),
@@ -122,6 +133,7 @@ class _BotsScreenState extends ConsumerState<BotsScreen> {
             .toList();
 
     return ListView.builder(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.only(bottom: 104),
       itemCount: visibleBots.length + 1 + (visibleBots.isEmpty ? 1 : 0),
       itemBuilder: (context, index) {
@@ -226,16 +238,18 @@ class _HomeHeader extends ConsumerWidget {
               end: Alignment.bottomRight,
               colors: isDark
                   ? [
-                      scheme.primaryContainer.withValues(alpha: 0.36),
-                      scheme.surfaceContainerHigh,
+                      const Color(0xFF1A2233),
+                      AppTheme.sheetDark,
                     ]
                   : [
-                      scheme.primaryContainer.withValues(alpha: 0.55),
-                      scheme.surfaceContainerLowest,
+                      scheme.primaryContainer.withValues(alpha: 0.45),
+                      Colors.white,
                     ],
             ),
             border: Border.all(
-              color: scheme.outlineVariant.withValues(alpha: 0.65),
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : scheme.outlineVariant.withValues(alpha: 0.65),
             ),
           ),
           child: Row(
@@ -295,7 +309,7 @@ class _HomeHeader extends ConsumerWidget {
               const SizedBox(width: 10),
               if (busy)
                 FilledButton.tonalIcon(
-                  onPressed: () => context.go('/status'),
+                  onPressed: () => context.push('/status'),
                   style: FilledButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(
@@ -308,7 +322,7 @@ class _HomeHeader extends ConsumerWidget {
                 )
               else
                 FilledButton.tonalIcon(
-                  onPressed: () => context.go('/assistant'),
+                  onPressed: () => context.push('/assistant'),
                   style: FilledButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(
@@ -320,6 +334,48 @@ class _HomeHeader extends ConsumerWidget {
                   label: Text(isZh ? '语音对话' : 'Voice'),
                 ),
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.sm,
+            AppSpacing.lg,
+            0,
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _QuickDockChip(
+                  icon: Icons.auto_awesome_outlined,
+                  label: S.tabAssistant,
+                  accent: const Color(0xFF0A84FF),
+                  onTap: () => context.push('/assistant'),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                _QuickDockChip(
+                  icon: Icons.groups_outlined,
+                  label: S.stBotRooms,
+                  accent: const Color(0xFF22C55E),
+                  onTap: () => context.push('/rooms'),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                _QuickDockChip(
+                  icon: Icons.cloud_outlined,
+                  label: S.rcCloudTasks,
+                  accent: const Color(0xFF3B82F6),
+                  onTap: () => context.push('/cloud'),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                _QuickDockChip(
+                  icon: Icons.fact_check_outlined,
+                  label: busy ? '${S.tabStatus} ($running)' : S.tabStatus,
+                  accent: const Color(0xFFF59E0B),
+                  onTap: () => context.push('/status'),
+                ),
+              ],
+            ),
           ),
         ),
         if (showSearch)
@@ -464,10 +520,24 @@ class _BotCard extends ConsumerWidget {
         icon: botHasComputer(bot.desktopMode) ? Icons.computer_rounded : null,
       ),
     ];
+    final isDark = theme.brightness == Brightness.dark;
     return Card(
           clipBehavior: Clip.antiAlias,
+          shape: runningCount > 0
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  side: BorderSide(
+                    color: const Color(0xFF22C55E).withValues(
+                      alpha: isDark ? 0.35 : 0.45,
+                    ),
+                  ),
+                )
+              : null,
           child: InkWell(
-            onTap: () => context.push('/bot/${Uri.encodeComponent(bot.id)}'),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              context.push('/bot/${Uri.encodeComponent(bot.id)}');
+            },
             child: Padding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.lg,
@@ -524,21 +594,57 @@ class _BotCard extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(width: AppSpacing.xs),
-                  // 电脑画面入口保留为卡片上的次级按钮；整张卡片进聊天。
+                  // 电脑画面入口以清晰胶囊按钮呈现，单手也能准确点按。
                   Column(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       if (botHasComputer(bot.desktopMode))
-                        IconButton(
-                          tooltip: context.S.botsDesktopTooltip,
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 21,
-                          color: scheme.onSurfaceVariant,
-                          icon: const Icon(Icons.desktop_windows_outlined),
-                          onPressed: () => context.push(
-                            '/bot/${Uri.encodeComponent(bot.id)}/desktop',
+                        Tooltip(
+                          message: context.S.botsDesktopTooltip,
+                          child: Material(
+                            color: scheme.primary.withValues(
+                              alpha: isDark ? 0.14 : 0.1,
+                            ),
+                            borderRadius: AppRadius.pill,
+                            child: InkWell(
+                              borderRadius: AppRadius.pill,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                context.push(
+                                  '/bot/${Uri.encodeComponent(bot.id)}/desktop',
+                                );
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.desktop_windows_outlined,
+                                      size: 15,
+                                      color: scheme.primary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      isZh ? '桌面' : 'Screen',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
                         ),
+                      if (botHasComputer(bot.desktopMode))
+                        const SizedBox(height: 6),
                       Icon(
                         Icons.chevron_right_rounded,
                         size: 20,
@@ -559,6 +665,61 @@ class _BotCard extends ConsumerWidget {
           duration: 240.ms,
           curve: Curves.easeOutCubic,
         );
+  }
+}
+
+class _QuickDockChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _QuickDockChip({
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return Material(
+      color: isDark ? AppTheme.sheetDark : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadius.pill,
+        side: BorderSide(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : theme.colorScheme.outlineVariant.withValues(alpha: 0.65),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: AppRadius.pill,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: accent),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -620,10 +781,10 @@ class _CreateBotSheetState extends ConsumerState<CreateBotSheet> {
           TextField(
             controller: _nameCtrl,
             autofocus: true,
+            textInputAction: TextInputAction.next,
             decoration: InputDecoration(
               labelText: context.S.botsNameLabel,
               hintText: context.S.botsNameHint,
-              border: const OutlineInputBorder(),
             ),
             maxLength: 40,
           ),
@@ -632,7 +793,6 @@ class _CreateBotSheetState extends ConsumerState<CreateBotSheet> {
             decoration: InputDecoration(
               labelText: context.S.botsDescLabel,
               hintText: context.S.botsDescHint,
-              border: const OutlineInputBorder(),
             ),
             maxLines: 2,
           ),

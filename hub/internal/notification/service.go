@@ -351,6 +351,37 @@ func (s *Service) RevokeNotification(ctx context.Context, id string) error {
 	return nil
 }
 
+// RevokePublishedBySource revokes every still-published notification under
+// source whose source_id is in sourceIDs and broadcasts one revoke per row.
+// Notifications that are already settled (revoked or expired) are left alone,
+// so a repeated settle cannot re-announce an old message.
+func (s *Service) RevokePublishedBySource(ctx context.Context, source string, sourceIDs []string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	ids, err := s.store.RevokePublishedBySource(ctx, source, sourceIDs)
+	if err != nil {
+		return fmt.Errorf("revoke notifications by source: %w", err)
+	}
+	for _, id := range ids {
+		payload := NotificationPushPayload{
+			Action:  "revoke",
+			NotifID: id,
+		}
+		envelope, err := BuildNotificationEnvelope(payload)
+		if err != nil {
+			log.Printf("[notification] build revoke envelope failed for %s: %v", id, err)
+			continue
+		}
+		if s.wsHub != nil {
+			if err := s.wsHub.BroadcastToAll(envelope); err != nil {
+				log.Printf("[notification] BroadcastToAll revoke failed for %s: %v", id, err)
+			}
+		}
+	}
+	return nil
+}
+
 // DeleteNotification permanently removes a notification that is no longer
 // active. Published notifications must be revoked first so clients receive the
 // revoke event before the admin history entry is cleaned up.

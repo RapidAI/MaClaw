@@ -138,6 +138,8 @@ func writeBotUserError(w http.ResponseWriter, r *http.Request, principal *auth.M
 		status, code, message = http.StatusForbidden, "CLOUD_DESKTOP_NOT_ASSIGNED", botmgmt.ErrCloudDesktopUnassigned.Error()
 	case errors.Is(err, botmgmt.ErrNotPrimary):
 		status, code, message = http.StatusForbidden, "NOT_PRIMARY", botmgmt.ErrNotPrimary.Error()
+	case errors.Is(err, botmgmt.ErrCollabIsolation):
+		status, code, message = http.StatusForbidden, "COLLAB_ISOLATION", "被邀请的 MBot 只能在本协作内通信，不能转发给未被邀请的 MBot"
 	case errors.Is(err, botmgmt.ErrNoSuchBot):
 		status, code, message = http.StatusNotFound, "BOT_NOT_FOUND", err.Error()
 	case errors.Is(err, botmgmt.ErrAmbiguousBot):

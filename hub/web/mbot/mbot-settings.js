@@ -219,6 +219,60 @@
     card.appendChild(desc);
     card.appendChild(meta);
     card.appendChild(look.el);
+    if (!bot.node_id && (bot.desktop_mode === "isolated" || bot.desktop_mode === "shared")) {
+      var modeRow = document.createElement("div");
+      modeRow.className = "bot-mode-row";
+      var modeLabel = document.createElement("span");
+      modeLabel.className = "bot-mode-label";
+      modeLabel.textContent = "电脑模式";
+      var modeSeg = document.createElement("div");
+      modeSeg.className = "settings-seg";
+      var currentMode = bot.desktop_mode;
+      var modeStatus = document.createElement("span");
+      modeStatus.className = "settings-save-result";
+      var modeButtons = [];
+      [
+        { id: "isolated", label: "独立云电脑" },
+        { id: "shared", label: "共享云电脑" }
+      ].forEach(function (opt) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = opt.id === currentMode ? "is-active" : "";
+        b.textContent = opt.label;
+        b.addEventListener("click", function () {
+          if (opt.id === currentMode) return;
+          modeButtons.forEach(function (pair) { pair.el.disabled = true; });
+          modeStatus.textContent = "正在切换…";
+          modeStatus.classList.remove("is-error");
+          dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/desktop-mode", { desktop_mode: opt.id }, "PUT").then(function (r) {
+            if (gen !== settingsGen) return;
+            modeButtons.forEach(function (pair) { pair.el.disabled = false; });
+            if (!r || r.status >= 400) {
+              modeStatus.textContent = mbotErrMessage(r, "切换失败");
+              modeStatus.classList.add("is-error");
+              return;
+            }
+            currentMode = opt.id;
+            modeButtons.forEach(function (pair) {
+              pair.el.classList.toggle("is-active", pair.id === currentMode);
+            });
+            modeStatus.textContent = "已切换为" + opt.label;
+            loadBots();
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            modeButtons.forEach(function (pair) { pair.el.disabled = false; });
+            modeStatus.textContent = "切换失败";
+            modeStatus.classList.add("is-error");
+          });
+        });
+        modeButtons.push({ id: opt.id, el: b });
+        modeSeg.appendChild(b);
+      });
+      modeRow.appendChild(modeLabel);
+      modeRow.appendChild(modeSeg);
+      modeRow.appendChild(modeStatus);
+      card.appendChild(modeRow);
+    }
     card.appendChild(actions);
     return card;
   }
@@ -1403,6 +1457,126 @@
         var actions = document.createElement("div");
         actions.className = "settings-row";
         actions.appendChild(save);
+        if (channel.id === "weixin" || channel.id === "qqbot") {
+          var qrBtn = document.createElement("button");
+          qrBtn.type = "button";
+          qrBtn.textContent = "扫码绑定";
+          var qrBox = document.createElement("div");
+          qrBox.className = "im-qr-box hidden";
+          var qrPollTimer = null;
+          var qrActive = false;
+
+          function stopQR() {
+            qrActive = false;
+            if (qrPollTimer) {
+              clearTimeout(qrPollTimer);
+              qrPollTimer = null;
+            }
+          }
+
+          qrBtn.addEventListener("click", function () {
+            stopQR();
+            qrBtn.disabled = true;
+            qrBox.textContent = "";
+            qrBox.classList.remove("hidden");
+            var st = document.createElement("p");
+            st.className = "im-qr-status";
+            st.textContent = "正在获取扫码授权…";
+            qrBox.appendChild(st);
+            var startPath = "/api/v1/bots/im-settings/" + channel.id + "/qr/start";
+            var pollPath = "/api/v1/bots/im-settings/" + channel.id + "/qr/poll";
+            dataJSON(startPath, {}, "POST").then(function (r) {
+              if (gen !== settingsGen) return;
+              qrBtn.disabled = false;
+              if (!r || r.status >= 400 || !r.data || !r.data.qrcode_token) {
+                st.textContent = mbotErrMessage(r, "获取二维码失败");
+                st.classList.add("is-error");
+                return;
+              }
+              var token = String(r.data.qrcode_token);
+              var qrImgSrc = String(r.data.qrcode_image || r.data.qrcode_img || "");
+              var qrUrl = String(r.data.qrcode_url || "");
+              qrBox.textContent = "";
+              if (qrImgSrc && qrImgSrc.indexOf("data:image/") === 0) {
+                var img = document.createElement("img");
+                img.className = "im-qr-img";
+                img.src = qrImgSrc;
+                img.alt = channel.label + " 扫码绑定";
+                qrBox.appendChild(img);
+              }
+              if (qrUrl) {
+                var link = document.createElement("a");
+                link.className = "im-qr-link";
+                link.href = qrUrl;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = "打开 " + channel.label + " 扫码授权页";
+                qrBox.appendChild(link);
+              }
+              var statusLine = document.createElement("p");
+              statusLine.className = "im-qr-status";
+              statusLine.textContent = "请使用手机" + channel.label + "扫码并确认…";
+              qrBox.appendChild(statusLine);
+              var cancelRow = document.createElement("div");
+              cancelRow.className = "settings-row";
+              var cancelBtn = document.createElement("button");
+              cancelBtn.type = "button";
+              cancelBtn.textContent = "取消扫码";
+              cancelBtn.addEventListener("click", function () {
+                stopQR();
+                qrBox.classList.add("hidden");
+              });
+              cancelRow.appendChild(cancelBtn);
+              qrBox.appendChild(cancelRow);
+
+              qrActive = true;
+              function pollOnce() {
+                if (!qrActive || gen !== settingsGen) { stopQR(); return; }
+                dataJSON(pollPath, { qrcode_token: token }, "POST").then(function (pr) {
+                  if (!qrActive || gen !== settingsGen) { stopQR(); return; }
+                  if (!pr || pr.status >= 400) {
+                    statusLine.textContent = mbotErrMessage(pr, "轮询扫码状态失败");
+                    statusLine.classList.add("is-error");
+                    stopQR();
+                    return;
+                  }
+                  var pStatus = String((pr.data && pr.data.status) || "").toLowerCase();
+                  if (pStatus === "confirmed" || pStatus === "success" || pStatus === "bound" || (pr.data && pr.data.bound === true)) {
+                    stopQR();
+                    statusLine.textContent = "绑定成功，正在刷新配置…";
+                    statusLine.classList.add("is-ok");
+                    renderSettings("im");
+                    return;
+                  }
+                  if (pStatus === "expired" || pStatus === "cancelled" || pStatus === "canceled" || pStatus === "failed") {
+                    stopQR();
+                    statusLine.textContent = "二维码已过期或取消，请重新获取。";
+                    statusLine.classList.add("is-error");
+                    return;
+                  }
+                  if (pStatus === "scanned" || pStatus === "scaned") {
+                    statusLine.textContent = "已扫码，请在手机上点击确认…";
+                  }
+                  qrPollTimer = setTimeout(pollOnce, 2500);
+                }).catch(function () {
+                  if (!qrActive || gen !== settingsGen) { stopQR(); return; }
+                  qrPollTimer = setTimeout(pollOnce, 3500);
+                });
+              }
+              qrPollTimer = setTimeout(pollOnce, 2000);
+            }).catch(function () {
+              if (gen !== settingsGen) return;
+              qrBtn.disabled = false;
+              st.textContent = "网络异常，获取二维码失败";
+              st.classList.add("is-error");
+            });
+          });
+          actions.appendChild(qrBtn);
+          actions.appendChild(result);
+          card.appendChild(actions);
+          card.appendChild(qrBox);
+          return card;
+        }
         actions.appendChild(result);
         card.appendChild(actions);
         return card;
@@ -1788,13 +1962,158 @@
     }).catch(function () {});
   }
 
+  // ── 对话风格（bot soul / memory 与版本回滚） ──
+
+  function renderStyleSettings(body, gen) {
+    var bot = app.selectedBot();
+    if (!bot || mbotIsCollabBotId(bot.id)) {
+      body.appendChild(mbotSettingsIntro("先在左侧列表里选一个机器人，再查看或调整它的对话风格。"));
+      return;
+    }
+    var botId = bot.id;
+    body.appendChild(mbotSettingsIntro("正在编辑「" + (bot.name || botId) + "」的对话风格（人设与长期记忆）。每次保存都会生成新版本，可随时一键回滚。"));
+    dataJSON("/api/v1/bots/" + encodeURIComponent(botId) + "/style").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) {
+        body.appendChild(mbotSettingsFail(mbotErrMessage(res, "读不到对话风格")));
+        return;
+      }
+      var view = res.data || {};
+      var cur = view.current || {};
+      var card = document.createElement("div");
+      card.className = "settings-card is-form";
+      var head = document.createElement("div");
+      head.className = "settings-card-title";
+      head.textContent = "当前风格";
+      var verChip = document.createElement("span");
+      verChip.className = "settings-status is-ok";
+      verChip.textContent = cur.version ? ("v" + cur.version) : "默认";
+      head.appendChild(verChip);
+      if (cur.updated_at) {
+        var tsChip = document.createElement("span");
+        tsChip.className = "settings-status";
+        tsChip.textContent = mbotClock(cur.updated_at);
+        head.appendChild(tsChip);
+      }
+      card.appendChild(head);
+      var soulInput = document.createElement("textarea");
+      soulInput.rows = 6;
+      soulInput.placeholder = "描述机器人的语气、角色、回复结构与工作习惯…";
+      soulInput.value = typeof cur.soul === "string" ? cur.soul : "";
+      card.appendChild(mbotSettingsField("人设与风格（Soul）", soulInput));
+      var memInput = document.createElement("textarea");
+      memInput.rows = 4;
+      memInput.placeholder = "补充机器人需要长期记住的背景约定（可选）…";
+      memInput.value = typeof cur.memory === "string" ? cur.memory : "";
+      card.appendChild(mbotSettingsField("风格记忆（Memory）", memInput));
+      var actions = document.createElement("div");
+      actions.className = "settings-row";
+      var saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "primary";
+      saveBtn.textContent = "保存风格";
+      var result = document.createElement("span");
+      result.className = "settings-save-result";
+      saveBtn.addEventListener("click", function () {
+        saveBtn.disabled = true;
+        result.textContent = "";
+        result.classList.remove("is-error");
+        dataJSON("/api/v1/bots/" + encodeURIComponent(botId) + "/style", {
+          soul: soulInput.value,
+          memory: memInput.value
+        }, "PUT").then(function (put) {
+          if (gen !== settingsGen) return;
+          saveBtn.disabled = false;
+          if (put.status >= 400) {
+            result.textContent = mbotErrMessage(put, "保存失败");
+            result.classList.add("is-error");
+            return;
+          }
+          renderSettings("style");
+        }).catch(function () {
+          if (gen !== settingsGen) return;
+          saveBtn.disabled = false;
+          result.textContent = "网络不通，请再试一次";
+          result.classList.add("is-error");
+        });
+      });
+      actions.appendChild(saveBtn);
+      actions.appendChild(result);
+      card.appendChild(actions);
+      body.appendChild(card);
+      var history = Array.isArray(view.history) ? view.history : [];
+      if (history.length) {
+        var histCard = document.createElement("div");
+        histCard.className = "settings-card is-form";
+        var histTitle = document.createElement("div");
+        histTitle.className = "settings-card-title";
+        histTitle.textContent = "历史版本（" + history.length + "）";
+        histCard.appendChild(histTitle);
+        for (var hi = 0; hi < history.length; hi++) {
+          (function (item) {
+            var row = document.createElement("div");
+            row.className = "style-history-row";
+            var info = document.createElement("div");
+            info.className = "style-history-info";
+            var titleEl = document.createElement("strong");
+            titleEl.textContent = "版本 v" + item.version + (item.updated_at ? (" · " + mbotClock(item.updated_at)) : "");
+            var previewEl = document.createElement("p");
+            previewEl.className = "capability-detail";
+            previewEl.textContent = mbotClip(item.soul || item.memory || "（空）", 88);
+            info.appendChild(titleEl);
+            info.appendChild(previewEl);
+            row.appendChild(info);
+            var rb = document.createElement("button");
+            rb.type = "button";
+            rb.textContent = "回滚到此版";
+            rb.addEventListener("click", function () {
+              if (!mbotConfirm("确定回滚到版本 v" + item.version + " 吗？")) return;
+              rb.disabled = true;
+              dataJSON("/api/v1/bots/" + encodeURIComponent(botId) + "/style/rollback", { version: item.version }, "POST").then(function (r) {
+                if (gen !== settingsGen) return;
+                if (r.status >= 400) { rb.disabled = false; return; }
+                renderSettings("style");
+              }).catch(function () { if (gen === settingsGen) rb.disabled = false; });
+            });
+            row.appendChild(rb);
+            histCard.appendChild(row);
+          })(history[hi]);
+        }
+        body.appendChild(histCard);
+      }
+      if (view.default_soul) {
+        var defDetails = document.createElement("details");
+        defDetails.className = "tech";
+        var defSum = document.createElement("summary");
+        defSum.textContent = "查看默认风格模板";
+        var defPre = document.createElement("pre");
+        defPre.textContent = String(view.default_soul);
+        defDetails.appendChild(defSum);
+        defDetails.appendChild(defPre);
+        body.appendChild(defDetails);
+      }
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.appendChild(mbotSettingsFail("读不到对话风格"));
+    });
+  }
+
   function renderSettings(page) {
     var gen = ++settingsGen;
     var pages = mbotSettingsPages();
     var current = page || "account";
+    if (current !== "friends") state.collabSettingsDraw = null;
     var nav = $("settings-nav");
     nav.textContent = "";
+    var lastGroup = "";
     pages.forEach(function (item) {
+      if (item.group && item.group !== lastGroup) {
+        lastGroup = item.group;
+        var groupEl = document.createElement("div");
+        groupEl.className = "settings-nav-group";
+        groupEl.textContent = item.group;
+        nav.appendChild(groupEl);
+      }
       var button = document.createElement("button");
       button.type = "button";
       button.className = "settings-item" + (item.id === current ? " is-active" : "");
@@ -1818,8 +2137,16 @@
       body.appendChild(out);
       return;
     }
+    if (current === "friends") {
+      if (app.renderCollabSettings) app.renderCollabSettings(body, gen);
+      return;
+    }
     if (current === "bots") {
       renderBotCards(body, gen);
+      return;
+    }
+    if (current === "style") {
+      renderStyleSettings(body, gen);
       return;
     }
     if (current === "tasks") {
@@ -1983,54 +2310,11 @@
       return;
     }
     if (current === "computer") {
-      dataJSON("/api/v1/bots/desktop-node").then(function (res) {
-        if (gen !== settingsGen) return;
-        var rows = mbotSelectableComputers(res.data.items || res.data.nodes || res.data || []);
-        if (!rows.length) {
-          var none = document.createElement("p");
-          none.textContent = "还没有可以选的电脑。";
-          body.appendChild(none);
-          return;
-        }
-        for (var i = 0; i < rows.length; i++) {
-          var line = document.createElement("div");
-          line.textContent = rows[i].name || rows[i].id || rows[i].server_id || "";
-          body.appendChild(line);
-        }
-      }).catch(function () {
-        if (gen !== settingsGen) return;
-        body.textContent = "读不到这一页";
-      });
+      renderComputerSettings(body, gen);
       return;
     }
     if (current === "network") {
-      var bot = app.selectedBot();
-      var note = document.createElement("p");
-      note.textContent = bot ? "正在看「" + (bot.name || bot.id) + "」的出网。" : "先在列表里选一个机器人。";
-      body.appendChild(note);
-      if (!bot) return;
-      var route = document.createElement("input");
-      route.placeholder = "direct / smart / proxy / custom / relay / default";
-      var save = document.createElement("button");
-      save.type = "button";
-      save.className = "primary";
-      save.textContent = "保存";
-      var result = document.createElement("p");
-      save.addEventListener("click", function () {
-        dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network", { route: route.value.trim() }, "PUT").then(function (res) {
-          if (gen !== settingsGen) return;
-          var code = (res.data && res.data.code) || mbotNetworkFailure(res.status);
-          result.textContent = mbotNetworkCopy(res.status, code);
-          result.classList.toggle("is-error", res.status >= 400);
-        });
-      });
-      body.appendChild(route);
-      body.appendChild(save);
-      body.appendChild(result);
-      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network").then(function (res) {
-        if (gen !== settingsGen) return;
-        if (res.data && res.data.route) route.value = res.data.route;
-      }).catch(function () {});
+      renderNetworkSettings(body, gen);
       return;
     }
     if (current === "model") { renderModelSettings(body, gen); return; }
@@ -2051,10 +2335,352 @@
     });
   }
 
+  function renderComputerSettings(body, gen) {
+    // 1) 云端电脑运维卡片（重启 / 重置）
+    var opsCard = document.createElement("div");
+    opsCard.className = "settings-card is-form";
+    var opsTitle = document.createElement("div");
+    opsTitle.className = "settings-card-title";
+    opsTitle.textContent = "云端电脑管理";
+    opsCard.appendChild(opsTitle);
+    var opsMeta = document.createElement("p");
+    opsMeta.className = "settings-note";
+    opsMeta.textContent = "可重启或重置当前账号分配的云端电脑实例。";
+    opsCard.appendChild(opsMeta);
+    var opsBody = document.createElement("div");
+    opsBody.className = "computer-ops-body";
+    opsCard.appendChild(opsBody);
+    var opsResult = document.createElement("p");
+    opsResult.className = "settings-save-result";
+    opsCard.appendChild(opsResult);
+
+    dataJSON("/api/v1/bots/desktop-computer").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (!res || res.status >= 400 || !res.data || typeof res.data !== "object") {
+        opsCard.classList.add("hidden");
+        return;
+      }
+      var info = res.data;
+      if (info.intranet) {
+        var tag = document.createElement("span");
+        tag.className = "settings-status";
+        tag.textContent = "内网环境";
+        opsTitle.appendChild(tag);
+      }
+      var actionsRow = document.createElement("div");
+      actionsRow.className = "settings-card-actions";
+
+      function runComputerAction(path, payload, busyLabel, doneLabel, btn) {
+        btn.disabled = true;
+        opsResult.textContent = busyLabel;
+        opsResult.classList.remove("is-error");
+        dataJSON(path, payload, "POST").then(function (r) {
+          if (gen !== settingsGen) return;
+          btn.disabled = false;
+          if (r && r.status === 409 && !payload.force) {
+            var busyMsg = (r.data && (r.data.message || r.data.error)) || "当前有任务正在运行";
+            if (mbotConfirm(busyMsg + "。是否强制执行？")) {
+              var forced = Object.assign({}, payload, { force: true });
+              runComputerAction(path, forced, busyLabel, doneLabel, btn);
+              return;
+            }
+            opsResult.textContent = "已取消操作";
+            return;
+          }
+          if (!r || r.status >= 400) {
+            opsResult.textContent = mbotErrMessage(r, "操作失败");
+            opsResult.classList.add("is-error");
+            return;
+          }
+          opsResult.textContent = doneLabel;
+          opsResult.classList.remove("is-error");
+        }).catch(function () {
+          if (gen !== settingsGen) return;
+          btn.disabled = false;
+          opsResult.textContent = "网络异常，请稍后重试";
+          opsResult.classList.add("is-error");
+        });
+      }
+
+      if (info.restart_allowed !== false) {
+        var restartBtn = document.createElement("button");
+        restartBtn.type = "button";
+        restartBtn.textContent = "重启云端电脑";
+        restartBtn.addEventListener("click", function () {
+          if (!mbotConfirm("确认重启云端电脑吗？正在打开的窗口将会关闭。")) return;
+          runComputerAction("/api/v1/bots/desktop-computer/restart", { force: false }, "正在重启云端电脑…", "已发送重启指令，请稍候重新连接。", restartBtn);
+        });
+        actionsRow.appendChild(restartBtn);
+      }
+      opsBody.appendChild(actionsRow);
+
+      if (info.reset_allowed) {
+        var resetBox = document.createElement("div");
+        resetBox.className = "computer-reset-box";
+        var resetLabel = document.createElement("p");
+        resetLabel.className = "settings-field-label";
+        resetLabel.textContent = "重置方式";
+        resetBox.appendChild(resetLabel);
+
+        var selectedKind = "software";
+        var kinds = [
+          { id: "software", title: "软件重置", desc: "保留个人文件，重装内置应用与运行依赖" },
+          { id: "system", title: "系统重置", desc: "还原系统环境与已安装软件" },
+          { id: "factory", title: "恢复出厂", desc: "清空全部数据并重新初始化实例" }
+        ];
+        var kindGroup = document.createElement("div");
+        kindGroup.className = "reset-kind-group";
+        var kindBtns = [];
+        kinds.forEach(function (item) {
+          var opt = document.createElement("button");
+          opt.type = "button";
+          opt.className = "reset-kind-option" + (item.id === selectedKind ? " is-active" : "");
+          var strong = document.createElement("strong");
+          strong.textContent = item.title;
+          var small = document.createElement("span");
+          small.textContent = item.desc;
+          opt.appendChild(strong);
+          opt.appendChild(small);
+          opt.addEventListener("click", function () {
+            selectedKind = item.id;
+            kindBtns.forEach(function (pair) {
+              pair.el.classList.toggle("is-active", pair.id === selectedKind);
+            });
+          });
+          kindBtns.push({ id: item.id, el: opt });
+          kindGroup.appendChild(opt);
+        });
+        resetBox.appendChild(kindGroup);
+
+        var resetBtn = document.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "danger";
+        resetBtn.textContent = "执行重置";
+        resetBtn.addEventListener("click", function () {
+          var chosen = kinds.filter(function (k) { return k.id === selectedKind; })[0];
+          var label = chosen ? chosen.title : selectedKind;
+          if (!mbotConfirm("确认执行「" + label + "」吗？此操作不可撤销。")) return;
+          runComputerAction("/api/v1/bots/desktop-computer/reset", { force: false, kind: selectedKind }, "正在执行" + label + "…", "已提交" + label + "请求，实例将自动重建。", resetBtn);
+        });
+        resetBox.appendChild(resetBtn);
+        opsBody.appendChild(resetBox);
+      }
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      opsCard.classList.add("hidden");
+    });
+    body.appendChild(opsCard);
+
+    // 2) 可选电脑节点列表
+    var nodesWrap = document.createElement("div");
+    nodesWrap.className = "settings-card";
+    var nodesTitle = document.createElement("div");
+    nodesTitle.className = "settings-card-title";
+    nodesTitle.textContent = "可用电脑节点";
+    nodesWrap.appendChild(nodesTitle);
+    var nodesList = document.createElement("div");
+    nodesList.className = "settings-rows";
+    nodesWrap.appendChild(nodesList);
+    body.appendChild(nodesWrap);
+
+    dataJSON("/api/v1/bots/desktop-node").then(function (res) {
+      if (gen !== settingsGen) return;
+      var rows = mbotSelectableComputers((res.data && (res.data.items || res.data.nodes)) || res.data || []);
+      if (!rows.length) {
+        var none = document.createElement("p");
+        none.className = "settings-note";
+        none.textContent = "还没有可以选的电脑。";
+        nodesList.appendChild(none);
+        return;
+      }
+      for (var i = 0; i < rows.length; i++) {
+        var line = document.createElement("div");
+        line.className = "computer-node-row";
+        var nameSpan = document.createElement("span");
+        nameSpan.textContent = rows[i].name || rows[i].id || rows[i].server_id || "";
+        line.appendChild(nameSpan);
+        if (rows[i].server_id && rows[i].name && rows[i].server_id !== rows[i].name) {
+          var sub = document.createElement("span");
+          sub.className = "settings-role-note";
+          sub.textContent = rows[i].server_id;
+          line.appendChild(sub);
+        }
+        nodesList.appendChild(line);
+      }
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      nodesList.textContent = "读不到可用电脑列表";
+    });
+  }
+
+  function renderNetworkSettings(body, gen) {
+    var bot = app.selectedBot();
+    var note = document.createElement("p");
+    note.textContent = bot ? "正在看「" + (bot.name || bot.id) + "」的出网。" : "先在列表里选一个机器人。";
+    body.appendChild(note);
+    if (!bot) return;
+
+    var routeLabels = {
+      default: "跟随账号默认",
+      direct: "直连",
+      smart: "智能分流",
+      proxy: "系统代理",
+      custom: "自定义代理",
+      relay: "本机中继"
+    };
+    var routeOptions = [
+      { id: "default", title: "跟随账号默认", desc: "沿用当前账号级的默认出网策略" },
+      { id: "direct", title: "直连", desc: "直接访问公网，不经过代理" },
+      { id: "smart", title: "智能分流", desc: "国内直连，海外地址自动走代理" },
+      { id: "proxy", title: "系统代理", desc: "全部流量走租户预设的代理服务" },
+      { id: "custom", title: "自定义代理", desc: "指定专属 HTTP / SOCKS5 代理地址" },
+      { id: "relay", title: "本机中继", desc: "经由在线的本机客户端转发流量" }
+    ];
+
+    var card = document.createElement("div");
+    card.className = "settings-card is-form";
+
+    var statusBar = document.createElement("div");
+    statusBar.className = "net-status-bar";
+    card.appendChild(statusBar);
+
+    var selectedRoute = "default";
+    var locked = false;
+
+    var grid = document.createElement("div");
+    grid.className = "net-route-grid";
+    var optionButtons = [];
+
+    var proxyRow = document.createElement("div");
+    proxyRow.className = "net-proxy-row hidden";
+    var proxyLabel = document.createElement("label");
+    proxyLabel.className = "settings-field-label";
+    proxyLabel.textContent = "代理服务器地址";
+    var proxyInput = document.createElement("input");
+    proxyInput.type = "text";
+    proxyInput.placeholder = "输入代理地址（支持 HTTP / SOCKS5 协议）";
+    proxyLabel.appendChild(proxyInput);
+    proxyRow.appendChild(proxyLabel);
+
+    function syncRouteUI() {
+      optionButtons.forEach(function (item) {
+        item.el.classList.toggle("is-active", item.id === selectedRoute);
+        item.el.disabled = locked;
+      });
+      proxyRow.classList.toggle("hidden", selectedRoute !== "custom");
+      proxyInput.disabled = locked;
+      save.disabled = locked;
+    }
+
+    routeOptions.forEach(function (opt) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "net-route-option" + (opt.id === selectedRoute ? " is-active" : "");
+      var strong = document.createElement("strong");
+      strong.textContent = opt.title;
+      var desc = document.createElement("span");
+      desc.textContent = opt.desc;
+      btn.appendChild(strong);
+      btn.appendChild(desc);
+      btn.addEventListener("click", function () {
+        if (locked) return;
+        selectedRoute = opt.id;
+        syncRouteUI();
+      });
+      optionButtons.push({ id: opt.id, el: btn });
+      grid.appendChild(btn);
+    });
+    card.appendChild(grid);
+    card.appendChild(proxyRow);
+
+    var actions = document.createElement("div");
+    actions.className = "settings-card-actions";
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = "保存";
+    var result = document.createElement("p");
+    result.className = "settings-save-result";
+
+    function renderBadges(data) {
+      statusBar.textContent = "";
+      if (!data || typeof data !== "object") return;
+      if (data.effective_route) {
+        var eff = document.createElement("span");
+        eff.className = "net-badge is-ok";
+        eff.textContent = "当前生效：" + (routeLabels[data.effective_route] || data.effective_route);
+        statusBar.appendChild(eff);
+      }
+      if (data.shared_desktop) {
+        var sh = document.createElement("span");
+        sh.className = "net-badge";
+        sh.textContent = "共享实例";
+        statusBar.appendChild(sh);
+      }
+      if (data.locked) {
+        var lk = document.createElement("span");
+        lk.className = "net-badge is-warn";
+        lk.textContent = "管理员已锁定";
+        statusBar.appendChild(lk);
+      }
+      if (data.applied === false) {
+        var na = document.createElement("span");
+        na.className = "net-badge is-warn";
+        na.textContent = data.warning ? ("未生效：" + data.warning) : "独立路由暂未生效，已回退默认";
+        statusBar.appendChild(na);
+      }
+    }
+
+    save.addEventListener("click", function () {
+      if (locked) return;
+      var payload = { route: selectedRoute };
+      if (selectedRoute === "custom") {
+        var url = proxyInput.value.trim();
+        if (!url) {
+          result.textContent = "请填写自定义代理地址";
+          result.classList.add("is-error");
+          return;
+        }
+        payload.proxy_url = url;
+      }
+      save.disabled = true;
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network", payload, "PUT").then(function (res) {
+        if (gen !== settingsGen) return;
+        save.disabled = locked;
+        var code = (res.data && res.data.code) || mbotNetworkFailure(res.status);
+        result.textContent = mbotNetworkCopy(res.status, code);
+        result.classList.toggle("is-error", res.status >= 400);
+        if (res.status < 400 && res.data) {
+          renderBadges(res.data);
+        }
+      }).catch(function () {
+        if (gen !== settingsGen) return;
+        save.disabled = locked;
+        result.textContent = "保存失败，请检查网络";
+        result.classList.add("is-error");
+      });
+    });
+
+    actions.appendChild(save);
+    card.appendChild(actions);
+    card.appendChild(result);
+    body.appendChild(card);
+
+    dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network").then(function (res) {
+      if (gen !== settingsGen || !res || !res.data) return;
+      if (res.data.route) selectedRoute = res.data.route;
+      if (typeof res.data.proxy_url === "string") proxyInput.value = res.data.proxy_url;
+      locked = Boolean(res.data.locked);
+      renderBadges(res.data);
+      syncRouteUI();
+    }).catch(function () {});
+  }
+
   function loadBots() {
     dataJSON("/api/v1/bots").then(function (res) {
       state.bots = (res.data && (res.data.items || res.data.bots)) || [];
       state.desktopQuota = (res.data && res.data.desktop_quota) || null;
+      if (app.applyCollabBots) app.applyCollabBots();
       app.renderBots();
       app.updateComputerButton();
     }).catch(function () {});
@@ -2170,11 +2796,41 @@
     });
   });
 
+  function openSettingsPage(page) {
+    var overlay = $("settings");
+    if (!overlay) return;
+    overlay.classList.remove("hidden");
+    renderSettings(page || "account");
+    focusFirst(overlay, [".settings-item", "button"]);
+  }
+
+  function loadSidebarCredits() {
+    var box = $("list-credits");
+    var valEl = $("list-credits-value");
+    var lblEl = $("list-credits-label");
+    if (!box || !valEl) return;
+    dataJSON("/api/v1/bots/credits").then(function (res) {
+      if (!res || res.status >= 400 || !res.data) { box.classList.add("hidden"); return; }
+      var info = typeof mbotFormatCreditBalance === "function" ? mbotFormatCreditBalance(res.data) : null;
+      if (!info || !info.show) { box.classList.add("hidden"); return; }
+      if (lblEl && info.label) lblEl.textContent = info.label;
+      valEl.textContent = info.value || "";
+      if (box.dataset) box.dataset.notice = info.notice || "";
+      box.classList.remove("hidden");
+    }).catch(function () {});
+  }
+
+  var listCreditsOpen = $("list-credits-open");
+  if (listCreditsOpen) {
+    listCreditsOpen.addEventListener("click", function () {
+      state.lastFocus = listCreditsOpen;
+      openSettingsPage("credits");
+    });
+  }
+
   $("open-settings").addEventListener("click", function () {
     state.lastFocus = $("open-settings");
-    $("settings").classList.remove("hidden");
-    renderSettings("account");
-    focusFirst($("settings"), [".settings-item", "button"]);
+    openSettingsPage("account");
   });
   $("settings-close").addEventListener("click", function () {
     $("settings").classList.add("hidden");
@@ -2185,6 +2841,8 @@
     app.mbotConfirm = mbotConfirm;
     app.formatScheduleTiming = formatScheduleTiming;
     app.renderSettings = renderSettings;
+    app.openSettingsPage = openSettingsPage;
+    app.loadSidebarCredits = loadSidebarCredits;
     app.loadBots = loadBots;
   };
 })(typeof window !== "undefined" ? window : globalThis);

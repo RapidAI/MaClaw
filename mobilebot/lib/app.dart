@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -33,6 +34,8 @@ import 'features/bots/bots_screen.dart';
 import 'features/cloud/cloud_models.dart';
 import 'features/cloud/cloud_screen.dart';
 import 'features/bubao/bubao_status_screen.dart';
+import 'features/goals/goals_screen.dart';
+import 'features/ideas/ideas_screen.dart';
 import 'features/remote/remote_models.dart';
 import 'features/remote/remote_screen.dart';
 import 'features/remote/remote_task_screen.dart';
@@ -46,11 +49,13 @@ class MaclawGoApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(_routerProvider);
     final language = ref.watch(appLanguageProvider);
+    final themeMode = ref.watch(appThemeModeProvider);
     return MaterialApp.router(
       title: 'MaclawGo',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
+      themeMode: themeMode,
       // 手动选择优先；否则按系统语言在 zh/zh_Hant/en/mn 间解析。
       locale: localeFor(language),
       localeResolutionCallback: (deviceLocale, _) {
@@ -143,15 +148,20 @@ final _routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state, child) => HomeShell(child: child),
         routes: [
           GoRoute(path: '/', builder: (_, _) => const BotsScreen()),
-          GoRoute(
-            path: '/assistant',
-            builder: (_, _) => const AssistantScreen(),
-          ),
           GoRoute(path: '/remote', builder: (_, _) => const RemoteScreen()),
-          GoRoute(path: '/status', builder: (_, _) => const StatusScreen()),
+          GoRoute(path: '/ideas', builder: (_, _) => const IdeasScreen()),
+          GoRoute(path: '/goals', builder: (_, _) => const GoalsScreen()),
           GoRoute(path: '/account', builder: (_, _) => const AccountScreen()),
         ],
       ),
+      // Assistant & Status are pushed full-screen workspaces reachable in 1 tap
+      // from the Bot header, Ideas/Goals, and Account so the bottom bar stays
+      // focused on 5 spacious Muse-style tabs.
+      GoRoute(
+        path: '/assistant',
+        builder: (_, _) => const AssistantScreen(),
+      ),
+      GoRoute(path: '/status', builder: (_, _) => const StatusScreen()),
       // Cloud tasks are the account-level agent list, not a machine's tasks.
       // It opens from the remote page's scope switch and from Me, so it is
       // pushed as a full screen (with a back button) instead of taking its own
@@ -515,18 +525,47 @@ class _CenterTabIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: 44,
-      height: 44,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      width: 42,
+      height: 42,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: filled ? scheme.primary : scheme.primaryContainer,
+        gradient: filled
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  scheme.primary,
+                  Color.lerp(scheme.primary, const Color(0xFF0A84FF), 0.35)!,
+                ],
+              )
+            : null,
+        color: filled
+            ? null
+            : (isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : scheme.primaryContainer.withValues(alpha: 0.72)),
+        boxShadow: filled
+            ? [
+                BoxShadow(
+                  color: scheme.primary.withValues(alpha: isDark ? 0.32 : 0.25),
+                  blurRadius: 12,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : null,
       ),
       child: Icon(
         icon,
-        size: 26,
-        color: filled ? scheme.onPrimary : scheme.onPrimaryContainer,
+        size: 23,
+        color: filled
+            ? scheme.onPrimary
+            : (isDark ? scheme.primary : scheme.onPrimaryContainer),
       ),
     );
   }
@@ -550,8 +589,8 @@ class HomeShellState extends ConsumerState<HomeShell> {
   static const tabs = [
     '/',
     '/remote',
-    '/assistant',
-    '/status',
+    '/ideas',
+    '/goals',
     '/account',
   ];
 
@@ -560,8 +599,8 @@ class HomeShellState extends ConsumerState<HomeShell> {
 
   int _indexOf(String location) {
     if (location.startsWith('/remote')) return 1;
-    if (location.startsWith('/assistant')) return 2;
-    if (location.startsWith('/status')) return 3;
+    if (location.startsWith('/ideas')) return 2;
+    if (location.startsWith('/goals')) return 3;
     if (location.startsWith('/account')) return 4;
     return 0;
   }
@@ -621,54 +660,79 @@ class HomeShellState extends ConsumerState<HomeShell> {
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
     final index = _indexOf(location);
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      body: widget.child,
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final overlayStyle = isDark
+        ? SystemUiOverlayStyle.light.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: AppTheme.navDark,
+            systemNavigationBarIconBrightness: Brightness.light,
+          )
+        : SystemUiOverlayStyle.dark.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: Colors.white,
+            systemNavigationBarIconBrightness: Brightness.dark,
+          );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: Scaffold(
+        body: widget.child,
+        bottomNavigationBar: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
             ),
           ),
-        ),
-        child: NavigationBar(
-          selectedIndex: index,
-          onDestinationSelected: (i) {
-            if (i != index) context.go(_tabs[i]);
-          },
+          child: NavigationBar(
+            selectedIndex: index,
+            onDestinationSelected: (i) {
+              if (i != index) {
+                HapticFeedback.selectionClick();
+                context.go(_tabs[i]);
+              }
+            },
           destinations: [
             NavigationDestination(
-              icon: Icon(Icons.smart_toy_outlined),
-              selectedIcon: Icon(Icons.smart_toy),
+              icon: const Icon(Icons.chat_bubble_outline_rounded),
+              selectedIcon: const Icon(Icons.chat_bubble_rounded),
               label: context.S.tabBots,
             ),
             NavigationDestination(
-              icon: Icon(Icons.connected_tv_outlined),
-              selectedIcon: Icon(Icons.connected_tv),
+              icon: const Icon(Icons.terminal_outlined),
+              selectedIcon: const Icon(Icons.terminal_rounded),
               label: context.S.tabRemote,
             ),
             NavigationDestination(
-              icon: _CenterTabIcon(icon: Icons.auto_awesome_outlined),
-              selectedIcon: _CenterTabIcon(
-                icon: Icons.auto_awesome,
+              icon: const _CenterTabIcon(icon: Icons.lightbulb_outline_rounded),
+              selectedIcon: const _CenterTabIcon(
+                icon: Icons.lightbulb_rounded,
                 filled: true,
               ),
-              label: context.S.tabAssistant,
+              label: Localizations.localeOf(context).languageCode.startsWith('zh')
+                  ? '点子'
+                  : 'Ideas',
             ),
             NavigationDestination(
-              icon: Icon(Icons.fact_check_outlined),
-              selectedIcon: Icon(Icons.fact_check),
-              label: context.S.tabStatus,
+              icon: const Icon(Icons.check_box_outlined),
+              selectedIcon: const Icon(Icons.check_box_rounded),
+              label: Localizations.localeOf(context).languageCode.startsWith('zh')
+                  ? '目标'
+                  : 'Goals',
             ),
             NavigationDestination(
-              icon: Icon(Icons.person_outline),
-              selectedIcon: Icon(Icons.person),
+              icon: const Icon(Icons.person_outline_rounded),
+              selectedIcon: const Icon(Icons.person_rounded),
               label: context.S.tabMe,
             ),
           ],
         ),
       ),
+    ),
     );
   }
 }

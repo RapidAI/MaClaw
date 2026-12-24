@@ -40,14 +40,17 @@ var (
 	desktopScriptLitRe  = regexp.MustCompile("[\"'`]([^\"'`\\n]{1,20})[\"'`]")
 	desktopPreapproveRe = regexp.MustCompile(`(?i)直接发布|直接发表|直接发出|无需确认|不用确认|不需要确认|不必确认|自动发布|发布前不用问|publish (it )?directly|without (asking|confirmation)|no need to confirm`)
 	// desktopPublishConfirmPhraseRe: the person confirmed the publish in
-	// their own words. The bot's own confirmation card offers exactly
-	// these words ("A. 确认发布"), so picking one must count as the
-	// approval it claims to be: otherwise the offer is a dead end (the
-	// bot asks, the person agrees, the publish is still refused as
-	// unapproved). The publish verb must end the phrase, so a question
-	// about a publish ("确认发布结果") is not an approval.
-	desktopPublishConfirmPhraseRe = regexp.MustCompile(`(?i)(确认|同意|允准|批准|授权|可以|好的|ok|yes)[^
-。；;]{0,4}(发布|发表|发到|发文|发)([!！。吧了吗s]|$)`)
+	// their own words. The bot's own confirmation card offers words like
+	// "A. 确认发布", and users naturally add targets ("确认发布三平台",
+	// "确认发布到知乎", "同意发布全部", "ok publish"). Questions or status
+	// checks ("确认发布结果", "确认发布了吗？") are excluded by
+	// desktopPublishConfirmNonApprovalRe, and bare single-char "发" only
+	// matches publish-ending forms so unrelated requests ("可以发给我") never
+	// count as publish approval.
+	desktopPublishConfirmPhraseRe = regexp.MustCompile(`(?i)(确认|同意|允准|批准|授权|可以|好的|ok|yes)[^\n。；;]{0,4}((发布|发表|发到|发文|publish)([^\n。；;?？]{0,24})([!！。吧了]|$)|发(出去|出来|[!！。吧了]|$))`)
+	// desktopPublishConfirmNonApprovalRe: status queries or questions about a
+	// publish ("确认发布结果", "确认发布状态", "确认发布了吗") are not approval.
+	desktopPublishConfirmNonApprovalRe = regexp.MustCompile(`(?i)(发布|发表|发文)\s*(结果|状态|进度|情况|日志|记录|链接|是否|有没有|成功|失败|了吗|没[有]?|吗|\?|？)`)
 	// desktopPublishConfirmNegationRe: a refusal in front of the same
 	// words ("不要确认发布", "先别发") approves nothing. It is a flat list
 	// on purpose: this class is the strict one, and the older classes

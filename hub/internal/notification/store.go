@@ -280,6 +280,82 @@ func (s *Store) UpdateStatus(ctx context.Context, id string, status Status) erro
 	return nil
 }
 
+// RevokePublishedBySource marks the still-published notifications under
+// source whose source_id is in sourceIDs revoked, returning the ids that
+// changed so the caller can broadcast one revoke per settled notice. The
+// source_id list is chunked to stay under SQLite's bound-parameter limit.
+func (s *Store) RevokePublishedBySource(ctx context.Context, source string, sourceIDs []string) ([]string, error) {
+	source = strings.TrimSpace(source)
+	if source == "" || len(sourceIDs) == 0 {
+		return nil, nil
+	}
+	unique := make([]string, 0, len(sourceIDs))
+	seen := map[string]bool{}
+	for _, id := range sourceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 400
+	now := time.Now().UTC().Format(time.RFC3339)
+	changed := make([]string, 0)
+	for start := 0; start < len(unique); start += chunkSize {
+		end := start + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		part := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		argsFor := func(lead ...interface{}) []interface{} {
+			args := make([]interface{}, 0, len(lead)+len(part))
+			args = append(args, lead...)
+			for _, id := range part {
+				args = append(args, id)
+			}
+			return args
+		}
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT id FROM admin_notifications WHERE source = ? AND status = ? AND source_id IN (`+placeholders+`)`,
+			argsFor(source, string(StatusPublished))...)
+		if err != nil {
+			return changed, err
+		}
+		ids := make([]string, 0, len(part))
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				_ = rows.Close()
+				return changed, scanErr
+			}
+			ids = append(ids, id)
+		}
+		if rowErr := rows.Err(); rowErr != nil {
+			_ = rows.Close()
+			return changed, rowErr
+		}
+		_ = rows.Close()
+		if len(ids) == 0 {
+			continue
+		}
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE admin_notifications SET status = ?, updated_at = ? WHERE source = ? AND status = ? AND source_id IN (`+placeholders+`)`,
+			argsFor(string(StatusRevoked), now, source, string(StatusPublished))...)
+		if err != nil {
+			return changed, err
+		}
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			changed = append(changed, ids...)
+		}
+	}
+	return changed, nil
+}
+
 // Delete removes a notification and its read receipts from the database.
 func (s *Store) Delete(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)

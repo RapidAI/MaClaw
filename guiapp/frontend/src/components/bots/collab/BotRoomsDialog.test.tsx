@@ -43,4 +43,25 @@ describe('BotRoomsDialog', () => {
         fireEvent.click(screen.getByTestId('bot-room-save'));
         await waitFor(() => expect(api.saveRoom).toHaveBeenCalledWith('', '新群', ['m', 'a'], { m: 'all', a: 'all' }));
     });
+    it('lets an invited guest bot be added to a room under its alias', async () => {
+        const api = fakeApi();
+        const loadThreads = vi.fn(async () => [{
+            id: 'collab:inv1:guest_1',
+            inviteId: 'inv1',
+            botId: 'guest_1',
+            direction: 'outgoing' as const,
+            contact: 'bob@example.com',
+            title: '检索助手#bob@example.com',
+            lastMessage: '',
+            lastActivityAt: '',
+        }]);
+        render(<BotRoomsDialog bots={bots} api={api} onClose={() => {}} pollMs={60000} loadThreads={loadThreads} />);
+        fireEvent.click(await screen.findByTestId('bot-room-new'));
+        const guest = await screen.findByTestId('bot-room-member-guest_1') as HTMLInputElement;
+        expect(guest.checked).toBe(false);
+        expect(screen.getByText('检索助手#bob@example.com')).toBeTruthy();
+        fireEvent.click(guest);
+        fireEvent.click(screen.getByTestId('bot-room-save'));
+        await waitFor(() => expect(api.saveRoom).toHaveBeenCalledWith('', '群聊', ['m', 'a', 'guest_1'], { m: 'all', a: 'mentions', guest_1: 'mentions' }));
+    });
 });

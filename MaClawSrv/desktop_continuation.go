@@ -39,6 +39,18 @@ var (
 // coach's (site names come from the site profiles).
 var desktopPublishIntentRe = desktopPublishAskRe
 
+func desktopTurnRawUserContent(request agentruntime.TurnRequest) string {
+	switch input := request.Input.(type) {
+	case agentservice.ExecuteRequest:
+		return strings.TrimSpace(input.RawUserContent)
+	case *agentservice.ExecuteRequest:
+		if input != nil {
+			return strings.TrimSpace(input.RawUserContent)
+		}
+	}
+	return ""
+}
+
 func desktopTurnMessage(request agentruntime.TurnRequest) (string, map[string]string) {
 	switch input := request.Input.(type) {
 	case agentservice.ExecuteRequest:
@@ -133,14 +145,16 @@ func desktopPersonOwnText(request agentruntime.TurnRequest) string {
 }
 
 // desktopPersonConfirmedPublish: the person said yes to the publish in
-// their own words. A refusal in front of the same words approves
-// nothing.
+// their own words. A refusal or a status/result question approves nothing.
 func desktopPersonConfirmedPublish(request agentruntime.TurnRequest) bool {
 	text := desktopPersonOwnText(request)
 	if text == "" {
 		return false
 	}
 	if desktopPublishConfirmNegationRe.MatchString(text) {
+		return false
+	}
+	if desktopPublishConfirmNonApprovalRe.MatchString(text) {
 		return false
 	}
 	return desktopPublishConfirmPhraseRe.MatchString(text)
@@ -152,6 +166,13 @@ func desktopPersonConfirmedPublish(request agentruntime.TurnRequest) bool {
 func desktopTurnPublishApproved(request agentruntime.TurnRequest) bool {
 	content, meta := desktopTurnMessage(request)
 	approved := desktopPreapproveRe.MatchString(content) || desktopPublishIntentRe.MatchString(content)
+	if !approved {
+		// Also check the user's raw original words before bot_intake rewrote
+		// them into ResolvedUserContent so paraphrasing never drops publish intent.
+		if raw := desktopTurnRawUserContent(request); raw != "" && raw != content {
+			approved = desktopPreapproveRe.MatchString(raw) || desktopPublishIntentRe.MatchString(raw)
+		}
+	}
 	if !approved {
 		// The person confirmed the publish in their own words (the card
 		// option they picked). Only their own answer counts here.
@@ -195,6 +216,32 @@ func desktopTurnPublishApproved(request agentruntime.TurnRequest) bool {
 	}
 	if at, ok := desktopLoadPublishApproval(dataDir, key, now); ok {
 		mem.approved, mem.approvedAt = true, at
+		return true
+	}
+	return false
+}
+
+// desktopIsPublishApprovedForScope reports whether the given bot/run already
+// has an active publish approval (from TaskSpec, in-memory turn memory, or
+// persisted approval state). Used by the ask_user guard to stop redundant
+// "confirm publish?" interruptions once the user already ordered publishing.
+func desktopIsPublishApprovedForScope(tenantID, userID, botID, runID string) bool {
+	if strings.TrimSpace(runID) != "" && desktopTaskSpecBase(runID).namesASite() {
+		return true
+	}
+	bot := strings.TrimSpace(botID)
+	if bot == "" {
+		return false
+	}
+	key := tenantID + "\x00" + userID + "\x00" + bot
+	now := time.Now()
+	desktopTurnMemMu.Lock()
+	defer desktopTurnMemMu.Unlock()
+	if mem := desktopTurnMem[key]; mem != nil && mem.approved && now.Sub(mem.approvedAt) < desktopTurnMemoryTTL {
+		return true
+	}
+	if at, ok := desktopLoadPublishApproval("", key, now); ok {
+		desktopTurnMem[key] = &desktopTurnMemory{approved: true, approvedAt: at}
 		return true
 	}
 	return false

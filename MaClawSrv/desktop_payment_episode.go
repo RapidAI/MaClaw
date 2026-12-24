@@ -231,7 +231,7 @@ func desktopEpisodePurchaseItems(runID string) []desktopPaymentEpisodeItem {
 	out := make([]desktopPaymentEpisodeItem, 0, len(list))
 	for _, exp := range list {
 		title := desktopCompactShoppingText(exp.Title)
-		if title == "" {
+		if !desktopLooksLikeProductTitle(title) {
 			continue
 		}
 		out = append(out, desktopPaymentEpisodeItem{Title: title, Price: strings.TrimSpace(exp.Price)})
@@ -730,7 +730,33 @@ func desktopClosePaymentEpisode(scope agentruntime.Scope, state desktopPaymentEp
 // deliberately not evidence: a verification fact must come from the host's
 // structured browser observation, not from text the action happened to print.
 func desktopObservePaymentReadback(scope agentruntime.Scope, rb browser.ShopReadback) {
-	desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(rb), "shop_readback payment_status")
+	if state := desktopPaymentReadbackEvidence(rb); state != "" {
+		desktopClosePaymentEpisode(scope, state, "shop_readback payment_status")
+		return
+	}
+	// Site-agnostic semantic fallback: new shopping sites use status wordings
+	// outside the fixed vocabulary (e.g. "Order placed", "买家已付款", "商家已接单").
+	// Only invoke when an episode is actively awaiting/verifying and the
+	// readback is scoped to a single order with status/order evidence.
+	if !desktopOrderScopedReadback(rb) {
+		return
+	}
+	if strings.TrimSpace(rb.PaymentStatus) == "" && len(rb.OrderIDs) == 0 && !desktopOrderReadbackHasOrderStatus(rb) {
+		return
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok {
+		return
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	active := (episode.State == desktopPaymentVerifying && episode.ContinuationRun == runID) ||
+		episode.State == desktopPaymentAwaitingUser
+	if !active {
+		return
+	}
+	if state, ok := desktopClassifyOrderPaymentStatus(scope, rb); ok && state != "" {
+		desktopClosePaymentEpisode(scope, state, "shop_readback semantic payment_status")
+	}
 }
 
 // desktopObservePaymentPageFlags is the typed evidence channel for the

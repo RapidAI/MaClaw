@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/locale.dart';
 import '../../core/theme.dart';
@@ -570,7 +571,14 @@ class _DeleteSessionDialog extends StatelessWidget {
         ),
         FilledButton(
           key: const ValueKey('session-delete-confirm'),
-          onPressed: () => Navigator.of(context).pop(true),
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: () {
+            HapticFeedback.mediumImpact();
+            Navigator.of(context).pop(true);
+          },
           child: Text(l10n.asstSessionDelete),
         ),
       ],

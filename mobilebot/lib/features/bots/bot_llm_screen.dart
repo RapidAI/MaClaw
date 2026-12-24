@@ -61,13 +61,7 @@ class _BotLLMScreenState extends ConsumerState<BotLLMScreen> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            const BrandMark(size: 26, tile: true),
-            const SizedBox(width: AppSpacing.sm + 2),
-            Text(context.S.acCurrentModel),
-          ],
-        ),
+        title: Text(context.S.acCurrentModel),
       ),
       body: _loading
           ? const SkeletonList(itemCount: 5)
@@ -75,23 +69,51 @@ class _BotLLMScreenState extends ConsumerState<BotLLMScreen> {
               onRefresh: _load,
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(AppSpacing.lg),
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.md,
+                  AppSpacing.lg,
+                  AppSpacing.xxl,
+                ),
                 children: [
-                  Row(
-                    children: [
-                      Icon(
-                        _mode == 'custom' ? Icons.tune : Icons.auto_awesome,
-                        size: 18,
-                        color: theme.colorScheme.primary,
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppSpacing.lg),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primary.withValues(
+                                alpha: 0.14,
+                              ),
+                              borderRadius: BorderRadius.circular(AppRadius.md),
+                            ),
+                            child: Icon(
+                              _mode == 'custom'
+                                  ? Icons.tune_rounded
+                                  : Icons.auto_awesome_rounded,
+                              size: 20,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(
+                            child: Text(
+                              _mode == 'custom'
+                                  ? context.S.llmCustom
+                                  : context.S.llmPlatformDefault,
+                              style: theme.textTheme.titleMedium,
+                            ),
+                          ),
+                          AppBadge(
+                            label: _mode == 'custom' ? 'Custom' : 'Default',
+                            color: theme.colorScheme.primary,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Text(
-                        _mode == 'custom'
-                            ? context.S.llmCustom
-                            : context.S.llmPlatformDefault,
-                        style: theme.textTheme.titleSmall,
-                      ),
-                    ],
+                    ),
                   ),
                   if (_warning.isNotEmpty)
                     Container(
@@ -110,49 +132,44 @@ class _BotLLMScreenState extends ConsumerState<BotLLMScreen> {
                     ),
                   if (_error.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: AppSpacing.md),
-                      child: Text(
-                        _error,
-                        style: TextStyle(color: theme.colorScheme.error),
+                      padding: const EdgeInsets.only(top: AppSpacing.lg),
+                      child: EmptyState(
+                        icon: Icons.cloud_off_outlined,
+                        title: _error,
+                        action: FilledButton.tonal(
+                          onPressed: _load,
+                          child: Text(context.S.retry),
+                        ),
                       ),
                     ),
                   if (_effective.isNotEmpty) ...[
-                    const SizedBox(height: AppSpacing.xl),
-                    Text(
-                      context.S.llmStages,
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
+                    SectionHeader(title: context.S.llmStages),
                     Card(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: AppSpacing.xs,
-                        ),
-                        child: Column(
-                          children: [
-                            for (final role in [
-                              ('foreground', context.S.llmForeground),
-                              ('background', context.S.llmBackground),
-                              ('computer_use', context.S.llmComputerUse),
-                              ('grounder', context.S.llmGrounder),
-                            ])
-                              _EffectiveRoleRow(
-                                label: role.$2,
-                                role: _effective[role.$1],
-                              ),
-                            ],
-                          ),
-                        ),
+                      child: Column(
+                        children: [
+                          for (final entry in [
+                            ('foreground', context.S.llmForeground),
+                            ('background', context.S.llmBackground),
+                            ('computer_use', context.S.llmComputerUse),
+                            ('grounder', context.S.llmGrounder),
+                          ].indexed) ...[
+                            if (entry.$1 > 0 && _effective[entry.$2.$1] is Map)
+                              const Divider(indent: AppSpacing.lg),
+                            _EffectiveRoleRow(
+                              label: entry.$2.$2,
+                              role: _effective[entry.$2.$1],
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
+                    ),
+                  ],
                   if (_effective.isEmpty && _error.isEmpty && _warning.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: AppSpacing.xl),
-                      child: Text(
-                        context.S.llmNoConfig,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                      padding: const EdgeInsets.only(top: AppSpacing.xxl),
+                      child: EmptyState(
+                        icon: Icons.psychology_alt_outlined,
+                        title: context.S.llmNoConfig,
                       ),
                     ),
                 ],

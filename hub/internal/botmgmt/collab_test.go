@@ -1,0 +1,644 @@
+package botmgmt
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func collabFixture(t *testing.T) *Service {
+	t.Helper()
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		Bots: []Bot{
+			{ID: "bot_a1", Name: "AliceBot", OwnerUserID: "alice", InstanceID: "inst_a1", CreatedAt: "2026-01-01T00:00:00Z"},
+			{ID: "bot_b1", Name: "BobBot", OwnerUserID: "bob", InstanceID: "inst_b1", CreatedAt: "2026-01-02T00:00:00Z"},
+			{ID: "bot_b2", Name: "OtherBot", OwnerUserID: "bob", InstanceID: "inst_b2", CreatedAt: "2026-01-03T00:00:00Z"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	return NewService(settings)
+}
+
+func TestCollabInviteAcceptAliasAndMessaging(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil || inv.Status != CollabPending {
+		t.Fatalf("invite = %+v %v", inv, err)
+	}
+	got, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"})
+	if err != nil || got.Status != CollabAccepted || len(got.SharedBotIDs) != 1 {
+		t.Fatalf("accept = %+v %v", got, err)
+	}
+	overview, err := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if err != nil || len(overview.Entries) != 1 || len(overview.Entries[0].Bots) != 1 {
+		t.Fatalf("overview = %+v %v", overview, err)
+	}
+	guest := overview.Entries[0].Bots[0]
+	if guest.Alias != "BobBot#bob@example.com" || guest.PseudoID != "collab:"+inv.ID+":bot_b1" {
+		t.Fatalf("guest alias = %+v", guest)
+	}
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "你好，一起讨论这个问题", ""); err != nil {
+		t.Fatalf("send = %v", err)
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, false)
+	if err != nil || len(box) != 1 || box[0].CollabID != inv.ID || !strings.Contains(box[0].Text, "禁止转发") {
+		t.Fatalf("mailbox = %+v %v", box, err)
+	}
+}
+
+func TestCollabReinviteCollapsesUpdatesBotsAndCleansRooms(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	first, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", first.ID, "reject", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Re-inviting replaces the settled row instead of stacking history.
+	second, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID == first.ID || second.Status != CollabPending {
+		t.Fatalf("re-invite = %+v", second)
+	}
+	ov, _ := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if len(ov.Entries) != 1 {
+		t.Fatalf("entries after re-invite = %+v", ov.Entries)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", second.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Thread shows clean words, not mailbox prompt framing.
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", second.ID, "bot_a1", "bot_b1", "一起讨论方案", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "collab:" + second.ID + ":bot_a1", Text: "我觉得可行", CollabID: second.ID}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", second.ID, "bot_b1")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("thread = %+v %v", msgs, err)
+	}
+	if msgs[0].Role != "user" || msgs[0].Content != "一起讨论方案" || msgs[1].Role != "assistant" || msgs[1].Content != "我觉得可行" {
+		t.Fatalf("thread rows = %+v", msgs)
+	}
+	bobBox, err := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, false)
+	if err != nil || len(bobBox) != 1 {
+		t.Fatalf("bob mailbox before update = %+v %v", bobBox, err)
+	}
+	name := "协作群"
+	room, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{Name: &name, Members: []string{"bot_a1", "bot_b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Re-accepting with different bots is allowed and sweeps the removed bot.
+	updated, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", second.ID, "accept", []string{"bot_b2"})
+	if err != nil || len(updated.SharedBotIDs) != 1 || updated.SharedBotIDs[0] != "bot_b2" {
+		t.Fatalf("update bots = %+v %v", updated, err)
+	}
+	// The removed guest bot's old thread is closed instead of staying readable
+	// under the invitation, and its bell lines stop counting.
+	if _, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", second.ID, "bot_b1"); !errors.Is(err, ErrNoSuchBot) {
+		t.Fatalf("thread for unshared bot err = %v", err)
+	}
+	if after, _ := svc.ListCollabs(ctx, "tenant-a", "alice"); len(after.RecentMessages) != 0 {
+		t.Fatalf("recent messages kept unshared bot: %+v", after.RecentMessages)
+	}
+	// The unshared bot's pending mail must not wake it under this invitation.
+	if box, err := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, false); err != nil || len(box) != 0 {
+		t.Fatalf("mailbox after unshare = %+v %v", box, err)
+	}
+	rooms, _ := svc.ListRooms(ctx, "tenant-a", "alice")
+	if len(rooms) != 1 || len(rooms[0].Members) != 1 || rooms[0].Members[0] != "bot_a1" {
+		t.Fatalf("room after update = %+v", rooms)
+	}
+	// Adding the new guest back and deleting the collaboration sweeps it too.
+	if _, err := svc.SaveRoom(ctx, "tenant-a", "alice", room.ID, RoomInput{Members: []string{"bot_a1", "bot_b2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteCollabInvite(ctx, "tenant-a", "alice", second.ID); err != nil {
+		t.Fatal(err)
+	}
+	rooms, _ = svc.ListRooms(ctx, "tenant-a", "alice")
+	if len(rooms) != 1 || len(rooms[0].Members) != 1 || rooms[0].Members[0] != "bot_a1" {
+		t.Fatalf("room after delete = %+v", rooms)
+	}
+}
+
+func TestCollabGuestBotCannotForwardOutsideInvite(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, _ := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "bot_b2", Text: "转发出去"}); !errors.Is(err, ErrCollabIsolation) {
+		t.Fatalf("outside target err = %v", err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "bot_a1", Text: "没有协作 id"}); !errors.Is(err, ErrCollabIsolation) {
+		t.Fatalf("no scope err = %v", err)
+	}
+	note, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "collab:" + inv.ID + ":bot_a1", Text: "在协作内回复", CollabID: inv.ID})
+	if err != nil {
+		t.Fatalf("in-scope reply = %v", err)
+	}
+	if note.Owner != "alice" || note.FromUser != "bob" || note.Topic != "collab" || note.CollabID != inv.ID {
+		t.Fatalf("in-scope reply note = %+v", note)
+	}
+	overview, _ := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if len(overview.Entries) != 1 || overview.Entries[0].Bots[0].Alias != "BobBot#bob@example.com" {
+		t.Fatalf("alias list = %+v", overview.Entries)
+	}
+}
+
+func TestCollabGuestBotJoinsRoomAndOnlyTalksThere(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, _ := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	name := "协作群"
+	room, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{
+		Name:    &name,
+		Members: []string{"bot_a1", "bot_b1"},
+	})
+	if err != nil {
+		t.Fatalf("save room = %v", err)
+	}
+	if room.MemberLabels["bot_b1"] != "BobBot#bob@example.com" {
+		t.Fatalf("labels = %+v", room.MemberLabels)
+	}
+	_, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, "@BobBot 一起看下")
+	if err != nil || len(woken) != 1 || woken[0] != "bot_b1" {
+		t.Fatalf("woken = %v %v", woken, err)
+	}
+	box, _ := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, false)
+	if len(box) != 1 || box[0].CollabID != inv.ID || !strings.Contains(box[0].Text, "action=say room="+room.ID) {
+		t.Fatalf("guest room mail = %+v", box)
+	}
+	if _, err := svc.SayFromInstance(ctx, "tenant-a", "bob", "inst_b1", room.ID, "好的，我在。", ""); err != nil {
+		t.Fatalf("guest say = %v", err)
+	}
+	items, _ := svc.ListSaid(ctx, "tenant-a", "alice", room.ID)
+	found := false
+	for _, n := range items {
+		if n.From == "bot_b1" && n.CollabID == inv.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("guest say not in room transcript: %+v", items)
+	}
+	// The guest bot may still speak to its own owner's channel, but nothing it
+	// says there can land in the inviter's transcript.
+	if _, err := svc.SayFromInstance(ctx, "tenant-a", "bob", "inst_b1", "", "找自己人说", ""); err != nil {
+		t.Fatalf("guest own human say = %v", err)
+	}
+	aliceHuman, _ := svc.ListSaid(ctx, "tenant-a", "alice", "")
+	for _, n := range aliceHuman {
+		if n.From == "bot_b1" {
+			t.Fatalf("guest say leaked into inviter human channel: %+v", n)
+		}
+	}
+}
+
+func TestCollabClientMessageIDDedupeAndInviteeThread(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "第一条", "client-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A retried send with the same client message id returns the stored note.
+	again, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "第一条重试", "client-1")
+	if err != nil || again.ID != first.ID {
+		t.Fatalf("retry = %+v %v", again, err)
+	}
+	bobThread, err := svc.ListCollabMessages(ctx, "tenant-a", "bob", inv.ID, "bot_b1")
+	if err != nil || len(bobThread) != 1 || bobThread[0].ID != "client-1" || bobThread[0].Role != "assistant" || bobThread[0].Content != "第一条" {
+		t.Fatalf("bob thread = %+v %v", bobThread, err)
+	}
+	// The invitee replies from their shared bot; the target defaults to the
+	// inviter's primary bot.
+	reply, err := svc.SendCollabMessage(ctx, "tenant-a", "bob", inv.ID, "bot_b1", "", "我同意", "client-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.From != "bot_b1" || reply.Target != "bot_a1" || reply.ClientID != "client-2" || reply.CollabID != inv.ID {
+		t.Fatalf("reply = %+v", reply)
+	}
+	aliceThread, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(aliceThread) != 2 || aliceThread[1].ID != "client-2" || aliceThread[1].Role != "assistant" || aliceThread[1].Content != "我同意" {
+		t.Fatalf("alice thread = %+v %v", aliceThread, err)
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "bot_a1", nil, false)
+	if err != nil || len(box) != 1 || box[0].CollabID != inv.ID {
+		t.Fatalf("alice mailbox = %+v %v", box, err)
+	}
+	ov, err := svc.ListCollabs(ctx, "tenant-a", "bob")
+	if err != nil || len(ov.Entries) != 1 || ov.Entries[0].Direction != "incoming" || len(ov.Entries[0].Bots) != 1 || ov.Entries[0].Bots[0].BotID != "bot_b1" {
+		t.Fatalf("bob overview = %+v %v", ov.Entries, err)
+	}
+	if len(ov.RecentMessages) != 1 || ov.RecentMessages[0].BotID != "collab-in:"+inv.ID+":bot_b1" || ov.RecentMessages[0].Preview != "第一条" || ov.UnseenMessages != 1 {
+		t.Fatalf("bob recent messages = %+v unseen=%d", ov.RecentMessages, ov.UnseenMessages)
+	}
+	if err := svc.MarkCollabMessagesRead(ctx, "tenant-a", "bob", ov.RecentMessages[0].CreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	bobRead, _ := svc.ListCollabs(ctx, "tenant-a", "bob")
+	if bobRead.UnseenMessages != 0 {
+		t.Fatalf("bob unseen after read = %d", bobRead.UnseenMessages)
+	}
+	aliceOv, err := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if err != nil || len(aliceOv.RecentMessages) != 1 || aliceOv.RecentMessages[0].BotID != "collab:"+inv.ID+":bot_b1" || aliceOv.RecentMessages[0].Preview != "我同意" || aliceOv.UnseenMessages != 1 {
+		t.Fatalf("alice recent messages = %+v unseen=%d %v", aliceOv.RecentMessages, aliceOv.UnseenMessages, err)
+	}
+	if err := svc.MarkCollabMessagesRead(ctx, "tenant-a", "alice", ""); err != nil {
+		t.Fatal(err)
+	}
+	aliceRead, _ := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if aliceRead.UnseenMessages != 0 {
+		t.Fatalf("alice unseen after read = %d", aliceRead.UnseenMessages)
+	}
+}
+
+func TestCollabInviterBotCrossTalkToSharedGuest(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// The inviter's own bot addresses the guest by pseudo id and by alias;
+	// both land in the invitee's mailbox stamped with the collaboration id.
+	note, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_a1", BotCrossNote{Kind: "notify", Target: "collab:" + inv.ID + ":bot_b1", Text: "请帮忙查一下今天的天气"})
+	if err != nil {
+		t.Fatalf("inviter cross = %v", err)
+	}
+	if note.Owner != "bob" || note.From != "bot_a1" || note.Target != "bot_b1" || note.CollabID != inv.ID || note.Topic != "collab" || note.FromUser != "alice" {
+		t.Fatalf("inviter cross note = %+v", note)
+	}
+	if !strings.Contains(note.Text, "禁止转发") || note.FromName != "alice@example.com" {
+		t.Fatalf("inviter cross frame = %+v", note)
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, false)
+	if err != nil || len(box) != 1 || box[0].ID != note.ID {
+		t.Fatalf("bob mailbox = %+v %v", box, err)
+	}
+	second, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_a1", BotCrossNote{Kind: "notify", Target: "BobBot#bob@example.com", Text: "用别名再发一次"})
+	if err != nil || second.Target != "bot_b1" || second.CollabID != inv.ID {
+		t.Fatalf("alias cross = %+v %v", second, err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_a1", BotCrossNote{Kind: "notify", Target: "bot_b1", CollabID: "collab_other", Text: "越界"}); !errors.Is(err, ErrCollabIsolation) {
+		t.Fatalf("wrong collab id err = %v", err)
+	}
+	thread, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(thread) != 2 || thread[0].Role != "user" || thread[0].Content != "请帮忙查一下今天的天气" {
+		t.Fatalf("alice thread = %+v %v", thread, err)
+	}
+	bobThread, err := svc.ListCollabMessages(ctx, "tenant-a", "bob", inv.ID, "bot_b1")
+	if err != nil || len(bobThread) != 2 || bobThread[0].Role != "assistant" || bobThread[0].Content != "请帮忙查一下今天的天气" {
+		t.Fatalf("bob thread = %+v %v", bobThread, err)
+	}
+}
+
+func TestCollabDesktopNotifyRoundTrip(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// The inviter's desktop bot hands a message to the shared guest bot.
+	first, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_a1", BotCrossNote{Target: "collab:" + inv.ID + ":bot_b1", Topic: "info", Text: "帮我看下这个"})
+	if err != nil || first.Owner != "bob" || first.Target != "bot_b1" || first.CollabID != inv.ID {
+		t.Fatalf("inviter desktop = %+v %v", first, err)
+	}
+	// The guest bot wakes from its mailbox and replies with notify_main using
+	// reply_to and target=<from>; the reply stays inside this collaboration.
+	reply, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{Target: first.From, Topic: "reply", Text: "看过了，没问题", ReplyTo: first.ID})
+	if err != nil {
+		t.Fatalf("guest desktop reply = %v", err)
+	}
+	if reply.Owner != "alice" || reply.From != "bot_b1" || reply.Target != "bot_a1" || reply.CollabID != inv.ID || reply.FromName != "BobBot#bob@example.com" {
+		t.Fatalf("guest desktop note = %+v", reply)
+	}
+	thread, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(thread) != 2 || thread[0].Content != "帮我看下这个" || thread[1].Content != "看过了，没问题" || thread[1].Role != "assistant" {
+		t.Fatalf("thread = %+v %v", thread, err)
+	}
+	// A reply_to that names a collaboration note cannot be redirected to a
+	// bot outside the invitation.
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{Target: "bot_b2", Topic: "reply", Text: "转发给自己", ReplyTo: first.ID}); !errors.Is(err, ErrCollabIsolation) {
+		t.Fatalf("guest redirected reply err = %v", err)
+	}
+	// A shared bot still reports inside its own account when it is not
+	// answering a collaboration message.
+	own, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{Target: "bot_b2", Topic: "done", Text: "自己的活做完了"})
+	if err != nil || own.Owner != "bob" || own.Target != "bot_b2" || own.CollabID != "" {
+		t.Fatalf("own-account report = %+v %v", own, err)
+	}
+}
+
+func TestCollabThreadReadClearsOnlyThatThread(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1", "bot_b2"}); err != nil {
+		t.Fatal(err)
+	}
+	toB1, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "给一号机器人", "c-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b2", "给二号机器人", "c-2"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.ListCollabs(ctx, "tenant-a", "bob")
+	if err != nil || before.UnseenMessages != 2 {
+		t.Fatalf("bob unseen before = %d %v", before.UnseenMessages, err)
+	}
+	// Reading one thread leaves the other thread's message unread.
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "bob", inv.ID, "bot_b1", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterOne, _ := svc.ListCollabs(ctx, "tenant-a", "bob")
+	if afterOne.UnseenMessages != 1 {
+		t.Fatalf("bob unseen after one thread = %d", afterOne.UnseenMessages)
+	}
+	notices, err := svc.CollabNoticesReadBy(ctx, "tenant-a", "bob", inv.ID, "bot_b1", "")
+	if err != nil || len(notices) != 1 || notices[0].ID != toB1.ID {
+		t.Fatalf("read notices = %+v %v", notices, err)
+	}
+	// The inviter's own read stamp lives on the same thread but is keyed to
+	// alice, so it cannot clear bob's remaining notice; an outsider cannot
+	// plant a read stamp at all.
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "alice", inv.ID, "bot_b2", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "carol", inv.ID, "bot_b1", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("outsider thread read err = %v", err)
+	}
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "bob", inv.ID, "bot_a1", ""); !errors.Is(err, ErrNoSuchBot) {
+		t.Fatalf("unshared bot thread read err = %v", err)
+	}
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "bob", inv.ID, "bot_b2", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterBoth, _ := svc.ListCollabs(ctx, "tenant-a", "bob")
+	if afterBoth.UnseenMessages != 0 {
+		t.Fatalf("bob unseen after both threads = %d", afterBoth.UnseenMessages)
+	}
+	// A read stamp never moves backwards: an older stamp cannot make a read
+	// message unread again.
+	if err := svc.MarkCollabMessagesRead(ctx, "tenant-a", "bob", "2000-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := svc.ListCollabs(ctx, "tenant-a", "bob"); again.UnseenMessages != 0 {
+		t.Fatalf("bob unseen after stale stamp = %d", again.UnseenMessages)
+	}
+}
+
+func TestCollabDeleteClearsScopedNotesAndReadState(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "协作里见", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "collab:" + inv.ID + ":bot_a1", Text: "收到", CollabID: inv.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "bob", inv.ID, "bot_b1", ""); err != nil {
+		t.Fatal(err)
+	}
+	bobBox, _ := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, true)
+	aliceBox, _ := svc.BotMailbox(ctx, "tenant-a", "alice", "bot_a1", nil, true)
+	if len(bobBox) != 1 || len(aliceBox) != 1 {
+		t.Fatalf("mailbox before delete bob=%d alice=%d", len(bobBox), len(aliceBox))
+	}
+	if err := svc.DeleteCollabInvite(ctx, "tenant-a", "alice", inv.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A deleted collaboration cannot keep waking either bot or leaving its old
+	// content in the mailboxes.
+	bobBox, _ = svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, true)
+	aliceBox, _ = svc.BotMailbox(ctx, "tenant-a", "alice", "bot_a1", nil, true)
+	for _, box := range [][]BotCrossNote{bobBox, aliceBox} {
+		for _, n := range box {
+			if n.CollabID == inv.ID {
+				t.Fatalf("note survived delete: %+v", n)
+			}
+		}
+	}
+	if _, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("thread after delete err = %v", err)
+	}
+}
+
+func TestCollabInviteCapIsPerInviterNotTenant(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	for i := 0; i < collabMaxPerUser; i++ {
+		to := "guest-" + strconv.Itoa(i)
+		if _, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", to, to+"@example.com"); err != nil {
+			t.Fatalf("invite %d: %v", i, err)
+		}
+	}
+	if _, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "one-more", "one-more@example.com"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("over-cap invite err = %v", err)
+	}
+	// Another user in the same tenant is not blocked by alice's full list.
+	if _, err := svc.CreateCollabInvite(ctx, "tenant-a", "bob", "bob@example.com", "carol", "carol@example.com"); err != nil {
+		t.Fatalf("other inviter after alice cap = %v", err)
+	}
+}
+
+func TestCollabDeleteSharedBotCleansCollaboration(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "在吗", "c-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "bob", "bot_b1", BotCrossNote{Kind: "notify", Target: "collab:" + inv.ID + ":bot_a1", Text: "在的", CollabID: inv.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MarkCollabThreadRead(ctx, "tenant-a", "bob", inv.ID, "bot_b1", ""); err != nil {
+		t.Fatal(err)
+	}
+	name := "协作群"
+	if _, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{Name: &name, Members: []string{"bot_a1", "bot_b1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ForceDeleteBot(ctx, "tenant-a", "bot_b1"); err != nil {
+		t.Fatalf("force delete shared bot = %v", err)
+	}
+	ov, err := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Entries) != 1 || len(ov.Entries[0].Bots) != 0 {
+		t.Fatalf("entries after delete = %+v", ov.Entries)
+	}
+	if len(ov.RecentMessages) != 0 {
+		t.Fatalf("recent messages kept deleted bot: %+v", ov.RecentMessages)
+	}
+	rooms, _ := svc.ListRooms(ctx, "tenant-a", "alice")
+	if len(rooms) != 1 || len(rooms[0].Members) != 1 || rooms[0].Members[0] != "bot_a1" {
+		t.Fatalf("room kept deleted guest = %+v", rooms)
+	}
+	if _, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1"); !errors.Is(err, ErrNoSuchBot) {
+		t.Fatalf("thread after delete err = %v", err)
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "bot_a1", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range box {
+		if n.CollabID == inv.ID && (n.From == "bot_b1" || n.Target == "bot_b1") {
+			t.Fatalf("collab note for deleted bot survived: %+v", n)
+		}
+	}
+	rec, err := svc.load(ctx, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rec.CollabSeqs[collabSeqKey(inv.ID, "bot_b1")]; ok {
+		t.Fatalf("collab seq for deleted bot survived: %+v", rec.CollabSeqs)
+	}
+	if _, ok := rec.CollabThreadSeen[collabThreadSeenKey("bob", inv.ID, "bot_b1")]; ok {
+		t.Fatalf("collab read stamp for deleted bot survived: %+v", rec.CollabThreadSeen)
+	}
+}
+
+func TestCollabReportsRespectMailboxReportCap(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < reportNoteCap+5; i++ {
+		if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "循环消息", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "bob", "bot_b1", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(box) != reportNoteCap {
+		t.Fatalf("collab mailbox = %d want %d", len(box), reportNoteCap)
+	}
+	for _, n := range box {
+		if n.CollabID != inv.ID {
+			t.Fatalf("unexpected note in collab mailbox: %+v", n)
+		}
+	}
+}
+
+func TestCollabThreadSeqStableWhenMailboxCapped(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < reportNoteCap+5; i++ {
+		if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "历史消息", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(msgs) != reportNoteCap {
+		t.Fatalf("capped thread len=%d err=%v", len(msgs), err)
+	}
+	if msgs[0].Seq <= 1 {
+		t.Fatalf("oldest kept message kept its original seq: %+v", msgs[0])
+	}
+	after := msgs[len(msgs)-1].Seq
+	if _, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "最新一条", "c-new"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range next {
+		if m.Seq > after && m.Content == "最新一条" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("new message hidden behind stale cursor after=%d tail=%+v", after, next[len(next)-1])
+	}
+}
+
+func TestCollabDesktopDelegateStaysInCollaboration(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_a1", BotCrossNote{Target: "BobBot#bob@example.com", Text: "帮我看一下这个任务", Order: "帮我看一下这个任务"})
+	if err != nil || note.CollabID != inv.ID || note.Owner != "bob" || note.Target != "bot_b1" {
+		t.Fatalf("delegate to guest = %+v %v", note, err)
+	}
+	if _, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{Target: "main", Text: "越界委托"}); !errors.Is(err, ErrCollabIsolation) {
+		t.Fatalf("guest delegate outside err = %v", err)
+	}
+}

@@ -46,7 +46,7 @@ const desktopSessionOwner = "maclawsrv-desktop"
 // The desktop tool's action vocabulary is one list. Plan and execute advertise
 // that same list. The plan allow-list is only the phase gate: a mutating call
 // stays in the schema and returns the next-step sentence.
-var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_search", "cap_mcp", "cap_install", "cap_remove", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "android_input", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
+var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_search", "cap_mcp", "cap_install", "cap_remove", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "android_input", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_autopay", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_pay", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
 
 var desktopPlanActions = []string{"probe", "screenshot", "speculate", "app_list", "file_read", "file_list", "skill_list", "cap_list", "cap_skill", "cap_search", "app_probe", "window_list", "screen_info", "clipboard_get", "wait", "verify_state", "wait_until", "notify_main", "report", "check_inbox", "list_assignments", "shop_readback", "shop_compare_offers", "proxy_mode", "job_status", "job_list", "recover", "goal_check", "finish"}
 
@@ -206,7 +206,13 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			desktopTeamPrompt(request) +
 			"Other users cannot see this desktop. " +
 			"For web pages use the browser inside that desktop: action=probe once, then action=script. " +
-			"On a shopping search/list page, call action=shop_pick once with query set to the item phrase (for example 饮料 单瓶); it chooses the matching product card and opens it. Do not spend repeated script turns parsing cards. On the product page call action=shop_buy once: it reads the title/price and clicks the buy bar itself. For a single item always use the default mode=buy_now/立即购买: it skips the cart and lands on the order page, so pre-existing cart goods physically cannot ride into this order. Use mode=add_cart only when the person explicitly wants several products merged in one cart order; never use the cart as a single-item detour. If shop_buy reports unchosen spec groups, click one option text on the page and call shop_buy again. Never write page scripts for 加入购物车 or 立即购买. When a deliberate multi-item cart is ready, call action=shop_checkout once; it clicks only 去结算/proceed-to-checkout and stops on the order-review page. Never use shop_buy again after the cart or order page is open, never use a script or batch for settlement, and never go back to the cart once the order-review page exists. On the order-review page verify item, quantity, address and total with one shop_readback, then call action=shop_submit once: it finds and clicks the final 提交订单/pay control itself and the person is asked to confirm — never hunt for that control with probe/click/screenshot refs and never write scripts for it. " +
+			"Auto-shopping and auto-pay flow (MUST follow when the user intends to buy something): " +
+			"1) Whenever you detect a shopping/purchase intent in a normal chat turn (NOT a pre-authorized scheduled run), BEFORE opening the store or placing an order, call desktop(action=\"shop_autopay\", mode=\"status\") first. Even if a valid payment password is already stored, every new interactive purchase intent MUST ask the user via ask_user(input_type=\"choice\", options=[\"开启自动支付\", \"手动支付（下单前让我确认）\"]) whether to enable auto-pay for this purchase. " +
+			"2) After the user answers, call desktop(action=\"shop_autopay\", mode=\"set_turn\", enabled=true|false). If enabled=true and has_password=false, ask the user for their payment password using ONLY ask_user(input_type=\"secret\", secret_name=\"PAYMENT_PASSWORD\", question=\"请通过下方安全卡片输入支付密码（加密安全存储，不会写入聊天记录）\") — NEVER ask them to type the password in plain chat. " +
+			"3) As soon as the password is submitted (needs_retention=true), immediately ask how long to retain it using ask_user(input_type=\"choice\", options=[\"一次\", \"一天\", \"一周\", \"一月\"], question=\"支付密码已加密安全存储。请问密码保留多久？\"), then call desktop(action=\"shop_autopay\", mode=\"set_retention\", retention=\"once\"|\"day\"|\"week\"|\"month\"). If a valid password already exists (has_password=true and needs_retention=false), do NOT ask for password or retention again. " +
+			"4) When auto-pay is enabled and ready, proceed to shop, call shop_submit to place/pay the order automatically, and when a payment password box appears on the cashier page call desktop(action=\"shop_pay\") (optionally with x,y or ref/selector if needed) so the host securely fills the stored password without exposing it. Then wait 2-3s and call shop_readback to verify. " +
+			"5) For a SCHEDULED shopping task: BEFORE calling bot_schedule(action=\"create\"), ask the user whether to enable auto-pay for that scheduled task (and if yes and no valid password is stored, collect PAYMENT_PASSWORD and its retention first), then pass auto_pay=true to bot_schedule. When the scheduled task later runs with auto-pay pre-authorized, do NOT ask the user again — directly buy, shop_submit, shop_pay, and shop_readback. " +
+			"On a shopping search/list page, call action=shop_pick once with query set to the item phrase (for example 饮料 单瓶); it chooses the matching product card and opens it. Do not spend repeated script turns parsing cards. On the product page call action=shop_buy once: it reads the title/price and clicks the buy bar itself. For a single item always use the default mode=buy_now/立即购买: it skips the cart and lands on the order page, so pre-existing cart goods physically cannot ride into this order. Use mode=add_cart only when the person explicitly wants several products merged in one cart order; never use the cart as a single-item detour. If shop_buy reports unchosen spec groups, click one option text on the page and call shop_buy again. Never write page scripts for 加入购物车 or 立即购买. When a deliberate multi-item cart is ready, call action=shop_checkout once; it clicks only 去结算/proceed-to-checkout and stops on the order-review page. Never use shop_buy again after the cart or order page is open, never use a script or batch for settlement, and never go back to the cart once the order-review page exists. On the order-review page verify item, quantity, address and total with one shop_readback, then call action=shop_submit once: it finds and clicks the final 提交订单/pay control itself (when auto-pay is enabled it submits directly; otherwise the person is asked to confirm) — never hunt for that control with probe/click/screenshot refs and never write scripts for it. " +
 			"The script is statements that click, type, select, press, scroll, and waitFor every control that probe listed. Do not probe or click one control per turn. " +
 			"click(\"保存\") or click(\"button.primary\") clicks. type(\"#q\", \"weather\") types. select(\"状态\", \"完成\") chooses an option. press(\"Enter\"), scroll(600), and waitFor(\"下一步\", 3000) stay in that same script. " +
 			"The script must not read cookies, storage, or passwords, and it must not type into a password or card field. " +
@@ -365,6 +371,9 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"mcp_id":             map[string]any{"type": "string", "description": "cap_install: id from a cap_search MCP row. Installs that server into MBot settings."},
 				"source":             map[string]any{"type": "string", "description": "cap_install: source named by the cap_search row for skill_id or mcp_id."},
 				"install_ref":        map[string]any{"type": "string", "description": "cap_install: the install_ref printed on a cap_search skill row. Pass it through unchanged together with skill_id and source."},
+				"enabled":            map[string]any{"type": "boolean", "description": "shop_autopay mode=set_turn: whether auto-pay is enabled for this shopping turn."},
+				"retention":          map[string]any{"type": "string", "description": "shop_autopay mode=set_retention: once (一次), day (一天), week (一周), or month (一月)."},
+				"submit":             map[string]any{"type": "boolean", "description": "shop_pay: whether to submit after filling the payment password (default true)."},
 			},
 			"required": []string{"action"},
 		},
@@ -383,7 +392,7 @@ var desktopScreenAffectingActions = map[string]bool{
 	"navigate": true, "click": true, "type": true, "press": true,
 	"script": true, "batch": true, "rich_fill": true, "upload": true,
 	"publish": true, "shop_pick": true, "shop_buy": true,
-	"shop_checkout": true, "shop_submit": true, "app_open": true,
+	"shop_checkout": true, "shop_submit": true, "shop_pay": true, "app_open": true,
 	"app_run": true, "open_screen": true, "computer": true,
 	"android_input": true,
 	"wait":          true, "wait_until": true,
@@ -865,7 +874,9 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		"The computer wakes by itself when a step needs it. Never ask the person to start, wake, or confirm starting the desktop. " +
 		desktopCapabilityPrompt(request)
 	if scope, _, err := desktopScopeForTurn(request); err == nil {
-		_, handBackMeta := desktopTurnMessage(request)
+		msgText, handBackMeta := desktopTurnMessage(request)
+		desktopInitTurnAutoPay(scope, request, msgText, handBackMeta)
+		prompt += desktopAutoPayPromptNote(scope)
 		desktopAdoptPaymentHandBackClaim(scope, desktopPaymentHandBackClaimToken(handBackMeta))
 		desktopAdoptPaymentVerification(scope)
 		// A cancellation is turn-control input, so it must transition before
@@ -897,12 +908,20 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 	} else {
 		prompt += desktopStylePrompt(request, promptparts.Facts, promptparts.Honesty, promptparts.Progress, promptparts.Quiet)
 	}
+	publishApprovedPrompt := ""
+	if desktopTurnPublishApproved(request) {
+		publishApprovedPrompt = "Publishing is already explicitly approved by the user in this task. Do NOT call ask_user or request_takeover to ask for publish confirmation, review before publishing, or permission to publish — call action=publish directly once the draft is ready. Follow the principle of not disturbing the user unless there is a genuine blocker (login, captcha, 2FA, payment, or an unrecoverable error). "
+		if desktopTaskSpecOf(desktopTaskRequestText(request)).namesASite() {
+			publishApprovedPrompt += "This desktop has a real browser with action=publish for the requested sites — never treat it as lacking a publish channel, and never stop after writing local draft files or calling action=deliver. Open the screen and publish to every requested site with action=publish directly. "
+		}
+	}
 	return prompt +
 		desktopReplyLead(request) +
 		"When the user asked for a file, action=deliver. A file already on this desktop, including a pdf, uses path, and the chat receives that file. name and content send the supplied text under that name. A name ending in .docx is a Word file built from that text. Say that it is attached to this message, or say what failed. Do not ask the user to choose a delivery method or to save the file themselves. Do not refuse a file because of its type. Any size is delivered as is (a large file reaches the person as a download from the server, up to 2 GB); never shrink or re-render a file to get it delivered. Check a generated document by its text and size (pdftotext, ls -l), not by opening it on screen or taking screenshots, unless the person asked about how it looks. " +
 		desktopInboundDeliverHint +
 		"Do not paste the document into the chat, and do not tell the user to copy it into Word. " +
 		desktopReplyCard(request) +
+		publishApprovedPrompt +
 		"When this phase is already execute, wording left in that order such as 本回合不要, 只说明, 等你点头, 确认后, or 下一轮 is leftover arrangement wording, so carry out the actions and do not ask for confirmation again. " +
 		"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Do not claim the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
 		"The person and this agent share that desktop's browser window, so a login or verification finished by the person stays in this browser. " +
@@ -1180,6 +1199,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	if ask, hold := desktopProactivePaymentHold(ctx, scope); hold {
 		return desktopCheckoutPause(scope, ask)
 	}
+	if marker, hold := desktopAutoPayPrecheck(scope, action, args); hold {
+		return marker, nil
+	}
 	if marker, hold := desktopProactiveSystemDialogHold(ctx, scope, action); hold {
 		return marker, nil
 	}
@@ -1272,6 +1294,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	}
 	if action == "proxy_mode" {
 		return desktopProxyModeText(ctx, scope.TenantID, scope.UserID)
+	}
+	if action == "shop_autopay" {
+		return desktopShopAutoPayAction(scope, args)
 	}
 	if action == "file_read" || action == "file_write" || action == "file_edit" || action == "file_list" || action == "bash" {
 		if err := refuseDesktopFileBeforeWake(action, args); err != nil {
@@ -1792,6 +1817,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		if submit.Clicked != "" || submit.State != "" || len(submit.Found) > 0 {
 			text = strings.TrimSpace(desktopShopSubmitText(submit) + "\n" + text)
 		}
+	case "shop_pay":
+		defer beginDesktopActivity(scope.RunID, "正在自动输入支付密码")()
+		text, err = desktopShopPayAction(ctx, scope, session, endpoint.Display, args)
 	case "shop_readback":
 		defer beginDesktopActivity(scope.RunID, "正在查看")()
 		text, err = desktopShopReadback(scope, session)
@@ -5779,19 +5807,12 @@ func desktopPlanSummary(out string) string {
 	return out
 }
 
-// desktopTaskRequestText is the person's ask. After a restart the current
-// message is the engine sentence; the original ask is on task_request.
+// desktopTaskRequestText is the person's ask. After a restart or on a
+// continuation turn ("确认发布", "重试", "继续"), it resolves back to the
+// session's active publish request so multi-site specs and recovery lineage
+// stay intact across turns.
 func desktopTaskRequestText(request agentruntime.TurnRequest) string {
-	cur := desktopMessageText(request)
-	if desktopTaskSpecOf(cur).namesASite() {
-		return cur
-	}
-	if meta := desktopMessageMeta(request); meta != nil {
-		if t := strings.TrimSpace(meta["task_request"]); desktopTaskSpecOf(t).namesASite() {
-			return t
-		}
-	}
-	return cur
+	return desktopTaskSpecForTurn(request)
 }
 
 func desktopMessageText(request agentruntime.TurnRequest) string {

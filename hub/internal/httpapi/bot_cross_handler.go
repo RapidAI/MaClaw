@@ -52,6 +52,14 @@ func PostBotCrossHandler(svc *botmgmt.Service, identity botAuthenticator) http.H
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}
+		// A bot-initiated collaboration message (e.g. a guest bot answering
+		// inside its collaboration) reaches the recipient's bell the same way
+		// a message typed in the MBot thread does.
+		if note.CollabID != "" && !note.Duplicate {
+			if n := botCollabNotifierFor(); n != nil {
+				n.notifyMessage(r.Context(), note)
+			}
+		}
 		writeJSON(w, http.StatusOK, note)
 	}
 }

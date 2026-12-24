@@ -167,6 +167,17 @@ func inspectPython(pythonPath string) (version string, err error) {
 	return raw, nil
 }
 
+// checkUV 验证指定路径的 uv 二进制文件实际可执行（防止空文件或损坏二进制误判为就绪）。
+func checkUV(uvPath string) bool {
+	if strings.TrimSpace(uvPath) == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := coretool.CommandContext(ctx, uvPath, "--version")
+	return cmd.Run() == nil
+}
+
 func compactProbeError(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	r := []rune(s)
@@ -231,6 +242,63 @@ func Detect() Status {
 		if _, serr := os.Stat(venvPy); serr == nil {
 			st.VenvReady = true
 			st.VenvPath = venvDir
+		}
+	}
+
+	return st
+}
+
+// Verify 在 Detect 基础上深度验证私有 uv 与 venv 的实际可执行性（含 pyvenv.cfg），
+// 确保文件存在但已损坏时不会误判为就绪。
+func Verify() Status {
+	st := Detect()
+	if st.UVAvailable && st.UVIsPrivate && !checkUV(st.UVPath) {
+		st.UVAvailable = false
+		st.UVIsPrivate = false
+		st.UVPath = ""
+	}
+	if st.VenvReady {
+		venvPy := venvPythonPath(st.VenvPath)
+		cfgPath := filepath.Join(st.VenvPath, "pyvenv.cfg")
+		if _, cfgErr := os.Stat(cfgPath); cfgErr != nil {
+			st.VenvReady = false
+		} else if _, ok := checkPython(venvPy); !ok {
+			st.VenvReady = false
+		}
+	}
+	return st
+}
+
+// DetectFast 执行零子进程开销的快速文件系统检查，仅验证 MaClaw 私有 Python、
+// 私有 uv 和虚拟环境的关键文件是否存在。适用于 GUI 热启动快速路径，
+// 若缺失任何组件再由完整 EnsureEnvironment 流程执行验证与补齐。
+func DetectFast() Status {
+	var st Status
+
+	if pp, err := privatePythonPath(); err == nil {
+		if fi, serr := os.Stat(pp); serr == nil && !fi.IsDir() && fi.Size() > 0 {
+			st.Available = true
+			st.PythonPath = pp
+			st.IsPrivate = true
+		}
+	}
+
+	if uvp, err := privateUVPath(); err == nil {
+		if fi, serr := os.Stat(uvp); serr == nil && !fi.IsDir() && fi.Size() > 0 {
+			st.UVAvailable = true
+			st.UVPath = uvp
+			st.UVIsPrivate = true
+		}
+	}
+
+	if venvDir, err := VenvDir(); err == nil {
+		venvPy := venvPythonPath(venvDir)
+		cfgPath := filepath.Join(venvDir, "pyvenv.cfg")
+		if pyInfo, pyErr := os.Stat(venvPy); pyErr == nil && !pyInfo.IsDir() {
+			if cfgInfo, cfgErr := os.Stat(cfgPath); cfgErr == nil && !cfgInfo.IsDir() {
+				st.VenvReady = true
+				st.VenvPath = venvDir
+			}
 		}
 	}
 
@@ -763,12 +831,19 @@ func EnsureEnvironment(emit ProgressFunc) Status {
 	ensureEnvironmentMu.Lock()
 	defer ensureEnvironmentMu.Unlock()
 
-	st := Detect()
+	st := Verify()
 
-	// 已经全部就绪
+	// 已经全部就绪且通过可执行验证
 	if st.Available && st.IsPrivate && st.UVAvailable && st.UVIsPrivate && st.VenvReady {
 		emit("done", 100, fmt.Sprintf("Python 环境就绪: %s (v%s)", st.PythonPath, st.Version))
 		return st
+	}
+
+	// 若私有 uv 路径存在但未通过 Verify 可执行校验，先移除损坏文件再重装。
+	if !st.UVAvailable || !st.UVIsPrivate {
+		if uvp, err := privateUVPath(); err == nil && uvp != "" {
+			_ = os.Remove(uvp)
+		}
 	}
 
 	base, err := baseDir()
@@ -929,21 +1004,22 @@ func EnsureEnvironment(emit ProgressFunc) Status {
 		os.Remove(archivePath)
 
 		uvp, _ := privateUVPath()
-		if _, serr := os.Stat(uvp); serr == nil {
+		if runtime.GOOS != "windows" && uvp != "" {
+			_ = os.Chmod(uvp, 0755)
+		}
+		if checkUV(uvp) {
 			st.UVAvailable = true
 			st.UVPath = uvp
 			st.UVIsPrivate = true
-			if runtime.GOOS != "windows" {
-				os.Chmod(uvp, 0755)
-			}
 			emit("uv", 100, "uv 安装完成")
 		} else {
-			st.Error = "uv 安装后验证失败"
+			_ = os.Remove(uvp)
+			st.Error = "uv 安装后可执行验证失败"
 			return st
 		}
 	}
 
-	// --- 步骤 3: 创建 venv ---
+	// --- 步骤 3: 创建或重建 venv（Verify 已校验过现有 venv 可执行性） ---
 	if installedPrivatePython || !st.VenvReady {
 		emit("venv", 0, "正在创建虚拟环境 ...")
 		venvDir, err := VenvDir()
@@ -953,7 +1029,9 @@ func EnsureEnvironment(emit ProgressFunc) Status {
 		}
 		os.RemoveAll(venvDir)
 
-		cmd := coretool.Command(st.UVPath, "venv", "--python", st.PythonPath, venvDir)
+		venvCtx, venvCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer venvCancel()
+		cmd := coretool.CommandContext(venvCtx, st.UVPath, "venv", "--python", st.PythonPath, venvDir)
 		cmd.Env = append(os.Environ(), "UV_PYTHON_PREFERENCE=only-system")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -962,7 +1040,7 @@ func EnsureEnvironment(emit ProgressFunc) Status {
 		}
 
 		venvPy := venvPythonPath(venvDir)
-		if _, serr := os.Stat(venvPy); serr == nil {
+		if _, ok := checkPython(venvPy); ok {
 			st.VenvReady = true
 			st.VenvPath = venvDir
 			emit("venv", 100, fmt.Sprintf("虚拟环境就绪: %s", venvDir))

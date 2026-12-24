@@ -25,8 +25,9 @@ type editorReadyFacts struct {
 // editorReady reports whether those facts are the state "ready to submit".
 // The reason names the fact that is not there yet.
 func editorReady(f editorReadyFacts) (bool, string) {
+	allPicturesRemote := f.Expected > 0 && f.Remote >= f.Expected && f.Pending == 0
 	switch {
-	case f.UploadsFailed > 0:
+	case f.UploadsFailed > 0 && !allPicturesRemote:
 		return false, fmt.Sprintf("%d upload request(s) failed", f.UploadsFailed)
 	case f.UploadsOpen > 0:
 		return false, fmt.Sprintf("%d upload request(s) still in flight", f.UploadsOpen)

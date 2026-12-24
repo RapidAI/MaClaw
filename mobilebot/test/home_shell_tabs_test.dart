@@ -5,9 +5,14 @@ import 'package:mobilebot/app.dart' show HomeShellState;
 /// open from the remote page's scope switch and from Me, as a pushed screen,
 /// so the bottom bar must not spend a slot on them.
 void main() {
-  test('bottom navigation has no cloud destination', () {
+  test('bottom navigation has 5 focused tabs without cloud', () {
+    expect(HomeShellState.tabs, const [
+      '/',
+      '/remote',
+      '/ideas',
+      '/goals',
+      '/account',
+    ]);
     expect(HomeShellState.tabs, isNot(contains('/cloud')));
-    expect(HomeShellState.tabs, contains('/remote'));
-    expect(HomeShellState.tabs, contains('/account'));
   });
 }

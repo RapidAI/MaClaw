@@ -94,11 +94,7 @@
   }
 
   function renderRoomEditor(host) {
-    var picked = [];
-    var bots = state.bots || [];
-    for (var i = 0; i < bots.length; i++) {
-      if (bots[i] && bots[i].id) picked.push(bots[i]);
-    }
+    var picked = mbotRoomBotChoices(state.bots || []);
     var wrap = document.createElement("div");
     wrap.className = "room-editor";
     var name = document.createElement("input");
@@ -340,6 +336,18 @@
     note.textContent = mbotRoomThreadEmptyCopy();
     host.appendChild(note);
   }
+  // The room's own member_labels carry guest-bot aliases
+  // (原bot名#被邀请方用户id); fall back to the bot list for own bots.
+  function roomSpeakerName(from) {
+    var id = String(from || "");
+    for (var i = 0; i < roomList.length; i++) {
+      var room = roomList[i];
+      if (!room || room.id !== state.roomId || !room.member_labels) continue;
+      if (room.member_labels[id]) return room.member_labels[id];
+      break;
+    }
+    return mbotSpeakerName(from, state.bots);
+  }
   // One group message. The speaker is named, the moment is on it, and the
   // bots' progress chatter is folded away instead of filling the group.
   function roomBubble(item) {
@@ -353,7 +361,7 @@
     meta.className = "bubble-meta";
     var who = document.createElement("span");
     who.className = "bubble-who";
-    who.textContent = mbotSpeakerName(item.from, state.bots);
+    who.textContent = roomSpeakerName(item.from);
     var when = document.createElement("span");
     when.className = "bubble-time";
     when.textContent = mbotClock(item.created_at || item.createdAt);
@@ -447,17 +455,20 @@
     var room = null;
     for (var i = 0; i < roomList.length; i++) if (roomList[i].id === state.roomId) room = roomList[i];
     var ids = (room && room.members) || [];
+    var labels = (room && room.member_labels) || {};
     var out = [];
     for (var j = 0; j < ids.length; j++) {
-      var name = "";
-      for (var k = 0; k < state.bots.length; k++) {
+      var name = labels[ids[j]] || "";
+      for (var k = 0; k < state.bots.length && !name; k++) {
         if (state.bots[k].id === ids[j]) name = state.bots[k].name || ids[j];
+        else if (state.bots[k].collab_bot === ids[j]) name = state.bots[k].name || ids[j];
       }
       out.push({ id: ids[j], name: name || ids[j] });
     }
     if (!out.length) {
-      for (var m = 0; m < state.bots.length; m++) {
-        out.push({ id: state.bots[m].id, name: state.bots[m].name || state.bots[m].id });
+      var choices = mbotRoomBotChoices(state.bots || []);
+      for (var m = 0; m < choices.length; m++) {
+        out.push({ id: choices[m].id, name: choices[m].name });
       }
     }
     return out;

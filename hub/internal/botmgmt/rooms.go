@@ -17,7 +17,10 @@ type BotRoom struct {
 	Name      string            `json:"name"`
 	Members   []string          `json:"members"`
 	Attention map[string]string `json:"attention,omitempty"`
-	CreatedAt string            `json:"created_at"`
+	// MemberLabels is a view-only map of member bot id to display name. Guest
+	// bots from an accepted collaboration show as "原bot名#被邀请方用户id".
+	MemberLabels map[string]string `json:"member_labels,omitempty"`
+	CreatedAt    string            `json:"created_at"`
 }
 
 // dropBotFromRooms takes a deleted bot id out of this person's rooms.
@@ -45,7 +48,7 @@ func sweepDeadRoomMembers(rec *record, userID string) bool {
 		members := make([]string, 0, len(room.Members))
 		roomChanged := false
 		for _, member := range room.Members {
-			if participantOwned(*rec, userID, member) {
+			if collabParticipant(*rec, userID, member) {
 				members = append(members, member)
 				continue
 			}
@@ -73,20 +76,31 @@ func roomVisible(rec record, userID string, room *BotRoom) (BotRoom, bool) {
 		return BotRoom{}, false
 	}
 	members := make([]string, 0, len(room.Members))
+	labels := map[string]string{}
 	for _, member := range room.Members {
-		if participantOwned(rec, userID, member) {
-			members = append(members, member)
+		if !collabParticipant(rec, userID, member) {
+			continue
 		}
+		members = append(members, member)
+		name := collabBotName(rec, member)
+		if name == "" {
+			name = member
+		}
+		if inv := collabGuestInvite(rec, userID, member); inv != nil {
+			name = name + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+		}
+		labels[member] = name
 	}
 	if len(members) == 0 {
 		return BotRoom{}, false
 	}
 	out := *room
 	out.Members = members
+	out.MemberLabels = labels
 	if room.Attention != nil {
 		att := map[string]string{}
 		for id, value := range room.Attention {
-			if participantOwned(rec, userID, id) {
+			if collabParticipant(rec, userID, id) {
 				att[id] = value
 			}
 		}
@@ -216,11 +230,16 @@ func (s *Service) SaveRoom(ctx context.Context, tenantID, userID, id string, in 
 		seen := map[string]bool{}
 		members := []string{}
 		for _, m := range in.Members {
-			id, rerr := resolveParticipantErr(rec, userID, strings.TrimSpace(m))
+			raw := strings.TrimSpace(m)
+			id, rerr := resolveParticipantErr(rec, userID, raw)
 			if rerr != nil {
-				return BotRoom{}, rerr
+				if guestID := resolveCollabGuestTarget(rec, userID, raw); guestID != "" {
+					id, rerr = guestID, nil
+				} else {
+					return BotRoom{}, rerr
+				}
 			}
-			if id == "" || !botOwned(rec.Bots, userID, id) {
+			if id == "" || (!botOwned(rec.Bots, userID, id) && collabGuestInvite(rec, userID, id) == nil) {
 				return BotRoom{}, ErrNoSuchBot
 			}
 			if !seen[id] {
@@ -237,9 +256,14 @@ func (s *Service) SaveRoom(ctx context.Context, tenantID, userID, id string, in 
 		return BotRoom{}, ErrInvalidInput
 	}
 	for k, v := range in.Attention {
-		id, rerr := resolveParticipantErr(rec, userID, strings.TrimSpace(k))
+		rawKey := strings.TrimSpace(k)
+		id, rerr := resolveParticipantErr(rec, userID, rawKey)
 		if rerr != nil {
-			return BotRoom{}, rerr
+			if guestID := resolveCollabGuestTarget(rec, userID, rawKey); guestID != "" {
+				id, rerr = guestID, nil
+			} else {
+				return BotRoom{}, rerr
+			}
 		}
 		v = strings.ToLower(strings.TrimSpace(v))
 		if !r.hasMember(id) || !roomAttention[v] {
@@ -259,6 +283,9 @@ func (s *Service) SaveRoom(ctx context.Context, tenantID, userID, id string, in 
 	rec.Rooms[r.ID] = r
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return BotRoom{}, err
+	}
+	if visible, ok := roomVisible(rec, userID, r); ok {
+		return visible, nil
 	}
 	return *r, nil
 }
@@ -293,6 +320,20 @@ func roomMentions(rec record, userID string, r *BotRoom, text string) map[string
 		for _, h := range []string{b.Name, b.ID} {
 			if h = strings.TrimSpace(h); h != "" && (strings.Contains(low, "@"+strings.ToLower(h)) || strings.Contains(low, "＠"+strings.ToLower(h))) {
 				out[b.ID] = true
+			}
+		}
+	}
+	// Guest bots answer to their alias and to their own name.
+	for _, member := range r.Members {
+		inv := collabGuestInvite(rec, userID, member)
+		if inv == nil {
+			continue
+		}
+		name := collabBotName(rec, member)
+		alias := name + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+		for _, h := range []string{name, alias, member} {
+			if h = strings.TrimSpace(h); h != "" && (strings.Contains(low, "@"+strings.ToLower(h)) || strings.Contains(low, "＠"+strings.ToLower(h))) {
+				out[member] = true
 			}
 		}
 	}
@@ -405,6 +446,7 @@ func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID,
 	if len(woken) == 0 && len(mentioned) == 0 && len(r.Members) > 0 {
 		woken = append(woken, r.Members[0]) // someone always hears the person
 	}
+	var guestOwners []string
 	for _, m := range woken {
 		body := "[群聊 / room " + r.ID + " 「" + r.Name + "」] 用户说 / the person said: " + text
 		if transcript != "" {
@@ -414,15 +456,42 @@ func (s *Service) PostRoomMessage(ctx context.Context, tenantID, userID, roomID,
 			body += "\n同时听到的还有 / also hearing this: " + strings.Join(namesOf(rec, userID, woken, m), ", ") + "。只说自己独有的内容；别人已经回答的不要重复，没有新内容就保持沉默。"
 		}
 		body += "\n回复用 action=say room=" + r.ID + "。"
+		if inv := collabGuestInvite(rec, userID, m); inv != nil {
+			guestBody := body + "\n（安全规则：这是跨用户协作群聊消息，只允许在本协作内回复；禁止转发给任何其他未被邀请的 MBot。）"
+			rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{
+				ID: newCrossNoteID(), Owner: inv.ToUserID, From: "human", Target: m,
+				Kind: "report", Topic: "room", Text: guestBody, ReplyTo: msg.ID,
+				Key: "room-" + msg.ID + "-" + m, CollabID: inv.ID, FromUser: userID, CreatedAt: now,
+			})
+			guestOwners = append(guestOwners, inv.ToUserID)
+			continue
+		}
 		rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{ID: newCrossNoteID(), Owner: userID, From: "human", Target: m, Kind: "report", Topic: "room", Text: body, ReplyTo: msg.ID, Key: "room-" + msg.ID + "-" + m, CreatedAt: now})
 	}
 	rec.CrossNotes = capCrossNotes(rec.CrossNotes, rec, userID)
+	rec.CrossNotes = capReportNotes(rec.CrossNotes, userID)
+	seenOwner := map[string]bool{userID: true}
+	for _, owner := range guestOwners {
+		owner = strings.TrimSpace(owner)
+		if owner == "" || seenOwner[owner] {
+			continue
+		}
+		seenOwner[owner] = true
+		rec.CrossNotes = capReportNotes(rec.CrossNotes, owner)
+	}
 	err = s.save(ctx, tenantID, rec)
 	s.mu.Unlock()
 	if err != nil {
 		return BotCrossNote{}, nil, err
 	}
 	s.kickDispatch(tenantID, userID)
+	seenGuest := map[string]bool{}
+	for _, owner := range guestOwners {
+		if owner != "" && !seenGuest[owner] {
+			seenGuest[owner] = true
+			s.kickDispatch(tenantID, owner)
+		}
+	}
 	return msg, woken, nil
 }
 
@@ -430,6 +499,14 @@ func botNames(rec record, userID string) map[string]string {
 	out := map[string]string{"human": "用户"}
 	for _, b := range botsOwnedBy(rec.Bots, userID) {
 		out[b.ID] = firstNonEmptyString(b.Name, b.ID)
+	}
+	for _, inv := range rec.Collabs {
+		if inv == nil || inv.Status != CollabAccepted || inv.FromUserID != userID {
+			continue
+		}
+		for _, b := range collabGuestBots(rec, inv) {
+			out[b.BotID] = b.Alias
+		}
 	}
 	return out
 }

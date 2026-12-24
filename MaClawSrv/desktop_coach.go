@@ -878,14 +878,17 @@ func desktopPublishAskRegexp(siteWords []string) *regexp.Regexp {
 		for _, w := range siteWords {
 			q = append(q, regexp.QuoteMeta(w))
 		}
-		site = "发(" + strings.Join(q, "|") + ")"
+		joined := strings.Join(q, "|")
+		// Match both "发小红书" and "小红书发..." / "CSDN 发..." (e.g. bot_intake
+		// rewrites "发到小红书、CSDN、知乎" into "按平台适配后发布：小红书发精简版，CSDN 发长文").
+		site = "发(" + joined + ")|(" + joined + `)\s*(?:发布|发表|发[^现生觉出])`
 	}
 	// A bare 发/贴/投 must aim at a named place: 「下单并发到默认收货地址」
 	// ships a parcel and 「投到大屏」 casts the screen — neither is a post
 	// (Bot 2's drink run, run_2166f510: read as a publish task, the research
 	// phase refused shop_pick and the run stalled into "接连几步都失败").
 	// 发布/发表 alone stay free — they are unambiguous post verbs.
-	return regexp.MustCompile(`(?i)(发布|发表)(到|在|至)[^。\n]{1,20}|(发布|发表|发|贴|投)(到|在|至)[^。\n]{0,12}(` + p + `)|在\s*([a-z][\w.\-]*|` + p + `)[^。\n]{0,20}?(发布|发表|发[^现生觉出])|` + site + `|(post|publish)\b[^.\n]{0,30}\b(to|on)\b`)
+	return regexp.MustCompile(`(?i)(发布|发表)(到|在|至|[:：])[^。\n]{1,20}|(发布|发表|发|贴|投)(到|在|至)[^。\n]{0,12}(` + p + `)|在\s*([a-z][\w.\-]*|` + p + `)[^。\n]{0,20}?(发布|发表|发[^现生觉出])|` + site + `|(post|publish)\b[^.\n]{0,30}\b(to|on)\b`)
 }
 
 // desktopPublishAskMatcher is the publish-request test with negated clauses
@@ -895,14 +898,37 @@ func desktopPublishAskRegexp(siteWords []string) *regexp.Regexp {
 // never reached the person (Bot 3, 2026-11-10).
 type desktopPublishAskMatcher struct{ re *regexp.Regexp }
 
-var desktopNegatedPublishRe = regexp.MustCompile(`(?i)(不要|不用|不必|无需|无须|别|勿|切勿|禁止|不得|不能|不准|不可|避免|不)\s*(再|要|去|把[^。；;，,\n]{0,20}?)?\s*(发布|发表|发到|发在|发|贴|投)[^。；;，,！!？?\n]*|(?:do\s+not|don't|never|without)\s+(post|publish)[^.;,!?\n]*`)
+var desktopNegatedPublishRe = regexp.MustCompile(`(?i)(不要|不用|不必|无需|无须|别|勿|切勿|禁止|不得|不能|不准|不可|避免|不)\s*(再|再次|重新|重复|要|去|把[^。；;，,\n]{0,20}?)?\s*(发布|发表|发到|发在|发|贴|投)[^。；;，,！!？?\n]*|(?:do\s+not|don't|never|without)\s+(?:re-?)?(post|publish)[^.;,!?\n]*`)
+
+var desktopPublishVerbRe = regexp.MustCompile(`(?i)发布|发表|\b(publish|post)\b`)
+
+// desktopPublishStatusNounRe matches past-tense or status references to an
+// existing post ("已发布", "发布状态", "发布结果") that describe reading/checking
+// a post rather than creating a new one.
+var desktopPublishStatusNounRe = regexp.MustCompile(`(?i)已发布|已发表|发布状态|发布结果|发布时间|发布记录|发布成功|发布失败`)
 
 // MatchString reports a publish request, ignoring negated clauses.
 func (m desktopPublishAskMatcher) MatchString(request string) bool {
 	// 别 inside a word (分别/特别/区别…) is not a negation: 「并分别发布到知乎、
 	// CSDN、小红书」 (run_854d0758) must stay a publish request.
 	request = desktopNotNegationWordRe.ReplaceAllString(request, "　")
-	return m.re.MatchString(desktopNegatedPublishRe.ReplaceAllString(request, " "))
+	hasNegation := desktopNegatedPublishRe.MatchString(request)
+	cleaned := desktopNegatedPublishRe.ReplaceAllString(request, " ")
+	if m.re.MatchString(cleaned) {
+		return true
+	}
+	// If the request explicitly forbids publishing ("不要重新发布", "不要发布")
+	// and has no explicit target-publish clause, do not let the loose
+	// site-profile fallback turn a read-only check into a publish task.
+	if hasNegation {
+		return false
+	}
+	cleanedForFallback := desktopPublishStatusNounRe.ReplaceAllString(cleaned, " ")
+	// Site-profile-driven fallback: if the request names one or more known
+	// publish sites AND contains a non-negated publish verb (e.g. intake
+	// rewrites "准备发布内容：小红书、CSDN、知乎... 执行发布"), treat it as
+	// a publish request without relying on exact preposition wording.
+	return len(browser.ProfilesForRequest(cleanedForFallback)) > 0 && desktopPublishVerbRe.MatchString(cleanedForFallback)
 }
 
 var desktopNotNegationWordRe = regexp.MustCompile(`(分|特|区|类|个|级|告|识|辨|差|性|派|鉴|判|离|话)别`)

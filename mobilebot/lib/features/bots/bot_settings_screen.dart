@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -86,8 +87,15 @@ class _BotSettingsScreenState extends ConsumerState<BotSettingsScreen> {
             onPressed: () => Navigator.pop(context, false),
             child: Text(context.S.cancel),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () {
+              HapticFeedback.mediumImpact();
+              Navigator.pop(context, true);
+            },
             child: Text(context.S.delete),
           ),
         ],
@@ -267,7 +275,16 @@ class _BotSettingsScreenState extends ConsumerState<BotSettingsScreen> {
                               child: Text(context.S.cancel),
                             ),
                             FilledButton(
-                              onPressed: () => Navigator.of(context).pop(true),
+                              style: FilledButton.styleFrom(
+                                backgroundColor:
+                                    Theme.of(context).colorScheme.error,
+                                foregroundColor:
+                                    Theme.of(context).colorScheme.onError,
+                              ),
+                              onPressed: () {
+                                HapticFeedback.mediumImpact();
+                                Navigator.of(context).pop(true);
+                              },
                               child: Text(context.S.stWithdraw),
                             ),
                           ],
@@ -370,32 +387,42 @@ class _BotSettingsScreenState extends ConsumerState<BotSettingsScreen> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            const BrandMark(size: 26, tile: true),
-            const SizedBox(width: AppSpacing.sm + 2),
-            Text(context.S.stScreenTitle),
-          ],
-        ),
+        title: Text(context.S.stScreenTitle),
         actions: [
-          TextButton(
-            onPressed: _saving ? null : _save,
-            child: _saving
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Text(context.S.save),
+          Padding(
+            padding: const EdgeInsets.only(right: AppSpacing.md),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+              ),
+              onPressed: _saving
+                  ? null
+                  : () {
+                      HapticFeedback.lightImpact();
+                      _save();
+                    },
+              child: _saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(context.S.save),
+            ),
           ),
         ],
       ),
       body: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg,
           AppSpacing.md,
           AppSpacing.lg,
-          AppSpacing.xxl,
+          AppSpacing.xxl + 16,
         ),
         children: [
           Card(

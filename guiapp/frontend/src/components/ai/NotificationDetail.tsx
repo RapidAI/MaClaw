@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
@@ -7,6 +7,19 @@ import { companionHostTransferToken, companionShareToken, isCompanionGroupDigest
 import { localizeText } from "../../i18n";
 import { pickNotificationText } from "../../i18n/notificationLocale";
 import { tailText } from "../../i18n/mnTail"
+import { listBotCollabBots, respondBotCollabInvite, type BotCollabBotOption } from "./BotCollabInvites";
+import { BOT_COLLAB_MESSAGE_SOURCE, BOT_COLLAB_RESULT_SOURCE, openBotCollabChat } from "../bots/collab/botCollabChat";
+
+function noticeErrorText(err: unknown, fallback: string): string {
+  const raw = err instanceof Error
+    ? err.message
+    : typeof err === "string"
+      ? err
+      : err && typeof err === "object" && "message" in err
+        ? String((err as { message?: unknown }).message || "")
+        : "";
+  return raw.trim() || fallback;
+}
 
 // ---------------------------------------------------------------------------
 // Props
@@ -90,6 +103,65 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
   const shareToken = companionShareToken(notification);
   const hostTransferToken = companionHostTransferToken(notification);
   const isGroupDigest = isCompanionGroupDigestNotice(notification);
+  const botCollabInviteId = notification.botCollabInviteId || "";
+  const botCollabAcceptedResult = notification.source === BOT_COLLAB_RESULT_SOURCE
+    && /已接受|accepted/i.test(`${notification.title} ${notification.content}`);
+  const botCollabChatOpenable = notification.source === BOT_COLLAB_MESSAGE_SOURCE || botCollabAcceptedResult;
+  const [collabPickerOpen, setCollabPickerOpen] = useState(false);
+  const [collabBots, setCollabBots] = useState<BotCollabBotOption[]>([]);
+  const [collabPicked, setCollabPicked] = useState<Record<string, boolean>>({});
+  const [collabBusy, setCollabBusy] = useState(false);
+  const [collabError, setCollabError] = useState("");
+  const [collabDecided, setCollabDecided] = useState("");
+  useEffect(() => {
+    setCollabPickerOpen(false);
+    setCollabBots([]);
+    setCollabPicked({});
+    setCollabBusy(false);
+    setCollabError("");
+    setCollabDecided("");
+  }, [notification.id]);
+  const decideBotCollab = async (action: "accept" | "reject" | "ignore", botIds: string[] = []) => {
+    if (!botCollabInviteId || collabBusy) return;
+    setCollabBusy(true);
+    setCollabError("");
+    try {
+      await respondBotCollabInvite(botCollabInviteId, action, botIds);
+      setCollabDecided(action);
+      setCollabPickerOpen(false);
+    } catch (err) {
+      setCollabError(noticeErrorText(err, localizeText(lang, "Couldn't handle this invitation", "暂时无法处理协作邀请", "暫時無法處理協作邀請")));
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+  const openBotCollabPicker = async () => {
+    if (!botCollabInviteId || collabBusy) return;
+    setCollabBusy(true);
+    setCollabError("");
+    setCollabPicked({});
+    try {
+      const bots = await listBotCollabBots();
+      if (!bots.length) {
+        setCollabError(localizeText(lang, "You have no MBot yet. Add one in MBot first.", "你还没有 MBot，请先在 MBot 中添加机器人。", "你還沒有 MBot，請先在 MBot 中新增機器人。"));
+        return;
+      }
+      setCollabBots(bots);
+      setCollabPickerOpen(true);
+    } catch (err) {
+      setCollabError(noticeErrorText(err, localizeText(lang, "Couldn't load your MBots", "读取你的 MBot 列表失败", "讀取你的 MBot 列表失敗")));
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+  const confirmBotCollab = () => {
+    const ids = collabBots.filter((bot) => collabPicked[bot.id]).map((bot) => bot.id);
+    if (!ids.length) {
+      setCollabError(localizeText(lang, "Choose at least one MBot", "请至少选择一个参与协作的 MBot", "請至少選擇一個參與協作的 MBot"));
+      return;
+    }
+    void decideBotCollab("accept", ids);
+  };
 
   const formattedDate = formatDate(notification.created_at, lang);
   const text = pickNotificationText(lang, notification);
@@ -178,6 +250,18 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
             {localizeText(lang, "No additional details.", "没有更多正文。", "沒有更多正文。")}
           </div>
         ) : null}
+        {botCollabChatOpenable ? (
+          <div className="ndet-invite-actions" data-testid="notification-bot-collab-chat-actions">
+            <button
+              type="button"
+              className="ndet-invite-accept"
+              data-testid="notification-bot-collab-open-chat"
+              onClick={() => openBotCollabChat()}
+            >
+              {localizeText(lang, "Open collaboration chat", "打开协作会话", "開啟協作會話")}
+            </button>
+          </div>
+        ) : null}
         {notification.groupInviteId && onGroupInviteAction ? (
           <div className="ndet-invite-actions">
             <button
@@ -220,6 +304,93 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
         ) : null}
         {notification.groupInviteId && groupInviteError ? (
           <p className="ndet-invite-error" data-testid="notification-group-invite-error" role="status">{groupInviteError}</p>
+        ) : null}
+        {botCollabInviteId ? (
+          <div className="ndet-invite-actions" data-testid="notification-bot-collab-actions">
+            {!collabPickerOpen && !collabDecided ? (
+              <>
+                <button
+                  type="button"
+                  className="ndet-invite-accept"
+                  data-testid="notification-bot-collab-accept"
+                  disabled={collabBusy}
+                  aria-busy={collabBusy}
+                  onClick={() => { void openBotCollabPicker(); }}
+                >
+                  {localizeText(lang, "Accept", "接受", "接受")}
+                </button>
+                <button
+                  type="button"
+                  className="ndet-invite-decline"
+                  data-testid="notification-bot-collab-reject"
+                  disabled={collabBusy}
+                  onClick={() => { void decideBotCollab("reject"); }}
+                >
+                  {localizeText(lang, "Decline", "拒绝", "拒絕")}
+                </button>
+                <button
+                  type="button"
+                  className="ndet-invite-ignore"
+                  data-testid="notification-bot-collab-ignore"
+                  disabled={collabBusy}
+                  onClick={() => { void decideBotCollab("ignore"); }}
+                >
+                  {localizeText(lang, "Ignore", "忽略", "忽略")}
+                </button>
+              </>
+            ) : null}
+            {collabPickerOpen ? (
+              <div className="ndet-collab-picker" data-testid="notification-bot-collab-picker">
+                <p className="ndet-invite-note">
+                  {localizeText(lang, "Choose which MBots may collaborate:", "选择参与协作的 MBot：", "選擇參與協作的 MBot：")}
+                </p>
+                {collabBots.map((bot) => (
+                  <label key={bot.id} className="ndet-collab-bot-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(collabPicked[bot.id])}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setCollabPicked((prev) => ({ ...prev, [bot.id]: checked }));
+                      }}
+                    />
+                    <span>{bot.name}</span>
+                  </label>
+                ))}
+                <div className="ndet-invite-actions">
+                  <button
+                    type="button"
+                    className="ndet-invite-accept"
+                    data-testid="notification-bot-collab-confirm"
+                    disabled={collabBusy}
+                    onClick={confirmBotCollab}
+                  >
+                    {localizeText(lang, "Confirm", "确认协作", "確認協作")}
+                  </button>
+                  <button
+                    type="button"
+                    className="ndet-invite-ignore"
+                    disabled={collabBusy}
+                    onClick={() => { setCollabPickerOpen(false); setCollabError(""); }}
+                  >
+                    {localizeText(lang, "Cancel", "取消", "取消")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {collabDecided ? (
+              <p className="ndet-invite-note" data-testid="notification-bot-collab-decided" role="status">
+                {collabDecided === "accept"
+                  ? localizeText(lang, "Collaboration accepted", "已接受协作", "已接受協作")
+                  : collabDecided === "reject"
+                    ? localizeText(lang, "Invitation declined", "已拒绝协作邀请", "已拒絕協作邀請")
+                    : localizeText(lang, "Invitation ignored", "已忽略协作邀请", "已忽略協作邀請")}
+              </p>
+            ) : null}
+            {collabError ? (
+              <p className="ndet-invite-error" data-testid="notification-bot-collab-error" role="status">{collabError}</p>
+            ) : null}
+          </div>
         ) : null}
         {isGroupDigest && onDigestOpen ? (
           <div className="ndet-invite-actions">

@@ -96,6 +96,16 @@ const SourceRemoteControlInvite = "remote_control_invite"
 const SourceRemoteControlNotice = "remote_control_notice"
 const SourceRemoteControlResult = "remote_control_result"
 
+// SourceBotCollabInvite is the friendly-user collaboration invitation delivered
+// to the invitee's bell; SourceBotCollabResult tells the inviter how the
+// invitee answered (accept / reject / ignore).
+const SourceBotCollabInvite = "bot_collab_invite"
+const SourceBotCollabResult = "bot_collab_result"
+
+// SourceBotCollabMessage tells a person that a message arrived in one of
+// their collaboration threads. SourceID is "<note id>:<recipient user id>".
+const SourceBotCollabMessage = "bot_collab_message"
+
 // Notification is the core domain model for an admin notification.
 type Notification struct {
 	ID           string       `json:"id"`

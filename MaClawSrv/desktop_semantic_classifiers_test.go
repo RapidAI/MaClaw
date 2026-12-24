@@ -135,6 +135,15 @@ func TestRequestTakeoverStructuredKindAndLLMFallback(t *testing.T) {
 	if _, err := requestDesktopTakeoverWithKind(approved, scope, "お支払い画面で決済を完了してください", ""); err != nil {
 		t.Fatalf("expected LLM payment_confirm to succeed, got err=%v", err)
 	}
+
+	// 3. Generic takeover_kind="computer_takeover" must NOT bypass the
+	//    publish-only refusal when publishing is already approved.
+	desktopClassifyTakeoverReason = func(context.Context, agentruntime.Scope, string) (string, bool) {
+		return "publish_click", true
+	}
+	if _, err := requestDesktopTakeoverWithKind(approved, scope, "请你在编辑页亲自点「发布文章」", "computer_takeover"); err == nil || !strings.Contains(err.Error(), "takeover_for_publish") {
+		t.Fatalf("expected computer_takeover with publish_click to be refused when publish is approved, got err=%v", err)
+	}
 }
 
 func TestFinishClaimsUnverifiedPaymentLLMFallback(t *testing.T) {

@@ -51,8 +51,14 @@ func desktopSeedEarlierPosts(request agentruntime.TurnRequest, scope agentruntim
 	sk := desktopRecoveryScope(scope)
 	eng := desktopRecovery()
 	entries := desktopLedgerEntries(desktopLedgerKey(scope))
+	existing := map[string]bool{}
+	for _, r := range desktopPublishRunRecords(runID) {
+		if r.settled() && r.Site != "" {
+			existing[r.Site] = true
+		}
+	}
 	for _, p := range base.Sites {
-		if p == nil {
+		if p == nil || existing[p.ID] {
 			continue
 		}
 		var earlier []string
@@ -60,11 +66,10 @@ func desktopSeedEarlierPosts(request agentruntime.TurnRequest, scope agentruntim
 			if g == nil || g.State != recovery.StateDone {
 				continue
 			}
-			for _, r := range g.Runs {
-				if r != runID {
-					earlier = append(earlier, r)
-				}
-			}
+			// Include both earlier runs and this same runID (when the service
+			// restarted mid-run and wiped in-memory publish records while the
+			// durable recovery ledger kept the verified StateDone goal).
+			earlier = append(earlier, g.Runs...)
 		}
 		if len(earlier) == 0 {
 			continue

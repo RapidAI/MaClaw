@@ -108,16 +108,31 @@ void main() {
     );
   }
 
-  test('听写模式：第一个非空识别词就收口', () {
+  test('听写模式：partial 实时预览不截断，finalResult 才收口', () {
     final c = controller();
     addTearDown(c.dispose);
 
-    c.debugSystemResult('今天天气');
+    c.debugSystemResult('今天');
+    expect(sink.previews, ['今天']);
+    expect(sink.turns, isEmpty);
 
+    c.debugSystemResult('今天天气怎么样', finalResult: true);
     expect(sink.turns, hasLength(1));
-    expect(sink.turns.single.words, '今天天气');
+    expect(sink.turns.single.words, '今天天气怎么样');
     expect(sink.turns.single.previewed, isTrue);
-    expect(sink.previews, ['今天天气']);
+    expect(sink.previews, ['今天', '今天天气怎么样']);
+  });
+
+  test('听写模式：终态状态把已识别的整句收口', () {
+    final c = controller();
+    addTearDown(c.dispose);
+
+    c.debugSystemResult('帮我查一下部署状态');
+    expect(sink.turns, isEmpty);
+
+    c.debugSystemStatus('done');
+    expect(sink.turns, hasLength(1));
+    expect(sink.turns.single.words, '帮我查一下部署状态');
   });
 
   test('识别阶段：加载模型与真正在识别是两件事', () {
@@ -297,15 +312,26 @@ void main() {
     expect(sink.emptyTurns, isEmpty);
   });
 
-  test('听写模式：stop 不重复交付，词已经在输入框里', () async {
+  test('听写模式：finalResult 后再 stop 不重复交付', () async {
     final c = controller();
     addTearDown(c.dispose);
 
-    c.debugSystemResult('你好');
+    c.debugSystemResult('你好', finalResult: true);
     await c.stop();
 
     expect(sink.turns, hasLength(1));
     expect(sink.turns.single.words, '你好');
+  });
+
+  test('听写模式：partial 期间主动 stop 会交付已识别词', () async {
+    final c = controller();
+    addTearDown(c.dispose);
+
+    c.debugSystemResult('帮我看看日志');
+    await c.stop();
+
+    expect(sink.turns, hasLength(1));
+    expect(sink.turns.single.words, '帮我看看日志');
   });
 
   test('预览写进输入框，并带上开麦前的草稿', () {
@@ -332,6 +358,36 @@ void main() {
     sink.onTurnText('你好', previewed: false, audioMs: 1600);
 
     expect(text.text, '已有草稿 你好');
+  });
+
+  test('start 进行中收到 cancel 会立即中止，不会产生僵尸录音或误报失败', () async {
+    final c = controller(mode: VoiceSessionMode.talk);
+    addTearDown(c.dispose);
+
+    // 模拟用户刚按下就取消：start() 仍在异步初始化阶段时 cancel() 到达。
+    final startFuture = c.start();
+    final cancelFuture = c.cancel();
+    await Future.wait([startFuture, cancelFuture]);
+
+    expect(c.listening, isFalse);
+    expect(c.recognizing, isFalse);
+    expect(sink.turns, isEmpty);
+    expect(sink.emptyTurns, isEmpty);
+    expect(sink.failures, 0);
+  });
+
+  test('dispose 在监听等待收口时安全释放，不抛异常', () async {
+    final c = controller(mode: VoiceSessionMode.talk);
+    c.debugSetState(listening: true, recognizing: false, local: false);
+    c.debugSystemResult('你好');
+
+    // 同时发起 stop 与 dispose，不应卡死或抛出异常。
+    final stopFuture = c.stop();
+    c.dispose();
+    await stopFuture;
+
+    expect(c.listening, isFalse);
+    expect(c.recognizing, isFalse);
   });
 }
 

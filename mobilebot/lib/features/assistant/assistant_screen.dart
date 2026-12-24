@@ -34,6 +34,7 @@ import '../../core/voice_engine.dart';
 import '../../core/voice_session.dart';
 import '../../core/voice_talk.dart';
 import '../bots/bots_controller.dart';
+import '../ideas/idea_generator.dart';
 import 'assistant_api.dart';
 import 'assistant_engine_strip.dart';
 import 'bot_route.dart';
@@ -280,6 +281,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// The press has become a hold, so the talk ball may show. A quick
   /// tap (the words land in the composer) must not flash a 96px ball.
   bool _talkHeld = false;
+  bool _talkFinalizing = false;
 
   /// Fires when a press turns into a hold.
   Timer? _talkHoldTimer;
@@ -348,6 +350,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     // starts the load with the page, so the first question can already
     // name a bot.
     ref.read(botsProvider);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final pending = ref.read(pendingIdeaPromptProvider);
+      if (pending != null && pending.trim().isNotEmpty) {
+        ref.read(pendingIdeaPromptProvider.notifier).state = null;
+        _inputCtrl.text = pending;
+        _send();
+      }
+    });
     // Which engines are live: the strip at the top of the page must not
     // claim Kokoro when the model is not on the device yet.
     unawaited(_refreshLiveEngines());
@@ -1536,6 +1547,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     // The gesture starts here: without it every release would read as
     // a tap and the words would never be sent.
     _talk.start();
+    _voice.holdToTalk = true;
     _voice.mode = VoiceSessionMode.talk;
     _voice.sink = _talkSink;
     // The voice settings sheet can turn the live transcript off while this
@@ -1568,21 +1580,33 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   Future<void> _talkEnd() async {
     if (!_talking) return;
     _talking = false;
+    final wasHeld = _talkHeld;
     _talkHeld = false;
+    _voice.holdToTalk = false;
     _talkHoldTimer?.cancel();
     _talkElapsedTimer?.cancel();
     _talkElapsed = Duration.zero;
     final outcome = _talk.end();
     switch (outcome) {
       case TalkPressOutcome.cancelled:
+        _talkFinalizing = false;
+        if (mounted) setState(() {});
         final cancelled = context.S.talkTurnCancelled;
         await _voice.cancel();
         _resetTalk();
         _toast(cancelled);
       case TalkPressOutcome.hold:
-        await _voice.stop();
-        _finishTalk(send: true);
+        _talkFinalizing = wasHeld;
+        if (mounted) setState(() {});
+        try {
+          await _voice.stop();
+          _finishTalk(send: true);
+        } finally {
+          _talkFinalizing = false;
+        }
       case TalkPressOutcome.tap:
+        _talkFinalizing = false;
+        if (mounted) setState(() {});
         await _voice.stop();
         _finishTalk(send: false);
     }
@@ -1594,6 +1618,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
     if (!_talking) return;
     _talking = false;
     _talkHeld = false;
+    _talkFinalizing = false;
+    _voice.holdToTalk = false;
     _talkHoldTimer?.cancel();
     _talkElapsedTimer?.cancel();
     _talkElapsed = Duration.zero;
@@ -1897,6 +1923,15 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       // the push is off until the next task lifecycle event.
       _syncRealtime();
     });
+    ref.listen<String?>(pendingIdeaPromptProvider, (prev, next) {
+      if (next == null || next.trim().isEmpty) return;
+      ref.read(pendingIdeaPromptProvider.notifier).state = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _inputCtrl.text = next;
+        _send();
+      });
+    });
     final theme = Theme.of(context);
     final sessionState = ref.watch(assistantSessionsProvider);
     return Scaffold(
@@ -1928,15 +1963,29 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         ),
       ),
       appBar: AppBar(
-        leading: Builder(
-          builder: (context) => IconButton(
-            icon: const Icon(Icons.menu),
-            tooltip: context.S.asstSessions,
-            onPressed: () => Scaffold.of(context).openDrawer(),
-          ),
-        ),
+        leading: Navigator.of(context).canPop()
+            ? IconButton(
+                icon: const Icon(Icons.arrow_back_rounded),
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                onPressed: () => Navigator.of(context).pop(),
+              )
+            : Builder(
+                builder: (context) => IconButton(
+                  icon: const Icon(Icons.menu),
+                  tooltip: context.S.asstSessions,
+                  onPressed: () => Scaffold.of(context).openDrawer(),
+                ),
+              ),
         title: Text(_sessionTitle(sessionState)),
         actions: [
+          if (Navigator.of(context).canPop())
+            Builder(
+              builder: (context) => IconButton(
+                icon: const Icon(Icons.history_rounded),
+                tooltip: context.S.asstSessions,
+                onPressed: () => Scaffold.of(context).openDrawer(),
+              ),
+            ),
           if (supportsVoiceOutput)
             IconButton(
               tooltip: _readOut
@@ -1987,6 +2036,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                   )
                 : ListView.builder(
                     controller: _scrollCtrl,
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
                     // The "load earlier" row sits on top of the history
                     // and the live bubble stays last: a running turn is
@@ -2011,10 +2062,12 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                     },
                   ),
           ),
-          // The talk panel floats above the composer. It takes the
-          // transcript's room, never the composer's: the button the
-          // finger is holding must not move.
-          if (_talkHeld)
+          // The talk panel floats above the composer while holding and stays
+          // visible in its transcribing state until recognition finishes.
+          if (_talkHeld ||
+              _talkFinalizing ||
+              _voice.recognizing ||
+              _voice.preparing)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: DoubaoVoicePanel(
@@ -2022,6 +2075,11 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
                 cancelArmed: _talk.cancelArmed,
                 transcript: _liveWords,
                 elapsed: _talkElapsed,
+                recognizing: _voice.recognizing || _talkFinalizing,
+                preparing: _voice.preparing,
+                engineLabel: _voice.activeAsr == AsrEngine.local
+                    ? context.S.vsAsrLocal
+                    : context.S.vsAsrSystem,
               ),
             ),
           if (_tasks.isNotEmpty)
@@ -2072,8 +2130,10 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
             onTalkEnd: _talkEnd,
             onTalkCancel: _talkCancel,
             talkCancelArmed: _talk.cancelArmed,
+            talkActive: _talking,
             enableVoiceBarToggle: _voiceSupported,
             listening: _voice.listening,
+            recognizing: _voice.recognizing || _voice.preparing,
             level: _voice.level,
             listenStatus: _listenStatus(),
           ),

@@ -240,11 +240,14 @@ func ToolAskUser(args map[string]interface{}) string {
 	if secretName == "<nil>" {
 		secretName = ""
 	}
-	// The collection channel does not matter: a plain text question that asks
-	// the person to type a payment secret trains the same unsafe behavior as a
-	// secret input. Reject the question itself rather than relying only on
-	// downstream redaction.
-	if PaymentSecretCollectionQuestion(question) || ((inputType == "secret" || inputType == "secret_fill") && PaymentSecretCollectionQuestion(secretName)) {
+	// The collection channel does not matter for plain-text chat: reject plain
+	// text questions that ask the person to type a payment secret into chat.
+	// The one sanctioned exception is the encrypted payment-password secret card
+	// (input_type="secret" with secret_name="PAYMENT_PASSWORD"), where the UI
+	// submits the password directly to the encrypted vault without writing it
+	// to chat history or exposing it to the model.
+	isSecurePaymentPasswordCard := inputType == "secret" && strings.EqualFold(secretName, "PAYMENT_PASSWORD")
+	if !isSecurePaymentPasswordCard && (PaymentSecretCollectionQuestion(question) || ((inputType == "secret" || inputType == "secret_fill") && PaymentSecretCollectionQuestion(secretName))) {
 		return "错误: 支付、银行卡或交易密码/验证码不能通过聊天收集。让用户在支付终端或受信任桌面上亲自输入；不要把这些秘密作为任务参数传递。"
 	}
 	if inputType == "secret" || inputType == "secret_fill" {

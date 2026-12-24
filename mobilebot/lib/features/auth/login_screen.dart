@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -55,6 +56,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     _tabCtrl = TabController(length: 2, vsync: this)
       ..addListener(() {
         if (!_tabCtrl.indexIsChanging) {
+          HapticFeedback.selectionClick();
           // A pending code request is bound to its method — drop it when
           // the user switches tabs or verify would reuse the wrong one.
           _resendTimer?.cancel();
@@ -238,8 +240,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           SafeArea(
             child: Center(
               child: SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.xxl + AppSpacing.xs,
+                  horizontal: AppSpacing.xl,
                   vertical: AppSpacing.xxl,
                 ),
                 child: ConstrainedBox(
@@ -286,6 +290,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                     ),
                                   ),
                                 ),
+                              Card(
+                                margin: EdgeInsets.zero,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    AppSpacing.lg,
+                                    AppSpacing.xs,
+                                    AppSpacing.lg,
+                                    AppSpacing.lg,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
                               TabBar(
                                 controller: _tabCtrl,
                                 tabs: [
@@ -299,6 +316,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                 keyboardType: _method == AuthMethod.email
                                     ? TextInputType.emailAddress
                                     : TextInputType.phone,
+                                textInputAction: TextInputAction.next,
+                                autofillHints: [
+                                  _method == AuthMethod.email
+                                      ? AutofillHints.email
+                                      : AutofillHints.telephoneNumber,
+                                ],
                                 decoration: InputDecoration(
                                   labelText: _identityLabel(context.S),
                                   hintText: _identityHint(context.S),
@@ -307,32 +330,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                         ? Icons.mail_outline
                                         : Icons.phone_iphone,
                                   ),
-                                  border: const OutlineInputBorder(
-                                    borderRadius: BorderRadius.all(
-                                      Radius.circular(AppRadius.md),
-                                    ),
-                                  ),
                                 ),
                                 enabled: !_verifying,
                               ),
                               const SizedBox(height: AppSpacing.md + 2),
                               Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Expanded(
                                     child: TextField(
                                       controller: _codeCtrl,
                                       keyboardType: TextInputType.number,
                                       maxLength: 8,
+                                      autofillHints: const [
+                                        AutofillHints.oneTimeCode,
+                                      ],
                                       decoration: InputDecoration(
                                         labelText: context.S.codeLabel,
                                         counterText: '',
                                         prefixIcon: const Icon(
                                           Icons.pin_outlined,
-                                        ),
-                                        border: const OutlineInputBorder(
-                                          borderRadius: BorderRadius.all(
-                                            Radius.circular(AppRadius.md),
-                                          ),
                                         ),
                                         helperText: _method == AuthMethod.email
                                             ? context.S.codeExpiryEmail
@@ -344,11 +361,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                   ),
                                   const SizedBox(width: AppSpacing.sm + 2),
                                   SizedBox(
-                                    height: 48,
+                                    height: 52,
                                     child: FilledButton.tonal(
                                       onPressed: _sending || _resendIn > 0
                                           ? null
-                                          : _sendCode,
+                                          : () {
+                                              HapticFeedback.lightImpact();
+                                              _sendCode();
+                                            },
                                       child: _sending
                                           ? const SizedBox(
                                               width: 16,
@@ -394,7 +414,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                               FilledButton(
                                 onPressed: _request == null || _verifying
                                     ? null
-                                    : _verify,
+                                    : () {
+                                        HapticFeedback.lightImpact();
+                                        _verify();
+                                      },
                                 child: _verifying
                                     ? const SizedBox(
                                         width: 20,
@@ -409,15 +432,23 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                               OutlinedButton.icon(
                                 onPressed: _verifying
                                     ? null
-                                    : () => Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) => const QrLoginScreen(),
-                                        ),
-                                      ),
+                                    : () {
+                                        HapticFeedback.selectionClick();
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) =>
+                                                const QrLoginScreen(),
+                                          ),
+                                        );
+                                      },
                                 icon: const Icon(Icons.qr_code_scanner),
                                 label: Text(context.S.scanToSignIn),
                               ),
-                              const SizedBox(height: AppSpacing.md),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.lg),
                               Text(
                                 context.S.loginFooter,
                                 textAlign: TextAlign.center,

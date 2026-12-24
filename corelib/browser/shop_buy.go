@@ -46,19 +46,86 @@ const shopBuyScanJS = `(() => {
     return !(st && (st.display === 'none' || st.visibility === 'hidden'));
   };
   const textOf = el => norm(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '');
+  const cleanTitle = s => {
+    let t = norm(s).replace(/【[^】]*】$/, '').trim();
+    // Strip trailing " - SiteName" / " | SiteName" / " _ SiteName" generically.
+    t = t.replace(/\s*[-–—|_]\s*[^-–—|_]{1,24}$/, '').trim() || t;
+    return t;
+  };
+  const looksLikeTitle = s => {
+    const stripped = norm(s).replace(/\b(?:rmb|cny|usd|hkd|eur|gbp|jpy)\b/gi, '');
+    const letters = stripped.match(/[\p{L}]/gu);
+    return !!(letters && letters.length >= 2);
+  };
   let product = '';
-  const og = document.querySelector('meta[property="og:title"]');
-  if (og) product = norm(og.getAttribute('content')).slice(0, 200);
+  // 1. Standard structured product metadata (JSON-LD, OpenGraph, microdata).
+  for (const sc of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
+    if (product) break;
+    try {
+      const data = JSON.parse(sc.textContent || '');
+      const stack = Array.isArray(data) ? data.slice() : [data];
+      while (stack.length && !product) {
+        const node = stack.shift();
+        if (!node || typeof node !== 'object') continue;
+        if (Array.isArray(node['@graph'])) stack.push(...node['@graph']);
+        const tp = node['@type'];
+        const isProd = tp === 'Product' || (Array.isArray(tp) && tp.includes('Product'));
+        if (isProd && typeof node.name === 'string') {
+          const c = cleanTitle(node.name).slice(0, 200);
+          if (looksLikeTitle(c)) product = c;
+        }
+      }
+    } catch (_) {}
+  }
   if (!product) {
-    for (const sel of ['.sku-name', '#itemInfo .sku-name', '.itemInfo-wrap .sku-name', 'h1', '.product-title', '.tb-main-title']) {
-      // New-layout shops keep hidden decorative headings (a display:none h1
-      // for a site widget reads as the product name): only visible ones count.
-      const el = document.querySelector(sel);
-      if (el && visible(el) && textOf(el)) { product = textOf(el).slice(0, 200); break; }
+    for (const sel of ['meta[property="og:title"]', 'meta[name="twitter:title"]']) {
+      const m = document.querySelector(sel);
+      if (m) {
+        const c = cleanTitle(m.getAttribute('content')).slice(0, 200);
+        if (looksLikeTitle(c)) { product = c; break; }
+      }
     }
   }
-  if (!product) product = norm(document.title).slice(0, 200);
-  product = product.replace(/-京东$/, '').replace(/【[^】]*】$/, '').trim();
+  if (!product) {
+    const micro = document.querySelector('[itemprop="name"]');
+    if (micro && visible(micro)) {
+      const c = cleanTitle(textOf(micro)).slice(0, 200);
+      if (looksLikeTitle(c)) product = c;
+    }
+  }
+  // 2. Site-agnostic visual prominence: rank visible headings and prominent
+  // text blocks in the main content area by font size, tag weight, and top
+  // placement instead of relying on site-specific CSS classes.
+  if (!product) {
+    const buyActionRe = /^(加入购物车|加入购物袋|添加至购物车|立即购买|马上抢|立即抢购|马上购买|去结算|提交订单|add to cart|buy now|checkout)$/i;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    let best = '', bestScore = -1;
+    const nodes = document.querySelectorAll('h1, h2, [class*="title"], [class*="name"], [class*="sku"], [data-testid*="title"]');
+    for (const el of Array.from(nodes).slice(0, 120)) {
+      if (!visible(el)) continue;
+      if (el.closest('nav, header, footer, aside, button, [role="navigation"], [role="banner"]')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top < 0 || r.top > vh * 0.85 || r.width < 60 || r.height > 260) continue;
+      const c = cleanTitle(textOf(el)).slice(0, 200);
+      if (c.length < 4 || c.length > 200 || buyActionRe.test(c) || !looksLikeTitle(c)) continue;
+      const fs = parseFloat(getComputedStyle(el).fontSize || '0') || 0;
+      const tag = (el.tagName || '').toUpperCase();
+      let score = fs * 2;
+      if (tag === 'H1') score += 30;
+      else if (tag === 'H2') score += 12;
+      if (r.top < vh * 0.5) score += 10;
+      if (r.left > vw * 0.1 && r.left < vw * 0.8) score += 6;
+      if (c.length >= 8 && c.length <= 120) score += 8;
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    if (best) product = best;
+  }
+  // 3. Generic document.title fallback (still rejecting price-only titles).
+  if (!product) {
+    const c = cleanTitle(document.title).slice(0, 200);
+    if (looksLikeTitle(c)) product = c;
+  }
   let price = '';
   for (const sel of ['.summary-price .p-price .price', '.p-price .price', '.price.J-p-', '#jd-price', '.dd .p-price .price', '.summary-first .price', '.tm-price', '.price']) {
     const el = document.querySelector(sel);

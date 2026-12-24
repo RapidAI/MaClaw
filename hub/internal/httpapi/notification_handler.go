@@ -182,6 +182,9 @@ func (h *NotificationHandler) HandleListNotifications(w http.ResponseWriter, r *
 			notification.SourceRemoteControlInvite,
 			notification.SourceRemoteControlNotice,
 			notification.SourceRemoteControlResult,
+			notification.SourceBotCollabInvite,
+			notification.SourceBotCollabResult,
+			notification.SourceBotCollabMessage,
 		},
 	}
 

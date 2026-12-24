@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/locale.dart';
@@ -173,13 +174,15 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final busy = _progress >= 0 && _progress < 1;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        0,
-        AppSpacing.lg,
-        AppSpacing.xxl,
-      ),
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          0,
+          AppSpacing.lg,
+          AppSpacing.xxl,
+        ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -220,6 +223,7 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
               onSelectionChanged: busy
                   ? null
                   : (v) async {
+                      HapticFeedback.selectionClick();
                       await _engine.setTtsEngine(v.first);
                       setState(() => _ttsEngine = v.first);
                     },
@@ -251,6 +255,7 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
                     ? null
                     : (v) async {
                         if (v == null) return;
+                        HapticFeedback.selectionClick();
                         await _engine.setTtsVoice(v);
                         setState(() => _voice = v);
                       },
@@ -420,6 +425,7 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

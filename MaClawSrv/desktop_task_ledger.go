@@ -338,7 +338,7 @@ func desktopLedgerPromptText(scope agentruntime.Scope) string {
 	}
 	out := ""
 	if len(lines) > 0 {
-		out = "TASK LEDGER (this desktop, kept outside it): " + strings.Join(lines, "; ") + ". A post listed here is out: never publish it again; report its link. "
+		out = "TASK LEDGER (this desktop, kept outside it): " + strings.Join(lines, "; ") + ". A post listed here was ALREADY published in an earlier task — never publish the same topic/paper again. If the user's current message is a NEW open-ended request (such as picking a hot paper/topic and publishing), choose a DIFFERENT paper/topic not listed here and publish fresh posts to every requested site; only report an earlier link when the user is continuing/retrying that same earlier task or asking for its status. "
 	}
 	if p, ok := desktopLedgerPendingCheck(entries, "", now); ok {
 		out += "TASK LEDGER: at " + p.At.Format("15:04") + " the person was handed the filled editor on " + p.Host + " to publish, and it is not known whether they did. Before any publish step call action=publish with check_posted=true and the same title: it reads the account's post list and writes nothing. "
@@ -535,7 +535,7 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 			// The article is up: the site's record says so, so the run can
 			// report the link instead of posting it a second time.
 			desktopRecordAlreadyPosted(scope, e)
-			return out + ". Nothing was filled or posted. Tell the person it is already up (with the link); post again only if they explicitly ask, with republish=true.", true, nil
+			return out + ". Nothing was filled or posted. If this turn is continuing that same earlier task, tell the person it is already up (with the link); if the user asked for a NEW article/topic, pick a DIFFERENT topic/paper not in the ledger and publish fresh content instead.", true, nil
 		}
 	}
 	_, pending := desktopLedgerPendingCheck(entries, host, now)

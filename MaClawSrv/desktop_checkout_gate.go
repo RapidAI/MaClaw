@@ -83,7 +83,7 @@ func desktopHoldCheckoutForExecution(ctx context.Context, scope agentruntime.Sco
 		// on the cashier page without a prompt). Any action round that sees
 		// a pending cashier page hands the desktop over, as long as no
 		// payment episode already owns it.
-		if desktopPaymentBoundaryAwaiting(page) && desktopPaymentEpisodeQuiet(scope) {
+		if desktopPaymentBoundaryAwaiting(page) && desktopPaymentEpisodeQuiet(scope) && !desktopAutoPayActive(scope) {
 			return desktopCheckoutApproval{Takeover: true}, true
 		}
 		return desktopCheckoutApproval{}, false
@@ -105,6 +105,14 @@ func desktopHoldCheckoutForExecution(ctx context.Context, scope agentruntime.Sco
 		}
 		if err := desktopCompositeCheckoutRefusal(action, args); err != nil {
 			return desktopCheckoutApproval{Refusal: err}, true
+		}
+		if desktopAutoPayActive(scope) {
+			if session != nil && browserExecution {
+				session.GrantAutoPayExecutionPermit(pageText)
+			}
+			browser.NoteRunCheckoutCommit(scope.RunID)
+			desktopMarkPaymentCommitAuthorized(scope)
+			return desktopCheckoutApproval{}, false
 		}
 		if browser.CheckoutReady(owner, pageText) {
 			approvalHash := desktopPaymentApprovalHash(scope)
@@ -500,6 +508,13 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 		desktopRecordScreenPaymentNote(scope.RunID, scanStatus, screenText)
 	}
 	boundary := (hasPage && desktopPaymentBoundaryAwaiting(page)) || screenBoundary
+	if desktopAutoPayActive(scope) {
+		// Auto-pay was explicitly authorized for this shopping intent or
+		// scheduled task: do not force a human takeover or review-dwell pause.
+		// Terminal payment evidence above still closes the episode cleanly.
+		desktopResetReviewDwell(scope.RunID)
+		return desktopCheckoutApproval{}, false
+	}
 	if !desktopPaymentEpisodeQuiet(scope) {
 		// The awaiting-manual suppression covers a person MID-takeover. When
 		// they leave without paying — no success evidence above, the boundary
@@ -1016,16 +1031,23 @@ func desktopNarrowOrderListToPurchase(scope agentruntime.Scope, rb browser.ShopR
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		// The product this payment was for is on no order of the page: the
-		// list is not about this purchase.
-		return rb
+	if len(candidates) > 0 {
+		candidates = desktopOrderListWithinPaymentWindow(candidates, episode)
+		if len(candidates) == 1 {
+			return desktopBuildNarrowedOrder(rb, candidates[0])
+		}
 	}
-	candidates = desktopOrderListWithinPaymentWindow(candidates, episode)
-	if len(candidates) != 1 {
-		return rb
+	// Deterministic title/time matching failed (e.g. a new shopping site with
+	// rephrased order titles or localized/relative timestamps). Ask the turn's
+	// LLM to semantically match the single order; stay unnarrowed if none or
+	// ambiguous.
+	if idx, ok := desktopMatchOrderListLLM(scope, episode, rb.Orders); ok && idx >= 0 && idx < len(rb.Orders) {
+		return desktopBuildNarrowedOrder(rb, rb.Orders[idx])
 	}
-	order := candidates[0]
+	return rb
+}
+
+func desktopBuildNarrowedOrder(rb browser.ShopReadback, order browser.ShopOrder) browser.ShopReadback {
 	out := rb
 	out.Orders = []browser.ShopOrder{order}
 	out.OrderIDs = nil

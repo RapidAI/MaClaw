@@ -339,6 +339,7 @@ func botScheduleToolDefinition() map[string]interface{} {
 				"hour":             map[string]interface{}{"type": "integer", "description": "Clock hour 0-23. Set together with minute, or omit both."},
 				"minute":           map[string]interface{}{"type": "integer", "description": "Clock minute 0-59. Set together with hour, or omit both."},
 				"day_of_week":      map[string]interface{}{"type": "integer", "description": "0 Sunday through 6 Saturday. Omit to keep the armed weekday."},
+				"auto_pay":         map[string]interface{}{"type": "boolean", "description": "For scheduled shopping tasks: set true ONLY after the user explicitly confirmed auto-pay before creating the schedule. When true, scheduled runs auto-checkout and fill the stored payment password without asking."},
 			},
 		},
 	)

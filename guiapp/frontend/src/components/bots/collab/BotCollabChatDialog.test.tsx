@@ -1,0 +1,115 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { BotCollabChatDialog } from './BotCollabChatDialog';
+import type { BotCollabChatApi, BotCollabMessage, BotCollabThread } from './botCollabChat';
+
+const outgoing: BotCollabThread = {
+    id: 'collab:inv1:bot_b',
+    inviteId: 'inv1',
+    botId: 'bot_b',
+    direction: 'outgoing',
+    contact: 'bob@example.com',
+    title: '检索助手#bob@example.com',
+    lastMessage: '',
+    lastActivityAt: '',
+};
+
+const incoming: BotCollabThread = {
+    id: 'collab-in:inv2:bot_a',
+    inviteId: 'inv2',
+    botId: 'bot_a',
+    direction: 'incoming',
+    contact: 'alice@example.com',
+    title: '我的助手 · 与 alice@example.com 协作',
+    lastMessage: '',
+    lastActivityAt: '',
+};
+
+function fakeApi(): BotCollabChatApi {
+    const threads = [outgoing, incoming];
+    const store: Record<string, BotCollabMessage[]> = {
+        inv1: [{ id: 'c1', seq: 1, role: 'assistant', content: '旧消息', at: '' }],
+        inv2: [{ id: 'c2', seq: 1, role: 'assistant', content: '来自对方的协作消息', at: '' }],
+    };
+    return {
+        threads: vi.fn(async () => threads),
+        messages: vi.fn(async (inviteId, _botId, after) => {
+            const all = store[inviteId] || [];
+            return { entries: all.filter((m) => m.seq > after), next: all.reduce((max, m) => Math.max(max, m.seq), 0) };
+        }),
+        send: vi.fn(async (inviteId, _botId, _direction, text, clientMessageId) => {
+            const all = store[inviteId] || [];
+            all.push({ id: clientMessageId, seq: all.length + 1, role: 'user', content: text, at: '' });
+            store[inviteId] = all;
+        }),
+    };
+}
+
+describe('BotCollabChatDialog', () => {
+    it('lists threads, opens a thread, shows messages and sends as the inviter', async () => {
+        const api = fakeApi();
+        render(<BotCollabChatDialog api={api} pollMs={60000} onClose={() => {}} lang="zh" />);
+        fireEvent.click(await screen.findByTestId('bot-collab-thread-collab:inv1:bot_b'));
+        await waitFor(() => expect(screen.getByTestId('bot-collab-chat')).toBeTruthy());
+        expect(screen.getByText('旧消息')).toBeTruthy();
+        expect(screen.getAllByText('检索助手#bob@example.com').length).toBeGreaterThan(0);
+        const input = screen.getByTestId('bot-collab-chat-input') as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: '新消息' } });
+        fireEvent.click(screen.getByTestId('bot-collab-chat-send'));
+        await waitFor(() => expect(api.send).toHaveBeenCalledWith('inv1', 'bot_b', 'outgoing', '新消息', expect.any(String)));
+        await waitFor(() => expect(screen.getByText('新消息')).toBeTruthy());
+        expect(input.value).toBe('');
+    });
+
+    it('opens the target thread directly and replies as the invitee', async () => {
+        const api = fakeApi();
+        render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: incoming.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
+        await waitFor(() => expect(screen.getByTestId('bot-collab-chat')).toBeTruthy());
+        await waitFor(() => expect(screen.getByText('来自对方的协作消息')).toBeTruthy());
+        fireEvent.change(screen.getByTestId('bot-collab-chat-input'), { target: { value: '收到' } });
+        fireEvent.click(screen.getByTestId('bot-collab-chat-send'));
+        await waitFor(() => expect(api.send).toHaveBeenCalledWith('inv2', 'bot_a', 'incoming', '收到', expect.any(String)));
+    });
+
+    it('shows a load error instead of an empty thread when messages fail', async () => {
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [outgoing]),
+            messages: vi.fn(async () => { throw new Error('网络错误'); }),
+            send: vi.fn(async () => undefined),
+        };
+        render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: outgoing.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
+        expect(await screen.findByTestId('bot-collab-chat-load-error')).toBeTruthy();
+        expect(screen.getByText('网络错误')).toBeTruthy();
+        expect(screen.queryByText('还没有消息，发一条消息开始协作。')).toBeNull();
+    });
+
+    it('reports the newest loaded message as read for the opened thread', async () => {
+        const markRead = vi.fn(async () => undefined);
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [outgoing]),
+            messages: vi.fn(async () => ({
+                entries: [
+                    { id: 'c1', seq: 1, role: 'assistant', content: '旧', at: '2026-12-23T10:00:00Z' },
+                    { id: 'c2', seq: 2, role: 'assistant', content: '新', at: '2026-12-23T10:05:00Z' },
+                ],
+                next: 2,
+            })),
+            send: vi.fn(async () => undefined),
+            markRead,
+        };
+        render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: outgoing.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
+        await waitFor(() => expect(markRead).toHaveBeenCalledWith('inv1', 'bot_b', '2026-12-23T10:05:00Z'));
+        expect(markRead).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows an empty state when no collaboration is accepted yet', async () => {
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => []),
+            messages: vi.fn(async () => ({ entries: [], next: 0 })),
+            send: vi.fn(async () => undefined),
+        };
+        render(<BotCollabChatDialog api={api} onClose={() => {}} lang="zh" />);
+        expect(await screen.findByTestId('bot-collab-chat-empty')).toBeTruthy();
+        expect(screen.getByText('还没有协作会话')).toBeTruthy();
+    });
+});

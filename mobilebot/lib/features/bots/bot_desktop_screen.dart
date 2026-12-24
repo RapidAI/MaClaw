@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show DeviceOrientation, SystemChrome, SystemUiMode;
+    show
+        Clipboard,
+        DeviceOrientation,
+        HapticFeedback,
+        SystemChrome,
+        SystemUiMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -66,6 +72,18 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
   /// h264 like the desktop default; 'vnc' falls back to the noVNC page.
   String _viewer = 'h264';
 
+  /// Floating pro console HUD visibility; collapses to a minimal corner pill.
+  bool _hudVisible = true;
+
+  /// Optional quick-key shortcut bar when actively controlling a desktop.
+  bool _showShortcutBar = false;
+
+  /// Current orientation preference (landscape default for desktop, portrait for Android phone).
+  bool _landscape = true;
+
+  final GlobalKey<_DesktopWebViewState> _webViewKey =
+      GlobalKey<_DesktopWebViewState>();
+
   /// True until the first watch answers. Before that the "no picture" pane
   /// with its wake button is a guess — a running desktop would offer 唤醒
   /// for a moment. Show a bare spinner instead.
@@ -96,6 +114,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
     // carries the type; an old Hub leaves every bot on the landscape lock.
     final phoneBot = isAndroidDesktopType(widget.bot.desktopType) &&
         widget.bot.desktopType.trim() == 'android_phone';
+    _landscape = !phoneBot;
     if (!phoneBot) {
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
@@ -616,6 +635,61 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
     );
   }
 
+  void _exitDesktop() {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    } else {
+      context.go('/bot/${Uri.encodeComponent(widget.bot.id)}');
+    }
+  }
+
+  void _toggleOrientation() {
+    HapticFeedback.selectionClick();
+    final nextLandscape = !_landscape;
+    setState(() => _landscape = nextLandscape);
+    SystemChrome.setPreferredOrientations(
+      nextLandscape
+          ? const [
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ]
+          : const [DeviceOrientation.portraitUp],
+    );
+  }
+
+  Future<void> _toggleViewer() async {
+    if (_isAndroid) return;
+    HapticFeedback.selectionClick();
+    final next = _viewer == 'h264' ? 'vnc' : 'h264';
+    setState(() {
+      _viewer = next;
+      _reloadTick++;
+    });
+    await _saveViewerPref(next);
+  }
+
+  Future<void> _handBackDesktop() async {
+    final S = context.S;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _api?.handBackDesktop(widget.bot.id);
+      if (mounted && _controlling && !_isAndroid) {
+        unawaited(_setControlling(false));
+      }
+      messenger.showSnackBar(SnackBar(content: Text(S.dtHandedBack)));
+    } on Object catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text(failureMessage(error))));
+    }
+  }
+
+  Future<void> _pasteClipboardToDesktop() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    if (text.isEmpty) return;
+    HapticFeedback.selectionClick();
+    _webViewKey.currentState?.sendText(text);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_noComputer) {
@@ -642,18 +716,86 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
       );
     }
     final theme = Theme.of(context);
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
     final url = _watchUrl();
-    // 横屏顶栏不占垂直空间：画面铺满全屏，操作按钮半透明悬浮在左右两侧
-    // （电脑画面居中显示，两侧是黑边）。
+    final canToggleControl =
+        _desktop.isRunning &&
+        (_isAndroid || _desktop.userControl) &&
+        !_claiming;
+
     return Scaffold(
+      backgroundColor: const Color(0xFF080A0E),
       body: Stack(
         children: [
-          Positioned.fill(child: _buildBody(url, theme)),
+          Positioned.fill(child: _buildBody(url, theme, isZh)),
+
+          // Top Pro Console HUD (collapsible to a tiny corner pill)
+          SafeArea(
+            child: Align(
+              alignment: _hudVisible ? Alignment.topCenter : Alignment.topLeft,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                child: _hudVisible
+                    ? _DesktopConsoleHud(
+                        botTitle: widget.bot.title,
+                        isRunning: _desktop.isRunning,
+                        waking: _waking,
+                        controlling: _controlling,
+                        claiming: _claiming,
+                        canToggleControl: canToggleControl,
+                        isAndroid: _isAndroid,
+                        viewer: _viewer,
+                        landscape: _landscape,
+                        showShortcutBar: _showShortcutBar,
+                        isZh: isZh,
+                        onBack: _exitDesktop,
+                        onToggleControl: canToggleControl
+                            ? () {
+                                HapticFeedback.selectionClick();
+                                _setControlling(!_controlling);
+                              }
+                            : null,
+                        onToggleViewer: _isAndroid ? null : _toggleViewer,
+                        onToggleShortcuts:
+                            (!_isAndroid && _controlling && _desktop.isRunning)
+                            ? () {
+                                HapticFeedback.selectionClick();
+                                setState(
+                                  () => _showShortcutBar = !_showShortcutBar,
+                                );
+                              }
+                            : null,
+                        onHandback: _handBackDesktop,
+                        onToggleOrientation: _toggleOrientation,
+                        onRefresh: () {
+                          HapticFeedback.selectionClick();
+                          _hold();
+                        },
+                        onMaintenance: _computerSheet,
+                        onHideHud: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _hudVisible = false);
+                        },
+                      )
+                    : _CollapsedHudPill(
+                        controlling: _controlling,
+                        isRunning: _desktop.isRunning,
+                        onExpand: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _hudVisible = true);
+                        },
+                        onBack: _exitDesktop,
+                      ),
+              ),
+            ),
+          ),
+
+          // Attention banner positioned cleanly below the HUD
           if (_desktop.attentionReason.isNotEmpty)
             Positioned(
-              top: 8,
-              left: 56,
-              right: 56,
+              top: _hudVisible ? 64 : 14,
+              left: 64,
+              right: 64,
               child: IgnorePointer(
                 child: Center(
                   child: Container(
@@ -663,9 +805,12 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                     ),
                     decoration: BoxDecoration(
                       color: theme.colorScheme.tertiaryContainer.withValues(
-                        alpha: 0.85,
+                        alpha: 0.9,
                       ),
                       borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -686,6 +831,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onTertiaryContainer,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
                         ),
@@ -695,149 +841,41 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                 ),
               ),
             ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: _overlayButton(
-                icon: Icons.arrow_back,
-                tooltip: context.S.dtBack,
-                // 冷启动直达本页（通知深链）时没有路由可弹，回 bot 页兜底，
-                // 不然用户会困在横屏全屏里。
-                onPressed: () {
-                  if (Navigator.of(context).canPop()) {
-                    Navigator.of(context).pop();
-                  } else {
-                    context.go(
-                      '/bot/${Uri.encodeComponent(widget.bot.id)}',
-                    );
-                  }
-                },
+
+          // Optional bottom quick-key shortcut dock during active desktop takeover
+          if (_showShortcutBar &&
+              _controlling &&
+              !_isAndroid &&
+              _desktop.isRunning)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                  child: _DesktopShortcutBar(
+                    isZh: isZh,
+                    onSendKey: (key, {ctrl = false}) {
+                      HapticFeedback.selectionClick();
+                      _webViewKey.currentState?.sendKey(key, ctrl: ctrl);
+                    },
+                    onPaste: _pasteClipboardToDesktop,
+                    onClose: () => setState(() => _showShortcutBar = false),
+                  ),
+                ),
               ),
             ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _overlayButton(
-                    icon: _controlling
-                        ? Icons.touch_app
-                        : Icons.touch_app_outlined,
-                    tooltip: _controlling
-                        ? context.S.dtControlling
-                        : context.S.dtWatching,
-                    active: _controlling,
-                    onPressed:
-                        _desktop.isRunning &&
-                            (_isAndroid || _desktop.userControl) &&
-                            !_claiming
-                        ? () => _setControlling(!_controlling)
-                        : null,
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: theme.colorScheme.surface.withValues(alpha: 0.55),
-                    ),
-                    child: PopupMenuButton<String>(
-                      icon: const Icon(Icons.more_vert),
-                      onSelected: (value) async {
-                        switch (value) {
-                          case 'refresh':
-                            _hold();
-                          case 'viewer':
-                            // An Android screen has neither viewer; the
-                            // menu item itself is hidden below.
-                            final next = _viewer == 'h264' ? 'vnc' : 'h264';
-                            setState(() {
-                              _viewer = next;
-                              _reloadTick++;
-                            });
-                            await _saveViewerPref(next);
-                          case 'handback':
-                            final S = context.S;
-                            final messenger = ScaffoldMessenger.of(context);
-                            try {
-                              await _api?.handBackDesktop(widget.bot.id);
-                              messenger.showSnackBar(
-                                SnackBar(content: Text(S.dtHandedBack)),
-                              );
-                            } on Object catch (error) {
-                              messenger.showSnackBar(
-                                SnackBar(content: Text(failureMessage(error))),
-                              );
-                            }
-                          case 'computer':
-                            _computerSheet();
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'refresh',
-                          child: Text(context.S.refresh),
-                        ),
-                        // An Android screen has neither viewer; its
-                        // picture is always the polled frame.
-                        if (!_isAndroid)
-                          PopupMenuItem(
-                            value: 'viewer',
-                            child: Text(
-                              _viewer == 'h264'
-                                  ? context.S.dtSwitchToVnc
-                                  : context.S.dtSwitchToH264,
-                            ),
-                          ),
-                        PopupMenuItem(
-                          value: 'handback',
-                          child: Text(context.S.dtHandback),
-                        ),
-                        PopupMenuItem(
-                          value: 'computer',
-                          child: Text(context.S.dtComputerMaintenance),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     );
   }
 
-  /// 半透明圆形悬浮按钮 — 悬在画面两侧的黑边上，不占画面空间。
-  Widget _overlayButton({
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback? onPressed,
-    bool active = false,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return IconButton(
-      onPressed: onPressed,
-      tooltip: tooltip,
-      style: IconButton.styleFrom(
-        backgroundColor: scheme.surface.withValues(alpha: 0.55),
-        foregroundColor: active ? scheme.primary : scheme.onSurface,
-      ),
-      icon: Icon(icon),
-    );
-  }
-
-  Widget _buildBody(String url, ThemeData theme) {
+  Widget _buildBody(String url, ThemeData theme, bool isZh) {
     final api = _api;
     if (_isAndroid && api != null) {
       // A redroid screen has no page at all: the picture is the polled
       // frame, never the noVNC stage — not even a URL the watch returned.
       return AndroidDesktopBody(
-        key: ValueKey('android#${widget.bot.id}#_controlling'),
+        key: ValueKey('android#${widget.bot.id}'),
         api: api,
         botId: widget.bot.id,
         controlling: _controlling,
@@ -846,31 +884,110 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
     if (_desktop.isRunning && url.isNotEmpty) {
       // Keyed so toggling view/control or the player reloads the page.
       return DesktopWebView(
-        key: ValueKey('$url#$_reloadTick#$_controlling'),
+        key: _webViewKey,
         url: url,
+        viewer: _viewer,
+        reloadNonce: '$url#$_reloadTick#$_controlling',
+        onSwitchViewer: _toggleViewer,
       );
     }
     if (!_loadedOnce && _error.isEmpty) {
       return const AppLoading();
     }
-    return EmptyState(
-      icon: Icons.desktop_access_disabled_outlined,
-      title: _waking
-          ? context.S.dtWaking
-          : _error.isNotEmpty
-          ? _error
-          : context.S.dtNoPicture,
-      action: _waking
-          ? const SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(strokeWidth: 2.4),
-            )
-          : FilledButton.icon(
-              onPressed: () => _hold(wake: true),
-              icon: const Icon(Icons.power_settings_new),
-              label: Text(context.S.dtWake),
-            ),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 24),
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: const Color(0xFF12151C),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: _waking
+                      ? const Color(0xFF3B82F6).withValues(alpha: 0.16)
+                      : (_error.isNotEmpty
+                            ? const Color(0xFFEF4444).withValues(alpha: 0.16)
+                            : Colors.white.withValues(alpha: 0.08)),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                alignment: Alignment.center,
+                child: _waking
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.4),
+                      )
+                    : Icon(
+                        _error.isNotEmpty
+                            ? Icons.cloud_off_rounded
+                            : Icons.desktop_windows_outlined,
+                        size: 26,
+                        color: _error.isNotEmpty
+                            ? const Color(0xFFF87171)
+                            : Colors.white70,
+                      ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                widget.bot.title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _waking
+                    ? context.S.dtWaking
+                    : _error.isNotEmpty
+                    ? _error
+                    : context.S.dtNoPicture,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: Colors.white60,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 20),
+              if (!_waking)
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: () => _hold(wake: true),
+                      icon: const Icon(Icons.power_settings_new_rounded, size: 18),
+                      label: Text(context.S.dtWake),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _computerSheet,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.18),
+                        ),
+                      ),
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: Text(
+                        isZh ? '电脑维护' : context.S.dtComputerMaintenance,
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -879,8 +996,17 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
 /// keyboard events; the token in the URL is the credential.
 class DesktopWebView extends StatefulWidget {
   final String url;
+  final String viewer;
+  final String reloadNonce;
+  final VoidCallback? onSwitchViewer;
 
-  const DesktopWebView({super.key, required this.url});
+  const DesktopWebView({
+    super.key,
+    required this.url,
+    this.viewer = 'h264',
+    this.reloadNonce = '',
+    this.onSwitchViewer,
+  });
 
   @override
   State<DesktopWebView> createState() => _DesktopWebViewState();
@@ -891,6 +1017,57 @@ class _DesktopWebViewState extends State<DesktopWebView> {
   late final Widget _webView;
   double _progress = 0;
   String _loadError = '';
+
+  @override
+  void didUpdateWidget(covariant DesktopWebView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url ||
+        oldWidget.reloadNonce != widget.reloadNonce) {
+      setState(() {
+        _progress = 0;
+        _loadError = '';
+      });
+      _controller.loadRequest(Uri.parse(widget.url));
+    }
+  }
+
+  /// Dispatches a synthetic keydown/keyup event into the remote noVNC/H.264 page.
+  void sendKey(String key, {bool ctrl = false}) {
+    final safeKey = jsonEncode(key);
+    final js = '''
+      (function() {
+        var target = document.activeElement || document.querySelector('canvas') || document.body;
+        if (!target) return;
+        var init = { key: $safeKey, ctrlKey: ${ctrl ? 'true' : 'false'}, bubbles: true, cancelable: true };
+        target.dispatchEvent(new KeyboardEvent('keydown', init));
+        target.dispatchEvent(new KeyboardEvent('keyup', init));
+      })();
+    ''';
+    unawaited(_controller.runJavaScript(js));
+  }
+
+  /// Sends clipboard text into the remote desktop page (noVNC RFB clipboard or
+  /// active input / synthetic key dispatch).
+  void sendText(String text) {
+    final encoded = jsonEncode(text);
+    final js = '''
+      (function() {
+        var text = $encoded;
+        if (window.UI && window.UI.rfb && typeof window.UI.rfb.clipboardPasteFrom === 'function') {
+          window.UI.rfb.clipboardPasteFrom(text);
+          return;
+        }
+        var target = document.activeElement || document.querySelector('canvas') || document.body;
+        if (!target) return;
+        for (var i = 0; i < text.length; i++) {
+          var ch = text[i];
+          target.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+          target.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, cancelable: true }));
+        }
+      })();
+    ''';
+    unawaited(_controller.runJavaScript(js));
+  }
 
   // ── Pinch zoom ──────────────────────────────────────────────────────────
   // Raw Listener, NOT InteractiveViewer: the viewer's scale recognizer wins
@@ -1101,22 +1278,462 @@ class _DesktopWebViewState extends State<DesktopWebView> {
         ),
         if (_loadError.isNotEmpty)
           Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(_loadError),
-                const SizedBox(height: 12),
-                FilledButton.tonal(
-                  onPressed: () {
-                    setState(() => _loadError = '');
-                    _controller.loadRequest(Uri.parse(widget.url));
-                  },
-                  child: Text(context.S.dtReload),
-                ),
-              ],
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 24),
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: const Color(0xFF14171F),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.wifi_off_rounded,
+                    size: 28,
+                    color: Color(0xFFF87171),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    _loadError,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.tonal(
+                        onPressed: () {
+                          setState(() => _loadError = '');
+                          _controller.loadRequest(Uri.parse(widget.url));
+                        },
+                        child: Text(context.S.dtReload),
+                      ),
+                      if (widget.onSwitchViewer != null)
+                        OutlinedButton(
+                          onPressed: widget.onSwitchViewer,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.2),
+                            ),
+                          ),
+                          child: Text(
+                            widget.viewer == 'h264'
+                                ? context.S.dtSwitchToVnc
+                                : context.S.dtSwitchToH264,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Pro floating console HUD for the remote desktop stage.
+class _DesktopConsoleHud extends StatelessWidget {
+  final String botTitle;
+  final bool isRunning;
+  final bool waking;
+  final bool controlling;
+  final bool claiming;
+  final bool canToggleControl;
+  final bool isAndroid;
+  final String viewer;
+  final bool landscape;
+  final bool showShortcutBar;
+  final bool isZh;
+  final VoidCallback onBack;
+  final VoidCallback? onToggleControl;
+  final VoidCallback? onToggleViewer;
+  final VoidCallback? onToggleShortcuts;
+  final VoidCallback onHandback;
+  final VoidCallback onToggleOrientation;
+  final VoidCallback onRefresh;
+  final VoidCallback onMaintenance;
+  final VoidCallback onHideHud;
+
+  const _DesktopConsoleHud({
+    required this.botTitle,
+    required this.isRunning,
+    required this.waking,
+    required this.controlling,
+    required this.claiming,
+    required this.canToggleControl,
+    required this.isAndroid,
+    required this.viewer,
+    required this.landscape,
+    required this.showShortcutBar,
+    required this.isZh,
+    required this.onBack,
+    required this.onToggleControl,
+    required this.onToggleViewer,
+    required this.onToggleShortcuts,
+    required this.onHandback,
+    required this.onToggleOrientation,
+    required this.onRefresh,
+    required this.onMaintenance,
+    required this.onHideHud,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final statusColor = waking || claiming
+        ? const Color(0xFFF59E0B)
+        : (controlling
+              ? const Color(0xFF22C55E)
+              : (isRunning ? const Color(0xFF38BDF8) : Colors.white38));
+
+    return Material(
+      color: const Color(0xD811141B),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _HudIconBtn(
+              icon: Icons.arrow_back_rounded,
+              tooltip: context.S.dtBack,
+              onPressed: onBack,
+            ),
+            const SizedBox(width: 2),
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: statusColor,
+              ),
+            ),
+            const SizedBox(width: 7),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 110),
+              child: Text(
+                botTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _HudPillBtn(
+              active: controlling,
+              busy: claiming,
+              icon: controlling
+                  ? Icons.touch_app_rounded
+                  : Icons.visibility_outlined,
+              label: controlling
+                  ? (isZh ? '接管中' : 'Control')
+                  : (isZh ? '仅观看' : 'Watch'),
+              onTap: canToggleControl ? onToggleControl : null,
+            ),
+            const SizedBox(width: 6),
+            _HudPillBtn(
+              active: false,
+              label: isAndroid
+                  ? 'Android'
+                  : (viewer == 'h264' ? 'H.264' : 'VNC'),
+              onTap: onToggleViewer,
+            ),
+            const SizedBox(width: 4),
+            if (onToggleShortcuts != null)
+              _HudIconBtn(
+                icon: Icons.keyboard_outlined,
+                tooltip: isZh ? '快捷键栏' : 'Shortcuts',
+                active: showShortcutBar,
+                onPressed: onToggleShortcuts,
+              ),
+            _HudIconBtn(
+              icon: Icons.smart_toy_outlined,
+              tooltip: context.S.dtHandback,
+              onPressed: onHandback,
+            ),
+            _HudIconBtn(
+              icon: landscape
+                  ? Icons.stay_current_portrait_rounded
+                  : Icons.stay_current_landscape_rounded,
+              tooltip: isZh ? '切换横竖屏' : 'Rotate',
+              onPressed: onToggleOrientation,
+            ),
+            _HudIconBtn(
+              icon: Icons.refresh_rounded,
+              tooltip: context.S.refresh,
+              onPressed: onRefresh,
+            ),
+            _HudIconBtn(
+              icon: Icons.tune_rounded,
+              tooltip: context.S.dtComputerMaintenance,
+              onPressed: onMaintenance,
+            ),
+            _HudIconBtn(
+              icon: Icons.visibility_off_outlined,
+              tooltip: isZh ? '隐藏控制栏' : 'Hide HUD',
+              onPressed: onHideHud,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CollapsedHudPill extends StatelessWidget {
+  final bool controlling;
+  final bool isRunning;
+  final VoidCallback onExpand;
+  final VoidCallback onBack;
+
+  const _CollapsedHudPill({
+    required this.controlling,
+    required this.isRunning,
+    required this.onExpand,
+    required this.onBack,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dotColor = controlling
+        ? const Color(0xFF22C55E)
+        : (isRunning ? const Color(0xFF38BDF8) : Colors.white38);
+    return Material(
+      color: const Color(0xB811141B),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _HudIconBtn(
+            icon: Icons.arrow_back_rounded,
+            tooltip: context.S.dtBack,
+            onPressed: onBack,
+          ),
+          InkWell(
+            onTap: onExpand,
+            borderRadius: BorderRadius.circular(18),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 8, 10, 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: dotColor,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.tune_rounded,
+                    size: 16,
+                    color: Colors.white70,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HudPillBtn extends StatelessWidget {
+  final bool active;
+  final bool busy;
+  final IconData? icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  const _HudPillBtn({
+    required this.active,
+    this.busy = false,
+    this.icon,
+    required this.label,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = active
+        ? const Color(0xFF22C55E).withValues(alpha: 0.22)
+        : Colors.white.withValues(alpha: 0.08);
+    final fg = active
+        ? const Color(0xFF4ADE80)
+        : (onTap != null ? Colors.white : Colors.white38);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: active
+                ? const Color(0xFF22C55E).withValues(alpha: 0.5)
+                : Colors.white.withValues(alpha: 0.1),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (busy)
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.6,
+                  color: Colors.white,
+                ),
+              )
+            else if (icon != null)
+              Icon(icon, size: 14, color: fg),
+            if (busy || icon != null) const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: fg,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HudIconBtn extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final bool active;
+
+  const _HudIconBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+    this.active = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: onPressed,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      padding: EdgeInsets.zero,
+      icon: Icon(
+        icon,
+        size: 18,
+        color: active ? const Color(0xFF38BDF8) : Colors.white70,
+      ),
+    );
+  }
+}
+
+/// Floating bottom shortcut dock for sending common desktop keys & clipboard
+/// text when actively controlling a remote computer.
+class _DesktopShortcutBar extends StatelessWidget {
+  final bool isZh;
+  final void Function(String key, {bool ctrl}) onSendKey;
+  final VoidCallback onPaste;
+  final VoidCallback onClose;
+
+  const _DesktopShortcutBar({
+    required this.isZh,
+    required this.onSendKey,
+    required this.onPaste,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Widget keyChip(String label, VoidCallback onTap) => Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.09),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Material(
+      color: const Color(0xDF11141B),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            keyChip('Esc', () => onSendKey('Escape')),
+            keyChip('Tab', () => onSendKey('Tab')),
+            keyChip('Ctrl+C', () => onSendKey('c', ctrl: true)),
+            keyChip('Ctrl+V', () => onSendKey('v', ctrl: true)),
+            keyChip('Ctrl+Z', () => onSendKey('z', ctrl: true)),
+            keyChip(isZh ? '粘贴剪贴板' : 'Paste', onPaste),
+            keyChip('←', () => onSendKey('ArrowLeft')),
+            keyChip('↑', () => onSendKey('ArrowUp')),
+            keyChip('↓', () => onSendKey('ArrowDown')),
+            keyChip('→', () => onSendKey('ArrowRight')),
+            keyChip('Enter', () => onSendKey('Enter')),
+            IconButton(
+              onPressed: onClose,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              padding: EdgeInsets.zero,
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 16,
+                color: Colors.white54,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

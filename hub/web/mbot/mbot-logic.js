@@ -64,6 +64,11 @@
     var ask = data.askUser || data.ask_user || null;
     var options = ask && ask.options && ask.options.length ? ask.options : null;
     var cardOpen = !!(options && data.askResolved !== true && data.userControl !== true && data.user_control !== true);
+    var askInputType = String((ask && (ask.inputType || ask.input_type)) || "").trim().toLowerCase();
+    var secretName = String((ask && (ask.secretName || ask.secret_name)) || "").trim();
+    var secretFill = (secretName && (askInputType === "secret" || askInputType === "secret_fill") && data.askResolved !== true)
+      ? { name: secretName, kind: askInputType }
+      : null;
     var reason = data.attentionReason || data.attention_reason || "";
     return {
       id: entry.id,
@@ -81,6 +86,7 @@
       by: entry.by || "",
       attachmentNote: attachmentNote(data),
       askOptions: cardOpen ? options.slice() : null,
+      secretFill: secretFill,
       takeover: data.takeover === true,
       attention: root.mbotAttentionCopy(reason)
     };
@@ -136,7 +142,90 @@
     });
   };
 
+  // 友好用户协作会话在 MBot 列表里是伪机器人：collab: 是邀请方看到的对方
+  // 共享机器人（原bot名#被邀请方用户id），collab-in: 是受邀方视角里自己那台
+  // 参与协作的机器人。两者都走 bot-collab 会话接口，不进普通机器人日志。
+  root.mbotIsCollabBotId = function (id) {
+    var raw = String(id || "");
+    return raw.indexOf("collab:") === 0 || raw.indexOf("collab-in:") === 0;
+  };
+
+  function mbotCollabParts(id) {
+    var raw = String(id || "");
+    var invited = raw.indexOf("collab-in:") === 0;
+    if (!invited && raw.indexOf("collab:") !== 0) return null;
+    var rest = raw.slice(invited ? "collab-in:".length : "collab:".length);
+    var parts = rest.split(":");
+    if (parts.length < 2) return null;
+    return { invitee: invited, inviteID: parts[0] || "", botID: parts.slice(1).join(":") };
+  }
+
+  // 群聊成员候选用真实机器人 id：邀请方把受邀共享机器人按其真实 id 加入
+  // 群聊，名称显示为「原bot名#被邀请方用户id」；受邀方自己的机器人已有
+  // 真实条目，不再重复列协作会话伪机器人。
+  root.mbotRoomBotChoices = function (bots) {
+    var seen = {};
+    var out = [];
+    var list = bots || [];
+    for (var i = 0; i < list.length; i++) {
+      var bot = list[i] || {};
+      if (!bot.id) continue;
+      if (String(bot.id).indexOf("collab-in:") === 0) continue;
+      var id = bot.collab && bot.collab_bot ? bot.collab_bot : bot.id;
+      if (seen[id]) continue;
+      seen[id] = true;
+      out.push({ id: id, name: bot.name || id });
+    }
+    return out;
+  };
+
+  // 协作消息接口返回的 bot_id 是真实机器人 id；会话界面按伪 id 给气泡分组。
+  // 统一改写成当前选中的伪 id，同时保留其余字段。
+  root.mbotCollabPage = function (botId, page) {
+    var raw = String(botId || "");
+    var src = page || {};
+    var out = {};
+    for (var k in src) if (Object.prototype.hasOwnProperty.call(src, k)) out[k] = src[k];
+    if (!root.mbotIsCollabBotId(raw)) return out;
+    var entries = src.entries || [];
+    var rows = [];
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i] || {};
+      var copy = {};
+      for (var e in entry) if (Object.prototype.hasOwnProperty.call(entry, e)) copy[e] = entry[e];
+      copy.bot_id = raw;
+      rows.push(copy);
+    }
+    out.entries = rows;
+    return out;
+  };
+
+  // 协作会话已读上报：打开某条协作会话时只把该会话的未读清掉，
+  // 不影响 MBot 消息铃铛里其他协作会话的未读。
+  root.mbotCollabThreadRead = function (botId, seenAt) {
+    var collab = mbotCollabParts(String(botId || ""));
+    if (!collab || !collab.inviteID || !collab.botID) return null;
+    var body = { invite_id: collab.inviteID, bot_id: collab.botID };
+    var stamp = String(seenAt || "").trim();
+    if (stamp) body.seen_at = stamp;
+    return {
+      url: "/api/v1/bot-collab/notifications/read",
+      method: "POST",
+      body: body
+    };
+  };
+
   root.mbotConversationPoll = function (botId, after) {
+    var raw = String(botId || "");
+    var collab = mbotCollabParts(raw);
+    if (collab) {
+      return {
+        url: "/api/v1/bot-collab/invites/" + encodeURIComponent(collab.inviteID) + "/messages?bot_id=" + encodeURIComponent(collab.botID) + "&after=" + String(after || 0),
+        wait: 5,
+        credentials: "same-origin",
+        headers: {}
+      };
+    }
     var wait = 25;
     return {
       url: "/api/v1/bots/conversation?bot_id=" + encodeURIComponent(botId || "") + "&after=" + String(after || 0) + "&wait=" + wait,
@@ -149,6 +238,22 @@
   // Hub reads content, not text. Prefer returns once the run is admitted;
   // the reply arrives on the conversation poll, not on this response.
   root.mbotSendMessage = function (botId, text, clientMessageID) {
+    var raw = String(botId || "");
+    var collab = mbotCollabParts(raw);
+    if (collab) {
+      return {
+        url: "/api/v1/bot-collab/invites/" + encodeURIComponent(collab.inviteID) + "/messages",
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: {
+          bot_id: collab.invitee ? "" : collab.botID,
+          from_bot_id: collab.invitee ? collab.botID : "",
+          text: text || "",
+          client_message_id: clientMessageID || ""
+        }
+      };
+    }
     return {
       url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/messages",
       method: "POST",
@@ -306,21 +411,23 @@
 
   root.mbotSettingsPages = function () {
     return [
-      { id: "account", label: "账号与退出" },
-      { id: "bots", label: "机器人" },
-      { id: "tasks", label: "任务管理" },
-      { id: "memory", label: "记忆与人设" },
-      { id: "knowledge", label: "知识库" },
-      { id: "schedule", label: "定时任务" },
-      { id: "model", label: "模型" },
-      { id: "network", label: "网络" },
-      { id: "capability", label: "能力与上传" },
-      { id: "permission", label: "权限" },
-      { id: "search", label: "搜索引擎" },
-      { id: "im", label: "IM" },
-      { id: "computer", label: "电脑" },
-      { id: "credits", label: "余额" },
-      { id: "profile", label: "用户画像" }
+      { id: "account", label: "账号与退出", group: "账号与协作" },
+      { id: "friends", label: "友好用户", group: "账号与协作" },
+      { id: "profile", label: "用户画像", group: "账号与协作" },
+      { id: "credits", label: "余额", group: "账号与协作" },
+      { id: "bots", label: "机器人", group: "机器人管理" },
+      { id: "style", label: "对话风格", group: "机器人管理" },
+      { id: "tasks", label: "任务管理", group: "机器人管理" },
+      { id: "schedule", label: "定时任务", group: "机器人管理" },
+      { id: "memory", label: "记忆与人设", group: "机器人管理" },
+      { id: "knowledge", label: "知识库", group: "机器人管理" },
+      { id: "model", label: "模型", group: "模型与能力" },
+      { id: "capability", label: "能力与上传", group: "模型与能力" },
+      { id: "permission", label: "权限", group: "模型与能力" },
+      { id: "search", label: "搜索引擎", group: "模型与能力" },
+      { id: "im", label: "IM", group: "系统与连接" },
+      { id: "network", label: "网络", group: "系统与连接" },
+      { id: "computer", label: "电脑", group: "系统与连接" }
     ];
   };
 
@@ -1714,6 +1821,79 @@
     if (page === "vnc.html") return "vnc";
     if (page === "view.html") return "page";
     return "";
+  };
+
+  // ---------- 素材上传（与桌面端 desktopBotMaterials.ts 同协议） ----------
+
+  root.mbotMaterialChunkBytes = 4 * 1024 * 1024;
+  root.mbotMaterialHardMaxBytes = 2048 * 1024 * 1024;
+
+  root.mbotMaterialLimitBytes = function (maxMB) {
+    var mb = Math.round(Number(maxMB));
+    if (!isFinite(mb) || mb < 200) return 200 * 1024 * 1024;
+    if (mb > 1024) mb = 1024;
+    return mb * 1024 * 1024;
+  };
+
+  root.mbotFormatFileSize = function (bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10 * 1024 ? 1 : 0) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(n < 100 * 1024 * 1024 ? 1 : 0) + " MB";
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  };
+
+  root.mbotMaterialsBlock = function (paths) {
+    var list = Array.isArray(paths) ? paths : [];
+    var clean = [];
+    for (var i = 0; i < list.length; i++) {
+      var p = String(list[i] || "").trim();
+      if (p) clean.push("- " + p);
+    }
+    if (!clean.length) return "";
+    return "[素材]\n" + clean.join("\n");
+  };
+
+  root.mbotWithMaterials = function (text, paths) {
+    var clean = String(text || "").trim();
+    var block = root.mbotMaterialsBlock(paths);
+    if (!block) return clean;
+    if (!clean) return "请查看以下素材文件：\n" + block;
+    return clean + "\n\n" + block;
+  };
+
+  root.mbotMaterialChunkRequest = function (botId, uploadId, name, offset, total, dataBase64, allowOversize) {
+    return {
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/desktop/files",
+      method: "POST",
+      body: {
+        upload_id: String(uploadId || ""),
+        name: String(name || "file"),
+        offset: Number(offset) || 0,
+        total: Number(total) || 0,
+        data: String(dataBase64 || ""),
+        allow_oversize: !!allowOversize
+      }
+    };
+  };
+
+  // ---------- 侧边栏额度展示 ----------
+
+  root.mbotFormatCreditBalance = function (view) {
+    if (!view || typeof view !== "object" || !view.applies) {
+      return { show: false, label: "", value: "", notice: "" };
+    }
+    if (view.unlimited || !(Number(view.limit) > 0)) {
+      return { show: true, label: "免费额度", value: "无限制", notice: "" };
+    }
+    var rem = Number(view.remaining);
+    if (!isFinite(rem) || rem < 0) rem = 0;
+    var lim = Number(view.limit) || 0;
+    var value = rem >= 100 ? String(Math.round(rem)) : (rem >= 10 ? rem.toFixed(1) : rem.toFixed(2));
+    var notice = "";
+    if (rem <= 0) notice = "empty";
+    else if (lim > 0 && rem / lim <= 0.15) notice = "low";
+    return { show: true, label: "免费额度", value: value, notice: notice };
   };
 
 })(typeof window !== "undefined" ? window : this);
