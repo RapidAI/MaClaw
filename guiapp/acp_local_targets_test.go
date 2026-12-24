@@ -628,7 +628,7 @@ func TestLocalACPTargetsAutoDiscoversAntigravityAndRespectsOverrides(t *testing.
 	}
 
 	// localRelaySettingsWithACPTargets exposes antigravity as available.
-	app := &App{}
+	app := &App{testHomeDir: home}
 	relaySettings := localRelaySettingsWithACPTargets(app, localrelay.Settings{FilesEnabled: true})
 	foundRelayAG := false
 	for _, rt := range relaySettings.ACPTargets {
