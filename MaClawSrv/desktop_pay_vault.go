@@ -59,30 +59,19 @@ type payVaultStatus struct {
 	Expired     bool      `json:"expired,omitempty"`
 }
 
+// normalizePayRetention accepts canonical enum values (once/day/week/month,
+// produced by BotIntake in any language) or exact UI choice button labels.
 func normalizePayRetention(raw string) (string, bool) {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	switch s {
-	case "once", "1", "一次", "一次（本次用完即删）", "单次", "仅一次", "用完即删":
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "once", "一次":
 		return payRetentionOnce, true
-	case "day", "1d", "24h", "一天", "1天", "一日":
+	case "day", "一天":
 		return payRetentionDay, true
-	case "week", "7d", "1w", "一周", "1周", "一星期", "7天":
+	case "week", "一周":
 		return payRetentionWeek, true
-	case "month", "30d", "1m", "一月", "1月", "一个月", "1个月", "30天":
+	case "month", "一月":
 		return payRetentionMonth, true
 	default:
-		if strings.Contains(s, "一次") || strings.Contains(s, "单次") {
-			return payRetentionOnce, true
-		}
-		if strings.Contains(s, "一天") || strings.Contains(s, "1天") {
-			return payRetentionDay, true
-		}
-		if strings.Contains(s, "一周") || strings.Contains(s, "1周") || strings.Contains(s, "7天") {
-			return payRetentionWeek, true
-		}
-		if strings.Contains(s, "一月") || strings.Contains(s, "一个月") || strings.Contains(s, "30天") {
-			return payRetentionMonth, true
-		}
 		return "", false
 	}
 }
@@ -267,30 +256,13 @@ func payVaultDeleteLocked(owner string) {
 }
 
 // normalizePayVaultSite canonicalizes a shopping site name or URL to a stable
-// site key (e.g. "jd.com", "taobao.com", "pinduoduo.com") so each shopping
-// platform stores its own payment password independently.
+// normalizePayVaultSite maps a URL or canonical hostname into a normalized
+// site key (e.g. "jd.com", "taobao.com", "pinduoduo.com") using structural
+// domain normalization (no natural-language keyword matching).
 func normalizePayVaultSite(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
-	}
-	switch {
-	case strings.Contains(s, "jd.com") || strings.Contains(s, "京东"):
-		return "jd.com"
-	case strings.Contains(s, "taobao.com") || strings.Contains(s, "tmall.com") || strings.Contains(s, "alipay.com") || strings.Contains(s, "淘宝") || strings.Contains(s, "天猫"):
-		return "taobao.com"
-	case strings.Contains(s, "pinduoduo.com") || strings.Contains(s, "yangkeduo.com") || strings.Contains(s, "拼多多"):
-		return "pinduoduo.com"
-	case strings.Contains(s, "meituan.com") || strings.Contains(s, "美团"):
-		return "meituan.com"
-	case strings.Contains(s, "ele.me") || strings.Contains(s, "饿了么"):
-		return "ele.me"
-	case strings.Contains(s, "suning.com") || strings.Contains(s, "苏宁"):
-		return "suning.com"
-	case strings.Contains(s, "vip.com") || strings.Contains(s, "唯品会"):
-		return "vip.com"
-	case strings.Contains(s, "amazon.") || strings.Contains(s, "亚马逊"):
-		return "amazon.com"
 	}
 	// Extract host from URL if present.
 	if idx := strings.Index(s, "://"); idx >= 0 {
@@ -303,10 +275,32 @@ func normalizePayVaultSite(raw string) string {
 		s = s[:idx]
 	}
 	s = strings.TrimPrefix(s, "www.")
-	if strings.Contains(s, ".") && !strings.ContainsAny(s, " \t\r\n") {
-		return s
+	if !strings.Contains(s, ".") || strings.ContainsAny(s, " \t\r\n") {
+		return ""
 	}
-	return ""
+	// Map sibling domain aliases of the same payment ecosystem to one vault key.
+	switch {
+	case s == "jd.com" || strings.HasSuffix(s, ".jd.com"):
+		return "jd.com"
+	case s == "taobao.com" || strings.HasSuffix(s, ".taobao.com") ||
+		s == "tmall.com" || strings.HasSuffix(s, ".tmall.com") ||
+		s == "alipay.com" || strings.HasSuffix(s, ".alipay.com"):
+		return "taobao.com"
+	case s == "pinduoduo.com" || strings.HasSuffix(s, ".pinduoduo.com") ||
+		s == "yangkeduo.com" || strings.HasSuffix(s, ".yangkeduo.com"):
+		return "pinduoduo.com"
+	case s == "meituan.com" || strings.HasSuffix(s, ".meituan.com"):
+		return "meituan.com"
+	case s == "ele.me" || strings.HasSuffix(s, ".ele.me"):
+		return "ele.me"
+	case s == "suning.com" || strings.HasSuffix(s, ".suning.com"):
+		return "suning.com"
+	case s == "vip.com" || strings.HasSuffix(s, ".vip.com"):
+		return "vip.com"
+	case s == "amazon.com" || strings.HasSuffix(s, ".amazon.com") || strings.Contains(s, ".amazon.") || strings.HasPrefix(s, "amazon."):
+		return "amazon.com"
+	}
+	return s
 }
 
 func payVaultSiteLabel(site string) string {
@@ -345,6 +339,48 @@ func desktopPayVaultScopeKey(owner, site string) string {
 		return owner + "::site::" + s
 	}
 	return owner
+}
+
+// payVaultSecretNameForSite builds a ValidSecretName (^[A-Z][A-Z0-9_]{0,63}$)
+// bound to one shopping site, e.g. "jd.com" -> "PAYMENT_PASSWORD_JD_COM".
+// This ensures both client-side secret caches (guiapp) and server-side storage
+// keep each site's payment password strictly isolated even across restarts.
+func payVaultSecretNameForSite(site string) string {
+	s := normalizePayVaultSite(site)
+	if s == "" {
+		return "PAYMENT_PASSWORD"
+	}
+	var b strings.Builder
+	b.WriteString("PAYMENT_PASSWORD_")
+	for _, r := range strings.ToUpper(s) {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return b.String()
+}
+
+// isPaymentPasswordSecretName reports whether name is PAYMENT_PASSWORD or a
+// site-scoped PAYMENT_PASSWORD_<SITE> name, and extracts the normalized site
+// key if present.
+func parsePaymentPasswordSecretName(name string) (site string, isPayPwd bool) {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "PAYMENT_PASSWORD" {
+		return "", true
+	}
+	rest, ok := strings.CutPrefix(upper, "PAYMENT_PASSWORD_")
+	if !ok || rest == "" {
+		return "", false
+	}
+	// Convert e.g. "JD_COM" -> "jd.com", "TAOBAO_COM" -> "taobao.com".
+	dotted := strings.ToLower(strings.ReplaceAll(rest, "_", "."))
+	return normalizePayVaultSite(dotted), true
 }
 
 // desktopPayVaultStore encrypts and stores a user's payment password.

@@ -510,13 +510,18 @@ func (h *IMMessageHandler) compactAgentLoopConversation(ctx *LoopContext, userID
 		},
 	})
 	if checkpoint.WouldApply && mode == agent.ContextCheckpointShadow {
-		log.Printf("[context-checkpoint] mode=shadow owner=%q before=%d after~=%d dropped=%d (no persistence)", sessionKey, checkpoint.BeforeTokens, checkpoint.AfterTokens, checkpoint.DroppedCount)
+		log.Printf("[context-checkpoint] mode=shadow owner=%q before=%d after~=%d system=%d tools=%d limit=%d dropped=%d (no persistence)", sessionKey, checkpoint.BeforeTokens, checkpoint.AfterTokens, checkpoint.SystemTokens, toolsTokenBudget, effectiveTokenLimit, checkpoint.DroppedCount)
 	}
 	if checkpoint.Applied {
-		log.Printf("[context-checkpoint] mode=%s owner=%q before=%d after=%d dropped=%d handle=%s", mode, sessionKey, checkpoint.BeforeTokens, checkpoint.AfterTokens, checkpoint.DroppedCount, checkpoint.Handle.ID)
+		log.Printf("[context-checkpoint] mode=%s owner=%q before=%d after=%d system=%d tools=%d limit=%d dropped=%d handle=%s", mode, sessionKey, checkpoint.BeforeTokens, checkpoint.AfterTokens, checkpoint.SystemTokens, toolsTokenBudget, effectiveTokenLimit, checkpoint.DroppedCount, checkpoint.Handle.ID)
+		if effectiveTokenLimit > 0 && checkpoint.AfterTokens+toolsTokenBudget > effectiveTokenLimit {
+			log.Printf("[context-checkpoint] warning owner=%q after=%d+tools=%d exceeds limit=%d (system=%d); check for system prompt or single-group bloat", sessionKey, checkpoint.AfterTokens, toolsTokenBudget, effectiveTokenLimit, checkpoint.SystemTokens)
+		}
 		if mode == agent.ContextCheckpointOn {
 			return checkpoint.Conversation
 		}
+	} else if effectiveTokenLimit > 0 && checkpoint.SystemTokens+toolsTokenBudget >= effectiveTokenLimit {
+		log.Printf("[context-checkpoint] warning owner=%q reason=%s system=%d+tools=%d exceeds limit=%d (before=%d)", sessionKey, checkpoint.Reason, checkpoint.SystemTokens, toolsTokenBudget, effectiveTokenLimit, checkpoint.BeforeTokens)
 	}
 	// Folding older desktop screenshots happens before the fit check. Keep
 	// that folded transcript: the token count treats an image as a flat 85,

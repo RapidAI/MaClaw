@@ -452,7 +452,7 @@ func (s *CodingSubAgent) applyCodingInteractiveAcceptance(task *TaskItem, summar
 			// of the console input buffer. The console copy that proved
 			// it is already gone; the window driver starts its own.
 			driven = s.driveAcceptanceWindow(ctx, app, task, choice, checks)
-		} else {
+		} else if driven.Kind == "" {
 			driven.Kind = acceptanceKindConsole
 		}
 	}
@@ -469,6 +469,9 @@ func (s *CodingSubAgent) applyCodingInteractiveAcceptance(task *TaskItem, summar
 	}
 	if choice.kind == acceptanceKindWeb && driven.Launch != "" {
 		writeAcceptanceBufferFile(project, "page.txt", driven.Launch)
+	}
+	if driven.Kind == acceptanceKindNone && driven.Status == acceptanceStatusSkipped && brief == nil && !acceptanceExcusePresent(summary) {
+		return summary, driven
 	}
 	return spliceAcceptanceSummary(summary, driven), driven
 }

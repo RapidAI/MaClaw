@@ -1165,3 +1165,88 @@ func TestDirectoryKeepsASpentRemoteSessionOpen(t *testing.T) {
 		t.Fatalf("cancelled status=%s", got)
 	}
 }
+
+// Regression test: on llama.cpp endpoints (StrictToolList=true), model
+// discovery emits semanticDiscoveryDirectoryStrictPreface right after the
+// directory heading. Previously directoryLineStaysInside only recognized
+// semanticDiscoveryDirectoryPreface, causing directorySectionEnd to stop at
+// the preface line and duplicate the entire directory on every single
+// projectSemanticDirectoryPrompt call (growing systemPrompt to 260k+ tokens).
+func TestSemanticPromptWithTurnDirectoryIdempotentForStrictToolList(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	base := "system header\nGoverned tools: fence\n"
+	exposure := semanticDirectoryExposure{
+		StrictToolList: true,
+		Granted:        map[string]bool{"web_search": true},
+		Catalog: []semanticTurnDirectoryEntry{
+			{Name: "skill_alpha", Summary: "Alpha skill summary"},
+			{Name: "srv__tool_beta", Summary: "Beta MCP summary"},
+		},
+	}
+
+	prompt := semanticPromptWithTurnDirectory(base, discovery, exposure)
+	firstLen := len(prompt)
+
+	for i := 0; i < 20; i++ {
+		prompt = semanticPromptWithTurnDirectory(prompt, discovery, exposure)
+		if len(prompt) != firstLen {
+			t.Fatalf("iter %d: prompt grew from %d to %d bytes (directory duplicated)", i, firstLen, len(prompt))
+		}
+		if got := strings.Count(prompt, semanticTurnDirectoryHeading); got != 1 {
+			t.Fatalf("iter %d: heading count=%d, want 1", i, got)
+		}
+		if got := strings.Count(prompt, semanticTurnDirectoryClose); got != 1 {
+			t.Fatalf("iter %d: close marker count=%d, want 1", i, got)
+		}
+		if got := strings.Count(prompt, strings.TrimSuffix(semanticDiscoveryDirectoryStrictPreface, "\n")); got != 1 {
+			t.Fatalf("iter %d: strict preface count=%d, want 1", i, got)
+		}
+		if !strings.Contains(prompt, "Governed tools: fence") {
+			t.Fatalf("iter %d: grant fence lost", i)
+		}
+	}
+
+	// Verify toggling between StrictToolList true <-> false and updating state
+	// (e.g. denied petition, new grant) replaces the directory cleanly in place.
+	exposure.StrictToolList = false
+	exposure.Denied = map[string]bool{"generate_pdf": true}
+	prompt = semanticPromptWithTurnDirectory(prompt, discovery, exposure)
+	if strings.Contains(prompt, strings.TrimSuffix(semanticDiscoveryDirectoryStrictPreface, "\n")) {
+		t.Fatalf("stale strict preface survived toggle to non-strict:\n%s", prompt)
+	}
+	if got := strings.Count(prompt, strings.TrimSuffix(semanticDiscoveryDirectoryPreface, "\n")); got != 1 {
+		t.Fatalf("non-strict preface count=%d, want 1", got)
+	}
+	if got := strings.Count(prompt, semanticTurnDirectoryClose); got != 1 {
+		t.Fatalf("close marker count after toggle=%d, want 1", got)
+	}
+
+	exposure.StrictToolList = true
+	prompt = semanticPromptWithTurnDirectory(prompt, discovery, exposure)
+	if strings.Contains(prompt, strings.TrimSuffix(semanticDiscoveryDirectoryPreface, "\n")) {
+		t.Fatalf("stale non-strict preface survived toggle back to strict:\n%s", prompt)
+	}
+	if got := strings.Count(prompt, strings.TrimSuffix(semanticDiscoveryDirectoryStrictPreface, "\n")); got != 1 {
+		t.Fatalf("strict preface count after toggle back=%d, want 1", got)
+	}
+	if got := strings.Count(prompt, semanticTurnDirectoryClose); got != 1 {
+		t.Fatalf("close marker count after toggle back=%d, want 1", got)
+	}
+	if strings.Index(prompt, semanticTurnDirectoryClose) > strings.Index(prompt, "Governed tools: fence") {
+		t.Fatalf("directory order corrupted relative to grant fence:\n%s", prompt)
+	}
+
+	// Verify multi-line Wait / Unavailable notes are normalized to single lines
+	// so they can never cause directorySectionEnd to stop early and duplicate.
+	exposure.Wait = map[string]string{"web_fetch": "line1\nline2"}
+	exposure.Unavailable = map[string]string{"knowledge_search": "unavail1\nunavail2"}
+	prompt = semanticPromptWithTurnDirectory(prompt, discovery, exposure)
+	mlLen := len(prompt)
+	prompt = semanticPromptWithTurnDirectory(prompt, discovery, exposure)
+	if len(prompt) != mlLen {
+		t.Fatalf("multi-line note caused directory growth: %d -> %d", mlLen, len(prompt))
+	}
+	if got := strings.Count(prompt, semanticTurnDirectoryClose); got != 1 {
+		t.Fatalf("close marker count with multi-line notes=%d, want 1", got)
+	}
+}

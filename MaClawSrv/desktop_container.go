@@ -202,6 +202,9 @@ func desktopContainerFile(ctx context.Context, scope agentruntime.Scope, action 
 	if err != nil {
 		return "", fmt.Errorf("desktop %s rejected the path: %w", action, err)
 	}
+	if err := desktopPathConfined(scope, resolved); err != nil {
+		return "", err
+	}
 	content := desktopRawArg(args, "content")
 	oldString := desktopRawArg(args, "old_string")
 	newString := desktopRawArg(args, "new_string")

@@ -37,6 +37,24 @@ func TestPublishListReadPositiveRequiresStructuralEvidence(t *testing.T) {
 	if publishListReadPositive(spec, publishListReadEvidence{URL: "about:blank"}) {
 		t.Fatal("a blank page is not list-read evidence")
 	}
+	specWithID := PublishSpec{
+		PostURL: "https://www.xiaohongshu.com/explore/{id}",
+		VerifyURL: "https://creator.xiaohongshu.com/new/note-manager",
+	}
+	if !publishListReadPositive(specWithID, publishListReadEvidence{
+		URL:     "https://creator.xiaohongshu.com/new/note-manager",
+		Manage:  true,
+		AttrIDs: []string{"6b2c7819000000000c00cf05"},
+	}) {
+		t.Fatal("a rendered SPA post list with post-id data attributes is structural list-read evidence")
+	}
+	if publishListReadPositive(specWithID, publishListReadEvidence{
+		URL:     "https://creator.xiaohongshu.com/new/note-manager",
+		Manage:  true,
+		AttrIDs: []string{"not-a-post-id"},
+	}) {
+		t.Fatal("non-matching data attributes must not count as list-read evidence")
+	}
 }
 
 func TestListTitleHitRejectsADifferentContinuation(t *testing.T) {

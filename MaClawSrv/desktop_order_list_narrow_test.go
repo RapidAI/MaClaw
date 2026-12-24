@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -342,5 +343,62 @@ func TestOrderListSemanticLLMFallbackForArbitraryShopSite(t *testing.T) {
 	after, ok := desktopPaymentEpisodeFor(scope)
 	if !ok || after.State != desktopPaymentSucceeded {
 		t.Fatalf("expected episode closed as succeeded, got state=%q evidence=%q", after.State, after.Evidence)
+	}
+}
+
+// Regression (Bot 3 run_2acb3af2 2026-12-24): after a restart during payment
+// verification, the model inspected https://order.jd.com/center/list.action
+// via script/bash OCR and never called shop_readback. Because ParseShopPage
+// clears top-level PaymentStatus on multi-order pages, proactive page scan
+// previously ignored the order list and the episode settled as unverified.
+// Proactive page scan must narrow the multi-order list to this purchase and
+// close the verifying episode as succeeded.
+func TestProactivePaymentHoldNarrowsMultiOrderListWithoutShopReadback(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	tmpDir := t.TempDir()
+	desktopLedgerDir = func() string { return tmpDir }
+	originRun := "run-proactive-narrow-origin"
+	verifyRun := "run-proactive-narrow-verify"
+	desktopBoughtProducts.Delete(originRun)
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopBoughtProducts.Delete(originRun)
+		for _, id := range []string{originRun, verifyRun} {
+			desktopLedgerRunKeys.Delete(id)
+			browser.ClearRunCheckoutCommit(id)
+			desktopOrderSnapshotClear(id)
+		}
+	})
+
+	origin := agentruntime.Scope{TenantID: "t-proactive", UserID: "u-proactive", InstanceID: "inst-proactive", RunID: originRun}
+	verify := origin
+	verify.RunID = verifyRun
+
+	desktopRememberPickedProduct(originRun, "风味花果茶蓝莓汁果味饮料 360ml*1瓶", "¥1.80")
+	desktopRememberBoughtProduct(originRun, "风味花果茶蓝莓汁果味饮料 360ml*1瓶", "¥1.80")
+	desktopBeginManualPaymentEpisode(origin)
+	episode, ok := desktopPaymentEpisodeFor(origin)
+	if !ok || len(episode.Items) != 1 {
+		t.Fatalf("expected payment episode with item, got ok=%v items=%+v", ok, episode.Items)
+	}
+	episode.CreatedAt = time.Date(2026, 12, 6, 7, 14, 45, 0, time.Local)
+	episode.State = desktopPaymentVerifying
+	episode.ContinuationRun = verifyRun
+	desktopStorePaymentEpisode(verify, episode)
+
+	prevPage := desktopReadCheckoutPage
+	t.Cleanup(func() { desktopReadCheckoutPage = prevPage })
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{
+			URL:     "https://order.jd.com/center/list.action",
+			Context: jdOrderListText,
+		}
+	}
+
+	desktopProactivePaymentHold(context.Background(), verify)
+
+	after, ok := desktopPaymentEpisodeFor(verify)
+	if !ok || after.State != desktopPaymentSucceeded {
+		t.Fatalf("proactive page scan must narrow multi-order list and close episode as succeeded, got state=%q evidence=%q", after.State, after.Evidence)
 	}
 }

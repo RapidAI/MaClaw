@@ -110,16 +110,20 @@ func MaterializedEffect(tool string) bool {
 // published (see MaterializedEffect). GUI/browser/file mutations are
 // conservatively treated as effects: a click, keypress, page script, app step,
 // file write, upload, or publish may already have submitted or changed the
-// machine, even when the model meant it as navigation. Shell commands are
-// inverted: only a narrow,
+// machine, even when the model meant it as navigation. Pure viewport/focus
+// positioning ("navigate", "window") is intentionally NOT journaled: within a
+// multi-site or multi-step run (or after crash recovery), returning to a URL
+// or window visited earlier must actually switch the browser/window rather
+// than replaying an earlier result string while leaving the viewport on
+// another site. Shell commands are inverted: only a narrow,
 // single-command read-only allowlist may run again; every other shell command
 // is journaled because rm, curl | sh, package managers, and application CLIs
 // are indistinguishable from inspection at this layer.
 func SideEffect(tool, command string) bool {
 	switch EffectName(tool, command) {
 	case "send_to_user", "email", "delivery", "deliver", "install", "charge", "git push", "docker compose up",
-		"navigate", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_run",
-		"batch", "rich_fill", "app_run", "app_open", "computer", "file_write", "file_edit", "clipboard_set", "window":
+		"click", "type", "press", "task_run", "script", "upload", "publish", "skill_run",
+		"batch", "rich_fill", "app_run", "app_open", "computer", "file_write", "file_edit", "clipboard_set":
 		return true
 	case "bash":
 		return !bashReadOnly(command)

@@ -216,7 +216,7 @@ func DetectPendingAnswer(text string, openQuestion string) (PendingAnswer, bool)
 // like a receipt for a NEW task (「收到，这就开始做」), because no task was
 // started: the work that was already waiting for this answer continues.
 func PendingAnswerReply() string {
-	return "收到，按你说的继续。"
+	return "好的，明白啦，我接着往下处理。"
 }
 
 // pendingAnswerOpensItsOwnSubject reports whether a message asks for

@@ -101,6 +101,19 @@ func (s *HTTPServer) handleCancelCommitment(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "commitment_id": commitmentID})
 }
 
+func (s *HTTPServer) handleCompleteCommitment(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
+	var in userCommitmentCommandRequest
+	if !decodeOptionalJSON(w, r, &in) {
+		return
+	}
+	commitmentID := strings.TrimSpace(r.PathValue("commitmentId"))
+	if err := s.svc.CompleteCommitment(r.Context(), p, commitmentID, in.Reason); err != nil {
+		writeJSON(w, commitmentErrorStatus(err), map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "commitment_id": commitmentID})
+}
+
 func (s *HTTPServer) handleReprioritizeCommitment(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
 	var in userCommitmentCommandRequest
 	if !decodeJSON(w, r, &in) {

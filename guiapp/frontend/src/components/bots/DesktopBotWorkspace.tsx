@@ -60,6 +60,7 @@ import {
     CancelDesktopBotRun,
     PauseDesktopBotRun,
     CancelDesktopBotCommitment,
+    CompleteDesktopBotCommitment,
     CancelDesktopBotQueueItem,
     PauseDesktopBotCommitment,
     ResumeDesktopBotCommitment,
@@ -1363,6 +1364,7 @@ type DesktopBotActiveRunRow = {
     commitment_next_action?: string;
     commitment_open_question?: string;
     commitment_blocker?: string;
+    commitment_unverified_reason?: string;
     commitment_next_wake_at?: string;
     commitment_wake_reason?: string;
     // The question this task is parked on, with the choices the bot offered.
@@ -1529,12 +1531,23 @@ function taskWaitsOnDesktop(row: DesktopBotActiveRunRow): boolean {
     return /桌面|desktop|person[_ -]?busy/i.test(text);
 }
 
+function isUnverifiedTaskRow(row: DesktopBotActiveRunRow): boolean {
+    if ((row.commitment_unverified_reason || '').trim() !== '') return true;
+    const combined = [row.commitment_open_question, row.commitment_pending_ask?.question]
+        .map(value => String(value || ''))
+        .join(' ');
+    return combined.includes('这件还不能确认已经完成');
+}
+
 function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang: string): string {
     const status = (row.commitment_status || '').trim();
     const wait = (row.commitment_wait_reason || '').trim();
     if (!status) return fallback;
     if (status === 'waiting') {
-        if (wait === 'user_input' || wait === 'manual_review') return localizeText(lang, 'Waiting for your answer', '等待回复', '等待回覆');
+        if (wait === 'user_input' || wait === 'manual_review') {
+            if (isUnverifiedTaskRow(row)) return localizeText(lang, 'Awaiting confirmation', '待确认结果', '待確認結果');
+            return localizeText(lang, 'Waiting for your answer', '等待回复', '等待回覆');
+        }
         if (wait === 'recheck') {
             if (taskWaitsOnDesktop(row)) return localizeText(lang, 'Waiting for the desktop, continues automatically', '等待桌面空闲，自动继续', '等待桌面空閒，自動繼續');
             return localizeText(lang, 'Waiting for the machine', '等机器回来', '等機器回來');
@@ -2064,6 +2077,7 @@ ${command}`,
             taskAnswerPlaceholder: 'Type your reply…',
             taskContinueNow: 'Continue now',
             taskNeedReplyBadge: 'Reply needed',
+            taskConfirmDoneBadge: 'Confirm done',
             taskWaitDesktopIdle: 'Waiting for the desktop, continues automatically',
             taskDefaultBadge: 'Default',
             taskDefaultAuto: (answer: string, left: string) => `No reply in ${left} — continues with "${answer}"`,
@@ -2082,6 +2096,7 @@ ${command}`,
             taskPrioritySaved: 'Priority updated.',
             taskStopped: 'Stopped.',
             taskCancelled: 'Cancelled.',
+            taskCompleted: 'Marked as completed.',
             taskStaleHint: 'Not tracked by this app; its process may be gone. Cancel closes the record.',
             taskUntitled: 'Untitled run',
             scheduleEmpty: 'No schedules yet.',
@@ -2475,6 +2490,7 @@ ${command}`,
             taskAnswerPlaceholder: '寫下你的回覆…',
             taskContinueNow: '立即繼續',
             taskNeedReplyBadge: '需要你回覆',
+            taskConfirmDoneBadge: '可確認完成',
             taskWaitDesktopIdle: '等待桌面空閒，自動繼續',
             taskDefaultBadge: '預設',
             taskDefaultAuto: (answer: string, left: string) => `未回覆將在 ${left} 後按預設「${answer}」繼續`,
@@ -2493,6 +2509,7 @@ ${command}`,
             taskPrioritySaved: '優先級已更新。',
             taskStopped: '已停止。',
             taskCancelled: '已取消。',
+            taskCompleted: '已確認完成。',
             taskStaleHint: '這條記錄仍標為進行中，但可能已沒有在跑。取消會關閉它。',
             taskUntitled: '未命名任務',
             scheduleEmpty: '還沒有定時任務。',
@@ -2893,6 +2910,7 @@ ${command}`,
         taskAnswerPlaceholder: '写下你的回复…',
         taskContinueNow: '立即继续',
         taskNeedReplyBadge: '需要你回复',
+        taskConfirmDoneBadge: '可确认完成',
         taskWaitDesktopIdle: '等待桌面空闲，自动继续',
         taskDefaultBadge: '默认',
         taskDefaultAuto: (answer: string, left: string) => `未回复将在 ${left} 后按默认「${answer}」继续`,
@@ -2911,6 +2929,7 @@ ${command}`,
         taskPrioritySaved: '优先级已更新。',
         taskStopped: '已停止。',
         taskCancelled: '已取消。',
+        taskCompleted: '已确认完成。',
         taskStaleHint: '这条记录仍标为进行中，但可能已没有在跑。取消会关闭它。',
         taskUntitled: '未命名任务',
         scheduleEmpty: '还没有定时任务。',
@@ -7636,6 +7655,44 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         }
     };
 
+    const completeCommitment = async (botId: string, row: DesktopBotActiveRunRow) => {
+        const commitmentId = (row.commitment_id || '').trim();
+        if (!commitmentId) return;
+        const key = activeRowKey(botId, row);
+        if (taskBusy[key]) return;
+        setTaskBusy(prev => ({ ...prev, [key]: true }));
+        try {
+            await CompleteDesktopBotCommitment(botId, commitmentId);
+            if (userIdRef.current !== userId) return;
+            markTaskAskResolved(botId, row);
+            clearTaskMultiPicks(commitmentId);
+            setTaskReplyDrafts(prev => {
+                if (!(commitmentId in prev)) return prev;
+                const next = { ...prev };
+                delete next[commitmentId];
+                return next;
+            });
+            setTaskFreeReplyOpen(prev => {
+                if (!prev[commitmentId]) return prev;
+                const next = { ...prev };
+                delete next[commitmentId];
+                return next;
+            });
+            bumpActiveRunsGen(botId);
+            setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => activeRowKey(botId, item) !== key) }));
+            setTaskNotice({ text: text.taskCompleted, error: false, fromAction: true });
+        } catch (error) {
+            setTaskNotice({ text: friendlyFailure(failureMessage(error), lang) || text.unavailable, error: true, fromAction: true });
+        } finally {
+            setTaskBusy(prev => {
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
+            taskReload.current();
+        }
+    };
+
     const runCommitmentCommand = async (botId: string, row: DesktopBotActiveRunRow, action: () => Promise<void>, notice: string, onSuccess?: () => void) => {
         if (!row.commitment_id) return;
         const key = activeRowKey(botId, row);
@@ -11912,7 +11969,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const priority = row.commitment_priority || 0;
                                         const waitReason = row.commitment_wait_reason || '';
                                         const userPaused = row.paused === true || waitReason === 'user_pause';
-                                        const needsReplyBadge = (waitReason === 'user_input' || waitReason === 'manual_review') && !defaultAnswer;
+                                        const unverifiedConfirm = (waitReason === 'user_input' || waitReason === 'manual_review') && isUnverifiedTaskRow(row);
+                                        const needsReplyBadge = (waitReason === 'user_input' || waitReason === 'manual_review') && !defaultAnswer && !unverifiedConfirm;
                                         const recheckWait = waitReason === 'recheck' && row.commitment_status === 'waiting';
                                         const waitsOnPerson = waitReason === 'user_input' || waitReason === 'manual_review';
                                         const commitmentId = (row.commitment_id || '').trim();
@@ -11984,6 +12042,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                     <div className="desktop-bot-schedule__when">
                                                         <span className={`desktop-bot-task__state ${tone}`}><i aria-hidden="true" />{state}</span>
                                                         {needsReplyBadge ? <span className="desktop-bot-task__badge is-required" data-testid={`desktop-bot-task-required-${row.commitment_id}`}>{text.taskNeedReplyBadge}</span> : null}
+                                                        {unverifiedConfirm ? <span className="desktop-bot-task__badge is-unverified" data-testid={`desktop-bot-task-unverified-${row.commitment_id}`}>{text.taskConfirmDoneBadge}</span> : null}
                                                         {metaBits.length > 0 ? <span className="desktop-bot-task__meta">{metaBits.join(' · ')}</span> : null}
                                                         {row.run_id ? <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span> : null}
                                                     </div>
@@ -12026,6 +12085,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                                 });
                                                             }}
                                                             onSubmit={answer => { void answerCommitment(selected.id, row, answer); }}
+                                                            onConfirmComplete={unverifiedConfirm ? () => { void completeCommitment(selected.id, row); } : undefined}
                                                             onFocusChat={() => {
                                                                 const input = document.querySelector<HTMLTextAreaElement>('textarea[data-testid="desktop-bot-command"], .desktop-bot-chat__form textarea');
                                                                 if (input) {

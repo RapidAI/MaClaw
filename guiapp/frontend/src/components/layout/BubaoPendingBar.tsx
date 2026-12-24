@@ -104,6 +104,7 @@ function pendingItemReason(item: BubaoPendingItem): string {
  */
 export const BubaoPendingBar = memo(function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocusOps }: Props) {
     const [expanded, setExpanded] = useState(false);
+    const [collapsed, setCollapsed] = useState(false);
     const visible = useMemo(() => {
         if (!items || items.length === 0) return EMPTY_VISIBLE;
         let currentNow = typeof now === "number" ? now : -1;
@@ -124,18 +125,37 @@ export const BubaoPendingBar = memo(function BubaoPendingBar({ items, lang, now,
         [expanded, visible],
     );
     const toggleExpanded = useCallback(() => setExpanded((value) => !value), []);
+    const toggleCollapsed = useCallback(() => setCollapsed((value) => !value), []);
     if (visible.length === 0) return null;
     const heading = localizeText(lang, "Waiting for you", "等你处理", "等你處理");
     const hasMore = visible.length > PENDING_VISIBLE_LIMIT;
     return (
-        <div className="bubao-pending-bar" data-testid="bubao-pending-bar" role="region" aria-label={heading}>
+        <div
+            className={`bubao-pending-bar${collapsed ? " bubao-pending-bar--collapsed" : ""}`}
+            data-testid="bubao-pending-bar"
+            role="region"
+            aria-label={heading}
+        >
             <div className="bubao-pending-bar__head">
-                <span className="bubao-pending-bar__badge" aria-hidden="true">
-                    <PendingGlyph size={13}>{pendingBellIcon}</PendingGlyph>
-                </span>
-                <span className="bubao-pending-bar__title">{heading}</span>
-                <span className="bubao-pending-bar__count">{visible.length}</span>
-                {hasMore && (
+                <button
+                    type="button"
+                    className="bubao-pending-bar__toggle"
+                    data-testid="bubao-pending-toggle"
+                    aria-expanded={!collapsed}
+                    onClick={toggleCollapsed}
+                >
+                    <span className="bubao-pending-bar__badge" aria-hidden="true">
+                        <PendingGlyph size={12}>{pendingBellIcon}</PendingGlyph>
+                    </span>
+                    <span className="bubao-pending-bar__title">{heading}</span>
+                    <span className="bubao-pending-bar__count">{visible.length}</span>
+                    <span className="bubao-pending-bar__chevron" aria-hidden="true">
+                        <PendingGlyph size={13}>
+                            <polyline points={collapsed ? "6 9 12 15 18 9" : "18 15 12 9 6 15"} />
+                        </PendingGlyph>
+                    </span>
+                </button>
+                {!collapsed && hasMore && (
                     <button type="button" className="bubao-pending-bar__more" data-testid="bubao-pending-more"
                         onClick={toggleExpanded}>
                         {expanded
@@ -144,47 +164,51 @@ export const BubaoPendingBar = memo(function BubaoPendingBar({ items, lang, now,
                     </button>
                 )}
             </div>
-            <ul className="bubao-pending-bar__list">
-                {shown.map((item, index) => {
-                    const kind = item.kind === "ops" ? "ops" : "task";
-                    const key = kind === "ops" ? `ops-${item.token || index}` : `task-${item.path || ''}-${index}`;
-                    const title = pendingItemTitle(item);
-                    const reason = pendingItemReason(item);
-                    return (
-                        <li key={key} className="bubao-pending-bar__item" data-testid="bubao-pending-item"
-                            data-pending-kind={kind}>
-                            <span className="bubao-pending-bar__kind" aria-hidden="true">
-                                <PendingGlyph size={12}>{kind === "ops" ? pendingKeyIcon : pendingTaskIcon}</PendingGlyph>
-                            </span>
-                            {title && <span className="bubao-pending-bar__name" title={title}>{title}</span>}
-                            {reason && reason !== title && (
-                                <span className="bubao-pending-bar__reason" title={reason}>{reason}</span>
-                            )}
-                            {kind === "task" ? (
-                                <span className="bubao-pending-bar__actions">
-                                    <button type="button" className="bubao-pending-bar__btn"
-                                        data-testid="bubao-pending-open" onClick={() => onOpenTask?.(item)}>
-                                        {localizeText(lang, "Open", "去处理", "去處理")}
-                                    </button>
-                                    {item.can_steer && (
-                                        <button type="button" className="bubao-pending-bar__btn"
-                                            data-testid="bubao-pending-steer" onClick={() => onSteer?.(item)}>
-                                            {localizeText(lang, "Add requirement", "补充需求", "補充需求")}
-                                        </button>
+            {!collapsed && (
+                <ul className="bubao-pending-bar__list">
+                    {shown.map((item, index) => {
+                        const kind = item.kind === "ops" ? "ops" : "task";
+                        const key = kind === "ops" ? `ops-${item.token || index}` : `task-${item.path || ''}-${index}`;
+                        const title = pendingItemTitle(item);
+                        const reason = pendingItemReason(item);
+                        return (
+                            <li key={key} className="bubao-pending-bar__item" data-testid="bubao-pending-item"
+                                data-pending-kind={kind}>
+                                <span className="bubao-pending-bar__kind" aria-hidden="true">
+                                    <PendingGlyph size={12}>{kind === "ops" ? pendingKeyIcon : pendingTaskIcon}</PendingGlyph>
+                                </span>
+                                <span className="bubao-pending-bar__text">
+                                    {title && <span className="bubao-pending-bar__name" title={title}>{title}</span>}
+                                    {reason && reason !== title && (
+                                        <span className="bubao-pending-bar__reason" title={reason}>{reason}</span>
                                     )}
                                 </span>
-                            ) : (
-                                <span className="bubao-pending-bar__actions">
-                                    <button type="button" className="bubao-pending-bar__btn"
-                                        data-testid="bubao-pending-focus-ops" onClick={() => onFocusOps?.(item)}>
-                                        {localizeText(lang, "Confirm", "去确认", "去確認")}
-                                    </button>
-                                </span>
-                            )}
-                        </li>
-                    );
-                })}
-            </ul>
+                                {kind === "task" ? (
+                                    <span className="bubao-pending-bar__actions">
+                                        <button type="button" className="bubao-pending-bar__btn"
+                                            data-testid="bubao-pending-open" onClick={() => onOpenTask?.(item)}>
+                                            {localizeText(lang, "Open", "去处理", "去處理")}
+                                        </button>
+                                        {item.can_steer && (
+                                            <button type="button" className="bubao-pending-bar__btn bubao-pending-bar__btn--ghost"
+                                                data-testid="bubao-pending-steer" onClick={() => onSteer?.(item)}>
+                                                {localizeText(lang, "Add requirement", "补充需求", "補充需求")}
+                                            </button>
+                                        )}
+                                    </span>
+                                ) : (
+                                    <span className="bubao-pending-bar__actions">
+                                        <button type="button" className="bubao-pending-bar__btn"
+                                            data-testid="bubao-pending-focus-ops" onClick={() => onFocusOps?.(item)}>
+                                            {localizeText(lang, "Confirm", "去确认", "去確認")}
+                                        </button>
+                                    </span>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
         </div>
     );
 });

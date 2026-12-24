@@ -208,7 +208,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			"For web pages use the browser inside that desktop: action=probe once, then action=script. " +
 			"Auto-shopping and auto-pay flow (MUST follow when the user intends to buy something): " +
 			"1) Whenever you detect a shopping/purchase intent in a normal chat turn (NOT a pre-authorized scheduled run), BEFORE opening the store or placing an order, call desktop(action=\"shop_autopay\", mode=\"status\") first. Even if a valid payment password is already stored, every new interactive purchase intent MUST ask the user via ask_user(input_type=\"choice\", options=[\"开启自动支付\", \"手动支付（下单前让我确认）\"]) whether to enable auto-pay for this purchase. " +
-			"2) After the user answers, call desktop(action=\"shop_autopay\", mode=\"set_turn\", enabled=true|false). If enabled=true and has_password=false, ask the user for their payment password using ONLY ask_user(input_type=\"secret\", secret_name=\"PAYMENT_PASSWORD\", question=\"请通过下方安全卡片输入支付密码（加密安全存储，不会写入聊天记录）\") — NEVER ask them to type the password in plain chat. " +
+			"2) After the user answers, call desktop(action=\"shop_autopay\", mode=\"set_turn\", enabled=true|false). If enabled=true and has_password=false, let the host precheck show the site-scoped PAYMENT_PASSWORD_<SITE> secret card (e.g. PAYMENT_PASSWORD_JD_COM) — NEVER ask them to type the password in plain chat. " +
 			"3) As soon as the password is submitted (needs_retention=true), immediately ask how long to retain it using ask_user(input_type=\"choice\", options=[\"一次\", \"一天\", \"一周\", \"一月\"], question=\"支付密码已加密安全存储。请问密码保留多久？\"), then call desktop(action=\"shop_autopay\", mode=\"set_retention\", retention=\"once\"|\"day\"|\"week\"|\"month\"). If a valid password already exists (has_password=true and needs_retention=false), do NOT ask for password or retention again. " +
 			"4) When auto-pay is enabled and ready, proceed to shop, call shop_submit to place/pay the order automatically, and when a payment password box appears on the cashier page call desktop(action=\"shop_pay\") (optionally with x,y or ref/selector if needed) so the host securely fills the stored password without exposing it. Then wait 2-3s and call shop_readback to verify. " +
 			"5) For a SCHEDULED shopping task: BEFORE calling bot_schedule(action=\"create\"), ask the user whether to enable auto-pay for that scheduled task (and if yes and no valid password is stored, collect PAYMENT_PASSWORD and its retention first), then pass auto_pay=true to bot_schedule. When the scheduled task later runs with auto-pay pre-authorized, do NOT ask the user again — directly buy, shop_submit, shop_pay, and shop_readback. " +
@@ -461,14 +461,15 @@ func (m desktopRuntimeModule) InvokeTool(ctx context.Context, request agentrunti
 	}
 	out, err := m.invokeDesktopTool(ctx, request, name, args)
 	release()
-	if err == nil && leaseNote != "" {
+	isAskMarker := err == nil && strings.HasPrefix(out, "__ASK_USER__")
+	if err == nil && leaseNote != "" && !isAskMarker {
 		out = leaseNote + out
 	}
 	desktopWatchdogAfter(scope, err)
 	desktopWatchdogResult(scope, action, args, out, err)
-	if err == nil {
+	if err == nil && !isAskMarker {
 		out += warn
-	} else if warn != "" {
+	} else if err != nil && warn != "" {
 		err = fmt.Errorf("%w%s", err, warn)
 	}
 	return out, err
@@ -757,9 +758,9 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	}
 	recNote := desktopRecoveryAfter(scope, recAtt, out, err, took)
 	coach := desktopProgressNote(desktopOwner(scope), actionName, out, err)
-	if err == nil {
+	if err == nil && !strings.HasPrefix(out, "__ASK_USER__") {
 		out = spillDesktopToolText(ctx, scope, out, actionName)
-		out += recNote + repeatWarn + failWarn + coach
+		out += recNote + repeatWarn + failWarn + coach + desktopConsumeAutoPayCashierNudge(scope.RunID, actionName)
 	} else if failWarn != "" || recNote != "" {
 		err = fmt.Errorf("%w%s%s", err, recNote, failWarn)
 	}
@@ -1923,6 +1924,22 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	// supplement instead of pausing the run and reaping it as missed.
 	if desktopSupplementPending(scope) {
 		return desktopWithSupplementGuard(text), err
+	}
+	if reason == "payment_confirm" && desktopAutoPayActive(scope) {
+		desktopNoteAutoPayCashierReady(scope.RunID)
+		return text, err
+	}
+	if reason == "payment_confirm" && !desktopUnattended(scope.InstanceID) {
+		if turnState, _ := desktopAutoPayTurnState(scope); turnState == "unset" {
+			site := desktopCurrentShoppingSite(scope, "probe", nil)
+			if site != "" {
+				desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+				desktopSetInstanceShoppingSite(scope.InstanceID, site)
+				if ask, ok := desktopAutoPayPrecheck(scope, "probe", nil); ok {
+					return ask, nil
+				}
+			}
+		}
 	}
 	if reason == "payment_confirm" && desktopPaymentVerificationOpen(scope) {
 		return strings.TrimSpace(text + "\n" + desktopPaymentVerificationNote(scope)), err
@@ -5355,6 +5372,9 @@ func attachDesktopShot(msg *agentservice.Message, slot *desktopShotSlot) int {
 	slot.ready = false
 	slot.mu.Unlock()
 	if !ok || msg == nil || shot.Data == "" {
+		return 0
+	}
+	if desktopMessageIsAutoPayAsk(msg) {
 		return 0
 	}
 	// A working screenshot is display only. It is not delivery-tool evidence

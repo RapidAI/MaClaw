@@ -87,7 +87,7 @@ func (s *HTTPServer) handleDesktopSecretFill(w http.ResponseWriter, r *http.Requ
 	}
 	name := strings.TrimSpace(in.Name)
 	scope := agentruntime.Scope{TenantID: p.TenantID, UserID: p.UserID, InstanceID: r.PathValue("instanceId")}
-	if strings.EqualFold(name, "PAYMENT_PASSWORD") {
+	if parsedSite, isPayPwd := parsePaymentPasswordSecretName(name); isPayPwd {
 		if s != nil && s.svc != nil {
 			if inst, err := s.svc.GetInstance(r.Context(), p, r.PathValue("instanceId")); err == nil && inst != nil {
 				if resolved, _, scopeErr := desktopScopeForTurn(agentruntime.TurnRequest{
@@ -98,7 +98,13 @@ func (s *HTTPServer) handleDesktopSecretFill(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
-		site := desktopInstanceShoppingSite(scope.InstanceID)
+		site := parsedSite
+		if site == "" {
+			site = desktopInstanceShoppingSite(scope.InstanceID)
+		}
+		if site != "" {
+			desktopSetInstanceShoppingSite(scope.InstanceID, site)
+		}
 		vaultKey := desktopPayVaultKeyForScope(scope, site)
 		if err := desktopPayVaultStore(vaultKey, in.Value, in.Retention); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "unavailable"})

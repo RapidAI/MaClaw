@@ -48,8 +48,9 @@ type ActiveDesktopRun struct {
 	CommitmentPriority        int        `json:"commitment_priority,omitempty"`
 	CommitmentProgressSummary string     `json:"commitment_progress_summary,omitempty"`
 	CommitmentNextAction      string     `json:"commitment_next_action,omitempty"`
-	CommitmentOpenQuestion    string     `json:"commitment_open_question,omitempty"`
-	CommitmentBlocker         string     `json:"commitment_blocker,omitempty"`
+	CommitmentOpenQuestion     string     `json:"commitment_open_question,omitempty"`
+	CommitmentBlocker          string     `json:"commitment_blocker,omitempty"`
+	CommitmentUnverifiedReason string     `json:"commitment_unverified_reason,omitempty"`
 	CommitmentNextWakeAt      *time.Time `json:"commitment_next_wake_at,omitempty"`
 	CommitmentWakeReason      string     `json:"commitment_wake_reason,omitempty"`
 	// CommitmentPendingAsk is the question the duty is parked on, with the
@@ -123,6 +124,7 @@ type srvCommitmentRow struct {
 	OpenQuestion      string         `json:"open_question"`
 	PendingAsk        *srvPendingAsk `json:"pending_ask,omitempty"`
 	Blocker           string         `json:"blocker"`
+	UnverifiedReason  string         `json:"unverified_reason"`
 	ActiveRunID       string         `json:"active_run_id"`
 	ExecutionEpoch    int            `json:"execution_epoch"`
 	CheckpointVersion int            `json:"checkpoint_version"`
@@ -535,6 +537,7 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	row.CommitmentNextAction = strings.TrimSpace(c.NextAction)
 	row.CommitmentOpenQuestion = strings.TrimSpace(c.OpenQuestion)
 	row.CommitmentBlocker = strings.TrimSpace(c.Blocker)
+	row.CommitmentUnverifiedReason = strings.TrimSpace(c.UnverifiedReason)
 	row.CommitmentWakeReason = strings.TrimSpace(c.WakeReason)
 	if !c.NextWakeAt.IsZero() {
 		t := c.NextWakeAt
@@ -810,6 +813,34 @@ func (s *Service) CancelDesktopCommitment(ctx context.Context, tenantID, userID,
 	var out map[string]any
 	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/cancel"
 	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"reason": "user_cancelled"}, &out); err != nil {
+		return classifyCommitmentError(err)
+	}
+	activeRunID := strings.TrimSpace(projection.ActiveRunID)
+	s.clearStoppedDesktopRun(tenantID, userID, botID, activeRunID)
+	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
+	if activeRunID != "" || handoffAsk || s.personHasBotKeyboard(tenantID, userID, botID) {
+		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+		s.forgetDesktopAttention(tenantID, userID, botID)
+	}
+	return nil
+}
+
+// CompleteDesktopCommitment forwards a person's confirmation that a waiting or
+// unverified commitment is already done to MaClawSrv's commitment authority
+// and releases any local pause/handoff state owned by that task.
+func (s *Service) CompleteDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
+	if s == nil {
+		return ErrSettingsUnavailable
+	}
+	projection, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
+	if err != nil {
+		return classifyCommitmentError(err)
+	}
+	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var out map[string]any
+	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/complete"
+	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"reason": "confirmed_completed_by_user"}, &out); err != nil {
 		return classifyCommitmentError(err)
 	}
 	activeRunID := strings.TrimSpace(projection.ActiveRunID)

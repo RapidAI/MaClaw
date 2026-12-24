@@ -209,6 +209,7 @@ class VoiceAssets {
     String dest, {
     String? hubBase,
     void Function(int received, int total)? onProgress,
+    bool Function(String path)? validate,
   }) async {
     final urls = [
       '$_releaseBase/$file',
@@ -228,10 +229,15 @@ class VoiceAssets {
           ),
           onReceiveProgress: onProgress,
         );
-        if (File(part).lengthSync() > 0) {
+        final partFile = File(part);
+        if (partFile.existsSync() && partFile.lengthSync() > 0) {
+          if (validate != null && !validate(part)) {
+            lastError = StateError('invalid file header');
+            continue;
+          }
           final current = File(dest);
           if (current.existsSync()) current.deleteSync();
-          File(part).renameSync(dest);
+          partFile.renameSync(dest);
           return;
         }
         lastError = StateError('empty body');
@@ -315,15 +321,28 @@ class VoiceAssets {
     void Function(String stage, double progress)? onProgress,
   }) {
     return _ensureAllFuture ??= () async {
+      Object? firstError;
       try {
-        await ensureTts(
-          hubBase: hubBase,
-          onProgress: (s, p) => onProgress?.call(s, p * 0.7),
-        );
-        await ensureAsr(
-          hubBase: hubBase,
-          onProgress: (s, p) => onProgress?.call(s, 0.7 + p * 0.3),
-        );
+        // Download SenseVoice ASR first and independently from Kokoro TTS so
+        // voice recognition becomes usable sooner and a TTS download glitch
+        // never blocks ASR from downloading.
+        try {
+          await ensureAsr(
+            hubBase: hubBase,
+            onProgress: (s, p) => onProgress?.call(s, p * 0.45),
+          );
+        } on Object catch (e) {
+          firstError = e;
+        }
+        try {
+          await ensureTts(
+            hubBase: hubBase,
+            onProgress: (s, p) => onProgress?.call(s, 0.45 + p * 0.55),
+          );
+        } on Object catch (e) {
+          firstError ??= e;
+        }
+        if (firstError != null) throw firstError;
       } finally {
         _ensureAllFuture = null; // a retry after failure starts fresh
       }
@@ -346,6 +365,7 @@ class VoiceAssets {
       asrFile,
       ap,
       hubBase: hubBase,
+      validate: _validGguf,
       onProgress: (r, t) => onProgress?.call(
         sharedL10n.voiceStageDownloadSenseVoice,
         t > 0 ? r / t : 0,

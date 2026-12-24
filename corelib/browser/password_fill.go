@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // FillPasswordField inserts a secret into the focused control with one CDP
@@ -534,8 +535,30 @@ func (s *BrowserAgentSession) FocusCredential(kind string) error {
 	if session == nil {
 		return errors.New("unavailable")
 	}
-	if _, err := session.Eval(focusCredentialJS(kind)); err != nil {
+	expr := focusCredentialJS(kind)
+	res, err := session.Eval(expr)
+	if err != nil {
 		return errors.New("unavailable")
+	}
+	if strings.TrimSpace(res) == "ok" {
+		return nil
+	}
+	// Payment password dialogs (e.g. JD Pay 6-digit password modal) often live
+	// inside a cross-origin iframe attached via CDP. Try attached iframe sessions
+	// when the main document has no matching credential input.
+	deadline := time.Now().Add(3 * time.Second)
+	for _, sid := range session.attachedFrameSessionIDs() {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		per := time.Second
+		if rem < per {
+			per = rem
+		}
+		if fres, ferr := session.EvalOnSessionTimeout(sid, expr, per); ferr == nil && strings.TrimSpace(fres) == "ok" {
+			return nil
+		}
 	}
 	return nil
 }
@@ -550,18 +573,22 @@ func focusCredentialJS(kind string) string {
     return r.width >= 1 && r.height >= 1;
   }
   function blob(el) {
-    return String((el.getAttribute && ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('autocomplete') || ''))) || '').toLowerCase();
+    return String((el.getAttribute && ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('class') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('autocomplete') || '') + ' ' + (el.getAttribute('aria-label') || ''))) || '').toLowerCase();
   }
   function score(el) {
     if (!visible(el) || el.disabled) return 0;
     const type = String((el.getAttribute && (el.getAttribute('type') || el.type)) || '').toLowerCase();
     const text = blob(el);
+    const maxLen = String((el.getAttribute && el.getAttribute('maxlength')) || '');
+    const inputMode = String((el.getAttribute && el.getAttribute('inputmode')) || '').toLowerCase();
     if (want === 'code') {
       if (/one-time-code|otp|验证码/.test(text)) return 2;
       if (type === 'tel' || type === 'number') return 1;
       return 0;
     }
-    if (type === 'password') return 3;
+    if (type === 'password') return 4;
+    if (/pay.?pwd|pay.?pass|支付密码|short.?pwd|six.?pwd|pwd.?input|password/.test(text)) return 3;
+    if ((type === 'tel' || type === 'number' || type === 'text' || inputMode === 'numeric') && (maxLen === '6' || maxLen === '1')) return 3;
     if (type === 'tel' || /phone|mobile|手机|电话/.test(text)) return 2;
     return 0;
   }
@@ -582,6 +609,8 @@ func focusCredentialJS(kind string) string {
     if (next > bestScore) { bestScore = next; best = el; }
   }
   if (!best) return 'miss';
+  try { best.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {}
+  try { best.click(); } catch (e) {}
   try { best.focus(); } catch (e) { return 'miss'; }
   return 'ok';
 })()`

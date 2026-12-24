@@ -210,4 +210,15 @@ describe('布宝工作台 任务信息编辑', () => {
         });
         expect(dataWriteMock).not.toHaveBeenCalled();
     });
+
+    it('已有远端配置时自动展开远端目标，且按 Escape 可关闭弹窗', async () => {
+        renderBoard();
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('bubao-record-edit'));
+        });
+        const remote = screen.getByTestId('bubao-task-edit-remote') as HTMLDetailsElement;
+        expect(remote.open).toBe(true);
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-task-edit')).toBeNull();
+    });
 });

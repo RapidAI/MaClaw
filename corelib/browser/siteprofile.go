@@ -91,6 +91,10 @@ type SiteProfile struct {
 	// PlainBold renders a bold or heading run for a plain-text body; $1 is
 	// the text (default: the text unchanged with line breaks kept).
 	PlainBold string `json:"plain_bold"`
+	// BodyMax is the platform's body character limit (0 = unlimited). Used
+	// to cap recovery's pinned body-length requirement so an accidentally
+	// oversized first draft on a short-form platform can be shortened to fit.
+	BodyMax int `json:"body_max,omitempty"`
 
 	SubmitTexts  []string `json:"submit_texts"`
 	ConfirmTexts []string `json:"confirm_texts"`

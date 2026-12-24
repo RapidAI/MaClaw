@@ -931,7 +931,15 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 		verificationJSON := commitmentVerificationJSON("run_receipt", verification, now.Unix())
 		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,verification_json=?,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, verificationJSON, strings.TrimSpace(verification.UnverifiedReason), completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	} else {
-		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
+		unverifiedReason := strings.TrimSpace(verification.UnverifiedReason)
+		if unverifiedReason == "" && strings.TrimSpace(taskOutcome) == TaskOutcomeUnverified {
+			if d := strings.TrimSpace(detail); d != "" {
+				unverifiedReason = d
+			} else {
+				unverifiedReason = "task outcome unverified"
+			}
+		}
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	}
 	if err != nil {
 		return err
@@ -2381,6 +2389,60 @@ func (s *SQLiteStore) cancelCommitmentOnce(ctx context.Context, commitmentID, ac
 		return ErrCommitmentNotFound
 	}
 	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "cancelled", actor, `{"reason":`+quoteJSON(reason)+`}`, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CompleteCommitment is the idempotent control-plane command for a person
+// confirming that a waiting or unverified commitment is done. Once confirmed,
+// the commitment leaves the active task list and late execution cannot reopen it.
+func (s *SQLiteStore) CompleteCommitment(ctx context.Context, commitmentID, actor, reason string) error {
+	return withSQLiteBusyRetry(ctx, func() error { return s.completeCommitmentOnce(ctx, commitmentID, actor, reason) })
+}
+
+func (s *SQLiteStore) completeCommitmentOnce(ctx context.Context, commitmentID, actor, reason string) error {
+	now := time.Now().UTC()
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "confirmed completed by user"
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "user"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	var epoch int
+	err = tx.QueryRowContext(ctx, `SELECT status,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommitmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == CommitmentStatusCompleted || status == CommitmentStatusClosed {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE worker_leases SET status='finished',expires_at=? WHERE commitment_id=? AND status='active'`, now.Unix(), commitmentID); err != nil {
+		return err
+	}
+	verificationJSON := commitmentVerificationJSON("user_confirm", CommitmentVerificationInput{
+		Evidence:      reason,
+		EvidenceClass: VerificationEvidenceHostObserved,
+	}, now.Unix())
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason='',next_action='',open_question='',blocker='',active_run_id='',verification_json=?,unverified_reason='',completed_at=?,updated_at=? WHERE id=?`, CommitmentStatusCompleted, CommitmentWaitNone, CommitmentHealthHealthy, verificationJSON, now.Unix(), now.Unix(), commitmentID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrCommitmentNotFound
+	}
+	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "completed_by_user", actor, `{"reason":`+quoteJSON(reason)+`}`, now); err != nil {
 		return err
 	}
 	return tx.Commit()

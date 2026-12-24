@@ -53,10 +53,11 @@ type netWrite struct {
 	answer string
 	// path is the URL without query; kind classifies the write (see
 	// netWriteKind); done/ok: the request finished, with a 2xx/3xx answer.
-	path string
-	kind string
-	done bool
-	ok   bool
+	path     string
+	kind     string
+	done     bool
+	ok       bool
+	canceled bool
 	// doneAt: when the request finished. The upload settle waits on
 	// it: a request that started long ago and finished a moment ago
 	// is not quiet yet.
@@ -281,7 +282,7 @@ func (t *netTracker) on(ev CDPEvent) {
 			t.last = time.Now()
 			t.answer(p.RequestID, "failed: "+p.ErrorText)
 			if w := t.find(p.RequestID); w != nil {
-				w.done, w.ok = true, false
+				w.done, w.ok, w.canceled = true, false, p.Canceled
 				w.doneAt = time.Now()
 			}
 			if !p.Canceled {
@@ -603,7 +604,7 @@ func (t *netTracker) uploadStats(since time.Time) (started, ok, failed, open int
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, w := range t.log {
-		if w.kind != netKindUpload || !w.at.After(since) {
+		if w.kind != netKindUpload || w.canceled || !w.at.After(since) {
 			continue
 		}
 		started++

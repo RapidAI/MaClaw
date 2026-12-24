@@ -217,14 +217,61 @@ func TestRedactedTextIsNotCapturedAgain(t *testing.T) {
 
 func TestBashConfinementCoversEverySpellingAndKeepsOwnFolders(t *testing.T) {
 	scope := agentruntime.Scope{UserID: desktop.BotDesktopUser("alice", "bot_mine")}
-	for _, cmd := range []string{"ls ~/work/bot_other", "cat $HOME/素材/bot_other/x", "ls ${HOME}/work", "ls /home/desktop/work/", "find ~/素材 -name x"} {
+	for _, cmd := range []string{
+		"ls ~/work/bot_other",
+		"cat $HOME/素材/bot_other/x",
+		"ls ${HOME}/work",
+		"ls /home/desktop/work/",
+		"find ~/素材 -name x",
+		"ls /desktops/.scratch",
+		"ls /desktops/.scratch/maclaw-bot_other/run-1",
+		"cd /home/desktop && ls work/bot_other/run-1",
+		"ls ../bot_other/run-1",
+		"find /home/desktop -name '*.md'",
+		"find ~ -maxdepth 3 -name '*.md'",
+	} {
 		if err := desktopBashConfined(scope, cmd); err == nil {
 			t.Fatalf("allowed %q", cmd)
 		}
 	}
-	for _, cmd := range []string{"cd /home/desktop/work/bot_mine/run_1 && python train.py", "ls ~/素材/bot_mine/runs", "ls /home/desktop/workspace", "echo hi"} {
+	for _, cmd := range []string{
+		"cd /home/desktop/work/bot_mine/run_1 && python train.py",
+		"ls ~/素材/bot_mine/runs",
+		"ls /desktops/.scratch/maclaw-bot_mine/run-1",
+		"find /home/desktop/work/bot_mine -name '*.md'",
+		"find /home/desktop/Desktop -maxdepth 1",
+		"ls /home/desktop/workspace",
+		"echo hi",
+	} {
 		if err := desktopBashConfined(scope, cmd); err != nil {
 			t.Fatalf("refused %q: %v", cmd, err)
+		}
+	}
+}
+
+func TestPathConfinementBlocksForeignBotFoldersForFileActions(t *testing.T) {
+	scope := agentruntime.Scope{UserID: desktop.BotDesktopUser("alice", "bot_mine")}
+	for _, p := range []string{
+		"/home/desktop/work",
+		"/home/desktop/work/bot_other/run_1/draft.md",
+		"/home/desktop/素材",
+		"/home/desktop/素材/bot_other/a.png",
+		"/desktops/.scratch",
+		"/desktops/.scratch/maclaw-bot_other/run-1/body.md",
+		"/home/desktop/.git-credentials",
+	} {
+		if err := desktopPathConfined(scope, p); err == nil {
+			t.Fatalf("allowed foreign path %q", p)
+		}
+	}
+	for _, p := range []string{
+		"/home/desktop/work/bot_mine/run_1/draft.md",
+		"/home/desktop/素材/bot_mine/a.png",
+		"/desktops/.scratch/maclaw-bot_mine/run-1/body.md",
+		"/home/desktop/Desktop/report.pdf",
+	} {
+		if err := desktopPathConfined(scope, p); err != nil {
+			t.Fatalf("refused own/shared path %q: %v", p, err)
 		}
 	}
 }

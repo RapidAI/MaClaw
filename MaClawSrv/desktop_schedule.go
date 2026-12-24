@@ -557,7 +557,7 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 			ap = strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
 		}
 		sched.AutoPay = &ap
-	} else if !exists && desktopMessageHasShoppingIntent(instruction) {
+	} else if !exists && (desktopInstanceHasShoppingIntent(instanceID) || desktopExtractShoppingSiteFromText(instruction) != "") {
 		// For a new scheduled shopping task, ask before arming whether auto-pay
 		// should be enabled (and collect password + retention if enabled).
 		schedScope := agentruntime.Scope{TenantID: p.TenantID, UserID: p.UserID, InstanceID: instanceID}
@@ -584,7 +584,6 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 			}
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
 				Question:  q,
-				Context:   desktopAutoPayConfirmContext,
 				InputType: "choice",
 				Options:   []string{"开启自动支付", "不开启自动支付"},
 			})
@@ -596,15 +595,13 @@ func desktopBotScheduleCreate(mgr *scheduler.Manager, p agentservice.Principal, 
 				}
 				return agent.AskUserResultMarker(&agent.AskUserRequest{
 					Question:   q,
-					Context:    desktopAutoPaySecretContext,
 					InputType:  "secret",
-					SecretName: "PAYMENT_PASSWORD",
+					SecretName: payVaultSecretNameForSite(site),
 				})
 			}
 			if vs.NeedsTTL {
 				return agent.AskUserResultMarker(&agent.AskUserRequest{
 					Question:  "支付密码已加密安全存储。请问支付密码保留多久？",
-					Context:   desktopAutoPayRetentionContext,
 					InputType: "choice",
 					Options:   []string{"一次", "一天", "一周", "一月"},
 				})

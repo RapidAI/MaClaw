@@ -113,6 +113,12 @@ type BotIntake struct {
 	// ambiguous reply to more than one waiting task). Clicking one sends
 	// that sentence back, which routeWaitingReply routes deterministically.
 	AskOptions []string `json:"ask_options,omitempty"`
+	// Semantic shopping/auto-pay classification produced by the intake LLM in
+	// any language (replaces brittle keyword/regex matching).
+	ShoppingIntent bool   `json:"shopping_intent,omitempty"`
+	ShoppingSite   string `json:"shopping_site,omitempty"`
+	AutoPayChoice  string `json:"auto_pay_choice,omitempty"`
+	PayRetention   string `json:"pay_retention,omitempty"`
 }
 
 // BotIntakeClassifier answers the intake prompt with the model's raw text.
@@ -215,8 +221,18 @@ func BotIntakeResponseFormat() map[string]any {
 						"type": "string",
 						"enum": []string{"execute", "plan"},
 					},
-					"spec":   map[string]any{"type": "boolean"},
-					"reason": map[string]any{"type": "string"},
+					"spec":            map[string]any{"type": "boolean"},
+					"reason":          map[string]any{"type": "string"},
+					"shopping_intent": map[string]any{"type": "boolean"},
+					"shopping_site":   map[string]any{"type": "string"},
+					"auto_pay_choice": map[string]any{
+						"type": "string",
+						"enum": []string{"", "enable", "disable"},
+					},
+					"pay_retention": map[string]any{
+						"type": "string",
+						"enum": []string{"", "once", "day", "week", "month"},
+					},
 					"schedule": map[string]any{
 						"type": []string{"object", "null"},
 						"properties": map[string]any{
@@ -278,6 +294,10 @@ Fields:
 - schedule: object only when kind is schedule: {mode: "create"|"cancel", name, interval_minutes, hour (0-23), minute (0-59), day_of_week (0=Sun..6=Sat)}.
 - phase: execute (default) or plan (only for unsettled spec or destructive irreversible action like wiping data/machines or mass messaging).
 - spec: false by default. Set true ONLY when a multi-step deliverable genuinely lacks an un-inferable required fact that cannot be defaulted (e.g. missing recipient or ambiguous target). Never open a spec for defaults like length, public audience, draft vs publish, login state, or payment confirmation. An open spec is listed under "spec already open".
+- shopping_intent: true when the user wants to buy, order, checkout, or pay on any shopping/e-commerce/delivery platform (in ANY language); otherwise false.
+- shopping_site: when a shopping platform/website is mentioned (in ANY language), its canonical domain (e.g. "jd.com", "pinduoduo.com", "taobao.com", "amazon.com", "meituan.com", "rakuten.co.jp"), otherwise "".
+- auto_pay_choice: when the user is answering whether to enable auto-pay (in ANY language), "enable" or "disable"; otherwise "".
+- pay_retention: when the user is answering how long to keep a payment password (in ANY language), one of "once", "day", "week", "month"; otherwise "".
 
 Decision priority (apply in order, semantically in ANY language — never rely on fixed keywords):
 1. Answering an open question from the assistant:
@@ -322,6 +342,7 @@ Fields:
 - instruction: work order (for new/supplement/change — preserve explicit actions verbatim; the worker has a desktop browser and can publish/operate websites directly, never weaken into "draft if no channel"), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
 - told: for kind "reply", your natural conversational response in the user's language.
 - pace: direct|reply|ask|schedule|status; phase: "execute"; spec: false.
+- shopping_intent: true if buying/ordering/paying on a shopping site (any language); shopping_site: canonical domain (e.g. jd.com, pinduoduo.com, taobao.com, amazon.com) or ""; auto_pay_choice: enable|disable|""; pay_retention: once|day|week|month|"".
 
 Rules:
 - Answering an open waiting_for commitment question -> continue/supplement with that commitment id (never new).
@@ -695,10 +716,23 @@ func answerFallbackForLang(lang string) string {
 }
 
 func answerFallbackForContent(lang, content string) string {
+	trimmed := strings.TrimSpace(content)
+	if intakeLangIsChinese(lang) && trimmed != "" {
+		switch {
+		case strings.Contains(trimmed, "PAYMENT_PASSWORD"):
+			return "支付密码已安全加密保存好啦，接下来确认一下保留时长。"
+		case strings.Contains(trimmed, "开启自动支付"):
+			return "好的，已开启自动支付，我接着往下安排。"
+		case strings.Contains(trimmed, "手动支付") || strings.Contains(trimmed, "不开启自动支付"):
+			return "好的，下单前我会先发给你确认再提交。"
+		case trimmed == "一次" || trimmed == "一天" || trimmed == "一周" || trimmed == "一月":
+			return "记好啦，密码保留「" + trimmed + "」，我现在直接去帮你选品下单，你可以先忙别的。"
+		}
+	}
 	return desktopbot.HostPickForContent(lang, content,
-		"收到，按你说的继续。",
-		"收到，按你說的繼續。",
-		"Got it, continuing with your answer.")
+		"好的，明白啦，我接着往下处理。",
+		"好的，明白啦，我接著往下處理。",
+		"Got it, continuing now.")
 }
 
 func undecidedOrderReplyForLang(lang, content string) string {
@@ -3213,9 +3247,13 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Told        string             `json:"told"`
 		Persona     string             `json:"persona"`
 		Schedule    *rawIntakeSchedule `json:"schedule"`
-		Reason      string             `json:"reason"`
-		Phase       string             `json:"phase"`
-		Spec        flexIntakeBool     `json:"spec"`
+		Reason         string             `json:"reason"`
+		Phase          string             `json:"phase"`
+		Spec           flexIntakeBool     `json:"spec"`
+		ShoppingIntent flexIntakeBool     `json:"shopping_intent"`
+		ShoppingSite   string             `json:"shopping_site"`
+		AutoPayChoice  string             `json:"auto_pay_choice"`
+		PayRetention   string             `json:"pay_retention"`
 	}
 	if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil {
 		return BotIntake{}, false
@@ -3250,9 +3288,13 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Told:         told,
 		Persona:      strings.TrimSpace(v.Persona),
 		Schedule:     v.Schedule.toBotIntakeSchedule(),
-		Reason:       oneLineRunes(v.Reason, 120),
-		Phase:        strings.ToLower(strings.TrimSpace(v.Phase)),
-		Spec:         v.Spec.Value,
+		Reason:         oneLineRunes(v.Reason, 120),
+		Phase:          strings.ToLower(strings.TrimSpace(v.Phase)),
+		Spec:           v.Spec.Value,
+		ShoppingIntent: v.ShoppingIntent.Value,
+		ShoppingSite:   strings.ToLower(strings.TrimSpace(v.ShoppingSite)),
+		AutoPayChoice:  strings.ToLower(strings.TrimSpace(v.AutoPayChoice)),
+		PayRetention:   strings.ToLower(strings.TrimSpace(v.PayRetention)),
 	}
 	// temporary: the index, rewritten by normalize
 	out.RunID = itoa(run)
@@ -3376,8 +3418,12 @@ func normalizeBotIntakeForLang(in BotIntake, content, lang string, running []Bot
 		Ack:          in.Ack,
 		Pace:         in.Pace,
 		Told:         in.Told,
-		Persona:      clipPersona(in.Persona),
-		Reason:       in.Reason,
+		Persona:        clipPersona(in.Persona),
+		Reason:         in.Reason,
+		ShoppingIntent: in.ShoppingIntent,
+		ShoppingSite:   strings.ToLower(strings.TrimSpace(in.ShoppingSite)),
+		AutoPayChoice:  strings.ToLower(strings.TrimSpace(in.AutoPayChoice)),
+		PayRetention:   strings.ToLower(strings.TrimSpace(in.PayRetention)),
 	}
 	if kind == "schedule" {
 		sched, ok := validIntakeSchedule(in.Schedule)

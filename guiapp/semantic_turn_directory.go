@@ -650,25 +650,22 @@ func writeSemanticTurnDirectory(b *strings.Builder, result intent.Classification
 	b.WriteString("\n")
 	b.WriteString(semanticTurnDirectoryHeading)
 	if intent.ClassificationIsModelDiscovery(result) {
-		if exposure.StrictToolList {
-			b.WriteString(semanticDiscoveryDirectoryStrictPreface)
-		} else {
-			b.WriteString(semanticDiscoveryDirectoryPreface)
-		}
+		b.WriteString(semanticDiscoveryDirectoryPrefaceFor(exposure.StrictToolList))
 	}
 	if len(entries) == 0 {
 		b.WriteString("- 本回合没有 bash，也没有 write_file。不要调用它们。\n")
 	} else {
 		for _, entry := range entries {
+			summary := directorySingleLine(entry.Summary)
 			switch {
 			case exposure.Granted[entry.Name]:
-				fmt.Fprintf(b, "- %s — %s 已在当前函数列表里。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 已在当前函数列表里。\n", entry.Name, summary)
 			case exposure.AwaitingConfirm[entry.Name]:
 				// A frozen mailbox draft is not a spent tool. "已用尽" sends
 				// the model to finish the send with something else.
-				fmt.Fprintf(b, "- %s — %s 等待用户确认，不要再次调用，也不要用其它工具完成该动作。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 等待用户确认，不要再次调用，也不要用其它工具完成该动作。\n", entry.Name, summary)
 			case exposure.AwaitingReceipt[entry.Name]:
-				fmt.Fprintf(b, "- %s — %s 结果未定，不要再次调用。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 结果未定，不要再次调用。\n", entry.Name, summary)
 			case exposure.Retired[entry.Name] && exposure.Continuable[entry.Name]:
 				sentence := semanticRepeatContinueCall
 				if intent.ClassificationIsModelDiscovery(result) {
@@ -677,30 +674,30 @@ func writeSemanticTurnDirectory(b *strings.Builder, result intent.Classification
 						sentence = semanticRepeatContinueStrictDiscovery
 					}
 				}
-				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, entry.Summary, sentence)
+				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, summary, sentence)
 			case exposure.Retired[entry.Name] && exposure.UnsettledRepeat[entry.Name]:
-				fmt.Fprintf(b, "- %s — %s 结果未定，不要再次调用。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 结果未定，不要再次调用。\n", entry.Name, summary)
 			case exposure.Retired[entry.Name]:
-				fmt.Fprintf(b, "- %s — %s 本轮授权已用尽，不要调用。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 本轮授权已用尽，不要调用。\n", entry.Name, summary)
 			case exposure.Wait[entry.Name] != "":
-				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, entry.Summary, exposure.Wait[entry.Name])
+				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, summary, directorySingleLine(exposure.Wait[entry.Name]))
 			case entry.Role != "grant" && exposure.Planned[entry.Name]:
 				// A held successor is already signed. Asking for another
 				// petition spends the turn on a name that is waiting.
-				fmt.Fprintf(b, "- %s — %s 已列入本轮计划，不要直接调用，也不要请愿。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 已列入本轮计划，不要直接调用，也不要请愿。\n", entry.Name, summary)
 			case entry.Role == "grant":
-				fmt.Fprintf(b, "- %s — %s 主标签授权。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 主标签授权。\n", entry.Name, summary)
 			case exposure.Denied[entry.Name]:
-				fmt.Fprintf(b, "- %s — %s 此名请愿未通过，不要重试。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 此名请愿未通过，不要重试。\n", entry.Name, summary)
 			case exposure.petitionSpent(entry.Name):
-				fmt.Fprintf(b, "- %s — %s 本轮请愿机会已用完，不要调用。\n", entry.Name, entry.Summary)
+				fmt.Fprintf(b, "- %s — %s 本轮请愿机会已用完，不要调用。\n", entry.Name, summary)
 			case exposure.Unavailable[entry.Name] != "":
-				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, entry.Summary, exposure.Unavailable[entry.Name])
+				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, summary, directorySingleLine(exposure.Unavailable[entry.Name]))
 			default:
 				if exposure.StrictToolList {
-					fmt.Fprintf(b, "- %s — %s 可请愿（用 tools_search 的 needs 加载），不在当前函数列表里。\n", entry.Name, entry.Summary)
+					fmt.Fprintf(b, "- %s — %s 可请愿（用 tools_search 的 needs 加载），不在当前函数列表里。\n", entry.Name, summary)
 				} else {
-					fmt.Fprintf(b, "- %s — %s 可请愿，不在当前函数列表里。\n", entry.Name, entry.Summary)
+					fmt.Fprintf(b, "- %s — %s 可请愿，不在当前函数列表里。\n", entry.Name, summary)
 				}
 			}
 		}
@@ -1338,11 +1335,36 @@ func directorySectionEnd(prompt string, start int) int {
 	return end
 }
 
+var semanticDiscoveryDirectoryPrefaceLines = buildSemanticDirectoryPrefaceLines(
+	semanticDiscoveryDirectoryPreface,
+	semanticDiscoveryDirectoryStrictPreface,
+)
+
+func buildSemanticDirectoryPrefaceLines(prefaces ...string) map[string]bool {
+	lines := make(map[string]bool, len(prefaces))
+	for _, preface := range prefaces {
+		for _, line := range strings.Split(strings.TrimSuffix(preface, "\n"), "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line != "" {
+				lines[line] = true
+			}
+		}
+	}
+	return lines
+}
+
+func semanticDiscoveryDirectoryPrefaceFor(strictToolList bool) string {
+	if strictToolList {
+		return semanticDiscoveryDirectoryStrictPreface
+	}
+	return semanticDiscoveryDirectoryPreface
+}
+
 func directoryLineStaysInside(line string) bool {
 	if line == "" || strings.HasPrefix(line, "- ") {
 		return true
 	}
-	return line == strings.TrimSuffix(semanticDiscoveryDirectoryPreface, "\n")
+	return semanticDiscoveryDirectoryPrefaceLines[line]
 }
 
 func directoryLineAt(prompt string, at int) (line string, next int) {

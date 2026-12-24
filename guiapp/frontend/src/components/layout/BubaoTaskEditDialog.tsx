@@ -17,7 +17,7 @@
 //
 // 空字段＝不改那一项：用户没碰的字段不许被写空。
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { localizeText } from "../../i18n";
 import {
     bubaoTaskEditDiff,
@@ -72,6 +72,7 @@ export function BubaoTaskEditDialog({
     onSaved,
     onFailed,
 }: BubaoTaskEditDialogProps) {
+    const titleId = useId();
     const [state, setState] = useState<TaskEditState>(EMPTY_TASK_EDIT);
     /** 读回来的原值：保存时只送**变了**的那几项。
      *
@@ -82,6 +83,25 @@ export function BubaoTaskEditDialog({
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
+    const [remoteOpen, setRemoteOpen] = useState(false);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    const savingRef = useRef(saving);
+    savingRef.current = saving;
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !savingRef.current) {
+                event.preventDefault();
+                event.stopPropagation();
+                onCloseRef.current();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown, true);
+        return () => {
+            window.removeEventListener("keydown", onKeyDown, true);
+        };
+    }, []);
 
     // 读回来的这一件活：拿后端说的为准，不拿行上的旧快照。
     useEffect(() => {
@@ -103,6 +123,9 @@ export function BubaoTaskEditDialog({
                 };
                 setState(loaded);
                 setOriginal(loaded);
+                if (loaded.ssh_host || loaded.ssh_user || loaded.ssh_work_dir) {
+                    setRemoteOpen(true);
+                }
             } catch (err) {
                 if (!alive) return;
                 setError(String((err as Error)?.message || err || "").trim());
@@ -170,14 +193,42 @@ export function BubaoTaskEditDialog({
     })();
 
     return (
-        <div className="modal-overlay" data-testid="bubao-task-edit-overlay">
-            <div className="modal-content bubao-task-edit" data-testid="bubao-task-edit">
+        <div
+            className="modal-overlay"
+            data-testid="bubao-task-edit-overlay"
+            onClick={(event) => {
+                if (event.target === event.currentTarget && !saving) {
+                    onClose();
+                }
+            }}
+        >
+            <div
+                className="modal-content bubao-task-edit"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby={titleId}
+                data-testid="bubao-task-edit"
+                onKeyDown={(event) => {
+                    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !saving && !loading && !pairIncomplete) {
+                        event.preventDefault();
+                        void save();
+                    }
+                }}
+            >
                 <div className="bubao-task-edit__header">
-                    <h3>{localizeText(lang, "Task information", "任务信息", "任務資訊")}</h3>
-                    <button className="modal-close" onClick={onClose} aria-label="close">&times;</button>
+                    <h3 id={titleId}>{localizeText(lang, "Task information", "任务信息", "任務資訊")}</h3>
+                    <button
+                        type="button"
+                        className="modal-close"
+                        onClick={onClose}
+                        disabled={saving}
+                        aria-label={localizeText(lang, "Close", "关闭", "關閉")}
+                    >
+                        &times;
+                    </button>
                 </div>
 
-                <div className="bubao-task-edit__body">
+                <div className="bubao-task-edit__body" data-loading={loading ? "true" : undefined}>
                     <div className="bubao-task-edit__field">
                         <label className="form-label" htmlFor="bubao-task-edit-name">
                             {localizeText(lang, "Name", "名字", "名字")}
@@ -262,7 +313,14 @@ export function BubaoTaskEditDialog({
                         </div>
                     </div>
 
-                    <details className="bubao-task-edit__remote" data-testid="bubao-task-edit-remote">
+                    <details
+                        className="bubao-task-edit__remote"
+                        data-testid="bubao-task-edit-remote"
+                        open={remoteOpen}
+                        onToggle={(event) => {
+                            setRemoteOpen((event.currentTarget as HTMLDetailsElement).open);
+                        }}
+                    >
                         <summary>
                             {localizeText(lang, "Remote target", "远端目标", "遠端目標")}
                         </summary>
@@ -326,16 +384,19 @@ export function BubaoTaskEditDialog({
                 </div>
 
                 <div className="bubao-task-edit__actions">
-                    <button className="btn-secondary" onClick={onClose} disabled={saving}>
+                    <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
                         {localizeText(lang, "Cancel", "取消", "取消")}
                     </button>
                     <button
+                        type="button"
                         className="btn-primary"
                         data-testid="bubao-task-edit-save"
                         onClick={() => { void save(); }}
                         disabled={saving || loading || pairIncomplete}
                     >
-                        {localizeText(lang, "Save", "保存", "儲存")}
+                        {saving
+                            ? localizeText(lang, "Saving...", "保存中…", "儲存中…")
+                            : localizeText(lang, "Save", "保存", "儲存")}
                     </button>
                 </div>
             </div>

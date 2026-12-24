@@ -278,10 +278,12 @@ func (a *App) downloadFileSingle(destPath string, url string) error {
 		return fmt.Errorf("%w: downloaded %d bytes, expected %d bytes", errEnvDownloadIncomplete, downloaded, size)
 	}
 
-	_ = os.Remove(destPath)
 	if err := os.Rename(tmpPath, destPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename failed: %w", err)
+		_ = os.Remove(destPath)
+		if err2 := os.Rename(tmpPath, destPath); err2 != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("rename failed: %w", err2)
+		}
 	}
 	return nil
 }

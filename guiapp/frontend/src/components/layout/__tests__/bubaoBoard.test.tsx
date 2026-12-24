@@ -238,6 +238,59 @@ describe('布宝工作台 board', () => {
         expect(screen.getAllByTestId('bubao-card').length).toBe(2);
     });
 
+    it('clears query then closes search on Escape without bubbling', () => {
+        const onParentKeyDown = vi.fn();
+        render(
+            <div onKeyDown={onParentKeyDown}>
+                <BubaoBoardPanel
+                    lang="zh"
+                    rows={[
+                        row({ id: 'a', name: '知识库同步' }),
+                        row({ id: 'b', name: '周报整理' }),
+                    ]}
+                    onActivate={() => {}}
+                    onRemove={() => {}}
+                />
+            </div>,
+        );
+        fireEvent.click(screen.getByTestId('bubao-board-search'));
+        const input = screen.getByTestId('bubao-board-search-input') as HTMLInputElement;
+        fireEvent.change(input, { target: { value: '周报' } });
+        expect(screen.getAllByTestId('bubao-card').length).toBe(1);
+        fireEvent.keyDown(input, { key: 'Escape' });
+        expect(input.value).toBe('');
+        expect(screen.getAllByTestId('bubao-card').length).toBe(2);
+        expect(onParentKeyDown).not.toHaveBeenCalled();
+        fireEvent.keyDown(input, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-board-search-input')).toBeNull();
+        expect(onParentKeyDown).not.toHaveBeenCalled();
+    });
+
+    it('shows status filter chips for mixed task records and filters cleanly', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[]}
+                catalog={[
+                    { name: '任务A', project_path: 'D:/work/a', status: 'needs_attention' },
+                    { name: '任务B', project_path: 'D:/work/b', status: 'completed' },
+                    { name: '任务C', project_path: 'D:/work/c', status: 'completed' },
+                    { name: '任务D', project_path: 'D:/work/d', status: 'running' },
+                ]}
+                livePaths={['D:/work/d']}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        expect(screen.getByTestId('bubao-record-filters')).toBeTruthy();
+        expect(screen.getAllByTestId('bubao-record')).toHaveLength(4);
+        fireEvent.click(screen.getByTestId('bubao-record-filter-running'));
+        expect(screen.getAllByTestId('bubao-record')).toHaveLength(1);
+        expect(screen.getByTestId('bubao-record').textContent).toContain('任务D');
+        fireEvent.click(screen.getByTestId('bubao-record-filter-all'));
+        expect(screen.getAllByTestId('bubao-record')).toHaveLength(4);
+    });
+
     it('lists the materials of a card and narrows them by kind', () => {
         render(
             <BubaoBoardPanel

@@ -97,6 +97,7 @@ func (s *HTTPServer) registerUserAPIRoutes() {
 	s.mux.HandleFunc("GET /api/v1/commitments/{commitmentId}/checkpoint", s.withPrincipal(s.handleGetCommitmentCheckpoint))
 	s.mux.HandleFunc("GET /api/v1/commitments/{commitmentId}/events", s.withPrincipal(s.handleListCommitmentEvents))
 	s.mux.HandleFunc("POST /api/v1/commitments/{commitmentId}/cancel", s.withPrincipal(s.handleCancelCommitment))
+	s.mux.HandleFunc("POST /api/v1/commitments/{commitmentId}/complete", s.withPrincipal(s.handleCompleteCommitment))
 	s.mux.HandleFunc("POST /api/v1/commitments/{commitmentId}/reprioritize", s.withPrincipal(s.handleReprioritizeCommitment))
 	s.mux.HandleFunc("POST /api/v1/commitments/{commitmentId}/pause", s.withPrincipal(s.handlePauseCommitment))
 	s.mux.HandleFunc("POST /api/v1/commitments/{commitmentId}/resume", s.withPrincipal(s.handleResumeCommitment))

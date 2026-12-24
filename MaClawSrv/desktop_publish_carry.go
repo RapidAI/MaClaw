@@ -71,17 +71,27 @@ func desktopSeedEarlierPosts(request agentruntime.TurnRequest, scope agentruntim
 			// durable recovery ledger kept the verified StateDone goal).
 			earlier = append(earlier, g.Runs...)
 		}
-		if len(earlier) == 0 {
+		// Fallback: if this same runID already recorded a verified "posted"
+		// entry in the durable task ledger before a mid-run restart, restore
+		// it even if a later stray attempt moved the recovery goal state.
+		var ledgerHit *desktopLedgerEntry
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := entries[i]
+			if e.Kind != "posted" || !desktopProfileHasHost(p, e.Host) {
+				continue
+			}
+			if e.Run == runID || (len(earlier) > 0 && desktopStrIn(earlier, e.Run)) {
+				cp := e
+				ledgerHit = &cp
+				break
+			}
+		}
+		if len(earlier) == 0 && ledgerHit == nil {
 			continue
 		}
 		rec := desktopPublishRecord{Site: p.ID, State: browser.PublishLive, Evidence: "earlier_run", Earlier: true}
-		for i := len(entries) - 1; i >= 0; i-- {
-			e := entries[i]
-			if e.Kind != "posted" || !desktopProfileHasHost(p, e.Host) || !desktopStrIn(earlier, e.Run) {
-				continue
-			}
-			rec.Title, rec.URL = e.Title, e.URL
-			break
+		if ledgerHit != nil {
+			rec.Title, rec.URL = ledgerHit.Title, ledgerHit.URL
 		}
 		desktopPublishRecordsMu.Lock()
 		desktopPublishDone[runID] = append(desktopPublishDone[runID], rec)

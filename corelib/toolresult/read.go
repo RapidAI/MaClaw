@@ -1,6 +1,7 @@
 package toolresult
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -518,6 +519,10 @@ func FormatReadResult(r ReadResult) string {
 		r.ID, r.Offset, r.ReturnedBytes, r.TotalBytes)
 	if r.Query != "" {
 		fmt.Fprintf(&b, "query: %q\nreturned_matches: %d\n", r.Query, r.Matches)
+	} else if len(r.Queries) > 0 {
+		if encoded, err := json.Marshal(r.Queries); err == nil {
+			fmt.Fprintf(&b, "queries: %s\nreturned_matches: %d\n", encoded, r.Matches)
+		}
 	}
 	if r.Truncated {
 		fmt.Fprintf(&b, "truncated: true\nnext_offset: %d\n", r.NextOffset)

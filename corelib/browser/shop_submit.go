@@ -58,11 +58,34 @@ const shopSubmitScanJS = `(() => {
     if (/^(提交订单|place (your )?order)/i.test(t)) score *= 2;
     if (score > bestScore) { best = el; bestLabel = t; bestScore = score; }
   };
-  document.querySelectorAll('a, button, [role="button"], input[type="button"], input[type="submit"], .btn, .submit-btn, .checkout-btn').forEach(consider);
+  const collectDocs = (rootDoc) => {
+    const docs = [];
+    const visit = (d) => {
+      if (!d || docs.indexOf(d) >= 0) return;
+      docs.push(d);
+      try {
+        d.querySelectorAll('iframe, frame').forEach(f => {
+          try { if (f.contentDocument) visit(f.contentDocument); } catch (e) {}
+        });
+      } catch (e) {}
+    };
+    visit(rootDoc);
+    return docs;
+  };
+  const docs = collectDocs(document);
+  docs.forEach(d => {
+    try {
+      d.querySelectorAll('a, button, [role="button"], input[type="button"], input[type="submit"], .btn, .submit-btn, .checkout-btn, [class*="pay"], [class*="submit"]').forEach(consider);
+    } catch (e) {}
+  });
   if (!best) {
-    document.querySelectorAll('div, span').forEach(el => {
-      const t = textOf(el);
-      if (finalRe.test(t)) consider(el);
+    docs.forEach(d => {
+      try {
+        d.querySelectorAll('div, span').forEach(el => {
+          const t = textOf(el);
+          if (finalRe.test(t)) consider(el);
+        });
+      } catch (e) {}
     });
   }
   if (best && doClick) {
@@ -70,7 +93,9 @@ const shopSubmitScanJS = `(() => {
     // refuse this click like any other. This element is the one sanctioned
     // exception: ShopSubmit only reaches it after the person's one-shot
     // permit was consumed and amount-verified against this page.
+    try { best.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {}
     try { window.__maclawCommitAllow = best; } catch (e) {}
+    try { if (best.ownerDocument && best.ownerDocument.defaultView) best.ownerDocument.defaultView.__maclawCommitAllow = best; } catch (e) {}
     best.click();
   }
   return JSON.stringify({url: location.href, title: document.title, clicked: best && doClick ? bestLabel : '', found: found, disabled: disabled, has: !!best});
@@ -81,20 +106,71 @@ func (s *BrowserAgentSession) scanShopSubmit(doClick bool) (ShopSubmitResult, er
 	if doClick {
 		flag = "true"
 	}
-	raw, err := s.session.EvalTimeout(fmt.Sprintf(shopSubmitScanJS, flag), 5*time.Second)
-	if err != nil {
-		return ShopSubmitResult{}, err
-	}
-	var scan struct {
+	expr := fmt.Sprintf(shopSubmitScanJS, flag)
+	parseScan := func(raw string) (struct {
 		URL      string   `json:"url"`
 		Title    string   `json:"title"`
 		Clicked  string   `json:"clicked"`
 		Found    []string `json:"found"`
 		Disabled bool     `json:"disabled"`
 		Has      bool     `json:"has"`
+	}, error) {
+		var scan struct {
+			URL      string   `json:"url"`
+			Title    string   `json:"title"`
+			Clicked  string   `json:"clicked"`
+			Found    []string `json:"found"`
+			Disabled bool     `json:"disabled"`
+			Has      bool     `json:"has"`
+		}
+		err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &scan)
+		return scan, err
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &scan); err != nil {
+	raw, err := s.session.EvalTimeout(expr, 5*time.Second)
+	if err != nil {
 		return ShopSubmitResult{}, err
+	}
+	scan, err := parseScan(raw)
+	if err != nil {
+		return ShopSubmitResult{}, err
+	}
+	// If the submit/pay button is inside a cross-origin iframe (such as JD's
+	// embedded 确认订单/京东支付 modal on item.jd.com), scan attached CDP iframe
+	// sessions so ShopSubmit can find and click it deterministically.
+	if !scan.Has {
+		frameSIDs := s.session.attachedFrameSessionIDs()
+		deadline := time.Now().Add(3 * time.Second)
+		for _, sid := range frameSIDs {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				break
+			}
+			per := time.Second
+			if rem < per {
+				per = rem
+			}
+			fraw, ferr := s.session.EvalOnSessionTimeout(sid, expr, per)
+			if ferr != nil || strings.TrimSpace(fraw) == "" {
+				continue
+			}
+			fscan, perr := parseScan(fraw)
+			if perr != nil {
+				continue
+			}
+			for _, f := range fscan.Found {
+				if len(scan.Found) < 8 {
+					scan.Found = append(scan.Found, f)
+				}
+			}
+			if fscan.Disabled {
+				scan.Disabled = true
+			}
+			if fscan.Has || fscan.Clicked != "" {
+				scan.Has = fscan.Has
+				scan.Clicked = fscan.Clicked
+				break
+			}
+		}
 	}
 	res := ShopSubmitResult{PageURL: scan.URL, PageTitle: scan.Title, Clicked: scan.Clicked, Found: scan.Found}
 	if scan.Disabled && scan.Clicked == "" {

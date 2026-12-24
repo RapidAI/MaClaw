@@ -1014,6 +1014,45 @@ func TestAcceptanceDriveGates(t *testing.T) {
 	}
 }
 
+func TestAcceptanceCLIEarlyExitSummaryNoise(t *testing.T) {
+	lockAcceptanceHooks(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "qmrt_ops_parity.exe")
+	acceptanceWritePE(t, exe, acceptanceImageSubsystemCUI)
+	earlySess := &scriptedConsole{exitWithin: true}
+	acceptanceConsoleDriver = earlySess
+	cb := &codingSubAgentCallbacks{commandsRun: []CodingSubAgentCommandResult{{
+		Command: "cmake --build . && qmrt_ops_parity.exe", WorkingDir: dir,
+	}}}
+	userID := "acceptance-cli-early-exit"
+	newAgent := func() *CodingSubAgent {
+		h := &IMMessageHandler{}
+		h.sessionLoops.Store(userID, &sessionLoopState{windowHeld: true})
+		return &CodingSubAgent{
+			handler:             h,
+			projectPath:         dir,
+			turnCtx:             context.Background(),
+			acceptanceTurnStart: time.Now(),
+			permissionOwnerID:   userID,
+		}
+	}
+	// Speculative CLI probe exiting within 1.5s without a brief or excuse must
+	// keep Kind=none and not pollute a plain summary with CLI-probe noise.
+	plain := "SDK 封装与端到端测试已完成。"
+	summary, acc := newAgent().applyCodingInteractiveAcceptance(nil, plain, cb, userID, false, false)
+	if acc.Kind != acceptanceKindNone || acc.Status != acceptanceStatusSkipped || !strings.Contains(acc.Reason, "1.5") {
+		t.Fatalf("cli early exit acc=%+v", acc)
+	}
+	if summary != plain {
+		t.Fatalf("plain summary must not be polluted by speculative cli exit note: %q", summary)
+	}
+	// When the model made an excuse, the CLI exit note still replaces the excuse.
+	summary, acc = newAgent().applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, userID, false, false)
+	if acc.Kind != acceptanceKindNone || !strings.Contains(summary, "1.5") || strings.Contains(summary, "无法注入按键") {
+		t.Fatalf("excuse summary should record cli exit: acc=%+v\n%s", acc, summary)
+	}
+}
+
 func TestAcceptanceAttachRetryAndExit(t *testing.T) {
 	lockAcceptanceHooks(t)
 	ctx := context.Background()

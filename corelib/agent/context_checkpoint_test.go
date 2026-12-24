@@ -1144,3 +1144,26 @@ func checkpointToolCallIDs(t *testing.T, msg interface{}) map[string]int {
 	}
 	return ids
 }
+
+func TestCheckpointConversationReportsSystemTokens(t *testing.T) {
+	sysContent := strings.Repeat("system prompt directive ", 200)
+	conversation := []interface{}{
+		map[string]string{"role": "system", "content": sysContent},
+		map[string]string{"role": "user", "content": "first question " + strings.Repeat("a", 8000)},
+		map[string]string{"role": "assistant", "content": "first answer " + strings.Repeat("b", 8000)},
+		map[string]string{"role": "user", "content": "latest question"},
+	}
+	res := CheckpointConversation(conversation, ContextCheckpointOptions{
+		ContextLimit: 5000,
+		SessionKey:   "sys-tokens-test",
+		Tools:        []map[string]interface{}{{"type": "function", "function": map[string]interface{}{"name": "read_tool_result"}}},
+		Root:         t.TempDir(),
+	})
+	wantSys := estimateCheckpointMessageTokens(conversation[0])
+	if res.SystemTokens != wantSys || res.SystemTokens <= 0 {
+		t.Fatalf("SystemTokens=%d, want %d", res.SystemTokens, wantSys)
+	}
+	if !res.Applied {
+		t.Fatalf("expected checkpoint to apply, got reason=%q", res.Reason)
+	}
+}

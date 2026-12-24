@@ -2824,6 +2824,8 @@ export function AckDesktopBotDelivery(arg1:string,arg2:string):Promise<void>;
 
 export function CancelDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
 
+export function CompleteDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
+
 export function PauseDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
 
 export function ResumeDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;

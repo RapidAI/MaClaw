@@ -246,7 +246,8 @@ func ToolAskUser(args map[string]interface{}) string {
 	// (input_type="secret" with secret_name="PAYMENT_PASSWORD"), where the UI
 	// submits the password directly to the encrypted vault without writing it
 	// to chat history or exposing it to the model.
-	isSecurePaymentPasswordCard := inputType == "secret" && strings.EqualFold(secretName, "PAYMENT_PASSWORD")
+	upperSecretName := strings.ToUpper(strings.TrimSpace(secretName))
+	isSecurePaymentPasswordCard := inputType == "secret" && (upperSecretName == "PAYMENT_PASSWORD" || strings.HasPrefix(upperSecretName, "PAYMENT_PASSWORD_"))
 	if !isSecurePaymentPasswordCard && (PaymentSecretCollectionQuestion(question) || ((inputType == "secret" || inputType == "secret_fill") && PaymentSecretCollectionQuestion(secretName))) {
 		return "错误: 支付、银行卡或交易密码/验证码不能通过聊天收集。让用户在支付终端或受信任桌面上亲自输入；不要把这些秘密作为任务参数传递。"
 	}

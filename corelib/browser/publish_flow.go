@@ -2024,16 +2024,23 @@ func (p *publishRun) submit() (string, error) {
 	extra, panels := 0, 0
 	panelNote := ""
 	lastClick := time.Now()
+	submitSince := clickedAt
 	// The step budget is the safety cap. The loop ends when the outcome
 	// is decided, not when a second, longer timer expires.
 	deadline := time.Now().Add(p.spec.StepBudget)
 	for time.Now().Before(deadline) {
 		time.Sleep(500 * time.Millisecond)
 		// The site's answer to the publish write is the signal: a refused
-		// write ends the wait with the site's own reason.
+		// write ends the wait with the site's own reason. While a settings
+		// panel is still open and unconfirmed (e.g. pressing Enter in a tag
+		// input triggered a native <form> POST to the editor HTML URL -> 405),
+		// let handlePanel fill and confirm the panel first rather than
+		// aborting on a pre-confirm error.
 		if p.net != nil {
-			if f := p.net.failedSince(clickedAt); len(f) > 0 {
-				return "", fmt.Errorf("clicked submit and the site refused it: %s; %s", strings.Join(f, "; "), p.afterSubmitState(clickedAt))
+			if f := p.net.failedSince(submitSince); len(f) > 0 {
+				if panels > 0 || !p.hasOpenPanel() {
+					return "", fmt.Errorf("clicked submit and the site refused it: %s; %s", strings.Join(f, "; "), p.afterSubmitState(clickedAt))
+				}
 			}
 		}
 		if m := p.toastSays(); m != "" {
@@ -2064,6 +2071,7 @@ func (p *publishRun) submit() (string, error) {
 			if p.clickText(p.spec.ConfirmTexts, true) == nil {
 				confirmed = true
 				lastClick = time.Now()
+				submitSince = lastClick
 			}
 		}
 		// Many sites answer the first click with a settings panel holding
@@ -2075,6 +2083,7 @@ func (p *publishRun) submit() (string, error) {
 					panels++
 					p.panelConfirmed = true
 					lastClick = time.Now()
+					submitSince = lastClick
 					continue
 				}
 			}

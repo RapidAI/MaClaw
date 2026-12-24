@@ -710,6 +710,45 @@ func (p *publishRun) fillInlineSettings() string {
 	return strings.Join(did, ", ")
 }
 
+// hasOpenPanel reports whether a publish settings panel is currently open.
+func (p *publishRun) hasOpenPanel() bool {
+	sc, err := p.scanPanel()
+	return err == nil && sc.Panel
+}
+
+// dismissPanelPopovers closes floating sub-popovers opened while filling
+// fields inside a settings panel (e.g. a tag picker dropdown that overlaps
+// the panel's bottom confirm button) without closing the panel itself.
+func (p *publishRun) dismissPanelPopovers() {
+	_, _ = p.evalWithin(`(() => {
+  const a = document.activeElement;
+  if (a && typeof a.blur === 'function' && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) a.blur();
+  const panel = document.querySelector('[data-mc-panel]');
+  if (!panel) return '';
+  // Click any explicit close control inside a nested popover/dropdown (not the modal's own header close).
+  for (const pop of document.querySelectorAll('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i]')) {
+    if (pop === panel || pop.contains(panel)) continue;
+    const cs = getComputedStyle(pop);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const closeBtn = pop.querySelector('[class*=close i], button[aria-label*=close i], button[aria-label*=关闭]');
+    if (closeBtn && typeof closeBtn.click === 'function') { closeBtn.click(); return 'popover_close'; }
+  }
+  // Clicking the panel's own title/header (never a button/input/close icon) dismisses click-outside popovers.
+  const hdr = panel.querySelector('h1,h2,h3,h4,[class*=title i],[class*=header i]');
+  if (hdr && !hdr.closest('button,a,input,[class*=close i]')) {
+    const r = hdr.getBoundingClientRect();
+    if (r.width > 20 && r.height > 8) {
+      hdr.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, clientX: r.left + 12, clientY: r.top + r.height / 2}));
+      hdr.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, clientX: r.left + 12, clientY: r.top + r.height / 2}));
+      hdr.click();
+      return 'panel_header';
+    }
+  }
+  return '';
+})()`, 2*time.Second)
+	time.Sleep(250 * time.Millisecond)
+}
+
 // handlePanel fills and confirms a settings panel the click opened. ok is
 // true when the panel's own publish button was pressed.
 func (p *publishRun) handlePanel() (string, bool) {
@@ -722,7 +761,8 @@ func (p *publishRun) handlePanel() (string, bool) {
 		did = append(did, c)
 	}
 	if len(did) > 0 {
-		time.Sleep(500 * time.Millisecond)
+		p.dismissPanelPopovers()
+		time.Sleep(300 * time.Millisecond)
 		if again, err := p.scanPanel(); err == nil && again.Panel {
 			sc = again
 		}

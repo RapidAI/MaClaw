@@ -872,6 +872,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	}
 	botID = rec.Bots[index].ID
 	instanceID := rec.Bots[index].InstanceID
+	for name, value := range secretBag {
+		upper := strings.ToUpper(strings.TrimSpace(name))
+		if (upper == "PAYMENT_PASSWORD" || strings.HasPrefix(upper, "PAYMENT_PASSWORD_")) && strings.TrimSpace(value) != "" {
+			_, _ = s.FillBotSecret(ctx, tenantID, userID, botID, upper, value)
+			delete(secretBag, name)
+		}
+	}
 	// The desktop state of this command: the owner's desktop, or this bot's
 	// own display when it is isolated.
 	desktopUser := desktopUserForBot(userID, rec.Bots[index])

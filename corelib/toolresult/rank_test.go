@@ -65,6 +65,10 @@ func TestReadQueriesMultiQueryRRFAndZeroPlaintextLeakOnEncrypted(t *testing.T) {
 	if !strings.Contains(res.Content, "skydive_asr.go") || !strings.Contains(res.Content, "context_compressor.go") {
 		t.Fatalf("expected both target hits in content:\n%s", res.Content)
 	}
+	formatted := FormatReadResult(res)
+	if !strings.Contains(formatted, `queries: ["skydive_asr 下载失败","context_compressor 无损检查点"]`) {
+		t.Fatalf("expected queries header in formatted multi-query result:\n%s", formatted)
+	}
 	st := GetCompressionStats()
 	if st.MultiQueryCalls != 1 || st.SearchCalls != 1 || st.SearchZeroHits != 0 {
 		t.Fatalf("unexpected stats: %+v", st)

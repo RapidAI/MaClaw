@@ -83,7 +83,11 @@ func desktopHoldCheckoutForExecution(ctx context.Context, scope agentruntime.Sco
 		// on the cashier page without a prompt). Any action round that sees
 		// a pending cashier page hands the desktop over, as long as no
 		// payment episode already owns it.
-		if desktopPaymentBoundaryAwaiting(page) && desktopPaymentEpisodeQuiet(scope) && !desktopAutoPayActive(scope) {
+		if desktopPaymentBoundaryAwaiting(page) && desktopPaymentEpisodeQuiet(scope) {
+			if desktopAutoPayActive(scope) {
+				desktopNoteAutoPayCashierReady(scope.RunID)
+				return desktopCheckoutApproval{}, false
+			}
 			return desktopCheckoutApproval{Takeover: true}, true
 		}
 		return desktopCheckoutApproval{}, false
@@ -111,7 +115,12 @@ func desktopHoldCheckoutForExecution(ctx context.Context, scope agentruntime.Sco
 				session.GrantAutoPayExecutionPermit(pageText)
 			}
 			browser.NoteRunCheckoutCommit(scope.RunID)
-			desktopMarkPaymentCommitAuthorized(scope)
+			// Do NOT call desktopMarkPaymentCommitAuthorized here: auto-pay still
+			// needs to execute shop_submit (and/or a follow-up cashier click) and
+			// then shop_pay; marking the payment episode as verifying prematurely
+			// causes desktopPaymentBuyRefusal to block shop_submit itself.
+			// desktopShopPayAction marks the payment commit authorized once the
+			// password has actually been submitted.
 			return desktopCheckoutApproval{}, false
 		}
 		if browser.CheckoutReady(owner, pageText) {
@@ -469,8 +478,19 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 	// action. This runs before the quiet check because awaiting/verifying
 	// episodes are exactly the ones the evidence closes.
 	if hasPage {
-		if status := browser.ParseShopPage(page.URL, page.Context).PaymentStatus; status != "" {
-			desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: status}), "proactive page scan payment_status")
+		rb := browser.ParseShopPage(page.URL, page.Context)
+		if ep, ok := desktopPaymentEpisodeFor(scope); ok && ep.State == desktopPaymentVerifying && ep.ContinuationRun == strings.TrimSpace(scope.RunID) {
+			rb = desktopNarrowOrderListToPurchase(scope, rb)
+		}
+		if status := strings.TrimSpace(rb.PaymentStatus); status != "" {
+			if state := desktopPaymentReadbackEvidence(rb); state != "" {
+				desktopClosePaymentEpisode(scope, state, "proactive page scan payment_status")
+				desktopNoteOrderReadback(scope, rb)
+			} else {
+				desktopObservePaymentReadback(scope, rb)
+			}
+		} else {
+			desktopObservePaymentReadback(scope, rb)
 		}
 	}
 	// Screen OCR/screenshot is the ground-truth net under the CDP scan: the
@@ -512,6 +532,11 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 		// Auto-pay was explicitly authorized for this shopping intent or
 		// scheduled task: do not force a human takeover or review-dwell pause.
 		// Terminal payment evidence above still closes the episode cleanly.
+		// When the cashier/payment modal is already open, note it so the model
+		// immediately calls shop_submit / shop_pay instead of idling on bash/OCR.
+		if boundary {
+			desktopNoteAutoPayCashierReady(scope.RunID)
+		}
 		desktopResetReviewDwell(scope.RunID)
 		return desktopCheckoutApproval{}, false
 	}

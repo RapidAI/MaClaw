@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -22,21 +24,69 @@ const (
 )
 
 var (
-	desktopShoppingIntentRe = regexp.MustCompile(`(?i)(帮我买|给我买|去买|买一|买个|买两|买几|购买|下单|网购|订购|点外卖|点一份|京东买|淘宝买|天猫买|拼多多买|美团买|去京东|去淘宝|去天猫|buy\s+me|order\s+me|purchase\s+)`)
-	desktopShoppingHostRe   = regexp.MustCompile(`(?i)(?:^|[\./])(jd\.com|taobao\.com|tmall\.com|pinduoduo\.com|yangkeduo\.com|suning\.com|vip\.com|meituan\.com|ele\.me|amazon\.(?:com|cn|co\.jp|co\.uk))(?:/|$)`)
+	// desktopShoppingHostRe matches URLs/hostnames structurally (domain tokens,
+	// not natural-language keywords) so navigate/current-URL site detection
+	// works in any language.
+	desktopShoppingHostRe = regexp.MustCompile(`(?i)(?:^|[\./])(jd\.com|taobao\.com|tmall\.com|pinduoduo\.com|yangkeduo\.com|suning\.com|vip\.com|meituan\.com|ele\.me|amazon\.(?:com|cn|co\.jp|co\.uk)|rakuten\.co\.jp|walmart\.com|ebay\.com|shopee\.[a-z.]+|lazada\.[a-z.]+)(?:/|$)`)
 )
 
-func desktopMessageHasShoppingIntent(text string) bool {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return false
+type desktopIntakeAutoPaySignal struct {
+	ShoppingIntent bool
+	ShoppingSite   string
+	AutoPayChoice  string
+	PayRetention   string
+	RecordedAt     time.Time
+}
+
+var (
+	desktopIntakeAutoPayMu     sync.Mutex
+	desktopIntakeAutoPayByInst = map[string]desktopIntakeAutoPaySignal{}
+)
+
+// desktopRecordIntakeAutoPay stores the multilingual semantic shopping/auto-pay
+// classification produced by BotIntake so desktopInitTurnAutoPay never relies
+// on keyword regexes.
+func desktopRecordIntakeAutoPay(_ agentservice.Principal, instanceID string, out agentservice.BotIntake) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return
 	}
-	return desktopShoppingIntentRe.MatchString(text)
+	sig := desktopIntakeAutoPaySignal{
+		ShoppingIntent: out.ShoppingIntent,
+		ShoppingSite:   normalizePayVaultSite(out.ShoppingSite),
+		AutoPayChoice:  strings.ToLower(strings.TrimSpace(out.AutoPayChoice)),
+		PayRetention:   strings.ToLower(strings.TrimSpace(out.PayRetention)),
+		RecordedAt:     desktopAutoPayNow(),
+	}
+	if !sig.ShoppingIntent && sig.ShoppingSite == "" && sig.AutoPayChoice == "" && sig.PayRetention == "" {
+		return
+	}
+	desktopIntakeAutoPayMu.Lock()
+	desktopIntakeAutoPayByInst[instanceID] = sig
+	desktopIntakeAutoPayMu.Unlock()
+}
+
+func desktopConsumeIntakeAutoPay(instanceID string) (desktopIntakeAutoPaySignal, bool) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return desktopIntakeAutoPaySignal{}, false
+	}
+	desktopIntakeAutoPayMu.Lock()
+	defer desktopIntakeAutoPayMu.Unlock()
+	sig, ok := desktopIntakeAutoPayByInst[instanceID]
+	if !ok {
+		return desktopIntakeAutoPaySignal{}, false
+	}
+	delete(desktopIntakeAutoPayByInst, instanceID)
+	if desktopAutoPayNow().Sub(sig.RecordedAt) > 2*time.Minute {
+		return desktopIntakeAutoPaySignal{}, false
+	}
+	return sig, true
 }
 
 func desktopActionIndicatesShopping(action string, args map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "shop_pick", "shop_buy", "shop_checkout", "shop_submit":
+	case "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_pay":
 		return true
 	case "navigate":
 		return desktopShoppingHostRe.MatchString(desktopArg(args, "url"))
@@ -45,24 +95,24 @@ func desktopActionIndicatesShopping(action string, args map[string]any) bool {
 	}
 }
 
+// parseAutoPayConfirmAnswer parses either the structured semantic enum from
+// BotIntake ("enable"/"disable") or an exact UI button choice label. Free-text
+// multilingual replies are classified semantically by BotIntake instead of
+// keyword matching.
 func parseAutoPayConfirmAnswer(text string) (enabled bool, decided bool) {
-	s := strings.ToLower(strings.TrimSpace(text))
-	if s == "" {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "enable", "开启自动支付":
+		return true, true
+	case "disable", "手动支付（下单前让我确认）", "手动支付":
+		return false, true
+	default:
 		return false, false
 	}
-	for _, no := range []string{"手动支付", "不开启", "不要自动", "不用自动", "关闭自动", "否", "不用", "不要", "manual", "no"} {
-		if strings.Contains(s, no) {
-			return false, true
-		}
-	}
-	for _, yes := range []string{"开启自动支付", "自动支付", "开启", "确认", "是的", "好的", "可以", "同意", "是", "行", "ok", "yes"} {
-		if strings.Contains(s, yes) {
-			return true, true
-		}
-	}
-	return false, false
 }
 
+// desktopExtractShoppingSiteFromURL extracts a canonical shopping domain from a
+// URL/hostname token (structural, language-independent). Natural-language site
+// names in any language are normalized by BotIntake into shopping_site.
 func desktopExtractShoppingSiteFromText(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -71,7 +121,7 @@ func desktopExtractShoppingSiteFromText(text string) string {
 	if m := desktopShoppingHostRe.FindStringSubmatch(text); len(m) >= 2 {
 		return normalizePayVaultSite(m[1])
 	}
-	return normalizePayVaultSite(text)
+	return ""
 }
 
 func desktopCurrentShoppingSite(scope agentruntime.Scope, action string, args map[string]any) string {
@@ -104,6 +154,55 @@ func desktopPayVaultKeyForScope(scope agentruntime.Scope, site string) string {
 	return desktopPayVaultScopeKey(owner, site)
 }
 
+// desktopCapturePayVaultSecretFromMeta intercepts PAYMENT_PASSWORD carried in
+// guiapp message metadata (bot_secret_name/bot_secret_value or
+// bot_secret.PAYMENT_PASSWORD), encrypts and stores it in desktopPayVault
+// (never putting it into bash env turn.secrets or logs), and removes the raw
+// value from meta.
+func desktopCapturePayVaultSecretFromMeta(scope agentruntime.Scope, meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	var value string
+	var secretSite string
+	if rawName := strings.TrimSpace(meta["bot_secret_name"]); rawName != "" {
+		if parsedSite, ok := parsePaymentPasswordSecretName(rawName); ok {
+			value = strings.TrimSpace(meta["bot_secret_value"])
+			secretSite = parsedSite
+			delete(meta, "bot_secret_value")
+			delete(meta, "bot_secret_name")
+		}
+	}
+	for k, v := range meta {
+		if rest, ok := strings.CutPrefix(k, "bot_secret."); ok {
+			if parsedSite, isPay := parsePaymentPasswordSecretName(rest); isPay {
+				if value == "" {
+					value = strings.TrimSpace(v)
+				}
+				if secretSite == "" {
+					secretSite = parsedSite
+				}
+				delete(meta, k)
+			}
+		}
+	}
+	if value == "" {
+		return false
+	}
+	site := secretSite
+	if site == "" {
+		site = desktopInstanceShoppingSite(scope.InstanceID)
+	}
+	if site != "" {
+		desktopSetInstanceShoppingSite(scope.InstanceID, site)
+	}
+	vaultKey := desktopPayVaultKeyForScope(scope, site)
+	if err := desktopPayVaultStore(vaultKey, value, ""); err != nil {
+		return false
+	}
+	return true
+}
+
 // desktopInitTurnAutoPay initializes auto-pay state at the start of an execute
 // turn:
 //   - Scheduled run with meta["auto_pay"]=="true": enables run-scoped auto-pay
@@ -125,9 +224,11 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 	}
 	isAskReply := false
 	pendingCtx := ""
-	pendingQ := ""
 	if meta != nil {
 		if strings.TrimSpace(meta["bot_ask_run"]) != "" || strings.TrimSpace(meta["desktop_continuation"]) == "1" {
+			isAskReply = true
+		}
+		if strings.TrimSpace(meta["bot_secret_name"]) != "" {
 			isAskReply = true
 		}
 	}
@@ -136,23 +237,30 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 			isAskReply = true
 		}
 		pendingCtx = strings.TrimSpace(execReq.Session.Metadata["pending_ask_user_context"])
-		pendingQ = strings.TrimSpace(execReq.Session.Metadata["pending_ask_user_question"])
 	}
-	if strings.Contains(msgText, "已完成支付密码安全提交") {
+	// Structured client secret-fill confirmation token (non-localized protocol
+	// identifier sent by guiapp / mbot-chat.js after /secret-fill).
+	if strings.Contains(msgText, "PAYMENT_PASSWORD") {
 		isAskReply = true
 	}
 
-	// Capture any shopping site named by the user in this message (e.g. "去京东买" or replying "京东").
-	msgSite := desktopExtractShoppingSiteFromText(msgText)
+	intakeSig, hasIntake := desktopConsumeIntakeAutoPay(scope.InstanceID)
+
+	// Site comes from BotIntake's multilingual semantic normalization or a
+	// structural URL host token, never from Chinese keyword matching.
+	msgSite := intakeSig.ShoppingSite
+	if msgSite == "" {
+		msgSite = desktopExtractShoppingSiteFromText(msgText)
+	}
 	site := msgSite
 	if site == "" {
 		site = desktopInstanceShoppingSite(scope.InstanceID)
 	}
 	vaultKey := desktopPayVaultKeyForScope(scope, site)
 
-	// Handle direct host-side state transitions for auto-pay questions.
-	if pendingCtx == desktopAutoPayConfirmContext || strings.Contains(pendingQ, "是否开启本次自动支付") || strings.Contains(pendingQ, "是否开启自动支付") {
-		if enabled, decided := parseAutoPayConfirmAnswer(msgText); decided {
+	// 1. Semantic LLM auto-pay confirmation (works in any language) or exact UI choice button.
+	if hasIntake && intakeSig.AutoPayChoice != "" {
+		if enabled, decided := parseAutoPayConfirmAnswer(intakeSig.AutoPayChoice); decided {
 			desktopSetInstanceAutoPay(scope.InstanceID, enabled)
 			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
 			if site != "" {
@@ -161,15 +269,34 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 			return
 		}
 	}
-	if pendingCtx == desktopAutoPayRetentionContext || strings.Contains(pendingQ, "密码保留多久") {
+	if pendingCtx == desktopAutoPayConfirmContext || isAskReply || desktopInstanceHasShoppingIntent(scope.InstanceID) {
+		if curState, _ := desktopAutoPayTurnState(scope); curState == "unset" || pendingCtx == desktopAutoPayConfirmContext {
+			if enabled, decided := parseAutoPayConfirmAnswer(msgText); decided {
+				desktopSetInstanceAutoPay(scope.InstanceID, enabled)
+				desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+				if site != "" {
+					desktopSetInstanceShoppingSite(scope.InstanceID, site)
+				}
+				return
+			}
+		}
+	}
+
+	// 2. Semantic LLM retention answer (any language) or exact UI retention button.
+	if hasIntake && intakeSig.PayRetention != "" {
+		if _, ok := normalizePayRetention(intakeSig.PayRetention); ok {
+			_, _ = desktopPayVaultSetRetention(vaultKey, intakeSig.PayRetention)
+			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
+			return
+		}
+	}
+	if pendingCtx == desktopAutoPayRetentionContext {
 		if _, ok := normalizePayRetention(msgText); ok {
 			_, _ = desktopPayVaultSetRetention(vaultKey, msgText)
 			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
 			return
 		}
 	}
-	// Also handle a user answering the retention question right after secret submission
-	// even if pending_ask_user_context was cleared by an intermediate turn.
 	if vs := desktopPayVaultStatus(vaultKey); vs.HasPassword && vs.NeedsTTL {
 		if _, ok := normalizePayRetention(msgText); ok {
 			_, _ = desktopPayVaultSetRetention(vaultKey, msgText)
@@ -177,15 +304,17 @@ func desktopInitTurnAutoPay(scope agentruntime.Scope, request agentruntime.TurnR
 		}
 	}
 
+	// 3. Brand-new interactive turn resets the previous turn's auto-pay grant
+	//    and records any semantic shopping intent/site from BotIntake.
 	if !isAskReply {
 		desktopResetInstanceAutoPay(scope.InstanceID)
-		hasShop := desktopMessageHasShoppingIntent(msgText)
+		hasShop := intakeSig.ShoppingIntent
 		desktopSetInstanceShoppingIntent(scope.InstanceID, hasShop)
-		if hasShop && msgSite != "" {
+		if msgSite != "" {
 			desktopSetInstanceShoppingSite(scope.InstanceID, msgSite)
 		}
 	} else {
-		if desktopMessageHasShoppingIntent(msgText) {
+		if intakeSig.ShoppingIntent {
 			desktopSetInstanceShoppingIntent(scope.InstanceID, true)
 		}
 		if msgSite != "" {
@@ -241,23 +370,20 @@ func desktopAutoPayPrecheck(scope agentruntime.Scope, action string, args map[st
 		}
 		return agent.AskUserResultMarker(&agent.AskUserRequest{
 			Question:  q,
-			Context:   desktopAutoPayConfirmContext,
 			InputType: "choice",
 			Options:   []string{"开启自动支付", "手动支付（下单前让我确认）"},
 		}), true
 	case "enabled":
 		if !vs.HasPassword {
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
-				Question:   "尚未保存【" + siteLabel + "】的支付密码，请通过下方安全卡片输入（加密安全存储，不会写入聊天记录）：",
-				Context:    desktopAutoPaySecretContext,
+				Question:   "尚未保存【" + siteLabel + "】的支付密码，请通过下方安全卡片输入（仅用于" + siteLabel + "，加密安全存储，不会写入聊天记录）：",
 				InputType:  "secret",
-				SecretName: "PAYMENT_PASSWORD",
+				SecretName: payVaultSecretNameForSite(site),
 			}), true
 		}
 		if vs.NeedsTTL {
 			return agent.AskUserResultMarker(&agent.AskUserRequest{
 				Question:  "【" + siteLabel + "】支付密码已加密安全存储。请问支付密码保留多久？",
-				Context:   desktopAutoPayRetentionContext,
 				InputType: "choice",
 				Options:   []string{"一次", "一天", "一周", "一月"},
 			}), true
@@ -281,8 +407,13 @@ func desktopAutoPayPromptNote(scope agentruntime.Scope) string {
 			return " [自动支付已就绪：" + prefix + "已授权自动支付且支付密码已安全存储（保留期限：" + payRetentionLabel(vs.Retention) + "）。请直接完成选品和下单（shop_submit），在收银台出现支付密码输入框时直接调用 desktop(action=\"shop_pay\") 自动填入密码并提交，不要要求人工接管，最后调用 shop_readback 核验支付结果。]"
 		}
 	}
-	if !desktopUnattended(scope.InstanceID) && desktopInstanceHasShoppingIntent(scope.InstanceID) && site == "" {
-		return " [购物自动支付提示：检测到用户有购物意图但尚未指定购物网站。请先确认目标购物网站（如京东/淘宝/拼多多等）；确认购物网站后系统会立即询问用户是否开启自动支付及设置该网站密码，方便用户确认完离开。]"
+	if !desktopUnattended(scope.InstanceID) && desktopInstanceHasShoppingIntent(scope.InstanceID) {
+		if site == "" {
+			return " [购物自动支付提示：检测到用户有购物意图但尚未指定购物网站。请先用 ask_user 确认目标购物网站（如京东/淘宝/拼多多等）；确认购物网站后系统会立即询问用户是否开启自动支付及设置该网站密码，方便用户确认完离开。]"
+		}
+		if curState, _ := desktopAutoPayTurnState(scope); curState == "unset" {
+			return " [购物自动支付提示：已确认购物网站【" + siteLabel + "】。切勿直接用纯文本向用户提问！请直接调用 desktop(action=\"open_screen\")（系统会自动弹出带按钮的自动支付选择卡片）或调用 ask_user(input_type=\"choice\", options=[\"开启自动支付\", \"手动支付（下单前让我确认）\"], question=\"检测到您将在【" + siteLabel + "】购物，是否开启本次自动支付？\")。]"
+		}
 	}
 	return ""
 }
@@ -338,7 +469,9 @@ func desktopSetInstanceShoppingSite(instanceID, site string) {
 		return
 	}
 	desktopAutoPayMu.Lock()
+	desktopAutoPayEnsureLoadedLocked()
 	desktopAutoPaySiteByInst[instanceID] = site
+	desktopAutoPayPersistStateLocked()
 	desktopAutoPayMu.Unlock()
 }
 
@@ -349,7 +482,99 @@ func desktopInstanceShoppingSite(instanceID string) string {
 	}
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
 	return desktopAutoPaySiteByInst[instanceID]
+}
+
+var desktopAutoPayLoadedDir string
+
+type desktopAutoPayPersistedState struct {
+	Grants   map[string]desktopAutoPayGrant `json:"grants,omitempty"`
+	Sites    map[string]string              `json:"sites,omitempty"`
+	Shopping map[string]time.Time           `json:"shopping,omitempty"`
+}
+
+func desktopAutoPayStatePath() string {
+	dir := strings.TrimSpace(desktopPayVaultDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "turn-grants.json")
+}
+
+func desktopAutoPayEnsureLoadedLocked() {
+	dir := strings.TrimSpace(desktopPayVaultDir)
+	if dir == "" || desktopAutoPayLoadedDir == dir {
+		return
+	}
+	desktopAutoPayLoadedDir = dir
+	raw, err := os.ReadFile(desktopAutoPayStatePath())
+	if err != nil {
+		return
+	}
+	var st desktopAutoPayPersistedState
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	now := desktopAutoPayNow()
+	for k, g := range st.Grants {
+		if now.Sub(g.UpdatedAt) <= desktopAutoPayInstanceTTL {
+			if _, exists := desktopAutoPayByInst[k]; !exists {
+				desktopAutoPayByInst[k] = g
+			}
+		}
+	}
+	for k, s := range st.Sites {
+		if s != "" {
+			if _, exists := desktopAutoPaySiteByInst[k]; !exists {
+				desktopAutoPaySiteByInst[k] = s
+			}
+		}
+	}
+	for k, ts := range st.Shopping {
+		if now.Sub(ts) <= desktopAutoPayInstanceTTL {
+			if _, exists := desktopAutoPayShoppingByInst[k]; !exists {
+				desktopAutoPayShoppingByInst[k] = ts
+			}
+		}
+	}
+}
+
+func desktopAutoPayPersistStateLocked() {
+	path := desktopAutoPayStatePath()
+	if path == "" {
+		return
+	}
+	now := desktopAutoPayNow()
+	st := desktopAutoPayPersistedState{
+		Grants:   map[string]desktopAutoPayGrant{},
+		Sites:    map[string]string{},
+		Shopping: map[string]time.Time{},
+	}
+	for k, g := range desktopAutoPayByInst {
+		if now.Sub(g.UpdatedAt) <= desktopAutoPayInstanceTTL {
+			st.Grants[k] = g
+		}
+	}
+	for k, s := range desktopAutoPaySiteByInst {
+		if s != "" {
+			st.Sites[k] = s
+		}
+	}
+	for k, ts := range desktopAutoPayShoppingByInst {
+		if now.Sub(ts) <= desktopAutoPayInstanceTTL {
+			st.Shopping[k] = ts
+		}
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, path)
+	}
 }
 
 func desktopSetInstanceShoppingIntent(instanceID string, active bool) {
@@ -424,11 +649,13 @@ func desktopSetInstanceAutoPay(instanceID string, enabled bool) {
 	}
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
 	desktopAutoPayByInst[instanceID] = desktopAutoPayGrant{
 		Enabled:   enabled,
 		Scheduled: false,
 		UpdatedAt: desktopAutoPayNow(),
 	}
+	desktopAutoPayPersistStateLocked()
 }
 
 // desktopResetInstanceAutoPay clears the per-turn interactive auto-pay grant
@@ -440,9 +667,11 @@ func desktopResetInstanceAutoPay(instanceID string) {
 		return
 	}
 	desktopAutoPayMu.Lock()
+	desktopAutoPayEnsureLoadedLocked()
 	delete(desktopAutoPayByInst, instanceID)
 	delete(desktopAutoPayShoppingByInst, instanceID)
 	delete(desktopAutoPaySiteByInst, instanceID)
+	desktopAutoPayPersistStateLocked()
 	desktopAutoPayMu.Unlock()
 }
 
@@ -451,6 +680,7 @@ func desktopResetInstanceAutoPay(instanceID string) {
 func desktopAutoPayActive(scope agentruntime.Scope) bool {
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
 	now := desktopAutoPayNow()
 	if runID := strings.TrimSpace(scope.RunID); runID != "" {
 		if g, ok := desktopAutoPayByRun[runID]; ok {
@@ -477,6 +707,7 @@ func desktopAutoPayActive(scope agentruntime.Scope) bool {
 func desktopAutoPayTurnState(scope agentruntime.Scope) (state string, scheduled bool) {
 	desktopAutoPayMu.Lock()
 	defer desktopAutoPayMu.Unlock()
+	desktopAutoPayEnsureLoadedLocked()
 	now := desktopAutoPayNow()
 	if runID := strings.TrimSpace(scope.RunID); runID != "" {
 		if g, ok := desktopAutoPayByRun[runID]; ok {
@@ -577,7 +808,8 @@ func desktopFormatAutoPayStatus(scope agentruntime.Scope, vaultKey, site string)
 	case turnState == "disabled":
 		next = "用户选择手动支付：按常规购物流程下单，到支付环节交由用户确认/接管。"
 	case turnState == "enabled" && !vs.HasPassword:
-		next = "用户已确认开启自动支付，但尚无有效支付密码。请调用 ask_user(input_type=\"secret\", secret_name=\"PAYMENT_PASSWORD\", question=\"请通过下方安全卡片输入支付密码（加密安全存储，不会写入聊天记录）\") 收集支付密码。"
+		secName := payVaultSecretNameForSite(site)
+		next = "用户已确认开启自动支付，但尚无该网站的有效支付密码。请调用 ask_user(input_type=\"secret\", secret_name=\"" + secName + "\", question=\"尚未保存【" + payVaultSiteLabel(site) + "】的支付密码，请通过下方安全卡片输入（加密安全存储，不会写入聊天记录）\") 收集支付密码。"
 	case turnState == "enabled" && vs.NeedsTTL:
 		next = "支付密码已安全保存，尚未设置保留期限。请立即调用 ask_user(input_type=\"choice\", options=[\"一次\", \"一天\", \"一周\", \"一月\"], question=\"支付密码已加密安全存储。请问密码保留多久？\")，收到回复后调用 desktop(action=\"shop_autopay\", mode=\"set_retention\", retention=...)。"
 	default:
@@ -604,17 +836,13 @@ func desktopShopPayAction(ctx context.Context, scope agentruntime.Scope, session
 	if site == "" && session != nil {
 		site = normalizePayVaultSite(session.CurrentURL())
 	}
-	vaultKey := desktopPayVaultKeyForScope(scope, site)
-	password, retention, err := desktopPayVaultCheckout(vaultKey)
-	if err != nil && site != "" {
-		// Backward-compatible fallback to owner-level key if stored without site.
-		if p2, r2, err2 := desktopPayVaultCheckout(desktopPayVaultOwner(scope)); err2 == nil {
-			password, retention, err = p2, r2, nil
-			vaultKey = desktopPayVaultOwner(scope)
-		}
+	if site == "" {
+		return "", fmt.Errorf("无法识别当前购物网站，为防止跨站误用支付密码，已拒绝自动填写。")
 	}
+	vaultKey := desktopPayVaultScopeKey(desktopPayVaultOwner(scope), site)
+	password, retention, err := desktopPayVaultCheckout(vaultKey)
 	if err != nil {
-		return "", fmt.Errorf("无法获取该网站已保存的支付密码（未设置或已过期），请先通过安全卡片重新设置支付密码。")
+		return "", fmt.Errorf("尚未保存【%s】的支付密码或密码已过期，请先为该网站设置支付密码。", payVaultSiteLabel(site))
 	}
 	// Focus the payment password field:
 	// 1. If x,y coordinates are supplied (e.g. for a custom/iframe 6-digit box), click them first.
@@ -680,6 +908,55 @@ func desktopShopPayAction(ctx context.Context, scope agentruntime.Scope, session
 	}
 	note += "。请等待 2-3 秒后调用 action=shop_readback 或 action=screenshot 核验支付结果。"
 	return note, nil
+}
+
+var desktopAutoPayCashierNudge sync.Map // runID -> bool
+
+func desktopNoteAutoPayCashierReady(runID string) {
+	if runID = strings.TrimSpace(runID); runID != "" {
+		desktopAutoPayCashierNudge.Store(runID, true)
+	}
+}
+
+func desktopConsumeAutoPayCashierNudge(runID, action string) string {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return ""
+	}
+	if _, ok := desktopAutoPayCashierNudge.LoadAndDelete(runID); !ok {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "shop_submit", "shop_pay", "shop_readback":
+		return ""
+	}
+	return "\n[AUTO_PAY_READY] 检测到当前屏幕已经是确认订单/收银台支付界面，且自动支付和密码均已就绪！请立即停止 bash/window_list/app_list 摸索，直接调用 desktop(action=\"shop_submit\") 点击「立即支付/提交订单」；如果 shop_submit 未找到按钮（例如按钮在跨域弹窗内或被折叠），先用 screenshot 确认「立即支付」位置并直接 click(x,y) 点击它；出现支付密码输入框后，立即调用 desktop(action=\"shop_pay\") 自动填入已保存的支付密码并提交，完成后调用 shop_readback 核验结果。"
+}
+
+// desktopMessageIsAutoPayAsk reports whether msg is an auto-pay confirmation,
+// payment-password card, or retention prompt using structured ask_user metadata
+// (never free-text keyword matching) so we never attach an unrelated blank
+// browser screenshot (like chrome://newtab) onto it.
+func desktopMessageIsAutoPayAsk(msg *agentservice.Message) bool {
+	if msg == nil || msg.Metadata == nil {
+		return false
+	}
+	if _, isPayPwd := parsePaymentPasswordSecretName(msg.Metadata["ask_user_secret_name"]); isPayPwd {
+		return true
+	}
+	optsRaw := strings.TrimSpace(msg.Metadata["ask_user_options"])
+	if optsRaw != "" {
+		var opts []string
+		if json.Unmarshal([]byte(optsRaw), &opts) == nil && len(opts) > 0 {
+			if _, ok := parseAutoPayConfirmAnswer(opts[0]); ok {
+				return true
+			}
+			if _, ok := normalizePayRetention(opts[0]); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func desktopAutoPayFloat(args map[string]any, key string) (float64, bool) {

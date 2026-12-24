@@ -380,6 +380,7 @@ func desktopPublishSiteFor(scope agentruntime.Scope, args map[string]any) string
 type desktopRecPublishSpec struct {
 	Pictures int    `json:"pictures"`
 	Body     int    `json:"body"`
+	BodyMax  int    `json:"body_max,omitempty"`
 	Title    string `json:"title,omitempty"`
 }
 
@@ -432,6 +433,9 @@ func desktopRecPendingRecheck(scope agentruntime.Scope) (*desktopRecAttempt, str
 }
 
 // desktopRecPublishCheck refuses a requirement lower than the pinned one.
+// If the target platform declares a body character limit (BodyMax), the
+// pinned body expectation is capped at BodyMax so an accidentally oversized
+// first attempt on a short-form platform can still be shortened to fit.
 func desktopRecPublishCheck(pinned, now string) error {
 	var p, n desktopRecPublishSpec
 	if json.Unmarshal([]byte(pinned), &p) != nil || json.Unmarshal([]byte(now), &n) != nil {
@@ -440,8 +444,16 @@ func desktopRecPublishCheck(pinned, now string) error {
 	if n.Pictures < p.Pictures {
 		return fmt.Errorf("%d picture(s) instead of the %d the task started with", n.Pictures, p.Pictures)
 	}
-	if n.Body*10 < p.Body*6 {
-		return fmt.Errorf("a body of %d characters instead of the %d the task started with", n.Body, p.Body)
+	wantBody := p.Body
+	bodyMax := n.BodyMax
+	if bodyMax <= 0 {
+		bodyMax = p.BodyMax
+	}
+	if bodyMax > 0 && wantBody > bodyMax {
+		wantBody = bodyMax
+	}
+	if n.Body*10 < wantBody*6 {
+		return fmt.Errorf("a body of %d characters instead of the %d the task started with", n.Body, wantBody)
 	}
 	return nil
 }
@@ -692,8 +704,30 @@ func desktopRecoveryStartPublish(scope agentruntime.Scope, spec *browser.Publish
 			log.Printf("[recovery] publish goal %s reopened for run %s after a post-list check", att.goal, scope.RunID)
 		}
 	}
-	req, _ := json.Marshal(desktopRecPublishSpec{Pictures: len(spec.Files), Body: len([]rune(strings.TrimSpace(spec.Body))), Title: desktopRecHash(spec.Title)})
-	lease, g, err := eng.Acquire(att.sk, recovery.AttemptRequest{Goal: att.goal, Surface: att.surface, Method: "publish", Strategy: att.strategy, Run: scope.RunID, Consequential: !att.trial, Spec: string(req), Check: desktopRecPublishCheck})
+	bodyLen := len([]rune(strings.TrimSpace(spec.Body)))
+	bodyMax := 0
+	if prof := browser.ProfileForURL(spec.EditorURL); prof != nil && prof.BodyMax > 0 {
+		bodyMax = prof.BodyMax
+	} else if parts := strings.SplitN(att.goal, "|", 4); len(parts) >= 3 {
+		for _, prof := range browser.SiteProfiles() {
+			if prof != nil && prof.ID == parts[2] && prof.BodyMax > 0 {
+				bodyMax = prof.BodyMax
+				break
+			}
+		}
+	}
+	if bodyMax > 0 && bodyLen > bodyMax {
+		bodyLen = bodyMax
+	}
+	req, _ := json.Marshal(desktopRecPublishSpec{Pictures: len(spec.Files), Body: bodyLen, BodyMax: bodyMax, Title: desktopRecHash(spec.Title)})
+	var checkFn func(pinned, now string) error
+	if !att.trial {
+		// Trials intentionally test a small picture subset (trial_pictures=1..3)
+		// and never submit; enforcing the full pinned picture count on a trial
+		// creates a Catch-22 when the caller passes 1..3 files for the trial.
+		checkFn = desktopRecPublishCheck
+	}
+	lease, g, err := eng.Acquire(att.sk, recovery.AttemptRequest{Goal: att.goal, Surface: att.surface, Method: "publish", Strategy: att.strategy, Run: scope.RunID, Consequential: !att.trial, Spec: string(req), Check: checkFn})
 	if err != nil {
 		return nil, fmt.Errorf("%v (nothing was filled or posted)", err)
 	}

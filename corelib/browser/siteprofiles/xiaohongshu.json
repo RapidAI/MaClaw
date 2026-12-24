@@ -18,6 +18,7 @@
     "图文"
   ],
   "plain_bold": "【$1】",
+  "body_max": 1000,
   "submit_texts": [
     "发布"
   ],

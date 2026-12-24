@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -240,18 +241,30 @@ func desktopScrubSecrets(text string, secrets map[string]string) string {
 
 // The roots that hold one folder per bot, in every spelling a shell sees.
 var (
-	desktopForeignTreeRe = regexp.MustCompile(`(?:/home/desktop|~|\$HOME|\$\{HOME\})/(?:work|素材)/([^/\s;&|'"\\)]+)`)
-	desktopForeignRootRe = regexp.MustCompile(`(?:/home/desktop|~|\$HOME|\$\{HOME\})/(?:work|素材)/?(?:$|[\s;&|'"\\)*])`)
+	desktopForeignTreeRe    = regexp.MustCompile(`(?:/home/desktop|~|\$HOME|\$\{HOME\})/(?:work|素材)/([^/\s;&|'"\\)]+)`)
+	desktopForeignRootRe    = regexp.MustCompile(`(?:/home/desktop|~|\$HOME|\$\{HOME\})/(?:work|素材)/?(?:$|[\s;&|'"\\)*])`)
+	desktopForeignScratchRe = regexp.MustCompile(`/desktops/\.scratch/maclaw-([^/\s;&|'"\\)]+)`)
+	desktopForeignScrRootRe = regexp.MustCompile(`/desktops/\.scratch/?(?:$|[\s;&|'"\\)*])`)
+	desktopForeignRelBotRe  = regexp.MustCompile(`(?:^|[\s/'"=(;])(?:work|素材|\.\.)/(bot_[^/\s;&|'"\\)]+)`)
+	desktopForeignHomeFind  = regexp.MustCompile(`(?i)(?:^|[;&|\n(])\s*(?:find|fd)\s+(?:/home/desktop|~|\$HOME|\$\{HOME\})/?(?:\s|$)`)
 )
 
-// desktopBashConfined rejects a command that lists another bot's project
-// tree, the root that holds every bot's tree, or the shared git credential
-// file. This bot's own folders are allowed.
-func desktopBashConfined(scope agentruntime.Scope, command string) error {
+func desktopBotIDForConfinement(scope agentruntime.Scope) string {
 	_, bot := desktop.SplitDesktopUser(scope.UserID)
+	if bot == "" {
+		_, bot = desktop.SplitDesktopUser(desktopOwner(scope).UserID)
+	}
 	if bot == "" {
 		bot = desktopBotOfInstance(scope.InstanceID)
 	}
+	return strings.TrimSpace(bot)
+}
+
+// desktopBashConfined rejects a command that lists another bot's project
+// tree, scratch tree, the root that holds every bot's tree, or the shared git
+// credential file. This bot's own folders are allowed.
+func desktopBashConfined(scope agentruntime.Scope, command string) error {
+	bot := desktopBotIDForConfinement(scope)
 	if bot == "" {
 		return nil
 	}
@@ -267,10 +280,76 @@ func desktopBashConfined(scope agentruntime.Scope, command string) error {
 	if desktopForeignRootRe.MatchString(command) {
 		return errDesktopBashConfined
 	}
+	for _, m := range desktopForeignScratchRe.FindAllStringSubmatch(command, -1) {
+		if seg := m[1]; seg != bot && seg != safe {
+			return errDesktopBashConfined
+		}
+	}
+	if desktopForeignScrRootRe.MatchString(command) {
+		return errDesktopBashConfined
+	}
+	for _, m := range desktopForeignRelBotRe.FindAllStringSubmatch(command, -1) {
+		if seg := m[1]; seg != bot && seg != safe {
+			return errDesktopBashConfined
+		}
+	}
+	if desktopForeignHomeFind.MatchString(command) {
+		return errDesktopBashConfined
+	}
 	return nil
 }
 
-var errDesktopBashConfined = errors.New("this bot can only read its own project folder")
+// desktopPathConfined enforces the same per-bot folder isolation for file_*
+// tool actions (file_list, file_read, file_write, file_edit, file_bytes).
+func desktopPathConfined(scope agentruntime.Scope, resolved string) error {
+	bot := desktopBotIDForConfinement(scope)
+	if bot == "" {
+		return nil
+	}
+	clean := path.Clean(strings.TrimSpace(resolved))
+	if clean == "" || clean == "." {
+		return nil
+	}
+	if strings.Contains(clean, ".git-credentials") {
+		return errDesktopBashConfined
+	}
+	safe := desktopWorkdirSafe.ReplaceAllString(bot, "_")
+	for _, root := range []string{"/home/desktop/work", "/home/desktop/素材"} {
+		if clean == root {
+			return errDesktopBashConfined
+		}
+		if strings.HasPrefix(clean, root+"/") {
+			rest := strings.TrimPrefix(clean, root+"/")
+			seg := rest
+			if i := strings.IndexByte(rest, '/'); i >= 0 {
+				seg = rest[:i]
+			}
+			if seg != bot && seg != safe {
+				return errDesktopBashConfined
+			}
+		}
+	}
+	const scratchRoot = "/desktops/.scratch"
+	if clean == scratchRoot {
+		return errDesktopBashConfined
+	}
+	if strings.HasPrefix(clean, scratchRoot+"/") {
+		rest := strings.TrimPrefix(clean, scratchRoot+"/")
+		seg := rest
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			seg = rest[:i]
+		}
+		if strings.HasPrefix(seg, "maclaw-") {
+			owner := strings.TrimPrefix(seg, "maclaw-")
+			if owner != bot && owner != safe {
+				return errDesktopBashConfined
+			}
+		}
+	}
+	return nil
+}
+
+var errDesktopBashConfined = errors.New("this bot can only read its own project folder; do not inspect or reuse files from other bots' folders — produce fresh work in your own $TMPDIR / work folder")
 
 var (
 	desktopPixmapImportRe = regexp.MustCompile(`(?i)(?:^|[;&|\n(])\s*import\b([^;&|\n]*)`)

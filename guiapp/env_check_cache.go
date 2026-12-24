@@ -111,10 +111,12 @@ func (a *App) saveEnvCheckCache(c *EnvCheckCache) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	_ = os.Remove(path)
 	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
+		_ = os.Remove(path)
+		if err2 := os.Rename(tmpPath, path); err2 != nil {
+			_ = os.Remove(tmpPath)
+			return err2
+		}
 	}
 	return nil
 }
@@ -245,6 +247,7 @@ func (a *App) evaluateEnvCheckCache() envCacheEval {
 	}
 
 	// Fingerprint changed (e.g. upgraded or modified file): probe only changed binaries.
+	venvPyVerified := false
 	for _, key := range changed {
 		comp := cache.Components[key]
 		fi, err := os.Stat(comp.Path)
@@ -255,11 +258,14 @@ func (a *App) evaluateEnvCheckCache() envCacheEval {
 		}
 		if key == "venv_cfg" {
 			// pyvenv.cfg changed: verify the venv interpreter still actually executes.
-			venvPy := cache.Components["venv_python"].Path
-			if _, verErr := verifyBinaryVersion(venvPy, "--version"); verErr != nil {
-				markEnvRepairDomain(&eval, key)
-				reasons = append(reasons, fmt.Sprintf("venv_cfg modified and venv broken (%v)", verErr))
-				continue
+			if !venvPyVerified {
+				venvPy := cache.Components["venv_python"].Path
+				if _, verErr := verifyBinaryVersion(venvPy, "--version"); verErr != nil {
+					markEnvRepairDomain(&eval, key)
+					reasons = append(reasons, fmt.Sprintf("venv_cfg modified and venv broken (%v)", verErr))
+					continue
+				}
+				venvPyVerified = true
 			}
 		} else {
 			ver, verErr := verifyBinaryVersion(comp.Path, "--version")
@@ -269,6 +275,9 @@ func (a *App) evaluateEnvCheckCache() envCacheEval {
 				continue
 			}
 			comp.Version = ver
+			if key == "venv_python" {
+				venvPyVerified = true
+			}
 		}
 		comp.Size = fi.Size()
 		comp.ModTimeNS = fi.ModTime().UnixNano()

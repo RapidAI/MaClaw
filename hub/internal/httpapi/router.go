@@ -930,6 +930,7 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/supplements", GetBotRunSupplementsHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/cancel", PostBotRunCancelHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/commitments/{commitmentID}/cancel", PostBotCommitmentCancelHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/commitments/{commitmentID}/complete", PostBotCommitmentCompleteHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/commitments/{commitmentID}/pause", PostBotCommitmentPauseHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/commitments/{commitmentID}/resume", PostBotCommitmentResumeHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/commitments/{commitmentID}/reprioritize", PostBotCommitmentReprioritizeHandler(botSvc, identity))

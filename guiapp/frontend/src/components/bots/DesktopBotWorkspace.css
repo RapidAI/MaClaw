@@ -4205,6 +4205,18 @@
     white-space: nowrap;
 }
 
+.desktop-bot-task__badge.is-unverified {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
 .desktop-bot-task__default {
     margin: 0;
     font-size: 11px;

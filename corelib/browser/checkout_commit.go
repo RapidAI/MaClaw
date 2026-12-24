@@ -571,6 +571,38 @@ func (s *BrowserAgentSession) ReadCheckoutPage() CheckoutPage {
 	if parsed.URL == "" {
 		parsed.URL = page.URL
 	}
+	// Embedded checkout/cashier modals (such as JD's item.jd.com quick-buy
+	// overlay) live in cross-origin iframes attached via CDP. Merge their
+	// visible text under a tight budget so ReadCheckoutPage and ShopReadback
+	// see the real order/payment panel instead of only the product page behind.
+	frameSIDs := s.session.attachedFrameSessionIDs()
+	if len(frameSIDs) > 0 {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for _, sid := range frameSIDs {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				break
+			}
+			per := 500 * time.Millisecond
+			if rem < per {
+				per = rem
+			}
+			fraw, ferr := s.session.EvalOnSessionTimeout(sid, checkoutPageExpr, per)
+			if ferr != nil || strings.TrimSpace(fraw) == "" {
+				continue
+			}
+			child := ParseCheckoutPage(fraw)
+			if ctx := strings.TrimSpace(child.Context); ctx != "" && !strings.Contains(parsed.Context, ctx) {
+				if parsed.Context != "" {
+					parsed.Context += "\n"
+				}
+				parsed.Context += ctx
+			}
+			if len(child.Selected) > 0 {
+				parsed.Selected = append(parsed.Selected, child.Selected...)
+			}
+		}
+	}
 	return parsed
 }
 

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path_provider/path_provider.dart';
@@ -74,6 +75,7 @@ class _BotDemoScreenState extends ConsumerState<BotDemoScreen> {
   }
 
   Future<void> _start() => _run(() async {
+    HapticFeedback.lightImpact();
     final api = ref.read(botApiProvider);
     if (api == null) return;
     final out = await api.demoStart(widget.bot.id, _titleCtrl.text.trim());
@@ -96,6 +98,7 @@ class _BotDemoScreenState extends ConsumerState<BotDemoScreen> {
   });
 
   Future<void> _toggleMic() async {
+    HapticFeedback.selectionClick();
     if (_micRecording) {
       setState(() => _micRecording = false);
       final String path;
@@ -245,26 +248,19 @@ class _BotDemoScreenState extends ConsumerState<BotDemoScreen> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            const BrandMark(size: 26, tile: true),
-            const SizedBox(width: AppSpacing.sm + 2),
-            Expanded(
-              child: Text(
-                context.S.demoTitle(widget.bot.title),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
+        title: Text(
+          context.S.demoTitle(widget.bot.title),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
       ),
       body: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg,
           AppSpacing.md,
           AppSpacing.lg,
-          AppSpacing.xxl,
+          AppSpacing.xxl + 16,
         ),
         children: [
           if (_error.isNotEmpty)

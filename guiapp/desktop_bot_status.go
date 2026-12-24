@@ -92,6 +92,12 @@ func (a *App) CancelDesktopBotCommitment(botID, commitmentID string) error {
 	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "cancel", map[string]string{})
 }
 
+// CompleteDesktopBotCommitment confirms that a waiting or unverified durable
+// commitment is already completed so it leaves the active task list cleanly.
+func (a *App) CompleteDesktopBotCommitment(botID, commitmentID string) error {
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "complete", map[string]string{})
+}
+
 func (a *App) postDesktopBotCommitmentCommand(botID, commitmentID, action string, body any) error {
 	botID = strings.TrimSpace(botID)
 	commitmentID = strings.TrimSpace(commitmentID)

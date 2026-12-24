@@ -282,6 +282,7 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
   /// tap (the words land in the composer) must not flash a 96px ball.
   bool _talkHeld = false;
   bool _talkFinalizing = false;
+  AppLifecycleListener? _lifecycle;
 
   /// Fires when a press turns into a hold.
   Timer? _talkHoldTimer;
@@ -386,6 +387,20 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         if (mounted) setState(() {});
       };
     AssistantScreen.debugVoiceSession = _voice;
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        final foreground =
+            state == AppLifecycleState.resumed ||
+            state == AppLifecycleState.inactive;
+        if (!foreground) {
+          if (_talking) {
+            unawaited(_talkCancel());
+          } else if (_voice.listening || _voice.busy) {
+            unawaited(_voice.cancel());
+          }
+        }
+      },
+    );
     // The seam decides both: whether the page reads replies out at all and
     // whether it owns a system voice to read them with.
     if (widget.voiceOutputSupported ?? supportsVoiceOutput) {
@@ -421,6 +436,8 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
+    _lifecycle = null;
     // 先作废会话再拆输入框：stop() 的迟到回调不能写已释放的 controller。
     _voice.dispose();
     _taskTimer?.cancel();

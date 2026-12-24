@@ -95,6 +95,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   bool _talkFinalizing = false;
   Timer? _talkHoldTimer;
   String _talkTranscript = '';
+  String _holdPendingWords = '';
+  bool _holdPendingEmpty = false;
   Timer? _talkTimer;
   Duration _talkElapsed = Duration.zero;
 
@@ -116,6 +118,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   bool _voiceMode = false;
   bool _ttsBusy = false;
   bool _relistenQueued = false;
+  String _voiceCallPreview = '';
 
   /// 重听被丢弃后的重试次数（上一轮还在本地转写时）。
   int _relistenRetries = 0;
@@ -216,8 +219,11 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _stopSingleReadback();
     _talk.start();
     _talkHeld = false;
+    _talkFinalizing = false;
     _holdSendOnFinish = true;
     _talkTranscript = '';
+    _holdPendingWords = '';
+    _holdPendingEmpty = false;
     _talkElapsed = Duration.zero;
     _talkHoldTimer?.cancel();
     _talkHoldTimer = Timer(const Duration(milliseconds: 180), () {
@@ -254,6 +260,10 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _talkHeld = false;
     _voice.holdToTalk = false;
     final outcome = _talk.end();
+    final pendingWords = _holdPendingWords;
+    final pendingEmpty = _holdPendingEmpty;
+    _holdPendingWords = '';
+    _holdPendingEmpty = false;
     switch (outcome) {
       case TalkPressOutcome.cancelled:
         _talkFinalizing = false;
@@ -263,6 +273,22 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
         unawaited(_voice.cancel());
       case TalkPressOutcome.hold:
         _holdSendOnFinish = true;
+        if (pendingWords.isNotEmpty) {
+          _talkFinalizing = false;
+          _talkTranscript = '';
+          setState(() {});
+          _deliverHoldTalkWords(pendingWords, send: true);
+          unawaited(_voice.stop());
+          return;
+        }
+        if (pendingEmpty) {
+          _talkFinalizing = false;
+          _talkTranscript = '';
+          setState(() {});
+          _toast(context.S.chatNotHeard);
+          unawaited(_voice.stop());
+          return;
+        }
         _talkFinalizing = wasHeld;
         setState(() {});
         unawaited(_voice.stop().whenComplete(() {
@@ -273,6 +299,20 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       case TalkPressOutcome.tap:
         _holdSendOnFinish = false;
         _talkFinalizing = false;
+        if (pendingWords.isNotEmpty) {
+          _talkTranscript = '';
+          setState(() {});
+          _deliverHoldTalkWords(pendingWords, send: false);
+          unawaited(_voice.stop());
+          return;
+        }
+        if (pendingEmpty) {
+          _talkTranscript = '';
+          setState(() {});
+          _toast(context.S.chatNotHeard);
+          unawaited(_voice.stop());
+          return;
+        }
         setState(() {});
         unawaited(_voice.stop());
     }
@@ -284,6 +324,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _talkTimer?.cancel();
     _talkHeld = false;
     _talkFinalizing = false;
+    _holdPendingWords = '';
+    _holdPendingEmpty = false;
     _voice.holdToTalk = false;
     _talk.abort();
     _talkTranscript = '';
@@ -298,30 +340,47 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     }
   }
 
+  void _deliverHoldTalkWords(String text, {required bool send}) {
+    if (send) {
+      _sendText(text);
+      return;
+    }
+    final current = _inputCtrl.text;
+    final merged = current.isEmpty ? text : '$current $text';
+    _inputCtrl.value = TextEditingValue(
+      text: merged,
+      selection: TextSelection.collapsed(offset: merged.length),
+    );
+  }
+
   void _onHoldTalkFinished(String words) {
+    final text = words.trim();
+    // If the finger is still held down (e.g. system ASR finalized on a pause),
+    // buffer the result until release so the user can still slide up to cancel.
+    if (_talk.active) {
+      if (text.isNotEmpty) {
+        _holdPendingWords = text;
+        _holdPendingEmpty = false;
+        if (mounted && text != _talkTranscript) {
+          setState(() => _talkTranscript = text);
+        }
+      } else if (_holdPendingWords.isEmpty) {
+        _holdPendingEmpty = true;
+      }
+      return;
+    }
     _talkHoldTimer?.cancel();
     _talkTimer?.cancel();
     _talkHeld = false;
     _talkFinalizing = false;
-    if (_talk.active) _talk.abort();
     _talkTranscript = '';
     if (!mounted) return;
     setState(() {});
-    final text = words.trim();
     if (text.isEmpty) {
       _toast(context.S.chatNotHeard);
       return;
     }
-    if (_holdSendOnFinish) {
-      _sendText(text);
-    } else {
-      final current = _inputCtrl.text;
-      final merged = current.isEmpty ? text : '$current $text';
-      _inputCtrl.value = TextEditingValue(
-        text: merged,
-        selection: TextSelection.collapsed(offset: merged.length),
-      );
-    }
+    _deliverHoldTalkWords(text, send: _holdSendOnFinish);
   }
 
   void _onHoldTalkFailed() {
@@ -329,6 +388,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _talkTimer?.cancel();
     _talkHeld = false;
     _talkFinalizing = false;
+    _holdPendingWords = '';
+    _holdPendingEmpty = false;
     if (_talk.active) _talk.abort();
     _talkTranscript = '';
     if (mounted) setState(() {});
@@ -464,6 +525,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _voiceMode = false;
     _relistenQueued = false;
     _ttsBusy = false;
+    _voiceCallPreview = '';
     // 丢弃这一轮听到的字：退出语音助手不该把半句话发出去。
     unawaited(_voice.cancel());
     // 回到输入框听写：麦克风键又是「识别词进输入框」。
@@ -490,9 +552,20 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     return context.S.chatOnline;
   }
 
+  void _onVoiceCallPreview(String preview) {
+    if (!mounted || !_voiceMode) return;
+    final trimmed = preview.trim();
+    if (trimmed != _voiceCallPreview) {
+      setState(() => _voiceCallPreview = trimmed);
+    }
+  }
+
   /// 一轮聆听的收口：识别词非空→自动发送；空（静默/超时）→稍后重新聆听。
   void _onTalkWords(String words, {required bool previewed}) {
     if (!mounted) return;
+    if (_voiceCallPreview.isNotEmpty) {
+      setState(() => _voiceCallPreview = '');
+    }
     final text = words.trim();
     // 实时 partial 只是预览。自动发送的是识别词，输入框回到开麦前的草稿，
     // 避免同一句再被手动发出去。
@@ -578,7 +651,11 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
       if (text.isEmpty && m.question.isAnswerable) {
         text = plainTextForSpeech(m.question.question);
       }
-      if (text.isNotEmpty) _speak(text);
+      if (text.isNotEmpty) {
+        _speak(text);
+      } else {
+        _scheduleVoiceRelisten();
+      }
       return;
     }
   }
@@ -587,6 +664,12 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   /// 无论哪条路径结束都走 [_onVoiceTurnDone]，恢复聆听。
   Future<void> _speak(String text) async {
     final engine = ref.read(voiceEngineProvider);
+    // Stop any active mic capture before speaking so TTS audio cannot feed
+    // back into ASR and trigger an echo loop.
+    if (_voice.listening || _voice.busy) {
+      unawaited(_voice.cancel());
+    }
+    _voiceCallPreview = '';
     _ttsBusy = true;
     if (mounted) setState(() {});
     final err = await speakReplyReadback(
@@ -1130,7 +1213,15 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             VoiceCallOverlayBar(
               statusText: _ttsBusy
                   ? '${context.S.chatVoiceSpeaking} · ${isZh ? '点击可打断' : 'Tap to interrupt'}'
-                  : context.S.chatVoiceListening,
+                  : _voice.preparing
+                      ? context.S.chatPreparingModel
+                      : _voice.recognizing
+                          ? (_voice.activeAsr == AsrEngine.local
+                              ? context.S.chatRecognizingLocal
+                              : context.S.chatRecognizingSystem)
+                          : _voiceCallPreview.isNotEmpty
+                              ? _voiceCallPreview
+                              : context.S.chatVoiceListening,
               speaking: _ttsBusy,
               listening: _voice.listening,
               level: _voice.level,
@@ -1329,6 +1420,9 @@ class _BotTalkSink extends VoiceSessionSink {
   _BotTalkSink(this._state);
 
   final _BotChatScreenState _state;
+
+  @override
+  void onPreview(String preview) => _state._onVoiceCallPreview(preview);
 
   @override
   void onTurnText(

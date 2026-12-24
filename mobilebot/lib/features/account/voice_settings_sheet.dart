@@ -291,8 +291,13 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
               onSelectionChanged: busy
                   ? null
                   : (v) async {
+                      HapticFeedback.selectionClick();
                       await _engine.setAsrEngine(v.first);
+                      if (!mounted) return;
                       setState(() => _asrEngine = v.first);
+                      if (v.first == AsrEngine.local && !_asrReady) {
+                        unawaited(_ensureModels());
+                      }
                     },
             ),
             if (NativeVoice.usable) ...[
@@ -403,11 +408,32 @@ class _VoiceSheetState extends ConsumerState<VoiceSettingsSheet> {
               color: theme.colorScheme.errorContainer,
               child: Padding(
                 padding: const EdgeInsets.all(AppSpacing.lg),
-                child: Text(
-                  _error,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onErrorContainer,
-                  ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _error,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    TextButton(
+                      key: const ValueKey('vs-download-retry'),
+                      onPressed: busy
+                          ? null
+                          : () {
+                              setState(() => _error = '');
+                              unawaited(_ensureModels());
+                            },
+                      style: TextButton.styleFrom(
+                        foregroundColor: theme.colorScheme.onErrorContainer,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: Text(context.S.retry),
+                    ),
+                  ],
                 ),
               ),
             ),

@@ -237,20 +237,51 @@ func (s *Session) EvalOn(frameID, expression string) (string, error) {
 	if sessionID == "" {
 		return s.Eval(expression)
 	}
+	return s.EvalOnSessionTimeout(sessionID, expression, DefaultCmdTimeout)
+}
+
+func (s *Session) EvalOnSessionTimeout(sessionID, expression string, timeout time.Duration) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("browser session not connected")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return s.EvalTimeout(expression, timeout)
+	}
 	s.mu.Lock()
 	client := s.client
 	s.mu.Unlock()
 	if client == nil {
 		return "", fmt.Errorf("browser session not connected")
 	}
+	if timeout <= 0 {
+		timeout = DefaultCmdTimeout
+	}
 	result, err := client.SendOn(sessionID, "Runtime.evaluate", map[string]interface{}{
 		"expression":    expression,
 		"returnByValue": true,
-	}, DefaultCmdTimeout)
+	}, timeout)
 	if err != nil {
 		return "", err
 	}
 	return extractStringValue(result), nil
+}
+
+func (s *Session) attachedFrameSessionIDs() []string {
+	if s == nil {
+		return nil
+	}
+	s.netMu.Lock()
+	defer s.netMu.Unlock()
+	if len(s.attached) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.attached))
+	for _, frame := range s.attached {
+		if observableAttachedFrame(frame, s.activeTabID) {
+			out = append(out, frame.SessionID)
+		}
+	}
+	return out
 }
 
 func (s *Session) frameTree() []BrowserFrameSnapshot {

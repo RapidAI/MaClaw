@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -5454,7 +5455,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					note = "[系统] 你已经用相同的参数做了同一个读取，结果没有变化。不要再用相同的参数重复读取；换一种方式，或者直接汇报你已经完成的工作。"
 				}
 				if ImmutableToolResultRead(name) {
-					note = "[系统] read_tool_result 这一页已经返回。没有 query 时，不要用相同的 id 和 offset 再读。有 query 时，不要用相同的 id、query 和 offset 再读；换一个 query 是另一次搜索。结果里 truncated 为 false 时，用已有内容继续任务。为 true 时，把 offset 设成结果里 next_offset 那一行的整数，保留 header 里的 query，并省略 limit。丢掉 query 会改成字节翻页，不是这次搜索的下一页。"
+					note = "[系统] read_tool_result 这一页已经返回。没有 query/queries 时，不要用相同的 id 和 offset 再读。有 query 或 queries 时，不要用相同的 id、query/queries 和 offset 再读；换一个 query 或 queries 是另一次搜索。结果里 truncated 为 false 时，用已有内容继续任务。为 true 时，把 offset 设成结果里 next_offset 那一行的整数，保留 header 里的 query，并省略 limit。丢掉 query 会改成字节翻页，不是这次搜索的下一页。"
 				}
 				conversation = append(conversation, map[string]interface{}{
 					"role":    "user",
@@ -7005,17 +7006,71 @@ func parseSpilledPageIdentity(page string) (handle string, offset int, query str
 }
 
 // spilledSearchQuery is the observation readSearchOpened actually ran.
-// That search trims, then matches and pages with the raw bytes. Case
+// Multi-query calls (`queries`) run ranked search over the normalized query
+// set and must stay distinct from both byte pages and different query sets.
+// Single-query calls trim, then match and page with the raw bytes; case
 // spellings of one (?i) class are one page only when folding does not change
 // those bytes: a shorter fold shifts the overlap window and the next offset.
 // The header is the fallback when the args omit a query that the result
 // already names. Only the header is scanned.
 func spilledSearchQuery(args map[string]interface{}, result string) string {
-	query := toolresult.ParseArgsString(args, "query")
-	if strings.TrimSpace(query) == "" {
-		query = headerSearchQuery(result)
+	if multi := toolresult.ParseArgsStringSlice(args, "queries"); len(multi) > 0 {
+		if single := strings.TrimSpace(toolresult.ParseArgsString(args, "query")); single != "" {
+			multi = append([]string{single}, multi...)
+		}
+		if key := formatMultiSpilledSearchKey(normalizeMultiSpilledSearchQueries(multi)); key != "" {
+			return key
+		}
 	}
-	return normalizeSpilledSearchQuery(query)
+	if query := toolresult.ParseArgsString(args, "query"); strings.TrimSpace(query) != "" {
+		return normalizeSpilledSearchQuery(query)
+	}
+	if query := headerSearchQuery(result); strings.TrimSpace(query) != "" {
+		return normalizeSpilledSearchQuery(query)
+	}
+	if multi := headerSearchQueries(result); len(multi) > 0 {
+		if key := formatMultiSpilledSearchKey(normalizeMultiSpilledSearchQueries(multi)); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+// normalizeMultiSpilledSearchQueries mirrors toolresult.normalizeQueries
+// (trim, case-insensitive dedup, cap 8) and sorts the lowercased terms so
+// identical query sets in any order share one page identity.
+func normalizeMultiSpilledSearchQueries(queries []string) []string {
+	const maxQueries = 8
+	seen := make(map[string]struct{}, len(queries))
+	out := make([]string, 0, min(len(queries), maxQueries))
+	for _, q := range queries {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		key := strings.ToLower(q)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+		if len(out) >= maxQueries {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func formatMultiSpilledSearchKey(queries []string) string {
+	if len(queries) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(queries)
+	if err != nil {
+		return ""
+	}
+	return "\x00queries:" + string(encoded)
 }
 
 func normalizeSpilledSearchQuery(query string) string {
@@ -7127,6 +7182,26 @@ func headerSearchQuery(result string) string {
 		return quoted
 	}
 	return ""
+}
+
+func headerSearchQueries(result string) []string {
+	fence := strings.Index(result, "\n---\n")
+	header := result
+	if fence >= 0 {
+		header = result[:fence]
+	}
+	for _, line := range strings.Split(header, "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, "queries:")
+		if !ok {
+			continue
+		}
+		var out []string
+		if err := json.Unmarshal([]byte(strings.TrimSpace(rest)), &out); err == nil && len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 func commitIdentity(call toolCallRecord) string {

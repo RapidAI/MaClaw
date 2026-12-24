@@ -737,3 +737,468 @@ Object.assign(I18N_MN,{
   userRankingsTokenTop:'Token-ийн эхний 10'
 });
 applyI18n();
+
+/* --- Modern Workspace Navigation Enhancements (2026-12-23) --- */
+(function installHubCenterWorkspaceEnhancements() {
+  var NAV_COLLAPSED_KEY = 'hubcenter_admin_nav_collapsed_v1';
+  var SIDEBAR_COLLAPSED_KEY = 'hubcenter_admin_sidebar_collapsed_v1';
+
+  function uiText(key) {
+    var lang = String(typeof currentLang === 'function' ? currentLang() : (document.documentElement.lang || 'en')).toLowerCase();
+    var zh = lang.indexOf('zh') === 0;
+    var mn = lang.indexOf('mn') === 0;
+    var dict = {
+      searchPlaceholder: zh ? '搜索菜单…' : (mn ? 'Цэс хайх...' : 'Search menu...'),
+      searchEmpty: zh ? '未找到匹配的功能' : (mn ? 'Таарах цэс олдсонгүй' : 'No matching menu items'),
+      clearSearch: zh ? '清空搜索' : 'Clear search',
+      collapseSide: zh ? '收起侧边栏' : 'Collapse sidebar',
+      expandSide: zh ? '展开侧边栏' : 'Expand sidebar'
+    };
+    return dict[key] || '';
+  }
+
+  function loadCollapsed() {
+    try {
+      var raw = localStorage.getItem(NAV_COLLAPSED_KEY);
+      var parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCollapsed(map) {
+    try { localStorage.setItem(NAV_COLLAPSED_KEY, JSON.stringify(map || {})); } catch (_) {}
+  }
+
+  function groupKey(group, idx) {
+    var label = group.querySelector('.nav-group-label');
+    var i18n = label ? label.getAttribute('data-i18n') : '';
+    if (i18n) return i18n;
+    var btn = group.querySelector('button[data-tab]');
+    if (btn && btn.dataset && btn.dataset.tab) return 'g-' + btn.dataset.tab;
+    return 'group-' + idx;
+  }
+
+  function mount() {
+    if (!document.body || document.body.dataset.hcWorkspaceEnhanced === '1') return;
+    var nav = document.querySelector('.side .nav');
+    if (!nav) return;
+    document.body.dataset.hcWorkspaceEnhanced = '1';
+
+    // 1. Desktop sidebar collapse toggle
+    var brand = document.querySelector('.side .brand');
+    var topBar = document.querySelector('.app .main > .top');
+    var collapseSvg = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>';
+    var isNarrowViewport = function() {
+      return (window.innerWidth || document.documentElement.clientWidth || 1280) <= 960;
+    };
+    var setDrawerOpen = function(open) {
+      document.body.classList.toggle('hc-drawer-open', !!open);
+    };
+    var drawerBackdrop = document.querySelector('.hc-drawer-backdrop');
+    if (!drawerBackdrop) {
+      drawerBackdrop = document.createElement('div');
+      drawerBackdrop.className = 'hc-drawer-backdrop';
+      drawerBackdrop.addEventListener('click', function() { setDrawerOpen(false); });
+      document.body.appendChild(drawerBackdrop);
+    }
+    var applySidebarState = function(collapsed) {
+      document.body.classList.toggle('hc-sidebar-collapsed', !!collapsed);
+      try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (_) {}
+    };
+    if (brand && !brand.querySelector('.hc-side-toggle')) {
+      var collapseBtn = document.createElement('button');
+      collapseBtn.type = 'button';
+      collapseBtn.className = 'hc-side-toggle';
+      collapseBtn.innerHTML = collapseSvg;
+      collapseBtn.title = uiText('collapseSide');
+      collapseBtn.setAttribute('aria-label', uiText('collapseSide'));
+      collapseBtn.addEventListener('click', function() {
+        if (isNarrowViewport()) { setDrawerOpen(false); return; }
+        applySidebarState(true);
+      });
+      brand.appendChild(collapseBtn);
+    }
+    if (topBar && !topBar.querySelector('.hc-side-expand-btn')) {
+      var expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'hc-side-toggle hc-side-expand-btn';
+      expandBtn.innerHTML = collapseSvg;
+      expandBtn.title = uiText('expandSide');
+      expandBtn.setAttribute('aria-label', uiText('expandSide'));
+      expandBtn.addEventListener('click', function() {
+        if (isNarrowViewport()) { setDrawerOpen(!document.body.classList.contains('hc-drawer-open')); return; }
+        applySidebarState(false);
+      });
+      var firstChild = topBar.firstElementChild;
+      if (firstChild) {
+        var wrap = document.createElement('div');
+        wrap.className = 'hc-top-left';
+        topBar.insertBefore(wrap, firstChild);
+        wrap.appendChild(expandBtn);
+        wrap.appendChild(firstChild);
+      } else {
+        topBar.appendChild(expandBtn);
+      }
+    }
+    document.addEventListener('keydown', function(event) {
+      if (event.key === 'Escape' && document.body.classList.contains('hc-drawer-open')) {
+        setDrawerOpen(false);
+      }
+    });
+    window.addEventListener('resize', function() {
+      if (!isNarrowViewport() && document.body.classList.contains('hc-drawer-open')) {
+        setDrawerOpen(false);
+      }
+    });
+    try {
+      if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
+        document.body.classList.add('hc-sidebar-collapsed');
+      }
+    } catch (_) {}
+
+    // 2. Sidebar quick search
+    var searchWrap = document.createElement('div');
+    searchWrap.className = 'hc-nav-search-wrap';
+    searchWrap.innerHTML = '<span class="hc-nav-search-icon" aria-hidden="true">'
+      + '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14"/></svg>'
+      + '</span>'
+      + '<input type="search" class="hc-nav-search-input" id="hcNavSearchInput" autocomplete="off" spellcheck="false" placeholder="' + uiText('searchPlaceholder') + '" aria-label="' + uiText('searchPlaceholder') + '">'
+      + '<span class="hc-nav-search-kbd">Ctrl+K</span>'
+      + '<button type="button" class="hc-nav-search-clear" id="hcNavSearchClear" aria-label="' + uiText('clearSearch') + '">&times;</button>';
+    nav.parentNode.insertBefore(searchWrap, nav);
+
+    var emptyHint = document.createElement('div');
+    emptyHint.className = 'hc-nav-search-empty';
+    emptyHint.id = 'hcNavSearchEmpty';
+    emptyHint.textContent = uiText('searchEmpty');
+    nav.appendChild(emptyHint);
+
+    var searchInput = searchWrap.querySelector('#hcNavSearchInput');
+    var clearBtn = searchWrap.querySelector('#hcNavSearchClear');
+
+    var applyFilter = function() {
+      var q = String(searchInput ? searchInput.value : '').trim().toLowerCase();
+      searchWrap.classList.toggle('has-query', !!q);
+      var totalMatches = 0;
+      nav.querySelectorAll('.nav-group').forEach(function(group) {
+        if (group.classList.contains('hidden')) {
+          group.classList.remove('nav-group-filter-miss', 'is-force-open');
+          return;
+        }
+        var btns = group.querySelectorAll('button[data-tab]');
+        var groupMatches = 0;
+        btns.forEach(function(btn) {
+          if (btn.classList.contains('hidden')) {
+            btn.classList.remove('nav-filter-miss');
+            return;
+          }
+          if (!q) {
+            btn.classList.remove('nav-filter-miss');
+            groupMatches++;
+            return;
+          }
+          var hay = ((btn.textContent || '') + ' ' + (btn.dataset.tab || '')).toLowerCase();
+          var hit = hay.indexOf(q) !== -1;
+          btn.classList.toggle('nav-filter-miss', !hit);
+          if (hit) groupMatches++;
+        });
+        group.classList.toggle('nav-group-filter-miss', !!q && groupMatches === 0);
+        group.classList.toggle('is-force-open', !!q && groupMatches > 0);
+        totalMatches += groupMatches;
+      });
+      emptyHint.classList.toggle('is-visible', !!q && totalMatches === 0);
+    };
+
+    if (searchInput) {
+      searchInput.addEventListener('input', applyFilter);
+      searchInput.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape') {
+          searchInput.value = '';
+          applyFilter();
+          searchInput.blur();
+        } else if (event.key === 'Enter') {
+          var firstMatch = nav.querySelector('button[data-tab]:not(.hidden):not(.nav-filter-miss)');
+          if (firstMatch) {
+            event.preventDefault();
+            firstMatch.click();
+            searchInput.value = '';
+            applyFilter();
+            searchInput.blur();
+          }
+        }
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function() {
+        if (searchInput) {
+          searchInput.value = '';
+          applyFilter();
+          searchInput.focus();
+        }
+      });
+    }
+
+    document.addEventListener('keydown', function(event) {
+      if (!searchInput) return;
+      var appView = document.getElementById('appView');
+      if (appView && appView.classList.contains('hidden')) return;
+      var k = String(event.key || '').toLowerCase();
+      var isModK = (event.ctrlKey || event.metaKey) && k === 'k';
+      var activeTag = document.activeElement ? document.activeElement.tagName : '';
+      var inField = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
+      if (isModK || (!inField && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === '/')) {
+        event.preventDefault();
+        if (document.body.classList.contains('hc-sidebar-collapsed')) applySidebarState(false);
+        searchInput.focus();
+        searchInput.select();
+      }
+    });
+
+    // 3. Collapsible nav groups (works with dynamically injected tabs)
+    var collapsedMap = loadCollapsed();
+    var wireGroups = function() {
+      nav.querySelectorAll('.nav-group').forEach(function(group, idx) {
+        var label = group.querySelector('.nav-group-label');
+        if (!label || label.dataset.hcCollapsible === '1') return;
+        label.dataset.hcCollapsible = '1';
+        var key = groupKey(group, idx);
+        group.dataset.navGroupKey = key;
+        label.setAttribute('role', 'button');
+        label.setAttribute('tabindex', '0');
+        var setCollapsed = function(collapsed) {
+          group.classList.toggle('is-collapsed', !!collapsed);
+          label.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        };
+        var hasActive = !!group.querySelector('button[data-tab].active');
+        setCollapsed(!hasActive && !!collapsedMap[key]);
+        var toggle = function() {
+          var next = !group.classList.contains('is-collapsed');
+          setCollapsed(next);
+          collapsedMap[key] = next;
+          saveCollapsed(collapsedMap);
+        };
+        label.addEventListener('click', toggle);
+        label.addEventListener('keydown', function(event) {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggle();
+          }
+        });
+      });
+    };
+    wireGroups();
+
+    // Observe dynamically appended nav items/groups from feature tab scripts
+    if (typeof MutationObserver === 'function') {
+      var obs = new MutationObserver(function() {
+        wireGroups();
+        if (searchInput && searchInput.value.trim()) applyFilter();
+      });
+      obs.observe(nav, { childList: true, subtree: true });
+    }
+
+    var syncActiveGroup = function() {
+      var activeBtn = nav.querySelector('button[data-tab].active');
+      if (!activeBtn) return;
+      var parentGroup = activeBtn.closest('.nav-group');
+      if (parentGroup && parentGroup.classList.contains('is-collapsed')) {
+        parentGroup.classList.remove('is-collapsed');
+        var lbl = parentGroup.querySelector('.nav-group-label');
+        if (lbl) lbl.setAttribute('aria-expanded', 'true');
+      }
+      try { activeBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+    };
+    nav.addEventListener('click', function(event) {
+      var btn = event.target && event.target.closest ? event.target.closest('button[data-tab]') : null;
+      if (btn) setTimeout(syncActiveGroup, 20);
+    });
+
+    var buildSectionJumpBar = function(sectionId) {
+      var section = document.getElementById(sectionId);
+      if (!section) return;
+      var head = section.querySelector(':scope > .head');
+      if (!head) return;
+      var bar = section.querySelector(':scope > .hc-section-pills');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'hc-section-pills';
+        bar.setAttribute('role', 'navigation');
+        head.insertAdjacentElement('afterend', bar);
+      }
+      bar.innerHTML = '';
+      var cards = section.querySelectorAll(':scope > .item');
+      var count = 0;
+      cards.forEach(function(card) {
+        if (card.classList.contains('hidden') || card.hidden) return;
+        var titleEl = card.querySelector('.item-title');
+        var label = titleEl ? String(titleEl.textContent || '').trim() : '';
+        if (!label) return;
+        count++;
+        var pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'hc-section-pill';
+        pill.textContent = label;
+        pill.addEventListener('click', function() {
+          try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { card.scrollIntoView(true); }
+          card.classList.remove('hc-section-flash');
+          void card.offsetWidth;
+          card.classList.add('hc-section-flash');
+          setTimeout(function() { card.classList.remove('hc-section-flash'); }, 1100);
+        });
+        bar.appendChild(pill);
+      });
+      bar.classList.toggle('hidden', count < 3);
+    };
+
+    var rebuildSectionJumpBars = function() {
+      buildSectionJumpBar('tab-system');
+      buildSectionJumpBar('tab-ha');
+    };
+
+    // One-click copy on Discovery Domain URL
+    var urlLine = document.querySelector('#tab-overview .url-line');
+    if (urlLine && urlLine.parentNode && !urlLine.parentNode.classList.contains('hc-mono-copy-wrap')) {
+      var wrap = document.createElement('div');
+      wrap.className = 'hc-mono-copy-wrap';
+      urlLine.parentNode.insertBefore(wrap, urlLine);
+      wrap.appendChild(urlLine);
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'hc-mono-copy-btn';
+      copyBtn.textContent = 'Copy';
+      copyBtn.addEventListener('click', function() {
+        var val = String(urlLine.textContent || '').trim();
+        if (!val) return;
+        var done = function() {
+          copyBtn.classList.add('is-copied');
+          copyBtn.textContent = 'OK';
+          setTimeout(function() {
+            copyBtn.classList.remove('is-copied');
+            copyBtn.textContent = 'Copy';
+          }, 1200);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(val).then(done).catch(function() {});
+        }
+      });
+      wrap.appendChild(copyBtn);
+    }
+
+    // Enter-to-search on Failure Logs keyword
+    var flInput = document.getElementById('failureLogsKeyword');
+    if (flInput && flInput.dataset.enterBound !== '1') {
+      flInput.dataset.enterBound = '1';
+      flInput.addEventListener('keydown', function(event) {
+        if (event.key === 'Enter' && typeof searchFailureLogs === 'function') {
+          event.preventDefault();
+          searchFailureLogs();
+        }
+      });
+    }
+
+    // Floating back-to-top button
+    if (!document.getElementById('hcBackToTopBtn')) {
+      var topBtn = document.createElement('button');
+      topBtn.id = 'hcBackToTopBtn';
+      topBtn.type = 'button';
+      topBtn.className = 'hc-back-to-top';
+      topBtn.setAttribute('aria-label', 'Back to top');
+      topBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3"/><path d="M3.5 7.5L8 3l4.5 4.5"/></svg>';
+      topBtn.addEventListener('click', function() {
+        try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { window.scrollTo(0, 0); }
+      });
+      document.body.appendChild(topBtn);
+      window.addEventListener('scroll', function() {
+        topBtn.classList.toggle('is-visible', (window.scrollY || document.documentElement.scrollTop || 0) > 420);
+      }, { passive: true });
+    }
+
+    var syncLabels = function() {
+      if (searchInput) {
+        var ph = uiText('searchPlaceholder');
+        searchInput.placeholder = ph;
+        searchInput.setAttribute('aria-label', ph);
+      }
+      if (emptyHint) emptyHint.textContent = uiText('searchEmpty');
+      if (clearBtn) clearBtn.setAttribute('aria-label', uiText('clearSearch'));
+      var cBtn = brand && brand.querySelector('.hc-side-toggle');
+      if (cBtn) {
+        cBtn.title = uiText('collapseSide');
+        cBtn.setAttribute('aria-label', uiText('collapseSide'));
+      }
+      var eBtn = topBar && topBar.querySelector('.hc-side-expand-btn');
+      if (eBtn) {
+        eBtn.title = uiText('expandSide');
+        eBtn.setAttribute('aria-label', uiText('expandSide'));
+      }
+      rebuildSectionJumpBars();
+    };
+    // 8. Universal password visibility eye toggles (skip #haClusterSecret which has its own toggle)
+    var eyeShowSvg = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.2 6.5-4.2S14.5 8 14.5 8s-2.5 4.2-6.5 4.2S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>';
+    var eyeHideSvg = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 2.2l11.6 11.6"/><path d="M6.5 6.6A2 2 0 0 0 9.4 9.5"/><path d="M4.1 4.8C2.5 6 1.5 8 1.5 8s2.5 4.2 6.5 4.2c1.2 0 2.3-.3 3.2-.8"/><path d="M11.9 11.2C13.5 10 14.5 8 14.5 8s-2.5-4.2-6.5-4.2c-.5 0-1 .1-1.5.2"/></svg>';
+    var enhancePasswordFields = function(root) {
+      var scope = root || document;
+      scope.querySelectorAll('input[type="password"]').forEach(function(inp) {
+        if (!inp || inp.id === 'haClusterSecret' || inp.dataset.hcPwEnhanced === '1') return;
+        if (inp.closest && inp.closest('.hc-pw-field-wrap')) return;
+        if (!inp.parentNode) return;
+        inp.dataset.hcPwEnhanced = '1';
+        var wrap = document.createElement('div');
+        wrap.className = 'hc-pw-field-wrap';
+        inp.parentNode.insertBefore(wrap, inp);
+        wrap.appendChild(inp);
+        var toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'hc-pw-toggle-btn';
+        toggle.setAttribute('aria-label', 'Show password');
+        toggle.setAttribute('aria-pressed', 'false');
+        toggle.innerHTML = eyeShowSvg;
+        toggle.addEventListener('click', function() {
+          var revealing = inp.type === 'password';
+          inp.type = revealing ? 'text' : 'password';
+          toggle.setAttribute('aria-pressed', revealing ? 'true' : 'false');
+          toggle.setAttribute('aria-label', revealing ? 'Hide password' : 'Show password');
+          toggle.innerHTML = revealing ? eyeHideSvg : eyeShowSvg;
+        });
+        wrap.appendChild(toggle);
+      });
+    };
+    enhancePasswordFields(document);
+    var pwObserverTimer = null;
+    if (typeof MutationObserver === 'function') {
+      var pwObserver = new MutationObserver(function() {
+        if (pwObserverTimer) return;
+        pwObserverTimer = setTimeout(function() {
+          pwObserverTimer = null;
+          enhancePasswordFields(document);
+        }, 120);
+      });
+      pwObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    nav.addEventListener('click', function(event) {
+      var btn = event.target && event.target.closest ? event.target.closest('button[data-tab]') : null;
+      if (btn) {
+        if (isNarrowViewport()) setDrawerOpen(false);
+        setTimeout(rebuildSectionJumpBars, 80);
+      }
+    });
+    document.querySelectorAll('.lang-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() { setTimeout(syncLabels, 60); });
+    });
+    setTimeout(function() {
+      syncLabels();
+      syncActiveGroup();
+      enhancePasswordFields(document);
+    }, 180);
+    setTimeout(rebuildSectionJumpBars, 650);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount);
+  } else {
+    mount();
+  }
+})();

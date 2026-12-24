@@ -1167,7 +1167,9 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	log.Printf("[coding-subagent] task T%d finished: status=%s iterations=%d tools=%d err=%q",
 		taskDisplayNumber(task), status, result.Iterations, result.ToolCalls, errMsg)
 	var interactiveAcceptance CodingInteractiveAcceptance
-	summary, interactiveAcceptance = s.finishCodingInteractiveAcceptance(task, summary, cb, userID, inquiry, goalTurn)
+	if status == TaskExecPassed {
+		summary, interactiveAcceptance = s.finishCodingInteractiveAcceptance(task, summary, cb, userID, inquiry, goalTurn)
+	}
 	if s.onProgress != nil && !(status == TaskExecFailed && codingLoopIterationExhausted(errMsg)) {
 		event := newCodingAgentTaskEvent(codingAgentEventPhaseResult, task, taskTitle, "")
 		event.Detail = string(status)

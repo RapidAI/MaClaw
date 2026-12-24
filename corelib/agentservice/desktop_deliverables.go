@@ -172,7 +172,7 @@ func (c *coreAgentCallbacks) desktopDeliverableItems() []string {
 // withDeliverablesNote puts the checklist into the worker's context once, on
 // the first tool result after it is ready.
 func (c *coreAgentCallbacks) withDeliverablesNote(name string, result agent.ToolExecutionResult) agent.ToolExecutionResult {
-	if c == nil || c.deliverables == nil {
+	if c == nil || c.deliverables == nil || agent.IsAskUserResult(result.Result) {
 		return result
 	}
 	st := c.deliverables

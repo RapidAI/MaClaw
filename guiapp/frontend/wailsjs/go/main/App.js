@@ -5616,6 +5616,10 @@ export function CancelDesktopBotCommitment(arg1, arg2) {
   return window['go']['main']['App']['CancelDesktopBotCommitment'](arg1, arg2);
 }
 
+export function CompleteDesktopBotCommitment(arg1, arg2) {
+  return window['go']['main']['App']['CompleteDesktopBotCommitment'](arg1, arg2);
+}
+
 export function PauseDesktopBotCommitment(arg1, arg2) {
   return window['go']['main']['App']['PauseDesktopBotCommitment'](arg1, arg2);
 }

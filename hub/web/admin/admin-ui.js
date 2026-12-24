@@ -517,6 +517,513 @@
     });
   }
 
+  var NAV_COLLAPSED_GROUPS_KEY = 'hub_admin_nav_collapsed_v1';
+  var SIDEBAR_COLLAPSED_KEY = 'hub_admin_sidebar_collapsed_v1';
+
+  function workspaceUiText(key) {
+    var lang = 'en';
+    try {
+      if (typeof global.getAdminLang === 'function') lang = String(global.getAdminLang() || 'en').toLowerCase();
+      else if (document.documentElement && document.documentElement.lang) lang = String(document.documentElement.lang).toLowerCase();
+    } catch (_) {}
+    var zh = lang.indexOf('zh') === 0;
+    var mn = lang.indexOf('mn') === 0;
+    var dict = {
+      searchPlaceholder: zh ? '\u641c\u7d22\u83dc\u5355\u2026' : (mn ? '\u0426\u044d\u0441 \u0445\u0430\u0439\u0445...' : 'Search menu...'),
+      searchEmpty: zh ? '\u672a\u627e\u5230\u5339\u914d\u7684\u529f\u80fd' : (mn ? '\u0422\u0430\u0430\u0440\u0430\u0445 \u0446\u044d\u0441 \u043e\u043b\u0434\u0441\u043e\u043d\u0433\u04af\u0439' : 'No matching menu items'),
+      clearSearch: zh ? '\u6e05\u7a7a\u641c\u7d22' : 'Clear search',
+      collapseSide: zh ? '\u6536\u8d77\u4fa7\u8fb9\u680f' : 'Collapse sidebar',
+      expandSide: zh ? '\u5c55\u5f00\u4fa7\u8fb9\u680f' : 'Expand sidebar'
+    };
+    return dict[key] || '';
+  }
+
+  function loadCollapsedGroups() {
+    try {
+      var raw = global.localStorage && global.localStorage.getItem(NAV_COLLAPSED_GROUPS_KEY);
+      var parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCollapsedGroups(map) {
+    try {
+      if (global.localStorage) global.localStorage.setItem(NAV_COLLAPSED_GROUPS_KEY, JSON.stringify(map || {}));
+    } catch (_) {}
+  }
+
+  function navGroupKey(group, idx) {
+    if (!group) return 'group-' + idx;
+    var label = group.querySelector('.nav-group-label');
+    var i18nKey = label ? label.getAttribute('data-i18n') : '';
+    if (i18nKey) return i18nKey;
+    var firstBtn = group.querySelector('button[data-tab]');
+    if (firstBtn && firstBtn.dataset && firstBtn.dataset.tab) return 'g-' + firstBtn.dataset.tab;
+    return 'group-' + idx;
+  }
+
+  function installWorkspaceEnhancements() {
+    if (!document || !document.body) return;
+    if (document.body.dataset.hubWorkspaceEnhanced === '1') return;
+    var nav = document.querySelector('.side .nav');
+    if (!nav) return;
+    document.body.dataset.hubWorkspaceEnhanced = '1';
+
+    // 1. Desktop sidebar collapse toggle
+    var brand = document.querySelector('.side .brand');
+    var topBar = document.querySelector('.main .top');
+    var collapseSvg = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>';
+    var isNarrowViewport = function() {
+      return (global.innerWidth || document.documentElement.clientWidth || 1280) <= 960;
+    };
+    var setDrawerOpen = function(open) {
+      document.body.classList.toggle('admin-drawer-open', !!open);
+    };
+    var drawerBackdrop = document.querySelector('.admin-drawer-backdrop');
+    if (!drawerBackdrop) {
+      drawerBackdrop = document.createElement('div');
+      drawerBackdrop.className = 'admin-drawer-backdrop';
+      drawerBackdrop.addEventListener('click', function() { setDrawerOpen(false); });
+      document.body.appendChild(drawerBackdrop);
+    }
+    var applySidebarState = function(collapsed) {
+      document.body.classList.toggle('admin-sidebar-collapsed', !!collapsed);
+      try {
+        if (global.localStorage) global.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+      } catch (_) {}
+    };
+    if (brand && !brand.querySelector('.admin-side-toggle')) {
+      var collapseBtn = document.createElement('button');
+      collapseBtn.type = 'button';
+      collapseBtn.className = 'admin-side-toggle';
+      collapseBtn.innerHTML = collapseSvg;
+      collapseBtn.title = workspaceUiText('collapseSide');
+      collapseBtn.setAttribute('aria-label', workspaceUiText('collapseSide'));
+      collapseBtn.addEventListener('click', function() {
+        if (isNarrowViewport()) { setDrawerOpen(false); return; }
+        applySidebarState(true);
+      });
+      brand.appendChild(collapseBtn);
+    }
+    if (topBar && !topBar.querySelector('.admin-side-expand-btn')) {
+      var expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'admin-side-toggle admin-side-expand-btn';
+      expandBtn.innerHTML = collapseSvg;
+      expandBtn.title = workspaceUiText('expandSide');
+      expandBtn.setAttribute('aria-label', workspaceUiText('expandSide'));
+      expandBtn.addEventListener('click', function() {
+        if (isNarrowViewport()) { setDrawerOpen(!document.body.classList.contains('admin-drawer-open')); return; }
+        applySidebarState(false);
+      });
+      var firstChild = topBar.firstElementChild;
+      if (firstChild) {
+        var wrap = document.createElement('div');
+        wrap.className = 'top-left';
+        topBar.insertBefore(wrap, firstChild);
+        wrap.appendChild(expandBtn);
+        wrap.appendChild(firstChild);
+      } else {
+        topBar.appendChild(expandBtn);
+      }
+    }
+    document.addEventListener('keydown', function(event) {
+      if (event.key === 'Escape' && document.body.classList.contains('admin-drawer-open')) {
+        setDrawerOpen(false);
+      }
+    });
+    global.addEventListener('resize', function() {
+      if (!isNarrowViewport() && document.body.classList.contains('admin-drawer-open')) {
+        setDrawerOpen(false);
+      }
+    });
+    try {
+      if (global.localStorage && global.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
+        document.body.classList.add('admin-sidebar-collapsed');
+      }
+    } catch (_) {}
+
+    // 2. Sidebar quick search
+    var searchWrap = document.createElement('div');
+    searchWrap.className = 'nav-search-wrap';
+    searchWrap.innerHTML = '<span class="nav-search-icon" aria-hidden="true">'
+      + '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14"/></svg>'
+      + '</span>'
+      + '<input type="search" class="nav-search-input" id="adminNavSearchInput" autocomplete="off" spellcheck="false" placeholder="' + workspaceUiText('searchPlaceholder') + '" aria-label="' + workspaceUiText('searchPlaceholder') + '">'
+      + '<span class="nav-search-kbd">Ctrl+K</span>'
+      + '<button type="button" class="nav-search-clear" id="adminNavSearchClear" aria-label="' + workspaceUiText('clearSearch') + '">&times;</button>';
+    nav.parentNode.insertBefore(searchWrap, nav);
+
+    var emptyHint = document.createElement('div');
+    emptyHint.className = 'nav-search-empty';
+    emptyHint.id = 'adminNavSearchEmpty';
+    emptyHint.textContent = workspaceUiText('searchEmpty');
+    nav.appendChild(emptyHint);
+
+    var searchInput = searchWrap.querySelector('#adminNavSearchInput');
+    var clearBtn = searchWrap.querySelector('#adminNavSearchClear');
+
+    var applyNavFilter = function() {
+      var q = String(searchInput ? searchInput.value : '').trim().toLowerCase();
+      searchWrap.classList.toggle('has-query', !!q);
+      var groups = nav.querySelectorAll('.nav-group');
+      var totalMatches = 0;
+      groups.forEach(function(group) {
+        if (group.classList.contains('hidden')) {
+          group.classList.remove('nav-group-filter-miss', 'is-force-open');
+          return;
+        }
+        var btns = group.querySelectorAll('button[data-tab]');
+        var groupMatches = 0;
+        btns.forEach(function(btn) {
+          if (btn.classList.contains('hidden')) {
+            btn.classList.remove('nav-filter-miss');
+            return;
+          }
+          if (!q) {
+            btn.classList.remove('nav-filter-miss');
+            groupMatches++;
+            return;
+          }
+          var hay = ((btn.textContent || '') + ' ' + (btn.dataset.tab || '')).toLowerCase();
+          var hit = hay.indexOf(q) !== -1;
+          btn.classList.toggle('nav-filter-miss', !hit);
+          if (hit) groupMatches++;
+        });
+        group.classList.toggle('nav-group-filter-miss', !!q && groupMatches === 0);
+        group.classList.toggle('is-force-open', !!q && groupMatches > 0);
+        totalMatches += groupMatches;
+      });
+      emptyHint.classList.toggle('is-visible', !!q && totalMatches === 0);
+    };
+
+    if (searchInput) {
+      searchInput.addEventListener('input', applyNavFilter);
+      searchInput.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape') {
+          searchInput.value = '';
+          applyNavFilter();
+          searchInput.blur();
+        } else if (event.key === 'Enter') {
+          var firstMatch = nav.querySelector('button[data-tab]:not(.hidden):not(.nav-filter-miss)');
+          if (firstMatch) {
+            event.preventDefault();
+            firstMatch.click();
+            searchInput.value = '';
+            applyNavFilter();
+            searchInput.blur();
+          }
+        }
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function() {
+        if (searchInput) {
+          searchInput.value = '';
+          applyNavFilter();
+          searchInput.focus();
+        }
+      });
+    }
+
+    // Global shortcut Ctrl+K / Cmd+K or / to focus sidebar search
+    document.addEventListener('keydown', function(event) {
+      if (!searchInput) return;
+      var appView = document.getElementById('appView');
+      if (appView && appView.classList.contains('hidden')) return;
+      var k = String(event.key || '').toLowerCase();
+      var isModK = (event.ctrlKey || event.metaKey) && k === 'k';
+      var activeTag = document.activeElement ? document.activeElement.tagName : '';
+      var inField = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
+      if (isModK || (!inField && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === '/')) {
+        event.preventDefault();
+        if (document.body.classList.contains('admin-sidebar-collapsed')) applySidebarState(false);
+        searchInput.focus();
+        searchInput.select();
+      }
+    });
+
+    // 3. Collapsible nav groups
+    var collapsedMap = loadCollapsedGroups();
+    var groups = nav.querySelectorAll('.nav-group');
+    groups.forEach(function(group, idx) {
+      var label = group.querySelector('.nav-group-label');
+      if (!label) return;
+      var key = navGroupKey(group, idx);
+      group.dataset.navGroupKey = key;
+      label.setAttribute('role', 'button');
+      label.setAttribute('tabindex', '0');
+      var setCollapsed = function(collapsed) {
+        group.classList.toggle('is-collapsed', !!collapsed);
+        label.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      };
+      var hasActive = !!group.querySelector('button[data-tab].active');
+      setCollapsed(!hasActive && !!collapsedMap[key]);
+      var toggle = function() {
+        var next = !group.classList.contains('is-collapsed');
+        setCollapsed(next);
+        collapsedMap[key] = next;
+        saveCollapsedGroups(collapsedMap);
+      };
+      label.addEventListener('click', toggle);
+      label.addEventListener('keydown', function(event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          toggle();
+        }
+      });
+    });
+
+    // 4. Keep active tab's group expanded and scrolled into view
+    var syncActiveGroup = function() {
+      var activeBtn = nav.querySelector('button[data-tab].active');
+      if (!activeBtn) return;
+      var parentGroup = activeBtn.closest('.nav-group');
+      if (parentGroup && parentGroup.classList.contains('is-collapsed')) {
+        parentGroup.classList.remove('is-collapsed');
+        var lbl = parentGroup.querySelector('.nav-group-label');
+        if (lbl) lbl.setAttribute('aria-expanded', 'true');
+      }
+      try {
+        activeBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } catch (_) {}
+    };
+    nav.addEventListener('click', function(event) {
+      var btn = event.target && event.target.closest ? event.target.closest('button[data-tab]') : null;
+      if (btn) setTimeout(syncActiveGroup, 20);
+    });
+
+    // Refresh localized labels when language changes
+    var syncUiLabels = function() {
+      if (searchInput) {
+        var ph = workspaceUiText('searchPlaceholder');
+        searchInput.placeholder = ph;
+        searchInput.setAttribute('aria-label', ph);
+      }
+      if (emptyHint) emptyHint.textContent = workspaceUiText('searchEmpty');
+      if (clearBtn) clearBtn.setAttribute('aria-label', workspaceUiText('clearSearch'));
+      var cBtn = brand && brand.querySelector('.admin-side-toggle');
+      if (cBtn) {
+        cBtn.title = workspaceUiText('collapseSide');
+        cBtn.setAttribute('aria-label', workspaceUiText('collapseSide'));
+      }
+      var eBtn = topBar && topBar.querySelector('.admin-side-expand-btn');
+      if (eBtn) {
+        eBtn.title = workspaceUiText('expandSide');
+        eBtn.setAttribute('aria-label', workspaceUiText('expandSide'));
+      }
+      rebuildSectionJumpBars();
+    };
+
+    // 5. In-page section quick-jump pills for long multi-card pages
+    var buildSectionJumpBar = function(sectionId) {
+      var section = document.getElementById(sectionId);
+      if (!section) return;
+      var head = section.querySelector(':scope > .head');
+      if (!head) return;
+      var bar = section.querySelector(':scope > .page-section-pills');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'page-section-pills';
+        bar.setAttribute('role', 'navigation');
+        head.insertAdjacentElement('afterend', bar);
+      }
+      bar.innerHTML = '';
+      var cards = section.querySelectorAll(':scope > .item');
+      var count = 0;
+      cards.forEach(function(card) {
+        if (card.classList.contains('hidden') || card.hidden) return;
+        var titleEl = card.querySelector('.item-title');
+        var label = titleEl ? String(titleEl.textContent || '').trim() : '';
+        if (!label) return;
+        count++;
+        var pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'page-section-pill';
+        pill.textContent = label;
+        pill.addEventListener('click', function() {
+          try {
+            card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } catch (_) {
+            card.scrollIntoView(true);
+          }
+          card.classList.remove('section-flash');
+          void card.offsetWidth;
+          card.classList.add('section-flash');
+          setTimeout(function() { card.classList.remove('section-flash'); }, 1100);
+        });
+        bar.appendChild(pill);
+      });
+      bar.classList.toggle('hidden', count < 3);
+    };
+
+    var rebuildSectionJumpBars = function() {
+      buildSectionJumpBar('tab-system');
+      buildSectionJumpBar('tab-virtualemployees');
+    };
+
+    // 6. One-click copy buttons for key read-only endpoint mono fields
+    var attachCopyBtn = function(elId) {
+      var el = document.getElementById(elId);
+      if (!el || !el.parentNode || el.parentNode.classList.contains('mono-copy-wrap')) return;
+      var wrap = document.createElement('div');
+      wrap.className = 'mono-copy-wrap';
+      el.parentNode.insertBefore(wrap, el);
+      wrap.appendChild(el);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mono-copy-btn';
+      btn.textContent = 'Copy';
+      btn.addEventListener('click', function() {
+        var val = String(el.textContent || '').trim();
+        if (!val || val === '-') return;
+        var done = function() {
+          btn.classList.add('is-copied');
+          var prev = btn.textContent;
+          btn.textContent = 'OK';
+          setTimeout(function() {
+            btn.classList.remove('is-copied');
+            btn.textContent = prev;
+          }, 1200);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(val).then(done).catch(function() {});
+        } else {
+          try {
+            var ta = document.createElement('textarea');
+            ta.value = val;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            done();
+          } catch (_) {}
+        }
+      });
+      wrap.appendChild(btn);
+    };
+    ['centerAdvertisedURL', 'llmProvidersAPIBaseURL', 'llmProvidersExposeURL', 'llmProvidersModelsURL'].forEach(attachCopyBtn);
+
+    // 7. Consistent Enter-to-search bindings across filter inputs
+    var bindEnterClick = function(inputId, btnId) {
+      var inp = document.getElementById(inputId);
+      if (!inp || inp.dataset.enterBound === '1') return;
+      inp.dataset.enterBound = '1';
+      inp.addEventListener('keydown', function(event) {
+        if (event.key !== 'Enter') return;
+        var btn = document.getElementById(btnId);
+        if (btn && !btn.disabled) {
+          event.preventDefault();
+          btn.click();
+        }
+      });
+    };
+    bindEnterClick('machineEmailSearch', 'machineEmailSearchButton');
+    bindEnterClick('userReferralSearch', 'userReferralSearchBtn');
+    var bindEnterFn = function(inputId, fnName) {
+      var inp = document.getElementById(inputId);
+      if (!inp || inp.dataset.enterBound === '1') return;
+      inp.dataset.enterBound = '1';
+      inp.addEventListener('keydown', function(event) {
+        if (event.key !== 'Enter') return;
+        if (typeof global[fnName] === 'function') {
+          event.preventDefault();
+          global[fnName]();
+        }
+      });
+    };
+    bindEnterFn('failureLogsKeyword', 'searchFailureLogs');
+    bindEnterFn('knowledgeUserFilter', 'searchKnowledgeShares');
+    bindEnterFn('knowledgeKeywordFilter', 'searchKnowledgeShares');
+
+    // 8. Subtle floating back-to-top button
+    if (!document.getElementById('adminBackToTopBtn')) {
+      var topBtn = document.createElement('button');
+      topBtn.id = 'adminBackToTopBtn';
+      topBtn.type = 'button';
+      topBtn.className = 'admin-back-to-top';
+      topBtn.setAttribute('aria-label', 'Back to top');
+      topBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3"/><path d="M3.5 7.5L8 3l4.5 4.5"/></svg>';
+      topBtn.addEventListener('click', function() {
+        try { global.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { global.scrollTo(0, 0); }
+      });
+      document.body.appendChild(topBtn);
+      global.addEventListener('scroll', function() {
+        topBtn.classList.toggle('is-visible', (global.scrollY || document.documentElement.scrollTop || 0) > 420);
+      }, { passive: true });
+    }
+
+    // 9. Universal password visibility eye toggles
+    var eyeShowSvg = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.2 6.5-4.2S14.5 8 14.5 8s-2.5 4.2-6.5 4.2S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>';
+    var eyeHideSvg = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 2.2l11.6 11.6"/><path d="M6.5 6.6A2 2 0 0 0 9.4 9.5"/><path d="M4.1 4.8C2.5 6 1.5 8 1.5 8s2.5 4.2 6.5 4.2c1.2 0 2.3-.3 3.2-.8"/><path d="M11.9 11.2C13.5 10 14.5 8 14.5 8s-2.5-4.2-6.5-4.2c-.5 0-1 .1-1.5.2"/></svg>';
+    var enhancePasswordFields = function(root) {
+      var scope = root || document;
+      scope.querySelectorAll('input[type="password"]').forEach(function(inp) {
+        if (!inp || inp.dataset.pwEnhanced === '1') return;
+        if (inp.closest && inp.closest('.pw-field-wrap')) return;
+        if (!inp.parentNode) return;
+        inp.dataset.pwEnhanced = '1';
+        var wrap = document.createElement('div');
+        wrap.className = 'pw-field-wrap';
+        inp.parentNode.insertBefore(wrap, inp);
+        wrap.appendChild(inp);
+        var toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'pw-toggle-btn';
+        toggle.setAttribute('aria-label', 'Show password');
+        toggle.setAttribute('aria-pressed', 'false');
+        toggle.innerHTML = eyeShowSvg;
+        toggle.addEventListener('click', function() {
+          var revealing = inp.type === 'password';
+          inp.type = revealing ? 'text' : 'password';
+          toggle.setAttribute('aria-pressed', revealing ? 'true' : 'false');
+          toggle.setAttribute('aria-label', revealing ? 'Hide password' : 'Show password');
+          toggle.innerHTML = revealing ? eyeHideSvg : eyeShowSvg;
+        });
+        wrap.appendChild(toggle);
+      });
+    };
+    enhancePasswordFields(document);
+    var pwObserverTimer = null;
+    if (typeof MutationObserver === 'function') {
+      var pwObserver = new MutationObserver(function() {
+        if (pwObserverTimer) return;
+        pwObserverTimer = setTimeout(function() {
+          pwObserverTimer = null;
+          enhancePasswordFields(document);
+        }, 120);
+      });
+      pwObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    nav.addEventListener('click', function(event) {
+      var btn = event.target && event.target.closest ? event.target.closest('button[data-tab]') : null;
+      if (btn) {
+        if (isNarrowViewport()) setDrawerOpen(false);
+        setTimeout(rebuildSectionJumpBars, 80);
+      }
+    });
+    document.querySelectorAll('.lang-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() { setTimeout(syncUiLabels, 60); });
+    });
+    setTimeout(function() {
+      syncUiLabels();
+      syncActiveGroup();
+      enhancePasswordFields(document);
+    }, 180);
+    setTimeout(rebuildSectionJumpBars, 650);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', installWorkspaceEnhancements);
+  } else {
+    installWorkspaceEnhancements();
+  }
+
   global.AdminUI = {
     hint: hint,
     meta: meta,
@@ -529,6 +1036,7 @@
     enhanceAdminNavigation: enhanceAdminNavigation,
     bindAdminNavigationKeyboard: bindAdminNavigationKeyboard,
     installButtonTypeNormalizer: installButtonTypeNormalizer,
+    installWorkspaceEnhancements: installWorkspaceEnhancements,
     rememberBackdropPointer: rememberBackdropPointer,
     dismissBackdropClick: dismissBackdropClick,
     bindModalOverlayDismiss: bindModalOverlayDismiss,

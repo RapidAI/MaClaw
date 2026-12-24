@@ -155,6 +155,7 @@ class _VoiceWorkerHandle {
   Future<SendPort>? _starting;
   Isolate? _isolate;
   int _epoch = 0;
+  final Set<Completer<Object?>> _inflight = <Completer<Object?>>{};
 
   /// Serial handed to the next spawned isolate. Unique across both
   /// workers, so `debugTtsWorker()` and `debugAsrWorker()` name two
@@ -183,6 +184,11 @@ class _VoiceWorkerHandle {
   }) async {
     final port = await _port();
     final reply = ReceivePort();
+    final done = Completer<Object?>();
+    _inflight.add(done);
+    final sub = reply.listen((msg) {
+      if (!done.isCompleted) done.complete(msg);
+    });
     try {
       port.send(
         _VoiceCall(
@@ -196,7 +202,7 @@ class _VoiceWorkerHandle {
           millis: millis,
         ),
       );
-      final msg = await reply.first;
+      final msg = await done.future;
       if (msg is! List || msg.length != 2 || msg[0] is! String) {
         throw StateError('voice worker reply was not a result');
       }
@@ -206,6 +212,8 @@ class _VoiceWorkerHandle {
       }
       return msg[1];
     } finally {
+      _inflight.remove(done);
+      await sub.cancel();
       reply.close();
     }
   }
@@ -274,6 +282,11 @@ class _VoiceWorkerHandle {
         if (_epoch == epoch) {
           _starting = null;
           _isolate = null;
+          for (final pending in _inflight.toList()) {
+            if (!pending.isCompleted) {
+              pending.completeError(StateError('voice worker exited'));
+            }
+          }
         }
       });
       if (_epoch != epoch) {

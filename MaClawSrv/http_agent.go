@@ -259,6 +259,7 @@ func (s *HTTPServer) handleSendMessage(w http.ResponseWriter, r *http.Request, p
 	}
 	desktopUserID, desktopTenantID := rememberDesktopOwner(instanceID, metadata, p.UserID, p.TenantID)
 	noDesktop := desktopPostHasNoDesktop(in.Metadata, metadata)
+	desktopCapturePayVaultSecretFromMeta(agentruntime.Scope{TenantID: desktopTenantID, UserID: desktopUserID, InstanceID: instanceID}, in.Metadata)
 	if botID != "" {
 		desktopNoteBotInstance(instanceID, botID)
 		desktopNoteRepoTenant(botID, desktopTenantID)
@@ -521,6 +522,7 @@ func (s *HTTPServer) handlePostMessage(w http.ResponseWriter, r *http.Request, p
 	desktopUserID, desktopTenantID := rememberDesktopOwner(instanceID, metadata, p.UserID, p.TenantID)
 	noDesktop := desktopPostHasNoDesktop(in.Metadata, metadata)
 	shotID := strings.TrimSpace(r.PathValue("instanceId"))
+	desktopCapturePayVaultSecretFromMeta(agentruntime.Scope{TenantID: desktopTenantID, UserID: desktopUserID, InstanceID: shotID}, in.Metadata)
 	botID := ""
 	if in.Metadata != nil {
 		botID = strings.TrimSpace(in.Metadata["bot_id"])

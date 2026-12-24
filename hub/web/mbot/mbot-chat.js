@@ -565,7 +565,8 @@
         sf.dataset.secretName = row.secretFill.name;
         var sfHead = document.createElement("div");
         sfHead.className = "secret-fill-head";
-        var isPayPwd = String(row.secretFill.name || "").toUpperCase() === "PAYMENT_PASSWORD";
+        var secretUpper = String(row.secretFill.name || "").toUpperCase();
+        var isPayPwd = secretUpper === "PAYMENT_PASSWORD" || secretUpper.indexOf("PAYMENT_PASSWORD_") === 0;
         var sfLabel = isPayPwd ? "支付密码" : row.secretFill.name;
         var sfTitle = document.createElement("strong");
         sfTitle.textContent = isPayPwd ? "安全输入 · 支付密码" : ("安全凭据填写 · " + row.secretFill.name);

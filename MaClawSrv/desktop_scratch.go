@@ -104,7 +104,7 @@ func desktopBotScratch(scope agentruntime.Scope, args map[string]any) string {
 		return ""
 	}
 	log.Printf("[desktop-scratch] run=%s TMPDIR=%s", run, dir)
-	return fmt.Sprintf("(this run's own scratch folder is %s — $TMPDIR in bash. Other bots and this bot's other tasks have their own folders, so put this run's text, pictures, scripts and downloads in %s (not in the shared root directly) and pass those paths to file/publish/deliver; the shell and the browser both see this folder)\n", dir, dir)
+	return fmt.Sprintf("(this run's own scratch folder is %s — $TMPDIR in bash. Other bots and this bot's other tasks have their own folders: never inspect, copy, or reuse drafts/assets from other bots' folders; put this run's text, pictures, scripts and downloads in %s and pass those paths to file/publish/deliver; the shell and the browser both see this folder)\n", dir, dir)
 }
 
 // forgetDesktopScratch drops the run's once-per-run note marker.

@@ -841,6 +841,7 @@ class VoiceSessionController {
     } on Object catch (e) {
       _systemReason = '$e';
       _retire();
+      level.value = null;
       listening = false;
       _notify();
       return false;
@@ -869,6 +870,7 @@ class VoiceSessionController {
       } on Object {
         // Never started.
       }
+      level.value = null;
       listening = false;
       _notify();
       return false;

@@ -75,6 +75,7 @@ type ContextCheckpointResult struct {
 	Applied      bool
 	BeforeTokens int
 	AfterTokens  int
+	SystemTokens int
 	DroppedCount int
 	Handle       *toolresult.Handle
 	Reason       string
@@ -166,6 +167,7 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	if len(msgTokens) > 0 {
 		systemTokens = msgTokens[0]
 	}
+	result.SystemTokens = systemTokens
 	if !checkpointTriggerExceeded(result.BeforeTokens, systemTokens, budget, threshold, opts.ThresholdPct) {
 		result.Reason = "below_threshold"
 		return result

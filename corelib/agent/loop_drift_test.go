@@ -791,3 +791,85 @@ func TestRepeatedCommitResetsWhenThePayloadChanges(t *testing.T) {
 		t.Fatalf("the latest different write is a new commit: seen=%d", seen)
 	}
 }
+
+func TestDifferentMultiQuerySearchesAreDifferentPages(t *testing.T) {
+	calls := []toolCallRecord{
+		{
+			name:    "read_tool_result",
+			args:    `{"id":"cp1","queries":["T5_run_encoder_golden","build_unix.sh","待完成","下一步"]}`,
+			result:  "[tool_result_read]\nid: cp1\noffset: 0\nreturned_bytes: 100\ntotal_bytes: 200000\ntruncated: false\n\n---\nhit1\n--- end ---\n",
+			success: true,
+		},
+		{
+			name:    "read_tool_result",
+			args:    `{"id":"cp1","limit":16384,"offset":196000,"queries":["todo","剩余","最终交付","总结"]}`,
+			result:  "[tool_result_read]\nid: cp1\noffset: 0\nreturned_bytes: 100\ntotal_bytes: 200000\ntruncated: false\n\n---\nhit2\n--- end ---\n",
+			success: true,
+		},
+		{
+			name:    "read_tool_result",
+			args:    `{"id":"cp1","limit":16384,"offset":0,"queries":["T5_run_encoder_golden.md 修改","edit_file T5_run_encoder_golden","build_unix.sh 修改","170/190 用例"]}`,
+			result:  "[tool_result_read]\nid: cp1\noffset: 0\nreturned_bytes: 100\ntotal_bytes: 200000\ntruncated: false\n\n---\nhit3\n--- end ---\n",
+			success: true,
+		},
+	}
+	ids := make([]string, len(calls))
+	for i, c := range calls {
+		id, ok := spilledPageIdentity(c)
+		if !ok {
+			t.Fatalf("call %d has no page identity", i)
+		}
+		ids[i] = id
+	}
+	if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] {
+		t.Fatalf("different multi-query searches collapsed: %q", ids)
+	}
+	if _, seen := repeatedSuccessfulCommit(calls); seen != 1 {
+		t.Fatalf("different multi-query searches counted as one page, seen=%d", seen)
+	}
+	// Must not collide with a plain byte page at offset 0.
+	bytePage := toolCallRecord{
+		name:    "read_tool_result",
+		args:    `{"id":"cp1","offset":0}`,
+		result:  "[tool_result_read]\nid: cp1\noffset: 0\ntruncated: false\n\n---\npage\n--- end ---\n",
+		success: true,
+	}
+	byteID, ok := spilledPageIdentity(bytePage)
+	if !ok || byteID == ids[0] || byteID != "read_tool_result\ncp1\n0" {
+		t.Fatalf("multi-query collided with byte page: byte=%q multi=%q", byteID, ids[0])
+	}
+	// Repeating the same multi-query set (even reordered / different case) still stops.
+	sameOrder := toolCallRecord{
+		name:    "read_tool_result",
+		args:    `{"id":"cp1","queries":["TODO","总结","最终交付","剩余"],"limit":1}`,
+		result:  "[tool_result_read]\nid: cp1\noffset: 0\ntruncated: false\n\n---\nhit2\n--- end ---\n",
+		success: true,
+	}
+	idSame, ok := spilledPageIdentity(sameOrder)
+	if !ok || idSame != ids[1] {
+		t.Fatalf("equivalent multi-query set split: got %q want %q", idSame, ids[1])
+	}
+	repeated := []toolCallRecord{calls[1], sameOrder, calls[1]}
+	id, seen := repeatedSuccessfulCommit(repeated)
+	if seen != 3 || !repeatedCommitStops(nil, id, seen) {
+		t.Fatalf("identical multi-query repeat must still stop: id=%q seen=%d", id, seen)
+	}
+	// Single-query regex search and 1-element multi-query ranked search stay distinct.
+	singleQ := toolCallRecord{
+		name:    "read_tool_result",
+		args:    `{"id":"cp1","query":"todo"}`,
+		result:  searchReadResult("cp1", 0, "todo", false),
+		success: true,
+	}
+	multiOneQ := toolCallRecord{
+		name:    "read_tool_result",
+		args:    `{"id":"cp1","queries":["todo"]}`,
+		result:  "[tool_result_read]\nid: cp1\noffset: 0\nqueries: [\"todo\"]\nreturned_matches: 1\ntruncated: false\n\n---\nhit\n--- end ---\n",
+		success: true,
+	}
+	singleID, ok1 := spilledPageIdentity(singleQ)
+	multiOneID, ok2 := spilledPageIdentity(multiOneQ)
+	if !ok1 || !ok2 || singleID == multiOneID {
+		t.Fatalf("single query and multi-query must stay distinct: single=%q multi=%q", singleID, multiOneID)
+	}
+}

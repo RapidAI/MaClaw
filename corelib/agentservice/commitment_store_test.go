@@ -1737,6 +1737,55 @@ func TestCommitmentAnswerReprioritizeAndCancelCommands(t *testing.T) {
 	}
 }
 
+func TestCompleteCommitmentMarksUnverifiedWaitingDone(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	c, created, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-unverified-complete"))
+	if err != nil || !created {
+		t.Fatalf("CreateCommitmentIdempotent created=%v err=%v", created, err)
+	}
+	epoch, err := store.BeginExecution(ctx, c.ID, "run-unverified-1", "maclawsrv", "worker-1", 30*time.Second)
+	if err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+	lease, err := store.LatestLeaseForRun(ctx, "run-unverified-1")
+	if err != nil {
+		t.Fatalf("LatestLeaseForRun: %v", err)
+	}
+	if err := store.FinishExecutionLeaseWithVerification(ctx, lease.LeaseID, epoch, string(RunStatusPaused), TaskOutcomeUnverified, "payment result was not mechanically verified", "", "payment result was not mechanically verified"); err != nil {
+		t.Fatalf("FinishExecutionLeaseWithVerification: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.Status != CommitmentStatusWaiting || got.WaitReason != CommitmentWaitUserInput {
+		t.Fatalf("expected waiting/user_input, got status=%s wait=%s", got.Status, got.WaitReason)
+	}
+	if got.UnverifiedReason != "payment result was not mechanically verified" {
+		t.Fatalf("expected unverified_reason to be persisted on waiting commitment, got %q", got.UnverifiedReason)
+	}
+
+	if err := store.CompleteCommitment(ctx, c.ID, "user", "confirmed_completed_by_user"); err != nil {
+		t.Fatalf("CompleteCommitment: %v", err)
+	}
+	if err := store.CompleteCommitment(ctx, c.ID, "user", "confirmed_completed_by_user"); err != nil {
+		t.Fatalf("CompleteCommitment should be idempotent: %v", err)
+	}
+	done, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment after complete: %v", err)
+	}
+	if done.Status != CommitmentStatusCompleted || done.WaitReason != CommitmentWaitNone || done.UnverifiedReason != "" || done.CompletedAt.IsZero() {
+		t.Fatalf("expected completed commitment with cleared unverified_reason, got %#v", done)
+	}
+}
+
 func TestCommitmentMetricsSnapshotAndPriorityProjection(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))

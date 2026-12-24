@@ -403,6 +403,9 @@ func TestCancelDesktopCommitmentValidatesBotAndForwards(t *testing.T) {
 	if err := svc.CancelDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait"); err != nil {
 		t.Fatalf("CancelDesktopCommitment: %v", err)
 	}
+	if err := svc.CompleteDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait"); err != nil {
+		t.Fatalf("CompleteDesktopCommitment: %v", err)
+	}
 	if err := svc.PauseDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait"); err != nil {
 		t.Fatalf("PauseDesktopCommitment: %v", err)
 	}
@@ -415,7 +418,7 @@ func TestCancelDesktopCommitmentValidatesBotAndForwards(t *testing.T) {
 	if err := svc.AnswerDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait", "用第二个标题", "cmid-1"); err != nil {
 		t.Fatalf("AnswerDesktopCommitment: %v", err)
 	}
-	for _, action := range []string{"cancel", "pause", "resume", "reprioritize", "answers"} {
+	for _, action := range []string{"cancel", "complete", "pause", "resume", "reprioritize", "answers"} {
 		if posts[action] != 1 {
 			t.Fatalf("%s posts = %d, all posts=%v", action, posts[action], posts)
 		}

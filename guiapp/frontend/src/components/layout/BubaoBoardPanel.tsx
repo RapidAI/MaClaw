@@ -390,6 +390,7 @@ function BubaoBoardPanelImpl({
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
     const [endedOpen, setEndedOpen] = useState<Record<string, boolean>>({});
     const [fileFilter, setFileFilter] = useState<Record<string, BubaoFileFilter>>({});
+    const [recordFilter, setRecordFilter] = useState<"all" | "attention" | "running" | "done">("all");
     const [scheduleBusyId, setScheduleBusyId] = useState("");
     /** 任务记录行：正在改名的行（行内输入框）、正在做动作的行。 */
     const [recordRenamePath, setRecordRenamePath] = useState("");
@@ -516,6 +517,30 @@ function BubaoBoardPanelImpl({
             || record.projectPath.toLowerCase().includes(needle)
         ));
     }, [records, needle]);
+
+    const recordFilterMeta = useMemo(() => {
+        let attention = 0;
+        let running = 0;
+        let done = 0;
+        for (const record of visibleRecords) {
+            const tone = bubaoStatusTone(record.status);
+            if (tone === "attention") attention += 1;
+            else if (tone === "running") running += 1;
+            else if (tone === "done") done += 1;
+        }
+        const nonEmptyBuckets = (attention > 0 ? 1 : 0) + (running > 0 ? 1 : 0) + (done > 0 ? 1 : 0);
+        const showFilters = visibleRecords.length >= 4 && nonEmptyBuckets >= 2;
+        const effectiveFilter = recordFilter === "all"
+            || (recordFilter === "attention" && attention > 0)
+            || (recordFilter === "running" && running > 0)
+            || (recordFilter === "done" && done > 0)
+            ? recordFilter
+            : "all";
+        const shown = effectiveFilter === "all"
+            ? visibleRecords
+            : visibleRecords.filter((record) => bubaoStatusTone(record.status) === effectiveFilter);
+        return { attention, running, done, showFilters, effectiveFilter, shown };
+    }, [visibleRecords, recordFilter]);
 
     const sections = useMemo(() => {
         const groups: Record<BubaoBoardSection, BoardCard[]> = { running: [], waiting: [], settled: [] };
@@ -743,6 +768,7 @@ function BubaoBoardPanelImpl({
                         onChange={(event) => setRecordRenameValue(event.target.value)}
                         onBlur={() => { void saveRecordRename(record); }}
                         onKeyDown={(event) => {
+                            if (event.nativeEvent.isComposing) return;
                             if (event.key === "Enter") {
                                 event.preventDefault();
                                 void saveRecordRename(record);
@@ -750,6 +776,7 @@ function BubaoBoardPanelImpl({
                             }
                             if (event.key === "Escape") {
                                 event.preventDefault();
+                                event.stopPropagation();
                                 cancelRecordRename();
                             }
                         }}
@@ -757,17 +784,21 @@ function BubaoBoardPanelImpl({
                 ) : (
                     <button
                         type="button"
-                        className="bubao-task"
+                        className="bubao-task bubao-task--record"
                         data-testid="bubao-record"
                         data-status={record.status}
                         data-project-path={record.projectPath}
                         title={record.name}
                         onClick={() => onActivate(recordTask(record))}
                     >
-                        <StatusLead tone={tone} />
-                        <span className="bubao-task__name">{record.name}</span>
-                        <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(record.status, lang)}</span>
-                        {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
+                        <span className="bubao-record__top">
+                            <StatusLead tone={tone} />
+                            <span className="bubao-task__name">{record.name}</span>
+                        </span>
+                        <span className="bubao-record__meta">
+                            <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(record.status, lang)}</span>
+                            {timeLabel && <span className="bubao-task__ago">{timeLabel}</span>}
+                        </span>
                     </button>
                 )}
                 {actionable && !renaming && (
@@ -1636,18 +1667,38 @@ function BubaoBoardPanelImpl({
                     autoFocus
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                        if (event.key !== "Escape") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (query) {
+                            setQuery("");
+                        } else {
+                            setSearchOpen(false);
+                        }
+                    }}
                 />
             )}
             {renderLineLayers()}
             {rows.length === 0 ? (
-                <div className="bubao-board__idle">
-                    <img className="bubao-board__pet" src={getPetSkinOption(savedPet?.skin).image} alt="" />
-                    <p className="bubao-board__empty">{localizeText(lang, "Tasks I am stewarding show up here", "交给我的任务会出现在这里", "交給我的任務會出現在這裡")}</p>
-                    <button type="button" className="bubao-board__new" data-testid="bubao-new-task" onClick={() => openNewTaskWizard()}>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
-                        <span>{localizeText(lang, "New task", "新建任务", "新建任務")}</span>
-                    </button>
-                </div>
+                query.trim() ? (
+                    visibleRecords.length === 0 && visibleSchedules.length === 0 ? (
+                        <p className="bubao-board__empty" data-testid="bubao-board-no-match">
+                            {localizeText(lang, "No task matches", "没有匹配的任务", "沒有符合的任務")}
+                        </p>
+                    ) : null
+                ) : (
+                    <div className={`bubao-board__idle${visibleRecords.length > 0 || visibleSchedules.length > 0 ? " bubao-board__idle--compact" : ""}`}>
+                        <img className="bubao-board__pet" src={getPetSkinOption(savedPet?.skin).image} alt="" />
+                        <div className="bubao-board__idle-text">
+                            <p className="bubao-board__empty">{localizeText(lang, "Tasks I am stewarding show up here", "交给我的任务会出现在这里", "交給我的任務會出現在這裡")}</p>
+                            <button type="button" className="bubao-board__new" data-testid="bubao-new-task" onClick={() => openNewTaskWizard()}>
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
+                                <span>{localizeText(lang, "New task", "新建任务", "新建任務")}</span>
+                            </button>
+                        </div>
+                    </div>
+                )
             ) : visible.length === 0 && visibleRecords.length === 0 && visibleSchedules.length === 0 ? (
                 <p className="bubao-board__empty" data-testid="bubao-board-no-match">
                     {localizeText(lang, "No task matches", "没有匹配的任务", "沒有符合的任務")}
@@ -1661,15 +1712,69 @@ function BubaoBoardPanelImpl({
             )}
             {visibleRecords.length > 0 && (
                 <section className="bubao-board__section" data-section="records" data-testid="bubao-records-section">
-                    <h3 className="bubao-board__section-title">
-                        <span className="bubao-board__section-icon" data-section="records" aria-hidden="true">
-                            {sectionGlyph("records")}
-                        </span>
-                        {recordTitle}
-                        <span className="bubao-board__section-count">{' · '}{visibleRecords.length}</span>
-                    </h3>
+                    <div className="bubao-board__records-head">
+                        <h3 className="bubao-board__section-title">
+                            <span className="bubao-board__section-icon" data-section="records" aria-hidden="true">
+                                {sectionGlyph("records")}
+                            </span>
+                            {recordTitle}
+                            <span className="bubao-board__section-count">{' · '}{visibleRecords.length}</span>
+                        </h3>
+                        {recordFilterMeta.showFilters && (
+                            <div className="bubao-record-filters" data-testid="bubao-record-filters" role="group" aria-label={localizeText(lang, "Filter task records", "筛选任务记录", "篩選任務記錄")}>
+                                <button
+                                    type="button"
+                                    className="bubao-record-filter"
+                                    data-testid="bubao-record-filter-all"
+                                    aria-pressed={recordFilterMeta.effectiveFilter === "all"}
+                                    onClick={() => setRecordFilter("all")}
+                                >
+                                    {localizeText(lang, "All", "全部", "全部")}
+                                </button>
+                                {recordFilterMeta.attention > 0 && (
+                                    <button
+                                        type="button"
+                                        className="bubao-record-filter"
+                                        data-tone="attention"
+                                        data-testid="bubao-record-filter-attention"
+                                        aria-pressed={recordFilterMeta.effectiveFilter === "attention"}
+                                        onClick={() => setRecordFilter("attention")}
+                                    >
+                                        {localizeText(lang, "Attention", "需处理", "需處理")}
+                                        <span className="bubao-record-filter__count">{recordFilterMeta.attention}</span>
+                                    </button>
+                                )}
+                                {recordFilterMeta.running > 0 && (
+                                    <button
+                                        type="button"
+                                        className="bubao-record-filter"
+                                        data-tone="running"
+                                        data-testid="bubao-record-filter-running"
+                                        aria-pressed={recordFilterMeta.effectiveFilter === "running"}
+                                        onClick={() => setRecordFilter("running")}
+                                    >
+                                        {localizeText(lang, "Running", "进行中", "進行中")}
+                                        <span className="bubao-record-filter__count">{recordFilterMeta.running}</span>
+                                    </button>
+                                )}
+                                {recordFilterMeta.done > 0 && (
+                                    <button
+                                        type="button"
+                                        className="bubao-record-filter"
+                                        data-tone="done"
+                                        data-testid="bubao-record-filter-done"
+                                        aria-pressed={recordFilterMeta.effectiveFilter === "done"}
+                                        onClick={() => setRecordFilter("done")}
+                                    >
+                                        {localizeText(lang, "Done", "已完成", "已完成")}
+                                        <span className="bubao-record-filter__count">{recordFilterMeta.done}</span>
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                    </div>
                     <ul className="bubao-board__record-list">
-                        {visibleRecords.map((record) => renderRecord(record))}
+                        {recordFilterMeta.shown.map((record) => renderRecord(record))}
                     </ul>
                 </section>
             )}

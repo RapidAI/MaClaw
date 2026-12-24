@@ -107,6 +107,7 @@ const listTaskRuns = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Arr
 const cancelRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string) => undefined));
 const pauseRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string, _reason?: string): Promise<{ run_id?: string; paused: boolean }> => ({ run_id: _runId, paused: true })));
 const cancelCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
+const completeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
 const cancelQueueItem = vi.hoisted(() => vi.fn(async (_botId?: string, _clientMessageId?: string) => undefined));
 const pauseCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
 const resumeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
@@ -240,6 +241,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     PauseDesktopBotRun: (botId: string, runId: string, reason?: string) => pauseRun(botId, runId, reason),
     AckDesktopBotDelivery: async () => undefined,
     CancelDesktopBotCommitment: (botId: string, commitmentId: string) => cancelCommitment(botId, commitmentId),
+    CompleteDesktopBotCommitment: (botId: string, commitmentId: string) => completeCommitment(botId, commitmentId),
     CancelDesktopBotQueueItem: (botId: string, clientMessageId: string) => cancelQueueItem(botId, clientMessageId),
     PauseDesktopBotCommitment: (botId: string, commitmentId: string) => pauseCommitment(botId, commitmentId),
     ResumeDesktopBotCommitment: (botId: string, commitmentId: string) => resumeCommitment(botId, commitmentId),
@@ -580,6 +582,8 @@ beforeEach(() => {
     pauseRun.mockResolvedValue({ paused: true });
     cancelCommitment.mockReset();
     cancelCommitment.mockResolvedValue(undefined);
+    completeCommitment.mockReset();
+    completeCommitment.mockResolvedValue(undefined);
     cancelQueueItem.mockReset();
     cancelQueueItem.mockResolvedValue(undefined);
     pauseCommitment.mockReset();
@@ -4978,6 +4982,36 @@ describe('DesktopBotWorkspace', () => {
         expect(within(requiredRow).getByTestId('desktop-bot-task-required-cmt_required').textContent).toBe('需要你回复');
         expect(within(defaultRow).queryByTestId('desktop-bot-task-required-cmt_default_required')).toBeNull();
         expect(within(defaultRow).getByTestId('desktop-bot-task-default-badge-cmt_default_required-0').textContent).toBe('默认');
+    });
+
+    it('offers one-click confirm-complete on an unverified waiting task instead of only reply needed', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 3', description: '独立桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '去京东帮我下单买瓶最便宜的饮料',
+                commitment_id: 'cmt_unverified', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_unverified_reason: 'payment result was not mechanically verified',
+                commitment_pending_ask: {
+                    question: '这件还不能确认已经完成，请以实际结果为准。买好了，订单在出库中。',
+                    requirement: 'required',
+                },
+                started_at: '2026-12-24T10:57:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 3'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByText('待确认结果')).toBeTruthy();
+        expect(within(row).getByTestId('desktop-bot-task-unverified-cmt_unverified').textContent).toBe('可确认完成');
+        expect(within(row).queryByTestId('desktop-bot-task-required-cmt_unverified')).toBeNull();
+
+        listTaskRuns.mockResolvedValue([]);
+        fireEvent.click(within(row).getByTestId('desktop-bot-task-complete-cmt_unverified'));
+        await waitFor(() => expect(completeCommitment).toHaveBeenCalledWith('bot_1', 'cmt_unverified'));
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-task-row')).toBeNull());
     });
 
     it('names the desktop idle wait on a recheck task that waits for the desktop', async () => {

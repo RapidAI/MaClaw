@@ -267,7 +267,7 @@ export const BubaoSessionsDialog = memo(function BubaoSessionsDialog({ lang, the
                             </button>
                             <button
                                 type="button"
-                                className="bubao-history__more"
+                                className="bubao-history__more bubao-sessions__resume"
                                 data-testid="bubao-session-resume"
                                 disabled={resuming}
                                 onClick={handleResume}

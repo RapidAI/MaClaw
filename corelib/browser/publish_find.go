@@ -79,20 +79,34 @@ func FindPosted(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 // only after this proof exists; a login, risk-control or blank page must not
 // become a false negative.
 type publishListReadEvidence struct {
-	URL    string   `json:"url"`
-	Login  bool     `json:"login"`
-	Empty  bool     `json:"empty"`
-	Manage bool     `json:"manage"`
-	Links  []string `json:"links"`
+	URL     string   `json:"url"`
+	Login   bool     `json:"login"`
+	Empty   bool     `json:"empty"`
+	Manage  bool     `json:"manage"`
+	Links   []string `json:"links"`
+	AttrIDs []string `json:"attr_ids,omitempty"`
 }
 
 const publishListReadJS = `(() => {
   const text = document.body ? String(document.body.innerText || '') : '';
   const links = [...document.querySelectorAll('a[href]')].map(a => a.href).slice(0, 500);
+  const attrIDs = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll('[data-impression],[data-note-id],[data-id],[data-article-id],[data-post-id]')) {
+    for (const a of el.attributes) {
+      if (!a.name.startsWith('data-') || !a.value) continue;
+      for (const m of a.value.matchAll(/(?:"(?:note_id|noteId|id|article_id|articleId|post_id|postId)"\s*:\s*"|^)([0-9a-fA-F]{24}|\d{6,20})(?:"|$)/g)) {
+        if (!seen.has(m[1])) { seen.add(m[1]); attrIDs.push(m[1]); }
+        if (attrIDs.length >= 20) break;
+      }
+      if (attrIDs.length >= 20) break;
+    }
+    if (attrIDs.length >= 20) break;
+  }
   const login = /登录|登陆|扫码登录|密码登录|验证码|安全验证|sign in|log in|password/i.test(text) || /login|signin|passport/i.test(location.href);
   const empty = /暂无|没有内容|还没有|无任何|empty|no posts?|no content|nothing here/i.test(text);
   const manage = /创作|管理|文章|笔记|作品|内容|posts?|articles?|notes?|content/i.test(text);
-  return JSON.stringify({url: location.href, login, empty, manage, links});
+  return JSON.stringify({url: location.href, login, empty, manage, links, attr_ids: attrIDs});
 })()`
 
 func (p *publishRun) listReadEvidence() (publishListReadEvidence, error) {
@@ -108,9 +122,10 @@ func (p *publishRun) listReadEvidence() (publishListReadEvidence, error) {
 }
 
 // publishListReadPositive accepts only structural evidence of a rendered
-// list: at least one public post-shaped row link, or a visible empty-state
-// on a page that is otherwise a post-management surface. Login/verification
-// pages are never proof.
+// list: at least one public post-shaped row link, a post-id-shaped data
+// attribute on a management surface (for SPA post lists that render cards
+// without <a href> links), or a visible empty-state on a post-management
+// surface. Login/verification pages are never proof.
 func publishListReadPositive(spec PublishSpec, evidence publishListReadEvidence) bool {
 	if evidence.URL == "" || evidence.Login {
 		return false
@@ -118,6 +133,13 @@ func publishListReadPositive(spec PublishSpec, evidence publishListReadEvidence)
 	if spec.PostURL != "" {
 		for _, link := range evidence.Links {
 			if postURLMatchesTemplate(spec.PostURL, link) {
+				return true
+			}
+		}
+	}
+	if evidence.Manage && spec.PostURL != "" && len(evidence.AttrIDs) > 0 {
+		for _, id := range evidence.AttrIDs {
+			if publishPostIDFits(spec, id) {
 				return true
 			}
 		}

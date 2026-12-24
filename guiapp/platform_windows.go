@@ -702,6 +702,9 @@ func (a *App) CheckEnvironment(force bool) {
 			}()
 		} else {
 			pySt = pyenv.DetectFast()
+			if prevCache != nil {
+				pySt.Version = prevCache.Components["python"].Version
+			}
 		}
 
 		allSuccess := true
@@ -805,19 +808,12 @@ func (a *App) ensureNodeJS() (nodePath, version string, ok bool) {
 	}
 
 	a.log(a.tr("Node.js not found. Downloading and installing..."))
-	if err := a.installNodeJS(); err != nil {
+	p, ver, err := a.installNodeJS()
+	if err != nil {
 		a.log(a.tr("Failed to install Node.js: ") + err.Error())
 		return "", "", false
 	}
-	a.updatePathForNode()
-	if p := a.findInstalledWindowsNode(); p != "" {
-		if ver, err := verifyBinaryVersion(p, "--version"); err == nil {
-			a.log(a.tr("Node.js installed successfully (%s).", ver))
-			return p, ver, true
-		}
-	}
-	a.log(a.tr("Node.js installer finished, but node.exe could not be verified."))
-	return "", "", false
+	return p, ver, true
 }
 
 // ensureGit checks and installs Git. Git failure is non-critical.
@@ -1102,7 +1098,7 @@ func (a *App) updatePathForNode() {
 	}
 }
 
-func (a *App) installNodeJS() error {
+func (a *App) installNodeJS() (nodePath, version string, err error) {
 	nodeArch := "x64"
 	if isWindowsARM64() {
 		nodeArch = "arm64"
@@ -1120,19 +1116,18 @@ func (a *App) installNodeJS() error {
 		}()
 	}()
 
-	if err := a.downloadFileWithRetry(msiPath, urls); err != nil {
-		return fmt.Errorf("error downloading Node.js installer: %w", err)
+	if dlErr := a.downloadFileWithRetry(msiPath, urls); dlErr != nil {
+		return "", "", fmt.Errorf("error downloading Node.js installer: %w", dlErr)
 	}
 
 	a.log(a.tr("Installing Node.js (this may take a moment, please grant administrator permission if prompted)..."))
 
-	err := shellExecuteFile("runas", "msiexec.exe",
-		fmt.Sprintf("/i \"%s\" /qb ALLUSERS=1", msiPath), tempDir)
-	if err != nil {
-		if errors.Is(err, windows.ERROR_CANCELLED) {
-			return fmt.Errorf("Node.js installation needs administrator approval; the elevation prompt was declined")
+	if execErr := shellExecuteFile("runas", "msiexec.exe",
+		fmt.Sprintf("/i \"%s\" /qb ALLUSERS=1", msiPath), tempDir); execErr != nil {
+		if errors.Is(execErr, windows.ERROR_CANCELLED) {
+			return "", "", fmt.Errorf("Node.js installation needs administrator approval; the elevation prompt was declined")
 		}
-		return fmt.Errorf("failed to launch Node.js installer with admin privileges: %v. Please run the application as administrator.", err)
+		return "", "", fmt.Errorf("failed to launch Node.js installer with admin privileges: %v. Please run the application as administrator.", execErr)
 	}
 
 	a.log(a.tr("Waiting for Node.js installation to complete..."))
@@ -1141,18 +1136,18 @@ func (a *App) installNodeJS() error {
 	deadline := time.Now().Add(maxWaitTime)
 
 	for time.Now().Before(deadline) {
-		if nodePath := a.findInstalledWindowsNode(); nodePath != "" {
-			if ver, vErr := verifyBinaryVersion(nodePath, "--version"); vErr == nil {
-				prependDirToProcessPath(filepath.Dir(nodePath))
+		if p := a.findInstalledWindowsNode(); p != "" {
+			if ver, vErr := verifyBinaryVersion(p, "--version"); vErr == nil {
+				prependDirToProcessPath(filepath.Dir(p))
 				a.updatePathForNode()
 				a.log(a.tr("Node.js installation completed successfully: %s", ver))
-				return nil
+				return p, ver, nil
 			}
 		}
 		time.Sleep(checkInterval)
 	}
 
-	return fmt.Errorf("Node.js installation verification timed out after %v", maxWaitTime)
+	return "", "", fmt.Errorf("Node.js installation verification timed out after %v", maxWaitTime)
 }
 
 func (a *App) updatePathForGit() {
@@ -1306,10 +1301,14 @@ func (a *App) installVCRedist() error {
 		fmt.Printf("  -%s\n", errMsg)
 		return errors.New(errMsg)
 	}
+	defer func() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			_ = os.Remove(exePath)
+		}()
+	}()
 
 	fmt.Println("  -Download completed")
-	time.Sleep(500 * time.Millisecond)
-
 	if _, err := os.Stat(exePath); os.IsNotExist(err) {
 		errMsg := "downloaded file not found"
 		fmt.Printf("  -%s\n", errMsg)
@@ -1332,13 +1331,6 @@ func (a *App) installVCRedist() error {
 	}
 
 	a.log(a.tr("Waiting for installation to complete..."))
-
-	defer func() {
-		go func() {
-			time.Sleep(5 * time.Second)
-			_ = os.Remove(exePath)
-		}()
-	}()
 
 	maxWait := 90 * time.Second
 	deadline := time.Now().Add(maxWait)
@@ -1377,8 +1369,12 @@ func (a *App) installGitBash() error {
 	if err := a.downloadFileWithRetry(exePath, urls); err != nil {
 		return fmt.Errorf("error downloading Git installer: %w", err)
 	}
-
-	time.Sleep(500 * time.Millisecond)
+	defer func() {
+		go func() {
+			time.Sleep(5 * time.Second)
+			_ = os.Remove(exePath)
+		}()
+	}()
 
 	a.log(a.tr("Installing Git (this may take a moment, please grant administrator permission if prompted)..."))
 
@@ -1401,12 +1397,6 @@ func (a *App) installGitBash() error {
 	}
 
 	a.log(a.tr("Waiting for Git installation to complete..."))
-	defer func() {
-		go func() {
-			time.Sleep(5 * time.Second)
-			_ = os.Remove(exePath)
-		}()
-	}()
 
 	maxWaitTime := 5 * time.Minute
 	checkInterval := 1500 * time.Millisecond

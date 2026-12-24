@@ -3836,7 +3836,7 @@ func (c *coreAgentCallbacks) toolSpillRoot() string {
 }
 
 func (c *coreAgentCallbacks) finishBotToolResult(name, argsJSON string, result agent.ToolExecutionResult) agent.ToolExecutionResult {
-	if c == nil || !c.botUsesContainer() {
+	if c == nil || !c.botUsesContainer() || agent.IsAskUserResult(result.Result) {
 		return result
 	}
 	if result.Outcome == agent.ToolExecutionOutcomeError && desktopbot.ConnectorObservable(name) {

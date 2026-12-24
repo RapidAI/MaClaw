@@ -272,9 +272,14 @@ class VoiceEngine {
   }
 
   Future<void> _doReloadAsr() async {
-    if (!_asrLoaded) return;
+    // Bump generation even when a load is still in flight so a stale load
+    // with the old accelerator setting cannot mark `_asrLoaded = true`.
+    _asrLoadGen++;
+    _asrLoading = null;
+    final wasLoaded = _asrLoaded;
     _asrLoaded = false;
     _asrPathSnapshot = null;
+    if (!wasLoaded) return;
     await VoiceWorker.unloadAsr();
   }
 
@@ -683,10 +688,12 @@ class VoiceEngine {
         }
         final err = await _runAsrLoad(model);
         if (err == null) {
-          _asrLoaded = true;
-          // The accelerator compile runs in the background: watch it, so
-          // the page can say that it is still working on the graph.
-          _watchNpuState();
+          if (gen == _asrLoadGen) {
+            _asrLoaded = true;
+            // The accelerator compile runs in the background: watch it, so
+            // the page can say that it is still working on the graph.
+            _watchNpuState();
+          }
           return null;
         }
         // Header looked fine but the weights failed to load. Drop the file so
@@ -867,7 +874,9 @@ class VoiceEngine {
   }
 
   Future<String> _transcribe(Uint8List pcm16) async {
-    onTranscribeStage?.call('loading');
+    // Only show "preparing model" when weights are not yet resident in memory,
+    // avoiding a 1-frame flash on every warm local recognition turn.
+    if (!_asrLoaded) onTranscribeStage?.call('loading');
     await _snapshotPaths();
     // The load has its own bound: a wedged graph compile must not leave the
     // page saying "preparing" forever.

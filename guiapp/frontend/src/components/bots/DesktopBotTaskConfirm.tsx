@@ -45,6 +45,7 @@ export function DesktopBotTaskConfirm({
     onToggleFree,
     onToggleMulti,
     onSubmit,
+    onConfirmComplete,
     onFocusChat,
 }: {
     commitmentId: string;
@@ -62,6 +63,7 @@ export function DesktopBotTaskConfirm({
     onToggleFree: (open: boolean) => void;
     onToggleMulti: (option: string) => void;
     onSubmit: (answer: string) => void;
+    onConfirmComplete?: () => void;
     onFocusChat?: () => void;
 }) {
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -71,7 +73,7 @@ export function DesktopBotTaskConfirm({
     const secretAsk = isSecretTaskAsk(inputType);
     const hasOptions = options.length > 0;
     const validMultiPicks = multiAsk ? multiPicks.filter(pick => options.includes(pick)) : [];
-    const showInlineComposer = !secretAsk && (!hasOptions || freeOpen);
+    const showInlineComposer = !secretAsk && ((!hasOptions && !onConfirmComplete) || freeOpen);
     const displayQuestion = String(question || pendingAsk?.question || '').trim();
 
     useEffect(() => {
@@ -95,6 +97,8 @@ export function DesktopBotTaskConfirm({
         sending: localizeText(lang, 'Sending…', '发送中…', '發送中…'),
         sendingHint: localizeText(lang, 'Sending reply…', '正在发送回复…', '正在發送回覆…'),
         confirm: localizeText(lang, 'Confirm', '确认', '確認'),
+        confirmComplete: localizeText(lang, 'Mark as done', '确认已完成', '確認已完成'),
+        continueReply: localizeText(lang, 'Reply to bot', '继续回复', '繼續回覆'),
         otherAnswer: localizeText(lang, 'Other reply', '其他回复', '其他回覆'),
         cancel: localizeText(lang, 'Cancel', '收起', '收起'),
         placeholder: localizeText(lang, 'Type your reply… (Enter to send, Shift+Enter for newline)', '输入回复内容…（Enter 发送，Shift+Enter 换行）', '輸入回覆內容…（Enter 發送，Shift+Enter 換行）'),
@@ -132,8 +136,19 @@ export function DesktopBotTaskConfirm({
                     ) : multiAsk && hasOptions ? (
                         <p className="desktop-bot-task__confirm-hint">{labels.multiHint}</p>
                     ) : null}
-                    {hasOptions ? (
+                    {hasOptions || onConfirmComplete ? (
                         <div className="desktop-bot-task__confirm-options" role="group" aria-label={labels.confirmTitle}>
+                            {onConfirmComplete ? (
+                                <button
+                                    type="button"
+                                    className="desktop-bot-task__confirm-option desktop-bot-task__confirm-option--send"
+                                    data-testid={`desktop-bot-task-complete-${commitmentId}`}
+                                    disabled={busy}
+                                    onClick={onConfirmComplete}
+                                >
+                                    <span>{labels.confirmComplete}</span>
+                                </button>
+                            ) : null}
                             {options.map((option, index) => {
                                 const selected = validMultiPicks.includes(option);
                                 const showKeyBadge = multiAsk || !optionHasExplicitPrefix(option);
@@ -188,7 +203,7 @@ export function DesktopBotTaskConfirm({
                                     disabled={busy}
                                     onClick={() => onToggleFree(true)}
                                 >
-                                    <span>{labels.otherAnswer}</span>
+                                    <span>{hasOptions ? labels.otherAnswer : labels.continueReply}</span>
                                 </button>
                             ) : null}
                         </div>
@@ -215,7 +230,7 @@ export function DesktopBotTaskConfirm({
                                 }}
                             />
                             <div className="desktop-bot-task__reply-actions">
-                                {hasOptions ? (
+                                {hasOptions || onConfirmComplete ? (
                                     <button
                                         type="button"
                                         className="desktop-bot-task__reply-cancel"
@@ -228,7 +243,7 @@ export function DesktopBotTaskConfirm({
                                 <button
                                     type="button"
                                     className="desktop-bot-task__reply-submit"
-                                    data-testid={!hasOptions ? `desktop-bot-task-other-${commitmentId}` : `desktop-bot-task-submit-${commitmentId}`}
+                                    data-testid={!hasOptions && !onConfirmComplete ? `desktop-bot-task-other-${commitmentId}` : `desktop-bot-task-submit-${commitmentId}`}
                                     disabled={busy || !draft.trim()}
                                     onClick={submitDraft}
                                 >

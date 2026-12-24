@@ -253,6 +253,9 @@ func (a *App) CheckEnvironment(force bool) {
 			}()
 		} else {
 			pySt = pyenv.DetectFast()
+			if prevCache != nil {
+				pySt.Version = prevCache.Components["python"].Version
+			}
 		}
 		wg.Wait()
 
@@ -291,7 +294,7 @@ func (a *App) ensureDarwinNodeJS(localNodeDir, localBinDir string) (nodePath, ve
 	ver, err := verifyBinaryVersion(localNodePath, "--version")
 	if err != nil {
 		a.log(a.tr("Node.js binary exists but failed to run: ") + err.Error())
-		_ = os.RemoveAll(localNodeDir)
+		_ = os.Remove(localNodePath)
 		return "", "", false
 	}
 	a.log(a.tr("Node.js installed: %s (%s)", ver, localNodePath))
@@ -357,12 +360,16 @@ func (a *App) installNodeJSManually(targetDir string) error {
 		return fmt.Errorf("extracted Node.js verification failed: %w", err)
 	}
 
-	_ = os.RemoveAll(targetDir)
-	if err := os.MkdirAll(filepath.Dir(targetDir), 0755); err != nil {
-		return fmt.Errorf("failed to create target parent dir: %w", err)
+	// Preserve sibling tools stored under <dataDir>/tools by overlaying the
+	// verified archive into targetDir instead of wiping targetDir. Remove any
+	// stale or broken bin/node first so tar can write cleanly.
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		return fmt.Errorf("failed to create target dir: %w", err)
 	}
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		return fmt.Errorf("failed to move Node.js into place: %w", err)
+	_ = os.Remove(filepath.Join(targetDir, "bin", "node"))
+	installCmd := exec.Command("tar", "-xzf", tarPath, "--strip-components=1", "-C", targetDir)
+	if output, err := installCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to install verified Node.js into %s: %s\n%s", targetDir, err, string(output))
 	}
 	return nil
 }

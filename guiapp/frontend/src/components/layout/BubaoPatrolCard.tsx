@@ -93,10 +93,12 @@ export const BubaoPatrolCard = memo(function BubaoPatrolCard({
                                     type="button"
                                     className="mc-artifact-btn--fill"
                                     data-testid="bubao-patrol-confirm"
-                                    disabled={busyId === suggestion.id}
+                                    disabled={Boolean(busyId)}
                                     onClick={() => { void confirm(suggestion.id); }}
                                 >
-                                    {localizeText(lang, "Confirm", "确认", "確認")}
+                                    {busyId === suggestion.id
+                                        ? localizeText(lang, "Confirming...", "确认中…", "確認中…")
+                                        : localizeText(lang, "Confirm", "确认", "確認")}
                                 </button>
                             ) : (
                                 <span

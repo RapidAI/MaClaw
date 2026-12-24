@@ -92,14 +92,16 @@ func TestDesktopPayVaultEncryptRetentionAndBurn(t *testing.T) {
 }
 
 func TestAskUserAllowsSecurePaymentPasswordCardOnly(t *testing.T) {
-	// 1) Sanctioned secure card: input_type="secret" + secret_name="PAYMENT_PASSWORD"
-	res := agent.ToolAskUser(map[string]any{
-		"question":    "请通过下方安全卡片输入支付密码",
-		"input_type":  "secret",
-		"secret_name": "PAYMENT_PASSWORD",
-	})
-	if strings.HasPrefix(res, "错误:") {
-		t.Fatalf("expected secure PAYMENT_PASSWORD secret card to be allowed, got: %s", res)
+	// 1) Sanctioned secure cards: PAYMENT_PASSWORD and per-site PAYMENT_PASSWORD_<SITE>
+	for _, name := range []string{"PAYMENT_PASSWORD", "PAYMENT_PASSWORD_JD_COM", "PAYMENT_PASSWORD_TAOBAO_COM"} {
+		res := agent.ToolAskUser(map[string]any{
+			"question":    "请通过下方安全卡片输入支付密码",
+			"input_type":  "secret",
+			"secret_name": name,
+		})
+		if strings.HasPrefix(res, "错误:") {
+			t.Fatalf("expected secure %s secret card to be allowed, got: %s", name, res)
+		}
 	}
 
 	// 2) Plain-text chat collection of payment password must STILL be rejected.
@@ -242,14 +244,19 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst-flow-1", RunID: "run-flow-1"}
 	desktopResetInstanceAutoPay(scope.InstanceID)
 
-	// Step 1: User says shopping intent -> first desktop action MUST pause to ask auto-pay.
-	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "帮我去京东买一瓶饮料", nil)
+	// Step 1: Semantic BotIntake classifies shopping intent + site (works in any language, no keywords).
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:           "new",
+		ShoppingIntent: true,
+		ShoppingSite:   "jd.com",
+	})
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "Buy me the cheapest drink on JD", nil)
 	marker, hold := desktopAutoPayPrecheck(scope, "open_screen", nil)
 	if !hold || !strings.Contains(marker, "是否开启本次自动支付") {
 		t.Fatalf("expected auto-pay confirm ask, got hold=%v marker=%s", hold, marker)
 	}
 
-	// Step 2: User clicks "开启自动支付" -> next desktop action MUST pause for PAYMENT_PASSWORD secret card.
+	// Step 2: User confirms auto-pay in any language (classified semantically by BotIntake) -> PAYMENT_PASSWORD_JD_COM card.
 	reqConfirm := agentruntime.TurnRequest{
 		Input: agentservice.ExecuteRequest{
 			Session: agentservice.Session{
@@ -260,23 +267,35 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 			},
 		},
 	}
-	desktopInitTurnAutoPay(scope, reqConfirm, "开启自动支付", nil)
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:          "continue",
+		AutoPayChoice: "enable",
+	})
+	desktopInitTurnAutoPay(scope, reqConfirm, "Yes, enable auto pay please", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
-	if !hold || !strings.Contains(marker, "PAYMENT_PASSWORD") {
-		t.Fatalf("expected PAYMENT_PASSWORD secret card ask, got hold=%v marker=%s", hold, marker)
+	if !hold || !strings.Contains(marker, "PAYMENT_PASSWORD_JD_COM") {
+		t.Fatalf("expected PAYMENT_PASSWORD_JD_COM secret card ask, got hold=%v marker=%s", hold, marker)
 	}
 
-	// Step 3: User submits password via secret-fill -> next action MUST ask retention (一次/一天/一周/一月).
-	if err := desktopPayVaultStore(desktopPayVaultScopeKey("t1:u1", "jd.com"), "654321", ""); err != nil {
-		t.Fatalf("store password: %v", err)
+	// Step 3: User submits password via guiapp metadata (bot_secret_name=PAYMENT_PASSWORD_JD_COM)
+	// -> stored strictly under jd.com in vault, stripped from meta, next action MUST ask retention.
+	meta := map[string]string{
+		"bot_secret_name":  "PAYMENT_PASSWORD_JD_COM",
+		"bot_secret_value": "654321",
 	}
-	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "已完成支付密码安全提交", nil)
+	if !desktopCapturePayVaultSecretFromMeta(scope, meta) {
+		t.Fatalf("expected desktopCapturePayVaultSecretFromMeta to capture PAYMENT_PASSWORD_JD_COM")
+	}
+	if meta["bot_secret_value"] != "" || meta["bot_secret_name"] != "" {
+		t.Fatalf("expected PAYMENT_PASSWORD_JD_COM to be stripped from meta, got %+v", meta)
+	}
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "已在本机保存 PAYMENT_PASSWORD_JD_COM。", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
 	if !hold || !strings.Contains(marker, "密码保留多久") {
 		t.Fatalf("expected retention ask, got hold=%v marker=%s", hold, marker)
 	}
 
-	// Step 4: User clicks "一周" -> next action passes straight through!
+	// Step 4: User answers retention in Japanese (classified semantically by BotIntake -> "week") -> pass through!
 	reqRetention := agentruntime.TurnRequest{
 		Input: agentservice.ExecuteRequest{
 			Session: agentservice.Session{
@@ -287,18 +306,27 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 			},
 		},
 	}
-	desktopInitTurnAutoPay(scope, reqRetention, "一周", nil)
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:         "continue",
+		PayRetention: "week",
+	})
+	desktopInitTurnAutoPay(scope, reqRetention, "1週間保存してください", nil)
 	if marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
 		t.Fatalf("expected pass-through after retention set, got hold=%v marker=%s", hold, marker)
 	}
 
 	// Step 5: Brand-new shopping turn on JD later -> MUST ask auto-pay again (reusing JD's stored password).
-	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "再去京东买一箱牛奶", nil)
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:           "new",
+		ShoppingIntent: true,
+		ShoppingSite:   "jd.com",
+	})
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "Order a carton of milk from JD again", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil)
 	if !hold || !strings.Contains(marker, "京东") || !strings.Contains(marker, "已有该网站有效支付密码") || !strings.Contains(marker, "是否开启本次自动支付") {
 		t.Fatalf("expected auto-pay re-confirm with existing JD password note, got hold=%v marker=%s", hold, marker)
 	}
-	// Confirm auto-pay -> passes straight through without asking password/retention again!
+	// Exact UI choice button click also works without intake round-trip.
 	desktopInitTurnAutoPay(scope, reqConfirm, "开启自动支付", nil)
 	if marker, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
 		t.Fatalf("expected direct pass-through when valid JD password already exists, got hold=%v marker=%s", hold, marker)
@@ -306,7 +334,11 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 
 	// Step 6: Shopping turn WITHOUT site yet -> waits until site is confirmed (e.g. navigate to Taobao),
 	// then IMMEDIATELY asks auto-pay for Taobao and prompts for Taobao's own password (JD's password does NOT apply).
-	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "帮我买一箱苹果", nil)
+	desktopRecordIntakeAutoPay(agentservice.Principal{TenantID: "t1", UserID: "u1"}, scope.InstanceID, agentservice.BotIntake{
+		Kind:           "new",
+		ShoppingIntent: true,
+	})
+	desktopInitTurnAutoPay(scope, agentruntime.TurnRequest{}, "Get me a box of apples", nil)
 	if _, hold = desktopAutoPayPrecheck(scope, "open_screen", nil); hold {
 		t.Fatalf("expected no auto-pay prompt before shopping site is confirmed")
 	}
@@ -316,7 +348,7 @@ func TestDesktopAutoPayPrecheckFullFlow(t *testing.T) {
 	}
 	desktopInitTurnAutoPay(scope, reqConfirm, "开启自动支付", nil)
 	marker, hold = desktopAutoPayPrecheck(scope, "navigate", map[string]any{"url": "https://www.taobao.com"})
-	if !hold || !strings.Contains(marker, "淘宝/天猫") || !strings.Contains(marker, "PAYMENT_PASSWORD") {
-		t.Fatalf("expected Taobao-specific PAYMENT_PASSWORD prompt (isolated from JD), got hold=%v marker=%s", hold, marker)
+	if !hold || !strings.Contains(marker, "淘宝/天猫") || !strings.Contains(marker, "PAYMENT_PASSWORD_TAOBAO_COM") {
+		t.Fatalf("expected Taobao-specific PAYMENT_PASSWORD_TAOBAO_COM prompt (isolated from JD), got hold=%v marker=%s", hold, marker)
 	}
 }

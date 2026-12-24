@@ -181,6 +181,7 @@ function BubaoProfileCardImpl({
     onSwitchClass?: (cls: string) => void | Promise<void>;
 }) {
     const [typed, setTyped] = useState("");
+    const [habitsCollapsed, setHabitsCollapsed] = useState(false);
     const summary = bubaoProfileSummary(briefing, lang);
     const habits = bubaoProfileHabits(briefing);
     const tendency = (briefing.profile?.tendency || "").trim();
@@ -230,23 +231,43 @@ function BubaoProfileCardImpl({
                 </div>
             ) : null}
             {habits.length > 0 ? (
-                <div className="bubao-profile-card__habits" data-testid="bubao-profile-habits">
-                    <p className="bubao-profile-card__habits-title">
-                        <span className="bubao-profile-card__habits-icon" aria-hidden="true">
-                            <ProfileGlyph size={13}>{profileActivityIcon}</ProfileGlyph>
+                <div className={`bubao-profile-card__habits${habitsCollapsed ? " is-collapsed" : ""}`} data-testid="bubao-profile-habits">
+                    <button
+                        type="button"
+                        className="bubao-profile-card__habits-head"
+                        aria-expanded={!habitsCollapsed}
+                        onClick={() => setHabitsCollapsed((v) => !v)}
+                    >
+                        <span className="bubao-profile-card__habits-title">
+                            <span className="bubao-profile-card__habits-icon" aria-hidden="true">
+                                <ProfileGlyph size={12}>{profileActivityIcon}</ProfileGlyph>
+                            </span>
+                            {localizeText(lang, "How you work", "你的工作习惯", "你的工作習慣")}
                         </span>
-                        {localizeText(lang, "How you work", "你的工作习惯", "你的工作習慣")}
-                    </p>
-                    <ul className="bubao-profile-card__habit-list">
-                        {habits.map((habit, index) => (
-                            <li key={`${index}:${habit}`} className="bubao-profile-card__habit">
-                                {habit}
-                            </li>
-                        ))}
-                    </ul>
+                        <span className="bubao-profile-card__habits-chevron" aria-hidden="true">
+                            <ProfileGlyph size={13}>
+                                <polyline points={habitsCollapsed ? "6 9 12 15 18 9" : "18 15 12 9 6 15"} />
+                            </ProfileGlyph>
+                        </span>
+                    </button>
+                    {!habitsCollapsed && (
+                        <>
+                            <ul className="bubao-profile-card__habit-list">
+                                {habits.map((habit, index) => (
+                                    <li key={`${index}:${habit}`} className="bubao-profile-card__habit">
+                                        {habit}
+                                    </li>
+                                ))}
+                            </ul>
+                            {tendency ? (
+                                <p className="bubao-profile-card__tendency" data-testid="bubao-profile-tendency">
+                                    {tendency}
+                                </p>
+                            ) : null}
+                        </>
+                    )}
                 </div>
-            ) : null}
-            {tendency ? (
+            ) : tendency ? (
                 <p className="bubao-profile-card__tendency" data-testid="bubao-profile-tendency">
                     {tendency}
                 </p>
@@ -388,6 +409,7 @@ function BubaoProfileCardImpl({
                         disabled={!freeTextOpen}
                         onChange={event => setTyped(event.target.value)}
                         onKeyDown={event => {
+                            if (event.nativeEvent.isComposing) return;
                             if (event.key === "Enter") {
                                 event.preventDefault();
                                 submitOther();

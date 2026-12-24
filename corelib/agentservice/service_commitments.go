@@ -3522,6 +3522,29 @@ func (s *Service) CancelCommitment(ctx context.Context, p Principal, commitmentI
 	return nil
 }
 
+// CompleteCommitment confirms a waiting/unverified commitment as completed by
+// the person. If a live run is still attached, it is stopped first so late
+// output cannot reopen the commitment.
+func (s *Service) CompleteCommitment(ctx context.Context, p Principal, commitmentID, reason string) error {
+	c, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return err
+	}
+	if runID := strings.TrimSpace(c.ActiveRunID); runID != "" {
+		if instanceID, instErr := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID); instErr == nil && strings.TrimSpace(instanceID) != "" {
+			_, cancelErr := s.CancelRun(ctx, p, instanceID, runID)
+			if cancelErr != nil && !errors.Is(cancelErr, ErrRunNotRunning) && !errors.Is(cancelErr, ErrRunNotFound) {
+				return cancelErr
+			}
+		}
+	}
+	if err := db.CompleteCommitment(ctx, commitmentID, "user", reason); err != nil {
+		return err
+	}
+	s.notifyCommitmentControl(context.Background(), commitmentID, "complete")
+	return nil
+}
+
 func (s *Service) ReprioritizeCommitment(ctx context.Context, p Principal, commitmentID string, priority int) error {
 	_, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
 	if err != nil {

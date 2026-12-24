@@ -56,4 +56,20 @@ describe('BubaoPendingBar', () => {
         fireEvent.click(screen.getByTestId('bubao-pending-focus-ops'));
         expect(onFocus).toHaveBeenCalledWith(items[1]);
     });
+
+    it('collapses and expands the pending list via the header toggle', () => {
+        const items: BubaoPendingItem[] = [
+            item({ path: 'D:/tasks/a', name: '生成图表', reason_text: '需要你确认' }),
+        ];
+        render(<BubaoPendingBar items={items} now={NOW} lang="zh-Hans" />);
+        const toggle = screen.getByTestId('bubao-pending-toggle');
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getAllByTestId('bubao-pending-item')).toHaveLength(1);
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(screen.queryByTestId('bubao-pending-item')).toBeNull();
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getAllByTestId('bubao-pending-item')).toHaveLength(1);
+    });
 });

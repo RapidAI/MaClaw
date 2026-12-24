@@ -1213,6 +1213,22 @@ func PostBotCommitmentCancelHandler(svc *botmgmt.Service, identity botAuthentica
 	}
 }
 
+// PostBotCommitmentCompleteHandler POST /api/v1/bots/{id}/commitments/{commitmentID}/complete
+// Confirms a waiting/unverified durable commitment as completed by the user.
+func PostBotCommitmentCompleteHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, botID, commitmentID, ok := commitmentCommandPrincipal(w, r, svc, identity)
+		if !ok {
+			return
+		}
+		if err := svc.CompleteDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "completed", "commitment_id": commitmentID})
+	}
+}
+
 func commitmentCommandPrincipal(w http.ResponseWriter, r *http.Request, svc *botmgmt.Service, identity botAuthenticator) (*auth.MachinePrincipal, string, string, bool) {
 	principal, ok := botMachine(w, r, identity)
 	if !ok || svc == nil {
