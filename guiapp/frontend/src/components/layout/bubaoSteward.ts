@@ -141,6 +141,10 @@ export interface StewardPlan {
     /** The row a delete turn targets. It is picked when the plan is made,
      * so the reply, the confirmation and the deletion all name the same row. */
     deleteTargetId?: string;
+    /** 批量/按关键词从历史任务记录匹配的真实删除目标。 */
+    deleteTargets?: StewardDeleteTarget[];
+    /** 用户在删除指令里点名的关键词（例如「天气」）。 */
+    deleteKeyword?: string;
     /** Repeat gap in minutes for an interval schedule (每10分钟 → 10).
      * Undefined keeps the clock-only schedule. */
     intervalMinutes?: number;
@@ -4264,6 +4268,125 @@ export function scheduleCadenceText(hour: number | undefined, minute: number | u
     return clockText(hour, minute);
 }
 
+export interface StewardDeleteTarget {
+    projectPath: string;
+    name: string;
+}
+
+/** 从「删除所有天气相关的任务」「delete all weather tasks」等自然语言里
+ * 提取用于匹配历史任务记录的关键词。没有指定具体关键词（如「删掉这个任务」）返回空串。 */
+export function extractDeleteKeyword(text: string): string {
+    const raw = (text || '').trim();
+    if (!raw) return '';
+    // 1. 英文优先：delete/remove/clear all <kw> tasks / tasks about <kw>
+    if (/^(?:please\s+)?(?:delete|remove|clear)\b/i.test(raw)) {
+        const enAbout = raw.match(/(?:delete|remove|clear)\s+(?:all\s+)?(?:tasks?\s+)?(?:about|related\s+to|matching|with)\s+["']?([^"'?.!]+)["']?/i);
+        if (enAbout?.[1]) {
+            const kw = enAbout[1].replace(/\btasks?\b/gi, '').trim();
+            if (kw && !/^(?:this|that|it|all|the)$/i.test(kw)) return kw;
+        }
+        const enPrefix = raw.match(/(?:delete|remove|clear)\s+(?:all\s+)?(?:the\s+)?["']?([^"'?.!]+?)["']?\s+tasks?\b/i);
+        if (enPrefix?.[1]) {
+            const kw = enPrefix[1].replace(/^(?:all|the|related)\s+/i, '').trim();
+            if (kw && !/^(?:this|that|it|all|the)$/i.test(kw)) return kw;
+        }
+        return '';
+    }
+    // 2. 中文：删除/删掉/清除/清空/移除 + [把/帮我/请/所有/全部/跟/和/与/关于] + <关键词> + [相关/有关/的/任务/记录]
+    const zhClean = raw
+        .replace(/^(?:请|帮我|麻烦|能不能|可以|把)+/g, '')
+        .replace(/^(?:删除|删掉|删了|清除|清空|移除|去掉|删)/, '')
+        .replace(/(?:删除|删掉|删了|清除|清空|移除|去掉)(?:吧|掉|了)?[。！!？?]*$/, '')
+        .trim();
+    const candidate = zhClean
+        .replace(/^(?:把|将|所有|全部|全部的|所有的|全部和|所有和|全部跟|所有跟|全部与|所有与|关于|和|跟|与|有关|包含|带有|名字带|标题带)+/g, '')
+        .replace(/(?:相关|有关|的|任务|记录|历史|项目|条目|内容|这一条|这条|这个|那个|那条|吧|了|[。！!？?])+$/g, '')
+        .replace(/^(?:关于|和|跟|与|有关|包含|带有|「|『|"|'|“)+/g, '')
+        .replace(/(?:相关|有关|」|』|"|'|”)+$/g, '')
+        .trim();
+    if (candidate && candidate !== raw && !/^(?:它|这|那|这个|那个|当前|最新|刚才|上面|该|全部|所有|任务|记录)$/i.test(candidate)) {
+        return candidate;
+    }
+    return '';
+}
+
+/** 用关键词在真实任务记录（catalog）里匹配所有要删除的目标。
+ * 只匹配任务显示名和目录末段，绝不匹配父路径（避免 `tasks` / `maclaw` / 用户名等误删全部任务）。 */
+export function matchCatalogDeleteTargets(
+    text: string,
+    catalog: readonly { name?: string; project_path?: string }[],
+): { keyword: string; targets: StewardDeleteTarget[] } {
+    const keyword = extractDeleteKeyword(text);
+    if (!keyword) return { keyword: '', targets: [] };
+    const needle = keyword.toLowerCase();
+    const seen = new Set<string>();
+    const targets: StewardDeleteTarget[] = [];
+    for (const item of catalog) {
+        const projectPath = (item.project_path || '').trim();
+        const name = (item.name || '').trim();
+        if (!projectPath) continue;
+        const normalizedPath = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+        const key = normalizedPath.toLowerCase();
+        if (seen.has(key)) continue;
+        const baseName = normalizedPath.split('/').pop() || '';
+        if (name.toLowerCase().includes(needle) || baseName.toLowerCase().includes(needle)) {
+            seen.add(key);
+            targets.push({ projectPath, name: name || baseName || projectPath });
+        }
+    }
+    return { keyword, targets };
+}
+
+/** 把从历史任务记录（catalog）匹配到的删除目标挂到 delete 计划上，
+ * 并把答复与确认问句改写为明确的件数和任务名预览。 */
+export function attachDeleteTargetsToPlan(
+    plan: StewardPlan,
+    catalog: readonly { name?: string; project_path?: string }[],
+    lang?: string,
+): StewardPlan {
+    if (plan.kind !== 'delete') return plan;
+    const { keyword, targets } = matchCatalogDeleteTargets(plan.goal, catalog);
+    if (!keyword) return plan;
+    plan.deleteKeyword = keyword;
+    plan.deleteTargets = targets;
+    if (targets.length === 0) {
+        plan.needsConfirm = false;
+        plan.confirmQuestion = '';
+        plan.reply = localizeText(
+            lang,
+            `No tasks matching "${keyword}" were found; nothing was deleted.`,
+            `任务记录里没有找到和「${keyword}」相关的任务，什么也没删。`,
+            `任務記錄裡沒有找到和「${keyword}」相關的任務，什麼也沒刪。`,
+        );
+        if (plan.facts) {
+            plan.facts.confirm = false;
+        }
+        return plan;
+    }
+    const previewNames = targets.slice(0, 6).map((t) => t.name).join('、');
+    const extra = targets.length > 6
+        ? localizeText(lang, ` and ${targets.length - 6} more`, ` 等共 ${targets.length} 件`, ` 等共 ${targets.length} 件`)
+        : '';
+    plan.needsConfirm = true;
+    plan.reply = localizeText(
+        lang,
+        `Found ${targets.length} task(s) matching "${keyword}" (${previewNames}${extra}). Confirm and I will delete them.`,
+        `找到 ${targets.length} 件和「${keyword}」相关的任务（${previewNames}${extra}）—— 你点一下确认，我就把它们都删掉。`,
+        `找到 ${targets.length} 件和「${keyword}」相關的任務（${previewNames}${extra}）—— 你點一下確認，我就把它們都刪掉。`,
+    );
+    plan.confirmQuestion = localizeText(
+        lang,
+        `Delete ${targets.length} task(s) matching "${keyword}" (${previewNames}${extra})? This cannot be undone.`,
+        `确认永久删除和「${keyword}」相关的 ${targets.length} 件任务？（${previewNames}${extra}）删除后撤不回来了。`,
+        `確認永久刪除和「${keyword}」相關的 ${targets.length} 件任務？（${previewNames}${extra}）刪除後撤不回來了。`,
+    );
+    if (plan.facts) {
+        plan.facts.confirm = true;
+        plan.facts.required = Array.from(new Set([...(plan.facts.required || []), keyword, String(targets.length)]));
+    }
+    return plan;
+}
+
 /** The question the confirm gate asks. It is the operator's to read, so it
  * stays exact and separate from the chat reply. */
 export function stewardConfirmQuestion(kind: StewardKind, lang?: string, subject?: string): string {
@@ -5219,6 +5342,12 @@ export function commitStewardPlan(
     // and nothing for the caller to stop. With nobody at all, the receipt row
     // below is the whole record.
     if (plan.kind === 'delete') {
+        // 批量/按关键词删除历史任务记录：直接交由宿主调 DeleteTask，
+        // 绝不落入下方分支把「删除所有XX任务」本身建成一条板面行。
+        if (plan.deleteTargets !== undefined) {
+            if (plan.deleteTargets.length === 0) return { effects: [], task: null };
+            return { effects: [effect], task: null };
+        }
         // 删除目标在计划里就定好了（plan.deleteTargetId）：答复、确认框和
         // 真删必须是同一件。目标自己没了（用户点头之前就收工了）就不删别的
         // —— 删另一件就是没经过用户点头。

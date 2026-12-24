@@ -42,6 +42,7 @@ import {
     applyStewardRoute,
     applyStewardTaskStatus,
     bubaoConnectorMatches,
+    attachDeleteTargetsToPlan,
     attachStewardMBotRun,
     attachStewardProjectPath,
     attachStewardScheduleId,
@@ -138,6 +139,7 @@ import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePi
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { BubaoOrchestrationPanel } from "./BubaoOrchestrationPanel";
 import type { BubaoKanbanRow } from "./bubaoOrchestration";
+import { deleteBubaoTask } from "./bubaoTaskActions";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
 import { cloudAgentCatalog, cloudAgentsFromList, openCloudAgent } from "./cloudAgentAssistant";
@@ -2236,6 +2238,41 @@ export function BubaoWorkbench({
             return;
         }
         if (result.effects.includes("delete")) {
+            // 批量/按关键词从历史任务记录匹配到的真实删除目标：逐件调用 DeleteTask。
+            const batchTargets = plan.deleteTargets;
+            if (batchTargets && batchTargets.length > 0) {
+                let deleted = 0;
+                const failedNames: string[] = [];
+                for (const target of batchTargets) {
+                    try {
+                        await deleteBubaoTask(target.projectPath);
+                        deleted += 1;
+                        for (const row of getStewardTasks()) {
+                            if (row.projectPath && sameStewardPath(row.projectPath, target.projectPath)) {
+                                removeStewardTask(row.id);
+                            }
+                        }
+                    } catch {
+                        failedNames.push(target.name);
+                    }
+                }
+                const kw = plan.deleteKeyword || "";
+                const summary = failedNames.length === 0
+                    ? localizeText(
+                        lang,
+                        `Deleted ${deleted} task(s)${kw ? ` matching "${kw}"` : ""}.`,
+                        `已删除 ${deleted} 件${kw ? `和「${kw}」相关的` : ""}任务。`,
+                        `已刪除 ${deleted} 件${kw ? `和「${kw}」相關的` : ""}任務。`,
+                    )
+                    : localizeText(
+                        lang,
+                        `Deleted ${deleted} task(s); failed to delete ${failedNames.length}: ${failedNames.join(", ")}.`,
+                        `已删除 ${deleted} 件任务，有 ${failedNames.length} 件没删掉：${failedNames.join("、")}。`,
+                        `已刪除 ${deleted} 件任務，有 ${failedNames.length} 件沒刪掉：${failedNames.join("、")}。`,
+                    );
+                appendBubaoChatMessage("assistant", summary);
+                return;
+            }
             // 删除目标在计划里就定好了：答复、确认框和真删的是同一件 ——
             // 不在这里「找最新的一件」（那会删掉另一件）。
             const victim = result.task;
@@ -2872,6 +2909,9 @@ export function BubaoWorkbench({
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang, opts?.kind);
+        if (plan.kind === "delete") {
+            attachDeleteTargetsToPlan(plan, catalog, lang);
+        }
         // Shadow-only intake observation: snapshot what the person saw before
         // this turn changes anything. The steward plan kind is the outcome
         // this path produces; the head runs in the backend and never alters

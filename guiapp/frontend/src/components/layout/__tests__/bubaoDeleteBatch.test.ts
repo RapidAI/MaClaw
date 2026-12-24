@@ -1,0 +1,72 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+    attachDeleteTargetsToPlan,
+    commitStewardPlan,
+    extractDeleteKeyword,
+    getStewardTasks,
+    matchCatalogDeleteTargets,
+    planStewardTurn,
+    resetStewardForTests,
+} from "../bubaoSteward";
+
+describe("bubao batch delete matching and commit", () => {
+    beforeEach(() => {
+        resetStewardForTests();
+    });
+
+    it("extracts keyword from Chinese and English batch delete utterances", () => {
+        expect(extractDeleteKeyword("删除所有天气相关的任务")).toBe("天气");
+        expect(extractDeleteKeyword("把全部天气任务删掉")).toBe("天气");
+        expect(extractDeleteKeyword("清空和贪吃蛇有关的任务")).toBe("贪吃蛇");
+        expect(extractDeleteKeyword("delete all weather tasks")).toBe("weather");
+        expect(extractDeleteKeyword("删除这个任务")).toBe("");
+    });
+
+    it("matches all matching catalog records and asks confirmation with count and preview", () => {
+        const catalog = [
+            { name: "上海天气", project_path: "C:/tasks/sh-weather" },
+            { name: "北京天气，生成word", project_path: "C:/tasks/bj-word" },
+            { name: "写一段致辞", project_path: "C:/tasks/speech" },
+            { name: "北京天气，生成pdf", project_path: "C:/tasks/bj-pdf" },
+        ];
+        const { keyword, targets } = matchCatalogDeleteTargets("删除所有天气相关的任务", catalog);
+        expect(keyword).toBe("天气");
+        expect(targets).toHaveLength(3);
+
+        const plan = planStewardTurn("删除所有天气相关的任务", [], [], "zh");
+        attachDeleteTargetsToPlan(plan, catalog, "zh");
+        expect(plan.needsConfirm).toBe(true);
+        expect(plan.deleteTargets).toHaveLength(3);
+        expect(plan.confirmQuestion).toContain("3 件");
+        expect(plan.confirmQuestion).toContain("上海天气");
+
+        // 确认提交后绝不能把「删除所有天气相关的任务」本身建成板面行。
+        const res = commitStewardPlan(plan, { confirmed: true });
+        expect(res.effects).toEqual(["delete"]);
+        expect(res.task).toBeNull();
+        expect(getStewardTasks()).toHaveLength(0);
+    });
+
+    it("reports no match without confirmation and creates no board row", () => {
+        const catalog = [{ name: "写一段致辞", project_path: "C:/tasks/speech" }];
+        const plan = planStewardTurn("删除所有火星相关的任务", [], [], "zh");
+        attachDeleteTargetsToPlan(plan, catalog, "zh");
+        expect(plan.needsConfirm).toBe(false);
+        expect(plan.deleteTargets).toEqual([]);
+        expect(plan.reply).toContain("没有找到");
+
+        const res = commitStewardPlan(plan, { confirmed: true });
+        expect(res.effects).toEqual([]);
+        expect(res.task).toBeNull();
+        expect(getStewardTasks()).toHaveLength(0);
+    });
+
+    it("does not match parent path segments like maclaw or tasks", () => {
+        const catalog = [
+            { name: "写一段致辞", project_path: "C:/Users/me/.maclaw/data/tasks/speech-1" },
+            { name: "重构登录页", project_path: "C:/Users/me/.maclaw/data/tasks/login-2" },
+        ];
+        expect(matchCatalogDeleteTargets("删除所有 maclaw 相关的任务", catalog).targets).toHaveLength(0);
+        expect(matchCatalogDeleteTargets("删除所有 data 相关的任务", catalog).targets).toHaveLength(0);
+    });
+});
