@@ -7,6 +7,7 @@ import {
     matchCatalogDeleteTargets,
     planStewardTurn,
     resetStewardForTests,
+    stewardReplyIsComposable,
 } from "../bubaoSteward";
 
 describe("bubao batch delete matching and commit", () => {
@@ -16,6 +17,7 @@ describe("bubao batch delete matching and commit", () => {
 
     it("extracts keyword from Chinese and English batch delete utterances", () => {
         expect(extractDeleteKeyword("删除所有天气相关的任务")).toBe("天气");
+        expect(extractDeleteKeyword("删除所有游戏相关任务")).toBe("游戏");
         expect(extractDeleteKeyword("把全部天气任务删掉")).toBe("天气");
         expect(extractDeleteKeyword("清空和贪吃蛇有关的任务")).toBe("贪吃蛇");
         expect(extractDeleteKeyword("delete all weather tasks")).toBe("weather");
@@ -68,5 +70,14 @@ describe("bubao batch delete matching and commit", () => {
         ];
         expect(matchCatalogDeleteTargets("删除所有 maclaw 相关的任务", catalog).targets).toHaveLength(0);
         expect(matchCatalogDeleteTargets("删除所有 data 相关的任务", catalog).targets).toHaveLength(0);
+    });
+
+    it("never lets composeReply rewrite task-management truth replies", () => {
+        for (const kind of ["delete", "pause", "resume", "command", "improve"] as const) {
+            const plan = planStewardTurn("测试管理指令", [], [], "zh", kind);
+            expect(stewardReplyIsComposable(plan)).toBe(false);
+        }
+        const createPlan = planStewardTurn("写一份周报", [], [], "zh", "create_task");
+        expect(stewardReplyIsComposable(createPlan)).toBe(true);
     });
 });

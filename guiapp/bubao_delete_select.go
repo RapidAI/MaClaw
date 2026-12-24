@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ import (
 // 模型不可用、超时或返回非法 JSON 时如实返回 used=false，绝不猜测或误删。
 
 const (
-	bubaoDeleteSelectTimeout    = 10 * time.Second
+	bubaoDeleteSelectTimeout    = 15 * time.Second
 	bubaoDeleteSelectMaxRows    = 200
 	bubaoDeleteSelectMaxRunes   = 80
 	bubaoDeleteSelectMaxSummary = 60
@@ -150,10 +151,12 @@ func (a *App) BubaoSelectDeleteTargets(req BubaoDeleteSelectRequest) BubaoDelete
 
 	raw, err := bubaoDeleteSelectAskLLM(ctx, a, cfg, sysPrompt, userPrompt)
 	if err != nil {
+		log.Printf("[bubao] delete-select fallback reason=model_error err=%v candidates=%d", err, limit)
 		return BubaoDeleteSelectResult{IDs: []string{}, Used: false, Reason: "model_error"}
 	}
 	rawIDs, summary, err := parseBubaoDeleteSelectJSON(raw)
 	if err != nil {
+		log.Printf("[bubao] delete-select fallback reason=invalid_json candidates=%d", limit)
 		return BubaoDeleteSelectResult{IDs: []string{}, Used: false, Reason: "invalid_json"}
 	}
 
@@ -171,6 +174,7 @@ func (a *App) BubaoSelectDeleteTargets(req BubaoDeleteSelectRequest) BubaoDelete
 		seen[id] = true
 		matched = append(matched, id)
 	}
+	log.Printf("[bubao] delete-select used=true candidates=%d matched=%d summary=%q", limit, len(matched), summary)
 	return BubaoDeleteSelectResult{
 		IDs:     matched,
 		Summary: summary,

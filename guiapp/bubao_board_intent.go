@@ -31,7 +31,10 @@ const (
 	// the model now looks at the whole board row by row, which a local
 	// model needs more than a couple of seconds for. Six seconds is the
 	// line: past it the host's own reading answers instead.
-	bubaoBoardIntentTimeout = 6 * time.Second
+	// Six seconds was too tight for hub auto models (often 5-15s), causing
+	// frequent fallback to local keyword lists. Twelve seconds gives the
+	// model room to finish while keeping board answers responsive.
+	bubaoBoardIntentTimeout = 12 * time.Second
 	// bubaoBoardIntentMaxTopicRunes bounds the topic the model may return.
 	bubaoBoardIntentMaxTopicRunes = 24
 	// bubaoBoardIntentMaxRows bounds how many board rows the model looks at.

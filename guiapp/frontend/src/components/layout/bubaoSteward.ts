@@ -4302,10 +4302,11 @@ export function extractDeleteKeyword(text: string): string {
     const candidate = zhClean
         .replace(/^(?:把|将|所有|全部|全部的|所有的|全部和|所有和|全部跟|所有跟|全部与|所有与|关于|和|跟|与|有关|包含|带有|名字带|标题带)+/g, '')
         .replace(/(?:相关|有关|的|任务|记录|历史|项目|条目|内容|这一条|这条|这个|那个|那条|吧|了|[。！!？?])+$/g, '')
+        .replace(/(?:相关|有关)+$/g, '')
         .replace(/^(?:关于|和|跟|与|有关|包含|带有|「|『|"|'|“)+/g, '')
         .replace(/(?:相关|有关|」|』|"|'|”)+$/g, '')
         .trim();
-    if (candidate && candidate !== raw && !/^(?:它|这|那|这个|那个|当前|最新|刚才|上面|该|全部|所有|任务|记录)$/i.test(candidate)) {
+    if (candidate && candidate !== raw && !/^(?:它|这|那|这个|那个|这项|那项|这件|那件|这一件|那一件|这一项|那一项|此|本|该|该项|本项|当前|最新|刚才|上面|全部|所有|任务|记录)$/i.test(candidate)) {
         return candidate;
     }
     return '';
@@ -4497,16 +4498,19 @@ export function stewardConfirmQuestion(kind: StewardKind, lang?: string, subject
  * status answer keeps it too: the sentence names a row and its real state,
  * and a rewording can only lose the status. */
 export function stewardReplyIsComposable(plan: StewardPlan): boolean {
-    // A status answer keeps the host's wording. A census keeps it too: the
-    // numbers are facts, and a rewording can only lose them. A task list is
-    // facts too: the names and their statuses must survive verbatim.
+    // 管理类意图（状态/件数/清单/调度/删除/暂停/恢复/发命令/改进）的宿主答复
+    // 均承载精确事实或安全状态（如「什么也没删」「没有可暂停的任务」），
+    // 不允许润色模型改写，避免模型编造「正在删除/正在暂停」的假话。
     return !plan.needsConfirm
         && plan.kind !== 'status_query'
         && plan.kind !== 'status_census'
         && plan.kind !== 'status_list'
-        // A dispatch answer carries facts: what the survey found and what is
-        // about to happen. A rewording can only lose them.
-        && plan.kind !== 'dispatch';
+        && plan.kind !== 'dispatch'
+        && plan.kind !== 'delete'
+        && plan.kind !== 'pause'
+        && plan.kind !== 'resume'
+        && plan.kind !== 'command'
+        && plan.kind !== 'improve';
 }
 
 export function stewardFirstReply(

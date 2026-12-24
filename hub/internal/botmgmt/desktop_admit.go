@@ -1243,10 +1243,18 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		body.CallErr = desktopTerminalMiss(job.RunID, view.Status, body.Text, desktopRunEffectiveReason(recorded, view.Error), body.Handoff)
 		body.DesktopUser = job.DesktopUser
 		reply, settleErr := s.settleDesktopCommand(job.TenantID, job.UserID, job.BotID, job.InstanceID, job.Novnc, job.Opened, body)
+		// A delegated worker run reports to its router (notify_main /
+		// reportDelegateRunEnd). Mark it delivered atomically with done so a
+		// GUI pending-delivery poll can never race in before AckDesktopTask
+		// and leak the worker's internal outcome into its human chat.
+		isDelegated := strings.HasPrefix(strings.TrimSpace(job.ClientMessageID), "xdel-") || s.desktopRunBelongsToDelegate(job.TenantID, job.UserID, job.BotID, job.RunID)
 		state.mu.Lock()
 		state.reply = reply
 		state.err = settleErr
 		state.done = true
+		if isDelegated {
+			state.delivered = true
+		}
 		state.finished = time.Now()
 		state.mediaFetched = true
 		state.status = strings.TrimSpace(view.Status)
@@ -1273,13 +1281,9 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		// and any message this bot was holding for a free slot.
 		s.kickDispatch(job.TenantID, job.UserID)
 		s.drainDesktopQueue(job.TenantID, job.UserID, job.BotID)
-		// A delegated worker run reports to its router (notify_main /
-		// reportDelegateRunEnd). Saying its result into this bot's human
-		// chat either hits WORKER_SAY or leaks the worker's internal
-		// outcome to the person (hub3 2026-12-13). Cover the normal
-		// xdel- key and the readmit path (empty ClientMessageID) that
-		// still belongs to a delegate note.
-		if strings.HasPrefix(strings.TrimSpace(job.ClientMessageID), "xdel-") || s.desktopRunBelongsToDelegate(job.TenantID, job.UserID, job.BotID, job.RunID) {
+		// Cover the normal xdel- key and the readmit path (empty
+		// ClientMessageID) that still belongs to a delegate note.
+		if isDelegated {
 			_ = s.AckDesktopTask(context.Background(), job.TenantID, job.UserID, job.BotID, job.RunID)
 		} else {
 			s.sayUnfetchedResultLater(job.TenantID, job.UserID, job.BotID, job.RunID, reply)

@@ -137,7 +137,17 @@ import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatche
 import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
-import { BubaoSelectDeleteTargets } from "../../../wailsjs/go/main/App";
+// 安全读取 Wails 绑定：兼容既有单测对 wailsjs/go/main/App 的部分 mock，
+// 在真实桌面端直连 window.go.main.App。
+function optionalBubaoAppBinding<T extends (...args: any[]) => any>(name: string): T | null {
+    try {
+        const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } })?.go?.main?.App;
+        const fn = app?.[name];
+        return typeof fn === "function" ? (fn as T) : null;
+    } catch {
+        return null;
+    }
+}
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { BubaoOrchestrationPanel } from "./BubaoOrchestrationPanel";
 import type { BubaoKanbanRow } from "./bubaoOrchestration";
@@ -2140,6 +2150,21 @@ export function BubaoWorkbench({
                     }
                     continue;
                 }
+                // 若任务正停在步骤边界暂停门上，优先用 BubaoResumeTask 原地恢复同一 run_id；
+                // 未处于暂停门时再走 BubaoSendTaskCommand 发起续跑轮次。
+                let resumedInPlace = false;
+                const resumeFn = optionalBubaoAppBinding<(p: string) => Promise<{ outcome?: string }>>("BubaoResumeTask");
+                if (resumeFn) {
+                    try {
+                        const r = await resumeFn(target.projectPath);
+                        if (r && r.outcome === "resumed") {
+                            resumedInPlace = true;
+                        }
+                    } catch {
+                        // 非步骤边界暂停：走下方普通续跑命令。
+                    }
+                }
+                if (resumedInPlace) continue;
                 try {
                     await BubaoSendTaskCommand(target.projectPath, plan.goal);
                 } catch {
@@ -2164,13 +2189,46 @@ export function BubaoWorkbench({
         if (result.effects.includes("command")) {
             const victim = latestStewardTaskWithPath();
             if (victim?.projectPath) {
-                // 「发命令 X」是开新一轮的活，不改这个契约。插需求是另一件事：
-                // 它有自己的手势（板面的「补充需求」与输入区的目标条），
-                // 用户明说「补充」才走插需求那条路。
                 tagUserBubble(victim.projectPath);
+                // 任务正在运行中时，直接走分级插话（BubaoSteerTaskWithMode），
+                // 避免 mcpSendCommand 硬拒并提示「没有送达」。
+                const steerModeFn = optionalBubaoAppBinding<(p: string, t: string, k: string) => Promise<{ accepted?: boolean; note?: string }>>("BubaoSteerTaskWithMode");
+                if (victim.status === "进行中" && steerModeFn) {
+                    try {
+                        const steered = await steerModeFn(victim.projectPath, plan.goal, "append");
+                        if (steered?.accepted) {
+                            appendBubaoChatMessage("assistant", steered.note || localizeText(
+                                lang,
+                                `Queued your instruction for "${victim.name}".`,
+                                `已把补充要求排进「${victim.name}」，下一步生效。`,
+                                `已把補充要求排進「${victim.name}」，下一步生效。`,
+                            ));
+                            return;
+                        }
+                    } catch {
+                        // 退回下方普通命令路径。
+                    }
+                }
                 try {
                     await BubaoSendTaskCommand(victim.projectPath, plan.goal);
                 } catch {
+                    // 若刚好在发送瞬间处于 running，再补一次插话兜底。
+                    if (steerModeFn) {
+                        try {
+                            const steered = await steerModeFn(victim.projectPath, plan.goal, "append");
+                            if (steered?.accepted) {
+                                appendBubaoChatMessage("assistant", steered.note || localizeText(
+                                    lang,
+                                    `Queued your instruction for "${victim.name}".`,
+                                    `已把补充要求排进「${victim.name}」，下一步生效。`,
+                                    `已把補充要求排進「${victim.name}」，下一步生效。`,
+                                ));
+                                return;
+                            }
+                        } catch {
+                            // 仍然失败：如实汇报。
+                        }
+                    }
                     // The row keeps its own status (no row was invented); say
                     // plainly that the command did not land.
                     appendBubaoChatMessage("assistant", localizeText(
@@ -2545,12 +2603,27 @@ export function BubaoWorkbench({
                     // The board already shows 已暂停.
                 }
             }
-            const sessionKey = stewardSessionKey(task.projectPath);
-            if (sessionKey) {
+            // 优先使用步骤边界真暂停（保留同一 run_id 与上下文）；不支持时回落取消当前会话。
+            let pausedGracefully = false;
+            const pauseFn = optionalBubaoAppBinding<(p: string, r: string, t: number) => Promise<{ paused?: boolean }>>("BubaoPauseTask");
+            if (task.projectPath && pauseFn) {
                 try {
-                    await CancelAIAssistantSessionForSession(sessionKey);
+                    const st = await pauseFn(task.projectPath, "用户暂停", 0);
+                    if (st && st.paused) {
+                        pausedGracefully = true;
+                    }
                 } catch {
-                    // The board already shows 已暂停.
+                    // 非本机/MBot可暂停任务：回落下方取消会话。
+                }
+            }
+            if (!pausedGracefully) {
+                const sessionKey = stewardSessionKey(task.projectPath);
+                if (sessionKey) {
+                    try {
+                        await CancelAIAssistantSessionForSession(sessionKey);
+                    } catch {
+                        // The board already shows 已暂停.
+                    }
                 }
             }
         }
@@ -2957,8 +3030,9 @@ export function BubaoWorkbench({
                     }))
                     .filter((item) => item.projectPath !== "")
                     .slice(0, 200);
-                if (candidateList.length > 0 && typeof BubaoSelectDeleteTargets === "function") {
-                    const sel = await BubaoSelectDeleteTargets({
+                const selectDeleteFn = optionalBubaoAppBinding<(req: { text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string }> }) => Promise<{ ids: string[]; summary?: string; used: boolean }>>("BubaoSelectDeleteTargets");
+                if (candidateList.length > 0 && selectDeleteFn) {
+                    const sel = await selectDeleteFn({
                         text,
                         lang: lang || "",
                         candidates: candidateList.map(({ id, name, status }) => ({ id, name, status })),
@@ -3033,7 +3107,9 @@ export function BubaoWorkbench({
         rememberBubaoInputEntry(text, files);
         // 宿主那句先落屏：模型只改措辞，不改事实。模型的话没回来之前，
         // 用户看到的已经是完整的一句。路由轮次等结果回来再交给改写模型。
-        const composableNow = !routeEligible && stewardReplyIsComposable(plan) && !!plan.facts;
+        // 删除回合的宿主答复（找到 N 件 / 没有找到，什么也没删）属于安全事实，
+        // 绝不交给 composeReply 润色模型改写，避免篡改成「正在删除」。
+        const composableNow = !routeEligible && plan.kind !== "delete" && stewardReplyIsComposable(plan) && !!plan.facts;
         if (!composableNow && !plan.needsConfirm) {
             logBubaoWorkbench("compose-skip", { kind: plan.kind, has_facts: !!plan.facts });
         }
