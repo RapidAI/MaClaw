@@ -412,6 +412,43 @@ func TestListMyBugReportsFailsOverToHealthyPeer(t *testing.T) {
 	}
 }
 
+func TestListMyBugReportsExcludesArchived(t *testing.T) {
+	resetBugReportHubCenterProbeState(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/problem-reports/mine":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"BR-1","status":"pending"},{"id":"BR-2","status":"fixed"},{"id":"BR-3","status":"archived"}],"total":3}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	app := NewApp()
+	app.testHomeDir = t.TempDir()
+	t.Cleanup(closeLogSinks)
+	if err := app.SaveConfig(corelib.AppConfig{
+		RemoteHubCenterURL:      srv.URL,
+		SkillMarketSessionToken: "test-token",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := app.ListMyBugReports()
+	if err != nil {
+		t.Fatalf("ListMyBugReports failed: %v", err)
+	}
+	items, ok := res["items"].([]interface{})
+	if !ok || len(items) != 2 {
+		t.Fatalf("items = %#v, want 2 non-archived items", res["items"])
+	}
+	if total, _ := res["total"].(float64); total != 2 {
+		t.Fatalf("total = %v, want 2", res["total"])
+	}
+}
+
 func TestUploadBugReportReportsAllTriedCandidatesWhenEveryCenterFails(t *testing.T) {
 	resetBugReportHubCenterProbeState(t)
 

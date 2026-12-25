@@ -263,6 +263,11 @@ export function createSkydivePartialClock(
     let stopped = false;
     let heardSpeech = false;
     let silenceSamples = 0;
+    // Adaptive ambient noise floor: tracks steady background RMS while idle
+    // (capped so loud speech is never masked) so noisy offices do not keep
+    // tripping heardSpeech on room hum or fan noise.
+    let noiseFloor = 0;
+    const effectiveVadThreshold = () => Math.min(0.08, Math.max(vadThreshold, noiseFloor * 2.5));
     let endpointPending = false;
     // A8: which detector declared the pending endpoint, and the merge-window
     // deadline (tick-stamped; 0 = not stamped yet). The window is a
@@ -432,7 +437,8 @@ export function createSkydivePartialClock(
             } catch {
                 // A failed waveform reporter must not break the capture loop.
             }
-            if (rms >= vadThreshold) {
+            const threshold = effectiveVadThreshold();
+            if (rms >= threshold) {
                 heardSpeech = true;
                 silenceSamples = 0;
                 // Speech resumed: any pre-endpoint recognition no longer
@@ -484,6 +490,9 @@ export function createSkydivePartialClock(
                     endpointPending = true;
                     endpointSource = 'rms';
                 }
+            } else {
+                // Idle ambient frame: slowly track the background noise floor.
+                noiseFloor = noiseFloor === 0 ? rms : noiseFloor * 0.85 + rms * 0.15;
             }
             chunks.push(chunk.slice());
             totalSamples += chunk.length;

@@ -146,6 +146,16 @@ func (c *Client) Authenticate(ctx context.Context, method string, params map[str
 
 // SessionNew opens an ACP session rooted at cwd and returns its session id.
 func (c *Client) SessionNew(ctx context.Context, cwd string, mcpServers []map[string]any) (string, error) {
+	res, err := c.SessionNewWithResult(ctx, cwd, mcpServers)
+	if err != nil {
+		return "", err
+	}
+	return res.SessionID, nil
+}
+
+// SessionNewWithResult opens an ACP session rooted at cwd and returns the full
+// session/new result, including any advertised models or configOptions.
+func (c *Client) SessionNewWithResult(ctx context.Context, cwd string, mcpServers []map[string]any) (*SessionNewResult, error) {
 	params := map[string]any{}
 	if cwd != "" {
 		params["cwd"] = cwd
@@ -155,16 +165,44 @@ func (c *Client) SessionNew(ctx context.Context, cwd string, mcpServers []map[st
 	}
 	raw, err := c.call(ctx, "session/new", params)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var res SessionNewResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", err
+		return nil, err
 	}
 	if res.SessionID == "" {
-		return "", fmt.Errorf("acpagent: session/new returned no sessionId")
+		return nil, fmt.Errorf("acpagent: session/new returned no sessionId")
 	}
-	return res.SessionID, nil
+	return &res, nil
+}
+
+// SessionSetModel selects a model for the active ACP session. It tries the
+// standard `session/set_model` method first and falls back to
+// `session/set_config_option` (configId="model") when the agent reports
+// method-not-found (-32601).
+func (c *Client) SessionSetModel(ctx context.Context, sessionID, modelID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	modelID = strings.TrimSpace(modelID)
+	if sessionID == "" || modelID == "" {
+		return nil
+	}
+	_, err := c.call(ctx, "session/set_model", map[string]any{
+		"sessionId": sessionID,
+		"modelId":   modelID,
+	})
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "-32601") || strings.Contains(strings.ToLower(err.Error()), "method not found") {
+		_, fallbackErr := c.call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": sessionID,
+			"configId":  "model",
+			"value":     modelID,
+		})
+		return fallbackErr
+	}
+	return err
 }
 
 // SessionPrompt runs one prompt turn and returns the agent's stop reason.

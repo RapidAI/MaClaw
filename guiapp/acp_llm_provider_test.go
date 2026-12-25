@@ -383,3 +383,58 @@ func TestCorelibLLMRoutesACPToRegisteredHandler(t *testing.T) {
 		t.Fatalf("called=%d resp=%#v", called, resp)
 	}
 }
+
+func TestParsePiListModelsOutput(t *testing.T) {
+	raw := strings.Join([]string{
+		"provider         model                  context  max-out  thinking  images",
+		"google-ai-ultra  gemini-3.5-flash-lite  1.0M     65.5K    yes       yes",
+		"google-ai-ultra  gemini-4-carbon        1.0M     65.5K    yes       yes",
+		"xai              grok-4.7               500K     500K     yes       yes",
+		"google-ai-ultra  gemini-4-carbon        1.0M     65.5K    yes       yes",
+	}, "\n")
+	items := parsePiListModelsOutput(raw)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 deduplicated models, got %#v", items)
+	}
+	if items[0].ID != "google-ai-ultra/gemini-3.5-flash-lite" ||
+		items[1].ID != "google-ai-ultra/gemini-4-carbon" ||
+		items[2].ID != "xai/grok-4.7" {
+		t.Fatalf("unexpected model IDs: %#v", items)
+	}
+}
+
+func TestFallbackProviderForRemovedACP(t *testing.T) {
+	hub := corelib.MaclawLLMProvider{
+		ID:           "hub-id",
+		Name:         hubServiceProviderName,
+		IsHubService: true,
+		Model:        "default",
+	}
+	acp := corelib.MaclawLLMProvider{
+		ID:       "acp-1",
+		Name:     "Pi CLI",
+		URL:      "acp://pi",
+		Protocol: "acp",
+		Model:    "acp",
+	}
+	other := corelib.MaclawLLMProvider{
+		ID:                   "openai-1",
+		Name:                 "OpenAI",
+		Protocol:             "openai",
+		ConnectionTestPassed: true,
+	}
+
+	got, ok := fallbackProviderForRemovedACP([]corelib.MaclawLLMProvider{hub, acp, other}, []corelib.MaclawLLMProvider{hub, other}, "acp-1")
+	if !ok || got.ID != "hub-id" {
+		t.Fatalf("expected fallback to MaClaw Official, got ok=%t %#v", ok, got)
+	}
+
+	got, ok = fallbackProviderForRemovedACP([]corelib.MaclawLLMProvider{acp, other}, []corelib.MaclawLLMProvider{other}, "acp-1")
+	if !ok || got.ID != "openai-1" {
+		t.Fatalf("expected fallback to verified provider when hub missing, got ok=%t %#v", ok, got)
+	}
+
+	if _, ok := fallbackProviderForRemovedACP([]corelib.MaclawLLMProvider{hub, other}, []corelib.MaclawLLMProvider{hub}, "openai-1"); ok {
+		t.Fatal("must not auto-fallback when removing a non-ACP provider")
+	}
+}

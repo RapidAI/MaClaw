@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,7 +154,7 @@ func doACPLLMRequest(
 		if systemPrompt != "" {
 			fullPrompt = systemPrompt + "\n\n" + userPrompt
 		}
-		text, err = runACPStdioTurn(ctx, command, args, cwd, fullPrompt, onToken)
+		text, err = runACPStdioTurn(ctx, command, args, cwd, cfg.Model, fullPrompt, onToken)
 	}
 	if err != nil {
 		return nil, err
@@ -171,47 +172,48 @@ func doACPLLMRequest(
 	}, nil
 }
 
-// runACPStdioTurn spawns a local ACP stdio agent (such as Antigravity `agy acp`,
-// Gemini CLI, Claude Code ACP, Codex ACP, OpenCode, or pi-acp), performs the
-// ACP handshake using the agent's already-logged-in session, streams assistant
-// text chunks to onToken, and tears the process down cleanly when done.
+// runACPStdioTurn executes one prompt on a local ACP stdio agent (such as
+// Antigravity `agy acp`, Gemini CLI, Claude Code ACP, Codex ACP, OpenCode, or
+// pi-acp) using a warm initialized process pool so subsequent turns skip binary
+// startup and `initialize` handshake overhead.
 func runACPStdioTurn(
 	ctx context.Context,
 	command string,
 	args []string,
 	cwd string,
+	model string,
 	prompt string,
 	onToken llm.TokenCallback,
 ) (string, error) {
-	proc, err := startLocalACPAgentProcess(command, args, cwd, nil)
+	totalStart := time.Now()
+	entry, reused, initDur, err := acquireWarmACPClient(ctx, command, args, cwd)
 	if err != nil {
 		return "", err
 	}
-	defer proc.Close()
+	healthy := false
+	defer func() {
+		entry.release(healthy)
+	}()
 
-	client := acpagent.NewClient(proc.stdout, proc.stdin)
-	defer client.Close()
-
-	initCtx, initCancel := context.WithTimeout(ctx, 30*time.Second)
-	_, err = client.Initialize(initCtx, acpagent.InitializeParams{
-		ProtocolVersion:    acpagent.ProtocolVersion,
-		ClientCapabilities: map[string]any{},
-		ClientInfo:         acpagent.ImplementationInfo{Name: "maclaw", Title: "MaClaw", Version: "1"},
-	})
-	initCancel()
-	if err != nil {
-		return "", wrapACPTurnError("ACP initialize 失败", err, proc.stderrText())
-	}
-
+	sessStart := time.Now()
 	sessCtx, sessCancel := context.WithTimeout(ctx, 30*time.Second)
-	sessionID, err := client.SessionNew(sessCtx, cwd, nil)
+	sessRes, err := entry.client.SessionNewWithResult(sessCtx, cwd, nil)
 	sessCancel()
+	sessDur := time.Since(sessStart)
 	if err != nil {
-		return "", wrapACPTurnError("ACP session/new 失败", err, proc.stderrText())
+		return "", wrapACPTurnError("ACP session/new 失败", err, entry.stderrText())
+	}
+	sessionID := sessRes.SessionID
+	if wantModel := strings.TrimSpace(model); wantModel != "" && !strings.EqualFold(wantModel, acpProviderDefaultID) {
+		setCtx, setCancel := context.WithTimeout(ctx, 10*time.Second)
+		if setErr := entry.client.SessionSetModel(setCtx, sessionID, wantModel); setErr != nil {
+			log.Printf("[ACP] session/set_model failed cmd=%s model=%q err=%v", command, wantModel, setErr)
+		}
+		setCancel()
 	}
 
 	var buf strings.Builder
-	client.SetUpdateHandler(func(u acpagent.SessionUpdateParams) {
+	entry.client.SetUpdateHandler(func(u acpagent.SessionUpdateParams) {
 		upd := u.Update
 		if upd == nil {
 			return
@@ -233,12 +235,17 @@ func runACPStdioTurn(
 		}
 	})
 
-	client.SetReverseHandler(acpagent.DefaultReverseHandler(nil, acpagent.DenyPermission))
+	entry.client.SetReverseHandler(acpagent.DefaultReverseHandler(nil, acpagent.DenyPermission))
 
-	_, err = client.SessionPrompt(ctx, sessionID, []acpagent.ContentBlock{{Type: "text", Text: prompt}})
+	promptStart := time.Now()
+	_, err = entry.client.SessionPrompt(ctx, sessionID, []acpagent.ContentBlock{{Type: "text", Text: prompt}})
+	promptDur := time.Since(promptStart)
 	if err != nil {
-		return "", wrapACPTurnError("ACP session/prompt 失败", err, proc.stderrText())
+		return "", wrapACPTurnError("ACP session/prompt 失败", err, entry.stderrText())
 	}
+	healthy = true
+	log.Printf("[ACP] done cmd=%s reused=%t init=%s session_new=%s prompt=%s total=%s out_len=%d",
+		command, reused, initDur.Round(time.Millisecond), sessDur.Round(time.Millisecond), promptDur.Round(time.Millisecond), time.Since(totalStart).Round(time.Millisecond), buf.Len())
 	return buf.String(), nil
 }
 

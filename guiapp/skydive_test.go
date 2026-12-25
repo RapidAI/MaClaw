@@ -1135,7 +1135,7 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 	if sawWindow != "Notepad" {
 		t.Fatalf("window=%q", sawWindow)
 	}
-	if !strings.Contains(prompt, "Call computer_observe first") || !strings.Contains(prompt, "最多一个") {
+	if !strings.Contains(prompt, "Skydive 桌面助手规则") || !strings.Contains(prompt, "最多一个") {
 		t.Fatalf("prompt=%s", prompt)
 	}
 	if clicks != 1 {

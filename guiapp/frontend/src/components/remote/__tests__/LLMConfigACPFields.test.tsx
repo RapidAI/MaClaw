@@ -8,12 +8,14 @@ import {
 import { isACPProvider, type LLMProvider } from "../LLMConfigPanelShared";
 import { isProviderShareExcluded } from "../TokenBankShareChipButton";
 
-const { mockDiscover } = vi.hoisted(() => ({
+const { mockDiscover, mockFetchModels } = vi.hoisted(() => ({
     mockDiscover: vi.fn(),
+    mockFetchModels: vi.fn(),
 }));
 
 vi.mock("../../../../wailsjs/go/main/App", () => ({
     DiscoverLocalACPProviders: mockDiscover,
+    FetchProviderModels: mockFetchModels,
 }));
 
 const t = (en: string, zhHans: string) => zhHans || en;
@@ -21,6 +23,7 @@ const t = (en: string, zhHans: string) => zhHans || en;
 describe("LLMConfigACPFields", () => {
     beforeEach(() => {
         mockDiscover.mockReset();
+        mockFetchModels.mockReset();
     });
 
     it("detects ACP providers and excludes them from Token Bank sharing", () => {
@@ -126,5 +129,37 @@ describe("LLMConfigACPFields", () => {
 
         fireEvent.click(screen.getByTestId("llm-config-acp-remove-btn"));
         expect(onRemove).toHaveBeenCalledTimes(1);
+    });
+
+    it("fetches Pi models and allows choosing one from the dropdown", async () => {
+        mockFetchModels.mockResolvedValue([
+            { id: "google-ai-ultra/gemini-4-carbon", name: "google-ai-ultra/gemini-4-carbon" },
+            { id: "xai/grok-4.7", name: "xai/grok-4.7" },
+        ]);
+        const onChange = vi.fn();
+        render(
+            <LLMConfigACPFields
+                provider={{
+                    name: "Pi CLI",
+                    url: "acp://pi",
+                    key: "",
+                    model: "acp",
+                    protocol: "acp",
+                    acp_command: "C:\\npm\\pi.cmd",
+                    acp_args: ["--mode", "rpc", "--no-tools", "--no-session"],
+                }}
+                onChange={onChange}
+                onRemove={vi.fn()}
+                t={t}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId("llm-config-acp-fetch-models-btn"));
+        await waitFor(() => {
+            expect(onChange).toHaveBeenCalledWith({
+                models: ["google-ai-ultra/gemini-4-carbon", "xai/grok-4.7"],
+                model: "google-ai-ultra/gemini-4-carbon",
+            });
+        });
     });
 });

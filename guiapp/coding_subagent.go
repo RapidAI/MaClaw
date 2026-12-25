@@ -1428,11 +1428,6 @@ type codingSubAgentCallbacks struct {
 	// refusedByMutationStall marks that ExtendIterationBudget refused a refill
 	// because the wrap-up wave was already spent with zero workspace mutations.
 	refusedByMutationStall bool
-	// wrapUpUnlockedReadPaths holds canonical file paths that edit_file /
-	// edit_lines asked the model to read_file first during a wrap-up wave.
-	// Allowing those exact reads one-shot prevents a deadlock between
-	// requireReadBeforeModify and wrapUpWaveExplorationBlock.
-	wrapUpUnlockedReadPaths map[string]bool
 	// bashRanInWave / waveGitBaseline track whether a bash command may have
 	// changed the git working tree without going through write_file/edit_file.
 	// Only checked at wave boundaries (not per command), so read-only loops
@@ -2292,70 +2287,6 @@ func codingSubAgentStallReportPromptForLang(lang string, usedIterations int) str
 	)
 }
 
-// codingWrapUpBlockedReadOnlyTools lists purely exploratory tools blocked
-// during a mutation-stall wrap-up wave until a workspace edit occurs.
-// Write tools and bash stay open so the model can still make a minimal change
-// and verify it without brittle command-string heuristics.
-var codingWrapUpBlockedReadOnlyTools = map[string]bool{
-	"Glob":                    true,
-	"ripgrep":                 true,
-	"read_file":               true,
-	"read_tool_result":        true,
-	"list_directory":          true,
-	"git_diff":                true,
-	"code_navigation":         true,
-	"code_search":             true,
-	"coding_knowledge_search": true,
-	"knowledge_search":        true,
-	"memory_search":           true,
-	"web_search":              true,
-	"web_fetch":               true,
-	"current_datetime":        true,
-}
-
-func (c *codingSubAgentCallbacks) wrapUpWaveExplorationBlock(toolName string, args map[string]interface{}) string {
-	if c == nil || !codingWrapUpBlockedReadOnlyTools[toolName] {
-		return ""
-	}
-	if c.subagent != nil && c.subagent.nestDepth > 0 {
-		return ""
-	}
-	if !c.expectsMutation() {
-		return ""
-	}
-	c.mu.Lock()
-	active := c.wrapUpWaveGranted && !c.refusedByMutationStall && c.mutationEventCount == c.waveMutationWatermark
-	if active && toolName == "read_file" && len(c.wrapUpUnlockedReadPaths) > 0 && args != nil {
-		if raw, _ := args["path"].(string); raw != "" {
-			key := c.wrapUpReadPathKey(raw)
-			if key != "" && c.wrapUpUnlockedReadPaths[key] {
-				delete(c.wrapUpUnlockedReadPaths, key)
-				c.mu.Unlock()
-				return ""
-			}
-		}
-	}
-	c.mu.Unlock()
-	if !active {
-		return ""
-	}
-	// If bash ran during the wrap-up wave and modified the workspace on disk,
-	// detect it now so verification reads (read_file / git_diff) are not blocked.
-	if c.detectBashGitMutation() {
-		return ""
-	}
-	lang := c.codingResponseLanguage()
-	return fmt.Sprintf(
-		unfinishedSlotText(
-			lang,
-			"[System] Read-only exploration (%s) is blocked during the stall wrap-up wave because no file has been edited yet. Make the minimal edit now with edit_file / edit_lines / write_file, or reply directly with the final explanation (verified facts, real blockers, decisions needed). Write tools and bash remain available.",
-			"[系统] 停滞收尾轮已阻止继续只读探查（%s），因为尚未修改任何文件。请立即使用 edit_file / edit_lines / write_file 完成最小修改，或直接输出最终说明（已核实的事实、真实卡点、需要用户决定的事项）。写入工具与 bash 仍可用。",
-			"[系統] 停滯收尾輪已阻止繼續唯讀探查（%s），因為尚未修改任何檔案。請立即使用 edit_file / edit_lines / write_file 完成最小修改，或直接輸出最終說明（已核實的事實、真實卡點、需要使用者決定的事項）。寫入工具與 bash 仍可用。",
-		),
-		toolName,
-	)
-}
-
 // IterationRefusalReport supplies the one-shot tool-less closing prompt and
 // distinct error code when the mutation-stall gate refuses further waves.
 // mutationIdleIterationsLocked converts a total turn round count into the
@@ -2449,7 +2380,6 @@ func (c *codingSubAgentCallbacks) detectBashGitMutation() bool {
 				c.bashRanInWave = false
 				c.mutationEventCount++
 				c.lastMutationLoopIteration = c.lastLoopIteration
-				c.wrapUpUnlockedReadPaths = nil
 			}
 			mutated := updated || c.mutationEventCount != c.waveMutationWatermark
 			c.mu.Unlock()
@@ -2523,7 +2453,6 @@ func (c *codingSubAgentCallbacks) detectBashSnapshotMutation() bool {
 		c.bashRanInWave = false
 		c.mutationEventCount++
 		c.lastMutationLoopIteration = c.lastLoopIteration
-		c.wrapUpUnlockedReadPaths = nil
 	}
 	mutated := c.mutationEventCount != c.waveMutationWatermark
 	c.mu.Unlock()
@@ -2540,7 +2469,6 @@ func (c *codingSubAgentCallbacks) recordExternalMutation() {
 	c.mu.Lock()
 	c.mutationEventCount++
 	c.lastMutationLoopIteration = c.lastLoopIteration
-	c.wrapUpUnlockedReadPaths = nil
 	c.mu.Unlock()
 }
 
@@ -2620,7 +2548,6 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	c.waveGitBaseline = ""
 	c.hasWaveSnapshotBaseline = false
 	c.waveSnapshotBaseline = nil
-	c.wrapUpUnlockedReadPaths = nil
 }
 
 // captureCodingWorkspaceGitFingerprint hashes `git status --porcelain` and
@@ -3869,14 +3796,6 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 			Outcome: codingToolOutcomeBlocked,
 		}
 	}
-	// Enforce the mutation-stall wrap-up directive at execution time so
-	// read-only exploration cannot consume the entire wrap-up wave.
-	if reason := c.wrapUpWaveExplorationBlock(name, args); reason != "" {
-		return codingToolExecutionResult{
-			Text:    reason,
-			Outcome: codingToolOutcomeBlocked,
-		}
-	}
 
 	h := c.subagent.handler
 	switch name {
@@ -4613,7 +4532,7 @@ func codingSubAgentStringArgumentFields(name string) []string {
 func codingSubAgentNumberArgumentFields(name string) []string {
 	switch canonicalCodingSubAgentToolName(name) {
 	case "read_file":
-		return []string{"lines", "start_line", "offset"}
+		return []string{"lines", "start_line", "end_line", "offset"}
 	case "edit_lines":
 		return []string{"start_line", "end_line"}
 	case "bash":
@@ -4633,7 +4552,7 @@ func codingSubAgentNumberArgumentMin(name, field string) (int64, bool) {
 	switch canonicalCodingSubAgentToolName(name) {
 	case "read_file":
 		switch field {
-		case "lines", "start_line", "offset":
+		case "lines", "start_line", "end_line", "offset":
 			return 1, true
 		}
 	case "edit_lines":
@@ -4922,6 +4841,8 @@ func applyCodingSubAgentToolArgumentAliases(name string, args map[string]interfa
 			changed = applyCodingSubAgentToolArgumentAlias(args, "line_count", "lines") || changed
 			changed = applyCodingSubAgentToolArgumentAlias(args, "start", "start_line") || changed
 			changed = applyCodingSubAgentToolArgumentAlias(args, "startLine", "start_line") || changed
+			changed = applyCodingSubAgentToolArgumentAlias(args, "end", "end_line") || changed
+			changed = applyCodingSubAgentToolArgumentAlias(args, "endLine", "end_line") || changed
 		}
 	case "list_directory", "git_diff":
 		changed = applyCodingSubAgentPathArgumentAliases(args) || changed
@@ -7109,7 +7030,6 @@ func (c *codingSubAgentCallbacks) trackReadFile(path string) {
 		if (hasWaveBase && snap != waveBase) || (!hasWaveBase && hadPrev && snap != prev) {
 			c.mutationEventCount++
 			c.lastMutationLoopIteration = c.lastLoopIteration
-			c.wrapUpUnlockedReadPaths = nil
 		}
 	}
 	c.dropCodegraphFileCacheIfChangedLocked(key, snap)
@@ -8005,7 +7925,6 @@ func codingScopeWalkReply(toolName string, err error, uncertain func(error) stri
 
 func (c *codingSubAgentCallbacks) requireReadBeforeModify(path, toolName string) string {
 	if ok, msg := c.validateReadSnapshot(path); !ok {
-		c.unlockWrapUpReadForEdit(path)
 		if msg != "" {
 			return msg
 		}
@@ -8015,43 +7934,6 @@ func (c *codingSubAgentCallbacks) requireReadBeforeModify(path, toolName string)
 		return fmt.Sprintf("请先调用 read_file(path=%q) 查看当前内容，再使用 %s 修改。编码 SubAgent 不允许未读文件就修改已有内容。", path, toolName)
 	}
 	return ""
-}
-
-// wrapUpReadPathKey normalizes a tool path argument (relative or absolute)
-// against projectPath so edit_file and a follow-up read_file match reliably.
-func (c *codingSubAgentCallbacks) wrapUpReadPathKey(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	if !filepath.IsAbs(raw) {
-		if proj := c.projectPath(); proj != "" {
-			raw = filepath.Join(proj, raw)
-		}
-	}
-	return canonicalCodingPath(raw)
-}
-
-// unlockWrapUpReadForEdit grants a one-shot read_file pass for path during an
-// active mutation-stall wrap-up wave so edit_file / edit_lines cannot deadlock
-// with wrapUpWaveExplorationBlock.
-func (c *codingSubAgentCallbacks) unlockWrapUpReadForEdit(path string) {
-	if c == nil || path == "" {
-		return
-	}
-	key := c.wrapUpReadPathKey(path)
-	if key == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.wrapUpWaveGranted || c.refusedByMutationStall || c.mutationEventCount != c.waveMutationWatermark {
-		return
-	}
-	if c.wrapUpUnlockedReadPaths == nil {
-		c.wrapUpUnlockedReadPaths = make(map[string]bool)
-	}
-	c.wrapUpUnlockedReadPaths[key] = true
 }
 
 // editNeedsCodegraph is the edit gate for a path the index has already hit.
@@ -8096,7 +7978,6 @@ func (c *codingSubAgentCallbacks) requireReadBeforeWriteExisting(path string, ar
 		return ""
 	}
 	if ok, msg := c.validateReadSnapshot(abs); !ok {
-		c.unlockWrapUpReadForEdit(abs)
 		if msg != "" {
 			return msg
 		}

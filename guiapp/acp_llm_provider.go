@@ -410,6 +410,127 @@ func probePiCLI(ctx context.Context, command, cwd string) (string, error) {
 	return ver, nil
 }
 
+// parsePiListModelsOutput parses the whitespace-delimited table printed by
+// `pi --list-models` into `<provider>/<model>` ProviderModelItem entries.
+func parsePiListModelsOutput(raw string) []ProviderModelItem {
+	lines := strings.Split(raw, "\n")
+	out := make([]ProviderModelItem, 0, len(lines))
+	seen := make(map[string]struct{}, len(lines))
+	for _, line := range lines {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		provider := fields[0]
+		model := fields[1]
+		if strings.EqualFold(provider, "provider") && strings.EqualFold(model, "model") {
+			continue
+		}
+		if strings.HasPrefix(provider, "-") {
+			continue
+		}
+		id := provider + "/" + model
+		if strings.Contains(model, "/") {
+			id = model
+		}
+		key := strings.ToLower(id)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, ProviderModelItem{
+			ID:   id,
+			Name: id,
+		})
+	}
+	return out
+}
+
+func listPiCLIModels(ctx context.Context, command, cwd string) ([]ProviderModelItem, error) {
+	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := buildLocalAgentExecCommand(listCtx, command, []string{"--list-models"}, cwd)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(errBuf.String())
+		if detail != "" {
+			return nil, fmt.Errorf("获取 Pi 模型列表失败：%v（%s）", err, clipLocalRelayText(detail, 240))
+		}
+		return nil, fmt.Errorf("获取 Pi 模型列表失败：%w", err)
+	}
+	return parsePiListModelsOutput(out.String()), nil
+}
+
+func listACPStdioModels(ctx context.Context, command string, args []string, cwd string) ([]ProviderModelItem, error) {
+	entry, _, _, err := acquireWarmACPClient(ctx, command, args, cwd)
+	if err != nil {
+		return nil, err
+	}
+	healthy := false
+	defer func() {
+		entry.release(healthy)
+	}()
+
+	sessCtx, sessCancel := context.WithTimeout(ctx, 20*time.Second)
+	res, err := entry.client.SessionNewWithResult(sessCtx, cwd, nil)
+	sessCancel()
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "authentication required") || strings.Contains(lower, "-32000") {
+			return nil, fmt.Errorf("ACP Agent 尚未完成登录认证（请先在终端登录，如 agy acp --login）")
+		}
+		return nil, wrapACPTurnError("获取 ACP 模型列表失败", err, entry.stderrText())
+	}
+	healthy = true
+	models := res.AvailableModels()
+	out := make([]ProviderModelItem, 0, len(models))
+	for _, m := range models {
+		name := m.Name
+		if name == "" {
+			name = m.ModelID
+		}
+		out = append(out, ProviderModelItem{
+			ID:   m.ModelID,
+			Name: name,
+		})
+	}
+	return out, nil
+}
+
+func (a *App) fetchACPLLMProviderModels(rawURL, providerName string) ([]ProviderModelItem, error) {
+	cfg := corelib.MaclawLLMConfig{
+		URL:          rawURL,
+		Protocol:     maclawLLMProtocolACP,
+		ProviderName: providerName,
+	}
+	if a != nil {
+		if appCfg, err := a.LoadConfig(); err == nil {
+			for _, p := range appCfg.MaclawLLMProviders {
+				if !isACPLLMProvider(p) {
+					continue
+				}
+				if (providerName != "" && corelib.MaclawLLMProviderNameEqual(p.Name, providerName)) ||
+					(rawURL != "" && strings.EqualFold(strings.TrimRight(strings.TrimSpace(p.URL), "/"), strings.TrimRight(strings.TrimSpace(rawURL), "/"))) {
+					cfg.ACPCommand = p.ACPCommand
+					cfg.ACPArgs = append([]string(nil), p.ACPArgs...)
+					cfg.ACPCwd = p.ACPCwd
+					break
+				}
+			}
+		}
+	}
+	command, args, cwd, err := resolveACPProviderSpec(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if isPiCLISpec(command, args) {
+		return listPiCLIModels(context.Background(), command, cwd)
+	}
+	return listACPStdioModels(context.Background(), command, args, cwd)
+}
+
 // buildLocalAgentExecCommand wraps .cmd/.bat shims via the shared cmd.exe
 // helper on Windows so npm-installed CLI agents like pi.cmd run cleanly.
 func buildLocalAgentExecCommand(ctx context.Context, command string, args []string, cwd string) *exec.Cmd {
@@ -428,6 +549,27 @@ func buildLocalAgentExecCommand(ctx context.Context, command string, args []stri
 	}
 	configureLocalACPCommand(cmd)
 	return cmd
+}
+
+// fallbackProviderForRemovedACP picks MaClaw Official (or the first verified
+// remaining provider if MaClaw Official is absent) when the user deletes an
+// ACP/CLI provider that was still assigned to the assistant profile.
+func fallbackProviderForRemovedACP(previous, next []corelib.MaclawLLMProvider, removedID string) (corelib.MaclawLLMProvider, bool) {
+	removed, ok := resolveMaclawLLMProviderByID(previous, removedID)
+	if !ok || !isACPLLMProvider(removed) {
+		return corelib.MaclawLLMProvider{}, false
+	}
+	for _, p := range next {
+		if p.IsHubService || strings.EqualFold(strings.TrimSpace(p.Name), hubServiceProviderName) {
+			return p, true
+		}
+	}
+	for _, p := range next {
+		if p.ConnectionTestPassed && strings.TrimSpace(p.ImportSource) == "" {
+			return p, true
+		}
+	}
+	return corelib.MaclawLLMProvider{}, false
 }
 
 // testACPProviderLLM validates a local ACP/CLI provider:

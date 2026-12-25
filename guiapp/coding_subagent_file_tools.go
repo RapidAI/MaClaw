@@ -79,21 +79,35 @@ func executeCodingReadFile(args map[string]interface{}) codingToolExecutionResul
 		return codingToolExecutionResult{Text: fmt.Sprintf("%s is a directory; use list_directory", absPath), Outcome: codingToolOutcomeFailed}
 	}
 
-	maxLines := readFileMaxLines
-	explicitLines := false
-	if n, ok := codingSubAgentArgumentIntegerValue(args["lines"]); ok && n > 0 {
-		maxLines = int(n)
-		if maxLines > codingSubAgentReadFileExplicitMaxLines {
-			maxLines = codingSubAgentReadFileExplicitMaxLines
-		}
-		explicitLines = true
-	}
-
 	startLine := 1
 	explicitStart := false
 	if n, ok := codingSubAgentArgumentIntegerValue(args["start_line"]); ok && n >= 1 {
 		startLine = int(n)
 		explicitStart = true
+	}
+
+	maxLines := readFileMaxLines
+	explicitLines := false
+	if n, ok := codingSubAgentArgumentIntegerValue(args["end_line"]); ok && n >= 1 {
+		endLine := int(n)
+		if endLine < startLine {
+			return codingToolExecutionResult{
+				Text:    fmt.Sprintf("end_line=%d cannot be less than start_line=%d", endLine, startLine),
+				Outcome: codingToolOutcomeFailed,
+			}
+		}
+		maxLines = endLine - startLine + 1
+		if maxLines > codingSubAgentReadFileExplicitMaxLines {
+			maxLines = codingSubAgentReadFileExplicitMaxLines
+		}
+		explicitLines = true
+		explicitStart = true
+	} else if n, ok := codingSubAgentArgumentIntegerValue(args["lines"]); ok && n > 0 {
+		maxLines = int(n)
+		if maxLines > codingSubAgentReadFileExplicitMaxLines {
+			maxLines = codingSubAgentReadFileExplicitMaxLines
+		}
+		explicitLines = true
 	}
 
 	data, err := os.ReadFile(absPath)

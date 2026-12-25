@@ -9079,6 +9079,56 @@ func TestExecuteCodingReadFileCapsExplicitLineLimit(t *testing.T) {
 	}
 }
 
+func TestExecuteCodingReadFileHonorsEndLine(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "ci.yml")
+	var b strings.Builder
+	for i := 1; i <= 264; i++ {
+		fmt.Fprintf(&b, "line-%03d\n", i)
+	}
+	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit start_line + end_line returns only the requested inclusive slice.
+	res := executeCodingReadFile(map[string]interface{}{
+		"path":       file,
+		"start_line": 155,
+		"end_line":   210,
+	})
+	if res.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("range read outcome = %q, text=%q", res.Outcome, res.Text)
+	}
+	if !strings.Contains(res.Text, " 155 | line-155") || !strings.Contains(res.Text, " 210 | line-210") {
+		t.Fatalf("range read missing boundaries, got %q", res.Text)
+	}
+	if strings.Contains(res.Text, "line-211") || strings.Contains(res.Text, "line-154") {
+		t.Fatalf("range read leaked lines outside 155..210: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, "showing 155-210. Next start_line=211") {
+		t.Fatalf("range read missing continuation hint, got %q", lastNRunesForTest(res.Text, 200))
+	}
+
+	// end_line without start_line reads 1..end_line instead of returning an overview.
+	head := executeCodingReadFile(map[string]interface{}{
+		"path":     file,
+		"end_line": 20,
+	})
+	if head.Outcome != codingToolOutcomeSuccess || !strings.Contains(head.Text, "   1 | line-001") || !strings.Contains(head.Text, "  20 | line-020") || strings.Contains(head.Text, "line-021") {
+		t.Fatalf("end_line-only read = (%q, %q), want lines 1..20", head.Outcome, head.Text)
+	}
+
+	// end_line < start_line fails cleanly.
+	bad := executeCodingReadFile(map[string]interface{}{
+		"path":       file,
+		"start_line": 50,
+		"end_line":   10,
+	})
+	if bad.Outcome != codingToolOutcomeFailed {
+		t.Fatalf("inverted range outcome = %q, want failed", bad.Outcome)
+	}
+}
+
 func lastNRunesForTest(text string, n int) string {
 	runes := []rune(text)
 	if n <= 0 || len(runes) <= n {

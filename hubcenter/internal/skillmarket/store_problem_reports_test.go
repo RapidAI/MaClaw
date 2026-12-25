@@ -519,3 +519,79 @@ func TestProblemReportUpdateUsesSubsecondTimestamp(t *testing.T) {
 		t.Fatalf("updated_at lost subsecond ordering: created=%s updated=%s", now, got.UpdatedAt)
 	}
 }
+
+func TestListProblemReportsExcludingArchived(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	reports := []*ProblemReport{
+		{ID: "BR-pending", ReporterUserID: "user-1", Description: "p", Status: "pending", CreatedAt: now, UpdatedAt: now},
+		{ID: "BR-fixed", ReporterUserID: "user-1", Description: "f", Status: "fixed", CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
+		{ID: "BR-archived", ReporterUserID: "user-1", Description: "a", Status: "archived", ArchivedAt: now, CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second)},
+	}
+	for _, r := range reports {
+		if err := store.CreateProblemReport(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, total, err := store.ListProblemReportsExcludingArchived(ctx, "user-1", "", 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(items) != 2 {
+		t.Fatalf("total=%d items=%+v, want 2 non-archived items", total, items)
+	}
+	for _, item := range items {
+		if item.Status == "archived" {
+			t.Fatalf("archived report leaked into active list: %+v", item)
+		}
+	}
+	archivedItems, archivedTotal, err := store.ListProblemReportsExcludingArchived(ctx, "user-1", "archived", 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if archivedTotal != 0 || len(archivedItems) != 0 {
+		t.Fatalf("explicit archived filter should still return 0, got total=%d items=%+v", archivedTotal, archivedItems)
+	}
+}
+
+func TestBatchArchiveProblemReports(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, r := range []*ProblemReport{
+		{ID: "BR-f1", ReporterUserID: "user-1", Description: "one", Status: "fixed", AdminNote: "keep note 1", CreatedAt: now, UpdatedAt: now},
+		{ID: "BR-f2", ReporterUserID: "user-1", Description: "two", Status: "fixed", AdminNote: "keep note 2", CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
+		{ID: "BR-p1", ReporterUserID: "user-1", Description: "three", Status: "pending", CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second)},
+	} {
+		if err := store.CreateProblemReport(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archived, err := store.BatchArchiveProblemReports(ctx, []string{"BR-f1", "BR-f1", "BR-f2", "BR-missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archived) != 2 {
+		t.Fatalf("archived = %v, want 2 IDs", archived)
+	}
+	for _, want := range []struct {
+		id   string
+		note string
+	}{
+		{id: "BR-f1", note: "keep note 1"},
+		{id: "BR-f2", note: "keep note 2"},
+	} {
+		got, err := store.GetProblemReport(ctx, want.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "archived" || got.AdminNote != want.note || got.ArchivedAt.IsZero() {
+			t.Fatalf("report %s = %+v, want archived with preserved note %q", want.id, got, want.note)
+		}
+	}
+	untouched, err := store.GetProblemReport(ctx, "BR-p1")
+	if err != nil || untouched.Status != "pending" {
+		t.Fatalf("BR-p1 = %+v err=%v, want pending", untouched, err)
+	}
+}

@@ -101,9 +101,86 @@ type SessionNewParams struct {
 	MCPServers []map[string]any `json:"mcpServers,omitempty"`
 }
 
+// SessionModelInfo describes one model advertised by an ACP agent in session/new.
+type SessionModelInfo struct {
+	ModelID     string `json:"modelId"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// SessionModelsState is the ACP session/new `models` payload.
+type SessionModelsState struct {
+	CurrentModelID  string             `json:"currentModelId,omitempty"`
+	AvailableModels []SessionModelInfo `json:"availableModels,omitempty"`
+}
+
+// SessionConfigOptionValue describes one selectable value in a config option.
+type SessionConfigOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// SessionConfigOption describes one selectable option in ACP session/new `configOptions`.
+type SessionConfigOption struct {
+	ID           string                     `json:"id"`
+	Name         string                     `json:"name,omitempty"`
+	Category     string                     `json:"category,omitempty"`
+	CurrentValue string                     `json:"currentValue,omitempty"`
+	Options      []SessionConfigOptionValue `json:"options,omitempty"`
+}
+
 // SessionNewResult is returned from session/new.
 type SessionNewResult struct {
-	SessionID string `json:"sessionId"`
+	SessionID     string                `json:"sessionId"`
+	Models        *SessionModelsState   `json:"models,omitempty"`
+	ConfigOptions []SessionConfigOption `json:"configOptions,omitempty"`
+}
+
+// AvailableModels returns deduplicated model choices advertised in either
+// `models.availableModels` or a `model` entry of `configOptions`.
+func (r *SessionNewResult) AvailableModels() []SessionModelInfo {
+	if r == nil {
+		return nil
+	}
+	var out []SessionModelInfo
+	seen := make(map[string]struct{})
+	add := func(m SessionModelInfo) {
+		id := strings.TrimSpace(m.ModelID)
+		if id == "" {
+			return
+		}
+		key := strings.ToLower(id)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		m.ModelID = id
+		m.Name = strings.TrimSpace(m.Name)
+		if m.Name == "" {
+			m.Name = id
+		}
+		out = append(out, m)
+	}
+	if r.Models != nil {
+		for _, m := range r.Models.AvailableModels {
+			add(m)
+		}
+	}
+	for _, opt := range r.ConfigOptions {
+		if !strings.EqualFold(strings.TrimSpace(opt.Category), "model") &&
+			!strings.EqualFold(strings.TrimSpace(opt.ID), "model") {
+			continue
+		}
+		for _, val := range opt.Options {
+			add(SessionModelInfo{
+				ModelID:     val.Value,
+				Name:        val.Name,
+				Description: val.Description,
+			})
+		}
+	}
+	return out
 }
 
 // SessionPromptParams is a user prompt turn.

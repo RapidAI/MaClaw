@@ -2150,8 +2150,9 @@ func TestAdminProblemReportCards(t *testing.T) {
 	css := readAdminAsset(t, "admin/assets/css/admin-shell.css")
 	html := readAdminPageHTML(t)
 	assertContainsAll(t, html, "problem report cache", []string{
-		`/admin/assets/js/problem-reports-tab.js?v=problem-cards-20261201f`,
+		`/admin/assets/js/problem-reports-tab.js?v=problem-cards-20261201f-batch-20261225`,
 		`/admin/assets/css/admin-shell.css?v=provider-array-order-20261015-8`,
+		`-problem-batch-20261225`,
 	})
 	assertContainsAll(t, js, "problem report card contract", []string{
 		`<option value="pending" selected></option>`,
@@ -2171,6 +2172,13 @@ func TestAdminProblemReportCards(t *testing.T) {
 		`data-pr-hint="empty"`,
 		`data-pr-hint="loading"`,
 		`params.set('status', status)`,
+		`problemReportsBatchBar`,
+		`problemReportsSelectAll`,
+		`problemReportsBatchArchive`,
+		`problemReportsBatchDelete`,
+		`/api/v1/admin/problem-reports/batch-archive`,
+		`/api/v1/admin/problem-reports/batch-delete`,
+		`const selectable = status === 'fixed';`,
 	})
 	if strings.Contains(js, `escapeValue(item.diagnostics_url) + '</button>`) {
 		t.Fatal("diagnostic package button must not show the download URL")
@@ -2183,5 +2191,7 @@ func TestAdminProblemReportCards(t *testing.T) {
 		`#problemReportsList .item+.item{margin-top:0}`,
 		`#problemReportsList .item>.actions button{min-width:0}`,
 		`#problemReportsList.list{grid-template-columns:1fr}`,
+		`.problem-report-batch-bar[hidden]{display:none}`,
+		`#problemReportsList .item.is-selected`,
 	})
 }

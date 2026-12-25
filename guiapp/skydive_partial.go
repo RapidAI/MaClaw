@@ -149,6 +149,16 @@ func (a *App) SkydiveHearPartial(text string) error {
 		go a.skydiveRunLocalPartial(epoch, text, localCall)
 		return nil
 	}
+	// A finalized voice decision owns the actor until it completes, is
+	// replaced by a newer finalized utterance, or is cancelled by a stop or
+	// cancel-mark phrase. A speculative mid-sentence partial must never
+	// preempt an in-flight voice model call (priority inversion).
+	if skydiveRT.voiceRunning {
+		skydiveRT.mu.Unlock()
+		log.Printf("[skydive] partial deferred reason=voice_running text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "voice_running"})
+		return nil
+	}
 	skydiveRT.partialLastSent = key
 	skydiveRT.partialGen++
 	gen := skydiveRT.partialGen
@@ -279,6 +289,9 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	}
 	observed, image, visionW, visionH, obsRoot, obsRect, observeAt, handedOff := skydiveTakeHandoffObserve(epoch, window, skydiveSourcePartial)
 	if !handedOff {
+		observed, image, visionW, visionH, obsRoot, obsRect, observeAt, handedOff = skydiveTakeCachedObserve(epoch, window, skydiveSourcePartial)
+	}
+	if !handedOff {
 		observed, image, visionW, visionH = skydiveObserveForWake(window)
 		obsRoot, obsRect = skydiveSnapshotForeground()
 		observeAt = skydiveNowFn()
@@ -290,6 +303,9 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 		log.Printf("[skydive] partial skip reason=observe_refused window=%q out=%q", window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "observe_refused"})
 		return
+	}
+	if !handedOff {
+		skydiveStoreObserveCache(epoch, window, observed, image, visionW, visionH, obsRoot, obsRect, observeAt)
 	}
 	log.Printf("[skydive] partial observed window=%q handed_off=%t obs_len=%d img_len=%d vision=%dx%d text=%q",
 		window, handedOff, len(observed), len(image), visionW, visionH, skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))

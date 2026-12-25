@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { DiscoverLocalACPProviders } from "../../../wailsjs/go/main/App";
+import { DiscoverLocalACPProviders, FetchProviderModels } from "../../../wailsjs/go/main/App";
 import { colors } from "./styles";
 import { inputStyle, isACPProvider, labelStyle, type LLMProvider } from "./LLMConfigPanelShared";
 
@@ -265,12 +265,37 @@ export function LLMConfigACPFields({
 }) {
     const serializedArgs = (provider.acp_args || []).join("\n");
     const [argsDraft, setArgsDraft] = useState(serializedArgs);
+    const [fetchingModels, setFetchingModels] = useState(false);
+    const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
+    const savedModels = Array.isArray(provider.models) ? provider.models.filter(Boolean) : [];
     useEffect(() => {
         setArgsDraft(prev => {
             const prevNorm = prev.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join("\n");
             return prevNorm === serializedArgs ? prev : serializedArgs;
         });
     }, [provider.url, provider.name, serializedArgs]);
+    const handleFetchModels = useCallback(async () => {
+        setFetchingModels(true);
+        setFetchModelsError(null);
+        try {
+            const items = await FetchProviderModels(provider.url || "acp://pi", "", "acp", "", provider.name || "");
+            const ids = Array.isArray(items)
+                ? items.map(item => String(item?.id || "").trim()).filter(Boolean)
+                : [];
+            if (ids.length === 0) {
+                setFetchModelsError(t("No models returned by this ACP/CLI provider.", "未获取到可用模型列表。", "未取得可用模型清單。"));
+                return;
+            }
+            const nextModel = (!provider.model || provider.model === "acp" || !ids.includes(provider.model))
+                ? ids[0]
+                : provider.model;
+            onChange({ models: ids, model: nextModel });
+        } catch (err) {
+            setFetchModelsError(String((err as { message?: string })?.message || err || ""));
+        } finally {
+            setFetchingModels(false);
+        }
+    }, [onChange, provider.model, provider.name, provider.url, t]);
     return (
         <div data-testid="llm-config-acp-fields" className="llm-config-form-columns">
             <div className="llm-config-form-section">
@@ -349,7 +374,33 @@ export function LLMConfigACPFields({
                 </div>
 
                 <div style={{ marginBottom: 10 }}>
-                    <label style={labelStyle}>{t("Model (optional, used by CLI agents like Pi)", "模型（可选，供 Pi 等 CLI Agent 使用）", "模型（可選，供 Pi 等 CLI Agent 使用）")}</label>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                        <label style={{ ...labelStyle, marginBottom: 0 }}>
+                            {t("Model (optional, used by CLI agents like Pi)", "模型（可选，供 Pi 等 CLI Agent 使用）", "模型（可選，供 Pi 等 CLI Agent 使用）")}
+                        </label>
+                        <button
+                            type="button"
+                            className="llm-config-option-btn"
+                            data-testid="llm-config-acp-fetch-models-btn"
+                            disabled={fetchingModels}
+                            onClick={() => { void handleFetchModels(); }}
+                        >
+                            {fetchingModels ? t("Fetching...", "获取中...", "取得中...") : t("Fetch models", "获取模型", "取得模型")}
+                        </button>
+                    </div>
+                    {savedModels.length > 0 ? (
+                        <select
+                            data-testid="llm-config-acp-model-select"
+                            style={{ ...inputStyle, marginBottom: 6 }}
+                            value={savedModels.includes(provider.model || "") ? (provider.model || "") : ""}
+                            onChange={e => { if (e.target.value) onChange({ model: e.target.value }); }}
+                        >
+                            <option value="">{t("Select a model...", "请选择模型...", "請選擇模型...")}</option>
+                            {savedModels.map(id => (
+                                <option key={id} value={id}>{id}</option>
+                            ))}
+                        </select>
+                    ) : null}
                     <input
                         style={inputStyle}
                         value={provider.model || ""}
@@ -357,6 +408,11 @@ export function LLMConfigACPFields({
                         placeholder="acp"
                         autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off"
                     />
+                    {fetchModelsError && (
+                        <div role="alert" style={{ fontSize: "0.68rem", color: "#dc2626", marginTop: 4 }}>
+                            {fetchModelsError}
+                        </div>
+                    )}
                 </div>
 
                 <div style={{ marginBottom: 10 }}>

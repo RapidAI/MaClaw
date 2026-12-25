@@ -1897,13 +1897,17 @@ function App() {
             if (!live.has(path)) problemShotExportsRef.current.delete(path);
         }
     }, [problemScreenshots]);
+    const filterVisibleProblemReports = useCallback((items: unknown): any[] => {
+        if (!Array.isArray(items)) return [];
+        return items.filter((item: any) => String(item?.status || '').trim().toLowerCase() !== 'archived');
+    }, []);
     const openProblemReportDialog = useCallback(() => {
         problemReportReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         setProblemMessage('');
         setShowProblemReport(true);
-        ListMyBugReports().then((result: any) => setMyProblemReports(Array.isArray(result?.items) ? result.items : [])).catch(() => setMyProblemReports([]));
+        ListMyBugReports().then((result: any) => setMyProblemReports(filterVisibleProblemReports(result?.items))).catch(() => setMyProblemReports([]));
         HasPendingBugReportUpload().then(setProblemRetryAvailable).catch(() => setProblemRetryAvailable(false));
-    }, []);
+    }, [filterVisibleProblemReports]);
     useEffect(() => {
         const onOpen = () => openProblemReportDialog();
         window.addEventListener(EVENT_OPEN_PROBLEM_REPORT, onOpen);
@@ -3452,7 +3456,7 @@ function App() {
             problemShotSeenRef.current = new Set();
             problemShotExportsRef.current.clear();
             const mine = await ListMyBugReports();
-            setMyProblemReports(Array.isArray((mine as any)?.items) ? (mine as any).items : []);
+            setMyProblemReports(filterVisibleProblemReports((mine as any)?.items));
         } catch (err: any) {
             setProblemMessage(String(err?.message || err));
             setProblemRetryAvailable(await HasPendingBugReportUpload().catch(() => false));

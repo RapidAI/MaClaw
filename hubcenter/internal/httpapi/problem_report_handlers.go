@@ -457,7 +457,8 @@ func (h *ProblemReportHandlers) ListMine(w http.ResponseWriter, r *http.Request)
 		smError(w, http.StatusUnauthorized, "HubCenter sign-in required")
 		return
 	}
-	items, total, err := h.store.ListProblemReports(r.Context(), user.ID, strings.TrimSpace(r.URL.Query().Get("status")), 0, 100)
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	items, total, err := h.store.ListProblemReportsExcludingArchived(r.Context(), user.ID, status, 0, 100)
 	if err != nil {
 		smError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -580,45 +581,126 @@ func (h *ProblemReportHandlers) AdminUpdate(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]string{"status": status})
 }
 
-func (h *ProblemReportHandlers) AdminDelete(w http.ResponseWriter, r *http.Request) {
-	report, err := h.store.GetProblemReport(r.Context(), r.PathValue("id"))
+const problemReportMaxBatchSize = 200
+
+type problemReportBatchIDsRequest struct {
+	IDs []string `json:"ids"`
+}
+
+type problemReportBatchFailure struct {
+	ID     string `json:"id"`
+	Status int    `json:"status"`
+	Error  string `json:"error"`
+}
+
+func normalizeProblemReportBatchIDs(raw []string) ([]string, string) {
+	seen := make(map[string]struct{}, len(raw))
+	ids := make([]string, 0, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+		if len(ids) > problemReportMaxBatchSize {
+			return nil, fmt.Sprintf("at most %d report IDs per batch", problemReportMaxBatchSize)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, "ids is required"
+	}
+	return ids, ""
+}
+
+func (h *ProblemReportHandlers) deleteProblemReportByID(ctx context.Context, id string) (int, error) {
+	report, err := h.store.GetProblemReport(ctx, id)
 	if err != nil {
-		smError(w, http.StatusNotFound, "report not found")
-		return
+		return http.StatusNotFound, fmt.Errorf("report not found")
 	}
 	if h.isRemoteOrigin(report) {
-		if err := h.deleteFromOrigin(r.Context(), report); err != nil {
-			smError(w, http.StatusBadGateway, "delete report from origin server: "+err.Error())
-			return
+		if err := h.deleteFromOrigin(ctx, report); err != nil {
+			return http.StatusBadGateway, fmt.Errorf("delete report from origin server: %w", err)
 		}
 		// Attachments live only on the origin.  Once that node has acknowledged
 		// their deletion, remove this replica's metadata too instead of waiting
 		// for an asynchronous HA pull.  DeleteProblemReport also writes the
 		// tombstone, preventing an older HA snapshot from reviving the report.
-		if err := h.store.DeleteProblemReport(r.Context(), report.ID); err != nil && err != skillmarket.ErrNotFound {
-			smError(w, http.StatusInternalServerError, "remove replicated report metadata: "+err.Error())
-			return
+		if err := h.store.DeleteProblemReport(ctx, report.ID); err != nil && err != skillmarket.ErrNotFound {
+			return http.StatusInternalServerError, fmt.Errorf("remove replicated report metadata: %w", err)
 		}
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return http.StatusNoContent, nil
 	}
 	root, safeRoot := problemReportStorageRoot(h.dataDir, report.ID)
 	if !safeRoot {
-		smError(w, http.StatusNotFound, "report not found")
-		return
+		return http.StatusNotFound, fmt.Errorf("report not found")
 	}
 	staged, err := stageProblemReportStorage(root)
 	if err != nil {
-		smError(w, http.StatusInternalServerError, "prepare attachment cleanup: "+err.Error())
-		return
+		return http.StatusInternalServerError, fmt.Errorf("prepare attachment cleanup: %w", err)
 	}
-	if err = h.store.DeleteProblemReport(r.Context(), report.ID); err != nil {
+	if err = h.store.DeleteProblemReport(ctx, report.ID); err != nil {
 		restoreStagedProblemReportStorage(staged, root)
-		smError(w, http.StatusInternalServerError, "report deletion failed: "+err.Error())
-		return
+		return http.StatusInternalServerError, fmt.Errorf("report deletion failed: %w", err)
 	}
 	removeStagedProblemReportStorage(staged)
+	return http.StatusNoContent, nil
+}
+
+func (h *ProblemReportHandlers) AdminDelete(w http.ResponseWriter, r *http.Request) {
+	status, err := h.deleteProblemReportByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		smError(w, status, err.Error())
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *ProblemReportHandlers) AdminBatchArchive(w http.ResponseWriter, r *http.Request) {
+	var req problemReportBatchIDsRequest
+	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+		return
+	}
+	ids, msg := normalizeProblemReportBatchIDs(req.IDs)
+	if msg != "" {
+		smError(w, http.StatusBadRequest, msg)
+		return
+	}
+	archived, err := h.store.BatchArchiveProblemReports(r.Context(), ids)
+	if err != nil {
+		smError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if archived == nil {
+		archived = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"archived": archived, "count": len(archived)})
+}
+
+func (h *ProblemReportHandlers) AdminBatchDelete(w http.ResponseWriter, r *http.Request) {
+	var req problemReportBatchIDsRequest
+	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+		return
+	}
+	ids, msg := normalizeProblemReportBatchIDs(req.IDs)
+	if msg != "" {
+		smError(w, http.StatusBadRequest, msg)
+		return
+	}
+	deleted := make([]string, 0, len(ids))
+	failed := []problemReportBatchFailure{}
+	for _, id := range ids {
+		status, err := h.deleteProblemReportByID(r.Context(), id)
+		if err != nil {
+			failed = append(failed, problemReportBatchFailure{ID: id, Status: status, Error: err.Error()})
+			continue
+		}
+		deleted = append(deleted, id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "failed": failed, "count": len(deleted)})
 }
 
 func (h *ProblemReportHandlers) AdminDownload(w http.ResponseWriter, r *http.Request) {

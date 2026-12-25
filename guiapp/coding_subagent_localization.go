@@ -6819,10 +6819,13 @@ func indexedSurveyUnavailable(path string) codingToolExecutionResult {
 }
 
 // readArgsAskForBytes reports a read_file that names a position. Callers
-// normalize aliases onto start_line and offset before this check. lines is
-// only the maximum page size, including its limit alias, so it stays a survey.
+// normalize aliases onto start_line, end_line, and offset before this check.
+// lines is only the maximum page size, including its limit alias, so it stays a survey.
 func readArgsAskForBytes(args map[string]interface{}) bool {
 	if n, ok := codingSubAgentArgumentIntegerValue(args["start_line"]); ok && n >= 1 {
+		return true
+	}
+	if n, ok := codingSubAgentArgumentIntegerValue(args["end_line"]); ok && n >= 1 {
 		return true
 	}
 	if n, ok := codingSubAgentArgumentIntegerValue(args["offset"]); ok && n >= 1 {

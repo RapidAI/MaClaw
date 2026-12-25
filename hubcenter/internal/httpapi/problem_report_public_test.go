@@ -226,3 +226,76 @@ func listAdminProblemReports(t *testing.T, h *ProblemReportHandlers) map[string]
 	}
 	return out
 }
+
+func TestAdminProblemReportBatchArchiveAndDelete(t *testing.T) {
+	const origin = "https://center.example"
+	h, store := newProblemReportPublicHandler(t, origin)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, r := range []*skillmarket.ProblemReport{
+		{ID: "BR-batch-1", ReporterUserID: "user-1", OSVersion: "Windows", Description: "first", Status: "fixed", AdminNote: "fixed in v1", DiagnosticsPath: "diagnostics.zip", OriginURL: origin, CreatedAt: now, UpdatedAt: now},
+		{ID: "BR-batch-2", ReporterUserID: "user-1", OSVersion: "Windows", Description: "second", Status: "fixed", AdminNote: "fixed in v2", DiagnosticsPath: "diagnostics.zip", OriginURL: origin, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
+		{ID: "BR-batch-3", ReporterUserID: "user-1", OSVersion: "Windows", Description: "third", Status: "fixed", AdminNote: "fixed in v3", DiagnosticsPath: "diagnostics.zip", OriginURL: origin, CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second)},
+	} {
+		if err := store.CreateProblemReport(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		writeProblemReportDiagnostics(t, h.dataDir, r.ID, []byte("zip-"+r.ID))
+	}
+
+	// Batch archive two reports.
+	archiveRec := httptest.NewRecorder()
+	h.AdminBatchArchive(archiveRec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/problem-reports/batch-archive", strings.NewReader(`{"ids":["BR-batch-1","BR-batch-2"]}`)))
+	if archiveRec.Code != http.StatusOK {
+		t.Fatalf("batch archive status=%d body=%s", archiveRec.Code, archiveRec.Body.String())
+	}
+	var archiveResp struct {
+		Archived []string `json:"archived"`
+		Count    int      `json:"count"`
+	}
+	if err := json.Unmarshal(archiveRec.Body.Bytes(), &archiveResp); err != nil {
+		t.Fatal(err)
+	}
+	if archiveResp.Count != 2 || len(archiveResp.Archived) != 2 {
+		t.Fatalf("archiveResp = %+v, want 2", archiveResp)
+	}
+	got1, err := store.GetProblemReport(ctx, "BR-batch-1")
+	if err != nil || got1.Status != "archived" || got1.AdminNote != "fixed in v1" {
+		t.Fatalf("BR-batch-1 after archive = %+v err=%v", got1, err)
+	}
+
+	// Batch delete one existing report and one missing report.
+	deleteRec := httptest.NewRecorder()
+	h.AdminBatchDelete(deleteRec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/problem-reports/batch-delete", strings.NewReader(`{"ids":["BR-batch-3","BR-does-not-exist"]}`)))
+	if deleteRec.Code != http.StatusOK {
+		t.Fatalf("batch delete status=%d body=%s", deleteRec.Code, deleteRec.Body.String())
+	}
+	var deleteResp struct {
+		Deleted []string                    `json:"deleted"`
+		Failed  []problemReportBatchFailure `json:"failed"`
+		Count   int                         `json:"count"`
+	}
+	if err := json.Unmarshal(deleteRec.Body.Bytes(), &deleteResp); err != nil {
+		t.Fatal(err)
+	}
+	if deleteResp.Count != 1 || len(deleteResp.Deleted) != 1 || deleteResp.Deleted[0] != "BR-batch-3" {
+		t.Fatalf("deleteResp.Deleted = %+v", deleteResp)
+	}
+	if len(deleteResp.Failed) != 1 || deleteResp.Failed[0].ID != "BR-does-not-exist" || deleteResp.Failed[0].Status != http.StatusNotFound {
+		t.Fatalf("deleteResp.Failed = %+v", deleteResp.Failed)
+	}
+	if _, err := store.GetProblemReport(ctx, "BR-batch-3"); err != skillmarket.ErrNotFound {
+		t.Fatalf("BR-batch-3 still exists: %v", err)
+	}
+	root3, _ := problemReportStorageRoot(h.dataDir, "BR-batch-3")
+	if _, err := os.Stat(root3); !os.IsNotExist(err) {
+		t.Fatalf("BR-batch-3 attachment directory was not removed: %v", err)
+	}
+
+	// Empty IDs should return 400.
+	badRec := httptest.NewRecorder()
+	h.AdminBatchArchive(badRec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/problem-reports/batch-archive", strings.NewReader(`{"ids":[]}`)))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("empty ids status=%d, want 400", badRec.Code)
+	}
+}

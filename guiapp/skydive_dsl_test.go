@@ -151,3 +151,162 @@ func TestSkydiveDSLPromptsReflectBatchConfig(t *testing.T) {
 		t.Fatal("voice prompt still advertises batching with BATCH off")
 	}
 }
+
+func TestSkydiveDSLObserveMapsToFocusOrNone(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_DSL", "on")
+	cases := []struct {
+		raw    string
+		tool   string
+		window string
+	}{
+		{raw: `computer_observe window="Microsoft Edge"`, tool: "computer_focus", window: "Microsoft Edge"},
+		{raw: `observe window="Notepad"`, tool: "computer_focus", window: "Notepad"},
+		{raw: `computer_observe title="Word"`, tool: "computer_focus", window: "Word"},
+		{raw: `computer_observe "蓝信"`, tool: "computer_focus", window: "蓝信"},
+		{raw: `computer_observe`, tool: "none", window: ""},
+		{raw: `observe`, tool: "none", window: ""},
+	}
+	for _, tc := range cases {
+		calls := skydiveParseActions(tc.raw)
+		if len(calls) != 1 {
+			t.Fatalf("%q: got %d calls (%+v), want 1", tc.raw, len(calls), calls)
+		}
+		if calls[0].Tool != tc.tool {
+			t.Fatalf("%q: tool=%q, want %q", tc.raw, calls[0].Tool, tc.tool)
+		}
+		if tc.window != "" {
+			if calls[0].Args["window"] != tc.window || calls[0].Args["title"] != tc.window {
+				t.Fatalf("%q: args=%+v, want window/title=%q", tc.raw, calls[0].Args, tc.window)
+			}
+		}
+	}
+	if prompt := skydiveVoicePrompt("打开Word"); !strings.Contains(prompt, "不要输出 computer_observe") {
+		t.Fatalf("voice prompt missing DSL observe guidance: %s", prompt)
+	}
+	if prompt := skydiveWakePrompt(); !strings.Contains(prompt, "不要输出 computer_observe") {
+		t.Fatalf("wake prompt missing DSL observe guidance: %s", prompt)
+	}
+}
+
+func TestSkydiveDSLNormalizesToolStyleArgsAndEmbeddedFence(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_DSL", "on")
+	calls, bad := skydiveParseRowDSL(strings.Join([]string{
+		`computer_focus window="Microsoft Edge"`,
+		`click ref="e1"`,
+		`computer_type text="hello world"`,
+		`computer_key key="ctrl+s"`,
+		`select ref="e2"`,
+		`scroll_into_view ref="e3"`,
+	}, "\n"))
+	if bad != 0 || len(calls) != 6 {
+		t.Fatalf("bad=%d calls=%+v", bad, calls)
+	}
+	if calls[0].Tool != "computer_focus" || calls[0].Args["window"] != "Microsoft Edge" || calls[0].Args["title"] != "Microsoft Edge" {
+		t.Fatalf("focus=%+v", calls[0])
+	}
+	if calls[1].Tool != "computer_click" || calls[1].Args["ref"] != "e1" {
+		t.Fatalf("click=%+v", calls[1])
+	}
+	if calls[2].Tool != "computer_type" || calls[2].Args["text"] != "hello world" {
+		t.Fatalf("type=%+v", calls[2])
+	}
+	if calls[3].Tool != "computer_key" || calls[3].Args["key"] != "ctrl+s" {
+		t.Fatalf("key=%+v", calls[3])
+	}
+	if calls[4].Tool != "computer_select" || calls[4].Args["ref"] != "e2" {
+		t.Fatalf("select=%+v", calls[4])
+	}
+	if calls[5].Tool != "computer_scroll_into_view" || calls[5].Args["ref"] != "e3" {
+		t.Fatalf("scroll_into_view=%+v", calls[5])
+	}
+	if _, bad := skydiveParseRowDSL(`focus window=""`); bad != 1 {
+		t.Fatalf("empty focus window bad=%d, want 1", bad)
+	}
+	fenced := skydiveParseActions("好的，我先切换到 Word：\n```text\nfocus window=\"Word\"\n```")
+	if len(fenced) != 1 || fenced[0].Tool != "computer_focus" || fenced[0].Args["window"] != "Word" {
+		t.Fatalf("embedded fence fallback failed: %+v", fenced)
+	}
+}
+
+func TestSkydiveDSLOpenAndLaunch(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_DSL", "on")
+	for _, raw := range []string{
+		`open Word`,
+		`launch app="Word"`,
+		`computer_launch name="Word"`,
+	} {
+		calls := skydiveParseActions(raw)
+		if len(calls) != 1 || calls[0].Tool != "computer_launch" || calls[0].Args["app"] != "Word" {
+			t.Fatalf("%q: got %+v, want computer_launch Word", raw, calls)
+		}
+	}
+	if _, bad := skydiveParseRowDSL(`open ""`); bad != 1 {
+		t.Fatalf("empty open bad=%d, want 1", bad)
+	}
+	if !skydiveToolAllowedForSource(skydiveSourceVoice, "computer_launch") {
+		t.Fatal("voice source must allow computer_launch")
+	}
+	if skydiveToolAllowedForSource(skydiveSourcePartial, "computer_launch") {
+		t.Fatal("partial source must not allow computer_launch")
+	}
+	if skydiveResolveAppAlias("Word。") != "winword.exe" || skydiveResolveAppAlias("记事本") != "notepad.exe" {
+		t.Fatalf("app alias resolution broken: word=%q notepad=%q", skydiveResolveAppAlias("Word。"), skydiveResolveAppAlias("记事本"))
+	}
+	if got := skydiveCaption(skydiveToolCall{Tool: "computer_launch", Args: map[string]interface{}{"app": "Word"}}); got != "打开 Word" {
+		t.Fatalf("caption=%q, want 打开 Word", got)
+	}
+	origLaunch := skydiveLaunchAppFn
+	t.Cleanup(func() { skydiveLaunchAppFn = origLaunch })
+	launched := ""
+	skydiveLaunchAppFn = func(app string) (string, error) {
+		launched = app
+		return `C:\fake\WINWORD.EXE`, nil
+	}
+	out := skydiveLaunchApp(map[string]interface{}{"app": "NonExistentWindowForLaunchTest"})
+	if launched != "NonExistentWindowForLaunchTest" || skydiveToolOutFailed(out) {
+		t.Fatalf("launch fallback failed: launched=%q out=%q", launched, out)
+	}
+}
+
+func TestSkydiveObserveCacheHitsAndInvalidates(t *testing.T) {
+	skydiveV6Arm(t)
+	origRoot := skydiveForegroundRoot
+	origRect := skydiveForegroundRectFn
+	t.Cleanup(func() {
+		skydiveForegroundRoot = origRoot
+		skydiveForegroundRectFn = origRect
+	})
+	curRoot := uintptr(0x1234)
+	curRect := skydiveRect{X: 0, Y: 0, W: 800, H: 600}
+	skydiveForegroundRoot = func() uintptr { return curRoot }
+	skydiveForegroundRectFn = func() (int, int, int, int, bool) {
+		return curRect.X, curRect.Y, curRect.W, curRect.H, true
+	}
+
+	skydiveRT.mu.Lock()
+	epoch := skydiveRT.epoch
+	skydiveRT.mu.Unlock()
+	skydiveStoreObserveCache(epoch, "蓝信", "obs-body", "", 0, 0, curRoot, curRect, skydiveNowFn())
+
+	obs, _, _, _, _, _, _, ok := skydiveTakeCachedObserve(epoch, "蓝信", skydiveSourceVoice)
+	if !ok || obs != "obs-body" {
+		t.Fatalf("expected observe cache hit, got ok=%t obs=%q", ok, obs)
+	}
+	// Window change misses cache.
+	curRoot = uintptr(0x5678)
+	if _, _, _, _, _, _, _, ok := skydiveTakeCachedObserve(epoch, "蓝信", skydiveSourceVoice); ok {
+		t.Fatal("window root change should miss observe cache")
+	}
+	// Restore root, then a visual screen diff clears the observe cache.
+	curRoot = uintptr(0x1234)
+	skydiveRememberDiff(0.05, skydiveRect{X: 10, Y: 10, W: 100, H: 100})
+	if _, _, _, _, _, _, _, ok := skydiveTakeCachedObserve(epoch, "蓝信", skydiveSourceVoice); ok {
+		t.Fatal("visual diff should invalidate observe cache")
+	}
+	// Re-store and verify explicit invalidation (as after foreground action) clears cache.
+	skydiveStoreObserveCache(epoch, "蓝信", "obs-body", "", 0, 0, curRoot, curRect, skydiveNowFn())
+	skydiveInvalidateObserveCache()
+	if _, _, _, _, _, _, _, ok := skydiveTakeCachedObserve(epoch, "蓝信", skydiveSourceVoice); ok {
+		t.Fatal("invalidated observe cache should miss")
+	}
+}

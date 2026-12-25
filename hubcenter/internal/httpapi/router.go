@@ -1156,6 +1156,8 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 		mux.HandleFunc("GET /api/v1/admin/problem-reports/agent-access", RequireAdmin(adminService, problemReports.AdminGetAgentAccess))
 		mux.HandleFunc("PUT /api/v1/admin/problem-reports/agent-access", RequireAdmin(adminService, problemReports.AdminPutAgentAccess))
 		mux.HandleFunc("GET /api/v1/admin/problem-reports", RequireAdmin(adminService, problemReports.AdminList))
+		mux.HandleFunc("POST /api/v1/admin/problem-reports/batch-archive", RequireAdmin(adminService, problemReports.AdminBatchArchive))
+		mux.HandleFunc("POST /api/v1/admin/problem-reports/batch-delete", RequireAdmin(adminService, problemReports.AdminBatchDelete))
 		mux.HandleFunc("PUT /api/v1/admin/problem-reports/{id}", RequireAdmin(adminService, problemReports.AdminUpdate))
 		mux.HandleFunc("DELETE /api/v1/admin/problem-reports/{id}", RequireAdmin(adminService, problemReports.AdminDelete))
 		mux.HandleFunc("GET /api/v1/admin/problem-reports/{id}/attachments", RequireAdmin(adminService, problemReports.AdminAttachmentManifest))

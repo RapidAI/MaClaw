@@ -1402,8 +1402,25 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             setDlgProviders(prev => {
                                                 const next = prev.filter((_, i) => i !== removedIdx);
                                                 const curIdx = next.findIndex(p => p.name === currentName && !isLocalImportProvider(p));
-                                                setDlgSelectedIdx(curIdx >= 0 ? curIdx : null);
-                                                setDlgTested(curIdx >= 0 && next[curIdx].connection_test_passed === true);
+                                                if (curIdx >= 0) {
+                                                    setDlgSelectedIdx(curIdx);
+                                                    setDlgHubSelected(hasHubEntitlement && next[curIdx].name === HUB_SERVICE_PROVIDER_NAME);
+                                                    setDlgNonePicked(false);
+                                                    setDlgTested(next[curIdx].connection_test_passed === true);
+                                                } else {
+                                                    if (hasHubEntitlement) {
+                                                        setDlgSelectedIdx(null);
+                                                        setDlgHubSelected(true);
+                                                        setDlgNonePicked(false);
+                                                        setDlgTested(true);
+                                                    } else {
+                                                        const fallbackIdx = next.findIndex(p => p.connection_test_passed === true && !isLocalImportProvider(p));
+                                                        setDlgSelectedIdx(fallbackIdx >= 0 ? fallbackIdx : null);
+                                                        setDlgHubSelected(false);
+                                                        setDlgNonePicked(fallbackIdx < 0);
+                                                        setDlgTested(fallbackIdx >= 0);
+                                                    }
+                                                }
                                                 return next;
                                             });
                                             setDlgDirty(true);

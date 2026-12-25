@@ -53,6 +53,27 @@ describe('Skydive partial clock A2 filters', () => {
         expect(transcribe).toHaveBeenCalledTimes(1);
     });
 
+    it('adapts to steady ambient noise floor without masking real speech', async () => {
+        const transcribe = vi.fn().mockResolvedValue('打开Word');
+        const hear = vi.fn().mockResolvedValue(undefined);
+        const clock = createSkydivePartialClock({ transcribe, hear, finish: async () => {} });
+        // Warm up with steady low ambient hum (0.012 < 0.015), raising noiseFloor
+        // so effective threshold climbs to ~0.030.
+        for (let i = 0; i < 10; i++) {
+            clock.push(new Float32Array(1000).fill(0.012));
+        }
+        // Slight fan/desk hum bump at 0.020 (above static 0.015, below adapted ~0.030)
+        // must not trigger transcription.
+        clock.push(new Float32Array(5000).fill(0.02));
+        await clock.tick(1000);
+        expect(transcribe).not.toHaveBeenCalled();
+        // Genuine speech (0.12) still crosses the adapted threshold immediately.
+        clock.push(new Float32Array(1000).fill(0.12));
+        await clock.tick(1500);
+        expect(transcribe).toHaveBeenCalledTimes(1);
+        expect(hear).toHaveBeenCalledWith('打开Word');
+    });
+
     it('does not gate the silence endpoint path on the partial minimum', async () => {
         const transcribe = vi.fn().mockResolvedValue('第一句话');
         const hear = vi.fn().mockResolvedValue(undefined);

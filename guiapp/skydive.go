@@ -62,6 +62,7 @@ const (
 	skydiveNoVoiceActionLimit  = 5
 	skydiveActingWindow        = 2 * time.Second
 	skydiveObserveHandoffTTL   = 2 * time.Second
+	skydiveObserveCacheTTL     = 8 * time.Second
 )
 
 // skydiveObserveHandoff holds one fresh, unused observation from a beat that
@@ -311,6 +312,7 @@ type skydiveRuntime struct {
 	voicePendingText string
 	voicePendingHas  bool
 	handoffObserve   *skydiveObserveHandoff
+	cachedObserve    *skydiveObserveHandoff
 
 	partialGen         uint64
 	partialText        string
@@ -742,6 +744,57 @@ func skydiveResetPartialsLocked() {
 	skydiveRT.voicePendingText = ""
 	skydiveRT.voicePendingHas = false
 	skydiveRT.handoffObserve = nil
+	skydiveRT.cachedObserve = nil
+}
+
+func skydiveInvalidateObserveCache() {
+	skydiveRT.mu.Lock()
+	skydiveRT.cachedObserve = nil
+	skydiveRT.mu.Unlock()
+}
+
+func skydiveStoreObserveCache(epoch uint64, window, observed, image string, visionW, visionH int, observedRoot uintptr, observedRect skydiveRect, at time.Time) {
+	if observedRoot == 0 || strings.TrimSpace(observed) == "" {
+		return
+	}
+	if at.IsZero() {
+		at = skydiveNowFn()
+	}
+	skydiveRT.mu.Lock()
+	if skydiveRT.armed && skydiveRT.epoch == epoch {
+		skydiveRT.cachedObserve = &skydiveObserveHandoff{
+			epoch:        epoch,
+			window:       window,
+			observed:     observed,
+			image:        image,
+			visionW:      visionW,
+			visionH:      visionH,
+			observedRoot: observedRoot,
+			observedRect: observedRect,
+			at:           at,
+		}
+	}
+	skydiveRT.mu.Unlock()
+}
+
+func skydiveTakeCachedObserve(epoch uint64, window, source string) (observed, image string, visionW, visionH int, observedRoot uintptr, observedRect skydiveRect, at time.Time, ok bool) {
+	curRoot, curRect := skydiveSnapshotForeground()
+	if curRoot == 0 {
+		return "", "", 0, 0, 0, skydiveRect{}, time.Time{}, false
+	}
+	skydiveRT.mu.Lock()
+	c := skydiveRT.cachedObserve
+	now := skydiveNowFn()
+	valid := c != nil && skydiveRT.armed && skydiveRT.epoch == epoch && c.epoch == epoch &&
+		c.window == window && c.observedRoot == curRoot && c.observedRect == curRect &&
+		strings.TrimSpace(c.observed) != "" &&
+		now.Sub(c.at) >= 0 && now.Sub(c.at) <= skydiveObserveCacheTTL
+	skydiveRT.mu.Unlock()
+	if !valid {
+		return "", "", 0, 0, 0, skydiveRect{}, time.Time{}, false
+	}
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: source, Reason: "observe_cache"})
+	return c.observed, c.image, c.visionW, c.visionH, c.observedRoot, c.observedRect, c.at, true
 }
 
 func skydiveStashHandoffObserveLocked(epoch uint64, window, observed, image string, visionW, visionH int, observedRoot uintptr, observedRect skydiveRect, at time.Time) {
@@ -1388,6 +1441,7 @@ func skydiveRememberDiff(ratio float64, rect skydiveRect) {
 	skydiveRT.lastDiffRatio = ratio
 	skydiveRT.lastChangedRect = rect
 	skydiveRT.handoffObserve = nil
+	skydiveRT.cachedObserve = nil
 	skydiveRT.mu.Unlock()
 }
 

@@ -14236,7 +14236,44 @@ func (a *App) ListMyBugReports() (map[string]interface{}, error) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, err
 	}
+	filterArchivedBugReports(result)
 	return result, nil
+}
+
+// filterArchivedBugReports removes archived entries from a ListMyBugReports
+// payload so archived reports never appear in MaClaw GUI's submitted list,
+// even when connected to an older HubCenter node.
+func filterArchivedBugReports(payload map[string]interface{}) {
+	if payload == nil {
+		return
+	}
+	for _, key := range []string{"items", "reports"} {
+		raw, ok := payload[key].([]interface{})
+		if !ok {
+			continue
+		}
+		filtered := make([]interface{}, 0, len(raw))
+		removed := 0
+		for _, entry := range raw {
+			if m, ok := entry.(map[string]interface{}); ok {
+				if status, ok := m["status"].(string); ok && strings.EqualFold(strings.TrimSpace(status), "archived") {
+					removed++
+					continue
+				}
+			}
+			filtered = append(filtered, entry)
+		}
+		payload[key] = filtered
+		if key == "items" && removed > 0 {
+			if total, ok := payload["total"].(float64); ok {
+				next := int(total) - removed
+				if next < len(filtered) {
+					next = len(filtered)
+				}
+				payload["total"] = float64(next)
+			}
+		}
+	}
 }
 
 func (a *App) hubCenterSessionForReport(force bool) (skillMarketSession, error) {

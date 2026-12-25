@@ -88,6 +88,16 @@ func (s *Store) EnsureProblemReportDownloadToken(ctx context.Context, id string)
 }
 
 func (s *Store) ListProblemReports(ctx context.Context, reporterUserID, status string, offset, limit int) ([]ProblemReport, int, error) {
+	return s.listProblemReports(ctx, reporterUserID, status, false, offset, limit)
+}
+
+// ListProblemReportsExcludingArchived returns matching problem reports while
+// omitting archived entries (used by client-facing submitted report lists).
+func (s *Store) ListProblemReportsExcludingArchived(ctx context.Context, reporterUserID, status string, offset, limit int) ([]ProblemReport, int, error) {
+	return s.listProblemReports(ctx, reporterUserID, status, true, offset, limit)
+}
+
+func (s *Store) listProblemReports(ctx context.Context, reporterUserID, status string, excludeArchived bool, offset, limit int) ([]ProblemReport, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 20
 	}
@@ -102,6 +112,9 @@ func (s *Store) ListProblemReports(ctx context.Context, reporterUserID, status s
 	if status != "" {
 		where += " AND status = ?"
 		args = append(args, status)
+	}
+	if excludeArchived {
+		where += " AND status != 'archived'"
 	}
 	var total int
 	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sm_problem_reports`+where, args...).Scan(&total); err != nil {
@@ -122,6 +135,50 @@ func (s *Store) ListProblemReports(ctx context.Context, reporterUserID, status s
 		items = append(items, *item)
 	}
 	return items, total, rows.Err()
+}
+
+// BatchArchiveProblemReports marks the specified reports as archived in a
+// single transaction while preserving their existing administrator notes.
+func (s *Store) BatchArchiveProblemReports(ctx context.Context, ids []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return []string{}, nil
+	}
+	tx, err := s.BeginImmediate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Format(timeFmt)
+	archived := make([]string, 0, len(unique))
+	for _, id := range unique {
+		result, err := tx.ExecContext(ctx, `UPDATE sm_problem_reports SET status='archived', archived_at=CASE WHEN archived_at='' THEN ? ELSE archived_at END, updated_at=? WHERE id=? AND status != 'archived'`, now, now, id)
+		if err != nil {
+			return nil, err
+		}
+		if affected, rowsErr := result.RowsAffected(); rowsErr == nil && affected > 0 {
+			archived = append(archived, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if len(archived) > 0 {
+		s.emitSync(ctx)
+	}
+	return archived, nil
 }
 
 func (s *Store) UpdateProblemReport(ctx context.Context, id, status, adminNote string, archivedAt time.Time) error {

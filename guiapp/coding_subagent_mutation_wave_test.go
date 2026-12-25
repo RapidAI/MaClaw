@@ -144,11 +144,6 @@ func TestCodingSubAgentBudgetRecoversWhenWrapUpWaveMutates(t *testing.T) {
 	if extra := cb.ExtendIterationBudget(308, 258); extra != codingSubAgentPerTaskMaxIterations {
 		t.Fatalf("post-wrap-up mutating extension = %d, want %d", extra, codingSubAgentPerTaskMaxIterations)
 	}
-	// Recovering into a normal wave must clear wrapUpWaveGranted so read-only
-	// tools are not immediately blocked at the start of the new wave.
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", nil); reason != "" {
-		t.Fatalf("read_file must stay unblocked after recovering from wrap-up wave, got %q", reason)
-	}
 	// A later independent stalled wave gets a fresh wrap-up wave, not instant refusal.
 	if extra := cb.ExtendIterationBudget(388, 320); extra != codingSubAgentWrapUpWaveIterations {
 		t.Fatalf("later independent stall after recovery = %d, want fresh wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
@@ -234,63 +229,42 @@ func TestCodingSubAgentStallPromptsFollowResponseLanguage(t *testing.T) {
 	}
 }
 
-func TestCodingSubAgentWrapUpWaveBlocksExploratoryToolsUntilMutation(t *testing.T) {
+// The wrap-up wave enforces its bound via the short iteration budget
+// (codingSubAgentWrapUpWaveIterations) and directive, never by blocking tools
+// at execution time. Blocking read_file / ripgrep / code_navigation deadlocks
+// with edit prerequisites (requireReadBeforeModify / editNeedsCodegraph),
+// contradicts the closing prompt ("tools remained available"), and pushes the
+// model into raw bash workarounds.
+func TestCodingSubAgentWrapUpWaveKeepsToolsAvailable(t *testing.T) {
 	proj := t.TempDir()
-	cb := &codingSubAgentCallbacks{
-		subagent: &CodingSubAgent{projectPath: proj},
-		task:     &TaskItem{Index: 2, Title: "fix legacy issues", Kind: v2.TaskKindImplement},
+	doc := filepath.Join(proj, "README.md")
+	if err := os.WriteFile(doc, []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	// Before the wrap-up wave, read-only exploration is allowed.
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": "README.md"}); reason != "" {
-		t.Fatalf("read_file should not be blocked before wrap-up wave, got %q", reason)
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			projectPath: proj,
+			handler:     &IMMessageHandler{},
+		},
+		task: &TaskItem{Index: 2, Title: "fix legacy issues", Kind: v2.TaskKindImplement},
 	}
 	// Crossing the stalled boundary activates the wrap-up wave.
 	if extra := cb.ExtendIterationBudget(80, 100); extra != codingSubAgentWrapUpWaveIterations {
 		t.Fatalf("expected wrap-up wave, got %d", extra)
 	}
-	for _, roTool := range []string{"read_file", "read_tool_result", "ripgrep", "Glob", "list_directory", "current_datetime"} {
-		if reason := cb.wrapUpWaveExplorationBlock(roTool, nil); reason == "" {
-			t.Fatalf("expected %s to be blocked during unmutated wrap-up wave", roTool)
-		}
+	// read_file must still execute cleanly during the wrap-up wave.
+	res := cb.executeToolWithOutcome("read_file", `{"path":"README.md"}`)
+	if res.Outcome != codingToolOutcomeSuccess || !strings.Contains(res.Text, "line1") {
+		t.Fatalf("read_file during wrap-up wave = (%q, %q), want success with file content", res.Outcome, res.Text)
 	}
-	// Write tools and bash stay open so the model can apply a minimal edit and verify.
-	for _, allowedTool := range []string{"edit_file", "edit_lines", "write_file", "bash"} {
-		if reason := cb.wrapUpWaveExplorationBlock(allowedTool, nil); reason != "" {
-			t.Fatalf("expected %s to stay allowed during wrap-up wave, got %q", allowedTool, reason)
-		}
-	}
-	// If edit_file fails requireReadBeforeModify during wrap-up, that exact path
-	// gets a one-shot read_file pass so the two gates cannot deadlock.
-	target := filepath.Join(proj, "README.md")
-	other := filepath.Join(proj, "OTHER.md")
-	cb.unlockWrapUpReadForEdit(target)
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": other}); reason == "" {
-		t.Fatalf("unrelated file read_file must stay blocked during wrap-up wave")
-	}
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": target}); reason != "" {
-		t.Fatalf("edit target read_file should be unlocked once, got %q", reason)
-	}
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": target}); reason == "" {
-		t.Fatalf("second read_file on edit target must be blocked again")
-	}
-	// write_file on an existing unread file also unlocks its one-shot read_file pass.
-	if err := os.WriteFile(other, []byte("existing\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if msg := cb.requireReadBeforeWriteExisting(other, nil); msg == "" {
-		t.Fatalf("expected requireReadBeforeWriteExisting to ask for read_file")
-	}
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": other}); reason != "" {
-		t.Fatalf("write_file target read_file should be unlocked once, got %q", reason)
-	}
-	// Once a workspace edit lands, exploratory tools are unblocked again.
-	cb.trackFile("README.md")
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": other}); reason != "" {
-		t.Fatalf("expected read_file to unblock after mutation, got %q", reason)
+	// If the wrap-up wave still ends with zero mutations, the budget gate
+	// refuses further continuation.
+	if again := cb.ExtendIterationBudget(88, 101); again != 0 {
+		t.Fatalf("unmutated wrap-up wave must stop at budget boundary, got extra=%d", again)
 	}
 }
 
-func TestCodingSubAgentWrapUpWaveUnblocksAfterBashGitMutation(t *testing.T) {
+func TestCodingSubAgentWrapUpWaveDetectsBashGitMutation(t *testing.T) {
 	dir := t.TempDir()
 	// Windows creates .git/objects files read-only; make them writable before
 	// TempDir cleanup runs so RemoveAll succeeds.
@@ -329,17 +303,18 @@ func TestCodingSubAgentWrapUpWaveUnblocksAfterBashGitMutation(t *testing.T) {
 	}
 	// Record baseline as bash would before running.
 	cb.ensureWaveGitBaseline()
-	// Still unchanged: read_file remains blocked.
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": readme}); reason == "" {
-		t.Fatalf("expected read_file blocked before bash modifies workspace")
+	if cb.detectBashGitMutation() {
+		t.Fatalf("expected no bash git mutation before workspace changes")
 	}
 	// Simulate a bash edit modifying the tracked file.
 	if err := os.WriteFile(readme, []byte("after\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Verification read now unlocks immediately without waiting for wave boundary.
-	if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": readme}); reason != "" {
-		t.Fatalf("expected read_file unblocked after bash git mutation, got %q", reason)
+	if !cb.detectBashGitMutation() {
+		t.Fatalf("expected detectBashGitMutation to observe tracked file write")
+	}
+	if extra := cb.ExtendIterationBudget(88, 105); extra != codingSubAgentPerTaskMaxIterations {
+		t.Fatalf("post-wrap-up bash git mutation extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
 	}
 }
 
@@ -474,9 +449,6 @@ func TestCodingSubAgentBudgetNeverGatesOperationalInquiryOrGoalPlan(t *testing.T
 			if extra := cb.ExtendIterationBudget(160, 160); extra != codingSubAgentPerTaskMaxIterations {
 				t.Fatalf("exempt turn %q wave 2 extension = %d, want normal refill %d", tc.name, extra, codingSubAgentPerTaskMaxIterations)
 			}
-			if reason := cb.wrapUpWaveExplorationBlock("read_file", nil); reason != "" {
-				t.Fatalf("exempt turn %q must not block read_file, got %q", tc.name, reason)
-			}
 		})
 	}
 }
@@ -564,14 +536,14 @@ func TestCodingSubAgentMutationGateDetectsBashWritesToUntrackedAndNonGitFiles(t 
 			t.Fatalf("initial read-only wave extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
 		}
 		cb.ensureWaveGitBaseline()
-		if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": doc}); reason == "" {
-			t.Fatalf("expected read_file blocked before bash write in non-git workspace")
+		if cb.detectBashGitMutation() {
+			t.Fatalf("expected no bash mutation before file write in non-git workspace")
 		}
 		if err := os.WriteFile(doc, []byte("v2\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if reason := cb.wrapUpWaveExplorationBlock("read_file", map[string]interface{}{"path": doc}); reason != "" {
-			t.Fatalf("expected read_file unblocked after bash write in non-git workspace, got %q", reason)
+		if !cb.detectBashGitMutation() {
+			t.Fatalf("expected detectBashGitMutation to detect bash write in non-git workspace")
 		}
 		if extra := cb.ExtendIterationBudget(88, 25); extra != codingSubAgentPerTaskMaxIterations {
 			t.Fatalf("post-wrap-up bash write extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
@@ -587,9 +559,6 @@ func TestCodingSubAgentMutationGateDetectsBashWritesToUntrackedAndNonGitFiles(t 
 			t.Fatalf("initial stalled wave = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
 		}
 		cb.recordExternalMutation()
-		if reason := cb.wrapUpWaveExplorationBlock("read_file", nil); reason != "" {
-			t.Fatalf("expected read_file unblocked after external mutation, got %q", reason)
-		}
 		if extra := cb.ExtendIterationBudget(88, 35); extra != codingSubAgentPerTaskMaxIterations {
 			t.Fatalf("post-upload wave extension = %d, want normal refill %d", extra, codingSubAgentPerTaskMaxIterations)
 		}

@@ -389,7 +389,7 @@ func TestSkydiveFinishUtteranceRunsVoiceDecision(t *testing.T) {
 	if call.Tool != "computer_type" || call.Args["text"] != "你好" {
 		t.Fatalf("voice dispatch=%+v", call)
 	}
-	if !strings.Contains(p, "computer_type") || !strings.Contains(p, "操作者刚才说：在搜索框输入你好") {
+	if !strings.Contains(p, "Skydive 桌面助手规则") || !strings.Contains(p, "操作者刚才说：在搜索框输入你好") {
 		t.Fatalf("voice prompt=%q", p)
 	}
 	if skydiveStatusSnapshot()["reason"] != "" {
@@ -511,47 +511,79 @@ func TestSkydiveVoiceDisabledByEnvSwitch(t *testing.T) {
 }
 
 func TestSkydiveVoicePreemptedByNewPartialOrDisarm(t *testing.T) {
-	for _, mode := range []string{"partial", "disarm"} {
-		t.Run(mode, func(t *testing.T) {
-			skydiveV6Arm(t)
-			skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
-			skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
-			started := make(chan struct{})
-			var calls atomic.Int64
-			skydiveAskModel = func(ctx context.Context, _ *App, _, _, _ string, _, _ int) (skydiveToolCall, error) {
-				if calls.Add(1) == 1 {
-					close(started)
-					<-ctx.Done()
+	t.Run("partial_defers_while_voice_running", func(t *testing.T) {
+		skydiveV6Arm(t)
+		skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+		skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int64
+		skydiveAskModel = func(ctx context.Context, _ *App, _, _, _ string, _, _ int) (skydiveToolCall, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				select {
+				case <-release:
+					return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+				case <-ctx.Done():
 					return skydiveToolCall{}, ctx.Err()
 				}
-				return skydiveToolCall{Tool: "none"}, nil
 			}
-			var dispatched atomic.Int64
-			skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "clicked" }
-			app := testApp(t)
-			if err := app.SkydiveFinishUtterance("在搜索框输入你好"); err != nil {
-				t.Fatal(err)
+			return skydiveToolCall{Tool: "none"}, nil
+		}
+		var dispatched atomic.Int64
+		skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "clicked" }
+		app := testApp(t)
+		if err := app.SkydiveFinishUtterance("在搜索框输入你好"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("voice model call did not start")
+		}
+		// Speculative partial must not kill an in-flight finalized voice call.
+		if err := app.SkydiveHearPartial("打开设置"); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		skydiveWaitFor(t, 3*time.Second, skydiveIdleForTest, "voice worker did not finish")
+		if dispatched.Load() != 1 {
+			t.Fatalf("voice dispatched %d actions, want 1 (must survive speculative partial)", dispatched.Load())
+		}
+	})
+	t.Run("disarm", func(t *testing.T) {
+		skydiveV6Arm(t)
+		skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+		skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+		started := make(chan struct{})
+		var calls atomic.Int64
+		skydiveAskModel = func(ctx context.Context, _ *App, _, _, _ string, _, _ int) (skydiveToolCall, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-ctx.Done()
+				return skydiveToolCall{}, ctx.Err()
 			}
-			select {
-			case <-started:
-			case <-time.After(3 * time.Second):
-				t.Fatal("voice model call did not start")
-			}
-			if mode == "partial" {
-				if err := app.SkydiveHearPartial("打开设置"); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if _, err := app.SkydiveDisarm(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			skydiveWaitFor(t, 3*time.Second, skydiveIdleForTest, "voice worker did not stop")
-			if dispatched.Load() != 0 {
-				t.Fatalf("preempted voice dispatched %d actions", dispatched.Load())
-			}
-		})
-	}
+			return skydiveToolCall{Tool: "none"}, nil
+		}
+		var dispatched atomic.Int64
+		skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "clicked" }
+		app := testApp(t)
+		if err := app.SkydiveFinishUtterance("在搜索框输入你好"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("voice model call did not start")
+		}
+		if _, err := app.SkydiveDisarm(); err != nil {
+			t.Fatal(err)
+		}
+		skydiveWaitFor(t, 3*time.Second, skydiveIdleForTest, "voice worker did not stop")
+		if dispatched.Load() != 0 {
+			t.Fatalf("preempted voice dispatched %d actions", dispatched.Load())
+		}
+	})
 }
 
 func TestSkydiveVoiceStartsWhileOldPartialWorkerUnwinds(t *testing.T) {
@@ -806,12 +838,17 @@ func TestSkydiveVoiceInterruptedByPartialDoesNotQueueWake(t *testing.T) {
 	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
 	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
 	started := make(chan struct{})
+	release := make(chan struct{})
 	var calls atomic.Int64
 	skydiveAskModel = func(ctx context.Context, _ *App, _, _, _ string, _, _ int) (skydiveToolCall, error) {
 		if calls.Add(1) == 1 {
 			close(started)
-			<-ctx.Done()
-			return skydiveToolCall{}, ctx.Err()
+			select {
+			case <-release:
+				return skydiveToolCall{Tool: "none"}, nil
+			case <-ctx.Done():
+				return skydiveToolCall{}, ctx.Err()
+			}
 		}
 		return skydiveToolCall{Tool: "none"}, nil
 	}
@@ -829,12 +866,13 @@ func TestSkydiveVoiceInterruptedByPartialDoesNotQueueWake(t *testing.T) {
 	if err := app.SkydiveHearPartial("打开设置"); err != nil {
 		t.Fatal(err)
 	}
+	close(release)
 	skydiveWaitFor(t, 3*time.Second, skydiveIdleForTest, "workers did not park")
 	if dispatched.Load() != 0 {
-		t.Fatalf("interrupted voice dispatched %d", dispatched.Load())
+		t.Fatalf("voice dispatched %d", dispatched.Load())
 	}
 	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
-		t.Fatal("partial takeover queued a wake for the same sentence")
+		t.Fatal("deferred partial queued a wake for the same sentence")
 	}
 }
 

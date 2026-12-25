@@ -1705,6 +1705,24 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 			profiles.Version = maclawLLMProfilesVersion
 		}
 		remapLegacyProfileProviderIDs(profiles, cfg.MaclawLLMProviders, providers)
+		if _, exists := resolveMaclawLLMProviderByID(providers, profiles.Assistant.ProviderID); !exists {
+			if fallback, ok := fallbackProviderForRemovedACP(cfg.MaclawLLMProviders, providers, profiles.Assistant.ProviderID); ok {
+				profiles.Assistant = corelib.MaclawLLMProfile{
+					ProviderID: fallback.ID,
+					Model:      strings.TrimSpace(fallback.Model),
+				}
+				hasCurrent := false
+				for _, p := range providers {
+					if corelib.MaclawLLMProviderNameEqual(p.Name, current) {
+						hasCurrent = true
+						break
+					}
+				}
+				if current == "" || !hasCurrent {
+					current = fallback.Name
+				}
+			}
+		}
 		if err := validateMaclawLLMProfiles(*profiles, providers); err != nil {
 			if _, exists := resolveMaclawLLMProviderByID(providers, profiles.Assistant.ProviderID); !exists {
 				return fmt.Errorf("cannot remove provider used by the assistant profile; select another assistant provider in model assignments first")
@@ -3425,8 +3443,32 @@ func mergeProfileModelsIntoProviderCatalogs(providers []corelib.MaclawLLMProvide
 }
 
 func (a *App) discoverMaclawLLMProviderModelIDs(provider corelib.MaclawLLMProvider) []string {
-	if a == nil || isACPLLMProvider(provider) {
+	if a == nil {
 		return nil
+	}
+	if isACPLLMProvider(provider) {
+		resolved := a.materializeMaclawLLMProvider(provider)
+		cmd, args, cwd, err := resolveACPProviderSpec(resolved)
+		if err != nil {
+			return nil
+		}
+		var items []ProviderModelItem
+		if isPiCLISpec(cmd, args) {
+			items, err = listPiCLIModels(context.Background(), cmd, cwd)
+		} else {
+			items, err = listACPStdioModels(context.Background(), cmd, args, cwd)
+		}
+		if err != nil {
+			log.Printf("[LLM] discover ACP/CLI models failed provider=%q: %v", provider.Name, err)
+			return nil
+		}
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			if id := strings.TrimSpace(item.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		return ids
 	}
 	resolved := a.materializeMaclawLLMProvider(provider)
 	if strings.TrimSpace(resolved.URL) == "" {
@@ -8688,7 +8730,12 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 	log.Printf("[FetchProviderModels] start: url=%q protocol=%q userAgent=%q keyLen=%d key=%s", baseURL, protocol, userAgent, len(apiKey), maskedKey)
 
 	if isACPLLMProtocol(protocol, baseURL) {
-		return []ProviderModelItem{}, nil
+		items, err := a.fetchACPLLMProviderModels(baseURL, providerName)
+		if err != nil {
+			log.Printf("[FetchProviderModels] ACP/CLI model discovery failed url=%q: %v", baseURL, err)
+			return []ProviderModelItem{}, err
+		}
+		return items, nil
 	}
 	if baseURL == "" {
 		return nil, fmt.Errorf("API 地址为空，请先填写 API Endpoint")

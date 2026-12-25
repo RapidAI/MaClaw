@@ -172,6 +172,9 @@ func (h *IMMessageHandler) LLMClassify(ctx context.Context, req LLMClassifyReque
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return nil, fmt.Errorf("LLM not configured")
 	}
+	if isACPLLMConfig(cfg) {
+		return nil, fmt.Errorf("%s skipped for local ACP/CLI provider", req.Tag)
+	}
 	if h.app != nil {
 		if reason, skip := h.app.shouldSkipLightweightLLM(cfg, llmEndpointCategoryLightweightClassify); skip {
 			err := fmt.Errorf("%s LLM endpoint temporarily unavailable after recent network failure: %s", req.Tag, reason)

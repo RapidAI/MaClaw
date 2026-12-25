@@ -326,6 +326,27 @@ func skydiveStripCodeFence(text string) string {
 	return strings.TrimSpace(body)
 }
 
+// skydiveExtractFencedBlock returns the body of the first markdown code fence
+// embedded after leading prose (skydiveStripCodeFence already handles a reply
+// that starts with a fence). Returns "" when no complete fence exists.
+func skydiveExtractFencedBlock(text string) string {
+	start := strings.Index(text, "```")
+	if start < 0 {
+		return ""
+	}
+	afterOpen := text[start+3:]
+	nl := strings.IndexByte(afterOpen, '\n')
+	if nl < 0 {
+		return ""
+	}
+	body := afterOpen[nl+1:]
+	closeIdx := strings.Index(body, "```")
+	if closeIdx < 0 {
+		return ""
+	}
+	return strings.TrimSpace(body[:closeIdx])
+}
+
 func skydiveParseEmbeddedJSONActions(text string) []skydiveToolCall {
 	// Try JSON array first when an object array appears in prose.
 	if aStart := strings.Index(text, "["); aStart >= 0 {
@@ -381,6 +402,12 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 			if embedded := skydiveParseEmbeddedJSONActions(text); len(embedded) > 0 {
 				log.Printf("[skydive] parse fallback=embedded_json calls=%d", len(embedded))
 				return embedded
+			}
+			if fenced := skydiveExtractFencedBlock(text); fenced != "" {
+				if fencedCalls, fencedBad := skydiveParseRowDSL(fenced); fencedBad == 0 && len(fencedCalls) > 0 {
+					log.Printf("[skydive] parse fallback=embedded_fence calls=%d", len(fencedCalls))
+					return fencedCalls
+				}
 			}
 			badLineText := ""
 			if lines := strings.Split(text, "\n"); badLine-1 >= 0 && badLine-1 < len(lines) {
@@ -514,26 +541,50 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			flushSay(&call)
 			out = append(out, call)
 		case "key":
-			if rest == "" {
+			k := skydiveDSLKeyArg(rest)
+			if k == "" {
 				return nil, lineNo
 			}
-			call := skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": rest, "keys": rest}}
+			call := skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": k, "keys": k}}
 			flushSay(&call)
 			out = append(out, call)
 		case "type":
-			text, ok := skydiveDSLQuoted(rest)
+			text, ok := skydiveDSLQuoted(skydiveDSLStripArgPrefix(rest, "text"))
 			if !ok {
 				return nil, lineNo
 			}
 			call := skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": text}}
 			flushSay(&call)
 			out = append(out, call)
+		case "observe":
+			// PlaybookBeforePerception tells models to call computer_observe
+			// with an optional window substring. Skydive already observed the
+			// foreground window, so a bare observe is a no-op while
+			// observe/computer_observe window="..." maps to computer_focus.
+			if win := skydiveDSLWindowArg(rest); win != "" {
+				call := skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"window": win, "title": win}}
+				flushSay(&call)
+				out = append(out, call)
+			} else {
+				call := skydiveToolCall{Tool: "none", Args: map[string]interface{}{}}
+				flushSay(&call)
+				out = append(out, call)
+			}
+		case "open", "launch":
+			app := skydiveDSLAppArg(rest)
+			if app == "" {
+				return nil, lineNo
+			}
+			call := skydiveToolCall{Tool: "computer_launch", Args: map[string]interface{}{"app": app, "name": app}}
+			flushSay(&call)
+			out = append(out, call)
 		case "focus":
-			if rest == "" {
+			win := skydiveDSLWindowArg(rest)
+			if win == "" {
 				return nil, lineNo
 			}
 			// cuHandleFocus reads "window", while skydiveCaption reads "title".
-			call := skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"window": rest, "title": rest}}
+			call := skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"window": win, "title": win}}
 			flushSay(&call)
 			out = append(out, call)
 		case "select":
@@ -583,18 +634,61 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 	return out, 0
 }
 
+func skydiveDSLStripArgPrefix(rest string, names ...string) string {
+	s := strings.TrimSpace(rest)
+	lower := strings.ToLower(s)
+	for _, name := range names {
+		for _, sep := range []string{"=", ":"} {
+			prefix := name + sep
+			if strings.HasPrefix(lower, prefix) {
+				return strings.TrimSpace(s[len(prefix):])
+			}
+		}
+	}
+	return s
+}
+
+func skydiveDSLAppArg(rest string) string {
+	s := skydiveDSLStripArgPrefix(rest, "app", "name", "window", "title")
+	if s == "" {
+		return ""
+	}
+	if unquoted, ok := skydiveDSLQuoted(s); ok {
+		return strings.TrimSpace(unquoted)
+	}
+	return strings.TrimSpace(strings.Trim(s, "'\""))
+}
+
+func skydiveDSLWindowArg(rest string) string {
+	s := skydiveDSLStripArgPrefix(rest, "window", "title")
+	if s == "" {
+		return ""
+	}
+	if unquoted, ok := skydiveDSLQuoted(s); ok {
+		return strings.TrimSpace(unquoted)
+	}
+	return strings.TrimSpace(strings.Trim(s, "'\""))
+}
+
+func skydiveDSLKeyArg(rest string) string {
+	s := skydiveDSLStripArgPrefix(rest, "keys", "key")
+	if s == "" {
+		return ""
+	}
+	if unquoted, ok := skydiveDSLQuoted(s); ok {
+		return strings.TrimSpace(unquoted)
+	}
+	return strings.TrimSpace(strings.Trim(s, "'\""))
+}
+
 func skydiveDSLRefToken(rest string) (string, bool) {
 	s := strings.TrimSpace(rest)
 	if s == "" {
 		return "", false
 	}
 	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "ref:") {
-		name := strings.TrimSpace(s[4:])
-		return name, name != ""
-	}
-	if strings.HasPrefix(lower, "ref=") {
-		name := strings.TrimSpace(s[4:])
+	if strings.HasPrefix(lower, "ref:") || strings.HasPrefix(lower, "ref=") {
+		name := strings.TrimSpace(strings.Trim(strings.TrimSpace(s[4:]), "'\""))
 		return name, name != ""
 	}
 	if skydiveLooksLikeBareRef(s) {
