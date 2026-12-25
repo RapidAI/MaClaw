@@ -423,7 +423,12 @@ func desktopScreenVisionVerdict(ctx context.Context, scope agentruntime.Scope, s
 	} else if strings.TrimSpace(screenText) != "" {
 		verdict = desktopScreenClassifyText(ctx, cfg, screenText)
 	}
-	if scanAt := desktopScreenScanLastAt(scope); !scanAt.IsZero() && verdict.OK {
+	// Cache the verdict (including negative/failed results unless the caller's
+	// context was cancelled) for this capture's scanAt timestamp so a failing
+	// vision/text classifier is not retried on every foreground bash step
+	// inside the 25s scan interval. A fresh screen capture gets a new scanAt
+	// and naturally re-evaluates.
+	if scanAt := desktopScreenScanLastAt(scope); !scanAt.IsZero() && (verdict.OK || ctx.Err() == nil) {
 		desktopScreenVerdictCache.Store(key, desktopScreenVerdictCacheEntry{scanAt: scanAt, verdict: verdict})
 	}
 	return verdict

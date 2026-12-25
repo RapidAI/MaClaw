@@ -823,6 +823,28 @@ func withDesktopBotScheduleArg(args map[string]interface{}, botID string) map[st
 	return args
 }
 
+// withSelfScheduleTaskArg stamps the currently firing schedule task id onto
+// schedule tool args (and clears any model-supplied value) so a timer's own
+// turn can retire itself via Unschedule without cancelling its in-flight run.
+func withSelfScheduleTaskArg(args map[string]interface{}, meta map[string]string) map[string]interface{} {
+	taskID := ""
+	if meta != nil && strings.EqualFold(strings.TrimSpace(meta["bot_origin"]), "schedule") {
+		taskID = strings.TrimSpace(meta["schedule_task"])
+	}
+	if args == nil {
+		if taskID == "" {
+			return nil
+		}
+		args = map[string]interface{}{}
+	}
+	if taskID == "" {
+		delete(args, "_self_schedule_task_id")
+		return args
+	}
+	args["_self_schedule_task_id"] = taskID
+	return args
+}
+
 func (e *CoreAgentExecutor) executeDirect(ctx context.Context, req ExecuteRequest) (*ExecuteResult, error) {
 	return e.executeDirectWithRuntimeBinding(ctx, req, nil, nil, nil)
 }
@@ -882,6 +904,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 				return text
 			}
 			args = withDesktopBotScheduleArg(args, botID)
+			args = withSelfScheduleTaskArg(args, req.Message.Metadata)
 			return e.ScheduleHandlerContext(ctx, principal, instanceID, args)
 		}
 	}
@@ -894,6 +917,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 			if text := scheduleFiringMustNotRearm(req.Message.Metadata, args); text != "" {
 				return text
 			}
+			args = withSelfScheduleTaskArg(args, req.Message.Metadata)
 			return e.DesktopBotSchedule(ctx, principal, instanceID, botID, args)
 		}
 	}

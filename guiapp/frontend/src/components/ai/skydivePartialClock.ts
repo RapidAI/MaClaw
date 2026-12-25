@@ -273,6 +273,7 @@ export function createSkydivePartialClock(
     let totalSamples = 0;
     let inflight = false;
     let lastTick = 0;
+    let lastDecodeCooldownUntil = 0;
     let stopped = false;
     let heardSpeech = false;
     let silenceSamples = 0;
@@ -437,7 +438,9 @@ export function createSkydivePartialClock(
             }
             if (!stopped && gen === sentenceGen) {
                 const isControlPhrase = skydiveStopPhrase(finalText) || skydiveCancelMarkPhrase(finalText);
-                if (!isControlPhrase && finalText && handlers.verifySpeakerPcm && pendingSamples > 0) {
+                // In PTT mode the operator explicitly held the key to speak,
+                // so skip speaker verification to avoid self-rejection.
+                if (captureMode !== 'ptt' && !isControlPhrase && finalText && handlers.verifySpeakerPcm && pendingSamples > 0) {
                     const merged = new Float32Array(pendingSamples);
                     let off = 0;
                     for (const c of pendingChunks) {
@@ -579,7 +582,8 @@ export function createSkydivePartialClock(
                 await finalizeEndpoint(now);
                 return;
             }
-            if (!skydivePartialDue(now - lastTick, inflight, totalSamples)) return;
+            if (inflight || totalSamples === 0 || now - lastTick < SKYDIVE_PARTIAL_INTERVAL_MS) return;
+            if (lastDecodeCooldownUntil > 0 && Date.now() < lastDecodeCooldownUntil) return;
             if (totalSamples < minPartialSamples) return;
             if (!heardSpeech) return;
             lastTick = now;
@@ -604,7 +608,12 @@ export function createSkydivePartialClock(
                         text = (await handlers.transcribe(encodeCurrent())).trim();
                     }
                 } finally {
-                    noteDecode(Date.now() - decodeStarted, decodedSamples);
+                    const finishedAt = Date.now();
+                    const decodeMs = Math.max(0, finishedAt - decodeStarted);
+                    lastDecodeCooldownUntil = decodeMs >= SKYDIVE_PARTIAL_INTERVAL_MS
+                        ? finishedAt + Math.min(1200, decodeMs)
+                        : 0;
+                    noteDecode(decodeMs, decodedSamples);
                 }
                 // A cancel-mark discard that landed while transcribing owns
                 // the sentence now; this older transcript must be dropped.
@@ -1067,11 +1076,19 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                     }
                 }
             }
+            const captureMode = readSkydiveCaptureMode();
+            const nearFieldThreshold = readSkydiveVoiceThreshold();
             const vadBinding = skydiveBinding('SkydiveVADFeed');
             let vadChain: Promise<void> = Promise.resolve();
+            let vadPending = 0;
             pushChunkImpl = (chunk) => {
                 clock?.push(chunk);
-                if (!vadBinding) return;
+                // PTT mode uses explicit key press/release for framing — skip
+                // Silero VAD IPC so background noise cannot cut off a held key
+                // and idle PTT consumes zero VAD CPU. Also cap queued VAD IPCs
+                // to 2 so slow CPUs never build an unbounded promise backlog.
+                if (!vadBinding || captureMode === 'ptt' || vadPending >= 2) return;
+                vadPending++;
                 const b64 = skydiveEncodePCM16B64(chunk);
                 vadChain = vadChain.then(async () => {
                     if (closed) return;
@@ -1082,10 +1099,12 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                     } catch {
                         // VAD unavailable: the RMS endpoint remains the fallback.
                     }
+                }).finally(() => {
+                    vadPending = Math.max(0, vadPending - 1);
                 });
             };
             resetVadStream = () => {
-                if (!vadBinding) return;
+                if (!vadBinding || captureMode === 'ptt') return;
                 vadChain = vadChain.then(async () => {
                     if (closed) return;
                     try {
@@ -1097,8 +1116,6 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             };
             const metricBinding = skydiveBinding('SkydiveReportVoiceMetric');
             const verifySpeakerBinding = skydiveWindowBinding('SkydiveVerifySpeakerPCM') ?? skydiveBinding('SkydiveVerifySpeakerPCM');
-            const captureMode = readSkydiveCaptureMode();
-            const nearFieldThreshold = readSkydiveVoiceThreshold();
             if (captureMode === 'ptt' && typeof EventsOn === 'function') {
                 const cancel = EventsOn('skydive:ptt', (payload: unknown) => {
                     if (!payload || typeof payload !== 'object') return;

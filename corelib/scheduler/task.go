@@ -927,6 +927,22 @@ func (m *Manager) ForceDelete(id string) error {
 	return fmt.Errorf("scheduler: task %q not found", id)
 }
 
+// Unschedule removes a task row from the persisted schedule so no future
+// occurrences will fire, without cancelling an already in-flight execution.
+// A watch-until-done scheduled turn uses this to retire its own timer once
+// the watched work completes without aborting its own context mid-reply.
+func (m *Manager) Unschedule(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, t := range m.tasks {
+		if t.ID != id {
+			continue
+		}
+		return m.replaceTasks(withoutTask(m.tasks, i))
+	}
+	return fmt.Errorf("scheduler: task %q not found", id)
+}
+
 // DeleteByName removes a task by name (first match).
 func (m *Manager) DeleteByName(name string) error {
 	m.mu.Lock()

@@ -735,6 +735,54 @@ func (p *ProjectTabSessionPersist) listSessionHeadsDB() ([]sessionHead, error) {
 	return heads, err
 }
 
+// ProjectMessageCounts returns the best-known persisted chat message count
+// (hot tail + archive when not explicitly cleared) keyed by normalized
+// project_path in a single SQLite query without decoding conversation JSON.
+func (p *ProjectTabSessionPersist) ProjectMessageCounts() (map[string]int, error) {
+	if p == nil {
+		return nil, nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	counts := make(map[string]int)
+	err := p.withSessionDB(func(db *sql.DB) error {
+		rows, err := db.Query(`
+			SELECT s.project_path, s.conversation_count, COALESCE(a.message_count, 0), s.conversation_cleared_at
+			FROM tab_sessions s
+			LEFT JOIN conversation_view_archives a ON a.tab_id = s.tab_id
+		`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var projectPath string
+			var convCount, archiveCount int
+			var clearedAt int64
+			if err := rows.Scan(&projectPath, &convCount, &archiveCount, &clearedAt); err != nil {
+				return err
+			}
+			key := normalizeProjectSessionPath(projectPath)
+			if key == "" {
+				continue
+			}
+			total := convCount
+			if clearedAt == 0 {
+				total += archiveCount
+			}
+			if total < 0 {
+				total = 0
+			}
+			if prev, exists := counts[key]; !exists || total > prev {
+				counts[key] = total
+			}
+		}
+		return rows.Err()
+	})
+	return counts, err
+}
+
 func (p *ProjectTabSessionPersist) sessionIDsByProject(db *sql.DB, projectPath string) ([]string, error) {
 	rows, err := db.Query(`SELECT tab_id, project_path FROM tab_sessions`)
 	if err != nil {

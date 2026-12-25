@@ -2847,19 +2847,29 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 // are exempt — explorer and reviewer roles, a read-only inquiry, an
 // operational run, and nested children with their documented bound-free
 // waves.
-func (c *remoteCodingCallbacks) remoteMutationStalledWave() (stalled, wrapUp bool) {
+// remoteExpectsMutation reports whether this remote coding task contract
+// expects workspace writes (root worker tasks only; explorer/reviewer,
+// read-only inquiries, operational runs, and nested children are exempt).
+func (c *remoteCodingCallbacks) remoteExpectsMutation() bool {
 	if c == nil || c.agent == nil {
-		return false, false
+		return false
 	}
 	if c.agent.nestDepth > 0 {
-		return false, false
+		return false
 	}
 	if c.agent.readOnlyInquiry || c.agent.operationalRequest {
-		return false, false
+		return false
 	}
 	switch c.agent.role {
 	case "", codingRoleWorker:
+		return true
 	default:
+		return false
+	}
+}
+
+func (c *remoteCodingCallbacks) remoteMutationStalledWave() (stalled, wrapUp bool) {
+	if !c.remoteExpectsMutation() {
 		return false, false
 	}
 	stalled = len(c.fileEdits) == c.waveEditWatermark && c.lastEditSeq == c.waveEditSeqWatermark

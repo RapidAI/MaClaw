@@ -345,7 +345,7 @@ func TestCorelibLLMRoutesACPToRegisteredHandler(t *testing.T) {
 	called := 0
 	var gotTok string
 	var gotReason string
-	llm.RegisterACPRequestHandler(func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, onToken, onReasoning llm.TokenCallback) (*llm.Response, error) {
+	llm.RegisterACPRequestHandler(func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, tools []map[string]interface{}, onToken, onReasoning llm.TokenCallback) (*llm.Response, error) {
 		called++
 		if onReasoning != nil {
 			onReasoning("think")
@@ -493,5 +493,79 @@ func TestArchiverLLMCallerSkipsACPConfig(t *testing.T) {
 	}
 	if isArchiverLLMConfigured(false, openAICfg) {
 		t.Fatal("expected unconfigured provider to return false")
+	}
+}
+
+func TestFormatToolsForACPCLIAndParseToolCalls(t *testing.T) {
+	tools := []map[string]interface{}{
+		{
+			"type": "function",
+			"function": map[string]interface{}{
+				"name":        "web_search",
+				"description": "Search the web for real-time information.",
+				"parameters": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"query": map[string]interface{}{"type": "string"},
+					},
+				},
+			},
+		},
+	}
+	spec := formatToolsForACPCLI(tools)
+	if !strings.Contains(spec, "web_search") || !strings.Contains(spec, "<tool_call>") {
+		t.Fatalf("unexpected tool spec: %s", spec)
+	}
+
+	raw := "Let me check.\n<tool_call>{\"name\":\"web_search\",\"arguments\":{\"query\":\"重庆天气\"}}</tool_call>"
+	cleaned, calls := parseACPToolCalls(raw, tools)
+	if cleaned != "Let me check." {
+		t.Fatalf("cleaned = %q, want 'Let me check.'", cleaned)
+	}
+	if len(calls) != 1 || calls[0].Function.Name != "web_search" || !strings.Contains(calls[0].Function.Arguments, "重庆天气") {
+		t.Fatalf("unexpected calls: %#v", calls)
+	}
+
+	// Unknown tool names must be ignored so the model cannot invoke nonexistent tools.
+	unknown := `<tool_call>{"name":"nonexistent_tool","arguments":{}}</tool_call>`
+	cleaned2, calls2 := parseACPToolCalls(unknown, tools)
+	if len(calls2) != 0 || cleaned2 != unknown {
+		t.Fatalf("expected unknown tool to be ignored, got cleaned=%q calls=%#v", cleaned2, calls2)
+	}
+}
+
+func TestACPToolStreamFilter(t *testing.T) {
+	var emitted strings.Builder
+	w, flush := newACPToolStreamFilter(func(d string) { emitted.WriteString(d) }, true)
+	w("Checking ")
+	w("<tool_")
+	w("call>{\"name\":\"web_search\",\"arguments\":{}}</tool_call>")
+	w(" trailing")
+	flush()
+	if got := emitted.String(); got != "Checking " {
+		t.Fatalf("emitted = %q, want 'Checking '", got)
+	}
+
+	var plain strings.Builder
+	w2, flush2 := newACPToolStreamFilter(func(d string) { plain.WriteString(d) }, true)
+	w2("a < t")
+	flush2()
+	if got := plain.String(); got != "a < t" {
+		t.Fatalf("plain = %q, want 'a < t'", got)
+	}
+}
+
+func TestFormatMessagesForACPCLIToolHistory(t *testing.T) {
+	_, user := formatMessagesForACPCLI([]interface{}{
+		map[string]any{"role": "user", "content": "重庆天气"},
+		map[string]any{
+			"role":       "assistant",
+			"content":    "",
+			"tool_calls": []map[string]any{{"id": "c1", "function": map[string]any{"name": "web_search", "arguments": `{"query":"重庆天气"}`}}},
+		},
+		map[string]any{"role": "tool", "name": "web_search", "content": "晴 18°C"},
+	})
+	if !strings.Contains(user, "Assistant tool_calls:") || !strings.Contains(user, "Tool result (web_search): 晴 18°C") {
+		t.Fatalf("unexpected formatted tool history: %s", user)
 	}
 }

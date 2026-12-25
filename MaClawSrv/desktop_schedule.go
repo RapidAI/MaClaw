@@ -421,8 +421,14 @@ func dropDesktopBotScheduleDelivery(mgr *scheduler.Manager) {
 }
 
 func cancelDesktopBotSchedules(mgr *scheduler.Manager, instanceID, botID, name string) (removed, runningLeft int) {
+	return cancelDesktopBotSchedulesWithSelf(mgr, instanceID, botID, name, "")
+}
+
+func cancelDesktopBotSchedulesWithSelf(mgr *scheduler.Manager, instanceID, botID, name, selfTaskID string) (removed, runningLeft int) {
 	name = strings.TrimSpace(name)
+	selfTaskID = strings.TrimSpace(selfTaskID)
 	var idle []string
+	var selfRunning []string
 	var removedIDs []string
 	for _, task := range mgr.List() {
 		if task.InstanceID != instanceID || task.DesktopBotID != botID {
@@ -432,6 +438,10 @@ func cancelDesktopBotSchedules(mgr *scheduler.Manager, instanceID, botID, name s
 			continue
 		}
 		if mgr.Running(task.ID) {
+			if selfTaskID != "" && task.ID == selfTaskID {
+				selfRunning = append(selfRunning, task.ID)
+				continue
+			}
 			runningLeft++
 			continue
 		}
@@ -439,6 +449,12 @@ func cancelDesktopBotSchedules(mgr *scheduler.Manager, instanceID, botID, name s
 	}
 	for _, id := range idle {
 		if err := mgr.ForceDelete(id); err == nil {
+			removed++
+			removedIDs = append(removedIDs, id)
+		}
+	}
+	for _, id := range selfRunning {
+		if err := mgr.Unschedule(id); err == nil {
 			removed++
 			removedIDs = append(removedIDs, id)
 		}
@@ -453,6 +469,11 @@ func cancelDesktopBotSchedules(mgr *scheduler.Manager, instanceID, botID, name s
 func desktopBotScheduleTool(mgr *scheduler.Manager, p agentservice.Principal, instanceID, botID string, args map[string]interface{}) string {
 	if mgr == nil {
 		return "定时任务时钟没有启动"
+	}
+	selfTaskID := ""
+	if args != nil {
+		selfTaskID = strings.TrimSpace(scheduleArgString(args, "_self_schedule_task_id"))
+		delete(args, "_self_schedule_task_id")
 	}
 	instanceID = strings.TrimSpace(instanceID)
 	botID = strings.TrimSpace(botID)
@@ -471,7 +492,7 @@ func desktopBotScheduleTool(mgr *scheduler.Manager, p agentservice.Principal, in
 		if name == "" {
 			return "取消要给出这条定时任务的 name"
 		}
-		n, runningLeft := cancelDesktopBotSchedules(mgr, instanceID, botID, name)
+		n, runningLeft := cancelDesktopBotSchedulesWithSelf(mgr, instanceID, botID, name, selfTaskID)
 		if runningLeft > 0 && n == 0 {
 			return desktopBotTimerLeftRunning()
 		}

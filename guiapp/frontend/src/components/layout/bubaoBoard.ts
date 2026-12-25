@@ -14,6 +14,10 @@ export interface BubaoCatalogTask {
     working_dir?: string;
     status?: string;
     has_output?: boolean;
+    pinned?: boolean;
+    created_at?: string;
+    preview?: string;
+    entry_count?: number;
     active_workflow?: { status?: string; phase?: string; pending_review?: boolean } | null;
     last_activity?: string;
     /** 清单这一行的标签：远端任务靠它认（删法不一样）。 */

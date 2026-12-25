@@ -34,6 +34,13 @@ const (
 	// target (system + tail) and the next trigger so large system prompts never
 	// repeatedly enter group scanning only to return protected_window.
 	defaultCheckpointHysteresisTokens = 16_000
+	// defaultCheckpointHysteresisPct guarantees that even on medium/small
+	// windows where the large-window 48K cap does not activate, a triggered
+	// checkpoint compacts far enough below the trigger line (leaving at least
+	// 40% of the trigger's non-system history as headroom, capped by
+	// defaultCheckpointHysteresisTokens) so the very next tool call cannot
+	// immediately re-trigger compaction in a per-step thrashing loop.
+	defaultCheckpointHysteresisPct = 40
 	// defaultCheckpointPreInputCompactMinTokens is the minimum older pre-turn
 	// history size worth compacting immediately when the current turn itself
 	// carries a large user input document.
@@ -246,6 +253,10 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		// also cap the kept history tail so accumulated turns compact to a lean
 		// working window instead of sitting at hundreds of thousands of tokens.
 		// The full JSON remains queryable via read_tool_result.
+		previewReserve := 0
+		if previewLimit > 0 {
+			previewReserve = (previewLimit*10 + 24) / 25
+		}
 		fitBudget := budget * defaultCheckpointTailTargetPct / 100
 		if opts.ThresholdPct <= 0 {
 			tailCap := defaultCheckpointTailTokenCap
@@ -255,12 +266,27 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 				// so [12K..20K] pre-turn history is not rejected as protected_window.
 				tailCap = postInputTokens
 			}
-			workingTarget := systemTokens + pinnedUserTokens + tailCap
-			if previewLimit > 0 {
-				workingTarget += (previewLimit*10 + 24) / 25
-			}
+			workingTarget := systemTokens + pinnedUserTokens + tailCap + previewReserve
 			if fitBudget > workingTarget {
 				fitBudget = workingTarget
+			}
+		}
+		// Enforce hysteresis below the active trigger line across all window
+		// sizes. On medium windows (e.g. 64K-110K models where the 50% trigger
+		// sits near system+20K+preview), omitting this leaves <1K headroom and
+		// causes mid-loop checkpoint thrashing on almost every tool call.
+		// When a current-turn user input is pinned, the trigger check excluded
+		// pinnedUserTokens, so the effective trigger ceiling is trigger+pinned.
+		triggerTokens := checkpointTriggerTokens(systemTokens, budget, threshold, opts.ThresholdPct)
+		effectiveTrigger := triggerTokens + pinnedUserTokens
+		triggerHistory := triggerTokens - systemTokens - previewReserve
+		if triggerHistory > 0 {
+			hysteresis := triggerHistory * defaultCheckpointHysteresisPct / 100
+			if hysteresis > defaultCheckpointHysteresisTokens {
+				hysteresis = defaultCheckpointHysteresisTokens
+			}
+			if hysteresisTarget := effectiveTrigger - hysteresis; fitBudget > hysteresisTarget {
+				fitBudget = hysteresisTarget
 			}
 		}
 		fixedOverhead := systemTokens
@@ -499,6 +525,13 @@ func checkpointLargeWindowCapActive(systemTokens, budget, threshold, explicitPct
 		return false
 	}
 	return budget*threshold > checkpointLargeWindowCapTokens(systemTokens)*100
+}
+
+func checkpointTriggerTokens(systemTokens, budget, threshold, explicitPct int) int {
+	if checkpointLargeWindowCapActive(systemTokens, budget, threshold, explicitPct) {
+		return checkpointLargeWindowCapTokens(systemTokens)
+	}
+	return budget * threshold / 100
 }
 
 // checkpointTriggerExceeded reports whether beforeTokens has reached the

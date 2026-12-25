@@ -578,3 +578,38 @@ func TestBubaoDataTaskRetryAndImproveValidateTarget(t *testing.T) {
 		t.Fatalf("task.improve with empty id succeeded")
 	}
 }
+
+func TestBubaoOpsCompactTaskListObsFormatsEmptyChatAndMetadata(t *testing.T) {
+	obs := bubaoOpsCompactTaskListObs(map[string]interface{}{
+		"items": []map[string]interface{}{
+			{
+				"id":            "/tasks/empty-1",
+				"name":          "新建任务",
+				"status":        "待处理",
+				"message_count": 0,
+				"pinned":        false,
+				"created_at":    "2026-12-20T10:00:00Z",
+				"working_dir":   "/workspace/aicoder",
+			},
+			{
+				"id":            "/tasks/weather-1",
+				"name":          "北京天气",
+				"status":        "已完成",
+				"message_count": 4,
+				"pinned":        true,
+				"last_activity": "2026-12-25T11:00:00Z",
+			},
+		},
+	})
+	for _, want := range []string{
+		"共 2 件任务",
+		"id=/tasks/empty-1 | name=新建任务 | status=待处理 | messages=0 | empty_chat=true",
+		"project=aicoder",
+		"id=/tasks/weather-1 | name=北京天气 | status=已完成 | messages=4 | empty_chat=false",
+		"pinned=true",
+	} {
+		if !strings.Contains(obs, want) {
+			t.Fatalf("compact task.list obs missing %q:\n%s", want, obs)
+		}
+	}
+}

@@ -105,7 +105,8 @@ func formatMessagesForACPCLI(messages []interface{}) (systemPrompt, userPrompt s
 		role, _ := m["role"].(string)
 		role = strings.ToLower(strings.TrimSpace(role))
 		text := extractText(m["content"])
-		if text == "" {
+		hasToolCalls := role == "assistant" && m["tool_calls"] != nil
+		if text == "" && !hasToolCalls {
 			continue
 		}
 		switch role {
@@ -114,9 +115,23 @@ func formatMessagesForACPCLI(messages []interface{}) (systemPrompt, userPrompt s
 		case "user":
 			turns = append(turns, "User: "+text)
 		case "assistant":
+			if tcRaw, ok := m["tool_calls"]; ok && tcRaw != nil {
+				if tcJSON, err := json.Marshal(tcRaw); err == nil && len(tcJSON) > 2 {
+					if text != "" {
+						turns = append(turns, "Assistant: "+text+"\nAssistant tool_calls: "+string(tcJSON))
+					} else {
+						turns = append(turns, "Assistant tool_calls: "+string(tcJSON))
+					}
+					continue
+				}
+			}
 			turns = append(turns, "Assistant: "+text)
 		case "tool":
-			turns = append(turns, "Tool: "+text)
+			if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+				turns = append(turns, "Tool result ("+strings.TrimSpace(name)+"): "+text)
+			} else {
+				turns = append(turns, "Tool result: "+text)
+			}
 		default:
 			turns = append(turns, text)
 		}
@@ -135,6 +150,7 @@ func doACPLLMRequest(
 	ctx context.Context,
 	cfg corelib.MaclawLLMConfig,
 	messages []interface{},
+	tools []map[string]interface{},
 	onToken llm.TokenCallback,
 	onReasoning llm.TokenCallback,
 ) (*llm.Response, error) {
@@ -143,22 +159,41 @@ func doACPLLMRequest(
 		return nil, err
 	}
 	systemPrompt, userPrompt := formatMessagesForACPCLI(messages)
+	if toolSpec := formatToolsForACPCLI(tools); toolSpec != "" {
+		if systemPrompt != "" {
+			systemPrompt = systemPrompt + "\n\n" + toolSpec
+		} else {
+			systemPrompt = toolSpec
+		}
+	}
 	if userPrompt == "" {
 		userPrompt = "Hello"
 	}
 
+	filteredOnToken, flushStream := newACPToolStreamFilter(onToken, len(tools) > 0)
+
 	var text, reasoning string
 	if isPiCLISpec(command, args) {
-		text, reasoning, err = runPiCLITurn(ctx, command, args, cwd, cfg.Model, systemPrompt, userPrompt, onToken, onReasoning)
+		text, reasoning, err = runPiCLITurn(ctx, command, args, cwd, cfg.Model, systemPrompt, userPrompt, filteredOnToken, onReasoning)
 	} else {
 		fullPrompt := userPrompt
 		if systemPrompt != "" {
 			fullPrompt = systemPrompt + "\n\n" + userPrompt
 		}
-		text, reasoning, err = runACPStdioTurn(ctx, command, args, cwd, cfg.Model, fullPrompt, onToken, onReasoning)
+		text, reasoning, err = runACPStdioTurn(ctx, command, args, cwd, cfg.Model, fullPrompt, filteredOnToken, onReasoning)
 	}
 	if err != nil {
 		return nil, err
+	}
+	finishReason := "stop"
+	var toolCalls []llm.ToolCall
+	if len(tools) > 0 {
+		text, toolCalls = parseACPToolCalls(text, tools)
+		if len(toolCalls) > 0 {
+			finishReason = "tool_calls"
+		} else {
+			flushStream()
+		}
 	}
 	return &llm.Response{
 		Choices: []llm.Choice{
@@ -167,8 +202,9 @@ func doACPLLMRequest(
 					Role:             "assistant",
 					Content:          text,
 					ReasoningContent: reasoning,
+					ToolCalls:        toolCalls,
 				},
-				FinishReason: "stop",
+				FinishReason: finishReason,
 			},
 		},
 	}, nil

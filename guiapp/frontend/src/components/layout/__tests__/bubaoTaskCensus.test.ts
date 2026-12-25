@@ -360,6 +360,9 @@ describe('管理类问句（板面普查）', () => {
 
     it('状态不对那一面也算异常', () => {
         expect(stewardCensusQuestion('有几个状态不对的任务?')).toBe('flagged');
+        expect(stewardCensusAsk('有几个任务出异常了?')).toEqual({ question: 'flagged', topic: '', negated: false });
+        expect(stewardCensusAsk('有几个任务停了?')).toEqual({ question: 'paused', topic: '', negated: false });
+        expect(stewardCensusAsk('跟天气有关的任务还没做完的有几件?')).toEqual({ question: 'done', topic: '天气', negated: true });
     });
 
     it('话题自己带着状态词：那是话题，不是问哪一面', () => {

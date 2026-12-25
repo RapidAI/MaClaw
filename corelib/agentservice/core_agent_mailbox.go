@@ -78,6 +78,17 @@ func (e *CoreAgentExecutor) mailboxSecrets(principal Principal) mailbox.SecretRe
 	return mailboxFileResolver(dir, principal.TenantID, principal.UserID, allowRelay)
 }
 
+func (e *CoreAgentExecutor) liveMailboxConfig(principal Principal, fallbackAccounts []mailbox.Account, fallbackSignatures []mailbox.Signature) ([]mailbox.Account, []mailbox.Signature) {
+	if e != nil {
+		if svc := e.getService(); svc != nil {
+			if current, err := svc.getOrLoadRawUserConfig(principal.TenantID, principal.UserID); err == nil {
+				return current.AppConfig.MailboxAccounts, current.AppConfig.MailboxSignatures
+			}
+		}
+	}
+	return fallbackAccounts, fallbackSignatures
+}
+
 func (e *CoreAgentExecutor) mailboxHost(ctx context.Context, req ExecuteRequest, budget *mailbox.TurnBudget) *mailbox.Host {
 	if ctx == nil {
 		ctx = context.Background()
@@ -87,9 +98,10 @@ func (e *CoreAgentExecutor) mailboxHost(ctx context.Context, req ExecuteRequest,
 	attachMailboxRefresh(e, req.Principal, reader)
 	principal := memoryOwnerIDForPrincipal(req.Principal)
 	session := strings.TrimSpace(req.Session.ID)
+	accounts, signatures := e.liveMailboxConfig(req.Principal, req.Config.MailboxAccounts, req.Config.MailboxSignatures)
 	return &mailbox.Host{
-		Accounts:   req.Config.MailboxAccounts,
-		Signatures: req.Config.MailboxSignatures,
+		Accounts:   accounts,
+		Signatures: signatures,
 		Secrets:    e.mailboxSecrets(req.Principal),
 		Reader:     reader,
 		Sender:     sender,
@@ -185,7 +197,15 @@ func (c *coreAgentCallbacks) mailboxRuntime() *mailbox.Host {
 	if c == nil {
 		return &mailbox.Host{Budget: mailbox.NewTurnBudget(), Drafts: mailbox.NewDraftStore()}
 	}
+	accounts, signatures := c.appCfg.MailboxAccounts, c.appCfg.MailboxSignatures
+	if c.executor != nil {
+		accounts, signatures = c.executor.liveMailboxConfig(c.principal, accounts, signatures)
+		c.appCfg.MailboxAccounts = accounts
+		c.appCfg.MailboxSignatures = signatures
+	}
 	if c.mailboxHost != nil {
+		c.mailboxHost.Accounts = accounts
+		c.mailboxHost.Signatures = signatures
 		return c.mailboxHost
 	}
 	reader, sender := mailboxPeersFor(c.executor, c.principal, c.instance)
@@ -199,8 +219,8 @@ func (c *coreAgentCallbacks) mailboxRuntime() *mailbox.Host {
 		secrets = c.executor.mailboxSecrets(c.principal)
 	}
 	c.mailboxHost = &mailbox.Host{
-		Accounts:   c.appCfg.MailboxAccounts,
-		Signatures: c.appCfg.MailboxSignatures,
+		Accounts:   accounts,
+		Signatures: signatures,
 		Secrets:    secrets,
 		Reader:     reader,
 		Sender:     sender,

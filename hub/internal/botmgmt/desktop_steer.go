@@ -65,6 +65,7 @@ type DesktopSchedule struct {
 type desktopIntake struct {
 	Kind         string           `json:"kind"`
 	RunID        string           `json:"run_id"`
+	RunOrigin    string           `json:"run_origin,omitempty"`
 	CommitmentID string           `json:"commitment_id"`
 	Answer       string           `json:"answer"`
 	Instruction  string           `json:"instruction"`
@@ -250,8 +251,37 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			return content, base, true, nil
 		}
 	}
+	supersededScheduleRun := false
 	switch decision.Kind {
 	case "supplement", "change":
+		if decision.Kind == "change" && (strings.EqualFold(strings.TrimSpace(decision.RunOrigin), "schedule") || strings.HasPrefix(strings.TrimSpace(decision.CommitmentID), "commitment_schedule_")) {
+			// A user's direction change ("使用c++开发") must not be injected
+			// into a running scheduled check (bot_origin="schedule"), where
+			// the old prompt still orders delivering obsolete artifacts.
+			// Cancel the obsolete scheduled firing and launch a clean
+			// interactive run with the updated work order instead.
+			runID := strings.TrimSpace(decision.RunID)
+			if runID == "" && decision.CommitmentID != "" {
+				if proj, perr := s.desktopCommitmentProjection(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); perr == nil {
+					runID = strings.TrimSpace(proj.ActiveRunID)
+				}
+			}
+			if runID != "" {
+				if err := s.CancelDesktopRunWithReason(ctx, in.TenantID, in.UserID, in.BotID, runID, DesktopRunStopReason); err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrRunNotRunning) {
+					log.Printf("[botmgmt] cancel scheduled run on change bot=%s run=%s: %v", in.BotID, runID, err)
+				} else {
+					s.noteDesktopRunFailure(in.TenantID, in.UserID, in.BotID, runID, in.InstanceID, "cancelled", DesktopRunStopReason, true)
+					s.clearStoppedDesktopRun(in.TenantID, in.UserID, in.BotID, runID)
+				}
+			}
+			decision.RunID = ""
+			decision.CommitmentID = ""
+			base.RunID = ""
+			base.CommitmentID = ""
+			base.Kind = "new"
+			supersededScheduleRun = true
+			break
+		}
 		text := firstNonEmptyString(decision.Instruction, content)
 		if decision.RunID != "" {
 			receipt, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, text)
@@ -597,6 +627,9 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	next = strings.TrimSpace(strings.TrimPrefix(next, "【改变做法】"))
 	if next == "" {
 		next = content
+	}
+	if supersededScheduleRun {
+		next += "\n（原定时跟进任务正在执行的旧方案已被中止；如果对应的定时跟进任务已过时，请先调用 bot_schedule 取消它，不要再交付旧方案产物。）"
 	}
 	base.Kind = "new"
 	base.RunID = ""

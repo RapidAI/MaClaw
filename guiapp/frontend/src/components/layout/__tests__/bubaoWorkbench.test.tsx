@@ -1567,6 +1567,24 @@ describe('布宝工作台', () => {
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
 
+    it('未命中前端正则的任务管理请求也交给布宝后台运维循环，不创建多余的 Agent 任务', async () => {
+        bubaoOpsTurnMock.mockResolvedValueOnce({
+            handled: true,
+            status: 'done',
+            reply: '找到 2 件没有聊天记录的空任务：新建任务1、新建任务2。',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('找到没有聊天记录的任务');
+        await waitFor(() => expect(bubaoOpsTurnMock).toHaveBeenCalledWith(expect.objectContaining({
+            text: '找到没有聊天记录的任务',
+        })));
+        await waitFor(() => expect(replyText()).toContain('找到 2 件没有聊天记录的空任务'));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(bubaoCreateRoutedTaskMock).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('bubao-task')).toBeNull();
+    });
+
     it('pauses a scheduled task through the existing scheduler', async () => {
         createScheduledTaskMock.mockResolvedValue('sched-8');
         renderDesk();
@@ -4063,6 +4081,60 @@ describe('布宝工作台', () => {
         await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('开发文档整理'));
         const reply = screen.getByTestId('bubao-reply').textContent || '';
         expect(reply).toContain('跟「编程」对得上的任务现在一共有 3 个');
+    });
+    it('清单问句问状态面（「有没有出异常的任务？」）：按状态面回答，不把残留词当话题乱匹', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'r1', name: '封装跨平台SDK并端到端测试', project_path: 'D:/tasks/r1', active_workflow: { status: 'running' } },
+            { id: 'c1', name: '检查确认本机的NPU有没有被用于嵌入模型推理', project_path: 'D:/tasks/c1', active_workflow: { status: 'completed' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'flagged',
+            topic: '',
+            negated: false,
+            matched: [],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有没有出异常的任务？');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('现在没有状态不对的任务'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        expect(reply).toContain('1 个在跑');
+        expect(reply).not.toContain('没有出异常');
+        expect(reply).not.toContain('NPU');
+    });
+    it('清单问句带宿主未识别的状态词（「有没有卡死的任务？」）：模型用 facet 收窄后不再复活残留话题', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'f1', name: '导出季度报表', project_path: 'D:/tasks/f1', active_workflow: { status: 'failed' } },
+            { id: 'c1', name: '卡死复现记录', project_path: 'D:/tasks/c1', active_workflow: { status: 'completed' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'flagged',
+            topic: '',
+            negated: false,
+            matched: [],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有没有卡死的任务？');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('导出季度报表'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        expect(reply).toContain('1 个任务状态不对');
+        expect(reply).not.toContain('卡死复现记录');
+    });
+    it('清单问句问运行中（「有哪些任务在运行？」）：只答进行中的那几件', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'r1', name: '封装跨平台SDK并端到端测试', project_path: 'D:/tasks/r1', active_workflow: { status: 'running' } },
+            { id: 'c1', name: '北京天气', project_path: 'D:/tasks/c1', active_workflow: { status: 'completed' } },
+        ]);
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有哪些任务在运行？');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('封装跨平台SDK并端到端测试'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        expect(reply).toContain('1 个任务在跑');
+        expect(reply).not.toContain('北京天气');
     });
     it('任务清单读不到时说实话，不报一个假数', async () => {
         listTasksMock.mockRejectedValue(new Error('store not ready'));

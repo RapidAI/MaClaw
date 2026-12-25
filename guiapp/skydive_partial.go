@@ -97,9 +97,6 @@ func (a *App) SkydiveHearPartial(text string) error {
 		log.Printf("[skydive] partial dropped reason=suppressed text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
-	skydiveRT.utterance = text
-	skydiveRT.utteranceAt = skydiveNowFn()
-	skydiveRT.noopStreak = 0
 	// The work card mirrors the heard text as it streams; it does not run
 	// its own capture, so every heard partial is broadcast. The panel keeps
 	// its own state — this event only feeds the extra window. The emission
@@ -111,6 +108,20 @@ func (a *App) SkydiveHearPartial(text string) error {
 			a.emitEvent("skydive:partial", map[string]any{"text": text})
 		}
 	}()
+	// When a local operator voiceprint is enrolled, do NOT overwrite
+	// skydiveRT.utterance (or trigger local/model actions) from unverified
+	// mid-sentence partials: otherwise nearby coworkers corrupt the active
+	// utterance before CAM++ rejects them, stalling multi-step tasks.
+	if speakerEnrolled {
+		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "await_speaker_verify"})
+		return nil
+	}
+	if !skydiveRT.voiceRunning {
+		skydiveRT.utterance = text
+	}
+	skydiveRT.utteranceAt = skydiveNowFn()
+	skydiveRT.noopStreak = 0
 	key := skydivePartialTextKey(text)
 	// The same sentence again (or a filler / one-character noise) refreshes
 	// the freshness clock but keeps the in-flight actor and the budget: an
@@ -158,14 +169,6 @@ func (a *App) SkydiveHearPartial(text string) error {
 		skydiveRT.mu.Unlock()
 		log.Printf("[skydive] partial deferred reason=voice_running text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "voice_running"})
-		return nil
-	}
-	// When a local operator voiceprint is enrolled, defer model execution
-	// until the finalized utterance passes CAM++ speaker verification so
-	// nearby coworkers cannot trigger speculative partial clicks.
-	if speakerEnrolled {
-		skydiveRT.mu.Unlock()
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "await_speaker_verify"})
 		return nil
 	}
 	skydiveRT.partialLastSent = key
@@ -497,9 +500,16 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	isNoise := finalKey == "" || skydivePartialTextIsNoise(finalKey)
 	voiceEligible := text != "" && !isNoise && finalKey != actedKey &&
 		voiceFn != nil && voiceEnabled && !backoffBlocked
-	if voiceEligible && !skydiveRT.wakeRunning {
+	if voiceEligible {
+		// A finalized spoken command supersedes any stale pending diff-wake so
+		// it keeps source=voice authority (type/key). It also starts a fresh
+		// operator intent, so prior idle mouse movement and earlier app
+		// no-effect streaks must not block or disarm this new command.
 		skydiveRT.pendingWake = false
 		hadPending = false
+		skydiveRT.pointerBaseSet = false
+		skydiveRT.noEffectStreak = 0
+		skydiveRT.lastNoEffect = false
 	}
 	rerun := skydiveRT.pendingWake && !skydiveRT.partialWorker && !skydiveRT.wakeRunning &&
 		!skydiveBackoffBlockedLocked(now)

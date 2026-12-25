@@ -13,7 +13,7 @@ import (
 // guiapp registers its concrete implementation at init time so every caller in
 // corelib (including the shared agent loop) routes protocol="acp" / acp://
 // requests without attempting an HTTP POST.
-type ACPRequestHandler func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, onToken, onReasoning TokenCallback) (*Response, error)
+type ACPRequestHandler func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, tools []map[string]interface{}, onToken, onReasoning TokenCallback) (*Response, error)
 
 var (
 	acpHandlerMu sync.RWMutex
@@ -35,12 +35,12 @@ func IsACPConfig(cfg corelib.MaclawLLMConfig) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.URL)), "acp://")
 }
 
-func doRegisteredACPRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, onToken, onReasoning TokenCallback) (*Response, error) {
+func doRegisteredACPRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, tools []map[string]interface{}, onToken, onReasoning TokenCallback) (*Response, error) {
 	acpHandlerMu.RLock()
 	fn := acpHandler
 	acpHandlerMu.RUnlock()
 	if fn == nil {
 		return nil, fmt.Errorf("ACP/CLI provider handler is not registered for %s", cfg.URL)
 	}
-	return fn(ctx, cfg, messages, onToken, onReasoning)
+	return fn(ctx, cfg, messages, tools, onToken, onReasoning)
 }

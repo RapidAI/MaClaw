@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -690,6 +691,8 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 		return s.redroidQRScan(ctx, spec, request)
 	case desktop.CtlAndroidInput:
 		return s.redroidInputCtl(ctx, spec, request)
+	case desktop.CtlAndroidApp:
+		return s.redroidAppCtl(ctx, spec, request)
 	}
 	if strings.TrimSpace(op) != desktop.CtlScreen {
 		return nil, false, nil
@@ -870,30 +873,9 @@ const androidInputKeyMax = 500
 // read from the frame answer, so none are rescaled here. A stopped screen
 // fails the adb call like any other host command.
 func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[string]any) (map[string]any, bool, error) {
-	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
-	view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
-	if !ok || !desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
-		return nil, false, nil
-	}
-	// A container that was recreated under the same adb port comes up
-	// without an adb session. The touch would fail with "device not
-	// found"; the connect is retried first, the same way the screenshot
-	// does it.
-	if !s.redroidADBReady(spec, view) {
-		retry := spec
-		if retry.DesktopType == "" {
-			retry.DesktopType = view.DesktopType
-		}
-		if retry.Orientation == "" {
-			retry.Orientation = string(view.Orientation)
-		}
-		if err := s.ensureRedroidADB(ctx, retry); err != nil {
-			return nil, true, err
-		}
-		view, ok = s.redroidDisplayOf(spec.TenantID, desktopUser)
-		if !ok {
-			return nil, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
-		}
+	view, ok, err := s.ensureRedroidCtlView(ctx, spec, request)
+	if err != nil || !ok {
+		return nil, ok, err
 	}
 	action, _ := request["action"].(string)
 	var adbArgs []string
@@ -980,6 +962,224 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 		store.markActive()
 	}
 	return map[string]any{"ok": true, "desktop_type": view.DesktopType, "action": strings.TrimSpace(action)}, true, nil
+}
+
+// ensureRedroidCtlView resolves this bot's redroid display for android_input /
+// android_app ctl requests. If desktopd restarted and lost the in-memory view
+// map, it recovers the spec from request["desktop_type"] and reconnects adb so
+// Android device ops do not fall through to the Linux supervisor.
+func (s *Service) ensureRedroidCtlView(ctx context.Context, spec Spec, request map[string]any) (redroidDisplay, bool, error) {
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
+	if !ok || !desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
+		kind, _ := request["desktop_type"].(string)
+		if !desktop.BotDesktopTypeIsAndroid(kind) {
+			return redroidDisplay{}, false, nil
+		}
+		resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
+			TenantID: spec.TenantID, DesktopUser: desktopUser, DesktopType: kind,
+		})
+		if err != nil {
+			return redroidDisplay{}, true, err
+		}
+		s.rememberRedroidDisplay(spec, resolved)
+		s.noteRedroidADBNotReady(spec)
+		view, ok = s.redroidDisplayOf(spec.TenantID, desktopUser)
+		if !ok {
+			return redroidDisplay{}, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
+		}
+	}
+	if !s.redroidADBReady(spec, view) {
+		retry := spec
+		if retry.DesktopType == "" {
+			retry.DesktopType = view.DesktopType
+		}
+		if retry.Orientation == "" {
+			retry.Orientation = string(view.Orientation)
+		}
+		if err := s.ensureRedroidADB(ctx, retry); err != nil {
+			return redroidDisplay{}, true, err
+		}
+		view, ok = s.redroidDisplayOf(spec.TenantID, desktopUser)
+		if !ok {
+			return redroidDisplay{}, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
+		}
+	}
+	return view, true, nil
+}
+
+// redroidAppCtl installs, launches, stops, or lists Android apps on one bot's
+// redroid container over adb. For install, the APK is copied out of the user's
+// Linux tool container (where bash builds live) into a host temp file and
+// installed via `adb -s <serial> install -r`.
+func (s *Service) redroidAppCtl(ctx context.Context, spec Spec, request map[string]any) (map[string]any, bool, error) {
+	view, ok, err := s.ensureRedroidCtlView(ctx, spec, request)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	action, _ := request["action"].(string)
+	action = strings.ToLower(strings.TrimSpace(action))
+	markActive := func() {
+		if store := s.redroidFrameStoreFor(
+			redroidDisplayKey(spec.TenantID, desktopUser),
+			view.ADBPort,
+		); store != nil {
+			store.markActive()
+		}
+	}
+	switch action {
+	case desktop.AndroidAppInstall:
+		rawPath, _ := request["path"].(string)
+		cleanPath, err := desktop.ValidateAndroidAPKPath(rawPath)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		container, _, err := s.toolContainer(ctx, spec)
+		if err != nil {
+			return nil, true, err
+		}
+		tmpDir, err := os.MkdirTemp("", "maclaw-android-apk-*")
+		if err != nil {
+			return nil, true, fmt.Errorf("create temp apk dir: %w", err)
+		}
+		defer os.RemoveAll(tmpDir)
+		hostAPK := filepath.Join(tmpDir, "app.apk")
+		if _, err := s.docker(ctx, "cp", "-L", container+":"+cleanPath, hostAPK); err != nil {
+			return nil, true, fmt.Errorf("copy apk from container %s: %w", cleanPath, err)
+		}
+		if info, statErr := os.Stat(hostAPK); statErr == nil && info.IsDir() {
+			return nil, true, fmt.Errorf("%w: %s is a directory, not an .apk file", ErrInvalid, cleanPath)
+		}
+		installArgs, err := desktop.AndroidAppInstallADBArgs(view.ADBPort, hostAPK)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		out, err := s.hostCommand(ctx, installArgs...)
+		if err != nil {
+			return nil, true, fmt.Errorf("adb install %s: %w", cleanPath, err)
+		}
+		if failErr := adbInstallOutputError(out); failErr != nil {
+			return nil, true, fmt.Errorf("adb install %s: %w", cleanPath, failErr)
+		}
+		result := map[string]any{
+			"ok":           true,
+			"desktop_type": view.DesktopType,
+			"action":       action,
+			"path":         cleanPath,
+			"output":       strings.TrimSpace(out),
+		}
+		if pkg, _ := request["package"].(string); strings.TrimSpace(pkg) != "" {
+			act, _ := request["activity"].(string)
+			launchArgs, lErr := desktop.AndroidAppLaunchADBArgs(view.ADBPort, pkg, act)
+			if lErr != nil {
+				return nil, true, fmt.Errorf("%w: %v", ErrInvalid, lErr)
+			}
+			launchOut, lErr := s.hostCommand(ctx, launchArgs...)
+			if lErr != nil {
+				return nil, true, fmt.Errorf("apk installed, but launch %s failed: %w", pkg, lErr)
+			}
+			if failErr := adbLaunchOutputError(launchOut); failErr != nil {
+				return nil, true, fmt.Errorf("apk installed, but launch %s failed: %w", pkg, failErr)
+			}
+			result["package"] = strings.TrimSpace(pkg)
+			result["launched"] = true
+			result["launch_output"] = strings.TrimSpace(launchOut)
+		}
+		markActive()
+		return result, true, nil
+
+	case desktop.AndroidAppLaunch:
+		pkg, _ := request["package"].(string)
+		act, _ := request["activity"].(string)
+		adbArgs, err := desktop.AndroidAppLaunchADBArgs(view.ADBPort, pkg, act)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		out, err := s.hostCommand(ctx, adbArgs...)
+		if err != nil {
+			return nil, true, err
+		}
+		if failErr := adbLaunchOutputError(out); failErr != nil {
+			return nil, true, failErr
+		}
+		markActive()
+		return map[string]any{
+			"ok":           true,
+			"desktop_type": view.DesktopType,
+			"action":       action,
+			"package":      strings.TrimSpace(pkg),
+			"output":       strings.TrimSpace(out),
+		}, true, nil
+
+	case desktop.AndroidAppStop:
+		pkg, _ := request["package"].(string)
+		adbArgs, err := desktop.AndroidAppStopADBArgs(view.ADBPort, pkg)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		if _, err := s.hostCommand(ctx, adbArgs...); err != nil {
+			return nil, true, err
+		}
+		markActive()
+		return map[string]any{
+			"ok":           true,
+			"desktop_type": view.DesktopType,
+			"action":       action,
+			"package":      strings.TrimSpace(pkg),
+		}, true, nil
+
+	case desktop.AndroidAppList:
+		out, err := s.hostCommand(ctx, desktop.AndroidAppListADBArgs(view.ADBPort)...)
+		if err != nil {
+			return nil, true, err
+		}
+		var pkgs []string
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "package:") {
+				if name := strings.TrimSpace(strings.TrimPrefix(line, "package:")); name != "" {
+					pkgs = append(pkgs, name)
+				}
+			}
+		}
+		sort.Strings(pkgs)
+		return map[string]any{
+			"ok":           true,
+			"desktop_type": view.DesktopType,
+			"action":       action,
+			"packages":     pkgs,
+		}, true, nil
+
+	default:
+		return nil, true, fmt.Errorf("%w: android_app action must be install, launch, stop or list", ErrInvalid)
+	}
+}
+
+// adbInstallOutputError catches `adb install -r` failures that exit 0 on some
+// adb builds while printing `Failure [INSTALL_FAILED_...]`.
+func adbInstallOutputError(out string) error {
+	trimmed := strings.TrimSpace(out)
+	if !strings.Contains(trimmed, "Failure") {
+		return nil
+	}
+	if strings.Contains(trimmed, "INSTALL_FAILED_NO_MATCHING_ABIS") {
+		return fmt.Errorf("%s (hint: build a universal or x86_64 APK, e.g. flutter build apk without restricting to arm64-only)", trimmed)
+	}
+	return errors.New(trimmed)
+}
+
+// adbLaunchOutputError catches `monkey` / `am start` failures that exit 0
+// when the package is not installed or has no LAUNCHER activity.
+func adbLaunchOutputError(out string) error {
+	trimmed := strings.TrimSpace(out)
+	if strings.Contains(trimmed, "No activities found") ||
+		strings.Contains(trimmed, "monkey aborted") ||
+		strings.Contains(trimmed, "Error type") ||
+		strings.Contains(trimmed, "Error: Activity") {
+		return errors.New(trimmed)
+	}
+	return nil
 }
 
 // captureAndroidShot is the Computer Use screenshot of a phone or tablet.

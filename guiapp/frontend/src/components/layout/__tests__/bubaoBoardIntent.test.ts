@@ -53,6 +53,22 @@ describe('板面问句的模型判读', () => {
         expect(merged.topic).toBe('开发');
     });
 
+    it('宿主没认出状态面、模型用 facet 收窄且 topic 为空：不再把宿主的残留词复活成话题', () => {
+        // 宿主词表不认「卡死」，把它残留在 topic 里；模型认出这是 flagged 状态面、
+        // 并非话题，合并后 topic 必须为空，不能再拿「卡死」去字面硬匹。
+        const host = stewardCensusAsk('有几个卡死的任务?');
+        expect(host).toEqual({ question: 'total', topic: '卡死', negated: false });
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'flagged', topic: '', negated: false });
+        expect(merged).toEqual({ question: 'flagged', topic: '', negated: false });
+    });
+
+    it('宿主已经认出状态面和话题、模型只回同一面而未回话题：保留宿主的话题', () => {
+        const host = stewardCensusAsk('跟天气有关的任务有几件在跑?');
+        expect(host).toEqual({ question: 'running', topic: '天气', negated: false });
+        const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'running', topic: '', negated: false });
+        expect(merged).toEqual({ question: 'running', topic: '天气', negated: false });
+    });
+
     it('宿主认出哪一面，模型就不许放宽回总数', () => {
         const host = stewardCensusAsk('跟天气有关的任务有几件在跑?');
         expect(host.question).toBe('running');
@@ -61,9 +77,9 @@ describe('板面问句的模型判读', () => {
     });
 
     it('宿主什么也没认出来时，模型把总数收窄成某一面', () => {
-        // 「跟天气有关的任务还没做完的有几件」：面也没认出来 —— 模型读得出
-        // 是哪一面、哪一类、还是补集。
-        const host = stewardCensusAsk('跟天气有关的任务还没做完的有几件?');
+        // 「跟天气有关的任务还没落地的有几件」：宿主词表不认「落地」，
+        // 模型读得出是哪一面、哪一类、还是补集。
+        const host = stewardCensusAsk('跟天气有关的任务还没落地的有几件?');
         expect(host.question).toBe('total');
         expect(host.negated).toBe(false);
         const merged = stewardCensusAskWithIntent(host, { used: true, facet: 'done', topic: '天气', negated: true });

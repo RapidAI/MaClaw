@@ -588,24 +588,29 @@ export function SkydiveRailButton() {
     };
 
     const disarm = async () => {
+        setSkydiveHoldsMicrophone(false);
         if (typeof SkydiveDisarm !== 'function') {
             setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
-            setSkydiveHoldsMicrophone(false);
             return;
         }
         setPending('disarm');
         setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
+        let timeoutId: number | undefined;
         try {
-            const result = await SkydiveDisarm();
-            if (result && typeof result === 'object') {
+            const timeoutPromise = new Promise<'timeout'>((resolve) => {
+                timeoutId = window.setTimeout(() => resolve('timeout'), 2500);
+            });
+            const result = await Promise.race([Promise.resolve(SkydiveDisarm()), timeoutPromise]);
+            if (result !== 'timeout' && result && typeof result === 'object') {
                 applyStatus(result);
             }
             // Guarantee the rail button settles to off even if applyStatus
-            // skipped a duplicate/older seq payload.
+            // skipped a duplicate/older seq payload or the backend call stalled.
             setSkydive(prev => (prev.phase === 'arming' ? { ...prev, phase: 'off', armed: false } : prev));
         } catch {
             setSkydive(prev => ({ ...prev, phase: 'on', armed: true }));
         } finally {
+            if (timeoutId !== undefined) window.clearTimeout(timeoutId);
             setPending('');
         }
     };
@@ -649,7 +654,10 @@ export function SkydiveRailButton() {
     };
 
     const copy = skydivePanelCopy(phase);
-    if (phase === 'arming' && pending === 'disarm') copy.chip = '停止中…';
+    if (phase === 'arming' && pending === 'disarm') {
+        copy.chip = '停止中…';
+        copy.desc = '正在停止 Skydive…';
+    }
     const primaryBusy = phase === 'arming';
     const showConsentCard = !consentGiven;
 

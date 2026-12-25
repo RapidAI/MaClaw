@@ -92,6 +92,7 @@ import {
     stewardClarifyTargetReply,
     stewardCensusAsk,
     stewardCensusAskWithIntent,
+    stewardEffectiveHostTopic,
     stewardCensusReply,
     stewardCensusUnavailableReply,
     stewardBreakdownQuestion,
@@ -104,7 +105,6 @@ import {
     stewardDispatchTaskPrompt,
     stewardModeForGoal,
     stewardPiecePrompt,
-    statusListTopic,
     stewardListAsk,
     stewardTaskListReply,
     stewardPendingListReply,
@@ -135,7 +135,7 @@ import {
     type StewardDispatchPlan,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
+import { bubaoCatalogStatus, bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoRecordsCensus, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchPlanResult, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { BUBBAO_SCOPE_MAX_PIECES, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScope, type BubaoScopeRow } from "./bubaoScope";
@@ -529,7 +529,7 @@ export function BubaoWorkbench({
         reply?: string;
         source?: string;
         reason?: string;
-        delete?: { ids?: string[]; summary?: string; used?: boolean; reason?: string };
+        delete?: { ids?: string[]; summary?: string; note?: string; used?: boolean; reason?: string };
         dispatch_arrange?: boolean;
         dispatch_plan?: BubaoDispatchPlanResult;
     };
@@ -1290,9 +1290,12 @@ export function BubaoWorkbench({
                     .map((id) => byId.get(id))
                     .filter((c): c is NonNullable<typeof c> => Boolean(c))
                     .map((c) => ({ projectPath: c.projectPath, name: c.name, status: c.status }));
-                const keepBoardTarget = targets.length === 0 && !String(sel.summary || "").trim() && Boolean(ctx.plan.deleteTargetId);
+                const keepBoardTarget = targets.length === 0
+                    && !String(sel.summary || "").trim()
+                    && !String(sel.note || "").trim()
+                    && Boolean(ctx.plan.deleteTargetId);
                 if (!keepBoardTarget) {
-                    applyModelDeleteTargetsToPlan(ctx.plan, targets, sel.summary, lang);
+                    applyModelDeleteTargetsToPlan(ctx.plan, targets, sel.summary, lang, sel.note);
                     resolvedByModel = true;
                 }
             }
@@ -3001,11 +3004,19 @@ export function BubaoWorkbench({
      *
      * 模型只出意图，不出数字：件数永远是本机任务清单数出来的。模型没回、
      * 回了废稿、或者压根没配模型：宿主自己的判断照用 —— 板面永远答得出来。 */
-    async function readBoardIntent(text: string, rows: readonly string[] = []): Promise<StewardBoardIntent | null> {
+    async function readBoardIntent(
+        text: string,
+        rows: readonly string[] = [],
+        rowMeta?: ReadonlyArray<{ name: string; project_path?: string; status?: string; created_at?: string; last_activity?: string; pinned?: boolean }>,
+    ): Promise<StewardBoardIntent | null> {
         const analyze = BubaoAnalyzeBoardIntent as unknown as ((req: unknown) => Promise<StewardBoardIntent | null | undefined>) | undefined;
         if (typeof analyze !== "function") return null;
         try {
-            const intent = await analyze({ text, lang: lang || "", rows: [...rows] });
+            const payload: Record<string, unknown> = { text, lang: lang || "", rows: [...rows] };
+            if (rowMeta && rowMeta.length > 0) {
+                payload.row_meta = [...rowMeta];
+            }
+            const intent = await analyze(payload);
             if (!intent || !intent.used) return null;
             return intent;
         } catch {
@@ -3029,20 +3040,37 @@ export function BubaoWorkbench({
             // 只把问题给模型，它只能回一个词（「编程」），而词认不出
             // 「开发一个贪吃蛇游戏，c++」。读清单是本机的活，不等模型。
             const entries = await bubaoTaskEntriesFromBackend(livePaths, catalog);
-            const intent = await readBoardIntent(text, entries.map((entry) => entry.title));
+            const catalogByTitle = new Map<string, BubaoCatalogTask>();
+            for (const item of catalog) {
+                const t = (item.name || "").trim();
+                if (t && !catalogByTitle.has(t)) catalogByTitle.set(t, item);
+            }
+            const censusRowMeta = entries.slice(0, 120).map((entry) => {
+                const hit = catalogByTitle.get((entry.title || "").trim());
+                return {
+                    name: entry.title,
+                    project_path: hit?.project_path || undefined,
+                    status: hit ? ((hit.status || "").trim() || bubaoCatalogStatus(hit, livePaths ?? LIVE_PATHS_EMPTY)) : undefined,
+                    created_at: hit?.created_at || undefined,
+                    last_activity: hit?.last_activity || undefined,
+                    pinned: hit?.pinned || undefined,
+                };
+            });
+            const intent = await readBoardIntent(text, entries.map((entry) => entry.title), censusRowMeta);
             const merged = stewardCensusAskWithIntent(ask, intent);
             const modelTopic = (intent && intent.topic) || '';
             // 模型挑的那几件（板上真的有的行）。
             const modelRows = intent && intent.used ? (intent.matched || []) : [];
+            const hostTopic = stewardEffectiveHostTopic(ask, merged, intent);
             // 话题取模型的还是宿主的：看它认不认得出活（bubaoCensusTopic）。
-            const topic = bubaoCensusTopic(entries, modelTopic, ask.topic, modelRows);
+            const topic = bubaoCensusTopic(entries, modelTopic, hostTopic, modelRows);
             // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
             // 模型只许加，不许减（它漏看的那几件不能因此少算）。
             const literal = bubaoCensusMatches(entries, topic);
             // 宿主自己那一类（用户自己那句话里的词）：模型读出的那一类跟它
             // 是同一类时，它认出的那几件也照旧算数（模型不能把同一类的事说
             // 少了）。空话题没有「那一类」—— 空话题在计数那边认领得到全部行。
-            const hostLiteral = ask.topic ? bubaoCensusMatches(entries, ask.topic) : [];
+            const hostLiteral = hostTopic ? bubaoCensusMatches(entries, hostTopic) : [];
             const rows = bubaoPickRows(literal, hostLiteral, modelRows, !!modelTopic && topic === modelTopic);
             const census = bubaoCensusCount(entries, topic, rows);
             const reply = stewardCensusReply(census, merged.question, lang, topic, merged.negated);
@@ -3101,20 +3129,38 @@ export function BubaoWorkbench({
     async function refreshListReply(replyId: number, text: string) {
         // 「跟我说要安排的事」：板面上已有的待办/排期那几件。这一族不问模型
         // —— 模型只判意图（「要安排的事」是问板面），判不出板面上有哪几件。
-        if (stewardListAsk(text).pending) {
+        const ask = stewardListAsk(text);
+        if (ask.pending) {
             const items = stewardPendingItems();
             logBubaoWorkbench("task-list", { pending: true, total: items.length });
             updateBubaoChatMessage(replyId, stewardPendingListReply(items, lang), { composing: false, thinking: false });
             return;
         }
-        const hostTopic = statusListTopic(text);
         try {
             // 清单先读：模型要看着清单挑出哪几件属于用户问的那一类（跟件数
             // 问句同一套口径）。读清单是本机的活，不等模型。
             const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
-            const intent = await readBoardIntent(text, records.map((record) => record.name));
+            const catalogByPath = new Map<string, BubaoCatalogTask>();
+            for (const item of catalog) {
+                const p = (item.project_path || "").trim();
+                if (p && !catalogByPath.has(p)) catalogByPath.set(p, item);
+            }
+            const rowMeta = records.slice(0, 120).map((record) => {
+                const hit = record.projectPath ? catalogByPath.get(record.projectPath) : undefined;
+                return {
+                    name: record.name,
+                    project_path: record.projectPath || undefined,
+                    status: record.status || undefined,
+                    created_at: hit?.created_at || undefined,
+                    last_activity: hit?.last_activity || (record.recency ? new Date(record.recency).toISOString() : undefined),
+                    pinned: hit?.pinned || undefined,
+                };
+            });
+            const intent = await readBoardIntent(text, records.map((record) => record.name), rowMeta);
+            const merged = stewardCensusAskWithIntent(ask, intent);
             const modelTopic = (intent && intent.topic) || '';
             const modelRows = intent && intent.used ? (intent.matched || []) : [];
+            const hostTopic = stewardEffectiveHostTopic(ask, merged, intent);
             // 话题取模型的还是宿主的：看它认不认得出清单里的哪几行。
             const topic = bubaoListTopic(records, modelTopic, hostTopic, modelRows);
             // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
@@ -3125,16 +3171,26 @@ export function BubaoWorkbench({
             const hostLiteral = hostTopic ? bubaoListMatches(records, hostTopic).map((record) => record.name) : [];
             const rows = bubaoPickRows(literal, hostLiteral, modelRows, !!modelTopic && topic === modelTopic);
             const matches = bubaoListMatches(records, topic, rows);
-            const reply = stewardTaskListReply(matches, topic, lang);
+            const facetCensus = merged.question !== 'total' ? bubaoRecordsCensus(matches) : null;
+            const reply = facetCensus
+                ? stewardCensusReply(facetCensus, merged.question, lang, topic, merged.negated)
+                : stewardTaskListReply(matches, topic, lang);
+            const matchedCount = facetCensus && merged.question !== 'total'
+                ? (merged.negated
+                    ? Math.max(0, facetCensus.total - facetCensus[merged.question])
+                    : facetCensus[merged.question])
+                : matches.length;
             logBubaoWorkbench("task-list", {
+                asked: merged.question,
+                negated: merged.negated,
                 topic,
                 model_topic: (intent && intent.topic) || "",
                 total: records.length,
-                matched: matches.length,
+                matched: matchedCount,
             });
             updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
         } catch {
-            logBubaoWorkbench("task-list", { topic: hostTopic, error: true }, "warn");
+            logBubaoWorkbench("task-list", { asked: ask.question, topic: ask.topic, negated: ask.negated, error: true }, "warn");
             updateBubaoChatMessage(replyId, stewardListUnavailableReply(lang), { composing: false, thinking: false });
         }
     }
@@ -3326,7 +3382,19 @@ export function BubaoWorkbench({
             lang?: string;
             force_chat?: boolean;
             history?: Array<{ role: string; text: string }>;
-            delete_candidates?: Array<{ id: string; name: string; status?: string }>;
+            delete_candidates?: Array<{
+                id: string;
+                name: string;
+                status?: string;
+                project_path?: string;
+                created_at?: string;
+                last_activity?: string;
+                working_dir?: string;
+                pinned?: boolean;
+                has_output?: boolean;
+                preview?: string;
+                tags?: string[];
+            }>;
             dispatch_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>;
         }) => Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>>("BubaoSubmitTurn");
         if (plan.kind === "delete" && catalog.length > 0) {
@@ -3334,11 +3402,31 @@ export function BubaoWorkbench({
                 .map((item, idx) => ({
                     id: String(idx),
                     name: (item.name || "").trim() || (item.project_path || "").trim(),
-                    status: item.status || "",
+                    status: (item.status || "").trim() || bubaoCatalogStatus(item, livePaths ?? LIVE_PATHS_EMPTY),
                     projectPath: (item.project_path || "").trim(),
+                    createdAt: item.created_at || "",
+                    lastActivity: item.last_activity || "",
+                    workingDir: item.working_dir || "",
+                    pinned: Boolean(item.pinned),
+                    hasOutput: typeof item.has_output === "boolean" ? item.has_output : undefined,
+                    preview: item.preview || "",
+                    tags: Array.isArray(item.tags) ? item.tags : undefined,
                 }))
                 .filter((item) => item.projectPath !== "")
                 .slice(0, 200);
+            const wireCandidates = candidateList.map((c) => ({
+                id: c.id,
+                name: c.name,
+                status: c.status,
+                project_path: c.projectPath,
+                ...(c.createdAt ? { created_at: c.createdAt } : {}),
+                ...(c.lastActivity ? { last_activity: c.lastActivity } : {}),
+                ...(c.workingDir ? { working_dir: c.workingDir } : {}),
+                ...(c.pinned ? { pinned: true } : {}),
+                ...(c.hasOutput !== undefined ? { has_output: c.hasOutput } : {}),
+                ...(c.preview ? { preview: c.preview } : {}),
+                ...(c.tags && c.tags.length > 0 ? { tags: c.tags } : {}),
+            }));
             if (candidateList.length > 0 && submitTurnFn) {
                 if (text.trim()) {
                     lastUserBubbleRef.current = appendBubaoChatMessage("user", text);
@@ -3355,7 +3443,7 @@ export function BubaoWorkbench({
                         kind: "delete_targets",
                         text,
                         lang: lang || "",
-                        delete_candidates: candidateList.map(({ id, name, status }) => ({ id, name, status })),
+                        delete_candidates: wireCandidates,
                     });
                     if (ack && ack.accepted && ack.turn_id) {
                         registerActiveTurn(ack.turn_id, {
@@ -3391,12 +3479,16 @@ export function BubaoWorkbench({
             }
             let resolvedByModel = false;
             try {
-                const selectDeleteFn = optionalBubaoAppBinding<(req: { text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string }> }) => Promise<{ ids: string[]; summary?: string; used: boolean }>>("BubaoSelectDeleteTargets");
+                const selectDeleteFn = optionalBubaoAppBinding<(req: {
+                    text: string;
+                    lang?: string;
+                    candidates: typeof wireCandidates;
+                }) => Promise<{ ids: string[]; summary?: string; note?: string; used: boolean }>>("BubaoSelectDeleteTargets");
                 if (candidateList.length > 0 && selectDeleteFn) {
                     const sel = await selectDeleteFn({
                         text,
                         lang: lang || "",
-                        candidates: candidateList.map(({ id, name, status }) => ({ id, name, status })),
+                        candidates: wireCandidates,
                     });
                     if (sel && sel.used && Array.isArray(sel.ids)) {
                         const byId = new Map(candidateList.map((c) => [c.id, c]));
@@ -3405,10 +3497,13 @@ export function BubaoWorkbench({
                             .filter((c): c is NonNullable<typeof c> => Boolean(c))
                             .map((c) => ({ projectPath: c.projectPath, name: c.name, status: c.status }));
                         // 若用户只是说「删掉这个」且板面已有明确 deleteTargetId，
-                        // 模型未选出任何历史记录且无 summary 时保留原单件删除行为。
-                        const keepBoardTarget = targets.length === 0 && !String(sel.summary || "").trim() && Boolean(plan.deleteTargetId);
+                        // 模型未选出任何历史记录且无 summary/note 时保留原单件删除行为。
+                        const keepBoardTarget = targets.length === 0
+                            && !String(sel.summary || "").trim()
+                            && !String(sel.note || "").trim()
+                            && Boolean(plan.deleteTargetId);
                         if (!keepBoardTarget) {
-                            applyModelDeleteTargetsToPlan(plan, targets, sel.summary, lang);
+                            applyModelDeleteTargetsToPlan(plan, targets, sel.summary, lang, sel.note);
                             resolvedByModel = true;
                         }
                     }
@@ -3677,40 +3772,49 @@ export function BubaoWorkbench({
             // 不是闲聊：把宿主那句放回气泡，照常走后面的路由与建任务链路。
             updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
         }
-        if (!routeEligible) {
-            // 配置意图先交给后端的运维执行循环：它按目录里的动作读现状、改配置、
-            // 读回校验，失败记台账；碰到密钥类字段会在确认门停下（pending token）。
-            // 模型不可用或没接手时回退到原来的派活路径。
-            if (plan.kind === "config" && bubaoOpsBindingAvailable()) {
-                // 等后端运维循环时别停在宿主旧话（「配置交给任务去调」）上：
-                // 先显示「工作中」，结果回来再落那一句。
+        // 统一交给布宝自己的后台运维执行循环（零关键词匹配）：
+        // 凡是本机任务管理（查找/筛选/停止/改名/重试/删除等）、排期、配置、
+        // Skill、MCP、会话、记忆、知识库、异常台账，模型直接调用登记过的
+        // 后端动作完成，绝不新建多余的 Agent 任务；真正需要派活的业务请求
+        // 模型返回 not_handled，无缝回退到下方的常规派活链路。
+        const opsEligible = bubaoOpsBindingAvailable()
+            && !opts?.kind
+            && !opts?.local
+            && files.length === 0
+            && (plan.kind === "config" || plan.kind === "create_task");
+        if (opsEligible) {
+            if (plan.kind === "config") {
                 updateBubaoChatMessage(replyId, "", { composing: true, thinking: true });
-                const ops = await bubaoOpsTurn(text ?? "", lang ?? "");
-                if (turn !== turnSeqRef.current) return;
-                if (ops && ops.handled && ops.status !== "not_handled") {
-                    const opsReply = bubaoOpsDisplayReply(ops, plan.reply);
-                    updateBubaoChatMessage(replyId, opsReply, { composing: false, thinking: false });
-                    if (ops.status === "needs_confirm" && ops.pending_token) {
-                        const gatePlan: StewardPlan = {
-                            ...plan,
-                            needsConfirm: true,
-                            reply: opsReply,
-                            confirmQuestion: opsReply,
-                            opsToken: ops.pending_token,
-                        };
-                        pendingRef.current = gatePlan;
-                        pendingFilesRef.current = files;
-                        setPending(gatePlan);
-                        setEffects([]);
-                        void refreshPendingActions(true);
-                        return;
-                    }
-                    markIdle();
+            }
+            const ops = await bubaoOpsTurn(text ?? "", lang ?? "");
+            if (turn !== turnSeqRef.current) return;
+            if (ops && ops.handled && ops.status !== "not_handled") {
+                const opsReply = bubaoOpsDisplayReply(ops, plan.reply);
+                updateBubaoChatMessage(replyId, opsReply, { composing: false, thinking: false });
+                if (ops.status === "needs_confirm" && ops.pending_token) {
+                    const gatePlan: StewardPlan = {
+                        ...plan,
+                        needsConfirm: true,
+                        reply: opsReply,
+                        confirmQuestion: opsReply,
+                        opsToken: ops.pending_token,
+                    };
+                    pendingRef.current = gatePlan;
+                    pendingFilesRef.current = files;
+                    setPending(gatePlan);
+                    setEffects([]);
+                    void refreshPendingActions(true);
                     return;
                 }
-                // 没接手/绑定失败：回退到原来的派活路径，并把宿主那句放回气泡。
+                markIdle();
+                return;
+            }
+            // 没接手/绑定失败：回退到原来的派活路径，并把宿主那句放回气泡。
+            if (plan.kind === "config") {
                 updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
             }
+        }
+        if (!routeEligible) {
             if (plan.needsConfirm) {
                 pendingRef.current = plan;
                 pendingFilesRef.current = files;
@@ -4134,7 +4238,19 @@ export function BubaoWorkbench({
                             : { steer_next: true },
             }))
     ), [board]);
-    const boardHeaderExtra = useMemo(() => (
+    const boardHeaderExtra = useMemo(() => {
+        const orchestrationLabel = orchestrationOpen
+            ? localizeText(lang, "Close Command Center", "收起指挥舱", "收起指揮艙")
+            : localizeText(lang, "Command Center", "指挥舱", "指揮艙");
+        const orchestrationTitle = orchestrationOpen
+            ? localizeText(lang, "Close Command Center", "收起多任务指挥舱", "收起多任務指揮艙")
+            : localizeText(
+                lang,
+                "Command Center: multi-task kanban, collaboration & pause all",
+                "多任务指挥舱：查看任务看板、协作动态与一键全停",
+                "多任務指揮艙：檢視任務看板、協作動態與一鍵全停",
+            );
+        return (
         <>
             <button
                 type="button"
@@ -4142,12 +4258,17 @@ export function BubaoWorkbench({
                 data-testid="bubao-orchestration-toggle"
                 {...windowNoDragRegionProps()}
                 aria-pressed={orchestrationOpen}
-                aria-label="指挥舱"
-                title="打开多任务指挥舱（看板 / 协作 / 一键全停）"
+                aria-label={orchestrationLabel}
+                title={orchestrationTitle}
                 onClick={() => setOrchestrationOpen((open) => !open)}
                 onDoubleClick={stopWindowControlEvent}
             >
-                {orchestrationOpen ? "收起指挥舱" : "指挥舱"}
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                    <rect x="3" y="3" width="18" height="18" rx="3" />
+                    <path d="M8 7v7" />
+                    <path d="M12 7v4" />
+                    <path d="M16 7v9" />
+                </svg>
             </button>
             {onToggleMaximize && (
                 <button
@@ -4179,7 +4300,8 @@ export function BubaoWorkbench({
                 </button>
             )}
         </>
-    ), [orchestrationOpen, maximized, lang, onToggleMaximize, onHideWindow]);
+        );
+    }, [orchestrationOpen, maximized, lang, onToggleMaximize, onHideWindow]);
     const boardHeaderBarProps = useMemo(() => ({
         ...windowDragHandleProps(true, { userSelect: "none" }),
         onDoubleClick: () => { onToggleMaximize?.(); },

@@ -3119,7 +3119,7 @@ export function BubaoRecordIntakeShadow(arg1:{ request_id?: string; text?: strin
 export function BubaoBreakdown(arg1:{ user_text?: string; goal?: string; name?: string; lang?: string; files?: Array<string>; intent?: string; parts?: number }):Promise<{ subtasks?: Array<{ name?: string; goal?: string; deliverable?: string; parallel?: boolean }>; source?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_board_intent.go BubaoAnalyzeBoardIntent.
-export function BubaoAnalyzeBoardIntent(arg1:{ text?: string; lang?: string; rows?: Array<string> }):Promise<{ facet?: string; topic?: string; negated?: boolean; matched?: Array<string>; used?: boolean; reason?: string }>;
+export function BubaoAnalyzeBoardIntent(arg1:{ text?: string; lang?: string; rows?: Array<string>; row_meta?: Array<{ name: string; project_path?: string; status?: string; message_count?: number; has_chat?: boolean; created_at?: string; last_activity?: string; pinned?: boolean }> }):Promise<{ facet?: string; topic?: string; negated?: boolean; matched?: Array<string>; used?: boolean; reason?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchTrigger.
 export function BubaoDispatchTrigger(arg1:{ text?: string; lang?: string; rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }> }):Promise<{ arrange: boolean; focus?: Array<string>; reason?: string }>;
@@ -3186,13 +3186,13 @@ export function BubaoSteerTask(arg1:string,arg2:string):Promise<{ project_path?:
 export function BubaoSteerPendingNote(arg1:string):Promise<string>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_delete_select.go BubaoSelectDeleteTargets.
-export function BubaoSelectDeleteTargets(arg1:{ text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string }> }):Promise<{ ids: Array<string>; summary?: string; used: boolean; reason?: string }>;
+export function BubaoSelectDeleteTargets(arg1:{ text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string; project_path?: string; message_count?: number; has_chat?: boolean; created_at?: string; last_activity?: string; working_dir?: string; pinned?: boolean; has_output?: boolean; preview?: string; tags?: Array<string> }> }):Promise<{ ids: Array<string>; summary?: string; note?: string; used: boolean; reason?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_chat_reply.go BubaoCasualChat.
 export function BubaoCasualChat(arg1:{ text: string; lang?: string; force_chat?: boolean; history?: Array<{ role: string; text: string }> }):Promise<{ handled: boolean; reply?: string; source?: string; reason?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_processor.go BubaoSubmitTurn/BubaoProcessorStatus.
-export function BubaoSubmitTurn(arg1:{ kind: string; text: string; lang?: string; force_chat?: boolean; history?: Array<{ role: string; text: string }>; delete_candidates?: Array<{ id: string; name: string; status?: string }>; dispatch_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>; scope_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; recency?: number }>; goal?: string; task_name?: string; files?: Array<string>; intent?: string }):Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>;
+export function BubaoSubmitTurn(arg1:{ kind: string; text: string; lang?: string; force_chat?: boolean; history?: Array<{ role: string; text: string }>; delete_candidates?: Array<{ id: string; name: string; status?: string; project_path?: string; message_count?: number; has_chat?: boolean; created_at?: string; last_activity?: string; working_dir?: string; pinned?: boolean; has_output?: boolean; preview?: string; tags?: Array<string> }>; dispatch_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>; scope_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; recency?: number }>; goal?: string; task_name?: string; files?: Array<string>; intent?: string }):Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>;
 export function BubaoProcessorStatus():Promise<{ workers: number; queued: number; running: number }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).

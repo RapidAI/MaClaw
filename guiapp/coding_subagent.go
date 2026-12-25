@@ -1428,6 +1428,18 @@ type codingSubAgentCallbacks struct {
 	// refusedByMutationStall marks that ExtendIterationBudget refused a refill
 	// because the wrap-up wave was already spent with zero workspace mutations.
 	refusedByMutationStall bool
+	// wrapUpWaveStartIteration records the loop iteration where the active
+	// wrap-up wave began so a mid-wrap-up countdown reminder can fire before
+	// the short wrap-up budget runs out on read-only calls.
+	wrapUpWaveStartIteration int
+	wrapUpMidNudgeSent       bool
+	// midWaveNudgeLevel tracks progressive read-only exploration nudges
+	// (0=none, 1=first nudge, 2=escalation) sent before the 80-round stall
+	// boundary. Resets whenever a workspace mutation is observed.
+	midWaveNudgeLevel int
+	// readCountsInWave counts per-file read_file calls since the last observed
+	// workspace mutation so repeated re-reads of the same file surface early.
+	readCountsInWave map[string]int
 	// bashRanInWave / waveGitBaseline track whether a bash command may have
 	// changed the git working tree without going through write_file/edit_file.
 	// Only checked at wave boundaries (not per command), so read-only loops
@@ -2181,6 +2193,8 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 		lang := c.codingResponseLanguage()
 		c.mu.Lock()
 		c.wrapUpWaveGranted = true
+		c.wrapUpWaveStartIteration = used
+		c.wrapUpMidNudgeSent = false
 		idle := c.mutationIdleIterationsLocked(used)
 		c.pendingExtensionGuidance = codingSubAgentWrapUpDirectiveForLang(lang, idle)
 		c.mu.Unlock()
@@ -2204,6 +2218,18 @@ const codingSubAgentWrapUpWaveIterations = 8
 // can run with zero observed mutations before triggering the wave-boundary
 // stall check (instead of waiting for a 300-iteration loop cap).
 const codingSubAgentMutationStallCheckIterations = 80
+
+// Mid-wave exploration-to-edit nudge thresholds for root implement tasks with
+// zero workspace mutations so far. Nudging before compaction amnesia compounds
+// (and again mid-wrap-up) prevents 80-round read-only loops.
+const (
+	codingSubAgentMidWaveNudge1Idle         = 20
+	codingSubAgentMidWaveNudge2Idle         = 45
+	codingSubAgentMidWaveRepeatReadMinIdle  = 12
+	codingSubAgentMidWaveRepeatReadLimit    = 4
+	codingSubAgentWrapUpCountdownMinElapsed = 3
+	codingSubAgentWrapUpCountdownRemaining  = 3
+)
 
 // TurnIterationCeiling forces an early wave-boundary check at
 // codingSubAgentMutationStallCheckIterations when a root implement task has
@@ -2251,12 +2277,181 @@ func codingSubAgentWrapUpDirectiveForLang(lang string, usedIterations int) strin
 	return fmt.Sprintf(
 		unfinishedSlotText(
 			lang,
-			"[System] %d consecutive iterations performed only reads/searches with no file changes. Stop exploring immediately: if the task needs an edit, make the minimal change and verify now; if you confirm it cannot proceed, output the final explanation directly (verified facts, blockers, decisions needed). Do not issue more exploratory calls.",
-			"[系统] 已连续 %d 次迭代只做了读取/搜索，没有修改任何文件。立即停止继续探查：如果任务需要改动，现在就做最小修改并验证；如果确认无法推进，直接输出最终说明（已核实的事实、遇到的卡点、需要用户决定的事项）。不要再发起新的探索性调用。",
-			"[系統] 已連續 %d 次迭代只做了讀取/搜尋，沒有修改任何檔案。立即停止繼續探查：如果任務需要改動，現在就做最小修改並驗證；如果確認無法推進，直接輸出最終說明（已核實的事實、遇到的卡點、需要使用者決定的事項）。不要再發起新的探索性呼叫。",
+			"[System] %d consecutive iterations performed only reads/searches with no file changes. Only %d wrap-up iterations remain before the stall guard pauses this task. Stop exploring immediately: if the task needs an edit, make the minimal concrete change and verify now — for minor naming or spec discrepancies against the actual repository (such as real header/flag names or unavailable local environments), adopt the repository's existing conventions and implement directly instead of stalling for user confirmation. Only output a final report (verified facts, real blockers, decisions needed) if a genuine hard blocker makes any edit impossible. Do not issue more exploratory calls.",
+			"[系统] 已连续 %d 次迭代只做了读取/搜索，没有修改任何文件。在停滞保护暂停任务前仅剩 %d 次收尾迭代。立即停止继续探查：如果任务需要改动，现在就做最小具体修改并验证——若任务描述与仓库现状存在命名或细微契约差异（如实际头文件名、命令行参数、本机缺少某环境），请直接按仓库现有约定落盘最小可行实现，不要为此反复探查或停下来等用户确认；仅在确实存在硬性阻塞无法改动时，直接输出最终说明（已核实的事实、真实卡点、需要用户决定的事项）。不要再发起新的探索性调用。",
+			"[系統] 已連續 %d 次迭代只做了讀取/搜尋，沒有修改任何檔案。在停滯保護暫停任務前僅剩 %d 次收尾迭代。立即停止繼續探查：如果任務需要改動，現在就做最小具體修改並驗證——若任務描述與倉庫現狀存在命名或細微契約差異（如實際標頭檔名、命令列參數、本機缺少某環境），請直接按倉庫現有約定落盤最小可行實作，不要為此反覆探查或停下來等使用者確認；僅在確實存在硬性阻塞無法改動時，直接輸出最終說明（已核實的事實、真實卡點、需要使用者決定的事項）。不要再發起新的探索性呼叫。",
 		),
 		usedIterations,
+		codingSubAgentWrapUpWaveIterations,
 	)
+}
+
+func codingSubAgentMidWaveNudgeForLang(lang string, idleIterations int, repeatedFile string, repeatCount int, escalated bool) string {
+	var repeatNoteEN, repeatNoteZH, repeatNoteZHTW string
+	if repeatedFile != "" && repeatCount >= codingSubAgentMidWaveRepeatReadLimit {
+		repeatNoteEN = fmt.Sprintf(" (including reading %s %d times)", repeatedFile, repeatCount)
+		repeatNoteZH = fmt.Sprintf("（其中 %s 已重复读取 %d 次）", repeatedFile, repeatCount)
+		repeatNoteZHTW = fmt.Sprintf("（其中 %s 已重複讀取 %d 次）", repeatedFile, repeatCount)
+	}
+	if escalated {
+		return fmt.Sprintf(
+			unfinishedSlotText(
+				lang,
+				"[System] %d consecutive iterations have performed only reads/searches%s with zero file changes. Stop re-reading files you already inspected. Apply the minimal concrete edit now (use the repository's actual file/header/flag conventions when minor prompt details differ, rather than looping or waiting for confirmation), or stop and report the concrete blocker. Continuing read-only exploration will trigger the stall guard.",
+				"[系统] 已连续 %d 次迭代只做了读取/搜索%s，尚未修改任何文件。请立即停止重复读取已看过的材料，现在就开始落盘最小具体改动（若任务描述与仓库实际文件名/头文件/参数名有细微差异，直接按仓库现状做合理工程决策并实现，不要继续空转或等待确认）；若确实无法推进请直接汇报卡点。继续只读探查将触发停滞保护。",
+				"[系統] 已連續 %d 次迭代只做了讀取/搜尋%s，尚未修改任何檔案。請立即停止重複讀取已看過的材料，現在就開始落盤最小具體改動（若任務描述與倉庫實際檔名/標頭檔/參數名有細微差異，直接按倉庫現狀做合理工程決策並實作，不要繼續空轉或等待確認）；若確實無法推進請直接回報卡點。繼續唯讀探查將觸發停滯保護。",
+			),
+			idleIterations,
+			unfinishedSlotText(lang, repeatNoteEN, repeatNoteZH, repeatNoteZHTW),
+		)
+	}
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] %d consecutive iterations have performed only reads/searches%s with no file edits yet. Avoid re-reading files already inspected; transition from exploration to implementation now and make the minimal concrete edit. If minor details in the task text differ from the repository's actual layout or names, follow the repository's real conventions and proceed directly.",
+			"[系统] 已连续 %d 次迭代只做了读取/搜索%s，尚未修改任何文件。请避免重复读取已看过的文件，尽快从探查转入实施并落盘最小具体改动；若任务描述中的个别命名或细节与仓库现状略有差异，请按仓库实际约定直接推进，不要反复核实。",
+			"[系統] 已連續 %d 次迭代只做了讀取/搜尋%s，尚未修改任何檔案。請避免重複讀取已看過的檔案，儘快從探查轉入實施並落盤最小具體改動；若任務描述中的個別命名或細節與倉庫現狀略有差異，請按倉庫實際約定直接推進，不要反覆核實。",
+		),
+		idleIterations,
+		unfinishedSlotText(lang, repeatNoteEN, repeatNoteZH, repeatNoteZHTW),
+	)
+}
+
+func codingSubAgentWrapUpCountdownNudgeForLang(lang string, remaining int) string {
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] Only %d wrap-up iterations remain and still no file has been modified. Do NOT spend another turn reading or searching: apply the minimal edit on THIS turn (edit_file/write_file) or output your concise final explanation now.",
+			"[系统] 收尾窗口仅剩 %d 次迭代，目前仍未修改任何文件。不要再消耗轮次继续读取或搜索：请在本轮直接调用 edit_file/write_file 完成最小修改，或立即输出最终说明。",
+			"[系統] 收尾視窗僅剩 %d 次迭代，目前仍未修改任何檔案。不要再消耗輪次繼續讀取或搜尋：請在本輪直接呼叫 edit_file/write_file 完成最小修改，或立即輸出最終說明。",
+		),
+		remaining,
+	)
+}
+
+// noteWaveFileRead records a read_file call for repeated-read detection in the
+// current wave, normalizing relative/absolute and slash variants to one key.
+func (c *codingSubAgentCallbacks) noteWaveFileRead(path string) {
+	if c == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	display := filepath.ToSlash(strings.TrimSpace(c.displayProjectPath(path)))
+	if display == "" {
+		display = filepath.ToSlash(strings.TrimSpace(path))
+	}
+	display = strings.TrimPrefix(display, "./")
+	if display == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.readCountsInWave == nil {
+		c.readCountsInWave = make(map[string]int)
+	}
+	c.readCountsInWave[display]++
+	c.mu.Unlock()
+}
+
+// resetMidWaveNudgeLocked clears mid-wave read-only nudge state after a
+// workspace mutation is observed. Caller must hold c.mu.
+func (c *codingSubAgentCallbacks) resetMidWaveNudgeLocked() {
+	c.midWaveNudgeLevel = 0
+	c.wrapUpMidNudgeSent = false
+	c.readCountsInWave = nil
+}
+
+// pendingMidWaveExplorationNudge returns a one-shot user-lane nudge when a
+// root implement task has spent too many consecutive iterations reading without
+// modifying any file (or is burning through its wrap-up wave on read-only calls).
+func (c *codingSubAgentCallbacks) pendingMidWaveExplorationNudge() string {
+	if c == nil || c.subagent == nil || c.subagent.nestDepth > 0 || c.subagent.horizonPosture {
+		return ""
+	}
+	if !c.expectsMutation() {
+		return ""
+	}
+	c.mu.Lock()
+	if c.refusedByMutationStall {
+		c.mu.Unlock()
+		return ""
+	}
+	mutated := c.mutationEventCount != c.waveMutationWatermark
+	if c.wrapUpWaveGranted && mutated {
+		c.resetMidWaveNudgeLocked()
+		c.mu.Unlock()
+		return ""
+	}
+	lastIter := c.lastLoopIteration
+	idle := c.mutationIdleIterationsLocked(lastIter)
+	// When a mutation happened on this exact iteration, idle is 0 (no nudge).
+	if c.lastMutationLoopIteration > 0 && lastIter <= c.lastMutationLoopIteration {
+		c.mu.Unlock()
+		return ""
+	}
+	wrapUp := c.wrapUpWaveGranted
+	wrapUpStart := c.wrapUpWaveStartIteration
+	wrapUpMidSent := c.wrapUpMidNudgeSent
+	level := c.midWaveNudgeLevel
+	var topFile string
+	var topCount int
+	for f, cnt := range c.readCountsInWave {
+		if cnt > topCount || (cnt == topCount && f < topFile) {
+			topFile = f
+			topCount = cnt
+		}
+	}
+	c.mu.Unlock()
+
+	// Check whether we would fire before running a git subprocess.
+	wantWrapUpCountdown := wrapUp && !wrapUpMidSent &&
+		lastIter-wrapUpStart >= codingSubAgentWrapUpCountdownMinElapsed &&
+		codingSubAgentWrapUpWaveIterations-(lastIter-wrapUpStart) > 0 &&
+		codingSubAgentWrapUpWaveIterations-(lastIter-wrapUpStart) <= codingSubAgentWrapUpCountdownRemaining
+	wantNudge1 := !wrapUp && level < 1 && (idle >= codingSubAgentMidWaveNudge1Idle ||
+		(idle >= codingSubAgentMidWaveRepeatReadMinIdle && topCount >= codingSubAgentMidWaveRepeatReadLimit))
+	wantNudge2 := !wrapUp && level < 2 && idle >= codingSubAgentMidWaveNudge2Idle
+	if !wantWrapUpCountdown && !wantNudge1 && !wantNudge2 {
+		return ""
+	}
+	// If bash already modified the workspace, do not falsely nudge.
+	if c.detectBashGitMutation() {
+		c.mu.Lock()
+		c.resetMidWaveNudgeLocked()
+		c.mu.Unlock()
+		return ""
+	}
+
+	lang := c.codingResponseLanguage()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refusedByMutationStall {
+		return ""
+	}
+	if c.wrapUpWaveGranted && c.mutationEventCount != c.waveMutationWatermark {
+		return ""
+	}
+	if c.lastMutationLoopIteration > 0 && c.lastLoopIteration <= c.lastMutationLoopIteration {
+		return ""
+	}
+	if wantWrapUpCountdown && c.wrapUpWaveGranted && !c.wrapUpMidNudgeSent {
+		remaining := codingSubAgentWrapUpWaveIterations - (c.lastLoopIteration - c.wrapUpWaveStartIteration)
+		if remaining > 0 && remaining <= codingSubAgentWrapUpCountdownRemaining {
+			c.wrapUpMidNudgeSent = true
+			log.Printf("[coding-subagent] wrap-up countdown nudge injected (remaining=%d, idle=%d)", remaining, idle)
+			return codingSubAgentWrapUpCountdownNudgeForLang(lang, remaining)
+		}
+		return ""
+	}
+	if wantNudge2 && !c.wrapUpWaveGranted && c.midWaveNudgeLevel < 2 {
+		c.midWaveNudgeLevel = 2
+		log.Printf("[coding-subagent] mid-wave exploration escalation nudge injected (idle=%d, top_read=%q x%d)", idle, topFile, topCount)
+		return codingSubAgentMidWaveNudgeForLang(lang, idle, topFile, topCount, true)
+	}
+	if wantNudge1 && !c.wrapUpWaveGranted && c.midWaveNudgeLevel < 1 {
+		c.midWaveNudgeLevel = 1
+		log.Printf("[coding-subagent] mid-wave exploration nudge injected (idle=%d, top_read=%q x%d)", idle, topFile, topCount)
+		return codingSubAgentMidWaveNudgeForLang(lang, idle, topFile, topCount, false)
+	}
+	return ""
 }
 
 // codingMutationStalledErrorPrefix marks a loop stopped by the mutation-stall
@@ -2380,6 +2575,7 @@ func (c *codingSubAgentCallbacks) detectBashGitMutation() bool {
 				c.bashRanInWave = false
 				c.mutationEventCount++
 				c.lastMutationLoopIteration = c.lastLoopIteration
+				c.resetMidWaveNudgeLocked()
 			}
 			mutated := updated || c.mutationEventCount != c.waveMutationWatermark
 			c.mu.Unlock()
@@ -2453,6 +2649,7 @@ func (c *codingSubAgentCallbacks) detectBashSnapshotMutation() bool {
 		c.bashRanInWave = false
 		c.mutationEventCount++
 		c.lastMutationLoopIteration = c.lastLoopIteration
+		c.resetMidWaveNudgeLocked()
 	}
 	mutated := c.mutationEventCount != c.waveMutationWatermark
 	c.mu.Unlock()
@@ -2543,6 +2740,8 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	defer c.mu.Unlock()
 	c.waveMutationWatermark = c.mutationEventCount
 	c.wrapUpWaveGranted = false
+	c.wrapUpWaveStartIteration = 0
+	c.resetMidWaveNudgeLocked()
 	c.bashRanInWave = false
 	c.hasWaveGitBaseline = false
 	c.waveGitBaseline = ""
@@ -3867,12 +4066,16 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		// name a window the index does not store, so those calls read the file.
 		if redirected, ok := c.codegraphReadInstead(fileArgs); ok {
 			if p, _ := fileArgs["path"].(string); p != "" {
+				if redirected.Outcome == codingToolOutcomeSuccess {
+					c.noteWaveFileRead(p)
+				}
 				c.emitReadFilePreview(p)
 			}
 			return redirected
 		}
 		result := executeCodingReadFile(fileArgs)
 		if p, _ := fileArgs["path"].(string); p != "" && result.Outcome == codingToolOutcomeSuccess {
+			c.noteWaveFileRead(p)
 			// A window of an indexed file is the bytes at that position. The
 			// symbol body from code_navigation node is what unlocks the edit.
 			if !c.lineWindowSkipsEditSnapshot(fileArgs, p) {
@@ -6963,6 +7166,7 @@ func (c *codingSubAgentCallbacks) trackFile(path string) {
 	c.lastEditSeq = seq
 	c.mutationEventCount++
 	c.lastMutationLoopIteration = c.lastLoopIteration
+	c.resetMidWaveNudgeLocked()
 	count := len(c.filesModified)
 	c.mu.Unlock()
 	c.emitDiffUpdatedEvent(displayPath, count)
@@ -6985,6 +7189,7 @@ func (c *codingSubAgentCallbacks) trackCreatedFile(path string) {
 	}
 	c.mutationEventCount++
 	c.lastMutationLoopIteration = c.lastLoopIteration
+	c.resetMidWaveNudgeLocked()
 }
 
 func (c *codingSubAgentCallbacks) noteObservedFileSymbols(path, source string) {
@@ -7030,6 +7235,7 @@ func (c *codingSubAgentCallbacks) trackReadFile(path string) {
 		if (hasWaveBase && snap != waveBase) || (!hasWaveBase && hadPrev && snap != prev) {
 			c.mutationEventCount++
 			c.lastMutationLoopIteration = c.lastLoopIteration
+			c.resetMidWaveNudgeLocked()
 		}
 	}
 	c.dropCodegraphFileCacheIfChangedLocked(key, snap)

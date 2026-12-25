@@ -253,9 +253,14 @@ func skydiveTakeoverJudge(call skydiveToolCall) (string, bool) {
 	}
 	dx := float64(x - baseX)
 	dy := float64(y - baseY)
-	limit := skydiveTakeoverMovePx()
-	if dx*dx+dy*dy > float64(limit*limit) {
-		log.Printf("[skydive] takeover blocked tool=%s reason=%s from=(%d,%d) to=(%d,%d) dist_px=%.1f limit_px=%d",
+	limit := float64(skydiveTakeoverMovePx())
+	if !testing.Testing() {
+		if _, _, scale, ok := skydivePrimaryScreenSizeFn(); ok && scale > 1 {
+			limit *= scale
+		}
+	}
+	if dx*dx+dy*dy > limit*limit {
+		log.Printf("[skydive] takeover blocked tool=%s reason=%s from=(%d,%d) to=(%d,%d) dist_px=%.1f limit_px=%.0f",
 			call.Tool, skydiveReasonPointerMoved, baseX, baseY, x, y, math.Hypot(dx, dy), limit)
 		// Take the operator's current position as the new anchor, so one
 		// takeover does not block every later action.

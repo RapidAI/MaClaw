@@ -91,8 +91,8 @@ func TestSkydiveConsumeCheckEvidenceGate(t *testing.T) {
 		skydiveRT.mu.Unlock()
 
 		skydiveConsumeCheck(nil, `{"done":true,"continue":false,"evidence":"保存成功提示已显示","say":"已完成"}`, false, actorGen, observeGen)
-		if armed, _ := skydiveRuntimeSnapshot(); armed || skydiveTestStatusReason() != skydiveReasonDone {
-			t.Fatalf("armed=%v reason=%q, want disarmed with done when evidence supplied", armed, skydiveTestStatusReason())
+		if armed, _ := skydiveRuntimeSnapshot(); !armed || skydiveTestStatusReason() != skydiveReasonDone {
+			t.Fatalf("armed=%v reason=%q, want armed with done when evidence supplied", armed, skydiveTestStatusReason())
 		}
 	})
 
@@ -105,8 +105,8 @@ func TestSkydiveConsumeCheckEvidenceGate(t *testing.T) {
 		skydiveRT.mu.Unlock()
 
 		skydiveConsumeCheck(nil, `{"done":true,"continue":false,"say":"已完成"}`, false, actorGen, observeGen)
-		if armed, _ := skydiveRuntimeSnapshot(); armed || skydiveTestStatusReason() != skydiveReasonDone {
-			t.Fatalf("armed=%v reason=%q, want disarmed with done", armed, skydiveTestStatusReason())
+		if armed, _ := skydiveRuntimeSnapshot(); !armed || skydiveTestStatusReason() != skydiveReasonDone {
+			t.Fatalf("armed=%v reason=%q, want armed with done", armed, skydiveTestStatusReason())
 		}
 	})
 }

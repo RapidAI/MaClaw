@@ -113,15 +113,16 @@ type SubAgentCompactor struct {
 	forceCompact bool
 	// stalled means the prompt fills the window and the last compact did not
 	// shrink it. The loop stops instead of sending that prompt again.
-	stalled         bool
-	filesModifiedFn func() []string
-	filesCreatedFn  func() []string
-	filesReadFn     func() []string
-	commandsRunFn   func() []CodingSubAgentCommandResult
-	lossless        bool
-	sessionKey      string
-	onSpill         func(string)
-	taskPrompt      string
+	stalled           bool
+	filesModifiedFn   func() []string
+	filesCreatedFn    func() []string
+	filesReadFn       func() []string
+	commandsRunFn     func() []CodingSubAgentCommandResult
+	expectsMutationFn func() bool
+	lossless          bool
+	sessionKey        string
+	onSpill           func(string)
+	taskPrompt        string
 }
 
 // SetTaskPrompt records the current turn's authoritative user prompt so
@@ -868,8 +869,9 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 		}
 		b.WriteString("\n")
 	}
+	var modified []string
 	if c.filesModifiedFn != nil || taskContent != "" {
-		modified := mergeSubAgentPaths(callStringList(c.filesModifiedFn), filePathsFromSection(taskContent, "已修改文件"))
+		modified = mergeSubAgentPaths(callStringList(c.filesModifiedFn), filePathsFromSection(taskContent, "已修改文件"))
 		if len(modified) > 0 {
 			b.WriteString("## 已修改文件\n")
 			for _, f := range modified {
@@ -878,8 +880,9 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 			b.WriteString("\n")
 		}
 	}
-	if c.filesCreatedFn != nil {
-		created := c.filesCreatedFn()
+	var created []string
+	if c.filesCreatedFn != nil || taskContent != "" {
+		created = mergeSubAgentPaths(callStringList(c.filesCreatedFn), filePathsFromSection(taskContent, "已创建文件"))
 		if len(created) > 0 {
 			b.WriteString("## 已创建文件\n")
 			for _, f := range created {
@@ -895,16 +898,54 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 		if len(commands) > 0 {
 			b.WriteString("## 已执行命令\n")
 			shown := 0
+			shownFailed := make(map[string]bool)
+			succeededLater := make(map[string]bool)
 			for i := len(commands) - 1; i >= 0 && shown < 10; i-- {
 				cmd := commands[i]
+				key := strings.TrimSpace(cmd.Command)
 				status := "OK"
-				if !cmd.Succeeded {
+				if cmd.Succeeded {
+					if key != "" {
+						succeededLater[key] = true
+					}
+				} else {
 					status = "ERR"
+					if key != "" {
+						shownFailed[key] = true
+					}
 				}
 				b.WriteString(fmt.Sprintf("- [%s] %s\n", status, truncateRunesForSubAgent(cmd.Command, 100)))
 				shown++
 			}
 			b.WriteString("\n")
+			// Preserve older failed commands (e.g., unavailable wsl/docker
+			// environment probes) across compactions so the model does not
+			// repeatedly re-run commands that already failed earlier, while
+			// skipping any command that later succeeded.
+			var olderFailed []string
+			for i := len(commands) - 1 - shown; i >= 0 && len(olderFailed) < 6; i-- {
+				cmd := commands[i]
+				key := strings.TrimSpace(cmd.Command)
+				if key == "" {
+					continue
+				}
+				if cmd.Succeeded {
+					succeededLater[key] = true
+					continue
+				}
+				if shownFailed[key] || succeededLater[key] {
+					continue
+				}
+				shownFailed[key] = true
+				olderFailed = append(olderFailed, truncateRunesForSubAgent(key, 100))
+			}
+			if len(olderFailed) > 0 {
+				b.WriteString("## 此前已失败命令（勿重复探测）\n")
+				for _, fc := range olderFailed {
+					b.WriteString(fmt.Sprintf("- [ERR] %s\n", fc))
+				}
+				b.WriteString("\n")
+			}
 		}
 	}
 
@@ -917,7 +958,12 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 			}
 		}
 	}
-	b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。请继续当前任务。\n", len(middleSection), toolCallCount))
+	expectsMutation := c.expectsMutationFn == nil || c.expectsMutationFn()
+	if len(modified) == 0 && len(created) == 0 && len(readFiles) > 0 && expectsMutation {
+		b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。注意：当前尚未修改任何文件，请不要因上下文被压缩就从头重复读取「已读取文件」中的内容；如需核对具体片段请直接用 read_tool_result 读取检查点或仅读待编辑目标行，若任务描述与仓库实际命名/环境有细微差异请按仓库现状做合理工程决策并立即落盘最小改动。\n", len(middleSection), toolCallCount))
+	} else {
+		b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。请继续当前任务。\n", len(middleSection), toolCallCount))
+	}
 
 	return b.String()
 }
@@ -945,6 +991,10 @@ type codingSubAgentHooks struct {
 	// same drain; finalization seals against it so an accepted additive
 	// supplement cannot be dropped by a final response.
 	steerRevision *atomic.Int64
+	// midWaveNudgeFn optionally supplies a one-shot user-lane nudge when an
+	// implement task spends too many consecutive iterations exploring without
+	// writing any file.
+	midWaveNudgeFn func() string
 }
 
 // OnLoopInputBreakdown records the outbound request's estimated input split
@@ -1042,6 +1092,7 @@ func (h *codingSubAgentHooks) TransformConversation(conversation []interface{}) 
 	if h != nil {
 		h.iteration++
 	}
+	didCollapse := false
 	if h != nil && h.compactor != nil && agent.HandoffMemoPerRound() {
 		if collapsed := h.compactor.collapsePerRound(out); collapsed != nil && !sameConversationHead(collapsed, out) {
 			// A per-round memo used to return before the occupancy compact.
@@ -1050,24 +1101,66 @@ func (h *codingSubAgentHooks) TransformConversation(conversation []interface{}) 
 			// check below still runs. A real shrink is applied here so a
 			// two-message memo is not compared with itself and stalled.
 			if !h.compactor.promptPressured() {
-				return collapsed
+				out = collapsed
+				changed = true
+				didCollapse = true
+			} else if estimateConversationTokensForSubAgent(collapsed) < estimateConversationTokensForSubAgent(out) {
+				out = h.compactor.finishCompact(out, collapsed, len(out)-len(collapsed))
+				changed = true
+				didCollapse = true
+			} else {
+				out = collapsed
+				changed = true
 			}
-			if estimateConversationTokensForSubAgent(collapsed) < estimateConversationTokensForSubAgent(out) {
-				return h.compactor.finishCompact(out, collapsed, len(out)-len(collapsed))
-			}
-			out = collapsed
+		}
+	}
+	if !didCollapse && h != nil && h.compactor != nil && h.compactor.ShouldCompact(out) {
+		if compacted := h.compactor.Compact(out); compacted != nil {
+			out = compacted
 			changed = true
 		}
 	}
-	if h != nil && h.compactor != nil && h.compactor.ShouldCompact(out) {
-		if compacted := h.compactor.Compact(out); compacted != nil {
-			return compacted
+	if h != nil && h.midWaveNudgeFn != nil {
+		if note := strings.TrimSpace(h.midWaveNudgeFn()); note != "" {
+			out = appendSubAgentUserNote(out, note)
+			changed = true
 		}
 	}
 	if !changed {
 		return nil
 	}
 	return out
+}
+
+// appendSubAgentUserNote attaches a host-generated user-lane note without
+// creating consecutive user messages (which strict providers reject) and
+// without mutating the caller's slice or message map in place.
+func appendSubAgentUserNote(conversation []interface{}, note string) []interface{} {
+	if len(conversation) > 0 && subAgentMsgRole(conversation[len(conversation)-1]) == "user" {
+		if lastMap, ok := conversation[len(conversation)-1].(map[string]interface{}); ok {
+			if existing, ok := lastMap["content"].(string); ok {
+				next := make([]interface{}, len(conversation))
+				copy(next, conversation)
+				cloned := make(map[string]interface{}, len(lastMap))
+				for k, v := range lastMap {
+					cloned[k] = v
+				}
+				if strings.TrimSpace(existing) == "" {
+					cloned["content"] = note
+				} else {
+					cloned["content"] = existing + "\n\n" + note
+				}
+				next[len(next)-1] = cloned
+				return next
+			}
+		}
+	}
+	next := make([]interface{}, len(conversation), len(conversation)+1)
+	copy(next, conversation)
+	return append(next, map[string]interface{}{
+		"role":    "user",
+		"content": note,
+	})
 }
 
 func codingSubAgentOwnerUserID(loopCtx *LoopContext) string {
@@ -1087,6 +1180,9 @@ func (s *CodingSubAgent) buildLoopHooks(cb *codingSubAgentCallbacks) *codingSubA
 		func() []CodingSubAgentCommandResult { return cb.getCommandsRun() },
 	)
 	compactor.lossless = true
+	if cb != nil {
+		compactor.expectsMutationFn = cb.expectsMutation
+	}
 	if s != nil && s.handler != nil {
 		compactor.sessionKey = s.handler.currentRuntimeOrLegacyPolicyOwnerID()
 	}
@@ -1129,6 +1225,12 @@ func (s *CodingSubAgent) buildLoopHooks(cb *codingSubAgentCallbacks) *codingSubA
 			}
 			return &cb.llmSteerRevision
 		}(),
+		midWaveNudgeFn: func() func() string {
+			if cb == nil {
+				return nil
+			}
+			return cb.pendingMidWaveExplorationNudge
+		}(),
 	}
 }
 
@@ -1152,6 +1254,7 @@ func (r *RemoteCodingSubAgent) buildRemoteCodingLoopHooks(cb *remoteCodingCallba
 			},
 		)
 		compactor.lossless = true
+		compactor.expectsMutationFn = cb.remoteExpectsMutation
 		compactor.onSpill = func(preview string) {
 			noteSpilledCodingToolResult(&cb.spilledToolResultReader, preview)
 		}

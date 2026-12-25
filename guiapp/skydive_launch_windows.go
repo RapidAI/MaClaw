@@ -43,22 +43,63 @@ func skydiveLaunchAppOS(app string) (string, error) {
 		}
 		return lnk, nil
 	}
+	// Strip common vendor prefixes (e.g. "Microsoft Word" -> "Word") so Start
+	// Menu shortcuts named "Word.lnk" still match when App Paths lookup misses.
+	lowerQ := strings.ToLower(query)
+	for _, prefix := range []string{"microsoft ", "google ", "微软"} {
+		if strings.HasPrefix(lowerQ, prefix) {
+			short := strings.TrimSpace(query[len(prefix):])
+			if lnk := skydiveFindStartMenuShortcut(short); lnk != "" {
+				if err := skydiveShellOpen(lnk); err != nil {
+					return "", err
+				}
+				return lnk, nil
+			}
+		}
+	}
 	return "", fmt.Errorf("application not found: %s", query)
 }
 
-func skydiveFindWindowsExecutable(exe string) string {
-	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
-		k, err := registry.OpenKey(root, `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\`+exe, registry.QUERY_VALUE)
-		if err != nil {
-			continue
+func skydiveExpandWinEnv(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '%' {
+			end := strings.IndexByte(s[i+1:], '%')
+			if end > 0 {
+				name := s[i+1 : i+1+end]
+				if val, ok := os.LookupEnv(name); ok {
+					out.WriteString(val)
+					i += end + 2
+					continue
+				}
+			}
 		}
-		val, _, err := k.GetStringValue("")
-		_ = k.Close()
-		if err == nil {
-			cleaned := strings.Trim(strings.TrimSpace(val), "\"")
-			if cleaned != "" {
-				if _, statErr := os.Stat(cleaned); statErr == nil {
-					return cleaned
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
+func skydiveFindWindowsExecutable(exe string) string {
+	views := []uint32{registry.QUERY_VALUE, registry.QUERY_VALUE | registry.WOW64_32KEY}
+	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+		for _, access := range views {
+			k, err := registry.OpenKey(root, `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\`+exe, access)
+			if err != nil {
+				continue
+			}
+			val, _, err := k.GetStringValue("")
+			_ = k.Close()
+			if err == nil {
+				cleaned := strings.Trim(strings.TrimSpace(val), "\"")
+				cleaned = skydiveExpandWinEnv(cleaned)
+				if cleaned != "" {
+					if _, statErr := os.Stat(cleaned); statErr == nil {
+						return cleaned
+					}
 				}
 			}
 		}

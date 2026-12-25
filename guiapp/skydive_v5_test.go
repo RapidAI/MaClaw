@@ -449,8 +449,8 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 	if askedText.Load() != 1 {
 		t.Fatalf("text model calls=%d", askedText.Load())
 	}
-	if skydiveArmed() {
-		t.Fatal("done check left skydive on")
+	if !skydiveArmed() {
+		t.Fatal("done check disarmed skydive instead of staying ready for next voice command")
 	}
 	if reason := skydiveStatusSnapshot()["reason"]; reason != skydiveReasonDone {
 		t.Fatalf("reason=%v", reason)

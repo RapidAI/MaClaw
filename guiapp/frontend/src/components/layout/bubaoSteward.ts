@@ -1961,8 +1961,9 @@ function isProgressAsk(clause: string): boolean {
 const TOPIC_STOPWORDS = new Set([
     '这个', '那个', '一下', '一个', '一些', '什么', '怎么', '可以', '需要', '现在',
     '已经', '还是', '或者', '我们', '你们', '他们', '它们', '事情', '东西', '任务',
-    '工作', '进度', '状态', '情况', '结果', '计划', '自己', '正在', '有没有', '是不是',
-    '多少', '哪个', '这些', '那些', '之后', '以前', '现在', '开始', '结束',
+    '工作', '进度', '状态', '情况', '结果', '计划', '自己', '正在', '没有', '有无',
+    '是否', '有没有', '是不是', '多少', '哪个', '这些', '那些', '之后', '以前',
+    '开始', '结束',
 ]);
 
 /** 问句在问什么：把「怎么样了」「任务」「刚才」这些壳剥掉，剩下的就是
@@ -2576,7 +2577,7 @@ function censusStripTrailingCount(body: string): string {
 }
 
 /** 剥掉状态限定词之后剩下的零碎字：这些不是话题。 */
-const CENSUS_TOPIC_FILLER = /^(已经|已|确认|状态|不对|了|着|呢|吗|吧|的|在|正|还|都|一共|总共|而已|情况|进度|事情)$/;
+const CENSUS_TOPIC_FILLER = /^(已经|已|确认|状态|不对|了|着|呢|吗|吧|的|在|正|还|都|一共|总共|而已|情况|进度|事情|出了|出现|出现了|发生|发生了)$/;
 
 /**
  * 剥掉一头上的状态限定词（「在跑的」「开发在跑」）。
@@ -2639,8 +2640,8 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     body = censusStripCountWords(body);
     let facet: StewardCensusQuestion = 'total';
     let negated = false;
-    // 状态限定词在两头：先看尾巴（「开发在跑」），再看脑袋（「在跑的开发」）。
-    const edge = censusFacetEdge(body, true) || censusFacetEdge(body, false);
+    // 状态限定词在两头：先看尾巴（「开发在跑」「出异常了」），再看脑袋（「在跑的开发」）。
+    const edge = censusFacetTail(body) || censusFacetEdge(body, false);
     if (edge) {
         facet = edge.facet;
         negated = edge.negated;
@@ -2653,10 +2654,10 @@ export function stewardCensusAsk(text: string): StewardCensusAsk {
     body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '').trim();
     body = body.replace(/^(任务|工作项|活儿|tasks?|jobs?)(的)?/i, '').trim();
     body = body.replace(/的$/u, '').trim();
-    // 剥掉「任务」之后剩下的还是一面的话（「已经结束」「在等确认」）：那是
+    // 剥掉「任务」之后剩下的还是一面的话（「已经结束」「在等确认」「出异常了」）：那是
     // 哪一面，不是哪一类事。
     if (facet === 'total') {
-        const core = censusFacetEdge(body, false);
+        const core = censusFacetTail(body) || censusFacetEdge(body, false);
         if (core && (!core.rest || CENSUS_TOPIC_FILLER.test(core.rest))) {
             facet = core.facet;
             negated = core.negated;
@@ -2738,10 +2739,33 @@ export function stewardCensusAskWithIntent(
     if (!intent || !intent.used) return host;
     const facet = intent.facet && CENSUS_FACET_NAMES.has(intent.facet) ? intent.facet : 'total';
     const question = host.question !== 'total' ? host.question : facet;
-    const topic = (intent.topic || '').trim() || host.topic;
+    // 宿主没认出状态面（question=total）、模型认出了具体的一面且说没有话题：
+    // 宿主剥出来的那个「话题」多半是没被剥干净的状态词（如「出异常」「卡住」），
+    // 模型已经用 facet 收窄过了，不能把状态词复活成话题再去字面硬匹。
+    const modelNarrowedFacet = host.question === 'total' && facet !== 'total';
+    const modelTopic = (intent.topic || '').trim();
+    const topic = modelTopic || (modelNarrowedFacet ? '' : host.topic);
     const negated = host.negated
         || (host.question === 'total' && facet !== 'total' && !!intent.negated);
     return { question, topic, negated };
+}
+
+/**
+ * 参与话题竞争的宿主话题。
+ *
+ * 宿主没认出状态面、模型用 facet 收窄且说没有话题时，宿主剥出来的多半是
+ * 没剥干净的状态词（如「出异常」「卡住」），不再参与话题竞争。
+ */
+export function stewardEffectiveHostTopic(
+    host: StewardCensusAsk,
+    merged: StewardCensusAsk,
+    intent?: StewardBoardIntent | null,
+): string {
+    const modelTopic = (intent && intent.used && intent.topic || '').trim();
+    if (host.question === 'total' && merged.question !== 'total' && !modelTopic) {
+        return '';
+    }
+    return host.topic;
 }
 
 /**
@@ -2805,9 +2829,12 @@ function censusNameListWithRest(
     return `${listed}${localizeText(lang, ` and ${rest} more`, `等 ${rest} 个`, `等 ${rest} 個`)}`;
 }
 
-/** 板面其它几面的交代：还有多少在等、停着、结束了。 */
+/** 板面其它几面的交代：还有多少在跑、在等、停着、结束了。 */
 function censusRestSentence(census: StewardTaskCensus, lang: string | undefined, skip?: StewardCensusQuestion): string {
     const parts: string[] = [];
+    if (skip !== 'running' && census.running > 0) {
+        parts.push(localizeText(lang, `${census.running} running`, `${census.running} 个在跑`, `${census.running} 個在跑`));
+    }
     if (skip !== 'waiting' && census.waiting > 0) {
         parts.push(localizeText(lang, `${census.waiting} waiting for you`, `${census.waiting} 个在等确认`, `${census.waiting} 個在等確認`));
     }
@@ -3935,53 +3962,124 @@ export function isStewardPendingAsk(text: string): boolean {
     return true;
 }
 
-/** 清单问句在问什么：哪一类事，还是「要安排的那几件」。 */
-export interface StewardListAsk {
-    /** 问的是哪一类事（「龙芯开发相关的任务有哪些」→ 龙芯开发）。空 = 全部。 */
-    topic: string;
+/** 清单问句在问什么：哪一面、哪一类事，还是「要安排的那几件」。 */
+export interface StewardListAsk extends StewardCensusAsk {
     /** 问的是「还有什么要我做的」：板面上还没了结的那几件 + 排期。 */
     pending: boolean;
 }
 
+/**
+ * 剥掉尾巴上的状态限定词，必要时先退掉句尾语气/完成助词（「出异常了」
+ * 「失败了」）。先直匹配以保住「停了」「完成了」这类词表本身带「了」的短语。
+ */
+function censusFacetTail(
+    body: string,
+): { word: string; facet: StewardCensusQuestion; rest: string; negated: boolean } | null {
+    const direct = censusFacetEdge(body, true);
+    if (direct) return direct;
+    const trimmed = (body || '').replace(/[了吗呢吧的]$/u, '').trim();
+    if (trimmed && trimmed !== body) {
+        return censusFacetEdge(trimmed, true);
+    }
+    return null;
+}
+
+/**
+ * 清单问句剥出状态面和话题：「有没有出异常的任务？」→ { question: 'flagged', topic: '' }，
+ * 「龙芯开发相关的任务有哪些？」→ { question: 'total', topic: '龙芯开发' }。
+ *
+ * 与件数问句（stewardCensusAsk）共用同一份状态面词表与否定判读：状态词剥成
+ * facet，不再残留进 topic 当关键字去字面硬匹任务名。
+ */
+function parseStatusListAsk(text: string): StewardCensusAsk {
+    let body = ((text || '').trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
+    body = body.replace(/^(请问|帮我|麻烦|替我|给我看看|看看|我想知道|我想看|想看|告诉我|跟我说|说说|列出|列一下|罗列|列举)/i, '').trim();
+    // 时间/范围副词不是话题，必须在按「有哪些/有没有」切分之前剥掉，
+    // 否则「现在有哪些天气相关的任务？」会把「现在」当成 before、把后半句的话题丢掉。
+    body = body.replace(/^(?:现在|目前|当前|今天|一共|总共|到底|究竟|板面上?|任务列表里?|清单里?)\s*/u, '').trim();
+    let facet: StewardCensusQuestion = 'total';
+    let negated = false;
+    // 枚举词 / 「有没有」：
+    //   - 「龙芯开发相关的任务有哪些」→ before=「龙芯开发相关的任务」
+    //   - 「有哪些任务在运行」→ after=「任务在运行」
+    //   - 「有没有出异常的任务」→ after=「出异常的任务」（不能只剥「有」留下「没有出异常」）
+    //   - 「龙芯相关的任务有没有出异常的」→ before=话题、after=状态面
+    const splitRe = /(?:还有没有|有没有)|(?:有|都|还)?(?:哪些|哪几个|哪几件|啥|什么|都是什么)|(?:\b(?:which|what)\b)/i;
+    const match = splitRe.exec(body);
+    if (match) {
+        const before = body.slice(0, match.index).trim();
+        const after = body.slice(match.index + match[0].length).trim();
+        if (before.length >= 2) {
+            body = before;
+            const afterClean = after.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '').replace(/的$/u, '').trim();
+            const afterEdge = censusFacetTail(afterClean) || censusFacetEdge(afterClean, false);
+            if (afterEdge) {
+                facet = afterEdge.facet;
+                negated = afterEdge.negated;
+            }
+        } else {
+            body = after;
+        }
+    }
+    // 状态限定词在两头：先看尾巴（「任务在运行」），再看脑袋（「在运行的任务」）。
+    if (facet === 'total') {
+        const edge = censusFacetTail(body) || censusFacetEdge(body, false);
+        if (edge) {
+            facet = edge.facet;
+            negated = edge.negated;
+            body = edge.rest;
+        }
+    }
+    body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '').trim();
+    body = body.replace(/^(任务|工作项|活儿|tasks?|jobs?)(的)?/i, '').trim();
+    body = body.replace(/的$/u, '').trim();
+    // 剥掉「任务」之后剩下的还是一面的话（「出异常」「在跑」「已结束」）：
+    // 那是哪一面，不是哪一类事。
+    if (facet === 'total') {
+        const core = censusFacetTail(body) || censusFacetEdge(body, false);
+        if (core) {
+            facet = core.facet;
+            negated = core.negated;
+            body = core.rest;
+        }
+    }
+    // 没贴在状态面上的否定词：问句的零碎字，不是话题的一部分。
+    body = censusStripStrayNegation(body);
+    // 「所有任务」「全部任务」不是一类事，是一个集合：剥掉就没有话题了。
+    body = body.replace(/^(所有|全部|一切|all|everything)/i, '').trim();
+    body = body.replace(/的$/u, '').trim();
+    body = body.replace(/(相关|有关|关于)(的)?/u, '').trim();
+    body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '').trim();
+    // 开头那个「跟/和」可能是词的一部分（「跟踪」「和谐」）：剥完只剩一个字就留着原来那个。
+    const beforeShell = body;
+    body = body.replace(/^(关于|有关|相关|跟|和|与|的|都|还有|还|有(?!关|系)|在)/u, '').trim();
+    if (Array.from(body).length < 2 && Array.from(beforeShell).length >= 2) body = beforeShell;
+    body = body.replace(/的$/u, '').trim();
+    // 壳（问句的零碎字）不是话题：「还有跟天气有关的事吗」→「天气」。
+    body = stripTopicShell(body);
+    if (!body || CENSUS_TOPIC_FILLER.test(body) || Array.from(body).length < 2) {
+        return { question: facet, topic: '', negated };
+    }
+    if (/^(what|which|how|is|are|the|list|show|task|tasks|jobs?)$/i.test(body)) {
+        return { question: facet, topic: '', negated };
+    }
+    return { question: facet, topic: body, negated };
+}
+
 /** 清单问句在问什么。 */
 export function stewardListAsk(text: string): StewardListAsk {
-    if (isStewardPendingAsk(text)) return { topic: '', pending: true };
-    return { topic: statusListTopic(text), pending: false };
+    if (isStewardPendingAsk(text)) return { question: 'total', topic: '', negated: false, pending: true };
+    return { ...parseStatusListAsk(text), pending: false };
 }
 
 /**
  * 清单问句在问哪一类事：「龙芯开发相关的任务有哪些？」→ 龙芯开发。
  *
- * 问句的壳（枚举词、任务、相关、的）剥掉，剩下的就是这件事本身。剥不出
- * 东西，说明问句没有指名一类事 —— 那就答全部任务。
+ * 问句的壳（枚举词、状态限定词、任务、相关、的）剥掉，剩下的就是这件事本身。
+ * 剥不出东西，说明问句没有指名一类事 —— 那就按状态面或全部任务回答。
  */
 export function statusListTopic(text: string): string {
-    let body = (text.trim().split(/[,，。;；！!？?\n]/)[0] || '').trim();
-    body = body.replace(/^(请问|帮我|麻烦|替我|给我看看|看看|我想知道|我想看|想看|列出|列一下|罗列)/i, '');
-    // 枚举词之前的那部分才是这件事：「龙芯开发相关的任务有哪些」→
-    // 「龙芯开发相关的任务」。枚举词开头时，事在它后面：
-    // 「有哪些天气相关的事」→ 「天气相关的事」。
-    const enumAt = body.search(/(?:有|都|还)?(?:哪些|哪几个|哪几件|啥|什么|都是什么)|(?:which|what)/i);
-    if (enumAt >= 0) {
-        const before = body.slice(0, enumAt).trim();
-        const after = body.slice(enumAt).replace(/^(?:有|都|还)?(?:哪些|哪几个|哪几件|啥|什么|都是什么)|(?:which|what)/i, '').trim();
-        body = before.length >= 2 ? before : after;
-    }
-    body = body.replace(/(的)?(任务|工作项|活儿|tasks?|jobs?)$/i, '');
-    // 「所有任务」「全部任务」不是一类事，是一个集合：剥掉就没有话题了。
-    body = body.replace(/^(所有|全部|一切|all|everything)/i, '');
-    body = body.replace(/(在运行|在跑|正在跑|还在跑|跑着|完成了|已完成的|做完了|在执行)$/u, '');
-    body = body.replace(/的$/u, '');
-    body = body.replace(/(相关|有关|关于)(的)?/u, '');
-    body = body.replace(/^(我|我们|你|您|咱们)(交代|交待|布置|安排)的?/u, '');
-    body = body.replace(/^(关于|跟|和|与|的|都|还有|还|有|在)/u, '');
-    body = body.replace(/的$/u, '').trim();
-    // 壳（问句的零碎字）不是话题：「还有跟天气有关的事吗」→「天气」。
-    body = stripTopicShell(body);
-    if (!body) return '';
-    if (Array.from(body).length < 2) return '';
-    if (/^(what|which|how|is|are|the|list|show|task|tasks|jobs?)$/i.test(body)) return '';
-    return body;
+    return parseStatusListAsk(text).topic;
 }
 
 /**
@@ -4476,32 +4574,61 @@ export function matchCatalogDeleteTargets(
     return { keyword, targets };
 }
 
+function deleteLabelLooksLikeSentence(s: string): boolean {
+    const trimmed = (s || '').trim();
+    if (!trimmed) return false;
+    if (/(?:无法|不能|因为|缺少|没有提供|cannot|unable|because|missing|not provided)/i.test(trimmed)) {
+        return true;
+    }
+    return trimmed.length > 20 && /[，。；：,.;:]/.test(trimmed);
+}
+
 /** 用模型选出的白名单目标直接填满 delete 计划（零关键词，语言无关）。 */
 export function applyModelDeleteTargetsToPlan(
     plan: StewardPlan,
     targets: StewardDeleteTarget[],
     summary?: string,
     lang?: string,
+    note?: string,
 ): StewardPlan {
     if (plan.kind !== 'delete') return plan;
-    const label = (summary || '').trim();
+    const rawLabel = (summary || '').trim();
+    let effectiveNote = (note || '').trim();
+    let label = rawLabel;
+    // 防御：模型若把整句解释塞进 summary，不能拼进「和「...」相关的任务」。
+    if (targets.length === 0 && deleteLabelLooksLikeSentence(rawLabel)) {
+        if (!effectiveNote) effectiveNote = rawLabel;
+        label = '';
+    }
     plan.deleteKeyword = label;
     plan.deleteTargets = targets;
     if (targets.length === 0) {
         plan.needsConfirm = false;
         plan.confirmQuestion = '';
-        plan.reply = localizeText(
-            lang,
-            label
-                ? `No tasks matching "${label}" were found; nothing was deleted.`
-                : 'No matching tasks were found in the task record; nothing was deleted.',
-            label
-                ? `任务记录里没有找到和「${label}」相关的任务，什么也没删。`
-                : '任务记录里没有找到符合条件的任务，什么也没删。',
-            label
-                ? `任務記錄裡沒有找到和「${label}」相關的任務，什麼也沒刪。`
-                : '任務記錄裡沒有找到符合條件的任務，什麼也沒刪。',
-        );
+        if (effectiveNote) {
+            const alreadyMentionsNothing = /(?:什么也没删|什麼也沒刪|nothing was deleted|no tasks were deleted)/i.test(effectiveNote);
+            plan.reply = alreadyMentionsNothing
+                ? effectiveNote
+                : localizeText(
+                    lang,
+                    `${effectiveNote} Nothing was deleted.`,
+                    `${effectiveNote.replace(/[。！!？?]+$/, '')}，什么也没删。`,
+                    `${effectiveNote.replace(/[。！!？?]+$/, '')}，什麼也沒刪。`,
+                );
+        } else {
+            plan.reply = localizeText(
+                lang,
+                label
+                    ? `No tasks matching "${label}" were found; nothing was deleted.`
+                    : 'No matching tasks were found in the task record; nothing was deleted.',
+                label
+                    ? `任务记录里没有找到和「${label}」相关的任务，什么也没删。`
+                    : '任务记录里没有找到符合条件的任务，什么也没删。',
+                label
+                    ? `任務記錄裡沒有找到和「${label}」相關的任務，什麼也沒刪。`
+                    : '任務記錄裡沒有找到符合條件的任務，什麼也沒刪。',
+            );
+        }
         if (plan.facts) plan.facts.confirm = false;
         return plan;
     }
@@ -4513,12 +4640,20 @@ export function applyModelDeleteTargetsToPlan(
         ? localizeText(lang, ` matching "${label}"`, `和「${label}」相关的`, `和「${label}」相關的`)
         : '';
     plan.needsConfirm = true;
-    plan.reply = localizeText(
+    const baseReply = localizeText(
         lang,
         `Found ${targets.length} task(s)${desc} (${previewNames}${extra}). Confirm and I will delete them.`,
         `找到 ${targets.length} 件${desc}任务（${previewNames}${extra}）—— 你点一下确认，我就把它们都删掉。`,
         `找到 ${targets.length} 件${desc}任務（${previewNames}${extra}）—— 你點一下確認，我就把它們都刪掉。`,
     );
+    plan.reply = effectiveNote
+        ? localizeText(
+            lang,
+            `${baseReply} (${effectiveNote})`,
+            `${baseReply}（${effectiveNote}）`,
+            `${baseReply}（${effectiveNote}）`,
+        )
+        : baseReply;
     plan.confirmQuestion = localizeText(
         lang,
         `Delete ${targets.length} task(s)${desc} (${previewNames}${extra})? This cannot be undone.`,

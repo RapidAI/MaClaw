@@ -281,3 +281,16 @@ func TestRunSupplementAppliedObserverHearsTheApply(t *testing.T) {
 		t.Fatal("the run is not asked to say how the supplement was applied")
 	}
 }
+
+func TestFormatSupplementSummaryChangeSuppressesOldArtifacts(t *testing.T) {
+	body := formatSupplementSummary([]string{"【改变做法】改用 C++ 开发贪吃蛇"})
+	if !strings.Contains(body, "do NOT deliver, send, or upload files or artifacts from the old approach") {
+		t.Fatalf("change supplement should forbid delivering obsolete artifacts, got:\n%s", body)
+	}
+	if strings.Contains(body, "completed work stays done") {
+		t.Fatalf("change supplement should not tell model completed work stays done, got:\n%s", body)
+	}
+	if !strings.Contains(body, "how each of these lines was applied") {
+		t.Fatalf("change supplement should still ask for final reply confirmation, got:\n%s", body)
+	}
+}

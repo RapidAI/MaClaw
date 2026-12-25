@@ -1435,3 +1435,41 @@ func TestModalParticleAnswerClosesTheGapAcrossARewrite(t *testing.T) {
 		t.Fatalf("the exact answer was not folded into the run order: %q", got.Instruction)
 	}
 }
+
+func TestBotIntakeChangeTargetingScheduledRunSetsRunOrigin(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	sess, err := svc.CreateSession(context.Background(), p, inst.ID, CreateSessionInput{Title: "sched"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedRun := Run{
+		ID:         "run_sched_watch",
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		SessionID:  sess.ID,
+		Status:     RunStatusRunning,
+		Metadata: map[string]string{
+			"bot_id":        "bot_4",
+			"bot_origin":    "schedule",
+			"schedule_task": "task-snake-1",
+			botTaskMetaKey:  "跟进本机 MCP 上的贪吃蛇开发任务",
+		},
+	}
+	if err := svc.store.SaveRun(schedRun); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
+		BotID:   "bot_4",
+		Content: "使用c++开发",
+	}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"change","run":1,"instruction":"改用 C++ 开发贪吃蛇","ack":"好的，我改用 C++ 来开发这个贪吃蛇游戏。","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatalf("IntakeBotMessage: %v", err)
+	}
+	if got.Kind != "change" || got.RunID != "run_sched_watch" || got.RunOrigin != "schedule" {
+		t.Fatalf("expected kind=change run_origin=schedule for scheduled run, got %+v", got)
+	}
+}

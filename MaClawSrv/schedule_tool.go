@@ -14,10 +14,11 @@ import (
 // srvScheduleCaller is the agent instance that is managing tasks. An empty
 // InstanceID is the legacy unscoped caller used by tests and admin tools.
 type srvScheduleCaller struct {
-	InstanceID   string
-	TenantID     string
-	UserID       string
-	DesktopBotID string
+	InstanceID         string
+	TenantID           string
+	UserID             string
+	DesktopBotID       string
+	SelfScheduleTaskID string
 }
 
 // newSrvManageScheduleHandler builds manage_schedule for CoreAgentExecutor.
@@ -44,6 +45,10 @@ func newSrvManageScheduleHandlerForCaller(svc *agentservice.Service, mgr *schedu
 				call.DesktopBotID = id
 			}
 			delete(args, "desktop_bot_id")
+			if selfID := stringArg(args, "_self_schedule_task_id"); selfID != "" {
+				call.SelfScheduleTaskID = selfID
+			}
+			delete(args, "_self_schedule_task_id")
 		}
 		actionText := stringArg(args, "action")
 		if ta := stringArg(args, "task_action"); ta != "" {
@@ -569,10 +574,20 @@ func srvToolDeleteScheduledTask(mgr *scheduler.Manager, caller srvScheduleCaller
 		if !srvScheduleTaskVisible(task, caller) {
 			return "删除失败: scheduler: task not found"
 		}
-		if held := srvDesktopBotLeaveRunning(mgr, caller, task); held != "" {
-			return held
+		if caller.SelfScheduleTaskID != "" && task.ID == caller.SelfScheduleTaskID && mgr.Running(task.ID) {
+			err = mgr.Unschedule(id)
+			if err == nil {
+				closeDesktopScheduleCommitments([]string{id})
+			}
+		} else {
+			if held := srvDesktopBotLeaveRunning(mgr, caller, task); held != "" {
+				return held
+			}
+			err = mgr.Delete(id)
+			if err == nil && strings.TrimSpace(task.DesktopBotID) != "" {
+				closeDesktopScheduleCommitments([]string{id})
+			}
 		}
-		err = mgr.Delete(id)
 	} else {
 		err = srvDeleteScheduledTaskByName(mgr, name, caller)
 	}
@@ -590,10 +605,21 @@ func srvDeleteScheduledTaskByName(mgr *scheduler.Manager, name string, caller sr
 		if task.Name != name || !srvScheduleTaskVisible(&task, caller) {
 			continue
 		}
+		if caller.SelfScheduleTaskID != "" && task.ID == caller.SelfScheduleTaskID && mgr.Running(task.ID) {
+			err := mgr.Unschedule(task.ID)
+			if err == nil {
+				closeDesktopScheduleCommitments([]string{task.ID})
+			}
+			return err
+		}
 		if held := srvDesktopBotLeaveRunning(mgr, caller, &task); held != "" {
 			return fmt.Errorf("%s", held)
 		}
-		return mgr.Delete(task.ID)
+		err := mgr.Delete(task.ID)
+		if err == nil && strings.TrimSpace(task.DesktopBotID) != "" {
+			closeDesktopScheduleCommitments([]string{task.ID})
+		}
+		return err
 	}
 	return fmt.Errorf("scheduler: task named %q not found", name)
 }

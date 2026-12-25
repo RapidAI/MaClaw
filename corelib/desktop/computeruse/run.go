@@ -451,6 +451,8 @@ func CtlRequest(action string, args map[string]any, frame desktop.Shot) (map[str
 	switch action {
 	case "android_input":
 		return androidInputRequest(args, frame)
+	case "android_app":
+		return androidAppRequest(args)
 	case "request_authorization":
 		// The bot asks the person on the other side of the screen for an
 		// authorization it cannot give itself. The secret never travels

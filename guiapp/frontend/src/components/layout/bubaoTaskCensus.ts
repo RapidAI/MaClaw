@@ -571,3 +571,15 @@ export function bubaoListMatches(
     if (!trimmed) return [...records];
     return records.filter((record) => stewardListHit(trimmed, record.name));
 }
+
+/**
+ * 把任务记录按状态面数一遍，供带状态面的清单问句回答
+ * （例如「有没有出异常的任务？」「有哪些任务在运行？」）。
+ */
+export function bubaoRecordsCensus(records: readonly BubaoTaskRecord[]): StewardTaskCensus {
+    const entries: CensusEntry[] = records.map((record) => ({
+        bucket: boardBucket(record.status),
+        title: record.name,
+    }));
+    return bubaoCensusCount(entries);
+}

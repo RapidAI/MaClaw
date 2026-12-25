@@ -46,7 +46,7 @@ const desktopSessionOwner = "maclawsrv-desktop"
 // The desktop tool's action vocabulary is one list. Plan and execute advertise
 // that same list. The plan allow-list is only the phase gate: a mutating call
 // stays in the schema and returns the next-step sentence.
-var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_search", "cap_mcp", "cap_install", "cap_remove", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "android_input", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_autopay", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_pay", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
+var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_search", "cap_mcp", "cap_install", "cap_remove", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "android_input", "android_app", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_autopay", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_pay", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
 
 var desktopPlanActions = []string{"probe", "screenshot", "speculate", "app_list", "file_read", "file_list", "skill_list", "cap_list", "cap_skill", "cap_search", "app_probe", "window_list", "screen_info", "clipboard_get", "wait", "verify_state", "wait_until", "notify_main", "report", "check_inbox", "list_assignments", "shop_readback", "shop_compare_offers", "proxy_mode", "job_status", "job_list", "recover", "goal_check", "finish"}
 
@@ -238,7 +238,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			"action=computer runs a batch of computer-use actions (Anthropic or OpenAI names) and reports each step; it stops at the first failure. " +
 			"Batch mode (DEFAULT for any multi-step browser/form flow on every site): observe once (one probe or one script that reads the page), then ONE action=batch whose plan is the whole sequence as desktop steps, e.g. [{action:script,script:fill title},{action:rich_fill,text:BODY},{action:script,script:set topics},{action:script,script:click 发布}], then ONE read-back script on the result page. batch runs the steps in order through the same guards, stops at the first failure and reports each step; only then fix the failed step alone. " +
 			"An article or post body is always written in paragraphs (blank line between paragraphs, a heading per section), never one block of text. For a rich-text editor body on any site use ONE action=rich_fill with the full text (replace=true to overwrite); it focuses the page's main editor itself (ref, or x,y in SCREEN pixels, only for a different editor), raises the browser, pastes with a real Ctrl+V and reads back what the field now holds (len, has=yes/no). For a title use rich_fill with selector=<title input>. Once title and body read back has=yes, the next step is the submit/publish click, not more fills or probes. Coordinates a page script reports are viewport/CSS pixels, not screen pixels: click page elements by ref, never by script coordinates. " +
-			"action=clipboard_set then a paste step (or app_run paste{text}) inserts long or Chinese text without the input method. clipboard_get reads it. window_list, window (activate, maximize, minimize, restore, move, resize, close), screen_info, and wait (for screen change or a window) manage windows. screen_info also reports the device (Linux 电脑桌面, Android 平板, or 手机) and whether it is 横屏 or 竖屏; after a rotation, call it again before the next coordinate. On an Android device action=android_input touches that device's own screen (input=tap with x,y; input=swipe with x1,y1,x2,y2; input=text with text; input=key with key=back|home|enter|... or code=<keyevent number>), with x,y taken from the last screenshot; the device has no browser of its own, so a web task on it is screenshot and tap. " +
+			"action=clipboard_set then a paste step (or app_run paste{text}) inserts long or Chinese text without the input method. clipboard_get reads it. window_list, window (activate, maximize, minimize, restore, move, resize, close), screen_info, and wait (for screen change or a window) manage windows. screen_info also reports the device (Linux 电脑桌面, Android 平板, or 手机) and whether it is 横屏 or 竖屏; after a rotation, call it again before the next coordinate. On an Android device action=android_input touches that device's own screen (input=tap with x,y; input=swipe with x1,y1,x2,y2; input=text with text; input=key with key=back|home|enter|... or code=<keyevent number>), with x,y taken from the last screenshot; action=android_app installs/launches/stops/lists APKs on that Android device (op=install with path=<container .apk path> and optional package; op=launch with package and optional activity; op=stop with package; op=list); the device has no browser of its own, so a web task on it is screenshot and tap. " +
 			"action=screenshot accepts region (zoom), window (id or title; composited crop, not the X pixmap), format jpeg/webp, quality, and cursor. Full screenshots always come at one fixed size, so coordinates keep the same scale from shot to shot. " +
 			"navigate to another site keeps the current tab and opens the target in its own tab (or switches to a tab already on that site); do not retry a navigate that was refused, and do not detour through redirect links. " +
 			desktopAXFirstPrompt() +
@@ -248,7 +248,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":             map[string]any{"type": "string", "description": "probe, speculate (safe precheck only: check_login/check_posted/prepare_draft/snapshot_page; stays quiet when nothing useful; never publish/pay/delete), script, upload, skill_list, skill_run, cap_list, cap_skill, cap_search, cap_mcp, cap_install, cap_remove, task_run, app_list, app_run, app_open, install, screenshot, navigate, click, type, press, deliver, file_read, file_write, file_edit, file_list, bash, open_screen (start this bot's visible screen only when the task needs a browser, screenshot, window, or clicks; never for ssh, training, compile, or shell-only work), computer, app_probe, clipboard_get, clipboard_set, window_list, window, screen_info, wait, verify_state (assert a window exists, is gone, sits at a frame, or a named control is enabled/selected/holds a value; no model turn), wait_until (block until a window appears or disappears; no model turn while it waits), request_takeover, notify_main, check_inbox, delegate, shop_pick (choose a product card on a shopping search/list page and open it; query=item phrase, index=1-based alternative, prefer=first|sales|cheapest|single), shop_buy (click the product page buy bar once; mode=buy_now|add_cart, default buy_now; use buy_now/立即购买 for single-item purchases because it skips the cart, and add_cart only for a deliberate multi-item merged order; reports unchosen spec groups instead of guessing), shop_checkout (move from the cart to the order-review page once; never submits/pays), shop_submit (click the final submit-order/pay control on the order-review or cashier page once; the person is asked to confirm first), shop_readback (read-only cart/orders/tracking summary of the current shopping page), or shop_compare_offers (rank offers[] by price+shipping), or proxy_mode (read-only: this desktop's network mode). On an Android tablet or phone (screen_info names the device), action=android_input touches that device's own screen: input=tap with x,y; input=swipe with x1,y1,x2,y2; input=text with text; input=key with key=back|home|enter|... (or code=<keyevent number>). The x,y are pixels of the last screenshot, the same pixels a click uses, so take them from a screenshot and never from a guess. An Android device has no browser of its own, so a web task on it is screenshot and tap. Posting to a site: prepare the title, body and pictures with bash in this run's own scratch folder ($TMPDIR when set, else /tmp), open the editor, then call action=publish (it uploads, fills, submits and reads back); a publish task follows a fixed plan and refuses steps outside its phase", "enum": desktopExecuteActions},
+				"action":             map[string]any{"type": "string", "description": "probe, speculate (safe precheck only: check_login/check_posted/prepare_draft/snapshot_page; stays quiet when nothing useful; never publish/pay/delete), script, upload, skill_list, skill_run, cap_list, cap_skill, cap_search, cap_mcp, cap_install, cap_remove, task_run, app_list, app_run, app_open, install, screenshot, navigate, click, type, press, deliver, file_read, file_write, file_edit, file_list, bash, open_screen (start this bot's visible screen only when the task needs a browser, screenshot, window, or clicks; never for ssh, training, compile, or shell-only work), computer, app_probe, clipboard_get, clipboard_set, window_list, window, screen_info, wait, verify_state (assert a window exists, is gone, sits at a frame, or a named control is enabled/selected/holds a value; no model turn), wait_until (block until a window appears or disappears; no model turn while it waits), request_takeover, notify_main, check_inbox, delegate, shop_pick (choose a product card on a shopping search/list page and open it; query=item phrase, index=1-based alternative, prefer=first|sales|cheapest|single), shop_buy (click the product page buy bar once; mode=buy_now|add_cart, default buy_now; use buy_now/立即购买 for single-item purchases because it skips the cart, and add_cart only for a deliberate multi-item merged order; reports unchosen spec groups instead of guessing), shop_checkout (move from the cart to the order-review page once; never submits/pays), shop_submit (click the final submit-order/pay control on the order-review or cashier page once; the person is asked to confirm first), shop_readback (read-only cart/orders/tracking summary of the current shopping page), or shop_compare_offers (rank offers[] by price+shipping), or proxy_mode (read-only: this desktop's network mode). On an Android tablet or phone (screen_info names the device), action=android_input touches that device's own screen: input=tap with x,y; input=swipe with x1,y1,x2,y2; input=text with text; input=key with key=back|home|enter|... (or code=<keyevent number>). The x,y are pixels of the last screenshot, the same pixels a click uses, so take them from a screenshot and never from a guess. An Android device has no browser of its own, so a web task on it is screenshot and tap. On an Android device, action=android_app installs/launches/stops/lists APKs on that device (op=install with path=<container .apk path> and optional package/activity; op=launch with package; op=stop with package; op=list). Posting to a site: prepare the title, body and pictures with bash in this run's own scratch folder ($TMPDIR when set, else /tmp), open the editor, then call action=publish (it uploads, fills, submits and reads back); a publish task follows a fixed plan and refuses steps outside its phase", "enum": desktopExecuteActions},
 				"kind":               map[string]any{"type": "string", "description": "notify_main: done, blocked, progress, question, artifact, info, or reply.", "enum": []string{"done", "blocked", "progress", "question", "artifact", "info", "reply"}},
 				"message":            map[string]any{"type": "string", "description": "say: the reply the person sees. notify_main: one or two sentences for the main bot. delegate: the complete self-contained execution order."},
 				"brief":              map[string]any{"type": "string", "description": "delegate: one short human-facing line summarizing the handoff; never machine details, paths, or a checklist."},
@@ -358,6 +358,9 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"y2":                 map[string]any{"type": "number", "description": "action=android_input swipe: the y the finger ends at, in screenshot pixels."},
 				"duration_ms":        map[string]any{"type": "number", "description": "action=android_input swipe: how long the finger travels, in ms. Default 300."},
 				"code":               map[string]any{"type": "integer", "description": "action=android_input key: the raw Android keyevent number, for a key the tool does not name."},
+				"op":                 map[string]any{"type": "string", "description": "action=android_app: install (installs an .apk from the container onto this Android device; pass path and optional package/activity), launch (starts an installed Android app; pass package and optional activity), stop (force-stops package), or list (lists third-party installed packages).", "enum": desktop.AndroidAppActions},
+				"package":            map[string]any{"type": "string", "description": "action=android_app: Android applicationId / package name (e.g. com.example.game)."},
+				"activity":           map[string]any{"type": "string", "description": "action=android_app: optional Android Activity class name (e.g. .MainActivity) for launch."},
 				"width":              map[string]any{"type": "number", "description": "action=window resize: width in screenshot pixels."},
 				"height":             map[string]any{"type": "number", "description": "action=window resize: height in screenshot pixels."},
 				"for":                map[string]any{"type": "string", "description": "action=wait: change (the screen changes) or window (a window with title appears; gone=true waits for it to close)."},
@@ -395,6 +398,7 @@ var desktopScreenAffectingActions = map[string]bool{
 	"shop_checkout": true, "shop_submit": true, "shop_pay": true, "app_open": true,
 	"app_run": true, "open_screen": true, "computer": true,
 	"android_input": true,
+	"android_app":   true,
 	"wait":          true, "wait_until": true,
 }
 
@@ -850,6 +854,7 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 	}
 	if desktopTurnPhase(request) == "plan" {
 		return desktopStylePrompt(request, promptparts.Voice, promptparts.Honesty) +
+			desktopAndroidDevicePrompt(request) +
 			"The current user has one cloud desktop through the desktop tool. " +
 			"This turn only inspects it. " +
 			"The computer wakes by itself when a step needs it. Never ask the person to start, wake, or confirm starting the desktop. Do not use ask_user for permission to proceed in this phase. " +
@@ -874,7 +879,8 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 			"Other users have separate desktops. " +
 			desktopCapabilityPrompt(request), nil
 	}
-	prompt := "The current user has one cloud desktop through the desktop tool. " +
+	prompt := desktopAndroidDevicePrompt(request) +
+		"The current user has one cloud desktop through the desktop tool. " +
 		"The computer wakes by itself when a step needs it. Never ask the person to start, wake, or confirm starting the desktop. " +
 		desktopCapabilityPrompt(request)
 	if scope, _, err := desktopScopeForTurn(request); err == nil {
@@ -949,6 +955,41 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		"Do not claim the screen changed until the tool result shows the new page or window. " +
 		"Never tell the person that you followed a system rule, a proxy setting, or a URL-tool policy. That is not part of the result." +
 		desktopRoomPromptCloser(request), nil
+}
+
+// desktopAndroidDevicePrompt tells an android_tablet / android_phone bot what
+// device it is on and how to build, install, launch, and test Android apps on
+// its own Android screen. Without this, ContributePrompt describes only a
+// Linux desktop and bash exposes the owner's Linux $DISPLAY, so an Android
+// bot builds Web/Linux binaries instead of APKs.
+func desktopAndroidDevicePrompt(request agentruntime.TurnRequest) string {
+	kind := ""
+	if inst, ok := turnInstance(request); ok {
+		if inst.Metadata != nil {
+			kind = strings.TrimSpace(inst.Metadata[desktop.BotDesktopTypeMetadataKey])
+		}
+		if kind == "" && strings.TrimSpace(inst.ID) != "" {
+			kind = desktopTurnDeviceKind(agentruntime.Scope{InstanceID: inst.ID})
+		}
+	}
+	if !desktop.BotDesktopTypeIsAndroid(kind) {
+		return ""
+	}
+	deviceName := desktop.BotDesktopTypeName(kind)
+	if deviceName == "" {
+		deviceName = kind
+	}
+	return fmt.Sprintf(
+		"[Android Device Identity] This bot's own remote desktop is an %s (%s), NOT a Linux desktop. "+
+			"action=bash and file_* run in the Linux build/work container (use them to write code, run tests, and build Android .apk files), "+
+			"while this bot's visible screen is the %s (no Linux browser, no X11 window manager). "+
+			"When developing or testing an app or game on this bot, target Android (build a universal or x86_64 .apk, e.g. default flutter build apk without restricting to arm64-only, or ./gradlew assembleDebug) "+
+			"unless the user explicitly asks for another platform; NEVER build a Linux desktop binary or launch an X11 window on $DISPLAY as a substitute for testing on this Android device. "+
+			"To test an APK on your own %s: call action=open_screen, then action=android_app with op=install and path=<container .apk path> (optionally with package=<applicationId> to launch right away), "+
+			"or op=launch with package=<applicationId>; then use action=screenshot and action=android_input (tap/swipe/text/key) to inspect and interact with the running Android app on screen, "+
+			"and action=deliver with path=<container .apk path> to send the APK to the user. ",
+		deviceName, kind, deviceName, deviceName,
+	)
 }
 
 // desktopDocumentPrompt steers Office/document tasks to the fast, reliable
@@ -1420,11 +1461,11 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	if desktopEndpointIsAndroid(endpoint) && !desktopAndroidActionAllowed(action) {
 		return "", desktopAndroidRefuse(action)
 	}
-	// android_input acts on one Android device and on nothing else. On a
-	// Linux desktop there is no device to touch, and the op must not fall
-	// through to the supervisor, which knows nothing about it.
-	if action == "android_input" && !desktopEndpointIsAndroid(endpoint) {
-		return "", fmt.Errorf("desktop android_input needs an Android device: this bot's screen is a Linux computer desktop")
+	// android_input and android_app act on one Android device and on nothing
+	// else. On a Linux desktop there is no Android device, and the op must
+	// not fall through to the supervisor, which knows nothing about it.
+	if (action == "android_input" || action == "android_app") && !desktopEndpointIsAndroid(endpoint) {
+		return "", fmt.Errorf("desktop %s needs an Android device: this bot's screen is a Linux computer desktop", action)
 	}
 	if action == "install" {
 		if err := refuseDesktopDanger(ctx, scope, action, args); err != nil {
@@ -3018,7 +3059,7 @@ func validateDesktopEndpoint(endpoint desktopEndpoint) error {
 // so a click, a window or a page cannot be done on it.
 func desktopAndroidActionAllowed(action string) bool {
 	switch action {
-	case "screenshot", "screen_info", "android_input":
+	case "screenshot", "screen_info", "android_input", "android_app":
 		return true
 	}
 	return false
@@ -3027,7 +3068,7 @@ func desktopAndroidActionAllowed(action string) bool {
 // desktopAndroidRefuse says why an action needs the Linux desktop. Saying so
 // is better than driving the owner's screen by mistake.
 func desktopAndroidRefuse(action string) error {
-	return fmt.Errorf("desktop %s needs a Linux desktop: this bot's screen is an Android device with no browser and no X display. Read the screen with screenshot; a person on the screen has to act", action)
+	return fmt.Errorf("desktop %s needs a Linux desktop: this bot's screen is an Android device with no browser and no X display. Use screenshot, screen_info, android_app (install/launch/stop/list APKs), and android_input (tap/swipe/text/key) on this Android device", action)
 }
 
 func desktopArg(args map[string]any, key string) string {

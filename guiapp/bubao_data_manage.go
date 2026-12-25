@@ -416,17 +416,29 @@ func (a *App) bubaoDataApply(action BubaoDataAction, req BubaoDataWriteRequest) 
 // bubaoDataReadTaskList 读任务清单。
 func (a *App) bubaoDataReadTaskList(limit int) (map[string]interface{}, error) {
 	if limit <= 0 {
-		limit = 100
+		limit = 200
 	}
 	rows := a.ListTasks(limit)
+	paths := make([]string, 0, len(rows))
+	for _, row := range rows {
+		paths = append(paths, row.ProjectPath)
+	}
+	msgCounts := a.bubaoTaskChatMessageCounts(paths)
 	items := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
+		key := normalizeProjectSessionPath(row.ProjectPath)
+		msgCount := msgCounts[key]
 		item := map[string]interface{}{
 			"id":            row.ProjectPath,
 			"name":          row.Name,
 			"project_path":  row.ProjectPath,
 			"working_dir":   row.WorkingDir,
+			"status":        bubaoTaskStatusFromRow(a, key, row),
 			"has_output":    row.HasOutput,
+			"message_count": msgCount,
+			"has_chat":      msgCount > 0,
+			"pinned":        row.Pinned,
+			"created_at":    row.CreatedAt,
 			"last_activity": row.LastActivity,
 			"tags":          row.Tags,
 		}
@@ -465,7 +477,13 @@ func (a *App) bubaoDataReadTask(projectPath string) (map[string]interface{}, err
 			break
 		}
 	}
+	msgCounts := a.bubaoTaskChatMessageCounts([]string{path})
+	msgCount := msgCounts[path]
 	out["has_output"] = row.HasOutput
+	out["message_count"] = msgCount
+	out["has_chat"] = msgCount > 0
+	out["pinned"] = row.Pinned
+	out["created_at"] = row.CreatedAt
 	out["last_activity"] = row.LastActivity
 	out["tags"] = row.Tags
 	// 这件活现在的样子：名字、说明、工作目录、模型、远端目标。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -203,5 +204,50 @@ func TestScreenScanTextLLMFallbackWorksAcrossArbitraryShopSites(t *testing.T) {
 	}
 	if desktopFinishClaimsUnverifiedPayment(scope, "购物成功，订单已支付成功。") {
 		t.Fatal("finish guard rejected payment success verified by general text-LLM classifier")
+	}
+}
+
+func TestScreenScanCachesFailedVerdictForSameCapture(t *testing.T) {
+	scope := screenScanHarness(t, "run-scan-neg-cache")
+	key, err := desktopUserKey(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := corelib.MaclawLLMConfig{URL: "https://fail-vision.test/v1", Model: "text-only-model"}
+	desktopScanVisionConfigs.Store(key, cfg)
+	t.Cleanup(func() {
+		desktopScanVisionConfigs.Delete(key)
+		desktopScreenScans.Delete(key)
+		desktopScreenVerdictCache.Delete(key)
+	})
+
+	// Seed a cached screen capture at a fixed timestamp.
+	t0 := desktopScreenScanEntry{at: time.Now(), text: "desktop wallpaper", png: []byte("png")}
+	desktopScreenScans.Store(key, t0)
+
+	calls := 0
+	oldClassify := desktopScreenClassify
+	desktopScreenClassify = func(ctx context.Context, _ corelib.MaclawLLMConfig, _ []byte) desktopScreenVerdict {
+		calls++
+		return desktopScreenVerdict{} // OK == false (e.g. model rejects image)
+	}
+	t.Cleanup(func() { desktopScreenClassify = oldClassify })
+
+	// First call attempts classification and fails.
+	v1 := desktopScreenVisionVerdict(context.Background(), scope, t0.text, t0.png)
+	if v1.OK || calls != 1 {
+		t.Fatalf("first call: ok=%v calls=%d, want ok=false calls=1", v1.OK, calls)
+	}
+	// Second call on the same capture timestamp must hit the negative cache.
+	v2 := desktopScreenVisionVerdict(context.Background(), scope, t0.text, t0.png)
+	if v2.OK || calls != 1 {
+		t.Fatalf("second call on same scanAt retried failed classifier: ok=%v calls=%d, want calls=1", v2.OK, calls)
+	}
+	// A fresh capture timestamp must re-evaluate.
+	t1 := desktopScreenScanEntry{at: t0.at.Add(1), text: "new screen", png: []byte("png2")}
+	desktopScreenScans.Store(key, t1)
+	_ = desktopScreenVisionVerdict(context.Background(), scope, t1.text, t1.png)
+	if calls != 2 {
+		t.Fatalf("fresh scanAt did not re-evaluate: calls=%d, want 2", calls)
 	}
 }

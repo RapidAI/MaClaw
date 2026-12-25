@@ -1022,3 +1022,55 @@ func TestPersistDesktopBotScheduleReturnsErrorWhenSchedulerUnavailable(t *testin
 		t.Fatal("expected error when scheduler manager is nil, got nil")
 	}
 }
+
+func TestDesktopScheduleSelfCancelUnschedulesRunningTimer(t *testing.T) {
+	mgr := newDesktopScheduleManager(t)
+	id, err := mgr.Add(scheduler.ScheduledTask{
+		Name: "snake-mcp-task-watch", Action: "poll snake task",
+		InstanceID: "inst_4", DesktopBotID: "bot_4", DesktopBotOwner: "alice",
+		OwnerTenantID: "tenant-a", OwnerUserID: "alice",
+		IntervalMinutes: 2, DayOfWeek: -1, DayOfMonth: -1, Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	cancelled := make(chan struct{}, 1)
+	mgr.SetExecutor(func(ctx context.Context, _ *scheduler.ScheduledTask) (string, error) {
+		close(started)
+		select {
+		case <-ctx.Done():
+			cancelled <- struct{}{}
+			return "", ctx.Err()
+		case <-release:
+			return "done", nil
+		}
+	})
+	if err := mgr.TriggerNow(id); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("timer did not start")
+	}
+	p := agentservice.Principal{TenantID: "tenant-a", UserID: "alice"}
+	got := desktopBotScheduleTool(mgr, p, "inst_4", "bot_4", map[string]interface{}{
+		"action":                 "cancel",
+		"name":                   "snake-mcp-task-watch",
+		"_self_schedule_task_id": id,
+	})
+	if !strings.Contains(got, "已取消") {
+		t.Fatalf("self cancel failed: %q", got)
+	}
+	if mgr.Get(id) != nil {
+		t.Fatal("self cancel left timer row behind")
+	}
+	select {
+	case <-cancelled:
+		t.Fatal("self cancel killed its own running context")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+}

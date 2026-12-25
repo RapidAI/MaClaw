@@ -660,3 +660,144 @@ func TestCodingSubAgentMutationGateDetectsBashWritesToUntrackedAndNonGitFiles(t 
 		}
 	})
 }
+
+func TestCodingSubAgentMidWaveExplorationNudgeAndWrapUpCountdown(t *testing.T) {
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir()},
+		task:     &TaskItem{Index: 4, Title: "新增 CI 配置", Kind: v2.TaskKindImplement},
+	}
+
+	// No nudge early in exploration.
+	cb.TurnIterationCeiling(10)
+	if got := cb.pendingMidWaveExplorationNudge(); got != "" {
+		t.Fatalf("unexpected early nudge at iter 10: %q", got)
+	}
+
+	// Repeatedly re-reading the same file >= 4 times after iter 12 triggers Nudge #1 early.
+	for i := 0; i < codingSubAgentMidWaveRepeatReadLimit; i++ {
+		cb.noteWaveFileRead(".github/workflows/ci.yml")
+	}
+	cb.TurnIterationCeiling(codingSubAgentMidWaveRepeatReadMinIdle)
+	nudge1 := cb.pendingMidWaveExplorationNudge()
+	if nudge1 == "" || !strings.Contains(nudge1, "ci.yml") {
+		t.Fatalf("expected repeat-read nudge #1 naming ci.yml, got %q", nudge1)
+	}
+	// One-shot at level 1.
+	if again := cb.pendingMidWaveExplorationNudge(); again != "" {
+		t.Fatalf("nudge #1 must be one-shot, got %q", again)
+	}
+
+	// Escalation nudge #2 fires at codingSubAgentMidWaveNudge2Idle.
+	cb.TurnIterationCeiling(codingSubAgentMidWaveNudge2Idle)
+	nudge2 := cb.pendingMidWaveExplorationNudge()
+	if nudge2 == "" || !strings.Contains(nudge2, "45") {
+		t.Fatalf("expected escalation nudge #2 at 45 idle rounds, got %q", nudge2)
+	}
+	if again := cb.pendingMidWaveExplorationNudge(); again != "" {
+		t.Fatalf("nudge #2 must be one-shot, got %q", again)
+	}
+
+	// Entering wrap-up wave at 80 carries remaining budget in directive and
+	// fires a countdown reminder when <= 3 wrap-up rounds remain.
+	cb.TurnIterationCeiling(80)
+	if extra := cb.ExtendIterationBudget(80, 120); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("expected wrap-up wave %d, got %d", codingSubAgentWrapUpWaveIterations, extra)
+	}
+	directive := cb.IterationExtensionGuidance()
+	if !strings.Contains(directive, "8") {
+		t.Fatalf("wrap-up directive should mention remaining 8 rounds, got %q", directive)
+	}
+	// At iter 82 (6 remaining), countdown should not fire yet.
+	cb.TurnIterationCeiling(82)
+	if got := cb.pendingMidWaveExplorationNudge(); got != "" {
+		t.Fatalf("unexpected countdown at iter 82: %q", got)
+	}
+	// At iter 85 (3 remaining), countdown fires once.
+	cb.TurnIterationCeiling(85)
+	countdown := cb.pendingMidWaveExplorationNudge()
+	if countdown == "" || !strings.Contains(countdown, "3") {
+		t.Fatalf("expected wrap-up countdown at 3 remaining, got %q", countdown)
+	}
+	if again := cb.pendingMidWaveExplorationNudge(); again != "" {
+		t.Fatalf("wrap-up countdown must be one-shot, got %q", again)
+	}
+
+	// Mutating resets all nudge state for subsequent waves.
+	cb.trackFile(".github/workflows/ci.yml")
+	if cb.midWaveNudgeLevel != 0 || cb.wrapUpMidNudgeSent || cb.readCountsInWave != nil {
+		t.Fatalf("mutation must reset mid-wave nudge state: level=%d wrapUpMid=%v reads=%v",
+			cb.midWaveNudgeLevel, cb.wrapUpMidNudgeSent, cb.readCountsInWave)
+	}
+	// Post-edit read-only stretch inside a normal wave triggers Nudge #1 again
+	// once idle reaches codingSubAgentMidWaveNudge1Idle.
+	cb.noteWaveMutated()
+	cb.TurnIterationCeiling(105) // 20 rounds after lastMutationLoopIteration=85
+	if got := cb.pendingMidWaveExplorationNudge(); got == "" || !strings.Contains(got, "20") {
+		t.Fatalf("expected post-edit mid-wave nudge after 20 idle rounds, got %q", got)
+	}
+}
+
+func TestCodingSubAgentMidWaveNudgeExemptsReadOnlyTasks(t *testing.T) {
+	for _, kind := range []string{v2.TaskKindExplore, v2.TaskKindReview, v2.TaskKindVerify} {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir()},
+			task:     &TaskItem{Index: 1, Title: "check repo", Kind: kind},
+		}
+		cb.TurnIterationCeiling(50)
+		if got := cb.pendingMidWaveExplorationNudge(); got != "" {
+			t.Fatalf("read-only kind %q must not get mid-wave mutation nudge, got %q", kind, got)
+		}
+	}
+}
+
+func TestCodingSubAgentHooksAppendsMidWaveNudgeAfterCompaction(t *testing.T) {
+	fired := false
+	hooks := &codingSubAgentHooks{
+		midWaveNudgeFn: func() string {
+			if fired {
+				return ""
+			}
+			fired = true
+			return "[系统] 测试中轮推进提醒"
+		},
+	}
+	conv := []interface{}{
+		map[string]interface{}{"role": "system", "content": "sys"},
+		map[string]interface{}{"role": "user", "content": "task"},
+		map[string]interface{}{"role": "assistant", "content": ""},
+		map[string]interface{}{"role": "tool", "content": "ok"},
+	}
+	out := hooks.TransformConversation(conv)
+	if len(out) != len(conv)+1 {
+		t.Fatalf("expected nudge appended, got len %d -> %d", len(conv), len(out))
+	}
+	last, _ := out[len(out)-1].(map[string]interface{})
+	if last["role"] != "user" || last["content"] != "[系统] 测试中轮推进提醒" {
+		t.Fatalf("unexpected appended message: %#v", last)
+	}
+	if again := hooks.TransformConversation(out); again != nil {
+		t.Fatalf("expected nil when no nudge and no compaction, got %d messages", len(again))
+	}
+
+	// When conversation already ends with a user message (e.g. steer or
+	// wrap-up directive), the nudge merges instead of creating consecutive
+	// user messages.
+	fired = false
+	userTail := []interface{}{
+		map[string]interface{}{"role": "system", "content": "sys"},
+		map[string]interface{}{"role": "user", "content": "existing user note"},
+	}
+	merged := hooks.TransformConversation(userTail)
+	if len(merged) != len(userTail) {
+		t.Fatalf("expected merge into trailing user message, got len %d -> %d", len(userTail), len(merged))
+	}
+	mergedLast, _ := merged[len(merged)-1].(map[string]interface{})
+	if got, _ := mergedLast["content"].(string); !strings.Contains(got, "existing user note") || !strings.Contains(got, "测试中轮推进提醒") {
+		t.Fatalf("unexpected merged user content: %q", got)
+	}
+	// Original map must not be mutated in place.
+	origLast, _ := userTail[len(userTail)-1].(map[string]interface{})
+	if origLast["content"] != "existing user note" {
+		t.Fatalf("original trailing user message was mutated: %#v", origLast)
+	}
+}

@@ -41,8 +41,10 @@ const (
 	// uiaPingTimeout covers process spawn + first ping (PowerShell cold start
 	// with Add-Type can take several seconds).
 	uiaPingTimeout = 30 * time.Second
-	// uiaCallTimeout bounds a single enum/find round-trip.
-	uiaCallTimeout = 20 * time.Second
+	// uiaCallTimeout bounds a single enum/find round-trip. Keep it below
+	// skydiveObserveTimeout (15s) so slow-CPU UIA walks still complete while a
+	// truly hung UIA target is killed and restarted cleanly inside the sidecar.
+	uiaCallTimeout = 12 * time.Second
 )
 
 // Embedded as EncodedCommand (UTF-16LE base64) at start time.

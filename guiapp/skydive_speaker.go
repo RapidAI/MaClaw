@@ -16,9 +16,14 @@ import (
 )
 
 const (
-	skydiveSpeakerDefaultThreshold = 0.55
+	// Real desktop-mic short utterances from the enrolled operator typically
+	// score 0.44–0.75 on CAM++, while different speakers score <0.25.
+	skydiveSpeakerDefaultThreshold = 0.38
 	skydiveSpeakerMinVerifyMs      = 400
 	skydiveSpeakerMinEnrollMs      = 800
+	skydiveSpeakerWindowSamples    = diarization.SampleRate * 5 / 2 // 2.5s
+	skydiveSpeakerHopSamples       = diarization.SampleRate * 3 / 2 // 1.5s
+	skydiveSpeakerMaxWindows       = 4
 	skydiveVoiceprintFilename      = "skydive_voiceprint.json"
 )
 
@@ -141,9 +146,10 @@ func skydiveEmbedSpeakerPCM(a *App, pcm []float32, allowDownload bool) ([]float3
 	return skydiveL2Normalize(emb), nil
 }
 
-// skydiveTrimSilencePCM trims leading and trailing low-energy frames so room
-// silence does not dilute the CAM++ speaker embedding. Falls back to the
-// original slice when active speech is shorter than skydiveSpeakerMinVerifyMs.
+// skydiveTrimSilencePCM extracts active speech frames (removing both outer and
+// interior low-energy pauses) so long noisy buffers do not dilute the CAM++
+// speaker embedding. Falls back to the original slice when active speech is
+// shorter than skydiveSpeakerMinVerifyMs.
 func skydiveTrimSilencePCM(pcm []float32, sampleRate int) []float32 {
 	if len(pcm) == 0 || sampleRate <= 0 {
 		return pcm
@@ -169,32 +175,57 @@ func skydiveTrimSilencePCM(pcm []float32, sampleRate int) []float32 {
 		}
 	}
 	thresh := math.Max(0.01, peak*0.15)
-	first, last := -1, -1
+	keep := make([]bool, nFrames)
+	padFrames := 3 // 60ms hangover around active speech
 	for f, r := range rms {
 		if r >= thresh {
-			if first < 0 {
-				first = f
+			lo := f - padFrames
+			if lo < 0 {
+				lo = 0
 			}
-			last = f
+			hi := f + padFrames
+			if hi >= nFrames {
+				hi = nFrames - 1
+			}
+			for j := lo; j <= hi; j++ {
+				keep[j] = true
+			}
 		}
 	}
-	if first < 0 {
+	out := make([]float32, 0, len(pcm))
+	for f := 0; f < nFrames; f++ {
+		if !keep[f] {
+			continue
+		}
+		off := f * frameLen
+		out = append(out, pcm[off:off+frameLen]...)
+	}
+	if len(out)*1000/sampleRate < skydiveSpeakerMinVerifyMs {
 		return pcm
 	}
-	padFrames := 5 // 100ms padding on each side
-	start := (first - padFrames) * frameLen
-	if start < 0 {
-		start = 0
+	return out
+}
+
+// skydiveSpeakerWindows slices long active speech into up to
+// skydiveSpeakerMaxWindows 2.5s windows (prioritizing the tail where the
+// command landed) so a long buffer containing earlier background chatter
+// cannot drag down the operator's CAM++ score.
+func skydiveSpeakerWindows(pcm []float32) [][]float32 {
+	if len(pcm) <= skydiveSpeakerWindowSamples {
+		return [][]float32{pcm}
 	}
-	end := (last + 1 + padFrames) * frameLen
-	if end > len(pcm) {
-		end = len(pcm)
+	var all [][]float32
+	for start := 0; start+skydiveSpeakerWindowSamples <= len(pcm); start += skydiveSpeakerHopSamples {
+		all = append(all, pcm[start:start+skydiveSpeakerWindowSamples])
 	}
-	trimmed := pcm[start:end]
-	if len(trimmed)*1000/sampleRate < skydiveSpeakerMinVerifyMs {
-		return pcm
+	tailStart := len(pcm) - skydiveSpeakerWindowSamples
+	if len(all) == 0 || tailStart > (len(all)-1)*skydiveSpeakerHopSamples {
+		all = append(all, pcm[tailStart:])
 	}
-	return trimmed
+	if len(all) > skydiveSpeakerMaxWindows {
+		all = all[len(all)-skydiveSpeakerMaxWindows:]
+	}
+	return all
 }
 
 func skydiveDecodePCM16To16k(pcmBase64 string, sampleRate int) ([]float32, error) {
@@ -256,7 +287,7 @@ func (a *App) SkydiveEnrollSpeakerVoiceprint(pcmBase64 string, sampleRate int) (
 		return nil, fmt.Errorf("录音时间太短（%dms），请正常说完校准短语", durMs)
 	}
 	activePCM := skydiveTrimSilencePCM(pcm, diarization.SampleRate)
-	emb, err := skydiveEmbedSpeakerPCM(a, activePCM, true)
+	emb, err := skydiveEnrollEmbedding(a, activePCM)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +320,30 @@ func (a *App) SkydiveEnrollSpeakerVoiceprint(pcmBase64 string, sampleRate int) (
 		"dur_ms":    durMs,
 		"threshold": skydiveSpeakerThreshold(),
 	}, nil
+}
+
+func skydiveEnrollEmbedding(a *App, activePCM []float32) ([]float32, error) {
+	base, err := skydiveEmbedSpeakerPCM(a, activePCM, true)
+	if err != nil {
+		return nil, err
+	}
+	// When the calibration clip has enough active speech (>=1.6s), average
+	// two overlapping 65% sub-windows with the full clip to form a more
+	// stable voiceprint centroid across different speaking cadences.
+	if len(activePCM) < diarization.SampleRate*8/5 {
+		return base, nil
+	}
+	subLen := len(activePCM) * 65 / 100
+	sum := make([]float32, len(base))
+	copy(sum, base)
+	for _, sub := range [][]float32{activePCM[:subLen], activePCM[len(activePCM)-subLen:]} {
+		if e, eErr := skydiveEmbedSpeakerPCM(a, sub, false); eErr == nil && len(e) == len(sum) {
+			for i := range sum {
+				sum[i] += e[i]
+			}
+		}
+	}
+	return skydiveL2Normalize(sum), nil
 }
 
 // SkydiveClearSpeakerVoiceprint removes the enrolled voiceprint.
@@ -328,16 +383,49 @@ func (a *App) SkydiveVerifySpeakerPCM(pcmBase64 string, sampleRate int) (map[str
 		return map[string]any{"matched": true, "skipped": true, "score": 1.0, "threshold": threshold, "dur_ms": durMs}, nil
 	}
 	activePCM := skydiveTrimSilencePCM(pcm, diarization.SampleRate)
-	emb, err := skydiveEmbedSpeakerPCM(a, activePCM, false)
-	if err != nil {
-		log.Printf("[skydive] speaker_verify skip err=%v", err)
+	windows := skydiveSpeakerWindows(activePCM)
+	// Evaluate tail-first (where the command was just spoken) and early-exit
+	// as soon as a window clears the threshold: cuts CAM++ CPU/latency by up
+	// to 4x on low-spec CPUs without AVX-512.
+	bestScore := -1.0
+	embeddedAny := false
+	checked := 0
+	for i := len(windows) - 1; i >= 0; i-- {
+		emb, err := skydiveEmbedSpeakerPCM(a, windows[i], false)
+		if err != nil {
+			continue
+		}
+		embeddedAny = true
+		checked++
+		if s := skydiveCosineSimilarity(emb, enrolled); s > bestScore {
+			bestScore = s
+		}
+		if bestScore >= threshold {
+			break
+		}
+	}
+	if !embeddedAny {
+		log.Printf("[skydive] speaker_verify skip err=embed_failed")
 		return map[string]any{"matched": true, "skipped": true, "score": 1.0, "threshold": threshold}, nil
 	}
-	score := skydiveCosineSimilarity(emb, enrolled)
+	score := bestScore
 	matched := score >= threshold
-	log.Printf("[skydive] speaker_verify score=%.3f threshold=%.2f matched=%t dur_ms=%d", score, threshold, matched, durMs)
+	log.Printf("[skydive] speaker_verify score=%.3f threshold=%.2f matched=%t dur_ms=%d windows=%d/%d", score, threshold, matched, durMs, checked, len(windows))
 	if !matched {
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: "speaker_mismatch"})
+		if a != nil {
+			skydiveRT.mu.Lock()
+			key := skydiveRT.sessionKey
+			skydiveRT.mu.Unlock()
+			if strings.TrimSpace(key) == "" {
+				key = desktopUserID
+			}
+			a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
+				RequestID:  "skydive-speaker-skip",
+				SessionKey: key,
+				Text:       fmt.Sprintf("非机主声纹，已忽略（相似度 %.2f）", score),
+			})
+		}
 	}
 	return map[string]any{
 		"matched":   matched,

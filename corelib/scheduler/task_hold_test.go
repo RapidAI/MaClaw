@@ -78,3 +78,54 @@ func TestHoldBlocksTheDueSlotUntilRelease(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestUnscheduleRemovesRowWithoutCancellingRunningTask(t *testing.T) {
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "scheduled_tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Stop)
+	id, err := mgr.Add(ScheduledTask{
+		Name: "watch", Action: "poll task", DesktopBotID: "bot_4",
+		IntervalMinutes: 2, DayOfWeek: -1, DayOfMonth: -1, Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	cancelled := make(chan struct{}, 1)
+	mgr.SetExecutor(func(ctx context.Context, _ *ScheduledTask) (string, error) {
+		close(started)
+		select {
+		case <-ctx.Done():
+			cancelled <- struct{}{}
+			return "", ctx.Err()
+		case <-release:
+			return "done", nil
+		}
+	})
+	if err := mgr.TriggerNow(id); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+	if !mgr.Running(id) {
+		t.Fatal("expected task to be running")
+	}
+	if err := mgr.Unschedule(id); err != nil {
+		t.Fatalf("Unschedule: %v", err)
+	}
+	if mgr.Get(id) != nil {
+		t.Fatal("Unschedule left task row behind")
+	}
+	select {
+	case <-cancelled:
+		t.Fatal("Unschedule cancelled the in-flight execution")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+}

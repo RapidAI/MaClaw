@@ -83,32 +83,34 @@ export async function runSkydiveVoiceCalibration(
         throw new Error('当前环境不支持音频采集');
     }
     const ctx = new AudioCtx();
-    if (ctx.state === 'suspended') {
-        try { await ctx.resume(); } catch { /* ignore */ }
-    }
-    const sampleRate = ctx.sampleRate || 16000;
-    const source = ctx.createMediaStreamSource(mic.stream);
-    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    let source: MediaStreamAudioSourceNode | null = null;
+    let processor: ScriptProcessorNode | null = null;
     const ambientRmsSamples: number[] = [];
     const speechRmsSamples: number[] = [];
     const speechChunks: Float32Array[] = [];
     let phase: 'ambient' | 'speak' | 'done' = 'ambient';
-
-    processor.onaudioprocess = (ev: AudioProcessingEvent) => {
-        const ch = ev.inputBuffer.getChannelData(0);
-        if (!ch || ch.length === 0) return;
-        const rms = calcRms(ch);
-        if (phase === 'ambient') {
-            ambientRmsSamples.push(rms);
-        } else if (phase === 'speak') {
-            speechRmsSamples.push(rms);
-            speechChunks.push(new Float32Array(ch));
-        }
-    };
-    source.connect(processor);
-    processor.connect(ctx.destination);
+    const sampleRate = ctx.sampleRate || 16000;
 
     try {
+        if (ctx.state === 'suspended') {
+            try { await ctx.resume(); } catch { /* ignore */ }
+        }
+        source = ctx.createMediaStreamSource(mic.stream);
+        processor = ctx.createScriptProcessor(4096, 1, 1);
+        processor.onaudioprocess = (ev: AudioProcessingEvent) => {
+            const ch = ev.inputBuffer.getChannelData(0);
+            if (!ch || ch.length === 0) return;
+            const rms = calcRms(ch);
+            if (phase === 'ambient') {
+                ambientRmsSamples.push(rms);
+            } else if (phase === 'speak') {
+                speechRmsSamples.push(rms);
+                speechChunks.push(new Float32Array(ch));
+            }
+        };
+        source.connect(processor);
+        processor.connect(ctx.destination);
+
         onStage?.('ambient');
         await new Promise((r) => window.setTimeout(r, 1000));
         phase = 'speak';
@@ -116,8 +118,8 @@ export async function runSkydiveVoiceCalibration(
         await new Promise((r) => window.setTimeout(r, 2500));
         phase = 'done';
     } finally {
-        try { processor.disconnect(); } catch { /* ignore */ }
-        try { source.disconnect(); } catch { /* ignore */ }
+        try { processor?.disconnect(); } catch { /* ignore */ }
+        try { source?.disconnect(); } catch { /* ignore */ }
         try { await ctx.close(); } catch { /* ignore */ }
         mic.stop();
     }

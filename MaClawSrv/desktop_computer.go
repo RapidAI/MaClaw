@@ -292,6 +292,8 @@ func desktopCtlResultText(action string, out map[string]any, frame desktop.Shot)
 		return "Clipboard text:\n" + trimDesktopText(text)
 	case "android_input":
 		return desktopAndroidInputText(out)
+	case "android_app":
+		return desktopAndroidAppText(out)
 	case "screen_info":
 		text := desktopScreenInfoText(out)
 		if device, _ := out["device_name"].(string); strings.TrimSpace(device) != "" {
@@ -335,10 +337,59 @@ func desktopAndroidInputText(out map[string]any) string {
 	return fmt.Sprintf("%s: %s done.", device, action)
 }
 
+func desktopAndroidAppText(out map[string]any) string {
+	action, _ := out["action"].(string)
+	action = strings.TrimSpace(action)
+	kind, _ := out["desktop_type"].(string)
+	device := ""
+	if desktop.BotDesktopTypeIsAndroid(kind) {
+		device = desktop.BotDesktopTypeName(kind)
+	}
+	if device == "" {
+		device = "The Android device"
+	}
+	switch action {
+	case desktop.AndroidAppInstall:
+		path, _ := out["path"].(string)
+		msg := fmt.Sprintf("%s: installed %s.", device, strings.TrimSpace(path))
+		if launched, _ := out["launched"].(bool); launched {
+			pkg, _ := out["package"].(string)
+			msg += fmt.Sprintf(" Launched %s.", strings.TrimSpace(pkg))
+		}
+		if detail, _ := out["output"].(string); strings.TrimSpace(detail) != "" {
+			msg += " " + trimDesktopText(strings.TrimSpace(detail))
+		}
+		return msg
+	case desktop.AndroidAppLaunch:
+		pkg, _ := out["package"].(string)
+		return fmt.Sprintf("%s: launched %s.", device, strings.TrimSpace(pkg))
+	case desktop.AndroidAppStop:
+		pkg, _ := out["package"].(string)
+		return fmt.Sprintf("%s: stopped %s.", device, strings.TrimSpace(pkg))
+	case desktop.AndroidAppList:
+		var pkgs []string
+		if raw, ok := out["packages"].([]any); ok {
+			for _, item := range raw {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					pkgs = append(pkgs, strings.TrimSpace(s))
+				}
+			}
+		} else if raw, ok := out["packages"].([]string); ok {
+			pkgs = raw
+		}
+		if len(pkgs) == 0 {
+			return fmt.Sprintf("%s: no third-party Android apps installed.", device)
+		}
+		return fmt.Sprintf("%s installed apps (%d):\n%s", device, len(pkgs), strings.Join(pkgs, "\n"))
+	default:
+		return fmt.Sprintf("%s: android_app %s done.", device, action)
+	}
+}
+
 // desktopCtlAction reports whether a tool action is a control request.
 func desktopCtlAction(action string) bool {
 	switch action {
-	case "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "android_input":
+	case "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "android_input", "android_app":
 		return true
 	}
 	return false
@@ -478,12 +529,14 @@ func operateDesktopCtl(ctx context.Context, scope agentruntime.Scope, display, a
 			return "", fmt.Errorf("refused: that is the browser window. Closing it white-screens the desktop and loses the page. If you are fighting an in-page popup or overlay, take action=screenshot to read it and click the page's own close control; if a verification wall (slider/captcha) blocks the page, use action=request_scan. Never close the browser window itself")
 		}
 	}
-	if action == "screen_info" {
+	if action == "screen_info" || action == "android_app" || action == "android_input" {
 		if kind := desktopTurnDeviceKind(scope); desktop.BotDesktopTypeIsAndroid(kind) {
 			request["desktop_type"] = kind
 		}
-		if orient := desktopTurnOrientation(scope); orient != "" && request["orientation"] == nil {
-			request["known_orientation"] = orient
+		if action == "screen_info" {
+			if orient := desktopTurnOrientation(scope); orient != "" && request["orientation"] == nil {
+				request["known_orientation"] = orient
+			}
 		}
 	}
 	out, err := computeruse.CtlOK(desktopCtlCall(ctx, scope, display, request))

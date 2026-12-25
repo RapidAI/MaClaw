@@ -1167,3 +1167,65 @@ func TestCheckpointConversationReportsSystemTokens(t *testing.T) {
 		t.Fatalf("expected checkpoint to apply, got reason=%q", res.Reason)
 	}
 }
+
+func TestCheckpointMediumWindowLeavesHysteresisHeadroomNoThrash(t *testing.T) {
+	// Reproduces Bot 2 (hub.mypapers.top, 2026-12-25): a medium-window model
+	// (budget ~67.4K, 50% trigger ~33.7K, system ~11.5K) used to land at ~32.5K
+	// after every checkpoint (<1K below the 33.7K trigger) because fitBudget
+	// was min(budget*80%, system+20K+preview) ≈ 33.1K. Every subsequent tool
+	// call immediately re-triggered another mid-loop checkpoint, busting prompt
+	// caches and causing an amnesia loop.
+	sysContent := strings.Repeat("system instruction block ", 1850) // ~11.5K tokens
+	conversation := []interface{}{
+		map[string]string{"role": "system", "content": sysContent},
+		map[string]string{"role": "user", "content": "fetch 42 papers and write a detailed review PDF"},
+	}
+	for i := 0; i < 28; i++ {
+		id := fmt.Sprintf("step_%d", i)
+		conversation = append(conversation,
+			map[string]interface{}{
+				"role":       "assistant",
+				"content":    fmt.Sprintf("Reading paper batch %d.", i),
+				"tool_calls": []interface{}{map[string]interface{}{"id": id, "type": "function", "function": map[string]interface{}{"name": "desktop", "arguments": "{}"}}},
+			},
+			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": strings.Repeat("paper abstract and findings ", 130)},
+		)
+	}
+	opts := ContextCheckpointOptions{
+		ContextLimit: 80_000,
+		ToolsTokens:  12_600, // budget = 67,400 -> 50% trigger = 33,700
+		SessionKey:   "medium-window-hysteresis",
+		Tools:        []map[string]interface{}{checkpointReaderTool()},
+		Root:         t.TempDir(),
+	}
+	res := CheckpointConversation(conversation, opts)
+	if !res.Applied {
+		t.Fatalf("expected initial checkpoint to apply: %+v", res)
+	}
+	trigger := (opts.ContextLimit - opts.ToolsTokens) * defaultCheckpointThresholdPct / 100
+	headroom := trigger - res.AfterTokens
+	if headroom < 6_000 {
+		t.Fatalf("insufficient hysteresis headroom after medium-window checkpoint: trigger=%d after=%d headroom=%d (want >=6000)",
+			trigger, res.AfterTokens, headroom)
+	}
+	// Four consecutive ~1.2K-token tool rounds must NOT immediately re-trigger
+	// compaction.
+	cur := res.Conversation
+	for r := 0; r < 4; r++ {
+		id := fmt.Sprintf("post_%d", r)
+		cur = append(cur,
+			map[string]interface{}{
+				"role":       "assistant",
+				"content":    fmt.Sprintf("Next step %d", r),
+				"tool_calls": []interface{}{map[string]interface{}{"id": id, "type": "function", "function": map[string]interface{}{"name": "desktop", "arguments": "{}"}}},
+			},
+			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": strings.Repeat("tool output data ", 150)},
+		)
+		next := CheckpointConversation(cur, opts)
+		if next.Applied {
+			t.Fatalf("round %d re-triggered checkpoint immediately (thrashing): before=%d after=%d trigger=%d",
+				r, next.BeforeTokens, next.AfterTokens, trigger)
+		}
+	}
+	assertNoOrphanedCheckpointToolMessages(t, cur)
+}

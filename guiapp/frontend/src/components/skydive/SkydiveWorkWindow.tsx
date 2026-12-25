@@ -89,12 +89,25 @@ export default function SkydiveWorkWindow() {
     const lastLevelAtRef = useRef(0);
     const lastStatusSeqRef = useRef(-1);
     const lastUtteranceRef = useRef('');
-    const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+    const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number; pendingDx: number; pendingDy: number; rafId: number } | null>(null);
     const [dragging, setDragging] = useState(false);
+
+    const flushPendingDrag = useCallback(() => {
+        const state = dragRef.current;
+        if (!state) return;
+        state.rafId = 0;
+        const dx = Math.round(state.pendingDx);
+        const dy = Math.round(state.pendingDy);
+        state.pendingDx = 0;
+        state.pendingDy = 0;
+        if (dx !== 0 || dy !== 0) {
+            moveSkydiveWorkCardBy(dx, dy);
+        }
+    }, []);
 
     const onCardPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         if (e.button !== 0) return;
-        dragRef.current = { pointerId: e.pointerId, lastX: e.screenX, lastY: e.screenY };
+        dragRef.current = { pointerId: e.pointerId, lastX: e.screenX, lastY: e.screenY, pendingDx: 0, pendingDy: 0, rafId: 0 };
         setDragging(true);
         try {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -104,17 +117,30 @@ export default function SkydiveWorkWindow() {
     const onCardPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         const state = dragRef.current;
         if (!state || state.pointerId !== e.pointerId) return;
-        const dx = Math.round(e.screenX - state.lastX);
-        const dy = Math.round(e.screenY - state.lastY);
+        // SkydiveMoveWorkCard multiplies DIPs by the monitor scale on Go side.
+        const dx = e.screenX - state.lastX;
+        const dy = e.screenY - state.lastY;
         if (dx === 0 && dy === 0) return;
         state.lastX = e.screenX;
         state.lastY = e.screenY;
-        moveSkydiveWorkCardBy(dx, dy);
-    }, []);
+        state.pendingDx += dx;
+        state.pendingDy += dy;
+        if (state.rafId === 0) {
+            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+                state.rafId = window.requestAnimationFrame(flushPendingDrag);
+            } else {
+                flushPendingDrag();
+            }
+        }
+    }, [flushPendingDrag]);
 
     const endCardDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         const state = dragRef.current;
         if (!state || state.pointerId !== e.pointerId) return;
+        if (state.rafId !== 0 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(state.rafId);
+        }
+        flushPendingDrag();
         dragRef.current = null;
         setDragging(false);
         try {
@@ -122,6 +148,15 @@ export default function SkydiveWorkWindow() {
                 e.currentTarget.releasePointerCapture(e.pointerId);
             }
         } catch { /* ignore */ }
+    }, [flushPendingDrag]);
+
+    useEffect(() => () => {
+        const state = dragRef.current;
+        if (state && state.rafId !== 0 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(state.rafId);
+            state.rafId = 0;
+        }
+        dragRef.current = null;
     }, []);
     const phase = skydive.phase;
     const pressed = phase === 'on' || phase === 'acting';
@@ -148,7 +183,9 @@ export default function SkydiveWorkWindow() {
         if (status.phase === 'on' && typeof status.utterance === 'string') {
             const nextUtterance = status.utterance.trim();
             setPartial(nextUtterance);
-            if (!nextUtterance && lastUtteranceRef.current) setCaption('');
+            // Keep the completion summary caption visible when a round finishes
+            // ("done"), only clearing it on cancel-mark / pause resets.
+            if (!nextUtterance && lastUtteranceRef.current && status.reason !== 'done') setCaption('');
             lastUtteranceRef.current = nextUtterance;
         }
     }, []);

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -36,14 +37,14 @@ const (
 	bubaoOpsTurnTimeout = 100 * time.Second
 	// bubaoOpsMaxRounds 是一次运维回合最多问模型几次。
 	bubaoOpsMaxRounds = 5
-	// bubaoOpsMaxActionsPerRound 是每轮最多执行几个动作。
-	bubaoOpsMaxActionsPerRound = 6
+	// bubaoOpsMaxActionsPerRound 是每轮最多执行几个动作（支持批量停止/删除任务）。
+	bubaoOpsMaxActionsPerRound = 20
 	// bubaoOpsMaxActionsTotal 是一整个回合最多执行几个动作。
-	bubaoOpsMaxActionsTotal = 12
-	// bubaoOpsObservationMaxRunes 是回填给模型的动作结果长度上限。
-	bubaoOpsObservationMaxRunes = 6000
+	bubaoOpsMaxActionsTotal = 40
+	// bubaoOpsObservationMaxRunes 是回填给模型的动作结果长度上限（足够容纳百条任务清单）。
+	bubaoOpsObservationMaxRunes = 12000
 	// bubaoOpsReplyMaxRunes 是给用户看的回复长度上限。
-	bubaoOpsReplyMaxRunes = 400
+	bubaoOpsReplyMaxRunes = 1200
 	// bubaoOpsPendingTTL 是待确认动作的有效期。
 	bubaoOpsPendingTTL = 10 * time.Minute
 )
@@ -174,7 +175,7 @@ var (
 //
 // 读动作直接执行并把结果回填给模型；写动作在目录里登记过才执行，执行后
 // 由宿主校验；碰到要确认的动作就停下、生成 pending token，等用户点头。
-func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) BubaoOpsTurnResult {
+func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) {
 	if a == nil {
 		return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
 	}
@@ -188,7 +189,10 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) BubaoOpsTurnResult {
 		map[string]string{"role": "system", "content": bubaoOpsSystemPrompt()},
 		map[string]string{"role": "user", "content": bubaoOpsUserPrompt(text, req.Lang)},
 	}
-	result := BubaoOpsTurnResult{Handled: true}
+	result = BubaoOpsTurnResult{Handled: true}
+	defer func() {
+		log.Printf("[bubao] ops turn handled=%t status=%s steps=%d pending=%d", result.Handled, result.Status, len(result.Steps), len(result.PendingActions))
+	}()
 	totalActions := 0
 	lastReply := ""
 	for round := 1; round <= bubaoOpsMaxRounds; round++ {
@@ -348,7 +352,9 @@ func bubaoOpsSystemPrompt() string {
 	b.WriteString("规则：\n")
 	b.WriteString("- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n")
 	b.WriteString("- 格式：{\"handled\": true, \"reply\": \"给用户的一句话\", \"actions\": [动作, ...]}。\n")
-	b.WriteString("- handled 表示这件事该你管：该你管就 true；不该你管（例如要派一个新任务去做）就 false，actions 留空。\n")
+	b.WriteString("- handled 表示这件事该你管：凡是查询/筛选/查找/列举/修改/改名/停止/暂停/重试/改进/删除本机任务（task.*）、定时排期（schedule.*）、设置（config.*）、Skill、MCP、会话、记忆、知识库、异常台账的请求，都必须 handled=true 直接用下面的动作办完，绝不要交给外部新任务；只有真正需要新开 Agent 干活的业务请求（如查天气、写代码、写文章/报告、调研、翻译、处理文件等）才返回 handled=false 且 actions=[]。\n")
+	b.WriteString("- task.list 返回每件任务的 id、name、status、messages（聊天消息数）、empty_chat（true 表示没有聊天记录的空任务）、pinned、created、updated、project；查找空任务或按条件筛选/批量停止/删除任务时，先调 task.list 再基于真实结果回复或继续调 task.stop / task.delete。\n")
+	b.WriteString("- 停止/暂停任务用 task.stop；如涉及定时/周期任务可一并查 schedule.list 并按需调 schedule.pause。如果筛选后没有正在运行或启用的相关任务，如实告诉用户即可，不要编造已经停止。\n")
 	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句。\n")
 	b.WriteString("- 动作字段：action（必填）, id, query, limit, detail, targets, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。task.progress 可用 targets 一次查多件（最多 8 件，超出折叠）。\n")
 	b.WriteString("- 改配置用 config.patch，fields 里是「配置键: 值」；键必须是 config.schema 里 patchable 为 true 的。不确定当前值就先 config.read（可用 query 过滤键）。\n")
@@ -373,7 +379,9 @@ func bubaoOpsSystemPrompt() string {
 
 func bubaoOpsUserPrompt(text, lang string) string {
 	var b strings.Builder
-	b.WriteString("用户说：")
+	b.WriteString("当前时间：")
+	b.WriteString(bubaoDeleteSelectNow().Local().Format("2006-01-02 15:04"))
+	b.WriteString("\n用户说：")
 	b.WriteString(clipBubaoRunes(strings.TrimSpace(text), 1200))
 	b.WriteString("\n回复语言：")
 	b.WriteString(bubaoReplyLanguage(lang))
@@ -443,6 +451,11 @@ func (a *App) bubaoOpsExecuteStep(step BubaoOpsStep, confirmed bool) (BubaoOpsSt
 		}
 		res.OK = true
 		res.Message = "读取成功"
+		if action == "task.list" {
+			if compact := bubaoOpsCompactTaskListObs(data); compact != "" {
+				return res, clipBubaoRunes(compact, bubaoOpsObservationMaxRunes)
+			}
+		}
 		raw, err := json.Marshal(data)
 		if err != nil {
 			return res, "读取成功"
@@ -545,13 +558,56 @@ func bubaoOpsCloneMap(m map[string]interface{}) map[string]interface{} {
 	return out
 }
 
+func bubaoOpsCompactTaskListObs(data map[string]interface{}) string {
+	rawItems, ok := data["items"].([]map[string]interface{})
+	if !ok {
+		return ""
+	}
+	if len(rawItems) == 0 {
+		return "共 0 件任务。"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "共 %d 件任务：\n", len(rawItems))
+	for _, item := range rawItems {
+		id, _ := item["id"].(string)
+		name, _ := item["name"].(string)
+		status, _ := item["status"].(string)
+		msgCount, _ := item["message_count"].(int)
+		pinned, _ := item["pinned"].(bool)
+		created, _ := item["created_at"].(string)
+		updated, _ := item["last_activity"].(string)
+		workingDir, _ := item["working_dir"].(string)
+		fmt.Fprintf(&b, "- id=%s | name=%s | status=%s | messages=%d | empty_chat=%t",
+			strings.TrimSpace(id),
+			truncateDeleteRunes(name, 60),
+			strings.TrimSpace(status),
+			msgCount,
+			msgCount == 0,
+		)
+		if ts := bubaoShortTimestamp(created); ts != "" {
+			fmt.Fprintf(&b, " | created=%s", ts)
+		}
+		if ts := bubaoShortTimestamp(updated); ts != "" {
+			fmt.Fprintf(&b, " | updated=%s", ts)
+		}
+		if proj := bubaoWorkingDirLabel(workingDir); proj != "" {
+			fmt.Fprintf(&b, " | project=%s", proj)
+		}
+		if pinned {
+			b.WriteString(" | pinned=true")
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func bubaoOpsObservationLine(index int, step BubaoOpsStep, res BubaoOpsStepResult, obs string) string {
 	status := "成功"
 	if !res.OK {
 		status = "失败"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d. %s（%s）%s：%s", index, step.Action, res.Mode, status, clipBubaoRunes(obs, 1500))
+	fmt.Fprintf(&b, "%d. %s（%s）%s：%s", index, step.Action, res.Mode, status, clipBubaoRunes(obs, bubaoOpsObservationMaxRunes))
 	return b.String()
 }
 

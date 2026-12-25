@@ -1050,3 +1050,42 @@ func TestSteerContinueOnPausedCommitmentDeliversExtraAndClearsRunPause(t *testin
 		t.Fatal("stale runPauses entry was not cleared after resuming paused commitment")
 	}
 }
+
+func TestHubIntakeChangeTargetingScheduledRunCancelsAndStartsFresh(t *testing.T) {
+	fake := &intakeSrv{
+		intake: `{"kind":"change","run_id":"run_sched_old","run_origin":"schedule","commitment_id":"commitment_schedule_task_1","instruction":"【改变做法】改用 C++ 开发贪吃蛇","ack":"好的，我改用 C++ 来开发这个贪吃蛇游戏。","pace":"direct"}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_sched_old"): {
+			runID: "run_sched_old", botID: "bot_alice", task: "跟进本机 MCP 上的贪吃蛇开发任务", status: "running", started: time.Now(),
+		},
+	}
+
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "使用c++开发", "execute", "turn-change-sched")
+	if err != nil {
+		t.Fatalf("AdmitDesktopMessage failed: %v", err)
+	}
+	fake.mu.Lock()
+	supps := len(fake.supps)
+	cancels := fake.cancels
+	posts := append([]string(nil), fake.posts...)
+	fake.mu.Unlock()
+	if supps != 0 {
+		t.Fatalf("change targeting scheduled run must not supplement the old scheduled run, got supps=%d", supps)
+	}
+	if cancels != 1 {
+		t.Fatalf("expected obsolete scheduled run to be cancelled once, got cancels=%d", cancels)
+	}
+	if len(posts) != 1 {
+		t.Fatalf("expected one fresh interactive run post, got %d (%v)", len(posts), posts)
+	}
+	if !strings.Contains(posts[0], "改用 C++ 开发贪吃蛇") || strings.Contains(posts[0], "【改变做法】") {
+		t.Fatalf("fresh interactive run content unexpected: %s", posts[0])
+	}
+	if adm.RunID != "run_turn" || adm.Kind != "new" {
+		t.Fatalf("expected fresh run admission, got %+v", adm)
+	}
+}

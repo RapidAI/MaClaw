@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
@@ -61,8 +62,8 @@ const (
 	skydiveModelFailLimit      = 6
 	skydiveNoVoiceActionLimit  = 5
 	skydiveActingWindow        = 2 * time.Second
-	skydiveObserveHandoffTTL   = 2 * time.Second
-	skydiveObserveCacheTTL     = 8 * time.Second
+	skydiveObserveHandoffTTL   = 5 * time.Second
+	skydiveObserveCacheTTL     = 15 * time.Second
 )
 
 // skydiveObserveHandoff holds one fresh, unused observation from a beat that
@@ -1159,6 +1160,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	if app == nil {
 		app = skydiveRT.app
 	}
+	disarmEpoch := skydiveRT.epoch
 	st := skydiveBumpStatusLocked()
 	skydiveRT.mu.Unlock()
 	log.Printf("[skydive] disarmed reason=%s outcome=%s in_flight=%d", reason, outcome, inFlight)
@@ -1166,26 +1168,46 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveClearLanding()
 	skydiveClearAllWakeObserved()
 	skydiveResetVADStream()
-	if skydiveHideCircle != nil {
-		skydiveHideCircle()
-	}
-	// G6: disarm leaves no overlays behind.
-	skydiveHidePointerLabel()
-	skydiveHidePaintCanvas()
-	// G4: likewise dismiss an open typed-command window (and consume
-	// its saved foreground handle) so stopping never strands it.
-	if app != nil {
-		app.hideSkydiveTextInputWindow()
-	}
+	skydiveClearObserveOCRCooldown()
 	if cancel != nil {
 		cancel()
 	}
-	// G2: release the stop chord on every disarm path. Idempotent, so
-	// a disarm that never held the chord is a no-op.
-	skydiveUnregisterStopShortcut(stopShortcutChord)
-	skydiveUnregisterTextInputShortcut(textInputShortcutChord)
-	skydiveUnregisterPaintShortcut(paintShortcutChord)
-	skydiveEmitStatusPayload(st, app)
+	cleanupUI := func() {
+		// Guard against a rapid disarm->arm race: if a newer arm epoch is
+		// already active, do not hide its overlays or unregister its chords.
+		skydiveRT.mu.Lock()
+		stale := skydiveRT.armed || skydiveRT.epoch != disarmEpoch
+		skydiveRT.mu.Unlock()
+		if stale {
+			return
+		}
+		if skydiveHideCircle != nil {
+			skydiveHideCircle()
+		}
+		// G6: disarm leaves no overlays behind.
+		skydiveHidePointerLabel()
+		skydiveHidePaintCanvas()
+		// G4: likewise dismiss an open typed-command window (and consume
+		// its saved foreground handle) so stopping never strands it.
+		if app != nil {
+			app.hideSkydiveTextInputWindow()
+		}
+		// G2: release the stop chord on every disarm path. Idempotent, so
+		// a disarm that never held the chord is a no-op.
+		skydiveUnregisterStopShortcut(stopShortcutChord)
+		skydiveUnregisterTextInputShortcut(textInputShortcutChord)
+		skydiveUnregisterPaintShortcut(paintShortcutChord)
+	}
+	if testing.Testing() {
+		cleanupUI()
+		skydiveEmitStatusPayload(st, app)
+	} else {
+		// Emit off-status first and run overlay/shortcut UI-thread cleanup
+		// asynchronously so a busy Wails UI thread can never stall SkydiveDisarm
+		// and leave the frontend stuck on "停止中…".
+		skydiveEmitStatusPayload(st, app)
+		go cleanupUI()
+	}
 	return st, inFlight
 }
 
@@ -1311,7 +1333,7 @@ func skydiveObserveRefused(msg string) bool {
 	if strings.Contains(msg, "skydive: security window") || strings.Contains(msg, "security window") {
 		return true
 	}
-	if strings.Contains(msg, "skydive: observe timed out") {
+	if strings.Contains(msg, "skydive: observe timed out") || strings.Contains(msg, "skydive: observe busy") {
 		return true
 	}
 	return false

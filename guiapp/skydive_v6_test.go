@@ -719,16 +719,22 @@ func TestSkydiveFinishPendingWakeWhileWakeRunningDoesNotStartVoice(t *testing.T)
 	skydiveRT.wakeEpoch = epoch
 	skydiveRT.mu.Unlock()
 	skydiveMarkPendingWake(epoch, app)
-	if err := app.SkydiveFinishUtterance("打开记事本"); err != nil {
+	// Empty finish leaves pendingWake owned by the running wake.
+	if err := app.SkydiveFinishUtterance(""); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
 	if voiceCalls.Load() != 0 {
-		t.Fatalf("pending wake while a wake runs still started voice: %d", voiceCalls.Load())
+		t.Fatalf("empty finish while a wake runs still started voice: %d", voiceCalls.Load())
 	}
 	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); !pending {
-		t.Fatal("finish cleared the pending wake owned by the running wake")
+		t.Fatal("empty finish cleared the pending wake owned by the running wake")
 	}
+	// A real spoken command supersedes pendingWake so it keeps voice authority (type/key).
+	if err := app.SkydiveFinishUtterance("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 3*time.Second, func() bool { return voiceCalls.Load() == 1 }, "real spoken command did not start voice over pending wake")
 	skydiveRT.mu.Lock()
 	skydiveRT.wakeRunning = false
 	skydiveRT.pendingWake = false
@@ -2049,8 +2055,8 @@ func TestSkydiveCheckShowsSayBubbleAndDisarmsOnDone(t *testing.T) {
 	if clicks.Load() != 0 {
 		t.Fatalf("check clicked: %d", clicks.Load())
 	}
-	if skydiveArmed() {
-		t.Fatal("done check left skydive on")
+	if !skydiveArmed() {
+		t.Fatal("done check disarmed skydive instead of staying ready for next voice command")
 	}
 	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonDone {
 		t.Fatalf("reason=%v want done", got)

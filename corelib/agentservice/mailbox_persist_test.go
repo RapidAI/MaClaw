@@ -340,3 +340,59 @@ func TestRejectedOAuthUsesTheSavedLogin(t *testing.T) {
 		t.Fatalf("got=%s err=%v", got, err)
 	}
 }
+
+func TestMailboxRuntimePicksUpMidRunAddedAccount(t *testing.T) {
+	// Reproduces Bot 2 (hub.mypapers.top, 2026-12-25): the run started at
+	// 20:23 with no mailbox accounts, the user added Gmail at 20:32 mid-run,
+	// and subsequent mailbox_query/mailbox_send calls still saw the stale
+	// empty snapshot from 20:23 because mailboxRuntime() cached c.mailboxHost
+	// from c.appCfg without refreshing from the service store.
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "test-token-secret-0123456789012345"}, NewMemoryStore(), EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := Principal{TenantID: "tenant", UserID: "user"}
+	if err := svc.EnsurePrincipal(context.Background(), principal, "user@example.com", "User"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	exec := &CoreAgentExecutor{
+		MailboxSecretDir: dir,
+	}
+	exec.SetService(svc)
+	cb := &coreAgentCallbacks{
+		ctx:       context.Background(),
+		executor:  exec,
+		principal: principal,
+		session:   Session{ID: "sess-midrun-mail"},
+	}
+
+	// First call caches c.mailboxHost when no account exists yet.
+	first := cb.ExecuteToolStructured("mailbox_query", `{"action":"list_accounts"}`)
+	if strings.Contains(first.Result, "znsoft@gmail.com") {
+		t.Fatalf("unexpected account before configuration: %s", first.Result)
+	}
+
+	// Mid-run: operator adds Gmail account + secret via service config.
+	acct := mailbox.Account{
+		ID:                "mb_midrun",
+		Name:              "Gmail",
+		Address:           "znsoft@gmail.com",
+		Enabled:           true,
+		Default:           true,
+		Outbound:          &mailbox.Endpoint{Host: "smtp.gmail.com", Port: 465, Security: "tls", Username: "znsoft@gmail.com"},
+		SecretRefOutbound: mailbox.SecretRef("mb_midrun", mailbox.SideOutbound),
+	}
+	if _, err := svc.ReplaceMailboxAccounts(context.Background(), principal, []mailbox.Account{acct}, nil); err != nil {
+		t.Fatalf("ReplaceMailboxAccounts: %v", err)
+	}
+	if err := WriteMailboxSecret(dir, principal.TenantID, principal.UserID, "mb_midrun", mailbox.SideOutbound, "tok-secret"); err != nil {
+		t.Fatalf("WriteMailboxSecret: %v", err)
+	}
+
+	// Subsequent call in the SAME running turn must immediately see the new account.
+	second := cb.ExecuteToolStructured("mailbox_query", `{"action":"list_accounts"}`)
+	if !strings.Contains(second.Result, "Gmail") || !strings.Contains(second.Result, "znsoft@gmail.com") {
+		t.Fatalf("mid-run added account not visible to mailbox_query: %s", second.Result)
+	}
+}

@@ -1058,7 +1058,7 @@ func (h *IMMessageHandler) doLLMRequestStream(
 					meteredOnToken("\x01" + delta)
 				}
 			}
-			resp, err = doACPLLMRequest(scheduledCtx, cfg, messages, meteredOnToken, onReasoning)
+			resp, err = doACPLLMRequest(scheduledCtx, cfg, messages, tools, meteredOnToken, onReasoning)
 		} else if cfg.IsResponsesWebSocket() {
 			resp, err = h.doResponsesWSLLMRequestStream(scheduledCtx, cfg, messages, tools, httpClient, meteredOnToken, metrics)
 		} else if cfg.IsResponsesAPI() {

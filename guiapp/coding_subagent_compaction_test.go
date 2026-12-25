@@ -33,6 +33,51 @@ func TestSubAgentCompactionIncludesReadFilesAndKeepsEarlierModified(t *testing.T
 	}
 }
 
+func TestSubAgentCompactionPreservesOlderFailedCommandsAndWarnsZeroMutation(t *testing.T) {
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	cmds := []CodingSubAgentCommandResult{
+		{Command: "wsl -l -v", Succeeded: false},
+		{Command: "go test ./...", Succeeded: false},
+		{Command: "docker version", Succeeded: false},
+	}
+	// Push 12 newer successful commands (including a later passing `go test ./...`)
+	// so the failed probes age out of the last-10 window.
+	for i := 0; i < 11; i++ {
+		cmds = append(cmds, CodingSubAgentCommandResult{
+			Command:   fmt.Sprintf("git status --step=%d", i),
+			Succeeded: true,
+		})
+	}
+	cmds = append(cmds, CodingSubAgentCommandResult{
+		Command:   "go test ./...",
+		Succeeded: true,
+	})
+	compactor := NewSubAgentCompactor(8000,
+		func() []string { return nil },
+		func() []string { return nil },
+		func() []string { return []string{".github/workflows/ci.yml"} },
+		func() []CodingSubAgentCommandResult { return cmds },
+	)
+	compactor.expectsMutationFn = func() bool { return true }
+	summary := compactor.buildCompactionSummary(nil, "新增 CI 配置")
+	if !strings.Contains(summary, "此前已失败命令") || !strings.Contains(summary, "wsl -l -v") || !strings.Contains(summary, "docker version") {
+		t.Fatalf("expected older failed commands preserved across compaction:\n%s", summary)
+	}
+	// `go test ./...` later succeeded, so it must not appear in the older-failed block.
+	if idx := strings.Index(summary, "此前已失败命令"); idx >= 0 && strings.Contains(summary[idx:], "go test ./...") {
+		t.Fatalf("later-succeeded command must not be listed under older failed commands:\n%s", summary)
+	}
+	if !strings.Contains(summary, "当前尚未修改任何文件") {
+		t.Fatalf("expected zero-mutation anti-reread warning:\n%s", summary)
+	}
+	// Read-only tasks (expectsMutationFn=false) should not get the zero-mutation edit nudge.
+	compactor.expectsMutationFn = func() bool { return false }
+	roSummary := compactor.buildCompactionSummary(nil, "只读审查")
+	if strings.Contains(roSummary, "当前尚未修改任何文件") {
+		t.Fatalf("read-only compaction should not emit edit warning:\n%s", roSummary)
+	}
+}
+
 func TestSubAgentCompactionSplitsOversizedTurn(t *testing.T) {
 	t.Setenv("MACLAW_HANDOFF_MEMO", "")
 	compactor := NewSubAgentCompactor(8000, nil, nil, nil, nil)

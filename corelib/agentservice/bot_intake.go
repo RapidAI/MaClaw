@@ -83,6 +83,7 @@ type BotIntakeSchedule struct {
 type BotIntake struct {
 	Kind         string `json:"kind"`
 	RunID        string `json:"run_id,omitempty"`
+	RunOrigin    string `json:"run_origin,omitempty"`
 	CommitmentID string `json:"commitment_id,omitempty"`
 	// Answer is the exact choice label a deterministic route resolved a
 	// waiting commitment's reply to (an option text matched from A/1/typed).
@@ -1040,7 +1041,15 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		out.Ack = fallbackAsk
 		out.Told = fallbackAsk
 	}
-	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, instanceID, content, out); err != nil {
+	if out.Kind == "change" && s.intakeTargetsScheduledRun(p, instanceID, out) {
+		// A user's direction change ("使用c++开发") must not be stapled onto
+		// a running routine-check schedule (bot_origin="schedule"): doing so
+		// traps the new direction inside the old schedule's prompt and
+		// pollutes the schedule commitment with a hybrid spec. Marking
+		// RunOrigin="schedule" tells Hub to cancel the obsolete scheduled
+		// firing and launch a clean interactive run with the updated order.
+		out.RunOrigin = "schedule"
+	} else if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, instanceID, content, out); err != nil {
 		// A supplement must never be acknowledged merely because a live run might
 		// hear it once. If the durable requirement write failed, settle as a retryable
 		// reply instead of letting Hub execute the sentence as a new task.
@@ -1049,6 +1058,29 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	syncOpenSpec(p.TenantID, p.UserID, bot, content, out)
 	return out, nil
+}
+
+// intakeTargetsScheduledRun reports whether an intake decision points at a
+// scheduled timer's commitment or a live run whose bot_origin is "schedule".
+func (s *Service) intakeTargetsScheduledRun(p Principal, instanceID string, out BotIntake) bool {
+	if ScheduleTaskIDFromCommitmentID(out.CommitmentID) != "" {
+		return true
+	}
+	if s == nil || s.store == nil || strings.TrimSpace(instanceID) == "" || strings.TrimSpace(out.RunID) == "" {
+		return false
+	}
+	runs, err := s.store.ListRuns(p.TenantID, p.UserID, instanceID)
+	if err != nil {
+		return false
+	}
+	target := strings.TrimSpace(out.RunID)
+	for _, run := range runs {
+		if strings.TrimSpace(run.ID) != target {
+			continue
+		}
+		return strings.EqualFold(strings.TrimSpace(run.Metadata["bot_origin"]), "schedule")
+	}
+	return false
 }
 
 // persistIntakeCommitmentRequirement makes an accepted supplement durable at

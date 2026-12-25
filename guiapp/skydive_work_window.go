@@ -155,6 +155,12 @@ func (a *App) SkydiveMoveWorkCard(dx, dy int) {
 	hwnd := skydiveWorkHWND
 	skydiveWorkUserDragged = true
 	skydiveWorkMu.Unlock()
+	// Dragging the Skydive work card moves the mouse intentionally; clear the
+	// takeover pointer anchor so the next voice click is not blocked by
+	// pointer_moved.
+	skydiveRT.mu.Lock()
+	skydiveRT.pointerBaseSet = false
+	skydiveRT.mu.Unlock()
 	if hwnd != 0 {
 		_, _, scale, ok := skydivePrimaryScreenSizeFn()
 		if !ok || scale <= 0 {

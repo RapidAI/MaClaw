@@ -136,4 +136,46 @@ func TestSkydiveTrimSilenceAndObserveTimeoutRefused(t *testing.T) {
 	if !skydiveObserveRefused("skydive: observe timed out") {
 		t.Fatal("observe timeout message must be refused so it is never cached or sent to the LLM")
 	}
+	// Long clip (>2.5s) splits into bounded sliding windows covering the tail.
+	longClip := make([]float32, 16000*12)
+	wins := skydiveSpeakerWindows(longClip)
+	if len(wins) == 0 || len(wins) > skydiveSpeakerMaxWindows {
+		t.Fatalf("unexpected window count=%d", len(wins))
+	}
+	if len(wins[0]) != skydiveSpeakerWindowSamples {
+		t.Fatalf("window len=%d, want %d", len(wins[0]), skydiveSpeakerWindowSamples)
+	}
+}
+
+func TestSkydiveHearPartialDoesNotCorruptUtteranceWhenVoiceprintEnrolled(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "计算器")
+	skydiveSpeakerMu.Lock()
+	prevLoaded := skydiveSpeakerLoaded
+	prevEmb := skydiveSpeakerEmbedding
+	skydiveSpeakerLoaded = true
+	skydiveSpeakerEmbedding = []float32{1, 0, 0, 0}
+	skydiveSpeakerMu.Unlock()
+	t.Cleanup(func() {
+		skydiveSpeakerMu.Lock()
+		skydiveSpeakerLoaded = prevLoaded
+		skydiveSpeakerEmbedding = prevEmb
+		skydiveSpeakerMu.Unlock()
+	})
+	app := &App{}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.utterance = "计算根号2"
+	skydiveRT.mu.Unlock()
+	if err := app.SkydiveHearPartial("可按40。"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRT.mu.Lock()
+	got := skydiveRT.utterance
+	skydiveRT.mu.Unlock()
+	if got != "计算根号2" {
+		t.Fatalf("unverified partial overwrote utterance: got %q, want %q", got, "计算根号2")
+	}
 }

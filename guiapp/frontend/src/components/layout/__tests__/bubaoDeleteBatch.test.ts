@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+    applyModelDeleteTargetsToPlan,
     attachDeleteTargetsToPlan,
     commitStewardPlan,
     extractDeleteKeyword,
@@ -99,5 +100,24 @@ describe("bubao batch delete matching and commit", () => {
         }
         const createPlan = planStewardTurn("写一份周报", [], [], "zh", "create_task");
         expect(stewardReplyIsComposable(createPlan)).toBe(true);
+    });
+
+    it("renders model note cleanly and never stuffs explanation sentences into quoted keyword", () => {
+        const plan1 = planStewardTurn("帮我删除一些空任务（没有聊天记录的任务）", [], [], "zh");
+        applyModelDeleteTargetsToPlan(plan1, [], "", "zh", "当前没有空的任务记录。");
+        expect(plan1.needsConfirm).toBe(false);
+        expect(plan1.reply).toBe("当前没有空的任务记录，什么也没删。");
+        expect(plan1.reply).not.toContain("「");
+
+        const plan2 = planStewardTurn("帮我删除一些空任务（没有聊天记录的任务）", [], [], "zh");
+        applyModelDeleteTargetsToPlan(
+            plan2,
+            [],
+            "无法从任务列表中识别'空任务'，因为列表中只提供了任务ID和名称，缺少聊天记录或状态数据。",
+            "zh",
+        );
+        expect(plan2.needsConfirm).toBe(false);
+        expect(plan2.reply).not.toContain("和「无法");
+        expect(plan2.reply).toContain("什么也没删");
     });
 });

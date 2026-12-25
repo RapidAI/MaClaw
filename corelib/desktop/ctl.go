@@ -82,15 +82,20 @@ const (
 	// server does not: that path always drives the owner's shared Linux
 	// desktop, which has no device to touch.
 	CtlAndroidInput = "android_input"
+
+	// CtlAndroidApp installs, launches, stops, or lists Android packages on
+	// a phone or tablet bot's own redroid container over adb. desktopd
+	// answers it directly; it never reaches the Linux supervisor.
+	CtlAndroidApp = "android_app"
 )
 
 // IsCtlHubOnlyOp reports whether op may not be sent through the desktop MCP
-// server: the view hold ops, the demo recording ops, and the touch op that
-// only makes sense on one specific device. The MCP path always drives the
-// owner's shared Linux desktop, so a touch there has no device to act on.
+// server: the view hold ops, the demo recording ops, and the device ops that
+// only make sense on one specific Android device. The MCP path always drives
+// the owner's shared Linux desktop, so a device op there has no target.
 func IsCtlHubOnlyOp(op string) bool {
 	switch op {
-	case CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput:
+	case CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput, CtlAndroidApp:
 		return true
 	}
 	return false
@@ -118,7 +123,7 @@ func CtlOpNeedsLiveScreen(op string) bool {
 }
 
 // CtlBotOps are accepted only for a bot desktop (desktop_mode=isolated).
-var CtlBotOps = []string{CtlBotState, CtlTakeoverBegin, CtlTakeoverEnd, CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput}
+var CtlBotOps = []string{CtlBotState, CtlTakeoverBegin, CtlTakeoverEnd, CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput, CtlAndroidApp}
 
 // IsCtlBotOp reports whether op is one of CtlBotOps.
 func IsCtlBotOp(op string) bool {

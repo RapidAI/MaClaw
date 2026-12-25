@@ -14,6 +14,7 @@ import {
     planStewardTurn,
     resetStewardForTests,
     statusListTopic,
+    stewardListAsk,
     stewardListHit,
     stewardReplyIsComposable,
     stewardTaskListReply,
@@ -100,11 +101,88 @@ describe('布宝的任务状态管理', () => {
         expect(statusListTopic('有哪些任务在运行')).toBe('');
         // 「所有」是一个集合，不是一类事：剥掉它，答的就是全部任务。
         expect(statusListTopic('列出所有任务')).toBe('');
+        // 「有没有出异常的任务？」问的是 flagged 状态面，不能把「有没有」切半留下「没有出异常」。
+        expect(statusListTopic('有没有出异常的任务？')).toBe('');
+    });
+
+    it('清单问句与件数问句共用状态面判读', () => {
+        expect(stewardListAsk('有没有出异常的任务？')).toEqual({
+            question: 'flagged',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
+        expect(stewardListAsk('有没有出了异常的任务？')).toEqual({
+            question: 'flagged',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
+        expect(stewardListAsk('有没有出现异常的任务？')).toEqual({
+            question: 'flagged',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
+        expect(stewardListAsk('有哪些任务在运行')).toEqual({
+            question: 'running',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
+        expect(stewardListAsk('龙芯相关的任务有没有出异常的？')).toEqual({
+            question: 'flagged',
+            topic: '龙芯',
+            negated: false,
+            pending: false,
+        });
+        // 复合词话题不被形容词状态词咬碎：「异常排查」仍是话题。
+        expect(stewardListAsk('有没有异常排查的任务？')).toEqual({
+            question: 'total',
+            topic: '异常排查',
+            negated: false,
+            pending: false,
+        });
+        // 时间/范围副词开头不抢走后半句话题或状态面。
+        expect(stewardListAsk('现在有没有出异常的任务？')).toEqual({
+            question: 'flagged',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
+        expect(stewardListAsk('目前有哪些天气相关的任务？')).toEqual({
+            question: 'total',
+            topic: '天气',
+            negated: false,
+            pending: false,
+        });
+        // 「跟/和」开头的两字词不被剥成单字。
+        expect(stewardListAsk('跟踪的任务有哪些？')).toEqual({
+            question: 'total',
+            topic: '跟踪',
+            negated: false,
+            pending: false,
+        });
+        // 句尾助词「了」不阻断状态面识别，同时保住「停了」等自带「了」的词。
+        expect(stewardListAsk('有没有任务出异常了？')).toEqual({
+            question: 'flagged',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
+        expect(stewardListAsk('有哪些任务停了？')).toEqual({
+            question: 'paused',
+            topic: '',
+            negated: false,
+            pending: false,
+        });
     });
 
     it('话题认领任务：认头一个词，不认只沾边的', () => {
         expect(stewardListHit('龙芯开发', '龙芯开发板子调研')).toBe(true);
         expect(stewardListHit('龙芯开发', '后端开发')).toBe(false);
+        // 语法停用词「没有」不能把「有没有」硬匹成命中。
+        expect(stewardListHit('没有出异常', '检查确认本机的NPU有没有被用于嵌入模型推理')).toBe(false);
     });
 
     it('清单答复点名任务和状态', () => {

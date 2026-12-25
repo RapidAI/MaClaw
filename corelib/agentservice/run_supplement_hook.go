@@ -220,12 +220,21 @@ func formatSupplementSummary(items []string) string {
 	var b strings.Builder
 	b.WriteString(supplementMarker)
 	b.WriteString("\n[supplementary instructions from the person running this task]")
+	hasChange := false
 	for i, item := range items {
 		fmt.Fprintf(&b, "\n%d. %s", i+1, item)
+		if strings.Contains(item, botIntakeChangeMark) {
+			hasChange = true
+		}
 	}
-	b.WriteString("\nThese are additions to the task already in progress, not a new request.")
-	b.WriteString(" Apply them to the steps still ahead; completed work stays done unless one of these lines changes it.")
-	b.WriteString(" A line starting with 【改变做法】 changes the direction of the task: drop or redo the steps it overrides.")
+	if hasChange {
+		b.WriteString("\nA line starting with 【改变做法】 supersedes the previous approach or direction of this task.")
+		b.WriteString(" Stop pursuing the superseded approach immediately and do NOT deliver, send, or upload files or artifacts from the old approach unless the person explicitly asked to keep them.")
+		b.WriteString(" Pivot to the new approach now and only deliver outputs that match it; apply any other lines above to the steps ahead.")
+	} else {
+		b.WriteString("\nThese are additions to the task already in progress, not a new request.")
+		b.WriteString(" Apply them to the steps still ahead; completed work stays done unless one of these lines changes it.")
+	}
 	b.WriteString(" Your final reply says in one short sentence how each of these lines was applied (or why one could not be).")
 	return b.String()
 }

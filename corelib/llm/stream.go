@@ -311,7 +311,7 @@ func DoOpenAIRequestStreamWithOptions(
 ) (*Response, error) {
 	opts.Tools = tools
 	if IsACPConfig(cfg) {
-		return doRegisteredACPRequest(ctx, cfg, messages, onToken, onReasoning)
+		return doRegisteredACPRequest(ctx, cfg, messages, tools, onToken, onReasoning)
 	}
 	if cfg.IsGoogleProtocol() {
 		opts.Stream = true
