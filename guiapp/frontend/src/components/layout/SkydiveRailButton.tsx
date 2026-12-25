@@ -3,6 +3,14 @@ import { EventsOn, EventsEmit } from '../../../wailsjs/runtime';
 import { LoadConfigForUI, PatchConfigFields, SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydivePrewarmWorkWindow, SkydiveResetMemory, SkydiveSetWorkCardCompact, SkydiveSetWorkCardPositionMode, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
+import {
+    readSkydiveCaptureMode,
+    readSkydiveVoiceThreshold,
+    runSkydiveVoiceCalibration,
+    writeSkydiveCaptureMode,
+    writeSkydiveVoiceThreshold,
+    type SkydiveCaptureMode,
+} from '../ai/skydiveVoiceCalibration';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
 import { SkydiveDiagnosticsPanel } from '../skydive/SkydiveDiagnosticsPanel';
@@ -138,6 +146,11 @@ export function SkydiveRailButton() {
     const [workCompact, setWorkCompact] = useState<boolean>(() => {
         try { return typeof localStorage !== 'undefined' && localStorage.getItem(WORK_COMPACT_KEY) === 'yes'; } catch { return false; }
     });
+    const [captureMode, setCaptureMode] = useState<SkydiveCaptureMode>(readSkydiveCaptureMode);
+    const [voiceThreshold, setVoiceThreshold] = useState<number>(readSkydiveVoiceThreshold);
+    const [voiceprintEnrolled, setVoiceprintEnrolled] = useState<boolean>(false);
+    const [calibratingStage, setCalibratingStage] = useState<'' | 'ambient' | 'speak' | 'enrolling'>('');
+    const [calibrationNote, setCalibrationNote] = useState<string>('');
     const [toast, setToast] = useState('');
     // G7 L0 settings, hydrated from config on mount and patched back
     // through PatchConfigFields; the committed config wins on return.
@@ -249,6 +262,74 @@ export function SkydiveRailButton() {
     useEffect(() => {
         if (phase !== 'arming') setPending('');
     }, [phase]);
+
+    useEffect(() => {
+        writeSkydiveCaptureMode(captureMode);
+        try {
+            const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
+            const fn = app ? app.SkydiveSetCaptureMode : undefined;
+            if (typeof fn === 'function') {
+                void Promise.resolve((fn as (m: string) => unknown).call(app, captureMode)).catch(() => {});
+            }
+        } catch { /* ignore */ }
+    }, [captureMode]);
+
+    useEffect(() => {
+        if (!panelOpen) return;
+        try {
+            const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
+            const fn = app ? app.SkydiveSpeakerStatus : undefined;
+            if (typeof fn === 'function') {
+                void Promise.resolve((fn as () => unknown).call(app)).then((st) => {
+                    if (st && typeof st === 'object') {
+                        setVoiceprintEnrolled((st as { enrolled?: unknown }).enrolled === true);
+                    }
+                }).catch(() => {});
+            }
+        } catch { /* ignore */ }
+    }, [panelOpen]);
+
+    const handleCalibrateVoice = async () => {
+        if (calibratingStage || pressed) return;
+        if (typeof voiceInputBusy === 'function' && voiceInputBusy()) {
+            setCalibrationNote('麦克风正被语音输入占用，请稍后再试');
+            return;
+        }
+        setCalibrationNote('');
+        setCalibratingStage('ambient');
+        setSkydiveHoldsMicrophone(true);
+        try {
+            const res = await runSkydiveVoiceCalibration((stage) => setCalibratingStage(stage));
+            setVoiceThreshold(res.threshold);
+            setVoiceprintEnrolled(res.voiceprintEnrolled);
+            if (res.voiceprintEnrolled) {
+                setCalibrationNote(`校准完成（门限 ${res.threshold.toFixed(3)} · 本地声纹已启用）`);
+            } else if (res.voiceprintError) {
+                setCalibrationNote(`近场门限已校准（${res.threshold.toFixed(3)}）；声纹未启用：${res.voiceprintError}`);
+            } else {
+                setCalibrationNote(`近场门限已校准（${res.threshold.toFixed(3)}）`);
+            }
+        } catch (err) {
+            setCalibrationNote(errorText(err, '声音校准失败'));
+        } finally {
+            setSkydiveHoldsMicrophone(false);
+            setCalibratingStage('');
+        }
+    };
+
+    const handleClearCalibration = () => {
+        writeSkydiveVoiceThreshold(0);
+        setVoiceThreshold(0);
+        setVoiceprintEnrolled(false);
+        setCalibrationNote('已清除声音与声纹校准');
+        try {
+            const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
+            const fn = app ? app.SkydiveClearSpeakerVoiceprint : undefined;
+            if (typeof fn === 'function') {
+                void Promise.resolve((fn as () => unknown).call(app)).catch(() => {});
+            }
+        } catch { /* ignore */ }
+    };
 
     const handleLevel = useCallback((rms: number) => {
         const now = Date.now();
@@ -484,6 +565,15 @@ export function SkydiveRailButton() {
         // have made it ready. The arming state above covers the wait and a
         // real failure carries its actionable reason.
         try {
+            // Sync capture mode before arming so backend PTT polling and
+            // frontend capture never desync after an app restart.
+            try {
+                const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
+                const setMode = app ? app.SkydiveSetCaptureMode : undefined;
+                if (typeof setMode === 'function') {
+                    await Promise.resolve((setMode as (m: string) => unknown).call(app, captureMode));
+                }
+            } catch { /* best-effort */ }
             const key = (typeof getActiveSessionKey === 'function' ? getActiveSessionKey() : '') || 'desktop-user';
             const busy = typeof voiceInputBusy === 'function' ? voiceInputBusy() : false;
             const result = await SkydiveArm(key, busy);
@@ -509,11 +599,14 @@ export function SkydiveRailButton() {
             const result = await SkydiveDisarm();
             if (result && typeof result === 'object') {
                 applyStatus(result);
-            } else {
-                setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
             }
+            // Guarantee the rail button settles to off even if applyStatus
+            // skipped a duplicate/older seq payload.
+            setSkydive(prev => (prev.phase === 'arming' ? { ...prev, phase: 'off', armed: false } : prev));
         } catch {
             setSkydive(prev => ({ ...prev, phase: 'on', armed: true }));
+        } finally {
+            setPending('');
         }
     };
 
@@ -669,6 +762,62 @@ export function SkydiveRailButton() {
                                 <input type="checkbox" checked={workCompact} onChange={event => setWorkCompact(event.target.checked)} />
                                 迷你条（波形、状态与实时回显）
                             </label>
+                            <div className="skydive-panel__position" data-testid="skydive-capture-mode">
+                                <span className="skydive-panel__position-label">收声模式</span>
+                                <div className="skydive-panel__position-options" role="radiogroup" aria-label="收声模式">
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={captureMode === 'continuous'}
+                                        className={'skydive-panel__position-option' + (captureMode === 'continuous' ? ' is-active' : '')}
+                                        onClick={() => setCaptureMode('continuous')}
+                                    >
+                                        一直收声
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={captureMode === 'ptt'}
+                                        className={'skydive-panel__position-option' + (captureMode === 'ptt' ? ' is-active' : '')}
+                                        onClick={() => setCaptureMode('ptt')}
+                                    >
+                                        按住说话 (右 Alt)
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="skydive-panel__settings" data-testid="skydive-voice-calibration">
+                                <div className="skydive-panel__actions skydive-panel__actions--split">
+                                    <button
+                                        type="button"
+                                        className="skydive-panel__btn"
+                                        disabled={!!calibratingStage}
+                                        onClick={() => void handleCalibrateVoice()}
+                                    >
+                                        {calibratingStage === 'ambient'
+                                            ? '保持安静 1 秒…'
+                                            : calibratingStage === 'speak'
+                                                ? '请说「打开计算器」…'
+                                                : calibratingStage === 'enrolling'
+                                                    ? '提取本地声纹…'
+                                                    : (voiceThreshold > 0 || voiceprintEnrolled ? '重新校准声音与声纹' : '声音与声纹校准')}
+                                    </button>
+                                    {(voiceThreshold > 0 || voiceprintEnrolled) && (
+                                        <button
+                                            type="button"
+                                            className="skydive-panel__btn skydive-panel__btn--ghost"
+                                            disabled={!!calibratingStage}
+                                            onClick={handleClearCalibration}
+                                        >
+                                            清除校准
+                                        </button>
+                                    )}
+                                </div>
+                                {(calibrationNote || voiceThreshold > 0 || voiceprintEnrolled) && (
+                                    <p className="skydive-panel__hint" style={{ marginTop: 4, textAlign: 'left' }}>
+                                        {calibrationNote || `已启用：${voiceThreshold > 0 ? `近场门限 ${voiceThreshold.toFixed(3)}` : ''}${voiceThreshold > 0 && voiceprintEnrolled ? ' · ' : ''}${voiceprintEnrolled ? '本地声纹验证' : ''}`}
+                                    </p>
+                                )}
+                            </div>
                             <div className="skydive-panel__settings" data-testid="skydive-settings">
                                 <div className="skydive-panel__setting">
                                     <label htmlFor="skydive-model-speed">模型速度</label>
@@ -710,7 +859,7 @@ export function SkydiveRailButton() {
                                 <button type="button" className="skydive-panel__btn" onClick={resetSkydiveMemory}>重置记忆</button>
                             </div>
                             <div className="skydive-panel__actions">
-                                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy} onClick={() => void arm()}>
+                                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy || !!calibratingStage} onClick={() => void arm()}>
                                     {primaryBusy ? (pending === 'disarm' ? '停止中…' : '开启中…') : '开启 Skydive'}
                                 </button>
                             </div>

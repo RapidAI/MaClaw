@@ -23,7 +23,7 @@ export function openSkydiveMicrophone(timeoutMs = SKYDIVE_MIC_OPEN_TIMEOUT_MS): 
             settled = true;
             reject(new Error(SKYDIVE_MIC_TIMEOUT_ERROR));
         }, timeoutMs);
-        Promise.resolve(media.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false } }))
+        Promise.resolve(media.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } }))
             .then((stream) => {
                 if (settled) {
                     stream.getTracks().forEach((track) => track.stop());

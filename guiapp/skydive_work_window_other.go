@@ -17,3 +17,7 @@ func init() {
 func skydiveWorkCardHWND() uintptr { return 0 }
 
 func skydiveWorkNativeScreenRect() (x, y, w, h int, ok bool) { return 0, 0, 0, 0, false }
+
+func skydiveWorkMoveNative(hwnd uintptr, dx, dy int) bool { return false }
+
+func skydiveWorkHideNative(hwnd uintptr) {}

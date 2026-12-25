@@ -77,6 +77,7 @@
   let problemReportsBatchBusy = false;
   let problemReportsLoading = false;
   let problemReportsLastClickedId = '';
+  let problemReportsTotal = 0;
   function isFixedProblemReportsFilter() {
     const select = document.getElementById('problemReportsStatus');
     return !!(select && select.value === 'fixed');
@@ -104,6 +105,15 @@
     if (countNode) countNode.textContent = pr('selectedCount', { count: selected.length });
     if (archiveBtn) archiveBtn.disabled = locked || selected.length === 0;
     if (deleteBtn) deleteBtn.disabled = locked || selected.length === 0;
+    const statusSelect = document.getElementById('problemReportsStatus');
+    const refreshBtn = document.getElementById('problemReportsRefresh');
+    const prevBtn = document.getElementById('problemReportsPrev');
+    const nextBtn = document.getElementById('problemReportsNext');
+    const pages = Math.max(1, Math.ceil(problemReportsTotal / PROBLEM_REPORTS_PAGE_SIZE));
+    if (statusSelect) statusSelect.disabled = problemReportsBatchBusy;
+    if (refreshBtn) refreshBtn.disabled = problemReportsBatchBusy;
+    if (prevBtn) prevBtn.disabled = problemReportsBatchBusy || problemReportsPage <= 1;
+    if (nextBtn) nextBtn.disabled = problemReportsBatchBusy || problemReportsPage >= pages;
     const root = document.getElementById('problemReportsList');
     if (root) {
       root.querySelectorAll('.problem-report-checkbox').forEach(function (box) {
@@ -311,23 +321,26 @@
     return raw || pr('deleteFailed');
   }
   function renderProblemReportsPager(total, itemCount) {
-    const pages = Math.max(1, Math.ceil(total / PROBLEM_REPORTS_PAGE_SIZE));
+    problemReportsTotal = Math.max(0, Number(total) || 0);
+    const pages = Math.max(1, Math.ceil(problemReportsTotal / PROBLEM_REPORTS_PAGE_SIZE));
     const offset = (problemReportsPage - 1) * PROBLEM_REPORTS_PAGE_SIZE;
     const start = itemCount ? offset + 1 : 0;
     const end = offset + itemCount;
     const info = document.getElementById('problemReportsPageInfo');
     const prev = document.getElementById('problemReportsPrev');
     const next = document.getElementById('problemReportsNext');
-    if (info) info.textContent = pr('page', { start: start, end: end, total: total });
-    if (prev) prev.disabled = problemReportsPage <= 1;
-    if (next) next.disabled = problemReportsPage >= pages;
+    if (info) info.textContent = pr('page', { start: start, end: end, total: problemReportsTotal });
+    if (prev) prev.disabled = problemReportsBatchBusy || problemReportsPage <= 1;
+    if (next) next.disabled = problemReportsBatchBusy || problemReportsPage >= pages;
   }
   window.changeProblemReportsStatus = function () {
+    if (problemReportsBatchBusy) return;
     problemReportsPage = 1;
     clearProblemReportsSelection();
     window.loadProblemReports();
   };
   window.changeProblemReportsPage = function (delta) {
+    if (problemReportsBatchBusy) return;
     problemReportsPage = Math.max(1, problemReportsPage + delta);
     clearProblemReportsSelection();
     window.loadProblemReports();
@@ -547,6 +560,7 @@
     }
   };
   window.saveProblemReport = async function (id) {
+    if (problemReportsBatchBusy) return;
     const status = document.getElementById('problem-status-' + id).value;
     const admin_note = document.getElementById('problem-note-' + id).value;
     try { await request('/api/v1/admin/problem-reports/' + encodeURIComponent(id), {method:'PUT',body:JSON.stringify({status:status,admin_note:admin_note})}); selectedProblemReportIds.delete(String(id)); window.loadProblemReports(); }
@@ -636,6 +650,7 @@
     pumpProblemReportAttachmentManifests();
   };
   window.deleteProblemReport = async function (id) {
+    if (problemReportsBatchBusy) return;
     if (!window.confirm(pr('confirmDelete'))) return;
     try { await request('/api/v1/admin/problem-reports/' + encodeURIComponent(id), {method:'DELETE'}); selectedProblemReportIds.delete(String(id)); window.loadProblemReports(); }
     catch (error) { alert(problemReportErrorMessage(error)); }

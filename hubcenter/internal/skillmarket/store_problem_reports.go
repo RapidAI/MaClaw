@@ -164,7 +164,7 @@ func (s *Store) BatchArchiveProblemReports(ctx context.Context, ids []string) ([
 	now := time.Now().UTC().Format(timeFmt)
 	archived := make([]string, 0, len(unique))
 	for _, id := range unique {
-		result, err := tx.ExecContext(ctx, `UPDATE sm_problem_reports SET status='archived', archived_at=CASE WHEN archived_at='' THEN ? ELSE archived_at END, updated_at=? WHERE id=? AND status != 'archived'`, now, now, id)
+		result, err := tx.ExecContext(ctx, `UPDATE sm_problem_reports SET status='archived', archived_at=?, updated_at=? WHERE id=? AND status != 'archived'`, now, now, id)
 		if err != nil {
 			return nil, err
 		}

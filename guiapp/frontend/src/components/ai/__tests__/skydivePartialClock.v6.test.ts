@@ -74,6 +74,69 @@ describe('Skydive partial clock A2 filters', () => {
         expect(hear).toHaveBeenCalledWith('打开Word');
     });
 
+    it('drops far-field speech below calibrated nearFieldThreshold', async () => {
+        const transcribe = vi.fn().mockResolvedValue('同事聊天');
+        const hear = vi.fn().mockResolvedValue(undefined);
+        const finish = vi.fn().mockResolvedValue(undefined);
+        const clock = createSkydivePartialClock({ transcribe, hear, finish }, {
+            sampleRate: 100,
+            partialMinMs: 0,
+            nearFieldThreshold: 0.06,
+        });
+        clock.push(new Float32Array(100).fill(0.03));
+        clock.noteSpeechActive?.();
+        clock.noteSpeechEnd();
+        await clock.tick(500);
+        expect(transcribe).not.toHaveBeenCalled();
+        expect(finish).not.toHaveBeenCalled();
+    });
+
+    it('supports Push-to-Talk mode: buffers only while held and finalizes on release', async () => {
+        const transcribe = vi.fn().mockResolvedValue('打开计算器');
+        const hear = vi.fn().mockResolvedValue(undefined);
+        const finish = vi.fn().mockResolvedValue(undefined);
+        const clock = createSkydivePartialClock({ transcribe, hear, finish }, {
+            sampleRate: 100,
+            partialMinMs: 1000,
+            captureMode: 'ptt',
+        });
+        // Ignored while PTT is not held.
+        clock.push(new Float32Array(200).fill(0.2));
+        await clock.tick(500);
+        expect(transcribe).not.toHaveBeenCalled();
+        // Hold PTT, speak, release -> immediate finalize.
+        clock.setPTTActive?.(true);
+        clock.push(new Float32Array(50).fill(0.2));
+        clock.setPTTActive?.(false);
+        await clock.tick(600);
+        expect(transcribe).toHaveBeenCalledTimes(1);
+        expect(finish).toHaveBeenCalledWith('打开计算器');
+    });
+
+    it('enforces verifySpeakerPcm gate while letting stop phrases bypass', async () => {
+        const transcribe = vi.fn()
+            .mockResolvedValueOnce('帮我删文件')
+            .mockResolvedValueOnce('停止');
+        const finish = vi.fn().mockResolvedValue(undefined);
+        const verifySpeakerPcm = vi.fn().mockResolvedValue(false);
+        const clock = createSkydivePartialClock({ transcribe, hear: async () => {}, finish, verifySpeakerPcm }, {
+            sampleRate: 100,
+            vadSilenceMs: 50,
+            partialMinMs: 1000,
+        });
+        // Non-owner command rejected.
+        clock.push(new Float32Array(20).fill(0.2));
+        clock.push(new Float32Array(10));
+        await clock.tick(500);
+        expect(verifySpeakerPcm).toHaveBeenCalledTimes(1);
+        expect(finish).not.toHaveBeenCalled();
+        // Emergency stop phrase bypasses speaker gate.
+        clock.push(new Float32Array(20).fill(0.2));
+        clock.push(new Float32Array(10));
+        await clock.tick(1000);
+        expect(finish).toHaveBeenCalledWith('停止');
+    });
+
     it('does not gate the silence endpoint path on the partial minimum', async () => {
         const transcribe = vi.fn().mockResolvedValue('第一句话');
         const hear = vi.fn().mockResolvedValue(undefined);

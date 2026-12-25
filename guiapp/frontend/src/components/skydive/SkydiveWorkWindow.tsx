@@ -24,6 +24,17 @@ const WAVE_LEVEL_MIN_INTERVAL_MS = 80;
  *  (the card is normally click-through/NOACTIVATE, so the always-available
  *  gesture is the global stop chord printed on the card). Never bind Esc
  *  globally: the operated app needs Esc for its own menus and dialogs. */
+function moveSkydiveWorkCardBy(dx: number, dy: number) {
+    if (dx === 0 && dy === 0) return;
+    try {
+        const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
+        const move = app ? app.SkydiveMoveWorkCard : undefined;
+        if (typeof move === 'function') {
+            void Promise.resolve((move as (x: number, y: number) => unknown).call(app, dx, dy)).catch(() => {});
+        }
+    } catch { /* host unavailable */ }
+}
+
 function stopSkydiveFromWorkCard() {
     try {
         const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
@@ -74,9 +85,44 @@ export default function SkydiveWorkWindow() {
     const [partial, setPartial] = useState('');
     const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
+    const [pttActive, setPttActive] = useState(false);
     const lastLevelAtRef = useRef(0);
     const lastStatusSeqRef = useRef(-1);
     const lastUtteranceRef = useRef('');
+    const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+    const [dragging, setDragging] = useState(false);
+
+    const onCardPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0) return;
+        dragRef.current = { pointerId: e.pointerId, lastX: e.screenX, lastY: e.screenY };
+        setDragging(true);
+        try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+        } catch { /* jsdom or unsupported */ }
+    }, []);
+
+    const onCardPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        const state = dragRef.current;
+        if (!state || state.pointerId !== e.pointerId) return;
+        const dx = Math.round(e.screenX - state.lastX);
+        const dy = Math.round(e.screenY - state.lastY);
+        if (dx === 0 && dy === 0) return;
+        state.lastX = e.screenX;
+        state.lastY = e.screenY;
+        moveSkydiveWorkCardBy(dx, dy);
+    }, []);
+
+    const endCardDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+        const state = dragRef.current;
+        if (!state || state.pointerId !== e.pointerId) return;
+        dragRef.current = null;
+        setDragging(false);
+        try {
+            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+        } catch { /* ignore */ }
+    }, []);
     const phase = skydive.phase;
     const pressed = phase === 'on' || phase === 'acting';
 
@@ -147,10 +193,16 @@ export default function SkydiveWorkWindow() {
         let offPartial: (() => void) | undefined;
         let offLevels: (() => void) | undefined;
         let offTokens: (() => void) | undefined;
+        let offPtt: (() => void) | undefined;
         let stop = false;
         if (typeof EventsOn === 'function') {
             const offStatus = EventsOn('skydive:status', (payload: unknown) => applyStatus(payload));
             if (typeof offStatus === 'function') offInitial = offStatus;
+            const cancelPtt = EventsOn('skydive:ptt', (payload: unknown) => {
+                if (!payload || typeof payload !== 'object') return;
+                setPttActive((payload as { active?: unknown }).active === true);
+            });
+            if (typeof cancelPtt === 'function') offPtt = cancelPtt;
             const cancelPartial = EventsOn('skydive:partial', (payload: unknown) => {
                 if (!payload || typeof payload !== 'object') return;
                 const text = (payload as { text?: unknown }).text;
@@ -191,6 +243,7 @@ export default function SkydiveWorkWindow() {
             offPartial?.();
             offLevels?.();
             offTokens?.();
+            offPtt?.();
         };
     }, [applyStatus]);
 
@@ -266,7 +319,16 @@ export default function SkydiveWorkWindow() {
             : '说「停止」或托盘恢复关闭';
         return (
             <div className="skydive-work skydive-work--compact" data-state={phase}>
-                <div className="skydive-panel skydive-work__card skydive-work__card--compact" data-testid="skydive-work-card-compact" tabIndex={-1}>
+                <div
+                    className="skydive-panel skydive-work__card skydive-work__card--compact"
+                    data-testid="skydive-work-card-compact"
+                    tabIndex={-1}
+                    style={{ cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none' }}
+                    onPointerDown={onCardPointerDown}
+                    onPointerMove={onCardPointerMove}
+                    onPointerUp={endCardDrag}
+                    onPointerCancel={endCardDrag}
+                >
                     <div className="skydive-work__mini-wave" aria-hidden="true">
                         <SkydiveWaveform levels={levels} bars={SKYDIVE_MINI_WAVE_BARS} />
                     </div>
@@ -286,7 +348,16 @@ export default function SkydiveWorkWindow() {
 
     return (
         <div className="skydive-work" data-state={phase}>
-            <div className="skydive-panel skydive-work__card" data-testid="skydive-work-card" tabIndex={-1}>
+            <div
+                className="skydive-panel skydive-work__card"
+                data-testid="skydive-work-card"
+                tabIndex={-1}
+                style={{ cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none' }}
+                onPointerDown={onCardPointerDown}
+                onPointerMove={onCardPointerMove}
+                onPointerUp={endCardDrag}
+                onPointerCancel={endCardDrag}
+            >
                 <header className="skydive-panel__head">
                     <span className="skydive-panel__mark" aria-hidden="true"><SkydiveMark size={20} /></span>
                     <span className="skydive-panel__name">Skydive</span>
@@ -298,7 +369,9 @@ export default function SkydiveWorkWindow() {
                             <SkydiveWaveform levels={levels} />
                             <p className="skydive-panel__partial" data-testid="skydive-work-partial" data-state={phase}>
                                 {phase === 'on' && <span className="skydive-panel__partial-label">你说的：</span>}
-                                {phase === 'on' ? (partial || '…') : copy.desc}
+                                {phase === 'on'
+                                    ? (partial || (skydive.captureMode === 'ptt' ? (pttActive ? '正在收声…松开右 Alt 执行' : '按住右 Alt 说话，松开执行') : '…'))
+                                    : copy.desc}
                             </p>
                             {!skydive.stopShortcutAvailable && pressed && (
                                 <p className="skydive-panel__confirm" data-testid="skydive-work-stop-shortcut-unavailable" role="status">

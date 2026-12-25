@@ -409,6 +409,25 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 					return fencedCalls
 				}
 			}
+			// Models occasionally omit the "say " prefix on a brief single-line
+			// explanation before emitting valid DSL lines (e.g. "先打开文件对话框。\nkey ctrl+o").
+			// When line 1 fails but the remaining lines parse cleanly as DSL, treat
+			// line 1 as Say instead of dropping the whole action.
+			if badLine == 1 {
+				if nl := strings.IndexByte(text, '\n'); nl > 0 {
+					lead := strings.TrimSpace(text[:nl])
+					rest := strings.TrimSpace(text[nl+1:])
+					if rest != "" {
+						if restCalls, restBad := skydiveParseRowDSL(rest); restBad == 0 && len(restCalls) > 0 {
+							if restCalls[0].Say == "" && lead != "" {
+								restCalls[0].Say = skydiveParseSay(lead)
+							}
+							log.Printf("[skydive] parse fallback=implicit_say calls=%d", len(restCalls))
+							return restCalls
+						}
+					}
+				}
+			}
 			badLineText := ""
 			if lines := strings.Split(text, "\n"); badLine-1 >= 0 && badLine-1 < len(lines) {
 				badLineText = skydiveTruncateRunes(skydiveOneLine(redactCredentialText(lines[badLine-1])), 80)

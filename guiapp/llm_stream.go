@@ -1053,7 +1053,12 @@ func (h *IMMessageHandler) doLLMRequestStream(
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		if isACPLLMConfig(cfg) {
-			resp, err = doACPLLMRequest(scheduledCtx, cfg, messages, meteredOnToken)
+			onReasoning := func(delta string) {
+				if delta != "" {
+					meteredOnToken("\x01" + delta)
+				}
+			}
+			resp, err = doACPLLMRequest(scheduledCtx, cfg, messages, meteredOnToken, onReasoning)
 		} else if cfg.IsResponsesWebSocket() {
 			resp, err = h.doResponsesWSLLMRequestStream(scheduledCtx, cfg, messages, tools, httpClient, meteredOnToken, metrics)
 		} else if cfg.IsResponsesAPI() {

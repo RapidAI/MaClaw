@@ -6350,6 +6350,14 @@ export function BubaoCasualChat(arg1) {
   return window['go']['main']['App']['BubaoCasualChat'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_processor.go BubaoSubmitTurn/BubaoProcessorStatus.
+export function BubaoSubmitTurn(arg1) {
+  return window['go']['main']['App']['BubaoSubmitTurn'](arg1);
+}
+export function BubaoProcessorStatus() {
+  return window['go']['main']['App']['BubaoProcessorStatus']();
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
 export function BubaoTaskCapabilities(arg1) {
   return window['go']['main']['App']['BubaoTaskCapabilities'](arg1);

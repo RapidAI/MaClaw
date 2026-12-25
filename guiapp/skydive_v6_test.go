@@ -690,14 +690,22 @@ func TestSkydiveFinishUtterancePrefersPendingWakeOverVoice(t *testing.T) {
 	}
 	app := testApp(t)
 	_, epoch := skydiveRuntimeSnapshot()
+	// A real spoken command supersedes a stale pending diff-wake so it keeps
+	// voice authority (type/key).
 	skydiveMarkPendingWake(epoch, app)
-	if err := app.SkydiveFinishUtterance("打开记事本"); err != nil {
+	if err := app.SkydiveFinishUtterance("算3加2"); err != nil {
 		t.Fatal(err)
 	}
-	skydiveWaitFor(t, 3*time.Second, func() bool { return asked.Load() == 1 && skydiveIdleForTest() }, "pending wake did not replay")
-	if voiceCalls.Load() != 0 {
-		t.Fatalf("pending wake and voice both started: voice=%d asked=%d", voiceCalls.Load(), asked.Load())
+	skydiveWaitFor(t, 3*time.Second, func() bool { return voiceCalls.Load() == 1 && skydiveIdleForTest() }, "voice did not supersede stale pending wake")
+	if asked.Load() != 0 {
+		t.Fatalf("stale pending wake ran alongside voice: voice=%d asked=%d", voiceCalls.Load(), asked.Load())
 	}
+	// An empty finish still replays a pending wake.
+	skydiveMarkPendingWake(epoch, app)
+	if err := app.SkydiveFinishUtterance(""); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 3*time.Second, func() bool { return asked.Load() == 1 && skydiveIdleForTest() }, "pending wake did not replay on empty finish")
 }
 
 func TestSkydiveFinishPendingWakeWhileWakeRunningDoesNotStartVoice(t *testing.T) {
@@ -738,16 +746,22 @@ func TestSkydiveFinishPendingWakeWhilePartialWorkerRunsDoesNotStartVoice(t *test
 	skydiveRT.partialWorkerEpoch = epoch
 	skydiveRT.mu.Unlock()
 	skydiveMarkPendingWake(epoch, app)
-	if err := app.SkydiveFinishUtterance("打开记事本"); err != nil {
+	// Empty/noise finish leaves pendingWake for the unwinding partial worker;
+	// a real spoken command takes voice priority directly.
+	if err := app.SkydiveFinishUtterance(""); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
 	if voiceCalls.Load() != 0 {
-		t.Fatalf("pending wake while a partial worker runs still started voice: %d", voiceCalls.Load())
+		t.Fatalf("empty finish with pending wake started voice: %d", voiceCalls.Load())
 	}
 	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); !pending {
-		t.Fatal("finish cleared the pending wake owned by the partial worker")
+		t.Fatal("empty finish cleared the pending wake owned by the partial worker")
 	}
+	if err := app.SkydiveFinishUtterance("算3加2"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 3*time.Second, func() bool { return voiceCalls.Load() == 1 }, "real spoken command did not start voice over stale pending wake")
 	skydiveRT.mu.Lock()
 	skydiveRT.partialWorker = false
 	skydiveRT.pendingWake = false

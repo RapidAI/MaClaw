@@ -5353,6 +5353,172 @@ describe('布宝开机给的那张画像卡', () => {
             w.go = prevGo;
         }
     });
+
+    it('上一个问题进行中时，下一个问题按回车可入队，上一条完成后自动发送', async () => {
+        let resolveFirst!: (value: { handled: boolean; reply: string; source: string }) => void;
+        const firstPromise = new Promise<{ handled: boolean; reply: string; source: string }>((resolve) => {
+            resolveFirst = resolve;
+        });
+        const casualMock = vi.fn()
+            .mockReturnValueOnce(firstPromise)
+            .mockResolvedValueOnce({ handled: true, reply: '好嘞，收到第二句！', source: 'model' });
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        w.go = {
+            main: {
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    BubaoCasualChat: casualMock,
+                },
+            },
+        };
+        try {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('你好呀');
+            await waitFor(() => expect(casualMock).toHaveBeenCalledTimes(1));
+
+            // 上一句还在回复中，输入下一句按回车应当立刻入队并清空输入框。
+            const input = screen.getByTestId('bubao-draft') as HTMLTextAreaElement;
+            fireEvent.change(input, { target: { value: '谢谢啦' } });
+            fireEvent.keyDown(input, { key: 'Enter' });
+            expect(input.value).toBe('');
+            expect(screen.getByTestId('bubao-queued-hint').textContent).toContain('1');
+
+            // 上一句完成后，队列自动发出下一句。
+            resolveFirst({ handled: true, reply: '你好呀！我在呢。', source: 'model' });
+            await waitFor(() => expect(screen.getByText('你好呀！我在呢。')).toBeTruthy());
+            await waitFor(() => expect(casualMock).toHaveBeenCalledTimes(2));
+            await waitFor(() => expect(screen.getByText('好嘞，收到第二句！')).toBeTruthy());
+            expect(screen.queryByTestId('bubao-queued-hint')).toBeNull();
+        } finally {
+            w.go = prevGo;
+        }
+    });
+
+    it('后台处理器真双工：乱序完成与早到事件都能准确落回对应气泡且不阻塞输入', async () => {
+        let turnHandler: ((raw: unknown) => void) | null = null;
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            if (args[0] === 'bubao:turn:event' && typeof args[1] === 'function') {
+                turnHandler = args[1] as (raw: unknown) => void;
+            }
+            return vi.fn();
+        });
+        let resolveAckEarly!: (val: { accepted: boolean; turn_id: string; phase: string }) => void;
+        const earlyAckPromise = new Promise<{ accepted: boolean; turn_id: string; phase: string }>((resolve) => {
+            resolveAckEarly = resolve;
+        });
+        const submitMock = vi.fn()
+            .mockResolvedValueOnce({ accepted: true, turn_id: 'turn-1', phase: 'accepted' })
+            .mockReturnValueOnce(earlyAckPromise);
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        w.go = {
+            main: {
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    BubaoSubmitTurn: submitMock,
+                },
+            },
+        };
+        try {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('你好呀');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+            // 第一句提交后立刻解锁：不出现排队提示。
+            expect(screen.queryByTestId('bubao-queued-hint')).toBeNull();
+
+            // 立刻发送第二句（模拟 completed 事件比 IPC ack 更早到达）。
+            sendDraft('谢谢啦');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
+            expect(turnHandler).toBeTruthy();
+            turnHandler!({
+                turn_id: 'turn-2',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: '第二句早到回复',
+            });
+            resolveAckEarly({ accepted: true, turn_id: 'turn-2', phase: 'accepted' });
+            await waitFor(() => expect(screen.getByText('第二句早到回复')).toBeTruthy());
+
+            // 第一句随后完成。
+            turnHandler!({
+                turn_id: 'turn-1',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: '第一句后到回复',
+            });
+            await waitFor(() => expect(screen.getByText('第一句后到回复')).toBeTruthy());
+        } finally {
+            w.go = prevGo;
+        }
+    });
+
+    it('后台处理器真双工：闲聊进行中立刻发删除任务，并行提交不阻塞且各自落屏', async () => {
+        let turnHandler: ((raw: unknown) => void) | null = null;
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            if (args[0] === 'bubao:turn:event' && typeof args[1] === 'function') {
+                turnHandler = args[1] as (raw: unknown) => void;
+            }
+            return vi.fn();
+        });
+        const submitMock = vi.fn()
+            .mockResolvedValueOnce({ accepted: true, turn_id: 'chat-1', phase: 'accepted' })
+            .mockResolvedValueOnce({ accepted: true, turn_id: 'del-1', phase: 'accepted' });
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        w.go = {
+            main: {
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    BubaoSubmitTurn: submitMock,
+                },
+            },
+        };
+        try {
+            renderDesk({
+                catalog: [
+                    { name: '空任务1', project_path: 'D:/work/empty-1', status: 'completed' },
+                    { name: '保留任务', project_path: 'D:/work/keep-1', status: 'completed' },
+                ],
+            });
+            await openWorkbench();
+            sendDraft('你好呀');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+            expect(submitMock.mock.calls[0][0]).toMatchObject({ kind: 'casual_chat', text: '你好呀' });
+
+            // 闲聊还没回，直接发删除任务：立刻提交给后台 delete_targets，不排队不卡死。
+            sendDraft('找空任务，就是没有内容的任务，删除它');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
+            expect(submitMock.mock.calls[1][0]).toMatchObject({ kind: 'delete_targets' });
+            expect(screen.queryByTestId('bubao-queued-hint')).toBeNull();
+
+            // 删除先推回事件：落屏确认文案并弹出确认门。
+            turnHandler!({
+                turn_id: 'del-1',
+                kind: 'delete_targets',
+                phase: 'completed',
+                handled: true,
+                delete: { ids: ['0'], summary: '空任务', used: true },
+            });
+            await waitFor(() => expect(screen.getByTestId('bubao-confirm')).toBeTruthy());
+
+            // 闲聊后推回事件：准确落回闲聊气泡。
+            turnHandler!({
+                turn_id: 'chat-1',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: '你好呀！我在呢。',
+            });
+            await waitFor(() => expect(screen.getByText('你好呀！我在呢。')).toBeTruthy());
+        } finally {
+            w.go = prevGo;
+        }
+    });
 });
 
 

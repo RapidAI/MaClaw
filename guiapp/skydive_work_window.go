@@ -81,6 +81,10 @@ var (
 	skydiveWorkCardReady    bool
 	skydiveWorkCardPending  bool
 	skydiveWorkPolishedOnce bool
+	// skydiveWorkUserDragged records that the operator manually dragged the
+	// work card to a preferred spot, so placeSkydiveWorkWindow preserves that
+	// position instead of snapping it back over the center.
+	skydiveWorkUserDragged bool
 )
 
 var skydivePolishWorkCard = func(_ uintptr) {}
@@ -134,7 +138,44 @@ func (a *App) SkydiveSetWorkCardPositionMode(mode string) error {
 	skydiveWorkPositionMu.Lock()
 	skydiveWorkPositionMode = mode
 	skydiveWorkPositionMu.Unlock()
+	skydiveWorkMu.Lock()
+	skydiveWorkUserDragged = false
+	skydiveWorkMu.Unlock()
 	return nil
+}
+
+// SkydiveMoveWorkCard shifts the floating work card by (dx, dy) DIPs when the
+// operator drags it with the mouse, without activating the card window.
+func (a *App) SkydiveMoveWorkCard(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	skydiveWorkMu.Lock()
+	win := skydiveWorkWin
+	hwnd := skydiveWorkHWND
+	skydiveWorkUserDragged = true
+	skydiveWorkMu.Unlock()
+	if hwnd != 0 {
+		_, _, scale, ok := skydivePrimaryScreenSizeFn()
+		if !ok || scale <= 0 {
+			scale = 1
+		}
+		px := int(float64(dx) * scale)
+		py := int(float64(dy) * scale)
+		if px == 0 && dx != 0 {
+			px = dx
+		}
+		if py == 0 && dy != 0 {
+			py = dy
+		}
+		if skydiveWorkMoveNative(hwnd, px, py) {
+			return
+		}
+	}
+	if win != nil {
+		x, y := win.Position()
+		win.SetPosition(x+dx, y+dy)
+	}
 }
 
 // skydiveWorkCardSize is the card's DIP size for a compactness
@@ -481,15 +522,16 @@ func (a *App) skydiveWorkWindowSyncStatus(st map[string]any) {
 	phase, _ := st["phase"].(string)
 	visible := skydiveWorkPhaseVisible(phase)
 	if !visible {
-		// The card window stops reporting capture-readiness immediately; the
-		// native hide still runs serialized behind any queued show. Restoring
-		// the main window directly here guarantees a stop is never stranded
-		// behind a slow card creation task.
+		// The card window stops reporting capture-readiness immediately and
+		// hides its native HWND right away so disarm never leaves a visible
+		// card behind a busy queue. Restoring the main window directly here
+		// guarantees a stop is never stranded behind a slow card task.
 		skydiveWorkCardNativeShown.Store(false)
+		skydiveWorkHideNative(skydiveWorkCardHWND())
 		a.restoreMainWindowAfterSkydive()
 	}
 	skydiveWorkMu.Lock()
-	if skydiveWorkCardWanted == visible {
+	if skydiveWorkCardWanted == visible && (visible || !skydiveWorkCardShown) {
 		skydiveWorkMu.Unlock()
 		return
 	}
@@ -566,9 +608,11 @@ func (a *App) showSkydiveWorkCardTask() {
 func hideSkydiveWorkCardTask() {
 	skydiveWorkMu.Lock()
 	win := skydiveWorkWin
+	hwnd := skydiveWorkHWND
 	skydiveWorkCardPending = false
 	skydiveWorkMu.Unlock()
 	skydiveWorkSetShown(false)
+	skydiveWorkHideNative(hwnd)
 	if win != nil {
 		skydiveWorkHideWindowFn(win)
 	}
@@ -594,8 +638,9 @@ func skydiveWorkSetShown(shown bool) bool {
 func placeSkydiveWorkWindow() {
 	skydiveWorkMu.Lock()
 	win := skydiveWorkWin
+	dragged := skydiveWorkUserDragged
 	skydiveWorkMu.Unlock()
-	if win == nil {
+	if win == nil || dragged {
 		return
 	}
 	mainWin := currentWails3MainWindow()

@@ -17,6 +17,9 @@ func (h *IMMessageHandler) triggerOnlineExtraction(userID string, history []agen
 	if isIsolatedAssistantSessionUserID(userID) || h.currentMemoryStore() == nil {
 		return
 	}
+	if h.app != nil && isACPLLMConfig(h.app.GetMaclawLLMConfig()) {
+		return
+	}
 	oe := h.currentMemoryStore().OnlineExtractor()
 	if oe == nil || len(history) < 4 {
 		return
@@ -31,6 +34,9 @@ func (h *IMMessageHandler) triggerOnlineExtraction(userID string, history []agen
 
 func (h *IMMessageHandler) triggerOnlineExtractionDeferred(userID string, history []agent.ConversationEntry) {
 	if isIsolatedAssistantSessionUserID(userID) || h.currentMemoryStore() == nil {
+		return
+	}
+	if h.app != nil && isACPLLMConfig(h.app.GetMaclawLLMConfig()) {
 		return
 	}
 	oe := h.currentMemoryStore().OnlineExtractor()

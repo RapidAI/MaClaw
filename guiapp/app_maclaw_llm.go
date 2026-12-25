@@ -8717,6 +8717,15 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 		return a.fetchCodexSubscriptionModels(baseURL, apiKey, userAgent, sortModels)
 	}
 
+	if isACPLLMProtocol(protocol, baseURL) {
+		items, err := a.fetchACPLLMProviderModels(baseURL, providerName)
+		if err != nil {
+			log.Printf("[FetchProviderModels] ACP/CLI model discovery failed url=%q: %v", baseURL, err)
+			return []ProviderModelItem{}, err
+		}
+		return items, nil
+	}
+
 	// OAuth/SSO providers manage tokens internally. When the frontend does not
 	// (or cannot) pass a key, resolve it from credential store / saved config.
 	if apiKey == "" {
@@ -8729,14 +8738,6 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 	}
 	log.Printf("[FetchProviderModels] start: url=%q protocol=%q userAgent=%q keyLen=%d key=%s", baseURL, protocol, userAgent, len(apiKey), maskedKey)
 
-	if isACPLLMProtocol(protocol, baseURL) {
-		items, err := a.fetchACPLLMProviderModels(baseURL, providerName)
-		if err != nil {
-			log.Printf("[FetchProviderModels] ACP/CLI model discovery failed url=%q: %v", baseURL, err)
-			return []ProviderModelItem{}, err
-		}
-		return items, nil
-	}
 	if baseURL == "" {
 		return nil, fmt.Errorf("API 地址为空，请先填写 API Endpoint")
 	}

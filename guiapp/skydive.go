@@ -665,6 +665,8 @@ func skydiveStatusLocked() map[string]any {
 		"painting": skydiveRT.painting,
 		// G5: mini-bar preference, read by the work card.
 		"work_card_compact": skydiveWorkCompactGet(),
+		// Capture mode ("continuous" or "ptt"), read by the rail & work card.
+		"capture_mode": skydiveCaptureModeGet(),
 	}
 	// The parked confirmation, when one is waiting. The key is omitted
 	// entirely when nothing is parked (a typed nil map would read as
@@ -1083,6 +1085,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 		stopShortcutChord, stopShortcutOK, textInputShortcutChord, paintShortcutChord)
 	skydiveResetVADStream()
 	go skydiveLoop(ctx, epoch, done)
+	go a.skydivePTTLoop(ctx)
 	if skydivePrewarmASR != nil {
 		skydivePrewarmASR(a)
 	}
@@ -1306,6 +1309,9 @@ func skydiveObserveRefused(msg string) bool {
 		return true
 	}
 	if strings.Contains(msg, "skydive: security window") || strings.Contains(msg, "security window") {
+		return true
+	}
+	if strings.Contains(msg, "skydive: observe timed out") {
 		return true
 	}
 	return false

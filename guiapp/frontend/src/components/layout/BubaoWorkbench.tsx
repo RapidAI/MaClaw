@@ -137,7 +137,7 @@ import {
 } from "./bubaoSteward";
 import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
-import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
+import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchPlanResult, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { BUBBAO_SCOPE_MAX_PIECES, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScope, type BubaoScopeRow } from "./bubaoScope";
 // 安全读取 Wails 绑定：兼容既有单测对 wailsjs/go/main/App 的部分 mock，
 // 在真实桌面端直连 window.go.main.App。
@@ -438,6 +438,7 @@ export function BubaoWorkbench({
     const [attached, setAttached] = useState<StewardFile[]>([]);
     const [pending, setPending] = useState<StewardPlan | null>(null);
     const [working, setWorking] = useState(false);
+    const [queuedCount, setQueuedCount] = useState(0);
     const [effects, setEffects] = useState<string[]>([]);
     const [voiceOn, setVoiceOn] = useState(() => loadBubaoVoiceReadback());
     /** The running task the next sentence is aimed at. Empty = normal turn. */
@@ -520,6 +521,39 @@ export function BubaoWorkbench({
     }, [pendingTick, refreshPendingActions]);
     const workingRef = useRef(false);
     const busyRef = useRef(false);
+    type BubaoTurnEventPayload = {
+        turn_id?: string;
+        kind?: string;
+        phase?: string;
+        handled?: boolean;
+        reply?: string;
+        source?: string;
+        reason?: string;
+        delete?: { ids?: string[]; summary?: string; used?: boolean; reason?: string };
+        dispatch_arrange?: boolean;
+        dispatch_plan?: BubaoDispatchPlanResult;
+    };
+    const activeTurnsRef = useRef<Map<string, {
+        kind: "casual_chat" | "delete_targets" | "dispatch";
+        replyId: number;
+        text: string;
+        plan: StewardPlan;
+        files: StewardFile[];
+        smallTalkTurn?: boolean;
+        initialComposing?: boolean;
+        thinkingReply?: boolean;
+        deleteCandidates?: Array<{ id: string; name: string; status?: string; projectPath: string }>;
+        dispatchRows?: BubaoDispatchRow[];
+    }>>(new Map());
+    const earlyTurnEventsRef = useRef<Map<string, BubaoTurnEventPayload>>(new Map());
+    const handleTurnEventRef = useRef<(event: BubaoTurnEventPayload) => void>(() => {});
+    const pendingGatesQueueRef = useRef<Array<{ plan: StewardPlan; files: StewardFile[] }>>([]);
+    const queuedSendsRef = useRef<Array<{
+        text: string;
+        files: StewardFile[];
+        voice: boolean;
+        opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void };
+    }>>([]);
     /** 一轮里读一次任务清单：范围那条路和调度那条路都要看家里，读两遍是
      * 同一份清单付两次钱，而且两次快照未必是同一份。 */
     const taskListRef = useRef<Promise<BubaoTaskRecord[]> | null>(null);
@@ -1111,6 +1145,221 @@ export function BubaoWorkbench({
             stopBubaoAnnouncements();
             for (const timer of voiceDeadlinesRef.current.values()) clearTimeout(timer);
             voiceDeadlinesRef.current.clear();
+        };
+    }, []);
+
+    function normalizeDispatchPlan(
+        outcome: Awaited<ReturnType<typeof BubaoDispatchPlan>> | BubaoDispatchPlanResult | null | undefined,
+    ): StewardDispatchPlan {
+        return {
+            survey: (outcome?.survey || []).map((row) => ({
+                project_path: String(row?.project_path || ""),
+                name: String(row?.name || ""),
+                label: String(row?.label || ""),
+                project: String(row?.project || ""),
+                status: String(row?.status || ""),
+                location: String(row?.location || ""),
+                working_dir: String(row?.working_dir || ""),
+                mode: String(row?.mode || ""),
+                round: Number(row?.round || 0),
+                started_at: String(row?.started_at || ""),
+                finished_at: String(row?.finished_at || ""),
+                output: String(row?.output || ""),
+                error: String(row?.error || ""),
+                end_reason: String(row?.end_reason || ""),
+                end_detail: String(row?.end_detail || ""),
+                goal: String(row?.goal || ""),
+                read_error: String(row?.read_error || ""),
+            })),
+            findings: (outcome?.findings || [])
+                .map((finding) => ({ scope: String(finding?.scope || ""), note: String(finding?.note || "") }))
+                .filter((finding) => !!finding.note),
+            newTasks: (outcome?.new_tasks || [])
+                .map((task) => ({
+                    name: String(task?.name || ""),
+                    goal: String(task?.goal || ""),
+                    project: String(task?.project || ""),
+                    why: String(task?.why || ""),
+                }))
+                .filter((task) => !!task.name && !!task.goal),
+            adjustments: (outcome?.adjustments || [])
+                .map((adjustment) => ({
+                    task: String(adjustment?.task || ""),
+                    command: String(adjustment?.command || ""),
+                    why: String(adjustment?.why || ""),
+                    project_path: String(adjustment?.project_path || ""),
+                    status: String(adjustment?.status || ""),
+                }))
+                .filter((adjustment) => !!adjustment.task && !!adjustment.command),
+            source: outcome?.source,
+        };
+    }
+
+    function presentConfirmGate(plan: StewardPlan, files: StewardFile[]) {
+        if (!pendingRef.current) {
+            pendingRef.current = plan;
+            pendingFilesRef.current = files;
+            setPending(plan);
+            setEffects([]);
+            return;
+        }
+        pendingGatesQueueRef.current.push({ plan, files });
+    }
+
+    function drainNextConfirmGate(): boolean {
+        if (pendingRef.current) return true;
+        const next = pendingGatesQueueRef.current.shift();
+        if (!next) return false;
+        pendingRef.current = next.plan;
+        pendingFilesRef.current = next.files;
+        setPending(next.plan);
+        setEffects([]);
+        return true;
+    }
+
+    function registerActiveTurn(
+        turnId: string,
+        ctx: {
+            kind: "casual_chat" | "delete_targets" | "dispatch";
+            replyId: number;
+            text: string;
+            plan: StewardPlan;
+            files: StewardFile[];
+            smallTalkTurn?: boolean;
+            initialComposing?: boolean;
+            thinkingReply?: boolean;
+            deleteCandidates?: Array<{ id: string; name: string; status?: string; projectPath: string }>;
+            dispatchRows?: BubaoDispatchRow[];
+        },
+    ) {
+        activeTurnsRef.current.set(turnId, ctx);
+        const early = earlyTurnEventsRef.current.get(turnId);
+        if (early) {
+            earlyTurnEventsRef.current.delete(turnId);
+            handleTurnEventRef.current(early);
+        }
+        markIdle();
+    }
+
+    // 真双工后台处理器事件通道：前台只接待，后台并发搞事，结果按 turn_id 推回对应气泡。
+    // 通过 handleTurnEventRef 保持单次订阅，避免切换依赖时重订阅丢事件；
+    // 早于 ack 到达的终态事件暂存在 earlyTurnEventsRef，ack 登记后立刻回放。
+    handleTurnEventRef.current = (event) => {
+        const turnId = event?.turn_id;
+        if (!turnId) return;
+        if (event.phase !== "completed" && event.phase !== "failed") return;
+        const ctx = activeTurnsRef.current.get(turnId);
+        if (!ctx) {
+            if (earlyTurnEventsRef.current.size >= 64) {
+                const oldest = earlyTurnEventsRef.current.keys().next().value;
+                if (oldest) earlyTurnEventsRef.current.delete(oldest);
+            }
+            earlyTurnEventsRef.current.set(turnId, event);
+            return;
+        }
+        activeTurnsRef.current.delete(turnId);
+        if (event.kind === "casual_chat") {
+            const trimmedReply = (event.reply || "").trim();
+            if (event.handled && trimmedReply) {
+                updateBubaoChatMessage(ctx.replyId, trimmedReply, { composing: false, thinking: false });
+                return;
+            }
+            if (ctx.smallTalkTurn) {
+                const fallback = stewardSmallTalkFallbackReply(ctx.text, lang);
+                updateBubaoChatMessage(ctx.replyId, fallback, { composing: false, thinking: false });
+                return;
+            }
+            // 候选闲聊判为非闲聊：先恢复宿主提示，有确认门就摆确认门，不绕过安全门。
+            updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
+                composing: !!ctx.initialComposing,
+                thinking: !!ctx.thinkingReply,
+            });
+            if (ctx.plan.needsConfirm) {
+                presentConfirmGate(ctx.plan, ctx.files);
+                return;
+            }
+            void finish(ctx.plan, ctx.files);
+            return;
+        }
+        if (event.kind === "delete_targets" && ctx.kind === "delete_targets") {
+            let resolvedByModel = false;
+            const sel = event.delete;
+            if (sel && sel.used && Array.isArray(sel.ids)) {
+                const byId = new Map((ctx.deleteCandidates || []).map((c) => [c.id, c]));
+                const targets = sel.ids
+                    .map((id) => byId.get(id))
+                    .filter((c): c is NonNullable<typeof c> => Boolean(c))
+                    .map((c) => ({ projectPath: c.projectPath, name: c.name, status: c.status }));
+                const keepBoardTarget = targets.length === 0 && !String(sel.summary || "").trim() && Boolean(ctx.plan.deleteTargetId);
+                if (!keepBoardTarget) {
+                    applyModelDeleteTargetsToPlan(ctx.plan, targets, sel.summary, lang);
+                    resolvedByModel = true;
+                }
+            }
+            if (!resolvedByModel && !ctx.plan.deleteTargetId) {
+                attachDeleteTargetsToPlan(ctx.plan, catalog, lang);
+            }
+            updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, { composing: false, thinking: false });
+            if (ctx.plan.needsConfirm) {
+                presentConfirmGate(ctx.plan, ctx.files);
+                return;
+            }
+            void finish(ctx.plan, ctx.files);
+            return;
+        }
+        if (event.kind === "dispatch" && ctx.kind === "dispatch") {
+            const outcome = event.dispatch_plan;
+            if (event.dispatch_arrange && outcome) {
+                const dispatchPlan = normalizeDispatchPlan(outcome);
+                const reply = stewardDispatchReply(dispatchPlan, lang);
+                updateBubaoChatMessage(ctx.replyId, reply, { composing: false, thinking: false });
+                const hasWork = dispatchPlan.newTasks.length > 0 || dispatchPlan.adjustments.length > 0;
+                if (hasWork) {
+                    const gatePlan: StewardPlan = {
+                        ...ctx.plan,
+                        kind: "dispatch",
+                        needsConfirm: true,
+                        reply,
+                        confirmQuestion: stewardDispatchQuestion(dispatchPlan, lang),
+                        dispatch: dispatchPlan,
+                    };
+                    presentConfirmGate(gatePlan, ctx.files);
+                }
+                return;
+            }
+            // 不是调度回合：恢复宿主句并继续常规执行。
+            updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
+                composing: !!ctx.initialComposing,
+                thinking: !!ctx.thinkingReply,
+            });
+            if (ctx.plan.needsConfirm) {
+                presentConfirmGate(ctx.plan, ctx.files);
+                return;
+            }
+            void finish(ctx.plan, ctx.files);
+        }
+    };
+
+    useEffect(() => {
+        const off = EventsOn("bubao:turn:event", (raw: unknown) => {
+            const event = raw as {
+                turn_id?: string;
+                kind?: string;
+                phase?: string;
+                handled?: boolean;
+                reply?: string;
+                source?: string;
+                reason?: string;
+            } | null;
+            if (event) handleTurnEventRef.current(event);
+        });
+        return () => {
+            activeTurnsRef.current.clear();
+            earlyTurnEventsRef.current.clear();
+            pendingGatesQueueRef.current = [];
+            queuedSendsRef.current = [];
+            if (typeof off === "function") off();
+            else EventsOff("bubao:turn:event");
         };
     }, []);
 
@@ -1820,48 +2069,7 @@ export function BubaoWorkbench({
         }
         // 绑定那一层把字段都标成可选：这里收口一次，缺的就当没有，
         // 不让 undefined 混进布宝的话里。
-        const dispatch: StewardDispatchPlan = {
-            survey: (outcome?.survey || []).map((row) => ({
-                project_path: String(row?.project_path || ""),
-                name: String(row?.name || ""),
-                label: String(row?.label || ""),
-                project: String(row?.project || ""),
-                status: String(row?.status || ""),
-                location: String(row?.location || ""),
-                working_dir: String(row?.working_dir || ""),
-                mode: String(row?.mode || ""),
-                round: Number(row?.round || 0),
-                started_at: String(row?.started_at || ""),
-                finished_at: String(row?.finished_at || ""),
-                output: String(row?.output || ""),
-                error: String(row?.error || ""),
-                end_reason: String(row?.end_reason || ""),
-                end_detail: String(row?.end_detail || ""),
-                goal: String(row?.goal || ""),
-                read_error: String(row?.read_error || ""),
-            })),
-            findings: (outcome?.findings || [])
-                .map((finding) => ({ scope: String(finding?.scope || ""), note: String(finding?.note || "") }))
-                .filter((finding) => !!finding.note),
-            newTasks: (outcome?.new_tasks || [])
-                .map((task) => ({
-                    name: String(task?.name || ""),
-                    goal: String(task?.goal || ""),
-                    project: String(task?.project || ""),
-                    why: String(task?.why || ""),
-                }))
-                .filter((task) => !!task.name && !!task.goal),
-            adjustments: (outcome?.adjustments || [])
-                .map((adjustment) => ({
-                    task: String(adjustment?.task || ""),
-                    command: String(adjustment?.command || ""),
-                    why: String(adjustment?.why || ""),
-                    project_path: String(adjustment?.project_path || ""),
-                    status: String(adjustment?.status || ""),
-                }))
-                .filter((adjustment) => !!adjustment.task && !!adjustment.command),
-            source: outcome?.source,
-        };
+        const dispatch = normalizeDispatchPlan(outcome);
         const reply = stewardDispatchReply(dispatch, lang);
         updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
         if (!dispatch.newTasks.length && !dispatch.adjustments.length) {
@@ -2671,11 +2879,40 @@ export function BubaoWorkbench({
         }
     }
 
+    function enqueueSend(entry: {
+        text: string;
+        files: StewardFile[];
+        voice: boolean;
+        opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void };
+    }) {
+        queuedSendsRef.current.push(entry);
+        setQueuedCount(queuedSendsRef.current.length);
+    }
+
+    function drainQueuedSends() {
+        if (busyRef.current || pendingRef.current) return;
+        const next = queuedSendsRef.current.shift();
+        if (!next) {
+            setQueuedCount(0);
+            return;
+        }
+        setQueuedCount(queuedSendsRef.current.length);
+        queueMicrotask(() => {
+            if (busyRef.current || pendingRef.current) {
+                queuedSendsRef.current.unshift(next);
+                setQueuedCount(queuedSendsRef.current.length);
+                return;
+            }
+            void sendText(next.text, next.voice, next.opts, next.files);
+        });
+    }
+
     function markIdle() {
         busyRef.current = false;
         workingRef.current = false;
         setWorking(false);
         void SetBubaoPetWorking(false);
+        drainQueuedSends();
     }
 
     /** Board-side drop of a never-started row: its scheduler entry (a
@@ -2970,7 +3207,17 @@ export function BubaoWorkbench({
     }
 
     async function send() {
-        if (pendingRef.current || busyRef.current) return;
+        if (pendingRef.current) return;
+        if (busyRef.current) {
+            const text = draft;
+            const files = attached.slice();
+            if (!text.trim() && files.length === 0) return;
+            enqueueSend({ text, files, voice: false });
+            setDraft("");
+            setAttached([]);
+            resetHistoryBrowsing();
+            return;
+        }
         await sendText(draft);
     }
 
@@ -2991,11 +3238,24 @@ export function BubaoWorkbench({
         text: string,
         voice = false,
         opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void },
+        queuedFiles?: StewardFile[],
     ) {
-        if (pendingRef.current || busyRef.current) return;
+        if (pendingRef.current) return;
+        const fromQueue = queuedFiles !== undefined;
+        const preset = !!opts?.kind;
+        if (busyRef.current) {
+            const files = queuedFiles ?? ((voice || preset) ? [] : attached.slice());
+            if (!text.trim() && files.length === 0) return;
+            enqueueSend({ text, files, voice, opts });
+            if (!voice && !preset && !fromQueue) {
+                setDraft("");
+                setAttached([]);
+                resetHistoryBrowsing();
+            }
+            return;
+        }
         // 点名了种类的这一轮是卡上自己的交待。它不拿去回答还开着的
         // 「交给哪个 MBot / 哪台电脑」，也不把那一问清掉。
-        const preset = !!opts?.kind;
         if (!preset && pendingRouteRef.current) {
             const pending = pendingRouteRef.current;
             try {
@@ -3018,7 +3278,7 @@ export function BubaoWorkbench({
         // 语音轮、以及点名了种类的这一轮，只带自己那句话：输入框里的草稿
         // 和附件属于下一次打字发送（DesktopBotWorkspace.send(preset) 同款
         // 契约 —— preset 不清字段）。
-        const files = (voice || preset) ? [] : attached.slice();
+        const files = queuedFiles ?? ((voice || preset) ? [] : attached.slice());
         if (!text.trim() && files.length === 0) return;
         // 补充条是输入框下一句的去处。调用方已经点名了这一轮是什么
         // （画像卡上的建议就是交待，要新建任务），那一句不进补充。
@@ -3060,18 +3320,77 @@ export function BubaoWorkbench({
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang, opts?.kind);
+        const submitTurnFn = optionalBubaoAppBinding<(req: {
+            kind: string;
+            text: string;
+            lang?: string;
+            force_chat?: boolean;
+            history?: Array<{ role: string; text: string }>;
+            delete_candidates?: Array<{ id: string; name: string; status?: string }>;
+            dispatch_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>;
+        }) => Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>>("BubaoSubmitTurn");
         if (plan.kind === "delete" && catalog.length > 0) {
+            const candidateList = catalog
+                .map((item, idx) => ({
+                    id: String(idx),
+                    name: (item.name || "").trim() || (item.project_path || "").trim(),
+                    status: item.status || "",
+                    projectPath: (item.project_path || "").trim(),
+                }))
+                .filter((item) => item.projectPath !== "")
+                .slice(0, 200);
+            if (candidateList.length > 0 && submitTurnFn) {
+                if (text.trim()) {
+                    lastUserBubbleRef.current = appendBubaoChatMessage("user", text);
+                }
+                rememberBubaoInputEntry(text, files);
+                const replyId = appendBubaoChatMessage("assistant", "", undefined, { composing: true, thinking: true });
+                if (!voice && !preset && !fromQueue) {
+                    setDraft("");
+                    setAttached([]);
+                    resetHistoryBrowsing();
+                }
+                try {
+                    const ack = await submitTurnFn({
+                        kind: "delete_targets",
+                        text,
+                        lang: lang || "",
+                        delete_candidates: candidateList.map(({ id, name, status }) => ({ id, name, status })),
+                    });
+                    if (ack && ack.accepted && ack.turn_id) {
+                        registerActiveTurn(ack.turn_id, {
+                            kind: "delete_targets",
+                            replyId,
+                            text,
+                            plan,
+                            files,
+                            deleteCandidates: candidateList,
+                        });
+                        return;
+                    }
+                } catch {
+                    // 后台提交失败：回落本地匹配并更新气泡。
+                }
+                if (!plan.deleteTargetId) {
+                    attachDeleteTargetsToPlan(plan, catalog, lang);
+                }
+                updateBubaoChatMessage(replyId, plan.reply, { composing: false, thinking: false });
+                if (plan.needsConfirm) {
+                    pendingRef.current = plan;
+                    pendingFilesRef.current = files;
+                    setPending(plan);
+                    setEffects([]);
+                    return;
+                }
+                try {
+                    await finish(plan, files);
+                } finally {
+                    markIdle();
+                }
+                return;
+            }
             let resolvedByModel = false;
             try {
-                const candidateList = catalog
-                    .map((item, idx) => ({
-                        id: String(idx),
-                        name: (item.name || "").trim() || (item.project_path || "").trim(),
-                        status: item.status || "",
-                        projectPath: (item.project_path || "").trim(),
-                    }))
-                    .filter((item) => item.projectPath !== "")
-                    .slice(0, 200);
                 const selectDeleteFn = optionalBubaoAppBinding<(req: { text: string; lang?: string; candidates: Array<{ id: string; name: string; status?: string }> }) => Promise<{ ids: string[]; summary?: string; used: boolean }>>("BubaoSelectDeleteTargets");
                 if (candidateList.length > 0 && selectDeleteFn) {
                     const sel = await selectDeleteFn({
@@ -3215,8 +3534,41 @@ export function BubaoWorkbench({
             composing: holdInitialReply ? true : initialComposing,
             thinking: holdInitialReply ? true : thinkingReply,
         });
-        // 跨任务调度：调查 → 判断 → 确认门。认出来了这一轮自己走完。
+        // 跨任务调度：优先交给 Go 侧常驻后台处理器（真双工，合并 Trigger + Plan 一次跑完）。
         let dispatchOutcome: BubaoDispatchOutcome = { kind: "none" };
+        if (dispatchCandidate && submitTurnFn) {
+            const { candidates } = bubaoDispatchCandidates(plan.goal || text, dispatchGate);
+            if (candidates.length > 0) {
+                if (!voice && !preset && !fromQueue) {
+                    setDraft("");
+                    setAttached([]);
+                    resetHistoryBrowsing();
+                }
+                try {
+                    const ack = await submitTurnFn({
+                        kind: "dispatch",
+                        text: (plan.goal || text || "").trim(),
+                        lang: lang || "",
+                        dispatch_rows: candidates,
+                    });
+                    if (ack && ack.accepted && ack.turn_id) {
+                        registerActiveTurn(ack.turn_id, {
+                            kind: "dispatch",
+                            replyId,
+                            text,
+                            plan,
+                            files,
+                            initialComposing,
+                            thinkingReply,
+                            dispatchRows: dispatchGate,
+                        });
+                        return;
+                    }
+                } catch {
+                    // 回落同步调度路径。
+                }
+            }
+        }
         if (dispatchCandidate) {
             dispatchOutcome = await resolveDispatchTurn(replyId, plan, text, dispatchGate);
             if (dispatchOutcome.kind === "none") {
@@ -3242,12 +3594,12 @@ export function BubaoWorkbench({
         } else if (listTurn) {
             void refreshListReply(replyId, text);
         }
-        if (!voice && !preset) {
+        if (!voice && !preset && !fromQueue) {
             setDraft("");
             setAttached([]);
         }
         // 发送结束本次行走：下一条 ↑ 从最新记录重新走。
-        resetHistoryBrowsing();
+        if (!fromQueue) resetHistoryBrowsing();
         void SetBubaoPetWorking(true);
         workingRef.current = true;
         setWorking(true);
@@ -3267,6 +3619,34 @@ export function BubaoWorkbench({
         // 闲聊：明确闲聊直接走闲聊模型（无模型时用本地自然兜底，绝不建任务）；
         // 潜在闲聊候选由后端模型判断，判为闲聊则直接回复并结束，否则恢复宿主句继续派活。
         if (smallTalkTurn || smallTalkCandidate) {
+            // 优先交给 Go 侧常驻后台处理器（真双工）：提交立刻返回 turn_id，
+            // 前台立即解锁继续接待下一句，答案通过 bubao:turn:event 推回原气泡。
+            if (submitTurnFn) {
+                try {
+                    const ack = await submitTurnFn({
+                        kind: "casual_chat",
+                        text,
+                        lang: lang || "",
+                        force_chat: smallTalkTurn,
+                        history: casualChatHistory,
+                    });
+                    if (ack && ack.accepted && ack.turn_id) {
+                        registerActiveTurn(ack.turn_id, {
+                            kind: "casual_chat",
+                            replyId,
+                            text,
+                            plan,
+                            files,
+                            smallTalkTurn,
+                            initialComposing,
+                            thinkingReply,
+                        });
+                        return;
+                    }
+                } catch {
+                    // 后台提交异常：回落下面的兼容路径。
+                }
+            }
             let chatReply = "";
             let chatHandled = smallTalkTurn;
             if (casualChatFn) {
@@ -3447,8 +3827,10 @@ export function BubaoWorkbench({
         pendingRef.current = null;
         pendingFilesRef.current = [];
         setPending(null);
-        // 确认后立即进入后台执行并解锁输入，不再锁死发送按钮。
-        markIdle();
+        // 若后台还有排队等确认的门，顺次弹出；否则立即解锁输入。
+        if (!drainNextConfirmGate()) {
+            markIdle();
+        }
         if (plan.opsToken) {
             void (async () => {
                 const result = await bubaoOpsConfirm(plan.opsToken!);
@@ -3468,7 +3850,9 @@ export function BubaoWorkbench({
         pendingFilesRef.current = [];
         setPending(null);
         setEffects([]);
-        markIdle();
+        if (!drainNextConfirmGate()) {
+            markIdle();
+        }
     }
 
     function requestClose() {
@@ -4179,6 +4563,16 @@ export function BubaoWorkbench({
                                 </button>
                             </div>
                         )}
+                        {queuedCount > 0 && (
+                            <div className="bubao-composer__queued" data-testid="bubao-queued-hint" role="status">
+                                {localizeText(
+                                    lang,
+                                    `Queued ${queuedCount} — sends automatically after the current reply`,
+                                    `已排队 ${queuedCount} 条，上一条完成后自动发送`,
+                                    `已排隊 ${queuedCount} 條，上一條完成後自動發送`,
+                                )}
+                            </div>
+                        )}
                         <textarea
                             ref={draftRef}
                             data-testid="bubao-draft"
@@ -4407,14 +4801,18 @@ export function BubaoWorkbench({
                                 type="button"
                                 className="bubao-composer__send"
                                 data-testid="bubao-send"
-                                aria-label={localizeText(lang, "Send", "发送", "傳送")}
-                                title={hintFits
-                                    ? localizeText(lang, "Send (Enter)", "发送 (Enter)", "傳送 (Enter)")
-                                    : shortcutHint}
-                                disabled={(!draft.trim() && attached.length === 0) || pending != null || working}
+                                aria-label={working && (draft.trim() || attached.length > 0)
+                                    ? localizeText(lang, "Queue message", "排队发送", "排隊傳送")
+                                    : localizeText(lang, "Send", "发送", "傳送")}
+                                title={working && (draft.trim() || attached.length > 0)
+                                    ? localizeText(lang, "Queue message (Enter)", "排队发送 (Enter)", "排隊傳送 (Enter)")
+                                    : hintFits
+                                        ? localizeText(lang, "Send (Enter)", "发送 (Enter)", "傳送 (Enter)")
+                                        : shortcutHint}
+                                disabled={(!draft.trim() && attached.length === 0) || pending != null}
                                 onClick={() => { void send(); }}
                             >
-                                {working
+                                {working && !draft.trim() && attached.length === 0
                                     ? <span className="bubao-send-spinner" aria-hidden="true" />
                                     : <AssistantInputIcon name="cornerDownLeft" size={13} />}
                             </button>

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
@@ -343,13 +344,17 @@ func TestACPLimitedBuffer(t *testing.T) {
 func TestCorelibLLMRoutesACPToRegisteredHandler(t *testing.T) {
 	called := 0
 	var gotTok string
-	llm.RegisterACPRequestHandler(func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, onToken llm.TokenCallback) (*llm.Response, error) {
+	var gotReason string
+	llm.RegisterACPRequestHandler(func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, onToken, onReasoning llm.TokenCallback) (*llm.Response, error) {
 		called++
+		if onReasoning != nil {
+			onReasoning("think")
+		}
 		if onToken != nil {
 			onToken("hello")
 		}
 		return &llm.Response{
-			Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: "hello"}, FinishReason: "stop"}},
+			Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: "hello", ReasoningContent: "think"}, FinishReason: "stop"}},
 		}, nil
 	})
 	t.Cleanup(func() {
@@ -365,14 +370,16 @@ func TestCorelibLLMRoutesACPToRegisteredHandler(t *testing.T) {
 		t.Fatalf("unexpected resp: %#v", resp)
 	}
 
-	resp, err = llm.DoOpenAIRequestStream(context.Background(), cfg, nil, nil, nil, func(tok string) {
+	resp, err = llm.DoOpenAIRequestStreamWithReasoning(context.Background(), cfg, nil, nil, nil, func(tok string) {
 		gotTok += tok
+	}, func(r string) {
+		gotReason += r
 	})
 	if err != nil {
-		t.Fatalf("DoOpenAIRequestStream ACP failed: %v", err)
+		t.Fatalf("DoOpenAIRequestStreamWithReasoning ACP failed: %v", err)
 	}
-	if called != 2 || gotTok != "hello" || resp.Choices[0].Message.Content != "hello" {
-		t.Fatalf("called=%d gotTok=%q resp=%#v", called, gotTok, resp)
+	if called != 2 || gotTok != "hello" || gotReason != "think" || resp.Choices[0].Message.Content != "hello" {
+		t.Fatalf("called=%d gotTok=%q gotReason=%q resp=%#v", called, gotTok, gotReason, resp)
 	}
 
 	resp, _, err = llm.DoOpenAIRequestRaw(context.Background(), cfg, nil, nil, nil)
@@ -381,6 +388,34 @@ func TestCorelibLLMRoutesACPToRegisteredHandler(t *testing.T) {
 	}
 	if called != 3 || resp.Choices[0].Message.Content != "hello" {
 		t.Fatalf("called=%d resp=%#v", called, resp)
+	}
+}
+
+func TestReadPiJSONStreamWithReasoning(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Plan: "}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"check."}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Answer"}}`,
+		`{"type":"agent_end"}`,
+	}, "\n")
+	var tokens, thoughts string
+	text, reasoning, stats, err := readPiJSONStreamWithReasoning(
+		strings.NewReader(stream),
+		func(d string) { tokens += d },
+		func(d string) { thoughts += d },
+		time.Now(),
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if text != "Answer" || tokens != "Answer" {
+		t.Fatalf("text=%q tokens=%q, want Answer", text, tokens)
+	}
+	if reasoning != "Plan: check." || thoughts != "Plan: check." {
+		t.Fatalf("reasoning=%q thoughts=%q, want 'Plan: check.'", reasoning, thoughts)
+	}
+	if stats.chunks != 1 || stats.thoughtChunks != 2 {
+		t.Fatalf("stats=%+v, want chunks=1 thoughtChunks=2", stats)
 	}
 }
 
@@ -436,5 +471,27 @@ func TestFallbackProviderForRemovedACP(t *testing.T) {
 
 	if _, ok := fallbackProviderForRemovedACP([]corelib.MaclawLLMProvider{hub, other}, []corelib.MaclawLLMProvider{hub}, "openai-1"); ok {
 		t.Fatal("must not auto-fallback when removing a non-ACP provider")
+	}
+}
+
+func TestArchiverLLMCallerSkipsACPConfig(t *testing.T) {
+	acpCfg := corelib.MaclawLLMConfig{
+		URL:      "acp://antigravity",
+		Protocol: "acp",
+		Model:    "acp",
+	}
+	if isArchiverLLMConfigured(true, acpCfg) {
+		t.Fatal("expected background extraction to be skipped for local ACP/CLI provider")
+	}
+	openAICfg := corelib.MaclawLLMConfig{
+		URL:      "https://api.openai.com/v1",
+		Protocol: "openai",
+		Model:    "gpt-5.4",
+	}
+	if !isArchiverLLMConfigured(true, openAICfg) {
+		t.Fatal("expected background extraction to remain enabled for normal HTTP provider")
+	}
+	if isArchiverLLMConfigured(false, openAICfg) {
+		t.Fatal("expected unconfigured provider to return false")
 	}
 }

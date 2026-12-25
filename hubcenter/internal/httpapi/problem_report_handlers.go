@@ -581,7 +581,10 @@ func (h *ProblemReportHandlers) AdminUpdate(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]string{"status": status})
 }
 
-const problemReportMaxBatchSize = 200
+const (
+	problemReportMaxBatchSize       = 200
+	problemReportBatchJSONBodyLimit = 64 << 10
+)
 
 type problemReportBatchIDsRequest struct {
 	IDs []string `json:"ids"`
@@ -661,7 +664,7 @@ func (h *ProblemReportHandlers) AdminDelete(w http.ResponseWriter, r *http.Reque
 
 func (h *ProblemReportHandlers) AdminBatchArchive(w http.ResponseWriter, r *http.Request) {
 	var req problemReportBatchIDsRequest
-	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+	if !decodeSkillMarketJSON(w, r, &req, problemReportBatchJSONBodyLimit) {
 		return
 	}
 	ids, msg := normalizeProblemReportBatchIDs(req.IDs)
@@ -682,7 +685,7 @@ func (h *ProblemReportHandlers) AdminBatchArchive(w http.ResponseWriter, r *http
 
 func (h *ProblemReportHandlers) AdminBatchDelete(w http.ResponseWriter, r *http.Request) {
 	var req problemReportBatchIDsRequest
-	if !decodeSkillMarketJSON(w, r, &req, skillMarketAuthJSONBodyLimit) {
+	if !decodeSkillMarketJSON(w, r, &req, problemReportBatchJSONBodyLimit) {
 		return
 	}
 	ids, msg := normalizeProblemReportBatchIDs(req.IDs)

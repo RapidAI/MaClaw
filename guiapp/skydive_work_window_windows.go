@@ -36,6 +36,7 @@ var (
 	procSkydiveWorkSetWindowLongPtr = skydiveWorkUser32.NewProc("SetWindowLongPtrW")
 	procSkydiveWorkGetWindowLongPtr = skydiveWorkUser32.NewProc("GetWindowLongPtrW")
 	procSkydiveWorkSetWindowPos     = skydiveWorkUser32.NewProc("SetWindowPos")
+	procSkydiveWorkShowWindow       = skydiveWorkUser32.NewProc("ShowWindow")
 	// A layered window without layered attributes does not render; pin it
 	// fully opaque so WS_EX_LAYERED only supplies the click-through
 	// hit-testing, not transparency.
@@ -46,26 +47,60 @@ func init() {
 	skydivePolishWorkCard = skydivePolishWorkCardWindow
 }
 
-// skydivePolishWorkCardWindow makes the card a click-through HUD, the same
-// contract as the skydive circle (skydiveExTransparent): WS_EX_LAYERED +
-// WS_EX_TRANSPARENT pass every click, scroll and wheel to the window BELOW —
-// the card floats over the target app (or over the workbench composer), and
-// an interactive card would eat those clicks; a click landing on its stop
-// strip would silently end the session. WS_EX_NOACTIVATE keeps ShowWindow
-// from taking keyboard focus; WS_EX_TOOLWINDOW keeps the taskbar clean.
+// skydivePolishWorkCardWindow configures the card as a non-activating topmost
+// floating HUD that can still be dragged by mouse pointer: WS_EX_NOACTIVATE
+// keeps ShowWindow and pointer drags from stealing keyboard focus from the
+// operated app, WS_EX_TOOLWINDOW keeps the taskbar clean, and WS_EX_LAYERED
+// (opaque alpha=255) keeps the card out of non-CAPTUREBLT GDI diff captures
+// while fallback PNG captures mask its live GetWindowRect bounds.
 func skydivePolishWorkCardWindow(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
 	cur, _, _ := procSkydiveWorkGetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle)
-	want := uintptr(skydiveWorkExNoActivate | skydiveWorkExToolwin | skydiveWorkExTransparent | skydiveWorkExLayered | skydiveWorkExTopmost)
-	procSkydiveWorkSetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle, cur|want)
+	want := uintptr(skydiveWorkExNoActivate | skydiveWorkExToolwin | skydiveWorkExLayered | skydiveWorkExTopmost)
+	cleaned := (cur &^ uintptr(skydiveWorkExTransparent)) | want
+	procSkydiveWorkSetWindowLongPtr.Call(hwnd, skydiveWorkGwlExStyle, cleaned)
 	// SetWindowLongPtr documents that cached window data changes only land
 	// after SetWindowPos(SWP_FRAMECHANGED); flush it so the layered bit is in
 	// force before the window is ever shown.
 	procSkydiveWorkSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, skydiveWorkSwpFlushStyle)
 	const lwaAlpha = 0x2
 	procSkydiveWorkSetLayeredAttrs.Call(hwnd, 0, 255, lwaAlpha)
+}
+
+// skydiveWorkMoveNative shifts the card by (dx, dy) physical pixels without
+// activating it or altering its z-order.
+func skydiveWorkMoveNative(hwnd uintptr, dx, dy int) bool {
+	if hwnd == 0 || (dx == 0 && dy == 0) {
+		return false
+	}
+	var rect skydiveWindowRect
+	ret, _, _ := procSkydiveGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+	if ret == 0 || rect.Right <= rect.Left || rect.Bottom <= rect.Top {
+		return false
+	}
+	const swpMoveNoActivate = 0x0001 | 0x0004 | 0x0010 // SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE
+	r, _, _ := procSkydiveWorkSetWindowPos.Call(
+		hwnd,
+		0,
+		uintptr(int32(rect.Left)+int32(dx)),
+		uintptr(int32(rect.Top)+int32(dy)),
+		0,
+		0,
+		swpMoveNoActivate,
+	)
+	return r != 0
+}
+
+// skydiveWorkHideNative hides the card HWND immediately without waiting on
+// Wails's UI-thread InvokeSync, so disarm never leaves a stranded card.
+func skydiveWorkHideNative(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	const swHide = 0
+	procSkydiveWorkShowWindow.Call(hwnd, swHide)
 }
 
 func skydiveWorkNativeScreenRect() (x, y, w, h int, ok bool) {

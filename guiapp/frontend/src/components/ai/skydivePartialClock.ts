@@ -1,6 +1,8 @@
+import { EventsOn } from '../../../wailsjs/runtime';
 import { SkydiveFinishUtterance, SkydiveHearPartial, TranscribeAudioBase64 } from '../../../wailsjs/go/main/App';
 import * as SkydiveAppBindings from '../../../wailsjs/go/main/App';
 import { openSkydiveMicrophone, SKYDIVE_MIC_ENDED_ERROR, SKYDIVE_MIC_OPEN_TIMEOUT_MS } from './skydiveMicrophone';
+import { readSkydiveCaptureMode, readSkydiveVoiceThreshold, type SkydiveCaptureMode } from './skydiveVoiceCalibration';
 
 export const SKYDIVE_PARTIAL_INTERVAL_MS = 250;
 export const SKYDIVE_PARTIAL_MIN_MS = 300;
@@ -201,6 +203,8 @@ export interface SkydivePartialClock {
     noteSpeechActive?(): void;
     /** Marks a speech endpoint discovered by the backend VAD. */
     noteSpeechEnd(): void;
+    /** Updates Push-to-Talk active state when captureMode === 'ptt'. */
+    setPTTActive?(active: boolean): void;
 }
 
 export interface SkydiveVoiceMetric {
@@ -225,6 +229,10 @@ export interface SkydivePartialClockOptions {
     earlyAsr?: boolean;
     /** Post-endpoint merge window in ms (A8); 0 disables it. */
     mergeMs?: number;
+    /** Optional calibrated near-field RMS threshold (0 = disabled). */
+    nearFieldThreshold?: number;
+    /** Capture mode: 'continuous' (always listening) or 'ptt' (hold key to speak). */
+    captureMode?: SkydiveCaptureMode;
 }
 
 export function createSkydivePartialClock(
@@ -234,6 +242,8 @@ export function createSkydivePartialClock(
         transcribePcm?: (pcm: Float32Array, sampleRate: number) => Promise<string>;
         /** Optional pre-endpoint early recognition on its own request sequence (A3). */
         transcribeEarlyPcm?: (pcm: Float32Array, sampleRate: number) => Promise<string>;
+        /** Optional local speaker verification gate on finalized audio; return false to drop non-operator speech. */
+        verifySpeakerPcm?: (pcm: Float32Array, sampleRate: number) => Promise<boolean>;
         hear: (text: string) => Promise<void>;
         finish: (text: string) => Promise<void>;
         onError?: (err: unknown) => void;
@@ -249,6 +259,9 @@ export function createSkydivePartialClock(
     const sampleRate = options.sampleRate && options.sampleRate > 0 ? options.sampleRate : SKYDIVE_DEFAULT_SAMPLE_RATE;
     const maxBufferSamples = Math.max(1, Math.round(sampleRate * (options.maxBufferSeconds ?? SKYDIVE_MAX_BUFFER_SECONDS)));
     const vadThreshold = options.vadRmsThreshold ?? SKYDIVE_VAD_RMS_THRESHOLD;
+    const nearFieldThreshold = Math.max(0, options.nearFieldThreshold ?? 0);
+    const captureMode: SkydiveCaptureMode = options.captureMode ?? 'continuous';
+    const baseVadThreshold = Math.max(vadThreshold, nearFieldThreshold);
     const vadSilenceSamples = Math.max(1, Math.round(sampleRate * ((options.vadSilenceMs ?? SKYDIVE_VAD_SILENCE_MS) / 1000)));
     const partialMinMs = options.partialMinMs ?? SKYDIVE_PARTIAL_MIN_MS;
     const minPartialSamples = Math.max(0, Math.ceil((sampleRate * partialMinMs) / 1000));
@@ -263,11 +276,13 @@ export function createSkydivePartialClock(
     let stopped = false;
     let heardSpeech = false;
     let silenceSamples = 0;
+    let sentencePeakRms = 0;
+    let pttActive = false;
     // Adaptive ambient noise floor: tracks steady background RMS while idle
     // (capped so loud speech is never masked) so noisy offices do not keep
     // tripping heardSpeech on room hum or fan noise.
     let noiseFloor = 0;
-    const effectiveVadThreshold = () => Math.min(0.08, Math.max(vadThreshold, noiseFloor * 2.5));
+    const effectiveVadThreshold = () => Math.min(0.12, Math.max(baseVadThreshold, noiseFloor * 2.5));
     let endpointPending = false;
     // A8: which detector declared the pending endpoint, and the merge-window
     // deadline (tick-stamped; 0 = not stamped yet). The window is a
@@ -303,6 +318,7 @@ export function createSkydivePartialClock(
         totalSamples = 0;
         heardSpeech = false;
         silenceSamples = 0;
+        sentencePeakRms = 0;
         endpointPending = false;
         endpointSource = 'rms';
         mergeUntil = 0;
@@ -363,6 +379,7 @@ export function createSkydivePartialClock(
         // survive, instead of being wiped when this call finishes.
         const pendingChunks = chunks;
         const pendingSamples = totalSamples;
+        const pendingPeakRms = sentencePeakRms;
         const fallbackText = lastHeardText;
         const early = pendingEarly;
         const source = endpointSource;
@@ -370,6 +387,10 @@ export function createSkydivePartialClock(
         // transcribe below still lands in this object before reporting.
         const sentMetric = metric;
         clearSentence();
+        if (captureMode !== 'ptt' && nearFieldThreshold > 0 && pendingPeakRms < nearFieldThreshold) {
+            inflight = false;
+            return;
+        }
         // Settle an in-flight early recognition before the generation
         // bump, so its accounting lands in this sentence's metric and
         // the reuse branch below can see its transcript.
@@ -415,6 +436,22 @@ export function createSkydivePartialClock(
                 // A failed endpoint reporter must not lose the sentence.
             }
             if (!stopped && gen === sentenceGen) {
+                const isControlPhrase = skydiveStopPhrase(finalText) || skydiveCancelMarkPhrase(finalText);
+                if (!isControlPhrase && finalText && handlers.verifySpeakerPcm && pendingSamples > 0) {
+                    const merged = new Float32Array(pendingSamples);
+                    let off = 0;
+                    for (const c of pendingChunks) {
+                        merged.set(c, off);
+                        off += c.length;
+                    }
+                    try {
+                        const matched = await handlers.verifySpeakerPcm(merged, sampleRate);
+                        if (!matched) return;
+                    } catch {
+                        // Verification error falls open so Skydive stays usable.
+                    }
+                }
+                if (stopped || gen !== sentenceGen) return;
                 try {
                     await handlers.finish(finalText);
                 } catch (err) {
@@ -428,71 +465,83 @@ export function createSkydivePartialClock(
     return {
         push(chunk) {
             if (stopped || chunk.length === 0) return;
+            if (captureMode === 'ptt' && !pttActive) {
+                try {
+                    handlers.onLevel?.(0);
+                } catch { /* ignore */ }
+                return;
+            }
             if (totalSamples === 0 && !heardSpeech && metric.onsetAt === 0) {
                 metric.onsetAt = Date.now();
             }
             const rms = chunkRms(chunk);
+            if (rms > sentencePeakRms) sentencePeakRms = rms;
             try {
                 handlers.onLevel?.(rms);
             } catch {
                 // A failed waveform reporter must not break the capture loop.
             }
-            const threshold = effectiveVadThreshold();
-            if (rms >= threshold) {
+            if (captureMode === 'ptt') {
                 heardSpeech = true;
                 silenceSamples = 0;
-                // Speech resumed: any pre-endpoint recognition no longer
-                // describes the sentence, and the pending endpoint itself is
-                // revoked: the sentence continues in the same buffer.
-                pendingEarly = null;
-                endpointPending = false;
-                mergeUntil = 0;
-            } else if (heardSpeech) {
-                silenceSamples += chunk.length;
-                // A3 early recognition: about 250ms before the RMS
-                // endpoint, transcribe the buffer once on its own request
-                // sequence so the endpoint can reuse it. The backend VAD
-                // path has no predictable lead and keeps the full buffer.
-                if (earlyAsr && handlers.transcribeEarlyPcm && !earlyFired && !earlyInflight &&
-                    totalSamples >= minPartialSamples && silenceSamples >= vadSilenceSamples - earlyLeadSamples &&
-                    silenceSamples < vadSilenceSamples) {
-                    earlyFired = true;
-                    earlyInflight = true;
-                    const gen = sentenceGen;
-                    // The triggering chunk is part of the buffer being
-                    // recognised (silenceSamples already counts it), so the
-                    // snapshot and atSamples must include it; the chunk is
-                    // only appended to chunks below.
-                    const prior = mergedSamples();
-                    const snapshot = new Float32Array(prior.length + chunk.length);
-                    snapshot.set(prior, 0);
-                    snapshot.set(chunk, prior.length);
-                    const atSamples = totalSamples + chunk.length;
-                    const earlyStarted = Date.now();
-                    earlyPromise = Promise.resolve(handlers.transcribeEarlyPcm(snapshot, sampleRate)).then((text) => {
-                        if (gen === sentenceGen && !pendingEarly && !stopped) {
-                            const trimmed = String(text ?? '').trim();
-                            if (trimmed) pendingEarly = { text: trimmed, atSamples };
-                        }
-                    }).catch(() => {
-                        // Early recognition is an optimisation; the
-                        // endpoint falls back to the whole buffer.
-                    }).finally(() => {
-                        // Only count accounting for the sentence that triggered
-                        // it; a cancel bumped the generation already.
-                        if (gen === sentenceGen) {
-                            noteDecode(Date.now() - earlyStarted, snapshot.length);
-                        }
-                        earlyInflight = false;
-                    });
-                }
-                if (silenceSamples >= vadSilenceSamples) {
-                    endpointPending = true;
-                    endpointSource = 'rms';
-                }
             } else {
-                // Idle ambient frame: slowly track the background noise floor.
-                noiseFloor = noiseFloor === 0 ? rms : noiseFloor * 0.85 + rms * 0.15;
+                const threshold = effectiveVadThreshold();
+                if (rms >= threshold) {
+                    heardSpeech = true;
+                    silenceSamples = 0;
+                    // Speech resumed: any pre-endpoint recognition no longer
+                    // describes the sentence, and the pending endpoint itself is
+                    // revoked: the sentence continues in the same buffer.
+                    pendingEarly = null;
+                    endpointPending = false;
+                    mergeUntil = 0;
+                } else if (heardSpeech) {
+                    silenceSamples += chunk.length;
+                    // A3 early recognition: about 250ms before the RMS
+                    // endpoint, transcribe the buffer once on its own request
+                    // sequence so the endpoint can reuse it. The backend VAD
+                    // path has no predictable lead and keeps the full buffer.
+                    if (earlyAsr && handlers.transcribeEarlyPcm && !earlyFired && !earlyInflight &&
+                        totalSamples >= minPartialSamples && silenceSamples >= vadSilenceSamples - earlyLeadSamples &&
+                        silenceSamples < vadSilenceSamples) {
+                        earlyFired = true;
+                        earlyInflight = true;
+                        const gen = sentenceGen;
+                        // The triggering chunk is part of the buffer being
+                        // recognised (silenceSamples already counts it), so the
+                        // snapshot and atSamples must include it; the chunk is
+                        // only appended to chunks below.
+                        const prior = mergedSamples();
+                        const snapshot = new Float32Array(prior.length + chunk.length);
+                        snapshot.set(prior, 0);
+                        snapshot.set(chunk, prior.length);
+                        const atSamples = totalSamples + chunk.length;
+                        const earlyStarted = Date.now();
+                        earlyPromise = Promise.resolve(handlers.transcribeEarlyPcm(snapshot, sampleRate)).then((text) => {
+                            if (gen === sentenceGen && !pendingEarly && !stopped) {
+                                const trimmed = String(text ?? '').trim();
+                                if (trimmed) pendingEarly = { text: trimmed, atSamples };
+                            }
+                        }).catch(() => {
+                            // Early recognition is an optimisation; the
+                            // endpoint falls back to the whole buffer.
+                        }).finally(() => {
+                            // Only count accounting for the sentence that triggered
+                            // it; a cancel bumped the generation already.
+                            if (gen === sentenceGen) {
+                                noteDecode(Date.now() - earlyStarted, snapshot.length);
+                            }
+                            earlyInflight = false;
+                        });
+                    }
+                    if (silenceSamples >= vadSilenceSamples) {
+                        endpointPending = true;
+                        endpointSource = 'rms';
+                    }
+                } else {
+                    // Idle ambient frame: slowly track the background noise floor.
+                    noiseFloor = noiseFloor === 0 ? rms : noiseFloor * 0.85 + rms * 0.15;
+                }
             }
             chunks.push(chunk.slice());
             totalSamples += chunk.length;
@@ -520,7 +569,7 @@ export function createSkydivePartialClock(
                 // effective delay lands in 0..250ms past the nominal window;
                 // speech resumption revokes the state in push() before this
                 // branch can fire.
-                if (mergeMs > 0) {
+                if (captureMode !== 'ptt' && mergeMs > 0) {
                     if (mergeUntil === 0) {
                         mergeUntil = now + mergeMs;
                         return;
@@ -604,19 +653,35 @@ export function createSkydivePartialClock(
         noteSpeechActive() {
             // Backend Silero VAD detected quiet speech whose chunk RMS stayed
             // below the local threshold; allow regular partial ticks for it.
-            // Ignore when no audio is buffered so a late callback from the
-            // previous sentence cannot unlock ticks for an empty buffer.
-            if (stopped || totalSamples === 0) return;
+            // Ignore when no audio is buffered, in PTT mode, or when a
+            // calibrated near-field threshold has not been reached.
+            if (stopped || totalSamples === 0 || captureMode === 'ptt') return;
+            if (nearFieldThreshold > 0 && sentencePeakRms < nearFieldThreshold) return;
             heardSpeech = true;
         },
         noteSpeechEnd() {
             // A backend VAD endpoint is authoritative: Silero can locate the end
             // of a quiet utterance whose chunk RMS never crossed our local
-            // threshold. Ignore it when no audio is buffered.
-            if (stopped || totalSamples === 0) return;
+            // threshold. Ignore it when no audio is buffered, in PTT mode, or
+            // when a calibrated near-field threshold was not met.
+            if (stopped || totalSamples === 0 || captureMode === 'ptt') return;
+            if (nearFieldThreshold > 0 && sentencePeakRms < nearFieldThreshold) return;
             heardSpeech = true;
             endpointPending = true;
             endpointSource = 'vad';
+        },
+        setPTTActive(active: boolean) {
+            if (stopped || captureMode !== 'ptt') return;
+            if (active === pttActive) return;
+            pttActive = active;
+            if (active) {
+                clearSentence();
+                heardSpeech = true;
+            } else if (totalSamples > 0) {
+                endpointPending = true;
+                endpointSource = 'rms';
+                mergeUntil = 0;
+            }
         },
     };
 }
@@ -668,6 +733,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
     let clock: SkydivePartialClock | null = null;
     let stopMic: (() => void) | null = null;
     let resetVadStream: (() => void) | null = null;
+    let offPtt: (() => void) | undefined;
     // Capture-pipeline liveness: the worklet shipped live in this build and a
     // WebView2 where it attaches but never fires (or a graph that stalls
     // mid-session) must degrade to the ScriptProcessor path instead of leaving
@@ -842,6 +908,8 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         stopMic?.();
         stopMic = null;
         resetVadStream = null;
+        offPtt?.();
+        offPtt = undefined;
         clock?.cancel();
         clock = null;
     };
@@ -1028,10 +1096,27 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 });
             };
             const metricBinding = skydiveBinding('SkydiveReportVoiceMetric');
+            const verifySpeakerBinding = skydiveWindowBinding('SkydiveVerifySpeakerPCM') ?? skydiveBinding('SkydiveVerifySpeakerPCM');
+            const captureMode = readSkydiveCaptureMode();
+            const nearFieldThreshold = readSkydiveVoiceThreshold();
+            if (captureMode === 'ptt' && typeof EventsOn === 'function') {
+                const cancel = EventsOn('skydive:ptt', (payload: unknown) => {
+                    if (!payload || typeof payload !== 'object') return;
+                    const active = (payload as { active?: unknown }).active === true;
+                    clock?.setPTTActive?.(active);
+                });
+                if (typeof cancel === 'function') offPtt = cancel;
+            }
             clock = createSkydivePartialClock({
                 transcribe: (wav) => TranscribeAudioBase64(wav),
                 transcribePcm,
                 transcribeEarlyPcm,
+                verifySpeakerPcm: verifySpeakerBinding
+                    ? async (pcm, rate) => {
+                        const res = (await verifySpeakerBinding(skydiveEncodePCM16B64(pcm), rate)) as { matched?: unknown } | null;
+                        return !res || res.matched !== false;
+                    }
+                    : undefined,
                 onVoiceMetric: metricBinding
                     ? (metric) => {
                         void Promise.resolve(metricBinding(metric.endpointSource, metric.decodeCount, metric.decodeMs, metric.decodeAudioSec, metric.onsetAt, metric.firstCaptionMs)).catch(() => {
@@ -1049,7 +1134,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 },
                 finish: handleFinish,
                 onError: reportError,
-            }, { sampleRate, partialMinMs: options.partialMinMs, windowSeconds, earlyAsr, mergeMs });
+            }, { sampleRate, partialMinMs: options.partialMinMs, windowSeconds, earlyAsr, mergeMs, nearFieldThreshold, captureMode });
             sourceNode = audio.createMediaStreamSource(stream);
             const Ctor = (window as unknown as { AudioWorkletNode?: typeof AudioWorkletNode }).AudioWorkletNode;
             if (audio.audioWorklet && typeof audio.audioWorklet.addModule === 'function' && Ctor) {

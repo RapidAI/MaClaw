@@ -86,6 +86,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 	// memory under skydiveRT.mu. It is only honoured below once the
 	// armed/pause/dedup/budget checks have passed.
 	localCall, localHit := skydiveMatchLocalCommand(text, skydiveSourcePartial)
+	speakerEnrolled := skydiveSpeakerEnrolled(a)
 	skydiveRT.mu.Lock()
 	if !skydiveRT.armed {
 		skydiveRT.mu.Unlock()
@@ -157,6 +158,14 @@ func (a *App) SkydiveHearPartial(text string) error {
 		skydiveRT.mu.Unlock()
 		log.Printf("[skydive] partial deferred reason=voice_running text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "voice_running"})
+		return nil
+	}
+	// When a local operator voiceprint is enrolled, defer model execution
+	// until the finalized utterance passes CAM++ speaker verification so
+	// nearby coworkers cannot trigger speculative partial clicks.
+	if speakerEnrolled {
+		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "await_speaker_verify"})
 		return nil
 	}
 	skydiveRT.partialLastSent = key
@@ -473,17 +482,11 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	}
 	epoch := skydiveRT.epoch
 	now := skydiveNowFn()
-	rerun := skydiveRT.pendingWake && !skydiveRT.partialWorker && !skydiveRT.wakeRunning &&
-		!skydiveBackoffBlockedLocked(now)
-	if rerun {
-		skydiveRT.pendingWake = false
-		skydiveRT.wakeRunning = true
-		skydiveRT.wakeEpoch = epoch
-		skydiveRT.wakeCancelSeq = skydiveRT.cancelSeq
-	}
-	// Sentence-final voice decision: only when no pending wake owns the next
-	// decision, the text carries a request, the sentence was not already
-	// acted on by a partial, and the rollback switch is not off.
+	// Sentence-final voice decision: a real non-noise spoken command owns the
+	// next turn as source=voice (which can type and press keys) rather than
+	// being downgraded to a stale pending diff-wake (which cannot type/key).
+	// Only keep pendingWake ahead when a wake worker is already actively
+	// running or the finished utterance carried no actionable text.
 	finalKey := skydivePartialTextKey(text)
 	voiceFn := skydiveRunVoiceBeat
 	voiceText := ""
@@ -492,21 +495,31 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	backoffBlocked := skydiveBackoffBlockedLocked(now)
 	voiceEnabled := skydiveVoiceBeatEnabled()
 	isNoise := finalKey == "" || skydivePartialTextIsNoise(finalKey)
+	voiceEligible := text != "" && !isNoise && finalKey != actedKey &&
+		voiceFn != nil && voiceEnabled && !backoffBlocked
+	if voiceEligible && !skydiveRT.wakeRunning {
+		skydiveRT.pendingWake = false
+		hadPending = false
+	}
+	rerun := skydiveRT.pendingWake && !skydiveRT.partialWorker && !skydiveRT.wakeRunning &&
+		!skydiveBackoffBlockedLocked(now)
+	if rerun {
+		skydiveRT.pendingWake = false
+		skydiveRT.wakeRunning = true
+		skydiveRT.wakeEpoch = epoch
+		skydiveRT.wakeCancelSeq = skydiveRT.cancelSeq
+	}
 	// A6: a local command takes the voice slot instead of the model
 	// decision. If a previous voice worker is still unwinding, fall
 	// through to the pendingWake path like an ordinary sentence.
-	startLocal := localHit && !hadPending && text != "" && !isNoise && finalKey != actedKey &&
-		voiceFn != nil && voiceEnabled && !backoffBlocked &&
-		!skydiveRT.voiceRunning
+	startLocal := localHit && !hadPending && voiceEligible && !skydiveRT.voiceRunning
 	if startLocal {
 		skydiveRT.voiceRunning = true
 		skydiveRT.voiceWorkerEpoch = epoch
 		skydiveRT.voicePartialGen = skydiveRT.partialGen
 		skydiveRT.voicePendingText = ""
 		skydiveRT.voicePendingHas = false
-	} else if !hadPending && text != "" && !isNoise &&
-		finalKey != actedKey && voiceFn != nil && voiceEnabled &&
-		!backoffBlocked {
+	} else if !hadPending && voiceEligible {
 		if skydiveRT.voiceRunning {
 			// A previous sentence's voice worker is still unwinding (for
 			// example waiting behind a slow partial observe). Hand this

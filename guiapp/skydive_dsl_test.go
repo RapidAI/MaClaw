@@ -226,6 +226,16 @@ func TestSkydiveDSLNormalizesToolStyleArgsAndEmbeddedFence(t *testing.T) {
 	if len(fenced) != 1 || fenced[0].Tool != "computer_focus" || fenced[0].Args["window"] != "Word" {
 		t.Fatalf("embedded fence fallback failed: %+v", fenced)
 	}
+	implicitSay := skydiveParseActions("先打开文件对话框，找一下马卡龙相关文档。\nkey ctrl+o")
+	if len(implicitSay) != 1 || implicitSay[0].Tool != "computer_key" || implicitSay[0].Args["key"] != "ctrl+o" || implicitSay[0].Say == "" {
+		t.Fatalf("implicit line-1 say fallback failed: %+v", implicitSay)
+	}
+	if strings.Contains(skydiveWakePrompt(), "快捷键用 key") {
+		t.Fatal("wake prompt must not advertise key/type")
+	}
+	if !strings.Contains(skydiveVoicePrompt("新建"), "快捷键用 key") {
+		t.Fatal("voice prompt must advertise key/type")
+	}
 }
 
 func TestSkydiveDSLOpenAndLaunch(t *testing.T) {

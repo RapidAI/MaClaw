@@ -38098,8 +38098,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
 }
 .skydive-work__card .skydive-panel__name {
-  font-size: 13.5px;
-  letter-spacing: 0.02em;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 /* Persistent HUD: no breathing chip or opacity fade-in on phase/caption
    changes — both read as the card itself flashing to the operator. */
@@ -38126,19 +38127,24 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border: none;
   background: none;
 }
-/* The heard sentence is the card's hero: 16px/600 on its own lines under a
-   quiet overline label. Three clamp rows = label row + two text rows. */
+/* The heard sentence uses calm, legible body typography under a subtle
+   overline label instead of oversized bold text. Three clamp rows = label
+   row + two text rows. */
 .skydive-work__card .skydive-panel__stage[data-state='on'] .skydive-panel__partial {
-  font-size: 16px;
-  line-height: 1.5;
-  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 1.6;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  color: color-mix(in srgb, var(--theme-text-primary) 88%, transparent);
   -webkit-line-clamp: 3;
 }
 .skydive-work__card .skydive-panel__partial-label {
   display: block;
-  font-size: 11.5px;
-  letter-spacing: 0.02em;
-  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
+  margin-bottom: 4px;
 }
 /* While acting, the static guidance line steps down and the streamed action
    caption becomes the live hero on a primary-tinted strip. */
@@ -38162,16 +38168,16 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border-radius: var(--radius-md, 8px);
   border: 1px solid color-mix(in srgb, #d97706 30%, transparent);
   background: color-mix(in srgb, #d97706 10%, transparent);
-  font-size: 12.5px;
-  line-height: 1.5;
-  font-weight: 600;
+  font-size: 12px;
+  line-height: 1.55;
+  font-weight: 500;
   text-align: center;
   color: var(--theme-text-primary);
   word-break: break-word;
 }
 .skydive-work__card .skydive-panel__stage[data-state='acting'] .skydive-panel__caption {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--theme-text-primary);
 }
 /* The waveform well scales with the card: a taller trace reads calmer and
@@ -38191,9 +38197,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   margin: auto 0 0;
   padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, var(--theme-text-primary) 8%, transparent);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.5;
-  color: var(--theme-text-secondary);
+  color: var(--theme-text-muted, var(--theme-text-secondary));
   text-align: center;
 }
 /* G5 mini-bar: the compact fold of the work card (380x64 DIP window, see

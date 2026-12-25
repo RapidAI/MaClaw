@@ -242,6 +242,18 @@ func (c *archiverLLMCaller) ChatCallContext(ctx context.Context, messages []map[
 	return result.Content, nil
 }
 
+func isArchiverLLMConfigured(configured bool, cfg corelib.MaclawLLMConfig) bool {
+	if !configured {
+		return false
+	}
+	// Background memory extraction/archiving should not contend with foreground
+	// turns on a single local ACP/CLI process (which is serialized and slow to run).
+	return !isACPLLMConfig(cfg)
+}
+
 func (c *archiverLLMCaller) IsConfigured() bool {
-	return c != nil && c.app != nil && c.app.isMaclawLLMConfigured()
+	if c == nil || c.app == nil || !c.app.isMaclawLLMConfigured() {
+		return false
+	}
+	return isArchiverLLMConfigured(true, c.app.GetMaclawLLMConfig())
 }

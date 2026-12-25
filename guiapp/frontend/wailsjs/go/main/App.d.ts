@@ -3191,6 +3191,10 @@ export function BubaoSelectDeleteTargets(arg1:{ text: string; lang?: string; can
 // MANUAL SYNC: mirrors guiapp/bubao_chat_reply.go BubaoCasualChat.
 export function BubaoCasualChat(arg1:{ text: string; lang?: string; force_chat?: boolean; history?: Array<{ role: string; text: string }> }):Promise<{ handled: boolean; reply?: string; source?: string; reason?: string }>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_processor.go BubaoSubmitTurn/BubaoProcessorStatus.
+export function BubaoSubmitTurn(arg1:{ kind: string; text: string; lang?: string; force_chat?: boolean; history?: Array<{ role: string; text: string }>; delete_candidates?: Array<{ id: string; name: string; status?: string }>; dispatch_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>; scope_rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; recency?: number }>; goal?: string; task_name?: string; files?: Array<string>; intent?: string }):Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>;
+export function BubaoProcessorStatus():Promise<{ workers: number; queued: number; running: number }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_control.go (Milestone 1).
 export function BubaoTaskCapabilities(arg1:string):Promise<{ stop?: boolean; pause?: boolean; resume?: boolean; steer_append?: boolean; steer_redirect?: boolean; steer_next?: boolean; preempt?: boolean; queue_reorder?: boolean; queue_edit?: boolean; note?: string }>;
 export function BubaoTaskPauseState(arg1:string):Promise<{ project_path?: string; run_id?: string; paused?: boolean; held?: boolean; reason?: string; paused_at?: string; held_at?: string; expires_at?: string; timeout_sec?: number; outcome?: string }>;

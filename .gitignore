@@ -549,3 +549,6 @@ build/maclaw-hub.deploy*
 .scratch/download-pi-*.ps1
 .scratch/list-pi-*.ps1
 .scratch/overlay/
+
+# GUI build error logs (transient artifacts, one per failed build attempt)
+build_gui_*.err

@@ -136,6 +136,7 @@ func doACPLLMRequest(
 	cfg corelib.MaclawLLMConfig,
 	messages []interface{},
 	onToken llm.TokenCallback,
+	onReasoning llm.TokenCallback,
 ) (*llm.Response, error) {
 	command, args, cwd, err := resolveACPProviderSpec(cfg)
 	if err != nil {
@@ -146,15 +147,15 @@ func doACPLLMRequest(
 		userPrompt = "Hello"
 	}
 
-	var text string
+	var text, reasoning string
 	if isPiCLISpec(command, args) {
-		text, err = runPiCLITurn(ctx, command, args, cwd, cfg.Model, systemPrompt, userPrompt, onToken)
+		text, reasoning, err = runPiCLITurn(ctx, command, args, cwd, cfg.Model, systemPrompt, userPrompt, onToken, onReasoning)
 	} else {
 		fullPrompt := userPrompt
 		if systemPrompt != "" {
 			fullPrompt = systemPrompt + "\n\n" + userPrompt
 		}
-		text, err = runACPStdioTurn(ctx, command, args, cwd, cfg.Model, fullPrompt, onToken)
+		text, reasoning, err = runACPStdioTurn(ctx, command, args, cwd, cfg.Model, fullPrompt, onToken, onReasoning)
 	}
 	if err != nil {
 		return nil, err
@@ -163,8 +164,9 @@ func doACPLLMRequest(
 		Choices: []llm.Choice{
 			{
 				Message: llm.Message{
-					Role:    "assistant",
-					Content: text,
+					Role:             "assistant",
+					Content:          text,
+					ReasoningContent: reasoning,
 				},
 				FinishReason: "stop",
 			},
@@ -184,11 +186,12 @@ func runACPStdioTurn(
 	model string,
 	prompt string,
 	onToken llm.TokenCallback,
-) (string, error) {
+	onReasoning llm.TokenCallback,
+) (string, string, error) {
 	totalStart := time.Now()
 	entry, reused, initDur, err := acquireWarmACPClient(ctx, command, args, cwd)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	healthy := false
 	defer func() {
@@ -201,7 +204,7 @@ func runACPStdioTurn(
 	sessCancel()
 	sessDur := time.Since(sessStart)
 	if err != nil {
-		return "", wrapACPTurnError("ACP session/new 失败", err, entry.stderrText())
+		return "", "", wrapACPTurnError("ACP session/new 失败", err, entry.stderrText())
 	}
 	sessionID := sessRes.SessionID
 	if wantModel := strings.TrimSpace(model); wantModel != "" && !strings.EqualFold(wantModel, acpProviderDefaultID) {
@@ -213,12 +216,22 @@ func runACPStdioTurn(
 	}
 
 	var buf strings.Builder
+	var thoughtBuf strings.Builder
+	var chunks, thoughtChunks int
+	var firstTokenDur time.Duration
+	promptStart := time.Now()
+	recordFirstToken := func() {
+		if firstTokenDur == 0 {
+			firstTokenDur = time.Since(promptStart)
+		}
+	}
 	entry.client.SetUpdateHandler(func(u acpagent.SessionUpdateParams) {
 		upd := u.Update
 		if upd == nil {
 			return
 		}
-		if kind, _ := upd["sessionUpdate"].(string); kind != "agent_message_chunk" {
+		kind, _ := upd["sessionUpdate"].(string)
+		if kind != "agent_message_chunk" && kind != "agent_thought_chunk" {
 			return
 		}
 		content, _ := upd["content"].(map[string]any)
@@ -229,6 +242,16 @@ func runACPStdioTurn(
 		if chunk == "" {
 			return
 		}
+		recordFirstToken()
+		if kind == "agent_thought_chunk" {
+			thoughtChunks++
+			thoughtBuf.WriteString(chunk)
+			if onReasoning != nil {
+				onReasoning(chunk)
+			}
+			return
+		}
+		chunks++
 		buf.WriteString(chunk)
 		if onToken != nil {
 			onToken(chunk)
@@ -237,16 +260,15 @@ func runACPStdioTurn(
 
 	entry.client.SetReverseHandler(acpagent.DefaultReverseHandler(nil, acpagent.DenyPermission))
 
-	promptStart := time.Now()
 	_, err = entry.client.SessionPrompt(ctx, sessionID, []acpagent.ContentBlock{{Type: "text", Text: prompt}})
 	promptDur := time.Since(promptStart)
 	if err != nil {
-		return "", wrapACPTurnError("ACP session/prompt 失败", err, entry.stderrText())
+		return "", "", wrapACPTurnError("ACP session/prompt 失败", err, entry.stderrText())
 	}
 	healthy = true
-	log.Printf("[ACP] done cmd=%s reused=%t init=%s session_new=%s prompt=%s total=%s out_len=%d",
-		command, reused, initDur.Round(time.Millisecond), sessDur.Round(time.Millisecond), promptDur.Round(time.Millisecond), time.Since(totalStart).Round(time.Millisecond), buf.Len())
-	return buf.String(), nil
+	log.Printf("[ACP] done cmd=%s reused=%t init=%s session_new=%s first_token=%s prompt=%s total=%s chunks=%d thought_chunks=%d out_len=%d thought_len=%d",
+		command, reused, initDur.Round(time.Millisecond), sessDur.Round(time.Millisecond), firstTokenDur.Round(time.Millisecond), promptDur.Round(time.Millisecond), time.Since(totalStart).Round(time.Millisecond), chunks, thoughtChunks, buf.Len(), thoughtBuf.Len())
+	return buf.String(), thoughtBuf.String(), nil
 }
 
 func wrapACPTurnError(prefix string, err error, stderr string) error {
@@ -306,23 +328,25 @@ func runPiCLITurn(
 	systemPrompt string,
 	prompt string,
 	onToken llm.TokenCallback,
-) (string, error) {
+	onReasoning llm.TokenCallback,
+) (string, string, error) {
+	totalStart := time.Now()
 	args := normalizePiRPCArgs(baseArgs, model)
 	cmd := buildLocalAgentExecCommand(ctx, command, args, cwd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return "", err
+		return "", "", err
 	}
 	stderr := &acpLimitedBuffer{max: maxLocalAgentStderrBytes}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		return "", fmt.Errorf("启动 Pi CLI 失败：%w", err)
+		return "", "", fmt.Errorf("启动 Pi CLI 失败：%w", err)
 	}
 
 	var exited atomic.Bool
@@ -348,13 +372,13 @@ func runPiCLITurn(
 		"message": fullPrompt,
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if _, err := stdin.Write(append(reqBytes, '\n')); err != nil {
-		return "", fmt.Errorf("向 Pi CLI 发送请求失败：%w", err)
+		return "", "", fmt.Errorf("向 Pi CLI 发送请求失败：%w", err)
 	}
 
-	text, readErr := readPiJSONStream(stdout, onToken)
+	text, reasoning, stats, readErr := readPiJSONStreamWithReasoning(stdout, onToken, onReasoning, totalStart)
 	// Close stdin once the turn finishes so Pi RPC exits promptly instead of
 	// waiting for another command.
 	_ = stdin.Close()
@@ -365,22 +389,30 @@ func runPiCLITurn(
 	exited.Store(true)
 
 	if readErr != nil && readErr != io.EOF {
-		return "", readErr
+		return "", "", readErr
 	}
 	if ctx.Err() != nil && text == "" {
-		return "", ctx.Err()
+		return "", "", ctx.Err()
 	}
 	if waitErr != nil && text == "" {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", "", ctx.Err()
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {
-			return "", fmt.Errorf("Pi CLI 执行失败：%v（%s）", waitErr, clipLocalRelayText(detail, 300))
+			return "", "", fmt.Errorf("Pi CLI 执行失败：%v（%s）", waitErr, clipLocalRelayText(detail, 300))
 		}
-		return "", fmt.Errorf("Pi CLI 执行失败：%w", waitErr)
+		return "", "", fmt.Errorf("Pi CLI 执行失败：%w", waitErr)
 	}
-	return text, nil
+	log.Printf("[PiCLI] done model=%q first_token=%s total=%s chunks=%d thought_chunks=%d out_len=%d thought_len=%d",
+		model, stats.firstToken.Round(time.Millisecond), time.Since(totalStart).Round(time.Millisecond), stats.chunks, stats.thoughtChunks, len(text), len(reasoning))
+	return text, reasoning, nil
+}
+
+type piStreamStats struct {
+	firstToken    time.Duration
+	chunks        int
+	thoughtChunks int
 }
 
 func hasCLIFlag(args []string, flag string) bool {
@@ -393,13 +425,27 @@ func hasCLIFlag(args []string, flag string) bool {
 }
 
 // readPiJSONStream parses Pi's `--mode rpc` / `--mode json` NDJSON event lines,
-// forwarding text deltas to onToken, surfacing RPC prompt errors, and stopping
-// cleanly on `agent_end`.
+// forwarding text deltas to onToken.
 func readPiJSONStream(r io.Reader, onToken llm.TokenCallback) (string, error) {
+	text, _, _, err := readPiJSONStreamWithReasoning(r, onToken, nil, time.Now())
+	return text, err
+}
+
+// readPiJSONStreamWithReasoning parses Pi's NDJSON event lines, streaming both
+// text deltas and thinking deltas live, surfacing RPC prompt errors, and
+// stopping cleanly on `agent_end`.
+func readPiJSONStreamWithReasoning(r io.Reader, onToken, onReasoning llm.TokenCallback, startedAt time.Time) (string, string, piStreamStats, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	var out strings.Builder
+	var thoughtOut strings.Builder
 	var lastText string
+	var stats piStreamStats
+	recordFirstToken := func() {
+		if stats.firstToken == 0 && !startedAt.IsZero() {
+			stats.firstToken = time.Since(startedAt)
+		}
+	}
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -408,6 +454,8 @@ func readPiJSONStream(r io.Reader, onToken llm.TokenCallback) (string, error) {
 		}
 		var ev map[string]any
 		if json.Unmarshal([]byte(line), &ev) != nil {
+			recordFirstToken()
+			stats.chunks++
 			out.WriteString(line)
 			out.WriteByte('\n')
 			if onToken != nil {
@@ -423,15 +471,27 @@ func readPiJSONStream(r io.Reader, onToken llm.TokenCallback) (string, error) {
 				if errMsg == "" {
 					errMsg = "Pi RPC 请求失败"
 				}
-				return out.String(), fmt.Errorf("%s", clipLocalRelayText(errMsg, 300))
+				return out.String(), thoughtOut.String(), stats, fmt.Errorf("%s", clipLocalRelayText(errMsg, 300))
 			}
 		case "message_update":
 			if am, ok := ev["assistantMessageEvent"].(map[string]any); ok {
-				if t, _ := am["type"].(string); t == "text_delta" {
+				switch t, _ := am["type"].(string); t {
+				case "text_delta":
 					if delta, _ := am["delta"].(string); delta != "" {
+						recordFirstToken()
+						stats.chunks++
 						out.WriteString(delta)
 						if onToken != nil {
 							onToken(delta)
+						}
+					}
+				case "thinking_delta":
+					if delta, _ := am["delta"].(string); delta != "" {
+						recordFirstToken()
+						stats.thoughtChunks++
+						thoughtOut.WriteString(delta)
+						if onReasoning != nil {
+							onReasoning(delta)
 						}
 					}
 				}
@@ -443,31 +503,35 @@ func readPiJSONStream(r io.Reader, onToken llm.TokenCallback) (string, error) {
 						lastText = txt
 					} else if sr, _ := msg["stopReason"].(string); strings.EqualFold(sr, "error") {
 						if errMsg, _ := msg["errorMessage"].(string); strings.TrimSpace(errMsg) != "" {
-							return out.String(), fmt.Errorf("%s", clipLocalRelayText(errMsg, 300))
+							return out.String(), thoughtOut.String(), stats, fmt.Errorf("%s", clipLocalRelayText(errMsg, 300))
 						}
 					}
 				}
 			}
 		case "agent_end":
 			if out.Len() == 0 && lastText != "" {
+				recordFirstToken()
+				stats.chunks++
 				if onToken != nil {
 					onToken(lastText)
 				}
-				return lastText, nil
+				return lastText, thoughtOut.String(), stats, nil
 			}
-			return out.String(), nil
+			return out.String(), thoughtOut.String(), stats, nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return out.String(), err
+		return out.String(), thoughtOut.String(), stats, err
 	}
 	if out.Len() == 0 && lastText != "" {
+		recordFirstToken()
+		stats.chunks++
 		if onToken != nil {
 			onToken(lastText)
 		}
-		return lastText, nil
+		return lastText, thoughtOut.String(), stats, nil
 	}
-	return out.String(), nil
+	return out.String(), thoughtOut.String(), stats, nil
 }
 
 func extractPiMessageText(content any) string {

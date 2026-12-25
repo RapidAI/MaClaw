@@ -21,6 +21,8 @@ export interface SkydiveStatusPayload {
     work_card_compact?: boolean;
     /** G6: painting annotation mode suppresses dispatch. */
     painting?: boolean;
+    /** Capture mode: 'continuous' or 'ptt'. */
+    capture_mode?: string;
 }
 
 export interface SkydivePendingConfirmPayload {
@@ -42,6 +44,7 @@ export interface SkydiveState {
     stopShortcutChord: string;
     workCardCompact: boolean;
     painting: boolean;
+    captureMode: 'continuous' | 'ptt';
 }
 
 export const SKYDIVE_INITIAL_STATE: SkydiveState = {
@@ -56,6 +59,7 @@ export const SKYDIVE_INITIAL_STATE: SkydiveState = {
     stopShortcutChord: '',
     workCardCompact: false,
     painting: false,
+    captureMode: 'continuous',
 };
 
 export function readSkydivePhase(status: SkydiveStatusPayload | null | undefined): SkydivePhase {
@@ -98,5 +102,6 @@ export function reduceSkydiveStatus(
         stopShortcutChord: typeof status.stop_shortcut === 'string' ? status.stop_shortcut : prev.stopShortcutChord,
         workCardCompact: typeof status.work_card_compact === 'boolean' ? status.work_card_compact : prev.workCardCompact,
         painting: typeof status.painting === 'boolean' ? status.painting : prev.painting,
+        captureMode: status.capture_mode === 'ptt' ? 'ptt' : (status.capture_mode === 'continuous' ? 'continuous' : prev.captureMode),
     };
 }
