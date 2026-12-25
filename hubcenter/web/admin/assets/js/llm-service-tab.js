@@ -3018,7 +3018,7 @@ if (typeof I18N_ZH !== 'undefined') {
     { value: 'Crush', label: 'Crush' },
     { value: 'Goose', label: 'Goose' },
     { value: 'QAgent', label: 'QAgent' },
-    { value: 'CLI/2.63.2 CodeBuddy/2.63.2', label: 'WorkBuddy', names: ['workbuddy', 'codebuddy'], prefix: 'cli/', marker: 'codebuddy/' },
+    { value: 'WorkBuddy/5.13.1 CLI/2.185.0', label: 'WorkBuddy', names: ['workbuddy', 'codebuddy'], prefix: 'workbuddy/', marker: 'cli/', legacyPrefix: 'cli/', legacyMarker: 'codebuddy/' },
     { value: 'qoder/1.1.64', label: 'Qoder', names: ['qoder'], prefix: 'qoder/' },
     { value: 'Trae/0.1.69', label: 'Trae', names: ['trae'], prefix: 'trae/' },
     { value: 'LobsterAI/0.1.0', label: 'LobsterAI', names: ['lobsterai', 'lobster'], prefix: 'lobsterai/' }
@@ -3026,14 +3026,19 @@ if (typeof I18N_ZH !== 'undefined') {
   function providerUserAgentDottedVersion(value) {
     return /^\d+(?:\.\d+)*$/.test(value);
   }
-  function providerUserAgentFamily(item, lower) {
-    if (!item.prefix || lower.indexOf(item.prefix) !== 0) return false;
-    var rest = lower.slice(item.prefix.length);
-    if (!item.marker) return providerUserAgentDottedVersion(rest);
+  function providerUserAgentFamilyMatch(prefix, marker, lower) {
+    if (!prefix || lower.indexOf(prefix) !== 0) return false;
+    var rest = lower.slice(prefix.length);
+    if (!marker) return providerUserAgentDottedVersion(rest);
     var cut = rest.indexOf(' ');
     if (cut <= 0) return false;
     var tail = rest.slice(cut + 1);
-    return providerUserAgentDottedVersion(rest.slice(0, cut)) && tail.indexOf(item.marker) === 0 && providerUserAgentDottedVersion(tail.slice(item.marker.length));
+    return providerUserAgentDottedVersion(rest.slice(0, cut)) && tail.indexOf(marker) === 0 && providerUserAgentDottedVersion(tail.slice(marker.length));
+  }
+  function providerUserAgentFamily(item, lower) {
+    if (providerUserAgentFamilyMatch(item.prefix, item.marker, lower)) return true;
+    if (item.legacyPrefix) return providerUserAgentFamilyMatch(item.legacyPrefix, item.legacyMarker, lower);
+    return false;
   }
   function providerUserAgentPreset(value) {
     var current = String(value || '').trim();

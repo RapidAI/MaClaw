@@ -86,11 +86,12 @@ func setOrAbsent(h http.Header, name, absentName, value string) {
 }
 
 // ApplyConversationHeaders fills the identifiers www.workbuddy.ai requires on
-// hy3 and deepseek. The official client sends them on every call. A Token Bank
-// share has no account session to copy, and a health probe does not either, so
-// a missing X-Conversation-ID comes back as HTTP 400. Each call gets its own
-// ids: a shared key must not reuse one conversation across callers. A value
-// already on the request is kept. Callers decide which host and model need it.
+// chat calls. The official client sends them on every call, and newer models
+// (hy4.1-flash, kimi-k3.2-flash, ...) reject a call without X-Conversation-ID
+// as HTTP 400 code 11128. A Token Bank share has no account session to copy,
+// and a health probe does not either, so the identifiers are generated here.
+// Each call gets its own ids: a shared key must not reuse one conversation
+// across callers. A value already on the request is kept.
 func ApplyConversationHeaders(h http.Header) {
 	if h == nil || conversationHeadersComplete(h) {
 		return
@@ -114,14 +115,6 @@ func conversationHeadersComplete(h http.Header) bool {
 		}
 	}
 	return true
-}
-
-// modelNeedsConversationID reports the international models that reject a chat
-// call without X-Conversation-ID. Other models on the same host still accept
-// the previous request shape.
-func modelNeedsConversationID(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(model, "hy3") || strings.HasPrefix(model, "deepseek")
 }
 
 func setHeaderIfEmpty(h http.Header, name, value string) {
@@ -411,7 +404,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	outgoing.Header = req.Header.Clone()
 	outgoing.Header.Del(MarkerHeader)
-	if profile.StoreID == StoreGlobal && modelNeedsConversationID(model) {
+	if profile.StoreID == StoreGlobal {
 		ApplyConversationHeaders(outgoing.Header)
 	}
 	outgoing.ContentLength = int64(len(prepared))

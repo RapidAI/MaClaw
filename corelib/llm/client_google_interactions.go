@@ -18,8 +18,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/googleaiultra"
@@ -34,6 +36,25 @@ const (
 	// for replaying function calls the model did not sign.
 	googleInteractionsSkipThoughtSignature = "skip_thought_signature_validator"
 )
+
+// BuildGoogleInteractionsRequestData returns the endpoint and JSON body for
+// one :createPerUserQuota request. The wire request always streams; callers use
+// this for request logging and error context before entering the streaming
+// helper.
+func BuildGoogleInteractionsRequestData(cfg corelib.MaclawLLMConfig, messages []interface{}, opts OpenAIChatRequestOptions) (string, []byte, error) {
+	if err := refuseCursorChat(cfg); err != nil {
+		return "", nil, err
+	}
+	payload, err := BuildGoogleInteractionsRequestBody(cfg, messages, opts)
+	if err != nil {
+		return "", nil, err
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", nil, err
+	}
+	return googleaiultra.InteractionsEndpoint(cfg.URL), data, nil
+}
 
 // BuildGoogleInteractionsRequestBody converts OpenAI-style messages and tools
 // into a Google Interactions request payload for :createPerUserQuota.
@@ -121,7 +142,34 @@ func BuildGoogleInteractionsRequestBody(cfg corelib.MaclawLLMConfig, messages []
 	if len(genCfg) > 0 {
 		body["generation_config"] = genCfg
 	}
+	// Member extra_body / drop_fields apply to every protocol body builder.
+	// The member output ceiling is a property of the bytes we send, so it is
+	// applied again after the merge (extra_body can replace generation_config).
+	corelib.FinishMemberUpstreamBody(cfg, body)
+	clampGoogleInteractionsMaxOutputTokens(body, cfg.MemberOutputTokenCap)
 	return body, nil
+}
+
+// clampGoogleInteractionsMaxOutputTokens keeps generation_config.max_output_tokens
+// inside the member output ceiling after extra_body has been merged. Absent
+// fields stay absent and the cap does not raise a smaller budget.
+func clampGoogleInteractionsMaxOutputTokens(body map[string]interface{}, memberCap int64) {
+	if body == nil || memberCap <= 0 {
+		return
+	}
+	genCfg := toStringInterfaceMap(body["generation_config"])
+	if genCfg == nil {
+		return
+	}
+	raw, ok := genCfg["max_output_tokens"]
+	if !ok {
+		return
+	}
+	number, ok := googleNumber(raw)
+	if !ok || number <= float64(memberCap) {
+		return
+	}
+	genCfg["max_output_tokens"] = memberCap
 }
 
 func appendInteractionAssistantSteps(steps []interface{}, m map[string]interface{}, callNames map[string]string) []interface{} {
@@ -373,7 +421,7 @@ func interactionImagePart(block map[string]interface{}) map[string]interface{} {
 	if block == nil {
 		return nil
 	}
-	if strings.EqualFold(stringField(block, "type"), "image_url") {
+	if blockType := strings.ToLower(strings.TrimSpace(stringField(block, "type"))); blockType == "image_url" || blockType == "input_image" {
 		url := ""
 		switch raw := block["image_url"].(type) {
 		case string:
@@ -517,17 +565,41 @@ func setGoogleInteractionsAuthHeaders(req *http.Request, cfg corelib.MaclawLLMCo
 	return nil
 }
 
-func doGoogleInteractionsHTTP(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client, endpoint string, payload []byte) (*http.Response, error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
+// newGoogleInteractionsRequest builds one :createPerUserQuota POST. Inference
+// carries only the OAuth Bearer token; the DPoP proof is for the token endpoint.
+func newGoogleInteractionsRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, endpoint string, payload []byte) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Cache-Control", "no-cache")
+	if ua := strings.TrimSpace(cfg.UserAgent()); ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
 	if err := setGoogleInteractionsAuthHeaders(req, cfg); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+func googleInteractionsHTTPStatusError(resp *http.Response, modelID string) error {
+	errBody, _ := io.ReadAll(io.LimitReader(resp.Body, googleInteractionsErrorLimit))
+	_ = resp.Body.Close()
+	if err := googleInteractionsHTTPErrorFor(resp.StatusCode, resp.Header.Get("Retry-After"), errBody, modelID); err != nil {
+		return err
+	}
+	return fmt.Errorf("gemini ultra HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+}
+
+func doGoogleInteractionsHTTP(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client, endpoint string, payload []byte) (*http.Response, error) {
+	// HTTPClientForRequestContext keeps the owner-scoped redirect guard: a
+	// context with transparent retries disabled must not let a 307 replay the
+	// POST body to another URL.
+	client = HTTPClientForRequestContext(ctx, client)
+	req, err := newGoogleInteractionsRequest(ctx, cfg, endpoint, payload)
+	if err != nil {
 		return nil, err
 	}
 	resp, err := client.Do(req)
@@ -535,12 +607,7 @@ func doGoogleInteractionsHTTP(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, googleInteractionsErrorLimit))
-		_ = resp.Body.Close()
-		if statusErr := newHTTPStatusError(resp.StatusCode, errBody); statusErr != nil {
-			return nil, statusErr
-		}
-		return nil, fmt.Errorf("gemini ultra HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return nil, googleInteractionsHTTPStatusError(resp, cfg.UpstreamModel())
 	}
 	return resp, nil
 }
@@ -555,16 +622,14 @@ func DoGoogleInteractionsRequest(
 	client *http.Client,
 	opts OpenAIChatRequestOptions,
 ) (*Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	opts.Stream = false
-	body, err := BuildGoogleInteractionsRequestBody(cfg, messages, opts)
+	endpoint, payload, err := BuildGoogleInteractionsRequestData(cfg, messages, opts)
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	endpoint := googleaiultra.InteractionsEndpoint(cfg.URL)
 	resp, err := doGoogleInteractionsHTTP(ctx, cfg, client, endpoint, payload)
 	if err != nil {
 		return nil, err
@@ -584,22 +649,50 @@ func DoGoogleInteractionsRequestStream(
 	onReasoning TokenCallback,
 	opts OpenAIChatRequestOptions,
 ) (*Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	opts.Stream = true
-	body, err := BuildGoogleInteractionsRequestBody(cfg, messages, opts)
+	endpoint, payload, err := BuildGoogleInteractionsRequestData(cfg, messages, opts)
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(body)
+	traceFields := RequestTraceLogFields(ctx)
+	log.Printf("[LLM-stream] POST %s model=%s configured_model=%s protocol=google_interactions %s", endpoint, cfg.UpstreamModel(), cfg.Model, traceFields)
+	startedAt := time.Now()
+	// Bound only the wait for response headers when the caller has no deadline
+	// of its own; the owned route deadline is dropped once headers arrive so a
+	// live stream has no wall-clock cap.
+	routeCtx, cancelRoute := StreamRouteContext(ctx, time.Duration(cfg.EffectiveTimeoutSec())*time.Second)
+	defer cancelRoute()
+	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
+	defer cancelReq()
+	req, err := newGoogleInteractionsRequest(reqCtx, cfg, endpoint, payload)
 	if err != nil {
 		return nil, err
 	}
-	endpoint := googleaiultra.InteractionsEndpoint(cfg.URL)
-	resp, err := doGoogleInteractionsHTTP(ctx, cfg, client, endpoint, payload)
+	streamClient := httpClientWithStreamBodyDeadline(HTTPClientForRequestContext(ctx, client), markHeaders, DefaultTieredStreamTimeouts())
+	resp, err := streamClient.Do(req)
 	if err != nil {
-		return nil, err
+		err = normalizeStreamSetupError(headerDeadline, err)
+		log.Printf("[LLM-stream] done %s model=%s protocol=google_interactions status=error elapsed=%s err=%v %s", endpoint, cfg.UpstreamModel(), time.Since(startedAt).Round(time.Millisecond), err, traceFields)
+		return nil, fmt.Errorf("[%s] %w", endpoint, err)
 	}
 	defer resp.Body.Close()
-	return parseGoogleInteractionsResponseBody(resp, onToken, onReasoning)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := readAllWithStreamLiveness(resp.Body, googleInteractionsErrorLimit)
+		log.Printf("[LLM-stream] done %s model=%s protocol=google_interactions status=%d elapsed=%s body_len=%d %s", endpoint, cfg.UpstreamModel(), resp.StatusCode, time.Since(startedAt).Round(time.Millisecond), len(errBody), traceFields)
+		if err := googleInteractionsHTTPErrorFor(resp.StatusCode, resp.Header.Get("Retry-After"), errBody, cfg.UpstreamModel()); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("[%s] HTTP %d", endpoint, resp.StatusCode)
+	}
+	parsed, err := parseGoogleInteractionsResponseBody(resp, onToken, onReasoning)
+	log.Printf("[LLM-stream] done %s model=%s protocol=google_interactions status=%d elapsed=%s err=%v %s", endpoint, cfg.UpstreamModel(), resp.StatusCode, time.Since(startedAt).Round(time.Millisecond), err, traceFields)
+	if err != nil {
+		return parsed, fmt.Errorf("[%s] %w", endpoint, err)
+	}
+	return parsed, nil
 }
 
 func parseGoogleInteractionsResponseBody(resp *http.Response, onToken, onReasoning TokenCallback) (*Response, error) {
@@ -609,7 +702,12 @@ func parseGoogleInteractionsResponseBody(resp *http.Response, onToken, onReasoni
 		if err != nil {
 			return nil, err
 		}
-		return parseGoogleInteractionsJSON(raw)
+		parsed, err := parseGoogleInteractionsJSON(raw)
+		if err != nil {
+			return nil, err
+		}
+		deliverInteractionMessageCallbacks(parsed, onToken, onReasoning)
+		return parsed, nil
 	}
 	if strings.Contains(contentType, "text/event-stream") {
 		return parseGoogleInteractionsSSE(resp.Body, onToken, onReasoning)
@@ -633,11 +731,32 @@ func parseGoogleInteractionsResponseBody(resp *http.Response, onToken, onReasoni
 			if readErr != nil {
 				return nil, readErr
 			}
-			return parseGoogleInteractionsJSON(raw)
+			parsed, parseErr := parseGoogleInteractionsJSON(raw)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			deliverInteractionMessageCallbacks(parsed, onToken, onReasoning)
+			return parsed, nil
 		}
 		break
 	}
 	return parseGoogleInteractionsSSE(reader, onToken, onReasoning)
+}
+
+// deliverInteractionMessageCallbacks emits an aggregated JSON fallback through
+// the same token callbacks a live SSE stream uses, so a caller that only
+// renders streamed deltas does not lose the answer.
+func deliverInteractionMessageCallbacks(resp *Response, onToken, onReasoning TokenCallback) {
+	if resp == nil || len(resp.Choices) == 0 {
+		return
+	}
+	msg := resp.Choices[0].Message
+	if onReasoning != nil && msg.ReasoningContent != "" {
+		onReasoning(msg.ReasoningContent)
+	}
+	if onToken != nil && msg.Content != "" {
+		onToken(msg.Content)
+	}
 }
 
 type interactionStreamBlock struct {
@@ -646,7 +765,11 @@ type interactionStreamBlock struct {
 	signature string
 	callID    string
 	name      string
-	args      strings.Builder
+	args      strings.Builder // arguments_delta fragments
+	// initialArgs is step.start.arguments. Google sends an empty object there
+	// even when the real arguments follow as arguments_delta, so it is only a
+	// fallback for a call that streams no deltas at all.
+	initialArgs string
 }
 
 func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallback) (*Response, error) {
@@ -697,10 +820,10 @@ func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallba
 				if args, ok := step["arguments"]; ok && args != nil {
 					switch v := args.(type) {
 					case string:
-						b.args.WriteString(v)
+						b.initialArgs = strings.TrimSpace(v)
 					default:
 						if encoded, err := json.Marshal(v); err == nil {
-							b.args.Write(encoded)
+							b.initialArgs = string(encoded)
 						}
 					}
 				}
@@ -874,6 +997,10 @@ scanLoop:
 				id = fmt.Sprintf("call_%d", len(toolCalls)+1)
 			}
 			args := strings.TrimSpace(block.args.String())
+			if args == "" {
+				// No deltas arrived: the complete arguments were in step.start.
+				args = strings.TrimSpace(block.initialArgs)
+			}
 			if args == "" || !json.Valid([]byte(args)) {
 				args = "{}"
 			}
@@ -1036,7 +1163,12 @@ func interactionUsageFromMap(u map[string]interface{}) *Usage {
 	if !inputOK && !outputOK && !totalOK && !cachedOK && !thoughtOK {
 		return nil
 	}
-	input := inputTotal - cached
+	// Interactions reports total_input_tokens inclusive of total_cached_tokens
+	// (total_tokens = input + output + thought, with cached inside input).
+	// Usage.PromptTokens in this repo is the inclusive input: cost calculation
+	// subtracts CachedInputTokens on its own, and Stat flags cached > input as
+	// an anomaly. Subtracting cached here would undercount input twice.
+	input := inputTotal
 	if input < 0 {
 		input = 0
 	}
@@ -1047,7 +1179,7 @@ func interactionUsageFromMap(u map[string]interface{}) *Usage {
 		Total:          int64(total),
 		Cached:         int64(cached),
 		InputObserved:  inputOK,
-		OutputObserved: outputOK,
+		OutputObserved: outputOK || thoughtOK,
 		TotalObserved:  totalOK,
 		CachedObserved: cachedOK,
 	})

@@ -93,8 +93,8 @@ export function LLMConfigOAuthFields({
                     </div>
                     <p style={{ fontSize: '0.68rem', color: colors.textMuted, margin: 0, lineHeight: 1.4 }}>
                         {t(
-                            'Signs in with the Google AI Ultra plan using a built-in Google desktop OAuth client (PKCE + DPoP). Leave both fields blank to use it; a custom client can be supplied here or via MACLAW_GOOGLE_AI_ULTRA_CLIENT_ID.',
-                            '通过内置的 Google 桌面端 OAuth 客户端登录 Google AI Ultra 计划（PKCE + DPoP）。两项留空即可直接使用；也可在此填写自定义客户端，或通过环境变量 MACLAW_GOOGLE_AI_ULTRA_CLIENT_ID 提供。',
+                            'Signs in with the Google AI Ultra plan using a built-in Google desktop OAuth client (PKCE + DPoP). Leave both fields blank to use it; a custom client can be supplied here or via MACLAW_GOOGLE_AI_ULTRA_CLIENT_ID. Requests follow the Google AI Unpaid Services terms (https://ai.google.dev/gemini-api/terms#unpaid-services): Google may log and review prompts and responses.',
+                            '通过内置的 Google 桌面端 OAuth 客户端登录 Google AI Ultra 计划（PKCE + DPoP）。两项留空即可直接使用；也可在此填写自定义客户端，或通过环境变量 MACLAW_GOOGLE_AI_ULTRA_CLIENT_ID 提供。Google AI Ultra 计划的请求适用 Google AI 非付费服务条款（https://ai.google.dev/gemini-api/terms#unpaid-services）：Google 可能会记录并审查提示和回复。',
                         )}
                     </p>
                 </div>

@@ -377,7 +377,11 @@ func newAPIClient(proxy ProxyFunc) (*http.Client, func(), error) {
 	return &http.Client{Transport: transport}, transport.CloseIdleConnections, nil
 }
 
-// FetchModels reads the live model catalog from /v3/config.
+// FetchModels reads the live model catalog from /v3/config. The response also
+// carries completion and experiment entries; when it includes the CLI agent's
+// selectable list (agents[name=cli].models), that list is the catalog the
+// official client offers and is used in its own order. Configs without agents
+// fall back to the full models list.
 func FetchModels(ctx context.Context, profile Profile, cred AccountCredential, proxy ProxyFunc) ([]UpstreamModel, error) {
 	if strings.TrimSpace(cred.AccessToken) == "" {
 		return nil, errors.New("missing access token")
@@ -413,11 +417,56 @@ func FetchModels(ctx context.Context, profile Profile, cred AccountCredential, p
 	}
 	var data struct {
 		Models []UpstreamModel `json:"models"`
+		Agents []configAgent   `json:"agents"`
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, err
 	}
-	return data.Models, nil
+	return selectCatalogModels(data.Models, data.Agents), nil
+}
+
+type configAgent struct {
+	Name   string   `json:"name"`
+	Models []string `json:"models"`
+}
+
+// selectCatalogModels narrows the /v3/config models to the CLI agent's list
+// when one is present, keeping upstream metadata by id.
+func selectCatalogModels(models []UpstreamModel, agents []configAgent) []UpstreamModel {
+	var agentIDs []string
+	for _, agent := range agents {
+		if strings.EqualFold(strings.TrimSpace(agent.Name), Platform) && len(agent.Models) > 0 {
+			agentIDs = agent.Models
+			break
+		}
+	}
+	if len(agentIDs) == 0 {
+		return models
+	}
+	byID := make(map[string]UpstreamModel, len(models))
+	for _, model := range models {
+		if id := strings.TrimSpace(model.ID); id != "" {
+			byID[id] = model
+		}
+	}
+	out := make([]UpstreamModel, 0, len(agentIDs))
+	seen := make(map[string]bool, len(agentIDs))
+	for _, rawID := range agentIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if spec, ok := byID[id]; ok {
+			out = append(out, spec)
+			continue
+		}
+		out = append(out, UpstreamModel{ID: id, Name: id})
+	}
+	if len(out) == 0 {
+		return models
+	}
+	return out
 }
 
 func commonHeaders(req *http.Request, profile Profile) {

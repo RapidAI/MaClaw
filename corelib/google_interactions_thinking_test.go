@@ -34,6 +34,11 @@ func TestGoogleInteractionsThinkingLevelClampsPerModel(t *testing.T) {
 		// cheapest legal level because Ultra models cannot turn thinking off.
 		{"gemini-4-hydrogen", "enabled", "", "medium"},
 		{"gemini-4-hydrogen", "", "", "low"},
+		// An unknown effort keeps the default depth instead of falling to the
+		// cheapest level; an explicit off still wins.
+		{"gemini-4-hydrogen", "enabled", "turbo", "medium"},
+		{"gemini-4-carbon", "", "turbo", "medium"},
+		{"gemini-4-hydrogen", "disabled", "turbo", "low"},
 	}
 	for _, tc := range cases {
 		cfg := MaclawLLMConfig{

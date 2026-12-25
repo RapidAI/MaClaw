@@ -923,7 +923,36 @@ func normalizeWorkBuddyProvider(provider, defaults corelib.MaclawLLMProvider) co
 	if provider.ContextLength <= 0 {
 		provider.ContextLength = defaults.ContextLength
 	}
+	provider.Models = mergeWorkBuddyProviderModels(provider.Models, defaults.Models)
 	return provider
+}
+
+// mergeWorkBuddyProviderModels folds the built-in catalog into the saved
+// snapshot so an install upgraded from an older build sees newly shipped
+// models in the picker without a manual fetch. Saved ids stay first and keep
+// their order; ids the saved list already has are not duplicated.
+func mergeWorkBuddyProviderModels(saved, defaults []string) []string {
+	out := make([]string, 0, len(saved)+len(defaults))
+	seen := make(map[string]bool, len(saved)+len(defaults))
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return
+		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, id)
+	}
+	for _, id := range saved {
+		add(id)
+	}
+	for _, id := range defaults {
+		add(id)
+	}
+	return out
 }
 
 // normalizeKimiCodeProvider keeps Kimi Code on the device-login chat path.
@@ -1032,11 +1061,25 @@ func workbuddyProvider(profile workbuddy.Profile) corelib.MaclawLLMProvider {
 		Name:          profile.Name,
 		URL:           profile.ChatURL,
 		Model:         profile.DefaultModel,
+		Models:        workbuddyDefaultModels(profile),
 		Protocol:      "openai",
 		AuthType:      "oauth",
 		ContextLength: profile.DefaultContext(),
 		TimeoutSec:    corelib.DefaultLLMTimeoutSec,
 	}
+}
+
+// workbuddyDefaultModels seeds the picker with the built-in catalog. A live
+// /v3/config read replaces it once the account is connected.
+func workbuddyDefaultModels(profile workbuddy.Profile) []string {
+	specs := workbuddy.Allowlist(profile.ID)
+	ids := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		if id := strings.TrimSpace(spec.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // qoderProvider is the built-in OpenAI-compatible chat config for each

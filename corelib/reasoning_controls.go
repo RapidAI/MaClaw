@@ -1081,6 +1081,10 @@ func GoogleInteractionsThinkingLevel(cfg MaclawLLMConfig) string {
 		if mode == "enabled" {
 			requested = "medium"
 		}
+	default:
+		// An unknown effort is not a request for the cheapest level: keep
+		// Gemini's default depth, matching geminiReasoningEffort.
+		requested = "medium"
 	}
 	if mode == "disabled" {
 		requested = "off"

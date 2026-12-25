@@ -1566,7 +1566,7 @@ func TestAdminPageTokenBankArraysCannotBeDeleted(t *testing.T) {
 	html := readAdminPageHTML(t)
 	js := readAdminAsset(t, "admin/assets/js/llm-service-tab.js")
 	assertContainsAll(t, html, "token bank array protect cache", []string{
-		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8`,
+		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8-workbuddy-ua-20261225`,
 	})
 	assertContainsAll(t, js, "token bank array delete guard", []string{
 		`function providerArrayProtected(array)`,
@@ -1595,7 +1595,7 @@ func TestAdminPageServiceGroupArrayDrag(t *testing.T) {
 	js := readAdminAsset(t, "admin/assets/js/llm-service-tab.js")
 	css := readAdminAsset(t, "admin/assets/css/admin-shell.css")
 	assertContainsAll(t, html, "service group array drag cache", []string{
-		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8`,
+		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8-workbuddy-ua-20261225`,
 		`/admin/assets/css/admin-shell.css?v=provider-array-order-20261015-8`,
 	})
 	assertContainsAll(t, js, "service group array drag", []string{
@@ -1702,7 +1702,7 @@ func TestAdminPageProviderArrayOrderDrag(t *testing.T) {
 	js := readAdminAsset(t, "admin/assets/js/llm-service-tab.js")
 	css := readAdminAsset(t, "admin/assets/css/admin-shell.css")
 	assertContainsAll(t, html, "provider array order drag cache", []string{
-		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8`,
+		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8-workbuddy-ua-20261225`,
 		`/admin/assets/css/admin-shell.css?v=provider-array-order-20261015-8`,
 	})
 	assertContainsAll(t, js, "provider array order drag", []string{
@@ -1778,7 +1778,7 @@ func TestAdminPageProviderCanaryMark(t *testing.T) {
 	js := readAdminAsset(t, "admin/assets/js/llm-service-tab.js")
 	css := readAdminAsset(t, "admin/assets/css/admin-shell.css")
 	assertContainsAll(t, html, "provider canary mark cache", []string{
-		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8`,
+		`/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8-workbuddy-ua-20261225`,
 		`/admin/assets/css/admin-shell.css?v=provider-array-order-20261015-8`,
 	})
 	assertContainsAll(t, js, "provider canary mark", []string{
@@ -2140,7 +2140,7 @@ func TestAdminPageLLMProviderUserAgentField(t *testing.T) {
 	if !strings.Contains(css, `.sg-form-grid .provider-ua-custom[hidden]{display:none}`) {
 		t.Fatal("custom user agent input must stay hidden until custom is selected")
 	}
-	if !strings.Contains(html, `/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8`) {
+	if !strings.Contains(html, `/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8-workbuddy-ua-20261225`) {
 		t.Fatal("admin page is still serving a stale llm-service-tab.js")
 	}
 }

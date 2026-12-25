@@ -115,7 +115,7 @@ func TestGoogleInteractionsNonStreamAggregatesSSE(t *testing.T) {
 		t.Fatalf("expected usage")
 	}
 	u := resp.Usage
-	if u.PromptTokens != 6 || u.CompletionTokens != 5 || u.CachedInputTokens != 4 || u.TotalTokens != 15 {
+	if u.PromptTokens != 10 || u.CompletionTokens != 5 || u.CachedInputTokens != 4 || u.TotalTokens != 15 {
 		t.Fatalf("unexpected usage: %#v", u)
 	}
 }
@@ -637,5 +637,239 @@ func TestGoogleInteractionsReplayTypedToolCallsFromLoop(t *testing.T) {
 	fr := steps[3].(map[string]interface{})
 	if fr["call_id"] != "call_typed" || fr["name"] != "lookup" || fr["result"] != "found" {
 		t.Fatalf("typed tool result was not linked: %#v", fr)
+	}
+}
+
+func TestGoogleInteractionsSSEStepStartArgumentsAndRecordedUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Recorded gemini-4-hydrogen tool turn: step.start carries an empty
+		// arguments object while the real arguments stream as deltas.
+		w.Header().Set("Content-Type", "text/event-stream")
+		write := func(event string, data map[string]interface{}) {
+			_, _ = io.WriteString(w, interactionSSEFrame(t, event, data))
+		}
+		write("step.start", map[string]interface{}{"event_type": "step.start", "index": 0, "step": map[string]interface{}{"type": "thought"}})
+		write("step.delta", map[string]interface{}{"event_type": "step.delta", "index": 0, "delta": map[string]interface{}{"type": "thought_summary", "content": map[string]interface{}{"type": "text", "text": "Need the file."}}})
+		write("step.delta", map[string]interface{}{"event_type": "step.delta", "index": 0, "delta": map[string]interface{}{"type": "thought_signature", "signature": "c2ln"}})
+		write("step.stop", map[string]interface{}{"event_type": "step.stop", "index": 0})
+		write("step.start", map[string]interface{}{"event_type": "step.start", "index": 1, "step": map[string]interface{}{"type": "model_output"}})
+		write("step.delta", map[string]interface{}{"event_type": "step.delta", "index": 1, "delta": map[string]interface{}{"type": "text", "text": "Reading it."}})
+		write("step.stop", map[string]interface{}{"event_type": "step.stop", "index": 1})
+		write("step.start", map[string]interface{}{"event_type": "step.start", "index": 2, "step": map[string]interface{}{"type": "function_call", "id": "call_1", "name": "read_file", "arguments": map[string]interface{}{}}})
+		write("step.delta", map[string]interface{}{"event_type": "step.delta", "index": 2, "delta": map[string]interface{}{"type": "arguments_delta", "arguments": `{"path":`}})
+		write("step.delta", map[string]interface{}{"event_type": "step.delta", "index": 2, "delta": map[string]interface{}{"type": "arguments_delta", "arguments": `"a.py"}`}})
+		write("step.stop", map[string]interface{}{"event_type": "step.stop", "index": 2})
+		// A call whose arguments were complete in step.start (no deltas).
+		write("step.start", map[string]interface{}{"event_type": "step.start", "index": 3, "step": map[string]interface{}{"type": "function_call", "id": "call_2", "name": "stat", "arguments": map[string]interface{}{"q": "x"}}})
+		write("interaction.completed", map[string]interface{}{"event_type": "interaction.completed", "interaction": map[string]interface{}{
+			"id":     "rec-1",
+			"status": "requires_action",
+			"usage": map[string]interface{}{
+				"total_tokens":         184,
+				"total_input_tokens":   114,
+				"total_cached_tokens":  10,
+				"total_output_tokens":  26,
+				"total_thought_tokens": 44,
+			},
+		}})
+		_, _ = io.WriteString(w, "event: done\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	cfg := googleInteractionsTestConfig(srv.URL, "access-tok-recorded")
+	resp, err := DoOpenAIRequestWithOptions(
+		context.Background(),
+		cfg,
+		[]interface{}{map[string]interface{}{"role": "user", "content": "read a.py"}},
+		nil,
+		srv.Client(),
+		OpenAIChatRequestOptions{},
+	)
+	if err != nil {
+		t.Fatalf("DoOpenAIRequestWithOptions: %v", err)
+	}
+	msg := resp.Choices[0].Message
+	if msg.Content != "Reading it." || msg.ReasoningContent != "Need the file." || msg.ThoughtSignature != "c2ln" {
+		t.Fatalf("unexpected recorded fixture message: %#v", msg)
+	}
+	if len(msg.ToolCalls) != 2 {
+		t.Fatalf("expected 2 tool calls, got %#v", msg.ToolCalls)
+	}
+	if msg.ToolCalls[0].Function.Arguments != `{"path":"a.py"}` {
+		t.Fatalf("step.start arguments must not pollute streamed deltas: %#v", msg.ToolCalls[0])
+	}
+	if msg.ToolCalls[1].Function.Arguments != `{"q":"x"}` {
+		t.Fatalf("complete step.start arguments were lost: %#v", msg.ToolCalls[1])
+	}
+	if resp.Choices[0].FinishReason != "tool_calls" {
+		t.Fatalf("finish reason = %q, want tool_calls", resp.Choices[0].FinishReason)
+	}
+	u := resp.Usage
+	if u == nil || u.PromptTokens != 114 || u.CompletionTokens != 70 || u.CachedInputTokens != 10 || u.TotalTokens != 184 {
+		t.Fatalf("unexpected recorded usage: %#v", u)
+	}
+}
+
+func TestGoogleInteractionsInputImageBlock(t *testing.T) {
+	cfg := googleInteractionsTestConfig("", "")
+	body, err := BuildGoogleInteractionsRequestBody(cfg, []interface{}{
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "input_image", "image_url": "data:image/webp;base64,V0VC"},
+			},
+		},
+	}, OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatalf("BuildGoogleInteractionsRequestBody: %v", err)
+	}
+	steps := body["input"].([]interface{})
+	parts := steps[0].(map[string]interface{})["content"].([]interface{})
+	if len(parts) != 1 {
+		t.Fatalf("expected one image part, got %#v", parts)
+	}
+	part := parts[0].(map[string]interface{})
+	if part["type"] != "image" || part["mime_type"] != "image/webp" || part["data"] != "V0VC" {
+		t.Fatalf("input_image was not converted: %#v", part)
+	}
+}
+
+func TestGoogleInteractionsMemberOutputTokenCap(t *testing.T) {
+	cfg := googleInteractionsTestConfig("", "")
+	cfg.MemberOutputTokenCap = 4096
+	body, err := BuildGoogleInteractionsRequestBody(cfg, []interface{}{
+		map[string]interface{}{"role": "user", "content": "Hi"},
+	}, OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatalf("BuildGoogleInteractionsRequestBody: %v", err)
+	}
+	genCfg, _ := body["generation_config"].(map[string]interface{})
+	if intFromAny(genCfg["max_output_tokens"]) != 4096 {
+		t.Fatalf("member output cap was not applied: %#v", genCfg)
+	}
+}
+
+func TestGoogleInteractionsMemberExtraBodyAndDropFields(t *testing.T) {
+	build := func(cfg corelib.MaclawLLMConfig) map[string]interface{} {
+		t.Helper()
+		body, err := BuildGoogleInteractionsRequestBody(cfg, []interface{}{
+			map[string]interface{}{"role": "system", "content": "Be concise"},
+			map[string]interface{}{"role": "user", "content": "Hi"},
+		}, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("BuildGoogleInteractionsRequestBody: %v", err)
+		}
+		return body
+	}
+
+	// extra_body is merged after the generated body and drop_fields removes
+	// names after the merge.
+	cfg := googleInteractionsTestConfig("", "")
+	cfg.MemberExtraBody = map[string]any{
+		"service_tier":      "flex",
+		"generation_config": map[string]any{"max_output_tokens": float64(100000)},
+	}
+	cfg.MemberDropFields = []string{"system_instruction"}
+	body := build(cfg)
+	if body["service_tier"] != "flex" {
+		t.Fatalf("member extra_body was not merged: %#v", body)
+	}
+	if _, ok := body["system_instruction"]; ok {
+		t.Fatalf("member drop_fields did not remove system_instruction: %#v", body)
+	}
+	genCfg, _ := body["generation_config"].(map[string]interface{})
+	if intFromAny(genCfg["max_output_tokens"]) != 100000 {
+		t.Fatalf("member extra_body did not replace generation_config: %#v", genCfg)
+	}
+
+	// The member output ceiling applies again after extra_body, which can
+	// raise generation_config.max_output_tokens as a whole.
+	cfg.MemberOutputTokenCap = 16384
+	body = build(cfg)
+	genCfg, _ = body["generation_config"].(map[string]interface{})
+	if intFromAny(genCfg["max_output_tokens"]) != 16384 {
+		t.Fatalf("member output cap was not applied after extra_body: %#v", genCfg)
+	}
+
+	// A downstream-priority member extra_body keeps the budget the caller set.
+	cfg = googleInteractionsTestConfig("", "")
+	cfg.MaxOutputTokens = 1000
+	cfg.MemberExtraBodyPriority = "downstream"
+	cfg.MemberExtraBody = map[string]any{
+		"generation_config": map[string]any{"max_output_tokens": float64(100000)},
+	}
+	cfg.MemberOutputTokenCap = 16384
+	body = build(cfg)
+	genCfg, _ = body["generation_config"].(map[string]interface{})
+	if intFromAny(genCfg["max_output_tokens"]) != 1000 {
+		t.Fatalf("downstream-priority member replaced the caller budget: %#v", genCfg)
+	}
+
+	// A cap of 0 leaves the member-supplied budget untouched.
+	cfg = googleInteractionsTestConfig("", "")
+	cfg.MemberExtraBody = map[string]any{
+		"generation_config": map[string]any{"max_output_tokens": float64(100000)},
+	}
+	body = build(cfg)
+	genCfg, _ = body["generation_config"].(map[string]interface{})
+	if intFromAny(genCfg["max_output_tokens"]) != 100000 {
+		t.Fatalf("cap 0 must leave the member budget alone: %#v", genCfg)
+	}
+}
+
+func TestGoogleInteractionsStreamJSONFallbackDeliversCallbacks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		payload, _ := json.Marshal(map[string]interface{}{
+			"id":     "json-stream",
+			"status": "completed",
+			"outputs": []interface{}{
+				map[string]interface{}{"type": "thought", "signature": "s", "summary": []interface{}{map[string]interface{}{"type": "text", "text": "why"}}},
+				map[string]interface{}{"type": "text", "text": "answer"},
+			},
+			"usage": map[string]interface{}{"total_input_tokens": 3, "total_output_tokens": 2, "total_tokens": 5},
+		})
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	cfg := googleInteractionsTestConfig(srv.URL, "access-tok-json")
+	var gotText, gotReason strings.Builder
+	resp, err := DoOpenAIRequestStreamWithOptions(
+		context.Background(),
+		cfg,
+		[]interface{}{map[string]interface{}{"role": "user", "content": "Hi"}},
+		nil,
+		srv.Client(),
+		func(tok string) { gotText.WriteString(tok) },
+		func(tok string) { gotReason.WriteString(tok) },
+		OpenAIChatRequestOptions{},
+	)
+	if err != nil {
+		t.Fatalf("DoOpenAIRequestStreamWithOptions: %v", err)
+	}
+	if gotText.String() != "answer" || gotReason.String() != "why" {
+		t.Fatalf("JSON fallback must deliver callbacks: text=%q reason=%q", gotText.String(), gotReason.String())
+	}
+	if resp == nil || resp.Choices[0].Message.Content != "answer" || resp.Usage == nil || resp.Usage.PromptTokens != 3 || resp.Usage.CompletionTokens != 2 {
+		t.Fatalf("unexpected JSON fallback response: %#v", resp)
+	}
+}
+
+func TestGoogleInteractionsRequestSummaryCountsInputSteps(t *testing.T) {
+	cfg := googleInteractionsTestConfig("https://generativelanguage.googleapis.com/v1beta", "access-tok-summary")
+	_, body, err := BuildGoogleInteractionsRequestData(cfg, []interface{}{
+		map[string]interface{}{"role": "system", "content": "be concise"},
+		map[string]interface{}{"role": "user", "content": "hello"},
+	}, OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatalf("BuildGoogleInteractionsRequestData: %v", err)
+	}
+	summary := SummarizeOpenAIChatRequestBody(body)
+	if !strings.Contains(summary, "messages=0") || !strings.Contains(summary, "input=1") {
+		t.Fatalf("summary %q should count the interactions input step", summary)
+	}
+	if strings.Contains(summary, "hello") || strings.Contains(summary, "be concise") {
+		t.Fatalf("summary leaked prompt content: %q", summary)
 	}
 }

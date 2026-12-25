@@ -323,6 +323,72 @@ func TestWorkBuddyChatTranslatesAndStripsMarker(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyModelCatalogMergesLiveAndDoesNotCacheFailure(t *testing.T) {
+	previous := loadWorkBuddyModels
+	t.Cleanup(func() { loadWorkBuddyModels = previous })
+	var calls int
+	var gotCred workbuddy.AccountCredential
+	loadWorkBuddyModels = func(_ context.Context, _ workbuddy.Profile, cred workbuddy.AccountCredential) ([]workbuddy.UpstreamModel, error) {
+		calls++
+		gotCred = cred
+		if calls == 1 {
+			return nil, errors.New("catalog down")
+		}
+		return []workbuddy.UpstreamModel{{ID: "brand-new", Name: "Brand New", MaxInputTokens: 1000, MaxOutputTokens: 100}}, nil
+	}
+	upstream := &workbuddyChatUpstream{
+		profile: workbuddy.GlobalProfile(),
+		cred:    &rotatingCredential{mode: AuthModeWorkBuddyGlobal, access: "access-token", userID: "user-1"},
+	}
+	first, err := upstream.DoModels(context.Background(), "", "access-token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(first.Body)
+	_ = first.Body.Close()
+	if !strings.Contains(string(raw), "hy4.1-flash") {
+		t.Fatalf("fallback catalog missing built-in models: %s", raw)
+	}
+	if !upstream.modelsAt.IsZero() {
+		t.Fatal("failed catalog was cached")
+	}
+	second, err := upstream.DoModels(context.Background(), "", "access-token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(second.Body)
+	_ = second.Body.Close()
+	if !strings.Contains(string(raw), "brand-new") || !strings.Contains(string(raw), "hy4.1-flash") {
+		t.Fatalf("live catalog was not merged: %s", raw)
+	}
+	if gotCred.AccessToken != "access-token" || gotCred.UserID != "user-1" {
+		t.Fatalf("catalog credential = %+v", gotCred)
+	}
+	if _, err := upstream.DoModels(context.Background(), "", "access-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("catalog calls = %d", calls)
+	}
+	loadWorkBuddyModels = func(context.Context, workbuddy.Profile, workbuddy.AccountCredential) ([]workbuddy.UpstreamModel, error) {
+		calls++
+		return nil, errors.New("catalog down")
+	}
+	upstream.modelsAt = time.Now().Add(-workBuddyModelsTTL - time.Minute)
+	stale, err := upstream.DoModels(context.Background(), "", "access-token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(stale.Body)
+	_ = stale.Body.Close()
+	if !strings.Contains(string(raw), "brand-new") {
+		t.Fatalf("expired cache was not used on refresh failure: %s", raw)
+	}
+	if calls != 3 {
+		t.Fatalf("catalog calls = %d", calls)
+	}
+}
+
 type stubVendorRotator struct {
 	settings Settings
 	err      error

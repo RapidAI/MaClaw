@@ -361,24 +361,69 @@ func (u *qoderChatUpstream) DoChatCompletions(ctx context.Context, endpoint, api
 }
 
 type workbuddyChatUpstream struct {
-	profile workbuddy.Profile
-	client  *http.Client
-	cred    *rotatingCredential
-	mu      sync.Mutex
-	models  []byte
+	profile  workbuddy.Profile
+	client   *http.Client
+	cred     *rotatingCredential
+	mu       sync.Mutex
+	models   []byte
+	modelsAt time.Time
 }
 
-func (u *workbuddyChatUpstream) DoModels(context.Context, string, string, string) (*http.Response, error) {
+// loadWorkBuddyModels is replaced in tests.
+var loadWorkBuddyModels = func(ctx context.Context, profile workbuddy.Profile, cred workbuddy.AccountCredential) ([]workbuddy.UpstreamModel, error) {
+	return workbuddy.FetchModels(ctx, profile, cred, nil)
+}
+
+const workBuddyModelsTTL = 10 * time.Minute
+
+func (u *workbuddyChatUpstream) DoModels(ctx context.Context, _, apiKey, _ string) (*http.Response, error) {
+	u.cred.maybeRotate()
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if len(u.models) == 0 {
-		options := workbuddyModelOptions(workbuddy.Allowlist(u.profile.ID))
-		if len(options) == 0 && u.profile.DefaultModel != "" {
-			options = []ModelOption{{ID: u.profile.DefaultModel, Name: u.profile.DefaultModel}}
-		}
-		u.models = openAIModelList(options)
+	if len(u.models) > 0 && time.Since(u.modelsAt) < workBuddyModelsTTL {
+		body := append([]byte(nil), u.models...)
+		u.mu.Unlock()
+		return jsonHTTPResponse(http.StatusOK, body), nil
 	}
-	return jsonHTTPResponse(http.StatusOK, append([]byte(nil), u.models...)), nil
+	u.mu.Unlock()
+
+	access, refresh, userID, enterprise, domain := u.cred.snapshot(apiKey)
+	specs := workbuddy.Allowlist(u.profile.ID)
+	catalogLive := false
+	if strings.TrimSpace(access) != "" {
+		fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		upstream, err := loadWorkBuddyModels(fetchCtx, u.profile, workbuddy.AccountCredential{
+			AccessToken:  access,
+			RefreshToken: refresh,
+			UserID:       userID,
+			EnterpriseID: enterprise,
+			Domain:       domain,
+		})
+		cancel()
+		if err == nil && len(upstream) > 0 {
+			specs = workbuddy.MergeCatalog(u.profile.ID, upstream)
+			catalogLive = true
+		} else {
+			// Keep serving the last good catalog when the live refresh fails.
+			u.mu.Lock()
+			cached := append([]byte(nil), u.models...)
+			u.mu.Unlock()
+			if len(cached) > 0 {
+				return jsonHTTPResponse(http.StatusOK, cached), nil
+			}
+		}
+	}
+	options := workbuddyModelOptions(specs)
+	if len(options) == 0 && u.profile.DefaultModel != "" {
+		options = []ModelOption{{ID: u.profile.DefaultModel, Name: u.profile.DefaultModel}}
+	}
+	body := openAIModelList(options)
+	if catalogLive {
+		u.mu.Lock()
+		u.models = append([]byte(nil), body...)
+		u.modelsAt = time.Now()
+		u.mu.Unlock()
+	}
+	return jsonHTTPResponse(http.StatusOK, body), nil
 }
 
 func (u *workbuddyChatUpstream) DoChatCompletions(ctx context.Context, endpoint, apiKey, clientName string, body []byte, accept string, stream bool) (*http.Response, error) {

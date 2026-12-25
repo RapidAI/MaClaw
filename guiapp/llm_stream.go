@@ -190,6 +190,9 @@ func classifyOpenAICompatibleHTTPError(err error, providerName string) (string, 
 	if err == nil {
 		return "", false
 	}
+	if msg := llm.ProviderErrorMessage(err); msg != "" {
+		return msg, true
+	}
 	var httpErr *llm.HTTPStatusError
 	if errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode > 0 {
 		return classifyOpenAIHTTPError(httpErr.StatusCode, httpErr.Body, providerName), true
@@ -1156,10 +1159,20 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	requestBuildStartedAt := time.Now()
 	// CodeGen chat is buffered. The preview body is only for the error log;
 	// it has to describe the JSON call, or a failure looks like stream:true.
-	endpoint, reqBody, err := llm.BuildOpenAIChatRequestData(cfg, messages, llm.OpenAIChatRequestOptions{
+	requestOpts := llm.OpenAIChatRequestOptions{
 		Stream: !corelib.IsCodeGenURL(cfg.URL),
 		Tools:  tools,
-	})
+	}
+	var endpoint string
+	var reqBody []byte
+	var err error
+	if cfg.IsGoogleInteractionsProtocol() {
+		// The interactions wire is not OpenAI chat completions: build the real
+		// endpoint/body so logs and error context describe what is sent.
+		endpoint, reqBody, err = llm.BuildGoogleInteractionsRequestData(cfg, messages, requestOpts)
+	} else {
+		endpoint, reqBody, err = llm.BuildOpenAIChatRequestData(cfg, messages, requestOpts)
+	}
 	if err != nil {
 		return nil, err
 	}

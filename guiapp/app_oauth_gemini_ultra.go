@@ -96,34 +96,22 @@ func normalizeGeminiUltraProvider(provider, defaults corelib.MaclawLLMProvider) 
 }
 
 // StartGeminiUltraOAuth binds a loopback callback listener and opens Google's
-// OAuth approval page using the supplied, saved, env, or built-in pi client
-// credentials (in that order of precedence).
+// OAuth approval page. The supplied client ID/secret are authoritative: the
+// settings dialog always passes the values currently in its fields, so a blank
+// pair means "leave blank for the built-in client" (or the env override) even
+// when the provider row still holds an older saved custom client. Empty falls
+// through to env, then the built-in pi desktop client; a secret without a
+// client ID is ignored.
 func (a *App) StartGeminiUltraOAuth(clientID, clientSecret string) (GeminiUltraAuthInfo, error) {
 	if cfg, err := a.LoadConfig(); err == nil {
 		oauth.ApplyProxyFromAppConfig(cfg)
 	}
 	effectiveID := strings.TrimSpace(clientID)
 	effectiveSecret := strings.TrimSpace(clientSecret)
-	if effectiveID == "" || effectiveSecret == "" {
-		data := a.GetMaclawLLMProviders()
-		for _, p := range data.Providers {
-			if !googleaiultra.IsProviderName(p.Name) {
-				continue
-			}
-			providerID := strings.TrimSpace(p.OAuthClientID)
-			providerSecret := strings.TrimSpace(p.OAuthClientSecret)
-			switch {
-			case effectiveID == "":
-				effectiveID = providerID
-				if effectiveSecret == "" {
-					effectiveSecret = providerSecret
-				}
-			case effectiveSecret == "" && providerID == effectiveID:
-				// Only pair a saved secret with its own client.
-				effectiveSecret = providerSecret
-			}
-			break
-		}
+	if effectiveID == "" {
+		// A secret passed without its client ID cannot be paired with
+		// whatever client is resolved next (env or built-in).
+		effectiveSecret = ""
 	}
 
 	parent, finish, claim := a.beginOAuthFlow(googleaiultra.LoginLifetime() + 45*time.Second)
@@ -294,17 +282,17 @@ func (a *App) saveGeminiUltraLogin(token *googleaiultra.TokenResult) error {
 		resolvedID := strings.TrimSpace(token.ClientID)
 		resolvedSecret := strings.TrimSpace(token.ClientSecret)
 		if resolvedID != "" {
-			switch {
-			case resolvedID == googleaiultra.DefaultClientID && resolvedSecret == googleaiultra.DefaultClientSecret:
-				// Never freeze the built-in desktop client into the provider
-				// row: blank fields keep the env override working and the
-				// settings UI showing "leave blank for built-in".
+			if (resolvedID == googleaiultra.DefaultClientID && resolvedSecret == googleaiultra.DefaultClientSecret) ||
+				geminiUltraClientFromEnv(resolvedID, resolvedSecret) {
+				// Never freeze the built-in desktop client or an env-supplied
+				// client into the provider row: blank fields keep the env
+				// override working and the settings UI showing "leave blank
+				// for built-in". Clearing also drops a stale custom client a
+				// previous login persisted, so a blank dialog cannot silently
+				// keep using it on the next login.
 				data.Providers[i].OAuthClientID = ""
 				data.Providers[i].OAuthClientSecret = ""
-			case geminiUltraClientFromEnv(resolvedID, resolvedSecret):
-				// An env-supplied client stays env-supplied; persisting it
-				// would shadow a later env change.
-			default:
+			} else {
 				data.Providers[i].OAuthClientID = resolvedID
 				data.Providers[i].OAuthClientSecret = resolvedSecret
 			}
@@ -354,14 +342,16 @@ func geminiUltraRefreshClient(stored *oauth.StoredCredential, provider corelib.M
 }
 
 // geminiUltraClientFromEnv reports whether the resolved client pair came from
-// the MACLAW_GOOGLE_AI_ULTRA_* environment variables.
+// the MACLAW_GOOGLE_AI_ULTRA_* environment variables. Both halves must match:
+// an env client ID alone must not turn an explicitly entered secret into an
+// env-supplied pair, or saving would clear the secret the operator typed.
 func geminiUltraClientFromEnv(clientID, clientSecret string) bool {
 	id := strings.TrimSpace(os.Getenv(googleaiultra.EnvClientID))
 	if id == "" || id != strings.TrimSpace(clientID) {
 		return false
 	}
 	secret := strings.TrimSpace(os.Getenv(googleaiultra.EnvClientSecret))
-	return secret == "" || secret == strings.TrimSpace(clientSecret)
+	return secret == strings.TrimSpace(clientSecret)
 }
 
 // pingGeminiUltra sends a minimal Interactions call (Bearer OAuth token) to
@@ -380,6 +370,9 @@ func (a *App) pingGeminiUltra(cfg corelib.MaclawLLMConfig) MaclawLLMStatus {
 		llm.OpenAIChatRequestOptions{Stream: false},
 	)
 	if err != nil {
+		if msg := llm.ProviderErrorMessage(err); msg != "" {
+			return MaclawLLMStatus{Online: false, Configured: true, Error: msg}
+		}
 		msg := strings.TrimSpace(err.Error())
 		var httpErr *llm.HTTPStatusError
 		if errors.As(err, &httpErr) && httpErr != nil {

@@ -822,8 +822,17 @@ func SummarizeOpenAIChatRequestBody(body []byte) string {
 	_, hasStreamOptions := payload["stream_options"]
 	_, hasToolChoice := payload["tool_choice"]
 	_, hasResponseFormat := payload["response_format"]
-	return fmt.Sprintf("req_len=%d model=%q stream=%v messages=%d tools=%d functions=%d stream_options=%t tool_choice=%t response_format=%t",
+	summary := fmt.Sprintf("req_len=%d model=%q stream=%v messages=%d tools=%d functions=%d stream_options=%t tool_choice=%t response_format=%t",
 		len(body), payload["model"], payload["stream"], messagesLen, toolsLen, functionsLen, hasStreamOptions, hasToolChoice, hasResponseFormat)
+	// Google Interactions bodies carry their transcript as typed input steps
+	// instead of messages; counting them keeps a failed request log from
+	// claiming an empty body.
+	if messagesLen == 0 {
+		if inputLen := jsonArrayLen(payload["input"]); inputLen > 0 {
+			summary += fmt.Sprintf(" input=%d", inputLen)
+		}
+	}
+	return summary
 }
 
 func jsonArrayLen(value interface{}) int {

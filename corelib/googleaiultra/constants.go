@@ -133,7 +133,9 @@ func InteractionsEndpoint(base string) string {
 
 // ResolveClientCredentials returns the effective client_id and client_secret,
 // preferring provider config over environment variables over the built-in pi
-// client. A custom client ID never borrows the built-in client's secret.
+// client. A secret is only used with the client ID it belongs to: a custom
+// client ID never borrows the built-in client's secret, and a secret without
+// its client ID is ignored.
 func ResolveClientCredentials(configClientID, configClientSecret string) (string, string, error) {
 	configID := strings.TrimSpace(configClientID)
 	configSecret := strings.TrimSpace(configClientSecret)
@@ -159,8 +161,7 @@ func ResolveClientCredentials(configClientID, configClientSecret string) (string
 		}
 		return envID, secret, nil
 	}
-	if configSecret != "" {
-		return DefaultClientID, configSecret, nil
-	}
+	// A secret without its client ID belongs to no known client; ignore it
+	// rather than pairing it with the built-in desktop client.
 	return DefaultClientID, DefaultClientSecret, nil
 }

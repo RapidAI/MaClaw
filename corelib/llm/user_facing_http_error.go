@@ -40,6 +40,9 @@ func UserFacingErrorWithProvider(err error, providerName string) string {
 	if err == nil {
 		return ""
 	}
+	if msg := ProviderErrorMessage(err); msg != "" {
+		return msg
+	}
 	if errors.Is(err, ErrOfficialGatewayTimeout) {
 		return officialGatewayTimeoutMessage(err.Error())
 	}

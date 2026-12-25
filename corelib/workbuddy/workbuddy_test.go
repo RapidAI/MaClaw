@@ -68,6 +68,9 @@ func TestApplyHeadersSkipsStaticAPIKey(t *testing.T) {
 	if login.Get("X-Product") != Product || login.Get("User-Agent") != UserAgent || login.Get("X-No-User-Id") != "1" || login.Get("X-No-Enterprise-Id") != "1" || login.Get("X-No-Department-Info") != "1" {
 		t.Fatalf("empty login headers = %v", login)
 	}
+	if !strings.HasPrefix(login.Get("User-Agent"), "WorkBuddy/") {
+		t.Fatalf("account User-Agent = %q, want the WorkBuddy desktop identity", login.Get("User-Agent"))
+	}
 }
 
 func TestApplyConversationHeadersFillsMissingIDs(t *testing.T) {
@@ -98,16 +101,6 @@ func TestApplyConversationHeadersFillsMissingIDs(t *testing.T) {
 	ApplyConversationHeaders(complete)
 	if complete.Get("X-Conversation-ID") != fresh.Get("X-Conversation-ID") || complete.Get("X-Request-ID") != fresh.Get("X-Request-ID") {
 		t.Fatalf("complete headers were regenerated: %v", complete)
-	}
-	for _, model := range []string{"hy3", "hy3-x", "deepseek-v4.1-flash"} {
-		if !modelNeedsConversationID(model) {
-			t.Fatalf("%s should require a conversation id", model)
-		}
-	}
-	for _, model := range []string{"gpt-5.4", "hy4-preview", "glm-5.3", ""} {
-		if modelNeedsConversationID(model) {
-			t.Fatalf("%s should keep the previous request shape", model)
-		}
 	}
 }
 
@@ -142,19 +135,22 @@ func TestTransportAddsConversationHeadersOnlyForGlobal(t *testing.T) {
 		t.Fatalf("global headers = %v", global.header)
 	}
 
-	other := &headerRoundTripper{}
-	otherClient := WrapClient(&http.Client{Transport: other})
-	otherReq, err := http.NewRequest(http.MethodPost, GlobalProfile().ChatURL+"/chat/completions", strings.NewReader(`{"model":"gpt-5.4","stream":true,"messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherResp, err := otherClient.Do(otherReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherResp.Body.Close()
-	if other.header.Get("X-Conversation-ID") != "" || other.header.Get("X-Request-ID") != "" {
-		t.Fatalf("unaffected global model gained conversation headers: %v", other.header)
+	for _, model := range []string{"hy3", "hy4.1-flash", "kimi-k3.2-flash", "gpt-5.4"} {
+		other := &headerRoundTripper{}
+		otherClient := WrapClient(&http.Client{Transport: other})
+		otherReq, err := http.NewRequest(http.MethodPost, GlobalProfile().ChatURL+"/chat/completions",
+			strings.NewReader(`{"model":"`+model+`","stream":true,"messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherResp, err := otherClient.Do(otherReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherResp.Body.Close()
+		if other.header.Get("X-Conversation-ID") == "" || other.header.Get("X-Conversation-Request-ID") == "" || other.header.Get("X-Conversation-Message-ID") == "" || other.header.Get("X-Request-ID") == "" {
+			t.Fatalf("global %s missing conversation headers: %v", model, other.header)
+		}
 	}
 
 	china := &headerRoundTripper{}
@@ -441,8 +437,8 @@ func TestRunLoginKeepsPollingOnUnauthorized(t *testing.T) {
 
 func TestFetchModelsReadsLiveCatalog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer access" || r.Header.Get("X-Product") != Product {
-			http.Error(w, "missing auth", http.StatusUnauthorized)
+		if r.Header.Get("Authorization") != "Bearer access" || r.Header.Get("X-Product") != Product || !strings.HasPrefix(r.Header.Get("User-Agent"), "WorkBuddy/") {
+			http.Error(w, "missing auth or identity", http.StatusUnauthorized)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -457,6 +453,44 @@ func TestFetchModelsReadsLiveCatalog(t *testing.T) {
 	}
 	if len(models) != 1 || models[0].ID != "brand-new" || models[0].MaxOutputTokens != 20 {
 		t.Fatalf("models = %#v", models)
+	}
+}
+
+func TestFetchModelsUsesCLIAgentCatalog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":0,"data":{"models":[`+
+			`{"id":"hy4.1-flash","name":"Hy4.1 flash","maxInputTokens":960000,"maxOutputTokens":64000},`+
+			`{"id":"codewise-completions","name":"codewise-completions"},`+
+			`{"id":"kimi-k3.2-flash","name":"Kimi-K3.2-Flash","maxInputTokens":1000000,"maxOutputTokens":128000}],`+
+			`"agents":[{"name":"cli","models":["hy4.1-flash","kimi-k3.2-flash"]}]}}`)
+	}))
+	defer srv.Close()
+	profile := GlobalProfile()
+	profile.APIRoot = srv.URL
+	models, err := FetchModels(context.Background(), profile, AccountCredential{AccessToken: "access"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].ID != "hy4.1-flash" || models[1].ID != "kimi-k3.2-flash" {
+		t.Fatalf("models = %#v", models)
+	}
+	if models[1].MaxInputTokens != 1000000 || models[1].MaxOutputTokens != 128000 || models[1].Name != "Kimi-K3.2-Flash" {
+		t.Fatalf("metadata not carried over: %#v", models[1])
+	}
+}
+
+func TestAllowlistIncludesCurrentFlashModels(t *testing.T) {
+	for _, profileID := range []string{"workbuddy", "codebuddy"} {
+		seen := map[string]bool{}
+		for _, spec := range Allowlist(profileID) {
+			seen[spec.ID] = true
+		}
+		for _, id := range []string{"hy4.1-flash", "kimi-k3.2-flash"} {
+			if !seen[id] {
+				t.Fatalf("%s allowlist missing %s", profileID, id)
+			}
+		}
 	}
 }
 

@@ -106,6 +106,7 @@ func TestNormalizeProviderAgentTypeAliases(t *testing.T) {
 		{"WorkBuddy", workbuddy.UserAgent},
 		{"codebuddy", workbuddy.UserAgent},
 		{"CLI/1.0.0 CodeBuddy/1.0.0", workbuddy.UserAgent},
+		{"WorkBuddy/5.12.0 CLI/2.180.0", workbuddy.UserAgent},
 		{"Qoder", qoder.UserAgent},
 		{"qoder/0.0.1", qoder.UserAgent},
 		{"Trae", trae.UserAgentPrefix + trae.CNProfile().ClientVersion},

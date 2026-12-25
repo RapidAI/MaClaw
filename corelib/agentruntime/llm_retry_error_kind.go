@@ -239,6 +239,11 @@ func IsTransientServerError(err error) bool {
 	if err == nil {
 		return false
 	}
+	// A classified provider refusal (e.g. Google AI Ultra's monthly allowance
+	// or a model outside its plan) is a 429 that retrying cannot fix.
+	if llm.IsNonRetryableProviderError(err) {
+		return false
+	}
 	if IsHubPeriodLimitError(err) {
 		return false
 	}

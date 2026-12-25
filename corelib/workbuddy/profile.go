@@ -18,7 +18,13 @@ const (
 	StoreChina  = "workbuddy-cn"
 	StoreGlobal = "workbuddy-global"
 
-	UserAgent = "CLI/2.63.2 CodeBuddy/2.63.2"
+	// UserAgent is the WorkBuddy desktop client identity. The old
+	// "CLI/2.63.2 CodeBuddy/2.63.2" identity is still accepted by login and
+	// chat, but the international /v3/config answers it with a reduced catalog
+	// that omits current models (hy4.1-flash, kimi-k3.2-flash, ...). The
+	// WorkBuddy identity serves the full catalog to both editions, and the auth
+	// state and token refresh endpoints accept it too.
+	UserAgent = "WorkBuddy/5.13.1 CLI/2.185.0"
 	Product   = "SaaS"
 	Platform  = "CLI"
 

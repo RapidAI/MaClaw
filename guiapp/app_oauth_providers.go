@@ -199,8 +199,15 @@ func (a *App) StartWorkBuddyOAuth(providerName string) (string, error) {
 		return "", fmt.Errorf("%s 登录失败: %w", profile.Name, err)
 	}
 	defer finish()
+	// Read the catalog before claiming the flow: claimResult holds oauthMu
+	// while committing, and a slow upstream call there would block Cancel or
+	// a newly started login. A rejected claim simply discards this snapshot.
+	var models []string
+	if ctx.Err() == nil {
+		models = a.refreshWorkBuddyLoginModels(ctx, profile, cred)
+	}
 	if err := claimResult(func() error {
-		return a.saveWorkBuddyLogin(profile, cred)
+		return a.saveWorkBuddyLogin(profile, cred, models)
 	}); err != nil {
 		return "", err
 	}
@@ -212,7 +219,7 @@ func (a *App) CancelWorkBuddyOAuth() {
 	a.cancelOAuthFlow()
 }
 
-func (a *App) saveWorkBuddyLogin(profile workbuddy.Profile, cred *workbuddy.AccountCredential) error {
+func (a *App) saveWorkBuddyLogin(profile workbuddy.Profile, cred *workbuddy.AccountCredential, models []string) error {
 	if cred == nil || strings.TrimSpace(cred.AccessToken) == "" {
 		return fmt.Errorf("%s 登录未返回访问令牌", profile.Name)
 	}
@@ -235,6 +242,12 @@ func (a *App) saveWorkBuddyLogin(profile workbuddy.Profile, cred *workbuddy.Acco
 		data.Providers[i].RefreshToken = cred.RefreshToken
 		data.Providers[i].TokenExpiresAt = cred.ExpiresAt
 		data.Providers[i].ConnectionTestPassed = false
+		if len(data.Providers[i].Models) == 0 {
+			data.Providers[i].Models = workbuddyDefaultModels(profile)
+		}
+		if len(models) > 0 {
+			data.Providers[i].Models = models
+		}
 		if err := a.SaveMaclawLLMProviders(data.Providers, profile.Name); err != nil {
 			return fmt.Errorf("保存 %s 登录配置失败: %w", profile.Name, err)
 		}
@@ -259,6 +272,34 @@ func (a *App) saveWorkBuddyLogin(profile workbuddy.Profile, cred *workbuddy.Acco
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", profile.Name)
+}
+
+// refreshWorkBuddyLoginModels reads the live catalog right after a successful
+// account login so the saved provider carries the current model list instead
+// of the catalog snapshot from the previous login. A failure keeps the
+// existing list; the picker can still fetch on demand.
+func (a *App) refreshWorkBuddyLoginModels(parent context.Context, profile workbuddy.Profile, cred *workbuddy.AccountCredential) []string {
+	if cred == nil {
+		return nil
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	upstream, err := workbuddy.FetchModels(ctx, profile, *cred, llmOrEnvProxy)
+	if err != nil {
+		log.Printf("[WorkBuddy] login catalog refresh failed provider=%s: %v", profile.Name, err)
+		return nil
+	}
+	merged := workbuddy.MergeCatalog(profile.ID, upstream)
+	ids := make([]string, 0, len(merged))
+	for _, spec := range merged {
+		if id := strings.TrimSpace(spec.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // KimiCodeDeviceInfo is returned to the frontend for the Kimi Code device login.

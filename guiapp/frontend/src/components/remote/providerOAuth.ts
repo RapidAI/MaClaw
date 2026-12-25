@@ -332,7 +332,8 @@ export async function promptDevEcoBrowserLogin(t: Translate, onHint: (hint: stri
 
 /**
  * Runs the Gemini Ultra loopback OAuth + PKCE + DPoP login. Empty client
- * credentials fall back to the saved, env, or built-in pi OAuth client.
+ * credentials fall back to the env or built-in pi OAuth client; the settings
+ * dialog passes its current fields as the authoritative values.
  */
 export async function promptGeminiUltraBrowserLogin(
     clientID: string,

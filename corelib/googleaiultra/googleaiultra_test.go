@@ -74,6 +74,26 @@ func TestResolveClientCredentials(t *testing.T) {
 	if id != "cfg-client-id" || secret != "cfg-env-secret" {
 		t.Fatalf("same-client env secret should fill in: %q / %q", id, secret)
 	}
+
+	// Secrets without their client ID are ignored, not paired with the
+	// built-in desktop client.
+	t.Setenv(EnvClientID, "")
+	t.Setenv(EnvClientSecret, "")
+	id, secret, err = ResolveClientCredentials("", "orphan-secret")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if id != DefaultClientID || secret != DefaultClientSecret {
+		t.Fatalf("orphan config secret must be ignored: %q / %q", id, secret)
+	}
+	t.Setenv(EnvClientSecret, "orphan-env-secret")
+	id, secret, err = ResolveClientCredentials("", "")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if id != DefaultClientID || secret != DefaultClientSecret {
+		t.Fatalf("orphan env secret must be ignored: %q / %q", id, secret)
+	}
 }
 
 func TestDPoPKeyAndProofVerification(t *testing.T) {

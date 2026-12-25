@@ -6985,6 +6985,37 @@ func TestNormalizeWorkBuddyProviderRestoresOAuthWithoutClobberingModel(t *testin
 	if empty.Model != "gpt-5.4" || empty.ContextLength != 272000 {
 		t.Fatalf("empty provider = %#v", empty)
 	}
+	if !containsModelID(itemsFromIDs(empty.Models), "hy4.1-flash") || !containsModelID(itemsFromIDs(empty.Models), "kimi-k3.2-flash") {
+		t.Fatalf("default WorkBuddy models missing current flash models: %#v", empty.Models)
+	}
+	upgraded := normalizeWorkBuddyProvider(corelib.MaclawLLMProvider{
+		Name:   workbuddy.NameChina,
+		Model:  "glm-5.3-flash",
+		Models: []string{"legacy-model", "kimi-k3.2-flash"},
+	}, defaults)
+	if len(upgraded.Models) < 2 || upgraded.Models[0] != "legacy-model" || upgraded.Models[1] != "kimi-k3.2-flash" {
+		t.Fatalf("saved WorkBuddy models were reordered or dropped: %#v", upgraded.Models)
+	}
+	if !containsModelID(itemsFromIDs(upgraded.Models), "hy4.1-flash") {
+		t.Fatalf("saved WorkBuddy models missing the new built-in catalog: %#v", upgraded.Models)
+	}
+	seenModels := map[string]int{}
+	for _, id := range upgraded.Models {
+		seenModels[strings.ToLower(id)]++
+	}
+	for id, count := range seenModels {
+		if count > 1 {
+			t.Fatalf("WorkBuddy models contain duplicate %q: %#v", id, upgraded.Models)
+		}
+	}
+}
+
+func itemsFromIDs(ids []string) []ProviderModelItem {
+	items := make([]ProviderModelItem, 0, len(ids))
+	for _, id := range ids {
+		items = append(items, ProviderModelItem{ID: id, Name: id})
+	}
+	return items
 }
 
 func TestFetchWorkBuddyModelsUsesBuiltinCatalog(t *testing.T) {
@@ -7002,6 +7033,11 @@ func TestFetchWorkBuddyModelsUsesBuiltinCatalog(t *testing.T) {
 	}
 	if !containsModelID(global, "gpt-5.4") || containsModelID(global, "hunyuan-chat") {
 		t.Fatalf("global catalog = %#v", global)
+	}
+	for _, catalog := range [][]ProviderModelItem{china, global} {
+		if !containsModelID(catalog, "hy4.1-flash") || !containsModelID(catalog, "kimi-k3.2-flash") {
+			t.Fatalf("builtin catalog missing current flash models: %#v", catalog)
+		}
 	}
 }
 

@@ -710,6 +710,8 @@ func traeChatUserAgent() string {
 func canonicalVendorUserAgent(raw string) (string, bool) {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	switch {
+	case vendorVersionUA(lower, "workbuddy/", "cli/"):
+		return workbuddy.UserAgent, true
 	case vendorVersionUA(lower, "cli/", "codebuddy/"):
 		return workbuddy.UserAgent, true
 	case vendorVersionUA(lower, "qoder/", ""):
