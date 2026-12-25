@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
-import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoPendingActions, BubaoProfileSwitchClass, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskProgress, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoPendingActions, BubaoProfileSwitchClass, BubaoRunMBotTask, BubaoScopeMatch, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskProgress, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { bubaoOpsBindingAvailable, bubaoOpsConfirm, bubaoOpsDisplayReply, bubaoOpsTurn } from "./bubaoOps";
 import { BubaoPermissionModeMenu } from "./BubaoPermissionModeMenu";
 import { BubaoPendingBar, type BubaoPendingItem } from "./BubaoPendingBar";
@@ -138,7 +138,7 @@ import {
 import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
-import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
+import { BUBBAO_SCOPE_MAX_PIECES, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScope, type BubaoScopeRow } from "./bubaoScope";
 // 安全读取 Wails 绑定：兼容既有单测对 wailsjs/go/main/App 的部分 mock，
 // 在真实桌面端直连 window.go.main.App。
 function optionalBubaoAppBinding<T extends (...args: any[]) => any>(name: string): T | null {
@@ -1740,7 +1740,12 @@ export function BubaoWorkbench({
         try {
             const records = await readTaskList();
             for (const record of records) {
-                rows.push({ name: record.name, projectPath: record.projectPath });
+                rows.push({
+                    name: record.name,
+                    projectPath: record.projectPath,
+                    workingDir: record.workingDir || undefined,
+                    recency: record.recency || 0,
+                });
             }
         } catch {
             // 读不到家里就照旧：那一路自己会读一次。
@@ -1748,16 +1753,13 @@ export function BubaoWorkbench({
         }
         // 板面自己交待出去的那几件也在家里：清单还没记上的那几件。
         for (const row of getStewardTasks()) {
-            rows.push({ name: row.name || row.goal || "", projectPath: row.projectPath || "" });
+            rows.push({
+                name: row.name || row.goal || "",
+                projectPath: row.projectPath || "",
+                recency: row.recency || 0,
+            });
         }
         return rows;
-    }
-
-    /** 范围那条路和调度这条路认的是同一批活。 */
-    async function dispatchScopeRows(rows: BubaoDispatchRow[]): Promise<BubaoScopeRow[]> {
-        const household = await householdRows();
-        if (household.length) return household;
-        return rows.map((row) => ({ name: row.name, projectPath: row.projectPath }));
     }
 
     /**
@@ -1794,12 +1796,6 @@ export function BubaoWorkbench({
     ): Promise<BubaoDispatchOutcome> {
         const goal = (plan.goal || text || "").trim();
         if (!goal) return { kind: "none" };
-        // 「把家里那几件各自重做一遍」是范围那条路的事：它认得出来就不抢。
-        // 家里现读一次 —— 范围那条路和这一条读的是同一份清单。
-        if (stewardScopeAsksEach(goal)) {
-            const scopeRows = await dispatchScopeRows(rows);
-            if (bubaoScope(goal, scopeRows)) return { kind: "none" };
-        }
         const { candidates } = bubaoDispatchCandidates(goal, rows);
         if (!candidates.length) return { kind: "none" };
         let focus: string[] = [];
@@ -1999,19 +1995,59 @@ export function BubaoWorkbench({
         // 付这笔钱不值当。
         if (!goal || !stewardScopeAsksEach(goal)) return null;
         const rows = await householdRows();
-        if (!rows.length) {
+        if (rows.length < 2) {
             // 读不到家里就照旧：还是一件新活，不瞎猜一批。
             return null;
         }
-        const scope = bubaoScope(goal, rows);
-        if (!scope) return null;
-        logBubaoWorkbench('scope', { word: scope.word, rows: scope.rows.length });
+        let outcome = null;
+        try {
+            outcome = await BubaoScopeMatch({
+                text: goal,
+                lang: lang || "",
+                rows: rows.map((row) => ({
+                    name: row.name,
+                    project_path: row.projectPath,
+                    working_dir: row.workingDir || undefined,
+                    project: row.project || undefined,
+                    recency: row.recency || undefined,
+                })),
+            });
+        } catch {
+            // 模型不可用时 fail-closed：照旧当一件新活，不瞎猜一批。
+            return null;
+        }
+        const matchedRows = Array.isArray(outcome?.rows) ? outcome.rows : [];
+        const action = (outcome?.action || "").trim();
+        if (!outcome?.matched || !action || matchedRows.length < 2 || matchedRows.length > BUBBAO_SCOPE_MAX_PIECES) {
+            return null;
+        }
+        const scope: BubaoScope = {
+            phrase: (outcome.phrase || goal).trim(),
+            action,
+            rows: matchedRows.map((row) => ({
+                name: (row?.name || "").trim(),
+                projectPath: (row?.project_path || "").trim(),
+                workingDir: row?.working_dir || undefined,
+                project: row?.project || undefined,
+            })).filter((row) => !!row.name),
+        };
+        if (scope.rows.length < 2) return null;
+        const nameCounts = new Map<string, number>();
+        for (const row of scope.rows) {
+            nameCounts.set(row.name, (nameCounts.get(row.name) || 0) + 1);
+        }
+        logBubaoWorkbench('scope', { phrase: scope.phrase, rows: scope.rows.length });
         return {
             assignment: scope.phrase,
-            pieces: scope.rows.map((row) => ({
-                name: stewardScopePieceName(scope, row.name),
-                goal: stewardScopePieceGoal(scope, row.name),
-            })),
+            pieces: scope.rows.map((row) => {
+                const label = (nameCounts.get(row.name) || 0) > 1 && row.project
+                    ? `${row.name}（${row.project}）`
+                    : row.name;
+                return {
+                    name: stewardScopePieceName(scope, label),
+                    goal: stewardScopePieceGoal(scope, label),
+                };
+            }),
         };
     }
 

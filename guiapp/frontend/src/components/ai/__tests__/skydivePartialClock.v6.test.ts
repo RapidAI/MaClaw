@@ -17,15 +17,40 @@ describe('Skydive partial clock A2 filters', () => {
         const hear = vi.fn().mockResolvedValue(undefined);
         const clock = createSkydivePartialClock({ transcribe, hear, finish: async () => {} });
         // 16kHz: 4799 samples is just under 300ms.
-        clock.push(new Float32Array(4799));
+        clock.push(new Float32Array(4799).fill(0.2));
         await clock.tick(250);
         expect(transcribe).not.toHaveBeenCalled();
         await clock.tick(900);
         expect(transcribe).not.toHaveBeenCalled();
-        clock.push(new Float32Array(1));
+        clock.push(new Float32Array(1).fill(0.2));
         await clock.tick(1000);
         expect(transcribe).toHaveBeenCalledTimes(1);
         expect(hear).toHaveBeenCalledWith('打开记事本');
+    });
+
+    it('does not transcribe pure silence before speech is detected', async () => {
+        const transcribe = vi.fn().mockResolvedValue('Yeah.');
+        const hear = vi.fn().mockResolvedValue(undefined);
+        const clock = createSkydivePartialClock({ transcribe, hear, finish: async () => {} });
+        // A stale backend VAD speech callback while nothing is buffered must not
+        // unlock partial ticks for the next silent stretch.
+        clock.noteSpeechActive?.();
+        // 16kHz: 5000 silent samples is past the 300ms partial minimum, but no speech occurred.
+        clock.push(new Float32Array(5000));
+        await clock.tick(1000);
+        expect(transcribe).not.toHaveBeenCalled();
+        expect(hear).not.toHaveBeenCalled();
+        // Backend VAD reporting quiet speech with buffered audio unlocks partial ticks.
+        clock.noteSpeechActive?.();
+        transcribe.mockResolvedValueOnce('打开记事本');
+        await clock.tick(1500);
+        expect(transcribe).toHaveBeenCalledTimes(1);
+        expect(hear).toHaveBeenCalledWith('打开记事本');
+        // After sentence discard, subsequent silence must stay quiet again.
+        clock.discardSentence();
+        clock.push(new Float32Array(5000));
+        await clock.tick(2000);
+        expect(transcribe).toHaveBeenCalledTimes(1);
     });
 
     it('does not gate the silence endpoint path on the partial minimum', async () => {
@@ -109,6 +134,10 @@ describe('Skydive partial clock A2 filters', () => {
         expect(skydivePartialTextIsNoise('嗯')).toBe(true);
         expect(skydivePartialTextIsNoise('嗯嗯')).toBe(true);
         expect(skydivePartialTextIsNoise('那个')).toBe(true);
+        expect(skydivePartialTextIsNoise('Yeah.')).toBe(true);
+        expect(skydivePartialTextIsNoise('Yes.')).toBe(true);
+        expect(skydivePartialTextIsNoise('Okay.')).toBe(true);
+        expect(skydivePartialTextIsNoise('Right.')).toBe(true);
         expect(skydivePartialTextIsNoise('你好')).toBe(false);
         expect(skydivePartialTextKey(' 打开记事本。 ')).toBe('打开记事本');
     });

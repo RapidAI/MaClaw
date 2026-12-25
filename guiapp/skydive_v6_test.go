@@ -315,7 +315,7 @@ func TestSkydiveHearPartialBudgetNotSpentOnFillers(t *testing.T) {
 	skydiveRT.mu.Lock()
 	gen := skydiveRT.partialGen
 	skydiveRT.mu.Unlock()
-	for _, filler := range []string{"嗯", "啊？", "123", "那个"} {
+	for _, filler := range []string{"嗯", "啊？", "123", "Yeah.", "Yes.", "Ok.", "Okay.", "Yep.", "Yup.", "Right.", "那个"} {
 		if err := app.SkydiveHearPartial(filler); err != nil {
 			t.Fatal(err)
 		}

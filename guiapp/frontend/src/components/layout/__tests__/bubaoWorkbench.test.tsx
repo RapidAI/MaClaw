@@ -50,6 +50,7 @@ const {
     bubaoCreateRoutedTaskMock,
     bubaoBreakdownMock,
     bubaoDispatchTriggerMock,
+    bubaoScopeMatchMock,
     bubaoDispatchPlanMock,
     bubaoConnectorsMock,
     bubaoProfileBriefingMock,
@@ -115,6 +116,7 @@ const {
     bubaoCreateRoutedTaskMock: vi.fn(),
     bubaoBreakdownMock: vi.fn(),
     bubaoDispatchTriggerMock: vi.fn(),
+    bubaoScopeMatchMock: vi.fn(),
     bubaoDispatchPlanMock: vi.fn(),
     bubaoConnectorsMock: vi.fn(),
     bubaoProfileBriefingMock: vi.fn(),
@@ -247,6 +249,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
     BubaoBreakdown: (...args: unknown[]) => bubaoBreakdownMock(...args),
     BubaoDispatchTrigger: (...args: unknown[]) => bubaoDispatchTriggerMock(...args),
+    BubaoScopeMatch: (...args: unknown[]) => bubaoScopeMatchMock(...args),
     BubaoDispatchPlan: (...args: unknown[]) => bubaoDispatchPlanMock(...args),
     BubaoConnectors: (...args: unknown[]) => bubaoConnectorsMock(...args),
     BubaoProfileBriefing: (...args: unknown[]) => bubaoProfileBriefingMock(...args),
@@ -573,6 +576,8 @@ describe('布宝工作台', () => {
         // 跨任务调度：默认不是调度回合 —— 只有话里指着家里已有的那几件才会问。
         bubaoDispatchTriggerMock.mockReset();
         bubaoDispatchTriggerMock.mockResolvedValue({ arrange: false });
+        bubaoScopeMatchMock.mockReset();
+        bubaoScopeMatchMock.mockResolvedValue({ matched: false });
         bubaoDispatchPlanMock.mockReset();
         bubaoDispatchPlanMock.mockResolvedValue({ survey: [], findings: [], new_tasks: [], adjustments: [] });
         // 连接器清单：这台机器默认什么都没装 —— 工作台会直说没装。
@@ -1107,6 +1112,16 @@ describe('布宝工作台', () => {
             { id: 's3', name: '提升mips平台推理性能', project_path: 'D:/work/QmStampRegV26/mips', active_workflow: { status: 'completed' } },
             { id: 'w1', name: '北京天气', project_path: 'D:/work/weather', active_workflow: { status: 'completed' } },
         ]);
+        bubaoScopeMatchMock.mockResolvedValue({
+            matched: true,
+            phrase: 'QmStampRegV26项目的各个任务',
+            action: '优化下性能',
+            rows: [
+                { name: '优化 neon以及metal GPU上的推理性能', project_path: 'D:/work/QmStampRegV26/neon' },
+                { name: '提升龙芯平台推理性能', project_path: 'D:/work/QmStampRegV26/loongson' },
+                { name: '提升mips平台推理性能', project_path: 'D:/work/QmStampRegV26/mips' },
+            ],
+        });
         renderDesk();
         await openWorkbench();
         sendDraft('帮我把QmStampRegV26项目的各个任务都优化下性能');
@@ -4831,11 +4846,20 @@ describe('布宝工作台', () => {
                 { name: '任务一', project_path: 'D:/work/projects/QmStampRegV26/one', status: 'running', has_output: true },
                 { name: '任务二', project_path: 'D:/work/projects/QmStampRegV26/two', status: 'running', has_output: true },
             ]);
+            bubaoScopeMatchMock.mockResolvedValue({
+                matched: true,
+                phrase: 'QmStampRegV26项目的各个任务',
+                action: '优化一遍',
+                rows: [
+                    { name: '任务一', project_path: 'D:/work/projects/QmStampRegV26/one' },
+                    { name: '任务二', project_path: 'D:/work/projects/QmStampRegV26/two' },
+                ],
+            });
             await openWorkbench();
             sendDraft('把QmStampRegV26项目的各个任务都优化一遍');
-            // 范围自己认出了那几件 —— 确认门摆的是拆开的那几件。
+            // 调度模型判不是调度回合后，交给后端 BubaoScopeMatch 语义认领并摆出确认门。
             await screen.findByTestId('bubao-breakdown-pieces');
-            expect(bubaoDispatchTriggerMock).not.toHaveBeenCalled();
+            expect(bubaoScopeMatchMock).toHaveBeenCalled();
         });
 
         // 管理类问句各有各的路：调度不抢，问数就答数。

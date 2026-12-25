@@ -6242,6 +6242,11 @@ export function BubaoDispatchPlan(arg1) {
   return window['go']['main']['App']['BubaoDispatchPlan'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_scope.go BubaoScopeMatch.
+export function BubaoScopeMatch(arg1) {
+  return window['go']['main']['App']['BubaoScopeMatch'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1) {
   return window['go']['main']['App']['BubaoCreateRoutedTask'](arg1);

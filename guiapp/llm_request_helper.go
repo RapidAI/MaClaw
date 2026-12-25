@@ -487,6 +487,15 @@ func doSimpleLLMRequestForeground(ctx context.Context, cfg corelib.MaclawLLMConf
 		if opts.AwaitResponse {
 			return finishAwaitedSimpleLLMRead(ctx, ch, lease, trace, scheduledCancel, detachCancel, ctx.Err(), opts)
 		}
+		if opts.DetachParentCtx == nil && errors.Is(ctx.Err(), context.Canceled) {
+			// The caller cancelled the request directly with no separate
+			// detach parent to keep reading under: tear down instead of
+			// logging a bogus scheduling-budget detach.
+			scheduledCancel()
+			detachCancel()
+			lease.Release()
+			return nil, ctx.Err()
+		}
 		return beginDetachedSimpleLLMRead(ctx, cfg, messages, client, key, ch, lease, trace, scheduledCancel, detachCancel, timeout, ctx.Err(), opts)
 	case <-budgetC:
 		if opts.AwaitResponse {

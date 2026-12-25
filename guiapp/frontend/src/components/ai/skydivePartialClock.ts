@@ -86,6 +86,7 @@ const SKYDIVE_PARTIAL_FILLER_WORDS = new Set([
     '嗯', '啊', '哦', '呃', '额', '唔', '哎', '诶', '哈', '嗯嗯', '啊啊', '哦哦', '呃呃', '嗯哼',
     '那个', '那么', '然后', '就是', '这个',
     'uh', 'um', 'er', 'ah', 'eh', 'hm', 'hmm', 'oh',
+    'yeah', 'yes', 'ok', 'okay', 'yep', 'yup', 'right',
 ]);
 
 /** A filler, one-character or letter-less transcript never runs a model call. */
@@ -196,6 +197,8 @@ export interface SkydivePartialClock {
     cancel(): void;
     /** Drops the current sentence buffer without stopping capture. */
     discardSentence(): void;
+    /** Marks quiet speech detected by the backend VAD. */
+    noteSpeechActive?(): void;
     /** Marks a speech endpoint discovered by the backend VAD. */
     noteSpeechEnd(): void;
 }
@@ -520,6 +523,7 @@ export function createSkydivePartialClock(
             }
             if (!skydivePartialDue(now - lastTick, inflight, totalSamples)) return;
             if (totalSamples < minPartialSamples) return;
+            if (!heardSpeech) return;
             lastTick = now;
             inflight = true;
             try {
@@ -587,6 +591,14 @@ export function createSkydivePartialClock(
             // cancelled request).
             if (stopped) return;
             resetSentence();
+        },
+        noteSpeechActive() {
+            // Backend Silero VAD detected quiet speech whose chunk RMS stayed
+            // below the local threshold; allow regular partial ticks for it.
+            // Ignore when no audio is buffered so a late callback from the
+            // previous sentence cannot unlock ticks for an empty buffer.
+            if (stopped || totalSamples === 0) return;
+            heardSpeech = true;
         },
         noteSpeechEnd() {
             // A backend VAD endpoint is authoritative: Silero can locate the end
@@ -987,7 +999,8 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 vadChain = vadChain.then(async () => {
                     if (closed) return;
                     try {
-                        const res = (await vadBinding(b64, sampleRate, false)) as { ended?: unknown } | null;
+                        const res = (await vadBinding(b64, sampleRate, false)) as { speech?: unknown; ended?: unknown } | null;
+                        if (res && res.speech === true) clock?.noteSpeechActive?.();
                         if (res && res.ended === true) clock?.noteSpeechEnd();
                     } catch {
                         // VAD unavailable: the RMS endpoint remains the fallback.

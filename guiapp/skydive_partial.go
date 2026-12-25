@@ -33,6 +33,8 @@ var skydivePartialFillerWords = map[string]bool{
 	"呃呃": true, "嗯哼": true, "那个": true, "那么": true, "然后": true,
 	"就是": true, "这个": true, "uh": true, "um": true, "er": true,
 	"ah": true, "eh": true, "hm": true, "hmm": true, "oh": true,
+	"yeah": true, "yes": true, "ok": true, "okay": true, "yep": true,
+	"yup": true, "right": true,
 }
 
 // skydivePartialTextIsNoise reports a normalised key that must not run a

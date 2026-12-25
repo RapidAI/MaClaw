@@ -4072,6 +4072,9 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     const censusQuestion = isStewardCensusUtterance(text);
     const actionText = listQuestion || censusQuestion ? stripTopicActionModifiers(text) : text;
     if (/删除|刪除|删掉|删了|\bdelete\b|\bremove\b/i.test(actionText)) return 'delete';
+    // 「清除/清空/移除/去掉/clear」在普通任务里很常见（去掉水印、清除缓存），
+    // 只有同句指明操作的是任务/记录时才判成删除任务。
+    if (/(?:清除|清空|移除|去掉|\bclear\b)/i.test(actionText) && /(?:任务|任務|记录|記錄|\btasks?\b|\brecords?\b)/i.test(actionText)) return 'delete';
     if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(actionText)) return 'secret';
     if (/部署|\bdeploy\b/i.test(actionText)) return 'deploy';
     if (/花钱|花錢|支付|购买|購買|付款|\bspend\b|\bpay\b/i.test(actionText)) return 'spend';
@@ -4431,7 +4434,7 @@ export function extractDeleteKeyword(text: string): string {
     const zhClean = raw
         .replace(/^(?:请|帮我|麻烦|能不能|可以|把)+/g, '')
         .replace(/^(?:删除|删掉|删了|清除|清空|移除|去掉|删)/, '')
-        .replace(/(?:删除|删掉|删了|清除|清空|移除|去掉)(?:吧|掉|了)?[。！!？?]*$/, '')
+        .replace(/(?:都|全部|全都|统统|一并|一起)?(?:删除|删掉|删了|清除|清空|移除|去掉|删)(?:吧|掉|了)?[。！!？?]*$/, '')
         .trim();
     const candidate = zhClean
         .replace(/^(?:把|将|所有|全部|全部的|所有的|全部和|所有和|全部跟|所有跟|全部与|所有与|关于|和|跟|与|有关|包含|带有|名字带|标题带)+/g, '')

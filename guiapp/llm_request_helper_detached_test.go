@@ -844,6 +844,56 @@ func TestDetachedReadGraceExpiryFallsThroughToFreshRequest(t *testing.T) {
 	}
 }
 
+// TestDetachedReadCallerCancelDoesNotDetach: an explicit caller cancellation
+// with no separate DetachParentCtx must return context.Canceled directly
+// instead of reporting a scheduling-budget detach or registering a dead entry.
+func TestDetachedReadCallerCancelDoesNotDetach(t *testing.T) {
+	resetDetachedSimpleLLMReadsForTest(t)
+	started := make(chan struct{}, 1)
+	aborted := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+			aborted <- struct{}{}
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL, Model: "test-model"}
+	msgs := []interface{}{map[string]string{"role": "user", "content": "cancel me"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-started:
+			cancel()
+		case <-time.After(2 * time.Second):
+		}
+	}()
+
+	_, err := doSimpleLLMRequest(ctx, cfg, msgs, srv.Client(), 45*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if isLLMBudgetFiredError(err) || strings.Contains(err.Error(), "scheduling budget") {
+		t.Fatalf("caller cancel was reported as a scheduling budget detach: %v", err)
+	}
+	select {
+	case <-aborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream request was not aborted after caller cancel")
+	}
+	key := detachedSimpleLLMReadKey(cfg, msgs, false)
+	if _, loaded := detachedSimpleLLMReads.Load(key); loaded {
+		t.Fatal("caller cancel must not register a detached read entry")
+	}
+}
+
 // detachedTestEmbedder is a minimal non-noop embedder whose identical vectors
 // make every label equally (un)confident, forcing L2 ambiguity → L3
 // escalation without short-lookup policy skips.

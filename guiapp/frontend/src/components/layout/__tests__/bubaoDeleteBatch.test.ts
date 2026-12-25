@@ -20,8 +20,28 @@ describe("bubao batch delete matching and commit", () => {
         expect(extractDeleteKeyword("删除所有游戏相关任务")).toBe("游戏");
         expect(extractDeleteKeyword("把全部天气任务删掉")).toBe("天气");
         expect(extractDeleteKeyword("清空和贪吃蛇有关的任务")).toBe("贪吃蛇");
+        expect(extractDeleteKeyword("把所有天气相关的任务都清除")).toBe("天气");
+        expect(extractDeleteKeyword("把全部天气任务都删掉")).toBe("天气");
         expect(extractDeleteKeyword("delete all weather tasks")).toBe("weather");
         expect(extractDeleteKeyword("删除这个任务")).toBe("");
+    });
+
+    it("classifies clear/remove batch task utterances as delete instead of create_task", () => {
+        const catalog = [
+            { name: "上海天气", project_path: "C:/tasks/sh-weather" },
+            { name: "优化大论文标题，体现研究点及整体关系。", project_path: "C:/tasks/thesis-1" },
+        ];
+        const plan = planStewardTurn("把所有天气相关的任务都清除", [], [], "zh");
+        expect(plan.kind).toBe("delete");
+        attachDeleteTargetsToPlan(plan, catalog, "zh");
+        expect(plan.deleteKeyword).toBe("天气");
+        expect(plan.deleteTargets?.map((item) => item.name)).toEqual(["上海天气"]);
+    });
+
+    it("does not hijack normal clear/remove tasks that are not about task records", () => {
+        expect(planStewardTurn("帮我把图片里的水印去掉", [], [], "zh").kind).toBe("create_task");
+        expect(planStewardTurn("清除浏览器缓存", [], [], "zh").kind).toBe("create_task");
+        expect(planStewardTurn("clear form validation errors", [], [], "en").kind).toBe("create_task");
     });
 
     it("matches all matching catalog records and asks confirmation with count and preview", () => {
