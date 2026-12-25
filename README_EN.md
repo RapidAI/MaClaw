@@ -10,7 +10,7 @@ Built with Wails, Go, and React, one kernel drives the **desktop AI assistant, t
 >
 > Unlike agents that only run in someone else's cloud, MaClaw can **live on your machine**: it works with your files, terminal, browser, and any desktop app. It can also give each bot its own **Android phone or tablet desktop** to work inside real apps.
 
-<img width="2190" height="1386" alt="image" src="https://github.com/user-attachments/assets/43de08df-52be-4ee9-acee-964accb03bfb" />
+<img width="2405" height="1509" alt="MaClaw desktop AI assistant interface" src="assets/readme-interface.png" />
 
 ## What It Can Do
 

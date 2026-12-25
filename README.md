@@ -12,7 +12,7 @@
 >
 > 与多数只跑在云端的 Agent 不同，MaClaw 可以**住在你的电脑上**：操作文件、终端、浏览器和任意桌面程序；也可以为 Bot 单独开一台 **Android 手机或平板桌面**，让它在真正的 App 里干活。
 
-<img width="2190" height="1386" alt="image" src="https://github.com/user-attachments/assets/43de08df-52be-4ee9-acee-964accb03bfb" />
+<img width="2405" height="1509" alt="MaClaw 桌面 AI 助手界面" src="assets/readme-interface.png" />
 
 ## 它能做什么
 
