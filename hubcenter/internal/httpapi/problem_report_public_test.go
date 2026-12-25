@@ -298,4 +298,89 @@ func TestAdminProblemReportBatchArchiveAndDelete(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("empty ids status=%d, want 400", badRec.Code)
 	}
+
+	// Re-archiving already archived IDs is a no-op returning count=0 and a non-nil JSON array.
+	noopRec := httptest.NewRecorder()
+	h.AdminBatchArchive(noopRec, httptest.NewRequest(http.MethodPost, "/api/v1/admin/problem-reports/batch-archive", strings.NewReader(`{"ids":["BR-batch-1"]}`)))
+	if noopRec.Code != http.StatusOK {
+		t.Fatalf("noop archive status=%d body=%s", noopRec.Code, noopRec.Body.String())
+	}
+	if !strings.Contains(noopRec.Body.String(), `"archived":[]`) {
+		t.Fatalf("expected non-null empty archived array, got %s", noopRec.Body.String())
+	}
+}
+
+func TestListMineExcludesArchivedReports(t *testing.T) {
+	const origin = "https://center.example"
+	h, store := newProblemReportPublicHandler(t, origin)
+	auth := skillmarket.NewAuthService(store, nil, "")
+	h.auth = auth
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	user := &skillmarket.SkillMarketUser{
+		ID:        "usr-mine-1",
+		Email:     "mine@example.com",
+		Status:    "active",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := store.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := auth.CreateSessionForUser(ctx, user.ID, user.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []*skillmarket.ProblemReport{
+		{ID: "BR-m-pending", ReporterUserID: user.ID, OSVersion: "Windows", Description: "pending", Status: "pending", OriginURL: origin, CreatedAt: now, UpdatedAt: now},
+		{ID: "BR-m-fixed", ReporterUserID: user.ID, OSVersion: "Windows", Description: "fixed", Status: "fixed", OriginURL: origin, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
+		{ID: "BR-m-archived", ReporterUserID: user.ID, OSVersion: "Windows", Description: "archived", Status: "archived", ArchivedAt: now, OriginURL: origin, CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second)},
+	} {
+		if err := store.CreateProblemReport(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/problem-reports/mine", nil)
+	req.Header.Set("Authorization", "Bearer "+sess.Token)
+	rec := httptest.NewRecorder()
+	h.ListMine(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListMine status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Items []skillmarket.ProblemReport `json:"items"`
+		Total int                         `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Total != 2 || len(payload.Items) != 2 {
+		t.Fatalf("ListMine returned total=%d items=%+v, want 2 non-archived", payload.Total, payload.Items)
+	}
+	for _, item := range payload.Items {
+		if item.Status == "archived" {
+			t.Fatalf("archived report returned by ListMine: %+v", item)
+		}
+	}
+
+	// Even with ?status=ARCHIVED, ListMine must not return archived reports.
+	reqArchived := httptest.NewRequest(http.MethodGet, "/api/v1/problem-reports/mine?status=ARCHIVED", nil)
+	reqArchived.Header.Set("Authorization", "Bearer "+sess.Token)
+	recArchived := httptest.NewRecorder()
+	h.ListMine(recArchived, reqArchived)
+	if recArchived.Code != http.StatusOK {
+		t.Fatalf("ListMine archived query status=%d body=%s", recArchived.Code, recArchived.Body.String())
+	}
+	var archivedPayload struct {
+		Items []skillmarket.ProblemReport `json:"items"`
+		Total int                         `json:"total"`
+	}
+	if err := json.Unmarshal(recArchived.Body.Bytes(), &archivedPayload); err != nil {
+		t.Fatal(err)
+	}
+	if archivedPayload.Total != 0 || len(archivedPayload.Items) != 0 {
+		t.Fatalf("ListMine ?status=ARCHIVED returned total=%d items=%+v, want 0", archivedPayload.Total, archivedPayload.Items)
+	}
 }
