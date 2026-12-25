@@ -2,7 +2,17 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
 import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoPendingActions, BubaoProfileSwitchClass, BubaoRunMBotTask, BubaoScopeMatch, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskProgress, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
-import { bubaoOpsBindingAvailable, bubaoOpsConfirm, bubaoOpsDisplayReply, bubaoOpsTurn } from "./bubaoOps";
+import { bubaoOpsBindingAvailable, bubaoOpsConfirm, bubaoOpsDisplayReply, bubaoOpsTurn, type BubaoOpsMentionedTask } from "./bubaoOps";
+import { BubaoMentionMenu } from "./BubaoMentionMenu";
+import {
+    buildBubaoMentionCandidates,
+    filterBubaoMentionCandidates,
+    findActiveMentionQuery,
+    insertBubaoMention,
+    resolveSubmittedMentions,
+    type BubaoMentionCandidate,
+    type BubaoMentionSelection,
+} from "./bubaoMention";
 import { BubaoPermissionModeMenu } from "./BubaoPermissionModeMenu";
 import { BubaoPendingBar, type BubaoPendingItem } from "./BubaoPendingBar";
 import { bubaoEffectivePermission, getBubaoPermissionChoice, setBubaoPermissionChoice, subscribeBubaoPermission } from "./bubaoPermission";
@@ -154,7 +164,7 @@ import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { BubaoOrchestrationPanel } from "./BubaoOrchestrationPanel";
 import type { BubaoKanbanRow } from "./bubaoOrchestration";
 import { deleteBubaoTask } from "./bubaoTaskActions";
-import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
+import { bubaoCloudAgentInstanceId, bubaoStatusLabel } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
 import { cloudAgentCatalog, cloudAgentsFromList, openCloudAgent } from "./cloudAgentAssistant";
 import type { CloudAgentListItem } from "./taskPlace";
@@ -470,7 +480,15 @@ export function BubaoWorkbench({
     }, [modelPickOpen]);
     /** The bubble that is waiting for its task key. */
     const lastUserBubbleRef = useRef(0);
+    const composerRef = useRef<HTMLDivElement>(null);
     const draftRef = useRef<HTMLTextAreaElement>(null);
+    /** `@` 任务选择器状态：光标位置、高亮索引、按 Esc 临时收起的 `@` 起点、已选任务映射。 */
+    const [mentionCaret, setMentionCaret] = useState(0);
+    const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
+    const [mentionDismissedStart, setMentionDismissedStart] = useState<number | null>(null);
+    const mentionSelectionsRef = useRef<BubaoMentionSelection[]>([]);
+    const mentionMenuOpenRef = useRef(false);
+    const pendingMentionCaretRef = useRef<number | null>(null);
     const logRef = useRef<HTMLDivElement>(null);
     const cancelBtnRef = useRef<HTMLButtonElement>(null);
     const confirmBtnRef = useRef<HTMLButtonElement>(null);
@@ -553,6 +571,7 @@ export function BubaoWorkbench({
         files: StewardFile[];
         voice: boolean;
         opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void };
+        mentions?: BubaoMentionSelection[];
     }>>([]);
     /** 一轮里读一次任务清单：范围那条路和调度那条路都要看家里，读两遍是
      * 同一份清单付两次钱，而且两次快照未必是同一份。 */
@@ -1423,6 +1442,8 @@ export function BubaoWorkbench({
             if (modelPickOpenRef.current) return;
             // 授权菜单开着时同样让位：这一下 Esc 归菜单，不收盖子。
             if (permissionMenuOpenRef.current) return;
+            // `@` 任务选择器开着时同样让位：这一下 Esc 只关选择浮层。
+            if (mentionMenuOpenRef.current) return;
             event.preventDefault();
             requestClose();
         };
@@ -2887,6 +2908,7 @@ export function BubaoWorkbench({
         files: StewardFile[];
         voice: boolean;
         opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void };
+        mentions?: BubaoMentionSelection[];
     }) {
         queuedSendsRef.current.push(entry);
         setQueuedCount(queuedSendsRef.current.length);
@@ -2906,7 +2928,7 @@ export function BubaoWorkbench({
                 setQueuedCount(queuedSendsRef.current.length);
                 return;
             }
-            void sendText(next.text, next.voice, next.opts, next.files);
+            void sendText(next.text, next.voice, next.opts, next.files, next.mentions);
         });
     }
 
@@ -3262,19 +3284,228 @@ export function BubaoWorkbench({
         }
     }
 
+    // `@` 任务选择器：合并 catalog 与工作台任务，按输入文字实时过滤。
+    const mentionCandidates = useMemo(
+        () => buildBubaoMentionCandidates(catalog, stewardTasks, livePaths ?? LIVE_PATHS_EMPTY),
+        [catalog, stewardTasks, livePaths],
+    );
+    const activeMention = useMemo(
+        () => (pending ? null : findActiveMentionQuery(draft, mentionCaret)),
+        [draft, mentionCaret, pending],
+    );
+    const filteredMentionCandidates = useMemo(
+        () => (activeMention ? filterBubaoMentionCandidates(mentionCandidates, activeMention.query) : []),
+        [activeMention, mentionCandidates],
+    );
+    const mentionOpen = activeMention !== null && mentionDismissedStart !== activeMention.start;
+    useEffect(() => {
+        mentionMenuOpenRef.current = mentionOpen;
+    }, [mentionOpen]);
+    useEffect(() => {
+        setMentionActiveIndex(0);
+    }, [activeMention?.start, activeMention?.query]);
+    useEffect(() => {
+        if (activeMention === null && mentionDismissedStart !== null) {
+            setMentionDismissedStart(null);
+        }
+    }, [activeMention, mentionDismissedStart]);
+
+    useLayoutEffect(() => {
+        const target = pendingMentionCaretRef.current;
+        if (target === null) return;
+        pendingMentionCaretRef.current = null;
+        const input = draftRef.current;
+        if (input) {
+            input.focus();
+            input.setSelectionRange?.(target, target);
+        }
+    }, [draft]);
+
+    const selectMentionCandidate = useCallback((candidate: BubaoMentionCandidate) => {
+        if (!activeMention) return;
+        const { nextText, nextCaret, selection } = insertBubaoMention(draft, activeMention, candidate);
+        const clipped = clipStewardDraft(nextText);
+        const clampedCaret = Math.min(nextCaret, clipped.length);
+        mentionSelectionsRef.current = [
+            ...mentionSelectionsRef.current.filter(
+                (item) => item.projectPath !== selection.projectPath && item.token !== selection.token,
+            ),
+            selection,
+        ];
+        pendingMentionCaretRef.current = clampedCaret;
+        setDraft(clipped);
+        setMentionCaret(clampedCaret);
+        setMentionDismissedStart(null);
+        setMentionActiveIndex(0);
+        rememberHistoryEdit(clipped);
+    }, [activeMention, draft, rememberHistoryEdit]);
+
     async function send() {
         if (pendingRef.current) return;
+        const resolved = resolveSubmittedMentions(draft, mentionSelectionsRef.current, mentionCandidates);
         if (busyRef.current) {
             const text = draft;
             const files = attached.slice();
             if (!text.trim() && files.length === 0) return;
-            enqueueSend({ text, files, voice: false });
+            enqueueSend({ text, files, voice: false, mentions: resolved.mentions });
             setDraft("");
             setAttached([]);
+            mentionSelectionsRef.current = [];
+            setMentionCaret(0);
             resetHistoryBrowsing();
             return;
         }
-        await sendText(draft);
+        await sendText(draft, false, undefined, undefined, resolved.mentions);
+    }
+
+    /**
+     * 处理带 `@任务` 的回合：
+     * - 仅点名任务（未附带具体指令）：实时查看任务状态/进度，并提示用户若需其他操作请明说；
+     * - 点名任务 + 具体指令：锁定目标任务交给布宝运维执行循环（支持继续、发命令、插话、暂停、停止、重试、改进、改名、改配置、删除等一切任务操作）；
+     *   运维循环不可用时安全回落直接指令/插话，绝不误建新任务。
+     */
+    async function handleMentionedTasksTurn(
+        text: string,
+        mentions: readonly BubaoMentionSelection[],
+        commandText: string,
+        files: StewardFile[],
+        voice: boolean,
+        preset: boolean,
+        fromQueue: boolean,
+    ) {
+        busyRef.current = true;
+        const turn = ++turnSeqRef.current;
+        if (text.trim()) {
+            lastUserBubbleRef.current = appendBubaoChatMessage("user", text);
+        }
+        rememberBubaoInputEntry(text, files);
+        const replyId = appendBubaoChatMessage("assistant", "", undefined, { composing: true, thinking: true });
+        if (!voice && !preset && !fromQueue) {
+            setDraft("");
+            setAttached([]);
+            mentionSelectionsRef.current = [];
+            setMentionCaret(0);
+            resetHistoryBrowsing();
+        }
+        forceFollowRef.current = true;
+        void SetBubaoPetWorking(true);
+        workingRef.current = true;
+        setWorking(true);
+
+        // 1. 只输入 @任务名，未附带操作指令：并发查看任务状态并提示用户如需其他操作请明说。
+        if (!commandText) {
+            const lines = await Promise.all(mentions.map(async (target) => {
+                let line = "";
+                try {
+                    const view = await BubaoTaskProgress({ project_path: target.projectPath, detail: "summary" });
+                    if (turn === turnSeqRef.current) {
+                        const progressReply = stewardProgressReplyFromView(view, target.name, lang, "");
+                        const boardStatus = stewardBoardStatusForState(String(view?.status || ""));
+                        if (boardStatus) {
+                            for (const row of getStewardTasks()) {
+                                if (!sameStewardPath(row.projectPath, target.projectPath)) continue;
+                                applyStewardTaskStatus(row.id, boardStatus);
+                            }
+                        }
+                        line = (progressReply || "").trim();
+                    }
+                } catch {
+                    // 视图读取失败时回退到已知状态。
+                }
+                if (!line) {
+                    const statusLabel = target.status
+                        ? bubaoStatusLabel(target.status, lang)
+                        : localizeText(lang, "Unknown", "状态未知", "狀態未知");
+                    line = localizeText(
+                        lang,
+                        `"${target.name}" is currently ${statusLabel}.`,
+                        `「${target.name}」当前状态：${statusLabel}。`,
+                        `「${target.name}」目前狀態：${statusLabel}。`,
+                    );
+                }
+                return mentions.length > 1 ? `- ${line}` : line;
+            }));
+            if (turn !== turnSeqRef.current) return;
+            const promptHint = localizeText(
+                lang,
+                "If you need other operations on this task (such as continue, send a command, pause, stop, retry, rename, or delete), please state it explicitly.",
+                "如需对任务执行其他操作（如继续、发命令、暂停、停止、重试、改名或删除等），请明说具体操作。",
+                "如需對任務執行其他操作（如繼續、發指令、暫停、停止、重試、改名或刪除等），請明說具體操作。",
+            );
+            updateBubaoChatMessage(replyId, `${lines.join("\n")}\n\n${promptHint}`, { composing: false, thinking: false });
+            markIdle();
+            return;
+        }
+
+        // 2. 附带操作指令：把精确的 project_path 传给运维循环，覆盖全部任务操作。
+        const mentionedPayload: BubaoOpsMentionedTask[] = mentions.map((m) => ({
+            id: m.projectPath,
+            name: m.name,
+            project_path: m.projectPath,
+            status: m.status,
+            working_dir: m.workingDir,
+        }));
+        if (bubaoOpsBindingAvailable()) {
+            const ops = await bubaoOpsTurn(text, lang ?? "", mentionedPayload);
+            if (turn !== turnSeqRef.current) return;
+            if (ops && ops.handled && ops.status !== "not_handled") {
+                const opsReply = bubaoOpsDisplayReply(
+                    ops,
+                    localizeText(lang, "Done.", "已经处理好了。", "已經處理好了。"),
+                );
+                updateBubaoChatMessage(replyId, opsReply, { composing: false, thinking: false });
+                if (ops.status === "needs_confirm" && ops.pending_token) {
+                    const gatePlan: StewardPlan = {
+                        kind: "config",
+                        name: mentions[0]?.name || "",
+                        goal: commandText,
+                        needsConfirm: true,
+                        reply: opsReply,
+                        confirmQuestion: opsReply,
+                        hostAuthored: false,
+                        mode: "chat",
+                        location: "local",
+                        place: "local",
+                        opsToken: ops.pending_token,
+                    };
+                    pendingRef.current = gatePlan;
+                    pendingFilesRef.current = files;
+                    setPending(gatePlan);
+                    setEffects([]);
+                    void refreshPendingActions(true);
+                    return;
+                }
+                markIdle();
+                return;
+            }
+        }
+
+        // 3. 兜底（无可用运维模型或绑定缺失）：直接把指令发到指定任务，绝不误建新任务。
+        const outcomes: string[] = [];
+        for (const target of mentions) {
+            try {
+                const isRunning = target.status === "进行中" || stewardPathIsLive(target.projectPath, livePaths ?? LIVE_PATHS_EMPTY);
+                if (isRunning) {
+                    const steerModeFn = optionalBubaoAppBinding<(p: string, t: string, k: string) => Promise<{ accepted?: boolean; note?: string }>>("BubaoSteerTaskWithMode");
+                    if (steerModeFn) {
+                        const res = await steerModeFn(target.projectPath, commandText, "append");
+                        outcomes.push(`「${target.name}」：${res?.note || "已发给正在运行的任务。"}`);
+                    } else {
+                        await BubaoSteerTask(target.projectPath, commandText);
+                        outcomes.push(`「${target.name}」：已发给正在运行的任务。`);
+                    }
+                } else {
+                    await BubaoSendTaskCommand(target.projectPath, commandText);
+                    outcomes.push(`「${target.name}」：已发送指令，正在执行。`);
+                }
+            } catch (err) {
+                const reason = err instanceof Error ? err.message : String(err || "操作失败");
+                outcomes.push(`「${target.name}」：${reason}`);
+            }
+        }
+        if (turn !== turnSeqRef.current) return;
+        updateBubaoChatMessage(replyId, outcomes.join("\n"), { composing: false, thinking: false });
+        markIdle();
     }
 
     /**
@@ -3295,17 +3526,27 @@ export function BubaoWorkbench({
         voice = false,
         opts?: { kind?: StewardKind; workingDir?: string; local?: boolean; onStart?: () => void },
         queuedFiles?: StewardFile[],
+        explicitMentions?: BubaoMentionSelection[],
     ) {
         if (pendingRef.current) return;
         const fromQueue = queuedFiles !== undefined;
         const preset = !!opts?.kind;
+        const resolvedMentions = (!voice && !preset)
+            ? resolveSubmittedMentions(
+                text,
+                explicitMentions ?? mentionSelectionsRef.current,
+                mentionCandidates,
+            )
+            : { mentions: [], commandText: "" };
         if (busyRef.current) {
             const files = queuedFiles ?? ((voice || preset) ? [] : attached.slice());
             if (!text.trim() && files.length === 0) return;
-            enqueueSend({ text, files, voice, opts });
+            enqueueSend({ text, files, voice, opts, mentions: resolvedMentions.mentions });
             if (!voice && !preset && !fromQueue) {
                 setDraft("");
                 setAttached([]);
+                mentionSelectionsRef.current = [];
+                setMentionCaret(0);
                 resetHistoryBrowsing();
             }
             return;
@@ -3368,6 +3609,19 @@ export function BubaoWorkbench({
         }
         // 过了前面那几道门，这一轮真的要开出去了。
         opts?.onStart?.();
+        // 用户通过 @ 明确指定了任务：直接走精准任务操作链路，绝不误判为新建任务。
+        if (resolvedMentions.mentions.length > 0) {
+            await handleMentionedTasksTurn(
+                text,
+                resolvedMentions.mentions,
+                resolvedMentions.commandText,
+                files,
+                voice,
+                preset,
+                fromQueue,
+            );
+            return;
+        }
         busyRef.current = true;
         const turn = ++turnSeqRef.current;
         // 一轮一份清单：这一轮里再读就是同一份，不必付第二次钱。
@@ -3985,6 +4239,35 @@ export function BubaoWorkbench({
 
     function onDraftKey(event: KeyboardEvent<HTMLTextAreaElement>) {
         if (textComposition.shouldIgnoreKeyDown(event)) return;
+        // `@` 任务选择器打开时优先接管 ↑/↓/Enter/Tab/Esc。
+        if (mentionOpen) {
+            if (event.key === "ArrowDown") {
+                if (filteredMentionCandidates.length > 0) {
+                    event.preventDefault();
+                    setMentionActiveIndex((prev) => (prev + 1) % filteredMentionCandidates.length);
+                }
+                return;
+            }
+            if (event.key === "ArrowUp") {
+                if (filteredMentionCandidates.length > 0) {
+                    event.preventDefault();
+                    setMentionActiveIndex((prev) => (prev - 1 + filteredMentionCandidates.length) % filteredMentionCandidates.length);
+                }
+                return;
+            }
+            if (event.key === "Escape") {
+                event.preventDefault();
+                if (activeMention) setMentionDismissedStart(activeMention.start);
+                historyEscapeRef.current = true;
+                return;
+            }
+            if ((isPlainEnter(event) || event.key === "Tab") && filteredMentionCandidates.length > 0) {
+                event.preventDefault();
+                const picked = filteredMentionCandidates[Math.min(mentionActiveIndex, filteredMentionCandidates.length - 1)];
+                if (picked) selectMentionCandidate(picked);
+                return;
+            }
+        }
         // 历史召回（agent composer 同款顺序）：↑/↓ 在光标贴边（折叠且不跨行）
         // 时走历史，Esc 退出并放回走前草稿。命中 Esc 时置 historyEscapeRef，
         // 让 document 级的盖子收起监听让路。
@@ -4068,16 +4351,38 @@ export function BubaoWorkbench({
     // attachments are removed per chip, so a full reset is not implied.
     function clearDraft() {
         setDraft("");
+        mentionSelectionsRef.current = [];
+        setMentionCaret(0);
+        setMentionDismissedStart(null);
         resetHistoryBrowsing();
         draftRef.current?.focus();
     }
 
-    // 输入 onChange：截长 + 记录行走中的编辑（historyIndex < 0 时是空操作，
-    // hook 自己按光标行步捕获 DOM 值，这里只保兜底一致）。
+    // 输入 onChange：截长 + 同步光标位置供 @ 选择器实时过滤 + 记录行走中的编辑。
     function onDraftChange(event: ChangeEvent<HTMLTextAreaElement>) {
         const clipped = clipStewardDraft(event.target.value);
+        const caret = event.target.selectionStart ?? clipped.length;
+        if (!clipped) {
+            mentionSelectionsRef.current = [];
+        }
         setDraft(clipped);
+        setMentionCaret(Math.min(caret, clipped.length));
+        setMentionDismissedStart(null);
         rememberHistoryEdit(clipped);
+    }
+
+    function syncDraftCaret() {
+        if (pendingMentionCaretRef.current !== null) return;
+        const input = draftRef.current;
+        if (!input) return;
+        const pos = input.selectionStart ?? input.value.length;
+        setMentionCaret((prev) => (prev === pos ? prev : pos));
+    }
+
+    function handleDraftBlur() {
+        if (activeMention && mentionDismissedStart !== activeMention.start) {
+            setMentionDismissedStart(activeMention.start);
+        }
     }
 
     // 汇报卡片上的「亲自操作任务」：跳到这个任务的 agent 会话，
@@ -4642,7 +4947,17 @@ export function BubaoWorkbench({
                             logRef.current?.scrollTo?.({ top: logRef.current.scrollHeight });
                         }}
                     />
-                    <div className="bubao-composer">
+                    <div className="bubao-composer" ref={composerRef}>
+                        <BubaoMentionMenu
+                            open={mentionOpen}
+                            anchorEl={composerRef.current}
+                            candidates={filteredMentionCandidates}
+                            activeIndex={mentionActiveIndex}
+                            query={activeMention?.query ?? ""}
+                            lang={lang}
+                            onHoverIndex={setMentionActiveIndex}
+                            onSelect={selectMentionCandidate}
+                        />
                         {attached.length > 0 && (
                             <ul className="bubao-files">
                                 {attached.map((file, index) => (
@@ -4700,8 +5015,16 @@ export function BubaoWorkbench({
                             data-testid="bubao-draft"
                             value={draft}
                             aria-label={localizeText(lang, "Tell me what to arrange", "跟我说要安排的事", "跟我說要安排的事")}
-                            placeholder={localizeText(lang, "Tell me what to arrange", "跟我说要安排的事", "跟我說要安排的事")}
+                            placeholder={localizeText(lang, "Tell me what to arrange (type @ to mention a task)", "跟我说要安排的事（输入 @ 可指定任务）", "跟我說要安排的事（輸入 @ 可指定任務）")}
+                            aria-autocomplete="list"
+                            aria-expanded={mentionOpen}
+                            aria-controls={mentionOpen ? "bubao-mention-listbox" : undefined}
+                            aria-activedescendant={mentionOpen && filteredMentionCandidates.length > 0 ? `bubao-mention-option-${Math.min(mentionActiveIndex, filteredMentionCandidates.length - 1)}` : undefined}
                             onChange={onDraftChange}
+                            onClick={syncDraftCaret}
+                            onKeyUp={syncDraftCaret}
+                            onSelect={syncDraftCaret}
+                            onBlur={handleDraftBlur}
                             onCompositionStart={textComposition.onCompositionStart}
                             onCompositionEnd={textComposition.onCompositionEnd}
                             onKeyDown={onDraftKey}

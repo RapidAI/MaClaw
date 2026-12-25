@@ -7,10 +7,12 @@ import { openSubagentPreviewTab } from "../subagentPreviewNav";
 import type { CodePreviewTheme } from "../FileTabBar";
 
 const getChildren = vi.fn();
+const stopChild = vi.fn();
 const eventsOn = vi.fn((_name: string, _handler: unknown) => () => {});
 
 vi.mock("../../../../wailsjs/go/main/App", () => ({
     GetCodingSessionChildren: (projectPath: string) => getChildren(projectPath),
+    StopCodingSessionChild: (projectPath: string, childTaskID: string) => stopChild(projectPath, childTaskID),
 }));
 
 vi.mock("../../../../wailsjs/runtime", () => ({
@@ -51,12 +53,12 @@ describe("SubagentCatalogView", () => {
         expect(row.textContent).not.toContain("第二条");
         expect(row.getAttribute("data-status")).toBe("completed");
 
-        const opened: Array<{ projectPath: string; childTaskID?: string }> = [];
+        const opened: Array<{ projectPath: string; childTaskID?: string; title?: string }> = [];
         window.addEventListener("maclaw:open-subagent-preview", (event) => {
-            opened.push((event as CustomEvent<{ projectPath: string; childTaskID?: string }>).detail);
+            opened.push((event as CustomEvent<{ projectPath: string; childTaskID?: string; title?: string }>).detail);
         });
         fireEvent.click(row);
-        await waitFor(() => expect(opened).toEqual([{ projectPath: "D:/repo", childTaskID: "done-1" }]));
+        await waitFor(() => expect(opened).toEqual([{ projectPath: "D:/repo", childTaskID: "done-1", title: "审阅处理器" }]));
     });
 
     it("renders nothing without a project path", () => {
@@ -127,12 +129,23 @@ describe("SubagentOutputView", () => {
         render(<SubagentOutputView lang="zh" theme={theme} projectPath="D:/repo" childTaskID="child-1" />);
 
         const view = await screen.findByTestId("subagent-output-view");
+        expect(screen.getByTestId("subagent-output-title").textContent).toBe("梳理认证流程");
         expect(view.textContent).toContain("完成");
+        expect(view.textContent).toContain("工作过程");
         expect(view.textContent).toContain("已搜索 4 次");
         expect(view.textContent).toContain("已运行 2 次");
         await waitFor(() => expect(view.textContent).toContain("结论"));
         expect(screen.getByTestId("subagent-output-steps").textContent).toContain("auth handler");
         expect(screen.getByTestId("subagent-output-files").textContent).toContain("src/a.ts");
+
+        const backOpened: Array<{ projectPath: string; childTaskID?: string }> = [];
+        const onBack = (event: Event) => {
+            backOpened.push((event as CustomEvent<{ projectPath: string; childTaskID?: string }>).detail);
+        };
+        window.addEventListener("maclaw:open-subagent-preview", onBack);
+        fireEvent.click(screen.getByTestId("subagent-output-back"));
+        window.removeEventListener("maclaw:open-subagent-preview", onBack);
+        expect(backOpened).toEqual([{ projectPath: "D:/repo" }]);
     });
 
     it("degrades to the restart hint when the child left the trail", async () => {
@@ -162,6 +175,7 @@ describe("SubagentOutputView", () => {
         const view = await screen.findByTestId("subagent-output-view");
         await waitFor(() => expect(view.textContent).toContain("失败 · 4:00"));
         expect(view.textContent).not.toContain("完成 4:00");
+        expect(screen.getByTestId("subagent-output-error").textContent).toBe("max iterations reached");
     });
 });
 

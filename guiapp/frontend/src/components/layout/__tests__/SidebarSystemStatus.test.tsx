@@ -46,6 +46,7 @@ function renderStatus(credits: SidebarHubCredits, options: {
     messengerEnabled?: boolean;
     showLansenger?: boolean;
     openIMSettingsPage?: () => void;
+    showPinnedBanner?: boolean;
 } = {}) {
     const openServiceRedeemPage = vi.fn();
     const openHubCreditsPage = vi.fn();
@@ -87,6 +88,7 @@ function renderStatus(credits: SidebarHubCredits, options: {
             openLLMSettingsPage={openLLMSettingsPage}
             openIMSettingsPage={openIMSettingsPage}
             openHubCardStorePage={openHubCardStorePage}
+            showPinnedBanner={options.showPinnedBanner}
         />,
     );
     return { ...rendered, openServiceRedeemPage, openHubCreditsPage, openLLMSettingsPage, openHubCardStorePage, openIMSettingsPage };
@@ -1858,5 +1860,20 @@ describe('SidebarSystemStatus devices popover', () => {
         expect(screen.getByText('MaClaw官方')).toBeTruthy();
         expect(screen.queryByText('Store Provider')).toBeNull();
         resetSidebarUsageForTests();
+    });
+
+    it('skips mounting the pinned-message banner host when showPinnedBanner is false', () => {
+        const eventsOn = vi.fn(() => () => {});
+        const prevRuntime = (window as any).runtime;
+        (window as any).runtime = { ...(prevRuntime || {}), EventsOn: eventsOn };
+        try {
+            const { unmount } = renderStatus(baseCredits, { showPinnedBanner: false });
+            expect(screen.getByTestId('workbench-status-row')).toBeTruthy();
+            expect(document.querySelector('.mc-pinned-banner')).toBeNull();
+            expect(eventsOn).not.toHaveBeenCalledWith('notification:pinned', expect.any(Function));
+            unmount();
+        } finally {
+            (window as any).runtime = prevRuntime;
+        }
     });
 });

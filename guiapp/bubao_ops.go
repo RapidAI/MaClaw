@@ -98,12 +98,23 @@ type BubaoOpsStep struct {
 	Confirm     bool                   `json:"confirm,omitempty"`
 }
 
+// BubaoOpsMentionedTask 是用户在输入框中通过 @ 明确点名的任务目标。
+type BubaoOpsMentionedTask struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	ProjectPath string `json:"project_path"`
+	Status      string `json:"status,omitempty"`
+	WorkingDir  string `json:"working_dir,omitempty"`
+}
+
 // BubaoOpsTurnRequest 是用户这一轮的请求。
 type BubaoOpsTurnRequest struct {
 	// Text 是用户说的话。
 	Text string `json:"text"`
 	// Lang 是界面语言（回复用同一种语言）。
 	Lang string `json:"lang,omitempty"`
+	// MentionedTasks 是用户通过 @ 明确指定的任务列表（可选）。
+	MentionedTasks []BubaoOpsMentionedTask `json:"mentioned_tasks,omitempty"`
 }
 
 // BubaoOpsStepResult 是一个动作的执行结果。
@@ -187,7 +198,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 	defer cancel()
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": bubaoOpsSystemPrompt()},
-		map[string]string{"role": "user", "content": bubaoOpsUserPrompt(text, req.Lang)},
+		map[string]string{"role": "user", "content": bubaoOpsUserPrompt(text, req.Lang, req.MentionedTasks)},
 	}
 	result = BubaoOpsTurnResult{Handled: true}
 	defer func() {
@@ -352,9 +363,10 @@ func bubaoOpsSystemPrompt() string {
 	b.WriteString("规则：\n")
 	b.WriteString("- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n")
 	b.WriteString("- 格式：{\"handled\": true, \"reply\": \"给用户的一句话\", \"actions\": [动作, ...]}。\n")
-	b.WriteString("- handled 表示这件事该你管：凡是查询/筛选/查找/列举/修改/改名/停止/暂停/重试/改进/删除本机任务（task.*）、定时排期（schedule.*）、设置（config.*）、Skill、MCP、会话、记忆、知识库、异常台账的请求，都必须 handled=true 直接用下面的动作办完，绝不要交给外部新任务；只有真正需要新开 Agent 干活的业务请求（如查天气、写代码、写文章/报告、调研、翻译、处理文件等）才返回 handled=false 且 actions=[]。\n")
+	b.WriteString("- handled 表示这件事该你管：凡是查询/筛选/查找/列举/修改/改名/继续/恢复/发命令/插话/纠偏/停止/暂停/重试/改进/删除本机任务（task.*）、定时排期（schedule.*）、设置（config.*）、Skill、MCP、会话、记忆、知识库、异常台账的请求，都必须 handled=true 直接用下面的动作办完，绝不要交给外部新任务；只有真正需要新开 Agent 干活的业务请求（如查天气、写代码、写文章/报告、调研、翻译、处理文件等）才返回 handled=false 且 actions=[]。\n")
+	b.WriteString("- 如果用户消息附带了「用户通过 @ 明确指定了以下任务」，必须 handled=true 并直接针对这些指定任务的 id 执行相应 task.* 动作（继续/恢复用 task.resume，发新指令/要求用 task.command，运行中插话/改方向/抢占/下一轮用 task.steer，暂停用 task.pause，停止用 task.stop，重试用 task.retry，改进用 task.improve，查详情/进度用 task.read 或 task.progress，改名用 task.rename，改配置用 task.edit，删除用 task.delete），绝不要返回 handled=false 去新建任务，也不要操作未指定的其他任务。\n")
 	b.WriteString("- task.list 返回每件任务的 id、name、status、messages（聊天消息数）、empty_chat（true 表示没有聊天记录的空任务）、pinned、created、updated、project；查找空任务或按条件筛选/批量停止/删除任务时，先调 task.list 再基于真实结果回复或继续调 task.stop / task.delete。\n")
-	b.WriteString("- 停止/暂停任务用 task.stop；如涉及定时/周期任务可一并查 schedule.list 并按需调 schedule.pause。如果筛选后没有正在运行或启用的相关任务，如实告诉用户即可，不要编造已经停止。\n")
+	b.WriteString("- 停止任务用 task.stop，步骤边界暂停用 task.pause，恢复/继续用 task.resume；如涉及定时/周期任务可一并查 schedule.list 并按需调 schedule.pause。如果筛选后没有正在运行或启用的相关任务，如实告诉用户即可，不要编造已经停止。\n")
 	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句。\n")
 	b.WriteString("- 动作字段：action（必填）, id, query, limit, detail, targets, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。task.progress 可用 targets 一次查多件（最多 8 件，超出折叠）。\n")
 	b.WriteString("- 改配置用 config.patch，fields 里是「配置键: 值」；键必须是 config.schema 里 patchable 为 true 的。不确定当前值就先 config.read（可用 query 过滤键）。\n")
@@ -377,12 +389,48 @@ func bubaoOpsSystemPrompt() string {
 	return b.String()
 }
 
-func bubaoOpsUserPrompt(text, lang string) string {
+func sanitizeBubaoPromptField(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
+	return strings.TrimSpace(replacer.Replace(trimmed))
+}
+
+func bubaoOpsUserPrompt(text, lang string, mentioned []BubaoOpsMentionedTask) string {
 	var b strings.Builder
 	b.WriteString("当前时间：")
 	b.WriteString(bubaoDeleteSelectNow().Local().Format("2006-01-02 15:04"))
 	b.WriteString("\n用户说：")
 	b.WriteString(clipBubaoRunes(strings.TrimSpace(text), 1200))
+	if len(mentioned) > 0 {
+		b.WriteString("\n\n用户通过 @ 明确指定了以下任务（请直接对这些任务使用对应的 id 操作，不要新建任务，也不要猜其他任务）：")
+		for _, item := range mentioned {
+			id := strings.TrimSpace(item.ProjectPath)
+			if id == "" {
+				id = strings.TrimSpace(item.ID)
+			}
+			id = sanitizeBubaoPromptField(id)
+			if id == "" {
+				continue
+			}
+			b.WriteString("\n- id=")
+			b.WriteString(id)
+			if name := sanitizeBubaoPromptField(item.Name); name != "" {
+				b.WriteString(" | name=")
+				b.WriteString(clipBubaoRunes(name, 80))
+			}
+			if status := sanitizeBubaoPromptField(item.Status); status != "" {
+				b.WriteString(" | status=")
+				b.WriteString(status)
+			}
+			if proj := sanitizeBubaoPromptField(bubaoWorkingDirLabel(item.WorkingDir)); proj != "" {
+				b.WriteString(" | project=")
+				b.WriteString(proj)
+			}
+		}
+	}
 	b.WriteString("\n回复语言：")
 	b.WriteString(bubaoReplyLanguage(lang))
 	return b.String()

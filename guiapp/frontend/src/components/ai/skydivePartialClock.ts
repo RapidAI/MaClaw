@@ -273,6 +273,7 @@ export function createSkydivePartialClock(
     let totalSamples = 0;
     let inflight = false;
     let lastTick = 0;
+    let lastPartialDecodeMs = 0;
     let lastDecodeCooldownUntil = 0;
     let stopped = false;
     let heardSpeech = false;
@@ -399,6 +400,10 @@ export function createSkydivePartialClock(
             await earlyPromise;
             earlyPromise = null;
         }
+        if (stopped) {
+            inflight = false;
+            return;
+        }
         sentenceGen++;
         const gen = sentenceGen;
         try {
@@ -419,7 +424,9 @@ export function createSkydivePartialClock(
                 } catch (err) {
                     if (gen === sentenceGen) report(err);
                 } finally {
-                    noteDecode(Date.now() - decodeStarted, pendingSamples);
+                    const decodeMs = Math.max(0, Date.now() - decodeStarted);
+                    lastPartialDecodeMs = decodeMs;
+                    noteDecode(decodeMs, pendingSamples);
                 }
             }
             const finalText = (text || fallbackText).trim();
@@ -505,6 +512,7 @@ export function createSkydivePartialClock(
                     // sequence so the endpoint can reuse it. The backend VAD
                     // path has no predictable lead and keeps the full buffer.
                     if (earlyAsr && handlers.transcribeEarlyPcm && !earlyFired && !earlyInflight &&
+                        lastPartialDecodeMs < 1000 &&
                         totalSamples >= minPartialSamples && silenceSamples >= vadSilenceSamples - earlyLeadSamples &&
                         silenceSamples < vadSilenceSamples) {
                         earlyFired = true;
@@ -583,6 +591,12 @@ export function createSkydivePartialClock(
                 return;
             }
             if (inflight || totalSamples === 0 || now - lastTick < SKYDIVE_PARTIAL_INTERVAL_MS) return;
+            // On low-spec CPUs where a single ASR decode takes >= 2s, periodic
+            // mid-sentence partials compete for the single-threaded SenseVoice
+            // lock and block finalizeEndpoint (gluing multiple sentences into
+            // one giant buffer). Skip periodic partials until a faster final
+            // decode proves the CPU has headroom again.
+            if (lastPartialDecodeMs >= 2000) return;
             if (lastDecodeCooldownUntil > 0 && Date.now() < lastDecodeCooldownUntil) return;
             if (totalSamples < minPartialSamples) return;
             if (!heardSpeech) return;
@@ -610,8 +624,9 @@ export function createSkydivePartialClock(
                 } finally {
                     const finishedAt = Date.now();
                     const decodeMs = Math.max(0, finishedAt - decodeStarted);
+                    lastPartialDecodeMs = decodeMs;
                     lastDecodeCooldownUntil = decodeMs >= SKYDIVE_PARTIAL_INTERVAL_MS
-                        ? finishedAt + Math.min(1200, decodeMs)
+                        ? finishedAt + Math.min(2000, decodeMs)
                         : 0;
                     noteDecode(decodeMs, decodedSamples);
                 }

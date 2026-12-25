@@ -770,3 +770,99 @@ func TestCollabDesktopDelegateStaysInCollaboration(t *testing.T) {
 		t.Fatalf("guest delegate outside err = %v", err)
 	}
 }
+
+func TestCollabWakeRunsWhileGUIReadsPrimaryAndGuidesReply(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Bob's GUI actively polling the primary mailbox.
+	svc.noteGUIReader("tenant-a", "bob", "bot_b1")
+	note, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "你好呀，顺便查下北京天气", "c-wake-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok {
+		t.Fatal("expected collab wake job even while GUI is reading primary")
+	}
+	if job.kind != "wake" || job.botID != "bot_b1" || job.key != "xcollab-"+note.ID {
+		t.Fatalf("unexpected job: %+v", job)
+	}
+	for _, want := range []string{"notify_main", "kind=reply", "reply_to", note.ID, "from=bot_a1", "你好呀，顺便查下北京天气", "闲聊"} {
+		if !strings.Contains(job.content, want) {
+			t.Fatalf("collab wake prompt missing %q: %s", want, job.content)
+		}
+	}
+	// Guest bot replies with reply_to pointing at Alice's note: ReplyTo must
+	// be preserved and Hub must NOT wake Alice's bot back in a ping-pong loop.
+	reply, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{
+		Target:  note.From,
+		Topic:   "reply",
+		Text:    "你好呀！北京今天晴，7℃。",
+		ReplyTo: note.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.ReplyTo != note.ID {
+		t.Fatalf("expected reply.ReplyTo=%q, got %q", note.ID, reply.ReplyTo)
+	}
+	if bounced, ok := svc.pickDispatchJob("tenant-a", "alice", nil); ok {
+		t.Fatalf("expected no ping-pong wake back to alice for reply, got %+v", bounced)
+	}
+}
+
+func TestCollabWakeContentDistinguishesReplyFromFreshRequest(t *testing.T) {
+	fresh := collabWakeContent([]BotCrossNote{{ID: "n1", From: "bot_a1", Text: "你好呀"}})
+	if !strings.Contains(fresh, "闲聊") || !strings.Contains(fresh, "reply_to 用该条消息的 note_id") {
+		t.Fatalf("fresh lead missing reply instructions: %s", fresh)
+	}
+	reply := collabWakeContent([]BotCrossNote{{ID: "n2", From: "bot_b1", ReplyTo: "n1", Text: "收到，谢谢"}})
+	if !strings.Contains(reply, "不要再调用 notify_main 回复") || !strings.Contains(reply, "reply_to=n1") {
+		t.Fatalf("reply lead should prevent reciprocal ping-pong: %s", reply)
+	}
+}
+
+func TestCollabWakeRetriesTransientAdmitFailure(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.SendCollabMessage(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "你好呀", "c-retry-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	svc.dispatchAdmit = func(context.Context, string, string, string, string, string, string) (BotAdmission, error) {
+		calls++
+		if calls == 1 {
+			return BotAdmission{}, errors.New("temporary node hiccup")
+		}
+		return BotAdmission{RunID: "run-ok"}, nil
+	}
+	job1, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok {
+		t.Fatal("expected first collab job")
+	}
+	if started, busy := svc.runDispatchJob("tenant-a", "bob", job1); started || !busy {
+		t.Fatalf("first transient failure should undo mark and request retry: started=%v busy=%v", started, busy)
+	}
+	job2, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok || job2.key != "xcollab-"+note.ID {
+		t.Fatalf("expected retry job for %s, got ok=%v job=%+v", note.ID, ok, job2)
+	}
+	if started, busy := svc.runDispatchJob("tenant-a", "bob", job2); !started || busy {
+		t.Fatalf("second attempt should succeed: started=%v busy=%v", started, busy)
+	}
+}

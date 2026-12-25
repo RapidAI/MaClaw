@@ -135,6 +135,19 @@
     background: color-mix(in srgb, var(--theme-surface-muted, #1f2228) 60%, var(--theme-surface, #16181c));
 }
 
+/* 对齐工作台侧边栏底部用户状态控件：横向撑满列表栏全宽以保持悬停状态卡宽度算法一致，
+   行内保持左右 8px、底部 10px 边距与视觉位置。 */
+.desktop-bot-workspace__status-footer {
+    flex: 0 0 auto;
+    min-width: 0;
+    margin: -2px -12px -12px;
+}
+
+.desktop-bot-workspace__status-footer .mc-workbench-status-row {
+    width: calc(100% - 16px);
+    margin: 0 8px 10px;
+}
+
 .desktop-bot-workspace__lede-desc {
     color: var(--theme-text-secondary, #546479);
     font-size: 12px;

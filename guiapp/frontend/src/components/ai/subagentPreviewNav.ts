@@ -9,8 +9,10 @@ const OPEN_SUBAGENT_PREVIEW_EVENT = "maclaw:open-subagent-preview";
 
 export type OpenSubagentPreviewDetail = {
     projectPath: string;
-    /** Empty opens the 子智能体目录 catalog tab. */
+    /** Empty opens the subagent list catalog tab. */
     childTaskID?: string;
+    /** Human-readable subagent task title shown on the preview tab. */
+    title?: string;
 };
 
 export function openSubagentPreviewTab(detail: OpenSubagentPreviewDetail): void {

@@ -9,12 +9,12 @@
  * subagentPreviewNav so the panel owns the tab.
  */
 import { memo, useEffect, useMemo, useState } from "react";
-import { GetCodingSessionChildren } from "../../../wailsjs/go/main/App";
+import { GetCodingSessionChildren, StopCodingSessionChild } from "../../../wailsjs/go/main/App";
 import { startVisibleInterval } from "../../utils/visibleInterval";
 import { localizeText } from "./aiAssistantI18n";
 import type { CodePreviewTheme } from "./FileTabBar";
 import { MarkdownPreview } from "./CodePreviewMarkdown";
-import { subAgentRowDescription, subAgentRowsEqual, subAgentStatusLabel, subAgentTerminalTimeLabel, TERMINAL_SUBAGENT_STATUSES, type SubAgentRow } from "./CodingSubAgentsChip";
+import { subAgentErrorReason, subAgentRowDescription, subAgentRowsEqual, subAgentStatusLabel, subAgentTerminalTimeLabel, TERMINAL_SUBAGENT_STATUSES, type SubAgentRow } from "./CodingSubAgentsChip";
 import { openSubagentPreviewTab } from "./subagentPreviewNav";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 
@@ -148,32 +148,40 @@ function statusDotClass(status: string): string {
 export const SubagentCatalogView = memo(function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: string; theme: CodePreviewTheme; projectPath?: string }) {
     const { rows, tick } = useCodingSessionChildrenPoll(String(projectPath || ""), true);
     const sorted = useMemo(() => sortSubAgentRows(rows), [rows]);
-    const { endedCount, running } = useMemo(() => {
+    const { endedCount, running, failedCount } = useMemo(() => {
         let ended = 0;
+        let failed = 0;
         for (const row of sorted) {
-            if (TERMINAL_SUBAGENT_STATUSES.has(String(row.status || ""))) ended++;
+            const status = String(row.status || "");
+            if (TERMINAL_SUBAGENT_STATUSES.has(status)) ended++;
+            if (status === "failed") failed++;
         }
-        return { endedCount: ended, running: sorted.length - ended };
+        return { endedCount: ended, running: sorted.length - ended, failedCount: failed };
     }, [sorted]);
     const now = tick || Date.now();
     if (!projectPath) return null;
     return (
         <div className="csp-view" data-testid="subagent-catalog-view">
             <div className="csp-head" style={{ color: t.textMuted }}>
-                <span>{localizeText(lang, "Subagent catalog", "子智能体目录", "子智能體目錄")}</span>
+                <span>{localizeText(lang, "Subagents", "子代理列表", "子代理列表")}</span>
                 <span className="csp-head-counts">
                     {localizeText(lang, "ended", "已结束", "已結束")} {endedCount}
                     {running > 0 && (
                         <span> · {localizeText(lang, "running", "运行中", "運行中")} {running}</span>
+                    )}
+                    {failedCount > 0 && (
+                        <span className="csp-head-bad"> · {localizeText(lang, "failed", "失败", "失敗")} {failedCount}</span>
                     )}
                 </span>
             </div>
             <div className="csp-rows">
                 {sorted.map((row) => {
                     const status = String(row.status || "");
+                    const bad = status === "failed" || status === "cancelled";
                     const title = String(row.work || "").trim() || row.child_task_id;
                     const summary = String(row.summary || "").trim();
                     const desc = subAgentRowDescription(row);
+                    const when = subAgentWhenLabel(lang, row, now);
                     return (
                         <button
                             key={row.child_task_id}
@@ -182,14 +190,16 @@ export const SubagentCatalogView = memo(function SubagentCatalogView({ lang, the
                             data-testid={`subagent-catalog-row-${row.child_task_id}`}
                             data-status={status}
                             title={summary || title}
-                            onClick={() => openSubagentPreviewTab({ projectPath, childTaskID: row.child_task_id })}
+                            onClick={() => openSubagentPreviewTab({ projectPath, childTaskID: row.child_task_id, title })}
                         >
                             <span aria-hidden="true" className={statusDotClass(status)} />
                             <span className="csp-row-text">
                                 <span className="csp-row-title">{title}</span>
-                                {desc && <span className="csp-row-desc">{desc}</span>}
+                                {desc && <span className={"csp-row-desc" + (bad ? " is-bad" : "")}>{desc}</span>}
                             </span>
-                            <span className="csp-row-time">{subAgentWhenLabel(lang, row, now)}</span>
+                            <span className={"csp-row-time" + (bad ? " is-bad" : "")}>
+                                {bad ? `${subAgentStatusLabel(lang, status)} · ${when}` : when}
+                            </span>
                         </button>
                     );
                 })}
@@ -206,22 +216,32 @@ export const SubagentOutputView = memo(function SubagentOutputView({ lang, theme
     // timestamps); only a running one needs the 2s clock, which the hook
     // grants through its active-rows gate.
     const { rows, tick, loaded } = useCodingSessionChildrenPoll(String(projectPath || ""), false);
+    const [stopping, setStopping] = useState(false);
+    useEffect(() => { setStopping(false); }, [childTaskID]);
     const row = useMemo(() => rows.find((item) => item.child_task_id === childTaskID), [rows, childTaskID]);
-    // The backend already trims to the latest trail window; showing the LAST
-    // 8 keeps this view consistent with the chip's expanded row detail.
-    const steps = useMemo(() => (row?.steps || []).slice(-8), [row?.steps]);
+    const steps = useMemo(() => row?.steps || [], [row?.steps]);
     const files = useMemo(() => [
         ...(row?.files_modified || []).map((path) => ({ kind: "modified", path })),
         ...(row?.files_created || []).map((path) => ({ kind: "created", path })),
         ...(row?.files_read || []).map((path) => ({ kind: "read", path })),
-    ].slice(0, 12), [row?.files_modified, row?.files_created, row?.files_read]);
+    ], [row?.files_modified, row?.files_created, row?.files_read]);
     if (!projectPath) return null;
     if (!row) {
         return (
             <div className="csp-view" data-testid="subagent-output-view">
+                <div className="csp-head" style={{ color: t.textMuted }}>
+                    <button
+                        type="button"
+                        className="csp-back"
+                        data-testid="subagent-output-back"
+                        onClick={() => openSubagentPreviewTab({ projectPath })}
+                    >
+                        ← {localizeText(lang, "Subagents", "子代理列表", "子代理列表")}
+                    </button>
+                </div>
                 <div className="csp-empty">
                     {loaded
-                        ? localizeText(lang, "This subagent is no longer listed. Open the catalog for its durable result.", "该子代理已不在列表中。可在子智能体目录中查看其持久结果。", "該子代理已不在列表中。可在子智能體目錄中查看其持久結果。")
+                        ? localizeText(lang, "This subagent is no longer listed. Open the subagent list for its durable result.", "该子代理已不在列表中。可在子代理列表中查看其持久结果。", "該子代理已不在列表中。可在子代理列表中查看其持久結果。")
                         : localizeText(lang, "Loading subagent…", "正在加载子代理…", "正在載入子代理…")}
                 </div>
             </div>
@@ -229,58 +249,124 @@ export const SubagentOutputView = memo(function SubagentOutputView({ lang, theme
     }
     const status = String(row.status || "");
     const active = ACTIVE_SUBAGENT_STATUSES.has(status);
+    const stoppable = active && (status === "running" || status === "admitted");
     const started = subAgentTimestamp(row.started_at);
     const finished = subAgentTimestamp(row.finished_at);
+    const title = String(row.work || "").trim() || row.child_task_id;
     const summary = String(row.summary || "").trim();
+    const reason = !active ? subAgentErrorReason(row) : "";
     const counts: string[] = [];
     if ((row.search_count || 0) > 0) counts.push(localizeText(lang, `searched ${row.search_count}×`, `已搜索 ${row.search_count} 次`, `已搜索 ${row.search_count} 次`));
     if ((row.command_count || 0) > 0) counts.push(localizeText(lang, `ran ${row.command_count}×`, `已运行 ${row.command_count} 次`, `已運行 ${row.command_count} 次`));
     if ((row.read_count || 0) > 0) counts.push(localizeText(lang, `read ${row.read_count}×`, `已读取 ${row.read_count} 次`, `已讀取 ${row.read_count} 次`));
+    const stepSearchLabel = localizeText(lang, "search", "搜索", "搜尋");
+    const stepCommandLabel = localizeText(lang, "cmd", "命令", "命令");
+    const stopChild = async () => {
+        if (stopping) return;
+        setStopping(true);
+        try {
+            await StopCodingSessionChild(projectPath, row.child_task_id);
+        } catch {
+            // Next poll reflects durable outcome.
+        } finally {
+            setStopping(false);
+        }
+    };
     return (
         <div className="csp-view" data-testid="subagent-output-view">
             <div className="csp-head" style={{ color: t.textMuted }}>
-                <span aria-hidden="true" className={statusDotClass(status)} />
-                <span data-testid="subagent-output-status">{subAgentStatusLabel(lang, status)}</span>
-                {active && started > 0 && (
-                    <span>{localizeText(lang, "for", "已运行", "已運行")} {formatSubElapsed(Math.max(0, (tick || Date.now()) - started))}</span>
-                )}
-                {!active && finished > 0 && started > 0 && (
-                    <span>{subAgentTerminalTimeLabel(lang, status, formatSubElapsed(finished - started))}</span>
-                )}
+                <button
+                    type="button"
+                    className="csp-back"
+                    data-testid="subagent-output-back"
+                    onClick={() => openSubagentPreviewTab({ projectPath })}
+                >
+                    ← {localizeText(lang, "Subagents", "子代理列表", "子代理列表")}
+                </button>
+                <span className="csp-head-status">
+                    <span aria-hidden="true" className={statusDotClass(status)} />
+                    <span data-testid="subagent-output-status">{subAgentStatusLabel(lang, status)}</span>
+                    {active && started > 0 && (
+                        <span>{localizeText(lang, "for", "已运行", "已運行")} {formatSubElapsed(Math.max(0, (tick || Date.now()) - started))}</span>
+                    )}
+                    {!active && finished > 0 && started > 0 && (
+                        <span>{subAgentTerminalTimeLabel(lang, status, formatSubElapsed(finished - started))}</span>
+                    )}
+                    {stoppable && (
+                        <button
+                            type="button"
+                            className="csp-stop"
+                            data-testid="subagent-output-stop"
+                            disabled={stopping}
+                            onClick={() => { void stopChild(); }}
+                        >
+                            {localizeText(lang, "Stop", "停止", "停止")}
+                        </button>
+                    )}
+                </span>
             </div>
+            <div className="csp-title" data-testid="subagent-output-title">{title}</div>
+            {reason && (
+                <div className="csp-error" data-testid="subagent-output-error" title={reason}>{reason}</div>
+            )}
             {counts.length > 0 && (
                 <div className="csp-counts" style={{ color: t.textMuted }}>{counts.join(" · ")}</div>
             )}
-            {summary ? (
-                <div className="csp-summary">
-                    <MarkdownishSummary text={summary} theme={t} />
-                </div>
-            ) : (
-                <div className="csp-empty">
-                    {active
-                        ? localizeText(lang, "Running — the durable result lands here when the child finishes.", "运行中——子代理结束后持久结果会出现在这里。", "運行中——子代理結束後持久結果會出現在這裡。")
-                        : localizeText(lang, "No durable result was recorded.", "没有记录到持久结果。", "沒有記錄到持久結果。")}
-                </div>
-            )}
             {steps.length > 0 && (
-                <div className="csp-steps" data-testid="subagent-output-steps">
-                    {steps.map((step, index) => (
-                        <div key={`${step.seq || index}-${step.label}`} className="csp-step" data-step-kind={step.kind} data-step-ok={step.ok ? "true" : "false"}>
-                            <span aria-hidden="true" className={"csp-step-kind " + (step.kind === "search" ? "is-search" : "is-command")}>
-                                {step.kind === "search" ? "🔍" : "$"}
-                            </span>
-                            <span className="csp-step-label">{step.label}</span>
-                        </div>
-                    ))}
+                <div className="csp-section">
+                    <div className="csp-section-label" style={{ color: t.textMuted }}>
+                        {localizeText(lang, "Work process", "工作过程", "工作過程")}
+                    </div>
+                    <div className="csp-steps" data-testid="subagent-output-steps">
+                        {steps.map((step, index) => (
+                            <div key={`${step.seq || index}-${step.label}`} className="csp-step" data-step-kind={step.kind} data-step-ok={step.ok ? "true" : "false"} title={step.label}>
+                                <span aria-hidden="true" className={"csp-step-kind " + (step.kind === "search" ? "is-search" : "is-command")}>
+                                    {step.kind === "search" ? stepSearchLabel : stepCommandLabel}
+                                </span>
+                                <span className="csp-step-label">{step.label}</span>
+                                <span aria-hidden="true" className={"csp-step-mark" + (step.ok ? "" : " is-bad")}>{step.ok ? "✓" : "×"}</span>
+                            </div>
+                        ))}
+                    </div>
                 </div>
             )}
             {files.length > 0 && (
-                <div className="csp-files" data-testid="subagent-output-files">
-                    {files.map(({ kind, path }) => (
-                        <span key={`${kind}-${path}`} className="csp-file" data-file-kind={kind}>{path}</span>
-                    ))}
+                <div className="csp-section">
+                    <div className="csp-section-label" style={{ color: t.textMuted }}>
+                        {localizeText(lang, "Files", "涉及文件", "涉及檔案")}
+                    </div>
+                    <div className="csp-files" data-testid="subagent-output-files">
+                        {files.map(({ kind, path }) => (
+                            <span key={`${kind}-${path}`} className="csp-file" data-file-kind={kind} title={path}>
+                                <span className={"csp-file-kind is-" + kind}>
+                                    {kind === "modified"
+                                        ? localizeText(lang, "MOD", "修改", "修改")
+                                        : kind === "created"
+                                            ? localizeText(lang, "NEW", "新建", "新建")
+                                            : localizeText(lang, "READ", "读取", "讀取")}
+                                </span>
+                                <span className="csp-file-path">{path}</span>
+                            </span>
+                        ))}
+                    </div>
                 </div>
             )}
+            <div className="csp-section">
+                <div className="csp-section-label" style={{ color: t.textMuted }}>
+                    {localizeText(lang, "Summary", "输出摘要", "輸出摘要")}
+                </div>
+                {summary ? (
+                    <div className="csp-summary">
+                        <MarkdownishSummary text={summary} theme={t} />
+                    </div>
+                ) : (
+                    <div className="csp-empty">
+                        {active
+                            ? localizeText(lang, "Running — the durable result lands here when the child finishes.", "运行中——子代理结束后持久结果会出现在这里。", "運行中——子代理結束後持久結果會出現在這裡。")
+                            : localizeText(lang, "No durable result was recorded.", "没有记录到持久结果。", "沒有記錄到持久結果。")}
+                    </div>
+                )}
+            </div>
         </div>
     );
 });

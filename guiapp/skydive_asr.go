@@ -9,7 +9,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 )
 
@@ -28,8 +30,46 @@ var skydiveTranscribeWAVFn = func(a *App, wav []byte) (string, error) {
 	return a.TranscribeWAVBytes(wav)
 }
 
-// skydivePrewarmASR is called after a successful arm so the first partial
-// does not pay the SenseVoice load cost. Tests replace it with a no-op.
+var (
+	skydiveASRWarmMu       sync.Mutex
+	skydiveASRWarmModelKey string
+)
+
+// skydiveWarmASRModelFn synchronously loads the SenseVoice model into memory
+// AND runs one tiny 0.2s silent warmup inference per loaded model instance
+// during arming (while the UI shows "正在准备语音识别和窗口观察"). Low-spec
+// PCs otherwise pay both a 10-15s model load AND a 10-15s cold first-inference
+// page-fault/graph warmup AFTER "聆听中" appears, causing the first spoken
+// command to hang for 30s. Skipped under testing.Testing().
+var skydiveWarmASRModelFn = func(a *App) {
+	if testing.Testing() || a == nil || !a.IsASRReady() {
+		return
+	}
+	model, done, err := a.acquireASRModel()
+	if err != nil || model == nil {
+		return
+	}
+	defer func() {
+		if done != nil {
+			done()
+		}
+	}()
+	key := fmt.Sprintf("%T:%p", model, model)
+	skydiveASRWarmMu.Lock()
+	alreadyWarmed := skydiveASRWarmModelKey == key
+	skydiveASRWarmMu.Unlock()
+	if alreadyWarmed {
+		return
+	}
+	if _, err := model.Transcribe(make([]float32, 3200)); err == nil {
+		skydiveASRWarmMu.Lock()
+		skydiveASRWarmModelKey = key
+		skydiveASRWarmMu.Unlock()
+	}
+}
+
+// skydivePrewarmASR is called after a successful arm as a safety net when
+// skydivePreflightFn was stubbed. Tests replace it with a no-op.
 var skydivePrewarmASR = func(a *App) {
 	if a == nil {
 		return
@@ -73,6 +113,7 @@ func (a *App) ensureSkydiveASR() error {
 		return errors.New("应用尚未就绪")
 	}
 	if a.IsASRReady() {
+		skydiveWarmASRModelFn(a)
 		return nil
 	}
 	if _, err := a.PatchConfigFields(map[string]interface{}{"asr_enabled": true}); err != nil {
@@ -87,6 +128,7 @@ func (a *App) ensureSkydiveASR() error {
 	defer cancel()
 	for {
 		if modelStatusExists(a.CheckASRModel()) {
+			skydiveWarmASRModelFn(a)
 			return nil
 		}
 		// downloadASRModel takes asrDownloadMu with TryLock and returns nil

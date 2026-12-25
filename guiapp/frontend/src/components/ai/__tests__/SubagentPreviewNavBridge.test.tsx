@@ -27,10 +27,11 @@ describe("SubagentPreviewNavBridge", () => {
         const focus = vi.fn();
         render(<SubagentPreviewNavBridge enabled projectPath="D:/repo" adoptPreviewFile={adopt} focusFile={focus} previewAllowed={true} />);
 
-        openSubagentPreviewTab({ projectPath: "D:/repo", childTaskID: "child-9" });
+        openSubagentPreviewTab({ projectPath: "D:/repo", childTaskID: "child-9", title: "梳理认证流程" });
         await waitFor(() => expect(adopt).toHaveBeenCalledTimes(1));
         const file = adopt.mock.calls[0][0];
         expect(file.filePath).toBe("coding-subagents/child-child-9.md");
+        expect(file.fileName).toBe("梳理认证流程");
         expect(file.subagentOutput).toBe("child-9");
         expect(file.subagentCatalog).toBeUndefined();
         expect(focus).toHaveBeenCalledWith("coding-subagents/child-child-9.md");

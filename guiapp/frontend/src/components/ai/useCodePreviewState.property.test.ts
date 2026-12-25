@@ -653,6 +653,8 @@ describe('useCodePreviewState — Property Tests', () => {
         expect(previewBodyShowsFile(edited, 1, 2)).toBe(false);
         expect(previewBodyShowsFile(read, 3, 1)).toBe(true);
         expect(previewBodyShowsFile(read, 1, 3)).toBe(false);
+        expect(previewBodyShowsFile({ opType: 'read', subagentCatalog: true }, 0, 0)).toBe(true);
+        expect(previewBodyShowsFile({ opType: 'read', subagentOutput: 'child-1' }, 0, 0)).toBe(true);
     });
 
     it('re-aims an open preview at the changed file after a tab switch', () => {

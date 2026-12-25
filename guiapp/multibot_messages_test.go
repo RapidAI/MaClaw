@@ -154,12 +154,14 @@ func TestMultiBotRoomMailStaysForTheCloudBot(t *testing.T) {
 	hub.items = []DesktopBotCrossNote{
 		{ID: "room_new", Kind: "report", From: "human", Target: "bot_1", Topic: "room", Text: "[群聊 / room r1 「项目群」] 用户说 / the person said: 你好呀"},
 		{ID: "room_old", Kind: "report", From: "human", Target: "bot_1", Topic: "task", Text: "[群聊 / room r1 「项目群」] 用户说 / the person said: 早上好"},
+		{ID: "collab_topic", Kind: "report", From: "bot_peer", Target: "bot_1", Topic: "collab", Text: "[协作消息 / collaboration] 来自 alice@example.com：查询北京天气"},
+		{ID: "collab_prefix", Kind: "report", From: "bot_peer", Target: "bot_1", Topic: "info", Text: "[协作消息 / collaboration] 来自 alice@example.com：在吗"},
 		{ID: "team", Kind: "report", From: "bot_2", Target: "bot_1", Topic: "done", Text: "导出好了"},
 	}
 	mb.pollReports(ctx)
 	mb.pollReports(ctx)
 	w := waitWake(t, wakes)
-	if !strings.Contains(w.Prompt, "导出好了") || strings.Contains(w.Prompt, "你好呀") || strings.Contains(w.Prompt, "群聊") || strings.Contains(w.Prompt, "早上好") {
+	if !strings.Contains(w.Prompt, "导出好了") || strings.Contains(w.Prompt, "你好呀") || strings.Contains(w.Prompt, "群聊") || strings.Contains(w.Prompt, "早上好") || strings.Contains(w.Prompt, "北京天气") || strings.Contains(w.Prompt, "协作消息") || strings.Contains(w.Prompt, "在吗") {
 		t.Fatalf("prompt = %s", w.Prompt)
 	}
 	hub.nmu.Lock()
@@ -168,7 +170,7 @@ func TestMultiBotRoomMailStaysForTheCloudBot(t *testing.T) {
 	for _, n := range hub.items {
 		acked[n.ID] = n.AckedAt
 	}
-	if acked["room_new"] != "" || acked["room_old"] != "" || acked["team"] == "" {
+	if acked["room_new"] != "" || acked["room_old"] != "" || acked["collab_topic"] != "" || acked["collab_prefix"] != "" || acked["team"] == "" {
 		t.Fatalf("acks = %#v", acked)
 	}
 }

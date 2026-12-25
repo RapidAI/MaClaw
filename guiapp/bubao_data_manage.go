@@ -80,6 +80,10 @@ func BubaoDataCatalog() []BubaoDataDomain {
 				{ID: "task.edit", Domain: "task", Title: "改任务信息", Summary: "改这件活的说明、工作目录、模型、远端目标。"},
 				{ID: "task.retry", Domain: "task", Title: "重试任务", Summary: "任务失败或停下时，让它按上一轮的原因再跑一遍。"},
 				{ID: "task.improve", Domain: "task", Title: "改进任务", Summary: "拿用户当初的要求量结果，差在哪就让任务再改一轮。"},
+				{ID: "task.command", Domain: "task", Title: "给任务发命令", Summary: "向指定任务发送新指令或补充要求（content 填指令内容；任务空闲时启动新一轮，运行中自动转为插话，暂停态则注入并恢复）。"},
+				{ID: "task.steer", Domain: "task", Title: "给运行中任务插话/纠偏", Summary: "向正在运行的任务注入指令（content 填内容；kind 可选 append 补充 / redirect 纠偏改方向 / next_round 下一轮执行 / preempt 紧急抢占）。"},
+				{ID: "task.pause", Domain: "task", Title: "暂停任务", Summary: "在步骤边界暂停正在运行的任务，保留当前上下文与 run_id，可随时恢复（content 可选填暂停原因）。"},
+				{ID: "task.resume", Domain: "task", Title: "继续/恢复任务", Summary: "恢复已暂停的任务，或让已停止/空闲的任务继续执行（content 可选填补充指令）。"},
 				{ID: "task.stop", Domain: "task", Title: "停掉这一轮", Summary: "停掉正在跑的那一轮；任务和产出物都留着。"},
 				{ID: "task.delete", Domain: "task", Title: "删除任务", Summary: "删掉这一件活；托管目录连产出物一起没。", RequiresConfirm: true, Destructive: true},
 			},
@@ -364,6 +368,14 @@ func (a *App) bubaoDataApply(action BubaoDataAction, req BubaoDataWriteRequest) 
 		return a.bubaoDataApplyTaskRetry(req)
 	case "task.improve":
 		return a.bubaoDataApplyTaskImprove(req)
+	case "task.command":
+		return a.bubaoDataApplyTaskCommand(req)
+	case "task.steer":
+		return a.bubaoDataApplyTaskSteer(req)
+	case "task.pause":
+		return a.bubaoDataApplyTaskPause(req)
+	case "task.resume":
+		return a.bubaoDataApplyTaskResume(req)
 	case "task.stop":
 		return a.bubaoDataApplyTaskStop(req)
 	case "task.delete":
@@ -543,7 +555,7 @@ func (a *App) bubaoDataApplyTaskRename(req BubaoDataWriteRequest) (BubaoDataWrit
 
 // bubaoDataApplyTaskStop 停掉这一轮。
 func (a *App) bubaoDataApplyTaskStop(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
-	path := normalizeProjectSessionPath(req.ID)
+	path := bubaoDataTaskPath(req.ID)
 	if path == "" {
 		return BubaoDataWriteResult{}, errors.New("没有找到这个任务")
 	}
@@ -553,6 +565,182 @@ func (a *App) bubaoDataApplyTaskStop(req BubaoDataWriteRequest) (BubaoDataWriteR
 	return BubaoDataWriteResult{
 		Message: "这一轮停掉了；任务和产出物都留着。",
 		Changed: map[string]interface{}{"status": "已暂停"},
+	}, nil
+}
+
+// 任务控制动作的测试接缝：默认直连既有后端能力，不另写业务逻辑。
+var (
+	bubaoDataSendTaskCommandFn = func(a *App, projectPath, command string) (map[string]any, error) {
+		return a.BubaoSendTaskCommand(projectPath, command)
+	}
+	bubaoDataSteerTaskFn = func(a *App, projectPath, text, kind string) (BubaoSteerResult, error) {
+		return a.BubaoSteerTaskWithMode(projectPath, text, kind)
+	}
+	bubaoDataPauseTaskFn = func(a *App, projectPath, reason string, timeoutSec int) (BubaoPauseState, error) {
+		return a.BubaoPauseTask(projectPath, reason, timeoutSec)
+	}
+	bubaoDataResumeTaskFn = func(a *App, projectPath string) (BubaoPauseState, error) {
+		return a.BubaoResumeTask(projectPath)
+	}
+)
+
+// bubaoDataTaskPath 保留 MBot 路径的原始形态，其它路径按规范化项目路径处理。
+func bubaoDataTaskPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if _, _, isMbot := parseBubaoMbotPath(trimmed); isMbot {
+		return trimmed
+	}
+	return normalizeProjectSessionPath(trimmed)
+}
+
+// bubaoDataApplyTaskCommand 给指定任务发命令（根据运行态自动选择续跑、插话或恢复）。
+func (a *App) bubaoDataApplyTaskCommand(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
+	path := bubaoDataTaskPath(req.ID)
+	if path == "" {
+		return BubaoDataWriteResult{}, errors.New("没有找到这个任务")
+	}
+	cmd := strings.TrimSpace(req.Content)
+	if cmd == "" {
+		return BubaoDataWriteResult{}, errors.New("要发给任务的指令是空的")
+	}
+	// 处于步骤边界暂停态：先注入新指令再恢复，保留同一 run_id 与上下文。
+	if bubaoLocalPauseStateForPath(path).Paused {
+		_, steerErr := bubaoDataSteerTaskFn(a, path, cmd, req.Kind)
+		if steerErr != nil {
+			return BubaoDataWriteResult{}, fmt.Errorf("新指令没能注入暂停中的任务：%w", steerErr)
+		}
+		if _, err := bubaoDataResumeTaskFn(a, path); err != nil {
+			return BubaoDataWriteResult{}, fmt.Errorf("指令已注入，但恢复任务失败：%w", err)
+		}
+		return BubaoDataWriteResult{
+			Message: "已把指令注入并恢复该任务继续执行。",
+			Changed: map[string]interface{}{"status": "进行中"},
+		}, nil
+	}
+	// 正在运行中：走分级插话通道，避免被 mcpSendCommand 拒绝。
+	if view, known := a.mcpViewFromRegistry(path); known && view.Status == mcpStatusRunning {
+		res, err := bubaoDataSteerTaskFn(a, path, cmd, req.Kind)
+		if err != nil {
+			return BubaoDataWriteResult{}, err
+		}
+		msg := strings.TrimSpace(res.Note)
+		if msg == "" {
+			msg = "已把指令发给正在运行的任务。"
+		}
+		return BubaoDataWriteResult{
+			Message: msg,
+			Changed: map[string]interface{}{"status": "进行中", "steer_kind": res.Kind, "steer_status": res.Status},
+		}, nil
+	}
+	if _, err := bubaoDataSendTaskCommandFn(a, path, cmd); err != nil {
+		return BubaoDataWriteResult{}, err
+	}
+	return BubaoDataWriteResult{
+		Message: "已把指令发给这个任务，正在继续执行。",
+		Changed: map[string]interface{}{"status": "进行中"},
+	}, nil
+}
+
+// bubaoDataApplyTaskSteer 给运行中任务分级插话（append / redirect / next_round / preempt）。
+func (a *App) bubaoDataApplyTaskSteer(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
+	path := bubaoDataTaskPath(req.ID)
+	if path == "" {
+		return BubaoDataWriteResult{}, errors.New("没有找到这个任务")
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return BubaoDataWriteResult{}, errors.New("插话内容是空的")
+	}
+	kind := normalizeBubaoSteerKind(req.Kind)
+	res, err := bubaoDataSteerTaskFn(a, path, content, kind)
+	if err != nil {
+		if errors.Is(err, errBubaoSteerNotRunning) && kind != BubaoSteerKindNextRound {
+			if _, sendErr := bubaoDataSendTaskCommandFn(a, path, content); sendErr == nil {
+				return BubaoDataWriteResult{
+					Message: "这件任务当前没在跑，已直接作为新一轮指令发送执行。",
+					Changed: map[string]interface{}{"status": "进行中"},
+				}, nil
+			}
+		}
+		return BubaoDataWriteResult{}, err
+	}
+	msg := strings.TrimSpace(res.Note)
+	if msg == "" {
+		msg = "已把调整指令发给这个任务。"
+	}
+	return BubaoDataWriteResult{
+		Message: msg,
+		Changed: map[string]interface{}{"status": "进行中", "steer_kind": res.Kind, "steer_status": res.Status},
+	}, nil
+}
+
+// bubaoDataApplyTaskPause 在步骤边界暂停正在运行的任务。
+func (a *App) bubaoDataApplyTaskPause(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
+	path := bubaoDataTaskPath(req.ID)
+	if path == "" {
+		return BubaoDataWriteResult{}, errors.New("没有找到这个任务")
+	}
+	reason := strings.TrimSpace(req.Content)
+	if reason == "" {
+		reason = "用户暂停"
+	}
+	st, err := bubaoDataPauseTaskFn(a, path, reason, 0)
+	if err != nil {
+		return BubaoDataWriteResult{}, err
+	}
+	return BubaoDataWriteResult{
+		Message: "已暂停这件任务，保留当前上下文，随时可以继续。",
+		Changed: map[string]interface{}{"status": "已暂停", "paused": st.Paused, "held": st.Held},
+	}, nil
+}
+
+// bubaoDataApplyTaskResume 恢复已暂停的任务，或让已停止/空闲的任务继续执行。
+func (a *App) bubaoDataApplyTaskResume(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
+	path := bubaoDataTaskPath(req.ID)
+	if path == "" {
+		return BubaoDataWriteResult{}, errors.New("没有找到这个任务")
+	}
+	extra := strings.TrimSpace(req.Content)
+	// 若当前处于暂停门或 MBot 任务，先尝试原地恢复同一 run_id。
+	_, _, isMbot := parseBubaoMbotPath(path)
+	if isMbot || bubaoLocalPauseStateForPath(path).Paused {
+		steerInjected := false
+		steerNote := ""
+		if extra != "" && !isMbot {
+			if _, steerErr := bubaoDataSteerTaskFn(a, path, extra, BubaoSteerKindAppend); steerErr != nil {
+				steerNote = "（但补充指令未能注入：" + steerErr.Error() + "）"
+			} else {
+				steerInjected = true
+			}
+		}
+		st, err := bubaoDataResumeTaskFn(a, path)
+		if err == nil {
+			return BubaoDataWriteResult{
+				Message: "任务已恢复继续执行。" + steerNote,
+				Changed: map[string]interface{}{"status": "进行中", "outcome": st.Outcome},
+			}, nil
+		}
+		if isMbot {
+			return BubaoDataWriteResult{}, err
+		}
+		if steerInjected {
+			return BubaoDataWriteResult{}, fmt.Errorf("补充指令已注入，但恢复任务失败：%w", err)
+		}
+	}
+	// 非暂停态（已停止/已完成/失败/空闲）：直接发续跑指令。
+	cmd := extra
+	if cmd == "" {
+		cmd = "请继续完成刚才的任务"
+	}
+	if _, err := bubaoDataSendTaskCommandFn(a, path, cmd); err != nil {
+		return BubaoDataWriteResult{}, err
+	}
+	return BubaoDataWriteResult{
+		Message: "已让这个任务继续执行。",
+		Changed: map[string]interface{}{"status": "进行中"},
 	}, nil
 }
 

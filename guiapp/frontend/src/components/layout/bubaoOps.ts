@@ -8,6 +8,14 @@ export interface BubaoOpsStepResult {
     error?: string;
 }
 
+export interface BubaoOpsMentionedTask {
+    id?: string;
+    name?: string;
+    project_path: string;
+    status?: string;
+    working_dir?: string;
+}
+
 export interface BubaoOpsTurnResult {
     handled?: boolean;
     status?: "done" | "needs_confirm" | "failed" | "not_handled" | string;
@@ -18,7 +26,7 @@ export interface BubaoOpsTurnResult {
 }
 
 type BubaoOpsBindings = {
-    BubaoOpsTurn?: (req: { text: string; lang?: string }) => Promise<BubaoOpsTurnResult>;
+    BubaoOpsTurn?: (req: { text: string; lang?: string; mentioned_tasks?: BubaoOpsMentionedTask[] }) => Promise<BubaoOpsTurnResult>;
     BubaoOpsConfirm?: (token: string) => Promise<BubaoOpsTurnResult>;
 };
 
@@ -45,11 +53,19 @@ export function bubaoOpsBindingAvailable(): boolean {
 }
 
 /** 让后端运维循环处理这一轮；绑定缺失或调用失败返回 null（调用方回退）。 */
-export async function bubaoOpsTurn(text: string, lang: string): Promise<BubaoOpsTurnResult | null> {
+export async function bubaoOpsTurn(
+    text: string,
+    lang: string,
+    mentionedTasks?: readonly BubaoOpsMentionedTask[],
+): Promise<BubaoOpsTurnResult | null> {
     const turn = readOpsBinding("BubaoOpsTurn");
     if (typeof turn !== "function") return null;
     try {
-        return await turn({ text, lang });
+        const req: { text: string; lang?: string; mentioned_tasks?: BubaoOpsMentionedTask[] } = { text, lang };
+        if (mentionedTasks && mentionedTasks.length > 0) {
+            req.mentioned_tasks = [...mentionedTasks];
+        }
+        return await turn(req);
     } catch (err) {
         console.warn("[bubao-ops] turn failed", err);
         return null;

@@ -3985,7 +3985,7 @@ function desktopBotCrossVisibleText(kind: string, text: string, order: string): 
 // listCollapsed: optional prop to hide the list pane while keeping it mounted
 // (display:none) so scroll position and row menus survive expand. Not tied to
 // App's navRailCollapsed so toggling the function rail keeps the bot list visible.
-export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { lang: string; userId: string; listCollapsed?: boolean }) {
+export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statusFooter }: { lang: string; userId: string; listCollapsed?: boolean; statusFooter?: ReactNode }) {
     const text = copy(lang);
     const { showConfirm, showAlert, showPrompt } = useDialog();
     const [bots, setBots] = useState<DesktopBot[]>([]);
@@ -11466,6 +11466,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     </div>
                     <p className="desktop-bot-workspace__lede-desc">{text.shared(ledeDeviceWord)}</p>
                 </footer>
+                {statusFooter ? (
+                    <div className="desktop-bot-workspace__status-footer" data-testid="desktop-bot-status-footer">
+                        {statusFooter}
+                    </div>
+                ) : null}
             </aside>
             <div
                 className={'desktop-bot-workspace__resize' + (listResizing ? ' is-dragging' : '')}

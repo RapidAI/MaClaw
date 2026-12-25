@@ -284,13 +284,16 @@ export function isTaskResultWrite(opType?: string | null): boolean {
  * the tree. A newer tree focus wins until the next file focus.
  */
 export function previewBodyShowsFile(
-    file: { opType?: string | null } | undefined,
+    file: { opType?: string | null; subagentCatalog?: boolean; subagentOutput?: string } | undefined,
     fileFocusNonce: number,
     treeFocusNonce: number,
 ): boolean {
     if (!file) return false;
     if (fileFocusNonce > treeFocusNonce) return true;
-    return fileFocusNonce === treeFocusNonce && isTaskResultWrite(file.opType);
+    if (fileFocusNonce === treeFocusNonce) {
+        return isTaskResultWrite(file.opType) || Boolean(file.subagentCatalog || file.subagentOutput);
+    }
+    return false;
 }
 
 /**
@@ -300,11 +303,11 @@ export function previewBodyShowsFile(
  */
 export function changedPreviewFilePath(state: {
     activeFilePath?: string;
-    files: { get(path: string): { opType?: string | null; updatedAt?: number } | undefined; entries(): Iterable<[string, { opType?: string | null; updatedAt?: number }]> };
+    files: { get(path: string): { opType?: string | null; updatedAt?: number; subagentCatalog?: boolean; subagentOutput?: string } | undefined; entries(): Iterable<[string, { opType?: string | null; updatedAt?: number; subagentCatalog?: boolean; subagentOutput?: string }]> };
 }): string {
     const currentPath = state.activeFilePath || "";
     const current = currentPath ? state.files.get(currentPath) : undefined;
-    if (current && isTaskResultWrite(current.opType)) return currentPath;
+    if (current && (isTaskResultWrite(current.opType) || current.subagentCatalog || current.subagentOutput)) return currentPath;
     let best = "";
     let bestAt = -1;
     for (const [path, file] of state.files.entries()) {

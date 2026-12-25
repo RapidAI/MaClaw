@@ -228,6 +228,7 @@ import { OPEN_FILE_LIBRARY_EVENT } from './utils/fileLibraryNavigation';
 import { OPEN_EXPERT_CONVERSATION_EVENT } from './utils/expertConversationNavigation';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { AppSidebarShell } from './components/layout/AppSidebarShell';
+import { isLansengerChannelEnabled, SidebarSystemStatus } from './components/layout/SidebarSystemStatus';
 import { useSidebarCollapse } from './components/layout/useSidebarCollapse';
 import { isProjectTabOpen, type TaskContextMenu } from './components/layout/SidebarTaskManagement';
 import { buddyConfirmTarget, buddyFocusTarget, buildBuddySnapshot } from './components/layout/buddySnapshot';
@@ -6420,6 +6421,77 @@ ${instruction}`;
         () => (llmProfilePanelState ? { assistant: llmProfilePanelState.assistant, coding: llmProfilePanelState.coding, foreground: llmProfilePanelState.foreground } : null),
         [llmProfilePanelState],
     );
+    const botStatusFooter = useMemo(() => {
+        if (navTab !== 'bots') return null;
+        return (
+            <SidebarSystemStatus
+                lang={lang}
+                maclawLLMOnline={maclawLLMOnline}
+                showLansenger
+                remoteActivationStatus={remoteActivationStatus}
+                qqBotStatus={qqBotStatus}
+                qqBotEnabled={config?.qqbot_enabled === true}
+                telegramStatus={telegramStatus}
+                telegramEnabled={config?.telegram_bot_enabled === true}
+                weixinStatus={weixinStatus}
+                weixinEnabled={config?.weixin_enabled === true}
+                lansengerStatus={lansengerStatus}
+                lansengerEnabled={isLansengerChannelEnabled(config)}
+                messengerStatus={messengerStatus}
+                messengerEnabled={config?.messenger_enabled === true}
+                backgroundTaskCount={backgroundTaskCount}
+                workbenchTaskCounts={workbenchTaskCounts}
+                botTaskCount={taskbarBotAccess ? taskbarBotTasks : undefined}
+                onOpenBackgroundTasks={openBackgroundTaskMonitor}
+                localLLMCacheEnabled={(config as any)?.llm_prompt_cache?.enabled === true}
+                formatSidebarTokens={formatSidebarTokens}
+                formatSidebarHubExpiry={formatSidebarHubExpiry}
+                formatSidebarHubTotalCredits={formatSidebarHubTotalCredits}
+                formatSidebarHubUsedCredits={formatSidebarHubUsedCredits}
+                formatSidebarCredit={formatSidebarCredit}
+                unlimitedHubCreditText={unlimitedHubCreditText}
+                noHubAuthorizationText={noHubAuthorizationText}
+                openHubCreditsPage={openHubCreditsPage}
+                openServiceRedeemPage={openServiceRedeemPage}
+                openLLMSettingsPage={openLLMSettingsPage}
+                openIMSettingsPage={openIMSettingsPage}
+                openHubCardStorePage={openHubCardStorePage}
+                codingAgentProgress={codingAgentProgress}
+                codingAgentTurnSnapshot={codingAgentTurnSnapshot}
+                isDark={aiThemeMode === 'dark'}
+                availableProviders={quickProfileProviders}
+                onSwitchProvider={handleProfileQuickSwitchProvider}
+                currentModel={quickModel}
+                modelOptions={quickModelOptions}
+                modelMultipliers={quickModelMultipliers}
+                modelsLoading={quickModelsLoadingForProviderID === selectedQuickProviderID}
+                onSwitchModel={handleProfileQuickSwitchModel}
+                onOpenModelMenu={handleOpenProfileModelMenu}
+                onDismissModelMenu={dismissQuickProfileProviderDraft}
+                moaSticky={moaSession}
+                onToggleMoASticky={handleToggleMoASticky}
+                profileSummaries={sidebarProfileSummaries}
+                activeProfile={activeExecutionProfile}
+                codingInheritsAssistant={activeProfileSummary?.inherit_assistant === true}
+                providerSelectionPending={!!quickDraftProvider && quickDraftProvider.profile === activeExecutionProfile}
+                profileSavePending={quickProfileSavePending}
+                showPinnedBanner={false}
+            />
+        );
+    }, [
+        navTab, lang, maclawLLMOnline, remoteActivationStatus,
+        qqBotStatus, telegramStatus, weixinStatus, lansengerStatus, messengerStatus, config,
+        backgroundTaskCount, workbenchTaskCounts, taskbarBotAccess, taskbarBotTasks, openBackgroundTaskMonitor,
+        formatSidebarTokens, formatSidebarHubExpiry, formatSidebarHubTotalCredits, formatSidebarHubUsedCredits, formatSidebarCredit,
+        unlimitedHubCreditText, noHubAuthorizationText,
+        openHubCreditsPage, openServiceRedeemPage, openLLMSettingsPage, openIMSettingsPage, openHubCardStorePage,
+        codingAgentProgress, codingAgentTurnSnapshot, aiThemeMode,
+        quickProfileProviders, handleProfileQuickSwitchProvider, quickModel, quickModelOptions, quickModelMultipliers,
+        quickModelsLoadingForProviderID, selectedQuickProviderID, handleProfileQuickSwitchModel,
+        handleOpenProfileModelMenu, dismissQuickProfileProviderDraft,
+        moaSession, handleToggleMoASticky, sidebarProfileSummaries, activeExecutionProfile,
+        activeProfileSummary, quickDraftProvider, quickProfileSavePending,
+    ]);
     const bubaoSavedPet = useMemo(() => ({
         skin: (config?.pet_skin || '').trim() || 'ragdoll',
         enabled: !!config?.pet_enabled,
@@ -6783,7 +6855,7 @@ ${instruction}`;
                 {/* Bots tab: the nav-rail toggle / Ctrl+Shift+B only collapses the left
                     navigation rail (AppSidebarShell). Keep the MBot list pane visible so
                     collapsing the rail never strands the workspace on an empty prompt. */}
-                {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading MBots…', '正在加载 MBot…', '正在載入 MBot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} /></Suspense></BotsPageErrorBoundary>}
+                {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading MBots…', '正在加载 MBot…', '正在載入 MBot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} statusFooter={botStatusFooter} /></Suspense></BotsPageErrorBoundary>}
                 {/* Settings is outside page Suspense. General panels are eager so the default
                     open path never depends on a lazy chunk (OEM intermittent blank fix). */}
                 {navTab === 'settings' ? (

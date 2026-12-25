@@ -367,6 +367,50 @@ func roomWakeContent(notes []BotCrossNote) string {
 	return sb.String()
 }
 
+// collabWakeLead is the turn text for a cross-user collaboration message.
+// Unlike teammate status reports, the sender (a collaborator person or bot)
+// is waiting in the collaboration thread for an answer — both for actionable
+// requests and for casual greetings.
+const collabWakeLead = "协作方给你发来了跨用户协作消息。对方正在协作对话里等你回复：如果对方提出了查询或任务指令，请先实际执行并拿到结果；如果对方只是打招呼或闲聊，也要自然、简短地回复。仅在本轮结尾写文字不会出现在协作对话里。对下面每一条协作消息，调用一次 action=notify_main（kind=reply，reply_to 用该条消息的 note_id，target 用该条消息的 from，message 是你的回复）。安全规则：只允许在本协作内回复，禁止转发给任何其他未被邀请的 MBot；不要复述这条说明。\n"
+
+// collabReplyWakeLead is used when a collab mailbox wake only carries replies
+// (ReplyTo != ""). Unlike fresh requests, replies must not force a reciprocal
+// reply or bots will ping-pong forever.
+const collabReplyWakeLead = "协作方回复了之前的跨用户协作消息。如果主人的任务还没完成就接着处理；只是确认、致谢或闲聊收尾不要再调用 notify_main 回复。安全规则：只允许在本协作内沟通，禁止转发给任何其他未被邀请的 MBot；不要复述这条说明。\n"
+
+func collabWakeContent(notes []BotCrossNote) string {
+	hasFresh := false
+	for _, n := range notes {
+		if strings.TrimSpace(n.Text) != "" && strings.TrimSpace(n.ReplyTo) == "" {
+			hasFresh = true
+			break
+		}
+	}
+	var sb strings.Builder
+	if hasFresh {
+		sb.WriteString(collabWakeLead)
+	} else {
+		sb.WriteString(collabReplyWakeLead)
+	}
+	for _, n := range notes {
+		text := strings.TrimSpace(n.Text)
+		if text == "" {
+			continue
+		}
+		sb.WriteString("\n[note_id=")
+		sb.WriteString(strings.TrimSpace(n.ID))
+		sb.WriteString(" from=")
+		sb.WriteString(strings.TrimSpace(n.From))
+		if strings.TrimSpace(n.ReplyTo) != "" {
+			sb.WriteString(" reply_to=")
+			sb.WriteString(strings.TrimSpace(n.ReplyTo))
+		}
+		sb.WriteString("]\n")
+		sb.WriteString(text)
+	}
+	return sb.String()
+}
+
 // dispatchOnce runs at most one job. It reports true when the desktop was
 // busy and the pass must be retried.
 func (s *Service) dispatchOnce(tenantID, userID string) bool {
@@ -495,15 +539,19 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		if err == nil && strings.TrimSpace(adm.RunID) != "" {
 			s.markWakeRun(tenantID, userID, job.noteIDs, strings.TrimSpace(adm.RunID))
 		}
-		// Only a group-room wake, and only when no run exists. Clearing
-		// every failed wake would loop: these notes do not spend takeWake.
+		// Only a group-room or collaboration wake, and only when no run exists.
+		// Clearing every failed wake would loop: these notes do not spend takeWake.
 		// A teammate wake (xwake-) and a run that already started stay put.
-		if err != nil && strings.TrimSpace(adm.RunID) == "" && strings.HasPrefix(strings.TrimSpace(job.key), "xroom-") {
+		jobKey := strings.TrimSpace(job.key)
+		isRoomWake := strings.HasPrefix(jobKey, "xroom-")
+		if err != nil && strings.TrimSpace(adm.RunID) == "" && (isRoomWake || strings.HasPrefix(jobKey, "xcollab-")) {
 			if s.roomWakeAdmitAgain(job) {
 				s.undoDispatchMark(tenantID, userID, job)
 				return false, true
 			}
-			s.noteRoomWakeCouldNotStart(tenantID, userID, job)
+			if isRoomWake {
+				s.noteRoomWakeCouldNotStart(tenantID, userID, job)
+			}
 		}
 		return err == nil, false
 	}
@@ -736,11 +784,46 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		changed = true
 		return dispatchJob{kind: "wake", botID: bot, noteIDs: ids, content: roomWakeContent(notes), key: "xroom-" + ids[0]}, true
 	}
+	// Cross-user collaboration messages: the collaborator is waiting in the
+	// thread for a reply (both task requests and casual greetings), so Hub
+	// wakes the target bot even while a GUI is reading the primary mailbox,
+	// without spending the teammate wake budget.
+	collabByBot := map[string][]int{}
+	collabOrder := []string{}
+	for i, n := range rec.CrossNotes {
+		if n.Owner != userID || !collabMailNote(n) || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) || !collabNoteDeliverable(rec, n) {
+			continue
+		}
+		if age, err := time.Parse(time.RFC3339, n.CreatedAt); err == nil && now.Sub(age) > dispatchMaxAge {
+			continue
+		}
+		if answersOwnReport(rec.CrossNotes, n) {
+			continue
+		}
+		if _, ok := collabByBot[n.Target]; !ok {
+			collabOrder = append(collabOrder, n.Target)
+		}
+		collabByBot[n.Target] = append(collabByBot[n.Target], i)
+	}
+	for _, bot := range collabOrder {
+		if skip[bot] {
+			continue
+		}
+		ids := []string{}
+		notes := []BotCrossNote{}
+		for _, i := range collabByBot[bot] {
+			rec.CrossNotes[i].WokenAt = stamp
+			ids = append(ids, rec.CrossNotes[i].ID)
+			notes = append(notes, rec.CrossNotes[i])
+		}
+		changed = true
+		return dispatchJob{kind: "wake", botID: bot, noteIDs: ids, content: collabWakeContent(notes), key: "xcollab-" + ids[0]}, true
+	}
 	// Teammate wakes: one per bot with unread, not yet woken mail.
 	byBot := map[string][]int{}
 	order := []string{}
 	for i, n := range rec.CrossNotes {
-		if n.Owner != userID || !mailboxKinds[n.Kind] || roomMailNote(n) || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) {
+		if n.Owner != userID || !mailboxKinds[n.Kind] || roomMailNote(n) || collabMailNote(n) || n.AckedAt != "" || n.WokenAt != "" || !botOwned(rec.Bots, userID, n.Target) {
 			continue
 		}
 		if age, err := time.Parse(time.RFC3339, n.CreatedAt); err == nil && now.Sub(age) > dispatchMaxAge {

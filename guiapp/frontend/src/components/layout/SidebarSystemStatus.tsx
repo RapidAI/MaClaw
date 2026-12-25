@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { CreateMobileAuthDesktopQRSession, LoadConfigForUI, PatchConfigFields } from '../../../wailsjs/go/main/App';
@@ -123,6 +123,8 @@ type SidebarSystemStatusProps = SidebarCreditDisplayFormatters & {
     codingInheritsAssistant?: boolean;
     providerSelectionPending?: boolean;
     profileSavePending?: boolean;
+    /** Show the floating pinned-message promo banner above the status row (default true). */
+    showPinnedBanner?: boolean;
 };
 
 type WorkbenchTokenPeriod = 'total' | 'today' | 'week' | 'month';
@@ -282,6 +284,20 @@ const formatHubCreditStateText = (status: string, retryText: string, lang: strin
     return '';
 };
 
+function SidebarPinnedBannerHost({ lang, anchorRef }: { lang: string; anchorRef: RefObject<HTMLDivElement | null> }) {
+    const { visibleMessages, dismissAll, acknowledge } = usePinnedNotifications();
+    if (visibleMessages.length === 0) return null;
+    return (
+        <PinnedMessageBanner
+            messages={visibleMessages}
+            lang={lang}
+            anchorRef={anchorRef}
+            onDismiss={dismissAll}
+            onAcknowledge={acknowledge}
+        />
+    );
+}
+
 export const SidebarSystemStatus = ({
     lang,
     maclawLLMOnline,
@@ -336,6 +352,7 @@ export const SidebarSystemStatus = ({
     codingInheritsAssistant = false,
     providerSelectionPending = false,
     profileSavePending = false,
+    showPinnedBanner = true,
 }: SidebarSystemStatusProps) => {
     const liveSidebarUsage = useSidebarUsage();
     const sidebarCurrentProviderTokenUsage = sidebarUsageProp ?? liveSidebarUsage.usage;
@@ -456,9 +473,6 @@ export const SidebarSystemStatus = ({
     // published by the single notification host (assistant panel) — no second
     // hook instance here, so no duplicate Wails subscriptions or loads.
     const bellUnreadCount = useSharedUnreadCount();
-    // Pinned (置顶) messages for the floating banner above this status row.
-    // A single mount point: SidebarSystemStatus renders once per sidebar.
-    const { visibleMessages: pinnedMessages, dismissAll: dismissPinnedMessages, acknowledge: acknowledgePinned } = usePinnedNotifications();
     const bellLabel = bellUnreadCount > 0
         ? textForLang(lang, `Notifications, ${bellUnreadCount} unread`, `通知，${bellUnreadCount} 条未读`, `通知，${bellUnreadCount} 條未讀`)
         : textForLang(lang, 'Notifications', '通知', '通知');
@@ -2018,16 +2032,9 @@ export const SidebarSystemStatus = ({
                 )}
             </div>
             {/* 置顶消息浮窗：固定定位悬浮在状态行上方，锚定 statusRowRef。
-                关闭按钮只隐藏到本次退出。动作按钮的点击次数写在本机，次数满了本条不再显示。 */}
-            {pinnedMessages.length > 0 ? (
-                <PinnedMessageBanner
-                    messages={pinnedMessages}
-                    lang={lang}
-                    anchorRef={statusRowRef}
-                    onDismiss={dismissPinnedMessages}
-                    onAcknowledge={acknowledgePinned}
-                />
-            ) : null}
+                关闭按钮只隐藏到本次退出。动作按钮的点击次数写在本机，次数满了本条不再显示。
+                独立子组件挂载，确保 showPinnedBanner=false 时不注册 Wails 订阅也不触发状态行重渲染。 */}
+            {showPinnedBanner ? <SidebarPinnedBannerHost lang={lang} anchorRef={statusRowRef} /> : null}
         </div>
     );
 };

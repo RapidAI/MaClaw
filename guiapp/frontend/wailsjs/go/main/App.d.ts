@@ -3243,7 +3243,7 @@ export function BubaoDataRead(arg1:{ action?: string; id?: string; query?: strin
 export function BubaoDataWrite(arg1:{ action?: string; id?: string; name?: string; description?: string; working_dir?: string; provider?: string; model?: string; ssh_host?: string; ssh_user?: string; ssh_port?: number; ssh_work_dir?: string; content?: string; tags?: Array<string>; category?: string; fields?: Record<string, any>; entry?: Record<string, any>; kind?: string; confirm?: boolean }):Promise<{ action?: string; ok?: boolean; message?: string; changed?: Record<string, any> }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_ops.go BubaoOpsTurn.
-export function BubaoOpsTurn(arg1:{ text: string; lang?: string }):Promise<{ handled?: boolean; status?: string; reply?: string; steps?: Array<{ action?: string; mode?: string; ok?: boolean; message?: string; error?: string }>; pending_token?: string; pending_actions?: Array<Record<string, any>> }>;
+export function BubaoOpsTurn(arg1:{ text: string; lang?: string; mentioned_tasks?: Array<{ id?: string; name?: string; project_path: string; status?: string; working_dir?: string }> }):Promise<{ handled?: boolean; status?: string; reply?: string; steps?: Array<{ action?: string; mode?: string; ok?: boolean; message?: string; error?: string }>; pending_token?: string; pending_actions?: Array<Record<string, any>> }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_ops.go BubaoOpsConfirm.
 export function BubaoOpsConfirm(arg1:string):Promise<{ handled?: boolean; status?: string; reply?: string; steps?: Array<{ action?: string; mode?: string; ok?: boolean; message?: string; error?: string }>; pending_token?: string; pending_actions?: Array<Record<string, any>> }>;

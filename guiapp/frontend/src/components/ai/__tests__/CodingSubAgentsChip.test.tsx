@@ -100,9 +100,12 @@ describe("CodingSubAgentsChip", () => {
         render(<CodingSubAgentsChip lang="zh" theme={overlayTheme} chrome={chrome} projectPath="D:/repo" onOpenChild={onOpenChild} onOpenCatalog={onOpenCatalog} />);
 
         const chip = await screen.findByTestId("coding-subagents-chip");
+        fireEvent.click(screen.getByTestId("coding-subagents-toggle"));
+        expect(onOpenCatalog).toHaveBeenCalledTimes(1);
+
         fireEvent.mouseEnter(chip);
         fireEvent.click(screen.getByTestId("coding-subagents-open-child-1"));
-        expect(onOpenChild).toHaveBeenCalledWith("child-1");
+        expect(onOpenChild).toHaveBeenCalledWith("child-1", "梳理认证流程");
 
         // The footer row carries the catalog name, so it opens the catalog
         // tab — the old separate chevron-only affordance is gone, and the
@@ -110,7 +113,7 @@ describe("CodingSubAgentsChip", () => {
         const footer = screen.getByTestId("coding-subagents-catalog");
         expect(footer.getAttribute("aria-expanded")).toBeNull();
         fireEvent.click(footer);
-        expect(onOpenCatalog).toHaveBeenCalledTimes(1);
+        expect(onOpenCatalog).toHaveBeenCalledTimes(2);
     });
 
     it("opens the catalog from the hidden-rows overflow marker", async () => {

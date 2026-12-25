@@ -17,8 +17,9 @@ export function subagentTabPath(childTaskID?: string): string {
     return child ? `coding-subagents/child-${child}.md` : CATALOG_PATH;
 }
 
-export function SubagentPreviewNavBridge({ enabled, projectPath, adoptPreviewFile, focusFile, previewAllowed }: {
+export function SubagentPreviewNavBridge({ enabled, lang, projectPath, adoptPreviewFile, focusFile, previewAllowed }: {
     enabled: boolean;
+    lang?: string;
     projectPath: string;
     adoptPreviewFile: (file: CodeFile) => void;
     focusFile: (filePath: string) => void;
@@ -26,6 +27,8 @@ export function SubagentPreviewNavBridge({ enabled, projectPath, adoptPreviewFil
 }) {
     // Latest refs: the listener stays subscribed across tab switches while the
     // handler always resolves the CURRENT session path and callbacks.
+    const langRef = useRef(lang);
+    langRef.current = lang;
     const projectRef = useRef(projectPath);
     projectRef.current = projectPath;
     const adoptRef = useRef(adoptPreviewFile);
@@ -39,12 +42,13 @@ export function SubagentPreviewNavBridge({ enabled, projectPath, adoptPreviewFil
             const path = normalizeProjectSessionPath(projectRef.current || detail.projectPath);
             if (!path) return;
             const child = String(detail.childTaskID || "").trim();
+            const customTitle = String(detail.title || "").trim();
             const filePath = subagentTabPath(child);
             const file: CodeFile = {
                 filePath,
                 fileName: child
-                    ? localizeText(undefined, "Coding subagent", "编程子代理", "編程子代理")
-                    : localizeText(undefined, "Subagent catalog", "子智能体目录", "子智能體目錄"),
+                    ? (customTitle || localizeText(langRef.current, "Subagent", "子代理工作过程", "子代理工作過程"))
+                    : localizeText(langRef.current, "Subagents", "子代理列表", "子代理列表"),
                 content: "",
                 opType: "read",
                 language: "markdown",

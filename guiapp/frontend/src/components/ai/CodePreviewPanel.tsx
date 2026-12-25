@@ -1565,8 +1565,9 @@ function CodePreviewPanelImpl({
         setFontSize(CODE_PREVIEW_FONT_DEFAULT);
     }, []);
 
+    const isSubagentView = Boolean(activeFile?.subagentCatalog || activeFile?.subagentOutput);
     const handlePanelKeyDown = useCallback((e: React.KeyboardEvent) => {
-        const fileViewHotkeys = !workspaceActive;
+        const fileViewHotkeys = !workspaceActive && !isSubagentView;
         // Alt+Z — toggle word wrap (VS Code)
         if (fileViewHotkeys && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'z' || e.key === 'Z')) {
             e.preventDefault();
@@ -1680,6 +1681,7 @@ function CodePreviewPanelImpl({
         mruOrder,
         onCloseFile,
         handleSelectFile,
+        isSubagentView,
         openFind,
         stepDiffChange,
         workspaceActive,
@@ -2093,7 +2095,7 @@ function CodePreviewPanelImpl({
 
             {planApprovalBar}
             {/* Active file path breadcrumb (VS Code-style status under tabs) */}
-            {!embedded && !workspaceActive && activeFile && (
+            {!embedded && !workspaceActive && activeFile && !activeFile.subagentCatalog && !activeFile.subagentOutput && (
                 <div
                     data-testid="code-preview-active-path"
                     title={cloudMode ? activeFile.filePath : (activeFile.absPath || activeFile.filePath)}
@@ -2179,7 +2181,7 @@ function CodePreviewPanelImpl({
                 </div>
             )}
 
-            {!workspaceActive && !showWebPreview && findOpen && (
+            {!workspaceActive && !showWebPreview && !activeFile?.subagentCatalog && !activeFile?.subagentOutput && findOpen && (
                 <CodePreviewFindBar
                     query={findQuery}
                     matchCount={matchLineIndexes.length}
@@ -2213,7 +2215,7 @@ function CodePreviewPanelImpl({
                 />
             )}
 
-            {!workspaceActive && !showWebPreview && gotoOpen && (
+            {!workspaceActive && !showWebPreview && !activeFile?.subagentCatalog && !activeFile?.subagentOutput && gotoOpen && (
                 <CodePreviewGoToLineBar
                     value={gotoValue}
                     maxLines={Math.max(1, totalLines)}
@@ -2323,6 +2325,7 @@ function CodePreviewPanelImpl({
                             />
                     ) : activeFile?.subagentOutput ? (
                             <SubagentOutputView
+                                key={activeFile.subagentOutput}
                                 lang={lang}
                                 theme={theme}
                                 projectPath={activeFile.projectPath}
@@ -2378,7 +2381,7 @@ function CodePreviewPanelImpl({
                         </FilePreviewView>
                     )}
                 </div>
-                {minimap && !workspaceActive && !showWebPreview && activeFile && !isVisualDocumentPreview(activeFile) ? (
+                {minimap && !workspaceActive && !showWebPreview && activeFile && !activeFile.subagentCatalog && !activeFile.subagentOutput && !isVisualDocumentPreview(activeFile) ? (
                     <CodePreviewMinimap
                         scrollRef={scrollRef}
                         scrollId={scrollDomId}

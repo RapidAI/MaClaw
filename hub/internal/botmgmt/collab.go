@@ -339,7 +339,7 @@ func resolveCollabReplyForGuest(rec record, inviteeID, guestBotID, collabID, rep
 // mailbox receives the note. It returns the note, whether it is new (false
 // for a retry carrying the same client id or key) and the user whose bot
 // should be woken.
-func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBotID, targetBotID, fromLabel, text, clientID, key string, now time.Time) (BotCrossNote, bool, string) {
+func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBotID, targetBotID, fromLabel, text, clientID, key, replyTo string, now time.Time) (BotCrossNote, bool, string) {
 	ownerID, wakeUser := inv.ToUserID, inv.ToUserID
 	if senderUserID == inv.ToUserID {
 		ownerID, wakeUser = inv.FromUserID, inv.FromUserID
@@ -408,6 +408,7 @@ func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBo
 		ClientID:  clientID,
 		CollabSeq: seq,
 		Key:       key,
+		ReplyTo:   strings.TrimSpace(replyTo),
 		FromUser:  senderUserID,
 		FromName:  firstNonEmptyString(fromLabel, senderUserID),
 		CreatedAt: now.UTC().Format(time.RFC3339),
@@ -435,7 +436,7 @@ func collabCrossTalkLocked(rec *record, now time.Time, userID, fromBotID string,
 				return BotCrossNote{}, false, "", true, ErrInvalidInput
 			}
 			fromLabel := collabBotName(*rec, fromBotID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
-			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, target, fromLabel, text, in.ClientID, in.Key, now)
+			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, target, fromLabel, text, in.ClientID, in.Key, in.ReplyTo, now)
 			return note, changed, wake, true, nil
 		}
 		if err != nil || explicit || strictShared {
@@ -456,7 +457,7 @@ func collabCrossTalkLocked(rec *record, now time.Time, userID, fromBotID string,
 				return BotCrossNote{}, false, "", true, ErrInvalidInput
 			}
 			fromLabel := firstNonEmptyString(inv.FromContact, userID)
-			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, guestID, fromLabel, text, in.ClientID, in.Key, now)
+			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, guestID, fromLabel, text, in.ClientID, in.Key, in.ReplyTo, now)
 			return note, changed, wake, true, nil
 		}
 	}
@@ -1219,7 +1220,7 @@ func (s *Service) SendCollabMessage(ctx context.Context, tenantID, userID, invit
 	}
 	// A retried send with the same client message id returns the stored note
 	// instead of adding a second bubble.
-	note, changed, wake := appendCollabNoteLocked(&rec, inv, userID, senderBot, targetBot, fromLabel, text, clientMessageID, "", s.now())
+	note, changed, wake := appendCollabNoteLocked(&rec, inv, userID, senderBot, targetBot, fromLabel, text, clientMessageID, "", "", s.now())
 	if changed {
 		if err := s.save(ctx, tenantID, rec); err != nil {
 			s.mu.Unlock()
@@ -1342,6 +1343,19 @@ func collabHasBot(inv *CollabInvite, botID string) bool {
 		}
 	}
 	return false
+}
+
+// collabMailNote reports whether a mailbox item is a cross-user collaboration
+// message. Hub wakes the target bot directly (even while its GUI is reading
+// the primary mailbox) and the GUI leaves it unacked.
+func collabMailNote(n BotCrossNote) bool {
+	if !mailboxKinds[n.Kind] {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(n.Topic), "collab") {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(n.Text), "[协作消息 / collaboration]")
 }
 
 // collabNoteDeliverable reports whether a stored collaboration note may still

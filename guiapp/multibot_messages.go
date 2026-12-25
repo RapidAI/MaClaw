@@ -183,9 +183,20 @@ func desktopRoomMailNote(n DesktopBotCrossNote) bool {
 	return strings.HasPrefix(strings.TrimSpace(n.Text), "[群聊")
 }
 
+// desktopCollabMailNote is a cross-user collaboration message sitting in the
+// primary mailbox. Hub wakes the target bot directly so it acts on requests
+// and replies to casual messages in the collaboration thread; this GUI must
+// not ack it or divert it into the local main-bot wake.
+func desktopCollabMailNote(n DesktopBotCrossNote) bool {
+	if strings.EqualFold(strings.TrimSpace(n.Topic), "collab") {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(n.Text), "[协作消息 / collaboration]")
+}
+
 // pollReports reads the primary's Hub mailbox: it acks what the previous
 // read handed over, then delivers whatever is still unacked (the backlog
-// after a restart included). Group-room notes are left unacked.
+// after a restart included). Group-room and collaboration notes are left unacked.
 func (mb *multiBot) pollReports(ctx context.Context) {
 	h := mb.hubNotes()
 	if h == nil {
@@ -206,7 +217,7 @@ func (mb *multiBot) pollReports(ctx context.Context) {
 		relay = r
 	}
 	for _, n := range notes {
-		if desktopRoomMailNote(n) {
+		if desktopRoomMailNote(n) || desktopCollabMailNote(n) {
 			continue
 		}
 		taken := true

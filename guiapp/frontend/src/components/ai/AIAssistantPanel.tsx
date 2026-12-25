@@ -8716,9 +8716,13 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     panel renders from the subagent flags. */}
                 <SubagentPreviewNavBridge
                     enabled={!showWelcomeView && !remoteChat && isPureCodingEnvironment && activeTab.type === "project"}
+                    lang={lang}
                     projectPath={activeTab.type === "project" ? (activeTab.projectPath || "") : ""}
                     adoptPreviewFile={adoptPreviewFile}
-                    focusFile={focusCodeFile}
+                    focusFile={(filePath) => {
+                        focusCodeFile(filePath);
+                        focusAgentFileWriteRef.current?.();
+                    }}
                     previewAllowed={codingPreviewAllowed}
                 />
                 {!showWelcomeView && !remoteChat && isPureCodingEnvironment && ((!codingChecklistRetired && (codingPendingApproval || codingStepStatuses.length > 0 || !!codingRequirementRestatement)) || (codingTurnFiles.files.length > 0 && !goalQuickBarVisible)) ? (
@@ -8749,7 +8753,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             chrome={codingBannerChrome}
                             projectPath={activeTab.type === "project" ? (activeTab.projectPath || "") : ""}
                             onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined}
-                            onOpenChild={codingPreviewAllowed ? ((childTaskID) => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "", childTaskID })) : undefined}
+                            onOpenChild={codingPreviewAllowed ? ((childTaskID, title) => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "", childTaskID, title })) : undefined}
                             onOpenCatalog={codingPreviewAllowed ? (() => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "" })) : undefined}
                         />}
                     />
@@ -8769,7 +8773,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             chrome={codingBannerChrome}
                             projectPath={activeTab.type === "project" ? (activeTab.projectPath || "") : ""}
                             onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined}
-                            onOpenChild={codingPreviewAllowed ? ((childTaskID) => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "", childTaskID })) : undefined}
+                            onOpenChild={codingPreviewAllowed ? ((childTaskID, title) => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "", childTaskID, title })) : undefined}
                             onOpenCatalog={codingPreviewAllowed ? (() => openSubagentPreviewTab({ projectPath: activeTab.projectPath || "" })) : undefined}
                         />
                     </div>

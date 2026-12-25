@@ -113,6 +113,13 @@ export function CodeFileDiffStat({
     );
 }
 
+function getTabDisplayName(filePath: string, file: CodeFile): string {
+    if ((file.subagentCatalog || file.subagentOutput) && file.fileName) {
+        return file.fileName;
+    }
+    return extractFileName(filePath);
+}
+
 function FileOpOrDiffBadge({
     file,
     theme,
@@ -122,6 +129,9 @@ function FileOpOrDiffBadge({
     theme: CodePreviewTheme;
     testId?: string;
 }) {
+    if (file.subagentCatalog || file.subagentOutput) {
+        return null;
+    }
     if (codeFileLineDeltaHasChange(computeCodeFileLineDelta(file))) {
         return <CodeFileDiffStat file={file} theme={theme} testId={testId} />;
     }
@@ -219,13 +229,14 @@ export function cycleFilePath(
  * Matches case-insensitively against file name and full path.
  * Empty query returns all paths (order preserved).
  */
-export function filterOpenFilePaths(filePaths: string[], query: string): string[] {
+export function filterOpenFilePaths(filePaths: string[], query: string, files?: Map<string, CodeFile>): string[] {
     const q = query.trim().toLowerCase();
     if (!q) return filePaths.slice();
     return filePaths.filter((path) => {
-        const name = extractFileName(path).toLowerCase();
+        const file = files?.get(path);
+        const displayName = file ? getTabDisplayName(path, file).toLowerCase() : extractFileName(path).toLowerCase();
         const full = path.toLowerCase().replace(/\\/g, '/');
-        return name.includes(q) || full.includes(q);
+        return displayName.includes(q) || full.includes(q);
     });
 }
 
@@ -773,10 +784,12 @@ const FileTabButton = React.memo(function FileTabButton({
     cloudMode?: boolean;
 }) {
     const [hovered, setHovered] = useState(false);
-    const fileName = extractFileName(filePath);
+    const fileName = getTabDisplayName(filePath, file);
     const dirty = isCodeFileDirty(file);
     const deltaLabel = formatCodeFileLineDelta(computeCodeFileLineDelta(file));
-    const displayPath = cloudMode ? filePath : (file.absPath || filePath);
+    const displayPath = (file.subagentCatalog || file.subagentOutput)
+        ? (file.fileName || filePath)
+        : (cloudMode ? filePath : (file.absPath || filePath));
     const tabTitle = deltaLabel
         ? `${displayPath}  ${deltaLabel}`
         : displayPath;
@@ -1077,8 +1090,8 @@ export function FileTabBar({
     }, [openFilesKey, filePaths.length, visibleCount, activeFilePath, pinnedKey]);
 
     const filteredEditors = useMemo(
-        () => filterOpenFilePaths(mruCycleOrder, filterQuery),
-        [mruCycleOrder, filterQuery],
+        () => filterOpenFilePaths(mruCycleOrder, filterQuery, files),
+        [mruCycleOrder, filterQuery, files],
     );
 
     // Keep highlight in range when filter results change.
@@ -1564,7 +1577,7 @@ export function FileTabBar({
                                     if (!file) return null;
                                     const isActive = filePath === activeFilePath;
                                     const isHighlighted = index === highlightIndex;
-                                    const fileName = extractFileName(filePath);
+                                    const fileName = getTabDisplayName(filePath, file);
                                     const isPinned = pinnedSet.has(filePath);
                                     const dirty = isCodeFileDirty(file);
                                     return (

@@ -899,6 +899,36 @@ describe('DesktopBotWorkspace', () => {
         expect(appSource.slice(start, end)).not.toContain('listCollapsed');
     });
 
+    it('renders statusFooter at the bottom of the MBot list pane and wires SidebarSystemStatus in App.tsx without pinned banner', () => {
+        renderBots(
+            <DesktopBotWorkspace
+                lang="zh-Hans"
+                userId="alice"
+                statusFooter={<div data-testid="mock-user-status">364479@qq.com · 在线</div>}
+            />,
+        );
+        const listPane = screen.getByLabelText('MBot');
+        const lede = listPane.querySelector('.desktop-bot-workspace__lede');
+        const footer = screen.getByTestId('desktop-bot-status-footer');
+        expect(listPane.contains(footer)).toBe(true);
+        expect(within(footer).getByTestId('mock-user-status').textContent).toContain('364479@qq.com');
+        expect(lede?.nextElementSibling).toBe(footer);
+
+        const fromFrontend = join(process.cwd(), 'src/App.tsx');
+        const appPath = existsSync(fromFrontend) ? fromFrontend : join(process.cwd(), 'guiapp/frontend/src/App.tsx');
+        const appSource = readFileSync(appPath, 'utf8');
+        const start = appSource.indexOf('<DesktopBotWorkspace');
+        const end = appSource.indexOf('</Suspense>', start);
+        expect(appSource.slice(start, end)).toContain('statusFooter={botStatusFooter}');
+        const memoStart = appSource.indexOf('const botStatusFooter = useMemo');
+        const memoEnd = appSource.indexOf('const bubaoSavedPet', memoStart);
+        expect(memoStart).toBeGreaterThan(-1);
+        expect(memoEnd).toBeGreaterThan(memoStart);
+        const memoSlice = appSource.slice(memoStart, memoEnd);
+        expect(memoSlice).toContain('<SidebarSystemStatus');
+        expect(memoSlice).toContain('showPinnedBanner={false}');
+    });
+
     it('keeps the order the person arranged', async () => {
         loadBotOrder.mockResolvedValue(['bot_3', 'bot_2', 'bot_1']);
         listBots.mockResolvedValue([

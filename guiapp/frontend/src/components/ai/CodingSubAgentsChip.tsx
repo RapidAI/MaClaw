@@ -259,7 +259,7 @@ export type CodingSubAgentsChipProps = {
      * Opens one child's output as a preview-pane tab (AIAssistantPanel owns
      * the code-preview state). Absent keeps rows non-clickable.
      */
-    onOpenChild?: (childTaskID: string) => void;
+    onOpenChild?: (childTaskID: string, title?: string) => void;
     /**
      * Opens the 子智能体目录 catalog tab; the footer row labeled with the
      * catalog name is the affordance for it — a click that only flipped an
@@ -355,6 +355,14 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
     }, [rows]);
     const open = rows.length > 0 && (hovered || focused);
 
+    const closePopover = () => {
+        if (timer.current != null) {
+            window.clearTimeout(timer.current);
+            timer.current = null;
+        }
+        setHovered(false);
+        setFocused(false);
+    };
     const showList = () => {
         if (rows.length === 0) return;
         if (timer.current != null) {
@@ -401,12 +409,12 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
     const toggleTitle = failedCount > 0
         ? localizeText(
             lang,
-            `${rows.length} coding subagent(s), ${failedCount} failed — hover for details`,
-            `${rows.length} 个编程子代理，${failedCount} 个失败 — 悬停查看详情`,
-            `${rows.length} 個編程子代理，${failedCount} 個失敗 — 懸停查看詳情`,
+            `${rows.length} coding subagent(s), ${failedCount} failed — click to open list, hover to preview`,
+            `${rows.length} 个编程子代理，${failedCount} 个失败 — 点击查看列表，悬停快速预览`,
+            `${rows.length} 個編程子代理，${failedCount} 個失敗 — 點擊查看列表，懸停快速預覽`,
         )
-        : localizeText(lang, "Hover to see coding subagents", "悬停查看编程子代理", "懸停查看編程子代理");
-    const catalogLabel = localizeText(lang, "Subagent catalog", "子智能体目录", "子智能體目錄");
+        : localizeText(lang, "Click to open subagent list, hover to preview", "点击查看子代理列表，悬停快速预览", "點擊查看子代理列表，懸停快速預覽");
+    const catalogLabel = localizeText(lang, "Subagents", "子代理列表", "子代理列表");
     const stopLabel = localizeText(lang, "Stop", "停止", "停止");
     const stopTitle = localizeText(lang, "Stop this subagent", "停止这个子代理", "停止這個子代理");
     const detailStepsLabel = localizeText(lang, "Recent steps", "最近步骤", "最近步驟");
@@ -429,9 +437,12 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
     // back to expanding the in-popover history (no preview pane to open).
     const catalogFooterProps: ButtonHTMLAttributes<HTMLButtonElement> = onOpenCatalog
         ? {
-            title: localizeText(lang, "Open the catalog in the preview pane", "在预览区打开子智能体目录", "在預覽區打開子智能體目錄"),
+            title: localizeText(lang, "Open subagent list in the preview pane", "在预览区打开子代理列表", "在預覽區打開子代理列表"),
             onMouseDown: (event) => { event.preventDefault(); },
-            onClick: () => onOpenCatalog(),
+            onClick: () => {
+                closePopover();
+                onOpenCatalog();
+            },
         }
         : {
             "aria-expanded": expanded,
@@ -524,9 +535,9 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
 
     const icon = (
         <span aria-hidden="true" className="capc-subs-icon" style={{ color: chrome.accentStrong }}>
-            <svg viewBox="0 0 16 16" width="14" height="14">
+            <svg viewBox="0 0 16 16" width="15" height="15">
                 <rect x="1.5" y="3" width="13" height="10" rx="4.5" fill="currentColor" opacity="0.16" />
-                <rect x="1.5" y="3" width="13" height="10" rx="4.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="1.5" y="3" width="13" height="10" rx="4.5" fill="none" stroke="currentColor" strokeWidth="1.35" />
                 <circle cx="5.9" cy="8" r="1.4" fill="currentColor" />
                 <circle cx="10.1" cy="8" r="1.4" fill="currentColor" />
             </svg>
@@ -555,6 +566,14 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
                 aria-controls="coding-subagents-body"
                 title={toggleTitle}
                 onMouseDown={(event) => { event.preventDefault(); }}
+                onClick={() => {
+                    if (onOpenCatalog) {
+                        closePopover();
+                        onOpenCatalog();
+                    } else {
+                        setFocused((value) => !value);
+                    }
+                }}
                 onKeyDown={(event) => {
                     if (event.key !== "Escape") return;
                     event.preventDefault();
@@ -615,9 +634,12 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
                                                 type="button"
                                                 className="capc-sub-title capc-sub-open"
                                                 data-testid={`coding-subagents-open-${row.child_task_id}`}
-                                                title={localizeText(lang, "Show output in the preview pane", "在预览区查看输出", "在預覽區查看輸出")}
+                                                title={localizeText(lang, "Show work process in the preview pane", "在预览区查看工作过程", "在預覽區查看工作過程")}
                                                 onMouseDown={(event) => { event.preventDefault(); }}
-                                                onClick={() => onOpenChild(row.child_task_id)}
+                                                onClick={() => {
+                                                    closePopover();
+                                                    onOpenChild(row.child_task_id, title);
+                                                }}
                                             >
                                                 {title}
                                             </button>
@@ -687,9 +709,12 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
                                     type="button"
                                     className="capc-sub-row capc-sub-row--more"
                                     data-testid="coding-subagents-more"
-                                    title={localizeText(lang, "Open the catalog for the full list", "在子智能体目录中查看全部", "在子智能體目錄中查看全部")}
+                                    title={localizeText(lang, "Open the full subagent list", "在子代理列表中查看全部", "在子代理列表中查看全部")}
                                     onMouseDown={(event) => { event.preventDefault(); }}
-                                    onClick={() => onOpenCatalog()}
+                                    onClick={() => {
+                                        closePopover();
+                                        onOpenCatalog();
+                                    }}
                                 >
                                     <span className="capc-sub-time">… +{hiddenCount}</span>
                                 </button>
