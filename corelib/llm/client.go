@@ -3075,6 +3075,9 @@ func DoOpenAIRequestWithOptions(
 ) (*Response, error) {
 	opts.Stream = false
 	opts.Tools = tools
+	if IsACPConfig(cfg) {
+		return doRegisteredACPRequest(ctx, cfg, messages, nil)
+	}
 	// Native generateContent retries a thinking-off refusal inside
 	// DoGoogleRequestWithOptions. Returning here keeps that to one retry.
 	if cfg.IsGoogleProtocol() {
@@ -3129,6 +3132,10 @@ func llmIncompleteSuccessBody(statusCode int, body []byte, err error) bool {
 }
 
 func doOpenAIRequestRawWithOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, opts OpenAIChatRequestOptions) (*Response, []byte, error) {
+	if IsACPConfig(cfg) {
+		resp, err := doRegisteredACPRequest(ctx, cfg, messages, nil)
+		return resp, nil, err
+	}
 	if cfg.IsGoogleProtocol() {
 		googleOpts, err := googleGenerateOptionsFromOpenAI(opts)
 		if err != nil {

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 func writeFakeExecutable(t *testing.T, dir, base string) string {
@@ -166,6 +168,49 @@ func TestTestMaclawLLMACPValidation(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when ACP command is not absolute")
 	}
+
+	fakeAgentAPI := writeFakeExecutable(t, t.TempDir(), "agentapi")
+	_, err = app.TestMaclawLLM(corelib.MaclawLLMConfig{
+		URL:        "acp://antigravity-agentapi",
+		Model:      "acp",
+		Protocol:   "acp",
+		ACPCommand: fakeAgentAPI,
+	})
+	if err == nil || !strings.Contains(err.Error(), "agy acp") {
+		t.Fatalf("expected actionable error pointing to agy acp, got %v", err)
+	}
+}
+
+func TestDiscoverLocalACPProvidersSkipsAgentAPI(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MACLAW_DATA_DIR", tmp)
+	home := filepath.Join(tmp, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "localappdata"))
+	t.Setenv("PATH", "")
+
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".bat"
+	}
+	lsDir := filepath.Join(home, ".gemini", "antigravity", "bin")
+	if err := os.MkdirAll(lsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lsDir, "agentapi"+ext), []byte("echo Usage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	invalidateLocalACPDiscoveryCache()
+
+	app := &App{}
+	res := app.DiscoverLocalACPProviders()
+	candidates, _ := res["candidates"].([]ACPProviderCandidate)
+	for _, c := range candidates {
+		if c.ID == "antigravity-agentapi" || c.ID == "antigravity-cli" || isNonACPAgentAPI(c.ID, c.Command) {
+			t.Fatalf("expected agentapi shim to be excluded from ACP provider discovery, got %#v", c)
+		}
+	}
 }
 
 func TestIsPiCLISpec(t *testing.T) {
@@ -292,5 +337,49 @@ func TestACPLimitedBuffer(t *testing.T) {
 	_, _ = b.Write([]byte("56789"))
 	if b.String() != "12345" {
 		t.Fatalf("acpLimitedBuffer = %q, want 12345", b.String())
+	}
+}
+
+func TestCorelibLLMRoutesACPToRegisteredHandler(t *testing.T) {
+	called := 0
+	var gotTok string
+	llm.RegisterACPRequestHandler(func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, onToken llm.TokenCallback) (*llm.Response, error) {
+		called++
+		if onToken != nil {
+			onToken("hello")
+		}
+		return &llm.Response{
+			Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: "hello"}, FinishReason: "stop"}},
+		}, nil
+	})
+	t.Cleanup(func() {
+		llm.RegisterACPRequestHandler(doACPLLMRequest)
+	})
+
+	cfg := corelib.MaclawLLMConfig{URL: "acp://antigravity", Protocol: "acp", Model: "acp"}
+	resp, err := llm.DoOpenAIRequest(context.Background(), cfg, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("DoOpenAIRequest ACP failed: %v", err)
+	}
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "hello" {
+		t.Fatalf("unexpected resp: %#v", resp)
+	}
+
+	resp, err = llm.DoOpenAIRequestStream(context.Background(), cfg, nil, nil, nil, func(tok string) {
+		gotTok += tok
+	})
+	if err != nil {
+		t.Fatalf("DoOpenAIRequestStream ACP failed: %v", err)
+	}
+	if called != 2 || gotTok != "hello" || resp.Choices[0].Message.Content != "hello" {
+		t.Fatalf("called=%d gotTok=%q resp=%#v", called, gotTok, resp)
+	}
+
+	resp, _, err = llm.DoOpenAIRequestRaw(context.Background(), cfg, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("DoOpenAIRequestRaw ACP failed: %v", err)
+	}
+	if called != 3 || resp.Choices[0].Message.Content != "hello" {
+		t.Fatalf("called=%d resp=%#v", called, resp)
 	}
 }

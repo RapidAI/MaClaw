@@ -139,6 +139,15 @@ func sameACPCommandSpec(a, b corelib.MaclawLLMProvider) bool {
 	return true
 }
 
+func isNonACPAgentAPI(id, command string) bool {
+	normID := strings.ToLower(strings.TrimSpace(id))
+	if normID == "antigravity-cli" || normID == "antigravity-agentapi" {
+		return true
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), filepath.Ext(strings.TrimSpace(command))))
+	return base == "agentapi"
+}
+
 func isPiCLISpec(command string, args []string) bool {
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), filepath.Ext(strings.TrimSpace(command))))
 	if base != "pi" {
@@ -227,6 +236,9 @@ func (a *App) discoverLocalACPProviderCandidates() []ACPProviderCandidate {
 			avail = true
 			detail = ""
 		}
+		if isNonACPAgentAPI(t.ID, t.Command) {
+			continue
+		}
 		if strings.TrimSpace(detail) == "" {
 			detail = "已检测到本机 ACP 接口（复用其已登录身份）"
 		}
@@ -249,8 +261,10 @@ func (a *App) discoverLocalACPProviderCandidates() []ACPProviderCandidate {
 	}
 
 	// 2. Additional discovered local ACP CLI candidates not yet in the registry.
+	// Skip non-ACP `agentapi` shims (antigravity-cli / antigravity-agentapi):
+	// they are one-shot CLI wrappers, not ACP stdio servers, and fail `initialize`.
 	for _, c := range localACPTargetDiscoveryCandidates() {
-		if !c.Exists || !filepath.IsAbs(c.Command) {
+		if !c.Exists || !filepath.IsAbs(c.Command) || isNonACPAgentAPI(c.ID, c.Command) {
 			continue
 		}
 		name := strings.TrimSpace(c.Name)
@@ -423,6 +437,9 @@ func (a *App) testACPProviderLLM(llm corelib.MaclawLLMConfig) (corelib.MaclawLLM
 	command, args, cwd, err := resolveACPProviderSpec(llm)
 	if err != nil {
 		return corelib.MaclawLLMTestResult{}, err
+	}
+	if isNonACPAgentAPI(acpProviderTargetIDFromURL(llm.URL), command) {
+		return corelib.MaclawLLMTestResult{}, errors.New("agentapi 不是 ACP stdio 服务，无法完成握手。请删除此项，并在「+ 本机 ACP」中选择 Antigravity (agy acp)（agy.exe acp）")
 	}
 	if isPiCLISpec(command, args) {
 		ver, err := probePiCLI(context.Background(), command, cwd)

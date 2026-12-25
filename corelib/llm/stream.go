@@ -310,6 +310,9 @@ func DoOpenAIRequestStreamWithOptions(
 	opts OpenAIChatRequestOptions,
 ) (*Response, error) {
 	opts.Tools = tools
+	if IsACPConfig(cfg) {
+		return doRegisteredACPRequest(ctx, cfg, messages, onToken)
+	}
 	if cfg.IsGoogleProtocol() {
 		opts.Stream = true
 		googleOpts, err := googleGenerateOptionsFromOpenAI(opts)

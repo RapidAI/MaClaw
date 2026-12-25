@@ -19,6 +19,10 @@ import (
 
 const maxLocalAgentStderrBytes = 16 * 1024
 
+func init() {
+	llm.RegisterACPRequestHandler(doACPLLMRequest)
+}
+
 // acpLimitedBuffer caps captured stderr bytes so a noisy local CLI cannot grow
 // host memory without bound.
 type acpLimitedBuffer struct {

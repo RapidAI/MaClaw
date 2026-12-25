@@ -5697,6 +5697,12 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 
 	key := strings.TrimSpace(llmCfg.Key)
 	protocol := strings.TrimSpace(llmCfg.Protocol)
+	if isACPLLMConfig(llmCfg) {
+		if _, _, _, err := resolveACPProviderSpec(llmCfg); err != nil {
+			return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}
+		}
+		return MaclawLLMStatus{Online: true, Configured: true}
+	}
 	ua := llmCfg.UserAgent()
 	log.Printf("[LLM] PingMaclawLLM: agent_type=%q user_agent=%q", llmCfg.AgentType, ua)
 
@@ -8681,6 +8687,9 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 	}
 	log.Printf("[FetchProviderModels] start: url=%q protocol=%q userAgent=%q keyLen=%d key=%s", baseURL, protocol, userAgent, len(apiKey), maskedKey)
 
+	if isACPLLMProtocol(protocol, baseURL) {
+		return []ProviderModelItem{}, nil
+	}
 	if baseURL == "" {
 		return nil, fmt.Errorf("API 地址为空，请先填写 API Endpoint")
 	}
