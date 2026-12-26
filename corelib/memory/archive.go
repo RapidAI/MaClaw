@@ -552,22 +552,37 @@ func ensureArchiveRelationalSchema(db *sql.DB) error {
 	if err := db.QueryRow(`SELECT value FROM archive_meta WHERE key='relational_v1'`).Scan(&done); err == nil && done == "1" {
 		return nil
 	}
-	// Check whether archive_entries already has the relational columns (e.g.
-	// freshly created table) before issuing 22 ALTER TABLE statements.
-	hasContent := false
+	// Check whether archive_entries already has all relational columns (e.g.
+	// freshly created table) before issuing 22 ALTER TABLE statements. Checking
+	// both the first and last columns prevents a partial crash from stranding
+	// missing columns behind relational_v1 = '1'.
+	existingCols := map[string]bool{}
 	if cols, err := db.Query(`PRAGMA table_info(archive_entries)`); err == nil {
 		for cols.Next() {
 			var cid, notNull, pk int
 			var name, ctype string
 			var dflt sql.NullString
-			if cols.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk) == nil && name == "content" {
-				hasContent = true
-				break
+			if cols.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk) == nil {
+				existingCols[name] = true
 			}
 		}
 		_ = cols.Close()
 	}
-	if !hasContent {
+	requiredCols := []string{
+		"content", "compact_form", "content_hash", "category", "owner_id",
+		"tags", "entities", "embedding", "strength", "access_count",
+		"scope", "source_type", "source_url", "title", "stale",
+		"dormant", "superseded", "pinned", "level", "version",
+		"created_at", "extra",
+	}
+	allRelationalColsPresent := true
+	for _, col := range requiredCols {
+		if !existingCols[col] {
+			allRelationalColsPresent = false
+			break
+		}
+	}
+	if !allRelationalColsPresent {
 		for _, stmt := range archiveRelationalAlters {
 			if _, err := db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 				return fmt.Errorf("archive_store: alter: %w", err)

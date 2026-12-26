@@ -50,6 +50,7 @@ type LLMPromptResponseCache struct {
 	waiterHook func()
 	// lastMaintainUnix gates opportunistic background maintenance.
 	lastMaintainUnix int64
+	legacyTempCleaned atomic.Bool
 }
 
 type LLMPromptResponseCacheEntry struct {
@@ -590,15 +591,18 @@ func (c *LLMPromptResponseCache) pruneDisk(cfg LLMPromptCacheConfig, protectedKe
 			}
 		}
 	}
-	// Clean up stale legacy temp files if any exist.
-	if files, err := os.ReadDir(c.dir); err == nil {
-		for _, file := range files {
-			if file.IsDir() || !isLLMPromptResponseCacheTempFile(file.Name()) {
-				continue
-			}
-			info, err := file.Info()
-			if err != nil || time.Since(info.ModTime()) > llmPromptResponseCacheTempStaleAfter {
-				_ = os.Remove(filepath.Join(c.dir, file.Name()))
+	// Clean up stale legacy temp files once per cache instance (avoiding an
+	// os.ReadDir scan on every hot-path Set).
+	if c.legacyTempCleaned.CompareAndSwap(false, true) {
+		if files, err := os.ReadDir(c.dir); err == nil {
+			for _, file := range files {
+				if file.IsDir() || !isLLMPromptResponseCacheTempFile(file.Name()) {
+					continue
+				}
+				info, err := file.Info()
+				if err != nil || time.Since(info.ModTime()) > llmPromptResponseCacheTempStaleAfter {
+					_ = os.Remove(filepath.Join(c.dir, file.Name()))
+				}
 			}
 		}
 	}

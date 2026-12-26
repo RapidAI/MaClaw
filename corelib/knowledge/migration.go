@@ -59,6 +59,9 @@ func ensureSchema(ctx context.Context, db *sql.DB) error {
 // A missing schema object is not skipped: opening without it would hide a
 // real migration failure.
 func ensureCurrentKnowledgeMaintenance(ctx context.Context, db *sql.DB) error {
+	if err := ensureDocumentNodeIndexedColumns(ctx, db); err != nil {
+		return err
+	}
 	if err := ensureKnowledgeOrganizationSchema(ctx, db); err != nil {
 		return err
 	}

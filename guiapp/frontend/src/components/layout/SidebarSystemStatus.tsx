@@ -561,12 +561,6 @@ export const SidebarSystemStatus = ({
         openStatusPop();
     }, [closeStatusPop, openStatusPop]);
 
-    // Notification bell moved here from the main top header. The shared
-    // notification center listens on the window event; keep the same toggle
-    // payload the header bell used.
-    const handleStatusBellClick = useCallback(() => {
-        window.dispatchEvent(new CustomEvent('maclaw:open-system-notifications', { detail: { toggle: true } }));
-    }, []);
 
     const updateStatusPopPosition = useCallback(() => {
         const anchorEl = statusRowRef.current;
@@ -731,6 +725,15 @@ export const SidebarSystemStatus = ({
         qrPopPinnedRef.current = true;
         openQrPop();
     }, [closeQrPop, openQrPop]);
+
+    // Notification bell moved here from the main top header. The shared
+    // notification center listens on the window event; dismiss any open
+    // status/devices popover so it does not linger beside the panel.
+    const handleStatusBellClick = useCallback(() => {
+        closeStatusPop();
+        closeQrPop();
+        window.dispatchEvent(new CustomEvent('maclaw:open-system-notifications', { detail: { toggle: true } }));
+    }, [closeStatusPop, closeQrPop]);
 
     const refreshRemoteDeviceConnect = useCallback(() => {
         // Promise.resolve().then(...) converts a synchronous throw (missing
@@ -1405,6 +1408,7 @@ export const SidebarSystemStatus = ({
                     type="button"
                     className="mc-workbench-status-bell"
                     data-testid="workbench-status-notifications"
+                    data-notification-anchor="true"
                     data-unread={bellUnreadCount > 0 ? 'true' : 'false'}
                     aria-label={bellLabel}
                     title={bellLabel}

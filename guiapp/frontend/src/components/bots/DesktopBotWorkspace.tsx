@@ -8881,15 +8881,25 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     // Both halves of the model dialog load together: without the provider list
     // the saved choice cannot be shown as selected, and without the saved choice
     // the list has nothing to point at. Either failing leaves nothing to show.
+    const closeSecondarySettings = () => {
+        setLocalOpen(false);
+        setToolsOpen(false);
+        setDesktopOpen(false);
+        setVoiceOpen(false);
+        setMotionOpen(false);
+        setNotifyOpen(false);
+        setExperienceOpen(false);
+        setPermissionOpen(false);
+        setImOpen(false);
+        setFriendsOpen(false);
+        setSearchOpen(false);
+        setKnowledgeOpen(false);
+    };
+
     const openLLMSettings = async () => {
         if (llmOpen) return;
         const gen = loadGen.current;
-        setVoiceOpen(false);
-        setExperienceOpen(false);
-        setToolsOpen(false);
-        setDesktopOpen(false);
-        setImOpen(false);
-        setFriendsOpen(false);
+        closeSecondarySettings();
         setLlmNotice('');
         try {
             const [current, rawProviders, nodes] = await Promise.all([
@@ -8928,11 +8938,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const openNetworkSettings = async () => {
         if (netOpen) return;
         const gen = loadGen.current;
-        setVoiceOpen(false);
-        setExperienceOpen(false);
-        setDesktopOpen(false);
-        setImOpen(false);
-        setFriendsOpen(false);
+        closeSecondarySettings();
+        setLlmOpen(false);
+        setPcOpen(false);
         setNetNotice('');
         setNetNoticeTone('error');
         setNetBotNotice('');
@@ -8941,18 +8949,19 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         setNetBotId('');
         setNetBotName('');
         setNetBotState(null);
+        // Open immediately (temporarily locked until the current mode arrives)
+        // so switching to 网络 never vanishes or appears unresponsive on failure.
+        setNetState({ mode: 'smart', locked: true });
+        setNetOpen(true);
         try {
             const current = await GetDesktopProxyMode();
             if (gen !== loadGen.current) return;
             setNetState(current ?? { mode: 'smart', locked: false });
-            setLlmOpen(false);
-            setPcOpen(false);
-            setNetOpen(true);
         } catch (error) {
             if (gen !== loadGen.current) return;
             const message = error instanceof Error && error.message ? error.message : text.unavailable;
-            if (llmOpen) setLlmNotice(message);
-            else setListNotice(message);
+            setNetNoticeTone('error');
+            setNetNotice(message);
         }
     };
 
@@ -8962,11 +8971,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const openBotNetworkSettings = async (bot: DesktopBot) => {
         if (netOpen) return;
         const gen = loadGen.current;
-        setVoiceOpen(false);
-        setExperienceOpen(false);
-        setDesktopOpen(false);
-        setImOpen(false);
-        setFriendsOpen(false);
+        closeSecondarySettings();
         setNetNotice('');
         setNetNoticeTone('error');
         setNetBotNotice('');
@@ -8995,26 +9000,26 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const openComputerSettings = async () => {
         if (pcOpen) return;
         const gen = loadGen.current;
-        setVoiceOpen(false);
-        setExperienceOpen(false);
-        setDesktopOpen(false);
-        setImOpen(false);
-        setFriendsOpen(false);
+        closeSecondarySettings();
+        setLlmOpen(false);
+        setNetOpen(false);
         setPcNotice('');
+        setPcNoticeTone('error');
         setPcBusy(null);
+        // Open immediately with actions disabled so switching to 电脑与节点 never
+        // appears unresponsive or hides the 内网节点 sub-tab while fetching or
+        // when GetDesktopComputer fails on this machine.
+        setPcState({ restart_allowed: false, reset_allowed: false, active_runs: 0 });
+        setPcOpen(true);
         try {
             const current = await GetDesktopComputer();
             if (gen !== loadGen.current) return;
             setPcState(current ?? { restart_allowed: true, reset_allowed: true, active_runs: 0 });
-            setLlmOpen(false);
-            setNetOpen(false);
-            setPcOpen(true);
         } catch (error) {
             if (gen !== loadGen.current) return;
             const message = error instanceof Error && error.message ? error.message : text.unavailable;
-            if (llmOpen) setLlmNotice(message);
-            else if (netOpen) setNetNotice(message);
-            else setListNotice(message);
+            setPcNoticeTone('error');
+            setPcNotice(message);
         }
     };
 

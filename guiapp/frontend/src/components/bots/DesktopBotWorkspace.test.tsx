@@ -929,6 +929,9 @@ describe('DesktopBotWorkspace', () => {
         const memoSlice = appSource.slice(memoStart, memoEnd);
         expect(memoSlice).toContain('<SidebarSystemStatus');
         expect(memoSlice).toContain('showPinnedBanner={false}');
+        expect(appSource).toContain("navTab !== 'ai' && navTab !== 'bots'");
+        expect(appSource).toContain("navTab === 'bots' ? { paddingBottom: 0 } : {}");
+        expect(appSource).toContain('notificationTheme={bubaoWorkbenchTheme}');
     });
 
     it('keeps the order the person arranged', async () => {

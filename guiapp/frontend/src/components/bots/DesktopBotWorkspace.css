@@ -135,6 +135,11 @@
     background: color-mix(in srgb, var(--theme-surface-muted, #1f2228) 60%, var(--theme-surface, #16181c));
 }
 
+/* MBot 页面与工作台一样贴齐窗口最底部，去掉 .app-main-content 默认 20px 底部留白。 */
+.app-main-content[data-nav-tab='bots'] {
+    padding-bottom: 0;
+}
+
 /* 对齐工作台侧边栏底部用户状态控件：横向撑满列表栏全宽以保持悬停状态卡宽度算法一致，
    行内保持左右 8px、底部 10px 边距与视觉位置。 */
 .desktop-bot-workspace__status-footer {
@@ -6063,30 +6068,29 @@ button.desktop-bot-feed__file { cursor: pointer; }
    文字下，看得出从属关系。 */
 .modal-content.custom-dialog.bot-llm-dialog {
     /* 屏幕高度有限而设置项纵向堆得很长：加宽换高度。模型页的角色卡在
-       1080px 下排两列，其余页签的长列表也少折行。窄窗口仍按视口收缩。 */
-    width: min(1080px, calc(100vw - 40px));
+       宽窗口下排两列，其余页签的长列表也少折行。窄窗口仍按视口收缩。 */
+    width: min(1140px, calc(100vw - 40px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     /* 弹窗容器自己会接住打开时的焦点（tabIndex={-1}），全局 :focus-visible
        会给它描一整圈蓝边。键盘焦点该落在里面的控件上，容器不画环。 */
     outline: none;
 }
 
-/* 桌面页签（内网桌面）要放节点卡片、行内确认表单和部署网格，比其他页签
-   宽一档。修饰类只加在 BotDesktopNodesDialog 根元素上，别的页签不变。 */
-.modal-content.custom-dialog.bot-llm-dialog--nodes {
-    width: min(1180px, calc(100vw - 40px));
+/* 带页签条的 MBot 设置窗口统一固定宽高，切换任何 Tab / 子 Tab 都不再跳动。
+   单用途弹窗（如单 MBot 网络设置）不含 .bot-settings-tabs，保持按内容自适应高度。 */
+.modal-content.custom-dialog.bot-llm-dialog:has(.bot-settings-tabs) {
+    width: min(1140px, calc(100vw - 40px));
+    height: min(740px, calc(100vh - 48px));
+    max-height: calc(100vh - 48px);
 }
 
-/* MCP 与技能页签是左右布局：左侧垂直页签轨道 + 右侧列表面板，长描述
-   要有地方展开。与 --nodes 同一档宽度，修饰类只加在
-   BotCapabilitySettingsDialog 根元素上。 */
-.modal-content.custom-dialog.bot-llm-dialog--cap {
-    width: min(1180px, calc(100vw - 40px));
-}
-
-/* 知识库页签是左右双栏（.bot-kb__layout：左导入 / 右库列表），与 --cap
-   同档宽度。修饰类只加在 BotKnowledgeSettingsDialog 根元素上。 */
+/* 以下修饰类保留用于语义区分；宽度与基础设置弹窗保持一致，避免切换页签时左右抖动。 */
+.modal-content.custom-dialog.bot-llm-dialog--nodes,
+.modal-content.custom-dialog.bot-llm-dialog--cap,
 .modal-content.custom-dialog.bot-llm-dialog--kb {
-    width: min(1180px, calc(100vw - 40px));
+    width: min(1140px, calc(100vw - 40px));
 }
 
 /* 标题栏和标签条合成一块头部：一条分隔线落在标签下面，正文从干净的区域开始。
@@ -6289,20 +6293,28 @@ button.desktop-bot-feed__file { cursor: pointer; }
     height: 14px;
 }
 
-/* 正文：区块标题 → 说明 → 卡片，间距由 flex gap 统一，避免各段各写 margin。 */
+/* 正文：区块标题 → 说明 → 卡片，间距由 flex gap 统一，避免各段各写 margin。
+   固定高度模式下由 body 自身滚动，头尾固定不动。 */
 .bot-llm-dialog .custom-dialog__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
     padding: 12px 16px 14px;
 }
 
+.bot-llm-dialog .custom-dialog__footer {
+    flex-shrink: 0;
+}
+
 .bot-llm-dialog__local {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin-top: 4px;
-    padding-top: 12px;
+    gap: 6px;
+    margin-top: 2px;
+    padding-top: 10px;
     border-top: 1px solid var(--theme-border-subtle, #dde9fa);
 }
 
@@ -6327,9 +6339,9 @@ button.desktop-bot-feed__file { cursor: pointer; }
 }
 
 .bot-llm-dialog__option {
-    padding: 10px 12px;
+    padding: 8px 12px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);
-    border-radius: 10px;
+    border-radius: 9px;
     background: var(--theme-surface, #fff);
     cursor: pointer;
     transition: border-color var(--transition-fast, 120ms ease), background var(--transition-fast, 120ms ease), box-shadow var(--transition-fast, 120ms ease);
@@ -6383,10 +6395,10 @@ button.desktop-bot-feed__file { cursor: pointer; }
 
 /* 说明与字段都缩进到单选项文字下，和圆圈右缘对齐。 */
 .bot-llm-dialog__subhint {
-    margin: 6px 0 0;
+    margin: 3px 0 0;
     padding-left: 25px;
     font-size: 12px;
-    line-height: 1.6;
+    line-height: 1.45;
     color: var(--theme-text-muted, #667085);
 }
 
@@ -6892,11 +6904,21 @@ button.desktop-bot-feed__file { cursor: pointer; }
    说明过长时省略，完整内容放在 title 里，避免再出现折行把标签挤没。 */
 .bot-llm-dialog__roles {
     margin-top: 6px;
-    padding-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid var(--theme-border-subtle, #dde9fa);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 8px;
+}
+
+.bot-llm-dialog__roles > .bot-role-assignments__row:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 820px) {
+    .bot-llm-dialog__roles {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 /* 自定义展开的角色行已经在选项卡片里，不再画第二道分隔。 */
@@ -6912,14 +6934,14 @@ button.desktop-bot-feed__file { cursor: pointer; }
 .bot-role-assignments {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
-    gap: 8px;
+    gap: 6px 8px;
 }
 
 .bot-role-assignments__row {
     min-width: 0;
-    padding: 8px 12px;
+    padding: 7px 10px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);
-    border-radius: 10px;
+    border-radius: 8px;
     background: var(--theme-surface, #fff);
     transition: border-color var(--transition-fast, 120ms ease), background var(--transition-fast, 120ms ease), box-shadow var(--transition-fast, 120ms ease);
 }
@@ -7008,44 +7030,69 @@ button.desktop-bot-feed__file { cursor: pointer; }
 
 .bot-role-assignments__fields {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-    gap: 8px;
-    margin-top: 8px;
-    padding-top: 8px;
+    grid-template-columns: minmax(110px, 0.9fr) minmax(130px, 1.3fr);
+    gap: 6px;
+    align-items: start;
+    margin-top: 6px;
+    padding-top: 6px;
     border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle, #dde9fa) 80%, transparent);
+}
+
+.bot-role-assignments__fields.has-test {
+    grid-template-columns: minmax(105px, 0.85fr) minmax(125px, 1.3fr) auto;
 }
 
 .bot-role-assignments__field-label {
     display: block;
-    margin-bottom: 4px;
-    font-size: 11.5px;
+    margin-bottom: 2px;
+    font-size: 11px;
     font-weight: 600;
+    line-height: 15px;
     letter-spacing: 0.01em;
     color: var(--theme-text-secondary, #475467);
 }
 
-/* 模型连通性测试：按钮沿用次级按钮观感，结果行与搜索引擎测试同一套
-   语义色（测试中灰 / 成功绿 / 失败红）。探测由后端按 provider 名解析，
-   OAuth 登录会在探测前自动续期。 */
+.bot-role-assignments__field .bot-llm-dialog__subhint {
+    margin: 2px 0 0;
+    padding-left: 0;
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+.bot-role-assignments__fields .form-input.bot-llm-dialog__select {
+    height: 30px;
+    min-height: 30px;
+    padding: 2px 8px;
+    font-size: 12.5px;
+}
+
+/* 模型连通性测试：与服务商/模型下拉同行对齐，节省一整行垂直空间。 */
 .bot-role-assignments__test {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 10px;
-    margin-top: 8px;
+    margin-top: 6px;
+}
+
+.bot-role-assignments__test-inline-result {
+    margin-top: 4px;
 }
 
 .bot-role-assignments__test-btn {
     flex: 0 0 auto;
-    padding: 4px 12px;
+    height: 30px;
+    margin-top: 17px;
+    padding: 0 10px;
     border: 1px solid var(--theme-border, #d5e0ef);
-    border-radius: 8px;
+    border-radius: 7px;
     background: var(--theme-surface, #fff);
     font-size: 12px;
     font-weight: 500;
-    line-height: 1.5;
+    line-height: 1;
     color: var(--theme-text-secondary, #475467);
     cursor: pointer;
+    white-space: nowrap;
     transition: border-color var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
 }
 

@@ -1,10 +1,12 @@
 import { memo, useCallback, useMemo, type ChangeEvent, type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react';
 import { getAllToolOptions, isToolTab, normalizeToolTab } from '../../config/toolCatalog';
-import { windowDragHandleProps } from '../../utils/windowDrag';
+import { windowDragHandleProps, windowNoDragRegionProps } from '../../utils/windowDrag';
 import { getHeaderTitle } from './mainTopHeaderTitle';
 import { MainTopHeaderActions } from './MainTopHeaderActions';
 import { SidebarToggleCluster } from './SidebarToggleCluster';
 import { WindowCloseIcon, WindowMaximizeIcon, WindowRestoreIcon } from './WindowControlIcons';
+import { AssistantTitleBarNotifications } from '../ai/AssistantTitleBarNotifications';
+import type { Theme } from '../ai/aiAssistantPanelTheme';
 import { BugReportButton } from '../ai/BugReportButton';
 import { openDesktopBotRoomsFromHeader, useDesktopBotRoomsVisible } from '../bots/desktopBotHeaderBridge';
 import { openBotCollabChat } from '../bots/collab/botCollabChat';
@@ -33,6 +35,8 @@ interface MainTopHeaderProps {
     /** 功能栏 (nav rail) collapse state for the leading toggle; the task pane does not exist on these tabs. */
     railCollapsed?: boolean;
     onToggleRail?: () => void;
+    /** Theme for the in-place notification panel hosted on the MBot header. */
+    notificationTheme?: Theme;
 }
 
 const zhHans = {
@@ -63,6 +67,8 @@ const windowControlBtnStyle = {
 } as any;
 
 const HEADER_DRAG_PROPS = windowDragHandleProps(true, { userSelect: 'none' });
+const BOT_HEADER_DRAG_PROPS = windowDragHandleProps(true, { userSelect: 'none', position: 'relative', zIndex: 1000 });
+const BOT_NOTIFICATION_SLOT_PROPS = windowNoDragRegionProps({ width: 0, height: 0, overflow: 'visible', flex: '0 0 auto' });
 const EMPTY_TOOL_OPTIONS: ReturnType<typeof getAllToolOptions> = [];
 const stopEventPropagation = (event: ReactMouseEvent) => {
     event.stopPropagation();
@@ -87,6 +93,7 @@ export const MainTopHeader = memo(({
     windowMaximized,
     railCollapsed = false,
     onToggleRail,
+    notificationTheme,
 }: MainTopHeaderProps) => {
     const safeActiveTool = normalizeToolTab(activeTool);
     const showToolSwitcher = isToolTab(navTab);
@@ -107,7 +114,7 @@ export const MainTopHeader = memo(({
     const botRoomsRegistered = useDesktopBotRoomsVisible();
     const roomsVisible = navTab === 'bots' && botRoomsRegistered;
     return (
-    <div className="top-header" {...HEADER_DRAG_PROPS} onDoubleClick={handleHeaderDoubleClick}>
+    <div className="top-header" {...(navTab === 'bots' ? BOT_HEADER_DRAG_PROPS : HEADER_DRAG_PROPS)} onDoubleClick={handleHeaderDoubleClick}>
         <div className="mth-row">
             <SidebarToggleCluster showPaneToggle={false} paneCollapsed={false} railCollapsed={railCollapsed} onToggleRail={onToggleRail} lang={lang} />
             <h2 className="mth-title">
@@ -213,6 +220,17 @@ export const MainTopHeader = memo(({
                 </button>
             </div>
         </div>
+        {navTab === 'bots' && notificationTheme ? (
+            <div
+                className="mc-task-notification-slot"
+                data-notification-tree="true"
+                data-testid="bot-notification-slot"
+                {...BOT_NOTIFICATION_SLOT_PROPS}
+                onDoubleClick={stopEventPropagation}
+            >
+                <AssistantTitleBarNotifications active inline={false} bellHidden lang={lang} theme={notificationTheme} />
+            </div>
+        ) : null}
     </div>
     );
 });

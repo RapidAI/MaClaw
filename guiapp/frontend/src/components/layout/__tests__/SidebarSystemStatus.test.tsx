@@ -1654,11 +1654,18 @@ describe('SidebarSystemStatus collapsed account line', () => {
         }
     });
 
-    it('routes the status-row bell to the shared system notification center', () => {
+    it('routes the status-row bell to the shared system notification center and dismisses open popovers', () => {
         const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
         try {
             const { unmount } = renderStatus(baseCredits);
-            fireEvent.click(screen.getByTestId('workbench-status-notifications'));
+            fireEvent.click(screen.getByTestId('workbench-status-line'));
+            expect(screen.getByTestId('workbench-status-popover').dataset.open).toBe('true');
+
+            const bell = screen.getByTestId('workbench-status-notifications');
+            expect(bell.getAttribute('data-notification-anchor')).toBe('true');
+            fireEvent.click(bell);
+
+            expect(screen.getByTestId('workbench-status-popover').dataset.open).toBe('false');
             expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
                 type: 'maclaw:open-system-notifications',
                 detail: { toggle: true },

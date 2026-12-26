@@ -1055,6 +1055,10 @@ func documentNodeIndexedFields(meta map[string]string) (imageAssetID string, chu
 }
 
 func ensureDocumentNodeIndexedColumns(ctx context.Context, db *sql.DB) error {
+	exists, err := tableExists(ctx, db, "document_nodes")
+	if err != nil || !exists {
+		return err
+	}
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(document_nodes)`)
 	if err != nil {
 		return fmt.Errorf("inspect document_nodes schema: %w", err)
@@ -1088,27 +1092,31 @@ func ensureDocumentNodeIndexedColumns(ctx context.Context, db *sql.DB) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	added := false
-	for _, col := range []struct {
-		have bool
-		ddl  string
-		name string
-	}{
-		{hasImageAssetID, `ALTER TABLE document_nodes ADD COLUMN image_asset_id TEXT NOT NULL DEFAULT ''`, "image_asset_id"},
-		{hasChunkIndex, `ALTER TABLE document_nodes ADD COLUMN chunk_index INTEGER NOT NULL DEFAULT 0`, "chunk_index"},
-		{hasExtractor, `ALTER TABLE document_nodes ADD COLUMN extractor TEXT NOT NULL DEFAULT ''`, "extractor"},
-		{hasLanguage, `ALTER TABLE document_nodes ADD COLUMN language TEXT NOT NULL DEFAULT ''`, "language"},
-		{hasScript, `ALTER TABLE document_nodes ADD COLUMN script TEXT NOT NULL DEFAULT ''`, "script"},
-	} {
-		if !col.have {
-			if _, err := db.ExecContext(ctx, col.ddl); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-				return fmt.Errorf("add document_nodes.%s: %w", col.name, err)
-			}
-			added = true
+	needAlter := !hasImageAssetID || !hasChunkIndex || !hasExtractor || !hasLanguage || !hasScript
+	if needAlter {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin document_nodes migration: %w", err)
 		}
-	}
-	if added {
-		if _, err := db.ExecContext(ctx, `UPDATE document_nodes
+		defer tx.Rollback()
+		for _, col := range []struct {
+			have bool
+			ddl  string
+			name string
+		}{
+			{hasImageAssetID, `ALTER TABLE document_nodes ADD COLUMN image_asset_id TEXT NOT NULL DEFAULT ''`, "image_asset_id"},
+			{hasChunkIndex, `ALTER TABLE document_nodes ADD COLUMN chunk_index INTEGER NOT NULL DEFAULT 0`, "chunk_index"},
+			{hasExtractor, `ALTER TABLE document_nodes ADD COLUMN extractor TEXT NOT NULL DEFAULT ''`, "extractor"},
+			{hasLanguage, `ALTER TABLE document_nodes ADD COLUMN language TEXT NOT NULL DEFAULT ''`, "language"},
+			{hasScript, `ALTER TABLE document_nodes ADD COLUMN script TEXT NOT NULL DEFAULT ''`, "script"},
+		} {
+			if !col.have {
+				if _, err := tx.ExecContext(ctx, col.ddl); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+					return fmt.Errorf("add document_nodes.%s: %w", col.name, err)
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE document_nodes
 			SET image_asset_id = CASE WHEN json_valid(metadata_json) AND json_type(metadata_json, '$.image_asset_id') = 'text' THEN COALESCE(json_extract(metadata_json, '$.image_asset_id'), '') ELSE '' END,
 				chunk_index = CAST(CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.chunk_index'), '0') ELSE '0' END AS INTEGER),
 				extractor = CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.extractor'), '') ELSE '' END,
@@ -1117,16 +1125,54 @@ func ensureDocumentNodeIndexedColumns(ctx context.Context, db *sql.DB) error {
 			WHERE metadata_json IS NOT NULL AND metadata_json != '' AND metadata_json != '{}'`); err != nil {
 			return fmt.Errorf("backfill document_nodes indexed columns: %w", err)
 		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit document_nodes migration: %w", err)
+		}
 	}
-	for _, stmt := range []string{
-		`CREATE INDEX IF NOT EXISTS idx_document_nodes_type_image_asset ON document_nodes(type, image_asset_id) WHERE image_asset_id != ''`,
-		`CREATE INDEX IF NOT EXISTS idx_document_nodes_source_order ON document_nodes(source_id, offset, level, chunk_index, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_document_nodes_parent_chunk ON document_nodes(parent_id, chunk_index, offset, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_document_nodes_language ON document_nodes(language)`,
-		`CREATE INDEX IF NOT EXISTS idx_document_nodes_script ON document_nodes(script)`,
-	} {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("create document_nodes index: %w", err)
+	// CREATE INDEX takes the schema write lock even when the index already
+	// exists. Probe sqlite_master in one query so an already-migrated database
+	// does zero writes on open and does not block behind an active import writer.
+	indexes := []struct {
+		name string
+		ddl  string
+	}{
+		{"idx_document_nodes_type_image_asset", `CREATE INDEX IF NOT EXISTS idx_document_nodes_type_image_asset ON document_nodes(type, image_asset_id) WHERE image_asset_id != ''`},
+		{"idx_document_nodes_source_order", `CREATE INDEX IF NOT EXISTS idx_document_nodes_source_order ON document_nodes(source_id, offset, level, chunk_index, id)`},
+		{"idx_document_nodes_parent_chunk", `CREATE INDEX IF NOT EXISTS idx_document_nodes_parent_chunk ON document_nodes(parent_id, chunk_index, offset, id)`},
+		{"idx_document_nodes_language", `CREATE INDEX IF NOT EXISTS idx_document_nodes_language ON document_nodes(language)`},
+		{"idx_document_nodes_script", `CREATE INDEX IF NOT EXISTS idx_document_nodes_script ON document_nodes(script)`},
+	}
+	existingIdx := make(map[string]bool, len(indexes))
+	idxRows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+		'idx_document_nodes_type_image_asset',
+		'idx_document_nodes_source_order',
+		'idx_document_nodes_parent_chunk',
+		'idx_document_nodes_language',
+		'idx_document_nodes_script'
+	)`)
+	if err != nil {
+		return fmt.Errorf("inspect document_nodes indexes: %w", err)
+	}
+	for idxRows.Next() {
+		var name string
+		if err := idxRows.Scan(&name); err != nil {
+			idxRows.Close()
+			return fmt.Errorf("scan document_nodes indexes: %w", err)
+		}
+		existingIdx[name] = true
+	}
+	if err := idxRows.Err(); err != nil {
+		idxRows.Close()
+		return fmt.Errorf("iterate document_nodes indexes: %w", err)
+	}
+	if err := idxRows.Close(); err != nil {
+		return err
+	}
+	for _, idx := range indexes {
+		if !existingIdx[idx.name] {
+			if _, err := db.ExecContext(ctx, idx.ddl); err != nil {
+				return fmt.Errorf("create document_nodes index %s: %w", idx.name, err)
+			}
 		}
 	}
 	return nil

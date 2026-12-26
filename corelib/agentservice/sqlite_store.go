@@ -198,6 +198,9 @@ func (s *SQLiteStore) open() error {
 	if err := s.ensureRelationalBackfill(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureHotpathBackfill(ctx); err != nil {
+		return err
+	}
 	if err := s.ensureCommitmentSchema(ctx); err != nil {
 		return err
 	}
@@ -252,7 +255,7 @@ func (s *SQLiteStore) ensureRowColumns(ctx context.Context) error {
 	var backfilled int
 	err = s.db.QueryRowContext(ctx, `SELECT scope_backfill FROM as_meta WHERE id=1`).Scan(&backfilled)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && backfilled == 1) {
-		return s.ensureHotpathBackfill(ctx)
+		return nil
 	}
 	if err != nil {
 		return err
@@ -345,7 +348,7 @@ func (s *SQLiteStore) ensureRowColumns(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return s.ensureHotpathBackfill(ctx)
+	return nil
 }
 
 // ensureHotpathBackfill copies lookup fields out of JSON once. Later saves

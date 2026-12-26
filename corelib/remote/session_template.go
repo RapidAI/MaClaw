@@ -236,8 +236,10 @@ func (m *SessionTemplateManager) load() error {
 		loaded = append(loaded, tpl)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return fmt.Errorf("session_template: iterate: %w", err)
 	}
+	_ = rows.Close()
 	envRows, err := m.db.Query(`SELECT template_name, env_key, env_val FROM session_template_env_vars`)
 	if err != nil {
 		return fmt.Errorf("session_template: query env: %w", err)

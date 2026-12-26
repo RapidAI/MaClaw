@@ -846,4 +846,12 @@ describe('bot settings dialog stylesheet', () => {
         expect(bodyOf('.bot-role-assignments__label')).toMatch(/white-space:\s*nowrap/);
         expect(bodyOf('.bot-role-assignments__hint')).toMatch(/text-overflow:\s*ellipsis/);
     });
+
+    it('pins the tabbed settings dialog to a fixed width and height so tab switches do not jump', () => {
+        const fixed = bodyOf('.modal-content.custom-dialog.bot-llm-dialog:has(.bot-settings-tabs)');
+        expect(fixed).toMatch(/width:\s*min\(1140px/);
+        expect(fixed).toMatch(/height:\s*min\(740px/);
+        expect(bodyOf('.bot-llm-dialog .custom-dialog__body')).toMatch(/overflow-y:\s*auto/);
+        expect(bodyOf('.bot-llm-dialog .custom-dialog__body')).toMatch(/min-height:\s*0/);
+    });
 });

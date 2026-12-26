@@ -249,6 +249,9 @@ export function useNotifications(): UseNotificationsReturn {
 
   // Ref to track whether initial load has been performed.
   const initialLoadDone = useRef(false);
+  // Avoid clobbering the shared unread-count mirror with the initial 0 before
+  // the first backend read or live sync/event settles (e.g. mounting MBot's host).
+  const hasSyncedRef = useRef(false);
   // Ref to track mount state — prevents setState on unmounted component.
   const mountedRef = useRef(true);
   // The first GetUnreadNotifications is in flight at mount. A sync that lands
@@ -280,6 +283,7 @@ export function useNotifications(): UseNotificationsReturn {
       // A full sync replaced the list while this read was in flight. The sync
       // list wins. Unioning this snapshot back in would restore revoked rows.
       if (syncToken.current !== syncAtStart) return;
+      hasSyncedRef.current = true;
       const list = normalizeNotificationList(notifications);
       setState((prev) => {
         if (syncToken.current !== syncAtStart) return prev;
@@ -297,6 +301,7 @@ export function useNotifications(): UseNotificationsReturn {
         // The cache is empty on a fresh window. Replacing the initial empty
         // state with another empty list only re-renders the bell.
         if (next.length === 0 && prev.notifications.length === 0 && prev.unreadCount === 0) {
+          publishSharedUnreadCount(0);
           return prev;
         }
         const unreadCount = next.filter((item) => !item.is_read).length;
@@ -315,6 +320,7 @@ export function useNotifications(): UseNotificationsReturn {
   const handleNew = useCallback((notification: AdminNotification) => {
     const notice = normalizeNotification(notification);
     if (!notice) return;
+    hasSyncedRef.current = true;
     loadToken.current += 1;
     revokedIds.current.delete(notice.id);
     setState((prev) => {
@@ -332,6 +338,7 @@ export function useNotifications(): UseNotificationsReturn {
   const handleRevoke = useCallback((notificationId: unknown) => {
     const id = asNotificationId(notificationId);
     if (!id) return;
+    hasSyncedRef.current = true;
     loadToken.current += 1;
     revokedIds.current.add(id);
     setState((prev) => {
@@ -348,6 +355,7 @@ export function useNotifications(): UseNotificationsReturn {
     const gen = syncGeneration(generation);
     if (gen != null && gen < syncGen.current) return;
     if (gen != null) syncGen.current = gen;
+    hasSyncedRef.current = true;
     syncToken.current += 1;
     const list = normalizeNotificationList(notifications);
     const capped = list.length === 0 ? EMPTY_NOTIFICATIONS : (list.length > 10 ? list.slice(0, 10) : list);
@@ -471,7 +479,10 @@ export function useNotifications(): UseNotificationsReturn {
 
   // Mirror the unread count to the shared store so UI outside this host
   // (the sidebar status bell) badges without a second hook instance.
-  useEffect(() => { publishSharedUnreadCount(state.unreadCount); }, [state.unreadCount]);
+  useEffect(() => {
+    if (!hasSyncedRef.current) return;
+    publishSharedUnreadCount(state.unreadCount);
+  }, [state.unreadCount]);
 
   const displayCount = Math.min(state.unreadCount, 10);
   const shouldAnimate = state.unreadCount > 0;

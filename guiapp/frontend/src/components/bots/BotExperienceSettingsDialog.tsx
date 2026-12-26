@@ -84,6 +84,7 @@ export function BotExperienceSettingsDialog({ heading, tabs, lang, onClose }: Pr
     const titleId = useId();
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+    const mountedRef = useRef(true);
 
     const [loading, setLoading] = useState(true);
     const [notice, setNotice] = useState('');
@@ -109,6 +110,7 @@ export function BotExperienceSettingsDialog({ heading, tabs, lang, onClose }: Pr
 
     useEffect(() => {
         let live = true;
+        mountedRef.current = true;
         setPreviewText(w.previewDefault);
         Promise.all([GetTTSEnabled(), GetTTSVoiceID(), LoadConfig()])
             .then(([ttsOn, id, cfg]) => {
@@ -128,6 +130,7 @@ export function BotExperienceSettingsDialog({ heading, tabs, lang, onClose }: Pr
             .finally(() => { if (live) setLoading(false); });
         return () => {
             live = false;
+            mountedRef.current = false;
             previewAudioRef.current?.pause();
             previewAudioRef.current = null;
         };
@@ -186,6 +189,7 @@ export function BotExperienceSettingsDialog({ heading, tabs, lang, onClose }: Pr
         setNotice('');
         try {
             const source = await SynthesizeTTSPreview(text);
+            if (!mountedRef.current) return;
             previewAudioRef.current?.pause();
             const audio = new Audio(source);
             previewAudioRef.current = audio;
@@ -201,9 +205,9 @@ export function BotExperienceSettingsDialog({ heading, tabs, lang, onClose }: Pr
                 void audio.play().catch(() => finish());
             });
         } catch (error) {
-            fail(error);
+            if (mountedRef.current) fail(error);
         } finally {
-            setPreviewing(false);
+            if (mountedRef.current) setPreviewing(false);
         }
     };
 

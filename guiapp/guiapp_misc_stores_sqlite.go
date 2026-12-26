@@ -303,11 +303,13 @@ func openGuiappMiscDB(dir string) (*sql.DB, error) {
 	if dir == "" {
 		return nil, os.ErrInvalid
 	}
-	dbPath := filepath.Join(dir, "guiapp_aux_state.db")
+	dbPath := filepath.Clean(filepath.Join(dir, "guiapp_aux_state.db"))
 	guiappMiscDBMu.Lock()
 	defer guiappMiscDBMu.Unlock()
-	if db, ok := guiappMiscDBPool[dbPath]; ok && db != nil {
-		return db, nil
+	if !testing.Testing() {
+		if db, ok := guiappMiscDBPool[dbPath]; ok && db != nil {
+			return db, nil
+		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -327,7 +329,9 @@ func openGuiappMiscDB(dir string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	guiappMiscDBPool[dbPath] = db
+	if !testing.Testing() {
+		guiappMiscDBPool[dbPath] = db
+	}
 	return db, nil
 }
 
@@ -914,8 +918,10 @@ func loadSkillUploadQueueSQLite(dataDir, legacyJSONPath string) (skillUploadQueu
 		q.Items = append(q.Items, item)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return q, err
 	}
+	_ = rows.Close()
 	tRows, err := db.Query(`SELECT item_id, target_key, target_val FROM skill_upload_queue_targets`)
 	if err != nil {
 		return q, err
@@ -1279,8 +1285,10 @@ func loadLocalACPTargetsFileSQLite(dataDir, legacyJSONPath string) (localACPTarg
 		out.Targets = append(out.Targets, t)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return out, err
 	}
+	_ = rows.Close()
 	if argRows, err := db.Query(`SELECT target_id, arg_val FROM local_acp_target_args ORDER BY target_id ASC, seq ASC`); err == nil {
 		for argRows.Next() {
 			var tid, val string

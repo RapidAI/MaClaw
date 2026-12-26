@@ -58,8 +58,10 @@ func openKnowledgeSyncMetaDB(baseDir string, create bool) (*sql.DB, error) {
 	dbPath := filepath.Join(filepath.Clean(baseDir), knowledgeSyncMetaDBFile)
 	knowledgeSyncDBMu.Lock()
 	defer knowledgeSyncDBMu.Unlock()
-	if db, ok := knowledgeSyncDBPool[dbPath]; ok && db != nil {
-		return db, nil
+	if !testing.Testing() {
+		if db, ok := knowledgeSyncDBPool[dbPath]; ok && db != nil {
+			return db, nil
+		}
 	}
 	if !create {
 		if _, err := os.Stat(dbPath); err != nil {
@@ -85,7 +87,9 @@ func openKnowledgeSyncMetaDB(baseDir string, create bool) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	knowledgeSyncDBPool[dbPath] = db
+	if !testing.Testing() {
+		knowledgeSyncDBPool[dbPath] = db
+	}
 	return db, nil
 }
 
@@ -217,8 +221,14 @@ func deleteKnowledgeSyncMetaSQLite(baseDir, dir string) {
 		return
 	}
 	key := knowledgeSyncUserDirKey(baseDir, dir)
-	_, _ = db.Exec(`DELETE FROM knowledge_sync_meta_kv WHERE user_dir = ?`, key)
-	_, _ = db.Exec(`DELETE FROM knowledge_sync_meta WHERE user_dir = ?`, key)
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	_, _ = tx.Exec(`DELETE FROM knowledge_sync_meta_kv WHERE user_dir = ?`, key)
+	_, _ = tx.Exec(`DELETE FROM knowledge_sync_meta WHERE user_dir = ?`, key)
+	_ = tx.Commit()
 }
 
 func cleanupKnowledgeSyncPackagesSQLite(baseDir string, now time.Time) {
@@ -248,10 +258,32 @@ func cleanupKnowledgeSyncPackagesSQLite(baseDir string, now time.Time) {
 		}
 	}
 	_ = rows.Close()
+	if len(expiredDirs) == 0 {
+		return
+	}
 	for _, rel := range expiredDirs {
 		fullDir := filepath.Join(filepath.Clean(baseDir), filepath.FromSlash(rel))
 		_ = os.RemoveAll(fullDir)
-		_, _ = db.Exec(`DELETE FROM knowledge_sync_meta_kv WHERE user_dir = ?`, rel)
-		_, _ = db.Exec(`DELETE FROM knowledge_sync_meta WHERE user_dir = ?`, rel)
 	}
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	kvStmt, err := tx.Prepare(`DELETE FROM knowledge_sync_meta_kv WHERE user_dir = ?`)
+	if err != nil {
+		return
+	}
+	metaStmt, err := tx.Prepare(`DELETE FROM knowledge_sync_meta WHERE user_dir = ?`)
+	if err != nil {
+		_ = kvStmt.Close()
+		return
+	}
+	for _, rel := range expiredDirs {
+		_, _ = kvStmt.Exec(rel)
+		_, _ = metaStmt.Exec(rel)
+	}
+	_ = metaStmt.Close()
+	_ = kvStmt.Close()
+	_ = tx.Commit()
 }

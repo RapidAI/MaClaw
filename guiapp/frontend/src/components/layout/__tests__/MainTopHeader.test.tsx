@@ -137,4 +137,20 @@ describe('MainTopHeader', () => {
         fireEvent.doubleClick(winMaximize);
         expect(maximize).not.toHaveBeenCalled();
     });
+
+    it('preserves window-drag style on .top-header across tabs and elevates it on bots', () => {
+        const { container, rerender } = render(<MainTopHeader {...baseProps} navTab="codex" />);
+        const header = container.querySelector('.top-header') as HTMLElement;
+        expect(header.getAttribute('data-window-drag')).toBe('true');
+        expect(header.style.userSelect).toBe('none');
+        expect(header.style.getPropertyValue('--wails-draggable')).toBe('drag');
+        expect(header.style.zIndex).toBe('');
+
+        rerender(<MainTopHeader {...baseProps} navTab="bots" />);
+        expect(header.getAttribute('data-window-drag')).toBe('true');
+        expect(header.style.userSelect).toBe('none');
+        expect(header.style.getPropertyValue('--wails-draggable')).toBe('drag');
+        expect(header.style.position).toBe('relative');
+        expect(header.style.zIndex).toBe('1000');
+    });
 });

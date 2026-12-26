@@ -3226,7 +3226,9 @@ function App() {
 
     useEffect(() => {
         const revealSystemNotifications = () => {
-            if (navTab !== 'ai') {
+            // MBot hosts its own notification panel in MainTopHeader so clicking
+            // the status-row bell opens notifications in place without leaving MBot.
+            if (navTab !== 'ai' && navTab !== 'bots') {
                 setPendingSystemNotifications(true);
                 setNavTabNow('ai');
             }
@@ -6888,8 +6890,9 @@ ${instruction}`;
                     windowMaximized={windowMaximized}
                     railCollapsed={navRailCollapsed}
                     onToggleRail={toggleNavRailCollapsed}
+                    notificationTheme={bubaoWorkbenchTheme}
                 />}
-                {navTab !== 'ai' && navTab !== 'utilities' && navTab !== 'tools' && <div className="main-content elegant-scrollbar app-main-content" data-nav-tab={navTab} style={navTab === 'skills' || navTab === 'bots' || navTab === 'plugins' ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } : undefined}>
+                {navTab !== 'ai' && navTab !== 'utilities' && navTab !== 'tools' && <div className="main-content elegant-scrollbar app-main-content" data-nav-tab={navTab} style={navTab === 'skills' || navTab === 'bots' || navTab === 'plugins' ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden', ...(navTab === 'bots' ? { paddingBottom: 0 } : {}) } : undefined}>
                 {/* Bots tab: the nav-rail toggle / Ctrl+Shift+B only collapses the left
                     navigation rail (AppSidebarShell). Keep the MBot list pane visible so
                     collapsing the rail never strands the workspace on an empty prompt. */}
@@ -7184,9 +7187,10 @@ ${instruction}`;
                 )}
 
                 {/* Global Action Bar (Footer) */}
-                {/* AI tab hosts this bar inline in the quick-settings row; keep a
-                    full-width strip only on tool / settings / utilities pages. */}
-                {navTab !== 'ai' && (
+                {/* AI tab hosts this bar inline in the quick-settings row; MBot hosts
+                    the shared user status row flush with the window bottom like the
+                    workbench; keep a full-width strip only on tool / settings / utilities pages. */}
+                {navTab !== 'ai' && navTab !== 'bots' && (
                     <div className="global-action-bar" data-ai-theme={aiThemeMode} data-ai-dark-scheme={aiThemeMode === 'dark' ? aiDarkSchemeId : undefined} data-ai-light-scheme={aiThemeMode === 'light' ? aiLightSchemeId : undefined}>
                         <AppStatusMessageBar {...appStatusMessageBarProps} />
                     </div>

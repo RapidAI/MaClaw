@@ -574,52 +574,52 @@ function RoleRow({
                 ) : null}
             </div>
             {showFields ? (
-                <div className="bot-role-assignments__fields">
-                    <div className="bot-role-assignments__field">
-                        <label className="bot-role-assignments__field-label" htmlFor={providerId}>{labels.providerLabel}</label>
-                        <select
-                            id={providerId}
-                            className="form-input bot-llm-dialog__select"
-                            aria-label={`${title} ${labels.providerLabel}`}
-                            value={provider?.name ?? ''}
-                            disabled={saving}
-                            data-testid={`${testIdPrefix}-${roleKey}-provider`}
-                            onClick={event => event.stopPropagation()}
-                            onChange={event => onProvider(event.target.value)}
-                        >
-                            {options.map(item => (
-                                <option key={item.name} value={item.name}>{item.name}</option>
-                            ))}
-                        </select>
+                <>
+                    <div className={`bot-role-assignments__fields${testable ? ' has-test' : ''}`}>
+                        <div className="bot-role-assignments__field">
+                            <label className="bot-role-assignments__field-label" htmlFor={providerId}>{labels.providerLabel}</label>
+                            <select
+                                id={providerId}
+                                className="form-input bot-llm-dialog__select"
+                                aria-label={`${title} ${labels.providerLabel}`}
+                                value={provider?.name ?? ''}
+                                disabled={saving}
+                                data-testid={`${testIdPrefix}-${roleKey}-provider`}
+                                onClick={event => event.stopPropagation()}
+                                onChange={event => onProvider(event.target.value)}
+                            >
+                                {options.map(item => (
+                                    <option key={item.name} value={item.name}>{item.name}</option>
+                                ))}
+                            </select>
+                        </div>
+                        <RoleModelSelect
+                            id={modelId}
+                            title={title}
+                            provider={provider}
+                            model={draft.model}
+                            savedModel={draft.providerName === provider?.name ? savedModel : ''}
+                            labels={labels}
+                            saving={saving}
+                            testId={`${testIdPrefix}-${roleKey}-model`}
+                            onChange={onModel}
+                        />
+                        {testable ? (
+                            <button
+                                type="button"
+                                className="bot-role-assignments__test-btn"
+                                disabled={saving || test.state === 'testing' || testModel === ''}
+                                aria-busy={test.state === 'testing' || undefined}
+                                data-testid={`${testIdPrefix}-${roleKey}-test`}
+                                onClick={event => { event.stopPropagation(); runTest(); }}
+                            >
+                                {test.state === 'testing' ? labels.testing : labels.test}
+                            </button>
+                        ) : null}
                     </div>
-                    <RoleModelSelect
-                        id={modelId}
-                        title={title}
-                        provider={provider}
-                        model={draft.model}
-                        savedModel={draft.providerName === provider?.name ? savedModel : ''}
-                        labels={labels}
-                        saving={saving}
-                        testId={`${testIdPrefix}-${roleKey}-model`}
-                        onChange={onModel}
-                    />
-                </div>
-            ) : null}
-            {showFields && testable ? (
-                <div className="bot-role-assignments__test">
-                    <button
-                        type="button"
-                        className="bot-role-assignments__test-btn"
-                        disabled={saving || test.state === 'testing' || testModel === ''}
-                        aria-busy={test.state === 'testing' || undefined}
-                        data-testid={`${testIdPrefix}-${roleKey}-test`}
-                        onClick={event => { event.stopPropagation(); runTest(); }}
-                    >
-                        {test.state === 'testing' ? labels.testing : labels.test}
-                    </button>
-                    {test.state !== 'idle' ? (
+                    {testable && test.state !== 'idle' ? (
                         <p
-                            className="bot-llm-dialog__test-result"
+                            className="bot-llm-dialog__test-result bot-role-assignments__test-inline-result"
                             role="status"
                             data-state={test.state}
                             data-testid={`${testIdPrefix}-${roleKey}-test-result`}
@@ -627,7 +627,7 @@ function RoleRow({
                             {test.state === 'testing' ? labels.testing : test.state === 'success' ? labels.testOk : test.message}
                         </p>
                     ) : null}
-                </div>
+                </>
             ) : null}
         </div>
     );
