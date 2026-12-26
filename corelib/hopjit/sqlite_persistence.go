@@ -25,21 +25,26 @@ func NewSQLitePersistence(path string) (*SQLitePersistence, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	store := &SQLitePersistence{db: db}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS hopjit_snapshots (
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS hopjit_snapshots (
 		run_id TEXT PRIMARY KEY,
 		state_seq INTEGER NOT NULL,
 		snapshot_json TEXT NOT NULL,
 		updated_at_ns INTEGER NOT NULL
-	)`)
-	if err != nil {
-		_ = db.Close()
-		return nil, err
+	)`,
+		`CREATE INDEX IF NOT EXISTS idx_hopjit_snapshots_updated_at_ns ON hopjit_snapshots(updated_at_ns DESC)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	return store, nil
 }

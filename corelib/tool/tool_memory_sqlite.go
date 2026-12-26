@@ -35,13 +35,6 @@ CREATE TABLE IF NOT EXISTS tool_rules (
 );
 CREATE INDEX IF NOT EXISTS idx_tool_rules_tool ON tool_rules(tool_name);
 CREATE INDEX IF NOT EXISTS idx_tool_rules_context ON tool_rules(tool_name, context);
-CREATE VIRTUAL TABLE IF NOT EXISTS tool_rules_fts USING fts5(
-    key UNINDEXED,
-    tool_name,
-    context,
-    content,
-    tokenize='trigram'
-);
 CREATE TABLE IF NOT EXISTS tool_rule_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -137,13 +130,21 @@ func (s *ToolMemoryStore) saveDB() error {
 	if _, err := tx.Exec(`DELETE FROM tool_rules`); err != nil {
 		return err
 	}
-	for _, rule := range s.rules {
-		if _, err := tx.Exec(`INSERT INTO tool_rules(key, tool_name, context, content, confidence, learned_at, last_used_at, used_count, fail_count)
-			VALUES(?,?,?,?,?,?,?,?,?)`,
-			rule.Key, rule.ToolName, rule.Context, rule.Content, rule.Confidence,
-			formatToolRuleTime(rule.LearnedAt), formatToolRuleTime(rule.LastUsedAt), rule.UsedCount, rule.FailCount); err != nil {
+	if len(s.rules) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO tool_rules(key, tool_name, context, content, confidence, learned_at, last_used_at, used_count, fail_count)
+			VALUES(?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
 			return err
 		}
+		for _, rule := range s.rules {
+			if _, err := stmt.Exec(
+				rule.Key, rule.ToolName, rule.Context, rule.Content, rule.Confidence,
+				formatToolRuleTime(rule.LearnedAt), formatToolRuleTime(rule.LastUsedAt), rule.UsedCount, rule.FailCount); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		_ = stmt.Close()
 	}
 	return tx.Commit()
 }

@@ -35,6 +35,10 @@ var SchemaStmts = []string{
 )`,
 	`CREATE INDEX IF NOT EXISTS github_repo_maint_deliveries_machine
     ON github_repo_maint_deliveries(machine_id, status, created_at)`,
+	`CREATE INDEX IF NOT EXISTS github_repo_maint_deliveries_status_created
+    ON github_repo_maint_deliveries(status, created_at)`,
+	`CREATE INDEX IF NOT EXISTS github_repo_maint_deliveries_rule_status
+    ON github_repo_maint_deliveries(rule_id, machine_id, status)`,
 }
 
 // EnsureSchema creates the repo-maint tables on an already-open Hub database.

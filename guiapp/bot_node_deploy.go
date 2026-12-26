@@ -136,40 +136,15 @@ func (a *App) botNodePath() string {
 }
 
 func (a *App) loadBotNodes() ([]BotNodeRecord, error) {
-	raw, err := os.ReadFile(a.botNodePath())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, nil
-	}
-	var out []BotNodeRecord
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	path := a.botNodePath()
+	return loadBotNodesSQLite(filepath.Dir(path), path)
 }
 
 func (a *App) saveBotNodes(records []BotNodeRecord) error {
-	if records == nil {
-		records = []BotNodeRecord{}
-	}
-	raw, err := json.MarshalIndent(records, "", "  ")
-	if err != nil {
-		return err
-	}
 	path := a.botNodePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	err := saveBotNodesSQLite(filepath.Dir(path), records)
+	botNodeJobCache.clear()
+	return err
 }
 
 // ListBotNodes returns private-node installs. A record left busy by a crash

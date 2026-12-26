@@ -92,8 +92,8 @@ const (
 )
 
 var (
-	petStoreSchemaByDB   sync.Map // map[*sql.DB]*sync.Once; test/server stores are independent
-	petStorePreviewCache sync.Map // map[string]petStorePreviewCacheEntry; keyed by archive path
+	petStoreSchemaByDB   sync.Map                  // map[*sql.DB]*sync.Once; test/server stores are independent
+	petStorePreviewCache atomic.Pointer[sync.Map]  // *sync.Map[string]petStorePreviewCacheEntry; keyed by archive path
 	// petStorePreviewCacheSize tracks the entry count so the cache can be
 	// cleared once it exceeds petStorePreviewCacheMaxEntries.
 	petStorePreviewCacheSize atomic.Int64
@@ -114,24 +114,38 @@ type petStorePreviewCacheEntry struct {
 // passes petStorePreviewCacheMaxEntries the whole map is dropped and rebuilt
 // lazily. Previews are cheap to regenerate (a few ms of image work), so a
 // mutex-protected LRU would add bookkeeping without a real payoff here.
+func petStorePreviewCacheMap() *sync.Map {
+	if m := petStorePreviewCache.Load(); m != nil {
+		return m
+	}
+	fresh := &sync.Map{}
+	if petStorePreviewCache.CompareAndSwap(nil, fresh) {
+		return fresh
+	}
+	return petStorePreviewCache.Load()
+}
+
 func petStorePreviewCacheStore(zipPath string, entry petStorePreviewCacheEntry) {
-	if _, loaded := petStorePreviewCache.LoadOrStore(zipPath, entry); loaded {
-		petStorePreviewCache.Store(zipPath, entry)
+	m := petStorePreviewCacheMap()
+	if _, loaded := m.LoadOrStore(zipPath, entry); loaded {
+		m.Store(zipPath, entry)
 		return
 	}
 	if petStorePreviewCacheSize.Add(1) <= petStorePreviewCacheMaxEntries {
 		return
 	}
-	// Full: rebuild from scratch with just this entry.
-	petStorePreviewCache = sync.Map{}
+	// Full: atomically swap in a fresh sync.Map containing just this entry so
+	// concurrent readers never observe a half-overwritten sync.Map struct.
+	fresh := &sync.Map{}
+	fresh.Store(zipPath, entry)
+	petStorePreviewCache.Store(fresh)
 	petStorePreviewCacheSize.Store(1)
-	petStorePreviewCache.Store(zipPath, entry)
 }
 
 // resetPetStorePreviewCache clears the preview cache; used by tests that need
 // a clean slate.
 func resetPetStorePreviewCache() {
-	petStorePreviewCache = sync.Map{}
+	petStorePreviewCache.Store(&sync.Map{})
 	petStorePreviewCacheSize.Store(0)
 }
 
@@ -246,7 +260,7 @@ func petStorePackPreviewDataURL(zipPath string) string {
 	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > petStoreMaxArchiveBytes {
 		return ""
 	}
-	if cached, ok := petStorePreviewCache.Load(zipPath); ok {
+	if cached, ok := petStorePreviewCacheMap().Load(zipPath); ok {
 		entry := cached.(petStorePreviewCacheEntry)
 		if entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
 			return entry.dataURL

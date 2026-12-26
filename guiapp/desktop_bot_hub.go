@@ -978,11 +978,21 @@ func (a *App) DesktopBotAccess() (*DesktopBotAccess, error) {
 // the agent's maclawsrv runs, and whether the same host also carries the
 // desktopd that shows the screen.
 type BotRuntimeNode struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	HasSrv      bool   `json:"has_srv"`
-	HasDesktopd bool   `json:"has_desktopd"`
-	Online      bool   `json:"online"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind,omitempty"`
+	HostKind        string `json:"host_kind,omitempty"`
+	DeviceKind      string `json:"device_kind,omitempty"`
+	Platform        string `json:"platform,omitempty"`
+	DirectBase      string `json:"direct_base,omitempty"`
+	AdvertiseURL    string `json:"advertise_url,omitempty"`
+	Version         string `json:"version,omitempty"`
+	DesktopdVersion string `json:"desktopd_version,omitempty"`
+	SrvVersion      string `json:"srv_version,omitempty"`
+	LastSeen        string `json:"last_seen,omitempty"`
+	HasSrv          bool   `json:"has_srv"`
+	HasDesktopd     bool   `json:"has_desktopd"`
+	Online          bool   `json:"online"`
 }
 
 // ListBotRuntimeNodes reads the hosts this account's bots run on, so the
@@ -1015,9 +1025,11 @@ func (a *App) ListDesktopBots() ([]DesktopBotInfo, error) {
 // CloudDesktop reports whether the account has an assigned cloud computer;
 // nil means an older hub that does not send the field, treated as available.
 type DesktopBotQuota struct {
-	Limit        *int  `json:"limit"`
-	Used         int   `json:"used"`
-	CloudDesktop *bool `json:"cloud_desktop"`
+	Limit           *int   `json:"limit"`
+	Used            int    `json:"used"`
+	CloudDesktop    *bool  `json:"cloud_desktop"`
+	DefaultNodeID   string `json:"default_node_id,omitempty"`
+	DefaultNodeName string `json:"default_node_name,omitempty"`
 }
 
 // GetDesktopBotQuota reads the same list the bots come from, and returns only

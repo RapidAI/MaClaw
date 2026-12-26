@@ -114,9 +114,10 @@ function compactSettledAssistantMessage(message: ChatMessage): ChatMessage {
  * nothing changed, so callers keep reference equality on quiet histories.
  */
 export function compactSettledTurnHistory(messages: ChatMessage[]): ChatMessage[] {
-    if (!messages.length) return messages;
+    if (messages.length <= FULL_DETAIL_RECENT_ROUNDS) return messages;
     const recentRounds = new Set<string>();
     let seen = 0;
+    let scanEnd = 0;
     for (let i = messages.length - 1; i >= 0 && seen < FULL_DETAIL_RECENT_ROUNDS; i -= 1) {
         const message = messages[i];
         if (message?.role !== "assistant") continue;
@@ -124,13 +125,18 @@ export function compactSettledTurnHistory(messages: ChatMessage[]): ChatMessage[
         if (recentRounds.has(key)) continue;
         recentRounds.add(key);
         seen += 1;
+        scanEnd = i;
     }
-    let changed = false;
-    const next = messages.map(message => {
-        if (message.role !== "assistant" || recentRounds.has(assistantRoundKey(message))) return message;
+    if (seen < FULL_DETAIL_RECENT_ROUNDS || scanEnd === 0) return messages;
+    let next: ChatMessage[] | null = null;
+    for (let i = 0; i < scanEnd; i += 1) {
+        const message = messages[i];
+        if (message.role !== "assistant" || recentRounds.has(assistantRoundKey(message))) continue;
         const compacted = compactSettledAssistantMessage(message);
-        if (compacted !== message) changed = true;
-        return compacted;
-    });
-    return changed ? next : messages;
+        if (compacted !== message) {
+            if (!next) next = messages.slice();
+            next[i] = compacted;
+        }
+    }
+    return next ?? messages;
 }

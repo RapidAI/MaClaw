@@ -47,14 +47,24 @@ type runEventSequenceResolver interface {
 	SequenceForID(tenantID, userID, runID, eventID string) (uint64, bool, error)
 }
 
+type memoryRunEventBucket struct {
+	items  []RunEvent
+	maxSeq uint64
+	seqSet map[uint64]int
+	idSet  map[string]int
+}
+
+const maxMemoryRunEventScopes = 4096
+
 type MemoryRunEventStore struct {
-	mu     sync.RWMutex
-	events map[string][]RunEvent
-	closed bool
+	mu      sync.RWMutex
+	events  map[string]*memoryRunEventBucket
+	order   []string
+	closed  bool
 }
 
 func NewMemoryRunEventStore() *MemoryRunEventStore {
-	return &MemoryRunEventStore{events: make(map[string][]RunEvent)}
+	return &MemoryRunEventStore{events: make(map[string]*memoryRunEventBucket)}
 }
 
 func runEventScope(tenantID, userID, runID string) string {
@@ -179,28 +189,58 @@ func (s *MemoryRunEventStore) Append(event RunEvent) (RunEvent, error) {
 		return RunEvent{}, ErrServiceClosed
 	}
 	key := runEventScope(event.TenantID, event.UserID, event.RunID)
-	items := s.events[key]
-	if event.Sequence == 0 {
-		var maxSequence uint64
-		for _, existing := range items {
-			if existing.Sequence > maxSequence {
-				maxSequence = existing.Sequence
-			}
+	bucket := s.events[key]
+	if bucket == nil {
+		if len(s.events) >= maxMemoryRunEventScopes && len(s.order) > 0 {
+			evict := s.order[0]
+			s.order = s.order[1:]
+			delete(s.events, evict)
 		}
-		event.Sequence = maxSequence + 1
+		bucket = &memoryRunEventBucket{
+			seqSet: make(map[uint64]int),
+			idSet:  make(map[string]int),
+		}
+		s.events[key] = bucket
+		s.order = append(s.order, key)
+	}
+	if event.Sequence == 0 {
+		event.Sequence = bucket.maxSeq + 1
 	}
 	event, err := normalizeRunEvent(event)
 	if err != nil {
 		return RunEvent{}, err
 	}
-	for _, existing := range items {
-		if existing.Sequence == event.Sequence || (event.ID != "" && existing.ID == event.ID) {
-			return cloneRunEvent(existing), nil
+	if idx, ok := bucket.seqSet[event.Sequence]; ok {
+		return cloneRunEvent(bucket.items[idx]), nil
+	}
+	if event.ID != "" {
+		if idx, ok := bucket.idSet[event.ID]; ok {
+			return cloneRunEvent(bucket.items[idx]), nil
 		}
 	}
-	items = append(items, event)
-	sort.Slice(items, func(i, j int) bool { return items[i].Sequence < items[j].Sequence })
-	s.events[key] = items
+	if len(bucket.items) == 0 || event.Sequence > bucket.maxSeq {
+		idx := len(bucket.items)
+		bucket.items = append(bucket.items, event)
+		bucket.maxSeq = event.Sequence
+		bucket.seqSet[event.Sequence] = idx
+		if event.ID != "" {
+			bucket.idSet[event.ID] = idx
+		}
+	} else {
+		// Out-of-order insert: binary search for insertion index instead of full sort.
+		pos := sort.Search(len(bucket.items), func(i int) bool {
+			return bucket.items[i].Sequence >= event.Sequence
+		})
+		bucket.items = append(bucket.items, RunEvent{})
+		copy(bucket.items[pos+1:], bucket.items[pos:])
+		bucket.items[pos] = event
+		for i := pos; i < len(bucket.items); i++ {
+			bucket.seqSet[bucket.items[i].Sequence] = i
+			if bucket.items[i].ID != "" {
+				bucket.idSet[bucket.items[i].ID] = i
+			}
+		}
+	}
 	return event, nil
 }
 
@@ -213,10 +253,12 @@ func (s *MemoryRunEventStore) SequenceForID(tenantID, userID, runID, eventID str
 	if s.closed {
 		return 0, false, ErrServiceClosed
 	}
-	for _, event := range s.events[runEventScope(tenantID, userID, runID)] {
-		if event.ID == eventID {
-			return event.Sequence, true, nil
-		}
+	bucket := s.events[runEventScope(tenantID, userID, runID)]
+	if bucket == nil {
+		return 0, false, nil
+	}
+	if idx, ok := bucket.idSet[eventID]; ok {
+		return bucket.items[idx].Sequence, true, nil
 	}
 	return 0, false, nil
 }
@@ -233,16 +275,21 @@ func (s *MemoryRunEventStore) ListAfter(tenantID, userID, runID string, after ui
 	if s.closed {
 		return nil, ErrServiceClosed
 	}
-	items := s.events[runEventScope(tenantID, userID, runID)]
-	out := make([]RunEvent, 0, minIntRunEventStore(limit, len(items)))
-	for _, event := range items {
-		if event.Sequence <= after {
-			continue
-		}
-		out = append(out, cloneRunEvent(event))
-		if len(out) >= limit {
-			break
-		}
+	bucket := s.events[runEventScope(tenantID, userID, runID)]
+	if bucket == nil || len(bucket.items) == 0 {
+		return []RunEvent{}, nil
+	}
+	items := bucket.items
+	// Binary search for the first event with Sequence > after.
+	start := sort.Search(len(items), func(i int) bool { return items[i].Sequence > after })
+	if start >= len(items) {
+		return []RunEvent{}, nil
+	}
+	remaining := len(items) - start
+	count := minIntRunEventStore(limit, remaining)
+	out := make([]RunEvent, 0, count)
+	for i := start; i < start+count; i++ {
+		out = append(out, cloneRunEvent(items[i]))
 	}
 	return out, nil
 }
@@ -267,7 +314,8 @@ func NewSQLiteRunEventStore(path string) (*SQLiteRunEventStore, error) {
 	if err := secureMkdirAll(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -289,9 +337,6 @@ func NewSQLiteRunEventStore(path string) (*SQLiteRunEventStore, error) {
 func ensureSQLiteRunEventSchema(db *sql.DB) error {
 	if db == nil {
 		return errors.New("run event database is unavailable")
-	}
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`); err != nil {
-		return err
 	}
 	var exists int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='run_events'`).Scan(&exists); err != nil {

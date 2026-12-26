@@ -21,11 +21,11 @@ func KeySetAfterSeed(path, key string) (bool, error) {
 	if !fileExists(path) {
 		return false, nil
 	}
-	db, err := open(path)
+	db, release, err := openPooled(path)
 	if err != nil {
 		return false, err
 	}
-	defer db.Close()
+	defer release()
 	var stamp int64
 	if err := db.QueryRow(`SELECT updated_at FROM config_entries WHERE key=?`, key).Scan(&stamp); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

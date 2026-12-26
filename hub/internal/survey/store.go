@@ -88,6 +88,7 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			bound_at TEXT NOT NULL,
 			PRIMARY KEY(survey_id, platform, group_id)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_survey_bindings_platform_group ON survey_bindings(platform, group_id, survey_id)`,
 		`CREATE TABLE IF NOT EXISTS survey_responses (
 			id TEXT PRIMARY KEY,
 			survey_id TEXT NOT NULL,
@@ -328,43 +329,55 @@ func (s *Store) attachListCounts(ctx context.Context, list []Survey) error {
 		ids[i] = list[i].ID
 		index[list[i].ID] = i
 	}
-	// SQLite: build placeholders
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		ph[i] = "?"
-		args[i] = id
-	}
-	inClause := strings.Join(ph, ",")
-	countInto := func(sql string, set func(i int, n int)) error {
-		rows, err := s.db.QueryContext(ctx, sql, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			var n int
-			if err := rows.Scan(&id, &n); err != nil {
+	const chunkSize = 400
+	countInto := func(sqlPrefix string, set func(i int, n int)) error {
+		for start := 0; start < len(ids); start += chunkSize {
+			end := start + chunkSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			batch := ids[start:end]
+			ph := make([]string, len(batch))
+			args := make([]any, len(batch))
+			for i, id := range batch {
+				ph[i] = "?"
+				args[i] = id
+			}
+			query := sqlPrefix + `(` + strings.Join(ph, ",") + `) GROUP BY survey_id`
+			rows, err := s.db.QueryContext(ctx, query, args...)
+			if err != nil {
 				return err
 			}
-			if i, ok := index[id]; ok {
-				set(i, n)
+			for rows.Next() {
+				var id string
+				var n int
+				if err := rows.Scan(&id, &n); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				if i, ok := index[id]; ok {
+					set(i, n)
+				}
 			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			_ = rows.Close()
 		}
-		return rows.Err()
+		return nil
 	}
-	if err := countInto(`SELECT survey_id, COUNT(*) FROM survey_questions WHERE survey_id IN (`+inClause+`) GROUP BY survey_id`, func(i, n int) {
+	if err := countInto(`SELECT survey_id, COUNT(*) FROM survey_questions WHERE survey_id IN `, func(i, n int) {
 		list[i].QuestionCount = n
 	}); err != nil {
 		return err
 	}
-	if err := countInto(`SELECT survey_id, COUNT(*) FROM survey_bindings WHERE survey_id IN (`+inClause+`) GROUP BY survey_id`, func(i, n int) {
+	if err := countInto(`SELECT survey_id, COUNT(*) FROM survey_bindings WHERE survey_id IN `, func(i, n int) {
 		list[i].BindingCount = n
 	}); err != nil {
 		return err
 	}
-	return countInto(`SELECT survey_id, COUNT(*) FROM survey_responses WHERE survey_id IN (`+inClause+`) GROUP BY survey_id`, func(i, n int) {
+	return countInto(`SELECT survey_id, COUNT(*) FROM survey_responses WHERE survey_id IN `, func(i, n int) {
 		list[i].ResponseCount = n
 	})
 }

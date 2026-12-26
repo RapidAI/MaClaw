@@ -19,16 +19,31 @@ func NewPgInstanceStore(db *sql.DB) *PgInstanceStore {
 	return &PgInstanceStore{db: db}
 }
 
+func extractWorkflowInstanceIndexedFields(data map[string]interface{}) (workflowName, initiatorID, initiatorName, approverID, result string) {
+	if len(data) == 0 {
+		return "", "", "", "", ""
+	}
+	str := func(k string) string {
+		if v, ok := data[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	return str("workflow_name"), str("initiator_id"), str("initiator_name"), str("approver_id"), str("result")
+}
+
 func (s *PgInstanceStore) Create(ctx context.Context, inst *WorkflowInstance) error {
 	dataJSON, err := json.Marshal(inst.InstanceData)
 	if err != nil {
 		return err
 	}
+	wfName, initID, initName, apprID, res := extractWorkflowInstanceIndexedFields(inst.InstanceData)
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO workflow_instances (id, tenant_id, workflow_id, version_id, status, current_node_id, instance_data, trigger_data, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		`INSERT INTO workflow_instances (id, tenant_id, workflow_id, version_id, status, current_node_id, instance_data, trigger_data, created_at, workflow_name, initiator_id, initiator_name, approver_id, result)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		inst.ID, store.TenantIDFromContext(ctx), inst.WorkflowID, inst.VersionID, inst.Status,
 		inst.CurrentNodeID, dataJSON, inst.TriggerData, inst.CreatedAt,
+		wfName, initID, initName, apprID, res,
 	)
 	return err
 }
@@ -82,9 +97,10 @@ func (s *PgInstanceStore) UpdateInstanceData(ctx context.Context, id string, dat
 	if err != nil {
 		return err
 	}
+	wfName, initID, initName, apprID, res := extractWorkflowInstanceIndexedFields(data)
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE workflow_instances SET instance_data = $1 WHERE id = $2 AND tenant_id = $3`,
-		dataJSON, id, store.TenantIDFromContext(ctx))
+		`UPDATE workflow_instances SET instance_data = $1, workflow_name = $2, initiator_id = $3, initiator_name = $4, approver_id = $5, result = $6 WHERE id = $7 AND tenant_id = $8`,
+		dataJSON, wfName, initID, initName, apprID, res, id, store.TenantIDFromContext(ctx))
 	return err
 }
 
@@ -100,10 +116,11 @@ func (s *PgInstanceStore) UpdateInstanceDataCAS(ctx context.Context, id string, 
 	if err != nil {
 		return 0, err
 	}
+	wfName, initID, initName, apprID, wfRes := extractWorkflowInstanceIndexedFields(data)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE workflow_instances SET instance_data = $1, row_version = row_version + 1
-		 WHERE id = $2 AND tenant_id = $3 AND row_version = $4`,
-		dataJSON, id, store.TenantIDFromContext(ctx), expectedVersion)
+		`UPDATE workflow_instances SET instance_data = $1, workflow_name = $2, initiator_id = $3, initiator_name = $4, approver_id = $5, result = $6, row_version = row_version + 1
+		 WHERE id = $7 AND tenant_id = $8 AND row_version = $9`,
+		dataJSON, wfName, initID, initName, apprID, wfRes, id, store.TenantIDFromContext(ctx), expectedVersion)
 	if err != nil {
 		return 0, err
 	}
@@ -230,7 +247,7 @@ func (s *PgInstanceStore) FindCompletedWithoutConfirmations(ctx context.Context,
 // Supports filtering by status, date range, and workflow type.
 // Sorted by created_at DESC with pagination.
 func (s *PgInstanceStore) QueryMyInitiated(ctx context.Context, userID string, filter DirectoryFilter) ([]DirectoryItem, int, error) {
-	baseWhere := `tenant_id = ? AND json_extract(instance_data, '$.initiator_id') = ?`
+	baseWhere := `tenant_id = ? AND initiator_id = ?`
 	args := []interface{}{store.TenantIDFromContext(ctx), userID}
 
 	if filter.Status != "" {
@@ -246,7 +263,7 @@ func (s *PgInstanceStore) QueryMyInitiated(ctx context.Context, userID string, f
 		args = append(args, filter.DateTo.Format(time.RFC3339Nano))
 	}
 	if filter.WorkflowType != "" {
-		baseWhere += ` AND json_extract(instance_data, '$.workflow_name') = ?`
+		baseWhere += ` AND workflow_name = ?`
 		args = append(args, filter.WorkflowType)
 	}
 
@@ -484,7 +501,7 @@ func (s *PgInstanceStore) QueryCompleted(ctx context.Context, userID string, fil
 	// - OR there's a confirmation record with recipient_id = userID
 	// - OR there's a node_execution assigned to userID
 	baseWhere := `wi.tenant_id = ? AND (wi.status IN (?, ?, ?, ?)) AND (
-		json_extract(wi.instance_data, '$.initiator_id') = ?
+		wi.initiator_id = ?
 		OR EXISTS (SELECT 1 FROM confirmations c WHERE c.instance_id = wi.id AND c.recipient_id = ?)
 	)`
 	args := []interface{}{
@@ -502,11 +519,11 @@ func (s *PgInstanceStore) QueryCompleted(ctx context.Context, userID string, fil
 		args = append(args, filter.DateTo.Format(time.RFC3339Nano))
 	}
 	if filter.WorkflowType != "" {
-		baseWhere += ` AND json_extract(wi.instance_data, '$.workflow_name') = ?`
+		baseWhere += ` AND wi.workflow_name = ?`
 		args = append(args, filter.WorkflowType)
 	}
 	if filter.Result != "" {
-		baseWhere += ` AND json_extract(wi.instance_data, '$.result') = ?`
+		baseWhere += ` AND wi.result = ?`
 		args = append(args, filter.Result)
 	}
 	if filter.Status != "" {

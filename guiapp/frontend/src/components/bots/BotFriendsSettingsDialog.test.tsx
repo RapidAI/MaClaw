@@ -37,7 +37,7 @@ describe('BotFriendsSettingsDialog', () => {
             />,
         );
 
-        expect(screen.getByTestId('bot-settings-tab-friends')).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByTestId('bot-settings-tab-friends').getAttribute('aria-selected')).toBe('true');
         expect((await screen.findByTestId('bot-friends-empty')).textContent ?? '').toContain('还没有友好用户');
     });
 

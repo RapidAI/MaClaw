@@ -264,7 +264,7 @@ func TestModelRequestSurfaceRecoversLegacyGrantAgainstCanonicalScope(t *testing.
 		coordinator.Close()
 		t.Fatal(err)
 	}
-	if _, err := coordinator.db.Exec(`UPDATE semantic_route_materializations SET function_name=?, grant_json=? WHERE route_key=? AND function_name=?`, legacy.Token, legacyJSON, routeStateKey(scope), grants[0].Token); err != nil {
+	if _, err := coordinator.db.Exec(`UPDATE semantic_route_materializations SET function_name=?, grant_json=?, grant_nonce=? WHERE route_key=? AND function_name=?`, legacy.Token, legacyJSON, legacy.Nonce, routeStateKey(scope), grants[0].Token); err != nil {
 		coordinator.Close()
 		t.Fatal(err)
 	}

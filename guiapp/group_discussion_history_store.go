@@ -43,7 +43,7 @@ func NewGroupDiscussionHistoryStore(dbPath string) (*GroupDiscussionHistoryStore
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("group discussion history store: create dir: %w", err)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, fmt.Errorf("group discussion history store: open db: %w", err)
 	}

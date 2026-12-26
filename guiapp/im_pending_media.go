@@ -38,16 +38,39 @@ type pendingMediaEntry struct {
 
 // pendingMediaBuffer is a per-user buffer for media-only messages.
 type pendingMediaBuffer struct {
-	mu      sync.Mutex
-	entries map[string]*pendingMediaEntry // keyed by userID
+	mu       sync.Mutex
+	entries  map[string]*pendingMediaEntry // keyed by userID
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 func newPendingMediaBuffer() *pendingMediaBuffer {
 	b := &pendingMediaBuffer{
 		entries: make(map[string]*pendingMediaEntry),
+		stopCh:  make(chan struct{}),
 	}
 	go b.cleanupLoop()
 	return b
+}
+
+// Close stops the background cleanup goroutine and releases pending timers.
+func (b *pendingMediaBuffer) Close() {
+	if b == nil {
+		return
+	}
+	b.stopOnce.Do(func() {
+		if b.stopCh != nil {
+			close(b.stopCh)
+		}
+		b.mu.Lock()
+		for uid, entry := range b.entries {
+			if entry.timer != nil {
+				entry.timer.Stop()
+			}
+			delete(b.entries, uid)
+		}
+		b.mu.Unlock()
+	})
 }
 
 // Add appends attachments for userID and (re)starts the timeout timer.
@@ -116,7 +139,12 @@ func (b *pendingMediaBuffer) Drain(userID string) []MessageAttachment {
 func (b *pendingMediaBuffer) cleanupLoop() {
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-b.stopCh:
+			return
+		case <-ticker.C:
+		}
 		b.mu.Lock()
 		now := time.Now()
 		for uid, entry := range b.entries {

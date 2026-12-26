@@ -7,6 +7,7 @@ import { BotLLMSettingsDialog, type BotLLMProviderOption } from './BotLLMSetting
 import {
     BotNetworkSettingsDialog,
     BotSettingsTabs,
+    BotSubTabs,
     normalizeDesktopProxyMode,
     type BotNetworkSettingsLabels,
     type BotNetworkState,
@@ -182,6 +183,72 @@ describe('Bot settings tabs', () => {
         expect(screen.getByTestId('bot-settings-tab-voice').getAttribute('aria-selected')).toBe('true');
         fireEvent.click(screen.getByTestId('bot-settings-tab-model'));
         expect(onSelect).toHaveBeenCalledWith('model');
+    });
+
+    it('renders the 9-tab merged workspace layout and highlights paired parents', () => {
+        const onSelect = vi.fn();
+        render(
+            <BotSettingsTabs
+                active="desktop"
+                labels={{
+                    model: '模型',
+                    tools: 'MCP 与技能',
+                    search: '搜索引擎',
+                    knowledge: '知识库',
+                    network: '网络',
+                    computer: '电脑与节点',
+                    desktop: '内网节点',
+                    permission: '权限与本机',
+                    local: '本机访问',
+                    im: '连接与协作',
+                    friends: '好友协作',
+                    experience: '体验与提醒',
+                }}
+                onSelect={onSelect}
+            />,
+        );
+        const tabs = screen.getAllByRole('tab');
+        expect(tabs.map(t => t.textContent)).toEqual([
+            '模型',
+            'MCP 与技能',
+            '搜索引擎',
+            '知识库',
+            '网络',
+            '电脑与节点',
+            '权限与本机',
+            '连接与协作',
+            '体验与提醒',
+        ]);
+        expect(screen.getByTestId('bot-settings-tab-computer').getAttribute('aria-selected')).toBe('true');
+        expect(screen.queryByTestId('bot-settings-tab-desktop')).toBeNull();
+        expect(screen.queryByTestId('bot-settings-tab-local')).toBeNull();
+        expect(screen.queryByTestId('bot-settings-tab-friends')).toBeNull();
+
+        fireEvent.keyDown(screen.getByTestId('bot-settings-tabs'), { key: 'ArrowRight' });
+        expect(onSelect).toHaveBeenCalledWith('permission');
+    });
+
+    it('renders BotSubTabs and switches between paired sub-tabs', () => {
+        const onSelect = vi.fn();
+        render(
+            <BotSubTabs
+                active="computer"
+                items={[
+                    { id: 'computer', label: '运行与维护' },
+                    { id: 'desktop', label: '内网节点' },
+                ]}
+                onSelect={onSelect}
+            />,
+        );
+        expect(screen.getByTestId('bot-settings-subtab-computer').getAttribute('aria-selected')).toBe('true');
+        expect(screen.getByTestId('bot-settings-subtab-computer').getAttribute('tabindex')).toBe('0');
+        expect(screen.getByTestId('bot-settings-subtab-desktop').getAttribute('tabindex')).toBe('-1');
+        fireEvent.click(screen.getByTestId('bot-settings-subtab-computer'));
+        expect(onSelect).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('bot-settings-subtab-desktop'));
+        expect(onSelect).toHaveBeenCalledWith('desktop');
+        fireEvent.keyDown(screen.getByTestId('bot-settings-subtabs'), { key: 'ArrowRight' });
+        expect(onSelect).toHaveBeenLastCalledWith('desktop');
     });
 });
 

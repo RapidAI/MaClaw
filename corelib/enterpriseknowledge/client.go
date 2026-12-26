@@ -262,7 +262,7 @@ func MetaDBExists(dataDir string) bool {
 
 func openMetaDB(path string) (*sql.DB, error) {
 	// modernc.org/sqlite: busy_timeout in ms; single connection serializes writers.
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}

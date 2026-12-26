@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -25,21 +26,49 @@ func NewInstanceStore(db *sql.DB) workflow.InstanceStore {
 // WorkflowInstance CRUD
 // ---------------------------------------------------------------------------
 
+func extractInstanceIndexFields(data map[string]interface{}) (workflowName, initiatorID, initiatorName, approverID, result string) {
+	if data == nil {
+		return
+	}
+	if v, ok := data["workflow_name"].(string); ok {
+		workflowName = v
+	}
+	if v, ok := data["initiator_id"].(string); ok {
+		initiatorID = v
+	}
+	if v, ok := data["initiator_name"].(string); ok {
+		initiatorName = v
+	}
+	if v, ok := data["approver_id"].(string); ok {
+		approverID = v
+	}
+	if v, ok := data["result"].(string); ok {
+		result = v
+	}
+	return
+}
+
 func (s *instanceStore) Create(ctx context.Context, inst *workflow.WorkflowInstance) error {
 	dataJSON, err := json.Marshal(inst.InstanceData)
 	if err != nil {
 		return err
 	}
+	workflowName, initiatorID, initiatorName, approverID, result := extractInstanceIndexFields(inst.InstanceData)
 
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO workflow_instances (id, tenant_id, workflow_id, version_id, status, current_node_id, instance_data, trigger_data, created_at, completed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO workflow_instances (id, tenant_id, workflow_id, version_id, status, current_node_id, workflow_name, initiator_id, initiator_name, approver_id, result, instance_data, trigger_data, created_at, completed_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		inst.ID,
 		store.TenantIDFromContext(ctx),
 		inst.WorkflowID,
 		inst.VersionID,
 		string(inst.Status),
 		inst.CurrentNodeID,
+		workflowName,
+		initiatorID,
+		initiatorName,
+		approverID,
+		result,
 		string(dataJSON),
 		inst.TriggerData,
 		inst.CreatedAt.UTC().Format(time.RFC3339),
@@ -90,9 +119,15 @@ func (s *instanceStore) UpdateInstanceData(ctx context.Context, id string, data 
 	if err != nil {
 		return err
 	}
+	workflowName, initiatorID, initiatorName, approverID, result := extractInstanceIndexFields(data)
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE workflow_instances SET instance_data = ? WHERE id = ? AND tenant_id = ?`,
+		`UPDATE workflow_instances SET instance_data = ?, workflow_name = ?, initiator_id = ?, initiator_name = ?, approver_id = ?, result = ? WHERE id = ? AND tenant_id = ?`,
 		string(dataJSON),
+		workflowName,
+		initiatorID,
+		initiatorName,
+		approverID,
+		result,
 		id,
 		store.TenantIDFromContext(ctx),
 	)
@@ -111,10 +146,16 @@ func (s *instanceStore) UpdateInstanceDataCAS(ctx context.Context, id string, ex
 	if err != nil {
 		return 0, err
 	}
+	workflowName, initiatorID, initiatorName, approverID, result := extractInstanceIndexFields(data)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE workflow_instances SET instance_data = ?, row_version = row_version + 1
+		`UPDATE workflow_instances SET instance_data = ?, workflow_name = ?, initiator_id = ?, initiator_name = ?, approver_id = ?, result = ?, row_version = row_version + 1
 		 WHERE id = ? AND tenant_id = ? AND row_version = ?`,
 		string(dataJSON),
+		workflowName,
+		initiatorID,
+		initiatorName,
+		approverID,
+		result,
 		id,
 		store.TenantIDFromContext(ctx),
 		expectedVersion,
@@ -275,7 +316,7 @@ func (s *instanceStore) FindCompletedWithoutConfirmations(ctx context.Context, w
 
 func (s *instanceStore) QueryMyInitiated(ctx context.Context, userID string, filter workflow.DirectoryFilter) ([]workflow.DirectoryItem, int, error) {
 	filter.NormalizeFilter()
-	where := `tenant_id = ? AND json_extract(instance_data, '$.initiator_id') = ?`
+	where := `tenant_id = ? AND initiator_id = ?`
 	args := []any{store.TenantIDFromContext(ctx), userID}
 	if filter.Status != "" {
 		where += ` AND status = ?`
@@ -290,7 +331,7 @@ func (s *instanceStore) QueryMyInitiated(ctx context.Context, userID string, fil
 		args = append(args, filter.DateTo.Format(time.RFC3339))
 	}
 	if filter.WorkflowType != "" {
-		where += ` AND json_extract(instance_data, '$.workflow_name') = ?`
+		where += ` AND workflow_name = ?`
 		args = append(args, filter.WorkflowType)
 	}
 	return s.queryDirectory(ctx, where, args, filter, `created_at DESC`, "initiator")
@@ -298,7 +339,7 @@ func (s *instanceStore) QueryMyInitiated(ctx context.Context, userID string, fil
 
 func (s *instanceStore) QueryPendingMyAction(ctx context.Context, userID string, filter workflow.DirectoryFilter) ([]workflow.DirectoryItem, int, error) {
 	filter.NormalizeFilter()
-	where := `tenant_id = ? AND status = ? AND json_extract(instance_data, '$.approver_id') = ?`
+	where := `tenant_id = ? AND status = ? AND approver_id = ?`
 	args := []any{store.TenantIDFromContext(ctx), string(workflow.InstanceRunning), userID}
 	return s.queryDirectory(ctx, where, args, filter, `created_at ASC`, "approver")
 }
@@ -356,7 +397,13 @@ func (s *instanceStore) QueryPendingMyConfirmation(ctx context.Context, userID s
 
 func (s *instanceStore) QueryCompleted(ctx context.Context, userID string, filter workflow.DirectoryFilter) ([]workflow.DirectoryItem, int, error) {
 	filter.NormalizeFilter()
-	where := `tenant_id = ? AND (status IN (?, ?, ?, ?)) AND json_extract(instance_data, '$.initiator_id') = ?`
+	// QueryCompleted scopes strictly to rows initiated by userID, so every
+	// matching row has UserRole == "initiator". Filter role before COUNT/LIMIT
+	// so pagination totals stay accurate.
+	if filter.Role != "" && filter.Role != "initiator" {
+		return nil, 0, nil
+	}
+	where := `tenant_id = ? AND (status IN (?, ?, ?, ?)) AND initiator_id = ?`
 	args := []any{store.TenantIDFromContext(ctx), string(workflow.InstanceCompleted), string(workflow.InstanceFailed), string(workflow.InstanceWithdrawn), string(workflow.InstanceCancelled), userID}
 	if filter.DateFrom != nil {
 		where += ` AND completed_at >= ?`
@@ -367,11 +414,11 @@ func (s *instanceStore) QueryCompleted(ctx context.Context, userID string, filte
 		args = append(args, filter.DateTo.Format(time.RFC3339))
 	}
 	if filter.WorkflowType != "" {
-		where += ` AND json_extract(instance_data, '$.workflow_name') = ?`
+		where += ` AND workflow_name = ?`
 		args = append(args, filter.WorkflowType)
 	}
 	if filter.Result != "" {
-		where += ` AND json_extract(instance_data, '$.result') = ?`
+		where += ` AND result = ?`
 		args = append(args, filter.Result)
 	}
 	if filter.Status != "" {
@@ -388,7 +435,7 @@ func (s *instanceStore) QueryCompleted(ctx context.Context, userID string, filte
 	}
 
 	offset := (filter.Page - 1) * filter.PageSize
-	rows, err := s.db.QueryContext(ctx, `SELECT id, workflow_id, status, instance_data, created_at, completed_at FROM workflow_instances WHERE `+where+` ORDER BY completed_at DESC LIMIT ? OFFSET ?`, append(args, filter.PageSize, offset)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, workflow_id, status, workflow_name, initiator_name, result, instance_data, created_at, completed_at FROM workflow_instances WHERE `+where+` ORDER BY completed_at DESC LIMIT ? OFFSET ?`, append(args, filter.PageSize, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -399,19 +446,17 @@ func (s *instanceStore) QueryCompleted(ctx context.Context, userID string, filte
 		var item workflow.DirectoryItem
 		var workflowID, status, dataJSON, createdAt string
 		var completedAt sql.NullString
-		if err := rows.Scan(&item.InstanceID, &workflowID, &status, &dataJSON, &createdAt, &completedAt); err != nil {
+		if err := rows.Scan(&item.InstanceID, &workflowID, &status, &item.WorkflowName, &item.InitiatorName, &item.Result, &dataJSON, &createdAt, &completedAt); err != nil {
 			return nil, 0, err
 		}
 		item.Status = status
+		item.UserRole = "initiator"
 		item.InitiatedAt = mustParseTime(createdAt)
 		if completedAt.Valid && completedAt.String != "" {
 			t := mustParseTime(completedAt.String)
 			item.CompletedAt = &t
 		}
-		populateDirectoryItemFromJSON(&item, dataJSON, userID)
-		if filter.Role != "" && item.UserRole != filter.Role {
-			continue
-		}
+		populateDirectoryItemEscalation(&item, dataJSON)
 		_ = workflowID
 		items = append(items, item)
 	}
@@ -427,7 +472,7 @@ func (s *instanceStore) queryDirectory(ctx context.Context, where string, args [
 		return nil, 0, nil
 	}
 	offset := (filter.Page - 1) * filter.PageSize
-	rows, err := s.db.QueryContext(ctx, `SELECT id, workflow_id, status, current_node_id, instance_data, created_at, completed_at FROM workflow_instances WHERE `+where+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`, append(args, filter.PageSize, offset)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, workflow_id, status, current_node_id, workflow_name, initiator_name, result, instance_data, created_at, completed_at FROM workflow_instances WHERE `+where+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`, append(args, filter.PageSize, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -438,7 +483,7 @@ func (s *instanceStore) queryDirectory(ctx context.Context, where string, args [
 		var item workflow.DirectoryItem
 		var workflowID, dataJSON, createdAt string
 		var completedAt sql.NullString
-		if err := rows.Scan(&item.InstanceID, &workflowID, &item.Status, &item.CurrentNode, &dataJSON, &createdAt, &completedAt); err != nil {
+		if err := rows.Scan(&item.InstanceID, &workflowID, &item.Status, &item.CurrentNode, &item.WorkflowName, &item.InitiatorName, &item.Result, &dataJSON, &createdAt, &completedAt); err != nil {
 			return nil, 0, err
 		}
 		item.UserRole = role
@@ -447,11 +492,28 @@ func (s *instanceStore) queryDirectory(ctx context.Context, where string, args [
 			t := mustParseTime(completedAt.String)
 			item.CompletedAt = &t
 		}
-		populateDirectoryItemFromJSON(&item, dataJSON, "")
+		populateDirectoryItemEscalation(&item, dataJSON)
 		_ = workflowID
 		items = append(items, item)
 	}
 	return items, total, rows.Err()
+}
+
+// populateDirectoryItemEscalation avoids JSON parsing on the common path when
+// no escalation keys exist in instance_data, since scalar directory fields are
+// now read directly from relational columns.
+func populateDirectoryItemEscalation(item *workflow.DirectoryItem, dataJSON string) {
+	if item == nil || dataJSON == "" || dataJSON == "{}" {
+		return
+	}
+	if !strings.Contains(dataJSON, "escalat") {
+		return
+	}
+	var data map[string]any
+	if json.Unmarshal([]byte(dataJSON), &data) != nil {
+		return
+	}
+	workflow.ApplyEscalationFieldsToDirectoryItem(item, data)
 }
 
 func populateDirectoryItemFromJSON(item *workflow.DirectoryItem, dataJSON string, userID string) {

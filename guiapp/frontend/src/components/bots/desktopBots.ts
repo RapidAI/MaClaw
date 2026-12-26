@@ -12,10 +12,14 @@ export interface DesktopBot {
     createdAt: number;
     // Copied from the hub list. This client does not recompute it from CreatedAt.
     primary?: boolean;
+    // Hub instance id behind this bot (for diagnostics).
+    instanceId?: string;
     // shared, isolated, or none. Missing means the shared computer.
     desktopMode?: string;
-    // Local computer this bot uses. Empty is the cloud computer.
+    // Local computer this bot's agent (maclawsrv) runs on. Empty is cloud/default srv.
     nodeId?: string;
+    // Computer this bot's screen/desktop drives when separate from nodeId.
+    computerNodeId?: string;
     // Bound desktop kind: empty/linux for the remote Linux desktop, or
     // android_tablet/android_phone for a redroid container. Fixed at create.
     desktopType?: string;
@@ -1830,10 +1834,10 @@ export function orderDesktopTranscript(messages: DesktopBotMessage[]): DesktopBo
 export function saveBotMessages(userId: string, botId: string, messages: DesktopBotMessage[]) {
     const key = desktopUserKey(userId);
     const memoryKey = transcriptMemoryKey(key, botId);
-    failedTranscriptMemory.set(memoryKey, messages);
     // 落盘前排序：迟到的回话按服务器时间坐回它回答的那一轮旁边，混着无时间
     // 戳的行时保持原顺序（orderDesktopTranscript 的 timed 门负责这件事）。
     const kept = orderDesktopTranscript(messages).slice(-80).map(withoutImageBytes);
+    failedTranscriptMemory.set(memoryKey, kept);
     let persisted = false;
     const store = storage();
     if (store) {

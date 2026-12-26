@@ -64,9 +64,11 @@ type Node struct {
 	TenantID     string `json:"tenant_id"`
 	Name         string `json:"name"`
 	Kind         string `json:"kind"` // direct or tunnel
-	HasDesktopd  bool   `json:"has_desktopd"`
-	HasSrv       bool   `json:"has_srv"`
-	Version      string `json:"version,omitempty"`
+	HasDesktopd     bool   `json:"has_desktopd"`
+	HasSrv          bool   `json:"has_srv"`
+	Version         string `json:"version,omitempty"`
+	DesktopdVersion string `json:"desktopd_version,omitempty"`
+	SrvVersion      string `json:"srv_version,omitempty"`
 	SecretHash   string `json:"secret_hash,omitempty"`
 	HubTokenHash string `json:"hub_token_hash,omitempty"`
 	DesktopdKey  string `json:"desktopd_key,omitempty"`
@@ -1211,11 +1213,20 @@ func (b *Broker) probe(node Node) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	var parts []string
-	if node.HasDesktopd && b.desktopdHealthy(ctx, node) {
-		parts = append(parts, "desktopd")
+	var desktopdVer, srvVer string
+	if node.HasDesktopd {
+		if ok, ver := b.desktopdHealth(ctx, node); ok {
+			desktopdVer = ver
+			if ver != "" {
+				parts = append(parts, "desktopd "+ver)
+			} else {
+				parts = append(parts, "desktopd")
+			}
+		}
 	}
 	if node.HasSrv {
 		if ver := b.srvVersion(ctx, node); ver != "" {
+			srvVer = ver
 			parts = append(parts, "srv "+ver)
 		}
 	}
@@ -1233,20 +1244,26 @@ func (b *Broker) probe(node Node) {
 	sess := b.sessions[node.ID]
 	if ok && sess != nil && !sess.IsClosed() {
 		current.Version = shown
+		if desktopdVer != "" {
+			current.DesktopdVersion = desktopdVer
+		}
+		if srvVer != "" {
+			current.SrvVersion = srvVer
+		}
 		b.nodes[node.ID] = current
 	}
 	b.mu.Unlock()
 }
 
-func (b *Broker) desktopdHealthy(ctx context.Context, node Node) bool {
+func (b *Broker) desktopdHealth(ctx context.Context, node Node) (bool, string) {
 	client := b.Client(node.TenantID, node.ID, edgelink.TargetDesktopd)
 	if client == nil {
 		log.Printf("[edge] probe desktopd node=%s no tunnel", node.ID)
-		return false
+		return false, ""
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://desktopd.node.invalid/v1/health", nil)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	if key := strings.TrimSpace(node.DesktopdKey); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -1254,22 +1271,27 @@ func (b *Broker) desktopdHealthy(ctx context.Context, node Node) bool {
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[edge] probe desktopd node=%s err=%v", node.ID, err)
-		return false
+		return false, ""
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
 		log.Printf("[edge] probe desktopd node=%s status=%d", node.ID, resp.StatusCode)
-		return false
+		return false, ""
 	}
 	var parsed struct {
-		OK bool `json:"ok"`
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
 	}
 	if json.Unmarshal(body, &parsed) != nil || !parsed.OK {
 		log.Printf("[edge] probe desktopd node=%s health not ok", node.ID)
-		return false
+		return false, ""
 	}
-	return true
+	ver := strings.TrimSpace(parsed.Version)
+	if strings.ContainsAny(ver, "\r\n") || len(ver) > 32 {
+		ver = ""
+	}
+	return true, ver
 }
 
 func (b *Broker) srvVersion(ctx context.Context, node Node) string {
@@ -1324,7 +1346,15 @@ func (b *Broker) ApplyLive(node *Node) {
 	if strings.TrimSpace(live.Version) != "" {
 		node.Version = live.Version
 	}
-	node.LastSeen = live.LastSeen
+	if strings.TrimSpace(live.DesktopdVersion) != "" {
+		node.DesktopdVersion = live.DesktopdVersion
+	}
+	if strings.TrimSpace(live.SrvVersion) != "" {
+		node.SrvVersion = live.SrvVersion
+	}
+	if !live.LastSeen.IsZero() {
+		node.LastSeen = live.LastSeen
+	}
 }
 
 // Online reports whether the node has a live link now.

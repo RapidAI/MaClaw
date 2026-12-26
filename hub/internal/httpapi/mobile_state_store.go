@@ -232,14 +232,14 @@ func mobileOpenStateDB(statePath string) (*sql.DB, bool, error) {
 		mobileSQLiteState.fallback = true
 		return nil, true, err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		mobileSQLiteState.fallback = true
 		return nil, true, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`); err == nil {
-		_, err = db.Exec(mobileStateSchema)
+	if _, err = db.Exec(mobileStateSchema); err == nil {
+		err = mobileEnsureRelationalSchema(db)
 	}
 	if err == nil {
 		err = os.Chmod(dbPath, 0o600)
@@ -606,81 +606,31 @@ func mobileReadStateDB(db *sql.DB) (mobilePersistentState, error) {
 		PushPending: make(map[string][]mobilePushPendingItem), ServerProfiles: make(map[string]mobileServerProfileRecord),
 		SSHVaultSecrets: make(map[string]mobileSSHVaultRecord),
 	}
-	if err := mobileReadPayloads(db, "drafts", func(raw []byte) error {
-		var record mobileDocumentDraftRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		state.Drafts[record.ID] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadDraftsRelDB(db, state.Drafts); err != nil {
 		return state, err
 	}
-	if err := mobileReadPayloads(db, "exports", func(raw []byte) error {
-		var record mobileDocumentExportRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		state.Exports[record.JobID] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadExportsRelDB(db, state.Exports); err != nil {
 		return state, err
 	}
-	if err := mobileReadPayloads(db, "uploads", func(raw []byte) error {
-		var record mobileDocumentUploadRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		state.Uploads[record.TaskID] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadUploadsRelDB(db, state.Uploads); err != nil {
 		return state, err
 	}
-	if err := mobileReadPayloads(db, "meeting_recordings", func(raw []byte) error {
-		var record mobileMeetingRecording
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		state.MeetingRecordings[record.ID] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadMeetingsRelDB(db, state.MeetingRecordings); err != nil {
 		return state, err
 	}
-	if err := mobileReadPayloads(db, "digital_employee_tasks", func(raw []byte) error {
-		var record mobileDigitalEmployeeTaskRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		state.DigitalEmployeeTasks[record.TaskID] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadDigitalTasksRelDB(db, state.DigitalEmployeeTasks); err != nil {
 		return state, err
 	}
-	if err := mobileReadPushDevices(db, state.PushDevices); err != nil {
+	if err := mobileReadPushDevicesRelDB(db, state.PushDevices); err != nil {
 		return state, err
 	}
-	if err := mobileReadPushPending(db, state.PushPending); err != nil {
+	if err := mobileReadPushPendingRelDB(db, state.PushPending); err != nil {
 		return state, err
 	}
-	if err := mobileReadPayloads(db, "server_profiles", func(raw []byte) error {
-		var record mobileServerProfileRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		key := record.TenantID + "\x00" + record.OwnerID + "\x00" + record.SourceMachineID + "\x00" + record.ProfileID
-		state.ServerProfiles[key] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadServerProfilesRelDB(db, state.ServerProfiles); err != nil {
 		return state, err
 	}
-	if err := mobileReadPayloads(db, "ssh_configs", func(raw []byte) error {
-		var record mobileSSHVaultRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return err
-		}
-		state.SSHVaultSecrets[mobileSSHVaultMapKey(record.TenantID, record.OwnerID, record.ProfileID)] = record
-		return nil
-	}); err != nil {
+	if err := mobileReadSSHConfigsRelDB(db, state.SSHVaultSecrets); err != nil {
 		return state, err
 	}
 	return state, nil
@@ -754,102 +704,39 @@ func mobileJSONPayload(record any) (string, error) {
 }
 
 func mobileWriteDraftTx(tx *sql.Tx, record mobileDocumentDraftRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO drafts(id,tenant_id,owner_id,updated_at,payload) VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id,owner_id=excluded.owner_id,updated_at=excluded.updated_at,payload=excluded.payload`,
-		record.ID, record.TenantID, record.OwnerID, record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteDraftRelTx(tx, record)
 }
 
 func mobileWriteExportTx(tx *sql.Tx, record mobileDocumentExportRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO exports(id,tenant_id,owner_id,draft_id,status,created_at,payload) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id,owner_id=excluded.owner_id,draft_id=excluded.draft_id,status=excluded.status,created_at=excluded.created_at,payload=excluded.payload`,
-		record.JobID, record.TenantID, record.OwnerID, record.DraftID, record.Status, record.CreatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteExportRelTx(tx, record)
 }
 
 func mobileWriteUploadTx(tx *sql.Tx, record mobileDocumentUploadRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO uploads(id,tenant_id,owner_id,draft_id,status,updated_at,payload) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id,owner_id=excluded.owner_id,draft_id=excluded.draft_id,status=excluded.status,updated_at=excluded.updated_at,payload=excluded.payload`,
-		record.TaskID, record.TenantID, record.OwnerID, record.DraftID, record.Status, record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteUploadRelTx(tx, record)
 }
 
 func mobileWriteMeetingTx(tx *sql.Tx, record mobileMeetingRecording) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO meeting_recordings(id,tenant_id,owner_id,status,updated_at,payload) VALUES(?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id,owner_id=excluded.owner_id,status=excluded.status,updated_at=excluded.updated_at,payload=excluded.payload`,
-		record.ID, record.TenantID, record.OwnerID, record.Status, record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteMeetingRelTx(tx, record)
 }
 
 func mobileWriteDigitalTaskTx(tx *sql.Tx, record mobileDigitalEmployeeTaskRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO digital_employee_tasks(id,tenant_id,owner_id,employee_id,status,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id,owner_id=excluded.owner_id,employee_id=excluded.employee_id,status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,payload=excluded.payload`,
-		record.TaskID, record.TenantID, record.OwnerID, record.EmployeeID, record.Status, record.CreatedAt.UTC().Format(time.RFC3339Nano), record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteDigitalTaskRelTx(tx, record)
 }
 
 func mobileWritePushDeviceTx(tx *sql.Tx, tenantID, ownerID string, record mobilePushDevice) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO push_devices(tenant_id,owner_id,id,device_id,updated_at,payload) VALUES(?,?,?,?,?,?)
-		ON CONFLICT(tenant_id,owner_id,id) DO UPDATE SET device_id=excluded.device_id,updated_at=excluded.updated_at,payload=excluded.payload`,
-		tenantID, ownerID, record.Token, record.DeviceID, record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWritePushDeviceRelTx(tx, tenantID, ownerID, record)
 }
 
 func mobileWritePushPendingTx(tx *sql.Tx, tenantID, ownerID string, record mobilePushPendingItem) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO push_pending(tenant_id,owner_id,id,status,task_id,created_at,payload) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(tenant_id,owner_id,id) DO UPDATE SET status=excluded.status,task_id=excluded.task_id,created_at=excluded.created_at,payload=excluded.payload`,
-		tenantID, ownerID, record.ID, record.Status, record.TaskID, record.CreatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWritePushPendingRelTx(tx, tenantID, ownerID, record)
 }
 
 func mobileWriteServerProfileTx(tx *sql.Tx, record mobileServerProfileRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO server_profiles(tenant_id,owner_id,source_machine_id,id,host,updated_at,payload) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(tenant_id,owner_id,source_machine_id,id) DO UPDATE SET host=excluded.host,updated_at=excluded.updated_at,payload=excluded.payload`,
-		record.TenantID, record.OwnerID, record.SourceMachineID, record.ProfileID, record.Host, record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteServerProfileRelTx(tx, record)
 }
 
 func mobileWriteSSHConfigTx(tx *sql.Tx, record mobileSSHVaultRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO ssh_configs(tenant_id,owner_id,profile_id,updated_at,payload) VALUES(?,?,?,?,?)
-		ON CONFLICT(tenant_id,owner_id,profile_id) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload`,
-		record.TenantID, record.OwnerID, record.ProfileID, record.UpdatedAt.UTC().Format(time.RFC3339Nano), payload)
-	return err
+	return mobileWriteSSHConfigRelTx(tx, record)
 }
 
 func mobileRunStateTransaction(write func(*sql.Tx) error) {
@@ -1124,23 +1011,7 @@ func mobilePersistPushUser(tenantID, ownerID string) {
 	mobilePushState.Unlock()
 	owners := []mobileStateOwner{{tenantID: tenantID, ownerID: ownerID}}
 	mobileRunOwnedStateTransaction(owners, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM push_devices WHERE tenant_id=? AND owner_id=?`, tenantID, ownerID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM push_pending WHERE tenant_id=? AND owner_id=?`, tenantID, ownerID); err != nil {
-			return err
-		}
-		for _, record := range devices {
-			if err := mobileWritePushDeviceTx(tx, tenantID, ownerID, record); err != nil {
-				return err
-			}
-		}
-		for _, record := range pending {
-			if err := mobileWritePushPendingTx(tx, tenantID, ownerID, record); err != nil {
-				return err
-			}
-		}
-		return nil
+		return mobileSyncPushUserTx(tx, tenantID, ownerID, devices, pending)
 	})
 }
 

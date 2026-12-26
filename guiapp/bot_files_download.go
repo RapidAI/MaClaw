@@ -142,21 +142,29 @@ func botFilesIndexPath() string {
 	return filepath.Join(maclawpath.DataDir(), "bot_files_saved.json")
 }
 
-// botFilesIndex is the saved-file index. The caller holds botFilesMu.
-// The map is cached for this process; every write replaces it.
+// botFilesIndex is the saved-file index backed by SQLite (bot_saved_files).
+// The caller holds botFilesMu.
 func botFilesIndex() map[string]string {
 	if botFilesCached != nil {
 		return botFilesCached
 	}
-	out := map[string]string{}
-	raw, err := os.ReadFile(botFilesIndexPath())
+	p := botFilesIndexPath()
+	db, err := openGuiappMiscDB(filepath.Dir(p))
 	if err != nil {
-		if os.IsNotExist(err) {
-			botFilesCached = out
-		}
-		return out
+		return map[string]string{}
 	}
-	if json.Unmarshal(raw, &out) != nil {
+	if raw, readErr := os.ReadFile(p); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		out := map[string]string{}
+		if json.Unmarshal(raw, &out) == nil {
+			if writeBotSavedFilesSQLite(db, out) == nil {
+				_ = os.Rename(p, p+".migrated")
+			}
+			botFilesCached = out
+			return out
+		}
+	}
+	out, err := readBotSavedFilesSQLite(db)
+	if err != nil {
 		return map[string]string{}
 	}
 	botFilesCached = out
@@ -171,17 +179,15 @@ func botFilesRemember(ref, path string) {
 		return
 	}
 	idx[ref] = path
-	botFilesStore(idx)
+	if db, err := openGuiappMiscDB(filepath.Dir(botFilesIndexPath())); err == nil {
+		_ = upsertBotSavedFileSQLite(db, ref, path)
+	}
 }
 
 func botFilesStore(idx map[string]string) {
 	botFilesCached = idx
-	raw, _ := json.MarshalIndent(idx, "", "  ")
-	p := botFilesIndexPath()
-	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, p)
+	if db, err := openGuiappMiscDB(filepath.Dir(botFilesIndexPath())); err == nil {
+		_ = writeBotSavedFilesSQLite(db, idx)
 	}
 }
 

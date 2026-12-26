@@ -82,7 +82,8 @@ func NewSQLiteDynamicEffectReceiptStore(path string) (*SQLiteDynamicEffectReceip
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create dynamic effect receipt store directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +91,6 @@ func NewSQLiteDynamicEffectReceiptStore(path string) (*SQLiteDynamicEffectReceip
 	db.SetMaxIdleConns(1)
 	store := &SQLiteDynamicEffectReceiptStore{db: db}
 	for _, statement := range []string{
-		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`, `PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS dynamic_effect_receipts (
 			operation_id TEXT PRIMARY KEY,
 			receipt_digest TEXT NOT NULL,

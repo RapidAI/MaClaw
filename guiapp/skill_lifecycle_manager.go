@@ -3,7 +3,6 @@ package guiapp
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
-	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
 )
 
@@ -1426,38 +1424,17 @@ func (m *SkillLifecycleManager) saveOrReplace(item SkillUploadQueueItem) error {
 }
 
 func (m *SkillLifecycleManager) loadQueueLocked() (skillUploadQueueFile, error) {
-	var q skillUploadQueueFile
 	if strings.TrimSpace(m.queuePath) == "" {
-		return q, fmt.Errorf("skill upload queue path is empty")
+		return skillUploadQueueFile{}, fmt.Errorf("skill upload queue path is empty")
 	}
-	data, err := os.ReadFile(m.queuePath)
-	if os.IsNotExist(err) {
-		return q, nil
-	}
-	if err != nil {
-		return q, err
-	}
-	if len(data) == 0 {
-		return q, nil
-	}
-	if err := json.Unmarshal(data, &q); err != nil {
-		return q, err
-	}
-	return q, nil
+	return loadSkillUploadQueueSQLite(filepath.Dir(m.queuePath), m.queuePath)
 }
 
 func (m *SkillLifecycleManager) saveQueueLocked(q skillUploadQueueFile) error {
 	if strings.TrimSpace(m.queuePath) == "" {
 		return fmt.Errorf("skill upload queue path is empty")
 	}
-	if err := os.MkdirAll(filepath.Dir(m.queuePath), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(q, "", "  ")
-	if err != nil {
-		return err
-	}
-	return fileutil.AtomicWriteFile(m.queuePath, data, 0o644)
+	return saveSkillUploadQueueSQLite(filepath.Dir(m.queuePath), q)
 }
 
 func skillUploadQueueID(skillName, localHash string) string {

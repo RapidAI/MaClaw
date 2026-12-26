@@ -582,16 +582,23 @@ func (a *App) loadBubaoPatrolState() bubaoPatrolState {
 	if path == "" {
 		return bubaoPatrolState{}
 	}
-	raw, err := os.ReadFile(path)
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("[bubao-patrol] read state failed path=%s err=%v", path, err)
-		}
+		log.Printf("[bubao-patrol] open state db failed path=%s err=%v", path, err)
 		return bubaoPatrolState{}
 	}
-	var state bubaoPatrolState
-	if err := json.Unmarshal(raw, &state); err != nil {
-		log.Printf("[bubao-patrol] decode state failed path=%s err=%v", path, err)
+	if raw, readErr := os.ReadFile(path); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		var state bubaoPatrolState
+		if decErr := json.Unmarshal(raw, &state); decErr == nil {
+			if writeBubaoPatrolStateSQLite(db, state) == nil {
+				_ = os.Rename(path, path+".migrated")
+			}
+			return state
+		}
+	}
+	state, err := readBubaoPatrolStateSQLite(db)
+	if err != nil {
+		log.Printf("[bubao-patrol] read state db failed err=%v", err)
 		return bubaoPatrolState{}
 	}
 	return state
@@ -602,14 +609,11 @@ func (a *App) saveBubaoPatrolState(state bubaoPatrolState) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return writeBubaoPatrolStateSQLite(db, state)
 }
 
 // ---- survey ----

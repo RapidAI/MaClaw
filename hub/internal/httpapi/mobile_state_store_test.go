@@ -65,13 +65,13 @@ func mobileStateDBForTest(t *testing.T, statePath string) *sql.DB {
 
 func readMobileDraftForTest(t *testing.T, statePath, tenantID, id string) mobileDocumentDraftRecord {
 	t.Helper()
-	payload, err := mobileStateRowPayloadForTest(mobileStateDBForTest(t, statePath), "drafts", tenantID, id)
-	if err != nil {
+	all := make(map[string]mobileDocumentDraftRecord)
+	if err := mobileReadDraftsRelDB(mobileStateDBForTest(t, statePath), all); err != nil {
 		t.Fatalf("read draft %q: %v", id, err)
 	}
-	var record mobileDocumentDraftRecord
-	if err := json.Unmarshal([]byte(payload), &record); err != nil {
-		t.Fatal(err)
+	record, ok := all[id]
+	if !ok || record.TenantID != tenantID {
+		t.Fatalf("draft %q (tenant %q) not found", id, tenantID)
 	}
 	return record
 }

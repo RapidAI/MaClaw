@@ -543,19 +543,28 @@ func loadKnowledgeSyncMeta(baseDir string, principal *auth.ViewerPrincipal) (*kn
 		}
 	}
 	metaPath := filepath.Join(dir, "meta.json")
-	data, err := os.ReadFile(metaPath)
-	if err != nil {
-		return nil, "", nil
+	var meta *knowledgeSyncMeta
+	if data, err := os.ReadFile(metaPath); err == nil {
+		var legacy knowledgeSyncMeta
+		if json.Unmarshal(data, &legacy) == nil {
+			meta = &legacy
+			if saveKnowledgeSyncMetaSQLite(baseDir, dir, meta) == nil {
+				_ = os.Remove(metaPath)
+			}
+		}
 	}
-	var meta knowledgeSyncMeta
-	if err := json.Unmarshal(data, &meta); err != nil {
-		return nil, "", nil
+	if meta == nil {
+		loaded, ok := loadKnowledgeSyncMetaSQLite(baseDir, dir)
+		if !ok {
+			return nil, "", nil
+		}
+		meta = loaded
 	}
 	packagePath := filepath.Join(dir, "package.mksync")
 	if _, err := os.Stat(packagePath); err != nil {
-		return &meta, "", nil
+		return meta, "", nil
 	}
-	return &meta, packagePath, nil
+	return meta, packagePath, nil
 }
 
 func removeKnowledgeSyncUserDirs(baseDir string, principal *auth.ViewerPrincipal) error {
@@ -567,6 +576,7 @@ func removeKnowledgeSyncUserDirs(baseDir string, principal *auth.ViewerPrincipal
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
+		deleteKnowledgeSyncMetaSQLite(baseDir, dir)
 		if err := os.RemoveAll(dir); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -590,11 +600,11 @@ func saveKnowledgeSyncPackageMeta(baseDir string, principal *auth.ViewerPrincipa
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
+	if err := saveKnowledgeSyncMetaSQLite(baseDir, dir, meta); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "meta.json"), data, 0o600)
+	_ = os.Remove(filepath.Join(dir, "meta.json"))
+	return nil
 }
 
 func deleteKnowledgeSyncPackage(baseDir string, principal *auth.ViewerPrincipal) error {
@@ -621,6 +631,7 @@ func knowledgeSyncMetaExpired(meta *knowledgeSyncMeta, now time.Time) bool {
 }
 
 func cleanupKnowledgeSyncPackages(baseDir string, now time.Time) error {
+	cleanupKnowledgeSyncPackagesSQLite(baseDir, now)
 	return filepath.WalkDir(baseDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d == nil || d.IsDir() || d.Name() != "meta.json" {
 			return nil

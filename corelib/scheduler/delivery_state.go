@@ -37,8 +37,24 @@ type DeliveryState struct {
 type DeliveryStateStore struct {
 	mu        sync.Mutex
 	path      string
+	db        *sql.DB
 	cache     *DeliveryState // nil until a load that finished the legacy file
 	loadNoted bool
+}
+
+func (s *DeliveryStateStore) openDBLocked() (*sql.DB, bool, error) {
+	if !testing.Testing() && s.db != nil {
+		return s.db, false, nil
+	}
+	db, err := openDeliveryStateDB(deliveryStateDBPath(s.path))
+	if err != nil {
+		return nil, false, err
+	}
+	if testing.Testing() {
+		return db, true, nil
+	}
+	s.db = db
+	return db, false, nil
 }
 
 // NewDeliveryStateStore creates a store at dataDir/scheduled_delivery_state.db.
@@ -154,11 +170,13 @@ func (s *DeliveryStateStore) loadFromDisk() (DeliveryState, error) {
 	if s.path == "" {
 		return DeliveryState{}, nil
 	}
-	db, err := openDeliveryStateDB(deliveryStateDBPath(s.path))
+	db, closeAfter, err := s.openDBLocked()
 	if err != nil {
 		return DeliveryState{}, err
 	}
-	defer db.Close()
+	if closeAfter {
+		defer db.Close()
+	}
 	if err := importDeliveryStateJSON(db, s.path); err != nil {
 		return DeliveryState{}, err
 	}
@@ -180,11 +198,13 @@ func (s *DeliveryStateStore) saveLocked(st DeliveryState) error {
 	if s.path == "" {
 		return nil
 	}
-	db, err := openDeliveryStateDB(deliveryStateDBPath(s.path))
+	db, closeAfter, err := s.openDBLocked()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	if closeAfter {
+		defer db.Close()
+	}
 	seal := deliveryLegacySeal(db, s.path)
 	if err := writeDeliveryState(db, st, seal); err != nil {
 		return err

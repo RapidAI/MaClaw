@@ -390,14 +390,26 @@ func (s *Service) SavePluginPackage(ctx context.Context, capabilityRef string, i
 	tenantID := tenantIDFromContext(ctx)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	packageURL := "/api/v1/plugins/" + item.ID + "/download"
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	versionKey := strings.TrimSpace(item.CurrentVersionKey)
 	if versionKey != "" {
 		var versionID string
-		err = s.db.QueryRowContext(ctx, `SELECT id FROM capability_versions WHERE tenant_id=? AND capability_ref=? AND version_key=?`, tenantID, item.ID, versionKey).Scan(&versionID)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM capability_versions WHERE tenant_id=? AND capability_ref=? AND version_key=?`, tenantID, item.ID, versionKey).Scan(&versionID)
 		if err == nil {
-			_, err = s.db.ExecContext(ctx, `UPDATE capability_versions SET package_url=?, package_checksum=?, package_signature=?, approved_permissions=?, package_zip=?, updated_at=? WHERE tenant_id=? AND id=?`,
-				packageURL, in.Checksum, in.Signature, approved, in.Zip, now, tenantID, versionID)
-			return err
+			if _, err = tx.ExecContext(ctx, `UPDATE capability_versions SET package_url=?, package_checksum=?, package_signature=?, approved_permissions=?, package_zip=NULL, updated_at=? WHERE tenant_id=? AND id=?`,
+				packageURL, in.Checksum, in.Signature, approved, now, tenantID, versionID); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO capability_version_packages (tenant_id, version_id, package_zip, updated_at) VALUES (?, ?, ?, ?)
+				ON CONFLICT(tenant_id, version_id) DO UPDATE SET package_zip=excluded.package_zip, updated_at=excluded.updated_at`,
+				tenantID, versionID, in.Zip, now); err != nil {
+				return err
+			}
+			return tx.Commit()
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -406,17 +418,24 @@ func (s *Service) SavePluginPackage(ctx context.Context, capabilityRef string, i
 		versionKey = "1"
 	}
 	versionID := newID("cap_ver")
-	_, err = s.db.ExecContext(ctx, `INSERT INTO capability_versions (
+	_, err = tx.ExecContext(ctx, `INSERT INTO capability_versions (
 		tenant_id, id, capability_ref, version, version_key, package_url, package_checksum, package_signature,
 		approved_permissions, package_zip, manifest_json, type_config_json, permissions_json, pricing_json,
 		license_json, compatibility_json, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '{}', '{}', '{}', '{}', 'approved', ?, ?)`,
-		tenantID, versionID, item.ID, versionKey, versionKey, packageURL, in.Checksum, in.Signature, approved, in.Zip, now, now)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '{}', '{}', '{}', '{}', '{}', '{}', 'approved', ?, ?)`,
+		tenantID, versionID, item.ID, versionKey, versionKey, packageURL, in.Checksum, in.Signature, approved, now, now)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE capabilities SET current_version_key=?, updated_at=? WHERE tenant_id=? AND id=?`, versionKey, now, tenantID, item.ID)
-	return err
+	if _, err = tx.ExecContext(ctx, `INSERT INTO capability_version_packages (tenant_id, version_id, package_zip, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(tenant_id, version_id) DO UPDATE SET package_zip=excluded.package_zip, updated_at=excluded.updated_at`,
+		tenantID, versionID, in.Zip, now); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE capabilities SET current_version_key=?, updated_at=? WHERE tenant_id=? AND id=?`, versionKey, now, tenantID, item.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ReadPluginPackage returns the current version zip. The approved text is the
@@ -433,7 +452,10 @@ func (s *Service) ReadPluginPackage(ctx context.Context, capabilityRef string) (
 		return PluginPackageRecord{}, ErrNotFound
 	}
 	var rec PluginPackageRecord
-	err = s.db.QueryRowContext(ctx, `SELECT package_url, package_checksum, package_signature, approved_permissions, package_zip, permissions_json FROM capability_versions WHERE tenant_id=? AND capability_ref=? AND version_key=?`,
+	err = s.db.QueryRowContext(ctx, `SELECT v.package_url, v.package_checksum, v.package_signature, v.approved_permissions, COALESCE(p.package_zip, v.package_zip), v.permissions_json
+		FROM capability_versions v
+		LEFT JOIN capability_version_packages p ON p.tenant_id = v.tenant_id AND p.version_id = v.id
+		WHERE v.tenant_id=? AND v.capability_ref=? AND v.version_key=?`,
 		tenantIDFromContext(ctx), item.ID, item.CurrentVersionKey).Scan(&rec.PackageURL, &rec.Checksum, &rec.Signature, &rec.ApprovedPermissions, &rec.Zip, &rec.PermissionsJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PluginPackageRecord{}, ErrNotFound

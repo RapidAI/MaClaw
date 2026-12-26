@@ -382,6 +382,7 @@ export function startRendererMemorySampling(): void {
     if (typeof performance === 'undefined') return;
     const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number; jsHeapSizeLimit?: number } }).memory;
     const tick = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const used = Number(memory?.usedJSHeapSize || 0);
         const limit = Number(memory?.jsHeapSizeLimit || 0);
         let nodes = 0;

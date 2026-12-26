@@ -96,26 +96,32 @@ func bubaoIncidentID(kind, target string) string {
 	return bubaoIncidentCleanKind(kind) + "|" + bubaoIncidentCleanTarget(target)
 }
 
-// bubaoIncidentLoadLocked 读台账。文件不在、读坏了都当空台账：台账不能因为
-// 自己坏掉而把布宝的主流程拖死。
+// bubaoIncidentLoadLocked 读台账（SQLite 关系表，首次自动迁移旧 bubao_incidents.json）。
 func (a *App) bubaoIncidentLoadLocked() []BubaoIncident {
 	path := a.bubaoIncidentPath()
 	if path == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(path)
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("[bubao] read incidents failed path=%s err=%v", path, err)
+		log.Printf("[bubao] open incidents db failed path=%s err=%v", path, err)
+		return nil
+	}
+	if raw, readErr := os.ReadFile(path); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		var file bubaoIncidentFile
+		if decErr := json.Unmarshal(raw, &file); decErr == nil {
+			if writeBubaoIncidentsSQLite(db, file.Incidents) == nil {
+				_ = os.Rename(path, path+".migrated")
+			}
+			return file.Incidents
 		}
+	}
+	items, err := readBubaoIncidentsSQLite(db)
+	if err != nil {
+		log.Printf("[bubao] read incidents db failed err=%v", err)
 		return nil
 	}
-	var file bubaoIncidentFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		log.Printf("[bubao] decode incidents failed path=%s err=%v", path, err)
-		return nil
-	}
-	return file.Incidents
+	return items
 }
 
 func (a *App) bubaoIncidentSaveLocked(items []BubaoIncident) error {
@@ -123,14 +129,11 @@ func (a *App) bubaoIncidentSaveLocked(items []BubaoIncident) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(bubaoIncidentFile{Incidents: items}, "", "  ")
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return writeBubaoIncidentsSQLite(db, items)
 }
 
 // bubaoIncidentRecord 记一条异常：打开着的同一条只累加次数并刷新细节。

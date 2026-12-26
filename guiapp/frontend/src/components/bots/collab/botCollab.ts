@@ -438,12 +438,19 @@ export function applyBotProcessLines(
     const current = prev[botId];
     const existing = current?.[runId];
     if (existing && existing.lines.length === next.length && existing.lines.every((line, i) => line === next[i])) {
-        // Same list again: keep the heartbeat ticking so a live run's bucket
-        // stays fresh, without churning the lines array.
         if (existing.at === now) return prev;
         return { ...prev, [botId]: { ...current, [runId]: { lines: existing.lines, at: now } } };
     }
-    return { ...prev, [botId]: { ...current, [runId]: { lines: next, at: now } } };
+    const pruned: Record<string, BotProcessBucket> = {};
+    if (current) {
+        for (const [k, bucket] of Object.entries(current)) {
+            if (k === runId || now - bucket.at <= DESKTOP_PROCESS_FRESH_MS) {
+                pruned[k] = bucket;
+            }
+        }
+    }
+    pruned[runId] = { lines: next, at: now };
+    return { ...prev, [botId]: pruned };
 }
 
 /** The union of a bot's fresh per-run note lists, in first-seen run order. */

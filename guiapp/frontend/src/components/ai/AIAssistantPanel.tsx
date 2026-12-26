@@ -3127,6 +3127,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             : initialCodePreviewState(),
     );
     const autoOpenedCodePreviewTabRef = useRef<string | null>(null);
+    // Tracks history snapshots already compacted when saved on tab switch so
+    // quiet switch-back/switch-away passes skip rescanning unchanged histories.
+    const compactedTabHistoriesRef = useRef<WeakSet<ChatMessage[]>>(new WeakSet());
     // Assigned once file-focus state exists. A tab change re-aims an open
     // preview at a created or modified file, and leaves a closed preview tied.
     const alignPreviewBodyFocusRef = useRef<(state: CodePreviewUIState) => void>(() => {});
@@ -3236,16 +3239,19 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             // Only pass `history` when it actually changed from the stored
             // snapshot so quiet tab switches do not invalidate the persistence
             // encoding cache or rewrite session files on disk.
-            const compactedHistory = compactSettledTurnHistory(historyToSave);
+            const alreadyCompacted = historyToSave === storedHistory && compactedTabHistoriesRef.current.has(storedHistory);
+            const compactedHistory = alreadyCompacted ? storedHistory : compactSettledTurnHistory(historyToSave);
             const historyUnchanged = compactedHistory === storedHistory
                 || (compactedHistory.length === storedHistory.length
                     && compactedHistory.every((msg, idx) => msg === storedHistory[idx]));
             if (historyUnchanged) {
+                if (!alreadyCompacted) compactedTabHistoriesRef.current.add(storedHistory);
                 saveTabState(prevTabId, {
                     scrollTop,
                     inputText: liveDraftRef.current,
                 });
             } else {
+                compactedTabHistoriesRef.current.add(compactedHistory);
                 saveTabState(prevTabId, {
                     history: compactedHistory,
                     scrollTop,
@@ -7500,6 +7506,10 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     buddyProjectPathRef.current = activeTab.projectPath;
     const panelExecuteActionRef = useRef(panelExecuteAction);
     panelExecuteActionRef.current = panelExecuteAction;
+    // Stable trampoline for cached message nodes so switching tabs (which
+    // updates panelExecuteAction's closure deps) never wipes
+    // msgRenderCachePartitionsRef across all tasks.
+    const stablePanelExecuteAction = useCallback((command: string) => panelExecuteActionRef.current(command), []);
     useEffect(() => {
         const norm = (value: string) => value.replace(/\\/g, '/');
         const onConfirm = (ev: Event) => {
@@ -7568,9 +7578,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     });
     const hideWorkingTrail = !!(standaloneLiveActivityLabel || codingTimelineOwnsLiveThought || bubbleHostsLiveTitle);
 
-    // Per-message render cache partitioned by (coding mode, expertId) so
-    // switching between normal tasks, pure-coding tasks, and different experts
-    // keeps each mode's rendered nodes warm instead of wiping the whole cache.
+    // Per-message render cache partitioned by (coding mode, expertId, tab/remote id)
+    // so switching between recent tasks keeps each task's rendered nodes warm
+    // instead of evicting one another from a shared 200-entry pool.
     const msgRenderCachePartitionsRef = useRef<Map<string, Map<string, { contentKey: string; node: ReturnType<typeof renderMessage>; message?: ChatMessage; branchKey?: string }>>>(new Map());
     const coveredOtherNodesRef = useRef<React.ReactNode[] | null>(null);
     const coveredProgressNodesRef = useRef<React.ReactNode[] | null>(null);
@@ -7591,15 +7601,15 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     // Per-tab coding mode and expertId are isolated via partition key below.
     // NOTE: isBusy is NOT included here — last-assistant busy only affects
     // the Working... placeholder, handled via the per-message contentKey below.
-    const prevRenderConfigRef = useRef<{ t: Theme; lang: string; savedFileLabel: string; execAction: typeof panelExecuteAction } | null>(null);
-    if (!prevRenderConfigRef.current || prevRenderConfigRef.current.t !== t || prevRenderConfigRef.current.lang !== lang || prevRenderConfigRef.current.savedFileLabel !== savedFileLabel || prevRenderConfigRef.current.execAction !== panelExecuteAction) {
-        prevRenderConfigRef.current = { t, lang, savedFileLabel, execAction: panelExecuteAction };
+    const prevRenderConfigRef = useRef<{ t: Theme; lang: string; savedFileLabel: string; execAction: typeof stablePanelExecuteAction } | null>(null);
+    if (!prevRenderConfigRef.current || prevRenderConfigRef.current.t !== t || prevRenderConfigRef.current.lang !== lang || prevRenderConfigRef.current.savedFileLabel !== savedFileLabel || prevRenderConfigRef.current.execAction !== stablePanelExecuteAction) {
+        prevRenderConfigRef.current = { t, lang, savedFileLabel, execAction: stablePanelExecuteAction };
         msgRenderCachePartitionsRef.current.clear();
         // Also invalidate incremental state on config change (theme colors affect rendered nodes)
         incrementalStateRef.current = { messageId: '', state: createIncrementalRenderState() };
         reasoningIncrementalStateRef.current = { messageId: '', state: createIncrementalRenderState() };
     }
-    const renderCachePartitionKey = `${isPureCodingEnvironment ? "1" : "0"}\0${activeTab.expertId || ""}`;
+    const renderCachePartitionKey = `${isPureCodingEnvironment ? "1" : "0"}\0${activeTab.expertId || ""}\0${remoteChat ? `remote:${remoteChat.grantId}:${remoteChat.projectPath}` : activeTab.id}`;
     // The floating checklist overlay owns the 目标清单 card while mounted;
     // keep the mount condition in one place so the transcript card and the
     // float never paint at the same time.
@@ -7692,7 +7702,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 const replyCached = cache.get(replyCacheId);
                 const reply = replyCached?.contentKey === replyKey ? replyCached.node : renderMessage(
                     suppressWorkflowReviewActions(msg),
-                    panelExecuteAction,
+                    stablePanelExecuteAction,
                     t,
                     isLast,
                     savedFileLabel,
@@ -7766,7 +7776,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const longStreamingReasoning = !!(msg.reasoning && streamingMarkdownUsesIncremental(msg.reasoning.length));
             if (messageOwnsLive && liveWorkStreaming && msg.role === 'assistant' && (longStreamingContent || longStreamingReasoning)) {
                 node = renderMessage(
-                    suppressWorkflowReviewActions(msg), panelExecuteAction, t, isLast, savedFileLabel, lang, true,
+                    suppressWorkflowReviewActions(msg), stablePanelExecuteAction, t, isLast, savedFileLabel, lang, true,
                     bindStreamingMarkdown(incrementalStateRef.current, msg.id, t),
                     handleRecordingComplete, isPureCodingEnvironment,
                     bindStreamingMarkdown(reasoningIncrementalStateRef.current, msg.id, t, reasoningTrailMarkdownOptions),
@@ -7783,7 +7793,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         reasoningIncrementalStateRef.current = { messageId: '', state: createIncrementalRenderState() };
                     }
                 }
-                node = renderMessage(suppressWorkflowReviewActions(msg), panelExecuteAction, t, isLast, savedFileLabel, lang, messageOwnsLive && liveWorkStreaming, undefined, handleRecordingComplete, isPureCodingEnvironment, undefined, shownLiveLabel, liveObjectForMessage, isLast && activeSessionHasWork, isLatexExpertId(activeTab.expertId));
+                node = renderMessage(suppressWorkflowReviewActions(msg), stablePanelExecuteAction, t, isLast, savedFileLabel, lang, messageOwnsLive && liveWorkStreaming, undefined, handleRecordingComplete, isPureCodingEnvironment, undefined, shownLiveLabel, liveObjectForMessage, isLast && activeSessionHasWork, isLatexExpertId(activeTab.expertId));
             }
             node = withGoalStageCommand(msg.id, msg.goalStageCommand, node);
             // A compacted turn's bubble is the terminal answer only. The
@@ -7846,7 +7856,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         });
         if (coveredNodes.length > 0) coveredOtherNodesRef.current = coveredNodes;
         return coveredNodes;
-    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, renderCachePartitionKey, taskConfigWiring.wizardOverlay, openArchivedDetail]);
+    }, [transcriptMessages, renderWindowStart, stablePanelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, renderCachePartitionKey, taskConfigWiring.wizardOverlay, openArchivedDetail]);
     // Only rows already on the live assistant's timeline leave the feed.
     // A previous answer's timeline must not hide the next continuation.
     // retainAssistantProgressText only reads (m.role, m.toolCalls) from
@@ -7886,12 +7896,12 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         if (visibleProgress.length === 0) return EMPTY_PROGRESS_NODES;
         const progressNodes = visibleProgress.map((message) => (
             <Fragment key={message.id}>
-                {renderMessage(suppressWorkflowReviewActions(message), panelExecuteAction, t, false, savedFileLabel, lang, false, undefined, undefined, isPureCodingEnvironment)}
+                {renderMessage(suppressWorkflowReviewActions(message), stablePanelExecuteAction, t, false, savedFileLabel, lang, false, undefined, undefined, isPureCodingEnvironment)}
             </Fragment>
         ));
         if (progressNodes.length > 0) coveredProgressNodesRef.current = progressNodes;
         return progressNodes;
-    }, [compactProgressMessages, lastAssistantTimeline, panelExecuteAction, t, savedFileLabel, lang, isPureCodingEnvironment, otherToolCallMessages, taskConfigWiring.wizardOverlay]);
+    }, [compactProgressMessages, lastAssistantTimeline, stablePanelExecuteAction, t, savedFileLabel, lang, isPureCodingEnvironment, otherToolCallMessages, taskConfigWiring.wizardOverlay]);
     // maximizedInlineStyle uses inset:0 (not 100vw/100vh) so UI scale transform cannot clip chrome.
     const containerStyle: React.CSSProperties = !inline
         ? overlayStyle

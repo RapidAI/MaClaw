@@ -508,16 +508,9 @@ func TestLocalACPTargetsRegistryValidateAndSave(t *testing.T) {
 	if quiet == nil || quiet.AllowCloudBots || quiet.AutoApprove {
 		t.Fatalf("quiet target defaults = %+v", quiet)
 	}
-	raw, err := os.ReadFile(localACPTargetsPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var file struct {
-		Version int              `json:"version"`
-		Targets []LocalACPTarget `json:"targets"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil || file.Version != 1 {
-		t.Fatalf("registry file = %s (err=%v)", raw, err)
+	file, err := loadLocalACPTargetsFileSQLite(filepath.Dir(localACPTargetsPath()), localACPTargetsPath())
+	if err != nil || file.Version != 1 || len(file.Targets) == 0 {
+		t.Fatalf("registry sqlite = %+v (err=%v)", file, err)
 	}
 
 	// Disabling the built-in target is persisted.

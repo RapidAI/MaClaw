@@ -108,11 +108,13 @@ func NewSQLiteSemanticExecutionCoordinator(path string, opts ...SemanticCoordina
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create semantic execution directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	// A coordinator opened without an explicit multi-tenant host is a
 	// single-tenant local store. The fixed default preserves that boundary for
 	// desktop/test hosts; shared hosts must override it or set request TenantID.
@@ -340,7 +342,7 @@ func (c *SQLiteSemanticExecutionCoordinator) PublishSurface(request SurfacePubli
 		if err != nil {
 			return RouteState{}, nil, err
 		}
-		if _, err := tx.Exec(`INSERT INTO semantic_route_materializations(route_key, function_name, grant_json, state, created_at, updated_at) VALUES (?, ?, ?, 'exposed', ?, ?)`, routeKey, grant.Token, grantJSON, routeStateTime(now), routeStateTime(now)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO semantic_route_materializations(route_key, function_name, grant_json, grant_nonce, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'exposed', ?, ?)`, routeKey, grant.Token, grantJSON, grant.Nonce, routeStateTime(now), routeStateTime(now)); err != nil {
 			return RouteState{}, nil, err
 		}
 	}
@@ -433,7 +435,7 @@ func (c *SQLiteSemanticExecutionCoordinator) MaterializeReadySurface(scope Invoc
 		if err != nil {
 			return RouteState{}, nil, err
 		}
-		if _, err := tx.Exec(`INSERT INTO semantic_route_materializations(route_key, function_name, grant_json, state, created_at, updated_at) VALUES (?, ?, ?, 'exposed', ?, ?)`, routeStateKey(scope), grant.Token, grantJSON, routeStateTime(now), routeStateTime(now)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO semantic_route_materializations(route_key, function_name, grant_json, grant_nonce, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'exposed', ?, ?)`, routeStateKey(scope), grant.Token, grantJSON, grant.Nonce, routeStateTime(now), routeStateTime(now)); err != nil {
 			return RouteState{}, nil, err
 		}
 	}
@@ -514,7 +516,7 @@ func (c *SQLiteSemanticExecutionCoordinator) CommitExpiredRenewal(issuer *Invoca
 	if err != nil {
 		return InvocationGrant{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO semantic_route_materializations(route_key, function_name, grant_json, state, created_at, updated_at) VALUES (?, ?, ?, 'exposed', ?, ?)`, routeStateKey(scope), successor.Token, grantJSON, routeStateTime(now), routeStateTime(now)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO semantic_route_materializations(route_key, function_name, grant_json, grant_nonce, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'exposed', ?, ?)`, routeStateKey(scope), successor.Token, grantJSON, successor.Nonce, routeStateTime(now), routeStateTime(now)); err != nil {
 		return InvocationGrant{}, err
 	}
 	// Nonce is the one-shot identity. Every presentation of this grant,

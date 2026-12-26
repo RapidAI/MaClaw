@@ -65,6 +65,11 @@ func newTestPGStore(t *testing.T) *PGWorkflowStore {
 			instance_data   TEXT DEFAULT '{}',
 			trigger_data    TEXT DEFAULT '',
 			row_version     INTEGER NOT NULL DEFAULT 0,
+			workflow_name   TEXT NOT NULL DEFAULT '',
+			initiator_id    TEXT NOT NULL DEFAULT '',
+			initiator_name  TEXT NOT NULL DEFAULT '',
+			approver_id     TEXT NOT NULL DEFAULT '',
+			result          TEXT NOT NULL DEFAULT '',
 			created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			completed_at    TIMESTAMP
 		);

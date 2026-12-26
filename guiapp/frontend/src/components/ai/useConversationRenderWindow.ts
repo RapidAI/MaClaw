@@ -295,6 +295,33 @@ function measurePrefixRows(body: Element, messages: ConversationRenderWindowMess
     return { totalPx, rowPx: shares };
 }
 
+interface CachedConversationWindow {
+    startId: string;
+    spacerPx: number;
+    firstId: string;
+    startIdx: number;
+    compactedPrefixCount: number;
+}
+
+function resolveCachedWindow<T extends ConversationRenderWindowMessage>(
+    cache: Map<string, CachedConversationWindow>,
+    conversationKey: string,
+    messages: T[],
+): { startId: string; spacerPx: number; startIdx: number } | null {
+    const cached = cache.get(conversationKey);
+    if (!cached || messages.length === 0 || (messages[0]?.id || "") !== cached.firstId) {
+        return null;
+    }
+    const curStartIdx = indexOfRow(messages, cached.startId);
+    if (curStartIdx !== cached.startIdx) return null;
+    let compactedPrefixCount = 0;
+    for (let i = 0; i < curStartIdx; i += 1) {
+        if ((messages[i] as { compactedToolTurn?: boolean })?.compactedToolTurn) compactedPrefixCount += 1;
+    }
+    if (compactedPrefixCount !== cached.compactedPrefixCount) return null;
+    return { startId: cached.startId, spacerPx: cached.spacerPx, startIdx: curStartIdx };
+}
+
 export function useConversationRenderWindow<T extends ConversationRenderWindowMessage>({
     containerRef,
     messages,
@@ -377,7 +404,18 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // transcript and immediately re-trimming it on the next commit. Tracks the
     // prefix shape (firstId, index, compacted count) so a compacted prefix
     // never restores a stale spacer height.
-    const windowCacheRef = useRef<Map<string, { startId: string; spacerPx: number; firstId: string; startIdx: number; compactedPrefixCount: number }>>(new Map());
+    const windowCacheRef = useRef<Map<string, CachedConversationWindow>>(new Map());
+
+    // Read-only lookup for the first render after a conversation switch: React
+    // state still holds the outgoing conversation's window until useLayoutEffect
+    // commits, which would otherwise drop windowStart to 0 (mounting the entire
+    // transcript only to unmount it one commit later) and flash a stale spacer.
+    const isSwitchingConversation = prevConversationKeyRef.current !== conversationKey;
+    const switchTargetWindow = isSwitchingConversation
+        ? resolveCachedWindow(windowCacheRef.current, conversationKey, messages)
+        : null;
+    const effectiveStartId = isSwitchingConversation ? (switchTargetWindow?.startId ?? null) : startId;
+    const effectiveSpacerPx = isSwitchingConversation ? (switchTargetWindow?.spacerPx ?? 0) : spacerPx;
 
     // Before paint: restore the target conversation's last window if known
     // and its unmounted prefix is unchanged; otherwise clear so a switched
@@ -424,24 +462,14 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         ledgerRef.current.clear();
         compBaseRef.current = { scrollHeight: 0, active: false };
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
-        const curMsgs = messagesRef.current;
-        const cached = windowCacheRef.current.get(conversationKey);
-        if (cached && curMsgs.length > 0 && (curMsgs[0]?.id || "") === cached.firstId) {
-            const curStartIdx = indexOfRow(curMsgs, cached.startId);
-            if (curStartIdx === cached.startIdx) {
-                let compactedPrefixCount = 0;
-                for (let i = 0; i < curStartIdx; i += 1) {
-                    if ((curMsgs[i] as { compactedToolTurn?: boolean })?.compactedToolTurn) compactedPrefixCount += 1;
-                }
-                if (compactedPrefixCount === cached.compactedPrefixCount) {
-                    if (startIdRef.current !== cached.startId || spacerPxRef.current !== cached.spacerPx) {
-                        switchSyncPendingRef.current = true;
-                        setStartId(cached.startId);
-                        setSpacerPx(cached.spacerPx);
-                    }
-                    return;
-                }
+        const cachedWindow = resolveCachedWindow(windowCacheRef.current, conversationKey, messagesRef.current);
+        if (cachedWindow) {
+            if (startIdRef.current !== cachedWindow.startId || spacerPxRef.current !== cachedWindow.spacerPx) {
+                switchSyncPendingRef.current = true;
+                setStartId(cachedWindow.startId);
+                setSpacerPx(cachedWindow.spacerPx);
             }
+            return;
         }
         if (startIdRef.current !== null || spacerPxRef.current !== 0) {
             switchSyncPendingRef.current = true;
@@ -450,10 +478,13 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         }
     }, [containerRef, conversationKey]);
 
+    const switchStartIdx = switchTargetWindow ? switchTargetWindow.startIdx : 0;
+
     const windowStart = useMemo(() => {
-        const index = indexOfRow(messages, startId);
+        if (isSwitchingConversation) return switchStartIdx;
+        const index = indexOfRow(messages, effectiveStartId);
         return index < 0 ? 0 : index;
-    }, [messages, startId]);
+    }, [messages, effectiveStartId, isSwitchingConversation, switchStartIdx]);
 
     // A fold into the archive can drop the window's first row. Fall back to the
     // start of what is left rather than slicing an index that moved.
@@ -901,5 +932,5 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         return true;
     }, [containerRef]);
 
-    return { windowStart, spacerPx, spacerRef, revealMessage };
+    return { windowStart, spacerPx: effectiveSpacerPx, spacerRef, revealMessage };
 }

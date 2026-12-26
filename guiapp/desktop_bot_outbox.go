@@ -10,6 +10,7 @@
 package guiapp
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,7 +18,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 // desktopBotOutboxAdmittedKeep is how long an admitted row stays on disk for
@@ -61,11 +65,75 @@ type DesktopBotOutboxSnapshot struct {
 }
 
 var (
-	desktopBotOutboxMu    sync.Mutex
-	desktopBotOutboxItems = map[string]*DesktopBotOutboxItem{}
-	desktopBotOutboxDir   = ""
-	desktopBotOutboxFile  = "desktop_bot_outbox.json"
+	desktopBotOutboxMu     sync.Mutex
+	desktopBotOutboxItems  = map[string]*DesktopBotOutboxItem{}
+	desktopBotOutboxDir    = ""
+	desktopBotOutboxFile   = "desktop_bot_outbox.json"
+	desktopBotOutboxDB     *sql.DB
+	desktopBotOutboxDBPath = ""
 )
+
+const desktopBotOutboxSchema = `
+CREATE TABLE IF NOT EXISTS bot_outbox (
+	key TEXT PRIMARY KEY,
+	id TEXT NOT NULL DEFAULT '',
+	bot_id TEXT NOT NULL DEFAULT '',
+	user_id TEXT NOT NULL DEFAULT '',
+	text TEXT NOT NULL DEFAULT '',
+	phase TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'queued',
+	failed TEXT NOT NULL DEFAULT '',
+	retryable INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	dispatched_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bot_outbox_bot_status ON bot_outbox(bot_id, status, created_at);
+`
+
+func (a *App) desktopBotOutboxDBFilePath() string {
+	p := a.desktopBotOutboxPath()
+	if p == "" {
+		return ""
+	}
+	return strings.TrimSuffix(p, filepath.Ext(p)) + ".db"
+}
+
+func (a *App) desktopBotOutboxEnsureDBLocked() (*sql.DB, error) {
+	dbPath := a.desktopBotOutboxDBFilePath()
+	if dbPath == "" {
+		return nil, fmt.Errorf("desktop bot outbox path is empty")
+	}
+	if desktopBotOutboxDB != nil && desktopBotOutboxDBPath == dbPath {
+		return desktopBotOutboxDB, nil
+	}
+	if desktopBotOutboxDB != nil {
+		_ = desktopBotOutboxDB.Close()
+		desktopBotOutboxDB = nil
+		desktopBotOutboxDBPath = ""
+	}
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, err
+	}
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
+	}
+	if _, err := db.Exec(desktopBotOutboxSchema); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	desktopBotOutboxDB = db
+	desktopBotOutboxDBPath = dbPath
+	return db, nil
+}
 
 // desktopBotOutboxPath returns the durable file under the app data dir.
 func (a *App) desktopBotOutboxPath() string {
@@ -87,22 +155,49 @@ func (a *App) desktopBotOutboxInit() {
 	if path == "" {
 		return
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			log_desktop_bot_outbox("read failed", err)
-		}
-		return
-	}
-	var items []DesktopBotOutboxItem
-	if err := json.Unmarshal(raw, &items); err != nil {
-		log_desktop_bot_outbox("decode failed", err)
-		return
-	}
-	now := time.Now().UnixMilli()
-	keepAfter := now - desktopBotOutboxAdmittedKeep.Milliseconds()
 	desktopBotOutboxMu.Lock()
 	defer desktopBotOutboxMu.Unlock()
+
+	var items []DesktopBotOutboxItem
+	// One-time import from legacy desktop_bot_outbox.json if present.
+	if raw, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if decErr := json.Unmarshal(raw, &items); decErr == nil {
+			if db, dbErr := a.desktopBotOutboxEnsureDBLocked(); dbErr == nil {
+				if syncErr := desktopBotOutboxSyncDBLocked(db, items); syncErr == nil {
+					_ = os.Rename(path, path+".migrated")
+				}
+			}
+		} else {
+			log_desktop_bot_outbox("decode failed", decErr)
+		}
+	} else {
+		dbPath := a.desktopBotOutboxDBFilePath()
+		if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+			return
+		}
+		db, err := a.desktopBotOutboxEnsureDBLocked()
+		if err != nil {
+			log_desktop_bot_outbox("open db failed", err)
+			return
+		}
+		rows, err := db.Query(`SELECT key, id, bot_id, user_id, text, phase, status, failed, retryable, created_at, dispatched_at, updated_at FROM bot_outbox ORDER BY created_at ASC`)
+		if err != nil {
+			log_desktop_bot_outbox("read db failed", err)
+			return
+		}
+		for rows.Next() {
+			var it DesktopBotOutboxItem
+			var retryable int
+			if err := rows.Scan(&it.Key, &it.ID, &it.BotID, &it.UserID, &it.Text, &it.Phase, &it.Status, &it.Failed, &retryable, &it.CreatedAt, &it.Dispatched, &it.UpdatedAt); err == nil {
+				it.Retryable = retryable != 0
+				items = append(items, it)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	now := time.Now().UnixMilli()
+	keepAfter := now - desktopBotOutboxAdmittedKeep.Milliseconds()
 	kept := 0
 	for i := range items {
 		it := items[i]
@@ -112,9 +207,6 @@ func (a *App) desktopBotOutboxInit() {
 		if it.Status != "admitted" && it.Status != "failed" {
 			it.Status = "queued"
 		}
-		// Drop aged admitted rows: they only existed so a restart could
-		// re-paint delivery='admitted'. Past the keep window the bubble
-		// already owns that state in the transcript.
 		if it.Status == "admitted" {
 			stamp := it.Dispatched
 			if stamp == 0 {
@@ -128,11 +220,38 @@ func (a *App) desktopBotOutboxInit() {
 		desktopBotOutboxItems[it.Key] = &copied
 		kept++
 	}
-	// Persist the pruned map so a quiet session does not keep re-reading
-	// every historical admitted row from disk on the next launch.
 	if kept < len(items) {
 		a.desktopBotOutboxSave()
 	}
+}
+
+func desktopBotOutboxSyncDBLocked(db *sql.DB, items []DesktopBotOutboxItem) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM bot_outbox`); err != nil {
+		return err
+	}
+	if len(items) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO bot_outbox(key, id, bot_id, user_id, text, phase, status, failed, retryable, created_at, dispatched_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		for _, it := range items {
+			retryable := 0
+			if it.Retryable {
+				retryable = 1
+			}
+			if _, err := stmt.Exec(it.Key, it.ID, it.BotID, it.UserID, it.Text, it.Phase, it.Status, it.Failed, retryable, it.CreatedAt, it.Dispatched, it.UpdatedAt); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		_ = stmt.Close()
+	}
+	return tx.Commit()
 }
 
 func log_desktop_bot_outbox(msg string, err error) {
@@ -141,11 +260,11 @@ func log_desktop_bot_outbox(msg string, err error) {
 	_ = err
 }
 
-// desktopBotOutboxSave writes the current map to disk. Callers hold the lock
-// or call desktopBotOutboxPersist which serializes writes.
+// desktopBotOutboxSave persists the current map into SQLite (bot_outbox table).
+// Callers hold desktopBotOutboxMu.
 func (a *App) desktopBotOutboxSave() {
-	path := a.desktopBotOutboxPath()
-	if path == "" {
+	db, err := a.desktopBotOutboxEnsureDBLocked()
+	if err != nil {
 		return
 	}
 	items := make([]DesktopBotOutboxItem, 0, len(desktopBotOutboxItems))
@@ -156,18 +275,7 @@ func (a *App) desktopBotOutboxSave() {
 		items = append(items, *it)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
-	data, err := json.Marshal(items)
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, path)
+	_ = desktopBotOutboxSyncDBLocked(db, items)
 }
 
 // desktopBotOutboxPersist saves under a short write lock.

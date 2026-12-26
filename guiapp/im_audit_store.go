@@ -78,7 +78,7 @@ func NewIMAuditStore(dbPath string) (*IMAuditStore, error) {
 		return nil, fmt.Errorf("im audit store: create dir: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, fmt.Errorf("im audit store: open db: %w", err)
 	}

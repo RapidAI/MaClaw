@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -63,7 +64,6 @@ func (s *Store) migrate() error {
 			edited_at    INTEGER,
 			UNIQUE(channel_id, seq)
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_chat_msg_ch_seq ON chat_messages(channel_id, seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_channels_tenant ON chat_channels(tenant_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_members_tenant_user ON chat_members(tenant_id, user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_messages_tenant_ch_seq ON chat_messages(tenant_id, channel_id, seq)`,
@@ -346,16 +346,26 @@ func (s *Store) IsMember(channelID, userID string) (bool, error) {
 // InsertMessage stores a message and atomically increments the channel seq.
 // Returns the assigned seq. If client_msg_id already exists, returns the existing message.
 func (s *Store) InsertMessage(msg *Message) (int64, error) {
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
 
 	// Check dedup.
 	if msg.ClientMsgID != "" {
 		var existingSeq int64
-		err := tx.QueryRow(
+		err := conn.QueryRowContext(ctx,
 			`SELECT seq FROM chat_messages WHERE channel_id = ? AND client_msg_id = ?`,
 			msg.ChannelID, msg.ClientMsgID,
 		).Scan(&existingSeq)
@@ -369,7 +379,7 @@ func (s *Store) InsertMessage(msg *Message) (int64, error) {
 	// on single-connection SQLite pools).
 	var seq int64
 	var rawTenantID string
-	err = tx.QueryRow(
+	err = conn.QueryRowContext(ctx,
 		`UPDATE chat_channels SET last_seq = last_seq + 1 WHERE id = ? RETURNING last_seq, tenant_id`,
 		msg.ChannelID,
 	).Scan(&seq, &rawTenantID)
@@ -385,7 +395,7 @@ func (s *Store) InsertMessage(msg *Message) (int64, error) {
 	}
 	tenantID := store.NormalizeTenantID(rawTenantID)
 
-	_, err = tx.Exec(
+	_, err = conn.ExecContext(ctx,
 		`INSERT INTO chat_messages (id, channel_id, tenant_id, seq, sender_id, content, msg_type, attachments, created_at, client_msg_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ID, msg.ChannelID, tenantID, seq, msg.SenderID, msg.Content, msg.MsgType,
@@ -394,8 +404,11 @@ func (s *Store) InsertMessage(msg *Message) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-
-	return seq, tx.Commit()
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return 0, err
+	}
+	committed = true
+	return seq, nil
 }
 
 // GetMessagesAfter returns messages with seq > afterSeq (ascending).

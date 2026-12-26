@@ -29,6 +29,7 @@ func InitWorkflowTables(db *sql.DB) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_understanding_sessions_user_state ON understanding_sessions(user_id, state);`,
 		`CREATE INDEX IF NOT EXISTS idx_understanding_sessions_tenant_user_state ON understanding_sessions(tenant_id, user_id, state);`,
+		`CREATE INDEX IF NOT EXISTS idx_understanding_sessions_state_updated ON understanding_sessions(state, updated_at);`,
 		`CREATE TABLE IF NOT EXISTS workflow_states (
 			id TEXT PRIMARY KEY,
 			tenant_id TEXT NOT NULL DEFAULT 'tenant_default',
@@ -43,6 +44,7 @@ func InitWorkflowTables(db *sql.DB) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_workflow_states_user ON workflow_states(user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_workflow_states_tenant_user ON workflow_states(tenant_id, user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_workflow_states_updated ON workflow_states(updated_at);`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {

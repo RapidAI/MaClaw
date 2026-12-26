@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -361,20 +362,20 @@ func NewSQLiteDynamicCapabilityRegistry(dbPath string) (*SQLiteDynamicCapability
 	if err := secureMkdirAll(filepath.Dir(dbPath)); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath + "?_pragma=busy_timeout%3d5000&_pragma=journal_mode%3dWAL&_pragma=synchronous%3dNORMAL"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	// Connections are released the moment an operation finishes instead of
-	// being parked in the pool. The registry is a lazily-opened singleton
-	// whose owner may never call Close, and on Windows a parked handle pins
-	// the WAL and SHM files, so the directory cannot be removed (temp dirs in
-	// tests, and any attempt to move or clean the .maclaw tree). Reopening is
-	// cheap and this store is read-mostly, so paying a small open cost per
-	// operation is the right trade for not pinning files for the life of the
-	// process.
-	db.SetMaxIdleConns(0)
+	// Under tests, release idle connections immediately so Windows temp dirs
+	// are never pinned by parked WAL/SHM handles. In production, keep 1 idle
+	// connection pooled to avoid per-query reopen + pragma overhead.
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
+	}
 	r := &SQLiteDynamicCapabilityRegistry{db: db}
 	if err := r.init(); err != nil {
 		_ = db.Close()
@@ -388,8 +389,6 @@ func (r *SQLiteDynamicCapabilityRegistry) init() error {
 		return fmt.Errorf("dynamic capability registry is unavailable")
 	}
 	for _, stmt := range []string{
-		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=FULL`,
 		`CREATE TABLE IF NOT EXISTS dynamic_capability_contracts (
 			tenant_id TEXT NOT NULL,
 			user_id TEXT NOT NULL,

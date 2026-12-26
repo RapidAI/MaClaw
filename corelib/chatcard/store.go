@@ -136,7 +136,18 @@ func (s *Store) migrate() error {
 		instance_id TEXT NOT NULL DEFAULT '',
 		updated_at TEXT NOT NULL
 	)`)
-	return err
+	if err != nil {
+		return err
+	}
+	for _, idx := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_chat_cards_task_status ON chat_cards(tenant_id, user_id, bot_id, task_id, status)`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_cards_run_updated ON chat_cards(tenant_id, user_id, run_id, updated_at DESC)`,
+	} {
+		if _, err := s.db.Exec(idx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func resumeKey(cardID string) string { return "resume_" + strings.TrimSpace(cardID) }

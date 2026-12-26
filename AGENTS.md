@@ -1,5 +1,11 @@
 # Build & test notes (guiapp)
 
+## 禁止使用 JSON 进行数据存储与检索（全局硬性规范，2026-12-26）
+
+- **严禁使用 JSON 文件作为持久化数据存储**：不得新增 `.json` / `.jsonl` 文件来持久化业务状态、队列、索引、缓存、配置集合或历史记录（例如 `os.WriteFile(..., json.Marshal(...))`）。所有持久化数据必须使用 SQLite 关系表存储，已有历史 `.json` 文件仅允许作为一次性向 SQLite 迁移的只读来源（迁移完成后改名归档）。
+- **严禁在 SQLite 中以整对象 JSON Blob 存储或通过 `json_extract` / `json_each` 检索**：数据库表必须按业务字段拆分为强类型关系列及规范化子表，按字段读写、建索引与排序；禁止新增 `payload_json` / `data_json` / `state_json` / `entry_json` / `v BLOB` 等整结构体序列化列，禁止在 `WHERE` / `JOIN` / `ORDER BY` 中使用 `json_extract()` 或 `json_each()`。二进制数据（如向量 embedding、附件载荷）使用原生 `BLOB` 列，不得用 JSON 数组或 Base64 文本存储。
+- **唯一例外（临时网络传输）**：仅当外部 HTTP / WebSocket / RPC / MCP 等**网络协议本身要求**时，才允许使用 JSON 作为**临时网络传输序列化格式**；收到协议载荷后在服务端/客户端落盘必须立即拆解为关系表字段存储，不得将网络协议 JSON 原样写入数据库或本地文件作为持久化或检索载体。
+
 ## 故障报告默认开启 (corelib/app_config + guiapp)
 
 - `bug_report_enabled` 默认开启 (2026-12-22): 关于面板「故障报告」开关绑定

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -35,11 +36,11 @@ func LoadEntries(path string) (map[string]json.RawMessage, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := open(path)
+	db, release, err := openPooled(path)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer release()
 
 	rows, err := db.Query(`SELECT key, value_json FROM config_entries`)
 	if err != nil {
@@ -85,11 +86,11 @@ func InsertEntriesAbsent(path string, entries map[string]json.RawMessage) error 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("mkdir config dir: %w", err)
 	}
-	db, err := open(path)
+	db, release, err := openPooled(path)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
@@ -149,11 +150,11 @@ func saveEntries(path string, entries map[string]json.RawMessage, dropMissing []
 		text := string(value)
 		pending = append(pending, change{key, text, configValueHash(text)})
 	}
-	db, err := open(path)
+	db, release, err := openPooled(path)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
@@ -308,11 +309,11 @@ func ReadRaw(dataDir, key string) (json.RawMessage, bool, error) {
 func lookupConfigValue(dbPath, jsonPath, key string) (json.RawMessage, bool, error) {
 	info, statErr := os.Stat(dbPath)
 	if statErr == nil && !info.IsDir() {
-		db, err := open(dbPath)
+		db, release, err := openPooled(dbPath)
 		if err != nil {
 			return lookupJSONValue(jsonPath, key, err)
 		}
-		defer db.Close()
+		defer release()
 		var value []byte
 		err = db.QueryRow(`SELECT value_json FROM config_entries WHERE key=?`, key).Scan(&value)
 		if err == nil {
@@ -356,7 +357,60 @@ func lookupJSONValue(jsonPath, key string, dbErr error) (json.RawMessage, bool, 
 
 const configUserVersion = 2
 
-var configSchemaMu sync.Mutex
+var (
+	configSchemaMu sync.Mutex
+	configDBPoolMu sync.RWMutex
+	configDBPool   = make(map[string]*sql.DB)
+)
+
+// ClosePath closes and evicts a pooled config.db handle if one is open.
+func ClosePath(path string) error {
+	key := filepath.Clean(path)
+	configDBPoolMu.Lock()
+	db, ok := configDBPool[key]
+	if ok {
+		delete(configDBPool, key)
+	}
+	configDBPoolMu.Unlock()
+	if !ok || db == nil {
+		return nil
+	}
+	return db.Close()
+}
+
+// openPooled returns a reusable *sql.DB handle in production to avoid repeated
+// SQLite open/WAL-checkpoint/close overhead on every config read or write.
+// Under `go test`, handles are closed immediately on release so Windows
+// t.TempDir() cleanup never hits open-file locking errors.
+func openPooled(path string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := open(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, func() { _ = db.Close() }, nil
+	}
+	key := filepath.Clean(path)
+	configDBPoolMu.RLock()
+	if db, ok := configDBPool[key]; ok {
+		configDBPoolMu.RUnlock()
+		return db, func() {}, nil
+	}
+	configDBPoolMu.RUnlock()
+
+	configDBPoolMu.Lock()
+	defer configDBPoolMu.Unlock()
+	if db, ok := configDBPool[key]; ok {
+		return db, func() {}, nil
+	}
+	db, err := open(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	db.SetMaxIdleConns(1)
+	configDBPool[key] = db
+	return db, func() {}, nil
+}
 
 func open(path string) (*sql.DB, error) {
 	// WAL + NORMAL matches the other desktop SQLite stores: a config write no

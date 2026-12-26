@@ -536,8 +536,8 @@ type lightImportStmts struct {
 
 func prepareLightImportStmts(ctx context.Context, tx *sql.Tx) (*lightImportStmts, error) {
 	nodeIns, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO document_nodes
-		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count, image_asset_id, chunk_index, extractor, language, script)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return nil, fmt.Errorf("prepare document_nodes: %w", err)
 	}
@@ -598,9 +598,10 @@ func (s *lightImportStmts) Close() {
 func insertPreparedLightNodes(ctx context.Context, stmts *lightImportStmts, nodes []lightPreparedNode) error {
 	for _, pn := range nodes {
 		node := pn.node
+		imageAssetID, chunkIndex, extractor, language, script := documentNodeIndexedFields(node.Metadata)
 		if _, err := stmts.nodeIns.ExecContext(ctx,
 			node.ID, node.SourceID, node.ParentID, node.Type, node.Title, node.Text, node.Level, node.Page, node.SheetName,
-			node.RowRange, node.ColRange, node.XPath, node.Offset, pn.metaJSON, node.TokenCount,
+			node.RowRange, node.ColRange, node.XPath, node.Offset, pn.metaJSON, node.TokenCount, imageAssetID, chunkIndex, extractor, language, script,
 		); err != nil {
 			return err
 		}

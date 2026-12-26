@@ -629,7 +629,7 @@ func ensureModelRequestAliasesMaterializedTx(tx *sql.Tx, scope InvocationScope, 
 	for _, alias := range sortedModelRequestAliases(aliases) {
 		grant := aliases[alias]
 		var materialized, state string
-		err := tx.QueryRow(`SELECT m.grant_json, m.state FROM semantic_route_materializations m WHERE m.route_key=? AND m.state='exposed' AND m.grant_json IS NOT NULL AND json_extract(m.grant_json, '$.Nonce')=?`, routeKey, grant.Nonce).Scan(&materialized, &state)
+		err := tx.QueryRow(`SELECT m.grant_json, m.state FROM semantic_route_materializations m WHERE m.route_key=? AND m.state='exposed' AND m.grant_nonce=?`, routeKey, grant.Nonce).Scan(&materialized, &state)
 		if err != nil {
 			if err == sql.ErrNoRows {
 				return fmt.Errorf("model_request_surface_grant_not_exposed")

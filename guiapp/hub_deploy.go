@@ -103,40 +103,15 @@ func (a *App) hubDeployPath() string {
 }
 
 func (a *App) loadHubDeploys() ([]HubDeployRecord, error) {
-	raw, err := os.ReadFile(a.hubDeployPath())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var out []HubDeployRecord
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, nil
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	path := a.hubDeployPath()
+	return loadHubDeploysSQLite(filepath.Dir(path), path)
 }
 
 func (a *App) saveHubDeploys(records []HubDeployRecord) error {
-	if records == nil {
-		records = []HubDeployRecord{}
-	}
-	raw, err := json.MarshalIndent(records, "", "  ")
-	if err != nil {
-		return err
-	}
 	path := a.hubDeployPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	err := saveHubDeploysSQLite(filepath.Dir(path), records)
+	hubDeployJobCache.clear()
+	return err
 }
 
 // ListHubDeploys returns installs started on this computer. The SSH password

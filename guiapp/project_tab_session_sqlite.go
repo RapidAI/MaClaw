@@ -636,6 +636,7 @@ func decodeTabConversation(session *TabSessionData, conversation string) error {
 }
 
 const tabSessionSelect = `SELECT tab_id, project_path, working_dir, conversation_json, conversation_cleared_at, scroll_top, input_text, created_at, last_active_at, updated_at FROM tab_sessions`
+const tabSessionMetaSelect = `SELECT tab_id, project_path, working_dir, conversation_cleared_at, scroll_top, input_text, created_at, last_active_at, updated_at FROM tab_sessions`
 
 func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData, error) {
 	var session *TabSessionData
@@ -643,16 +644,21 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 	var normalizedMsgs []interface{}
 	useNormalized := false
 	err := p.withSessionDB(func(db *sql.DB) error {
-		row := db.QueryRow(tabSessionSelect+` WHERE tab_id = ?`, tabID)
-		loaded, raw, _, err := scanTabSessionRaw(row)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		// Read metadata without touching legacy conversation_json; normalized
+		// sessions store messages in tab_conversation_messages and never need
+		// the legacy blob.
+		var loaded TabSessionData
+		var updated int64
+		if err := db.QueryRow(tabSessionMetaSelect+` WHERE tab_id = ?`, tabID).Scan(
+			&loaded.TabID, &loaded.ProjectPath, &loaded.WorkingDir, &loaded.ConversationClearedAt,
+			&loaded.ScrollTop, &loaded.InputText, &loaded.CreatedAt, &loaded.LastActiveAt, &updated,
+		); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
 			return fmt.Errorf("read session %s: %w", tabID, err)
 		}
-		session = loaded
-		conversation = raw
+		session = &loaded
 		var ver int64
 		verErr := db.QueryRow(`SELECT version FROM tab_conversation_state WHERE tab_id = ?`, tabID).Scan(&ver)
 		if verErr != nil && !errors.Is(verErr, sql.ErrNoRows) {
@@ -668,6 +674,11 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 			if idErr != nil {
 				return fmt.Errorf("read session %s: %w", tabID, idErr)
 			}
+			return nil
+		}
+		// Legacy fallback: load conversation_json only when normalized state is absent.
+		if err := db.QueryRow(`SELECT conversation_json FROM tab_sessions WHERE tab_id = ?`, tabID).Scan(&conversation); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read session %s: %w", tabID, err)
 		}
 		return nil
 	})
@@ -925,25 +936,38 @@ func (p *ProjectTabSessionPersist) deleteSessionDB(tabID string) error {
 }
 
 func (p *ProjectTabSessionPersist) deleteProjectSessionsDB(projectPath string) (int, error) {
-	index, err := p.loadIndexDB()
-	if err != nil {
-		return 0, err
-	}
 	removed := map[string]struct{}{}
-	kept := make([]TabIndexEntry, 0, len(index.Tabs))
-	for _, entry := range index.Tabs {
-		if normalizeProjectSessionPath(entry.ProjectPath) == projectPath {
-			if strings.TrimSpace(entry.ID) != "" {
-				removed[entry.ID] = struct{}{}
-			}
-			continue
-		}
-		kept = append(kept, entry)
-	}
-	indexChanged := len(kept) != len(index.Tabs)
-	index.Tabs = kept
+	indexIDs := make([]string, 0)
 	staged := taskCopyArchiveTabID(projectPath)
-	err = p.withSessionDB(func(db *sql.DB) error {
+	err := p.withSessionDB(func(db *sql.DB) error {
+		// Scan only id + project_path from tab_index and delete matching rows
+		// directly instead of loading and rewriting the entire tab_index table.
+		rows, err := db.Query(`SELECT id, project_path FROM tab_index`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, path string
+			if scanErr := rows.Scan(&id, &path); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			if normalizeProjectSessionPath(path) != projectPath {
+				continue
+			}
+			id = strings.TrimSpace(id)
+			if id != "" {
+				removed[id] = struct{}{}
+				indexIDs = append(indexIDs, id)
+			}
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return closeErr
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return rowsErr
+		}
+
 		ids, err := p.sessionIDsByProject(db, projectPath)
 		if err != nil {
 			return err
@@ -951,14 +975,17 @@ func (p *ProjectTabSessionPersist) deleteProjectSessionsDB(projectPath string) (
 		for _, id := range ids {
 			removed[id] = struct{}{}
 		}
+		if len(removed) == 0 && staged == "" {
+			return nil
+		}
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
-		if indexChanged {
-			if err := insertTabIndex(tx, index); err != nil {
+		for _, id := range indexIDs {
+			if _, err := tx.Exec(`DELETE FROM tab_index WHERE id = ?`, id); err != nil {
 				_ = tx.Rollback()
-				return err
+				return fmt.Errorf("delete tab_index %s: %w", id, err)
 			}
 		}
 		for id := range removed {

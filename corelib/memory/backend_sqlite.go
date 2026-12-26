@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	corebm25 "github.com/RapidAI/CodeClaw/corelib/bm25"
@@ -38,7 +39,12 @@ func NewSQLiteBackend(dbPath string) (*sqliteBackend, error) {
 		return nil, fmt.Errorf("sqlite_backend: mkdir: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	// Pass connection-local PRAGMAs in the DSN so they persist if the driver
+	// ever opens a fresh connection.
+	// - WAL + busy_timeout=5000 + synchronous=NORMAL: safe cross-process concurrency
+	// - cache_size=-8000 (8MB) + mmap_size=67108864 (64MB): fast startup reads
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)&_pragma=foreign_keys(0)&_pragma=mmap_size(67108864)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite_backend: open: %w", err)
 	}
@@ -47,11 +53,10 @@ func NewSQLiteBackend(dbPath string) (*sqliteBackend, error) {
 	// all access and avoid SQLITE_BUSY errors within the same process.
 	// Cross-process concurrency is handled by SQLite's WAL + busy_timeout.
 	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	if err := applyMemoryPragmas(db); err != nil {
-		_ = db.Close()
-		return nil, err
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
 	}
 
 	if err := createMemoryTables(db); err != nil {
@@ -60,28 +65,6 @@ func NewSQLiteBackend(dbPath string) (*sqliteBackend, error) {
 	}
 
 	return &sqliteBackend{db: db, path: dbPath}, nil
-}
-
-func applyMemoryPragmas(db *sql.DB) error {
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA busy_timeout=5000",
-		"PRAGMA synchronous=NORMAL",
-		"PRAGMA cache_size=-8000", // 8MB cache
-		"PRAGMA foreign_keys=OFF",
-		// Memory-map the database file instead of copying pages through the
-		// page cache on every read. Opening the store selects every live entry
-		// (embeddings included), which is the startup hot path; mapped pages are
-		// file-backed and evictable, so they do not pin RAM the way a heap copy
-		// does. SQLite clamps the value to the file size.
-		"PRAGMA mmap_size=67108864", // 64MB
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			return fmt.Errorf("sqlite_backend pragma %q: %w", p, err)
-		}
-	}
-	return nil
 }
 
 func createMemoryTables(db *sql.DB) error {

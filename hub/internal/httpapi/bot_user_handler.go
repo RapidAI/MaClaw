@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
@@ -237,11 +238,21 @@ func ListBotsHandler(svc *botmgmt.Service, identity botAuthenticator) http.Handl
 // the agent's maclawsrv runs, and whether the same host also carries the
 // desktopd that shows the screen.
 type BotRuntimeNode struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	HasSrv      bool   `json:"has_srv"`
-	HasDesktopd bool   `json:"has_desktopd"`
-	Online      bool   `json:"online"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind,omitempty"`
+	HostKind        string `json:"host_kind,omitempty"`
+	DeviceKind      string `json:"device_kind,omitempty"`
+	Platform        string `json:"platform,omitempty"`
+	DirectBase      string `json:"direct_base,omitempty"`
+	AdvertiseURL    string `json:"advertise_url,omitempty"`
+	Version         string `json:"version,omitempty"`
+	DesktopdVersion string `json:"desktopd_version,omitempty"`
+	SrvVersion      string `json:"srv_version,omitempty"`
+	LastSeen        string `json:"last_seen,omitempty"`
+	HasSrv          bool   `json:"has_srv"`
+	HasDesktopd     bool   `json:"has_desktopd"`
+	Online          bool   `json:"online"`
 }
 
 // GetBotRuntimeNodesHandler GET /api/v1/bots/runtime-nodes
@@ -292,14 +303,27 @@ func GetBotRuntimeNodesHandler(svc *botmgmt.Service, reg *edgenode.Registry, bro
 			if edgeTenantMismatch(node.TenantID, principal.TenantID) {
 				continue
 			}
-			item := BotRuntimeNode{
-				ID:          node.ID,
-				Name:        strings.TrimSpace(node.Name),
-				HasSrv:      node.HasSrv,
-				HasDesktopd: node.HasDesktopd,
-			}
 			if broker != nil {
-				item.Online = broker.Online(node.ID)
+				broker.ApplyLive(&node)
+			}
+			item := BotRuntimeNode{
+				ID:              node.ID,
+				Name:            strings.TrimSpace(node.Name),
+				Kind:            strings.TrimSpace(node.Kind),
+				HostKind:        strings.TrimSpace(node.HostKind),
+				DeviceKind:      strings.TrimSpace(node.DeviceKind),
+				Platform:        strings.TrimSpace(node.Platform),
+				DirectBase:      strings.TrimSpace(node.DirectBase),
+				AdvertiseURL:    strings.TrimSpace(node.AdvertiseURL),
+				Version:         strings.TrimSpace(node.Version),
+				DesktopdVersion: strings.TrimSpace(node.DesktopdVersion),
+				SrvVersion:      strings.TrimSpace(node.SrvVersion),
+				HasSrv:          node.HasSrv,
+				HasDesktopd:     node.HasDesktopd,
+				Online:          node.Online,
+			}
+			if !node.LastSeen.IsZero() {
+				item.LastSeen = node.LastSeen.UTC().Format(time.RFC3339)
 			}
 			out = append(out, item)
 		}

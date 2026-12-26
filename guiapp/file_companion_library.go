@@ -927,27 +927,39 @@ func (a *App) readFileCompanionLibraryFileLocked() (fileCompanionLibraryFile, bo
 	if path == "" {
 		return fileCompanionLibraryFile{}, false
 	}
-	raw, err := os.ReadFile(path)
+	db, err := ensureFileCompanionLibraryDBLocked(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return fileCompanionLibraryFile{}, true
-		}
 		return fileCompanionLibraryFile{}, false
 	}
-	var stored fileCompanionLibraryFile
-	if json.Unmarshal(raw, &stored) != nil {
+	if stored, migrated := migrateLegacyFileCompanionLibraryJSONLocked(path, db); migrated {
+		return stored, true
+	}
+	stored, err := readFileCompanionLibrarySQLite(db)
+	if err != nil {
 		return fileCompanionLibraryFile{}, false
 	}
 	return stored, true
 }
 
 func (a *App) writeFileCompanionLibraryLocked(items []FileCompanionLibraryItem) error {
-	prev, ok := a.readFileCompanionLibraryFileLocked()
-	var titles map[string]fileCompanionTitleRecord
-	if ok {
-		titles = prev.Titles
+	path := a.fileCompanionLibraryPath()
+	if path == "" {
+		return errors.New("library path is empty")
 	}
-	return a.writeFileCompanionLibraryFileLocked(items, titles, true)
+	db, err := ensureFileCompanionLibraryDBLocked(path)
+	if err != nil {
+		return err
+	}
+	// Preserve existing companion_library_titles without reading library.json
+	// a second time.
+	if items == nil {
+		items = []FileCompanionLibraryItem{}
+	}
+	if err := writeFileCompanionLibrarySQLite(db, items, nil, false); err != nil {
+		return err
+	}
+	fileCompanionLibraryRev.Add(1)
+	return nil
 }
 
 func (a *App) writeFileCompanionLibraryFileLocked(items []FileCompanionLibraryItem, titles map[string]fileCompanionTitleRecord, bumpRev bool) error {
@@ -955,15 +967,15 @@ func (a *App) writeFileCompanionLibraryFileLocked(items []FileCompanionLibraryIt
 	if path == "" {
 		return errors.New("library path is empty")
 	}
+	db, err := ensureFileCompanionLibraryDBLocked(path)
+	if err != nil {
+		return err
+	}
 	if items == nil {
 		items = []FileCompanionLibraryItem{}
 	}
 	titles = pruneFileCompanionTitles(items, titles)
-	body, err := json.Marshal(fileCompanionLibraryFile{Items: items, Titles: titles})
-	if err != nil {
-		return err
-	}
-	if err := fileCompanionWriteAtomicFile(path, body, 0o600); err != nil {
+	if err := writeFileCompanionLibrarySQLite(db, items, titles, true); err != nil {
 		return err
 	}
 	// A title-only write must not move the revision. The panel treats a newer
@@ -976,16 +988,29 @@ func (a *App) writeFileCompanionLibraryFileLocked(items []FileCompanionLibraryIt
 }
 
 func fileCompanionWriteAtomicFile(dest string, body []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, body, mode); err != nil {
+	tmp, err := os.CreateTemp(dir, ".companion_*.tmp")
+	if err != nil {
 		return err
 	}
-	_ = os.Remove(dest)
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = tmp.Chmod(mode)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	// Replace destination atomically without deleting dest first; removing dest
+	// beforehand leaves a crash/AV-lock window where the file is lost forever.
+	if err := os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	return nil

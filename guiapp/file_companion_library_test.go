@@ -61,15 +61,17 @@ func TestFileCompanionLibraryRemembersOpensAndDropsMissing(t *testing.T) {
 	if list.Notice != "登录后可以查看云端分享" {
 		t.Fatalf("notice = %q", list.Notice)
 	}
-	stored := filepath.Join(app.GetDataDir(), "file-companion", "library.json")
-	raw, err := os.ReadFile(stored)
+	fileCompanionLibraryMu.Lock()
+	db, err := ensureFileCompanionLibraryDBLocked(app.fileCompanionLibraryPath())
 	if err != nil {
+		fileCompanionLibraryMu.Unlock()
 		t.Fatal(err)
 	}
-	old := strings.Replace(string(raw), list.Items[0].OpenedAt, "2000-01-01T00:00:00Z", 1)
-	if err := os.WriteFile(stored, []byte(old), 0o600); err != nil {
+	if _, err := db.Exec(`UPDATE companion_library_items SET opened_at = '2000-01-01T00:00:00Z' WHERE id = ?`, list.Items[0].ID); err != nil {
+		fileCompanionLibraryMu.Unlock()
 		t.Fatal(err)
 	}
+	fileCompanionLibraryMu.Unlock()
 	if _, err := app.FileCompanionOpen(second); err != nil {
 		t.Fatal(err)
 	}

@@ -3,10 +3,10 @@ package corelib
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -15,12 +15,31 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
+
+const llmPromptResponseCacheDBFile = "llm_prompt_response_cache.db"
+
+const llmPromptResponseCacheSchema = `
+CREATE TABLE IF NOT EXISTS llm_prompt_response_cache (
+	key TEXT PRIMARY KEY,
+	body BLOB NOT NULL,
+	expires_at_ns INTEGER NOT NULL,
+	last_used_ns INTEGER NOT NULL,
+	size INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_prompt_cache_expires ON llm_prompt_response_cache(expires_at_ns);
+CREATE INDEX IF NOT EXISTS idx_llm_prompt_cache_lru ON llm_prompt_response_cache(last_used_ns);
+`
 
 type LLMPromptResponseCache struct {
 	dir      string
 	mu       sync.Mutex
+	dbMu     sync.Mutex
+	db       *sql.DB
 	entries  map[string]*LLMPromptResponseCacheEntry
 	inflight map[string]*llmPromptResponseCacheFlight
 	hits     int64
@@ -59,6 +78,63 @@ type llmPromptResponseCacheFlight struct {
 
 func NewLLMPromptResponseCache(dir string) *LLMPromptResponseCache {
 	return &LLMPromptResponseCache{dir: dir, entries: make(map[string]*LLMPromptResponseCacheEntry), inflight: make(map[string]*llmPromptResponseCacheFlight)}
+}
+
+// Close releases the underlying SQLite handle if open.
+func (c *LLMPromptResponseCache) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.dbMu.Lock()
+	db := c.db
+	c.db = nil
+	c.dbMu.Unlock()
+	if db == nil {
+		return nil
+	}
+	return db.Close()
+}
+
+func (c *LLMPromptResponseCache) diskDBPath() string {
+	return filepath.Join(c.dir, llmPromptResponseCacheDBFile)
+}
+
+func (c *LLMPromptResponseCache) openDiskDB(create bool) (*sql.DB, error) {
+	if !c.hasDir() {
+		return nil, os.ErrInvalid
+	}
+	c.dbMu.Lock()
+	defer c.dbMu.Unlock()
+	if c.db != nil {
+		return c.db, nil
+	}
+	dbPath := c.diskDBPath()
+	if !create {
+		if _, err := os.Stat(dbPath); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := os.MkdirAll(c.dir, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
+	}
+	if _, err := db.Exec(llmPromptResponseCacheSchema); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	c.db = db
+	return db, nil
 }
 
 func (c *LLMPromptResponseCache) Get(key string, cfg LLMPromptCacheConfig) ([]byte, bool) {
@@ -145,6 +221,14 @@ func (c *LLMPromptResponseCache) DeleteExpired(cfg LLMPromptCacheConfig) int {
 	if strings.TrimSpace(c.dir) == "" {
 		return deleted
 	}
+	if db, err := c.openDiskDB(false); err == nil {
+		if res, err := db.Exec(`DELETE FROM llm_prompt_response_cache WHERE expires_at_ns <= ?`, now.UnixNano()); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				deleted += int(n)
+			}
+		}
+	}
+	// Opportunistically purge any leftover legacy .json cache files.
 	files, err := os.ReadDir(c.dir)
 	if err != nil {
 		return deleted
@@ -238,6 +322,9 @@ func (c *LLMPromptResponseCache) Delete(key string) {
 	c.mu.Unlock()
 	if !c.hasDir() {
 		return
+	}
+	if db, err := c.openDiskDB(false); err == nil {
+		_, _ = db.Exec(`DELETE FROM llm_prompt_response_cache WHERE key = ?`, key)
 	}
 	_ = os.Remove(c.path(key))
 }
@@ -369,20 +456,45 @@ func (c *LLMPromptResponseCache) readDisk(key string) (*LLMPromptResponseCacheEn
 	if !c.hasDir() {
 		return nil, false
 	}
+	if db, err := c.openDiskDB(false); err == nil {
+		var body []byte
+		var expiresNS, lastUsedNS, size int64
+		err := db.QueryRow(`SELECT body, expires_at_ns, last_used_ns, size FROM llm_prompt_response_cache WHERE key = ?`, key).
+			Scan(&body, &expiresNS, &lastUsedNS, &size)
+		if err == nil && len(body) > 0 && size == int64(len(body)) {
+			return &LLMPromptResponseCacheEntry{
+				Key:       key,
+				Body:      body,
+				ExpiresAt: time.Unix(0, expiresNS),
+				LastUsed:  time.Unix(0, lastUsedNS),
+				Size:      size,
+			}, true
+		}
+	}
+	// One-time fallback to legacy per-key .json file if present.
 	path := c.path(key)
 	entry, ok := readLLMPromptResponseCacheDiskFile(path, key)
 	if !ok {
 		_ = os.Remove(path)
+		return nil, false
 	}
-	return entry, ok
+	if db, err := c.openDiskDB(true); err == nil {
+		if _, err := db.Exec(`INSERT OR REPLACE INTO llm_prompt_response_cache(key, body, expires_at_ns, last_used_ns, size) VALUES(?,?,?,?,?)`,
+			entry.Key, entry.Body, entry.ExpiresAt.UnixNano(), entry.LastUsed.UnixNano(), entry.Size); err == nil {
+			_ = os.Remove(path)
+		}
+	}
+	return entry, true
 }
 
 func (c *LLMPromptResponseCache) touchDisk(key string, ts time.Time) {
 	if !c.hasDir() {
 		return
 	}
-	if err := os.Chtimes(c.path(key), ts, ts); err != nil && !os.IsNotExist(err) {
-		log.Printf("[llm_cache] touch failed: %v", err)
+	if db, err := c.openDiskDB(false); err == nil {
+		if _, err := db.Exec(`UPDATE llm_prompt_response_cache SET last_used_ns = ? WHERE key = ?`, ts.UnixNano(), key); err != nil {
+			log.Printf("[llm_cache] touch failed: %v", err)
+		}
 	}
 }
 
@@ -390,30 +502,20 @@ func (c *LLMPromptResponseCache) writeDisk(entry *LLMPromptResponseCacheEntry, c
 	if !c.hasDir() {
 		return false
 	}
-	if err := os.MkdirAll(c.dir, 0o755); err != nil {
-		log.Printf("[llm_cache] mkdir failed: %v", err)
+	if cfg.DiskMaxBytes > 0 && entry.Size > cfg.DiskMaxBytes {
 		return false
 	}
-	data, err := json.Marshal(entry)
+	db, err := c.openDiskDB(true)
 	if err != nil {
+		log.Printf("[llm_cache] open db failed: %v", err)
 		return false
 	}
-	if cfg.DiskMaxBytes > 0 && int64(len(data)) > cfg.DiskMaxBytes {
-		// The serialized envelope can exceed the body budget. Do not write an
-		// entry that the prune pass would immediately have to evict.
-		return false
-	}
-	if err := writeLLMPromptResponseCacheFileAtomic(c.path(entry.Key), data); err != nil {
+	if _, err := db.Exec(`INSERT OR REPLACE INTO llm_prompt_response_cache(key, body, expires_at_ns, last_used_ns, size) VALUES(?,?,?,?,?)`,
+		entry.Key, entry.Body, entry.ExpiresAt.UnixNano(), entry.LastUsed.UnixNano(), entry.Size); err != nil {
 		log.Printf("[llm_cache] write failed: %v", err)
 		return false
 	}
-	c.pruneDisk(cfg, c.path(entry.Key))
-	if _, err := os.Stat(c.path(entry.Key)); err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("[llm_cache] stat after prune failed: %v", err)
-		}
-		return false
-	}
+	c.pruneDisk(cfg, entry.Key)
 	return true
 }
 
@@ -455,62 +557,49 @@ func writeLLMPromptResponseCacheFileAtomic(path string, data []byte) error {
 // when the directory is actually over budget.
 const llmPromptResponseCacheTempStaleAfter = time.Hour
 
-func (c *LLMPromptResponseCache) pruneDisk(cfg LLMPromptCacheConfig, protectedPath string) {
+func (c *LLMPromptResponseCache) pruneDisk(cfg LLMPromptCacheConfig, protectedKey string) {
 	if !c.hasDir() {
 		return
 	}
-	files, err := os.ReadDir(c.dir)
-	if err != nil {
-		return
-	}
-	type diskItem struct {
-		path string
-		mod  time.Time
-		size int64
-	}
-	items := make([]diskItem, 0, len(files))
-	var total int64
-	for _, file := range files {
-		if file.IsDir() {
-			continue
+	if db, err := c.openDiskDB(false); err == nil && cfg.DiskMaxBytes > 0 {
+		var total int64
+		if err := db.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM llm_prompt_response_cache`).Scan(&total); err == nil && total > cfg.DiskMaxBytes {
+			rows, err := db.Query(`SELECT key, size FROM llm_prompt_response_cache WHERE key != ? ORDER BY last_used_ns ASC`, protectedKey)
+			if err == nil {
+				var victims []string
+				for rows.Next() && total > cfg.DiskMaxBytes {
+					var k string
+					var sz int64
+					if rows.Scan(&k, &sz) == nil {
+						victims = append(victims, k)
+						total -= sz
+					}
+				}
+				_ = rows.Close()
+				if len(victims) > 0 {
+					if tx, err := db.Begin(); err == nil {
+						if stmt, err := tx.Prepare(`DELETE FROM llm_prompt_response_cache WHERE key = ?`); err == nil {
+							for _, k := range victims {
+								_, _ = stmt.Exec(k)
+							}
+							_ = stmt.Close()
+						}
+						_ = tx.Commit()
+					}
+				}
+			}
 		}
-		name := file.Name()
-		path := filepath.Join(c.dir, name)
-		if isLLMPromptResponseCacheTempFile(name) {
-			// A concurrent Set creates its temp file before renaming it into
-			// place. Only remove leftovers old enough that no live writer can
-			// still own them; deleting a fresh temp file makes that write fail.
+	}
+	// Clean up stale legacy temp files if any exist.
+	if files, err := os.ReadDir(c.dir); err == nil {
+		for _, file := range files {
+			if file.IsDir() || !isLLMPromptResponseCacheTempFile(file.Name()) {
+				continue
+			}
 			info, err := file.Info()
 			if err != nil || time.Since(info.ModTime()) > llmPromptResponseCacheTempStaleAfter {
-				_ = os.Remove(path)
+				_ = os.Remove(filepath.Join(c.dir, file.Name()))
 			}
-			continue
-		}
-		if !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		info, err := file.Info()
-		if err != nil {
-			continue
-		}
-		size := info.Size()
-		total += size
-		if protectedPath != "" && path == protectedPath {
-			// The entry just written by this Set must never be the victim of
-			// its own prune pass, even when a coarse mtime makes it look oldest.
-			continue
-		}
-		items = append(items, diskItem{path: path, mod: info.ModTime(), size: size})
-	}
-	if total <= cfg.DiskMaxBytes {
-		return
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].mod.Before(items[j].mod) })
-	for total > cfg.DiskMaxBytes && len(items) > 0 {
-		victim := items[0]
-		items = items[1:]
-		if err := os.Remove(victim.path); err == nil {
-			total -= victim.size
 		}
 	}
 }
@@ -557,8 +646,57 @@ func MigrateLLMPromptResponseCacheDir(fromDir, toDir string) (int, error) {
 	if err := os.MkdirAll(toDir, 0o755); err != nil {
 		return 0, err
 	}
+	dest := NewLLMPromptResponseCache(toDir)
+	defer dest.Close()
+	destDB, err := dest.openDiskDB(true)
+	if err != nil {
+		return 0, err
+	}
 	copied := 0
 	now := time.Now()
+	nowNS := now.UnixNano()
+	insertIfAbsent := func(e *LLMPromptResponseCacheEntry) error {
+		// Preserve any existing legacy .json file at destination as well.
+		if _, statErr := os.Stat(dest.path(e.Key)); statErr == nil {
+			return nil
+		}
+		res, err := destDB.Exec(`INSERT OR IGNORE INTO llm_prompt_response_cache(key, body, expires_at_ns, last_used_ns, size) VALUES(?,?,?,?,?)`,
+			e.Key, e.Body, e.ExpiresAt.UnixNano(), e.LastUsed.UnixNano(), e.Size)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			copied++
+		}
+		return nil
+	}
+	// 1. Copy non-expired rows from source SQLite DB if present.
+	src := NewLLMPromptResponseCache(fromDir)
+	defer src.Close()
+	if srcDB, err := src.openDiskDB(false); err == nil {
+		rows, err := srcDB.Query(`SELECT key, body, expires_at_ns, last_used_ns, size FROM llm_prompt_response_cache WHERE expires_at_ns > ?`, nowNS)
+		if err == nil {
+			for rows.Next() {
+				var k string
+				var body []byte
+				var expNS, usedNS, sz int64
+				if rows.Scan(&k, &body, &expNS, &usedNS, &sz) == nil && len(body) > 0 && sz == int64(len(body)) {
+					if err := insertIfAbsent(&LLMPromptResponseCacheEntry{
+						Key:       k,
+						Body:      body,
+						ExpiresAt: time.Unix(0, expNS),
+						LastUsed:  time.Unix(0, usedNS),
+						Size:      sz,
+					}); err != nil {
+						_ = rows.Close()
+						return copied, err
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	// 2. Copy valid non-expired legacy .json files into destination SQLite DB.
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || !isSafeLLMPromptResponseCacheKey(strings.TrimSuffix(entry.Name(), ".json")) {
 			continue
@@ -572,16 +710,9 @@ func MigrateLLMPromptResponseCacheDir(fromDir, toDir string) (int, error) {
 		if !ok || now.After(diskEntry.ExpiresAt) {
 			continue
 		}
-		toPath := filepath.Join(toDir, entry.Name())
-		if _, err := os.Stat(toPath); err == nil {
-			continue
-		} else if err != nil && !os.IsNotExist(err) {
+		if err := insertIfAbsent(diskEntry); err != nil {
 			return copied, err
 		}
-		if err := copyLLMPromptResponseCacheFile(fromPath, toPath); err != nil {
-			return copied, err
-		}
-		copied++
 	}
 	return copied, nil
 }
@@ -601,27 +732,4 @@ func sameDirPath(a, b string) bool {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
-}
-
-func copyLLMPromptResponseCacheFile(fromPath, toPath string) error {
-	in, err := os.Open(fromPath)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(toPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		_ = os.Remove(toPath)
-		return copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(toPath)
-		return closeErr
-	}
-	return nil
 }

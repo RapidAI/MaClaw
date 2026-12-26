@@ -93,7 +93,7 @@ func (o *TaskOrchestrator2) initPlanStore() {
 		log.Printf("[task-orchestrator] create dir failed path=%q err=%v", dbPath, err)
 		return
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		log.Printf("[task-orchestrator] open failed path=%q err=%v", dbPath, err)
 		return

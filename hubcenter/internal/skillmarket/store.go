@@ -100,6 +100,7 @@ func (s *Store) migrate() error {
 			updated_at  TEXT NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_sm_submissions_email ON sm_submissions(email, created_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_sm_submissions_status_created ON sm_submissions(status, created_at DESC);`,
 		`CREATE TABLE IF NOT EXISTS sm_problem_reports (
 			id TEXT PRIMARY KEY, reporter_user_id TEXT NOT NULL, reporter_contact TEXT NOT NULL,
 			os_version TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -148,6 +149,7 @@ func (s *Store) migrate() error {
 		);`,
 		`ALTER TABLE sm_suite_purchases ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_sm_suite_purchase_buyer ON sm_suite_purchases(buyer_id, suite_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_sm_suite_purchase_email ON sm_suite_purchases(buyer_email COLLATE NOCASE, created_at DESC);`,
 		// A buyer may hold at most one active entitlement for a Suite. The
 		// partial unique index also permits a later re-purchase after refund.
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_sm_suite_purchase_active ON sm_suite_purchases(suite_id, buyer_id) WHERE status = 'active';`,
@@ -162,7 +164,6 @@ func (s *Store) migrate() error {
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (skill_id, email)
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_sm_ratings_skill ON sm_ratings(skill_id);`,
 		// 鈹€鈹€ Admin Config 鈹€鈹€
 		`CREATE TABLE IF NOT EXISTS sm_admin_config (
 			key   TEXT PRIMARY KEY,

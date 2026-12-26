@@ -195,54 +195,65 @@ func (a *App) knowledgeCloudWithdrawalLocals() ([]knowledge.Source, error) {
 
 func loadKnowledgeCloudSyncSettings(path string) knowledgeCloudSyncSettings {
 	enabled := knowledgeCloudSyncSettings{Enabled: true}
-	raw, err := os.ReadFile(path)
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
 		return enabled
 	}
-	var parsed knowledgeCloudSyncSettings
-	if json.Unmarshal(raw, &parsed) != nil {
-		return enabled
+	if raw, readErr := os.ReadFile(path); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		var parsed knowledgeCloudSyncSettings
+		if json.Unmarshal(raw, &parsed) == nil {
+			if writeKnowledgeCloudSyncSettingsSQLite(db, parsed) == nil {
+				_ = os.Rename(path, path+".migrated")
+			}
+			return parsed
+		}
 	}
-	return parsed
+	if s, ok := readKnowledgeCloudSyncSettingsSQLite(db); ok {
+		return s
+	}
+	return enabled
 }
 
 func saveKnowledgeCloudSyncSettings(path string, settings knowledgeCloudSyncSettings) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(settings, "", "  ")
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o644)
+	return writeKnowledgeCloudSyncSettingsSQLite(db, settings)
 }
 
 func loadKnowledgeCloudSyncState(path string) knowledgeCloudSyncState {
 	state := knowledgeCloudSyncState{Version: knowledgeCloudSyncStateVersion, Mappings: map[string]knowledgeCloudMapping{}}
-	raw, err := os.ReadFile(path)
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
 		return state
 	}
-	var parsed knowledgeCloudSyncState
-	if json.Unmarshal(raw, &parsed) != nil {
+	if raw, readErr := os.ReadFile(path); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		var parsed knowledgeCloudSyncState
+		if json.Unmarshal(raw, &parsed) == nil {
+			if parsed.Mappings == nil {
+				parsed.Mappings = map[string]knowledgeCloudMapping{}
+			}
+			if writeKnowledgeCloudSyncStateSQLite(db, parsed) == nil {
+				_ = os.Rename(path, path+".migrated")
+			}
+			return parsed
+		}
+	}
+	loaded, err := readKnowledgeCloudSyncStateSQLite(db)
+	if err != nil {
 		return state
 	}
-	if parsed.Mappings == nil {
-		parsed.Mappings = map[string]knowledgeCloudMapping{}
-	}
-	return parsed
+	return loaded
 }
 
 func saveKnowledgeCloudSyncState(path string, state knowledgeCloudSyncState) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	state.Version = knowledgeCloudSyncStateVersion
-	raw, err := json.MarshalIndent(state, "", "  ")
+	db, err := openGuiappMiscDB(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o644)
+	state.Version = knowledgeCloudSyncStateVersion
+	return writeKnowledgeCloudSyncStateSQLite(db, state)
 }
 
 // knowledgeCloudSourceRow is one sanitized cloud source row. The relay strips

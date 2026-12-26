@@ -730,29 +730,57 @@ func (a *App) bubaoQueuePersist() {
 		return
 	}
 	a.bubaoQueueMu.Lock()
-	entries := make([]*bubaoDispatchEntry, 0, len(a.bubaoQueueEntries))
-	for _, entry := range a.bubaoQueueEntries {
-		if entry != nil {
-			entries = append(entries, entry)
+	var data []byte
+	var marshalErr error
+	empty := true
+	if len(a.bubaoQueueEntries) > 0 {
+		entries := make([]*bubaoDispatchEntry, 0, len(a.bubaoQueueEntries))
+		for _, entry := range a.bubaoQueueEntries {
+			if entry != nil {
+				entries = append(entries, entry)
+			}
+		}
+		if len(entries) > 0 {
+			empty = false
+			doc := struct {
+				Version int                   `json:"version"`
+				Entries []*bubaoDispatchEntry `json:"entries"`
+			}{Version: bubaoQueueFileVersion, Entries: entries}
+			// Marshal while holding bubaoQueueMu so concurrent field mutations
+			// on *bubaoDispatchEntry cannot race with json.Marshal.
+			data, marshalErr = json.Marshal(doc)
 		}
 	}
 	a.bubaoQueueMu.Unlock()
-	if len(entries) == 0 {
+	if empty {
 		_ = os.Remove(path)
 		return
 	}
-	doc := struct {
-		Version int                   `json:"version"`
-		Entries []*bubaoDispatchEntry `json:"entries"`
-	}{Version: bubaoQueueFileVersion, Entries: entries}
-	data, err := json.MarshalIndent(doc, "", "  ")
+	if marshalErr != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".bubao_queue_*.tmp")
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
 		return
 	}
-	_ = os.WriteFile(path, data, 0o600)
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 // bubaoQueueRestorePending applies the explicit restart policy at startup:

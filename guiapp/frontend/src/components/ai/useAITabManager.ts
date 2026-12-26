@@ -1575,7 +1575,10 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
                 }));
                 return patched;
             }
-            updateTabState(() => ({ ...prev, activeTabId: focusedTabId(prev.activeTabId, existing.id, options?.focus) }));
+            const nextActiveTabId = focusedTabId(prev.activeTabId, existing.id, options?.focus);
+            if (nextActiveTabId !== prev.activeTabId) {
+                updateTabState(() => ({ ...prev, activeTabId: nextActiveTabId }));
+            }
             return existing;
         }
 

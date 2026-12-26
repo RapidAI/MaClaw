@@ -580,11 +580,13 @@ func NewSQLiteArtifactStore(dbPath string, opts ...ArtifactStoreOption) (*SQLite
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	store := &SQLiteArtifactStore{db: db}
 	for _, opt := range opts {
 		opt(store)
@@ -606,7 +608,6 @@ func (s *SQLiteArtifactStore) init() error {
 		s.hostEncryptionKey = nil
 	}
 	for _, statement := range []string{
-		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`, `PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS semantic_artifacts (
 			artifact_key TEXT PRIMARY KEY, root_task_id TEXT NOT NULL, plan_id TEXT NOT NULL,
 			session_id TEXT NOT NULL, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL,

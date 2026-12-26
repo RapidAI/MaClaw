@@ -150,6 +150,8 @@ func (s *Store) openLocked(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open pinned banner ack database: %w", err)
 	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS pinned_banner_ack (
 		notification_id TEXT PRIMARY KEY,
 		click_count INTEGER NOT NULL DEFAULT 1,

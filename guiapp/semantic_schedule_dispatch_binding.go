@@ -3,9 +3,7 @@ package guiapp
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -43,11 +41,8 @@ type scheduleDispatchBindingStore struct {
 func newScheduleDispatchBindingStore(path string) *scheduleDispatchBindingStore {
 	store := &scheduleDispatchBindingStore{bindings: map[string]scheduleDispatchBinding{}, path: strings.TrimSpace(path)}
 	if store.path != "" {
-		if data, err := os.ReadFile(store.path); err == nil && len(data) > 0 {
-			var loaded map[string]scheduleDispatchBinding
-			if json.Unmarshal(data, &loaded) == nil && loaded != nil {
-				store.bindings = loaded
-			}
+		if loaded, err := loadScheduleDispatchBindingsSQLite(filepath.Dir(store.path), store.path); err == nil && loaded != nil {
+			store.bindings = loaded
 		}
 	}
 	return store
@@ -97,14 +92,7 @@ func (s *scheduleDispatchBindingStore) persistLocked() error {
 	if strings.TrimSpace(s.path) == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(s.bindings, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(s.path, data, 0o600)
+	return saveScheduleDispatchBindingsSQLite(filepath.Dir(s.path), s.bindings)
 }
 
 func scheduleDispatchFireChannel(channelScope string) (string, bool) {

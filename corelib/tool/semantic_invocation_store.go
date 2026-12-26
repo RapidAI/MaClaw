@@ -135,11 +135,13 @@ func NewSQLiteInvocationGrantStore(dbPath string) (*SQLiteInvocationGrantStore, 
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create invocation grant store directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	store := &SQLiteInvocationGrantStore{db: db}
 	if err := store.init(); err != nil {
 		_ = db.Close()

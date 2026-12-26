@@ -303,12 +303,13 @@ func TestSQLiteStoreImportsLegacyJSONStateWithoutSecrets(t *testing.T) {
 	if err != nil || cred.APIKeyHash == "" || cred.APIKey != "" {
 		t.Fatalf("legacy credential normalization failed: %#v err=%v", cred, err)
 	}
+	var apiKey, apiKeyHash string
 	var payload []byte
-	if err := store.db.QueryRow(`SELECT v FROM as_credentials`).Scan(&payload); err != nil {
+	if err := store.db.QueryRow(`SELECT api_key, api_key_hash, v FROM as_credentials`).Scan(&apiKey, &apiKeyHash, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload) == 0 || strings.Contains(string(payload), "legacy-secret") {
-		t.Fatalf("sqlite rows leaked plaintext credential: %s", payload)
+	if apiKey != "" || apiKeyHash == "" || strings.Contains(string(payload), "legacy-secret") {
+		t.Fatalf("sqlite rows leaked plaintext credential: api_key=%q hash=%q payload=%s", apiKey, apiKeyHash, payload)
 	}
 }
 
@@ -439,9 +440,6 @@ func TestSQLiteStoreIndexedIdentityLookups(t *testing.T) {
 	userMessage.ID = "user-2"
 	if err := store.SaveMessage(userMessage); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("message duplicate err=%v", err)
-	}
-	if _, err := store.db.Exec(`UPDATE as_credentials SET credential_id=''`); err != nil {
-		t.Fatal(err)
 	}
 	if _, err := store.db.Exec(`UPDATE as_sessions SET client_session_key=''`); err != nil {
 		t.Fatal(err)

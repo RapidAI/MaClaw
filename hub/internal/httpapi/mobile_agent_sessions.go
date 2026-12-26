@@ -141,62 +141,29 @@ func mobileAgentSessionStore() (*sql.DB, error) {
 }
 
 func mobileAgentSessionWriteTx(tx *sql.Tx, record mobileAgentSessionRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO mobile_agent_sessions(tenant_id,owner_id,id,title,is_main,pinned,created_at,updated_at,payload)
+	_, err := tx.Exec(`INSERT INTO mobile_agent_sessions(tenant_id,owner_id,id,title,is_main,pinned,created_at,updated_at,payload)
 		VALUES(?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(tenant_id,owner_id,id) DO UPDATE SET title=excluded.title,is_main=excluded.is_main,pinned=excluded.pinned,updated_at=excluded.updated_at,payload=excluded.payload`,
+		ON CONFLICT(tenant_id,owner_id,id) DO UPDATE SET title=excluded.title,is_main=excluded.is_main,pinned=excluded.pinned,updated_at=excluded.updated_at,payload=''`,
 		record.TenantID, record.OwnerID, record.ID, record.Title,
 		mobileAgentSessionBoolInt(record.IsMain), mobileAgentSessionBoolInt(record.Pinned),
-		mobileAgentSessionTime(record.CreatedAt), mobileAgentSessionTime(record.UpdatedAt), payload)
+		mobileAgentSessionTime(record.CreatedAt), mobileAgentSessionTime(record.UpdatedAt), "")
 	return err
 }
 
 // mobileAgentSessionInsertTx never overwrites an existing session: the main
 // session must keep its title and pin when a second request creates it.
 func mobileAgentSessionInsertTx(tx *sql.Tx, record mobileAgentSessionRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO mobile_agent_sessions(tenant_id,owner_id,id,title,is_main,pinned,created_at,updated_at,payload)
+	_, err := tx.Exec(`INSERT INTO mobile_agent_sessions(tenant_id,owner_id,id,title,is_main,pinned,created_at,updated_at,payload)
 		VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(tenant_id,owner_id,id) DO NOTHING`,
 		record.TenantID, record.OwnerID, record.ID, record.Title,
 		mobileAgentSessionBoolInt(record.IsMain), mobileAgentSessionBoolInt(record.Pinned),
-		mobileAgentSessionTime(record.CreatedAt), mobileAgentSessionTime(record.UpdatedAt), payload)
+		mobileAgentSessionTime(record.CreatedAt), mobileAgentSessionTime(record.UpdatedAt), "")
 	return err
 }
 
 func mobileAgentMessageWriteTx(tx *sql.Tx, record mobileAgentMessageRecord) error {
-	payload, err := mobileJSONPayload(record)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO mobile_agent_messages(tenant_id,owner_id,id,session_id,role,created_at,payload)
-		VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(tenant_id,owner_id,id) DO UPDATE SET session_id=excluded.session_id,role=excluded.role,created_at=excluded.created_at,payload=excluded.payload`,
-		record.TenantID, record.OwnerID, record.ID, record.SessionID, record.Role,
-		mobileAgentSessionTime(record.CreatedAt), payload)
-	return err
-}
-
-func mobileAgentSessionDecode(raw []byte) (mobileAgentSessionRecord, bool) {
-	var record mobileAgentSessionRecord
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return mobileAgentSessionRecord{}, false
-	}
-	return record, true
-}
-
-func mobileAgentMessageDecode(raw []byte) (mobileAgentMessageRecord, bool) {
-	var record mobileAgentMessageRecord
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return mobileAgentMessageRecord{}, false
-	}
-	return record, true
+	return mobileWriteAgentMessageRelTx(tx, record)
 }
 
 // mobileAgentSessionLoadAll returns every session of one owner. Rows of other
@@ -206,20 +173,18 @@ func mobileAgentSessionLoadAll(tenantID, ownerID string) ([]mobileAgentSessionRe
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT payload FROM mobile_agent_sessions WHERE tenant_id=? AND owner_id=?`, tenantID, ownerID)
+	rows, err := db.Query(`SELECT tenant_id, owner_id, id, title, is_main, pinned, created_at, updated_at FROM mobile_agent_sessions WHERE tenant_id=? AND owner_id=?`, tenantID, ownerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]mobileAgentSessionRecord, 0, 8)
 	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		record, err := mobileScanAgentSessionRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		if record, ok := mobileAgentSessionDecode(raw); ok {
-			out = append(out, record)
-		}
+		out = append(out, record)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -228,16 +193,14 @@ func mobileAgentSessionLoadAll(tenantID, ownerID string) ([]mobileAgentSessionRe
 }
 
 func mobileAgentSessionLookupTx(tx *sql.Tx, tenantID, ownerID, sessionID string) (mobileAgentSessionRecord, bool, error) {
-	var raw []byte
-	err := tx.QueryRow(`SELECT payload FROM mobile_agent_sessions WHERE tenant_id=? AND owner_id=? AND id=?`, tenantID, ownerID, sessionID).Scan(&raw)
+	record, err := mobileScanAgentSessionRow(tx.QueryRow(`SELECT tenant_id, owner_id, id, title, is_main, pinned, created_at, updated_at FROM mobile_agent_sessions WHERE tenant_id=? AND owner_id=? AND id=?`, tenantID, ownerID, sessionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return mobileAgentSessionRecord{}, false, nil
 	}
 	if err != nil {
 		return mobileAgentSessionRecord{}, false, err
 	}
-	record, ok := mobileAgentSessionDecode(raw)
-	return record, ok, nil
+	return record, true, nil
 }
 
 // mobileAgentSessionLookup finds one session of the given owner.
@@ -246,16 +209,14 @@ func mobileAgentSessionLookup(tenantID, ownerID, sessionID string) (mobileAgentS
 	if err != nil {
 		return mobileAgentSessionRecord{}, false, err
 	}
-	var raw []byte
-	err = db.QueryRow(`SELECT payload FROM mobile_agent_sessions WHERE tenant_id=? AND owner_id=? AND id=?`, tenantID, ownerID, sessionID).Scan(&raw)
+	record, err := mobileScanAgentSessionRow(db.QueryRow(`SELECT tenant_id, owner_id, id, title, is_main, pinned, created_at, updated_at FROM mobile_agent_sessions WHERE tenant_id=? AND owner_id=? AND id=?`, tenantID, ownerID, sessionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return mobileAgentSessionRecord{}, false, nil
 	}
 	if err != nil {
 		return mobileAgentSessionRecord{}, false, err
 	}
-	record, ok := mobileAgentSessionDecode(raw)
-	return record, ok, nil
+	return record, true, nil
 }
 
 // mobileAgentSessionEnsureMain returns the owner's main session and creates it
@@ -386,7 +347,7 @@ func mobileAgentSessionMessages(tenantID, ownerID, sessionID string, limit int, 
 	if err != nil {
 		return nil, false, err
 	}
-	query := `SELECT payload FROM mobile_agent_messages WHERE tenant_id=? AND owner_id=? AND session_id=?`
+	query := `SELECT tenant_id, owner_id, id, session_id, role, created_at, text, sources_json, bot_id, bot_name FROM mobile_agent_messages WHERE tenant_id=? AND owner_id=? AND session_id=?`
 	args := []any{tenantID, ownerID, sessionID}
 	if !before.IsZero() {
 		query += ` AND created_at<?`
@@ -402,13 +363,11 @@ func mobileAgentSessionMessages(tenantID, ownerID, sessionID string, limit int, 
 	defer rows.Close()
 	records := make([]mobileAgentMessageRecord, 0, limit+1)
 	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		record, err := mobileScanAgentMessageRow(rows)
+		if err != nil {
 			return nil, false, err
 		}
-		if record, ok := mobileAgentMessageDecode(raw); ok {
-			records = append(records, record)
-		}
+		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err

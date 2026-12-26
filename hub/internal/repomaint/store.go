@@ -140,7 +140,12 @@ WHERE rule_id=? AND github_hook_id=0
 }
 
 func (s *store) deleteRule(ctx context.Context, ruleID, machineID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM github_repo_maint_rules WHERE rule_id=? AND machine_id=?`, ruleID, machineID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM github_repo_maint_rules WHERE rule_id=? AND machine_id=?`, ruleID, machineID)
 	if err != nil {
 		return err
 	}
@@ -151,8 +156,10 @@ func (s *store) deleteRule(ctx context.Context, ruleID, machineID string) error 
 	if n == 0 {
 		return errNotFound
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM github_repo_maint_deliveries WHERE rule_id=? AND machine_id=? AND status=?`, ruleID, machineID, statusPending)
-	return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM github_repo_maint_deliveries WHERE rule_id=? AND machine_id=? AND status=?`, ruleID, machineID, statusPending); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *store) insertPending(ctx context.Context, machineID string, ev RepoMaintEvent, limit int) error {

@@ -169,12 +169,10 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 			where = append(where, `EXISTS (SELECT 1 FROM knowledge_embedding_metadata em WHERE em.entity_type = 'card' AND em.entity_id = c.id AND em.model_id = ? AND em.dimension = ?)`)
 			args = append(args, modelID, len(queryVec))
 		}
-		sqlQuery := `SELECT c.id, COALESCE(c.node_id, ''), COALESCE(c.title, ''), COALESCE(c.claim, ''), COALESCE(c.summary, ''), c.embedding,
-		COALESCE(n.title, ''), COALESCE(n.type, ''), COALESCE(n.page, 0), COALESCE(n.sheet_name, ''), COALESCE(n.row_range, ''), COALESCE(n.col_range, ''),
-		s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
-		COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), COALESCE(s.source_trust, 0.5), COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at
+		// Phase 1: load only (id, embedding) to score vectors without hydrating
+		// 30+ metadata/text columns or parsing 4 timestamps per non-matching card.
+		sqlQuery := `SELECT c.id, c.embedding
 		FROM knowledge_cards c
-		LEFT JOIN document_nodes n ON n.id = c.node_id
 		JOIN knowledge_sources s ON s.id = c.source_id
 		WHERE ` + strings.Join(where, " AND ") + `
 		AND NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)`
@@ -182,18 +180,17 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		if err != nil {
 			return nil, err
 		}
-		var cardCandidates []candidate
+		type scoredCardStub struct {
+			id     string
+			vector []float32
+			norm   float64
+		}
+		var cardStubs []scoredCardStub
 		var vectorCandidates []vectorANNVector
 		for rows.Next() {
-			var result SearchResult
-			var source Source
+			var cardID string
 			var embBlob []byte
-			var publishedAt, fetchedAt, createdAt, updatedAt string
-			if err := rows.Scan(&result.CardID, &result.NodeID, &result.CardTitle, &result.Claim, &result.Summary, &embBlob,
-				&result.NodeTitle, &result.NodeType, &result.Page, &result.SheetName, &result.RowRange, &result.ColRange,
-				&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt,
-				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
-				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+			if err := rows.Scan(&cardID, &embBlob); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
@@ -201,15 +198,8 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 			if !ok {
 				continue
 			}
-			source.PublishedAt = parseTime(publishedAt)
-			source.FetchedAt = parseTime(fetchedAt)
-			source.CreatedAt = parseTime(createdAt)
-			source.UpdatedAt = parseTime(updatedAt)
-			result.Source = source
-			result.ResultType = "card"
-			result.Snippet = result.Claim
-			cardCandidates = append(cardCandidates, candidate{result: result, vector: cardVec, norm: cardNorm})
-			vectorCandidates = append(vectorCandidates, vectorANNVector{key: "card:" + result.CardID, vector: cardVec, norm: cardNorm})
+			cardStubs = append(cardStubs, scoredCardStub{id: cardID, vector: cardVec, norm: cardNorm})
+			vectorCandidates = append(vectorCandidates, vectorANNVector{key: "card:" + cardID, vector: cardVec, norm: cardNorm})
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -218,21 +208,47 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		if err := rows.Close(); err != nil {
 			return nil, err
 		}
-		if len(cardCandidates) > 0 {
+		if len(cardStubs) > 0 {
 			want := limit * 4
 			var cachedSpaceKey string
+			hydrated := make(map[string]SearchResult)
 			for {
 				indexes := s.vectorANNCandidatesWithKey("card:"+modelID, generation, vectorCandidates, queryVec, queryNorm, want, &cachedSpaceKey)
-				candidates = candidates[:0]
+				type matchedCard struct {
+					id  string
+					sim float64
+				}
+				matched := make([]matchedCard, 0, len(indexes))
+				missingIDs := make([]string, 0, len(indexes))
 				for _, index := range indexes {
-					candidate := cardCandidates[index]
-					candidate.sim = cosineSimilarityPrecomputed(queryVec, queryNorm, candidate.vector, candidate.norm)
-					if candidate.sim < 0.3 {
+					stub := cardStubs[index]
+					sim := cosineSimilarityPrecomputed(queryVec, queryNorm, stub.vector, stub.norm)
+					if sim < 0.3 {
 						continue
 					}
-					candidate.result.Score = 1.0 + (candidate.sim-0.3)*4.3
-					candidate.result.Citation = formatResultCitation(candidate.result)
-					candidates = append(candidates, candidate)
+					matched = append(matched, matchedCard{id: stub.id, sim: sim})
+					if _, ok := hydrated[stub.id]; !ok {
+						missingIDs = append(missingIDs, stub.id)
+					}
+				}
+				if len(missingIDs) > 0 {
+					batch, err := s.hydrateCardSearchResultsBatch(ctx, missingIDs)
+					if err != nil {
+						return nil, err
+					}
+					for id, res := range batch {
+						hydrated[id] = res
+					}
+				}
+				candidates = candidates[:0]
+				for _, m := range matched {
+					res, ok := hydrated[m.id]
+					if !ok {
+						continue
+					}
+					res.Score = 1.0 + (m.sim-0.3)*4.3
+					res.Citation = formatResultCitation(res)
+					candidates = append(candidates, candidate{result: res, sim: m.sim})
 				}
 				if len(resultTypes) > 0 || len(indexes) == len(vectorCandidates) || want >= len(vectorCandidates) {
 					break
@@ -289,6 +305,66 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		return nil, nil
 	}
 	return results, nil
+}
+
+func (s *SQLiteStore) hydrateCardSearchResultsBatch(ctx context.Context, ids []string) (map[string]SearchResult, error) {
+	out := make(map[string]SearchResult, len(ids))
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(ids); start += knowledgeHydrateBatchSize {
+		end := start + knowledgeHydrateBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		args := make([]interface{}, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		sqlQuery := `SELECT c.id, COALESCE(c.node_id, ''), COALESCE(c.title, ''), COALESCE(c.claim, ''), COALESCE(c.summary, ''),
+		COALESCE(n.title, ''), COALESCE(n.type, ''), COALESCE(n.page, 0), COALESCE(n.sheet_name, ''), COALESCE(n.row_range, ''), COALESCE(n.col_range, ''),
+		s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
+		COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), COALESCE(s.source_trust, 0.5), COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at
+		FROM knowledge_cards c
+		LEFT JOIN document_nodes n ON n.id = c.node_id
+		JOIN knowledge_sources s ON s.id = c.source_id
+		WHERE c.id IN (` + placeholders + `)`
+		rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var result SearchResult
+			var source Source
+			var publishedAt, fetchedAt, createdAt, updatedAt string
+			if err := rows.Scan(&result.CardID, &result.NodeID, &result.CardTitle, &result.Claim, &result.Summary,
+				&result.NodeTitle, &result.NodeType, &result.Page, &result.SheetName, &result.RowRange, &result.ColRange,
+				&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt,
+				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
+				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			source.PublishedAt = parseTime(publishedAt)
+			source.FetchedAt = parseTime(fetchedAt)
+			source.CreatedAt = parseTime(createdAt)
+			source.UpdatedAt = parseTime(updatedAt)
+			result.Source = source
+			result.ResultType = "card"
+			result.Snippet = result.Claim
+			out[result.CardID] = result
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // SearchResultLocator is the stable identity of one hit. Callers that merge

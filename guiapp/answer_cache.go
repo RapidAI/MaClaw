@@ -77,7 +77,7 @@ func newAnswerCacheStore(path string) *answerCacheStore {
 		log.Printf("[answer-cache] create dir failed path=%q err=%v", dbPath, err)
 		return s
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		log.Printf("[answer-cache] open failed path=%q err=%v", dbPath, err)
 		return s

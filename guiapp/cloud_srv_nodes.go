@@ -2,8 +2,6 @@ package guiapp
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -73,34 +71,13 @@ func (a *App) cloudSrvNodesPath() string {
 }
 
 func (a *App) loadCloudSrvRecords() ([]CloudSrvNodeRecord, error) {
-	raw, err := os.ReadFile(a.cloudSrvNodesPath())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var file cloudSrvNodesFileBody
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, err
-	}
-	return file.Nodes, nil
+	path := a.cloudSrvNodesPath()
+	return loadCloudSrvNodesSQLite(filepath.Dir(path), path)
 }
 
 func (a *App) saveCloudSrvRecords(records []CloudSrvNodeRecord) error {
 	path := a.cloudSrvNodesPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(cloudSrvNodesFileBody{Nodes: records}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return saveCloudSrvNodesSQLite(filepath.Dir(path), records)
 }
 
 // saveCloudSrvRecord inserts or updates one srv-only install keyed by

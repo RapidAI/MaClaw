@@ -41,7 +41,7 @@ const releaseWatch = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: num
 const saveSecret = vi.hoisted(() => vi.fn(async (_name?: string, _value?: string) => undefined));
 const recallSecret = vi.hoisted(() => vi.fn(async (_name?: string) => false));
 const fillSecret = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string) => ({ filled: 'SITE_PASSWORD' })));
-type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string; desktop_type?: string };
+type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string; computer_node_id?: string; desktop_type?: string };
 const listBots = vi.hoisted(() => vi.fn(async (): Promise<HubDesktopBot[]> => []));
 // 网络设置的保存：bot 段走 SaveBotNetwork，账号段走 SaveDesktopProxyMode，
 // 两条链各存各的（用例要断言「本段的保存不会碰到另一条」）。
@@ -66,7 +66,8 @@ const clearBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string) => undefin
 const getDesktopComputer = vi.hoisted(() => vi.fn(async (): Promise<{ restart_allowed: boolean; reset_allowed: boolean; active_runs: number; intranet?: boolean }> => ({ restart_allowed: true, reset_allowed: true, active_runs: 0 })));
 const resetDesktopComputer = vi.hoisted(() => vi.fn(async (_force: boolean, _kind?: string) => ({ busy: false })));
 const listDesktopNodes = vi.hoisted(() => vi.fn(async () => ({ enabled: false, nodes: [] as Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; active?: boolean; node_id?: string; with_srv?: boolean; desktopd_url?: string; desktopd_addr?: string; desktopd_port?: number; online?: boolean }> })));
-const listBotRuntimeNodes = vi.hoisted(() => vi.fn(async () => [] as Array<{ id: string; name: string; has_srv: boolean; has_desktopd: boolean; online: boolean }>));
+const listBotRuntimeNodes = vi.hoisted(() => vi.fn(async () => [] as Array<{ id: string; name: string; kind?: string; host_kind?: string; device_kind?: string; platform?: string; direct_base?: string; advertise_url?: string; version?: string; desktopd_version?: string; srv_version?: string; last_seen?: string; has_srv: boolean; has_desktopd: boolean; online: boolean }>));
+const getDesktopBotQuota = vi.hoisted(() => vi.fn(async () => ({ limit: null as number | null, used: 0, cloud_desktop: undefined as boolean | undefined, default_node_id: undefined as string | undefined, default_node_name: undefined as string | undefined })));
 const createBot = vi.hoisted(() => vi.fn(async (name: string, description: string, _nodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const createBotChoice = vi.hoisted(() => vi.fn(async (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, _nodeID?: string, _computerNodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const listEnvComputers = vi.hoisted(() => vi.fn(async () => [] as Array<{ node_id: string; name?: string; device_kind?: string; online?: boolean }>));
@@ -203,7 +204,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     LoadDesktopBotOrder: (userId: string) => loadBotOrder(userId),
     SaveDesktopBotOrder: (userId: string, ids: string[]) => saveBotOrder(userId, ids),
     ClearDesktopBotOrder: (userId: string) => clearBotOrder(userId),
-    GetDesktopBotQuota: async () => ({ limit: null, used: 0 }),
+    GetDesktopBotQuota: () => getDesktopBotQuota(),
     CreateDesktopBot: (name: string, description: string) => createBot(name, description),
     CreateDesktopBotWithComputer: (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, nodeID?: string) => createBot(name, description, nodeID),
     CreateDesktopBotWithComputerChoice: (name: string, description: string, color?: string, shape?: string, needs?: boolean, nodeID?: string, computerNodeID?: string) => createBotChoice(name, description, color, shape, needs, nodeID, computerNodeID),
@@ -476,6 +477,7 @@ beforeEach(() => {
     vi.stubGlobal('WebSocket', FakeDesktopWebSocket);
     setAppearance.mockReset();
     listBotRuntimeNodes.mockResolvedValue([]);
+    getDesktopBotQuota.mockResolvedValue({ limit: null, used: 0, cloud_desktop: undefined, default_node_id: undefined, default_node_name: undefined });
     setAppearance.mockResolvedValue({});
     createBotChoice.mockReset();
     createBotChoice.mockImplementation(async (name: string, description: string) => ({ id: 'bot_1', title: name, description, instance_id: '' }));
@@ -6141,6 +6143,63 @@ describe('DesktopBotWorkspace', () => {
         expect((await openDetails('bot_cloud')).textContent).toBe('云端');
         expect((await openDetails('bot_local')).textContent).toBe('本地 · znsoft@192.168.1.49');
         expect((await openDetails('bot_none')).textContent).toBe('无电脑');
+    });
+
+    it('shows clear device, agent runtime, and diagnostics for a cloud android tablet without raw key names', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_pad', title: 'angrybird', description: '', instance_id: 'inst_pad_123', desktop_mode: 'isolated', desktop_type: 'android_tablet' },
+        ]);
+        listDesktopNodes.mockResolvedValue({ enabled: true, nodes: [] });
+        listBotRuntimeNodes.mockResolvedValue([]);
+    getDesktopBotQuota.mockResolvedValue({ limit: null, used: 0, cloud_desktop: undefined, default_node_id: undefined, default_node_name: undefined });
+        getDesktopBotQuota.mockResolvedValue({ limit: 5, used: 1, cloud_desktop: true, default_node_id: 'srv_def_1', default_node_name: 'gz-srv-01' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_pad');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        expect((await screen.findByTestId('desktop-bot-location-summary')).textContent).toContain('云端池');
+        expect(screen.getByTestId('desktop-bot-location-summary').textContent).toContain('Android 平板');
+        expect(screen.getByTestId('desktop-bot-device-location').textContent).toBe('云端池');
+        expect(screen.getByTestId('desktop-bot-device-host').textContent).toBe('云端分配');
+        expect(screen.getByTestId('desktop-bot-device-type').textContent).toBe('Android 平板');
+        expect(screen.getByTestId('desktop-bot-device-access').textContent).toBe('截图帧流');
+        expect(screen.getByTestId('desktop-bot-agent-node').textContent).toBe('gz-srv-01');
+        expect(screen.getByTestId('desktop-bot-desktopd-instance-id').textContent).toBe('inst_pad_123');
+        expect(screen.getByTestId('desktop-bot-desktopd-address').textContent).toContain('帧流');
+        expect(screen.getByTestId('desktop-bot-desktopd').hasAttribute('open')).toBe(false);
+        expect(screen.getByTestId('desktop-bot-copy-diag')).toBeTruthy();
+        const detailsText = screen.getByTestId('desktop-bot-details').textContent || '';
+        expect(detailsText).not.toContain('desktop_mode');
+    });
+
+    it('shows separate desktop and agent nodes when computer_node_id differs from node_id', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_split', title: '分离主机', description: '', instance_id: 'inst_split', node_id: 'srv_agent', computer_node_id: 'pc_screen', desktop_mode: 'shared' },
+        ]);
+        listDesktopNodes.mockResolvedValue({ enabled: true, nodes: [] });
+        listBotRuntimeNodes.mockResolvedValue([
+            { id: 'srv_agent', name: 'agent-srv-01', has_srv: true, has_desktopd: false, online: true, platform: 'linux', kind: 'tunnel', direct_base: 'http://10.58.34.75:8080', version: '8.8.0.100', srv_version: '8.8.0.100' },
+            { id: 'pc_screen', name: 'MacBook-Pro', has_srv: false, has_desktopd: true, online: true, platform: 'macos', host_kind: 'gui', kind: 'direct', direct_base: 'http://192.168.1.50:18082', version: '8.8.0.101', desktopd_version: '8.8.0.101', last_seen: '2026-12-26T00:00:00Z' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_split');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        expect((await screen.findByTestId('desktop-bot-device-location')).textContent).toBe('我的电脑');
+        expect(screen.getByTestId('desktop-bot-device-host').textContent).toContain('MacBook-Pro');
+        expect(screen.getByTestId('desktop-bot-device-type').textContent).toBe('macOS 电脑');
+        expect(screen.getByTestId('desktop-bot-desktopd-location').textContent).toContain('内网');
+        expect(screen.getByTestId('desktop-bot-desktopd-service-version').textContent).toBe('8.8.0.101');
+        expect(screen.getByTestId('desktop-bot-agent-node').textContent).toContain('agent-srv-01');
+        expect(screen.getByTestId('desktop-bot-srv-location').textContent).toContain('内网');
+        expect(screen.getByTestId('desktop-bot-srv-location').textContent).toContain('隧道');
+        expect(screen.getByTestId('desktop-bot-srv-version').textContent).toBe('8.8.0.100');
+        expect(screen.getByTestId('desktop-bot-desktopd-computer-node-id').textContent).toContain('pc_screen');
+        expect(screen.getByTestId('desktop-bot-desktopd-computer-node-id').textContent).toContain('分离');
+        expect(screen.getByTestId('desktop-bot-desktopd-version').textContent).toBe('8.8.0.101');
+        expect(screen.getByTestId('desktop-bot-desktopd').hasAttribute('open')).toBe(true);
     });
 
     it('names the host the bot runs on and what that host provides', async () => {

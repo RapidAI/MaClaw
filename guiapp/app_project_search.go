@@ -6266,21 +6266,76 @@ func normalizeRecentTaskPathKey(path string) string {
 	return strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 }
 
+func isManagedPathWithRoots(projectPath, dataTaskRoot, defaultTaskRoot string) bool {
+	pathKey := normalizeRecentTaskPathKey(projectPath)
+	if pathKey == "" {
+		return false
+	}
+	if dataTaskRoot != "" && (pathKey == dataTaskRoot || strings.HasPrefix(pathKey, dataTaskRoot+"/")) {
+		return true
+	}
+	return defaultTaskRoot != "" && (pathKey == defaultTaskRoot || strings.HasPrefix(pathKey, defaultTaskRoot+"/"))
+}
+
 func (a *App) isManagedRecentTaskWorkspacePath(projectPath string) bool {
 	projectPath = strings.TrimSpace(projectPath)
 	if projectPath == "" {
 		return false
 	}
-	pathKey := normalizeRecentTaskPathKey(projectPath)
-	if pathKey == "" {
-		return false
-	}
 	dataTaskRoot := normalizeRecentTaskPathKey(filepath.Join(a.GetDataDir(), "tasks"))
-	if dataTaskRoot != "" && (pathKey == dataTaskRoot || strings.HasPrefix(pathKey, dataTaskRoot+"/")) {
-		return true
-	}
 	defaultTaskRoot := normalizeRecentTaskPathKey(filepath.Join(corelib.MaclawDefaultBaseDir(), "data", "tasks"))
-	return defaultTaskRoot != "" && (pathKey == defaultTaskRoot || strings.HasPrefix(pathKey, defaultTaskRoot+"/"))
+	return isManagedPathWithRoots(projectPath, dataTaskRoot, defaultTaskRoot)
+}
+
+const managedTaskDeletingDirName = ".deleting"
+
+// removeManagedDirFast removes an app-owned task directory without blocking
+// DeleteTask on recursive filesystem traversal (which can take seconds or
+// minutes on Windows for large workspaces). It atomically renames the directory
+// into a sibling ".deleting" staging folder so the original path disappears
+// immediately for os.Stat/retire checks, then removes the staged copy in the
+// background. Falls back to synchronous os.RemoveAll on rename failure or
+// under Go tests (so t.TempDir cleanup never races a background remover).
+func (a *App) removeManagedDirFast(dir string) error {
+	return removeManagedDirWithStaging(dir, !testing.Testing())
+}
+
+func removeManagedDirWithStaging(dir string, async bool) error {
+	dir = normalizeProjectSessionPath(dir)
+	if dir == "" {
+		return nil
+	}
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !async {
+		return os.RemoveAll(dir)
+	}
+	parent := filepath.Dir(dir)
+	if parent == "" || parent == "." || parent == dir {
+		return os.RemoveAll(dir)
+	}
+	trashRoot := filepath.Join(parent, managedTaskDeletingDirName)
+	if err := os.MkdirAll(trashRoot, 0o755); err != nil {
+		return os.RemoveAll(dir)
+	}
+	trashPath := filepath.Join(trashRoot, fmt.Sprintf("%s-%d", filepath.Base(dir), time.Now().UnixNano()))
+	if err := os.Rename(dir, trashPath); err != nil {
+		// Remove empty staging folder we may have just created so failed
+		// renames do not leak an empty ".deleting" directory.
+		_ = os.Remove(trashRoot)
+		return os.RemoveAll(dir)
+	}
+	go func(target, root string) {
+		if err := os.RemoveAll(target); err != nil {
+			log.Printf("[project_search] async remove staged task dir failed path=%q err=%v", target, err)
+		}
+		_ = os.Remove(root)
+	}(trashPath, trashRoot)
+	return nil
 }
 
 // removeManagedTaskDir deletes a synthetic task directory. When another task
@@ -6291,8 +6346,9 @@ func (a *App) removeManagedTaskDir(projectPath string) error {
 	if projectPath == "" {
 		return nil
 	}
-	if !a.anotherTaskExecutesWithin(projectPath, projectPath) {
-		return os.RemoveAll(projectPath)
+	activeDirs := a.activeTaskExecDirs(projectPath)
+	if !anyDirWithin(projectPath, activeDirs) {
+		return a.removeManagedDirFast(projectPath)
 	}
 	entries, err := os.ReadDir(projectPath)
 	if err != nil {
@@ -6303,10 +6359,18 @@ func (a *App) removeManagedTaskDir(projectPath string) error {
 	}
 	var errs []error
 	for _, entry := range entries {
-		if a.taskDirEntryStillInUse(projectPath, entry.Name()) {
+		if entry.Name() == managedTaskDeletingDirName {
+			// Avoid nesting ".deleting/.deleting" on leftover staging folders.
+			if err := os.RemoveAll(filepath.Join(projectPath, entry.Name())); err != nil {
+				errs = append(errs, err)
+			}
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(projectPath, entry.Name())); err != nil {
+		entryPath := normalizeProjectSessionPath(filepath.Join(projectPath, entry.Name()))
+		if anyDirWithin(entryPath, activeDirs) {
+			continue
+		}
+		if err := a.removeManagedDirFast(entryPath); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -6374,7 +6438,7 @@ func (a *App) removeOrphanManagedTaskDir(dir string) error {
 	if a.anotherTaskExecutesWithin(root, "") {
 		return nil
 	}
-	return os.RemoveAll(root)
+	return a.removeManagedDirFast(root)
 }
 
 // looksLikeManagedTaskDirName reports the tasks/<slug>-<unixnano> layout used
@@ -6397,33 +6461,58 @@ func (a *App) taskDirEntryStillInUse(projectPath, name string) bool {
 	return a.anotherTaskExecutesWithin(filepath.Join(projectPath, name), projectPath)
 }
 
-// anotherTaskExecutesWithin reports whether a task other than exceptPath runs
-// in dir or in a directory inside it.
-func (a *App) anotherTaskExecutesWithin(dir, exceptPath string) bool {
-	dir = normalizeProjectSessionPath(dir)
+// activeTaskExecDirs collects normalized execution directories for all live
+// (non-archived) tasks except exceptPath in a single ProjectIndex pass,
+// avoiding repeated pi.Get lock acquisitions inside loops.
+func (a *App) activeTaskExecDirs(exceptPath string) []string {
 	exceptPath = normalizeProjectSessionPath(exceptPath)
-	if a == nil || dir == "" || a.memoryStore == nil {
-		return false
+	if a == nil || a.memoryStore == nil {
+		return nil
 	}
 	pi := a.memoryStore.ProjectIndex()
 	if pi == nil {
-		return false
+		return nil
 	}
-	for _, rec := range pi.ListAllMatching(func(memory.ProjectRecord) bool { return true }) {
+	records := pi.ListAllMatching(func(memory.ProjectRecord) bool { return true })
+	// Hoist root computation out of the loop to avoid repeated GetDataDir /
+	// filepath.Clean allocations across every task record.
+	dataTaskRoot := normalizeRecentTaskPathKey(filepath.Join(a.GetDataDir(), "tasks"))
+	defaultTaskRoot := normalizeRecentTaskPathKey(filepath.Join(corelib.MaclawDefaultBaseDir(), "data", "tasks"))
+	dirs := make([]string, 0, len(records))
+	for _, rec := range records {
 		path := normalizeProjectSessionPath(rec.ProjectPath)
 		if path == "" || path == exceptPath || pi.IsArchived(path) {
 			continue
 		}
-		execDir := a.recentTaskWorkingDir(path)
-		if execDir == "" {
-			execDir = a.managedTaskExecutionDirForDisplay(path)
+		execDir := recentTaskWorkingDirFromTags(rec.Tags)
+		if execDir == "" && isManagedPathWithRoots(path, dataTaskRoot, defaultTaskRoot) && codingModeForProjectRecord(rec) != taskCodingDevTag {
+			execDir = filepath.Join(path, "workspace")
 		}
 		execDir = normalizeProjectSessionPath(execDir)
-		if execDir != "" && pathWithinDir(dir, execDir) {
+		if execDir != "" {
+			dirs = append(dirs, execDir)
+		}
+	}
+	return dirs
+}
+
+func anyDirWithin(dir string, candidates []string) bool {
+	for _, candidate := range candidates {
+		if pathWithinDir(dir, candidate) {
 			return true
 		}
 	}
 	return false
+}
+
+// anotherTaskExecutesWithin reports whether a task other than exceptPath runs
+// in dir or in a directory inside it.
+func (a *App) anotherTaskExecutesWithin(dir, exceptPath string) bool {
+	dir = normalizeProjectSessionPath(dir)
+	if a == nil || dir == "" {
+		return false
+	}
+	return anyDirWithin(dir, a.activeTaskExecDirs(exceptPath))
 }
 
 func (a *App) ensureRecentTaskWorkspace(projectPath, taskName string) bool {
@@ -8164,7 +8253,7 @@ func (a *App) purgeAutoACPAssistantTabTasks(alreadyDeleted string) {
 	tasksRoot := filepath.Join(a.GetDataDir(), "tasks")
 	if entries, err := os.ReadDir(tasksRoot); err == nil {
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			if !entry.IsDir() || entry.Name() == managedTaskDeletingDirName {
 				continue
 			}
 			taskDir := normalizeProjectSessionPath(filepath.Join(tasksRoot, entry.Name()))

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -101,20 +102,25 @@ func NewFileAuditSink(path string) (AuditSink, error) {
 	return store.Sink(), nil
 }
 
-// LookupReceipt scans the JSONL store for an immutable mutation receipt.
+// LookupReceipt streams the JSONL store for an immutable mutation receipt
+// without loading the entire audit log into memory.
 func (s *FileAuditStore) LookupReceipt(id string) (map[string]interface{}, error) {
-	if s == nil || strings.TrimSpace(id) == "" {
+	id = strings.TrimSpace(id)
+	if s == nil || id == "" {
 		return nil, fmt.Errorf("receipt not found")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data, err := os.ReadFile(s.path)
+	f, err := os.Open(s.path)
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || !strings.Contains(line, id) || !strings.Contains(line, `"receipt"`) {
 			continue
 		}
 		var rec map[string]interface{}
@@ -124,6 +130,9 @@ func (s *FileAuditStore) LookupReceipt(id string) (map[string]interface{}, error
 		if rec["kind"] == "receipt" && rec["receipt_id"] == id {
 			return rec, nil
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	return nil, fmt.Errorf("receipt not found")
 }

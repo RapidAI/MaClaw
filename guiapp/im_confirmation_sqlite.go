@@ -135,13 +135,15 @@ func openConfirmationDB(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	if testing.Testing() {
 		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
 	}
 	if _, err := db.Exec(`
 CREATE TABLE IF NOT EXISTS confirmations (
@@ -167,7 +169,8 @@ CREATE TABLE IF NOT EXISTS confirmation_lists (
   kind TEXT NOT NULL,
   position INTEGER NOT NULL,
   value TEXT NOT NULL,
-  PRIMARY KEY (user_id, kind, position)
+  PRIMARY KEY (user_id, kind, position),
+  FOREIGN KEY (user_id) REFERENCES confirmations(user_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS confirmation_meta (
   key TEXT PRIMARY KEY,

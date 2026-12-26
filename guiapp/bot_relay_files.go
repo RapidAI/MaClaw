@@ -56,41 +56,42 @@ func botRelayFilesPath() string {
 	return filepath.Join(maclawpath.DataDir(), "bot_relay_files.json")
 }
 
-// botRelayFilesLoad reads the saved log. The caller holds the lock.
+// botRelayFilesLoad reads the saved log from SQLite (migrating legacy JSON once).
+// The caller holds the lock.
 func botRelayFilesLoad() []DesktopBotRelayFile {
 	if botRelayFiles.loaded {
 		return botRelayFiles.items
 	}
 	botRelayFiles.loaded = true
-	raw, err := os.ReadFile(botRelayFilesPath())
+	p := botRelayFilesPath()
+	db, err := openGuiappMiscDB(filepath.Dir(p))
 	if err != nil {
 		return nil
 	}
-	var out []DesktopBotRelayFile
-	if json.Unmarshal(raw, &out) != nil {
-		// A damaged log is an empty log. It must never stop the relay.
+	if raw, readErr := os.ReadFile(p); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		var out []DesktopBotRelayFile
+		if json.Unmarshal(raw, &out) == nil {
+			if writeBotRelayFilesSQLite(db, out) == nil {
+				_ = os.Rename(p, p+".migrated")
+			}
+			botRelayFiles.items = out
+			return botRelayFiles.items
+		}
+	}
+	out, err := readBotRelayFilesSQLite(db)
+	if err != nil {
 		return nil
 	}
 	botRelayFiles.items = out
 	return botRelayFiles.items
 }
 
-// botRelayFilesStore writes the log back. The caller holds the lock.
+// botRelayFilesStore writes the log back into SQLite. The caller holds the lock.
 func botRelayFilesStore(items []DesktopBotRelayFile) {
 	botRelayFiles.items = items
-	raw, err := json.MarshalIndent(items, "", "  ")
-	if err != nil {
-		return
+	if db, err := openGuiappMiscDB(filepath.Dir(botRelayFilesPath())); err == nil {
+		_ = writeBotRelayFilesSQLite(db, items)
 	}
-	p := botRelayFilesPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return
-	}
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) != nil {
-		return
-	}
-	_ = os.Rename(tmp, p)
 }
 
 // recordBotRelayTransfer keeps one relay transfer in the log.

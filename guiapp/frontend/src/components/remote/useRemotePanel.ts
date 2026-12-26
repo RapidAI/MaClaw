@@ -314,13 +314,26 @@ export function useRemotePanel(params: UseRemotePanelParams) {
                     killedSessionIdsRef.current.delete(id);
                 }
             }
-            setRemoteSessions(
-                sessionList.filter((sess: RemoteSessionView) => {
-                    // Only filter out sessions that were killed locally (optimistic removal)
-                    if (killedSessionIdsRef.current.has(sess.id)) return false;
-                    return true;
-                })
-            );
+            const filtered = sessionList.filter((sess: RemoteSessionView) => {
+                // Only filter out sessions that were killed locally (optimistic removal)
+                if (killedSessionIdsRef.current.has(sess.id)) return false;
+                return true;
+            });
+            setRemoteSessions((prev) => {
+                if (prev.length === filtered.length && prev.every((item, idx) => {
+                    const next = filtered[idx];
+                    return item.id === next.id
+                        && item.status === next.status
+                        && item.updated_at === next.updated_at
+                        && item.summary?.status === next.summary?.status
+                        && item.summary?.progress_summary === next.summary?.progress_summary
+                        && item.summary?.last_result === next.summary?.last_result
+                        && item.summary?.current_task === next.summary?.current_task;
+                })) {
+                    return prev;
+                }
+                return filtered;
+            });
         } catch (err) {
             console.error("Failed to refresh sessions:", err);
         }

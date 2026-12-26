@@ -107,7 +107,7 @@ func (s *Store) ListSuitePurchasesByEmail(ctx context.Context, suiteID, email st
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT id,suite_id,member_skill_ids,buyer_email,buyer_id,amount_paid,version,status,created_at FROM sm_suite_purchases WHERE (?='' OR suite_id=?) AND LOWER(buyer_email)=LOWER(?) ORDER BY created_at DESC LIMIT ?`, suiteID, suiteID, email, limit)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id,suite_id,member_skill_ids,buyer_email,buyer_id,amount_paid,version,status,created_at FROM sm_suite_purchases WHERE (?='' OR suite_id=?) AND buyer_email = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT ?`, suiteID, suiteID, email, limit)
 	if err != nil {
 		return nil, err
 	}

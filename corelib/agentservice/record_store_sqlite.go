@@ -36,7 +36,8 @@ func NewSQLiteRecordStore(path string) (*SQLiteRecordStore, error) {
 	if err := secureMkdirAll(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -52,10 +53,6 @@ func NewSQLiteRecordStore(path string) (*SQLiteRecordStore, error) {
 
 func (s *SQLiteRecordStore) init() error {
 	stmts := []string{
-		`PRAGMA busy_timeout=5000`,
-		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=NORMAL`,
-		`PRAGMA foreign_keys=ON`,
 		`CREATE TABLE IF NOT EXISTS structured_records (
 			id TEXT PRIMARY KEY,
 			tenant_id TEXT NOT NULL,

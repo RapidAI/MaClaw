@@ -205,38 +205,15 @@ func (a *App) desktopNodesPath() string {
 }
 
 func (a *App) loadDesktopNodeRecords() ([]DesktopNodeRecord, error) {
-	raw, err := os.ReadFile(a.desktopNodesPath())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var file struct {
-		Nodes []DesktopNodeRecord `json:"nodes"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, err
-	}
-	return file.Nodes, nil
+	path := a.desktopNodesPath()
+	return loadDesktopNodesSQLite(filepath.Dir(path), path)
 }
 
 func (a *App) saveDesktopNodeRecords(records []DesktopNodeRecord) error {
 	path := a.desktopNodesPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(struct {
-		Nodes []DesktopNodeRecord `json:"nodes"`
-	}{Nodes: records}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	err := saveDesktopNodesSQLite(filepath.Dir(path), records)
+	desktopNodeJobCache.clear()
+	return err
 }
 
 // updateDesktopNode applies fn to an existing record and saves. A missing id
@@ -338,6 +315,7 @@ type LocalDesktopJob struct {
 // served from here. A job that has ended, or a file that has changed, is
 // read and settled again.
 type localJobSnapshot struct {
+	mu      sync.Mutex
 	valid   bool
 	missing bool
 	path    string
@@ -371,10 +349,20 @@ func cloneLocalDesktopJobs(in []LocalDesktopJob) []LocalDesktopJob {
 }
 
 func (s *localJobSnapshot) clear() {
-	*s = localJobSnapshot{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.valid = false
+	s.missing = false
+	s.path = ""
+	s.modTime = time.Time{}
+	s.size = 0
+	s.jobs = nil
+	s.busyIDs = nil
 }
 
 func (s *localJobSnapshot) reuse(path string, info os.FileInfo, missing bool, live func(string) bool) ([]LocalDesktopJob, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.valid || s.path != path || s.missing != missing {
 		return nil, false
 	}
@@ -391,8 +379,16 @@ func (s *localJobSnapshot) reuse(path string, info os.FileInfo, missing bool, li
 
 func (s *localJobSnapshot) remember(path string, jobs []LocalDesktopJob, busyIDs []string) {
 	info, missing, err := statForJobCache(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
-		s.clear()
+		s.valid = false
+		s.missing = false
+		s.path = ""
+		s.modTime = time.Time{}
+		s.size = 0
+		s.jobs = nil
+		s.busyIDs = nil
 		return
 	}
 	s.valid = true

@@ -51,8 +51,9 @@ func directSQLiteEntryPlan(allEntries, baseline []ConversationEntry) (sqliteEntr
 			role:        next.Role,
 			toolName:    next.ToolName,
 			toolCallID:  next.ToolCallID,
-			contentText: conversationEntrySearchText(next),
-			tsNS:        next.Timestamp * int64(time.Millisecond),
+			contentText:  conversationEntrySearchText(next),
+			tsNS:         next.Timestamp * int64(time.Millisecond),
+			compactionID: next.CompactionID,
 		})
 	}
 	return plan, nil
@@ -251,7 +252,7 @@ func (cm *ConversationMemory) adoptCompactionSummariesSQLite(userID string, inco
 	var completed []ConversationEntry
 	for compactionID := range candidates {
 		rows, err := cm.sqlite.db.Query(`SELECT node_id, entry_json FROM conversation_entries
-			WHERE session_id=? AND json_extract(entry_json, '$.compaction_id')=?`, userID, compactionID)
+			WHERE session_id=? AND compaction_id=?`, userID, compactionID)
 		if err != nil {
 			log.Printf("[ConversationMemory] SQLite compaction lookup failed user=%q id=%q err=%v", userID, compactionID, err)
 			continue

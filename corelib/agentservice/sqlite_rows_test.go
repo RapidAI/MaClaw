@@ -241,7 +241,7 @@ func TestSQLiteStoreFailedWriteLeavesNoTrace(t *testing.T) {
 	defer s.Close()
 	boom := fmt.Errorf("boom")
 	err = s.write(func(ctx context.Context, q sqlq) error {
-		if err := sqliteSaveMapRow(ctx, q, "as_tenants", "ghost", "ghost", "", "", Tenant{ID: "ghost"}); err != nil {
+		if err := upsertTenantRow(ctx, q, Tenant{ID: "ghost"}, true); err != nil {
 			return err
 		}
 		return boom

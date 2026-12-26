@@ -1483,4 +1483,57 @@ describe("useConversationRenderWindow", () => {
             restore();
         }
     });
+
+    it("restores the cached window on the very first render when switching back to a long task", async () => {
+        const taskAMessages = Array.from({ length: 40 }, (_, i) => ({ id: `a${i}`, role: "user", content: `A ${i}` }));
+        const taskBMessages = Array.from({ length: 5 }, (_, i) => ({ id: `b${i}`, role: "user", content: `B ${i}` }));
+        const seenStarts: Array<{ key: string; start: number; spacerPx: number }> = [];
+
+        function SwitchProbe({ convKey, rows }: { convKey: string; rows: Row[] }) {
+            const containerRef = useRef<HTMLDivElement | null>(null);
+            const win = useConversationRenderWindow({
+                containerRef,
+                messages: rows,
+                conversationKey: convKey,
+                enabled: true,
+            });
+            seenStarts.push({ key: convKey, start: win.windowStart, spacerPx: win.spacerPx });
+            return (
+                <div ref={containerRef} data-testid="scroll">
+                    <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                    <div className="mc-conversation-body">
+                        {rows.slice(win.windowStart).map((message) => (
+                            <div key={message.id} data-testid={`row-${message.id}`}>{message.content}</div>
+                        ))}
+                    </div>
+                    <span data-testid="start">{win.windowStart}</span>
+                </div>
+            );
+        }
+
+        const view = render(<SwitchProbe convKey="task-a" rows={taskAMessages} />);
+        const container = screen.getByTestId("scroll");
+        mockPaneLayout(container);
+
+        // Trigger trim on task A.
+        view.rerender(<SwitchProbe convKey="task-a" rows={[...taskAMessages]} />);
+        await waitFor(() => expect(Number(screen.getByTestId("start").textContent)).toBeGreaterThan(0));
+        const trimmedStart = Number(screen.getByTestId("start").textContent);
+        const trimmedSpacer = parseFloat(screen.getByTestId("spacer").style.height);
+        expect(trimmedStart).toBeGreaterThan(0);
+        expect(trimmedSpacer).toBeGreaterThan(0);
+
+        // Switch to short task B: spacer resets to 0 on the very first render.
+        seenStarts.length = 0;
+        view.rerender(<SwitchProbe convKey="task-b" rows={taskBMessages} />);
+        expect(seenStarts[0]).toEqual({ key: "task-b", start: 0, spacerPx: 0 });
+
+        // Switch back to task A: cached window must apply on the very first render
+        // without flashing windowStart = 0 or mounting the whole transcript.
+        seenStarts.length = 0;
+        view.rerender(<SwitchProbe convKey="task-a" rows={taskAMessages} />);
+        expect(seenStarts[0]).toEqual({ key: "task-a", start: trimmedStart, spacerPx: trimmedSpacer });
+        expect(seenStarts.every((entry) => entry.start === trimmedStart)).toBe(true);
+        expect(screen.queryByTestId("row-a0")).toBeNull();
+    });
 });

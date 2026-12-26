@@ -8,11 +8,15 @@ package guiapp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -20,6 +24,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/memory/tree"
+	_ "modernc.org/sqlite"
 )
 
 // --- C1: Memory Tree Seal Scheduler ---
@@ -45,7 +50,11 @@ func (a *App) startMemoryTreeSealScheduler() {
 		return
 	}
 
-	store := newJSONTreeStore(storePath)
+	store, err := newSQLiteTreeStore(storePath)
+	if err != nil {
+		log.Printf("[memory-tree] failed to open sqlite store: %v", err)
+		return
+	}
 	config := tree.DefaultSealConfig()
 
 	// Use LLM summarizer if available, otherwise concatenate
@@ -57,12 +66,21 @@ func (a *App) startMemoryTreeSealScheduler() {
 	}
 
 	sealer := tree.NewSealer(store, summarizer, config)
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	go func() {
+		defer func() { _ = store.Close() }()
 		// Initial seal on startup (catch up on missed seals)
-		time.Sleep(2 * time.Minute) // wait for memory store to be populated
-		ctx := context.Background()
-		_ = ctx
+		initTimer := time.NewTimer(2 * time.Minute)
+		select {
+		case <-ctx.Done():
+			initTimer.Stop()
+			return
+		case <-initTimer.C:
+		}
 
 		yesterday := time.Now().Add(-24 * time.Hour)
 		if n, err := sealer.SealDaily(yesterday); err == nil && n > 0 {
@@ -72,7 +90,12 @@ func (a *App) startMemoryTreeSealScheduler() {
 		// Periodic seal: check every 6 hours
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
-		for range ticker.C {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 			now := time.Now()
 			// Daily seal for yesterday
 			if n, _ := sealer.SealDaily(now.Add(-24 * time.Hour)); n > 0 {
@@ -287,101 +310,288 @@ func isTextFile(name string) bool {
 	return false
 }
 
-// --- JSON-based TreeStore implementation ---
+// --- SQLite-based relational TreeStore implementation (replaces legacy per-file JSON scans) ---
 
-type jsonTreeStore struct {
-	dir string
+type sqliteTreeStore struct {
+	mu sync.Mutex
+	db *sql.DB
 }
 
-func newJSONTreeStore(dir string) *jsonTreeStore {
-	return &jsonTreeStore{dir: dir}
-}
-
-func (s *jsonTreeStore) Save(node *tree.TreeNode) error {
-	// Minimal implementation: store nodes as individual JSON files
-	data, err := jsonMarshalIndent(node)
-	if err != nil {
-		return err
+func newSQLiteTreeStore(dir string) (*sqliteTreeStore, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
 	}
-	path := filepath.Join(s.dir, node.ID+".json")
-	return os.WriteFile(path, data, 0644)
-}
-
-func (s *jsonTreeStore) Get(id string) (*tree.TreeNode, error) {
-	path := filepath.Join(s.dir, id+".json")
-	data, err := os.ReadFile(path)
+	dbPath := filepath.Join(dir, "memory_tree.db")
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	var node tree.TreeNode
-	if err := jsonUnmarshal(data, &node); err != nil {
-		return nil, err
+	db.SetMaxOpenConns(1)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
 	}
-	return &node, nil
-}
-
-func (s *jsonTreeStore) ListByLevel(level tree.TreeLevel) ([]*tree.TreeNode, error) {
-	return s.scanNodes(func(n *tree.TreeNode) bool { return n.Level == level })
-}
-
-func (s *jsonTreeStore) ListByLevelAndDate(level tree.TreeLevel, from, to time.Time) ([]*tree.TreeNode, error) {
-	return s.scanNodes(func(n *tree.TreeNode) bool {
-		return n.Level == level && !n.CreatedAt.Before(from) && n.CreatedAt.Before(to)
-	})
-}
-
-func (s *jsonTreeStore) ListChildren(parentID string) ([]*tree.TreeNode, error) {
-	return s.scanNodes(func(n *tree.TreeNode) bool { return n.ParentID == parentID })
-}
-
-func (s *jsonTreeStore) Delete(id string) error {
-	return os.Remove(filepath.Join(s.dir, id+".json"))
-}
-
-func (s *jsonTreeStore) Search(query string, maxResults int) ([]*tree.TreeNode, error) {
-	query = strings.ToLower(query)
-	return s.scanNodes(func(n *tree.TreeNode) bool {
-		return strings.Contains(strings.ToLower(n.Content), query)
-	})
-}
-
-func (s *jsonTreeStore) scanNodes(filter func(*tree.TreeNode) bool) ([]*tree.TreeNode, error) {
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS memory_tree_nodes (
+			id TEXT PRIMARY KEY,
+			level INTEGER NOT NULL DEFAULT 0,
+			content TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			topic TEXT NOT NULL DEFAULT '',
+			parent_id TEXT NOT NULL DEFAULT '',
+			created_at_ns INTEGER NOT NULL DEFAULT 0,
+			sealed_at_ns INTEGER NOT NULL DEFAULT 0,
+			token_count INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS memory_tree_children (
+			node_id TEXT NOT NULL,
+			seq INTEGER NOT NULL,
+			child_id TEXT NOT NULL,
+			PRIMARY KEY (node_id, seq),
+			FOREIGN KEY (node_id) REFERENCES memory_tree_nodes(id) ON DELETE CASCADE
+		)`,
+		`CREATE TABLE IF NOT EXISTS memory_tree_tags (
+			node_id TEXT NOT NULL,
+			seq INTEGER NOT NULL,
+			tag TEXT NOT NULL,
+			PRIMARY KEY (node_id, seq),
+			FOREIGN KEY (node_id) REFERENCES memory_tree_nodes(id) ON DELETE CASCADE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_memory_tree_nodes_level_created ON memory_tree_nodes(level, created_at_ns)`,
+		`CREATE INDEX IF NOT EXISTS idx_memory_tree_nodes_parent ON memory_tree_nodes(parent_id)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("memory tree schema: %w", err)
 		}
-		return nil, err
 	}
-	var result []*tree.TreeNode
+	s := &sqliteTreeStore{db: db}
+	s.migrateLegacyJSONFiles(dir)
+	return s, nil
+}
+
+func (s *sqliteTreeStore) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// migrateLegacyJSONFiles imports any pre-existing per-node .json files into
+// SQLite once and renames them to .json.migrated so subsequent startups are O(1).
+func (s *sqliteTreeStore) migrateLegacyJSONFiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		path := filepath.Join(s.dir, entry.Name())
+		path := filepath.Join(dir, entry.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
 		var node tree.TreeNode
-		if err := jsonUnmarshal(data, &node); err != nil {
+		if err := json.Unmarshal(data, &node); err != nil || strings.TrimSpace(node.ID) == "" {
 			continue
 		}
-		if filter(&node) {
-			result = append(result, &node)
+		if err := s.Save(&node); err == nil {
+			_ = os.Rename(path, path+".migrated")
 		}
 	}
-	return result, nil
 }
 
-// --- JSON helpers (avoid import conflicts with other files in package) ---
-
-func jsonMarshalIndent(v interface{}) ([]byte, error) {
-	return json.MarshalIndent(v, "", "  ")
+func (s *sqliteTreeStore) Save(node *tree.TreeNode) error {
+	if s == nil || s.db == nil || node == nil || strings.TrimSpace(node.ID) == "" {
+		return fmt.Errorf("invalid tree node")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var createdNS, sealedNS int64
+	if !node.CreatedAt.IsZero() {
+		createdNS = node.CreatedAt.UTC().UnixNano()
+	}
+	if !node.SealedAt.IsZero() {
+		sealedNS = node.SealedAt.UTC().UnixNano()
+	}
+	if _, err := tx.Exec(`INSERT INTO memory_tree_nodes
+		(id, level, content, source, topic, parent_id, created_at_ns, sealed_at_ns, token_count)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			level=excluded.level,
+			content=excluded.content,
+			source=excluded.source,
+			topic=excluded.topic,
+			parent_id=excluded.parent_id,
+			created_at_ns=excluded.created_at_ns,
+			sealed_at_ns=excluded.sealed_at_ns,
+			token_count=excluded.token_count`,
+		node.ID, int(node.Level), node.Content, node.Source, node.Topic, node.ParentID,
+		createdNS, sealedNS, node.TokenCount); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM memory_tree_children WHERE node_id = ?`, node.ID); err != nil {
+		return err
+	}
+	if len(node.Children) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO memory_tree_children(node_id, seq, child_id) VALUES (?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		for i, cid := range node.Children {
+			if _, err := stmt.Exec(node.ID, i, cid); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		_ = stmt.Close()
+	}
+	if _, err := tx.Exec(`DELETE FROM memory_tree_tags WHERE node_id = ?`, node.ID); err != nil {
+		return err
+	}
+	if len(node.Tags) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO memory_tree_tags(node_id, seq, tag) VALUES (?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		for i, tag := range node.Tags {
+			if _, err := stmt.Exec(node.ID, i, tag); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		_ = stmt.Close()
+	}
+	return tx.Commit()
 }
 
-func jsonUnmarshal(data []byte, v interface{}) error {
-	return json.Unmarshal(data, v)
+func (s *sqliteTreeStore) hydrateNodes(nodes []*tree.TreeNode) error {
+	if len(nodes) == 0 {
+		return nil
+	}
+	byID := make(map[string]*tree.TreeNode, len(nodes))
+	args := make([]any, 0, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+		args = append(args, n.ID)
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(args)), ",")
+	cRows, err := s.db.Query(`SELECT node_id, child_id FROM memory_tree_children WHERE node_id IN (`+placeholders+`) ORDER BY node_id, seq`, args...)
+	if err != nil {
+		return err
+	}
+	for cRows.Next() {
+		var nid, cid string
+		if err := cRows.Scan(&nid, &cid); err != nil {
+			_ = cRows.Close()
+			return err
+		}
+		if n := byID[nid]; n != nil {
+			n.Children = append(n.Children, cid)
+		}
+	}
+	_ = cRows.Close()
+
+	tRows, err := s.db.Query(`SELECT node_id, tag FROM memory_tree_tags WHERE node_id IN (`+placeholders+`) ORDER BY node_id, seq`, args...)
+	if err != nil {
+		return err
+	}
+	for tRows.Next() {
+		var nid, tag string
+		if err := tRows.Scan(&nid, &tag); err != nil {
+			_ = tRows.Close()
+			return err
+		}
+		if n := byID[nid]; n != nil {
+			n.Tags = append(n.Tags, tag)
+		}
+	}
+	_ = tRows.Close()
+	return nil
+}
+
+func (s *sqliteTreeStore) queryNodes(query string, args ...any) ([]*tree.TreeNode, error) {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []*tree.TreeNode
+	for rows.Next() {
+		var n tree.TreeNode
+		var level int
+		var createdNS, sealedNS int64
+		if err := rows.Scan(&n.ID, &level, &n.Content, &n.Source, &n.Topic, &n.ParentID, &createdNS, &sealedNS, &n.TokenCount); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		n.Level = tree.TreeLevel(level)
+		if createdNS != 0 {
+			n.CreatedAt = time.Unix(0, createdNS).UTC()
+		}
+		if sealedNS != 0 {
+			n.SealedAt = time.Unix(0, sealedNS).UTC()
+		}
+		out = append(out, &n)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if err := s.hydrateNodes(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+const memoryTreeSelectCols = `id, level, content, source, topic, parent_id, created_at_ns, sealed_at_ns, token_count`
+
+func (s *sqliteTreeStore) Get(id string) (*tree.TreeNode, error) {
+	nodes, err := s.queryNodes(`SELECT `+memoryTreeSelectCols+` FROM memory_tree_nodes WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) == 0 {
+		return nil, os.ErrNotExist
+	}
+	return nodes[0], nil
+}
+
+func (s *sqliteTreeStore) ListByLevel(level tree.TreeLevel) ([]*tree.TreeNode, error) {
+	return s.queryNodes(`SELECT `+memoryTreeSelectCols+` FROM memory_tree_nodes WHERE level = ? ORDER BY created_at_ns`, int(level))
+}
+
+func (s *sqliteTreeStore) ListByLevelAndDate(level tree.TreeLevel, from, to time.Time) ([]*tree.TreeNode, error) {
+	return s.queryNodes(`SELECT `+memoryTreeSelectCols+` FROM memory_tree_nodes WHERE level = ? AND created_at_ns >= ? AND created_at_ns < ? ORDER BY created_at_ns`,
+		int(level), from.UTC().UnixNano(), to.UTC().UnixNano())
+}
+
+func (s *sqliteTreeStore) ListChildren(parentID string) ([]*tree.TreeNode, error) {
+	return s.queryNodes(`SELECT `+memoryTreeSelectCols+` FROM memory_tree_nodes WHERE parent_id = ? ORDER BY created_at_ns`, parentID)
+}
+
+func (s *sqliteTreeStore) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM memory_tree_nodes WHERE id = ?`, id)
+	return err
+}
+
+func (s *sqliteTreeStore) Search(query string, maxResults int) ([]*tree.TreeNode, error) {
+	like := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
+	if maxResults > 0 {
+		return s.queryNodes(`SELECT `+memoryTreeSelectCols+` FROM memory_tree_nodes WHERE lower(content) LIKE ? ORDER BY created_at_ns DESC LIMIT ?`, like, maxResults)
+	}
+	return s.queryNodes(`SELECT `+memoryTreeSelectCols+` FROM memory_tree_nodes WHERE lower(content) LIKE ? ORDER BY created_at_ns DESC`, like)
 }
 
 // --- C4: ForkContext integration for CodingSubAgent ---

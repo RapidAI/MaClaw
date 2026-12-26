@@ -235,10 +235,8 @@ func validateLocalACPTarget(t LocalACPTarget) (LocalACPTarget, error) {
 }
 
 func loadLocalACPTargetsLocked() []LocalACPTarget {
-	var file localACPTargetsFile
-	if raw, err := os.ReadFile(localACPTargetsPath()); err == nil {
-		_ = json.Unmarshal(raw, &file)
-	}
+	path := localACPTargetsPath()
+	file, _ := loadLocalACPTargetsFileSQLite(filepath.Dir(path), path)
 	base := normalizeLocalACPTargets(file.Targets)
 	return mergeAutoDiscoveredLocalACPTargets(base, file.DismissedIDs)
 }
@@ -293,13 +291,11 @@ func localACPTargetCommandSig(command string, args []string) string {
 
 func computeDismissedLocalACPTargetIDs(kept map[string]bool) []string {
 	dismissed := map[string]bool{}
-	if raw, err := os.ReadFile(localACPTargetsPath()); err == nil {
-		var prev localACPTargetsFile
-		if json.Unmarshal(raw, &prev) == nil {
-			for _, id := range prev.DismissedIDs {
-				if norm := strings.ToLower(strings.TrimSpace(id)); norm != "" && !kept[norm] {
-					dismissed[norm] = true
-				}
+	path := localACPTargetsPath()
+	if prev, err := loadLocalACPTargetsFileSQLite(filepath.Dir(path), path); err == nil {
+		for _, id := range prev.DismissedIDs {
+			if norm := strings.ToLower(strings.TrimSpace(id)); norm != "" && !kept[norm] {
+				dismissed[norm] = true
 			}
 		}
 	}
@@ -352,15 +348,12 @@ func saveLocalACPTargets(list []LocalACPTarget) ([]LocalACPTarget, error) {
 	}
 	normalized := normalizeLocalACPTargets(validated)
 	dismissed := computeDismissedLocalACPTargetIDs(seen)
-	raw, err := json.MarshalIndent(localACPTargetsFile{
+	path := localACPTargetsPath()
+	if err := saveLocalACPTargetsFileSQLite(filepath.Dir(path), localACPTargetsFile{
 		Version:      1,
 		Targets:      normalized,
 		DismissedIDs: dismissed,
-	}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := writeLocalRelayFileAtomic(localACPTargetsPath(), raw, 0o600); err != nil {
+	}); err != nil {
 		return nil, err
 	}
 	invalidateLocalACPDiscoveryCache()

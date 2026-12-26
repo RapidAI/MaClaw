@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -79,10 +80,13 @@ type expertStoreFile struct {
 	MarketInstallIDs map[string]bool `json:"market_install_ids,omitempty"`
 }
 
-// expertStore provides concurrency-safe, atomic access to experts.json.
+// expertStore provides concurrency-safe SQLite-backed access to AI expert
+// definitions (experts.db), automatically migrating legacy experts.json once.
 type expertStore struct {
 	mu     sync.Mutex
 	pathFn func() string
+	db     *sql.DB
+	dbPath string
 }
 
 // newExpertStore returns a store rooted at a fixed path (tests).
@@ -102,21 +106,61 @@ var defaultExpertStore = &expertStore{pathFn: defaultExpertStorePath}
 
 func (s *expertStore) path() string { return s.pathFn() }
 
-// loadLocked reads the file; a missing file yields an empty store (not an error).
-func (s *expertStore) loadLocked() (expertStoreFile, error) {
-	var f expertStoreFile
-	data, err := os.ReadFile(s.path())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return expertStoreFile{}, nil
-		}
-		return f, fmt.Errorf("read experts store: %w", err)
+func (s *expertStore) ensureDBLocked() (*sql.DB, error) {
+	jsonPath := s.path()
+	dbPath := expertStoreDBPath(jsonPath)
+	if dbPath == "" {
+		return nil, fmt.Errorf("experts store path is empty")
 	}
-	if len(strings.TrimSpace(string(data))) == 0 {
+	if s.db != nil && s.dbPath == dbPath {
+		return s.db, nil
+	}
+	if s.db != nil {
+		_ = s.db.Close()
+		s.db = nil
+		s.dbPath = ""
+	}
+	db, err := openExpertStoreDB(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	s.db = db
+	s.dbPath = dbPath
+	return db, nil
+}
+
+// loadLocked reads from SQLite (migrating a legacy experts.json file once if
+// present). A missing store yields an empty expertStoreFile (not an error).
+func (s *expertStore) loadLocked() (expertStoreFile, error) {
+	jsonPath := s.path()
+	dbPath := expertStoreDBPath(jsonPath)
+	if data, err := os.ReadFile(jsonPath); err == nil && len(strings.TrimSpace(string(data))) > 0 {
+		var legacy expertStoreFile
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return expertStoreFile{}, fmt.Errorf("parse experts store: %w", err)
+		}
+		if err := validateExpertStoreCapabilityRules(legacy.Experts); err != nil {
+			return expertStoreFile{}, err
+		}
+		if err := refuseAmbientExpertProfileWrite(jsonPath); err == nil {
+			if db, dbErr := s.ensureDBLocked(); dbErr == nil {
+				if writeErr := writeExpertStoreSQLite(db, legacy); writeErr == nil {
+					_ = os.Rename(jsonPath, jsonPath+".migrated")
+				}
+			}
+		}
+		return legacy, nil
+	}
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		return expertStoreFile{}, nil
 	}
-	if err := json.Unmarshal(data, &f); err != nil {
-		return expertStoreFile{}, fmt.Errorf("parse experts store: %w", err)
+	db, err := s.ensureDBLocked()
+	if err != nil {
+		return expertStoreFile{}, err
+	}
+	f, err := readExpertStoreSQLite(db)
+	if err != nil {
+		return expertStoreFile{}, fmt.Errorf("read experts store: %w", err)
 	}
 	if err := validateExpertStoreCapabilityRules(f.Experts); err != nil {
 		return expertStoreFile{}, err
@@ -124,32 +168,21 @@ func (s *expertStore) loadLocked() (expertStoreFile, error) {
 	return f, nil
 }
 
-// writeLocked persists atomically: write tmp file in the same dir, then rename.
+// writeLocked persists atomically into SQLite (experts.db).
 func (s *expertStore) writeLocked(f expertStoreFile) error {
 	path := s.path()
-	// testHomeDir isolates Hub credentials only. This store still points at
-	// the signed-in experts.json unless a test swaps it, and the desktop app
-	// would upload those rows on the next list.
 	if err := refuseAmbientExpertProfileWrite(path); err != nil {
 		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create experts dir: %w", err)
 	}
 	if err := validateExpertStoreCapabilityRules(f.Experts); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
+	db, err := s.ensureDBLocked()
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write experts store tmp: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename experts store: %w", err)
+	if err := writeExpertStoreSQLite(db, f); err != nil {
+		return fmt.Errorf("write experts store: %w", err)
 	}
 	return nil
 }

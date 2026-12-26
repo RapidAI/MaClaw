@@ -151,9 +151,9 @@ export function validateProxyUrl(raw: string): ProxyUrlError {
     return '';
 }
 
-export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'notification' | 'permission' | 'im' | 'friends' | 'search' | 'knowledge';
+export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'notification' | 'experience' | 'permission' | 'im' | 'friends' | 'search' | 'knowledge';
 
-export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; notification?: string; permission?: string; im?: string; friends?: string; search?: string; knowledge?: string };
+export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; notification?: string; experience?: string; permission?: string; im?: string; friends?: string; search?: string; knowledge?: string };
 
 function ModelTabIcon() {
     return (
@@ -289,6 +289,60 @@ function FriendsTabIcon() {
     );
 }
 
+function ExperienceTabIcon() {
+    return (
+        <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 5h12M2 11h12" />
+            <circle cx="5.5" cy="5" r="1.7" fill="var(--theme-surface, #fff)" />
+            <circle cx="10.5" cy="11" r="1.7" fill="var(--theme-surface, #fff)" />
+        </svg>
+    );
+}
+
+/** Compact secondary pill switcher rendered beneath BotSettingsTabs for merged tab pairs. */
+export function BotSubTabs({ active, items, disabled, onSelect }: {
+    active: BotSettingsTab;
+    items: { id: BotSettingsTab; label: string }[];
+    disabled?: boolean;
+    onSelect: (tab: BotSettingsTab) => void;
+}) {
+    const move = (step: number) => {
+        const index = items.findIndex(item => item.id === active);
+        const next = items[(index + step + items.length) % items.length];
+        if (next && next.id !== active) onSelect(next.id);
+    };
+    return (
+        <div
+            className="bot-settings-subtabs"
+            role="tablist"
+            data-testid="bot-settings-subtabs"
+            onKeyDown={event => {
+                if (disabled) return;
+                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+                event.preventDefault();
+                event.stopPropagation();
+                move(event.key === 'ArrowRight' ? 1 : -1);
+            }}
+        >
+            {items.map(item => (
+                <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active === item.id}
+                    tabIndex={active === item.id ? 0 : -1}
+                    className={`bot-settings-subtabs__tab${active === item.id ? ' is-active' : ''}`}
+                    data-testid={`bot-settings-subtab-${item.id}`}
+                    disabled={disabled}
+                    onClick={() => { if (active !== item.id) onSelect(item.id); }}
+                >
+                    {item.label}
+                </button>
+            ))}
+        </div>
+    );
+}
+
 /** The tab strip shared by the tabs of the Settings dialog. Each tab saves on its own. */
 export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
     active: BotSettingsTab;
@@ -296,39 +350,68 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
     disabled?: boolean;
     onSelect: (tab: BotSettingsTab) => void;
 }) {
-    const tabs: { id: BotSettingsTab; icon: ReactNode }[] = [
-        { id: 'model', icon: <ModelTabIcon /> },
-        { id: 'network', icon: <NetworkTabIcon /> },
-        ...(labels.search ? [{ id: 'search' as BotSettingsTab, icon: <SearchTabIcon /> }] : []),
-        ...(labels.knowledge ? [{ id: 'knowledge' as BotSettingsTab, icon: <KnowledgeTabIcon /> }] : []),
-        { id: 'computer', icon: <ComputerTabIcon /> },
-        ...(labels.desktop ? [{ id: 'desktop' as BotSettingsTab, icon: <DesktopTabIcon /> }] : []),
-        ...(labels.local ? [{ id: 'local' as BotSettingsTab, icon: <LocalTabIcon /> }] : []),
-        ...(labels.tools ? [{ id: 'tools' as BotSettingsTab, icon: <ToolsTabIcon /> }] : []),
-        ...(labels.voice ? [{ id: 'voice' as BotSettingsTab, icon: <VoiceTabIcon /> }] : []),
-        ...(labels.motion ? [{ id: 'motion' as BotSettingsTab, icon: <MotionTabIcon /> }] : []),
-        ...(labels.notification ? [{ id: 'notification' as BotSettingsTab, icon: <NotificationTabIcon /> }] : []),
-        ...(labels.permission ? [{ id: 'permission' as BotSettingsTab, icon: <PermissionTabIcon /> }] : []),
-        ...(labels.im ? [{ id: 'im' as BotSettingsTab, icon: <IMTabIcon /> }] : []),
-        ...(labels.friends ? [{ id: 'friends' as BotSettingsTab, icon: <FriendsTabIcon /> }] : []),
-    ];
+    // Full workspace mode (when merged `experience` is supplied) uses the 9-tab layout:
+    //   AI & capabilities: model · tools · search · knowledge
+    //   Network & devices: network · computer (computer + desktop)
+    //   Security & connect: permission (permission + local) · im (im + friends)
+    //   Experience: experience (voice + notification + motion)
+    const merged9 = !!labels.experience;
+    const isTabSelected = (id: BotSettingsTab): boolean => {
+        if (active === id) return true;
+        if (!merged9) return false;
+        if (id === 'computer' && active === 'desktop') return true;
+        if (id === 'permission' && active === 'local') return true;
+        if (id === 'im' && active === 'friends') return true;
+        return false;
+    };
+    const groups: { id: BotSettingsTab; icon: ReactNode }[][] = (
+        [
+            [
+                { id: 'model' as BotSettingsTab, icon: <ModelTabIcon /> },
+                ...(labels.tools ? [{ id: 'tools' as BotSettingsTab, icon: <ToolsTabIcon /> }] : []),
+                ...(labels.search ? [{ id: 'search' as BotSettingsTab, icon: <SearchTabIcon /> }] : []),
+                ...(labels.knowledge ? [{ id: 'knowledge' as BotSettingsTab, icon: <KnowledgeTabIcon /> }] : []),
+            ],
+            [
+                { id: 'network' as BotSettingsTab, icon: <NetworkTabIcon /> },
+                { id: 'computer' as BotSettingsTab, icon: <ComputerTabIcon /> },
+                ...(!merged9 && labels.desktop ? [{ id: 'desktop' as BotSettingsTab, icon: <DesktopTabIcon /> }] : []),
+            ],
+            [
+                ...(labels.permission ? [{ id: 'permission' as BotSettingsTab, icon: <PermissionTabIcon /> }] : []),
+                ...(!merged9 && labels.local ? [{ id: 'local' as BotSettingsTab, icon: <LocalTabIcon /> }] : []),
+            ],
+            [
+                ...(labels.im ? [{ id: 'im' as BotSettingsTab, icon: <IMTabIcon /> }] : []),
+                ...(!merged9 && labels.friends ? [{ id: 'friends' as BotSettingsTab, icon: <FriendsTabIcon /> }] : []),
+                ...(merged9
+                    ? [{ id: 'experience' as BotSettingsTab, icon: <ExperienceTabIcon /> }]
+                    : [
+                        ...(labels.voice ? [{ id: 'voice' as BotSettingsTab, icon: <VoiceTabIcon /> }] : []),
+                        ...(labels.motion ? [{ id: 'motion' as BotSettingsTab, icon: <MotionTabIcon /> }] : []),
+                        ...(labels.notification ? [{ id: 'notification' as BotSettingsTab, icon: <NotificationTabIcon /> }] : []),
+                    ]),
+            ],
+        ] as { id: BotSettingsTab; icon: ReactNode }[][]
+    ).filter(group => group.length > 0);
+    const tabs = groups.flat();
 
     // A tablist is one stop in the tab order; arrow keys move between its tabs.
     // Without this, Tab would stop on both tabs and Left/Right would do nothing,
     // which is what the ARIA tabs pattern promises they won't.
+    const activeTabId = tabs.find(tab => isTabSelected(tab.id))?.id ?? active;
     const move = (from: BotSettingsTab, step: number) => {
         const index = tabs.findIndex(tab => tab.id === from);
         const next = tabs[(index + step + tabs.length) % tabs.length];
-        if (next.id !== active) onSelect(next.id);
+        if (next && next.id !== activeTabId) onSelect(next.id);
     };
 
-    // 七个页签在弹窗里放不下时槽会横向滚动；键盘/点击切换后把新选中的
-    // 页签滚回可视区。jsdom 没有实现 scrollIntoView，探测存在再调。
+    // 页签切换后把新选中的页签滚回可视区。jsdom 没有实现 scrollIntoView，探测存在再调。
     const tabRefs = useRef(new Map<BotSettingsTab, HTMLButtonElement>());
     useEffect(() => {
-        const el = tabRefs.current.get(active);
+        const el = tabRefs.current.get(activeTabId);
         if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }, [active]);
+    }, [activeTabId]);
 
     return (
         <div
@@ -340,26 +423,34 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
                 if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
                 event.preventDefault();
                 event.stopPropagation();
-                move(active, event.key === 'ArrowRight' ? 1 : -1);
+                move(activeTabId, event.key === 'ArrowRight' ? 1 : -1);
             }}
         >
-            {tabs.map(({ id, icon }) => (
-                <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    ref={el => { if (el) tabRefs.current.set(id, el); else tabRefs.current.delete(id); }}
-                    aria-selected={active === id}
-                    // Only the active tab is tabbable, so the strip is a single stop.
-                    tabIndex={active === id ? 0 : -1}
-                    className={`bot-settings-tabs__tab${active === id ? ' is-active' : ''}`}
-                    data-testid={`bot-settings-tab-${id}`}
-                    disabled={disabled}
-                    onClick={() => { if (active !== id) onSelect(id); }}
-                >
-                    {icon}
-                    {labels[id]}
-                </button>
+            {groups.map((group, groupIndex) => (
+                <div key={group[0].id} className="bot-settings-tabs__group" role="presentation">
+                    {groupIndex > 0 ? <span className="bot-settings-tabs__sep" aria-hidden="true" /> : null}
+                    {group.map(({ id, icon }) => {
+                        const selected = isTabSelected(id);
+                        return (
+                            <button
+                                key={id}
+                                type="button"
+                                role="tab"
+                                ref={el => { if (el) tabRefs.current.set(id, el); else tabRefs.current.delete(id); }}
+                                aria-selected={selected}
+                                // Only the active tab is tabbable, so the strip is a single stop.
+                                tabIndex={selected ? 0 : -1}
+                                className={`bot-settings-tabs__tab${selected ? ' is-active' : ''}`}
+                                data-testid={`bot-settings-tab-${id}`}
+                                disabled={disabled}
+                                onClick={() => { if (!selected) onSelect(id); }}
+                            >
+                                {icon}
+                                {labels[id]}
+                            </button>
+                        );
+                    })}
+                </div>
             ))}
         </div>
     );

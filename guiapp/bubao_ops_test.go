@@ -339,7 +339,7 @@ func TestBubaoIncidentLedgerPersistsDedupesAndResolves(t *testing.T) {
 	if items[0].Attempts != 2 || !strings.Contains(items[0].Detail, "还是编译失败") {
 		t.Fatalf("incident not updated: %#v", items[0])
 	}
-	path := filepath.Join(app.GetDataDir(), "bubao_incidents.json")
+	path := filepath.Join(app.GetDataDir(), "guiapp_aux_state.db")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("incident ledger not persisted at %s: %v", path, err)
 	}

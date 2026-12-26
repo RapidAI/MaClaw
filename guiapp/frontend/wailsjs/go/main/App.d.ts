@@ -2865,7 +2865,7 @@ export function DesktopBotAccess():Promise<{enabled:boolean,message?:string}>;
 
 export function ListDesktopBots():Promise<Array<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string,desktop_mode?:string,node_id?:string,computer_node_id?:string,desktop_type?:string}>>;
 
-export function GetDesktopBotQuota():Promise<{limit?:number | null,used:number,cloud_desktop?:boolean | null}>;
+export function GetDesktopBotQuota():Promise<{limit?:number | null,used:number,cloud_desktop?:boolean | null,default_node_id?:string,default_node_name?:string}>;
 
 export function SetDesktopBotPrimary(arg1:string):Promise<Array<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string}>>;
 
@@ -2970,7 +2970,7 @@ export function GetDesktopComputer():Promise<{ restart_allowed: boolean; reset_a
 
 export function ListDesktopNodes():Promise<{ enabled: boolean; hub_error?: string; nodes: Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; message?: string; node_id?: string; desktopd_url?: string; desktopd_port?: number; desktopd_addr?: string; with_srv?: boolean; srv_token_set?: boolean; last_kind?: string; last_result?: string; last_at?: string; registered: boolean; online: boolean; active: boolean; memory?: string; cpus?: string }> }>;
 
-export function ListBotRuntimeNodes():Promise<Array<{ id: string; name: string; has_srv: boolean; has_desktopd: boolean; online: boolean }>>;
+export function ListBotRuntimeNodes():Promise<Array<{ id: string; name: string; kind?: string; host_kind?: string; device_kind?: string; platform?: string; direct_base?: string; advertise_url?: string; version?: string; desktopd_version?: string; srv_version?: string; last_seen?: string; has_srv: boolean; has_desktopd: boolean; online: boolean }>>;
 
 export function ListLocalDesktopJobs():Promise<Array<{ id: string; title: string; status: string; started_at: string }>>;
 

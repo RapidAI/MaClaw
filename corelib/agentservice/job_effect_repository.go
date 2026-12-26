@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -35,18 +36,19 @@ func NewSQLiteJobEffectRepository(path string) (*SQLiteJobEffectRepository, erro
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := path + "?_pragma=busy_timeout%3d5000&_pragma=foreign_keys%3dON&_pragma=synchronous%3dFULL"
+	dsn := path + "?_pragma=busy_timeout%3d5000&_pragma=journal_mode%3dWAL&_pragma=foreign_keys%3dON&_pragma=synchronous%3dNORMAL"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(0)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
+	}
 	repository := &SQLiteJobEffectRepository{db: db}
 	for _, statement := range []string{
-		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=FULL`,
-		`PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS async_job_effects (
   job_id TEXT NOT NULL,
   effect_kind TEXT NOT NULL,

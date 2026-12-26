@@ -3031,7 +3031,7 @@ func TestPetStorePreviewCacheIsBounded(t *testing.T) {
 		petStorePreviewCacheStore(fmt.Sprintf("pack-%d.zip", i), petStorePreviewCacheEntry{size: int64(i)})
 	}
 	count := 0
-	petStorePreviewCache.Range(func(_, _ any) bool {
+	petStorePreviewCacheMap().Range(func(_, _ any) bool {
 		count++
 		return true
 	})
@@ -3045,7 +3045,7 @@ func TestPetStorePreviewCacheIsBounded(t *testing.T) {
 	lastKey := fmt.Sprintf("pack-%d.zip", petStorePreviewCacheMaxEntries+49)
 	petStorePreviewCacheStore(lastKey, petStorePreviewCacheEntry{size: 999})
 	after := 0
-	petStorePreviewCache.Range(func(_, _ any) bool {
+	petStorePreviewCacheMap().Range(func(_, _ any) bool {
 		after++
 		return true
 	})

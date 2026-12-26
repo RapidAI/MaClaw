@@ -212,18 +212,16 @@ func TestLLMPromptResponseCacheSetReportsFalseWhenOnlyDiskWriteFails(t *testing.
 func TestLLMPromptResponseCacheSetReportsFalseWhenDiskPrunesNewEntry(t *testing.T) {
 	cfg := DefaultLLMPromptCacheConfig().WithDefaults()
 	cfg.MemoryMaxBytes = 1
-	cfg.DiskMaxBytes = 4
+	cfg.DiskMaxBytes = 3
 	dir := t.TempDir()
 	cache := NewLLMPromptResponseCache(dir)
+	defer cache.Close()
 
 	if stored := cache.Set("key", []byte("body"), cfg); stored {
-		t.Fatal("Set = true, want false when disk limit prunes written entry")
+		t.Fatal("Set = true, want false when disk limit rejects entry")
 	}
 	if got, ok := cache.Get("key", cfg); ok {
 		t.Fatalf("get after pruned store = %q/true, want miss", got)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "key.json")); !os.IsNotExist(err) {
-		t.Fatalf("pruned cache file exists: %v", err)
 	}
 }
 
@@ -303,29 +301,23 @@ func TestLLMPromptResponseCacheWriteDiskKeepsNewEntryWhenOlderEntryLooksNewer(t 
 	cfg.MemoryMaxBytes = 1
 	cfg.DiskMaxBytes = 1 << 20
 	cache := NewLLMPromptResponseCache(dir)
+	defer cache.Close()
 	if !cache.Set("entry-a", []byte(strings.Repeat("a", 100)), cfg) {
 		t.Fatal("seed Set entry-a = false, want true")
 	}
-	aPath := filepath.Join(dir, "entry-a.json")
-	info, err := os.Stat(aPath)
-	if err != nil {
-		t.Fatalf("stat entry-a: %v", err)
-	}
 	future := time.Now().Add(time.Hour)
-	if err := os.Chtimes(aPath, future, future); err != nil {
-		t.Fatalf("bump entry-a mtime: %v", err)
-	}
-	// One entry fits; two do not. entry-a looks newer by mtime, so the old
-	// prune logic would evict the just-written entry-b and report failure.
-	cfg.DiskMaxBytes = info.Size() * 3 / 2
+	cache.touchDisk("entry-a", future)
+	// One entry fits; two do not. entry-a has a future last_used_ns, so
+	// pruning must still keep the just-written entry-b and evict entry-a.
+	cfg.DiskMaxBytes = 150
 	if !cache.Set("entry-b", []byte(strings.Repeat("b", 100)), cfg) {
 		t.Fatal("Set entry-b = false; new entry was pruned by its own write pass")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "entry-b.json")); err != nil {
-		t.Fatalf("entry-b missing after Set: %v", err)
+	if _, ok := cache.readDisk("entry-b"); !ok {
+		t.Fatalf("entry-b missing after Set")
 	}
-	if _, err := os.Stat(aPath); !os.IsNotExist(err) {
-		t.Fatalf("older entry-a should have been pruned: %v", err)
+	if _, ok := cache.readDisk("entry-a"); ok {
+		t.Fatalf("older entry-a should have been pruned")
 	}
 }
 
@@ -364,15 +356,16 @@ func TestLLMPromptResponseCacheTouchesDiskEntryOnRead(t *testing.T) {
 	}
 
 	cache := NewLLMPromptResponseCache(dir)
+	defer cache.Close()
 	if got, ok := cache.Get(key, LLMPromptCacheConfig{}); !ok || string(got) != "body" {
 		t.Fatalf("disk get = %q/%v, want body/true", got, ok)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat entry: %v", err)
+	entry, ok := cache.readDisk(key)
+	if !ok {
+		t.Fatalf("entry missing from sqlite after disk read")
 	}
-	if !info.ModTime().After(oldTime) {
-		t.Fatalf("modtime = %s, want after %s", info.ModTime(), oldTime)
+	if !entry.LastUsed.After(oldTime) {
+		t.Fatalf("last_used = %s, want after %s", entry.LastUsed, oldTime)
 	}
 }
 
@@ -380,12 +373,10 @@ func TestLLMPromptResponseCacheTouchesDiskEntryOnMemoryRead(t *testing.T) {
 	dir := t.TempDir()
 	key := "memory_touch"
 	cache := NewLLMPromptResponseCache(dir)
+	defer cache.Close()
 	cache.Set(key, []byte("body"), LLMPromptCacheConfig{})
-	path := filepath.Join(dir, key+".json")
 	oldTime := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
-		t.Fatalf("chtimes old: %v", err)
-	}
+	cache.touchDisk(key, oldTime)
 	cache.mu.Lock()
 	cache.entries[key].LastUsed = oldTime
 	cache.mu.Unlock()
@@ -393,12 +384,12 @@ func TestLLMPromptResponseCacheTouchesDiskEntryOnMemoryRead(t *testing.T) {
 	if got, ok := cache.Get(key, LLMPromptCacheConfig{}); !ok || string(got) != "body" {
 		t.Fatalf("memory get = %q/%v, want body/true", got, ok)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat entry: %v", err)
+	entry, ok := cache.readDisk(key)
+	if !ok {
+		t.Fatalf("entry missing from sqlite after memory read")
 	}
-	if !info.ModTime().After(oldTime) {
-		t.Fatalf("modtime = %s, want after %s", info.ModTime(), oldTime)
+	if !entry.LastUsed.After(oldTime) {
+		t.Fatalf("last_used = %s, want after %s", entry.LastUsed, oldTime)
 	}
 }
 
@@ -558,12 +549,14 @@ func TestMigrateLLMPromptResponseCacheDirSkipsInvalidAndExpiredEntries(t *testin
 	if copied != 1 {
 		t.Fatalf("copied = %d, want 1", copied)
 	}
-	if _, err := os.Stat(filepath.Join(toDir, "llm_resp_valid.json")); err != nil {
-		t.Fatalf("valid entry not migrated: %v", err)
+	destCache := NewLLMPromptResponseCache(toDir)
+	defer destCache.Close()
+	if got, ok := destCache.Get("llm_resp_valid", LLMPromptCacheConfig{}); !ok || string(got) != "valid" {
+		t.Fatalf("valid entry not migrated: got=%q ok=%v", got, ok)
 	}
-	for _, name := range []string{"llm_resp_expired.json", "llm_resp_invalid.json", "llm_resp_wrong.json"} {
-		if _, err := os.Stat(filepath.Join(toDir, name)); !os.IsNotExist(err) {
-			t.Fatalf("%s migrated, stat err=%v", name, err)
+	for _, key := range []string{"llm_resp_expired", "llm_resp_invalid", "llm_resp_wrong", "llm_resp_mismatch"} {
+		if _, ok := destCache.Get(key, LLMPromptCacheConfig{}); ok {
+			t.Fatalf("%s unexpectedly migrated", key)
 		}
 	}
 }

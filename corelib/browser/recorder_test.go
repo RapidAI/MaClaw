@@ -78,3 +78,33 @@ func TestFlowReplayerPreservesRecordedTypeContentFormat(t *testing.T) {
 		t.Fatalf("content_format = %q", step.Params["content_format"])
 	}
 }
+
+func TestBrowserRecorderSQLiteRoundTrip(t *testing.T) {
+	recorder := NewBrowserRecorder(func() (*Session, error) { return nil, errors.New("no session") }, nil)
+	recorder.flowDir = t.TempDir()
+	defer recorder.Close()
+	recorder.recording = true
+	recorder.startTime = time.Now().UTC().Truncate(time.Millisecond)
+	recorder.startURL = "https://example.com"
+
+	recorder.RecordStep("click", "button.submit", "", "https://example.com/form", [2]int{42, 84})
+	saved, err := recorder.Stop("checkout flow", "test checkout")
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if len(saved.Steps) != 1 {
+		t.Fatalf("saved steps = %d, want 1", len(saved.Steps))
+	}
+
+	loaded, err := recorder.LoadFlow("checkout flow")
+	if err != nil {
+		t.Fatalf("LoadFlow: %v", err)
+	}
+	if loaded.Name != "checkout flow" || loaded.Description != "test checkout" || len(loaded.Steps) != 1 || loaded.Steps[0].Coords != [2]int{42, 84} {
+		t.Fatalf("loaded flow mismatch: %+v", loaded)
+	}
+	list, err := recorder.ListFlows()
+	if err != nil || len(list) != 1 || list[0].Name != "checkout flow" {
+		t.Fatalf("ListFlows = %+v err=%v", list, err)
+	}
+}

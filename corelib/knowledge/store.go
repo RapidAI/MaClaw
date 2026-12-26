@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -334,6 +335,10 @@ func (s *SQLiteStore) approximateVectorSearchEnabled() bool {
 	return s.vectorANNEnabled
 }
 
+func knowledgeSQLiteDSN(dbPath string) string {
+	return dbPath + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+}
+
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	if strings.TrimSpace(dbPath) == "" {
 		return nil, fmt.Errorf("knowledge sqlite: db path is required")
@@ -341,11 +346,12 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("knowledge sqlite: create parent: %w", err)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", knowledgeSQLiteDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("knowledge sqlite open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if err := applyPragmas(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -569,7 +575,7 @@ func (s *SQLiteStore) FindImageAssetSource(ctx context.Context, assetID string) 
 	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.kind, s.uri, s.canonical_uri, s.title, s.author, s.site_name, s.published_at, s.fetched_at, s.content_hash,
 		s.owner_id, s.tenant_id, s.project_path, s.topic_hint, s.source_trust, s.batch_id, s.relative_path, s.status, s.error_message, s.created_at, s.updated_at
 		FROM document_nodes n JOIN knowledge_sources s ON s.id = n.source_id
-	WHERE n.type = ? AND json_extract(COALESCE(n.metadata_json, '{}'), '$.image_asset_id') = ?`, NodeTypeImage, assetID)
+	WHERE n.type = ? AND n.image_asset_id = ?`, NodeTypeImage, assetID)
 	if err != nil {
 		return Source{}, err
 	}
@@ -796,6 +802,11 @@ func createTables(db *sql.DB) error {
 			offset INTEGER DEFAULT 0,
 			metadata_json TEXT,
 			token_count INTEGER DEFAULT 0,
+			image_asset_id TEXT NOT NULL DEFAULT '',
+			chunk_index INTEGER NOT NULL DEFAULT 0,
+			extractor TEXT NOT NULL DEFAULT '',
+			language TEXT NOT NULL DEFAULT '',
+			script TEXT NOT NULL DEFAULT '',
 			FOREIGN KEY(source_id) REFERENCES knowledge_sources(id) ON DELETE CASCADE
 		)`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS document_nodes_fts USING fts5(node_id UNINDEXED, title, text)`,
@@ -921,6 +932,9 @@ func createTables(db *sql.DB) error {
 			return fmt.Errorf("knowledge sqlite schema: %w", err)
 		}
 	}
+	if err := ensureDocumentNodeIndexedColumns(context.Background(), db); err != nil {
+		return err
+	}
 	if err := ensureMembershipTable(context.Background(), db); err != nil {
 		return err
 	}
@@ -1028,14 +1042,105 @@ func deleteNodesByIDsTx(ctx context.Context, tx *sql.Tx, nodeIDs []string) error
 	return nil
 }
 
+func documentNodeIndexedFields(meta map[string]string) (imageAssetID string, chunkIndex int, extractor, language, script string) {
+	if len(meta) == 0 {
+		return "", 0, "", "", ""
+	}
+	imageAssetID = meta[MetaImageAssetID]
+	chunkIndex, _ = strconv.Atoi(strings.TrimSpace(meta["chunk_index"]))
+	extractor = meta["extractor"]
+	language = meta["language"]
+	script = meta["script"]
+	return imageAssetID, chunkIndex, extractor, language, script
+}
+
+func ensureDocumentNodeIndexedColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(document_nodes)`)
+	if err != nil {
+		return fmt.Errorf("inspect document_nodes schema: %w", err)
+	}
+	var hasImageAssetID, hasChunkIndex, hasExtractor, hasLanguage, hasScript bool
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan document_nodes schema: %w", err)
+		}
+		switch name {
+		case "image_asset_id":
+			hasImageAssetID = true
+		case "chunk_index":
+			hasChunkIndex = true
+		case "extractor":
+			hasExtractor = true
+		case "language":
+			hasLanguage = true
+		case "script":
+			hasScript = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate document_nodes schema: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	added := false
+	for _, col := range []struct {
+		have bool
+		ddl  string
+		name string
+	}{
+		{hasImageAssetID, `ALTER TABLE document_nodes ADD COLUMN image_asset_id TEXT NOT NULL DEFAULT ''`, "image_asset_id"},
+		{hasChunkIndex, `ALTER TABLE document_nodes ADD COLUMN chunk_index INTEGER NOT NULL DEFAULT 0`, "chunk_index"},
+		{hasExtractor, `ALTER TABLE document_nodes ADD COLUMN extractor TEXT NOT NULL DEFAULT ''`, "extractor"},
+		{hasLanguage, `ALTER TABLE document_nodes ADD COLUMN language TEXT NOT NULL DEFAULT ''`, "language"},
+		{hasScript, `ALTER TABLE document_nodes ADD COLUMN script TEXT NOT NULL DEFAULT ''`, "script"},
+	} {
+		if !col.have {
+			if _, err := db.ExecContext(ctx, col.ddl); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return fmt.Errorf("add document_nodes.%s: %w", col.name, err)
+			}
+			added = true
+		}
+	}
+	if added {
+		if _, err := db.ExecContext(ctx, `UPDATE document_nodes
+			SET image_asset_id = CASE WHEN json_valid(metadata_json) AND json_type(metadata_json, '$.image_asset_id') = 'text' THEN COALESCE(json_extract(metadata_json, '$.image_asset_id'), '') ELSE '' END,
+				chunk_index = CAST(CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.chunk_index'), '0') ELSE '0' END AS INTEGER),
+				extractor = CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.extractor'), '') ELSE '' END,
+				language = CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.language'), '') ELSE '' END,
+				script = CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.script'), '') ELSE '' END
+			WHERE metadata_json IS NOT NULL AND metadata_json != '' AND metadata_json != '{}'`); err != nil {
+			return fmt.Errorf("backfill document_nodes indexed columns: %w", err)
+		}
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_document_nodes_type_image_asset ON document_nodes(type, image_asset_id) WHERE image_asset_id != ''`,
+		`CREATE INDEX IF NOT EXISTS idx_document_nodes_source_order ON document_nodes(source_id, offset, level, chunk_index, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_document_nodes_parent_chunk ON document_nodes(parent_id, chunk_index, offset, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_document_nodes_language ON document_nodes(language)`,
+		`CREATE INDEX IF NOT EXISTS idx_document_nodes_script ON document_nodes(script)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create document_nodes index: %w", err)
+		}
+	}
+	return nil
+}
+
 func saveDocumentNodeTx(ctx context.Context, tx *sql.Tx, node DocumentNode) error {
 	node = sanitizeSnapshotDocumentNode(node)
 	meta, _ := json.Marshal(node.Metadata)
+	imageAssetID, chunkIndex, extractor, language, script := documentNodeIndexedFields(node.Metadata)
 	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO document_nodes
-		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count, image_asset_id, chunk_index, extractor, language, script)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		node.ID, node.SourceID, node.ParentID, node.Type, node.Title, node.Text, node.Level, node.Page, node.SheetName,
-		node.RowRange, node.ColRange, node.XPath, node.Offset, string(meta), node.TokenCount,
+		node.RowRange, node.ColRange, node.XPath, node.Offset, string(meta), node.TokenCount, imageAssetID, chunkIndex, extractor, language, script,
 	)
 	if err != nil {
 		return err
@@ -1817,8 +1922,7 @@ func (s *SQLiteStore) ListNodesBySource(ctx context.Context, sourceID string, li
 	rows, err := s.db.QueryContext(ctx, `SELECT id, source_id, COALESCE(parent_id, ''), type, COALESCE(title, ''), COALESCE(text, ''),
 		level, page, COALESCE(sheet_name, ''), COALESCE(row_range, ''), COALESCE(col_range, ''), COALESCE(xpath, ''),
 		offset, COALESCE(metadata_json, '{}'), token_count
-		FROM document_nodes WHERE source_id = ? ORDER BY offset ASC, level ASC,
-		CAST(CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.chunk_index'), '0') ELSE '0' END AS INTEGER) ASC, id ASC LIMIT ?`, sourceID, limit)
+		FROM document_nodes WHERE source_id = ? ORDER BY offset ASC, level ASC, chunk_index ASC, id ASC LIMIT ?`, sourceID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1856,7 +1960,7 @@ func (s *SQLiteStore) ListNodePreviewsBySource(ctx context.Context, sourceID str
 		CASE WHEN length(COALESCE(title, '')) > ? THEN substr(COALESCE(title, ''), 1, ?) || '...' ELSE COALESCE(title, '') END,
 		CASE WHEN length(COALESCE(text, '')) > ? THEN substr(COALESCE(text, ''), 1, ?) || '...' ELSE COALESCE(text, '') END,
 		page, COALESCE(sheet_name, ''), offset,
-		COALESCE(json_extract(COALESCE(metadata_json, '{}'), '$.extractor'), ''),
+		extractor,
 		CASE WHEN length(COALESCE(title, '')) > ? OR length(COALESCE(text, '')) > ? THEN 1 ELSE 0 END
 		FROM document_nodes WHERE source_id = ? ORDER BY offset ASC, level ASC, id ASC LIMIT ?`,
 		maxSourceNodePreviewTitle, maxSourceNodePreviewTitle,
@@ -2230,7 +2334,7 @@ func inspectNodeTreeTx(ctx context.Context, tx *sql.Tx, rootID string) ([]string
 		SELECT n.id FROM document_nodes n JOIN node_tree p ON n.parent_id = p.id
 	)`
 	rows, err := tx.QueryContext(ctx, nodeTreeCTE+`
-		SELECT n.id, n.source_id, n.type, json_extract(COALESCE(n.metadata_json, '{}'), '$.`+MetaImageAssetID+`')
+		SELECT n.id, n.source_id, n.type, n.image_asset_id
 		FROM document_nodes n
 		WHERE n.id IN (SELECT id FROM node_tree)`, rootID)
 	if err != nil {
@@ -2271,7 +2375,7 @@ func (s *SQLiteStore) reclaimFragmentImageAssets(ctx context.Context, refs []ima
 		seen[ref.AssetID] = struct{}{}
 		var remaining int
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM document_nodes
-			WHERE type = ? AND json_extract(COALESCE(metadata_json, '{}'), '$.`+MetaImageAssetID+`') = ?`, NodeTypeImage, ref.AssetID).Scan(&remaining); err != nil || remaining > 0 {
+			WHERE type = ? AND image_asset_id = ?`, NodeTypeImage, ref.AssetID).Scan(&remaining); err != nil || remaining > 0 {
 			continue
 		}
 		if err := s.imageAssets.DeleteAssets(ref.AssetID); err != nil {
@@ -2425,8 +2529,8 @@ func imageAssetIDsForSourcesQuery(ctx context.Context, queryer imageAssetIDQuery
 		for i, id := range ids {
 			args[i] = id
 		}
-		rows, err := queryer.QueryContext(ctx, `SELECT source_id, json_extract(COALESCE(metadata_json, '{}'), '$.image_asset_id')
-			FROM document_nodes WHERE source_id IN (`+placeholders+`) AND type = ? AND json_extract(COALESCE(metadata_json, '{}'), '$.image_asset_id') IS NOT NULL`, append(args, NodeTypeImage)...)
+		rows, err := queryer.QueryContext(ctx, `SELECT source_id, image_asset_id
+			FROM document_nodes WHERE source_id IN (`+placeholders+`) AND type = ? AND image_asset_id != ''`, append(args, NodeTypeImage)...)
 		if err != nil {
 			return nil, err
 		}
@@ -4821,8 +4925,16 @@ func (s *SQLiteStore) Stats(ctx context.Context) (Stats, error) {
 }
 
 func (s *SQLiteStore) countNodeMetadataField(ctx context.Context, field string) (map[string]int, error) {
-	// Field is internal and fixed at call sites, never request-supplied.
-	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(NULLIF(json_extract(metadata_json, '$.`+field+`'), ''), 'und'), COUNT(*) FROM document_nodes GROUP BY 1`)
+	col := ""
+	switch field {
+	case "language":
+		col = "language"
+	case "script":
+		col = "script"
+	default:
+		return nil, fmt.Errorf("unsupported node metadata count field %q", field)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(NULLIF(`+col+`, ''), 'und'), COUNT(*) FROM document_nodes GROUP BY 1`)
 	if err != nil {
 		return nil, err
 	}
@@ -6413,13 +6525,14 @@ func insertDocumentNode(ctx context.Context, tx *sql.Tx, node DocumentNode) erro
 	}
 	node = sanitizeSnapshotDocumentNode(node)
 	meta, _ := json.Marshal(node.Metadata)
+	imageAssetID, chunkIndex, extractor, language, script := documentNodeIndexedFields(node.Metadata)
 	var existed int
 	_ = tx.QueryRowContext(ctx, `SELECT 1 FROM document_nodes WHERE id = ?`, node.ID).Scan(&existed)
 	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO document_nodes
-		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count, image_asset_id, chunk_index, extractor, language, script)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		node.ID, node.SourceID, node.ParentID, node.Type, node.Title, node.Text, node.Level, node.Page, node.SheetName,
-		node.RowRange, node.ColRange, node.XPath, node.Offset, string(meta), node.TokenCount,
+		node.RowRange, node.ColRange, node.XPath, node.Offset, string(meta), node.TokenCount, imageAssetID, chunkIndex, extractor, language, script,
 	)
 	if err != nil {
 		return err

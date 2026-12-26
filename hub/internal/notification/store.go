@@ -70,12 +70,27 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			PRIMARY KEY (notification_id, machine_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_admin_notif_reads_machine ON admin_notification_reads(machine_id)`,
+		`CREATE TABLE IF NOT EXISTS admin_notification_audiences (
+			notification_id TEXT NOT NULL,
+			audience_id     TEXT NOT NULL,
+			PRIMARY KEY (notification_id, audience_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_notif_audiences_lookup ON admin_notification_audiences(audience_id, notification_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("init notification schema: %w", err)
 		}
 	}
+	// Backfill any pre-existing audience_ids JSON arrays into the indexed
+	// relational table so unread/pinned queries never evaluate json_each().
+	_, _ = s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO admin_notification_audiences(notification_id, audience_id)
+		SELECT n.id, a.value
+		FROM admin_notifications n, json_each(n.audience_ids) a
+		WHERE n.audience_ids IS NOT NULL AND n.audience_ids != '' AND n.audience_ids != '[]' AND n.audience_ids != 'null'
+		  AND NOT EXISTS (SELECT 1 FROM admin_notification_audiences x WHERE x.notification_id = n.id)
+	`)
 	// Additive upgrades keep databases created before pinned messages readable.
 	// Duplicate-column errors on already-migrated schemas are ignored; the
 	// pinned index rides the same best-effort pass so existing stores get it.
@@ -150,7 +165,26 @@ func (s *Store) Create(ctx context.Context, n *Notification) error {
 		n.CreatedAt.UTC().Format(time.RFC3339),
 		n.UpdatedAt.UTC().Format(time.RFC3339),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.replaceAudiences(ctx, n.ID, n.AudienceIDs)
+}
+
+func (s *Store) replaceAudiences(ctx context.Context, notificationID string, audienceIDs []string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM admin_notification_audiences WHERE notification_id = ?`, notificationID); err != nil {
+		return err
+	}
+	for _, aid := range audienceIDs {
+		aid = strings.TrimSpace(aid)
+		if aid == "" {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO admin_notification_audiences(notification_id, audience_id) VALUES (?, ?)`, notificationID, aid); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetByID retrieves a single notification by its ID.
@@ -367,6 +401,9 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_notification_reads WHERE notification_id = ?`, id); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_notification_audiences WHERE notification_id = ?`, id); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM admin_notifications WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -395,7 +432,7 @@ func (s *Store) SetAudienceUsers(ctx context.Context, id string, userIDs []strin
 	if affected, _ := res.RowsAffected(); affected == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return s.replaceAudiences(ctx, id, userIDs)
 }
 
 // FindBySource queries for a notification with a given source and source_id.
@@ -454,7 +491,10 @@ func (s *Store) UpdateFromCascade(ctx context.Context, id string, incoming *Noti
 		now.Format(time.RFC3339),
 		id,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.replaceAudiences(ctx, id, incoming.AudienceIDs)
 }
 
 // ExpirePublishedBefore marks all published notifications with expire_at <= t as expired.
@@ -555,17 +595,17 @@ func (s *Store) queryUnreadForMachineWithDepartments(ctx context.Context, machin
 		   AND (
 		     n.audience_type = 'all'
 		     OR (n.audience_type = 'tenant' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
 		     ))
 		     OR (n.audience_type = 'user' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = m.user_id
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
 		     ))
 		     OR (n.audience_type = 'department' AND EXISTS (
 		       SELECT 1 FROM org_members om
-		       JOIN json_each(n.audience_ids) a ON a.value = om.department_id
-		       WHERE om.user_id = m.user_id
+		       JOIN admin_notification_audiences a ON a.audience_id = om.department_id
+		       WHERE a.notification_id = n.id AND om.user_id = m.user_id
 		     ))
 		   )
 		 ORDER BY n.created_at DESC
@@ -615,12 +655,12 @@ func (s *Store) getUnreadForMachineWithoutDepartments(ctx context.Context, machi
 		   AND (
 		     n.audience_type = 'all'
 		     OR (n.audience_type = 'tenant' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
 		     ))
 		     OR (n.audience_type = 'user' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = m.user_id
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
 		     ))
 		   )
 		 ORDER BY n.created_at DESC
@@ -699,17 +739,17 @@ func (s *Store) queryPinnedForMachineWithDepartments(ctx context.Context, machin
 		   AND (
 		     n.audience_type = 'all'
 		     OR (n.audience_type = 'tenant' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
 		     ))
 		     OR (n.audience_type = 'user' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = m.user_id
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
 		     ))
 		     OR (n.audience_type = 'department' AND EXISTS (
 		       SELECT 1 FROM org_members om
-		       JOIN json_each(n.audience_ids) a ON a.value = om.department_id
-		       WHERE om.user_id = m.user_id
+		       JOIN admin_notification_audiences a ON a.audience_id = om.department_id
+		       WHERE a.notification_id = n.id AND om.user_id = m.user_id
 		     ))
 		   )
 		 ORDER BY n.created_at DESC
@@ -734,12 +774,12 @@ func (s *Store) queryPinnedForMachineWithoutDepartments(ctx context.Context, mac
 		   AND (
 		     n.audience_type = 'all'
 		     OR (n.audience_type = 'tenant' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = COALESCE(NULLIF(u.tenant_id, ''), m.tenant_id)
 		     ))
 		     OR (n.audience_type = 'user' AND EXISTS (
-		       SELECT 1 FROM json_each(n.audience_ids) a
-		       WHERE a.value = m.user_id
+		       SELECT 1 FROM admin_notification_audiences a
+		       WHERE a.notification_id = n.id AND a.audience_id = m.user_id
 		     ))
 		   )
 		 ORDER BY n.created_at DESC

@@ -468,27 +468,39 @@ func (a *ArchiveStore) openDB() error {
 	if err := os.MkdirAll(filepath.Dir(a.dbPath), 0o755); err != nil {
 		return fmt.Errorf("archive_store: create dir: %w", err)
 	}
-	db, err := sql.Open("sqlite", a.dbPath)
+	db, err := sql.Open("sqlite", a.dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return fmt.Errorf("archive_store: open db: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA busy_timeout=5000",
-		"PRAGMA synchronous=NORMAL",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			_ = db.Close()
-			return fmt.Errorf("archive_store: pragma: %w", err)
-		}
-	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS archive_entries (
 		id TEXT PRIMARY KEY,
 		position INTEGER NOT NULL,
 		updated_at TEXT NOT NULL DEFAULT '',
-		entry_json TEXT NOT NULL
+		entry_json TEXT NOT NULL DEFAULT '',
+		content TEXT NOT NULL DEFAULT '',
+		compact_form TEXT NOT NULL DEFAULT '',
+		content_hash TEXT NOT NULL DEFAULT '',
+		category TEXT NOT NULL DEFAULT '',
+		owner_id TEXT NOT NULL DEFAULT '',
+		tags TEXT NOT NULL DEFAULT '[]',
+		entities TEXT NOT NULL DEFAULT '[]',
+		embedding BLOB DEFAULT NULL,
+		strength REAL NOT NULL DEFAULT 1.0,
+		access_count INTEGER NOT NULL DEFAULT 1,
+		scope TEXT NOT NULL DEFAULT '',
+		source_type TEXT NOT NULL DEFAULT '',
+		source_url TEXT NOT NULL DEFAULT '',
+		title TEXT NOT NULL DEFAULT '',
+		stale INTEGER NOT NULL DEFAULT 0,
+		dormant INTEGER NOT NULL DEFAULT 0,
+		superseded INTEGER NOT NULL DEFAULT 0,
+		pinned INTEGER NOT NULL DEFAULT 0,
+		level INTEGER NOT NULL DEFAULT 0,
+		version INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT '',
+		extra TEXT NOT NULL DEFAULT '{}'
 	)`); err != nil {
 		_ = db.Close()
 		return fmt.Errorf("archive_store: schema: %w", err)
@@ -500,8 +512,125 @@ func (a *ArchiveStore) openDB() error {
 		_ = db.Close()
 		return fmt.Errorf("archive_store: schema: %w", err)
 	}
+	if err := ensureArchiveRelationalSchema(db); err != nil {
+		_ = db.Close()
+		return err
+	}
 	a.db = db
 	return nil
+}
+
+var archiveRelationalAlters = []string{
+	`ALTER TABLE archive_entries ADD COLUMN content TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN compact_form TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN category TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE archive_entries ADD COLUMN entities TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE archive_entries ADD COLUMN embedding BLOB DEFAULT NULL`,
+	`ALTER TABLE archive_entries ADD COLUMN strength REAL NOT NULL DEFAULT 1.0`,
+	`ALTER TABLE archive_entries ADD COLUMN access_count INTEGER NOT NULL DEFAULT 1`,
+	`ALTER TABLE archive_entries ADD COLUMN scope TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN source_type TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN source_url TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN stale INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE archive_entries ADD COLUMN dormant INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE archive_entries ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE archive_entries ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE archive_entries ADD COLUMN level INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE archive_entries ADD COLUMN version INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE archive_entries ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE archive_entries ADD COLUMN extra TEXT NOT NULL DEFAULT '{}'`,
+	`CREATE INDEX IF NOT EXISTS idx_archive_entries_position ON archive_entries(position, id)`,
+	`CREATE INDEX IF NOT EXISTS idx_archive_entries_owner_category ON archive_entries(owner_id, category)`,
+}
+
+func ensureArchiveRelationalSchema(db *sql.DB) error {
+	var done string
+	if err := db.QueryRow(`SELECT value FROM archive_meta WHERE key='relational_v1'`).Scan(&done); err == nil && done == "1" {
+		return nil
+	}
+	// Check whether archive_entries already has the relational columns (e.g.
+	// freshly created table) before issuing 22 ALTER TABLE statements.
+	hasContent := false
+	if cols, err := db.Query(`PRAGMA table_info(archive_entries)`); err == nil {
+		for cols.Next() {
+			var cid, notNull, pk int
+			var name, ctype string
+			var dflt sql.NullString
+			if cols.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk) == nil && name == "content" {
+				hasContent = true
+				break
+			}
+		}
+		_ = cols.Close()
+	}
+	if !hasContent {
+		for _, stmt := range archiveRelationalAlters {
+			if _, err := db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return fmt.Errorf("archive_store: alter: %w", err)
+			}
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_archive_entries_position ON archive_entries(position, id);
+		CREATE INDEX IF NOT EXISTS idx_archive_entries_owner_category ON archive_entries(owner_id, category);`); err != nil {
+		return fmt.Errorf("archive_store: index: %w", err)
+	}
+	var legacyCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM archive_entries WHERE length(entry_json) > 0`).Scan(&legacyCount); err != nil {
+		return err
+	}
+	if legacyCount == 0 {
+		_, err := db.Exec(`INSERT OR REPLACE INTO archive_meta(key, value) VALUES('relational_v1', '1')`)
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, position, entry_json FROM archive_entries WHERE length(entry_json) > 0`)
+	if err != nil {
+		return err
+	}
+	type legacyRow struct {
+		id  string
+		pos int
+		e   Entry
+	}
+	var legacy []legacyRow
+	for rows.Next() {
+		var r legacyRow
+		var raw string
+		if err := rows.Scan(&r.id, &r.pos, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &r.e); err != nil {
+			continue
+		}
+		legacy = append(legacy, r)
+	}
+	rows.Close()
+	if len(legacy) > 0 {
+		stmt, err := tx.Prepare(archiveUpsertSQL(true))
+		if err != nil {
+			return err
+		}
+		for _, r := range legacy {
+			if err := execArchiveEntryStmt(stmt, r.pos, r.e, true); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		_ = stmt.Close()
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO archive_meta(key, value) VALUES('relational_v1', '1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (a *ArchiveStore) countDB() (int, error) {
@@ -516,21 +645,23 @@ func (a *ArchiveStore) countDB() (int, error) {
 }
 
 func (a *ArchiveStore) loadDB() error {
-	rows, err := a.db.Query(`SELECT entry_json FROM archive_entries ORDER BY position ASC, id ASC`)
+	rows, err := a.db.Query(`SELECT id, content, compact_form, content_hash, category, owner_id,
+		tags, entities, embedding, strength, access_count, scope, source_type, source_url,
+		title, stale, dormant, superseded, pinned, level, version, created_at, updated_at, extra
+		FROM archive_entries ORDER BY position ASC, id ASC`)
 	if err != nil {
 		return fmt.Errorf("archive_store: read db: %w", err)
 	}
 	defer rows.Close()
 	entries := make([]Entry, 0)
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return err
-		}
-		var entry Entry
-		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+		entry, err := scanEntry(rows)
+		if err != nil {
 			log.Printf("[archive_store] WARNING: skipped unreadable archived row: %v", err)
 			continue
+		}
+		if strings.HasPrefix(entry.ID, "~anon~") {
+			entry.ID = ""
 		}
 		entries = append(entries, entry)
 	}
@@ -589,11 +720,7 @@ func (a *ArchiveStore) flushLocked() error {
 			return fmt.Errorf("archive_store: clear: %w", err)
 		}
 		if len(a.entries) > 0 {
-			stmt, err := tx.Prepare(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
-				ON CONFLICT(id) DO UPDATE SET
-					position = excluded.position,
-					updated_at = excluded.updated_at,
-					entry_json = excluded.entry_json`)
+			stmt, err := tx.Prepare(archiveUpsertSQL(true))
 			if err != nil {
 				_ = tx.Rollback()
 				return fmt.Errorf("archive_store: prepare insert: %w", err)
@@ -630,10 +757,7 @@ func (a *ArchiveStore) flushLocked() error {
 					continue
 				}
 				if stmt == nil {
-					stmt, err = tx.Prepare(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
-						ON CONFLICT(id) DO UPDATE SET
-							updated_at = excluded.updated_at,
-							entry_json = excluded.entry_json`)
+					stmt, err = tx.Prepare(archiveUpsertSQL(false))
 					if err != nil {
 						_ = tx.Rollback()
 						return fmt.Errorf("archive_store: prepare upsert: %w", err)
@@ -682,11 +806,46 @@ func deleteArchiveIDs(tx *sql.Tx, ids map[string]struct{}) error {
 	return nil
 }
 
-func execArchiveEntryStmt(stmt *sql.Stmt, position int, entry Entry, allowAnon bool) error {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return fmt.Errorf("archive_store: marshal: %w", err)
+func archiveUpsertSQL(updatePos bool) string {
+	posClause := ""
+	if updatePos {
+		posClause = "position = excluded.position,"
 	}
+	return `INSERT INTO archive_entries(
+		id, position, updated_at, entry_json,
+		content, compact_form, content_hash, category, owner_id,
+		tags, entities, embedding, strength, access_count, scope,
+		source_type, source_url, title, stale, dormant, superseded,
+		pinned, level, version, created_at, extra
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(id) DO UPDATE SET ` + posClause + `
+		updated_at = excluded.updated_at,
+		entry_json = '',
+		content = excluded.content,
+		compact_form = excluded.compact_form,
+		content_hash = excluded.content_hash,
+		category = excluded.category,
+		owner_id = excluded.owner_id,
+		tags = excluded.tags,
+		entities = excluded.entities,
+		embedding = excluded.embedding,
+		strength = excluded.strength,
+		access_count = excluded.access_count,
+		scope = excluded.scope,
+		source_type = excluded.source_type,
+		source_url = excluded.source_url,
+		title = excluded.title,
+		stale = excluded.stale,
+		dormant = excluded.dormant,
+		superseded = excluded.superseded,
+		pinned = excluded.pinned,
+		level = excluded.level,
+		version = excluded.version,
+		created_at = excluded.created_at,
+		extra = excluded.extra`
+}
+
+func execArchiveEntryStmt(stmt *sql.Stmt, position int, entry Entry, allowAnon bool) error {
 	id := strings.TrimSpace(entry.ID)
 	if id == "" {
 		if !allowAnon {
@@ -694,11 +853,26 @@ func execArchiveEntryStmt(stmt *sql.Stmt, position int, entry Entry, allowAnon b
 		}
 		id = fmt.Sprintf("~anon~%d", position)
 	}
+	created := ""
+	if !entry.CreatedAt.IsZero() {
+		created = entry.CreatedAt.UTC().Format(time.RFC3339Nano)
+	}
 	updated := ""
 	if !entry.UpdatedAt.IsZero() {
 		updated = entry.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if _, err = stmt.Exec(id, position, updated, string(raw)); err != nil {
+	tagsJSON, _ := json.Marshal(entry.Tags)
+	entitiesJSON, _ := json.Marshal(entry.Entities)
+	extraJSON := marshalExtra(&entry)
+	embBlob := encodeEmbedding(entry.Embedding)
+	if _, err := stmt.Exec(
+		id, position, updated, "",
+		entry.Content, entry.CompactForm, entry.ContentHash, string(entry.Category), entry.OwnerID,
+		string(tagsJSON), string(entitiesJSON), embBlob, entry.Strength, entry.AccessCount, string(entry.Scope),
+		entry.SourceType, entry.SourceURL, entry.Title,
+		boolToInt(entry.Stale), boolToInt(entry.Status == StatusDormant), boolToInt(entry.Status == StatusSuperseded),
+		boolToInt(entry.Pinned), entry.Level, entry.Version, created, string(extraJSON),
+	); err != nil {
 		return fmt.Errorf("archive_store: write %s: %w", id, err)
 	}
 	return nil

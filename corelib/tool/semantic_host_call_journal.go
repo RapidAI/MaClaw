@@ -280,11 +280,13 @@ func NewSQLiteHostCallJournal(dbPath string) (*SQLiteHostCallJournal, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create host call journal directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	journal := &SQLiteHostCallJournal{db: db}
 	if err := journal.init(); err != nil {
 		_ = db.Close()

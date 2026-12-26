@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -83,23 +85,18 @@ func openSkillArtifactRegistryDB(dbPath string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("artifact registry mkdir: %w", err)
 	}
-	// PRAGMAs are also passed via DSN query parameters so that every
-	// connection the pool opens inherits them, not just the first.
-	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	// PRAGMAs are passed via DSN query parameters so that every connection
+	// the pool opens inherits them, not just the first.
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("artifact registry open: %w", err)
 	}
-	db.SetMaxIdleConns(0)
-	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA busy_timeout=5000",
-		"PRAGMA foreign_keys=ON",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("artifact registry pragma: %w", err)
-		}
+	db.SetMaxOpenConns(1)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
 	}
 	if err := ensureSkillArtifactRegistrySchema(db); err != nil {
 		_ = db.Close()
@@ -140,35 +137,32 @@ func acquireSkillArtifactRegistryDB(dbPath string) (*sql.DB, error) {
 // artifacts can skip redundant writes. It is in-memory only: after a process
 // restart the first registration writes as before.
 var skillArtifactRegistryWriteFingerprints sync.Map // dbPath+"\x00"+uri -> string
+var skillArtifactRegistryWriteFingerprintCount atomic.Int64
 var skillArtifactRegistryWriteLocks keyedMutexTable
 
 const skillArtifactRegistryFingerprintCacheMaxEntries = 1024
 
 // rememberSkillArtifactRegistryFingerprint stores one fingerprint and keeps
-// the process-wide cache bounded. Evicting a fingerprint only costs one
-// redundant idempotent upsert the next time that artifact is registered.
+// the process-wide cache bounded in O(1) on the common path.
 func rememberSkillArtifactRegistryFingerprint(key, fingerprint string) {
-	skillArtifactRegistryWriteFingerprints.Store(key, fingerprint)
-	live := 0
-	skillArtifactRegistryWriteFingerprints.Range(func(_, _ any) bool {
-		live++
+	if _, loaded := skillArtifactRegistryWriteFingerprints.Swap(key, fingerprint); !loaded {
+		skillArtifactRegistryWriteFingerprintCount.Add(1)
+	}
+	if skillArtifactRegistryWriteFingerprintCount.Load() <= skillArtifactRegistryFingerprintCacheMaxEntries {
+		return
+	}
+	skillArtifactRegistryWriteFingerprints.Range(func(k, _ any) bool {
+		if skillArtifactRegistryWriteFingerprintCount.Load() <= skillArtifactRegistryFingerprintCacheMaxEntries {
+			return false
+		}
+		if k == key {
+			return true
+		}
+		if _, deleted := skillArtifactRegistryWriteFingerprints.LoadAndDelete(k); deleted {
+			skillArtifactRegistryWriteFingerprintCount.Add(-1)
+		}
 		return true
 	})
-	for live > skillArtifactRegistryFingerprintCacheMaxEntries {
-		removed := false
-		skillArtifactRegistryWriteFingerprints.Range(func(k, _ any) bool {
-			if k == key {
-				return true
-			}
-			skillArtifactRegistryWriteFingerprints.Delete(k)
-			removed = true
-			live--
-			return false
-		})
-		if !removed {
-			return
-		}
-	}
 }
 
 func skillArtifactRegistryFingerprintKey(dbPath, uri string) string {
@@ -272,6 +266,12 @@ func (a *App) registerSkillRunArtifacts(status *SkillRunStatus) {
 		finalSync = true
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	type pendingArtifactWrite struct {
+		record         skillArtifactRegistryRecord
+		fingerprintKey string
+		fingerprint    string
+	}
+	pending := make([]pendingArtifactWrite, 0, len(status.Artifacts))
 	for _, artifact := range status.Artifacts {
 		record := skillArtifactRegistryRecord{
 			URI:           strings.TrimSpace(artifact.URI),
@@ -305,35 +305,58 @@ func (a *App) registerSkillRunArtifacts(status *SkillRunStatus) {
 		}
 		fingerprintKey := skillArtifactRegistryFingerprintKey(dbPath, record.URI)
 		fingerprint := skillArtifactRegistryRecordFingerprint(record)
-		unlock := lockSkillArtifactRegistryWrite(dbPath, record.URI)
 		if !finalSync {
 			if cached, ok := skillArtifactRegistryWriteFingerprints.Load(fingerprintKey); ok && cached == fingerprint {
-				unlock()
 				continue
 			}
 		}
-		if _, err := db.ExecContext(context.Background(), `INSERT INTO skill_run_artifacts
-			(uri, run_id, owner_id, skill, artifact_id, name, path, mime_type, size_bytes, remote_url, checksum, download_state, status, presentation, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(uri) DO UPDATE SET
-				run_id=excluded.run_id,
-				owner_id=excluded.owner_id,
-				skill=excluded.skill,
-				artifact_id=excluded.artifact_id,
-				name=excluded.name,
-				path=excluded.path,
-				mime_type=excluded.mime_type,
-				size_bytes=excluded.size_bytes,
-				remote_url=excluded.remote_url,
-				checksum=excluded.checksum,
-				download_state=excluded.download_state,
-				status=excluded.status,
-				presentation=excluded.presentation,
-				updated_at=excluded.updated_at`,
-			record.URI, record.RunID, record.OwnerID, record.Skill, record.ArtifactID, record.Name, record.Path, record.MimeType, record.SizeBytes, record.RemoteURL, record.Checksum, record.DownloadState, record.Status, record.Presentation, now, record.UpdatedAt); err == nil {
-			rememberSkillArtifactRegistryFingerprint(fingerprintKey, fingerprint)
+		pending = append(pending, pendingArtifactWrite{
+			record:         record,
+			fingerprintKey: fingerprintKey,
+			fingerprint:    fingerprint,
+		})
+	}
+	if len(pending) == 0 {
+		return
+	}
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(context.Background(), `INSERT INTO skill_run_artifacts
+		(uri, run_id, owner_id, skill, artifact_id, name, path, mime_type, size_bytes, remote_url, checksum, download_state, status, presentation, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(uri) DO UPDATE SET
+			run_id=excluded.run_id,
+			owner_id=excluded.owner_id,
+			skill=excluded.skill,
+			artifact_id=excluded.artifact_id,
+			name=excluded.name,
+			path=excluded.path,
+			mime_type=excluded.mime_type,
+			size_bytes=excluded.size_bytes,
+			remote_url=excluded.remote_url,
+			checksum=excluded.checksum,
+			download_state=excluded.download_state,
+			status=excluded.status,
+			presentation=excluded.presentation,
+			updated_at=excluded.updated_at`)
+	if err != nil {
+		return
+	}
+	defer stmt.Close()
+	for _, item := range pending {
+		r := item.record
+		if _, err := stmt.ExecContext(context.Background(),
+			r.URI, r.RunID, r.OwnerID, r.Skill, r.ArtifactID, r.Name, r.Path, r.MimeType, r.SizeBytes, r.RemoteURL, r.Checksum, r.DownloadState, r.Status, r.Presentation, now, r.UpdatedAt); err != nil {
+			return
 		}
-		unlock()
+	}
+	if err := tx.Commit(); err == nil {
+		for _, item := range pending {
+			rememberSkillArtifactRegistryFingerprint(item.fingerprintKey, item.fingerprint)
+		}
 	}
 }
 

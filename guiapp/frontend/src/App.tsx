@@ -713,6 +713,15 @@ function App() {
         purgeDeletedProjectTabLocalCache(projectPath);
         // Expert history is keyed by expert id, not the task workspace path.
         if (liveExpertTask) purgeDeletedExpertTabLocalCache(expertID);
+        // Optimistically drop the deleted row immediately so the sidebar does
+        // not wait for a full ListTasks(1000) round-trip, and bump the refresh
+        // generation so an older in-flight ListTasks cannot resurrect it.
+        const deletedPath = normalizeProjectSessionPath(projectPath);
+        taskRefreshGenerationRef.current += 1;
+        setTaskItems(prev => {
+            const next = prev.filter(item => normalizeProjectSessionPath(item.project_path) !== deletedPath);
+            return next.length === prev.length ? prev : next;
+        });
         return true;
     }, [openExpertTabIDs, openProjectTabIdentities, openProjectTabPaths]);
     const [renamingTaskPath, setRenamingTaskPath] = useState<string | null>(null);
@@ -752,6 +761,7 @@ function App() {
     // overwrites that optimistic, durable task-management entry.
     const taskRefreshGenerationRef = useRef(0);
     const taskRefreshInFlightRef = useRef(0);
+    const eventTaskRefreshTimerRef = useRef(0);
     const [status, setStatus] = useState("");
     const [activeTab, setActiveTab] = useState(0);
     const [tabStartIndex, setTabStartIndex] = useState(0);
@@ -2333,7 +2343,7 @@ function App() {
 
         // Environment Check Logic
         const logHandler = (msg: string) => {
-            setEnvLogs(prev => [...prev, msg]);
+            setEnvLogs(prev => (prev.length >= 500 ? [...prev.slice(-499), msg] : [...prev, msg]));
             // Only show logs panel for serious errors (installation failures, download failures)
             const lowerMsg = msg.toLowerCase();
             const isSerialError = (lowerMsg.includes("failed") || lowerMsg.includes("error")) &&
@@ -3734,6 +3744,12 @@ function App() {
         [codingAgentTurnSnapshot, aiAssistant.sending, aiAssistant.progressMessages],
     );
     const refreshTasks = useCallback(() => {
+        // An explicit refresh supersedes any queued event-driven debounce so
+        // delete/create flows issue one ListTasks instead of two overlapping ones.
+        if (eventTaskRefreshTimerRef.current) {
+            window.clearTimeout(eventTaskRefreshTimerRef.current);
+            eventTaskRefreshTimerRef.current = 0;
+        }
         const generation = ++taskRefreshGenerationRef.current;
         taskRefreshInFlightRef.current += 1;
         setTasksLoading(true);
@@ -3997,15 +4013,14 @@ function App() {
     }, [refreshTasks]);
 
     useEffect(() => {
-        let refreshTimer = 0;
         let effectActive = true;
         const refresh = () => {
             if (!effectActive) return;
             // Trailing debounce: one ListTasks per burst of change events,
             // not one per event (each change emits two, cloud restore a storm).
-            window.clearTimeout(refreshTimer);
-            refreshTimer = window.setTimeout(() => {
-                refreshTimer = 0;
+            window.clearTimeout(eventTaskRefreshTimerRef.current);
+            eventTaskRefreshTimerRef.current = window.setTimeout(() => {
+                eventTaskRefreshTimerRef.current = 0;
                 if (navTabRef.current === 'ai') refreshTasks();
             }, TASK_LIST_REFRESH_DEBOUNCE_MS);
         };
@@ -4061,7 +4076,8 @@ function App() {
             effectActive = false;
             cloudTasksLoadingCancelRef.current?.();
             cloudTasksLoadingCancelRef.current = null;
-            window.clearTimeout(refreshTimer);
+            window.clearTimeout(eventTaskRefreshTimerRef.current);
+            eventTaskRefreshTimerRef.current = 0;
             if (typeof offProjectIndexChanged === 'function') offProjectIndexChanged(); else safeEventsOff(EVENT_PROJECT_INDEX_CHANGED);
             if (typeof offTasksChanged === 'function') offTasksChanged(); else safeEventsOff(EVENT_TASKS_CHANGED);
             if (typeof offWorkflowPhaseUpdate === 'function') offWorkflowPhaseUpdate(); else safeEventsOff('workflow:phase_update');
@@ -4143,6 +4159,28 @@ function App() {
             let agentMode: 'coding_dev' | 'remote_coding_dev' | undefined = agentModeFromTaskTags(proj?.tags);
             let remoteHost = remoteHostFromTaskTags(proj?.tags);
             let remoteSafety: 'diagnosis' | undefined;
+            // Fast-path ordinary local tasks whose authoritative tags are
+            // already in the sidebar list: open the tab immediately and let
+            // backend context switch / sticky cleanup run in parallel instead
+            // of stalling the switch on an extra serial IPC round-trip.
+            // Require non-empty tags so rows with missing/unloaded tags still
+            // wait for EnsureCodingWorkbenchArmed to recover coding kind.
+            if (!cloudWorkspaceId && proj && !agentMode && Array.isArray(proj.tags) && proj.tags.length > 0) {
+                void ResumeTask(projectPath).catch((err) => {
+                    console.warn("[task_management] background ResumeTask failed", err);
+                });
+                void EnsureCodingWorkbenchArmed(projectPath).catch((err) => {
+                    console.warn("[task_management] background EnsureCodingWorkbenchArmed failed", err);
+                });
+                console.info("[task_management] task ready (fast-path)", { taskPath: projectPath, title, autoSend: false, elapsedMs: Math.round(performance.now() - startedAt) });
+                return openCodingTask({
+                    projectPath,
+                    taskTitle: title,
+                    autoSend: false,
+                    prepareMode: 'new-agent',
+                    ...(!copiedTask ? { expertId: expertIDFromTaskTags(proj?.tags) || undefined } : {}),
+                }, { skipTaskListRefresh: true });
+            }
             // Re-arm pure coding workbench from sticky/disk memory in parallel with
             // resuming the task so switching does not wait on two serial IPC hops.
             // When ResumeCloudWorkspaceTask already prepared the cloud mount above,

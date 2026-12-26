@@ -981,6 +981,13 @@ func RunMigrations(db *sql.DB) error {
 		);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_capability_versions_key ON capability_versions(tenant_id, version_key);`,
 		`CREATE INDEX IF NOT EXISTS idx_capability_versions_capability_ref ON capability_versions(tenant_id, capability_ref);`,
+		`CREATE TABLE IF NOT EXISTS capability_version_packages (
+			tenant_id TEXT NOT NULL DEFAULT 'tenant_default',
+			version_id TEXT NOT NULL,
+			package_zip BLOB NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (tenant_id, version_id)
+		);`,
 		`CREATE TABLE IF NOT EXISTS capability_suite_audit_events (tenant_id TEXT NOT NULL, id TEXT PRIMARY KEY, suite_id TEXT NOT NULL, member_skill_ids TEXT NOT NULL DEFAULT '[]', event_type TEXT NOT NULL, actor_id TEXT NOT NULL DEFAULT '', purchase_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`,
 		`CREATE INDEX IF NOT EXISTS idx_cap_suite_audit ON capability_suite_audit_events(tenant_id, suite_id, created_at DESC);`,
 
@@ -1205,6 +1212,11 @@ func RunMigrations(db *sql.DB) error {
 			version_id TEXT NOT NULL REFERENCES workflow_versions(id),
 			status TEXT NOT NULL DEFAULT 'running',
 			current_node_id TEXT NOT NULL DEFAULT '',
+			workflow_name TEXT NOT NULL DEFAULT '',
+			initiator_id TEXT NOT NULL DEFAULT '',
+			initiator_name TEXT NOT NULL DEFAULT '',
+			approver_id TEXT NOT NULL DEFAULT '',
+			result TEXT NOT NULL DEFAULT '',
 			instance_data TEXT NOT NULL DEFAULT '{}',
 			trigger_data TEXT NOT NULL DEFAULT '',
 			row_version INTEGER NOT NULL DEFAULT 0,
@@ -1598,6 +1610,21 @@ func RunMigrations(db *sql.DB) error {
 	alterStmts = append(alterStmts, `ALTER TABLE workflow_definitions ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant_default'`)
 	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant_default'`)
 	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN row_version INTEGER NOT NULL DEFAULT 0`)
+	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN workflow_name TEXT NOT NULL DEFAULT ''`)
+	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN initiator_id TEXT NOT NULL DEFAULT ''`)
+	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN initiator_name TEXT NOT NULL DEFAULT ''`)
+	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN approver_id TEXT NOT NULL DEFAULT ''`)
+	alterStmts = append(alterStmts, `ALTER TABLE workflow_instances ADD COLUMN result TEXT NOT NULL DEFAULT ''`)
+	alterStmts = append(alterStmts, `UPDATE workflow_instances SET
+		workflow_name = COALESCE(json_extract(instance_data, '$.workflow_name'), ''),
+		initiator_id = COALESCE(json_extract(instance_data, '$.initiator_id'), ''),
+		initiator_name = COALESCE(json_extract(instance_data, '$.initiator_name'), ''),
+		approver_id = COALESCE(json_extract(instance_data, '$.approver_id'), ''),
+		result = COALESCE(json_extract(instance_data, '$.result'), '')
+		WHERE workflow_name = '' AND initiator_id = '' AND approver_id = '' AND result = '' AND instance_data <> '{}' AND instance_data <> ''`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_wf_inst_tenant_status_approver ON workflow_instances(tenant_id, status, approver_id, created_at)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_wf_inst_tenant_initiator_created ON workflow_instances(tenant_id, initiator_id, created_at DESC)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_wf_inst_tenant_initiator_completed ON workflow_instances(tenant_id, initiator_id, status, completed_at DESC)`)
 	alterStmts = append(alterStmts, `ALTER TABLE approval_audit_trail ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant_default'`)
 	alterStmts = append(alterStmts, `ALTER TABLE confirmations ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'tenant_default'`)
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_workflow_def_tenant_owner ON workflow_definitions(tenant_id, owner_id)`)
@@ -2022,6 +2049,8 @@ func RunMigrations(db *sql.DB) error {
     ON github_repo_maint_deliveries(machine_id, status, created_at)`,
 		`ALTER TABLE capability_versions ADD COLUMN approved_permissions TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE capability_versions ADD COLUMN package_zip BLOB`,
+		`INSERT OR IGNORE INTO capability_version_packages(tenant_id, version_id, package_zip, updated_at) SELECT tenant_id, id, package_zip, updated_at FROM capability_versions WHERE package_zip IS NOT NULL AND length(package_zip) > 0`,
+		`UPDATE capability_versions SET package_zip = NULL WHERE package_zip IS NOT NULL`,
 		// Superseded by idx_card_store_orders_tenant_pay_code_trim; the plain
 		// column index cannot serve the TRIM(pay_code) lookup.
 		`DROP INDEX IF EXISTS idx_card_store_orders_tenant_pay_code`,

@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS conversation_entries (
     tool_call_id TEXT NOT NULL DEFAULT '',
     content_text TEXT NOT NULL DEFAULT '',
     ts_ns INTEGER NOT NULL DEFAULT 0,
+    compaction_id TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (session_id, node_id),
     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
 );
@@ -456,14 +457,14 @@ ON CONFLICT(session_id) DO UPDATE SET
 	}
 	upsertStmt, err := tx.Prepare(`
 INSERT INTO conversation_entries(session_id, node_id, parent_id, branch_info_json,
-    entry_json, entry_order, created_at_ns, updated_at_ns, role, tool_name, tool_call_id, content_text, ts_ns)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+    entry_json, entry_order, created_at_ns, updated_at_ns, role, tool_name, tool_call_id, content_text, ts_ns, compaction_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(session_id,node_id) DO UPDATE SET
     parent_id=excluded.parent_id, branch_info_json=excluded.branch_info_json,
     entry_json=excluded.entry_json, entry_order=excluded.entry_order,
     updated_at_ns=excluded.updated_at_ns,
     role=excluded.role, tool_name=excluded.tool_name, tool_call_id=excluded.tool_call_id,
-    content_text=excluded.content_text, ts_ns=excluded.ts_ns`)
+    content_text=excluded.content_text, ts_ns=excluded.ts_ns, compaction_id=excluded.compaction_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +486,7 @@ ON CONFLICT(session_id,node_id) DO UPDATE SET
 		}
 		if _, err := upsertStmt.Exec(
 			userID, entry.id, entry.parentID, branchInfo, entry.payload, order, created, now,
-			entry.role, entry.toolName, entry.toolCallID, entry.contentText, entry.tsNS); err != nil {
+			entry.role, entry.toolName, entry.toolCallID, entry.contentText, entry.tsNS, entry.compactionID); err != nil {
 			return nil, err
 		}
 		if err := ftsStmts.upsert(userID, entry.id, strings.ToLower(entry.role), strings.ToLower(entry.toolName), strings.ToLower(entry.contentText)); err != nil {
@@ -975,7 +976,7 @@ func (cm *ConversationMemory) updateCompactionEntrySQLite(userID, compactionID, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.Query(`SELECT node_id, entry_json FROM conversation_entries
-		WHERE session_id=? AND json_extract(entry_json, '$.compaction_id')=?`, userID, compactionID)
+		WHERE session_id=? AND compaction_id=?`, userID, compactionID)
 	if err != nil {
 		return false, err
 	}
@@ -1153,8 +1154,9 @@ type sqlitePlannedEntry struct {
 	role        string
 	toolName    string
 	toolCallID  string
-	contentText string
-	tsNS        int64
+	contentText  string
+	tsNS         int64
+	compactionID string
 }
 
 // conversationEntriesEqual compares two ConversationEntry values directly
@@ -1241,8 +1243,9 @@ func planSQLiteEntries(entries, baseline []ConversationEntry) (sqliteEntryPlan, 
 			role:        entry.Role,
 			toolName:    entry.ToolName,
 			toolCallID:  entry.ToolCallID,
-			contentText: conversationEntrySearchText(entry),
-			tsNS:        entry.Timestamp * int64(time.Millisecond),
+			contentText:  conversationEntrySearchText(entry),
+			tsNS:         entry.Timestamp * int64(time.Millisecond),
+			compactionID: entry.CompactionID,
 		})
 	}
 	for id := range baselineIndex {
@@ -1529,7 +1532,9 @@ func ensureConversationSearchSchema(db *sql.DB) error {
 		{"tool_call_id", `ALTER TABLE conversation_entries ADD COLUMN tool_call_id TEXT NOT NULL DEFAULT ''`},
 		{"content_text", `ALTER TABLE conversation_entries ADD COLUMN content_text TEXT NOT NULL DEFAULT ''`},
 		{"ts_ns", `ALTER TABLE conversation_entries ADD COLUMN ts_ns INTEGER NOT NULL DEFAULT 0`},
+		{"compaction_id", `ALTER TABLE conversation_entries ADD COLUMN compaction_id TEXT NOT NULL DEFAULT ''`},
 	}
+	compactionAdded := false
 	for _, col := range alters {
 		if have[col.name] {
 			continue
@@ -1537,11 +1542,22 @@ func ensureConversationSearchSchema(db *sql.DB) error {
 		if _, err := db.Exec(col.stmt); err != nil {
 			return err
 		}
+		if col.name == "compaction_id" {
+			compactionAdded = true
+		}
+	}
+	if compactionAdded {
+		if _, err := db.Exec(`UPDATE conversation_entries
+			SET compaction_id = COALESCE(json_extract(entry_json, '$.compaction_id'), '')
+			WHERE compaction_id = '' AND entry_json LIKE '%compaction_id%'`); err != nil {
+			return err
+		}
 	}
 	for _, stmt := range []string{
 		`DROP INDEX IF EXISTS conversation_entries_role`,
 		`DROP INDEX IF EXISTS conversation_entries_tool`,
 		`CREATE INDEX IF NOT EXISTS conversation_entries_ts ON conversation_entries(session_id, ts_ns)`,
+		`CREATE INDEX IF NOT EXISTS conversation_entries_compaction_id ON conversation_entries(session_id, compaction_id) WHERE compaction_id != ''`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS conversation_entries_fts USING fts5(
 			session_id UNINDEXED,
 			node_id UNINDEXED,

@@ -375,7 +375,7 @@ func (s *SQLiteStore) loadChunkSiblings(ctx context.Context, parentID string) (c
 		return chunkFamily{}, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(text, '') FROM document_nodes WHERE parent_id = ?
-		ORDER BY CAST(CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.chunk_index'), '0') ELSE '0' END AS INTEGER) ASC, offset ASC, id ASC`, parentID)
+		ORDER BY chunk_index ASC, offset ASC, id ASC`, parentID)
 	if err != nil {
 		return chunkFamily{}, err
 	}

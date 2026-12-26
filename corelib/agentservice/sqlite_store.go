@@ -175,7 +175,7 @@ func newSQLiteStore(path, legacyJSONPath string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(1)
 	store := &SQLiteStore{db: db, path: path, legacyJSONPath: legacyJSONPath, liveSteps: map[string]struct{}{}}
 	if err := store.open(); err != nil {
 		_ = db.Close()
@@ -193,6 +193,9 @@ func (s *SQLiteStore) open() error {
 		return err
 	}
 	if err := s.ensureRowColumns(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureRelationalBackfill(ctx); err != nil {
 		return err
 	}
 	if err := s.ensureCommitmentSchema(ctx); err != nil {
@@ -254,7 +257,7 @@ func (s *SQLiteStore) ensureRowColumns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT k, v FROM as_runs WHERE session_id='' OR user_message_id=''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT k, v FROM as_runs WHERE (session_id='' OR user_message_id='') AND length(v) > 0`)
 	if err != nil {
 		return err
 	}
@@ -279,7 +282,7 @@ func (s *SQLiteStore) ensureRowColumns(ctx context.Context) error {
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT scope, seq, v FROM as_run_events WHERE tenant_id='' OR user_id='' OR run_id=''`)
+	rows, err = s.db.QueryContext(ctx, `SELECT scope, seq, v FROM as_run_events WHERE (tenant_id='' OR user_id='' OR run_id='') AND length(v) > 0`)
 	if err != nil {
 		return err
 	}
@@ -356,7 +359,7 @@ func (s *SQLiteStore) ensureHotpathBackfill(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT k, v FROM as_credentials WHERE credential_id=''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT k, v FROM as_credentials WHERE credential_id='' AND length(v) > 0`)
 	if err != nil {
 		return err
 	}
@@ -381,32 +384,38 @@ func (s *SQLiteStore) ensureHotpathBackfill(ctx context.Context) error {
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT k, v FROM as_sessions WHERE client_session_key=''`)
+	rows, err = s.db.QueryContext(ctx, `SELECT k, v, metadata_json FROM as_sessions WHERE client_session_key=''`)
 	if err != nil {
 		return err
 	}
 	type sessionPatch struct{ key, clientKey string }
 	var sessions []sessionPatch
 	for rows.Next() {
-		var key string
+		var key, metaJSON string
 		var payload []byte
-		if err := rows.Scan(&key, &payload); err != nil {
+		if err := rows.Scan(&key, &payload, &metaJSON); err != nil {
 			rows.Close()
 			return err
 		}
-		var session Session
-		if err := json.Unmarshal(payload, &session); err != nil {
-			rows.Close()
-			return err
+		var clientKey string
+		if len(payload) > 0 {
+			var session Session
+			if err := json.Unmarshal(payload, &session); err != nil {
+				rows.Close()
+				return err
+			}
+			clientKey = sessionClientKey(session)
+		} else if meta, err := unmarshalStringMapCol(metaJSON); err == nil {
+			clientKey = strings.TrimSpace(meta["client_session_key"])
 		}
-		if clientKey := sessionClientKey(session); clientKey != "" {
+		if clientKey != "" {
 			sessions = append(sessions, sessionPatch{key, clientKey})
 		}
 	}
 	if err := closeRows(rows); err != nil {
 		return err
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT session_id, idx, v FROM as_messages WHERE client_message_id=''`)
+	rows, err = s.db.QueryContext(ctx, `SELECT session_id, idx, v, role, metadata_json FROM as_messages WHERE client_message_id=''`)
 	if err != nil {
 		return err
 	}
@@ -418,17 +427,26 @@ func (s *SQLiteStore) ensureHotpathBackfill(ctx context.Context) error {
 	var messages []messagePatch
 	for rows.Next() {
 		var patch messagePatch
+		var role, metaJSON string
 		var payload []byte
-		if err := rows.Scan(&patch.sessionID, &patch.idx, &payload); err != nil {
+		if err := rows.Scan(&patch.sessionID, &patch.idx, &payload, &role, &metaJSON); err != nil {
 			rows.Close()
 			return err
 		}
-		var message Message
-		if err := json.Unmarshal(payload, &message); err != nil {
-			rows.Close()
-			return err
+		var clientID string
+		if len(payload) > 0 {
+			var message Message
+			if err := json.Unmarshal(payload, &message); err != nil {
+				rows.Close()
+				return err
+			}
+			clientID = messageClientID(message)
+		} else if MessageRole(role) == MessageRoleUser {
+			if meta, err := unmarshalStringMapCol(metaJSON); err == nil {
+				clientID = strings.TrimSpace(meta["client_message_id"])
+			}
 		}
-		if clientID := messageClientID(message); clientID != "" {
+		if clientID != "" {
 			patch.clientID = clientID
 			messages = append(messages, patch)
 		}
@@ -556,7 +574,7 @@ func (s *SQLiteStore) initializeRows(ctx context.Context) error {
 	if err := insertAllRows(ctx, conn, source); err != nil {
 		return fmt.Errorf("write normalized rows: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO as_meta(id, format_version, write_seq, pruned_upto, migrated_at, scope_backfill, hotpath_backfill) VALUES(1, ?, 1, 1, ?, 1, 1)`, sqliteRowsFormatVersion, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+	if _, err := conn.ExecContext(ctx, `INSERT INTO as_meta(id, format_version, write_seq, pruned_upto, migrated_at, scope_backfill, hotpath_backfill, relational_backfill) VALUES(1, ?, 1, 1, ?, 1, 1, 1)`, sqliteRowsFormatVersion, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	if err := verifyRowsMatch(ctx, conn, source); err != nil {
@@ -732,141 +750,185 @@ func insertAllRows(ctx context.Context, q sqlq, m *MemoryStore) error {
 }
 
 func upsertMapRow(ctx context.Context, q sqlq, c mapColl, m *MemoryStore, k string, replace bool) error {
-	b, t, u, i, ok, err := c.encode(m, k)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		_, err = q.ExecContext(ctx, `DELETE FROM `+c.table+` WHERE k=?`, k)
-		return err
-	}
-	verb := "INSERT"
-	if replace {
-		verb = "INSERT OR REPLACE"
-	}
 	switch c.coll {
-	case collRuns:
-		run := m.runs[k]
-		_, err = q.ExecContext(ctx, verb+` INTO as_runs(k, tenant_id, user_id, instance_id, session_id, user_message_id, v) VALUES(?,?,?,?,?,?,?)`, k, t, u, i, run.SessionID, run.UserMessageID, b)
+	case collTenants:
+		v, ok := m.tenants[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_tenants WHERE k=?`, k)
+			return err
+		}
+		return upsertTenantRow(ctx, q, v, replace)
+	case collUsers:
+		v, ok := m.users[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_users WHERE k=?`, k)
+			return err
+		}
+		return upsertUserRow(ctx, q, v, replace)
 	case collCredentials:
-		_, err = q.ExecContext(ctx, verb+` INTO as_credentials(k, tenant_id, user_id, instance_id, credential_id, v) VALUES(?,?,?,?,?,?)`, k, t, u, i, m.credentials[k].ID, b)
+		v, ok := m.credentials[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_credentials WHERE k=?`, k)
+			return err
+		}
+		return upsertCredentialRow(ctx, q, k, v, replace)
+	case collUserConfigs:
+		v, ok := m.userConfigs[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_user_configs WHERE k=?`, k)
+			return err
+		}
+		return upsertUserConfigRow(ctx, q, v, replace)
+	case collInstances:
+		v, ok := m.instances[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_instances WHERE k=?`, k)
+			return err
+		}
+		return upsertInstanceRow(ctx, q, v, replace)
 	case collSessions:
-		_, err = q.ExecContext(ctx, verb+` INTO as_sessions(k, tenant_id, user_id, instance_id, client_session_key, v) VALUES(?,?,?,?,?,?)`, k, t, u, i, sessionClientKey(m.sessions[k]), b)
+		v, ok := m.sessions[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_sessions WHERE k=?`, k)
+			return err
+		}
+		return upsertSessionRow(ctx, q, v, replace)
+	case collRuns:
+		v, ok := m.runs[k]
+		if !ok {
+			_, err := q.ExecContext(ctx, `DELETE FROM as_runs WHERE k=?`, k)
+			return err
+		}
+		return upsertRunRow(ctx, q, v, replace)
 	default:
-		_, err = q.ExecContext(ctx, verb+` INTO `+c.table+`(k, tenant_id, user_id, instance_id, v) VALUES(?,?,?,?,?)`, k, t, u, i, b)
+		return fmt.Errorf("unknown collection %q", c.coll)
 	}
-	return err
 }
 
 func insertMessages(ctx context.Context, q sqlq, sid string, items []Message, from int) error {
 	for idx := from; idx < len(items); idx++ {
-		b, err := json.Marshal(items[idx])
-		if err != nil {
+		if err := insertMessageRow(ctx, q, sid, int64(idx), items[idx]); err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, `INSERT INTO as_messages(session_id, idx, id, client_message_id, v) VALUES(?,?,?,?,?)`, sid, idx, items[idx].ID, messageClientID(items[idx]), b); err != nil {
-			return err
-		}
-		var norm Message
-		if err := json.Unmarshal(b, &norm); err != nil {
-			return err
-		}
-		items[idx] = norm
 	}
 	return nil
 }
 
 func insertRunEvent(ctx context.Context, q sqlq, scope string, ev *RunEvent, replace bool) error {
-	b, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	verb := "INSERT"
-	if replace {
-		verb = "INSERT OR REPLACE"
-	}
-	if _, err = q.ExecContext(ctx, verb+` INTO as_run_events(scope, seq, tenant_id, user_id, run_id, id, v) VALUES(?,?,?,?,?,?,?)`, scope, ev.Sequence, ev.TenantID, ev.UserID, ev.RunID, ev.ID, b); err != nil {
-		return err
-	}
-	var norm RunEvent
-	if err := json.Unmarshal(b, &norm); err != nil {
-		return err
-	}
-	*ev = norm
-	return nil
+	return upsertRunEventRow(ctx, q, scope, *ev, replace)
 }
 
 func insertAudit(ctx context.Context, q sqlq, items []AuditEvent, from int) error {
 	for idx := from; idx < len(items); idx++ {
-		b, err := json.Marshal(items[idx])
-		if err != nil {
+		if err := insertAuditEventRow(ctx, q, int64(idx), items[idx]); err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, `INSERT INTO as_audit_events(idx, tenant_id, user_id, v) VALUES(?,?,?,?)`, idx, items[idx].TenantID, items[idx].UserID, b); err != nil {
-			return err
-		}
-		var norm AuditEvent
-		if err := json.Unmarshal(b, &norm); err != nil {
-			return err
-		}
-		items[idx] = norm
 	}
 	return nil
 }
 
 func loadAllRows(ctx context.Context, q sqlq) (*MemoryStore, error) {
 	m := NewMemoryStore()
-	for _, c := range sqliteMapColls {
-		rows, err := q.QueryContext(ctx, `SELECT k, v FROM `+c.table)
-		if err != nil {
+	tenants, err := sqliteManyRows(ctx, q, `SELECT `+asTenantSelectCols+` FROM as_tenants`, scanTenantRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range tenants {
+		m.tenants[v.ID] = v
+	}
+	users, err := sqliteManyRows(ctx, q, `SELECT `+asUserSelectCols+` FROM as_users`, scanUserRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range users {
+		m.users[composite(v.TenantID, v.ID)] = v
+	}
+	credRows, err := q.QueryContext(ctx, `SELECT k, `+asCredentialSelectCols+` FROM as_credentials`)
+	if err != nil {
+		return nil, err
+	}
+	for credRows.Next() {
+		var k string
+		var c Credential
+		var status, expiresAt, createdAt, updatedAt string
+		if err := credRows.Scan(&k, &c.ID, &c.TenantID, &c.UserID, &c.Name,
+			&c.APIKey, &c.APISecret, &c.APIKeyPrefix, &c.APIKeyHash,
+			&status, &expiresAt, &c.TokenVersion, &c.SecretDigest, &createdAt, &updatedAt); err != nil {
+			credRows.Close()
 			return nil, err
 		}
-		for rows.Next() {
-			var k string
-			var b []byte
-			if err := rows.Scan(&k, &b); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if err := c.set(m, k, b); err != nil {
-				rows.Close()
-				return nil, err
-			}
-		}
-		if err := closeRows(rows); err != nil {
+		c.Status = CredentialStatus(status)
+		c.ExpiresAt = parseTimePtrCol(expiresAt)
+		c.CreatedAt = parseTimeCol(createdAt)
+		c.UpdatedAt = parseTimeCol(updatedAt)
+		m.credentials[k] = c
+	}
+	if err := closeRows(credRows); err != nil {
+		return nil, err
+	}
+	cfgs, err := sqliteManyRows(ctx, q, `SELECT `+asUserConfigSelectCols+` FROM as_user_configs`, scanUserConfigRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range cfgs {
+		m.userConfigs[composite(v.TenantID, v.UserID)] = v
+	}
+	insts, err := sqliteManyRows(ctx, q, `SELECT `+asInstanceSelectCols+` FROM as_instances`, scanInstanceRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range insts {
+		m.instances[v.ID] = v
+	}
+	sessions, err := sqliteManyRows(ctx, q, `SELECT `+asSessionSelectCols+` FROM as_sessions`, scanSessionRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range sessions {
+		m.sessions[v.ID] = v
+	}
+	runs, err := sqliteManyRows(ctx, q, `SELECT `+asRunSelectCols+` FROM as_runs`, scanRunRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range runs {
+		m.runs[v.ID] = v
+	}
+	msgs, err := sqliteManyRows(ctx, q, `SELECT `+asMessageSelectCols+` FROM as_messages ORDER BY session_id, idx`, scanMessageRow)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range msgs {
+		m.messages[v.SessionID] = append(m.messages[v.SessionID], v)
+	}
+	evRows, err := q.QueryContext(ctx, `SELECT scope, `+asRunEventSelectCols+` FROM as_run_events ORDER BY scope, seq`)
+	if err != nil {
+		return nil, err
+	}
+	for evRows.Next() {
+		var scope string
+		var e RunEvent
+		var payloadJSON, occurredAt string
+		if err := evRows.Scan(&scope, &e.ID, &e.TenantID, &e.UserID, &e.InstanceID, &e.SessionID,
+			&e.RunID, &e.Sequence, &e.Type, &e.SchemaVersion, &payloadJSON, &occurredAt); err != nil {
+			evRows.Close()
 			return nil, err
 		}
-	}
-	if err := scanJSONRows(ctx, q, `SELECT session_id, v FROM as_messages ORDER BY session_id, idx`, func(k string, b []byte) error {
-		var v Message
-		if err := json.Unmarshal(b, &v); err != nil {
-			return err
+		if e.Payload, err = unmarshalAnyMapCol(payloadJSON); err != nil {
+			evRows.Close()
+			return nil, err
 		}
-		m.messages[k] = append(m.messages[k], v)
-		return nil
-	}); err != nil {
+		e.OccurredAt = parseTimeCol(occurredAt)
+		m.runEvents[scope] = append(m.runEvents[scope], e)
+	}
+	if err := closeRows(evRows); err != nil {
 		return nil, err
 	}
-	if err := scanJSONRows(ctx, q, `SELECT scope, v FROM as_run_events ORDER BY scope, seq`, func(k string, b []byte) error {
-		var v RunEvent
-		if err := json.Unmarshal(b, &v); err != nil {
-			return err
-		}
-		m.runEvents[k] = append(m.runEvents[k], v)
-		return nil
-	}); err != nil {
+	audits, err := sqliteManyRows(ctx, q, `SELECT `+asAuditEventSelectCols+` FROM as_audit_events ORDER BY idx`, scanAuditEventRow)
+	if err != nil {
 		return nil, err
 	}
-	if err := scanJSONRows(ctx, q, `SELECT '', v FROM as_audit_events ORDER BY idx`, func(_ string, b []byte) error {
-		var v AuditEvent
-		if err := json.Unmarshal(b, &v); err != nil {
-			return err
-		}
-		m.auditEvents = append(m.auditEvents, v)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
+	m.auditEvents = audits
 	return m, nil
 }
 

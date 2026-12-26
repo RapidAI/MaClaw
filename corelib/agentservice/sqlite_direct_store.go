@@ -3,54 +3,10 @@ package agentservice
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 )
-
-func sqliteOne[T any](ctx context.Context, q sqlq, query string, notFound error, args ...any) (T, error) {
-	var out T
-	var payload []byte
-	err := q.QueryRowContext(ctx, query, args...).Scan(&payload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, notFound
-	}
-	if err != nil {
-		return out, err
-	}
-	if err := json.Unmarshal(payload, &out); err != nil {
-		var zero T
-		return zero, err
-	}
-	return out, nil
-}
-
-func sqliteMany[T any](ctx context.Context, q sqlq, query string, args ...any) ([]T, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]T, 0)
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		var value T
-		if err := json.Unmarshal(payload, &value); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, value)
-	}
-	if err := closeRows(rows); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
 
 func messageClientID(v Message) string {
 	if v.Role != MessageRoleUser || len(v.Metadata) == 0 {
@@ -89,18 +45,9 @@ func sqliteFound(ctx context.Context, q sqlq, query string, args ...any) (bool, 
 	return true, nil
 }
 
-func sqliteSaveMapRow(ctx context.Context, q sqlq, table, key, tenantID, userID, instanceID string, value any) error {
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	_, err = q.ExecContext(ctx, `INSERT OR REPLACE INTO `+table+`(k, tenant_id, user_id, instance_id, v) VALUES(?,?,?,?,?)`, key, tenantID, userID, instanceID, payload)
-	return err
-}
-
 func (s *SQLiteStore) SaveTenant(v Tenant) error {
 	return s.write(func(ctx context.Context, q sqlq) error {
-		return sqliteSaveMapRow(ctx, q, "as_tenants", v.ID, v.ID, "", "", v)
+		return upsertTenantRow(ctx, q, v, true)
 	}, func(m *MemoryStore) error { return m.SaveTenant(v) })
 }
 
@@ -108,7 +55,7 @@ func (s *SQLiteStore) GetTenant(id string) (Tenant, error) {
 	var out Tenant
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Tenant](ctx, q, `SELECT v FROM as_tenants WHERE k=?`, ErrTenantNotFound, id)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asTenantSelectCols+` FROM as_tenants WHERE k=?`, ErrTenantNotFound, scanTenantRow, id)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetTenant(id); return err })
 	return out, err
@@ -118,10 +65,7 @@ func (s *SQLiteStore) ListTenants() ([]Tenant, error) {
 	var out []Tenant
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[Tenant](ctx, q, `SELECT v FROM as_tenants`)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asTenantSelectCols+` FROM as_tenants ORDER BY created_at_ns ASC, k ASC`, scanTenantRow)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListTenants(); return err })
 	return out, err
@@ -149,7 +93,7 @@ func (s *SQLiteStore) DeleteTenant(id string) error {
 
 func (s *SQLiteStore) SaveUser(v User) error {
 	return s.write(func(ctx context.Context, q sqlq) error {
-		return sqliteSaveMapRow(ctx, q, "as_users", composite(v.TenantID, v.ID), v.TenantID, v.ID, "", v)
+		return upsertUserRow(ctx, q, v, true)
 	}, func(m *MemoryStore) error { return m.SaveUser(v) })
 }
 
@@ -157,7 +101,7 @@ func (s *SQLiteStore) GetUser(t, u string) (User, error) {
 	var out User
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[User](ctx, q, `SELECT v FROM as_users WHERE k=?`, ErrUserNotFound, composite(t, u))
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asUserSelectCols+` FROM as_users WHERE k=?`, ErrUserNotFound, scanUserRow, composite(t, u))
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetUser(t, u); return err })
 	return out, err
@@ -167,10 +111,7 @@ func (s *SQLiteStore) ListUsers(t string) ([]User, error) {
 	var out []User
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[User](ctx, q, `SELECT v FROM as_users WHERE tenant_id=?`, t)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asUserSelectCols+` FROM as_users WHERE tenant_id=? ORDER BY created_at_ns ASC, k ASC`, scanUserRow, t)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListUsers(t); return err })
 	return out, err
@@ -207,12 +148,7 @@ func (s *SQLiteStore) SaveCredential(v Credential) error {
 		if _, err := q.ExecContext(ctx, `DELETE FROM as_credentials WHERE credential_id=?`, stored.ID); err != nil {
 			return err
 		}
-		payload, err := json.Marshal(stored)
-		if err != nil {
-			return err
-		}
-		_, err = q.ExecContext(ctx, `INSERT OR REPLACE INTO as_credentials(k, tenant_id, user_id, instance_id, credential_id, v) VALUES(?,?,?,?,?,?)`, lookupKey, stored.TenantID, stored.UserID, "", stored.ID, payload)
-		return err
+		return upsertCredentialRow(ctx, q, lookupKey, stored, true)
 	}, func(m *MemoryStore) error { return m.SaveCredential(v) })
 }
 
@@ -220,7 +156,7 @@ func (s *SQLiteStore) GetCredential(t, u, id string) (Credential, error) {
 	var out Credential
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Credential](ctx, q, `SELECT v FROM as_credentials WHERE tenant_id=? AND user_id=? AND credential_id=? LIMIT 1`, ErrCredentialNotFound, t, u, id)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asCredentialSelectCols+` FROM as_credentials WHERE tenant_id=? AND user_id=? AND credential_id=? LIMIT 1`, ErrCredentialNotFound, scanCredentialRow, t, u, id)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetCredential(t, u, id); return err })
 	return out, err
@@ -230,10 +166,7 @@ func (s *SQLiteStore) ListCredentials(t, u string) ([]Credential, error) {
 	var out []Credential
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[Credential](ctx, q, `SELECT v FROM as_credentials WHERE tenant_id=? AND user_id=?`, t, u)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asCredentialSelectCols+` FROM as_credentials WHERE tenant_id=? AND user_id=? ORDER BY created_at_ns ASC, k ASC`, scanCredentialRow, t, u)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListCredentials(t, u); return err })
 	return out, err
@@ -247,7 +180,7 @@ func (s *SQLiteStore) GetCredentialByAPIKey(key string) (Credential, error) {
 			return ErrCredentialNotFound
 		}
 		var err error
-		out, err = sqliteOne[Credential](ctx, q, `SELECT v FROM as_credentials WHERE k=?`, ErrCredentialNotFound, lookupKey)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asCredentialSelectCols+` FROM as_credentials WHERE k=?`, ErrCredentialNotFound, scanCredentialRow, lookupKey)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetCredentialByAPIKey(key); return err })
 	return out, err
@@ -255,7 +188,7 @@ func (s *SQLiteStore) GetCredentialByAPIKey(key string) (Credential, error) {
 
 func (s *SQLiteStore) SaveUserConfig(v UserConfig) error {
 	return s.write(func(ctx context.Context, q sqlq) error {
-		return sqliteSaveMapRow(ctx, q, "as_user_configs", composite(v.TenantID, v.UserID), v.TenantID, v.UserID, "", v)
+		return upsertUserConfigRow(ctx, q, v, true)
 	}, func(m *MemoryStore) error { return m.SaveUserConfig(v) })
 }
 
@@ -263,7 +196,7 @@ func (s *SQLiteStore) GetUserConfig(t, u string) (UserConfig, error) {
 	var out UserConfig
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[UserConfig](ctx, q, `SELECT v FROM as_user_configs WHERE k=?`, ErrUserConfigNotFound, composite(t, u))
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asUserConfigSelectCols+` FROM as_user_configs WHERE k=?`, ErrUserConfigNotFound, scanUserConfigRow, composite(t, u))
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetUserConfig(t, u); return err })
 	return out, err
@@ -271,7 +204,7 @@ func (s *SQLiteStore) GetUserConfig(t, u string) (UserConfig, error) {
 
 func (s *SQLiteStore) SaveInstance(v Instance) error {
 	return s.write(func(ctx context.Context, q sqlq) error {
-		return sqliteSaveMapRow(ctx, q, "as_instances", v.ID, v.TenantID, v.UserID, v.ID, v)
+		return upsertInstanceRow(ctx, q, v, true)
 	}, func(m *MemoryStore) error { return m.SaveInstance(v) })
 }
 
@@ -279,7 +212,7 @@ func (s *SQLiteStore) GetInstance(t, u, id string) (Instance, error) {
 	var out Instance
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Instance](ctx, q, `SELECT v FROM as_instances WHERE k=? AND tenant_id=? AND user_id=?`, ErrInstanceNotFound, id, t, u)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asInstanceSelectCols+` FROM as_instances WHERE k=? AND tenant_id=? AND user_id=?`, ErrInstanceNotFound, scanInstanceRow, id, t, u)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetInstance(t, u, id); return err })
 	return out, err
@@ -289,10 +222,7 @@ func (s *SQLiteStore) ListInstances(t, u string) ([]Instance, error) {
 	var out []Instance
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[Instance](ctx, q, `SELECT v FROM as_instances WHERE tenant_id=? AND user_id=?`, t, u)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asInstanceSelectCols+` FROM as_instances WHERE tenant_id=? AND user_id=? ORDER BY created_at_ns ASC, k ASC`, scanInstanceRow, t, u)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListInstances(t, u); return err })
 	return out, err
@@ -325,12 +255,7 @@ func (s *SQLiteStore) SaveSession(v Session) error {
 				return ErrAlreadyExists
 			}
 		}
-		payload, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		_, err = q.ExecContext(ctx, `INSERT OR REPLACE INTO as_sessions(k, tenant_id, user_id, instance_id, client_session_key, v) VALUES(?,?,?,?,?,?)`, v.ID, v.TenantID, v.UserID, v.InstanceID, sessionClientKey(v), payload)
-		return err
+		return upsertSessionRow(ctx, q, v, true)
 	}, func(m *MemoryStore) error { return m.SaveSession(v) })
 }
 
@@ -338,7 +263,7 @@ func (s *SQLiteStore) GetSession(t, u, i, id string) (Session, error) {
 	var out Session
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Session](ctx, q, `SELECT v FROM as_sessions WHERE k=? AND tenant_id=? AND user_id=? AND instance_id=?`, ErrSessionNotFound, id, t, u, i)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asSessionSelectCols+` FROM as_sessions WHERE k=? AND tenant_id=? AND user_id=? AND instance_id=?`, ErrSessionNotFound, scanSessionRow, id, t, u, i)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetSession(t, u, i, id); return err })
 	return out, err
@@ -348,10 +273,7 @@ func (s *SQLiteStore) ListSessions(t, u, i string) ([]Session, error) {
 	var out []Session
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[Session](ctx, q, `SELECT v FROM as_sessions WHERE tenant_id=? AND user_id=? AND instance_id=?`, t, u, i)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asSessionSelectCols+` FROM as_sessions WHERE tenant_id=? AND user_id=? AND instance_id=? ORDER BY created_at_ns ASC, k ASC`, scanSessionRow, t, u, i)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListSessions(t, u, i); return err })
 	return out, err
@@ -442,15 +364,7 @@ func sqliteReviseMessage(ctx context.Context, q sqlq, v Message) error {
 		v.ID = NewID("msg")
 		return sqliteSaveMessage(ctx, q, v)
 	}
-	payload, err := json.Marshal(freezeMessage(v))
-	if err != nil {
-		return err
-	}
-	res, err := q.ExecContext(ctx, `UPDATE as_messages SET v=? WHERE session_id=? AND id=?`, payload, v.SessionID, v.ID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
+	n, err := updateMessageRow(ctx, q, v)
 	if err != nil {
 		return err
 	}
@@ -496,51 +410,23 @@ func sqliteSaveMessage(ctx context.Context, q sqlq, v Message) error {
 			return ErrAlreadyExists
 		}
 	}
-	frozen := freezeMessage(v)
-	payload, err := json.Marshal(frozen)
-	if err != nil {
-		return err
-	}
 	var idx int64
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(idx), -1)+1 FROM as_messages WHERE session_id=?`, v.SessionID).Scan(&idx); err != nil {
 		return err
 	}
-	_, err = q.ExecContext(ctx, `INSERT INTO as_messages(session_id, idx, id, client_message_id, v) VALUES(?,?,?,?,?)`, v.SessionID, idx, v.ID, clientID, payload)
-	return err
+	return insertMessageRow(ctx, q, v.SessionID, idx, v)
 }
 
 func sqliteClientMessageTaken(ctx context.Context, q sqlq, v Message, clientID string) (bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT v FROM as_messages WHERE session_id=? AND client_message_id=?`, v.SessionID, clientID)
-	if err != nil {
-		return false, err
-	}
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			rows.Close()
-			return false, err
-		}
-		var existing Message
-		if err := json.Unmarshal(payload, &existing); err != nil {
-			rows.Close()
-			return false, err
-		}
-		if existing.Role == MessageRoleUser && existing.TenantID == v.TenantID && existing.UserID == v.UserID && existing.InstanceID == v.InstanceID {
-			rows.Close()
-			return true, nil
-		}
-	}
-	if err := closeRows(rows); err != nil {
-		return false, err
-	}
-	return false, nil
+	return sqliteFound(ctx, q, `SELECT 1 FROM as_messages WHERE session_id=? AND client_message_id=? AND role=? AND tenant_id=? AND user_id=? AND instance_id=? LIMIT 1`,
+		v.SessionID, clientID, string(MessageRoleUser), v.TenantID, v.UserID, v.InstanceID)
 }
 
 func (s *SQLiteStore) GetMessage(sessionID, messageID string) (Message, error) {
 	var out Message
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Message](ctx, q, `SELECT v FROM as_messages WHERE session_id=? AND id=? ORDER BY idx LIMIT 1`, ErrMessageNotFound, sessionID, messageID)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asMessageSelectCols+` FROM as_messages WHERE session_id=? AND id=? ORDER BY idx LIMIT 1`, ErrMessageNotFound, scanMessageRow, sessionID, messageID)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetMessage(sessionID, messageID); return err })
 	return out, err
@@ -550,7 +436,7 @@ func (s *SQLiteStore) ListMessages(id string) ([]Message, error) {
 	var out []Message
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[Message](ctx, q, `SELECT v FROM as_messages WHERE session_id=? ORDER BY idx`, id)
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asMessageSelectCols+` FROM as_messages WHERE session_id=? ORDER BY idx`, scanMessageRow, id)
 		if len(out) == 0 {
 			out = nil
 		}
@@ -593,20 +479,14 @@ func (s *SQLiteStore) SaveRun(v Run) error {
 }
 
 func sqliteSaveRun(ctx context.Context, q sqlq, v Run) error {
-	frozen := freezeRun(v)
-	payload, err := json.Marshal(frozen)
-	if err != nil {
-		return err
-	}
-	_, err = q.ExecContext(ctx, `INSERT OR REPLACE INTO as_runs(k, tenant_id, user_id, instance_id, session_id, user_message_id, v) VALUES(?,?,?,?,?,?,?)`, frozen.ID, frozen.TenantID, frozen.UserID, frozen.InstanceID, frozen.SessionID, frozen.UserMessageID, payload)
-	return err
+	return upsertRunRow(ctx, q, v, true)
 }
 
 func (s *SQLiteStore) GetRun(t, u, i, id string) (Run, error) {
 	var out Run
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Run](ctx, q, `SELECT v FROM as_runs WHERE k=? AND tenant_id=? AND user_id=? AND instance_id=?`, ErrRunNotFound, id, t, u, i)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asRunSelectCols+` FROM as_runs WHERE k=? AND tenant_id=? AND user_id=? AND instance_id=?`, ErrRunNotFound, scanRunRow, id, t, u, i)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetRun(t, u, i, id); return err })
 	return out, err
@@ -616,10 +496,7 @@ func (s *SQLiteStore) ListRuns(t, u, i string) ([]Run, error) {
 	var out []Run
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[Run](ctx, q, `SELECT v FROM as_runs WHERE tenant_id=? AND user_id=? AND instance_id=?`, t, u, i)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asRunSelectCols+` FROM as_runs WHERE tenant_id=? AND user_id=? AND instance_id=? ORDER BY started_at_ns ASC, k ASC`, scanRunRow, t, u, i)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListRuns(t, u, i); return err })
 	return out, err
@@ -629,7 +506,7 @@ func (s *SQLiteStore) GetRunByUserMessageID(t, u, i, id string) (Run, error) {
 	var out Run
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteOne[Run](ctx, q, `SELECT v FROM as_runs WHERE tenant_id=? AND user_id=? AND instance_id=? AND user_message_id=? ORDER BY k LIMIT 1`, ErrRunNotFound, t, u, i, id)
+		out, err = sqliteOneRow(ctx, q, `SELECT `+asRunSelectCols+` FROM as_runs WHERE tenant_id=? AND user_id=? AND instance_id=? AND user_message_id=? ORDER BY k LIMIT 1`, ErrRunNotFound, scanRunRow, t, u, i, id)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.GetRunByUserMessageID(t, u, i, id); return err })
 	return out, err
@@ -637,16 +514,11 @@ func (s *SQLiteStore) GetRunByUserMessageID(t, u, i, id string) (Run, error) {
 
 func (s *SQLiteStore) SaveAuditEvent(v AuditEvent) error {
 	return s.write(func(ctx context.Context, q sqlq) error {
-		payload, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
 		var idx int64
 		if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(idx), -1)+1 FROM as_audit_events`).Scan(&idx); err != nil {
 			return err
 		}
-		_, err = q.ExecContext(ctx, `INSERT INTO as_audit_events(idx, tenant_id, user_id, v) VALUES(?,?,?,?)`, idx, v.TenantID, v.UserID, payload)
-		return err
+		return insertAuditEventRow(ctx, q, idx, v)
 	}, func(m *MemoryStore) error { return m.SaveAuditEvent(v) })
 }
 
@@ -654,10 +526,7 @@ func (s *SQLiteStore) ListAuditEvents(t, u string) ([]AuditEvent, error) {
 	var out []AuditEvent
 	err := s.read(func(ctx context.Context, q sqlq) error {
 		var err error
-		out, err = sqliteMany[AuditEvent](ctx, q, `SELECT v FROM as_audit_events WHERE (?='' OR tenant_id=?) AND (?='' OR user_id=?) ORDER BY idx`, t, t, u, u)
-		if err == nil {
-			sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-		}
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asAuditEventSelectCols+` FROM as_audit_events WHERE (?='' OR tenant_id=?) AND (?='' OR user_id=?) ORDER BY created_at_ns ASC, idx ASC`, scanAuditEventRow, t, t, u, u)
 		return err
 	}, func(m *MemoryStore) error { var err error; out, err = m.ListAuditEvents(t, u); return err })
 	return out, err
@@ -811,12 +680,12 @@ func sqliteAppendRunEvent(ctx context.Context, q sqlq, event RunEvent) (RunEvent
 	// the primary key and the id index separately so the insert path does not
 	// scan with OR.
 	if !allocated {
-		existing, found, err = sqliteFindRunEvent(ctx, q, `SELECT v FROM as_run_events WHERE scope=? AND seq=?`, scope, event.Sequence)
+		existing, found, err = sqliteFindRunEvent(ctx, q, `SELECT `+asRunEventSelectCols+` FROM as_run_events WHERE scope=? AND seq=?`, scope, event.Sequence)
 		if err != nil {
 			return RunEvent{}, err
 		}
 	}
-	byID, foundID, err := sqliteFindRunEvent(ctx, q, `SELECT v FROM as_run_events WHERE scope=? AND id=? ORDER BY seq LIMIT 1`, scope, event.ID)
+	byID, foundID, err := sqliteFindRunEvent(ctx, q, `SELECT `+asRunEventSelectCols+` FROM as_run_events WHERE scope=? AND id=? ORDER BY seq LIMIT 1`, scope, event.ID)
 	if err != nil {
 		return RunEvent{}, err
 	}
@@ -826,27 +695,19 @@ func sqliteAppendRunEvent(ctx context.Context, q sqlq, event RunEvent) (RunEvent
 	if found {
 		return cloneRunEvent(existing), nil
 	}
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return RunEvent{}, err
-	}
-	if _, err := q.ExecContext(ctx, `INSERT INTO as_run_events(scope, seq, tenant_id, user_id, run_id, id, v) VALUES(?,?,?,?,?,?,?)`, scope, event.Sequence, event.TenantID, event.UserID, event.RunID, event.ID, payload); err != nil {
+	if err := upsertRunEventRow(ctx, q, scope, event, false); err != nil {
 		return RunEvent{}, err
 	}
 	return event, nil
 }
 
 func sqliteFindRunEvent(ctx context.Context, q sqlq, query string, args ...any) (RunEvent, bool, error) {
-	var event RunEvent
-	var payload []byte
-	err := q.QueryRowContext(ctx, query, args...).Scan(&payload)
+	row := q.QueryRowContext(ctx, query, args...)
+	event, err := scanRunEventRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RunEvent{}, false, nil
 	}
 	if err != nil {
-		return RunEvent{}, false, err
-	}
-	if err := json.Unmarshal(payload, &event); err != nil {
 		return RunEvent{}, false, err
 	}
 	return event, true, nil
@@ -856,11 +717,15 @@ func (s *SQLiteStore) SequenceForID(t, u, r, id string) (uint64, bool, error) {
 	var sequence uint64
 	var found bool
 	err := s.read(func(ctx context.Context, q sqlq) error {
-		event, ok, err := sqliteFindRunEvent(ctx, q, `SELECT v FROM as_run_events WHERE scope=? AND id=? ORDER BY seq LIMIT 1`, runEventScope(t, u, r), id)
+		err := q.QueryRowContext(ctx, `SELECT seq FROM as_run_events WHERE scope=? AND id=? ORDER BY seq LIMIT 1`, runEventScope(t, u, r), id).Scan(&sequence)
+		if errors.Is(err, sql.ErrNoRows) {
+			found = false
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		found, sequence = ok, event.Sequence
+		found = true
 		return nil
 	}, func(m *MemoryStore) error {
 		var err error
@@ -877,7 +742,7 @@ func (s *SQLiteStore) ListAfter(t, u, r string, after uint64, limit int) ([]RunE
 			limit = 100
 		}
 		var err error
-		out, err = sqliteMany[RunEvent](ctx, q, `SELECT v FROM as_run_events WHERE scope=? AND seq>? ORDER BY seq LIMIT ?`, runEventScope(t, u, r), after, limit)
+		out, err = sqliteManyRows(ctx, q, `SELECT `+asRunEventSelectCols+` FROM as_run_events WHERE scope=? AND seq>? ORDER BY seq LIMIT ?`, scanRunEventRow, runEventScope(t, u, r), after, limit)
 		for i := range out {
 			out[i] = cloneRunEvent(out[i])
 		}

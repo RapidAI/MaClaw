@@ -23,6 +23,7 @@ class _FakeApi extends BotApi {
   _FakeApi() : super(ApiClient(_account));
 
   bool updateCalled = false;
+  bool setAppearanceCalled = false;
 
   @override
   Future<BotAccess> fetchAccess() async => const BotAccess(enabled: true);
@@ -37,6 +38,15 @@ class _FakeApi extends BotApi {
     String? description,
   }) async {
     updateCalled = true;
+  }
+
+  @override
+  Future<void> setAppearance(
+    String botId, {
+    String? color,
+    String? shape,
+  }) async {
+    setAppearanceCalled = true;
   }
 }
 
@@ -118,5 +128,60 @@ void main() {
 
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text('人格与记忆'), findsOneWidget);
+  });
+
+  testWidgets('uppercase color does not trigger redundant setAppearance on save', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    const upperColorBot = Bot(
+      id: 'b1',
+      name: '小助',
+      description: '帮我干活',
+      color: '#2563EB',
+      shape: 'cloud',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          botApiProvider.overrideWithValue(api),
+          sessionProvider.overrideWith(_FakeSession.new),
+        ],
+        child: l10nApp(child: const BotSettingsScreen(bot: upperColorBot)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(api.updateCalled, isTrue);
+    expect(api.setAppearanceCalled, isFalse);
+  });
+
+  testWidgets('changing shape keeps settings layout clean and saves appearance', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          botApiProvider.overrideWithValue(api),
+          sessionProvider.overrideWith(_FakeSession.new),
+        ],
+        child: l10nApp(child: const BotSettingsScreen(bot: _bot)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pillChip = find.widgetWithText(ChoiceChip, '胶囊');
+    await tester.ensureVisible(pillChip);
+    await tester.tap(pillChip);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(api.setAppearanceCalled, isTrue);
   });
 }

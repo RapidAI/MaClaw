@@ -22,6 +22,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS workflows (
 		user_id    TEXT PRIMARY KEY,
 		state_json TEXT NOT NULL,

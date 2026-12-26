@@ -1472,11 +1472,13 @@ func NewSQLiteRouteStateStore(dbPath string) (*SQLiteRouteStateStore, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create route state store directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	store := &SQLiteRouteStateStore{db: db}
 	if err := store.init(); err != nil {
 		_ = db.Close()
@@ -1499,6 +1501,7 @@ func (s *SQLiteRouteStateStore) init() error {
 		)`,
 		`CREATE TABLE IF NOT EXISTS semantic_route_materializations (
 			route_key TEXT NOT NULL, function_name TEXT NOT NULL, grant_json BLOB NOT NULL,
+			grant_nonce TEXT NOT NULL DEFAULT '',
 			state TEXT NOT NULL CHECK(state IN ('exposed','retired')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
 			PRIMARY KEY(route_key, function_name),
 			FOREIGN KEY(route_key) REFERENCES semantic_route_states(route_key)
@@ -1565,10 +1568,17 @@ func (s *SQLiteRouteStateStore) init() error {
 		`ALTER TABLE semantic_route_revisions ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE semantic_route_lineages ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE semantic_route_lineages ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE semantic_route_materializations ADD COLUMN grant_nonce TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(statement); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return err
 		}
+	}
+	if _, err := s.db.Exec(`UPDATE semantic_route_materializations SET grant_nonce = COALESCE(json_extract(grant_json, '$.Nonce'), '') WHERE grant_nonce = '' AND grant_json IS NOT NULL`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_semantic_route_mat_route_state_nonce ON semantic_route_materializations(route_key, state, grant_nonce)`); err != nil {
+		return err
 	}
 	for _, statement := range []string{
 		`CREATE TRIGGER IF NOT EXISTS semantic_route_states_tenant_required_insert BEFORE INSERT ON semantic_route_states WHEN COALESCE(trim(NEW.tenant_id), '') = '' BEGIN SELECT RAISE(ABORT, 'route state tenant_id is required'); END`,
@@ -2412,7 +2422,7 @@ func (s *SQLiteRouteStateStore) RecordMaterialization(scope InvocationScope, pla
 	if err := routeStateExists(tx, key, planID); err != nil {
 		return RouteState{}, err
 	}
-	result, err := tx.Exec(`INSERT OR IGNORE INTO semantic_route_materializations(route_key, function_name, grant_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, key, materialization.FunctionName, grantJSON, materialization.State, routeStateTime(now), routeStateTime(now))
+	result, err := tx.Exec(`INSERT OR IGNORE INTO semantic_route_materializations(route_key, function_name, grant_json, grant_nonce, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, key, materialization.FunctionName, grantJSON, materialization.Grant.Nonce, materialization.State, routeStateTime(now), routeStateTime(now))
 	if err != nil {
 		return RouteState{}, err
 	}

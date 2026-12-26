@@ -254,10 +254,11 @@ import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
 import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
 import { DesktopBotRelayFiles } from './DesktopBotRelayFiles';
-import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
+import { BotNetworkSettingsDialog, BotSettingsTabs, BotSubTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotMotionSettingsDialog } from './BotMotionSettingsDialog';
 import { BotNotificationSettingsDialog } from './BotNotificationSettingsDialog';
+import { BotExperienceSettingsDialog } from './BotExperienceSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
 import { BotFriendsSettingsDialog } from './BotFriendsSettingsDialog';
@@ -632,6 +633,16 @@ function intranetDesktopWhere(node: { mode?: string; host?: string; port?: numbe
 type DesktopRuntimeHost = {
     id?: string;
     name?: string;
+    kind?: string;
+    host_kind?: string;
+    device_kind?: string;
+    platform?: string;
+    direct_base?: string;
+    advertise_url?: string;
+    version?: string;
+    desktopd_version?: string;
+    srv_version?: string;
+    last_seen?: string;
     has_srv?: boolean;
     has_desktopd?: boolean;
     online?: boolean;
@@ -643,6 +654,16 @@ type DesktopNodeConn = {
     // host behind the node provides, not what this computer knows about it.
     srv_ready?: boolean;
     desktopd_ready?: boolean;
+    kind?: string;
+    host_kind?: string;
+    device_kind?: string;
+    platform?: string;
+    direct_base?: string;
+    advertise_url?: string;
+    version?: string;
+    desktopd_version?: string;
+    srv_version?: string;
+    last_seen?: string;
     mode?: string;
     host?: string;
     port?: number;
@@ -754,7 +775,7 @@ function desktopdLoopbackHost(host: string): boolean {
 // desktopdDialAddress is the address other machines can dial. A loopback bind
 // cannot be reached from here, so the caller shows a warning instead.
 function desktopdDialAddress(node: DesktopNodeConn): { address: string; unresolved: boolean } {
-    const url = (node.desktopd_url || '').trim();
+    const url = (node.desktopd_url || node.direct_base || node.advertise_url || '').trim();
     if (url) {
         try {
             const parsed = new URL(url.includes('://') ? url : `http://${url}`);
@@ -859,14 +880,195 @@ function desktopdConnView(
     };
 }
 
-function DesktopdConnDetails({ bot, nodes, text }: {
-    bot: { desktopMode?: string; desktopType?: string; nodeId?: string };
+function formatPlatformLabel(platform?: string): string {
+    const value = (platform || '').trim().toLowerCase();
+    if (value === 'windows') return 'Windows';
+    if (value === 'macos' || value === 'darwin') return 'macOS';
+    if (value === 'linux') return 'Linux';
+    if (value === 'android') return 'Android';
+    return value ? value : '';
+}
+
+function hostFromRawAddress(raw?: string): string {
+    const value = (raw || '').trim();
+    if (!value) return '';
+    try {
+        const parsed = new URL(value.includes('://') ? value : `http://${value}`);
+        return (parsed.hostname || '').trim().replace(/^\[|\]$/g, '');
+    } catch {
+        return value.replace(/:\d+$/, '').trim();
+    }
+}
+
+function classifyNetScope(
+    rawHostOrUrl: string | undefined,
+    text: { scopeLoopback: string; scopeIntranet: string; scopePublic: string },
+): string {
+    const host = hostFromRawAddress(rawHostOrUrl).toLowerCase().replace(/^::ffff:/, '');
+    if (!host || /\s/.test(host) || host === '0.0.0.0' || host === '::' || host === '0:0:0:0:0:0:0:0') return '';
+    if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' || host.startsWith('127.')) {
+        return text.scopeLoopback;
+    }
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4) {
+        const a = Number(ipv4[1]);
+        const b = Number(ipv4[2]);
+        if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)) {
+            return a === 127 ? text.scopeLoopback : text.scopeIntranet;
+        }
+        return text.scopePublic;
+    }
+    if (host.includes(':')) {
+        if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return text.scopeIntranet;
+        return text.scopePublic;
+    }
+    if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan') || host.endsWith('.invalid') || !host.includes('.')) {
+        return text.scopeIntranet;
+    }
+    return text.scopePublic;
+}
+
+function nodeNetScopeLabel(
+    node: DesktopNodeConn | undefined,
+    text: {
+        scopeLoopback: string;
+        scopeIntranet: string;
+        scopePublic: string;
+        scopeCloud: string;
+        scopeViaTunnel: string;
+        scopeDirect: string;
+    },
+): string {
+    if (!node) return text.scopeCloud;
+    const candidate = node.desktopd_url || node.direct_base || node.advertise_url || node.host || node.desktopd_addr;
+    const scope = classifyNetScope(candidate, text);
+    const kind = (node.kind || '').trim().toLowerCase();
+    const transport = kind === 'tunnel' ? text.scopeViaTunnel : (node.mode === 'direct' || kind === 'direct') ? text.scopeDirect : '';
+    if (scope && transport) return `${scope} · ${transport}`;
+    if (scope) return scope;
+    if (transport) return transport;
+    return node.host_kind === 'gui' ? text.scopeIntranet : text.scopeCloud;
+}
+
+function parseNodeServiceVersions(node: DesktopNodeConn | undefined): { desktopd: string; srv: string } {
+    if (!node) return { desktopd: '', srv: '' };
+    let desktopd = (node.desktopd_version || '').trim();
+    let srv = (node.srv_version || '').trim();
+    const combined = (node.version || '').trim();
+    if (combined) {
+        if (!desktopd) {
+            const m = /\bdesktopd\s+([^\s/]+)/i.exec(combined);
+            if (m) desktopd = m[1].trim();
+        }
+        if (!srv) {
+            const m = /\bsrv\s+([^\s/]+)/i.exec(combined);
+            if (m) srv = m[1].trim();
+        }
+    }
+    return { desktopd, srv };
+}
+
+function formatNodeLastSeen(iso?: string): string {
+    const raw = (iso || '').trim();
+    if (!raw) return '';
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function botDeviceKindLabel(
+    bot: { desktopType?: string },
+    computerNode: DesktopNodeConn | undefined,
+    text: {
+        deviceTabPhone: string;
+        deviceTabTablet: string;
+        computer: string;
+        desktopdDash: string;
+        deviceLinux?: string;
+        deviceAndroidTablet?: string;
+        deviceAndroidPhone?: string;
+        deviceIosSim?: string;
+    },
+): string {
+    const dt = (bot.desktopType || '').trim().toLowerCase();
+    if (dt === 'android_tablet') return text.deviceAndroidTablet || `Android ${text.deviceTabTablet}`;
+    if (dt === 'android_phone') return text.deviceAndroidPhone || `Android ${text.deviceTabPhone}`;
+    const dk = (computerNode?.device_kind || '').trim().toLowerCase();
+    if (dk === 'ios_simulator') return text.deviceIosSim || 'iOS Simulator';
+    const plat = formatPlatformLabel(computerNode?.platform);
+    if (plat) return `${plat} ${text.computer}`;
+    if (dt === 'linux') return text.deviceLinux || `Linux ${text.computer}`;
+    return text.computer;
+}
+
+function desktopStateLabel(
+    state: string | undefined,
+    text: {
+        stateRunning: string;
+        stateAsleep: string;
+        stateStopped: string;
+        stateUnavailable: string;
+        stateUnknown: string;
+    },
+): string {
+    const value = (state || '').trim().toLowerCase();
+    if (value === 'running') return text.stateRunning;
+    if (value === 'asleep') return text.stateAsleep;
+    if (value === 'display_stopped') return text.stateStopped;
+    if (value === 'unavailable') return text.stateUnavailable;
+    return text.stateUnknown;
+}
+
+function desktopLocationSummary(
+    bot: { desktopMode?: string; desktopType?: string; nodeId?: string; computerNodeId?: string },
+    nodes: DesktopNodeConn[],
+    desktopState: string | undefined,
+    text: {
+        modeNone: string;
+        modeShared: (device: string) => string;
+        modeIsolated: (device: string) => string;
+        computer: string;
+        deviceTabPhone: string;
+        deviceTabTablet: string;
+        desktopdDash: string;
+        locCloud: string;
+        locIntranet: string;
+        locPersonal: string;
+        stateRunning: string;
+        stateAsleep: string;
+        stateStopped: string;
+        stateUnavailable: string;
+        stateUnknown: string;
+    },
+): string {
+    const mode = desktopModeOf(bot.desktopMode);
+    if (mode === 'none') return text.modeNone;
+    const compID = (bot.computerNodeId || '').trim();
+    const agentID = (bot.nodeId || '').trim();
+    const targetID = compID || agentID;
+    const node = targetID ? nodes.find(item => (item.node_id || '').trim() === targetID) : undefined;
+    const isPersonal = !!node && (node.host_kind === 'gui' || !!compID);
+    const where = !targetID ? text.locCloud : isPersonal ? text.locPersonal : text.locIntranet;
+    const kind = botDeviceKindLabel(bot, node, text);
+    const host = node ? [node.name, node.host ? node.host : ''].filter(Boolean).join(' ') : '';
+    const state = desktopState ? desktopStateLabel(desktopState, text) : '';
+    const modeWord = mode === 'isolated' ? text.modeIsolated(deviceWordOf(bot, text)) : text.modeShared(deviceWordOf(bot, text));
+    return [where + (host ? ` ${host}` : ` ${kind}`), modeWord, state].filter(Boolean).join(' · ');
+}
+
+function DesktopdConnDetails({ bot, nodes, defaultSrvNode, desktopState, text }: {
+    bot: { id?: string; instanceId?: string; desktopMode?: string; desktopType?: string; nodeId?: string; computerNodeId?: string };
     nodes: DesktopNodeConn[];
+    defaultSrvNode?: { id: string; name: string } | null;
+    desktopState?: string;
     text: {
         desktopdConn: string;
         desktopdLink: string;
         desktopdAddress: string;
         desktopdNodeId: string;
+        desktopdComputerNodeId: string;
+        desktopdInstanceId: string;
         desktopdNodeName: string;
         desktopdOnline: string;
         desktopdProvides: string;
@@ -882,6 +1084,44 @@ function DesktopdConnDetails({ bot, nodes, text }: {
         desktopdWarnUnresolved: string;
         desktopdTagOffline: string;
         desktopdTagUnresolved: string;
+        deviceSection: string;
+        deviceLocation: string;
+        deviceHost: string;
+        deviceType: string;
+        deviceState: string;
+        deviceAccess: string;
+        agentSection: string;
+        agentNode: string;
+        agentProvides: string;
+        agentLastSeen: string;
+        agentVersion: string;
+        desktopdVersionLabel: string;
+        desktopdLocationLabel: string;
+        srvVersionLabel: string;
+        srvLocationLabel: string;
+        scopeLoopback: string;
+        scopeIntranet: string;
+        scopePublic: string;
+        scopeCloud: string;
+        scopeViaTunnel: string;
+        scopeDirect: string;
+        accessFrame: string;
+        accessDirect: string;
+        accessHub: string;
+        cloudPool: string;
+        publicSrv: string;
+        locCloud: string;
+        locIntranet: string;
+        locPersonal: string;
+        stateRunning: string;
+        stateAsleep: string;
+        stateStopped: string;
+        stateUnavailable: string;
+        stateUnknown: string;
+        copyDiag: string;
+        copiedDiag: string;
+        splitHostHint: string;
+        noDirectFrameHint: string;
         modeShared: (device: string) => string;
         modeIsolated: (device: string) => string;
         modeNone: string;
@@ -890,52 +1130,235 @@ function DesktopdConnDetails({ bot, nodes, text }: {
         deviceTabTablet: string;
     };
 }) {
-    const view = desktopdConnView(bot, nodes, {
-        dash: text.desktopdDash,
-        linkDirect: text.desktopdDirect,
-        linkHub: text.desktopdHub,
-        linkCloud: text.desktopdCloud,
-        linkUnknown: text.desktopdUnknown,
-        online: text.desktopdOnlineYes,
-        offline: text.desktopdOnlineNo,
-        modeShared: text.modeShared,
-        modeIsolated: text.modeIsolated,
-        modeNone: text.modeNone,
-        warnOffline: text.desktopdWarnOffline,
-        warnUnresolved: text.desktopdWarnUnresolved,
-    }, deviceWordOf(bot, text));
+    const [copied, setCopied] = useState(false);
+    const device = deviceWordOf(bot, text);
+    const agentNodeID = (bot.nodeId || '').trim();
+    const computerNodeID = (bot.computerNodeId || '').trim();
+    const computerTargetID = computerNodeID || agentNodeID;
+    const view = desktopdConnView(
+        computerNodeID && computerNodeID !== agentNodeID ? { ...bot, nodeId: computerNodeID } : bot,
+        nodes,
+        {
+            dash: text.desktopdDash,
+            linkDirect: text.desktopdDirect,
+            linkHub: text.desktopdHub,
+            linkCloud: text.desktopdCloud,
+            linkUnknown: text.desktopdUnknown,
+            online: text.desktopdOnlineYes,
+            offline: text.desktopdOnlineNo,
+            modeShared: text.modeShared,
+            modeIsolated: text.modeIsolated,
+            modeNone: text.modeNone,
+            warnOffline: text.desktopdWarnOffline,
+            warnUnresolved: text.desktopdWarnUnresolved,
+        },
+        device,
+    );
     if (!view) return null;
     const tag = (label: string) => (
         <span className="desktop-bot-panel__badge is-danger">{label}</span>
     );
-    // The runtime host says what the machine behind the node provides, so a
-    // person can tell where the agent runs from where the screen comes.
-    const host = nodes.find(item => String(item?.node_id || '').trim() === view.nodeId);
-    const provides = host && (host.srv_ready || host.desktopd_ready)
-        ? [host.srv_ready ? 'maclawsrv' : '', host.desktopd_ready ? 'desktopd' : ''].filter(Boolean).join(' · ')
+    const isAndroid = (bot.desktopType || '').trim().toLowerCase().startsWith('android_');
+    const mode = desktopModeOf(bot.desktopMode);
+    const hasDesktop = mode !== 'none';
+
+    const agentHost = agentNodeID
+        ? nodes.find(item => String(item?.node_id || '').trim() === agentNodeID)
+        : undefined;
+    const computerHost = computerTargetID
+        ? nodes.find(item => String(item?.node_id || '').trim() === computerTargetID)
+        : undefined;
+    const splitHosts = !!computerNodeID && computerNodeID !== agentNodeID;
+
+    const provides = agentHost && (agentHost.srv_ready || agentHost.desktopd_ready)
+        ? [agentHost.srv_ready ? 'maclawsrv' : '', agentHost.desktopd_ready ? 'desktopd' : ''].filter(Boolean).join(' · ')
         : '';
-    const rows: Array<[string, string, ReactNode]> = [
+    const lastSeen = formatNodeLastSeen(computerHost?.last_seen || agentHost?.last_seen);
+    const version = (computerHost?.version || agentHost?.version || '').trim();
+    const desktopdVer = parseNodeServiceVersions(computerHost).desktopd;
+    const srvVer = parseNodeServiceVersions(agentHost).srv;
+    const desktopdNetScope = !hasDesktop ? text.desktopdDash : nodeNetScopeLabel(computerHost, text);
+    const srvNetScope = agentHost ? nodeNetScopeLabel(agentHost, text) : (defaultSrvNode?.name || defaultSrvNode?.id ? text.scopeCloud : `${text.scopeCloud} · ${text.scopePublic}`);
+    const instanceId = (bot.instanceId || '').trim();
+
+    const locationLabel = !hasDesktop
+        ? text.modeNone
+        : !computerTargetID
+            ? text.locCloud
+            : (computerHost?.host_kind === 'gui' || !!computerNodeID)
+                ? text.locPersonal
+                : text.locIntranet;
+
+    const hostDisplay = !hasDesktop
+        ? text.desktopdDash
+        : computerHost
+            ? [computerHost.name, computerHost.user && computerHost.host ? `${computerHost.user}@${computerHost.host}` : ''].filter(Boolean).join(' · ') || computerTargetID
+            : computerTargetID || text.cloudPool;
+
+    const deviceTypeDisplay = !hasDesktop ? text.modeNone : botDeviceKindLabel(bot, computerHost, text);
+    const screenAccess = !hasDesktop
+        ? text.desktopdDash
+        : isAndroid
+            ? text.accessFrame
+            : view.kind === text.desktopdDirect
+                ? text.accessDirect
+                : text.accessHub;
+
+    const agentNodeDisplay = agentHost
+        ? ([agentHost.name, agentHost.user && agentHost.host ? `${agentHost.user}@${agentHost.host}` : ''].filter(Boolean).join(' · ') || agentNodeID)
+        : agentNodeID
+            ? agentNodeID
+            : (defaultSrvNode?.name || defaultSrvNode?.id || text.publicSrv);
+
+    const addressDisplay = view.addressWarn
+        ? <>{view.address !== text.desktopdDash ? <span>{view.address}</span> : null}{tag(text.desktopdTagUnresolved)}</>
+        : (view.address === text.desktopdDash && isAndroid && !computerTargetID ? text.noDirectFrameHint : view.address);
+
+    const hasBoundNode = !!agentNodeID || !!computerNodeID;
+    const diagRows: Array<[string, string, ReactNode]> = [
         ['link', text.desktopdLink, view.kind],
-        ['address', text.desktopdAddress, view.addressWarn ? <>{view.address !== text.desktopdDash ? <span>{view.address}</span> : null}{tag(text.desktopdTagUnresolved)}</> : view.address],
-        ['node-id', text.desktopdNodeId, view.nodeId],
+        ['address', text.desktopdAddress, addressDisplay],
+        ['node-id', text.desktopdNodeId, <span className="desktop-bot-panel__mono">{agentNodeID || text.desktopdDash}</span>],
+        ...(computerNodeID ? [['computer-node-id', text.desktopdComputerNodeId, <span className="desktop-bot-panel__mono">{computerNodeID}{splitHosts ? text.splitHostHint : ''}</span>] as [string, string, ReactNode]] : []),
+        ...(instanceId ? [['instance-id', text.desktopdInstanceId, <span className="desktop-bot-panel__mono">{instanceId}</span>] as [string, string, ReactNode]] : []),
         ['node-name', text.desktopdNodeName, view.nodeName],
         ['online', text.desktopdOnline, view.onlineWarn ? tag(text.desktopdTagOffline) : view.online],
         ...(provides ? [['runtime', text.desktopdProvides, provides] as [string, string, ReactNode]] : []),
+        ...(version ? [['version', text.agentVersion, <span className="desktop-bot-panel__mono">{version}</span>] as [string, string, ReactNode]] : []),
+        ...(lastSeen ? [['last-seen', text.agentLastSeen, lastSeen] as [string, string, ReactNode]] : []),
         ['mode', text.desktopdMode, view.desktopMode],
     ];
+
+    const handleCopyDiag = () => {
+        const lines = [
+            `bot_id: ${bot.id || ''}`,
+            `instance_id: ${instanceId || '—'}`,
+            `location: ${locationLabel}`,
+            `device: ${deviceTypeDisplay}`,
+            `desktop_mode: ${bot.desktopMode || 'shared'}`,
+            `desktop_state: ${desktopState || 'unknown'}`,
+            `node_id: ${agentNodeID || defaultSrvNode?.id || '—'}`,
+            `computer_node_id: ${computerNodeID || '—'}`,
+            `link: ${view.kind}`,
+            `address: ${view.address}`,
+            ...(desktopdVer ? [`desktopd_version: ${desktopdVer}`] : []),
+            `desktopd_location: ${desktopdNetScope}`,
+            ...(srvVer ? [`srv_version: ${srvVer}`] : []),
+            `srv_location: ${srvNetScope}`,
+            ...(version ? [`version: ${version}`] : []),
+            ...(lastSeen ? [`last_seen: ${lastSeen}`] : []),
+        ];
+        if (navigator?.clipboard?.writeText) {
+            void navigator.clipboard.writeText(lines.join('\n')).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1800);
+            }).catch(() => undefined);
+        }
+    };
+
     return (
-        <details className="desktop-bot-panel__field desktop-bot-panel__field--stack desktop-bot-panel__desktopd" data-testid="desktop-bot-desktopd" open>
-            <summary>{text.desktopdConn}</summary>
-            <dl className="desktop-bot-panel__sheet">
-                {rows.map(([id, label, value]) => (
-                    <div className="desktop-bot-panel__field" key={id}>
-                        <dt>{label}</dt>
-                        <dd data-testid={`desktop-bot-desktopd-${id}`}>{value}</dd>
+        <>
+            {hasDesktop ? (
+                <div className="desktop-bot-panel__group" data-testid="desktop-bot-device-section">
+                    <h4 className="desktop-bot-panel__group-title">{text.deviceSection}</h4>
+                    <dl className="desktop-bot-panel__sheet">
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.deviceLocation}</dt>
+                            <dd data-testid="desktop-bot-device-location">{locationLabel}</dd>
+                        </div>
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.deviceHost}</dt>
+                            <dd data-testid="desktop-bot-device-host">{hostDisplay}</dd>
+                        </div>
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.deviceType}</dt>
+                            <dd data-testid="desktop-bot-device-type">{deviceTypeDisplay}</dd>
+                        </div>
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.deviceState}</dt>
+                            <dd data-testid="desktop-bot-device-state">{desktopStateLabel(desktopState, text)}</dd>
+                        </div>
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.desktopdMode}</dt>
+                            <dd>{view.desktopMode}</dd>
+                        </div>
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.deviceAccess}</dt>
+                            <dd data-testid="desktop-bot-device-access">{screenAccess}</dd>
+                        </div>
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.desktopdLocationLabel}</dt>
+                            <dd data-testid="desktop-bot-desktopd-location">{desktopdNetScope}</dd>
+                        </div>
+                        {desktopdVer ? (
+                            <div className="desktop-bot-panel__field">
+                                <dt>{text.desktopdVersionLabel}</dt>
+                                <dd data-testid="desktop-bot-desktopd-service-version" className="desktop-bot-panel__mono">{desktopdVer}</dd>
+                            </div>
+                        ) : null}
+                    </dl>
+                </div>
+            ) : null}
+            <div className="desktop-bot-panel__group" data-testid="desktop-bot-agent-section">
+                <h4 className="desktop-bot-panel__group-title">{text.agentSection}</h4>
+                <dl className="desktop-bot-panel__sheet">
+                    <div className="desktop-bot-panel__field">
+                        <dt>{text.agentNode}</dt>
+                        <dd data-testid="desktop-bot-agent-node">{agentNodeDisplay}</dd>
                     </div>
-                ))}
-            </dl>
-            {view.warning ? <p className="desktop-bot-panel__desktopd-warn" data-testid="desktop-bot-desktopd-warn" role="status">{view.warning}</p> : null}
-        </details>
+                    <div className="desktop-bot-panel__field">
+                        <dt>{text.srvLocationLabel}</dt>
+                        <dd data-testid="desktop-bot-srv-location">{srvNetScope}</dd>
+                    </div>
+                    {srvVer ? (
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.srvVersionLabel}</dt>
+                            <dd data-testid="desktop-bot-srv-version" className="desktop-bot-panel__mono">{srvVer}</dd>
+                        </div>
+                    ) : null}
+                    {provides ? (
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.agentProvides}</dt>
+                            <dd>{provides}</dd>
+                        </div>
+                    ) : null}
+                    {agentHost && typeof agentHost.online === 'boolean' ? (
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.desktopdOnline}</dt>
+                            <dd>{agentHost.online ? text.desktopdOnlineYes : tag(text.desktopdTagOffline)}</dd>
+                        </div>
+                    ) : null}
+                    {lastSeen ? (
+                        <div className="desktop-bot-panel__field">
+                            <dt>{text.agentLastSeen}</dt>
+                            <dd>{lastSeen}</dd>
+                        </div>
+                    ) : null}
+                </dl>
+            </div>
+            <details
+                className="desktop-bot-panel__field desktop-bot-panel__field--stack desktop-bot-panel__desktopd"
+                data-testid="desktop-bot-desktopd"
+                open={hasBoundNode || !!view.warning}
+            >
+                <summary>{text.desktopdConn}</summary>
+                <dl className="desktop-bot-panel__sheet">
+                    {diagRows.map(([id, label, value]) => (
+                        <div className="desktop-bot-panel__field" key={id}>
+                            <dt>{label}</dt>
+                            <dd data-testid={`desktop-bot-desktopd-${id}`}>{value}</dd>
+                        </div>
+                    ))}
+                </dl>
+                {view.warning ? <p className="desktop-bot-panel__desktopd-warn" data-testid="desktop-bot-desktopd-warn" role="status">{view.warning}</p> : null}
+                <button
+                    type="button"
+                    className="desktop-bot-panel__copy-diag"
+                    data-testid="desktop-bot-copy-diag"
+                    onClick={handleCopyDiag}
+                >{copied ? text.copiedDiag : text.copyDiag}</button>
+            </details>
+        </>
     );
 }
 
@@ -1802,14 +2225,16 @@ function localizeBotCopy(lang: string, value: unknown): unknown {
 function desktopdWords(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     return {
-        desktopdConn: L('desktopd connection', 'desktopd 连接', 'desktopd 連線'),
+        desktopdConn: L('Connection & diagnostics', '连接与诊断', '連線與診斷'),
         desktopdLink: L('Link', '连接方式', '連線方式'),
         desktopdAddress: L('Address', '地址', '位址'),
-        desktopdNodeId: L('node_id', 'node_id', 'node_id'),
+        desktopdNodeId: L('Agent Node ID', 'Agent 节点 ID', 'Agent 節點 ID'),
+        desktopdComputerNodeId: L('Desktop Node ID', '桌面节点 ID', '桌面節點 ID'),
+        desktopdInstanceId: L('Instance ID', '实例 ID', '實例 ID'),
         desktopdNodeName: L('Node', '节点', '節點'),
         desktopdOnline: L('Online', '在线状态', '線上狀態'),
         desktopdProvides: L('Runtime', '运行位置', '執行位置'),
-        desktopdMode: L('desktop_mode', 'desktop_mode', 'desktop_mode'),
+        desktopdMode: L('Desktop Mode', '桌面模式', '桌面模式'),
         desktopdDash: L('—', '—', '—'),
         desktopdDirect: L('Direct', '直连', '直連'),
         desktopdHub: L('Via Hub', '经 Hub 中转', '經 Hub 中轉'),
@@ -1821,6 +2246,44 @@ function desktopdWords(lang: string) {
         desktopdWarnUnresolved: L('Address cannot be resolved.', '地址无法解析。', '位址無法解析。'),
         desktopdTagOffline: L('Offline', '离线', '離線'),
         desktopdTagUnresolved: L('Unresolved', '解析不到', '解析不到'),
+        deviceSection: L('Desktop / Device', '桌面 / 设备', '桌面 / 裝置'),
+        deviceLocation: L('Location', '所在位置', '所在位置'),
+        deviceHost: L('Device / Host', '设备 / 主机', '裝置 / 主機'),
+        deviceType: L('Device Type', '设备类型', '裝置類型'),
+        deviceState: L('Desktop State', '桌面状态', '桌面狀態'),
+        deviceAccess: L('Screen Access', '画面接入', '畫面接入'),
+        agentSection: L('Agent Runtime', 'Agent 运行端', 'Agent 執行端'),
+        agentNode: L('Runtime Node', '运行节点', '執行節點'),
+        agentProvides: L('Capabilities', '节点能力', '節點能力'),
+        agentLastSeen: L('Last Seen', '最近在线', '最近線上'),
+        agentVersion: L('Version', '节点版本', '節點版本'),
+        desktopdVersionLabel: L('desktopd version', 'desktopd 版本', 'desktopd 版本'),
+        desktopdLocationLabel: L('desktopd network', 'desktopd 位置', 'desktopd 位置'),
+        srvVersionLabel: L('maclawsrv version', 'maclawsrv 版本', 'maclawsrv 版本'),
+        srvLocationLabel: L('maclawsrv network', 'maclawsrv 位置', 'maclawsrv 位置'),
+        scopeLoopback: L('Loopback', '本机', '本機'),
+        scopeIntranet: L('Intranet', '内网', '內網'),
+        scopePublic: L('Public', '外网', '外網'),
+        scopeCloud: L('Cloud', '云端', '雲端'),
+        scopeViaTunnel: L('Hub tunnel', '经 Hub 隧道', '經 Hub 隧道'),
+        scopeDirect: L('Direct', '直连', '直連'),
+        accessFrame: L('Frame stream', '截图帧流', '截圖影格流'),
+        accessDirect: L('Direct noVNC', '直连 noVNC', '直連 noVNC'),
+        accessHub: L('Via Hub', '经 Hub 中转', '經 Hub 中轉'),
+        cloudPool: L('Cloud assigned', '云端分配', '雲端分配'),
+        publicSrv: L('Public cloud srv', '公共云端 srv', '公共雲端 srv'),
+        locCloud: L('Cloud pool', '云端池', '雲端池'),
+        locIntranet: L('Intranet node', '内网节点', '內網節點'),
+        locPersonal: L('My computer', '我的电脑', '我的電腦'),
+        stateRunning: L('Running', '运行中', '執行中'),
+        stateAsleep: L('Asleep', '休眠中', '休眠中'),
+        stateStopped: L('Display stopped', '显示已停止', '顯示已停止'),
+        stateUnavailable: L('Unavailable', '不可用', '不可用'),
+        stateUnknown: L('Not opened', '未打开', '未開啟'),
+        copyDiag: L('Copy diagnostics', '复制诊断信息', '複製診斷資訊'),
+        copiedDiag: L('Copied', '已复制', '已複製'),
+        splitHostHint: L(' (separate from Agent node)', '（与 Agent 节点分离）', '（與 Agent 節點分離）'),
+        noDirectFrameHint: L('Via Hub frame stream (no direct URL)', '经 Hub 帧流访问（无直连地址）', '經 Hub 影格流存取（無直連位址）'),
     };
 }
 
@@ -2151,6 +2614,15 @@ ${command}`,
             netSaved: 'Network settings saved.',
             netBotSaved: 'This MBot’s network settings saved.',
             settingsTabComputer: 'Computer',
+            settingsTabComputerGroup: 'Computer & Nodes',
+            settingsTabPermissionGroup: 'Permissions & Local',
+            settingsTabConnectGroup: 'Connect & Collab',
+            settingsSubComputerOps: 'Runtime & Reset',
+            settingsSubDesktopNodes: 'Intranet Nodes',
+            settingsSubTeamPerm: 'Team Permissions',
+            settingsSubLocalAccess: 'Local Access',
+            settingsSubIM: 'IM Binding',
+            settingsSubFriends: 'Friends & Sharing',
             deviceTabPhone: 'Phone',
             deviceTabTablet: 'Tablet',
             androidFetching: 'Fetching the screen…',
@@ -2166,6 +2638,7 @@ ${command}`,
             settingsTabVoice: 'Voice',
             settingsTabMotion: 'Motion',
             settingsTabNotification: 'Alerts',
+            settingsTabExperience: 'Experience',
             settingsTabPermission: 'Permissions',
             settingsTabIM: 'IM',
             settingsTabFriends: 'Friendly users',
@@ -2566,6 +3039,15 @@ ${command}`,
             netSaved: '網路設定已儲存。',
             netBotSaved: '本 MBot 的網路設定已儲存。',
             settingsTabComputer: '電腦',
+            settingsTabComputerGroup: '電腦與節點',
+            settingsTabPermissionGroup: '權限與本機',
+            settingsTabConnectGroup: '連線與協作',
+            settingsSubComputerOps: '運行與維護',
+            settingsSubDesktopNodes: '內網節點',
+            settingsSubTeamPerm: '團隊權限',
+            settingsSubLocalAccess: '本機存取',
+            settingsSubIM: 'IM 綁定',
+            settingsSubFriends: '好友協作',
             deviceTabPhone: '手機',
             deviceTabTablet: '平板',
             androidFetching: '正在取得畫面…',
@@ -2581,6 +3063,7 @@ ${command}`,
             settingsTabVoice: '語音',
             settingsTabMotion: '動效',
             settingsTabNotification: '通知提醒',
+            settingsTabExperience: '體驗與提醒',
             settingsTabPermission: '權限',
             settingsTabIM: 'IM',
             settingsTabFriends: '友好用戶',
@@ -2988,12 +3471,22 @@ ${command}`,
         netSaved: '网络设置已保存。',
         netBotSaved: '本 MBot 的网络设置已保存。',
         settingsTabComputer: '电脑',
+        settingsTabComputerGroup: '电脑与节点',
+        settingsTabPermissionGroup: '权限与本机',
+        settingsTabConnectGroup: '连接与协作',
+        settingsSubComputerOps: '运行与维护',
+        settingsSubDesktopNodes: '内网节点',
+        settingsSubTeamPerm: '团队权限',
+        settingsSubLocalAccess: '本机访问',
+        settingsSubIM: 'IM 绑定',
+        settingsSubFriends: '好友协作',
         settingsTabDesktop: '桌面',
         settingsTabLocal: '本地访问',
         settingsTabTools: 'MCP 与技能',
         settingsTabVoice: '语音',
         settingsTabMotion: '动效',
         settingsTabNotification: '通知提醒',
+        settingsTabExperience: '体验与提醒',
         settingsTabPermission: '权限',
         settingsTabIM: 'IM',
         settingsTabFriends: '友好用户',
@@ -3997,6 +4490,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const [dragOrder, setDragOrder] = useState<string[] | null>(null);
     const [draggingBotId, setDraggingBotId] = useState('');
     const [desktopNodes, setDesktopNodes] = useState<DesktopNodeConn[]>([]);
+    const [defaultSrvNode, setDefaultSrvNode] = useState<{ id: string; name: string } | null>(null);
     const botsRef = useRef(bots);
     botsRef.current = bots;
     const pendingCrossNotes = useRef<Array<Record<string, unknown>>>([]);
@@ -4207,6 +4701,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const [voiceOpen, setVoiceOpen] = useState(false);
     const [motionOpen, setMotionOpen] = useState(false);
     const [notifyOpen, setNotifyOpen] = useState(false);
+    const [experienceOpen, setExperienceOpen] = useState(false);
     const [permissionOpen, setPermissionOpen] = useState(false);
     const [imOpen, setImOpen] = useState(false);
     const [friendsOpen, setFriendsOpen] = useState(false);
@@ -4569,6 +5064,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const visibleShot = shotPreview && shotPreview.userId === userId && shotPreview.botId === selectedId ? shotPreview.src : '';
     const [retryByBot, setRetryByBot] = useState<Record<string, boolean>>({});
     const [asleepByBot, setAsleepByBot] = useState<Record<string, boolean>>({});
+    const [desktopStateByBot, setDesktopStateByBot] = useState<Record<string, string>>({});
     // The person's 唤醒 click: in flight, or failed with the reason. A click
     // during a wake shows the wake, it is not silently dropped; a failure or
     // timeout is said instead of an endless spinner (papers 2026-11-11: Bot 3
@@ -6098,6 +6594,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 const picture = pictureFromWatch(view);
                 const decision = applyWatchResult(seq, pictureSeq.current[botId] || 0, picture.state, wakeArm.current[botId]);
                 if (decision !== 'apply') return;
+                setDesktopStateByBot(prev => prev[botId] === picture.state ? prev : { ...prev, [botId]: picture.state });
                 if (picture.state === 'running' && wakeArm.current[botId] === seq) delete wakeArm.current[botId];
                 if (picture.state === 'unavailable') {
                     watchMisses.current[botId] = 0;
@@ -6369,6 +6866,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 const picture = pictureFromWatch(view);
                 const decision = applyWatchResult(seq, pictureSeq.current[botId] || 0, picture.state, wakeArm.current[botId]);
                 if (decision !== 'apply') return;
+                setDesktopStateByBot(prev => prev[botId] === picture.state ? prev : { ...prev, [botId]: picture.state });
                 if (picture.state === 'running' && wakeArm.current[botId] === seq) delete wakeArm.current[botId];
                 const url = picture.state === 'running' ? picture.url : '';
                 const holdScanReason = String(view?.scan_reason || '').trim();
@@ -6750,8 +7248,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 description: item.description || '',
                 createdAt: createdMillis(item.created_at),
                 primary: item.primary === true,
+                instanceId: (item.instance_id || '').trim(),
                 desktopMode: item.desktop_mode,
                 nodeId: (item.node_id || '').trim(),
+                computerNodeId: (item.computer_node_id || '').trim(),
                 desktopType: item.desktop_type,
             }));
             applyHubLooks(items || [], lookRevAtList);
@@ -6790,8 +7290,15 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         // The hub names the hosts this account's bots run on; the local
         // list knows the machines of this computer. Both belong in one
         // table, so the detail panel can name the host a bot runs on.
-        void Promise.all([ListDesktopNodes(), ListBotRuntimeNodes().catch(() => [] as DesktopRuntimeHost[])]).then(([view, runtime]) => {
+        void Promise.all([
+            ListDesktopNodes(),
+            ListBotRuntimeNodes().catch(() => [] as DesktopRuntimeHost[]),
+            GetDesktopBotQuota().catch(() => null),
+        ]).then(([view, runtime, quota]) => {
             if (gen !== loadGen.current) return;
+            const defID = String(quota?.default_node_id || '').trim();
+            const defName = String(quota?.default_node_name || '').trim();
+            setDefaultSrvNode(defID || defName ? { id: defID, name: defName } : null);
             const merged: DesktopNodeConn[] = Array.isArray(view?.nodes) ? [...view.nodes] : [];
             for (const host of (Array.isArray(runtime) ? runtime : [])) {
                 const id = String(host?.id || '').trim();
@@ -6803,6 +7310,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     online: !!host?.online,
                     srv_ready: !!host?.has_srv,
                     desktopd_ready: !!host?.has_desktopd,
+                    kind: String(host?.kind || '').trim() || undefined,
+                    host_kind: String(host?.host_kind || '').trim() || undefined,
+                    device_kind: String(host?.device_kind || '').trim() || undefined,
+                    platform: String(host?.platform || '').trim() || undefined,
+                    direct_base: String(host?.direct_base || '').trim() || undefined,
+                    advertise_url: String(host?.advertise_url || '').trim() || undefined,
+                    version: String(host?.version || '').trim() || undefined,
+                    desktopd_version: String(host?.desktopd_version || '').trim() || undefined,
+                    srv_version: String(host?.srv_version || '').trim() || undefined,
+                    last_seen: String(host?.last_seen || '').trim() || undefined,
                 };
                 const index = merged.findIndex(node => String(node?.node_id || '').trim() === id);
                 if (index >= 0) {
@@ -6818,6 +7335,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                         online: typeof local?.online === 'boolean' ? local.online : entry.online,
                         srv_ready: entry.srv_ready,
                         desktopd_ready: entry.desktopd_ready,
+                        kind: local?.kind || entry.kind,
+                        host_kind: local?.host_kind || entry.host_kind,
+                        device_kind: local?.device_kind || entry.device_kind,
+                        platform: local?.platform || entry.platform,
+                        direct_base: local?.direct_base || entry.direct_base,
+                        advertise_url: local?.advertise_url || entry.advertise_url,
+                        version: local?.version || entry.version,
+                        desktopd_version: local?.desktopd_version || entry.desktopd_version,
+                        srv_version: local?.srv_version || entry.srv_version,
+                        last_seen: local?.last_seen || entry.last_seen,
                     };
                 } else {
                     merged.push(entry);
@@ -8358,6 +8885,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         if (llmOpen) return;
         const gen = loadGen.current;
         setVoiceOpen(false);
+        setExperienceOpen(false);
         setToolsOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
@@ -8401,6 +8929,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         if (netOpen) return;
         const gen = loadGen.current;
         setVoiceOpen(false);
+        setExperienceOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
         setFriendsOpen(false);
@@ -8434,6 +8963,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         if (netOpen) return;
         const gen = loadGen.current;
         setVoiceOpen(false);
+        setExperienceOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
         setFriendsOpen(false);
@@ -8466,6 +8996,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         if (pcOpen) return;
         const gen = loadGen.current;
         setVoiceOpen(false);
+        setExperienceOpen(false);
         setDesktopOpen(false);
         setImOpen(false);
         setFriendsOpen(false);
@@ -8512,6 +9043,25 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     };
 
     const switchSettingsTab = (tab: BotSettingsTab) => {
+        if (tab === 'experience' || tab === 'voice' || tab === 'motion' || tab === 'notification') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setMotionOpen(false);
+            setNotifyOpen(false);
+            setPermissionOpen(false);
+            setImOpen(false);
+            setSearchOpen(false);
+            setKnowledgeOpen(false);
+            setFriendsOpen(false);
+            setExperienceOpen(true);
+            return;
+        }
+        setExperienceOpen(false);
         if (tab === 'friends') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -8592,42 +9142,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             setImOpen(true);
             return;
         }
-        if (tab === 'voice') {
-            setLlmOpen(false);
-            setNetOpen(false);
-            setPcOpen(false);
-            setDesktopOpen(false);
-            setLocalOpen(false);
-            setToolsOpen(false);
-            setMotionOpen(false);
-            setNotifyOpen(false);
-            setVoiceOpen(true);
-            return;
-        }
-        if (tab === 'motion') {
-            setLlmOpen(false);
-            setNetOpen(false);
-            setPcOpen(false);
-            setDesktopOpen(false);
-            setLocalOpen(false);
-            setToolsOpen(false);
-            setVoiceOpen(false);
-            setNotifyOpen(false);
-            setMotionOpen(true);
-            return;
-        }
-        if (tab === 'notification') {
-            setLlmOpen(false);
-            setNetOpen(false);
-            setPcOpen(false);
-            setDesktopOpen(false);
-            setLocalOpen(false);
-            setToolsOpen(false);
-            setVoiceOpen(false);
-            setMotionOpen(false);
-            setNotifyOpen(true);
-            return;
-        }
         setVoiceOpen(false);
         setMotionOpen(false);
         setNotifyOpen(false);
@@ -8670,7 +9184,45 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, notification: text.settingsTabNotification, permission: text.settingsTabPermission, im: text.settingsTabIM, friends: text.settingsTabFriends, search: text.settingsTabSearch, knowledge: text.settingsTabKnowledge };
+    const settingsTabLabels = {
+        model: text.settingsTabModel,
+        network: text.settingsTabNetwork,
+        computer: text.settingsTabComputerGroup,
+        desktop: text.settingsTabDesktop,
+        local: text.settingsTabLocal,
+        tools: text.settingsTabTools,
+        experience: text.settingsTabExperience,
+        permission: text.settingsTabPermissionGroup,
+        im: text.settingsTabConnectGroup,
+        friends: text.settingsTabFriends,
+        search: text.settingsTabSearch,
+        knowledge: text.settingsTabKnowledge,
+    };
+    const renderSettingsTabs = (active: BotSettingsTab, disabled?: boolean) => {
+        const subItems =
+            active === 'computer' || active === 'desktop'
+                ? [
+                    { id: 'computer' as BotSettingsTab, label: text.settingsSubComputerOps },
+                    { id: 'desktop' as BotSettingsTab, label: text.settingsSubDesktopNodes },
+                ]
+                : active === 'permission' || active === 'local'
+                    ? [
+                        { id: 'permission' as BotSettingsTab, label: text.settingsSubTeamPerm },
+                        { id: 'local' as BotSettingsTab, label: text.settingsSubLocalAccess },
+                    ]
+                    : active === 'im' || active === 'friends'
+                        ? [
+                            { id: 'im' as BotSettingsTab, label: text.settingsSubIM },
+                            { id: 'friends' as BotSettingsTab, label: text.settingsSubFriends },
+                        ]
+                        : null;
+        return (
+            <>
+                <BotSettingsTabs active={active} labels={settingsTabLabels} disabled={disabled} onSelect={switchSettingsTab} />
+                {subItems ? <BotSubTabs active={active} items={subItems} disabled={disabled} onSelect={switchSettingsTab} /> : null}
+            </>
+        );
+    };
 
     const submitNetwork = async (route: DesktopProxyModeValue, proxyUrl: string) => {
         if (netSaving) return;
@@ -10273,7 +10825,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         return unsubscribe;
     }, [userId, primaryBotId]);
     useEffect(() => {
+        let pending = false;
+        let disposed = false;
         const timer = window.setInterval(() => {
+            if (pending || disposed) return;
             // No visibility guard here: draining the queue starts real bot
             // turns, so a minimized window must still run it. The cost of
             // this poll is the round trip per bot, and the concurrent read
@@ -10284,29 +10839,37 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             for (const bot of botsRef.current) {
                 if (bot.id) known.add(bot.id);
             }
+            pending = true;
             void (async () => {
-                // The bots are independent, so the checks run together. The
-                // serial version spent one round trip per bot in series, so
-                // the last bot waited for all the others.
-                const results = await Promise.all([...known].map(async (id) => {
-                    try {
-                        const items = await ListDesktopBotTasks(id);
-                        const live = (items || []).some(item => {
-                            const status = String(item?.status || '').trim().toLowerCase();
-                            return status !== 'succeeded' && status !== 'failed' && status !== 'cancelled';
-                        });
-                        return live;
-                    } catch {
-                        // A failed read is treated as busy, exactly as the
-                        // serial loop treated it.
-                        return true;
-                    }
-                }));
-                if (results.some(Boolean)) return;
-                for (const id of queuedIds) drainDeskRef.current(id, true);
+                try {
+                    // The bots are independent, so the checks run together. The
+                    // serial version spent one round trip per bot in series, so
+                    // the last bot waited for all the others.
+                    const results = await Promise.all([...known].map(async (id) => {
+                        try {
+                            const items = await ListDesktopBotTasks(id);
+                            const live = (items || []).some(item => {
+                                const status = String(item?.status || '').trim().toLowerCase();
+                                return status !== 'succeeded' && status !== 'failed' && status !== 'cancelled';
+                            });
+                            return live;
+                        } catch {
+                            // A failed read is treated as busy, exactly as the
+                            // serial loop treated it.
+                            return true;
+                        }
+                    }));
+                    if (disposed || results.some(Boolean)) return;
+                    for (const id of queuedIds) drainDeskRef.current(id, true);
+                } finally {
+                    pending = false;
+                }
             })();
         }, 400);
-        return () => window.clearInterval(timer);
+        return () => {
+            disposed = true;
+            window.clearInterval(timer);
+        };
     }, []);
     // A follow-up that is still being read has no queue entry yet. A later
     // command waits for that reading, then starts. It does not wait for the
@@ -11940,9 +12503,20 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 </div>
                                 <div className="desktop-bot-panel__field">
                                     <dt>{deviceTabLabel}</dt>
-                                    <dd data-testid="desktop-bot-computer-place">{computerPlaceLabel(selected, desktopNodes, text)}</dd>
+                                    <dd>
+                                        <span data-testid="desktop-bot-computer-place">{computerPlaceLabel(selected, desktopNodes, text)}</span>
+                                        <span className="desktop-bot-panel__loc-summary" data-testid="desktop-bot-location-summary">
+                                            {desktopLocationSummary(selected, desktopNodes, desktopStateByBot[selected.id], text)}
+                                        </span>
+                                    </dd>
                                 </div>
-                                <DesktopdConnDetails bot={selected} nodes={desktopNodes} text={text} />
+                                <DesktopdConnDetails
+                                    bot={selected}
+                                    nodes={desktopNodes}
+                                    defaultSrvNode={defaultSrvNode}
+                                    desktopState={desktopStateByBot[selected.id]}
+                                    text={text}
+                                />
                                 <div className="desktop-bot-panel__field">
                                     <dt>{text.created}</dt>
                                     <dd>{formatCreated(selected.createdAt) || '—'}</dd>
@@ -12875,7 +13449,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 <BotLocalAccessSettingsDialog
                     heading={text.settingsTitle}
                     lang={lang}
-                    tabs={<BotSettingsTabs active="local" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    tabs={renderSettingsTabs('local')}
                     onClose={() => setLocalOpen(false)}
                 />
             ) : null}
@@ -12892,8 +13466,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 <BotDesktopNodesDialog
                     heading={text.settingsTitle}
                     lang={lang}
-                    tabs={<BotSettingsTabs active="desktop" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    tabs={renderSettingsTabs('desktop')}
                     onClose={() => setDesktopOpen(false)}
+                />
+            ) : null}
+            {experienceOpen ? (
+                <BotExperienceSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="experience" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setExperienceOpen(false)}
                 />
             ) : null}
             {voiceOpen ? (
@@ -12924,7 +13506,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 <BotPermissionSettingsDialog
                     heading={text.settingsTitle}
                     lang={lang}
-                    tabs={<BotSettingsTabs active="permission" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    tabs={renderSettingsTabs('permission')}
                     onClose={() => setPermissionOpen(false)}
                     onUploadLimitSaved={mb => {
                         // A successful save proves this Hub understands the
@@ -12943,7 +13525,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 <BotIMSettingsDialog
                     heading={text.settingsTitle}
                     lang={lang}
-                    tabs={<BotSettingsTabs active="im" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    tabs={renderSettingsTabs('im')}
                     onClose={() => setImOpen(false)}
                 />
             ) : null}
@@ -12951,7 +13533,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 <BotFriendsSettingsDialog
                     heading={text.settingsTitle}
                     lang={lang}
-                    tabs={<BotSettingsTabs active="friends" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    tabs={renderSettingsTabs('friends')}
                     onClose={() => setFriendsOpen(false)}
                 />
             ) : null}
@@ -13021,7 +13603,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     busy={pcBusy}
                     notice={pcNotice}
                     noticeTone={pcNoticeTone}
-                    tabs={<BotSettingsTabs active="computer" labels={settingsTabLabels} disabled={pcWorking !== null} onSelect={switchSettingsTab} />}
+                    tabs={renderSettingsTabs('computer', pcWorking !== null)}
                     onClose={() => { if (!pcWorking) { setPcOpen(false); setPcBusy(null); } }}
                     onCancelConfirm={() => setPcBusy(null)}
                     onRun={(action, force, kind) => { void runComputerAction(action, force, kind); }}

@@ -165,11 +165,12 @@ func openSecondarySQLiteStore(dbPath string) (*SQLiteStore, error) {
 	if dbPath == "" {
 		return nil, fmt.Errorf("knowledge sqlite: db path is required")
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", knowledgeSQLiteDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("knowledge sqlite open secondary: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if err := applyPragmas(db); err != nil {
 		_ = db.Close()
 		return nil, err

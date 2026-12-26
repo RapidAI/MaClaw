@@ -597,7 +597,8 @@ func TestExpertStoreMergeAndSaveFromHub(t *testing.T) {
 	}
 
 	// Re-merge the same hub list: no changes, and mtime untouched (no write).
-	infoBefore, err := os.Stat(store.path())
+	dbPath := expertStoreDBPath(store.path())
+	infoBefore, err := os.Stat(dbPath)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
@@ -608,7 +609,7 @@ func TestExpertStoreMergeAndSaveFromHub(t *testing.T) {
 	if len(changedIDs) != 0 {
 		t.Fatalf("re-merge should be a no-op, got %v", changedIDs)
 	}
-	infoAfter, err := os.Stat(store.path())
+	infoAfter, err := os.Stat(dbPath)
 	if err != nil {
 		t.Fatalf("stat after: %v", err)
 	}

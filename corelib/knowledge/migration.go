@@ -156,7 +156,8 @@ func scrubLegacyImageAssetPaths(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("knowledge sqlite scrub legacy image asset paths: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE document_nodes
-		SET metadata_json = json_remove(COALESCE(metadata_json, '{}'), '$.image_asset_id')
+		SET metadata_json = json_remove(COALESCE(metadata_json, '{}'), '$.image_asset_id'),
+			image_asset_id = ''
 		WHERE json_type(COALESCE(metadata_json, '{}'), '$.image_asset_id') != 'text'
 		   OR length(json_extract(COALESCE(metadata_json, '{}'), '$.image_asset_id')) NOT BETWEEN 1 AND 200
 		   OR json_extract(COALESCE(metadata_json, '{}'), '$.image_asset_id') GLOB '*[^A-Za-z0-9_-]*'`); err != nil {

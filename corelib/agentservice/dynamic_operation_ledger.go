@@ -186,7 +186,8 @@ func NewSQLiteDynamicOperationLedger(path string) (*SQLiteDynamicOperationLedger
 	if err := secureMkdirAll(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +195,6 @@ func NewSQLiteDynamicOperationLedger(path string) (*SQLiteDynamicOperationLedger
 	db.SetMaxIdleConns(1)
 	ledger := &SQLiteDynamicOperationLedger{db: db}
 	for _, stmt := range []string{
-		`PRAGMA busy_timeout=5000`, `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`,
 		`CREATE TABLE IF NOT EXISTS dynamic_operation_ledger (
 			operation_key TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
 			session_id TEXT NOT NULL, adapter_kind TEXT NOT NULL, binding_id TEXT NOT NULL,
