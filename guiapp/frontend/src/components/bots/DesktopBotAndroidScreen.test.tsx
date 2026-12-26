@@ -1109,7 +1109,7 @@ describe('android screen with an H.264 stream', () => {
     it('binds a non-passive wheel listener on the picture so the panel does not scroll', async () => {
         const added: Array<{ type: string; options?: unknown }> = [];
         const realAdd = EventTarget.prototype.addEventListener;
-        const addSpy = vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+        const addSpy = vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
             if (type === 'wheel') added.push({ type, options });
             return realAdd.call(this, type, listener, options);
         });
@@ -1133,7 +1133,7 @@ describe('android screen with an H.264 stream', () => {
             // Giving control back drops the listener, so a later wheel scrolls again.
             const removed: string[] = [];
             const realRemove = EventTarget.prototype.removeEventListener;
-            const removeSpy = vi.spyOn(EventTarget.prototype, 'removeEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) {
+            const removeSpy = vi.spyOn(EventTarget.prototype, 'removeEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) {
                 if (type === 'wheel') removed.push(type);
                 return realRemove.call(this, type, listener, options);
             });
@@ -1188,7 +1188,7 @@ describe('android screen with an H.264 stream', () => {
     it('binds the same non-passive wheel listener on the stream box', async () => {
         const added: Array<{ type: string; options?: unknown }> = [];
         const realAdd = EventTarget.prototype.addEventListener;
-        const addSpy = vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+        const addSpy = vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
             if (type === 'wheel') added.push({ type, options });
             return realAdd.call(this, type, listener, options);
         });

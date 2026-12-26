@@ -147,7 +147,7 @@ describe('h264WheelFold', () => {
     const wheel = (x: number, y: number, dy: number) => ({ t: 'wheel', x, y, dx: 0, dy });
 
     it('adds a coast at one point into the last gesture and stays inside eight notches', () => {
-        let pending = [wheel(0.5, 0.5, 8)];
+        let pending: Array<Record<string, unknown>> = [wheel(0.5, 0.5, 8)];
         pending = h264WheelFold(pending, wheel(0.5, 0.5, 8));
         expect(pending).toEqual([wheel(0.5, 0.5, 8)]);
     });
