@@ -4990,9 +4990,26 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 			if repairNote != "" {
 				gateSum = repairNote + "\n" + gateSum
 			}
+			stepVerifyErr := "step verification failed: " + vcmd
 			if !skipped {
 				if ok {
-					log.Printf("[workflow-v2] T%d step verify passed: %s", t.Index, vcmd)
+					if unresolved := dropInspectOnlyInventoryFailures(unresolvedFailedSubAgentCommands(v1Result.CommandsRun)); len(unresolved) > 0 {
+						ok = false
+						failMsg := formatUnresolvedSubAgentCommandsError(unresolved)
+						stepVerifyErr = failMsg
+						if vout != "" {
+							vout = vout + "\n" + failMsg
+						} else {
+							vout = failMsg
+						}
+						gateSum = codingWorkbenchStepGateSummary(ok, vcmd, vout, skipped)
+						if repairNote != "" {
+							gateSum = repairNote + "\n" + gateSum
+						}
+						log.Printf("[workflow-v2] T%d step verify blocked by unresolved command failure(s): %s", t.Index, failMsg)
+					} else {
+						log.Printf("[workflow-v2] T%d step verify passed: %s", t.Index, vcmd)
+					}
 				} else {
 					log.Printf("[workflow-v2] T%d step verify failed: %s", t.Index, vcmd)
 				}
@@ -5018,7 +5035,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 						FilesCreated:  v1Result.FilesCreated,
 						FilesModified: v1Result.FilesModified,
 						CommandsRun:   codingSubAgentVerificationEvidence(v1Result.CommandsRun, v1Result.lastEditSeq),
-						Error:         "step verification failed: " + vcmd,
+						Error:         stepVerifyErr,
 					}
 				}
 				h.updateStickyCodingStepVerify(userID, t.Index, vcmd, true, gateSum)

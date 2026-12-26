@@ -339,6 +339,15 @@ func TestRetireOpenSpecSettlesUndecidedHoldOnConfirmationAndPreservesLang(t *tes
 	if stayed := retireOpenSpec(p.TenantID, p.UserID, bot, draft, "等等先别开始", "zh", "timeout"); stayed.Kind != "ask" {
 		t.Fatalf("retireOpenSpec started on hold-back message: %+v", stayed)
 	}
+	// A fresh concrete message ("第二次安装时，签名冲突") must NOT be trapped
+	// by an unwritten raw hold with "这句没接住"; it clears the stale hold and
+	// runs directly.
+	fresh := retireOpenSpec(p.TenantID, p.UserID, bot, draft, "第二次安装时，签名冲突", "zh", "timeout")
+	if fresh.Kind != "new" || fresh.Instruction != "第二次安装时，签名冲突" || strings.Contains(fresh.Ack, "没接住") {
+		t.Fatalf("fresh concrete message was trapped by raw hold: %+v", fresh)
+	}
+	// Restore raw undecided hold to verify "开工" still settles it.
+	desktopbot.NoteUndecidedSpec(p.TenantID, p.UserID, bot, draft)
 	// "开工" must clear the raw undecided hold and start the task.
 	started := retireOpenSpec(p.TenantID, p.UserID, bot, draft, "开工", "zh", "timeout")
 	if started.Kind != "new" || started.Instruction != "整理一份产品发布清单" || !started.Spec {

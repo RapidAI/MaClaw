@@ -1213,7 +1213,7 @@ func TestBuildGoalExecutePromptCarriesFailureVerdict(t *testing.T) {
 	if !strings.Contains(prompt, "最近一次失败结论") || !strings.Contains(prompt, reason) {
 		t.Fatalf("continued prompt lost the failure verdict: %s", prompt)
 	}
-	for _, want := range []string{`goal(action="plan"`, "ask_user", `goal(action="fail"`} {
+	for _, want := range []string{`goal(action="plan"`, "ask_user", `goal(action="fail"`, "实际调用相关工具复测一次"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("continued prompt missing %q: %s", want, prompt)
 		}

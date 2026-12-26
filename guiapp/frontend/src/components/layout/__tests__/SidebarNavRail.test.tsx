@@ -12,10 +12,15 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     RotateHubUserInvitation: vi.fn().mockResolvedValue(null),
     GetHubUserRanking: vi.fn().mockResolvedValue({ error: 'hub not configured' }),
     IsASRReady: vi.fn().mockResolvedValue(true),
+    LoadConfigForUI: vi.fn().mockResolvedValue({}),
+    PatchConfigFields: vi.fn().mockResolvedValue({}),
     SkydiveArm: vi.fn().mockResolvedValue({ armed: true, phase: 'observing', reason: 'armed' }),
     SkydiveDisarm: vi.fn().mockResolvedValue({ armed: false, phase: 'off', reason: 'disarmed' }),
     SkydiveMicFailed: vi.fn().mockResolvedValue({ armed: false, phase: 'off', reason: 'mic_failed' }),
     SkydivePrewarmWorkWindow: vi.fn().mockResolvedValue(undefined),
+    SkydiveResetMemory: vi.fn().mockResolvedValue(undefined),
+    SkydiveSetWorkCardCompact: vi.fn().mockResolvedValue(undefined),
+    SkydiveSetWorkCardPositionMode: vi.fn().mockResolvedValue(undefined),
     SkydiveStatus: vi.fn().mockResolvedValue({ armed: false, phase: 'off' }),
     SkydiveHearPartial: vi.fn().mockResolvedValue(undefined),
     SkydiveFinishUtterance: vi.fn().mockResolvedValue(undefined),
@@ -528,11 +533,13 @@ describe('SidebarNavRail favorite employees', () => {
         // The rail shell itself stays slim around the stack.
         expect(css).toContain('.mc-nav-rail { padding: 10px 12px !important; }');
         const bot = css.match(/\.sidebar \.left-nav-item\.left-nav-item--bot \{[^}]+\}/);
+        expect(bot?.[0]).toContain('width: calc(100% - 20px)');
         expect(bot?.[0]).toContain('min-height: 52px');
-        expect(bot?.[0]).toContain('margin: 2px 6px');
+        expect(bot?.[0]).toContain('margin: 2px 10px');
         const skydive = css.match(/\.sidebar \.left-nav-item\.left-nav-item--skydive \{[^}]+\}/);
+        expect(skydive?.[0]).toContain('width: calc(100% - 20px)');
         expect(skydive?.[0]).toContain('min-height: 52px');
-        expect(skydive?.[0]).toContain('margin: 2px 6px');
+        expect(skydive?.[0]).toContain('margin: 2px 10px');
         // The check-in rail entry (and its CSS) is gone; the stylesheet must
         // not keep rules for a button the app no longer renders.
         expect(css).not.toContain('left-nav-item--checkin');

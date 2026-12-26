@@ -873,3 +873,279 @@ func TestGoogleInteractionsRequestSummaryCountsInputSteps(t *testing.T) {
 		t.Fatalf("summary leaked prompt content: %q", summary)
 	}
 }
+
+func TestGoogleInteractionsSanitizesOrphanedToolCalls(t *testing.T) {
+	cfg := googleInteractionsTestConfig("", "")
+	msgs := []interface{}{
+		map[string]interface{}{"role": "user", "content": "check models"},
+		map[string]interface{}{
+			"role": "assistant",
+			"tool_calls": []map[string]interface{}{
+				{
+					"id":   "call_kept",
+					"type": "function",
+					"function": map[string]interface{}{
+						"name":      "web_fetch",
+						"arguments": `{"url":"https://example.com/b"}`,
+					},
+				},
+			},
+		},
+		// Orphaned sibling tool result whose parent tool_call was stripped from assistant.
+		map[string]interface{}{
+			"role":         "tool",
+			"tool_call_id": "call_dropped",
+			"content":      "orphan result",
+		},
+		map[string]interface{}{
+			"role":         "tool",
+			"tool_call_id": "call_kept",
+			"content":      "kept result",
+		},
+		map[string]interface{}{"role": "user", "content": "compare speeds"},
+	}
+
+	body, err := BuildGoogleInteractionsRequestBody(cfg, msgs, OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatalf("BuildGoogleInteractionsRequestBody: %v", err)
+	}
+	steps, ok := body["input"].([]interface{})
+	if !ok {
+		t.Fatalf("input is not a slice: %#v", body["input"])
+	}
+	for i, raw := range steps {
+		step, _ := raw.(map[string]interface{})
+		stepType, _ := step["type"].(string)
+		if stepType == "function_call" || stepType == "function_result" {
+			t.Fatalf("step %d should not contain unpaired %s: %#v", i, stepType, steps)
+		}
+	}
+	if len(steps) != 2 {
+		t.Fatalf("expected 2 user_input steps after sanitizing orphaned tool group, got %d: %#v", len(steps), steps)
+	}
+}
+
+func TestGoogleInteractionsDropsToolResultForSkippedNamelessCall(t *testing.T) {
+	cfg := googleInteractionsTestConfig("", "")
+	msgs := []interface{}{
+		map[string]interface{}{"role": "user", "content": "hi"},
+		map[string]interface{}{
+			"role": "assistant",
+			"tool_calls": []map[string]interface{}{
+				{
+					"id":   "call_nameless",
+					"type": "function",
+					"function": map[string]interface{}{
+						"name":      "",
+						"arguments": "{}",
+					},
+				},
+			},
+		},
+		map[string]interface{}{
+			"role":         "tool",
+			"tool_call_id": "call_nameless",
+			"content":      "result for skipped call",
+		},
+	}
+
+	body, err := BuildGoogleInteractionsRequestBody(cfg, msgs, OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatalf("BuildGoogleInteractionsRequestBody: %v", err)
+	}
+	steps := body["input"].([]interface{})
+	if len(steps) != 1 {
+		t.Fatalf("expected only user_input step when function_call had empty name, got %d: %#v", len(steps), steps)
+	}
+}
+
+func TestGoogleInteractionsSSEResponseIDFromStartAndConflictRejection(t *testing.T) {
+	t.Run("interaction.created supplies id omitted from interaction.completed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeInteractionSSE(w,
+				`{"event_type":"interaction.created","interaction":{"id":"int-created-1","status":"in_progress"}}`,
+				`{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`,
+				`{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"ok"}}`,
+				`{"event_type":"step.stop","index":0}`,
+				`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`,
+				`[DONE]`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "int-created-1" {
+			t.Fatalf("ResponseID = %q, want %q", resp.ResponseID, "int-created-1")
+		}
+	})
+
+	t.Run("conflicting interaction ids in one stream fail closed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeInteractionSSE(w,
+				`{"event_type":"interaction.start","interaction":{"id":"int-a","status":"in_progress"}}`,
+				`{"event_type":"interaction.completed","interaction":{"id":"int-b","status":"completed"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		_, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err == nil || !strings.Contains(err.Error(), "response ID changed") {
+			t.Fatalf("expected conflicting response ID error, got %v", err)
+		}
+	})
+}
+
+func TestGoogleInteractionsSSEResponseIDFallbacksForStatelessStoreFalse(t *testing.T) {
+	t.Run("event_id fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeInteractionSSE(w,
+				`{"event_type":"step.start","index":0,"event_id":"evt-100","step":{"type":"model_output"}}`,
+				`{"event_type":"step.delta","index":0,"event_id":"evt-101","delta":{"type":"text","text":"hi"}}`,
+				`{"event_type":"interaction.completed","event_id":"evt-102","interaction":{"status":"completed"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "evt-102" {
+			t.Fatalf("ResponseID = %q, want %q", resp.ResponseID, "evt-102")
+		}
+	})
+
+	t.Run("SSE id header fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "id: sse-frame-7\nevent: interaction.completed\ndata: {\"interaction\":{\"status\":\"completed\"}}\n\n")
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "sse-frame-7" {
+			t.Fatalf("ResponseID = %q, want %q", resp.ResponseID, "sse-frame-7")
+		}
+	})
+
+	t.Run("HTTP response header fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Goog-Request-Id", "goog-req-999")
+			writeInteractionSSE(w,
+				`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "goog-req-999" {
+			t.Fatalf("ResponseID = %q, want %q", resp.ResponseID, "goog-req-999")
+		}
+	})
+
+	t.Run("provider-issued function_call step id fallback when store:false omits interaction id", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeInteractionSSE(w,
+				`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_9215823997800088348","name":"edit_lines"}}`,
+				`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"path\":\"Cargo.toml\"}"}}`,
+				`{"event_type":"step.stop","index":0}`,
+				`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "interactions-call:call_9215823997800088348" {
+			t.Fatalf("ResponseID = %q, want %q", resp.ResponseID, "interactions-call:call_9215823997800088348")
+		}
+	})
+
+	t.Run("synthetic call id never fabricates ResponseID", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeInteractionSSE(w,
+				`{"event_type":"step.start","index":0,"step":{"type":"function_call","name":"edit_lines"}}`,
+				`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"path\":\"Cargo.toml\"}"}}`,
+				`{"event_type":"step.stop","index":0}`,
+				`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "" {
+			t.Fatalf("ResponseID = %q, want empty when provider sent no correlation id", resp.ResponseID)
+		}
+		if len(resp.Choices[0].Message.ToolCalls) != 1 || resp.Choices[0].Message.ToolCalls[0].ID != "call_1" {
+			t.Fatalf("unexpected synthetic tool call: %#v", resp.Choices[0].Message.ToolCalls)
+		}
+	})
+
+	t.Run("skipped nameless function_call id does not become ResponseID", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeInteractionSSE(w,
+				`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_discarded","name":""}}`,
+				`{"event_type":"step.stop","index":0}`,
+				`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "" {
+			t.Fatalf("ResponseID = %q, want empty when only skipped nameless call had an id", resp.ResponseID)
+		}
+	})
+
+	t.Run("non-request-id trace and upload headers are ignored", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+			w.Header().Set("X-Cloud-Trace-Context", "105445aa7843bc8bf206b12000100000/1;o=1")
+			w.Header().Set("X-Guploader-Uploadid", "upload-123")
+			writeInteractionSSE(w,
+				`{"event_type":"interaction.completed","interaction":{"status":"completed"}}`,
+			)
+		}))
+		defer srv.Close()
+
+		resp, err := DoGoogleInteractionsRequestStream(context.Background(), googleInteractionsTestConfig(srv.URL, "tok"), []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		if err != nil {
+			t.Fatalf("DoGoogleInteractionsRequestStream: %v", err)
+		}
+		if resp.ResponseID != "" {
+			t.Fatalf("ResponseID = %q, want empty for non-correlation headers", resp.ResponseID)
+		}
+	})
+
+	t.Run("JSON envelope preserves outer event_id and rejects conflicting outer/inner ids", func(t *testing.T) {
+		parsed, source, err := parseGoogleInteractionsJSON([]byte(`{"event_id":"evt-outer-1","interaction":{"status":"completed","outputs":[{"type":"text","text":"ok"}]}}`), nil)
+		if err != nil {
+			t.Fatalf("parseGoogleInteractionsJSON: %v", err)
+		}
+		if parsed.ResponseID != "evt-outer-1" || source != "event" {
+			t.Fatalf("got id=%q source=%q, want evt-outer-1/event", parsed.ResponseID, source)
+		}
+
+		_, _, err = parseGoogleInteractionsJSON([]byte(`{"id":"int-outer","interaction":{"id":"int-inner","status":"completed"}}`), nil)
+		if err == nil || !strings.Contains(err.Error(), "response ID changed") {
+			t.Fatalf("expected conflicting response ID error, got %v", err)
+		}
+	})
+}

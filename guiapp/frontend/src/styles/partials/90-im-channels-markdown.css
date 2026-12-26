@@ -3447,6 +3447,8 @@
 .aamd-plan-title { border-bottom: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); padding-bottom: 0.2em; }
 .aamd-plan-title::before { content: ''; display: inline-block; width: 3px; height: 0.95em; margin-right: 8px; border-radius: 999px; background: var(--theme-primary, #2e75cb); vertical-align: -0.08em; }
 .aamd-msg-user { display: flex; flex-direction: column; align-items: flex-end; margin: 10px 0; }
+.aamd-msg-user-actions { display: flex; align-items: center; justify-content: flex-end; margin: 3px 6px 0 0; }
+.mc-chat-copy-btn--labeled { width: auto; height: 20px; min-width: 0; max-width: none; gap: 3px; padding: 0 6px; font-size: 11px; line-height: 1.2; white-space: nowrap; appearance: none; -webkit-appearance: none; }
 .aamd-msg-ai { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; margin: 10px 0; }
 .aamd-btw-details { margin: 2px 0 4px 0; }
 .aamd-btw-body { padding: 4px 0 0 0; }

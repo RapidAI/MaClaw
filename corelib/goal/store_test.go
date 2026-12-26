@@ -260,6 +260,33 @@ func TestReleaseForContinueKeepsGoingAfterAnyStop(t *testing.T) {
 	}
 }
 
+func TestReleaseForContinueReopensFailedStep(t *testing.T) {
+	s := NewStore("")
+	g, err := s.Set("user1", "build engine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePlan("user1", g.GoalID, "plan", []Step{{Title: "step 1"}, {Title: "step 2"}}, []string{"builds"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateStep("user1", g.GoalID, 1, StepFailed, "write_file rejected"); err != nil {
+		t.Fatal(err)
+	}
+	s.UpdateStatus("user1", g.GoalID, StatusFailed, "step 1 failed")
+
+	if !s.ReleaseForContinue("user1", g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	got := s.Get("user1")
+	if got.Steps[0].Status != StepProgress || got.Steps[0].Result != "write_file rejected" {
+		t.Fatalf("failed step was not reopened with its note: %+v", got.Steps[0])
+	}
+	current, ok := got.CurrentStep()
+	if !ok || current.Index != 1 {
+		t.Fatalf("CurrentStep() = (%+v, %v), want step 1", current, ok)
+	}
+}
+
 // TestReleaseForContinueKeepsFailureVerdictUntilNewPlan pins the failure
 // contract: continue clears Summary so the bar stops calling the goal failed,
 // but the verdict stays on LastFailure so the next turn can act on it. A new

@@ -572,6 +572,10 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 }
 
 func (s *Service) routeWaitingReplyWithClassifier(ctx context.Context, commitments []Commitment, content, lang, persona string, classify BotIntakeClassifier) (BotIntake, bool) {
+	return s.routeWaitingReplyWithOptions(ctx, commitments, content, lang, persona, classify, false)
+}
+
+func (s *Service) routeWaitingReplyWithOptions(ctx context.Context, commitments []Commitment, content, lang, persona string, classify BotIntakeClassifier, hasOpenDraft bool) (BotIntake, bool) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return BotIntake{}, false
@@ -698,6 +702,19 @@ func (s *Service) routeWaitingReplyWithClassifier(ctx context.Context, commitmen
 			// "好的" alone is too vague to claim as the answer to an open
 			// question: ask instead of guessing.
 			return s.waitReplyClarify(ctx, lang, candidates, content), true
+		}
+		// When a classifier is available and the free-text message has zero
+		// overlap with the waiting question, do not blindly hijack it if the
+		// user has an active open draft (e.g. "手机上画面不完整" followed by
+		// "这是横屏上") or if the waiting task is stale (>10m) and the message
+		// is not an explicit yes/no confirmation — let the LLM intake
+		// classifier see the full context and route accurately.
+		if classify != nil && answered[0].score == 0 {
+			_, explicitConfirm := desktopbot.DangerAnswer(content)
+			staleWait := !answered[0].commitment.UpdatedAt.IsZero() && time.Since(answered[0].commitment.UpdatedAt) > 10*time.Minute
+			if hasOpenDraft || (staleWait && !explicitConfirm) {
+				return BotIntake{}, false
+			}
 		}
 		return routeAnswer(answered[0].commitment)
 	}

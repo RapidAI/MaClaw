@@ -204,6 +204,7 @@ func NewHTTPServerWithError(svc *agentservice.Service, adminSecret string, knowl
 	svc.AssistantMessageMetadataHook = s.decorateAssistantMessageMetadata
 	svc.SetCommitmentCheckpointFactProvider(desktopCommitmentCheckpointFacts)
 	installDesktopCommitmentHooks(svc.CommitmentPriorityForRun, svc.ReportCommitmentResourceWait)
+	installDesktopDangerAnswerClassifier(s.botIntakeClassifier)
 	s.weixinRuntime = newSrvWeixinGatewayManager(svc, s.aiModels)
 	s.imRuntime = newSrvIMGatewayManager(svc, s.aiModels)
 	s.thirdPartyIM = newSrvThirdPartyGatewayManager(svc, s.aiModels, s.hardwareBindings)

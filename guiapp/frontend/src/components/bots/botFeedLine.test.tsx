@@ -59,8 +59,10 @@ describe('bot feed line', () => {
         expect(sent).toMatchObject({ from: 'mybod', to: 'Bot 1', kind: '交来文件', files: ['a.md'] });
         expect(botFeedLineOf(desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'done', text: 'ok' }, bots).sent, 'mybod')!.kind).toBe('完成');
     });
-    it('keeps help and errors prominent', () => {
-        const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码' }, bots);
+    it('keeps blocked, help, and errors prominent with accurate labels', () => {
+        const blocked = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码' }, bots);
+        expect(botFeedLineOf(blocked.received, 'Bot 1', { feed: blocked.feed })).toMatchObject({ kind: '受阻', alert: true });
+        const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'question', text: '要发英文版吗' }, bots);
         expect(botFeedLineOf(help.received, 'Bot 1', { feed: help.feed })).toMatchObject({ kind: '求助', alert: true });
         const err = botFeedLineOf(desktopBotServerRunText('delegate', 'run_2', '', 'boom', 'failed'), 'mybod', { failed: true })!;
         expect(err).toMatchObject({ kind: '出错', alert: true, summary: 'boom' });
@@ -71,12 +73,14 @@ describe('bot feed line', () => {
         const brief = '请审核 / please review assignment=note_abc\n任务 / task: 写一篇\n结果 / result: 写好了\n核对产物后用 action=accept_result';
         const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'question', text: brief }, bots);
         const got = botFeedLineOf(help.received, 'Bot 1', { feed: help.feed })!;
-        expect(got).toMatchObject({ kind: '求助', alert: true, summary: '请审核' });
+        expect(got).toMatchObject({ kind: '待审核', alert: false, summary: '请审核' });
         expect(got.summary).not.toContain('assignment');
         expect(got.summary).not.toContain('accept_result');
         expect(got.full).toContain('assignment=note_abc');
         const sent = botFeedLineOf(help.sent, 'mybod')!;
         expect(sent.summary).toBe('请审核');
+        const returned = desktopBotReportFeedText({ from: 'b1', target: 'b2', topic: 'info', text: '审核 / review returned note_abc: 补图' }, bots);
+        expect(botFeedLineOf(returned.received, 'mybod', { feed: returned.feed })).toMatchObject({ kind: '退回修改', alert: false, summary: '退回修改' });
         const accepted = desktopBotReportFeedText({ from: 'b1', target: 'b2', topic: 'info', text: '审核 / review accepted note_abc: ok' }, bots);
         expect(botFeedLineOf(accepted.received, 'mybod', { feed: accepted.feed })!.summary).toBe('审核通过');
     });
@@ -212,17 +216,27 @@ describe('collaboration feed grouping', () => {
         fireEvent.click(view.getAllByTestId('desktop-bot-feed-file')[0]);
         await waitFor(() => expect(opened).toEqual(['note_group_test/黄仁勋_简历.docx']));
     });
-    it('the group pill names the unresolved ask, not a done state in amber', () => {
-        // 组里先求助、后做完：卡片仍是告警色，状态词也得说求助，不能是琥珀的「完成」。
-        const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码' }, bots);
-        const asked = botFeedLineOf(help.received, 'Bot 1', { feed: help.feed })!;
+    it('clears earlier alert once a later line completes, and keeps unresolved alerts visible', () => {
+        // 先受阻、后完成：已完成代表该段协作落地，卡片和状态词恢复为「完成」。
+        const blocked = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码' }, bots);
+        const asked = botFeedLineOf(blocked.received, 'Bot 1', { feed: blocked.feed })!;
         const done = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'done', text: '后来做完了' }, bots);
         const finished = botFeedLineOf(done.received, 'Bot 1', { feed: done.feed })!;
         const view = render(<BotFeedGroup lines={[asked, finished]} />);
         const details = view.getByTestId('desktop-bot-feed-group');
-        expect(details.getAttribute('data-alert')).toBe('求助');
+        expect(details.className).not.toContain('is-alert');
+        expect(details.getAttribute('data-alert')).toBeNull();
         const pill = details.querySelector('.desktop-bot-feed__kind');
-        expect(pill?.textContent).toBe('求助');
+        expect(pill?.textContent).toBe('完成');
+
+        // 先受阻、后只是发了一条进展（还没完成）：仍保持未解决告警。
+        const prog = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'progress', text: '还在等' }, bots);
+        const progress = botFeedLineOf(prog.received, 'Bot 1', { feed: prog.feed })!;
+        const unresolved = render(<BotFeedGroup lines={[asked, progress]} />);
+        const uDetails = unresolved.getAllByTestId('desktop-bot-feed-group')[1];
+        expect(uDetails.className).toContain('is-alert');
+        expect(uDetails.getAttribute('data-alert')).toBe('受阻');
+        expect(uDetails.querySelector('.desktop-bot-feed__kind')?.textContent).toBe('受阻');
     });
     it('a fold whose latest alert is an error wears red, not amber', () => {
         const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '先卡住了' }, bots);

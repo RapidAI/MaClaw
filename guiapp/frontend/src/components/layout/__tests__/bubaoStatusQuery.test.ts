@@ -118,6 +118,16 @@ describe('布宝的状态问句', () => {
         expect(turn.reply).toContain('还在做');
     });
 
+    it('没有指代词与进度句尾时，不靠模糊命中劫持历史任务（交给后台轻通道）', () => {
+        noteStewardCatalog([
+            { name: '你好呀，北京最近怎样？', project_path: 'D:/tasks/hi-bj', status: 'completed' },
+        ]);
+        expect(planStewardTurn('最近怎样呀？', [], [], 'zh-Hans').kind).not.toBe('status_query');
+        expect(planStewardTurn('最近怎么样？', [], [], 'zh-Hans').kind).not.toBe('status_query');
+        expect(planStewardTurn('过得咋样？', [], [], 'zh-Hans').kind).not.toBe('status_query');
+        expect(planStewardTurn('忙不忙？', [], [], 'zh-Hans').kind).not.toBe('status_query');
+    });
+
     it('任务列表里的取消行说已取消', () => {
         noteStewardCatalog([
             { name: '查北京天气', project_path: 'D:/tasks/weather', status: 'cancelled' },

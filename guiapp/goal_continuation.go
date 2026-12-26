@@ -1930,7 +1930,7 @@ func goalFailureVerdictBlock(g *goal.Goal) string {
 	}
 	var b strings.Builder
 	b.WriteString("最近一次失败结论：" + capGoalPromptTail(failure, 600) + "\n")
-	b.WriteString("这是失败后的续接。先判断失败原因：如果步骤或验收标准本身不成立，先用 goal(action=\"plan\", understanding, steps, acceptance_criteria) 修订计划，再按新计划执行；不要原样重复核对同一份验收标准。需要用户决定范围时调用 ask_user 确认。阻塞确实无法解除时再次调用 goal(action=\"fail\", reason) 并停止。\n\n")
+	b.WriteString("这是失败后的续接。先判断失败原因：若上次失败源于工具调用、宿主拒绝或环境故障，用户续接可能发生在修复或重启之后，必须先实际调用相关工具复测一次，不得仅凭历史失败结论直接再次调用 goal(action=\"fail\")。如果步骤或验收标准本身不成立，先用 goal(action=\"plan\", understanding, steps, acceptance_criteria) 修订计划，再按新计划执行；不要原样重复核对同一份验收标准。需要用户决定范围时调用 ask_user 确认。实测后确认阻塞确实无法解除时，再调用 goal(action=\"fail\", reason) 并停止。\n\n")
 	return b.String()
 }
 

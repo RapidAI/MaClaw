@@ -963,6 +963,22 @@ export function updateBubaoChatMessage(
     return true;
 }
 
+/** 移除一条消息气泡（例如：上一轮尚在思考中的候选闲聊被用户补充说明抢占合并时，
+ * 清掉它留下的空 thinking 占位气泡，避免出现卡住的转圈或重复回复）。 */
+export function removeBubaoChatMessage(id: number): boolean {
+    const inMessages = messages.some((row) => row.id === id);
+    const inArchived = archived.some((row) => row.id === id);
+    if (!inMessages && !inArchived) return false;
+    if (inMessages) messages = messages.filter((row) => row.id !== id);
+    if (inArchived) archived = archived.filter((row) => row.id !== id);
+    if (hydrating) {
+        arrivedDuringHydration = arrivedDuringHydration.filter((item) => item.id !== id);
+    }
+    persistBubaoChatSoon();
+    notify();
+    return true;
+}
+
 /** 把一条汇报落成一个气泡。
  *
  * 同一条汇报只会占一个气泡：后端先发状态，再补发结论、完整回答和产出物，

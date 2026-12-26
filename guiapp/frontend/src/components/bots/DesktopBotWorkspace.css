@@ -5872,10 +5872,13 @@ html[data-bot-busy-motion='always'] .desktop-bot-panel__avatar.is-busy .bot-avat
     color: var(--theme-text-secondary, #46586f);
 }
 .desktop-bot-feed[data-kind='完成'] { --feed-accent: var(--theme-success, #11813a); }
-.desktop-bot-feed[data-kind='求助'] { --feed-accent: var(--theme-warning, #aa5d05); }
+.desktop-bot-feed[data-kind='受阻'],
+.desktop-bot-feed[data-kind='求助'],
+.desktop-bot-feed[data-kind='退回修改'] { --feed-accent: var(--theme-warning, #aa5d05); }
 .desktop-bot-feed[data-kind='出错'] { --feed-accent: var(--theme-danger, #dc1f25); }
 .desktop-bot-feed[data-kind='交代任务'],
-.desktop-bot-feed[data-kind='交来文件'] { --feed-accent: var(--theme-primary, #2e75cb); }
+.desktop-bot-feed[data-kind='交来文件'],
+.desktop-bot-feed[data-kind='待审核'] { --feed-accent: var(--theme-primary, #2e75cb); }
 /* 求助/出错压过 data-kind 的颜色（组卡的 data-kind 是最新一条，可能不是
    告警那条）：组里有一件在求助，整张卡就得读作琥珀。data-alert 是最近一
    条告警的状态词（状态词 pill 也说它）；最近一条告警是出错时整张卡转红。 */

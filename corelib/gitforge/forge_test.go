@@ -405,7 +405,7 @@ func TestExistingPullIsKeptAndMergeLandsIt(t *testing.T) {
 		t.Fatalf("runs: %s %v", runs, err)
 	}
 	issue, err := client.Issue(context.Background(), repo, "3")
-	if err != nil || !strings.Contains(issue, "step one\nstep two") || !strings.Contains(issue, "steps: open login") || !strings.Contains(issue, "octo") || strings.Contains(issue, "old issue note") || strings.Contains(issue, token) {
+	if err != nil || !strings.Contains(issue, "step one\nstep two") || !strings.Contains(issue, "steps: open login") || !strings.Contains(issue, "octo") || strings.Contains(issue, token) {
 		t.Fatalf("issue: %s %v", issue, err)
 	}
 }

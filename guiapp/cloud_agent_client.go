@@ -606,10 +606,13 @@ type CloudGitConnect struct {
 	Ref     string `json:"ref,omitempty"`
 	// Dir is a repository-relative subdirectory (a submodule or monorepo
 	// folder). Task bindings persist it; cloud-agent connects ignore it.
-	Dir         string `json:"dir,omitempty"`
-	Token       string `json:"token,omitempty"`
-	AuthorName  string `json:"author_name"`
-	AuthorEmail string `json:"author_email"`
+	Dir string `json:"dir,omitempty"`
+	// CommitPolicy controls the task commit/push/PR lifecycle:
+	// "manual" | "auto_draft_pr" | "auto_pr".
+	CommitPolicy string `json:"commit_policy,omitempty"`
+	Token        string `json:"token,omitempty"`
+	AuthorName   string `json:"author_name"`
+	AuthorEmail  string `json:"author_email"`
 	// Source "account" binds the instance to the signed-in GitHub/GitLab
 	// account so the credential sync can refresh the token after re-login.
 	// Source "credential" binds it to a virtual-repository credential chosen
@@ -623,15 +626,16 @@ type CloudGitConnect struct {
 
 // CloudGitPublic is the repository view without a token.
 type CloudGitPublic struct {
-	Connected   bool   `json:"connected"`
-	Service     string `json:"service,omitempty"`
-	Origin      string `json:"origin,omitempty"`
-	Repo        string `json:"repo,omitempty"`
-	Ref         string `json:"ref,omitempty"`
-	Dir         string `json:"dir,omitempty"`
-	AuthorName  string `json:"author_name,omitempty"`
-	AuthorEmail string `json:"author_email,omitempty"`
-	Source      string `json:"source,omitempty"`
+	Connected    bool   `json:"connected"`
+	Service      string `json:"service,omitempty"`
+	Origin       string `json:"origin,omitempty"`
+	Repo         string `json:"repo,omitempty"`
+	Ref          string `json:"ref,omitempty"`
+	Dir          string `json:"dir,omitempty"`
+	CommitPolicy string `json:"commit_policy,omitempty"`
+	AuthorName   string `json:"author_name,omitempty"`
+	AuthorEmail  string `json:"author_email,omitempty"`
+	Source       string `json:"source,omitempty"`
 }
 
 // ConnectCloudAgentGit posts the coding credential to the user's cloud instance.

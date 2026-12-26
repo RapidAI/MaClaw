@@ -653,6 +653,57 @@ func TestAdvanceWorkingStateAfterUserReplyResetsFinishNudges(t *testing.T) {
 	}
 }
 
+func TestShouldBlockFinishAfterReadOnlyNudge(t *testing.T) {
+	state := &WorkingState{
+		Open:         []OpenItem{{Tool: "bash", Question: "error", SettleBy: "将改范围"}},
+		FinishNudges: 1,
+	}
+	readOnlyHistory := []ConversationEntry{
+		HostUserEntry(FinishNudgeMessage()),
+		{Role: "assistant", Content: ""},
+		{Role: "tool", ToolName: "read_file", Content: "fn matvec_tensor()"},
+		{Role: "assistant", Content: "最小修复方向：..."},
+	}
+	if !ShouldBlockFinishAfterReadOnlyNudge(state, "修复", true, readOnlyHistory) {
+		t.Fatal("expected read-only follow-up after first nudge with open bash failure to block once")
+	}
+	// Hard cap at FinishNudges == 2
+	capped := *state
+	capped.FinishNudges = 2
+	if ShouldBlockFinishAfterReadOnlyNudge(&capped, "修复", true, readOnlyHistory) {
+		t.Fatal("expected FinishNudges==2 not to block again")
+	}
+	// Allowlist bypass
+	if ShouldBlockFinishAfterReadOnlyNudge(state, "就这样", true, readOnlyHistory) {
+		t.Fatal("expected allowlist user text not to block")
+	}
+	// Mutating tool after nudge stops extra nudge
+	editedHistory := []ConversationEntry{
+		HostUserEntry(FinishNudgeMessage()),
+		{Role: "tool", ToolName: "read_file", Content: "code"},
+		{Role: "tool", ToolName: "edit_file", Content: "ok"},
+	}
+	if ShouldBlockFinishAfterReadOnlyNudge(state, "修复", true, editedHistory) {
+		t.Fatal("expected edit_file after nudge to allow finishing")
+	}
+	// No tool after nudge stops extra nudge
+	noToolHistory := []ConversationEntry{
+		HostUserEntry(FinishNudgeMessage()),
+		{Role: "assistant", Content: "阻塞原因如下"},
+	}
+	if ShouldBlockFinishAfterReadOnlyNudge(state, "修复", true, noToolHistory) {
+		t.Fatal("expected no-tool reply after nudge to allow finishing")
+	}
+	// Non-shell open does not trigger
+	nonShell := &WorkingState{
+		Open:         []OpenItem{{Tool: "read_file", Question: "error"}},
+		FinishNudges: 1,
+	}
+	if ShouldBlockFinishAfterReadOnlyNudge(nonShell, "修复", true, readOnlyHistory) {
+		t.Fatal("expected non-shell open not to trigger extra repair nudge")
+	}
+}
+
 func TestWorkingStateRenderShowsAllSettled(t *testing.T) {
 	state := NewWorkingState("g")
 	state.Settled = []Settled{

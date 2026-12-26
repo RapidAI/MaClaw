@@ -41,10 +41,8 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 		InstanceID: strings.TrimSpace(call.InstanceID),
 	}
 	desktopEnsureRepoAuth(scope.TenantID, desktopRepoBot(scope))
-	if yes, ok := desktopbot.DangerAnswer(call.UserText); ok {
-		prefix := strings.Join([]string{scope.TenantID, scope.UserID, scope.InstanceID}, "\x00") + "\x00"
-		desktopbot.AnswerDanger(prefix, yes, desktopbot.DangerNow())
-	}
+	ctx = withDesktopTurnText(ctx, call.UserText)
+	resolveDesktopDangerAnswer(ctx, scope, call.UserText)
 	if strings.TrimSpace(call.Phase) == "plan" && !repoPlanAction(action) {
 		return "", fmt.Errorf("%s", desktopbot.PlanPhaseNextStep)
 	}
@@ -56,11 +54,13 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 	case "grant":
 		return desktopRepoGrant(scope, call.Args)
 	case "create_repo":
+		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
 		if err := refuseDesktopDanger(ctx, scope, "create_repo", map[string]any{"command": repoDangerCommand("create_repo", call.Args)}); err != nil {
 			return "", err
 		}
 		return desktopRepoCreate(ctx, scope, call.Args)
-	case "whoami", "issues", "issue", "comment", "runs", "run_log", "request", "dispatch", "release", "merge":
+	case "whoami", "issues", "issue", "search_issues", "create_issue", "update_issue", "comment", "edit_comment", "react", "runs", "run_log", "request", "dispatch", "release", "merge":
+		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
 		if action == "dispatch" || action == "release" || action == "merge" {
 			if action == "release" {
 				if call.Args == nil {
@@ -76,11 +76,13 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 		}
 		return desktopRepoAPI(ctx, scope, action, call.Args)
 	case "pr":
+		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
 		if err := refuseDesktopDanger(ctx, scope, "pr", map[string]any{"command": repoDangerCommand("pr", call.Args)}); err != nil {
 			return "", err
 		}
 		return desktopRepoPR(ctx, scope, call.Args)
 	case "clone", "pull", "status", "commit", "push", "branch", "diff", "log", "sync":
+		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
 		if action == "push" {
 			dest, destErr := desktopRepoDest(scope, stringArg(call.Args, "path"), "")
 			if destErr != nil {
@@ -90,14 +92,13 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 			if branchErr != nil {
 				return "", branchErr
 			}
-			command, commandErr := repoPushCommand(branch)
-			if commandErr != nil {
+			if _, commandErr := repoPushCommand(branch); commandErr != nil {
 				return "", commandErr
 			}
-			if err := refuseDesktopDanger(ctx, scope, "bash", map[string]any{"command": command}); err != nil {
-				return "", err
-			}
-			// The model can pass another ref. The push uses the branch just read.
+			// Normal non-force push via the structured repo tool is already
+			// strictly scoped to repositories admitted by desktopRepoAdmit,
+			// so it executes directly without forcing a redundant confirmation.
+			// The model can pass another ref; the push uses the branch just read.
 			args := cloneArgs(call.Args)
 			args["ref"] = branch
 			call.Args = args
@@ -110,7 +111,7 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 
 func repoPlanAction(action string) bool {
 	switch action {
-	case "whoami", "issues", "issue", "status", "runs", "run_log", "request", "diff", "log", "connect", "repos", "grant":
+	case "whoami", "issues", "issue", "search_issues", "status", "runs", "run_log", "request", "diff", "log", "connect", "repos", "grant":
 		return true
 	default:
 		return false
@@ -246,13 +247,47 @@ func desktopRepoAPI(ctx context.Context, scope agentruntime.Scope, action string
 		case "whoami":
 			return client.WhoAmI(ctx, repo)
 		case "issues":
-			return client.Issues(ctx, repo, stringArg(args, "state"), repoLimit(args))
+			return client.ListIssues(ctx, repo, gitforge.IssueListOptions{
+				State:    stringArg(args, "state"),
+				Labels:   stringArg(args, "labels"),
+				Assignee: stringArg(args, "assignees"),
+				Since:    stringArg(args, "since"),
+				Limit:    repoLimit(args),
+			})
 		case "issue":
 			return client.Issue(ctx, repo, stringArg(args, "number"))
+		case "search_issues":
+			return client.SearchIssues(ctx, repo, stringArg(args, "query"), stringArg(args, "state"), stringArg(args, "labels"), repoLimit(args))
+		case "create_issue":
+			title := strings.TrimSpace(stringArg(args, "title"))
+			if title == "" {
+				title = strings.TrimSpace(stringArg(args, "name"))
+			}
+			return client.CreateIssue(ctx, repo, title, stringArg(args, "body"), repoCSVArg(args, "labels"), repoCSVArg(args, "assignees"))
+		case "update_issue":
+			_, hasBody := args["body"]
+			_, hasLabels := args["labels"]
+			_, hasAssignees := args["assignees"]
+			return client.UpdateIssue(ctx, repo, stringArg(args, "number"), gitforge.IssueUpdateOptions{
+				Title:        stringArg(args, "title"),
+				Body:         stringArg(args, "body"),
+				HasBody:      hasBody,
+				State:        stringArg(args, "state"),
+				Labels:       repoCSVArg(args, "labels"),
+				HasLabels:    hasLabels,
+				AddLabels:    repoCSVArg(args, "add_labels"),
+				RemoveLabels: repoCSVArg(args, "remove_labels"),
+				Assignees:    repoCSVArg(args, "assignees"),
+				HasAssignees: hasAssignees,
+			})
 		case "request":
 			return client.Request(ctx, repo, stringArg(args, "number"))
 		case "comment":
 			return client.Comment(ctx, repo, stringArg(args, "number"), stringArg(args, "body"))
+		case "edit_comment":
+			return client.EditComment(ctx, repo, stringArg(args, "number"), stringArg(args, "comment_id"), stringArg(args, "body"))
+		case "react":
+			return client.ReactIssue(ctx, repo, stringArg(args, "number"), stringArg(args, "comment_id"), stringArg(args, "reaction"))
 		case "runs":
 			return client.Runs(ctx, repo, stringArg(args, "ref"))
 		case "merge":
@@ -417,11 +452,39 @@ func boolArg(args map[string]interface{}, key string) bool {
 }
 
 func repoLimit(args map[string]interface{}) int {
-	n := srvScheduleIntArg(args, "limit", 15)
-	if n < 1 || n > 20 {
-		return 15
+	n := srvScheduleIntArg(args, "limit", 20)
+	if n < 1 || n > 50 {
+		return 20
 	}
 	return n
+}
+
+func repoCSVArg(args map[string]interface{}, key string) []string {
+	if args == nil {
+		return nil
+	}
+	if list, ok := args[key].([]any); ok {
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		return out
+	}
+	raw := stringArg(args, key)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func desktopRepoGit(ctx context.Context, scope agentruntime.Scope, action string, args map[string]interface{}) (string, error) {

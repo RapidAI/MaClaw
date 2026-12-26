@@ -7,6 +7,7 @@ import { cloudWorkspaceIdFromPath, isCloudWorkspacePath, rememberCloudWorkspaceD
 import { useCloudWorkspaceDisplayName, workingDirDisplayLabel } from "./SessionWorkingDirChip";
 import { localizeText } from "./aiAssistantI18n";
 import { TaskConfigIcon, type TaskConfigIconName } from "./task-config/taskConfigIcons";
+import { TaskGitStatusCapsule } from "./TaskGitStatusCapsule";
 
 /**
  * Title row plus meta line of the task-execution header.
@@ -230,6 +231,9 @@ export const TaskExecutionHeading = memo(function TaskExecutionHeading({ activeT
                         <span>{repoLabel}</span>
                     </div>
                 )) : null}
+                {gitRepo && workingDir && !remoteLabel && !isCloudWorkspacePath(workingDir) ? (
+                    <TaskGitStatusCapsule projectPath={workingDir} lang={lang} />
+                ) : null}
                 {onManageRepository ? (
                     <button
                         type="button"

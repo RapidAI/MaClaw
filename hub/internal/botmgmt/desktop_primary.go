@@ -1304,6 +1304,13 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 	}
 	switch {
 	case runErr != nil || status == "failed" || status == "error":
+		if isDesktopInfraUnreadableFailure(text, runErr) {
+			// Transient Hub<->MaClawSrv poll outages (e.g. service restart) are
+			// infrastructure glitches, not a worker bot asking its teammate for
+			// help. The delegating bot cannot fix a service restart, and the
+			// worker run often still finishes and reports normally.
+			return
+		}
 		topic = "blocked"
 		text = "失败 / failed: " + firstNonEmptyString(text, fmt.Sprint(runErr))
 	case desktopOutcomeNotDone(reply.TaskOutcome):

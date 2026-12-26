@@ -399,6 +399,27 @@ func TestDesktopUnattributedFileClaimsCloseMatchingFileItems(t *testing.T) {
 	}
 }
 
+func TestDesktopUnattributedFileClaimsSupersetClosesFileItems(t *testing.T) {
+	runID := "run-file-unattr-superset"
+	desktopFileClaimMu.Lock()
+	delete(desktopFileClaimsByRun, runID)
+	desktopFileClaimMu.Unlock()
+	desktopNoteFileRefClaim(runID, "", "bf_report_00000000000001", "手机实测报告.md")
+	for i, name := range []string{"shot_1.png", "shot_2.png", "shot_3.png", "shot_4.png", "shot_5.png"} {
+		desktopNoteFileRefClaim(runID, "", "bf_shot_0000000000000"+string(rune('2'+i)), name)
+	}
+	items := []agent.DesktopDeliverable{
+		{ID: "file-report", Kind: desktopContractFile, Text: "实测报告"},
+		{ID: "file-shots", Kind: desktopContractFile, Text: "手机截图"},
+		{ID: "text-1", Kind: desktopContractText, Text: "实测结论"},
+	}
+	msg := &agentservice.Message{Content: "实测做完了，报告和 5 张手机截图已交回派活的 MBot。"}
+	outcome, why := desktopAttributedVerdict(runID, msg, items)
+	if outcome != agentservice.TaskOutcomeDone || why != "outputs delivered" {
+		t.Fatalf("superset file delivery must close contract: outcome=%q why=%q", outcome, why)
+	}
+}
+
 // Stamping the same item_id on every file of a multi-file notify leaves one
 // open file item and blocks the N→N unattributed fallback — the false
 // partial / 求助 path after PreferStore started attaching several shots.

@@ -56,6 +56,52 @@ func TestAutoCompactionHistoryIsRecoverableAfterRealTrim(t *testing.T) {
 	}
 }
 
+func TestAutoCompactionPersistsCompactedBranch(t *testing.T) {
+	oldBase := maclawpath.BaseDir()
+	maclawpath.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { maclawpath.SetBaseDir(oldBase) })
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+
+	storePath := filepath.Join(t.TempDir(), "conversation.json")
+	cm := agent.NewPersistentConversationMemory(storePath)
+	defer cm.Stop()
+
+	initial := make([]agent.ConversationEntry, 0, 60)
+	for i := 0; i < 30; i++ {
+		initial = append(initial,
+			agent.ConversationEntry{Role: "user", Content: "question " + string(rune('A'+(i%26)))},
+			agent.ConversationEntry{Role: "assistant", Content: "answer " + string(rune('A'+(i%26)))},
+		)
+	}
+	cm.Save("desktop-user", initial)
+	loaded := cm.Load("desktop-user")
+	if len(loaded) != 60 {
+		t.Fatalf("loaded len = %d, want 60", len(loaded))
+	}
+	if loaded[0].ID == "" || loaded[59].ParentID == "" {
+		t.Fatalf("expected branch metadata on loaded entries")
+	}
+
+	h := &IMMessageHandler{memory: cm}
+	h.saveConversationHistoryTimed("desktop-user", loaded, nil)
+
+	reloaded := cm.Load("desktop-user")
+	if len(reloaded) >= len(loaded) {
+		t.Fatalf("compaction did not persist on active branch: before=%d after=%d", len(loaded), len(reloaded))
+	}
+	foundCheckpoint := false
+	for _, entry := range reloaded {
+		text, _ := entry.Content.(string)
+		if strings.Contains(text, toolresult.HandleFooterMarker) {
+			foundCheckpoint = true
+			break
+		}
+	}
+	if !foundCheckpoint {
+		t.Fatalf("reloaded active branch is missing the compaction checkpoint handle: len=%d", len(reloaded))
+	}
+}
+
 func TestAutoCompactionDetectsSameLengthReplacement(t *testing.T) {
 	oldBase := maclawpath.BaseDir()
 	maclawpath.SetBaseDir(t.TempDir())

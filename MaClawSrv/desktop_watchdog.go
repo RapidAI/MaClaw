@@ -1265,17 +1265,23 @@ func desktopReconcileDelivery(run *agentservice.Run, msg *agentservice.Message, 
 			run.ID, outcome, finalOutcome, finalWhy, files, resolved, contract.typed, len(contract.items)+len(contract.parsed), complete, incomplete, other)
 	}()
 	if resolved && contract.failed {
-		// Extraction failure is a read failure, not a business failure: the
-		// run stays unverified, never an empty-done. The concrete cause can
-		// carry a local path or token from the transport/model error, so it
-		// goes to task_outcome_evidence (and the log) — never the person-facing
-		// sentence. Only the generic line is the `why` the reply carries. This
-		// message is persisted through PersistRunReceipt, so writing evidence
-		// here — not a courier key the earlier metadata hook already missed —
-		// is what actually lands it on the stored receipt.
+		// Extraction failure is a host-internal read failure, not a business
+		// failure. Record the diagnostic cause on task_outcome_evidence and
+		// log it. If the run already has concrete host-verified deliverables
+		// (delivered files or complete publishes with no incomplete publish),
+		// trust that evidence instead of falsely branding a finished delivery
+		// "这件还不能确认已经完成".
 		if contract.failWhy != "" {
 			msg.Metadata["task_outcome_evidence"] = desktopRuneHead("deliverable extraction failed: "+contract.failWhy, 300)
 			log.Printf("[watchdog] run=%s deliverable extraction failed: %s", run.ID, contract.failWhy)
+		}
+		if incomplete == 0 && complete > 0 {
+			noteDeliveredFiles(run.ID, msg, files)
+			return agentservice.TaskOutcomeDone, "published"
+		}
+		if incomplete == 0 && other == 0 && files > 0 {
+			noteDeliveredFiles(run.ID, msg, files)
+			return agentservice.TaskOutcomeDone, "file delivered"
 		}
 		return agentservice.TaskOutcomeUnverified, "deliverable extraction failed"
 	}
@@ -1607,8 +1613,6 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 	byID := map[string]agent.DesktopDeliverable{}
 	textItems := 0
 	onlyText := ""
-	fileItems := 0
-	onlyFile := ""
 	postItems := 0
 	onlyPost := ""
 	for _, item := range items {
@@ -1619,10 +1623,6 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 		if item.Kind == desktopContractText {
 			textItems++
 			onlyText = item.ID
-		}
-		if item.Kind == desktopContractFile {
-			fileItems++
-			onlyFile = item.ID
 		}
 		if item.Kind == desktopContractPost {
 			postItems++
@@ -1712,28 +1712,27 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 			seen[item.key] = true
 			unique = append(unique, item)
 		}
-		if fileItems == 1 && !satisfied[onlyFile] && len(unique) == 1 && unique[0].id == "" {
-			usedFile[unique[0].key] = onlyFile
-			satisfied[onlyFile] = true
-		} else if fileItems > 1 {
-			var open []string
-			for _, item := range items {
-				if item.Kind == desktopContractFile && !satisfied[item.ID] {
-					open = append(open, item.ID)
-				}
+		// Unattributed file evidence (empty item_id) closes open file items
+		// whenever enough distinct files were delivered: delivering 27
+		// screenshots + 1 report satisfies a contract asking for "报告 + 截图"
+		// (len(free) >= len(open)), instead of failing exact equality.
+		var open []string
+		for _, item := range items {
+			if item.Kind == desktopContractFile && !satisfied[item.ID] {
+				open = append(open, item.ID)
 			}
-			var free []fileEvidence
-			for _, ev := range unique {
-				if ev.id != "" || usedFile[ev.key] != "" {
-					continue
-				}
-				free = append(free, ev)
+		}
+		var free []fileEvidence
+		for _, ev := range unique {
+			if ev.id != "" || usedFile[ev.key] != "" {
+				continue
 			}
-			if len(free) > 0 && len(free) == len(open) {
-				for i, ev := range free {
-					usedFile[ev.key] = open[i]
-					satisfied[open[i]] = true
-				}
+			free = append(free, ev)
+		}
+		if len(open) > 0 && len(free) >= len(open) {
+			for i, itemID := range open {
+				usedFile[free[i].key] = itemID
+				satisfied[itemID] = true
 			}
 		}
 	}

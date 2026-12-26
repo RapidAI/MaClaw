@@ -1974,9 +1974,11 @@ export function statusQueryTopic(text: string): string {
     body = body.replace(/^(请问|为什么|帮我|麻烦|替我|那个|这个|刚才那个|刚才|刚刚|之前|上次|上一次|我们的|我的|你的)/i, '');
     body = body.replace(/^(那个|这个)/i, '');
     body = body.replace(/^(的|了)/, '');
+    // 先剥句尾语气词，再剥问句尾巴：「最近怎样呀」→「最近怎样」→「最近」
+    body = body.replace(/[吗呢吧啊呀嘛么哦喔哈啦]+$/u, '');
     // 问句尾巴
     body = body.replace(/(怎么样了|怎样了|咋样了|好了[吗嘛没]?|完[了吗嘛没]?|完成[了吗嘛没]?|做完[了吗嘛没]?|跑完[了吗嘛没]?|写完[了吗嘛没]?|结束[了吗嘛没]?|搞定[吗嘛没]?|弄好[吗嘛没]?|进展如何|进度如何|情况如何|状态如何|结果如何|怎么样|怎样|咋样|如何)$/u, '');
-    body = body.replace(/[吗呢吧啊呀嘛么]$/u, '');
+    body = body.replace(/[吗呢吧啊呀嘛么哦喔哈啦]+$/u, '');
     // 「北京天气任务」→ 北京天气
     body = body.replace(/(的|任务|tasks?)$/i, '');
     // 句子语法不是名字：「我交代的任务」剥完是空的
@@ -2094,8 +2096,10 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
     if (STATUS_REFERENT_PATTERN.test(trimmed)) return true;
     // 问进度：问的就是已经在跑的活，哪怕布宝一时还没对上名字。
     if (progress) return true;
-    // 问质量：只有布宝手上真有这件事，它才是问这件事。
-    return topicTarget() !== null;
+    // 问质量：不靠关键字词表硬猜，只在当前板面（active rows）真有这件事时才视为状态问句；
+    // 没有指代词也没有进度句尾时，不再拿 2-gram 模糊命中历史任务列表，避免寒暄被旧任务劫持，
+    // 让这类话自然进入后台 LLM 轻通道判断。
+    return stewardStatusTopicTarget(text, rows) !== null;
 }
 
 /** The task name the question asks about, peeled out of 「刚才的北京天气
@@ -4227,10 +4231,12 @@ export function isStewardSmallTalkUtterance(text: string): boolean {
         || SMALL_TALK_META_RE.test(body);
 }
 
-const ACTIONABLE_TASK_CUE_RE = /帮我(?:做|写|查|搜|找|改|修|生成|整理|翻译|分析|总结|算|建|跑|发|下载|安装|配置|打开)|给我(?:做|写|查|搜|找|生成|整理|翻译|分析|总结)|生成|创建|新建|制作|下载|安装|扫描|抓取|爬取|汇总|统计|对比|评估|解决|改写|放到|保存|\b(?:create|build|write|fix|debug|search|find|analyze|summarize|translate|generate|download|install|run|execute|deploy)\b/i;
+const ACTIONABLE_TASK_CUE_RE = /帮我(?:做|写|改|修|生成|整理|建|跑|发|下载|安装|配置|打开)|给我(?:做|写|生成|整理)|生成|创建|新建|制作|下载|安装|扫描|抓取|爬取|汇总|统计|对比|评估|解决|改写|重构|编译|部署|调试|放到|保存|写一段|写一份|写个|写篇|致辞|周报|日报|月报|PPT|PDF|Excel|文档|邮件|\bc\+\+\b|\bgolang\b|\bpython\b|\brust\b|\bjava\b|\b(?:create|build|write|fix|debug|analyze|generate|download|install|run|execute|deploy)\b/i;
 
-/** Returns true when a create_task turn looks short and conversational enough
- * to let the backend LLM decide whether it is casual chat before spawning a task. */
+/** Returns true when a create_task turn is short enough to enter the
+ * non-blocking background light-turn lane (casual chat, quick answers, or
+ * simple single-step web lookups like weather) instead of immediately spawning
+ * a heavyweight task card. */
 export function stewardSmallTalkCandidate(text: string): boolean {
     const trimmed = (text || '').trim();
     if (!trimmed) return false;
@@ -4238,7 +4244,6 @@ export function stewardSmallTalkCandidate(text: string): boolean {
     if (NEW_TASK_PATTERN.test(trimmed)) return false;
     if (/https?:\/\/|```|[A-Za-z]:\\|\/[\w.-]+\/[\w.-]+/.test(trimmed)) return false;
     if (domainVerb(trimmed)) return false;
-    if (stewardTopic(trimmed) !== 'plain') return false;
     if (ACTIONABLE_TASK_CUE_RE.test(trimmed)) return false;
     return true;
 }

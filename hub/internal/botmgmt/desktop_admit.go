@@ -622,20 +622,49 @@ func desktopRunReadPermanent(err error) bool {
 	return false
 }
 
+const (
+	desktopRunErrUnreachable = "桌面服务长时间不可达，任务状态无法确认"
+	desktopRunErrLostRecord  = "桌面服务上的运行记录已经不存在，任务结果无法恢复"
+	desktopRunErrAuthDenied  = "桌面服务拒绝了任务状态读取授权，任务结果无法恢复"
+)
+
 func desktopRunUnreadableOutcome(err error) string {
 	if errors.Is(err, ErrSrvNotFound) {
-		return "桌面服务上的运行记录已经不存在，任务结果无法恢复"
+		return desktopRunErrLostRecord
 	}
 	var statusErr *upstream.StatusError
 	if errors.As(err, &statusErr) {
 		switch statusErr.Status {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return "桌面服务拒绝了任务状态读取授权，任务结果无法恢复"
+			return desktopRunErrAuthDenied
 		case http.StatusNotFound, http.StatusGone:
-			return "桌面服务上的运行记录已经不存在，任务结果无法恢复"
+			return desktopRunErrLostRecord
 		}
 	}
-	return "桌面服务长时间不可达，任务状态无法确认"
+	return desktopRunErrUnreachable
+}
+
+// isDesktopInfraUnreadableFailure reports whether a failure text or error is
+// one of Hub's own synthesized infrastructure-unreadable outcomes (e.g.
+// MaClawSrv restarted or was transiently unreachable during polling). These
+// are host/service transport glitches, not actionable task blockers or help
+// requests from a worker bot.
+func isDesktopInfraUnreadableFailure(text string, err error) bool {
+	check := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		return strings.Contains(s, desktopRunErrUnreachable) ||
+			strings.Contains(s, desktopRunErrLostRecord) ||
+			strings.Contains(s, desktopRunErrAuthDenied)
+	}
+	if check(text) {
+		return true
+	}
+	if err != nil && check(err.Error()) {
+		return true
+	}
+	return false
 }
 
 func desktopRunTerminal(status string) bool {

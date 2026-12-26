@@ -1,6 +1,7 @@
 package desktopbot
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"sync"
@@ -351,6 +352,144 @@ func rmScratchPath(p string) bool {
 	return false
 }
 
+// PendingDangerCommands returns human-readable descriptions of every
+// unanswered, unexpired held command under prefix. Callers use this to avoid
+// running any semantic classifier when no confirmation is pending.
+func PendingDangerCommands(prefix string, now time.Time) []string {
+	if now.IsZero() {
+		now = DangerNow()
+	}
+	var out []string
+	dangerHolds.Range(func(k, v any) bool {
+		key, _ := k.(string)
+		held, _ := v.(dangerHold)
+		if strings.HasPrefix(key, prefix) && held.answer == 0 && now.Sub(held.at) < dangerHoldRetainTTL {
+			suffix := strings.TrimPrefix(key, prefix)
+			parts := strings.SplitN(suffix, "\x00", 2)
+			if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+				out = append(out, parts[0]+": "+parts[1])
+			} else if strings.TrimSpace(suffix) != "" {
+				out = append(out, suffix)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// HasDangerHold reports whether key currently has an unexpired hold entry.
+func HasDangerHold(key string, now time.Time) bool {
+	if now.IsZero() {
+		now = DangerNow()
+	}
+	v, ok := dangerHolds.Load(key)
+	if !ok {
+		return false
+	}
+	held, _ := v.(dangerHold)
+	return now.Before(held.at.Add(DangerWait))
+}
+
+// PreApproveDanger records a one-shot approval for key (for example, when the
+// service restarted while waiting for the user's answer and semantic
+// classification confirms the resumed user reply approves this action).
+func PreApproveDanger(key string, now time.Time) {
+	PreDecideDanger(key, true, now)
+}
+
+// PreDecideDanger records a one-shot approval or denial for key when a resumed
+// turn's semantic classification resolves the action after a restart.
+func PreDecideDanger(key string, yes bool, now time.Time) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	if now.IsZero() {
+		now = DangerNow()
+	}
+	answer := -1
+	if yes {
+		answer = 1
+	}
+	pruneDangerHolds(key, now)
+	dangerHolds.Store(key, dangerHold{at: now, answer: answer})
+}
+
+// ExtractTurnAnswer separates the assistant's previous question and the user's
+// reply from a resumed commitment prompt. For a direct chat turn, it returns
+// ("", trimmedText, false).
+func ExtractTurnAnswer(text string) (question, answer string, isResumed bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.Contains(trimmed, "[Context hint]") && !strings.Contains(trimmed, "Assistant question:") {
+		return "", trimmed, false
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		l := strings.TrimSpace(line)
+		if strings.HasPrefix(l, "Assistant question:") {
+			question = strings.TrimSpace(strings.TrimPrefix(l, "Assistant question:"))
+		} else if strings.HasPrefix(l, "User answer:") {
+			answer = strings.TrimSpace(strings.TrimPrefix(l, "User answer:"))
+		}
+	}
+	if answer != "" {
+		return question, answer, true
+	}
+	return question, trimmed, false
+}
+
+// DangerAnswerSystemPrompt instructs a lightweight model to classify whether
+// a user's reply approves, declines, or is unrelated to a pending protected
+// action, without relying on language-specific keyword lists.
+const DangerAnswerSystemPrompt = `A bot paused before running a protected action and asked the user for confirmation.
+Classify the user's reply into ONE JSON object and nothing else: {"decision":"approve"|"deny"|"unrelated"}
+
+Rules:
+- "approve": the user clearly agrees, confirms, chooses the confirmation option (e.g. "A", "确认，创建并推送", "干吧", "go ahead", "ship it", "可以", "没问题"), or tells the bot to proceed with the pending action.
+- "deny": the user refuses, cancels, or tells the bot not to run the pending action (e.g. "算了", "别建了", "取消", "no", "stop", "skip it").
+- "unrelated": the user's reply is an unrelated request, a new topic, or does not clearly approve or deny the pending action.
+- Works in any language. Never output anything outside the JSON object.`
+
+// DangerAnswerUserPrompt formats the pending action(s), previous question, and
+// user reply for semantic confirmation classification.
+func DangerAnswerUserPrompt(pending []string, question, reply string) string {
+	var b strings.Builder
+	b.WriteString("Pending protected action(s):\n")
+	for _, p := range pending {
+		b.WriteString("- ")
+		b.WriteString(p)
+		b.WriteByte('\n')
+	}
+	if q := strings.TrimSpace(question); q != "" {
+		b.WriteString("Question asked to the user: ")
+		b.WriteString(q)
+		b.WriteByte('\n')
+	}
+	b.WriteString("User reply: ")
+	b.WriteString(strings.TrimSpace(reply))
+	return b.String()
+}
+
+// ParseDangerAnswerDecision parses the JSON decision returned by the semantic
+// confirmation classifier.
+func ParseDangerAnswerDecision(raw string) (yes, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}"); start >= 0 && end > start {
+		var parsed struct {
+			Decision string `json:"decision"`
+		}
+		if json.Unmarshal([]byte(raw[start:end+1]), &parsed) == nil {
+			switch strings.ToLower(strings.TrimSpace(parsed.Decision)) {
+			case "approve", "approved", "yes", "allow":
+				return true, true
+			case "deny", "denied", "decline", "declined", "reject", "no", "cancel":
+				return false, true
+			default:
+				return false, false
+			}
+		}
+	}
+	return false, false
+}
+
 // AnswerDanger records the person's 确认 (yes) or 拒绝 for every held command
 // whose key starts with prefix and still waits. It reports how many it
 // answered.
@@ -362,7 +501,8 @@ func AnswerDanger(prefix string, yes bool, now time.Time) int {
 	dangerHolds.Range(func(k, v any) bool {
 		key, _ := k.(string)
 		held, _ := v.(dangerHold)
-		if strings.HasPrefix(key, prefix) && held.answer == 0 && now.Before(held.at.Add(DangerWait)) {
+		if strings.HasPrefix(key, prefix) && held.answer == 0 && now.Sub(held.at) < dangerHoldRetainTTL {
+			held.at = now
 			held.answer = -1
 			if yes {
 				held.answer = 1
@@ -375,14 +515,53 @@ func AnswerDanger(prefix string, yes bool, now time.Time) int {
 	return n
 }
 
-// DangerAnswer reads a short chat reply as yes/no to a held ask.
+// DangerAnswer reads a short chat reply or option button label as yes/no to
+// a held ask.
 func DangerAnswer(text string) (yes, ok bool) {
 	t := strings.ToLower(strings.Trim(strings.TrimSpace(text), "。.!！~ "))
+	if t == "" {
+		return false, false
+	}
 	switch t {
 	case "确认", "確認", "可以", "同意", "好", "好的", "行", "执行", "继续", "yes", "y", "ok", "okay", "approve":
 		return true, true
 	case "拒绝", "拒絕", "不行", "不要", "不可以", "不同意", "取消", "别", "no", "n", "deny", "decline":
 		return false, true
+	}
+	// Structured ask_user option labels often append the action after a
+	// delimiter (e.g. "确认，创建 public 仓库 znsoftm/angrybird 并推送" or
+	// "确认，创建并推送"). Accept those explicit confirmations/rejections as
+	// well, while keeping arbitrary sentences untouched.
+	if len([]rune(t)) <= 80 && !strings.Contains(t, "\n") {
+		if idx := strings.IndexAny(t, "，,、：:;； "); idx > 0 {
+			lead := strings.TrimSpace(t[:idx])
+			switch lead {
+			case "确认", "確認", "同意", "approve", "yes", "ok", "okay":
+				return true, true
+			case "拒绝", "拒絕", "不同意", "取消", "deny", "decline", "no":
+				return false, true
+			}
+		}
+	}
+	return false, false
+}
+
+// DangerAnswerFromTurn extracts yes/no from either a direct user message or
+// the "User answer: ..." line inside a resumed commitment prompt.
+func DangerAnswerFromTurn(text string) (yes, ok bool) {
+	if y, matched := DangerAnswer(text); matched {
+		return y, true
+	}
+	if strings.Contains(text, "[Context hint]") || strings.Contains(text, "Assistant question:") {
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "User answer:") {
+				ans := strings.TrimSpace(strings.TrimPrefix(line, "User answer:"))
+				if y, matched := DangerAnswer(ans); matched {
+					return y, true
+				}
+			}
+		}
 	}
 	return false, false
 }

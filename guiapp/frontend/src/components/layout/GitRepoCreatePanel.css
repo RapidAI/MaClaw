@@ -8,15 +8,15 @@
     display: grid;
     gap: 12px;
     padding: 14px;
-    border: 1px dashed color-mix(in srgb, var(--theme-border, #d7dce5) 88%, transparent);
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 88%, transparent);
     border-radius: 12px;
-    background: color-mix(in srgb, var(--theme-surface, #ffffff) 96%, var(--theme-primary, #4f6bed) 4%);
+    background: color-mix(in srgb, var(--theme-text-primary, #172033) 2%, var(--theme-surface, #ffffff));
 }
 
 .grc-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 10px;
 }
 
 .grc-row--options {
@@ -26,74 +26,99 @@
 
 .grc-field {
     display: grid;
-    gap: 4px;
-    flex: 1 1 220px;
+    gap: 5px;
+    flex: 1 1 200px;
     min-width: 0;
 }
 
 .grc-label {
-    color: var(--theme-text-secondary, var(--theme-text-muted, #667085));
-    font-size: 0.78rem;
+    color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
+    font-size: 0.74rem;
+    font-weight: 600;
 }
 
 .grc-field select,
 .grc-field input {
     width: 100%;
+    height: 36px;
     box-sizing: border-box;
-    padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 90%, transparent);
-    border-radius: 8px;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 92%, transparent);
+    border-radius: 9px;
     background: var(--theme-surface, #ffffff);
     color: var(--theme-text-primary, var(--theme-text, #172033));
-    font-size: 0.86rem;
+    font-family: inherit;
+    font-size: 0.82rem;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .grc-field input:focus,
 .grc-field select:focus {
     outline: none;
-    border-color: var(--theme-primary, #4f6bed);
+    border-color: color-mix(in srgb, var(--theme-primary, #2f6fed) 68%, var(--theme-border, #d7dce5));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary, #2f6fed) 12%, transparent);
 }
 
 .grc-segmented {
     display: inline-flex;
-    overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 90%, transparent);
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
     border-radius: 8px;
+    background: color-mix(in srgb, var(--theme-text-primary, #172033) 5.5%, transparent);
     align-self: center;
 }
 
 .grc-segmented button {
-    border: none;
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 6px;
     background: transparent;
-    padding: 6px 14px;
-    font-size: 0.8rem;
+    color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 500;
     cursor: pointer;
-    color: var(--theme-text-secondary, var(--theme-text-muted, #667085));
-}
-
-.grc-segmented button + button {
-    border-left: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 90%, transparent);
+    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .grc-segmented button[aria-pressed='true'] {
-    background: var(--mc-btn-primary-bg);
-    color: var(--mc-btn-primary-ink);
+    background: var(--theme-surface, #ffffff);
+    color: var(--theme-text-primary, #172033);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 1px color-mix(in srgb, var(--theme-border, #d7dce5) 55%, transparent);
+}
+
+.grc-segmented button:hover:not(:disabled):not([aria-pressed='true']) {
+    color: var(--theme-text-primary, #172033);
+}
+
+.grc-segmented button:disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
+.grc-segmented button:focus-visible,
+.grc-submit:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f6fed) 55%, transparent);
+    outline-offset: 2px;
 }
 
 .grc-checkbox {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 0.82rem;
-    color: var(--theme-text-secondary, var(--theme-text-muted, #667085));
+    font-size: 0.78rem;
+    color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
     cursor: pointer;
 }
 
 .grc-note {
     margin: 0;
-    font-size: 0.78rem;
-    line-height: 1.5;
-    color: var(--theme-text-secondary, var(--theme-text-muted, #667085));
+    font-size: 0.74rem;
+    line-height: 1.45;
+    color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
 }
 
 .grc-note--error {
@@ -105,20 +130,20 @@
     border: none;
     background: none;
     padding: 0;
-    font-size: 0.78rem;
-    color: var(--theme-primary, #4f6bed);
+    font-size: 0.74rem;
+    color: var(--theme-primary, #2f6fed);
     cursor: pointer;
     text-decoration: underline;
 }
 
 .grc-availability {
     margin: 0;
-    font-size: 0.8rem;
-    line-height: 1.5;
+    font-size: 0.76rem;
+    line-height: 1.45;
 }
 
 .grc-availability--ok {
-    color: var(--theme-success, #1e8e5a);
+    color: var(--theme-success, #0f766e);
 }
 
 .grc-availability--bad {
@@ -127,23 +152,40 @@
 
 .grc-submit {
     justify-self: end;
-    padding: 8px 18px;
-    border: none;
-    border-radius: 8px;
+    height: 34px;
+    padding: 0 16px;
+    border: 1px solid var(--mc-btn-primary-border);
+    border-radius: 9px;
     background: var(--mc-btn-primary-bg);
     color: var(--mc-btn-primary-ink);
-    font-size: 0.86rem;
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
     cursor: pointer;
+    transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+.grc-submit:hover:not(:disabled) {
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .grc-submit:disabled {
-    opacity: 0.55;
+    opacity: 0.52;
     cursor: not-allowed;
 }
 
 .grc-note small {
     display: block;
     margin-top: 2px;
-    color: color-mix(in srgb, var(--theme-text-secondary, var(--theme-text-muted, #667085)) 82%, transparent);
+    color: color-mix(in srgb, var(--theme-text-secondary, var(--theme-text-muted, #5c6678)) 85%, transparent);
     word-break: break-all;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .grc-field select,
+    .grc-field input,
+    .grc-segmented button,
+    .grc-submit {
+        transition: none;
+    }
 }

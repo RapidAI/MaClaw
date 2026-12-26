@@ -64,10 +64,19 @@ func (h *IMMessageHandler) handleCodingWorkbenchIMCommand(
 	// starts again when this call returns, and only if that same goal should
 	// still continue.
 	resumeGoalTurn := h.suspendQueuedGoalTurn(strings.TrimSpace(msg.UserID))
-	defer resumeGoalTurn()
+	goalTurnResumedByPlan := false
+	defer func() {
+		if !goalTurnResumedByPlan {
+			resumeGoalTurn()
+		}
+	}()
 	userID := strings.TrimSpace(msg.UserID)
 	lower := strings.ToLower(strings.TrimSpace(trimmed))
 	dispatchPlan := codingWorkbenchSlashDispatches(lower)
+	var (
+		window     ownerTurnWindow
+		haveWindow bool
+	)
 	// Approve/Skip execute the pending plan, so they dispatch writers on the
 	// owner's workspace. They must hold the same exclusive turn window a
 	// message turn holds, which is also what mints their desktop Coding
@@ -76,13 +85,21 @@ func (h *IMMessageHandler) handleCodingWorkbenchIMCommand(
 	// A command already running inside an internal loop (background chat task)
 	// must not open a second window for the same owner.
 	if dispatchPlan && providedLoopCtx == nil && !msg.IsBackground {
-		window, timeoutResponse := h.beginOwnerTurnWindow(&msg, false)
+		var timeoutResponse *IMAgentResponse
+		window, timeoutResponse = h.beginOwnerTurnWindow(&msg, false)
 		if timeoutResponse != nil {
 			return timeoutResponse
 		}
+		haveWindow = true
 		msg.CodingTaskIngressToken = window.Token
-		defer window.Close()
 	}
+	closeWindow := func() {
+		if haveWindow {
+			window.Close()
+			haveWindow = false
+		}
+	}
+	defer closeWindow()
 	// Read the workbench state after the window: the turn that held the lock
 	// while this command waited may have moved it (files, step statuses, remote
 	// binding). The window itself needs no state from here.
@@ -93,11 +110,39 @@ func (h *IMMessageHandler) handleCodingWorkbenchIMCommand(
 	projectPath := h.codingSessionWorkRoot(userID, mem)
 
 	if dispatchPlan {
+		ownedExpect := goalContinuationExpect{}
+		haveOwnedExpect := false
+		if h != nil && h.app != nil && h.app.goalContinuation != nil {
+			ownedExpect = h.app.goalContinuation.peekContinuationExpect(userID)
+			haveOwnedExpect = true
+		}
+		var (
+			resp       *IMAgentResponse
+			dispatched bool
+		)
 		// Skip executes the original request as one direct step.
 		if lower == "/plan skip" {
-			return h.executeSkippedCodingPlan(userID, projectPath, mem, msg, onProgress, onToken)
+			resp, dispatched = h.executeSkippedCodingPlanTracked(userID, projectPath, mem, msg, onProgress, onToken)
+		} else {
+			resp, dispatched = h.executeApprovedCodingPlanTracked(userID, projectPath, mem, msg, onProgress, onToken)
 		}
-		return h.executeApprovedCodingPlan(userID, projectPath, mem, msg, onProgress, onToken)
+		if dispatched && providedLoopCtx == nil && h != nil && h.app != nil && h.app.goalContinuation != nil {
+			goalTurnResumedByPlan = true
+			closeWindow()
+			respSnapshot := IMAgentResponse{}
+			if resp != nil {
+				respSnapshot = *resp
+			}
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("[coding-plan] goal continuation panic user=%s panic=%v", userID, r)
+					}
+				}()
+				h.maybeScheduleGoalContinuationOwned(userID, &respSnapshot, msg.Platform, ownedExpect, haveOwnedExpect)
+			}()
+		}
+		return resp
 	}
 	resp := h.handleCodingWorkbenchSlash(userID, projectPath, trimmed)
 	if resp == nil {
@@ -181,8 +226,19 @@ func (h *IMMessageHandler) executeApprovedCodingPlan(
 	onProgress func(string),
 	onToken func(string),
 ) *IMAgentResponse {
+	resp, _ := h.executeApprovedCodingPlanTracked(userID, projectPath, mem, msg, onProgress, onToken)
+	return resp
+}
+
+func (h *IMMessageHandler) executeApprovedCodingPlanTracked(
+	userID, projectPath string,
+	mem stickyCodingWorkbenchMemory,
+	msg IMUserMessage,
+	onProgress func(string),
+	onToken func(string),
+) (*IMAgentResponse, bool) {
 	if h.codingPlanReviewIsLive(userID) {
-		return &IMAgentResponse{Text: "规划正在重新评审，请等待新方案发布后再确认。确认前不会改文件。"}
+		return &IMAgentResponse{Text: "规划正在重新评审，请等待新方案发布后再确认。确认前不会改文件。"}, false
 	}
 	// Validate the current execution context before consuming the pending plan.
 	// A disconnected SSH session or missing local workspace is recoverable; the
@@ -190,17 +246,17 @@ func (h *IMMessageHandler) executeApprovedCodingPlan(
 	// than having to recreate and re-edit the plan.
 	pending, ok := h.loadStickyPendingCodingPlan(userID)
 	if !ok {
-		return &IMAgentResponse{Text: "当前没有待批准的执行计划。可用 `/plan mode approve` 开启批准模式后再发起复杂任务。"}
+		return &IMAgentResponse{Text: "当前没有待批准的执行计划。可用 `/plan mode approve` 开启批准模式后再发起复杂任务。"}, false
 	}
 	projectPath, remoteCtx, remote, targetErr := h.resolveCodingPlanExecutionTarget(userID, projectPath, mem)
 	if targetErr != "" {
-		return &IMAgentResponse{Text: "无法开始实施；当前计划已保留。\n\n" + targetErr}
+		return &IMAgentResponse{Text: "无法开始实施；当前计划已保留。\n\n" + targetErr}, false
 	}
 	// Re-read atomically through the promotion helper after validation so the
 	// exact latest pending plan is what the runner consumes.
 	pending, ok = h.promotePendingToApprovedCodingPlan(userID)
 	if !ok {
-		return &IMAgentResponse{Text: "待确认计划刚刚被更新或清除，请查看当前计划后重试。"}
+		return &IMAgentResponse{Text: "待确认计划刚刚被更新或清除，请查看当前计划后重试。"}, false
 	}
 	marker := codingPlanApproveExecuteMarker
 
@@ -219,7 +275,8 @@ func (h *IMMessageHandler) executeApprovedCodingPlan(
 		if onProgress != nil {
 			onProgress(fmt.Sprintf("已批准计划，开始执行 %d 步…", len(pending.Tasks)))
 		}
-		return h.runRemoteCodingTemplateSubAgent(userID, marker+" "+pending.UserText, remoteCtx, loopCtx, onProgress, onToken)
+		resp := h.runRemoteCodingTemplateSubAgent(userID, marker+" "+pending.UserText, remoteCtx, loopCtx, onProgress, onToken)
+		return markPlanResponseStopped(resp, loopCtx), true
 	}
 	// Freeze the approved plan into an execution contract before dispatch
 	// (local targets only: remote files live on another filesystem, so input
@@ -235,7 +292,7 @@ func (h *IMMessageHandler) executeApprovedCodingPlan(
 		}
 		return &IMAgentResponse{Text: fmt.Sprintf(
 			"计划引用的输入文件不存在，无法开始实施；当前计划已恢复为待确认状态：\n\n%s\n\n请补齐文件或修正计划后重试。",
-			"• "+strings.Join(contract.MissingRequiredFiles, "\n• "))}
+			"• "+strings.Join(contract.MissingRequiredFiles, "\n• "))}, false
 	}
 	if onProgress != nil {
 		onProgress(fmt.Sprintf("已批准计划，开始执行 %d 步…", len(pending.Tasks)))
@@ -245,7 +302,8 @@ func (h *IMMessageHandler) executeApprovedCodingPlan(
 	if len(contract.Validators) > 0 {
 		h.storeApprovedPlanValidators(userID, contract.Validators, contract.ProjectPath)
 	}
-	return h.runCodingTemplateSubAgent(userID, marker+" "+pending.UserText, projectPath, loopCtx, onProgress, onToken)
+	resp := h.runCodingTemplateSubAgent(userID, marker+" "+pending.UserText, projectPath, loopCtx, onProgress, onToken)
+	return markPlanResponseStopped(resp, loopCtx), true
 }
 
 func (h *IMMessageHandler) executeSkippedCodingPlan(
@@ -255,6 +313,17 @@ func (h *IMMessageHandler) executeSkippedCodingPlan(
 	onProgress func(string),
 	onToken func(string),
 ) *IMAgentResponse {
+	resp, _ := h.executeSkippedCodingPlanTracked(userID, projectPath, mem, msg, onProgress, onToken)
+	return resp
+}
+
+func (h *IMMessageHandler) executeSkippedCodingPlanTracked(
+	userID, projectPath string,
+	mem stickyCodingWorkbenchMemory,
+	msg IMUserMessage,
+	onProgress func(string),
+	onToken func(string),
+) (*IMAgentResponse, bool) {
 	pending, ok := h.loadStickyPendingCodingPlan(userID)
 	orig := ""
 	if ok {
@@ -271,13 +340,13 @@ func (h *IMMessageHandler) executeSkippedCodingPlan(
 		h.updateStickyCodingWorkbenchMemory(userID, func(m *stickyCodingWorkbenchMemory) {
 			m.SkipNextPlan = true
 		})
-		return &IMAgentResponse{Text: "已设置跳过多步规划。请重新发送任务以单步直接执行。"}
+		return &IMAgentResponse{Text: "已设置跳过多步规划。请重新发送任务以单步直接执行。"}, false
 	}
 	// As with approval, do not discard a recoverable plan before checking the
 	// local/remote execution target.
 	projectPath, remoteCtx, remote, targetErr := h.resolveCodingPlanExecutionTarget(userID, projectPath, mem)
 	if targetErr != "" {
-		return &IMAgentResponse{Text: "无法直接执行；当前计划已保留。\n\n" + targetErr}
+		return &IMAgentResponse{Text: "无法直接执行；当前计划已保留。\n\n" + targetErr}, false
 	}
 	h.supersedeCodingPlanReview(userID)
 	h.clearStickyPendingCodingPlan(userID)
@@ -305,9 +374,22 @@ func (h *IMMessageHandler) executeSkippedCodingPlan(
 		onProgress("跳过规划，单步直接执行…")
 	}
 	if remote {
-		return h.runRemoteCodingTemplateSubAgent(userID, orig, remoteCtx, loopCtx, onProgress, onToken)
+		resp := h.runRemoteCodingTemplateSubAgent(userID, orig, remoteCtx, loopCtx, onProgress, onToken)
+		return markPlanResponseStopped(resp, loopCtx), true
 	}
-	return h.runCodingTemplateSubAgent(userID, orig, projectPath, loopCtx, onProgress, onToken)
+	resp := h.runCodingTemplateSubAgent(userID, orig, projectPath, loopCtx, onProgress, onToken)
+	return markPlanResponseStopped(resp, loopCtx), true
+}
+
+func markPlanResponseStopped(resp *IMAgentResponse, loopCtx *LoopContext) *IMAgentResponse {
+	if loopCtx == nil || !loopCtx.UserCancelled() {
+		return resp
+	}
+	if resp == nil {
+		return &IMAgentResponse{userStopped: true}
+	}
+	resp.userStopped = true
+	return resp
 }
 
 // resolveCodingPlanExecutionTarget validates the workspace before a pending

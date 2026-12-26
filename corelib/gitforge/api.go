@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -292,52 +293,10 @@ func splitField(raw []byte, key string) []string {
 
 // Issues lists issues. state is open, closed, or all.
 func (c *Client) Issues(ctx context.Context, repo Repo, state string, limit int) (string, error) {
-	state = normalizeState(repo.Service, state)
-	if limit < 1 || limit > 20 {
-		limit = 15
-	}
-	var path string
-	if repo.Service == GitLab {
-		path = "/projects/" + url.PathEscape(repo.Path) + "/issues?state=" + url.QueryEscape(state) + "&per_page=" + fmt.Sprint(limit) + "&order_by=updated_at"
-	} else {
-		path = "/repos/" + repo.Path + "/issues?state=" + url.QueryEscape(state) + "&per_page=" + fmt.Sprint(limit)
-	}
-	body, err := c.call(ctx, repo, http.MethodGet, path, nil)
-	if err != nil {
-		return "", err
-	}
-	var rows []map[string]any
-	if err := json.Unmarshal(body, &rows); err != nil {
-		return "", fmt.Errorf("%s issues: %w", repo.Service, err)
-	}
-	var b strings.Builder
-	n := 0
-	for _, row := range rows {
-		if repo.Service != GitLab {
-			if _, pr := row["pull_request"]; pr {
-				continue
-			}
-		}
-		n++
-		num := jsonNumber(row, "number")
-		if num == "" {
-			num = jsonNumber(row, "iid")
-		}
-		title := oneLine(jsonString(row, "title"), 180)
-		link := jsonString(row, "html_url")
-		if link == "" {
-			link = jsonString(row, "web_url")
-		}
-		updated := jsonString(row, "updated_at")
-		fmt.Fprintf(&b, "#%s %s\n%s\nupdated %s\n\n", num, title, link, updated)
-	}
-	if n == 0 {
-		return repo.Service + " " + repo.Path + " has no " + state + " issues", nil
-	}
-	return fmt.Sprintf("%s %s %d %s issues\n%s", repo.Service, repo.Path, n, state, b.String()), nil
+	return c.ListIssues(ctx, repo, IssueListOptions{State: state, Limit: limit})
 }
 
-// Issue returns one issue's title, state, and body.
+// Issue returns one issue's title, state, metadata, body, and recent comments.
 func (c *Client) Issue(ctx context.Context, repo Repo, number string) (string, error) {
 	number, err := issueNumber(number)
 	if err != nil {
@@ -359,22 +318,48 @@ func (c *Client) Issue(ctx context.Context, repo Repo, number string) (string, e
 	if link == "" {
 		link = jsonString(row, "web_url")
 	}
-	text := keepLines(jsonString(row, "body"), 2000)
+	author := nestedString(row, "user", "login")
+	if author == "" {
+		author = nestedString(row, "author", "username")
+	}
+	labels := extractLabelNames(row["labels"])
+	assignees := extractAssigneeNames(row["assignees"])
+	text := keepLines(jsonString(row, "body"), 4000)
 	if text == "" {
-		text = keepLines(jsonString(row, "description"), 2000)
+		text = keepLines(jsonString(row, "description"), 4000)
 	}
-	out := fmt.Sprintf("#%s %s\nstate %s\n%s\n%s", number, oneLine(jsonString(row, "title"), 180), jsonString(row, "state"), link, text)
+	var b strings.Builder
+	fmt.Fprintf(&b, "#%s %s\nstate %s\n", number, oneLine(jsonString(row, "title"), 180), jsonString(row, "state"))
+	if author != "" {
+		fmt.Fprintf(&b, "author %s\n", author)
+	}
+	if len(labels) > 0 {
+		fmt.Fprintf(&b, "labels %s\n", strings.Join(labels, ", "))
+	}
+	if len(assignees) > 0 {
+		fmt.Fprintf(&b, "assignees %s\n", strings.Join(assignees, ", "))
+	}
+	if created := jsonString(row, "created_at"); created != "" {
+		fmt.Fprintf(&b, "created %s | updated %s\n", created, jsonString(row, "updated_at"))
+	}
+	if link != "" {
+		fmt.Fprintf(&b, "%s\n", link)
+	}
+	if text != "" {
+		b.WriteString(text)
+	}
 	if notes := c.issueNotes(ctx, repo, number); notes != "" {
-		out += "\n" + notes
+		b.WriteByte('\n')
+		b.WriteString(notes)
 	}
-	return out, nil
+	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 func (c *Client) issueNotes(ctx context.Context, repo Repo, number string) string {
-	path := "/repos/" + repo.Path + "/issues/" + number + "/comments?per_page=5&sort=created&direction=desc"
+	path := "/repos/" + repo.Path + "/issues/" + number + "/comments?per_page=100&sort=created&direction=desc"
 	author, bodyKey := "user", "body"
 	if repo.Service == GitLab {
-		path = "/projects/" + url.PathEscape(repo.Path) + "/issues/" + number + "/notes?per_page=10&sort=desc"
+		path = "/projects/" + url.PathEscape(repo.Path) + "/issues/" + number + "/notes?per_page=50&sort=desc"
 		author = "author"
 	}
 	raw, err := c.call(ctx, repo, http.MethodGet, path, nil)
@@ -385,13 +370,18 @@ func (c *Client) issueNotes(ctx context.Context, repo Repo, number string) strin
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return ""
 	}
-	var b strings.Builder
-	n := 0
+	type noteLine struct {
+		id      string
+		who     string
+		created string
+		body    string
+	}
+	collected := make([]noteLine, 0, len(rows))
 	for _, row := range rows {
 		if sys, _ := row["system"].(bool); sys {
 			continue
 		}
-		note := oneLine(jsonString(row, bodyKey), 400)
+		note := oneLine(jsonString(row, bodyKey), 500)
 		if note == "" {
 			continue
 		}
@@ -399,13 +389,41 @@ func (c *Client) issueNotes(ctx context.Context, repo Repo, number string) strin
 		if who == "" {
 			who = nestedString(row, author, "username")
 		}
-		if n == 0 {
-			b.WriteString("notes:\n")
+		collected = append(collected, noteLine{
+			id:      jsonNumber(row, "id"),
+			who:     who,
+			created: jsonString(row, "created_at"),
+			body:    note,
+		})
+	}
+	if len(collected) == 0 {
+		return ""
+	}
+	// Sort chronologically (oldest -> newest) regardless of whether the forge
+	// returned comments ascending (GitHub) or descending (GitLab), and keep the
+	// most recent 20 comments.
+	if len(collected) > 1 {
+		sort.SliceStable(collected, func(i, j int) bool {
+			if collected[i].created != "" && collected[j].created != "" && collected[i].created != collected[j].created {
+				return collected[i].created < collected[j].created
+			}
+			return false
+		})
+	}
+	if len(collected) > 20 {
+		collected = collected[len(collected)-20:]
+	}
+	var b strings.Builder
+	b.WriteString("notes:\n")
+	for _, n := range collected {
+		prefix := "-"
+		if n.id != "" {
+			prefix = fmt.Sprintf("- [id=%s]", n.id)
 		}
-		n++
-		fmt.Fprintf(&b, "- %s: %s\n", who, note)
-		if n >= 5 {
-			break
+		if n.created != "" {
+			fmt.Fprintf(&b, "%s %s (%s): %s\n", prefix, n.who, n.created, n.body)
+		} else {
+			fmt.Fprintf(&b, "%s %s: %s\n", prefix, n.who, n.body)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

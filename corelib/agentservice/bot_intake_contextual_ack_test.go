@@ -81,3 +81,30 @@ func TestAnswerIntakeQuestionIncludesTaskAndQuestionContext(t *testing.T) {
 		t.Fatalf("unexpected ack: %q", out.Ack)
 	}
 }
+
+func TestRouteWaitingReplyDoesNotHijackOpenDraftFollowUp(t *testing.T) {
+	svc := &Service{}
+	c := Commitment{
+		ID:           "c_old_release",
+		Title:        "在仓库 https://github.com/znsoftm/angrybird （本地工作目录 /home/desktop/work/bot_1）发布",
+		Status:       CommitmentStatusWaiting,
+		WaitReason:   CommitmentWaitUserInput,
+		OpenQuestion: "我想执行「发版 znsoftm/angrybird v1.0.0 @ main」再继续，可以吗？",
+	}
+	classify := func(_ context.Context, _, _ string) (string, error) {
+		return `{"ack":"should not hijack"}`, nil
+	}
+	// With an open draft ("手机上画面不完整"), a zero-overlap follow-up like
+	// "这是横屏上" must fall through to the main LLM intake classifier.
+	if out, ok := svc.routeWaitingReplyWithOptions(context.Background(), []Commitment{c}, "这是横屏上", "zh", "", classify, true); ok {
+		t.Fatalf("expected follow-up to open draft not to be hijacked by unrelated waiting task, got %+v", out)
+	}
+	// Fallback title cleanup must never slice a URL mid-path.
+	fb := answerFallbackWithContext("zh", "确认", c.Title)
+	if strings.Contains(fb, "https://") || strings.Contains(fb, "/home/") {
+		t.Fatalf("fallback ack leaked raw URL or local path: %q", fb)
+	}
+	if !strings.Contains(fb, "znsoftm/angrybird") {
+		t.Fatalf("fallback ack lost repo name: %q", fb)
+	}
+}

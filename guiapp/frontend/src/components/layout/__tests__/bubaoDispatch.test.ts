@@ -59,6 +59,19 @@ describe('调度回合的识别', () => {
         expect(bubaoDispatchNamedRows('帮我把 AI 那部分理一理', short).map((row) => row.name)).toEqual(['AI']);
     });
 
+    it('纯问候或单字中文短名不误命中日常寒暄，除非明确指代任务', () => {
+        const noisy: BubaoDispatchRow[] = [
+            { name: '你好', projectPath: 'D:/data/tasks/hi-1' },
+            { name: 'hi', projectPath: 'D:/data/tasks/hi-en' },
+            { name: '天', projectPath: 'D:/data/tasks/day-2' },
+        ];
+        expect(bubaoDispatchPointsAtExistingWork('你好呀，北京最近怎样？', noisy)).toBe(false);
+        expect(bubaoDispatchPointsAtExistingWork('hi, how is Beijing?', noisy)).toBe(false);
+        expect(bubaoDispatchPointsAtExistingWork('今天天气真好', noisy)).toBe(false);
+        expect(bubaoDispatchNamedRows('看看刚才你好那个任务', noisy).map((row) => row.name)).toEqual(['你好']);
+        expect(bubaoDispatchNamedRows('check the hi task', noisy).map((row) => row.name)).toEqual(['hi']);
+    });
+
     it('说的是「那一堆」也算指着家里已有的那几件', () => {
         expect(bubaoDispatchPointsAtExistingWork('我这几个项目的情况怎么样', rows)).toBe(true);
         expect(bubaoDispatchPointsAtExistingWork('手上这些活理一理', rows)).toBe(true);

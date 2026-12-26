@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ type repoAuthWait struct {
 	status string
 	note   string
 	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 var repoAuthWaits sync.Map
@@ -65,28 +67,44 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 	if err != nil {
 		return "", err
 	}
+	requestedScopes := strings.TrimSpace(stringArg(args, "scopes"))
 	bot := desktopRepoBot(scope)
-	if desktopRepoTokenOf(bot, service) != "" && strings.TrimSpace(stringArg(args, "scopes")) == "" {
+	if desktopRepoTokenOf(bot, service) != "" && requestedScopes == "" {
 		return desktopRepoConnectedText(bot, service), nil
 	}
-	// The owner already granted this service to the whole team. The bot
-	// reuses that login instead of asking the person to authorize again.
-	// The owner's login carries the scopes it was created with, so a scope
-	// request does not restart a login: it is already satisfied by that
-	// credential.
-	if _, team := desktopRepoServiceToken(scope, service); team {
-		desktopRepoTeamPick(bot, service)
-		return desktopRepoTeamGrantedText(service), nil
+	// The owner already granted this service to the whole team. Reuse that
+	// login instead of asking the person to authorize again — unless the
+	// caller explicitly requested GitHub scopes that the team token is
+	// confirmed to be missing (e.g. an older "read:user, repo" token when
+	// pushing .github/workflows/*.yml requires "workflow").
+	if teamToken, team := desktopRepoServiceToken(scope, service); team {
+		needReauth := false
+		if service == gitforge.GitHub && requestedScopes != "" {
+			if missing, checked := desktopGitHubMissingScopes(ctx, teamToken, scopes); checked && len(missing) > 0 {
+				needReauth = true
+				merged := mergeGitHubScopes(scopes, "read:user repo")
+				if normalized, normErr := gitforge.AuthorizeScopes(service, merged); normErr == nil {
+					scopes = normalized
+				} else {
+					scopes = merged
+				}
+			}
+		}
+		if !needReauth {
+			desktopRepoTeamPick(bot, service)
+			return desktopRepoTeamGrantedText(service), nil
+		}
 	}
 	key := bot + "\x00" + service
 	if value, ok := repoAuthWaits.Load(key); ok {
 		wait := value.(*repoAuthWait)
 		wait.mu.Lock()
-		same := wait.status == "pending" && wait.scopes == scopes && wait.link != ""
+		same := wait.status == "pending" && sameScopeSet(wait.scopes, scopes) && wait.link != ""
 		link := wait.link
+		waitScopes := wait.scopes
 		wait.mu.Unlock()
 		if same {
-			return desktopRepoConnectText(service, scopes, link), nil
+			return desktopRepoConnectText(service, waitScopes, link), nil
 		}
 	}
 	gitlabHost := ""
@@ -97,7 +115,7 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 		ctx = context.Background()
 	}
 	userCode, deviceCode, interval, err := desktopRepoStartDevice(ctx, service, scopes, gitlabHost)
-	if err != nil && service == gitforge.GitHub && scopes != "read:user repo" {
+	if err != nil && service == gitforge.GitHub && requestedScopes == "" && scopes != "read:user repo" {
 		scopes = "read:user repo"
 		userCode, deviceCode, interval, err = desktopRepoStartDevice(ctx, service, scopes, gitlabHost)
 	}
@@ -112,7 +130,7 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 		return "", err
 	}
 	pollCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	wait := &repoAuthWait{link: link, scopes: scopes, status: "pending", cancel: cancel}
+	wait := &repoAuthWait{link: link, scopes: scopes, status: "pending", cancel: cancel, done: make(chan struct{})}
 	if previous, loaded := repoAuthWaits.Swap(key, wait); loaded {
 		if old, ok := previous.(*repoAuthWait); ok && old.cancel != nil {
 			old.cancel()
@@ -122,8 +140,133 @@ func desktopRepoConnect(ctx context.Context, scope agentruntime.Scope, args map[
 	return desktopRepoConnectText(service, scopes, link), nil
 }
 
+// desktopRepoAwaitPendingAuth waits briefly for an in-flight device-code
+// poller to save a newly authorized token. This avoids the race where a user
+// clicks Authorize on GitHub and immediately replies "已授权完成，再推一次"
+// before the 5-second device poll tick finishes.
+func desktopRepoAwaitPendingAuth(ctx context.Context, bot, service string, maxWait time.Duration) {
+	if maxWait <= 0 || strings.TrimSpace(bot) == "" || strings.TrimSpace(service) == "" {
+		return
+	}
+	value, ok := repoAuthWaits.Load(bot + "\x00" + service)
+	if !ok {
+		return
+	}
+	wait, _ := value.(*repoAuthWait)
+	if wait == nil || wait.done == nil {
+		return
+	}
+	wait.mu.Lock()
+	pending := wait.status == "pending"
+	wait.mu.Unlock()
+	if !pending {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-wait.done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
 func desktopRepoConnectText(service, scopes, link string) string {
 	return "把这个链接发给这个人。他在页面上确认组织访问和这些权限：" + scopes + "\n" + link + "\n授权完成后让他回复一声。不要让他把 token 发到对话里，也不要自己打开这个网站。"
+}
+
+// desktopGitHubMissingScopes probes GitHub's X-OAuth-Scopes header for the
+// given token and reports which requested scopes are missing. When the probe
+// fails (network blip, non-200, or missing header such as fine-grained PATs),
+// checked is false so callers stay conservative and do not force a re-login.
+func desktopGitHubMissingScopes(ctx context.Context, token, requested string) (missing []string, checked bool) {
+	token = strings.TrimSpace(token)
+	if token == "" || strings.TrimSpace(requested) == "" {
+		return nil, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, "https://api.github.com/user", nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "maclaw-repo-connect")
+	client := desktopRepoHTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	rawScopes := strings.TrimSpace(resp.Header.Get("X-OAuth-Scopes"))
+	if rawScopes == "" {
+		return nil, false
+	}
+	have := map[string]bool{}
+	for _, s := range strings.Fields(strings.ReplaceAll(rawScopes, ",", " ")) {
+		have[strings.ToLower(strings.TrimSpace(s))] = true
+	}
+	for _, reqScope := range strings.Fields(strings.ReplaceAll(requested, ",", " ")) {
+		rs := strings.ToLower(strings.TrimSpace(reqScope))
+		if rs == "" || have[rs] {
+			continue
+		}
+		if rs == "public_repo" && have["repo"] {
+			continue
+		}
+		missing = append(missing, reqScope)
+	}
+	return missing, true
+}
+
+func mergeGitHubScopes(base, extra string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range append(strings.Fields(strings.ReplaceAll(base, ",", " ")), strings.Fields(strings.ReplaceAll(extra, ",", " "))...) {
+		k := strings.ToLower(strings.TrimSpace(s))
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, s)
+	}
+	return strings.Join(out, " ")
+}
+
+func sameScopeSet(a, b string) bool {
+	toSet := func(raw string) map[string]bool {
+		m := map[string]bool{}
+		for _, s := range strings.Fields(strings.ReplaceAll(raw, ",", " ")) {
+			k := strings.ToLower(strings.TrimSpace(s))
+			if k != "" {
+				m[k] = true
+			}
+		}
+		return m
+	}
+	sa, sb := toSet(a), toSet(b)
+	if len(sa) == 0 || len(sa) != len(sb) {
+		return false
+	}
+	for k := range sa {
+		if !sb[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // desktopRepoTeamGrantedText tells the model that the whole team already
@@ -172,6 +315,11 @@ func desktopRepoConnectedText(bot, service string) string {
 }
 
 func desktopRepoPoll(ctx context.Context, bot, service, gitlabHost, deviceCode string, interval int, wait *repoAuthWait) {
+	defer func() {
+		if wait != nil && wait.done != nil {
+			close(wait.done)
+		}
+	}()
 	token, err := desktopRepoPollDevice(ctx, service, deviceCode, gitlabHost, interval)
 	wait.mu.Lock()
 	defer wait.mu.Unlock()
@@ -187,6 +335,11 @@ func desktopRepoPoll(ctx context.Context, bot, service, gitlabHost, deviceCode s
 	desktopSaveBotSecret(bot, name, token)
 	if service == gitforge.GitLab {
 		desktopSetGitLabBearer(bot)
+	}
+	if desktopRepoHasChoice(bot, service) {
+		wait.status = "ok"
+		wait.note = service + " 授权已更新，已保留原有仓库范围，可以继续操作。"
+		return
 	}
 	desktopMarkRepoPick(bot, service)
 	wait.status = "ok"

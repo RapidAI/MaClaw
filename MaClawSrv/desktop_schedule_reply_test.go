@@ -363,3 +363,83 @@ func TestDesktopScheduleDropLabelSentenceInsideTheModelsOwnSentence(t *testing.T
 		t.Fatalf("the label came back as the previous round: %q", got)
 	}
 }
+
+func TestDesktopScheduleTurnTextCarriesSilentTokenRule(t *testing.T) {
+	task := &scheduler.ScheduledTask{ID: "sched-silent", DesktopBotID: "bot_1", Action: "检查收件箱"}
+	text := desktopBotScheduleTurnText(task, false, "")
+	if !strings.Contains(text, "NO_UPDATE") {
+		t.Fatalf("scheduled prompt does not teach NO_UPDATE: %q", text)
+	}
+}
+
+func TestDesktopScheduleReplyRewriteSilencesWhenModelReturnsNoUpdate(t *testing.T) {
+	oldCompose := desktopScheduleReplyCompose
+	oldModel := desktopScheduleReplyModelConfig
+	t.Cleanup(func() {
+		desktopScheduleReplyCompose = oldCompose
+		desktopScheduleReplyModelConfig = oldModel
+	})
+	desktopScheduleReplyModelConfig = func(context.Context, *agentservice.Service, agentruntime.Scope, *agentservice.Run) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "http://model.test", Model: "m"}, true
+	}
+	desktopScheduleReplyCompose = func(context.Context, corelib.MaclawLLMConfig, *http.Client, agent.DesktopReplyInput) (string, error) {
+		return "NO_UPDATE", nil
+	}
+	run := &agentservice.Run{ID: "run_silent_rewrite", Metadata: map[string]string{"bot_origin": "schedule", "control_input": "true"}}
+	msg := &agentservice.Message{
+		Content:  "这轮我又看了一眼收件箱，还是空的，bot5 的实测结论和截图也还没交回来。",
+		Metadata: map[string]string{"send_to_user": "这轮我又看了一眼收件箱，还是空的，bot5 的实测结论和截图也还没交回来。", "send_to_user_kind": "report"},
+	}
+	desktopScheduleReplyRewrite(context.Background(), &agentservice.Service{}, agentruntime.Scope{}, run, msg)
+	if msg.Content != "" {
+		t.Fatalf("expected empty content for silent rewrite, got %q", msg.Content)
+	}
+	if msg.Metadata["send_to_user"] != "" {
+		t.Fatalf("expected empty send_to_user for silent rewrite, got %q", msg.Metadata["send_to_user"])
+	}
+	if msg.Metadata["send_to_user_kind"] != "" {
+		t.Fatalf("expected send_to_user_kind cleared for silent rewrite, got %q", msg.Metadata["send_to_user_kind"])
+	}
+}
+
+func TestDesktopScheduleReplyRewriteSilencesNoUpdateFastPath(t *testing.T) {
+	oldCompose := desktopScheduleReplyCompose
+	oldModel := desktopScheduleReplyModelConfig
+	t.Cleanup(func() {
+		desktopScheduleReplyCompose = oldCompose
+		desktopScheduleReplyModelConfig = oldModel
+	})
+	called := false
+	desktopScheduleReplyModelConfig = func(context.Context, *agentservice.Service, agentruntime.Scope, *agentservice.Run) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "http://model.test", Model: "m"}, true
+	}
+	desktopScheduleReplyCompose = func(context.Context, corelib.MaclawLLMConfig, *http.Client, agent.DesktopReplyInput) (string, error) {
+		called = true
+		return "should not be called", nil
+	}
+	run := &agentservice.Run{ID: "run_silent_fast", Metadata: map[string]string{"bot_origin": "schedule", "control_input": "true"}}
+	msg := &agentservice.Message{
+		Content:  "NO_UPDATE",
+		Metadata: map[string]string{"send_to_user": "NO_UPDATE", "send_to_user_kind": "report"},
+	}
+	desktopScheduleReplyRewrite(context.Background(), &agentservice.Service{}, agentruntime.Scope{}, run, msg)
+	if called {
+		t.Fatal("NO_UPDATE fast path should not invoke the rewrite model")
+	}
+	if msg.Content != "" || msg.Metadata["send_to_user"] != "" || msg.Metadata["send_to_user_kind"] != "" {
+		t.Fatalf("expected empty message and cleared kind, got content=%q meta=%#v", msg.Content, msg.Metadata)
+	}
+}
+
+func TestDesktopStripSilentTokenToleratesFormatting(t *testing.T) {
+	for _, raw := range []string{"NO_UPDATE", "`NO_UPDATE`", "**NO_UPDATE**", "NO_UPDATE。", "NO_UPDATE.", "“NO_UPDATE”"} {
+		out, silent := desktopStripSilentToken(raw)
+		if !silent || out != "" {
+			t.Fatalf("expected %q to be silent, got out=%q silent=%v", raw, out, silent)
+		}
+	}
+	out, silent := desktopStripSilentToken("NO_UPDATE。\nznsoftm/angrybird 已建好并推送。")
+	if silent || out != "znsoftm/angrybird 已建好并推送。" {
+		t.Fatalf("expected real news kept, got out=%q silent=%v", out, silent)
+	}
+}

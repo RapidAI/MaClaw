@@ -69,6 +69,28 @@ func TestCommitmentNotificationBodyDropsTheTokenOnly(t *testing.T) {
 	if !keep || body != "APK 已经发给你了。" {
 		t.Fatalf("body = %q keep = %v", body, keep)
 	}
+	for _, raw := range []string{"`NO_UPDATE`", "**NO_UPDATE**", "NO_UPDATE。", "NO_UPDATE.", "“NO_UPDATE”"} {
+		if !commitmentNotificationIsSilent(raw) {
+			t.Fatalf("expected %q to be treated as silent", raw)
+		}
+		if b, k := commitmentNotificationBody(raw); k || b != "" {
+			t.Fatalf("expected %q dropped, got body=%q keep=%v", raw, b, k)
+		}
+	}
+}
+
+func TestSilencedScheduleRunDoesNotQueueGenericWaitingNotice(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	silent := newSilentCommitment(t, ctx, store, p, inst, sess, "run-sched-silent", "msg-sched-silent", "")
+	silent.run.Metadata = map[string]string{"bot_origin": "schedule"}
+	svc.queueCommitmentRunNotification(store, silent.lease, silent.run)
+	var rows int
+	if err := store.db.QueryRow(`SELECT count(1) FROM notification_outbox`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("silenced schedule run must not queue generic waiting notice, got %d row(s)", rows)
+	}
 }
 
 type silentCommitmentFixture struct {

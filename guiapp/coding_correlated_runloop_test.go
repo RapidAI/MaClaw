@@ -12,6 +12,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/googleaiultra"
 )
 
 // End-to-end through agent.RunLoop: on the correlated local desktop boundary
@@ -94,5 +95,55 @@ func TestCodingCorrelatedLocalRunLoopRejectsWriteWithoutResponseID(t *testing.T)
 	}
 	if !strings.Contains(denial, "static_response_correlation_missing") {
 		t.Fatalf("denial must name the missing correlation, got %q", denial)
+	}
+}
+
+// Regression: Google Interactions (Gemini Ultra, store:false) may omit
+// interaction.id on interaction.completed while still issuing a provider
+// function_call step.id on the wire. Correlated local coding must bind that
+// provider correlation and allow write_file through the dispatch gate.
+func TestCodingCorrelatedLocalRunLoopGoogleInteractionsStatelessWrite(t *testing.T) {
+	project := t.TempDir()
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) == 1 {
+			_, _ = io.WriteString(w, ""+
+				"data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"call_9215823997800088348\",\"name\":\"write_file\"}}\n\n"+
+				"data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\",\\\"content\\\":\\\"[package]\\\\nname = \\\\\\\"demo\\\\\\\"\\\\n\\\"}\"}}\n\n"+
+				"data: {\"event_type\":\"step.stop\",\"index\":0}\n\n"+
+				"data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}\n\n"+
+				"data: [DONE]\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, ""+
+			"data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n"+
+			"data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"done\"}}\n\n"+
+			"data: {\"event_type\":\"step.stop\",\"index\":0}\n\n"+
+			"data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}\n\n"+
+			"data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			handler:                  &IMMessageHandler{},
+			cfg:                      corelib.MaclawLLMConfig{URL: server.URL, Key: "tok-test", Model: "gemini-helium", Protocol: googleaiultra.Protocol},
+			projectPath:              project,
+			fullEnvironment:          true,
+			correlatedLocalExecution: true,
+		},
+		task: &TaskItem{Title: "setup cargo", Description: "write Cargo.toml", RequestKind: codingRequestImplementation},
+	}
+	result := agent.RunLoop(cb, "write Cargo.toml", nil, server.Client())
+	if result.Error != "" || result.Text != "done" || result.ToolCalls != 1 {
+		t.Fatalf("result=%+v", result)
+	}
+	data, err := os.ReadFile(filepath.Join(project, "Cargo.toml"))
+	if err != nil {
+		t.Fatalf("stateless google_interactions write did not land on disk: %v", err)
+	}
+	if !strings.Contains(string(data), `name = "demo"`) {
+		t.Fatalf("unexpected written content: %q", data)
 	}
 }

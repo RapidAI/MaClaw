@@ -40,8 +40,9 @@ func StripPlanModeLabels(s string) string {
 // specRec is one bot's unfinished spec. gen moves on every replace from a
 // new message, so a background write from an older turn cannot land later.
 type specRec struct {
-	text string
-	gen  uint64
+	text      string
+	gen       uint64
+	undecided bool
 }
 
 var (
@@ -51,11 +52,12 @@ var (
 )
 
 type specDiskItem struct {
-	Tenant string `json:"tenant"`
-	User   string `json:"user"`
-	Bot    string `json:"bot"`
-	Gen    uint64 `json:"gen"`
-	Text   string `json:"text"`
+	Tenant    string `json:"tenant"`
+	User      string `json:"user"`
+	Bot       string `json:"bot"`
+	Gen       uint64 `json:"gen"`
+	Text      string `json:"text"`
+	Undecided bool   `json:"undecided,omitempty"`
 }
 
 // BindSpecFile loads the open specs and keeps later edits in that file, so a
@@ -91,7 +93,7 @@ func BindSpecFile(path string) error {
 			if gen == 0 {
 				gen = 1
 			}
-			recs[key] = specRec{text: text, gen: gen}
+			recs[key] = specRec{text: text, gen: gen, undecided: item.Undecided}
 		}
 	}
 	specMu.Lock()
@@ -121,7 +123,7 @@ func persistSpecsLocked() {
 		if len(parts) != 3 {
 			continue
 		}
-		items = append(items, specDiskItem{Tenant: parts[0], User: parts[1], Bot: parts[2], Gen: rec.gen, Text: text})
+		items = append(items, specDiskItem{Tenant: parts[0], User: parts[1], Bot: parts[2], Gen: rec.gen, Text: text, Undecided: rec.undecided})
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Tenant != items[j].Tenant {
@@ -162,6 +164,17 @@ func specKey(tenant, user, bot string) string {
 // NoteSpec stores the spec written so far and returns its generation.
 // An empty instruction is ignored and returns 0.
 func NoteSpec(tenant, user, bot, instruction string) uint64 {
+	return noteSpec(tenant, user, bot, instruction, false)
+}
+
+// NoteUndecidedSpec stores a raw undecided hold produced when the intake
+// classifier timed out or was unreachable, distinguishing it from an
+// intentional multi-turn specification card.
+func NoteUndecidedSpec(tenant, user, bot, instruction string) uint64 {
+	return noteSpec(tenant, user, bot, instruction, true)
+}
+
+func noteSpec(tenant, user, bot, instruction string, undecided bool) uint64 {
 	key := specKey(tenant, user, bot)
 	instruction = strings.TrimSpace(instruction)
 	if key == "" || instruction == "" {
@@ -172,9 +185,23 @@ func NoteSpec(tenant, user, bot, instruction string) uint64 {
 	rec := specRecs[key]
 	rec.gen++
 	rec.text = instruction
+	rec.undecided = undecided
 	specRecs[key] = rec
 	persistSpecsLocked()
 	return rec.gen
+}
+
+// SpecIsUndecided reports whether this bot's open spec is only a raw
+// classifier-timeout hold rather than an intentional specification card.
+func SpecIsUndecided(tenant, user, bot string) bool {
+	key := specKey(tenant, user, bot)
+	if key == "" {
+		return false
+	}
+	specMu.Lock()
+	defer specMu.Unlock()
+	rec, ok := specRecs[key]
+	return ok && strings.TrimSpace(rec.text) != "" && rec.undecided
 }
 
 // SpecOf is the open spec, or empty when this bot is not specifying.

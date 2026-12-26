@@ -38,7 +38,7 @@ const desktopScheduleReplyRule = "这一轮的结果要写成一条给这个人�
 	"上面那件事是定时任务登记时写下来的，是机器文本：照着做就行，不要把它抄给这个人。" +
 	"这条消息里不许出现命令、命令行、脚本、代码、参数、路径、密钥、主机名、端口、账号、工作目录和终端输出，用大白话说你做了什么事。" +
 	"没有核实的事情不要说成已经完成；还在跑、结果还没出来、或者需要这个人做决定，就照实说还在等什么。" +
-	"没有变化就什么都不要写。"
+	"如果这一轮只是例行检查，没有新进展、没有新消息、结果和上一轮差不多、还在等同一件事，或者不需要这个人做任何事，就只回复 NO_UPDATE，不要写任何解释、安抚或「没打扰你」之类的话。"
 
 // desktopScheduleOutcomeText is the measured state of a round in words the
 // model can put into a sentence. It is the ground truth the rewrite uses:
@@ -193,10 +193,7 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	}
 	if stripped, silent := desktopStripSilentToken(draft); silent {
 		desktopScheduleReplyLog(run, "silent token")
-		msg.Content = ""
-		if msg.Metadata != nil {
-			msg.Metadata["send_to_user"] = ""
-		}
+		desktopSilenceScheduleMessage(msg)
 		return
 	} else if stripped != draft {
 		draft = stripped
@@ -210,15 +207,11 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	// The comparison is against the sentence the person actually read
 	// last time, so the host's own status line does not make two
 	// different rounds look identical.
-	if previous := desktopScheduleLastRoundForRun(ctx, svc, scope, run); previous != "" {
-		if desktopScheduleSameVisibleRound(previous, draft) {
-			desktopScheduleReplyLog(run, "the same as the previous round")
-			msg.Content = ""
-			if msg.Metadata != nil {
-				msg.Metadata["send_to_user"] = ""
-			}
-			return
-		}
+	previous := desktopScheduleLastRoundForRun(ctx, svc, scope, run)
+	if previous != "" && desktopScheduleSameVisibleRound(previous, draft) {
+		desktopScheduleReplyLog(run, "the same as the previous round")
+		desktopSilenceScheduleMessage(msg)
+		return
 	}
 	// The host's own completion word ("做成了。") is not part of what the
 	// person read: it is a receipt stamp in front of the model's sentence.
@@ -231,7 +224,7 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	// not be asked to write the sentence again.
 	draft = desktopbot.StripCommandText(draft)
 	if draft == "" {
-		msg.Content = ""
+		desktopSilenceScheduleMessage(msg)
 		desktopScheduleReplyLog(run, "draft was only a command")
 		return
 	}
@@ -262,7 +255,7 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		outcome = strings.TrimSpace(msg.Metadata[agentservice.TaskOutcomeKey])
 	}
 	text, err := desktopScheduleReplyCompose(ctx, cfg, nil, agent.DesktopReplyInput{
-		Previous:    desktopScheduleLastRoundForRun(ctx, svc, scope, run),
+		Previous:    previous,
 		Draft:       draft,
 		Outcome:     outcome,
 		OutcomeText: desktopScheduleOutcomeText(outcome),
@@ -275,6 +268,13 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	if text == "" {
 		desktopScheduleReplyLog(run, "the rewrite came back empty")
 		return
+	}
+	if stripped, silent := desktopStripSilentToken(text); silent {
+		desktopScheduleReplyLog(run, "rewrite decided silent (no new update)")
+		desktopSilenceScheduleMessage(msg)
+		return
+	} else if stripped != text {
+		text = stripped
 	}
 	// The model sometimes answers with the host's own label ("这一轮实际核到
 	// 的状态是，这件事已经做完了。"). That line is the host's note, not the
@@ -294,6 +294,21 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		msg.Metadata["send_to_user_kind"] = "report"
 	}
 	desktopScheduleReplyLog(run, "rewritten")
+}
+
+// desktopSilenceScheduleMessage clears every user-visible field of a scheduled
+// round that has nothing new to report, so downstream delivery and receipt
+// code treat it as silent uniformly.
+func desktopSilenceScheduleMessage(msg *agentservice.Message) {
+	if msg == nil {
+		return
+	}
+	msg.Content = ""
+	if msg.Metadata == nil {
+		msg.Metadata = map[string]string{}
+	}
+	msg.Metadata["send_to_user"] = ""
+	delete(msg.Metadata, "send_to_user_kind")
 }
 
 // desktopScheduleSameVisibleRound reports whether this round says exactly

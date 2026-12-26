@@ -99,6 +99,17 @@ func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history [
 	compacted := false
 	if willCompact || historyMayHaveCompacted(history, trimmed) {
 		trimmed, compacted = h.preserveAutoCompactionHistory(userID, history, trimmed)
+		if compacted {
+			// Compaction replaces the active branch with a new linear sequence
+			// (anchors + checkpoint + recent tail). Keeping old node ID/ParentID
+			// values causes ConversationMemory.Save to merge entries back into the
+			// pre-compaction parent chain: the checkpoint becomes a disconnected
+			// side node and the next Load() reloads all dropped entries again.
+			for i := range trimmed {
+				trimmed[i].ID = ""
+				trimmed[i].ParentID = ""
+			}
+		}
 	}
 	// A file-companion /clear or a synced transcript bumps a generation the
 	// live turn captured with the history it loaded. The loop still tries

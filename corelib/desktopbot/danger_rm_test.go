@@ -69,4 +69,49 @@ func TestDangerAnswerButtons(t *testing.T) {
 	if _, ok := DangerAnswer("帮我删掉吧，顺便看看日志"); ok {
 		t.Fatal("a sentence is not a bare answer")
 	}
+	for _, confirm := range []string{
+		"确认，创建 public 仓库 znsoftm/angrybird 并推送",
+		"确认，创建并推送",
+		"Yes, go ahead",
+		"同意，继续执行",
+	} {
+		if yes, ok := DangerAnswer(confirm); !ok || !yes {
+			t.Fatalf("expected confirm=true for %q, got yes=%v ok=%v", confirm, yes, ok)
+		}
+	}
+	for _, deny := range []string{"拒绝，先别动", "No, cancel it", "取消，不要推"} {
+		if yes, ok := DangerAnswer(deny); !ok || yes {
+			t.Fatalf("expected confirm=false for %q, got yes=%v ok=%v", deny, yes, ok)
+		}
+	}
+	resumed := "[Context hint] The user is answering your previous clarification question.\nAssistant question: 现在创建吗？\nUser answer: 确认，创建并推送\nInterpret it as supplementary."
+	if yes, ok := DangerAnswerFromTurn(resumed); !ok || !yes {
+		t.Fatalf("expected DangerAnswerFromTurn to accept resumed confirmation, got yes=%v ok=%v", yes, ok)
+	}
+}
+
+func TestAnswerDangerAcceptsLateReplyWithinRetainTTL(t *testing.T) {
+	ResetDangerState()
+	t.Cleanup(ResetDangerState)
+	start := time.Date(2026, 12, 26, 17, 20, 0, 0, time.UTC)
+	in := DangerInput{
+		Call: DangerCall{Action: "release", Command: "znsoftm/angrybird v1.0.0 @ main"},
+		Key:  "t\x00u\x00i\x00release\x00znsoftm/angrybird v1.0.0 @ main",
+		Now:  start,
+	}
+	if r := GateDanger(in); r.Run {
+		t.Fatal("initial release must hold")
+	}
+	// User replies 2 hours later (> DangerWait 10m, < dangerHoldRetainTTL 24h).
+	later := start.Add(2 * time.Hour)
+	if pending := PendingDangerCommands("t\x00u\x00i\x00", later); len(pending) != 1 {
+		t.Fatalf("expected late pending hold to remain visible, got %v", pending)
+	}
+	if n := AnswerDanger("t\x00u\x00i\x00", true, later); n != 1 {
+		t.Fatalf("expected AnswerDanger to unlock late hold, n=%d", n)
+	}
+	in.Now = later
+	if r := GateDanger(in); !r.Run {
+		t.Fatalf("expected late-approved release to run, got %+v", r)
+	}
 }

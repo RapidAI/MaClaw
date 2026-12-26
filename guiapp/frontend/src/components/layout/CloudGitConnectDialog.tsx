@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { localizeText } from '../../i18n';
 import { BrowserOpenURL } from '../../../wailsjs/runtime';
 import { noteCloudGitConnected, refreshCloudGit } from './cloudAgentAssistant';
@@ -36,6 +36,8 @@ type RepoView = {
 
 type AccountState = 'loading' | 'ready' | 'missing' | 'error';
 
+export type GitCommitPolicy = 'manual' | 'auto_draft_pr' | 'auto_pr';
+
 export type GitConnectView = {
     connected?: boolean;
     service?: string;
@@ -43,6 +45,7 @@ export type GitConnectView = {
     repo?: string;
     ref?: string;
     dir?: string;
+    commit_policy?: GitCommitPolicy;
     token?: string;
 };
 
@@ -52,6 +55,7 @@ export type GitWorkspaceSelection = {
     repo: string;
     ref?: string;
     dir?: string;
+    commitPolicy?: GitCommitPolicy;
     destDir?: string;
     authorName?: string;
     authorEmail?: string;
@@ -66,6 +70,112 @@ type GitHubDeviceCode = {
 };
 
 const defaultOrigin = (service: string) => service === 'gitlab' ? 'https://gitlab.com' : 'https://github.com';
+
+function IconGitHub() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+        </svg>
+    );
+}
+
+function IconGitLab() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+            <path d="M15.65 9.21l-.88-2.71-1.75-5.38a.44.44 0 00-.84 0L10.43 6.5H5.57L3.82 1.12a.44.44 0 00-.84 0L1.23 6.5.35 9.21a.88.88 0 00.32.98L8 15.5l7.33-5.31a.88.88 0 00.32-.98z" />
+        </svg>
+    );
+}
+
+function IconSearch() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5L14 14" />
+        </svg>
+    );
+}
+
+function IconBranch() {
+    return (
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="4.5" cy="3.5" r="1.5" />
+            <circle cx="11.5" cy="5.5" r="1.5" />
+            <circle cx="4.5" cy="12.5" r="1.5" />
+            <path d="M4.5 5v6M11.5 7c0 2.5-7 1.5-7 4" />
+        </svg>
+    );
+}
+
+function IconLock() {
+    return (
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3.2" y="7" width="9.6" height="6.8" rx="1.5" />
+            <path d="M5.4 7V5a2.6 2.6 0 015.2 0v2" />
+        </svg>
+    );
+}
+
+function IconGlobe() {
+    return (
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.5" />
+            <path d="M2.5 8h11M8 2.5c1.8 1.6 2.5 3.5 2.5 5.5S9.8 11.9 8 13.5M8 2.5C6.2 4.1 5.5 6 5.5 8S6.2 11.9 8 13.5" />
+        </svg>
+    );
+}
+
+function IconCheck() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3.2 8.4l3 3 6.6-6.8" />
+        </svg>
+    );
+}
+
+function IconLink() {
+    return (
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6.8 9.2a3 3 0 004.24 0l2.12-2.12a3 3 0 00-4.24-4.24L7.8 3.96" />
+            <path d="M9.2 6.8a3 3 0 00-4.24 0L2.84 8.92a3 3 0 004.24 4.24L8.2 12.04" />
+        </svg>
+    );
+}
+
+function IconClose() {
+    return (
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+    );
+}
+
+function IconChevron({ open }: { open: boolean }) {
+    return (
+        <svg
+            viewBox="0 0 16 16"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className={`cgc-chevron${open ? ' is-open' : ''}`}
+        >
+            <path d="M6 4l4 4-4 4" />
+        </svg>
+    );
+}
+
+function IconClear() {
+    return (
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+        </svg>
+    );
+}
 
 function gitHubSite(origin: string): boolean {
     try {
@@ -84,6 +194,12 @@ function originFor(service: string, origin: string): string {
     return value;
 }
 
+function normalizeCommitPolicy(raw: unknown): GitCommitPolicy {
+    const val = String(raw || '').trim().toLowerCase();
+    if (val === 'manual' || val === 'auto_pr' || val === 'auto_draft_pr') return val;
+    return 'auto_draft_pr';
+}
+
 function gitStateFromView(view?: GitConnectView) {
     const service = view?.connected && view.service === 'gitlab' ? 'gitlab' : 'github';
     const connected = !!view?.connected;
@@ -93,6 +209,7 @@ function gitStateFromView(view?: GitConnectView) {
         repo: connected ? String(view?.repo || '').trim() : '',
         ref: connected ? String(view?.ref || '').trim() : '',
         dir: connected ? String(view?.dir || '').trim() : '',
+        commitPolicy: normalizeCommitPolicy(view?.commit_policy),
         authorName: '',
         authorEmail: '',
         token: '',
@@ -185,6 +302,9 @@ export function CloudGitConnectDialog({
     const [repoQuery, setRepoQuery] = useState(seeded.repo);
     const [repoListOpen, setRepoListOpen] = useState(true);
     const [repoSelectionLocked, setRepoSelectionLocked] = useState(!!seeded.repo);
+    const [activeRepoIndex, setActiveRepoIndex] = useState(-1);
+    const repoListboxId = useId();
+    const repoListRef = useRef<HTMLDivElement | null>(null);
     const [reposBusy, setReposBusy] = useState(false);
     const [repoReloadNonce, setRepoReloadNonce] = useState(0);
     const [repoLoadError, setRepoLoadError] = useState('');
@@ -479,6 +599,16 @@ export function CloudGitConnectDialog({
             || (repo.description || '').toLowerCase().includes(query)
         ));
     }, [repos, repoQuery, repoSelectionLocked]);
+
+    useEffect(() => {
+        setActiveRepoIndex(-1);
+    }, [repoQuery, git.service, repoSelectionLocked]);
+
+    useEffect(() => {
+        if (activeRepoIndex < 0 || !repoListOpen) return;
+        const el = repoListRef.current?.querySelector<HTMLElement>(`[data-repo-index="${activeRepoIndex}"]`);
+        el?.scrollIntoView?.({ block: 'nearest' });
+    }, [activeRepoIndex, repoListOpen]);
 
     const fail = (err: unknown) => {
         setError(err instanceof Error ? err.message : String(err));
@@ -786,6 +916,7 @@ export function CloudGitConnectDialog({
         setRepoQuery(repo.name);
         setRepoListOpen(false);
         setRepoSelectionLocked(true);
+        setActiveRepoIndex(-1);
         setGit((prev) => (changed ? {
             ...prev,
             repo: repo.name,
@@ -817,6 +948,7 @@ export function CloudGitConnectDialog({
                 repo: git.repo.trim(),
                 ...(git.ref.trim() ? { ref: git.ref.trim() } : {}),
                 ...(isSelectLocal && git.dir.trim() ? { dir: git.dir.trim() } : {}),
+                ...(isSelectLocal ? { commitPolicy: git.commitPolicy } : {}),
                 ...(isSelectLocal && destDir.trim() ? { destDir: destDir.trim() } : {}),
                 ...(git.authorName.trim() ? { authorName: git.authorName.trim() } : {}),
                 ...(git.authorEmail.trim() ? { authorEmail: git.authorEmail.trim() } : {}),
@@ -846,7 +978,7 @@ export function CloudGitConnectDialog({
                 origin: originFor(git.service, (retry?.origin || git.origin).trim()),
                 repo: git.repo.trim(),
                 ref: git.ref.trim() || undefined,
-                ...(isTask ? { dir: git.dir.trim() || undefined } : {}),
+                ...(isTask ? { dir: git.dir.trim() || undefined, commit_policy: git.commitPolicy } : {}),
                 author_name: git.authorName.trim(),
                 author_email: git.authorEmail.trim(),
                 // A credential retry is the identity that created the
@@ -903,6 +1035,7 @@ export function CloudGitConnectDialog({
                 origin,
                 repo: created.fullName,
                 ...(isSelectLocal && git.dir.trim() ? { dir: git.dir.trim() } : {}),
+                ...(isSelectLocal ? { commitPolicy: git.commitPolicy } : {}),
                 ...(isSelectLocal && destDir.trim() ? { destDir: destDir.trim() } : {}),
                 ...(git.authorName.trim() ? { authorName: git.authorName.trim() } : {}),
                 ...(git.authorEmail.trim() ? { authorEmail: git.authorEmail.trim() } : {}),
@@ -935,7 +1068,7 @@ export function CloudGitConnectDialog({
                 service: createdService,
                 origin,
                 repo: created.fullName,
-                ...(isTask ? { dir: git.dir.trim() || undefined } : {}),
+                ...(isTask ? { dir: git.dir.trim() || undefined, commit_policy: git.commitPolicy } : {}),
                 author_name: git.authorName.trim(),
                 author_email: git.authorEmail.trim(),
                 token: '',
@@ -1032,89 +1165,99 @@ export function CloudGitConnectDialog({
                                 ? text('Choose a GitHub/GitLab repository to show in this task header.', '选择 GitHub/GitLab 仓库，绑定后会显示在任务顶部。', '選擇 GitHub/GitLab 倉庫，綁定後會顯示在任務頂部。')
                                 : text('Choose a repository. The connected account is used automatically.', '选择仓库即可连接，系统将自动使用已登录账号。', '選擇倉庫即可連接，系統將自動使用已登入帳號。')}</p>
                     </div>
-                    <button type="button" className="cgc-close" aria-label={text('Close', '关闭', '關閉')} disabled={operationBusy} onClick={closeDialog}>×</button>
+                    <button type="button" className="cgc-close" aria-label={text('Close', '关闭', '關閉')} disabled={operationBusy} onClick={closeDialog}><IconClose /></button>
                 </header>
 
                 <form
-                    className="cgc-body"
+                    className="cgc-form"
                     onSubmit={(event) => {
                         event.preventDefault();
                         void submit();
                     }}
                 >
-                    <section className="cgc-section cgc-provider-section" aria-label={text('Git service', '代码平台', '程式碼平台')}>
-                        <span className="cgc-label">{text('Service', '代码平台', '程式碼平台')}</span>
-                        <div className="cgc-segmented" role="group" aria-label={text('Git service', '代码平台', '程式碼平台')}>
-                            <button type="button" aria-pressed={!isGitLab} disabled={operationBusy} onClick={() => switchService('github')}>GitHub</button>
-                            <button type="button" aria-pressed={isGitLab} disabled={operationBusy} onClick={() => switchService('gitlab')}>GitLab</button>
-                        </div>
-                    </section>
+                    <div className="cgc-body">
+                        <div className="cgc-toolbar">
+                            <section className="cgc-provider-section" aria-label={text('Git service', '代码平台', '程式碼平台')}>
+                                <div className="cgc-segmented cgc-segmented--provider" role="group" aria-label={text('Git service', '代码平台', '程式碼平台')}>
+                                    <button type="button" aria-pressed={!isGitLab} disabled={operationBusy} onClick={() => switchService('github')}>
+                                        <IconGitHub />
+                                        <span>GitHub</span>
+                                    </button>
+                                    <button type="button" aria-pressed={isGitLab} disabled={operationBusy} onClick={() => switchService('gitlab')}>
+                                        <IconGitLab />
+                                        <span>GitLab</span>
+                                    </button>
+                                </div>
+                            </section>
 
-                    <section className={`cgc-account cgc-account--${accountState}`} data-testid="cloud-git-account-state">
-                        {accountState === 'loading' ? (
-                            <>
-                                <span className="cgc-account-avatar cgc-account-avatar--loading" aria-hidden="true" />
-                                <span className="cgc-account-copy">
-                                    <strong>{text('Checking account…', '正在读取账号…', '正在讀取帳號…')}</strong>
-                                    <span>{isTask
-                                        ? text('Used to load the repository list', '用于读取可用仓库列表', '用於讀取可用倉庫列表')
-                                        : text('Using the connection from Settings', '正在使用设置中的连接', '正在使用設定中的連接')}</span>
-                                </span>
-                            </>
-                        ) : accountState === 'ready' ? (
-                            <>
-                                <span className="cgc-account-avatar" aria-hidden="true">{(account?.login || provider).slice(0, 1).toUpperCase()}</span>
-                                <span className="cgc-account-copy">
-                                    <strong>{account?.login ? `@${account.login}` : provider}</strong>
-                                    <span>{isTask
-                                    ? text('Connected in Settings · used to load repositories', '已在设置中连接 · 用于读取仓库列表', '已在設定中連接 · 用於讀取倉庫列表')
-                                    : text('Connected in Settings · authorization will be reused', '已在设置中连接 · 将复用该账号授权', '已在設定中連接 · 將復用該帳號授權')}</span>
-                                </span>
-                                <span className="cgc-account-badge">{text('Connected', '已连接', '已連接')}</span>
-                            </>
-                        ) : (
-                            <>
-                                <span className="cgc-account-avatar cgc-account-avatar--empty" aria-hidden="true">!</span>
-                                <span className="cgc-account-copy">
-                                    <strong>{accountState === 'error' ? text('Account permission incomplete', '账号权限不完整', '帳號權限不完整') : text('No connected account', '未连接账号', '未連接帳號')}</strong>
-                                    <span>{accountMessage}</span>
-                                </span>
-                                <button
-                                    type="button"
-                                    className="cgc-account-action"
-                                    data-testid="cloud-git-inline-login-toggle"
-                                    onClick={() => {
-                                        if (isSelect) {
-                                            setLoginOpen((open) => !open);
-                                            setLoginError('');
-                                        } else {
-                                            goToSettings();
-                                        }
-                                    }}
-                                >
-                                    {isSelect
-                                        ? (loginOpen
-                                            ? text('Hide sign-in', '收起登录', '收起登入')
-                                            : accountState === 'error'
-                                                ? text('Reconnect', '重新登录', '重新登入')
-                                                : text(`Connect ${provider}`, `连接 ${provider}`, `連接 ${provider}`))
-                                        : accountState === 'error'
-                                            ? text('Reconnect at Settings', '去设置重新登录', '去設定重新登入')
-                                            : text('Sign in at Settings', '去设置登录', '去設定登入')}
-                                </button>
-                            </>
-                        )}
-                    </section>
+                            <section className={`cgc-account cgc-account--${accountState}`} data-testid="cloud-git-account-state">
+                                {accountState === 'loading' ? (
+                                    <>
+                                        <span className="cgc-account-avatar cgc-account-avatar--loading" aria-hidden="true" />
+                                        <span className="cgc-account-copy">
+                                            <strong>{text('Checking account…', '正在读取账号…', '正在讀取帳號…')}</strong>
+                                            <span>{isTask
+                                                ? text('Used to load repositories', '用于读取仓库列表', '用於讀取倉庫列表')
+                                                : text('Using Settings connection', '正在使用设置中的连接', '正在使用設定中的連接')}</span>
+                                        </span>
+                                    </>
+                                ) : accountState === 'ready' ? (
+                                    <>
+                                        <span className="cgc-account-avatar" aria-hidden="true">{(account?.login || provider).slice(0, 1).toUpperCase()}</span>
+                                        <span className="cgc-account-copy">
+                                            <strong title={account?.login ? `@${account.login}` : provider}>{account?.login ? `@${account.login}` : provider}</strong>
+                                            <span title={isTask
+                                                ? text('Connected · used to load repositories', '已连接 · 用于读取仓库列表', '已連接 · 用於讀取倉庫列表')
+                                                : text('Connected · authorization will be reused', '已连接 · 将复用该账号授权', '已連接 · 將復用該帳號授權')}>{isTask
+                                                ? text('Connected · used to load repositories', '已连接 · 用于读取仓库列表', '已連接 · 用於讀取倉庫列表')
+                                                : text('Connected · authorization will be reused', '已连接 · 将复用该账号授权', '已連接 · 將復用該帳號授權')}</span>
+                                        </span>
+                                        <span className="cgc-account-dot" aria-hidden="true" />
+                                    </>
+                                ) : (
+                                    <>
+                                        <span className="cgc-account-avatar cgc-account-avatar--empty" aria-hidden="true">!</span>
+                                        <span className="cgc-account-copy">
+                                            <strong>{accountState === 'error' ? text('Account permission incomplete', '账号权限不完整', '帳號權限不完整') : text('No connected account', '未连接账号', '未連接帳號')}</strong>
+                                            <span title={accountMessage}>{accountMessage}</span>
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="cgc-account-action"
+                                            data-testid="cloud-git-inline-login-toggle"
+                                            onClick={() => {
+                                                if (isSelect) {
+                                                    setLoginOpen((open) => !open);
+                                                    setLoginError('');
+                                                } else {
+                                                    goToSettings();
+                                                }
+                                            }}
+                                        >
+                                            {isSelect
+                                                ? (loginOpen
+                                                    ? text('Hide sign-in', '收起登录', '收起登入')
+                                                    : accountState === 'error'
+                                                        ? text('Reconnect', '重新登录', '重新登入')
+                                                        : text(`Connect ${provider}`, `连接 ${provider}`, `連接 ${provider}`))
+                                                : accountState === 'error'
+                                                    ? text('Reconnect at Settings', '去设置重新登录', '去設定重新登入')
+                                                    : text('Sign in at Settings', '去设置登录', '去設定登入')}
+                                        </button>
+                                    </>
+                                )}
+                            </section>
+                        </div>
 
                     {isSelect && loginOpen && accountState !== 'ready' ? (
-                        <section className="cgc-section cgc-advanced-panel" data-testid="cloud-git-inline-login-panel">
+                        <section className="cgc-section cgc-inline-login" data-testid="cloud-git-inline-login-panel">
                             {loginError ? <p role="alert" className="cgc-alert cgc-alert--error">{loginError}</p> : null}
                             {!isGitLab ? (
                                 ghDevice ? (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                        <span>{text('Enter this code on GitHub to finish signing in:', '在打开的 GitHub 页面输入以下设备码完成登录：', '在開啟的 GitHub 頁面輸入以下裝置碼完成登入：')}</span>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                            <strong data-testid="cloud-git-device-code" style={{ fontSize: 18, letterSpacing: 2 }}>{ghDevice.user_code}</strong>
+                                    <div className="cgc-inline-login-stack">
+                                        <span className="cgc-inline-login-copy">{text('Enter this code on GitHub to finish signing in:', '在打开的 GitHub 页面输入以下设备码完成登录：', '在開啟的 GitHub 頁面輸入以下裝置碼完成登入：')}</span>
+                                        <div className="cgc-inline-login-actions">
+                                            <strong className="cgc-device-code" data-testid="cloud-git-device-code">{ghDevice.user_code}</strong>
                                             <button type="button" className="cgc-secondary" onClick={() => void copyInlineDeviceCode()}>
                                                 {ghCodeCopied ? text('Copied', '已复制', '已複製') : text('Copy code', '复制验证码', '複製驗證碼')}
                                             </button>
@@ -1133,15 +1276,15 @@ export function CloudGitConnectDialog({
                                         </div>
                                     </div>
                                 ) : (
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                                        <span>{text('Sign in with GitHub device flow without leaving this task.', '直接在此完成 GitHub 设备码登录，不会丢失当前任务草稿。', '直接在此完成 GitHub 裝置碼登入，不會遺失目前任務草稿。')}</span>
+                                    <div className="cgc-inline-login-row">
+                                        <span className="cgc-inline-login-copy">{text('Sign in with GitHub device flow without leaving this task.', '直接在此完成 GitHub 设备码登录，不会丢失当前任务草稿。', '直接在此完成 GitHub 裝置碼登入，不會遺失目前任務草稿。')}</span>
                                         <button type="button" className="cgc-primary" disabled={ghLoginBusy} onClick={startInlineGitHubLogin} data-testid="cloud-git-inline-github-start">
                                             {ghLoginBusy ? text('Starting…', '启动中…', '啟動中…') : text('Sign in with GitHub', '登录 GitHub', '登入 GitHub')}
                                         </button>
                                     </div>
                                 )
                             ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <div className="cgc-inline-login-stack">
                                     <div className="cgc-segmented" role="group" aria-label={text('GitLab instance', 'GitLab 实例', 'GitLab 實例')}>
                                         <button type="button" aria-pressed={!glSelfHosted} disabled={glLoginBusy} onClick={() => { setGlSelfHosted(false); setGlOrigin('https://gitlab.com'); }}>gitlab.com</button>
                                         <button type="button" aria-pressed={glSelfHosted} disabled={glLoginBusy} onClick={() => { setGlSelfHosted(true); setGlOrigin(''); }}>{text('Self-hosted', '自建实例', '自建實例')}</button>
@@ -1169,7 +1312,7 @@ export function CloudGitConnectDialog({
                                             data-testid="cloud-git-inline-gitlab-token"
                                         />
                                     </label>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <div className="cgc-inline-login-actions">
                                         <button type="button" className="cgc-secondary" disabled={glLoginBusy} onClick={openInlineGitLabTokenPage}>
                                             {text('Open token page', '打开令牌页', '開啟權杖頁')}
                                         </button>
@@ -1189,7 +1332,7 @@ export function CloudGitConnectDialog({
                             <label className="cgc-label" htmlFor="cloud-git-repo-input">{repoMode === 'create' ? text('New repository', '新建仓库', '新建倉庫') : text('Repository', '选择仓库', '選擇倉庫')}</label>
                             {reposBusy && repoMode === 'pick' ? <span className="cgc-inline-status">{text('Loading repositories…', '正在加载仓库…', '正在載入倉庫…')}</span> : null}
                             {!createCredsBusy && createCreds.length > 0 ? (
-                                <div className="cgc-mode-toggle" role="group" aria-label={text('Pick or create', '选择或新建', '選擇或新建')}>
+                                <div className="cgc-segmented cgc-segmented--sm cgc-mode-toggle" role="group" aria-label={text('Pick or create', '选择或新建', '選擇或新建')}>
                                     <button type="button" aria-pressed={repoMode === 'pick'} disabled={operationBusy} onClick={() => setRepoMode('pick')}>
                                         {text('Pick existing', '选择仓库', '選擇倉庫')}
                                     </button>
@@ -1217,23 +1360,76 @@ export function CloudGitConnectDialog({
                             />
                         ) : (
                             <>
-                                <input
-                                    id="cloud-git-repo-input"
-                                    className="cgc-repo-input"
-                                    aria-label={text('Repository', '仓库', '倉庫')}
-                                    value={repoQuery}
-                                    disabled={operationBusy}
-                                    placeholder={isGitLab ? 'group/project' : 'owner/repo'}
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    onFocus={() => setRepoListOpen(true)}
-                                    onClick={() => setRepoListOpen(true)}
-                                    onChange={(event) => updateRepo(event.target.value)}
-                                />
+                                <div className="cgc-repo-input-wrap">
+                                    <span className="cgc-repo-input-icon" aria-hidden="true"><IconSearch /></span>
+                                    <input
+                                        id="cloud-git-repo-input"
+                                        className="cgc-repo-input"
+                                        role="combobox"
+                                        aria-label={text('Repository', '仓库', '倉庫')}
+                                        aria-expanded={repoListOpen && accountState === 'ready' && filteredRepos.length > 0}
+                                        aria-autocomplete="list"
+                                        aria-controls={repoListOpen && accountState === 'ready' && filteredRepos.length > 0 ? repoListboxId : undefined}
+                                        aria-activedescendant={repoListOpen && activeRepoIndex >= 0 && activeRepoIndex < filteredRepos.length ? `${repoListboxId}-opt-${activeRepoIndex}` : undefined}
+                                        value={repoQuery}
+                                        disabled={operationBusy}
+                                        placeholder={isGitLab ? 'group/project' : 'owner/repo'}
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        onFocus={() => setRepoListOpen(true)}
+                                        onClick={() => setRepoListOpen(true)}
+                                        onChange={(event) => updateRepo(event.target.value)}
+                                        onKeyDown={(event) => {
+                                            if (filteredRepos.length === 0) return;
+                                            if (event.key === 'ArrowDown') {
+                                                event.preventDefault();
+                                                if (!repoListOpen) {
+                                                    setRepoListOpen(true);
+                                                    setActiveRepoIndex(0);
+                                                    return;
+                                                }
+                                                setActiveRepoIndex((idx) => (idx + 1) % filteredRepos.length);
+                                            } else if (event.key === 'ArrowUp') {
+                                                event.preventDefault();
+                                                if (!repoListOpen) {
+                                                    setRepoListOpen(true);
+                                                    setActiveRepoIndex(filteredRepos.length - 1);
+                                                    return;
+                                                }
+                                                setActiveRepoIndex((idx) => (idx <= 0 ? filteredRepos.length - 1 : idx - 1));
+                                            } else if (event.key === 'Enter' && repoListOpen && activeRepoIndex >= 0 && activeRepoIndex < filteredRepos.length) {
+                                                event.preventDefault();
+                                                selectRepo(filteredRepos[activeRepoIndex]);
+                                            }
+                                        }}
+                                    />
+                                    {repoQuery && !operationBusy ? (
+                                        <button
+                                            type="button"
+                                            className="cgc-repo-clear"
+                                            aria-label={text('Clear repository', '清空仓库', '清空倉庫')}
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={() => {
+                                                updateRepo('');
+                                                dialogRef.current?.querySelector<HTMLInputElement>('.cgc-repo-input')?.focus();
+                                            }}
+                                        >
+                                            <IconClear />
+                                        </button>
+                                    ) : null}
+                                </div>
                                 {selectedRepo ? (
                                     <div className="cgc-selected-meta">
-                                        <span>{selectedRepo.private ? text('Private', '私有', '私有') : text('Public', '公开', '公開')}</span>
-                                        {selectedRepo.default_branch ? <span>{selectedRepo.default_branch}</span> : null}
+                                        <span className="cgc-chip">
+                                            {selectedRepo.private ? <IconLock /> : <IconGlobe />}
+                                            {selectedRepo.private ? text('Private', '私有', '私有') : text('Public', '公开', '公開')}
+                                        </span>
+                                        {selectedRepo.default_branch ? (
+                                            <span className="cgc-chip">
+                                                <IconBranch />
+                                                {selectedRepo.default_branch}
+                                            </span>
+                                        ) : null}
                                     </div>
                                 ) : null}
                                 {repoLoadError ? (
@@ -1254,32 +1450,65 @@ export function CloudGitConnectDialog({
                                     </div>
                                 ) : null}
                                 {repoListOpen && accountState === 'ready' && repos.length > 0 ? (
-                                    <div className="cgc-repo-list" role="listbox" aria-label={text('Available repositories', '可用仓库', '可用倉庫')}>
-                                        {filteredRepos.map((repo) => {
-                                            const updated = updatedLabel(repo.updated_at || '');
-                                            return (
-                                                <button
-                                                    type="button"
-                                                    role="option"
-                                                    aria-selected={repo.name === git.repo.trim()}
-                                                    key={repo.name}
-                                                    className="cgc-repo-option"
-                                                    onMouseDown={(event) => event.preventDefault()}
-                                                    onClick={() => selectRepo(repo)}
-                                                >
-                                                    <span className="cgc-repo-option-main">
-                                                        <strong>{repo.name}</strong>
-                                                        <em>{repo.private ? text('Private', '私有', '私有') : text('Public', '公开', '公開')}</em>
-                                                    </span>
-                                                    {repo.description ? <span className="cgc-repo-description">{repo.description}</span> : null}
-                                                    <span className="cgc-repo-meta">
-                                                        {repo.default_branch ? <span>{repo.default_branch}</span> : null}
-                                                        {updated ? <span>{updated}</span> : null}
-                                                    </span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
+                                    filteredRepos.length > 0 ? (
+                                        <div
+                                            ref={repoListRef}
+                                            id={repoListboxId}
+                                            className="cgc-repo-list"
+                                            role="listbox"
+                                            aria-label={text('Available repositories', '可用仓库', '可用倉庫')}
+                                        >
+                                            {filteredRepos.map((repo, index) => {
+                                                const updated = updatedLabel(repo.updated_at || '');
+                                                const isSelected = repo.name === git.repo.trim();
+                                                const isActive = index === activeRepoIndex;
+                                                return (
+                                                    <button
+                                                        type="button"
+                                                        id={`${repoListboxId}-opt-${index}`}
+                                                        data-repo-index={index}
+                                                        role="option"
+                                                        aria-selected={isSelected}
+                                                        key={repo.name}
+                                                        className={`cgc-repo-option${isActive ? ' is-highlighted' : ''}`}
+                                                        onMouseDown={(event) => event.preventDefault()}
+                                                        onClick={() => selectRepo(repo)}
+                                                    >
+                                                        <span className="cgc-repo-option-main">
+                                                            <span className="cgc-repo-name-group">
+                                                                <strong>{repo.name}</strong>
+                                                                {isSelected ? <span className="cgc-repo-check" aria-hidden="true"><IconCheck /></span> : null}
+                                                            </span>
+                                                            <em className={repo.private ? 'is-private' : undefined}>
+                                                                {repo.private ? <IconLock /> : <IconGlobe />}
+                                                                <span>{repo.private ? text('Private', '私有', '私有') : text('Public', '公开', '公開')}</span>
+                                                            </em>
+                                                        </span>
+                                                        {repo.description ? <span className="cgc-repo-description">{repo.description}</span> : null}
+                                                        {(repo.default_branch || updated) ? (
+                                                            <span className="cgc-repo-meta">
+                                                                {repo.default_branch ? (
+                                                                    <span className="cgc-repo-meta-item">
+                                                                        <IconBranch />
+                                                                        {repo.default_branch}
+                                                                    </span>
+                                                                ) : null}
+                                                                {updated ? <span>{updated}</span> : null}
+                                                            </span>
+                                                        ) : null}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    ) : (
+                                        <p className="cgc-empty-note cgc-empty-note--boxed">
+                                            {text(
+                                                `No match in loaded repositories. Press Connect to use "${repoQuery.trim()}".`,
+                                                `已加载列表中没有匹配项，可直接点击连接使用「${repoQuery.trim()}」。`,
+                                                `已載入列表中沒有匹配項，可直接點擊連接使用「${repoQuery.trim()}」。`,
+                                            )}
+                                        </p>
+                                    )
                                 ) : null}
                                 {repos.length >= 100 ? (
                                     <p className="cgc-empty-note">{text('Only the 100 most recently updated repositories are listed; type the full path if yours is not shown.', '列表最多读取最近更新的 100 个仓库；未显示时可直接输入完整路径。', '列表最多讀取最近更新的 100 個倉庫；未顯示時可直接輸入完整路徑。')}</p>
@@ -1290,15 +1519,18 @@ export function CloudGitConnectDialog({
                             </>
                         )}
                         {bound ? (
-                            <p className="cgc-bound-note" data-testid="cloud-git-bound-note">{isTask
-                                ? text(
-                                    `This task is linked to ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}. You can replace it with another repository.`,
-                                    `该任务已关联 ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}；可以更改为其他仓库。`,
-                                    `該任務已關聯 ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}；可以更改為其他倉庫。`)
-                                : text(
-                                    `This instance is already bound to ${bound.repo}. Reconnecting the same repository refreshes its authorization.`,
-                                    `该实例已绑定 ${bound.repo}；重新连接同一仓库将刷新授权。`,
-                                    `該實例已綁定 ${bound.repo}；重新連接同一倉庫將刷新授權。`)}</p>
+                            <p className="cgc-bound-note" data-testid="cloud-git-bound-note">
+                                <span className="cgc-bound-icon" aria-hidden="true"><IconLink /></span>
+                                <span>{isTask
+                                    ? text(
+                                        `This task is linked to ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}. You can replace it with another repository.`,
+                                        `该任务已关联 ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}；可以更改为其他仓库。`,
+                                        `該任務已關聯 ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}；可以更改為其他倉庫。`)
+                                    : text(
+                                        `This instance is already bound to ${bound.repo}. Reconnecting the same repository refreshes its authorization.`,
+                                        `该实例已绑定 ${bound.repo}；重新连接同一仓库将刷新授权。`,
+                                        `該實例已綁定 ${bound.repo}；重新連接同一倉庫將刷新授權。`)}</span>
+                            </p>
                         ) : null}
                     </section>
 
@@ -1323,11 +1555,10 @@ export function CloudGitConnectDialog({
                     {isSelectLocal && repoMode === 'pick' ? (
                         <section className="cgc-section" data-testid="cloud-git-dest-section">
                             <label className="cgc-label" htmlFor="cloud-git-dest-input">{text('Local checkout directory (optional)', '本地检出目录（可选）', '本機檢出目錄（可選）')}</label>
-                            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                            <div className="cgc-dir-row">
                                 <input
                                     id="cloud-git-dest-input"
                                     className="cgc-dir-input"
-                                    style={{ flex: 1, minWidth: 0 }}
                                     aria-label={text('Local checkout directory', '本地检出目录', '本機檢出目錄')}
                                     data-testid="cloud-git-dest"
                                     value={destDir}
@@ -1381,14 +1612,57 @@ export function CloudGitConnectDialog({
                         </section>
                     ) : null}
 
+                    {(isTask || isSelectLocal) && repoMode === 'pick' ? (
+                        <section className="cgc-section" data-testid="cloud-git-policy-section">
+                            <span className="cgc-label">{text('Commit & PR policy', '提交策略', '提交策略')}</span>
+                            <div className="cgc-segmented" role="radiogroup" aria-label={text('Commit & PR policy', '提交策略', '提交策略')}>
+                                {([
+                                    {
+                                        value: 'manual' as GitCommitPolicy,
+                                        label: text('Manual', '仅手动', '僅手動'),
+                                    },
+                                    {
+                                        value: 'auto_draft_pr' as GitCommitPolicy,
+                                        label: text('Auto Draft PR', '自动 · Draft PR', '自動 · Draft PR'),
+                                    },
+                                    {
+                                        value: 'auto_pr' as GitCommitPolicy,
+                                        label: text('Auto PR', '自动 · 正式 PR', '自動 · 正式 PR'),
+                                    },
+                                ]).map((opt) => (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={git.commitPolicy === opt.value}
+                                        data-testid={`cloud-git-policy-${opt.value}`}
+                                        className={git.commitPolicy === opt.value ? 'is-active' : undefined}
+                                        disabled={operationBusy}
+                                        onClick={() => setGit((prev) => ({ ...prev, commitPolicy: opt.value }))}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                            <p className="cgc-empty-note">{
+                                git.commitPolicy === 'manual'
+                                    ? text('Keep edits local; click the header status pill to commit, push, or open a PR.', '改动保留在本地，通过任务顶部状态胶囊手动提交、推送或建 PR。', '改動保留在本地，透過任務頂部狀態膠囊手動提交、推送或建 PR。')
+                                    : git.commitPolicy === 'auto_pr'
+                                        ? text('Automatically commit, push, and open a ready-for-review PR for solo repos or fast pipelines.', '任务完成后自动提交、推送并创建正式 PR，适合个人仓库。', '任務完成後自動提交、推送並建立正式 PR，適合個人倉庫。')
+                                        : text('Automatically commit and push the task branch and open/update a Draft PR when a task completes (recommended).', '任务完成后自动提交并推送任务分支，首次创建 Draft PR（推荐默认）。', '任務完成後自動提交並推送任務分支，首次建立 Draft PR（推薦預設）。')
+                            }</p>
+                        </section>
+                    ) : null}
+
                     {repoMode === 'pick' ? (
                         <section className="cgc-advanced">
                             <button type="button" className="cgc-advanced-toggle" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((open) => !open)}>
-                                {advancedOpen
+                                <IconChevron open={advancedOpen} />
+                                <span>{advancedOpen
                                     ? text('Hide manual connection options', '收起手动连接选项', '收起手動連接選項')
                                     : isTask
                                         ? text('Server settings', '服务器设置', '伺服器設定')
-                                        : text('Manual token or server settings', '手动令牌或服务器设置', '手動權杖或伺服器設定')}
+                                        : text('Manual token or server settings', '手动令牌或服务器设置', '手動權杖或伺服器設定')}</span>
                             </button>
                             {advancedOpen ? (
                                 <div className="cgc-advanced-panel">
@@ -1403,6 +1677,8 @@ export function CloudGitConnectDialog({
                             ) : null}
                         </section>
                     ) : null}
+
+                    </div>
 
                     <footer className="cgc-footer">
                         <span>{isSelect

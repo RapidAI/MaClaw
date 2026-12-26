@@ -17,6 +17,18 @@ import (
 // 「这件还不能确认已经完成，请以实际结果为准。\nNO_UPDATE」).
 const desktopSilentToken = "NO_UPDATE"
 
+// desktopIsSilentTokenLine reports whether a line is only the machine silent
+// token, tolerating light formatting a model sometimes wraps it in (backticks,
+// bold markers, quotes, or trailing sentence punctuation).
+func desktopIsSilentTokenLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	trimmed = strings.Trim(trimmed, "`*_\"'“”‘’()（）[]【】.。!！ ")
+	return trimmed == desktopSilentToken
+}
+
 // desktopStripSilentToken removes the silent token from a delivery, line by
 // line, the way the commitment path removes it: a sentence with real
 // content beside the token keeps that content. The second result says the
@@ -25,7 +37,7 @@ func desktopStripSilentToken(text string) (string, bool) {
 	lines := strings.Split(text, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if strings.TrimSpace(line) == desktopSilentToken {
+		if desktopIsSilentTokenLine(line) {
 			continue
 		}
 		kept = append(kept, line)

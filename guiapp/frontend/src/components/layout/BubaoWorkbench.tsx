@@ -146,7 +146,7 @@ import {
     type StewardTask,
 } from "./bubaoSteward";
 import { bubaoCatalogStatus, bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoRecordsCensus, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
-import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
+import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow, type BubaoIntakeShadowTask } from "./bubaoIntakeShadow";
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchPlanResult, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { BUBBAO_SCOPE_MAX_PIECES, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScope, type BubaoScopeRow } from "./bubaoScope";
 // 安全读取 Wails 绑定：兼容既有单测对 wailsjs/go/main/App 的部分 mock，
@@ -181,6 +181,7 @@ import {
     getBubaoUserPromptRows,
     setBubaoChatThread,
     subscribeBubaoChat,
+    removeBubaoChatMessage,
     updateBubaoChatMessage,
     upsertBubaoChatReport,
     applyBubaoBriefingClass,
@@ -555,15 +556,23 @@ export function BubaoWorkbench({
         kind: "casual_chat" | "delete_targets" | "dispatch";
         replyId: number;
         text: string;
+        /** 候选闲聊被连续补充说明合并时，保留每条原始用户文案，供下一次合并精准从 history 末尾去重。 */
+        mergedTexts?: string[];
         plan: StewardPlan;
         files: StewardFile[];
         smallTalkTurn?: boolean;
         initialComposing?: boolean;
         thinkingReply?: boolean;
+        smallTalkCandidate?: boolean;
+        casualChatHistory?: Array<{ role: string; text: string }>;
+        casualChatMergedTexts?: string[];
+        intakeShadowPrev?: string;
+        intakeShadowTasks?: BubaoIntakeShadowTask[];
         deleteCandidates?: Array<{ id: string; name: string; status?: string; projectPath: string }>;
         dispatchRows?: BubaoDispatchRow[];
     }>>(new Map());
     const earlyTurnEventsRef = useRef<Map<string, BubaoTurnEventPayload>>(new Map());
+    const supersededTurnIdsRef = useRef<Set<string>>(new Set());
     const handleTurnEventRef = useRef<(event: BubaoTurnEventPayload) => void>(() => {});
     const pendingGatesQueueRef = useRef<Array<{ plan: StewardPlan; files: StewardFile[] }>>([]);
     const queuedSendsRef = useRef<Array<{
@@ -1236,17 +1245,46 @@ export function BubaoWorkbench({
         return true;
     }
 
+    function supersedePendingCasualChatCandidates(): string[] {
+        const supersededTexts: string[] = [];
+        for (const [turnId, ctx] of Array.from(activeTurnsRef.current.entries())) {
+            if (ctx.kind !== "casual_chat" || ctx.smallTalkTurn) continue;
+            activeTurnsRef.current.delete(turnId);
+            if (supersededTurnIdsRef.current.size >= 64) {
+                const oldest = supersededTurnIdsRef.current.values().next().value;
+                if (oldest) supersededTurnIdsRef.current.delete(oldest);
+            }
+            supersededTurnIdsRef.current.add(turnId);
+            earlyTurnEventsRef.current.delete(turnId);
+            removeBubaoChatMessage(ctx.replyId);
+            const parts = ctx.mergedTexts && ctx.mergedTexts.length > 0
+                ? ctx.mergedTexts
+                : (ctx.text || "").trim() ? [(ctx.text || "").trim()] : [];
+            for (const part of parts) {
+                const t = part.trim();
+                if (t) supersededTexts.push(t);
+            }
+        }
+        return supersededTexts;
+    }
+
     function registerActiveTurn(
         turnId: string,
         ctx: {
             kind: "casual_chat" | "delete_targets" | "dispatch";
             replyId: number;
             text: string;
+            mergedTexts?: string[];
             plan: StewardPlan;
             files: StewardFile[];
             smallTalkTurn?: boolean;
             initialComposing?: boolean;
             thinkingReply?: boolean;
+            smallTalkCandidate?: boolean;
+            casualChatHistory?: Array<{ role: string; text: string }>;
+            casualChatMergedTexts?: string[];
+            intakeShadowPrev?: string;
+            intakeShadowTasks?: BubaoIntakeShadowTask[];
             deleteCandidates?: Array<{ id: string; name: string; status?: string; projectPath: string }>;
             dispatchRows?: BubaoDispatchRow[];
         },
@@ -1267,6 +1305,10 @@ export function BubaoWorkbench({
         const turnId = event?.turn_id;
         if (!turnId) return;
         if (event.phase !== "completed" && event.phase !== "failed") return;
+        if (supersededTurnIdsRef.current.has(turnId)) {
+            supersededTurnIdsRef.current.delete(turnId);
+            return;
+        }
         const ctx = activeTurnsRef.current.get(turnId);
         if (!ctx) {
             if (earlyTurnEventsRef.current.size >= 64) {
@@ -1280,6 +1322,15 @@ export function BubaoWorkbench({
         if (event.kind === "casual_chat") {
             const trimmedReply = (event.reply || "").trim();
             if (event.handled && trimmedReply) {
+                if (ctx.intakeShadowTasks) {
+                    recordBubaoIntakeShadow({
+                        text: ctx.text,
+                        prev: ctx.intakeShadowPrev || "",
+                        kind: "small_talk",
+                        plan: ctx.plan,
+                        tasks: ctx.intakeShadowTasks,
+                    });
+                }
                 updateBubaoChatMessage(ctx.replyId, trimmedReply, { composing: false, thinking: false });
                 return;
             }
@@ -1287,6 +1338,15 @@ export function BubaoWorkbench({
                 const fallback = stewardSmallTalkFallbackReply(ctx.text, lang);
                 updateBubaoChatMessage(ctx.replyId, fallback, { composing: false, thinking: false });
                 return;
+            }
+            if (ctx.intakeShadowTasks) {
+                recordBubaoIntakeShadow({
+                    text: ctx.text,
+                    prev: ctx.intakeShadowPrev || "",
+                    kind: ctx.plan.kind,
+                    plan: ctx.plan,
+                    tasks: ctx.intakeShadowTasks,
+                });
             }
             // 候选闲聊判为非闲聊：先恢复宿主提示，有确认门就摆确认门，不绕过安全门。
             updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
@@ -1332,6 +1392,15 @@ export function BubaoWorkbench({
         if (event.kind === "dispatch" && ctx.kind === "dispatch") {
             const outcome = event.dispatch_plan;
             if (event.dispatch_arrange && outcome) {
+                if (ctx.intakeShadowTasks) {
+                    recordBubaoIntakeShadow({
+                        text: ctx.text,
+                        prev: ctx.intakeShadowPrev || "",
+                        kind: "dispatch",
+                        plan: ctx.plan,
+                        tasks: ctx.intakeShadowTasks,
+                    });
+                }
                 const dispatchPlan = normalizeDispatchPlan(outcome);
                 const reply = stewardDispatchReply(dispatchPlan, lang);
                 updateBubaoChatMessage(ctx.replyId, reply, { composing: false, thinking: false });
@@ -1349,16 +1418,99 @@ export function BubaoWorkbench({
                 }
                 return;
             }
-            // 不是调度回合：恢复宿主句并继续常规执行。
-            updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
-                composing: !!ctx.initialComposing,
-                thinking: !!ctx.thinkingReply,
-            });
-            if (ctx.plan.needsConfirm) {
-                presentConfirmGate(ctx.plan, ctx.files);
-                return;
+            const resumeDispatchAsPlan = () => {
+                if (ctx.intakeShadowTasks) {
+                    recordBubaoIntakeShadow({
+                        text: ctx.text,
+                        prev: ctx.intakeShadowPrev || "",
+                        kind: ctx.plan.kind,
+                        plan: ctx.plan,
+                        tasks: ctx.intakeShadowTasks,
+                    });
+                }
+                updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
+                    composing: !!ctx.initialComposing,
+                    thinking: !!ctx.thinkingReply,
+                });
+                if (ctx.plan.needsConfirm) {
+                    presentConfirmGate(ctx.plan, ctx.files);
+                    return;
+                }
+                void finish(ctx.plan, ctx.files);
+            };
+            // 不是调度回合：若本身也是闲聊/轻查询候选，先交给后台轻通道判断，避免误建任务并闪出派活模板句。
+            if (ctx.smallTalkCandidate) {
+                const submitTurnFn = optionalBubaoAppBinding<(req: {
+                    kind: "casual_chat";
+                    text: string;
+                    lang?: string;
+                    force_chat?: boolean;
+                    history?: Array<{ role: string; text: string }>;
+                }) => Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>>("BubaoSubmitTurn");
+                const casualChatFn = optionalBubaoAppBinding<(req: {
+                    text: string;
+                    lang?: string;
+                    force_chat?: boolean;
+                    history?: Array<{ role: string; text: string }>;
+                }) => Promise<{ handled: boolean; reply?: string; source?: string; reason?: string }>>("BubaoCasualChat");
+                if (submitTurnFn) {
+                    updateBubaoChatMessage(ctx.replyId, "", { composing: true, thinking: true });
+                    void submitTurnFn({
+                        kind: "casual_chat",
+                        text: ctx.text,
+                        lang: lang || "",
+                        force_chat: false,
+                        history: ctx.casualChatHistory || [],
+                    }).then((ack) => {
+                        if (ack && ack.accepted && ack.turn_id) {
+                            registerActiveTurn(ack.turn_id, {
+                                kind: "casual_chat",
+                                replyId: ctx.replyId,
+                                text: ctx.text,
+                                mergedTexts: ctx.casualChatMergedTexts,
+                                plan: ctx.plan,
+                                files: ctx.files,
+                                smallTalkTurn: false,
+                                initialComposing: ctx.initialComposing,
+                                thinkingReply: ctx.thinkingReply,
+                                intakeShadowPrev: ctx.intakeShadowPrev,
+                                intakeShadowTasks: ctx.intakeShadowTasks,
+                            });
+                            return;
+                        }
+                        resumeDispatchAsPlan();
+                    }).catch(resumeDispatchAsPlan);
+                    return;
+                }
+                if (casualChatFn) {
+                    updateBubaoChatMessage(ctx.replyId, "", { composing: true, thinking: true });
+                    void casualChatFn({
+                        text: ctx.text,
+                        lang: lang || "",
+                        force_chat: false,
+                        history: ctx.casualChatHistory || [],
+                    }).then((res) => {
+                        const trimmedReply = (res?.reply || "").trim();
+                        if (res && res.handled && trimmedReply) {
+                            if (ctx.intakeShadowTasks) {
+                                recordBubaoIntakeShadow({
+                                    text: ctx.text,
+                                    prev: ctx.intakeShadowPrev || "",
+                                    kind: "small_talk",
+                                    plan: ctx.plan,
+                                    tasks: ctx.intakeShadowTasks,
+                                });
+                            }
+                            updateBubaoChatMessage(ctx.replyId, trimmedReply, { composing: false, thinking: false });
+                            return;
+                        }
+                        resumeDispatchAsPlan();
+                    }).catch(resumeDispatchAsPlan);
+                    return;
+                }
             }
-            void finish(ctx.plan, ctx.files);
+            // 不是调度回合：恢复宿主句并继续常规执行。
+            resumeDispatchAsPlan();
         }
     };
 
@@ -1378,6 +1530,7 @@ export function BubaoWorkbench({
         return () => {
             activeTurnsRef.current.clear();
             earlyTurnEventsRef.current.clear();
+            supersededTurnIdsRef.current.clear();
             pendingGatesQueueRef.current = [];
             queuedSendsRef.current = [];
             if (typeof off === "function") off();
@@ -3853,10 +4006,9 @@ export function BubaoWorkbench({
         // 一个动态指示，别落一句套话（「我看看这几件」）。不是调度回合就把宿主
         // 那句补回去。
         const dispatchCandidate = dispatchGate.length > 0;
-        // 潜在闲聊候选：短句、无附件、无明确派活/编码/文档动词时，先让模型判一次是不是闲聊，
-        // 避免先闪出一句「我交给任务了」。
+        // 潜在闲聊候选：与 dispatchCandidate 解耦。即便前端误判需要问一次跨任务调度，
+        // 只要调度返回「不是调度回合」，仍会回落到闲聊模型判定，绝不直接滑进 create_task。
         const smallTalkCandidate = !smallTalkTurn
-            && !dispatchCandidate
             && !!casualChatFn
             && plan.kind === "create_task"
             && files.length === 0
@@ -3864,20 +4016,43 @@ export function BubaoWorkbench({
             && !opts?.local
             && !opts?.workingDir
             && stewardSmallTalkCandidate(text);
+        // 若上一轮尚在思考中的候选闲聊（force_chat=false）还没返回，用户又发了短句
+        // （常见于补充说明或纠正语音错别字），抢占作废旧 turn、移除其空占位气泡，并把
+        // 原句与新句合并交给这一轮统一判断，避免旧回复迟到或两条并发各自乱猜。
+        const supersededCandidateTexts = smallTalkCandidate
+            ? supersedePendingCasualChatCandidates()
+            : [];
+        const casualChatMergedTexts = supersededCandidateTexts.length > 0
+            ? [...supersededCandidateTexts, text.trim()].filter(Boolean)
+            : (text.trim() ? [text.trim()] : []);
+        const casualChatSubmitText = supersededCandidateTexts.length > 0
+            ? casualChatMergedTexts.join("\n")
+            : text;
+        const casualChatFallbackPlan: StewardPlan = supersededCandidateTexts.length > 0
+            ? { ...plan, goal: casualChatSubmitText }
+            : plan;
         // 仅在真正要走闲聊模型时才快照历史：排除本轮刚落屏的用户气泡（避免后端再拼一次导致重复），
-        // 以及尚未定稿的 thinking/composing 占位气泡。
+        // 以及尚未定稿的 thinking/composing 占位气泡。若刚合并了上一轮候选闲聊的原文，
+        // 同样从历史末尾摘掉那几条已并入 casualChatSubmitText 的用户气泡。
         const currentUserBubbleId = lastUserBubbleRef.current;
-        const casualChatHistory = (smallTalkTurn || smallTalkCandidate) && casualChatFn
-            ? getBubaoChatMessages()
+        const casualChatHistory = (() => {
+            if (!(smallTalkTurn || smallTalkCandidate) || !casualChatFn) return [];
+            const next = getBubaoChatMessages()
                 .filter((msg) => (msg.role === "user" || msg.role === "assistant")
                     && msg.id !== currentUserBubbleId
                     && !msg.briefing
                     && !msg.thinking
                     && !msg.composing
                     && (msg.text || "").trim() !== "")
-                .slice(-10)
-                .map((msg) => ({ role: msg.role, text: (msg.text || "").trim() }))
-            : [];
+                .map((msg) => ({ role: msg.role, text: (msg.text || "").trim() }));
+            for (let i = supersededCandidateTexts.length - 1; i >= 0; i--) {
+                const target = supersededCandidateTexts[i];
+                if (next.length > 0 && next[next.length - 1].role === "user" && next[next.length - 1].text === target) {
+                    next.pop();
+                }
+            }
+            return next.slice(-10);
+        })();
         const holdInitialReply = dispatchCandidate || smallTalkTurn || smallTalkCandidate;
         const replyId = appendBubaoChatMessage("assistant", holdInitialReply ? "" : plan.reply, undefined, {
             composing: holdInitialReply ? true : initialComposing,
@@ -3904,11 +4079,16 @@ export function BubaoWorkbench({
                         registerActiveTurn(ack.turn_id, {
                             kind: "dispatch",
                             replyId,
-                            text,
-                            plan,
+                            text: casualChatSubmitText,
+                            plan: casualChatFallbackPlan,
                             files,
                             initialComposing,
                             thinkingReply,
+                            smallTalkCandidate,
+                            casualChatHistory,
+                            casualChatMergedTexts,
+                            intakeShadowPrev,
+                            intakeShadowTasks,
                             dispatchRows: dispatchGate,
                         });
                         return;
@@ -3920,20 +4100,25 @@ export function BubaoWorkbench({
         }
         if (dispatchCandidate) {
             dispatchOutcome = await resolveDispatchTurn(replyId, plan, text, dispatchGate);
-            if (dispatchOutcome.kind === "none") {
-                // 不是调度回合：把宿主那句放回去，「在工作中」的指示也回到它
+            if (dispatchOutcome.kind === "none" && !smallTalkCandidate) {
+                // 不是调度回合且不是闲聊候选：把宿主那句放回去，「在工作中」的指示也回到它
                 // 本来的样子（原来在等结果，现在不等了）。
                 updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
             }
         }
-        recordBubaoIntakeShadow({
-            text,
-            prev: intakeShadowPrev,
-            kind: dispatchOutcome.kind !== "none" ? "dispatch" : plan.kind,
-            plan,
-            tasks: intakeShadowTasks,
-        });
-        if (composableNow) {
+        // 候选闲聊/轻查询在后台尚未给出结果前，先不写 shadow、也不抢跑 composeReply，
+        // 避免把「你好呀」「是查南京天气」误记成 create_task 或覆盖轻回答。
+        const deferToCasualChat = smallTalkCandidate && dispatchOutcome.kind === "none";
+        if (!deferToCasualChat) {
+            recordBubaoIntakeShadow({
+                text,
+                prev: intakeShadowPrev,
+                kind: dispatchOutcome.kind !== "none" ? "dispatch" : plan.kind,
+                plan,
+                tasks: intakeShadowTasks,
+            });
+        }
+        if (composableNow && !deferToCasualChat) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
         } else if (statusTurn) {
@@ -3974,7 +4159,7 @@ export function BubaoWorkbench({
                 try {
                     const ack = await submitTurnFn({
                         kind: "casual_chat",
-                        text,
+                        text: casualChatSubmitText,
                         lang: lang || "",
                         force_chat: smallTalkTurn,
                         history: casualChatHistory,
@@ -3983,12 +4168,15 @@ export function BubaoWorkbench({
                         registerActiveTurn(ack.turn_id, {
                             kind: "casual_chat",
                             replyId,
-                            text,
-                            plan,
+                            text: casualChatSubmitText,
+                            mergedTexts: casualChatMergedTexts,
+                            plan: casualChatFallbackPlan,
                             files,
                             smallTalkTurn,
                             initialComposing,
                             thinkingReply,
+                            intakeShadowPrev: deferToCasualChat ? intakeShadowPrev : undefined,
+                            intakeShadowTasks: deferToCasualChat ? intakeShadowTasks : undefined,
                         });
                         return;
                     }
@@ -4001,7 +4189,7 @@ export function BubaoWorkbench({
             if (casualChatFn) {
                 try {
                     const res = await casualChatFn({
-                        text,
+                        text: casualChatSubmitText,
                         lang: lang || "",
                         force_chat: smallTalkTurn,
                         history: casualChatHistory,
@@ -4018,13 +4206,31 @@ export function BubaoWorkbench({
             }
             if (turn !== turnSeqRef.current) return;
             if (chatHandled) {
+                if (deferToCasualChat) {
+                    recordBubaoIntakeShadow({
+                        text: casualChatSubmitText,
+                        prev: intakeShadowPrev,
+                        kind: "small_talk",
+                        plan: casualChatFallbackPlan,
+                        tasks: intakeShadowTasks,
+                    });
+                }
                 const finalReply = chatReply || stewardSmallTalkFallbackReply(text, lang);
                 updateBubaoChatMessage(replyId, finalReply, { composing: false, thinking: false });
                 markIdle();
                 return;
             }
+            if (deferToCasualChat) {
+                recordBubaoIntakeShadow({
+                    text: casualChatSubmitText,
+                    prev: intakeShadowPrev,
+                    kind: casualChatFallbackPlan.kind,
+                    plan: casualChatFallbackPlan,
+                    tasks: intakeShadowTasks,
+                });
+            }
             // 不是闲聊：把宿主那句放回气泡，照常走后面的路由与建任务链路。
-            updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
+            updateBubaoChatMessage(replyId, casualChatFallbackPlan.reply, { composing: initialComposing, thinking: thinkingReply });
         }
         // 统一交给布宝自己的后台运维执行循环（零关键词匹配）：
         // 凡是本机任务管理（查找/筛选/停止/改名/重试/删除等）、排期、配置、

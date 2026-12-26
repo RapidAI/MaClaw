@@ -536,6 +536,88 @@ func FinishNudgeMessage() string {
 	return "[系统] 还有未关闭问题，先核验或问用户。"
 }
 
+// FinishNudgeRepairMessage is the single follow-up prompt when the model
+// answered the first done-check with read-only inspection only and stopped
+// again without fixing the failing command or asking the user.
+func FinishNudgeRepairMessage() string {
+	return "[系统] 你上一轮只做了只读排查，未修复导致命令失败的问题。不要停留在“建议下一步”，请直接修改代码并重新运行失败的命令验证；若确实无法修复或需要用户决策，请说明具体阻塞原因并询问用户。"
+}
+
+// ShouldBlockFinishAfterReadOnlyNudge allows at most one extra done-check
+// (FinishNudges == 1 -> 2) when a shell failure is still unclosed and the
+// model responded to the first nudge with read-only inspection only.
+func ShouldBlockFinishAfterReadOnlyNudge(state *WorkingState, userText string, attached bool, history []ConversationEntry) bool {
+	if !attached || state == nil {
+		return false
+	}
+	if finishAllowlist[strings.TrimSpace(userText)] {
+		return false
+	}
+	if state.FinishNudges != 1 {
+		return false
+	}
+	if !hasUnclosedShellFailureOpen(state) {
+		return false
+	}
+	return historyHasReadOnlyOnlyAfterFinishNudge(history)
+}
+
+func hasUnclosedShellFailureOpen(state *WorkingState) bool {
+	if state == nil {
+		return false
+	}
+	for _, open := range state.Open {
+		if strings.TrimSpace(open.ClosedBy) != "" {
+			continue
+		}
+		tool := strings.ToLower(strings.TrimSpace(open.Tool))
+		if tool == "bash" || tool == "ssh_bash" {
+			return true
+		}
+	}
+	return false
+}
+
+func historyHasReadOnlyOnlyAfterFinishNudge(history []ConversationEntry) bool {
+	prefix := FinishNudgeMessage()
+	at := -1
+	for i := len(history) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(history[i].Role), "user") {
+			if text, ok := history[i].Content.(string); ok && strings.HasPrefix(strings.TrimSpace(text), prefix) {
+				at = i
+				break
+			}
+		}
+	}
+	if at < 0 {
+		return false
+	}
+	readOnlyCalls := 0
+	for _, entry := range history[at+1:] {
+		if !strings.EqualFold(strings.TrimSpace(entry.Role), "tool") && strings.TrimSpace(entry.ToolName) == "" {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(entry.ToolName))
+		if name == "" {
+			return false
+		}
+		if !isReadOnlyInspectionToolName(name) {
+			return false
+		}
+		readOnlyCalls++
+	}
+	return readOnlyCalls > 0
+}
+
+func isReadOnlyInspectionToolName(name string) bool {
+	switch name {
+	case "read_file", "view_file", "grep", "glob", "search_files", "code_search", "find_files", "list_dir", "list_directory":
+		return true
+	default:
+		return false
+	}
+}
+
 // AppendNextHint adds a single Next line to a user inject.
 func AppendNextHint(prefix string, state *WorkingState) string {
 	if state == nil {

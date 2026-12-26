@@ -46,6 +46,9 @@ export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyBu
     theme: t,
     lang = "en",
     messageId,
+    copyLabel,
+    textLabel,
+    testId,
 }: {
     text: string;
     /** Click-time text. Streaming paint must not build this on every token. */
@@ -53,6 +56,12 @@ export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyBu
     theme: Theme;
     lang?: string;
     messageId?: string;
+    /** Override idle accessible label / title. */
+    copyLabel?: string;
+    /** Optional short visible text beside the icon (e.g. "Copy" / "复制"). */
+    textLabel?: string;
+    /** Override data-testid. */
+    testId?: string;
 }) {
     const [state, setState] = React.useState<"idle" | "busy" | "ok" | "err">("idle");
     const [hovered, setHovered] = React.useState(false);
@@ -72,18 +81,23 @@ export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyBu
     const hasBody = body.trim().length > 0;
     if (!hasBody) return null;
 
+    const copiedText = localizeText(lang, "Copied", "已复制", "已複製");
+    const failedText = localizeText(lang, "Copy failed", "复制失败", "複製失敗");
     const title = state === "ok"
-        ? localizeText(lang, "Copied", "已复制", "已複製")
+        ? copiedText
         : state === "err"
-            ? localizeText(lang, "Copy failed", "复制失败", "複製失敗")
-            : localizeText(lang, "Copy reply", "复制回复", "複製回覆");
+            ? failedText
+            : (copyLabel || localizeText(lang, "Copy reply", "复制回复", "複製回覆"));
+    const visibleLabel = textLabel
+        ? (state === "ok" ? copiedText : state === "err" ? failedText : textLabel)
+        : null;
 
     const emphasize = hovered || state === "ok" || state === "err";
 
     return (
         <button
             type="button"
-            data-testid={messageId ? `assistant-chat-copy-${messageId}` : "assistant-chat-copy"}
+            data-testid={testId || (messageId ? `assistant-chat-copy-${messageId}` : "assistant-chat-copy")}
             aria-label={title}
             title={title}
             disabled={state === "busy"}
@@ -104,17 +118,16 @@ export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyBu
                     if (mountedRef.current) setState("idle");
                 }, 1600);
             }}
-            className="mc-chat-copy-btn"
+            className={visibleLabel ? "mc-chat-copy-btn--labeled" : "mc-chat-copy-btn"}
+            data-state={state}
             style={{
                 position: "relative",
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
-                width: 18,
-                height: 18,
-                minWidth: 18,
-                minHeight: 18,
-                padding: 0,
+                ...(visibleLabel
+                    ? null
+                    : { width: 18, height: 18, minWidth: 18, minHeight: 18, padding: 0 }),
                 borderRadius: 4,
                 border: "0 solid transparent",
                 borderWidth: 0,
@@ -122,14 +135,16 @@ export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyBu
                 outline: "none",
                 background: state === "ok"
                     ? "color-mix(in srgb, var(--theme-success, #16a34a) 16%, transparent)"
-                    : "transparent",
+                    : visibleLabel && hovered
+                        ? "color-mix(in srgb, currentColor 8%, transparent)"
+                        : "transparent",
                 color: state === "ok"
                     ? "var(--theme-success, #16a34a)"
                     : state === "err"
                         ? "var(--theme-danger, #dc2626)"
                         : t.textMuted,
                 cursor: state === "busy" ? "wait" : "pointer",
-                opacity: state === "busy" ? 0.65 : emphasize ? 1 : 0.55,
+                opacity: state === "busy" ? 0.65 : emphasize ? 1 : visibleLabel ? 0.72 : 0.55,
                 boxShadow: "none",
                 transition: "color 120ms ease, opacity 120ms ease, background 120ms ease",
             }}
@@ -144,6 +159,7 @@ export const AssistantReplyCopyButton = React.memo(function AssistantReplyCopyBu
             {state === "ok"
                 ? <IconCheck size={12} color="currentColor" />
                 : <IconClipboard size={12} color="currentColor" />}
+            {visibleLabel && <span>{visibleLabel}</span>}
         </button>
     );
 });

@@ -19,6 +19,11 @@ const (
 	taskGitRepoTagPrefix    = "task_git_repo:"
 	taskGitRefTagPrefix     = "task_git_ref:"
 	taskGitDirTagPrefix     = "task_git_dir:"
+	taskGitPolicyTagPrefix  = "task_git_policy:"
+
+	TaskGitPolicyManual      = "manual"
+	TaskGitPolicyAutoDraftPR = "auto_draft_pr"
+	TaskGitPolicyAutoPR      = "auto_pr"
 )
 
 var taskGitTagPrefixes = []string{
@@ -27,6 +32,7 @@ var taskGitTagPrefixes = []string{
 	taskGitRepoTagPrefix,
 	taskGitRefTagPrefix,
 	taskGitDirTagPrefix,
+	taskGitPolicyTagPrefix,
 }
 
 var taskGitFlush = func(store *memory.Store) error { return store.Flush() }
@@ -89,10 +95,17 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 	if view.Ref == "" && previous.Connected && previous.Service == view.Service && previous.Origin == view.Origin && previous.Repo == view.Repo {
 		view.Ref = previous.Ref
 	}
+	if strings.TrimSpace(body.CommitPolicy) == "" && previous.Connected && previous.CommitPolicy != "" {
+		view.CommitPolicy = previous.CommitPolicy
+	}
+	if view.CommitPolicy == "" {
+		view.CommitPolicy = TaskGitPolicyAutoDraftPR
+	}
 	gitTags := []string{
 		taskGitServiceTagPrefix + view.Service,
 		taskGitOriginTagPrefix + view.Origin,
 		taskGitRepoTagPrefix + view.Repo,
+		taskGitPolicyTagPrefix + view.CommitPolicy,
 	}
 	if view.Ref != "" {
 		gitTags = append(gitTags, taskGitRefTagPrefix+view.Ref)
@@ -331,14 +344,35 @@ func normalizeTaskGitConnect(body CloudGitConnect) (CloudGitPublic, error) {
 		return CloudGitPublic{}, fmt.Errorf("分支或标签无效")
 	}
 
+	policy, err := normalizeTaskGitPolicy(body.CommitPolicy)
+	if err != nil {
+		return CloudGitPublic{}, err
+	}
+
 	return CloudGitPublic{
-		Connected: true,
-		Service:   service,
-		Origin:    origin,
-		Repo:      repo,
-		Ref:       ref,
-		Dir:       dir,
+		Connected:    true,
+		Service:      service,
+		Origin:       origin,
+		Repo:         repo,
+		Ref:          ref,
+		Dir:          dir,
+		CommitPolicy: policy,
 	}, nil
+}
+
+// normalizeTaskGitPolicy validates the 3-tier task commit policy. An empty
+// value defaults to auto_draft_pr.
+func normalizeTaskGitPolicy(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", TaskGitPolicyAutoDraftPR:
+		return TaskGitPolicyAutoDraftPR, nil
+	case TaskGitPolicyManual:
+		return TaskGitPolicyManual, nil
+	case TaskGitPolicyAutoPR:
+		return TaskGitPolicyAutoPR, nil
+	default:
+		return "", fmt.Errorf("不支持的提交策略: %s", raw)
+	}
 }
 
 // normalizeTaskGitDir accepts a repository-relative subdirectory and returns
@@ -408,6 +442,8 @@ func taskGitViewFromTags(tags []string) CloudGitPublic {
 			view.Ref = strings.TrimPrefix(tag, taskGitRefTagPrefix)
 		case strings.HasPrefix(tag, taskGitDirTagPrefix):
 			view.Dir = strings.TrimPrefix(tag, taskGitDirTagPrefix)
+		case strings.HasPrefix(tag, taskGitPolicyTagPrefix):
+			view.CommitPolicy = strings.TrimPrefix(tag, taskGitPolicyTagPrefix)
 		}
 	}
 	if view.Service == "" || view.Repo == "" {
@@ -415,19 +451,21 @@ func taskGitViewFromTags(tags []string) CloudGitPublic {
 	}
 	// A bad subdirectory must not hide the repository itself.
 	normalized, err := normalizeTaskGitConnect(CloudGitConnect{
-		Service: view.Service,
-		Origin:  view.Origin,
-		Repo:    view.Repo,
-		Ref:     view.Ref,
-		Dir:     view.Dir,
+		Service:      view.Service,
+		Origin:       view.Origin,
+		Repo:         view.Repo,
+		Ref:          view.Ref,
+		Dir:          view.Dir,
+		CommitPolicy: view.CommitPolicy,
 	})
 	if err != nil && view.Dir != "" {
 		view.Dir = ""
 		normalized, err = normalizeTaskGitConnect(CloudGitConnect{
-			Service: view.Service,
-			Origin:  view.Origin,
-			Repo:    view.Repo,
-			Ref:     view.Ref,
+			Service:      view.Service,
+			Origin:       view.Origin,
+			Repo:         view.Repo,
+			Ref:          view.Ref,
+			CommitPolicy: view.CommitPolicy,
 		})
 	}
 	if err != nil {

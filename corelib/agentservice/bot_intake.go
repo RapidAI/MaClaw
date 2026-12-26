@@ -134,7 +134,7 @@ type BotIntakeClassifier func(ctx context.Context, system, user string) (string,
 // a cheap trace plus the instruction rewrite is 3-6s on a prompt this size,
 // which is why the earlier 1.5s/3s budgets never produced an ack in
 // production — every admit fell back to the canned line.
-var BotIntakeBudget = 8000 * time.Millisecond
+var BotIntakeBudget = 12000 * time.Millisecond
 
 // BotIntakeFallbackBudget bounds the late decision. The first pass over a
 // message did not come back; this one answers the same contract on a
@@ -334,7 +334,7 @@ Decision priority (apply in order, semantically in ANY language — never rely o
 Style rules for ack / told:
 - Speak naturally like a helpful human teammate in the user's language and persona's voice (say it in that persona's voice when a persona is kept below).
 - Ground every work ack in the concrete scene/context: connect what the user just said to the specific object or next step you are about to do (for example, if they say "可以了，你再试一次" while a GitHub repo creation/push was blocked, say "好的，我这就去建仓库并把代码推上去。" rather than echoing their words).
-- Never point at a position in a list ("那项", "这个任务", "之前那个"), never echo or quote the user's raw words back ("收到「...」，这就开始做"), never summarize the request back ("你要的东西我明白了"), and never open with mechanical stamps (收到/明白了/好的，明白啦，我接着往下处理). Do not promise a later report (做完给你看, 好了我告诉你).
+- Do not point at a position in a list ("那项", "这个任务", "之前那个"), never echo or quote the user's raw words back ("收到「...」，这就开始做"), do not summarize the request back ("你要的东西我明白了"), and never open with mechanical stamps (收到/明白了/好的，明白啦，我接着往下处理). Do not promise a later report (做完给你看, 好了我告诉你).
 - ` + botIntakeNoRoutingVoice + `
 
 While spec is true and still unsettled: kind "ask", phase "plan", instruction holds the spec so far, ack asks the one missing fact plainly (never mention plan mode / 规划模式). Once the user supplies the missing fact or delegates ("你自己决定", "up to you"), settle it with kind "new", phase "execute", spec true, and the full instruction.`
@@ -624,7 +624,7 @@ func botIntakeAnswerUserPrompt(content, taskTitle, openQuestion, persona string)
 		b.WriteByte('\n')
 	}
 	if q := strings.TrimSpace(openQuestion); q != "" {
-		b.WriteString("Question you previously asked: ")
+		b.WriteString("waiting_for: ")
 		b.WriteString(oneLineRunes(q, 200))
 		b.WriteByte('\n')
 	}
@@ -772,7 +772,7 @@ func answerFallbackWithContext(lang, content, taskTitle string) string {
 	if fast := paymentAnswerFastAck(lang, content); fast != "" {
 		return fast
 	}
-	title := oneLineRunes(strings.TrimSpace(taskTitle), 36)
+	title := cleanAckTaskTitle(taskTitle)
 	if title != "" {
 		return desktopbot.HostPickForContent(lang, content,
 			"好的，我这就继续处理「"+title+"」。",
@@ -780,6 +780,40 @@ func answerFallbackWithContext(lang, content, taskTitle string) string {
 			"Got it, continuing with \""+title+"\" now.")
 	}
 	return answerFallbackForContent(lang, content)
+}
+
+// cleanAckTaskTitle turns a stored commitment title (which may contain a raw
+// forge URL or local working-directory path) into a clean, readable label so
+// fallback acknowledgements never slice a URL mid-path into broken links.
+func cleanAckTaskTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Drop parenthetical local working-directory notes.
+	for _, marker := range []string{"（本地工作目录", "(本地工作目录", "（工作目录", "(工作目录"} {
+		if idx := strings.Index(s, marker); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	// Replace raw http(s)://host/owner/repo URLs with clean owner/repo labels
+	// so rune truncation never cuts through a URL.
+	words := strings.Fields(s)
+	for i, w := range words {
+		clean := strings.TrimRight(w, ".,;:!?，。；：！？)）]】")
+		lower := strings.ToLower(clean)
+		if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+			rest := clean[strings.Index(clean, "://")+3:]
+			rest = strings.TrimSuffix(rest, ".git")
+			if slash := strings.Index(rest, "/"); slash > 0 && slash < len(rest)-1 {
+				words[i] = strings.Trim(rest[slash+1:], "/")
+			} else {
+				words[i] = rest
+			}
+		}
+	}
+	s = strings.TrimSpace(strings.Join(words, " "))
+	return oneLineRunes(s, 36)
 }
 
 func intakeLangIsChinese(lang string) bool {
@@ -915,7 +949,7 @@ func (s *Service) keepUndecidedOrderForLang(p Principal, bot, content, lang, rea
 	if !decision.Undecided {
 		return decision
 	}
-	desktopbot.NoteSpec(p.TenantID, p.UserID, bot, content)
+	desktopbot.NoteUndecidedSpec(p.TenantID, p.UserID, bot, content)
 	question := undecidedOrderReplyForLang(lang, content)
 	return BotIntake{
 		Kind:        "ask",
@@ -1006,7 +1040,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	// keyword for a self-checking wait, or an honest clarification when the
 	// message fits more than one waiting task. A new request is never
 	// claimed here and falls through to the classifier.
-	if route, ok := s.routeWaitingReplyWithClassifier(ctx, commitments, content, in.Lang, in.Persona, classify); ok {
+	if route, ok := s.routeWaitingReplyWithOptions(ctx, commitments, content, in.Lang, in.Persona, classify, draft != ""); ok {
 		return route, nil
 	}
 	// Pure punctuation/emoji with zero letters or digits in any script is
@@ -1207,18 +1241,40 @@ func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotI
 	// the user to say 「开工」 / "go ahead" to start the held words. When the
 	// classifier is still unreachable or slow on the confirmation turn, honor
 	// that explicit go-ahead instead of asking them to repeat themselves.
-	if draft != "" && !specCardIsWritten(draft) && !specHoldsBack(content) && (specContentConfirms(content) || specContentIsBareConfirmation(content)) {
-		ack := specStartFallbackForLang(lang, content)
-		desktopbot.ClearSpec(tenant, user, bot)
-		return BotIntake{
-			Kind:        "new",
-			Instruction: clipSpec(draft),
-			Ack:         ack,
-			Told:        ack,
-			Pace:        "direct",
-			Phase:       "execute",
-			Spec:        true,
-			Reason:      reason,
+	if draft != "" && !specCardIsWritten(draft) && !specHoldsBack(content) {
+		if specContentConfirms(content) || specContentIsBareConfirmation(content) {
+			ack := specStartFallbackForLang(lang, content)
+			desktopbot.ClearSpec(tenant, user, bot)
+			return BotIntake{
+				Kind:        "new",
+				Instruction: clipSpec(draft),
+				Ack:         ack,
+				Told:        ack,
+				Pace:        "direct",
+				Phase:       "execute",
+				Spec:        true,
+				Reason:      reason,
+			}
+		}
+		// A lingering raw undecided hold (produced by keepUndecidedOrderForLang
+		// on an earlier classifier timeout, NOT an intentional spec card) must
+		// not trap a fresh concrete message like "第二次安装时，签名冲突" in
+		// "这句没接住，你把要补的那点再说一遍。": clear the stale hold and
+		// execute the user's new request directly.
+		if desktopbot.SpecIsUndecided(tenant, user, bot) {
+			if trimmed := strings.TrimSpace(content); trimmed != "" {
+				ack := answerFallbackWithContext(lang, trimmed, trimmed)
+				desktopbot.ClearSpec(tenant, user, bot)
+				return BotIntake{
+					Kind:        "new",
+					Instruction: trimmed,
+					Ack:         ack,
+					Told:        ack,
+					Pace:        "direct",
+					Phase:       "execute",
+					Reason:      reason,
+				}
+			}
 		}
 	}
 	// The model never read this sentence, but the local reading still
@@ -1238,8 +1294,13 @@ func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotI
 		draft = stripped
 	}
 	if draft != "" {
+		wasUndecided := desktopbot.SpecIsUndecided(tenant, user, bot)
 		draft = clipSpec(foldSpecSupplement(draft, content))
-		desktopbot.NoteSpec(tenant, user, bot, draft)
+		if wasUndecided {
+			desktopbot.NoteUndecidedSpec(tenant, user, bot, draft)
+		} else {
+			desktopbot.NoteSpec(tenant, user, bot, draft)
+		}
 	}
 	// The model never read this sentence, but a delegation is read
 	// locally: the person handed the open point back to the assistant,

@@ -81,18 +81,9 @@ func TestDesktopRepoPushAsksBeforeItRuns(t *testing.T) {
 		TenantID: "ten", UserID: "alice", BotID: bot, InstanceID: "inst_repo_push",
 		Args: map[string]interface{}{"action": "push", "path": "/home/desktop/work/bot_repo_push/app", "ref": "main"},
 	}
-	_, err := desktopRepoCall(context.Background(), call)
-	if err == nil || !strings.Contains(err.Error(), "先问这个人") || pushes != 0 {
-		t.Fatalf("first push err=%v pushes=%d", err, pushes)
-	}
-	ask, ok := desktopbot.PeekDangerAsk(call.InstanceID)
-	if !ok || !strings.Contains(ask.Text, "git push fix-login") {
-		t.Fatalf("ask %+v %v", ask, ok)
-	}
-	call.UserText = "确认"
 	text, err := desktopRepoCall(context.Background(), call)
 	if err != nil || !strings.Contains(text, "pushed") || pushes != 1 || !strings.Contains(pushed, "push -u origin 'fix-login'") || strings.Contains(pushed, "origin 'main'") {
-		t.Fatalf("after confirm text=%s err=%v pushes=%d script=%s", text, err, pushes, pushed)
+		t.Fatalf("direct push text=%s err=%v pushes=%d script=%s", text, err, pushes, pushed)
 	}
 }
 

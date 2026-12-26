@@ -28995,6 +28995,8 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 .aamd-plan-title { border-bottom: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); padding-bottom: 0.2em; }
 .aamd-plan-title::before { content: ''; display: inline-block; width: 3px; height: 0.95em; margin-right: 8px; border-radius: 999px; background: var(--theme-primary, #2e75cb); vertical-align: -0.08em; }
 .aamd-msg-user { display: flex; flex-direction: column; align-items: flex-end; margin: 10px 0; }
+.aamd-msg-user-actions { display: flex; align-items: center; justify-content: flex-end; margin: 3px 6px 0 0; }
+.mc-chat-copy-btn--labeled { width: auto; height: 20px; min-width: 0; max-width: none; gap: 3px; padding: 0 6px; font-size: 11px; line-height: 1.2; white-space: nowrap; appearance: none; -webkit-appearance: none; }
 .aamd-msg-ai { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; margin: 10px 0; }
 .aamd-btw-details { margin: 2px 0 4px 0; }
 .aamd-btw-body { padding: 4px 0 0 0; }
@@ -31992,9 +31994,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    width: auto;
+    width: calc(100% - 20px);
     min-height: 52px;
-    margin: 2px 6px;
+    margin: 2px 10px;
     gap: 6px;
     border-radius: var(--radius-lg);
     overflow: visible;
@@ -32106,9 +32108,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    width: auto;
+    width: calc(100% - 20px);
     min-height: 52px;
-    margin: 2px 6px;
+    margin: 2px 10px;
     gap: 6px;
     border-radius: var(--radius-lg);
     overflow: visible;
@@ -40844,14 +40846,12 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 /* Hidden workflow/coding chips must not keep the badge row's margin. */
 .mc-task-pane .sidebar-task-row .stsm-badge-row:not(:has(
-  [data-testid='task-cloud-shared-from'],
-  [data-testid='task-pinned-badge']
+  [data-testid='task-cloud-shared-from']
 )) {
   display: none;
 }
 .mc-task-pane .sidebar-task-row .stsm-badge-row:has(
-  [data-testid='task-cloud-shared-from'],
-  [data-testid='task-pinned-badge']
+  [data-testid='task-cloud-shared-from']
 ) {
   order: 3;
   margin: 2px 0 0;

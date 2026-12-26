@@ -1541,7 +1541,13 @@ func splitGroupSuffix(entries []agent.ConversationEntry, g agent.EntryGroup, kee
 		if maxRunes < 200 {
 			maxRunes = 200
 		}
+		origText, origIsStr := last.Content.(string)
 		last.Content = truncateEntryContent(last.Content, maxRunes)
+		if newText, ok := last.Content.(string); ok && (!origIsStr || newText != origText) {
+			// Do not overwrite a persisted full tool result node in place.
+			last.ID = ""
+			last.ParentID = ""
+		}
 		if strings.TrimSpace(last.ToolCallID) == "" {
 			return entries, g.End
 		}
@@ -1665,6 +1671,11 @@ func boundedMessageText(msgs []interface{}, maxRunes int) string {
 	return b.String()
 }
 
+// filterAssistantToKeptTools narrows assistant.ToolCalls to the IDs present
+// in keptTools. When any call is dropped, it clears branch node identity
+// (ID/ParentID) so saving the compacted transcript cannot overwrite the
+// persisted parent node in place and orphan sibling tool results still linked
+// to it in the conversation tree.
 func filterAssistantToKeptTools(assistant agent.ConversationEntry, keptTools []agent.ConversationEntry) (agent.ConversationEntry, bool) {
 	keep := make(map[string]bool, len(keptTools))
 	for _, toolEntry := range keptTools {
@@ -1673,6 +1684,7 @@ func filterAssistantToKeptTools(assistant agent.ConversationEntry, keptTools []a
 		}
 		keep[toolEntry.ToolCallID] = true
 	}
+	shrunk := false
 	switch calls := assistant.ToolCalls.(type) {
 	case []llm.ToolCall:
 		filtered := make([]llm.ToolCall, 0, len(keep))
@@ -1684,8 +1696,8 @@ func filterAssistantToKeptTools(assistant agent.ConversationEntry, keptTools []a
 		if len(filtered) == 0 {
 			return assistant, false
 		}
+		shrunk = len(filtered) != len(calls)
 		assistant.ToolCalls = filtered
-		return assistant, true
 	case []interface{}:
 		filtered := make([]interface{}, 0, len(keep))
 		for _, item := range calls {
@@ -1701,29 +1713,34 @@ func filterAssistantToKeptTools(assistant agent.ConversationEntry, keptTools []a
 		if len(filtered) == 0 {
 			return assistant, false
 		}
+		shrunk = len(filtered) != len(calls)
 		assistant.ToolCalls = filtered
-		return assistant, true
 	default:
-		filtered, ok := filterToolCallMaps(calls, keep)
+		filtered, didShrink, ok := filterToolCallMaps(calls, keep)
 		if !ok {
 			return assistant, false
 		}
+		shrunk = didShrink
 		assistant.ToolCalls = filtered
-		return assistant, true
 	}
+	if shrunk {
+		assistant.ID = ""
+		assistant.ParentID = ""
+	}
+	return assistant, true
 }
 
 // filterToolCallMaps keeps tool calls whose id is in keep. History reloaded
 // from JSON or built as a map slice is not []llm.ToolCall; treating that as
 // "cannot split" dropped the whole turn, including a tool result that fit.
-func filterToolCallMaps(calls interface{}, keep map[string]bool) ([]map[string]interface{}, bool) {
+func filterToolCallMaps(calls interface{}, keep map[string]bool) ([]map[string]interface{}, bool, bool) {
 	data, err := json.Marshal(calls)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	var items []map[string]interface{}
 	if json.Unmarshal(data, &items) != nil || len(items) == 0 {
-		return nil, false
+		return nil, false, false
 	}
 	filtered := make([]map[string]interface{}, 0, len(keep))
 	for _, item := range items {
@@ -1733,9 +1750,9 @@ func filterToolCallMaps(calls interface{}, keep map[string]bool) ([]map[string]i
 		}
 	}
 	if len(filtered) == 0 {
-		return nil, false
+		return nil, false, false
 	}
-	return filtered, true
+	return filtered, len(filtered) != len(items), true
 }
 
 // groupAlignedSlice returns entries[start:] but adjusts start forward to

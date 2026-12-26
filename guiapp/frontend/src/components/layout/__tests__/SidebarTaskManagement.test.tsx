@@ -2397,13 +2397,21 @@ describe('SidebarTaskManagement', () => {
                 baseProject,
                 { ...baseProject, id: 'task-2', name: 'Forked task', project_path: 'D:/work/tasks/forked-task', tags: ['forked_task'] },
                 { ...baseProject, id: 'task-3', name: 'Pinned task', project_path: 'D:/work/tasks/pinned-task', pinned: true },
+                { ...baseProject, id: 'task-4', name: 'Pinned cloud', project_path: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant_default/cws_pinned', tags: ['task_management'], pinned: true },
+                { ...baseProject, id: 'task-5', name: 'Pinned coding', project_path: 'D:/work/tasks/pinned-coding', tags: ['coding_dev', 'task_management'], pinned: true },
             ],
         });
 
         // Plain chat rows carry no trailing type glyph anymore; fork/pin markers stay.
         expect(screen.queryByLabelText('Task')).toBeNull();
         expect(screen.getByLabelText('Referenced task').querySelector('svg')).toBeTruthy();
-        expect(screen.getByLabelText('Pinned task').querySelector('svg')).toBeTruthy();
+        const pinIcons = screen.getAllByLabelText('Pinned task');
+        expect(pinIcons).toHaveLength(3);
+        pinIcons.forEach(icon => expect(icon.querySelector('svg')).toBeTruthy());
+        expect(screen.queryByTestId('task-pinned-badge')).toBeNull();
+        expect(screen.queryByText('Pinned')).toBeNull();
+        const pinnedRow = container.querySelector('[data-task-path="D:/work/tasks/pinned-task"]');
+        expect(pinnedRow?.querySelector('.stsm-badge-row')).toBeNull();
         expect(container.textContent).not.toContain('TASK');
         expect(container.textContent).not.toContain('REF');
         expect(container.textContent).not.toContain('PIN');

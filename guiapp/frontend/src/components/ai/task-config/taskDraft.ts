@@ -26,6 +26,7 @@ export interface GitWorkspaceTarget {
     repo: string;
     ref?: string;
     dir?: string;
+    commitPolicy?: 'manual' | 'auto_draft_pr' | 'auto_pr';
     destDir?: string;
     authorName?: string;
     authorEmail?: string;

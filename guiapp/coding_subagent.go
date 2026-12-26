@@ -1072,6 +1072,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 			status, errMsg = applySubAgentQualityOutcome(status, errMsg, qualityStatus, qualitySummary, qualityIssueCount)
 		} else {
 			qualityStatus, qualitySummary, qualityIssueCount = codingSubAgentQualityNotNeeded, "", 0
+			status, errMsg = applyUnresolvedCommandFailureWhenGateOff(status, errMsg, allCommandsRun)
 		}
 	} else {
 		existingFilesModified := existingSubAgentModifiedFiles(allFilesModified, allFilesCreated)
@@ -1124,6 +1125,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 			status, errMsg = applySubAgentQualityOutcome(status, errMsg, qualityStatus, qualitySummary, qualityIssueCount)
 		} else {
 			qualityStatus, qualitySummary, qualityIssueCount = codingSubAgentQualityNotNeeded, "", 0
+			status, errMsg = applyUnresolvedCommandFailureWhenGateOff(status, errMsg, allCommandsRun)
 		}
 	}
 	// A request on the S0.5 uncorrelated compatibility surface carries no write
@@ -10088,6 +10090,11 @@ func subAgentSummaryExitCode(summary string) (int, bool) {
 		field = strings.ToLower(strings.TrimSpace(field))
 		value, ok := remoteCodingToolResultLineFieldValue(field, "exit_code", "exit code")
 		if !ok {
+			if rest, hasPrefix := strings.CutPrefix(field, "command exited with code "); hasPrefix {
+				value, ok = strings.TrimSpace(rest), true
+			}
+		}
+		if !ok {
 			continue
 		}
 		if remoteCodingExitCodeValueIsZero(value) {
@@ -12504,6 +12511,41 @@ func subAgentWindowsMSVCQuotingSoftFailure(cmd CodingSubAgentCommandResult) bool
 		return false
 	}
 	return subAgentSummaryLooksLikeCommandNotFound(cmd.Summary)
+}
+
+// applyUnresolvedCommandFailureWhenGateOff keeps a subagent from reporting
+// passed when the coding quality gate is disabled and a non-soft command
+// exited with an error that no later command resolved.
+func applyUnresolvedCommandFailureWhenGateOff(status TaskExecStatus, errMsg string, commands []CodingSubAgentCommandResult) (TaskExecStatus, string) {
+	if status != TaskExecPassed {
+		return status, errMsg
+	}
+	unresolved := dropInspectOnlyInventoryFailures(unresolvedFailedSubAgentCommands(commands))
+	if len(unresolved) == 0 {
+		return status, errMsg
+	}
+	if strings.TrimSpace(errMsg) == "" {
+		errMsg = formatUnresolvedSubAgentCommandsError(unresolved)
+	}
+	return TaskExecFailed, errMsg
+}
+
+func formatUnresolvedSubAgentCommandsError(unresolved []CodingSubAgentCommandResult) string {
+	last := unresolved[len(unresolved)-1]
+	cmd := strings.TrimSpace(last.Command)
+	if cmd == "" {
+		cmd = "bash"
+	}
+	var msg string
+	if len(unresolved) == 1 {
+		msg = fmt.Sprintf("unresolved failed command: %s", truncateRunesForSubAgent(cmd, 160))
+	} else {
+		msg = fmt.Sprintf("%d unresolved failed commands (last: %s)", len(unresolved), truncateRunesForSubAgent(cmd, 160))
+	}
+	if summary := strings.TrimSpace(last.Summary); summary != "" {
+		msg = fmt.Sprintf("%s (%s)", msg, truncateRunesForSubAgent(summary, 200))
+	}
+	return msg
 }
 
 func unresolvedFailedSubAgentCommands(commands []CodingSubAgentCommandResult) []CodingSubAgentCommandResult {

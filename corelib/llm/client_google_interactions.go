@@ -63,6 +63,14 @@ func BuildGoogleInteractionsRequestBody(cfg corelib.MaclawLLMConfig, messages []
 	if model == "" {
 		model = googleaiultra.DefaultModel
 	}
+	// Strip orphaned tool_calls / tool messages before converting to
+	// Interactions steps; the API rejects unpaired function_result entries
+	// with HTTP 400 "Invalid input received." Preserve positional ID-less
+	// tool pairs used by synthetic callers/tests.
+	if hasToolCallOrResultIDs(messages) {
+		messages = sanitizeOrphanedToolCalls(messages, false)
+	}
+
 	var systemParts []string
 	steps := make([]interface{}, 0, len(messages))
 	callNames := map[string]string{}
@@ -148,6 +156,26 @@ func BuildGoogleInteractionsRequestBody(cfg corelib.MaclawLLMConfig, messages []
 	corelib.FinishMemberUpstreamBody(cfg, body)
 	clampGoogleInteractionsMaxOutputTokens(body, cfg.MemberOutputTokenCap)
 	return body, nil
+}
+
+// hasToolCallOrResultIDs reports whether any message carries an OpenAI-style
+// tool call ID or tool_call_id. sanitizeOrphanedToolCalls only pairs on
+// tool_call_id, so checking call_id here would falsely drop legacy/synthetic
+// tool results that only set call_id.
+func hasToolCallOrResultIDs(messages []interface{}) bool {
+	for _, raw := range messages {
+		m := toStringInterfaceMap(raw)
+		if m == nil {
+			continue
+		}
+		if len(extractToolCallIDs(m)) > 0 {
+			return true
+		}
+		if strings.TrimSpace(stringField(m, "tool_call_id")) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // clampGoogleInteractionsMaxOutputTokens keeps generation_config.max_output_tokens
@@ -237,8 +265,17 @@ func interactionToolResultStep(m map[string]interface{}, callNames map[string]st
 		callID = strings.TrimSpace(stringField(m, "call_id"))
 	}
 	name := strings.TrimSpace(stringField(m, "name"))
-	if name == "" && callID != "" {
-		name = callNames[callID]
+	if callID != "" {
+		declaredName, declared := callNames[callID]
+		if !declared {
+			// A function_result whose call_id was never emitted (e.g., because
+			// the preceding function_call was skipped for an empty name) is
+			// rejected by the API with HTTP 400 "Invalid input received."
+			return nil
+		}
+		if name == "" {
+			name = declaredName
+		}
 	}
 	step := map[string]interface{}{
 		"type":   "function_result",
@@ -687,39 +724,80 @@ func DoGoogleInteractionsRequestStream(
 		}
 		return nil, fmt.Errorf("[%s] HTTP %d", endpoint, resp.StatusCode)
 	}
-	parsed, err := parseGoogleInteractionsResponseBody(resp, onToken, onReasoning)
-	log.Printf("[LLM-stream] done %s model=%s protocol=google_interactions status=%d elapsed=%s err=%v %s", endpoint, cfg.UpstreamModel(), resp.StatusCode, time.Since(startedAt).Round(time.Millisecond), err, traceFields)
+	parsed, idSource, err := parseGoogleInteractionsResponseBodyWithSource(resp, onToken, onReasoning)
+	hasResponseID := parsed != nil && strings.TrimSpace(parsed.ResponseID) != ""
+	log.Printf("[LLM-stream] done %s model=%s protocol=google_interactions status=%d elapsed=%s has_response_id=%t response_id_source=%s err=%v %s", endpoint, cfg.UpstreamModel(), resp.StatusCode, time.Since(startedAt).Round(time.Millisecond), hasResponseID, idSource, err, traceFields)
 	if err != nil {
 		return parsed, fmt.Errorf("[%s] %w", endpoint, err)
 	}
 	return parsed, nil
 }
 
+func googleInteractionsHeaderResponseID(h http.Header) string {
+	if h == nil {
+		return ""
+	}
+	for _, key := range []string{
+		"X-Goog-Request-Id",
+		"X-Request-Id",
+		"Request-Id",
+	} {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// resolveGoogleInteractionsResponseID picks the strongest provider-issued
+// correlation identifier available for a concrete response and reports its
+// source ("interaction", "event", "header", "call", or "none") for diagnostics.
+func resolveGoogleInteractionsResponseID(interactionID, fallbackEventID string, headers http.Header, firstWireCallID string) (string, string) {
+	if id := strings.TrimSpace(interactionID); id != "" {
+		return id, "interaction"
+	}
+	if id := strings.TrimSpace(fallbackEventID); id != "" {
+		return id, "event"
+	}
+	if id := googleInteractionsHeaderResponseID(headers); id != "" {
+		return id, "header"
+	}
+	if id := strings.TrimSpace(firstWireCallID); id != "" {
+		return "interactions-call:" + id, "call"
+	}
+	return "", "none"
+}
+
 func parseGoogleInteractionsResponseBody(resp *http.Response, onToken, onReasoning TokenCallback) (*Response, error) {
+	parsed, _, err := parseGoogleInteractionsResponseBodyWithSource(resp, onToken, onReasoning)
+	return parsed, err
+}
+
+func parseGoogleInteractionsResponseBodyWithSource(resp *http.Response, onToken, onReasoning TokenCallback) (*Response, string, error) {
 	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	if strings.Contains(contentType, "application/json") {
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, googleInteractionsSuccessLimit))
 		if err != nil {
-			return nil, err
+			return nil, "none", err
 		}
-		parsed, err := parseGoogleInteractionsJSON(raw)
+		parsed, idSource, err := parseGoogleInteractionsJSON(raw, resp.Header)
 		if err != nil {
-			return nil, err
+			return nil, idSource, err
 		}
 		deliverInteractionMessageCallbacks(parsed, onToken, onReasoning)
-		return parsed, nil
+		return parsed, idSource, nil
 	}
 	if strings.Contains(contentType, "text/event-stream") {
-		return parseGoogleInteractionsSSE(resp.Body, onToken, onReasoning)
+		return parseGoogleInteractionsSSE(resp.Body, resp.Header, onToken, onReasoning)
 	}
 	reader := bufio.NewReader(resp.Body)
 	for {
 		b, err := reader.Peek(1)
 		if err != nil {
 			if err == io.EOF {
-				return nil, fmt.Errorf("gemini ultra response is empty")
+				return nil, "none", fmt.Errorf("gemini ultra response is empty")
 			}
-			return nil, err
+			return nil, "none", err
 		}
 		ch := b[0]
 		if ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' {
@@ -729,18 +807,18 @@ func parseGoogleInteractionsResponseBody(resp *http.Response, onToken, onReasoni
 		if ch == '{' {
 			raw, readErr := io.ReadAll(io.LimitReader(reader, googleInteractionsSuccessLimit))
 			if readErr != nil {
-				return nil, readErr
+				return nil, "none", readErr
 			}
-			parsed, parseErr := parseGoogleInteractionsJSON(raw)
+			parsed, idSource, parseErr := parseGoogleInteractionsJSON(raw, resp.Header)
 			if parseErr != nil {
-				return nil, parseErr
+				return nil, idSource, parseErr
 			}
 			deliverInteractionMessageCallbacks(parsed, onToken, onReasoning)
-			return parsed, nil
+			return parsed, idSource, nil
 		}
 		break
 	}
-	return parseGoogleInteractionsSSE(reader, onToken, onReasoning)
+	return parseGoogleInteractionsSSE(reader, resp.Header, onToken, onReasoning)
 }
 
 // deliverInteractionMessageCallbacks emits an aggregated JSON fallback through
@@ -772,28 +850,66 @@ type interactionStreamBlock struct {
 	initialArgs string
 }
 
-func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallback) (*Response, error) {
+func parseGoogleInteractionsSSE(body io.Reader, headers http.Header, onToken, onReasoning TokenCallback) (*Response, string, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), googleInteractionsScanBytes)
 
 	var (
-		blocks     []*interactionStreamBlock
-		open       = map[int]*interactionStreamBlock{}
-		responseID string
-		status     string
-		completed  bool
-		usage      *Usage
-		eventName  string
-		dataLines  []string
+		blocks          []*interactionStreamBlock
+		open            = map[int]*interactionStreamBlock{}
+		responseID      string
+		fallbackEventID string
+		status          string
+		completed       bool
+		usage           *Usage
+		eventName       string
+		sseFrameID      string
+		dataLines       []string
 	)
 
-	handleEvent := func(evt map[string]interface{}, sseEvent string) error {
+	recordInteractionID := func(candidate string) error {
+		id := strings.TrimSpace(candidate)
+		if id == "" {
+			return nil
+		}
+		if responseID == "" {
+			responseID = id
+			return nil
+		}
+		if responseID != id {
+			return fmt.Errorf("Google Interactions stream response ID changed: %q -> %q", responseID, id)
+		}
+		return nil
+	}
+
+	handleEvent := func(evt map[string]interface{}, sseEvent, frameID string) error {
 		eventType := strings.ToLower(strings.TrimSpace(stringField(evt, "event_type")))
 		if eventType == "" {
 			eventType = strings.ToLower(strings.TrimSpace(stringField(evt, "type")))
 		}
 		if eventType == "" {
 			eventType = strings.ToLower(strings.TrimSpace(sseEvent))
+		}
+		if interaction := toStringInterfaceMap(evt["interaction"]); interaction != nil {
+			if err := recordInteractionID(stringField(interaction, "id")); err != nil {
+				return err
+			}
+		}
+		if err := recordInteractionID(stringField(evt, "interaction_id")); err != nil {
+			return err
+		}
+		if err := recordInteractionID(stringField(evt, "response_id")); err != nil {
+			return err
+		}
+		if strings.HasPrefix(eventType, "interaction.") {
+			if err := recordInteractionID(stringField(evt, "id")); err != nil {
+				return err
+			}
+		}
+		if eventID := strings.TrimSpace(stringField(evt, "event_id")); eventID != "" {
+			fallbackEventID = eventID
+		} else if trimmedFrameID := strings.TrimSpace(frameID); trimmedFrameID != "" {
+			fallbackEventID = trimmedFrameID
 		}
 		switch eventType {
 		case "step.start":
@@ -814,7 +930,7 @@ func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallba
 			case "function_call":
 				b := &interactionStreamBlock{
 					kind:   "function_call",
-					callID: stringField(step, "id"),
+					callID: strings.TrimSpace(stringField(step, "id")),
 					name:   stringField(step, "name"),
 				}
 				if args, ok := step["arguments"]; ok && args != nil {
@@ -889,9 +1005,6 @@ func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallba
 		case "interaction.completed":
 			interaction := toStringInterfaceMap(evt["interaction"])
 			if interaction != nil {
-				if id := strings.TrimSpace(stringField(interaction, "id")); id != "" && responseID == "" {
-					responseID = id
-				}
 				status = strings.ToLower(strings.TrimSpace(stringField(interaction, "status")))
 				usage = interactionUsageFromMap(toStringInterfaceMap(interaction["usage"]))
 			}
@@ -914,7 +1027,9 @@ func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallba
 	// can split one JSON event across multiple data: lines.
 	flushFrame := func() error {
 		sseEvent := eventName
+		frameID := sseFrameID
 		eventName = ""
+		sseFrameID = ""
 		if len(dataLines) == 0 {
 			return nil
 		}
@@ -929,7 +1044,7 @@ func parseGoogleInteractionsSSE(body io.Reader, onToken, onReasoning TokenCallba
 		if err := json.Unmarshal([]byte(payload), &evt); err != nil {
 			return nil
 		}
-		return handleEvent(evt, sseEvent)
+		return handleEvent(evt, sseEvent, frameID)
 	}
 
 scanLoop:
@@ -937,7 +1052,7 @@ scanLoop:
 		line := strings.TrimSuffix(scanner.Text(), "\r")
 		if line == "" {
 			if err := flushFrame(); err != nil {
-				return nil, err
+				return nil, "none", err
 			}
 			if completed {
 				break scanLoop
@@ -952,29 +1067,32 @@ scanLoop:
 		switch field {
 		case "event":
 			eventName = strings.TrimSpace(value)
+		case "id":
+			sseFrameID = strings.TrimSpace(value)
 		case "data":
 			dataLines = append(dataLines, value)
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, err
+		return nil, "none", err
 	}
 	if !completed && len(dataLines) > 0 {
 		// A final frame that closes without a trailing blank line still counts.
 		if err := flushFrame(); err != nil {
-			return nil, err
+			return nil, "none", err
 		}
 	}
 	if !completed {
-		return nil, fmt.Errorf("Google stream ended before interaction.completed")
+		return nil, "none", fmt.Errorf("Google stream ended before interaction.completed")
 	}
 	finishReason, err := mapGoogleInteractionStatus(status)
 	if err != nil {
-		return nil, err
+		return nil, "none", err
 	}
 
 	var textBuf, reasonBuf strings.Builder
 	var thoughtSignature string
+	var firstWireCallID string
 	toolCalls := make([]ToolCall, 0)
 	for _, block := range blocks {
 		switch block.kind {
@@ -993,6 +1111,9 @@ scanLoop:
 				continue
 			}
 			id := strings.TrimSpace(block.callID)
+			if id != "" && firstWireCallID == "" {
+				firstWireCallID = id
+			}
 			if id == "" {
 				id = fmt.Sprintf("call_%d", len(toolCalls)+1)
 			}
@@ -1017,8 +1138,14 @@ scanLoop:
 	if len(toolCalls) > 0 && finishReason == "stop" {
 		finishReason = "tool_calls"
 	}
+	// Stateless Interactions requests (store:false) may omit interaction.id.
+	// Fall back only to other provider-issued wire correlation values for this
+	// concrete response: SSE event_id/id, HTTP correlation headers, or a
+	// provider-issued function_call step.id (never synthetic call_%d IDs or
+	// local loop state).
+	resolvedResponseID, idSource := resolveGoogleInteractionsResponseID(responseID, fallbackEventID, headers, firstWireCallID)
 	return &Response{
-		ResponseID: responseID,
+		ResponseID: resolvedResponseID,
 		Choices: []Choice{{
 			Message: Message{
 				Role:             "assistant",
@@ -1030,7 +1157,7 @@ scanLoop:
 			FinishReason: finishReason,
 		}},
 		Usage: usage,
-	}, nil
+	}, idSource, nil
 }
 
 func mapGoogleInteractionStatus(status string) (string, error) {
@@ -1048,15 +1175,46 @@ func mapGoogleInteractionStatus(status string) (string, error) {
 
 // parseGoogleInteractionsJSON handles a buffered JSON interaction response
 // (the non-SSE fallback for proxies/tests): {id,status,outputs|steps,usage}.
-func parseGoogleInteractionsJSON(raw []byte) (*Response, error) {
+func parseGoogleInteractionsJSON(raw []byte, headers http.Header) (*Response, string, error) {
 	var obj map[string]interface{}
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, fmt.Errorf("gemini ultra decode response: %w", err)
+		return nil, "none", fmt.Errorf("gemini ultra decode response: %w", err)
+	}
+	var responseID, fallbackEventID string
+	recordInteractionID := func(candidate string) error {
+		id := strings.TrimSpace(candidate)
+		if id == "" {
+			return nil
+		}
+		if responseID == "" {
+			responseID = id
+			return nil
+		}
+		if responseID != id {
+			return fmt.Errorf("Google Interactions response ID changed: %q -> %q", responseID, id)
+		}
+		return nil
+	}
+	// Capture outer envelope correlation IDs before unwrapping `interaction`.
+	for _, key := range []string{"id", "interaction_id", "response_id"} {
+		if err := recordInteractionID(stringField(obj, key)); err != nil {
+			return nil, "none", err
+		}
+	}
+	if eventID := strings.TrimSpace(stringField(obj, "event_id")); eventID != "" {
+		fallbackEventID = eventID
 	}
 	if inner := toStringInterfaceMap(obj["interaction"]); inner != nil {
 		obj = inner
+		for _, key := range []string{"id", "interaction_id", "response_id"} {
+			if err := recordInteractionID(stringField(obj, key)); err != nil {
+				return nil, "none", err
+			}
+		}
+		if eventID := strings.TrimSpace(stringField(obj, "event_id")); eventID != "" && fallbackEventID == "" {
+			fallbackEventID = eventID
+		}
 	}
-	responseID := strings.TrimSpace(stringField(obj, "id"))
 	status := strings.ToLower(strings.TrimSpace(stringField(obj, "status")))
 	usage := interactionUsageFromMap(toStringInterfaceMap(obj["usage"]))
 
@@ -1064,6 +1222,7 @@ func parseGoogleInteractionsJSON(raw []byte) (*Response, error) {
 		textBuf          strings.Builder
 		reasonBuf        strings.Builder
 		thoughtSignature string
+		firstWireCallID  string
 		toolCalls        []ToolCall
 	)
 	steps := toInterfaceSlice(obj["steps"])
@@ -1096,7 +1255,11 @@ func parseGoogleInteractionsJSON(raw []byte) (*Response, error) {
 			if name == "" {
 				continue
 			}
-			id := strings.TrimSpace(stringField(step, "id"))
+			wireCallID := strings.TrimSpace(stringField(step, "id"))
+			if wireCallID != "" && firstWireCallID == "" {
+				firstWireCallID = wireCallID
+			}
+			id := wireCallID
 			if id == "" {
 				id = fmt.Sprintf("call_%d", len(toolCalls)+1)
 			}
@@ -1119,15 +1282,16 @@ func parseGoogleInteractionsJSON(raw []byte) (*Response, error) {
 	if status != "" {
 		mapped, err := mapGoogleInteractionStatus(status)
 		if err != nil {
-			return nil, err
+			return nil, "none", err
 		}
 		finishReason = mapped
 		if len(toolCalls) > 0 && finishReason == "stop" {
 			finishReason = "tool_calls"
 		}
 	}
+	resolvedResponseID, idSource := resolveGoogleInteractionsResponseID(responseID, fallbackEventID, headers, firstWireCallID)
 	return &Response{
-		ResponseID: responseID,
+		ResponseID: resolvedResponseID,
 		Choices: []Choice{{
 			Message: Message{
 				Role:             "assistant",
@@ -1139,7 +1303,7 @@ func parseGoogleInteractionsJSON(raw []byte) (*Response, error) {
 			FinishReason: finishReason,
 		}},
 		Usage: usage,
-	}, nil
+	}, idSource, nil
 }
 
 func extractInteractionStepText(raw interface{}) string {

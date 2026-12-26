@@ -1964,6 +1964,19 @@ export function renderMessage(
                         )}
                     </ChatBubbleFrame>
                     )}
+                    {userTurnText.trim().length > 0 && (
+                        <div className="aamd-msg-user-actions">
+                            <AssistantReplyCopyButton
+                                text={userTurnText}
+                                theme={t}
+                                lang={lang}
+                                messageId={msg.id}
+                                copyLabel={localizeText(lang, "Copy message", "复制消息", "複製訊息")}
+                                textLabel={localizeText(lang, "Copy", "复制", "複製")}
+                                testId={`assistant-chat-user-copy-${msg.id}`}
+                            />
+                        </div>
+                    )}
                     {userAttachments.documents.length > 0 && (
                         <div aria-label={(localizeText(lang, "Attached files", "已附加文件"))} data-testid={`assistant-chat-document-previews-${msg.id}`} style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8, width: ATTACHMENT_DOC_SHOT_WIDTH, maxWidth: "100%", minWidth: 0, overflow: "hidden", marginTop: 8 }}>
                             {userAttachments.documents.map((attachment, index) => <UserAttachmentChip key={`${attachment.filePath}-${index}`} attachment={attachment} theme={t} lang={lang} />)}

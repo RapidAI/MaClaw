@@ -488,3 +488,54 @@ func TestSplitGroupSuffixKeepsTrailingToolResult(t *testing.T) {
 		t.Fatalf("assistant tool calls were not filtered to the kept result: %+v", calls)
 	}
 }
+
+func TestSplitGroupSuffixClearsBranchNodeIDWhenShrunk(t *testing.T) {
+	assistant := agent.ConversationEntry{
+		ID:       "node-a",
+		ParentID: "node-p",
+		Role:     "assistant",
+		Content:  "calling",
+		ToolCalls: []llm.ToolCall{
+			{ID: "1", Function: llm.ToolCallFunction{Name: "web_fetch", Arguments: `{"url":"a"}`}},
+			{ID: "2", Function: llm.ToolCallFunction{Name: "web_fetch", Arguments: `{"url":"b"}`}},
+		},
+	}
+	big := strings.Repeat("x", 8000)
+	entries := []agent.ConversationEntry{
+		assistant,
+		{ID: "node-t1", ParentID: "node-a", Role: "tool", ToolCallID: "1", Content: big},
+		{ID: "node-t2", ParentID: "node-t1", Role: "tool", ToolCallID: "2", Content: "small"},
+	}
+	budget := entryTokenCount(assistant) + entryTokenCount(entries[2]) + 20
+	out, start := splitGroupSuffix(entries, agent.EntryGroup{Start: 0, End: len(entries)}, budget)
+	if start <= 0 || start >= len(out) || out[start].Role != "assistant" {
+		t.Fatalf("expected split assistant at start, got start=%d len=%d", start, len(out))
+	}
+	if out[start].ID != "" || out[start].ParentID != "" {
+		t.Fatalf("shrunk assistant must clear branch ID/ParentID so Save cannot mutate the persisted parent node in place: id=%q parent=%q", out[start].ID, out[start].ParentID)
+	}
+}
+
+func TestSplitGroupSuffixTruncatedToolClearsBranchNodeID(t *testing.T) {
+	assistant := agent.ConversationEntry{
+		ID:       "node-a",
+		ParentID: "node-p",
+		Role:     "assistant",
+		Content:  "calling",
+		ToolCalls: []llm.ToolCall{
+			{ID: "1", Function: llm.ToolCallFunction{Name: "bash", Arguments: `{"command":"ls"}`}},
+		},
+	}
+	entries := []agent.ConversationEntry{
+		assistant,
+		{ID: "node-t1", ParentID: "node-a", Role: "tool", ToolCallID: "1", Content: strings.Repeat("log ", 8000)},
+	}
+	budget := entryTokenCount(assistant) + 80
+	out, start := splitGroupSuffix(entries, agent.EntryGroup{Start: 0, End: len(entries)}, budget)
+	if start < 0 || start+1 >= len(out) || out[start+1].Role != "tool" {
+		t.Fatalf("expected truncated tool at start+1, got start=%d len=%d", start, len(out))
+	}
+	if out[start+1].ID != "" || out[start+1].ParentID != "" {
+		t.Fatalf("truncated tool result must clear branch ID/ParentID: id=%q parent=%q", out[start+1].ID, out[start+1].ParentID)
+	}
+}

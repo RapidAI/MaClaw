@@ -881,6 +881,7 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
                             repo: git.repo,
                             ref: git.ref || "",
                             dir: git.dir || "",
+                            ...(git.commitPolicy ? { commit_policy: git.commitPolicy } : {}),
                             source: git.source === "credential" && git.credentialId ? "credential" : "account",
                             ...(git.source === "credential" && git.credentialId ? { credential_id: git.credentialId } : {}),
                         });

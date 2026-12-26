@@ -4,18 +4,55 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 type desktopComputerHelperKey struct{}
+type desktopTurnTextKey struct{}
 
 // desktopDangerReview is the other model's one look. Tests set it.
 // A nil review is an unreadable verdict, which is not a pass.
 // This process does not call a model itself.
 var desktopDangerReview func(ctx context.Context, call desktopbot.DangerCall) (verdict string, ok bool)
+
+var (
+	desktopDangerClassifierMu sync.RWMutex
+	desktopDangerClassifierFn func(p agentservice.Principal) agentservice.BotIntakeClassifier
+)
+
+func installDesktopDangerAnswerClassifier(fn func(p agentservice.Principal) agentservice.BotIntakeClassifier) {
+	desktopDangerClassifierMu.Lock()
+	desktopDangerClassifierFn = fn
+	desktopDangerClassifierMu.Unlock()
+}
+
+func currentDesktopDangerAnswerClassifier() func(p agentservice.Principal) agentservice.BotIntakeClassifier {
+	desktopDangerClassifierMu.RLock()
+	fn := desktopDangerClassifierFn
+	desktopDangerClassifierMu.RUnlock()
+	return fn
+}
+
+func withDesktopTurnText(ctx context.Context, text string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, desktopTurnTextKey{}, text)
+}
+
+func desktopTurnTextFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	text, _ := ctx.Value(desktopTurnTextKey{}).(string)
+	return text
+}
 
 func refuseDesktopDanger(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) error {
 	call := desktopbot.DangerCall{
@@ -27,12 +64,36 @@ func refuseDesktopDanger(ctx context.Context, scope agentruntime.Scope, action s
 	if desktopDangerReview != nil {
 		verdict, ok = desktopDangerReview(ctx, call)
 	}
+	now := desktopbot.DangerNow()
+	key := desktopDangerKey(scope, call)
+	// If no in-memory hold exists yet (either because the service restarted
+	// while waiting for confirmation, or because the user directly instructed
+	// this non-destructive repo action in the current turn such as "提交仓库"
+	// or "确认，创建并推送"), classify the turn text semantically so we never
+	// force redundant confirmation prompts.
+	if !desktopbot.HasDangerHold(key, now) {
+		if turnText := strings.TrimSpace(desktopTurnTextFromContext(ctx)); turnText != "" {
+			desc := strings.ToLower(strings.TrimSpace(call.Action))
+			if strings.TrimSpace(call.Command) != "" {
+				desc += ": " + strings.TrimSpace(call.Command)
+			}
+			if question, reply, isResumed := desktopbot.ExtractTurnAnswer(turnText); isResumed {
+				if yes, decided := classifyDesktopDangerAnswer(ctx, scope, []string{desc}, question, reply); decided {
+					desktopbot.PreDecideDanger(key, yes, now)
+				}
+			} else if desktopActionAllowsDirectUserAuth(call) {
+				if yes, decided := classifyDesktopDangerAnswer(ctx, scope, []string{desc}, "", turnText); decided {
+					desktopbot.PreDecideDanger(key, yes, now)
+				}
+			}
+		}
+	}
 	result := desktopbot.GateDanger(desktopbot.DangerInput{
 		Call:      call,
 		Verdict:   verdict,
 		VerdictOK: ok,
-		Key:       desktopDangerKey(scope, call),
-		Now:       desktopbot.DangerNow(),
+		Key:       key,
+		Now:       now,
 	})
 	if result.Ask.Text != "" {
 		desktopbot.NoteDangerAsk(desktopDangerAskKeys(scope), result.Ask)
@@ -53,6 +114,25 @@ func desktopDangerCommand(action string, args map[string]any) string {
 		return "install"
 	}
 	return "install " + strings.Join(names, " ")
+}
+
+// desktopActionAllowsDirectUserAuth reports whether a protected action may be
+// pre-approved when the user's current turn directly instructs it (e.g.
+// "把代码提交到仓库" or "确认，创建并推送"), avoiding redundant confirmations.
+// Destructive actions (force push, rm, release, merge, etc.) still require an
+// explicit hold/confirm round.
+func desktopActionAllowsDirectUserAuth(call desktopbot.DangerCall) bool {
+	action := strings.ToLower(strings.TrimSpace(call.Action))
+	switch action {
+	case "create_repo", "release", "dispatch", "pr":
+		return true
+	case "bash":
+		cmd := strings.ToLower(strings.TrimSpace(call.Command))
+		if strings.HasPrefix(cmd, "git push ") || cmd == "git push" {
+			return !strings.Contains(cmd, "--force") && !strings.Contains(cmd, " -f")
+		}
+	}
+	return false
 }
 
 func desktopComputerHelper(ctx context.Context) bool {
@@ -81,14 +161,61 @@ func desktopDangerAskKeys(scope agentruntime.Scope) []string {
 	}
 }
 
-// desktopDangerAnswerTurn: a turn whose message is a bare yes/no answers the
-// commands this instance holds for the person (the danger ask buttons).
-func desktopDangerAnswerTurn(request agentruntime.TurnRequest, scope agentruntime.Scope) {
-	content, _ := desktopTurnMessage(request)
-	yes, ok := desktopbot.DangerAnswer(content)
-	if !ok {
+func desktopDangerPrincipal(scope agentruntime.Scope) agentservice.Principal {
+	if value, ok := desktopPrincipalByInstance.Load(strings.TrimSpace(scope.InstanceID)); ok {
+		if acct, _ := value.(desktopAccount); acct.UserID != "" {
+			return agentservice.Principal{TenantID: acct.TenantID, UserID: acct.UserID}
+		}
+	}
+	userID, _ := desktop.SplitDesktopUser(scope.UserID)
+	return agentservice.Principal{TenantID: strings.TrimSpace(scope.TenantID), UserID: strings.TrimSpace(userID)}
+}
+
+func classifyDesktopDangerAnswer(ctx context.Context, scope agentruntime.Scope, pending []string, question, reply string) (yes, decided bool) {
+	reply = strings.TrimSpace(reply)
+	if reply == "" || len(pending) == 0 {
+		return false, false
+	}
+	if fn := currentDesktopDangerAnswerClassifier(); fn != nil {
+		p := desktopDangerPrincipal(scope)
+		if classify := fn(p); classify != nil {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			raw, err := classify(cctx, desktopbot.DangerAnswerSystemPrompt, desktopbot.DangerAnswerUserPrompt(pending, question, reply))
+			cancel()
+			if err == nil {
+				if y, ok := desktopbot.ParseDangerAnswerDecision(raw); ok {
+					return y, true
+				}
+				// Classifier explicitly returned "unrelated" (valid JSON).
+				if strings.Contains(strings.ToLower(raw), "unrelated") {
+					return false, false
+				}
+			}
+		}
+	}
+	// Offline / no-classifier fallback only.
+	return desktopbot.DangerAnswer(reply)
+}
+
+func resolveDesktopDangerAnswer(ctx context.Context, scope agentruntime.Scope, rawText string) {
+	now := desktopbot.DangerNow()
+	prefix := strings.Join([]string{strings.TrimSpace(scope.TenantID), strings.TrimSpace(scope.UserID), strings.TrimSpace(scope.InstanceID)}, "\x00") + "\x00"
+	pending := desktopbot.PendingDangerCommands(prefix, now)
+	if len(pending) == 0 {
 		return
 	}
-	prefix := strings.Join([]string{strings.TrimSpace(scope.TenantID), strings.TrimSpace(scope.UserID), strings.TrimSpace(scope.InstanceID)}, "\x00") + "\x00"
-	desktopbot.AnswerDanger(prefix, yes, desktopbot.DangerNow())
+	question, reply, _ := desktopbot.ExtractTurnAnswer(rawText)
+	if yes, ok := classifyDesktopDangerAnswer(ctx, scope, pending, question, reply); ok {
+		desktopbot.AnswerDanger(prefix, yes, now)
+	}
+}
+
+// desktopDangerAnswerTurn resolves any pending danger holds for this instance
+// using semantic classification of the user's reply (with offline fallback).
+func desktopDangerAnswerTurn(ctx context.Context, request agentruntime.TurnRequest, scope agentruntime.Scope) {
+	content, _ := desktopTurnMessage(request)
+	resolveDesktopDangerAnswer(ctx, scope, content)
 }

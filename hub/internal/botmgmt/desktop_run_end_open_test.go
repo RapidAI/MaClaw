@@ -147,3 +147,63 @@ func TestRunEndDoesNotStackPartialStatusLine(t *testing.T) {
 		t.Fatalf("status line stacked: %q", items[0].Text)
 	}
 }
+
+func TestRunEndSkipsInfraUnreadableBlockedHelpAndFeedHidesIt(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z"},
+	})
+	ctx := context.Background()
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "测游戏", Order: "测一局"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, err := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_pub", d.ID); err != nil || !claimed {
+		t.Fatalf("claim %v %v", claimed, err)
+	}
+	if _, err := svc.NoteBotCrossRun(ctx, "tenant-a", "alice", "bot_pub", d.ID, "run_unreachable"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Transient Hub<->MaClawSrv unreachable error must NOT emit a blocked (求助) note.
+	svc.reportDelegateRunEnd("tenant-a", "alice", "bot_pub", "run_unreachable", "failed", Reply{
+		Text: "这条没做成：" + desktopRunErrUnreachable + "。你说一声我再试一次。",
+	}, fmt.Errorf("%s", desktopRunErrUnreachable))
+
+	mailbox, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mailbox) != 0 {
+		t.Fatalf("infra-unreadable error must not emit a blocked/help note, got %#v", mailbox)
+	}
+
+	// 2. Historical infra-unreadable blocked notes already in storage must be hidden from BotFeed.
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "blocked", Text: "失败 / failed: 这条没做成：" + desktopRunErrUnreachable + "。你说一声我再试一次。", RunID: "run_old", ReplyTo: d.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A real task failure must still appear in BotFeed.
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "blocked", Text: "失败 / failed: APK 安装失败", RunID: "run_real_fail", ReplyTo: d.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	feed, err := svc.BotFeed(ctx, "tenant-a", "alice", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawReal := false
+	for _, n := range feed {
+		if strings.Contains(n.Text, desktopRunErrUnreachable) {
+			t.Fatalf("BotFeed leaked infra-unreadable blocked note: %#v", n)
+		}
+		if strings.Contains(n.Text, "APK 安装失败") {
+			sawReal = true
+		}
+	}
+	if !sawReal {
+		t.Fatalf("BotFeed dropped real blocked report: %#v", feed)
+	}
+}

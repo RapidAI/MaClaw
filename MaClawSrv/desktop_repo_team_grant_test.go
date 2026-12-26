@@ -198,3 +198,60 @@ func TestDesktopRepoConnectKeepsTheBotsOwnAuthorizationOverTheTeamGrant(t *testi
 		t.Fatalf("the team grant spoke for a bot that has its own authorization: %s", text)
 	}
 }
+
+func TestDesktopRepoConnectWithMissingWorkflowScopeStartsReauth(t *testing.T) {
+	bot := "bot_team_missing_workflow"
+	scope := teamGrantScope(t, bot, "inst_team_missing_workflow")
+
+	desktopRepoAuthReset()
+	t.Cleanup(desktopRepoAuthReset)
+	prevHTTP := desktopRepoHTTP
+	prevStart, prevPoll := desktopRepoStartDevice, desktopRepoPollDevice
+	t.Cleanup(func() {
+		desktopRepoHTTP = prevHTTP
+		desktopRepoStartDevice = prevStart
+		desktopRepoPollDevice = prevPoll
+	})
+	desktopRepoHTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		h := make(http.Header)
+		h.Set("X-OAuth-Scopes", "read:user, repo")
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"login":"znsoftm"}`)), Header: h}, nil
+	})}
+	gotScopes := ""
+	desktopRepoStartDevice = func(_ context.Context, _ string, scopes string, _ string) (string, string, int, error) {
+		gotScopes = scopes
+		return "ABCD-EFGH", "device-1", 1, nil
+	}
+	desktopRepoPollDevice = func(context.Context, string, string, string, int) (string, error) {
+		return "", context.Canceled
+	}
+
+	text, err := desktopRepoCall(context.Background(), agentservice.RepoCall{
+		TenantID: scope.TenantID, UserID: "u_hub", BotID: bot, InstanceID: scope.InstanceID,
+		Args: map[string]interface{}{"action": "connect", "host": "github", "scopes": "workflow"},
+	})
+	if err != nil {
+		t.Fatalf("connect with missing workflow scope: %v", err)
+	}
+	if !strings.Contains(text, "github.com/login/device?user_code=ABCD-EFGH") {
+		t.Fatalf("expected device auth link, got: %s", text)
+	}
+	for _, want := range []string{"workflow", "read:user", "repo"} {
+		if !strings.Contains(gotScopes, want) {
+			t.Fatalf("expected requested scopes to contain %q, got %q", want, gotScopes)
+		}
+	}
+
+	// Re-calling connect with the same scopes in a different order must reuse
+	// the existing pending device link instead of cancelling it.
+	if !sameScopeSet("workflow read:user repo", "read:user repo workflow") {
+		t.Fatal("sameScopeSet must be order-insensitive")
+	}
+	text2, err := desktopRepoCall(context.Background(), agentservice.RepoCall{
+		TenantID: scope.TenantID, UserID: "u_hub", BotID: bot, InstanceID: scope.InstanceID,
+		Args: map[string]interface{}{"action": "connect", "host": "github", "scopes": "read:user repo workflow"},
+	})
+	if err != nil || !strings.Contains(text2, "ABCD-EFGH") {
+		t.Fatalf("expected reused device link, got text=%q err=%v", text2, err)
+	}
+}

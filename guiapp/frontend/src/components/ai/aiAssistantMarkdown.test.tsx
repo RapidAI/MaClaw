@@ -4240,3 +4240,59 @@ describe("renderMessage plan-gate headings", () => {
         unmount();
     });
 });
+
+describe("renderMessage user copy button", () => {
+    it("renders a Copy button below the user message bubble and copies clean text", async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText },
+        });
+        try {
+            render(<div>{renderMessage({
+                id: "u-copy-1",
+                role: "user",
+                content: "/goal 完整实现基于rust的推理引擎",
+                timestamp: 1,
+            }, vi.fn(), lightTheme, false, "", "zh", false)}</div>);
+
+            const bubble = screen.getByTestId("assistant-chat-user-bubble-u-copy-1");
+            const copyBtn = screen.getByTestId("assistant-chat-user-copy-u-copy-1");
+            expect(bubble.contains(copyBtn)).toBe(false);
+            expect(bubble.compareDocumentPosition(copyBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(copyBtn.classList.contains("mc-chat-copy-btn")).toBe(false);
+            expect(copyBtn.classList.contains("mc-chat-copy-btn--labeled")).toBe(true);
+            expect(copyBtn.textContent).toContain("复制");
+
+            fireEvent.click(copyBtn);
+            await waitFor(() => {
+                expect(writeText).toHaveBeenCalledWith("/goal 完整实现基于rust的推理引擎");
+                expect(copyBtn.textContent).toContain("已复制");
+            });
+        } finally {
+            if (originalClipboard) {
+                Object.defineProperty(navigator, "clipboard", originalClipboard);
+            } else {
+                Reflect.deleteProperty(navigator, "clipboard");
+            }
+        }
+    });
+
+    it("omits the copy button when a user message has only attachments and no text", () => {
+        render(<div>{renderMessage({
+            id: "u-copy-empty",
+            role: "user",
+            content: "   ",
+            attachments: [{
+                filePath: "D:\\tmp\\img.png",
+                fileName: "img.png",
+                extension: ".png",
+                isImage: true,
+            }],
+            timestamp: 1,
+        }, vi.fn(), lightTheme, false, "", "zh", false)}</div>);
+
+        expect(screen.queryByTestId("assistant-chat-user-copy-u-copy-empty")).toBeNull();
+    });
+});

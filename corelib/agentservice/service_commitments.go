@@ -1811,21 +1811,6 @@ func prependCommitmentVerificationNotice(text, notice string) string {
 	return notice + "\n" + text
 }
 
-func appendCommitmentVerificationNote(text, note string) string {
-	text = strings.TrimSpace(text)
-	note = strings.TrimSpace(note)
-	if note == "" {
-		return text
-	}
-	if strings.Contains(text, note) {
-		return text
-	}
-	if text == "" {
-		return note
-	}
-	return text + "\n" + note
-}
-
 // annotateCommitmentVerificationReceipt makes the evidence boundary part of
 // the terminal receipt itself. A done claim for an external effect with no
 // host fact is downgraded before the receipt is committed; the model's prose
@@ -1874,13 +1859,6 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 				delete(metadata, CommitmentUnverifiedReasonKey)
 			}
 		}
-		if externalRequired && verification.EvidenceClass == VerificationEvidenceHostInferred {
-			note := "核验说明：系统确认执行步骤成功结束，但还没有逐项核验最终结果。"
-			msg.Content = appendCommitmentVerificationNote(msg.Content, note)
-			if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" {
-				msg.Metadata["send_to_user"] = appendCommitmentVerificationNote(send, note)
-			}
-		}
 		return
 	}
 	reason := strings.TrimSpace(verification.UnverifiedReason)
@@ -1907,19 +1885,19 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	if outcome != TaskOutcomeDone {
 		return
 	}
+	// A silent round (NO_UPDATE or a scheduled check silenced by the rewrite
+	// gate because nothing changed) has nothing to report and nothing to ask
+	// the user. Never mark it WaitingForUser or attach a verification notice,
+	// otherwise it parks in "等待回复" with no question and spams
+	// "任务还需要你的输入才能继续。".
+	if commitmentSilentMessage(msg) || commitmentRunSilencedSchedule(run, msg) {
+		return
+	}
 	run.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
 	msg.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
 	run.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	msg.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	run.WaitingForUser = true
-	// A round that reported no change has nothing to say. The bookkeeping
-	// above still stands — the run produced no evidence, so the commitment
-	// is not verified — but the words must not be built from it. The
-	// verification notice attached to a silent round is what carried the
-	// machine token into the chat (2026-12-07, Bot 9).
-	if commitmentSilentMessage(msg) {
-		return
-	}
 	notice := "这件还不能确认已经完成：系统没有拿到可核验的结果证据，不能只凭执行自述视为完成。"
 	msg.Content = prependCommitmentVerificationNotice(msg.Content, notice)
 	if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" {
@@ -2011,6 +1989,18 @@ func commitmentNotificationText(store Store, c Commitment, run *Run) string {
 // person read a machine word as an answer (2026-12-07, Bot 9).
 const commitmentSilentToken = "NO_UPDATE"
 
+// isCommitmentSilentTokenLine reports whether a line is only the machine
+// silent token, tolerating light formatting a model sometimes wraps it in
+// (backticks, bold markers, quotes, or trailing sentence punctuation).
+func isCommitmentSilentTokenLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	trimmed = strings.Trim(trimmed, "`*_\"'“”‘’()（）[]【】.。!！ ")
+	return trimmed == commitmentSilentToken
+}
+
 // commitmentNotificationIsSilent reports whether a body is only the machine
 // silent token. A body that also carries a sentence for the person is not
 // silent: the sentence is what the person must read, and it must keep its
@@ -2024,7 +2014,7 @@ func commitmentNotificationIsSilent(body string) bool {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if strings.TrimSpace(line) != commitmentSilentToken {
+		if !isCommitmentSilentTokenLine(line) {
 			return false
 		}
 	}
@@ -2040,7 +2030,7 @@ func commitmentNotificationBody(body string) (string, bool) {
 	lines := strings.Split(body, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if strings.TrimSpace(line) == commitmentSilentToken {
+		if isCommitmentSilentTokenLine(line) {
 			continue
 		}
 		kept = append(kept, line)
@@ -2059,6 +2049,19 @@ func commitmentSilentMessage(msg *Message) bool {
 		return true
 	}
 	return commitmentNotificationIsSilent(msg.Metadata["send_to_user"])
+}
+
+// commitmentRunSilencedSchedule reports whether a scheduled polling run's
+// assistant message was intentionally cleared (empty Content and empty
+// send_to_user) because nothing changed worth notifying the user about.
+func commitmentRunSilencedSchedule(run *Run, msg *Message) bool {
+	if run == nil || run.Metadata == nil || !strings.EqualFold(strings.TrimSpace(run.Metadata["bot_origin"]), "schedule") {
+		return false
+	}
+	if msg == nil {
+		return false
+	}
+	return strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Metadata["send_to_user"]) == ""
 }
 
 // flushDeferredCommitmentNotification runs a commitment notification that was
@@ -2121,6 +2124,15 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 	}
 	if !notify {
 		return
+	}
+	// A scheduled polling run that was silenced to an empty message (nothing
+	// changed) and has no explicit OpenQuestion must stay completely silent —
+	// never fall back to generic filler like "任务还需要你的输入才能继续。" or
+	// "任务已完成。".
+	if strings.TrimSpace(c.OpenQuestion) == "" && strings.TrimSpace(run.AssistantMessageID) != "" {
+		if msg, msgErr := s.store.GetMessage(run.SessionID, run.AssistantMessageID); msgErr == nil && commitmentRunSilencedSchedule(run, &msg) {
+			return
+		}
 	}
 	body, keep := commitmentNotificationBody(commitmentNotificationText(s.store, c, run))
 	if !keep {

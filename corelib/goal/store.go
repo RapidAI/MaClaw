@@ -367,6 +367,13 @@ func (s *Store) ReleaseForContinue(userID, goalID string) bool {
 	g.Summary = ""
 	// LastFailure is not cleared here: a continued failed goal carries the
 	// verdict into its prompts until a new plan or completion answers it.
+	// Re-open any failed steps as in-progress so CurrentStep() resumes on the
+	// failed step rather than silently skipping ahead to the next step.
+	for i := range g.Steps {
+		if g.Steps[i].Status == StepFailed {
+			g.Steps[i].Status = StepProgress
+		}
+	}
 	if g.MaxTurns > 0 && g.TurnsUsed >= g.MaxTurns {
 		g.MaxTurns = 0
 	}

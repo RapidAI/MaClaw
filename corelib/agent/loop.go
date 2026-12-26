@@ -4491,6 +4491,17 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				historyDelta = append(historyDelta, HostUserEntry(nudge))
 				continue
 			}
+			if !goalClosedInTurn && ShouldBlockFinishAfterReadOnlyNudge(workingState, userText, attached, historyDelta) && iteration+1 < maxIter {
+				disposeSurface(ToolSurfaceResponseSettled)
+				workingState.FinishNudges++
+				nudge := FinishNudgeRepairMessage()
+				conversation = append(conversation, map[string]interface{}{
+					"role":    "user",
+					"content": nudge,
+				})
+				historyDelta = append(historyDelta, HostUserEntry(nudge))
+				continue
+			}
 			preNudgeText := StripThinkingTags(preNudgeAnswer)
 			finalText := StripThinkingTags(content)
 			// A lookup that actually called memory or knowledge_search keeps

@@ -7,7 +7,7 @@ import { BotMessageBody, botMessageIsStructured } from './botMessageBody';
 // Icons are 16px stroke glyphs (语言对齐 bot-settings-tabs__icon), not emoji:
 // the collaboration stream reads as calm chrome, not sticker noise.
 
-export type BotFeedKind = '交代任务' | '开始执行' | '交来文件' | '完成' | '求助' | '出错' | '进展' | '消息';
+export type BotFeedKind = '交代任务' | '开始执行' | '交来文件' | '待审核' | '退回修改' | '完成' | '受阻' | '求助' | '出错' | '进展' | '消息';
 
 export interface BotFeedMeta {
     // The other bot's name, as shown in the message head.
@@ -38,7 +38,7 @@ export interface BotFeedLineData {
 const SUMMARY_MAX = 60;
 
 const WORD_KIND: Record<string, BotFeedKind> = {
-    完成了: '完成', 卡住了: '求助', 有个问题: '求助', 交来文件: '交来文件', 交来任务: '交代任务',
+    完成了: '完成', 卡住了: '受阻', 有个问题: '求助', 交来文件: '交来文件', 交来任务: '交代任务',
     交代: '交代任务', 进展: '进展', 说: '消息', 回复: '消息',
 };
 
@@ -60,7 +60,19 @@ const KIND_GLYPH: Record<BotFeedKind, ReactNode> = {
     </>),
     开始执行: <path d="M5.75 3.5l6.75 4.5-6.75 4.5z" />,
     交来文件: <path d="M14.3 7.4l-6.1 6.1a4 4 0 0 1-5.7-5.7l6.1-6.1a2.7 2.7 0 0 1 3.8 3.8l-6.1 6.1a1.3 1.3 0 0 1-1.9-1.9l5.7-5.6" />,
+    待审核: (<>
+        <circle cx="7.2" cy="7.2" r="4.4" />
+        <path d="M10.5 10.5l3 3" />
+    </>),
+    退回修改: (<>
+        <path d="M5.5 5.2H11a2.5 2.5 0 0 1 0 5H6.8" />
+        <path d="M7.5 3.2L5.2 5.2l2.3 2" />
+    </>),
     完成: <path d="M3.2 8.7l3.2 3.1 6.4-7" />,
+    受阻: (<>
+        <circle cx="8" cy="8" r="5.9" />
+        <path d="M4.2 11.8l7.6-7.6" />
+    </>),
     求助: (<>
         <circle cx="8" cy="8" r="5.9" />
         <path d="M6.3 6.1a1.75 1.75 0 1 1 2.6 1.5c-.6.35-.9.7-.9 1.4" />
@@ -172,13 +184,14 @@ export function botFeedLineOf(content: string, self: string, opts: { feed?: BotF
     const done = (from: string, to: string, kind: BotFeedKind, body: string, files: string[] = []): BotFeedLineData => {
         let k: BotFeedKind = opts.failed ? '出错' : kind;
         const summary = botFeedSummary(body) || k;
-        if (!opts.failed && (summary === '请审核' || summary === '退回修改')) k = '求助';
+        if (!opts.failed && summary === '请审核') k = '待审核';
+        if (!opts.failed && summary === '退回修改') k = '退回修改';
         if (!opts.failed && summary === '审核通过') k = '完成';
         const all = [...files, ...extra];
         const noteId = all.length ? botFeedNoteId(opts.feed, opts.requestId) : undefined;
         const detail = (opts.detail || '').trim();
         const full = detail && !raw.includes(detail) ? `${raw}\n\n详细任务：\n${detail}` : raw;
-        return { from, to, kind: k, summary, full, files: all, alert: k === '求助' || k === '出错', noteId, stored: noteId ? opts.feed?.stored : undefined };
+        return { from, to, kind: k, summary, full, files: all, alert: k === '求助' || k === '受阻' || k === '出错', noteId, stored: noteId ? opts.feed?.stored : undefined };
     };
     if (opts.feed?.from) {
         const word = opts.feed.word || '说';
@@ -397,10 +410,18 @@ function compactFeedLines(lines: BotFeedLineData[]): BotFeedLineData[] {
 export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     if (!lines.length) return null;
     const newest = lines[lines.length - 1];
-    const alert = lines.some(line => line.alert);
-    // 状态词和卡片穿同一件衣服：这一段里还有没被回应的求助/出错时，卡片是
-    // 琥珀/红的，状态词就得说那件事 —— 琥珀的「完成」既像要人管又像做完了。
-    const latestAlert = [...lines].reverse().find(line => line.alert);
+    // 只有最近一次「完成」之后仍未解决的受阻/求助/出错才继续告警；
+    // 已经「完成」的协作组不再把整张卡钉在琥珀色「求助」上。
+    let lastDoneIndex = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i].kind === '完成') {
+            lastDoneIndex = i;
+            break;
+        }
+    }
+    const trailing = lastDoneIndex >= 0 ? lines.slice(lastDoneIndex + 1) : lines;
+    const latestAlert = [...trailing].reverse().find(line => line.alert);
+    const alert = !!latestAlert;
     const pillKind = latestAlert?.kind ?? newest.kind;
     const files = lines.reduce((n, line) => n + line.files.length, 0);
     // The sender-side persisted line starts with "发给 X（…）："; the group

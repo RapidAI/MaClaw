@@ -116,6 +116,16 @@ function squash(text: string): string {
     return (text || '').replace(/\s+/g, '').toLowerCase();
 }
 
+/** 纯问候/客套短名不能靠裸子串或词边界误命中普通句子（例如历史任务「你好」「hi」
+ * 误命中「你好呀，北京最近怎样？」），除非说话人同时明确提到了任务/项目/指代词。 */
+const GREETING_TASK_NAME_RE = /^(?:(?:你|您)好(?:呀|啊|哇|哦|喔|呢|吗|嘛|哈|啦)?|嗨+|哈[喽啰咯]+|喂+|在吗|早(?:上好|安)?|上午好|中午好|下午好|晚上好|晚安|谢谢(?:你|您|啦|呀|啊)?|多谢|感谢|谢了|辛苦了|好的|好嘞|收到|明白|知道了|再见|拜拜|hi+|hello+|hey+|thanks|thankyou|ok|okay|bye+|goodbye)$/i;
+const EXISTING_WORK_REF_RE = /任务|项目|工程|工作项|那件|那个|这件|这个|刚才|刚刚|上次|之前|task\b|project\b/i;
+
+function isBareGreetingTaskName(name: string): boolean {
+    const clean = (name || '').trim().replace(/[\s，,。\.！!？?～~、…—\-·•]+/gu, '');
+    return clean.length > 0 && GREETING_TASK_NAME_RE.test(clean);
+}
+
 /**
  * 这一件活所属的项目。
  *
@@ -139,12 +149,20 @@ export function bubaoDispatchRowHit(row: BubaoDispatchRow, text: string): boolea
     if (!trimmed) return false;
     const name = (row?.name || '').trim();
     if (name) {
+        const allowBareName = !isBareGreetingTaskName(name) || EXISTING_WORK_REF_RE.test(trimmed);
         // 拉丁名按整词比（「AI」不算「AIData」），中文名按字面认（用户照着
         // 板面打字，板面上的空格未必照抄）。
         if (/^[a-z0-9_+.-]+$/i.test(name)) {
-            if (textHasSegment(trimmed, name)) return true;
-        } else if (squash(trimmed).includes(squash(name))) {
-            return true;
+            if (allowBareName && textHasSegment(trimmed, name)) return true;
+        } else {
+            const sqName = squash(name);
+            // 单字中文名不裸子串匹配；纯问候/客套短名仅在话里同时指代任务/项目时才匹配，
+            // 避免旧任务「你好」把「你好呀，北京最近怎样？」拖进跨任务调度并阻断闲聊判定。
+            if (Array.from(sqName).length >= 2 && allowBareName) {
+                if (squash(trimmed).includes(sqName)) {
+                    return true;
+                }
+            }
         }
     }
     // 项目名按目录名认，词边界跟范围那条路同一把尺子（「workprj」里没有「work」）。

@@ -5591,6 +5591,95 @@ describe('布宝开机给的那张画像卡', () => {
             w.go = prevGo;
         }
     });
+
+    it('候选闲聊进行中补充说明：抢占旧 turn、合并文本、忽略迟到旧回复', async () => {
+        let turnHandler: ((raw: unknown) => void) | null = null;
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            if (args[0] === 'bubao:turn:event' && typeof args[1] === 'function') {
+                turnHandler = args[1] as (raw: unknown) => void;
+            }
+            return vi.fn();
+        });
+        const submitMock = vi.fn()
+            .mockResolvedValueOnce({ accepted: true, turn_id: 'cand-1', phase: 'accepted' })
+            .mockResolvedValueOnce({ accepted: true, turn_id: 'cand-2', phase: 'accepted' })
+            .mockResolvedValueOnce({ accepted: true, turn_id: 'cand-3', phase: 'accepted' });
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        w.go = {
+            main: {
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    BubaoCasualChat: vi.fn(),
+                    BubaoSubmitTurn: submitMock,
+                },
+            },
+        };
+        try {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('总共有多少任凭国？');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+            expect(submitMock.mock.calls[0][0]).toMatchObject({
+                kind: 'casual_chat',
+                force_chat: false,
+                text: '总共有多少任凭国？',
+            });
+
+            // 第一句还在等模型时，用户补充纠错短句：应抢占旧 turn 并合并两句，
+            // 且历史末尾不再重复携带已合并进 text 的第一句。
+            sendDraft('任务？');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
+            expect(submitMock.mock.calls[1][0]).toMatchObject({
+                kind: 'casual_chat',
+                force_chat: false,
+                text: '总共有多少任凭国？\n任务？',
+            });
+            const secondHistory = (submitMock.mock.calls[1][0].history || []) as Array<{ role: string; text: string }>;
+            expect(secondHistory.some((h) => h.text === '总共有多少任凭国？')).toBe(false);
+
+            // 第三句继续补充：mergedTexts 必须精准摘掉前两句，不把旧句重复留在 history 里。
+            sendDraft('今天的');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(3));
+            expect(submitMock.mock.calls[2][0]).toMatchObject({
+                kind: 'casual_chat',
+                force_chat: false,
+                text: '总共有多少任凭国？\n任务？\n今天的',
+            });
+            const thirdHistory = (submitMock.mock.calls[2][0].history || []) as Array<{ role: string; text: string }>;
+            expect(thirdHistory.some((h) => h.text === '总共有多少任凭国？')).toBe(false);
+            expect(thirdHistory.some((h) => h.text === '任务？')).toBe(false);
+
+            // 模拟旧 turn 迟到返回：必须被忽略，不能落屏。
+            turnHandler!({
+                turn_id: 'cand-1',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: '旧回复-任凭国',
+            });
+            turnHandler!({
+                turn_id: 'cand-2',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: '旧回复-任务',
+            });
+            // 新 turn 返回：正常落屏。
+            turnHandler!({
+                turn_id: 'cand-3',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: '新回复-按今天的任务理解',
+            });
+            await waitFor(() => expect(screen.getByText('新回复-按今天的任务理解')).toBeTruthy());
+            expect(screen.queryByText('旧回复-任凭国')).toBeNull();
+            expect(screen.queryByText('旧回复-任务')).toBeNull();
+        } finally {
+            w.go = prevGo;
+        }
+    });
 });
 
 
