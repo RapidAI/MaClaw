@@ -8,7 +8,7 @@ import (
 func TestReleaseAndPipelineAlwaysAsk(t *testing.T) {
 	ResetDangerState()
 	t.Cleanup(ResetDangerState)
-	for _, action := range []string{"release", "dispatch", "pr", "merge"} {
+	for _, action := range []string{"create_repo", "release", "dispatch", "pr", "merge"} {
 		got := GateDanger(DangerInput{Call: DangerCall{Action: action, Command: "acme/app"}, Key: action})
 		if got.Run || got.Ask.Text == "" {
 			t.Fatalf("%s ran without a question: %+v", action, got)

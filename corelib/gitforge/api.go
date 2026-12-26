@@ -59,6 +59,167 @@ func (c *Client) WhoAmI(ctx context.Context, repo Repo) (string, error) {
 	return repo.Service + " login=" + login, nil
 }
 
+// CreateRepo creates a new repository on GitHub or GitLab under the token's
+// own account (when owner is empty or matches the authenticated login) or
+// under the named organization/group. It returns the created repository's
+// full path (owner/name), web URL, and HTTPS clone URL.
+func (c *Client) CreateRepo(ctx context.Context, repo Repo, owner, name, description string, private, autoInit bool) (fullName, htmlURL, cloneURL string, err error) {
+	owner = strings.TrimSpace(owner)
+	name = strings.TrimSpace(name)
+	description = strings.TrimSpace(description)
+	if !validCreateRepoName(name) {
+		return "", "", "", fmt.Errorf("repository name %q is invalid", name)
+	}
+	if owner != "" && !validCreateOwnerName(owner) {
+		return "", "", "", fmt.Errorf("repository owner %q is invalid", owner)
+	}
+	if repo.Service == GitLab {
+		return c.createGitLabRepo(ctx, repo, owner, name, description, private, autoInit)
+	}
+	return c.createGitHubRepo(ctx, repo, owner, name, description, private, autoInit)
+}
+
+func (c *Client) createGitHubRepo(ctx context.Context, repo Repo, owner, name, description string, private, autoInit bool) (string, string, string, error) {
+	if strings.Contains(owner, "/") {
+		return "", "", "", fmt.Errorf("github create_repo: owner %q must be a single user or organization name", owner)
+	}
+	endpoint := "/user/repos"
+	if owner != "" {
+		// Personal accounts must POST /user/repos; /orgs/{owner}/repos returns 404
+		// for a user login. Check WhoAmI so passing "znsoftm/angrybird" creates
+		// under /user/repos when the token belongs to znsoftm.
+		who, wErr := c.WhoAmI(ctx, repo)
+		if wErr != nil {
+			return "", "", "", fmt.Errorf("github create_repo: identify account: %w", wErr)
+		}
+		login := ""
+		if idx := strings.Index(who, "login="); idx >= 0 {
+			login = strings.TrimSpace(who[idx+len("login="):])
+		}
+		if login == "" || !strings.EqualFold(owner, login) {
+			endpoint = "/orgs/" + url.PathEscape(owner) + "/repos"
+		}
+	}
+	payload := map[string]any{
+		"name":      name,
+		"private":   private,
+		"auto_init": autoInit,
+	}
+	if description != "" {
+		payload["description"] = description
+	}
+	body, err := c.call(ctx, repo, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return "", "", "", err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", "", fmt.Errorf("github create_repo: %w", err)
+	}
+	fullName := jsonString(out, "full_name")
+	htmlURL := jsonString(out, "html_url")
+	cloneURL := jsonString(out, "clone_url")
+	if fullName == "" {
+		if owner != "" {
+			fullName = owner + "/" + name
+		} else {
+			fullName = name
+		}
+	}
+	return fullName, htmlURL, cloneURL, nil
+}
+
+func (c *Client) createGitLabRepo(ctx context.Context, repo Repo, owner, name, description string, private, autoInit bool) (string, string, string, error) {
+	visibility := "public"
+	if private {
+		visibility = "private"
+	}
+	payload := map[string]any{
+		"name":                   name,
+		"path":                   name,
+		"visibility":             visibility,
+		"initialize_with_readme": autoInit,
+	}
+	if description != "" {
+		payload["description"] = description
+	}
+	if owner != "" {
+		login := ""
+		if who, wErr := c.WhoAmI(ctx, repo); wErr == nil {
+			if idx := strings.Index(who, "login="); idx >= 0 {
+				login = strings.TrimSpace(who[idx+len("login="):])
+			}
+		}
+		if login == "" || !strings.EqualFold(owner, login) {
+			nsBody, nsErr := c.call(ctx, repo, http.MethodGet, "/namespaces?search="+url.QueryEscape(owner), nil)
+			if nsErr != nil {
+				return "", "", "", fmt.Errorf("gitlab create_repo: lookup namespace %q: %w", owner, nsErr)
+			}
+			var list []map[string]any
+			if err := json.Unmarshal(nsBody, &list); err != nil {
+				return "", "", "", fmt.Errorf("gitlab create_repo: parse namespaces: %w", err)
+			}
+			var foundID int64
+			for _, ns := range list {
+				if strings.EqualFold(jsonString(ns, "full_path"), owner) || strings.EqualFold(jsonString(ns, "path"), owner) {
+					if id, ok := ns["id"].(float64); ok && id > 0 {
+						foundID = int64(id)
+						break
+					}
+				}
+			}
+			if foundID == 0 {
+				return "", "", "", fmt.Errorf("gitlab create_repo: namespace %q not found", owner)
+			}
+			payload["namespace_id"] = foundID
+		}
+	}
+	body, err := c.call(ctx, repo, http.MethodPost, "/projects", payload)
+	if err != nil {
+		return "", "", "", err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", "", "", fmt.Errorf("gitlab create_repo: %w", err)
+	}
+	fullName := jsonString(out, "path_with_namespace")
+	htmlURL := jsonString(out, "web_url")
+	cloneURL := jsonString(out, "http_url_to_repo")
+	if fullName == "" {
+		if owner != "" {
+			fullName = owner + "/" + name
+		} else {
+			fullName = name
+		}
+	}
+	return fullName, htmlURL, cloneURL, nil
+}
+
+func validCreateRepoName(s string) bool {
+	if s == "" || len(s) > 100 || s == "." || s == ".." || strings.HasPrefix(s, "-") {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validCreateOwnerName(s string) bool {
+	if s == "" || len(s) > 200 || strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") || strings.Contains(s, "..") {
+		return false
+	}
+	for _, part := range strings.Split(s, "/") {
+		if !validCreateRepoName(part) {
+			return false
+		}
+	}
+	return true
+}
+
 // Visible lists the organizations and repositories this token can see.
 // The caller uses it so a person can choose what the bot may touch.
 func (c *Client) Visible(ctx context.Context, repo Repo) (string, error) {

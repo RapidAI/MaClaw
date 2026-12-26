@@ -55,6 +55,11 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 		return desktopRepoRepos(ctx, scope, call.Args)
 	case "grant":
 		return desktopRepoGrant(scope, call.Args)
+	case "create_repo":
+		if err := refuseDesktopDanger(ctx, scope, "create_repo", map[string]any{"command": repoDangerCommand("create_repo", call.Args)}); err != nil {
+			return "", err
+		}
+		return desktopRepoCreate(ctx, scope, call.Args)
 	case "whoami", "issues", "issue", "comment", "runs", "run_log", "request", "dispatch", "release", "merge":
 		if action == "dispatch" || action == "release" || action == "merge" {
 			if action == "release" {
@@ -126,6 +131,19 @@ func repoPushCommand(branch string) (string, error) {
 func repoDangerCommand(action string, args map[string]interface{}) string {
 	repo := strings.TrimSpace(stringArg(args, "repo"))
 	switch action {
+	case "create_repo":
+		target := strings.TrimSpace(stringArg(args, "repo"))
+		if target == "" {
+			target = strings.TrimSpace(stringArg(args, "name"))
+		}
+		if target == "" {
+			target = "new repository"
+		}
+		vis := "public"
+		if boolArg(args, "private") {
+			vis = "private"
+		}
+		return target + " (" + vis + ")"
 	case "dispatch":
 		ref := strings.TrimSpace(stringArg(args, "ref"))
 		if ref == "" {
@@ -267,6 +285,135 @@ func desktopRepoAPI(ctx context.Context, scope agentruntime.Scope, action string
 		return "", fmt.Errorf("%s", desktopScrubSecrets(err.Error(), secrets))
 	}
 	return desktopScrubSecrets(text, secrets), nil
+}
+
+func desktopRepoCreate(ctx context.Context, scope agentruntime.Scope, args map[string]interface{}) (string, error) {
+	github, gitlab, gitlabHost := desktopRepoSecrets(scope)
+	host := strings.ToLower(strings.TrimSpace(stringArg(args, "host")))
+	rawRepo := strings.TrimSpace(stringArg(args, "repo"))
+	rawName := strings.TrimSpace(stringArg(args, "name"))
+	owner, name, inferredHost, err := parseCreateRepoTarget(rawRepo, rawName, gitlabHost)
+	if err != nil {
+		return "", err
+	}
+	if host == "" {
+		host = inferredHost
+	}
+	if host == "" {
+		host = gitforge.GitHub
+		if github == "" && gitlab != "" {
+			host = gitforge.GitLab
+		}
+	}
+	repo, err := gitforge.Parse("maclaw/create", host, gitlabHost)
+	if err != nil {
+		return "", err
+	}
+	if repo.Service == gitforge.GitLab {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, false); ok && refreshed != "" {
+			gitlab = refreshed
+		}
+	}
+	token, err := desktopRepoToken(repo.Service, github, gitlab)
+	if err != nil {
+		return "", err
+	}
+	description := strings.TrimSpace(stringArg(args, "description"))
+	private := boolArg(args, "private")
+	autoInit := boolArg(args, "auto_init")
+	runCreate := func(tok string) (string, string, string, error) {
+		client := desktopRepoClientFor(scope, tok, repo.Service, repo.API)
+		return client.CreateRepo(ctx, repo, owner, name, description, private, autoInit)
+	}
+	fullName, htmlURL, cloneURL, err := runCreate(token)
+	if err != nil && repo.Service == gitforge.GitLab && isRepoUnauthorizedError(err) {
+		if refreshed, ok := desktopRefreshGitLabOAuth(ctx, scope, true); ok && refreshed != "" {
+			gitlab = refreshed
+			fullName, htmlURL, cloneURL, err = runCreate(refreshed)
+		}
+	}
+	secrets := map[string]string{}
+	if github != "" {
+		secrets["GITHUB_TOKEN"] = github
+	}
+	if gitlab != "" {
+		secrets["GITLAB_TOKEN"] = gitlab
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s", desktopScrubSecrets(err.Error(), secrets))
+	}
+	if fullName != "" {
+		desktopAddRepoGrant(desktopRepoBot(scope), repo.Service, fullName)
+	}
+	vis := "public"
+	if private {
+		vis = "private"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "created %s repository %s (%s)", repo.Service, fullName, vis)
+	if htmlURL != "" {
+		fmt.Fprintf(&b, "\nurl: %s", htmlURL)
+	}
+	if cloneURL != "" {
+		fmt.Fprintf(&b, "\nclone_url: %s", cloneURL)
+	}
+	return desktopScrubSecrets(b.String(), secrets), nil
+}
+
+func parseCreateRepoTarget(rawRepo, rawName, gitlabHost string) (owner, name, host string, err error) {
+	rawRepo = strings.TrimSpace(rawRepo)
+	rawName = strings.TrimSpace(rawName)
+	if rawRepo == "" {
+		if rawName == "" {
+			return "", "", "", fmt.Errorf("create_repo requires repo (owner/name or name) or name")
+		}
+		return "", rawName, "", nil
+	}
+	if strings.HasPrefix(rawRepo, "https://") || strings.HasPrefix(rawRepo, "http://") {
+		u, parseErr := url.Parse(rawRepo)
+		if parseErr != nil {
+			return "", "", "", fmt.Errorf("invalid repo URL: %w", parseErr)
+		}
+		glHost := strings.TrimSpace(gitlabHost)
+		if strings.HasPrefix(glHost, "https://") || strings.HasPrefix(glHost, "http://") {
+			if parsedGL, err := url.Parse(glHost); err == nil {
+				glHost = parsedGL.Hostname()
+			}
+		}
+		if strings.EqualFold(u.Hostname(), "github.com") {
+			host = gitforge.GitHub
+		} else if (glHost != "" && strings.EqualFold(u.Hostname(), glHost)) || strings.Contains(strings.ToLower(u.Hostname()), "gitlab") {
+			host = gitforge.GitLab
+		}
+		rawRepo = strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/")
+	}
+	rawRepo = strings.Trim(strings.TrimSuffix(rawRepo, ".git"), "/")
+	if idx := strings.LastIndex(rawRepo, "/"); idx >= 0 {
+		owner = strings.TrimSpace(rawRepo[:idx])
+		name = strings.TrimSpace(rawRepo[idx+1:])
+	} else {
+		name = rawRepo
+	}
+	if name == "" {
+		name = rawName
+	}
+	if name == "" {
+		return "", "", "", fmt.Errorf("create_repo requires a non-empty repository name")
+	}
+	return owner, name, host, nil
+}
+
+func boolArg(args map[string]interface{}, key string) bool {
+	if args == nil {
+		return false
+	}
+	switch v := args[key].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
+	}
+	return false
 }
 
 func repoLimit(args map[string]interface{}) int {

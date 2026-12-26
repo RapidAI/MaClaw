@@ -465,6 +465,36 @@ func desktopSetRepoGrant(bot, service string, all bool, paths map[string]bool) {
 	desktopWriteRepoAuth(bot, turn)
 }
 
+// desktopAddRepoGrant adds a newly created repository to this bot's granted
+// repository set so subsequent push/pr/runs calls are immediately admitted.
+func desktopAddRepoGrant(bot, service, repoPath string) {
+	key := strings.ToLower(strings.TrimSpace(repoPath))
+	if key == "" {
+		return
+	}
+	turn := desktopBotTurnOf(bot)
+	if turn == nil {
+		return
+	}
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	if turn.repoAll[service] {
+		return
+	}
+	if turn.repoPick == nil {
+		turn.repoPick = map[string]bool{}
+	}
+	if turn.repoPaths == nil {
+		turn.repoPaths = map[string]map[string]bool{}
+	}
+	if turn.repoPaths[service] == nil {
+		turn.repoPaths[service] = map[string]bool{}
+	}
+	turn.repoPick[service] = false
+	turn.repoPaths[service][key] = true
+	desktopWriteRepoAuth(bot, turn)
+}
+
 func desktopRepoStartDeviceLive(ctx context.Context, service, scopes, gitlabHost string) (string, string, int, error) {
 	if service == gitforge.GitLab {
 		id := strings.TrimSpace(os.Getenv("MACLAW_GITLAB_CLIENT_ID"))

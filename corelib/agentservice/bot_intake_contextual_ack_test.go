@@ -1,0 +1,83 @@
+package agentservice
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestRouteWaitingReplyUsesContextAwareLLMAck(t *testing.T) {
+	svc := &Service{}
+	c := Commitment{
+		ID:           "commitment_gh_1",
+		Title:        "在 GitHub znsoftm 下创建 angrybird 仓库并提交代码",
+		Status:       CommitmentStatusWaiting,
+		WaitReason:   CommitmentWaitUserInput,
+		OpenQuestion: "znsoftm/angrybird 还是 404，需要建库后才能 push。要继续吗？",
+	}
+	var gotSystem, gotUser string
+	classify := func(_ context.Context, system, user string) (string, error) {
+		gotSystem = system
+		gotUser = user
+		return `{"ack":"好的，我这就去建 znsoftm/angrybird 仓库并继续提交代码。"}`, nil
+	}
+
+	out, ok := svc.routeWaitingReplyWithClassifier(
+		context.Background(),
+		[]Commitment{c},
+		"可以了，你再试一次",
+		"zh",
+		"干练靠谱的工程搭档",
+		classify,
+	)
+	if !ok {
+		t.Fatal("expected waiting reply to be routed")
+	}
+	if out.Kind != "continue" || out.CommitmentID != c.ID {
+		t.Fatalf("unexpected route: %+v", out)
+	}
+	if !strings.Contains(gotUser, "angrybird") || !strings.Contains(gotUser, "404") || !strings.Contains(gotUser, "干练靠谱的工程搭档") {
+		t.Fatalf("LLM prompt missing context:\n%s", gotUser)
+	}
+	if !strings.Contains(gotSystem, "Never use mechanical templates") {
+		t.Fatalf("system prompt missing anti-template rule")
+	}
+	if out.Ack != "好的，我这就去建 znsoftm/angrybird 仓库并继续提交代码。" {
+		t.Fatalf("unexpected ack: %q", out.Ack)
+	}
+
+	// Fallback when classifier is nil still grounds the ack in the task title.
+	fb, ok := svc.routeWaitingReplyWithClassifier(context.Background(), []Commitment{c}, "可以了，你再试一次", "zh", "", nil)
+	if !ok {
+		t.Fatal("expected fallback waiting reply to be routed")
+	}
+	if !strings.Contains(fb.Ack, "在 GitHub znsoftm 下创建 angrybird") {
+		t.Fatalf("fallback ack should name the ongoing task, got %q", fb.Ack)
+	}
+}
+
+func TestAnswerIntakeQuestionIncludesTaskAndQuestionContext(t *testing.T) {
+	svc := &Service{}
+	running := []BotIntakeRun{{RunID: "run_1", Task: "给愤怒的小鸟加上音效并打 APK"}}
+	commitments := []Commitment{{
+		ID:           "c1",
+		ActiveRunID:  "run_1",
+		Title:        "给愤怒的小鸟加上音效并打 APK",
+		OpenQuestion: "是否保留右上角静音按钮？",
+	}}
+	var gotUser string
+	classify := func(_ context.Context, _, user string) (string, error) {
+		gotUser = user
+		return `{"ack":"好，我保留右上角静音按钮，这就把新 APK 编出来。"}`, nil
+	}
+	out, ok := svc.answerIntakeQuestion(context.Background(), "run_1", running, commitments, "保留吧", "zh", "", classify)
+	if !ok {
+		t.Fatal("expected answerIntakeQuestion to match")
+	}
+	if !strings.Contains(gotUser, "给愤怒的小鸟加上音效并打 APK") || !strings.Contains(gotUser, "是否保留右上角静音按钮") {
+		t.Fatalf("answerIntakeQuestion prompt missing context:\n%s", gotUser)
+	}
+	if out.Ack != "好，我保留右上角静音按钮，这就把新 APK 编出来。" {
+		t.Fatalf("unexpected ack: %q", out.Ack)
+	}
+}

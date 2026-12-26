@@ -161,6 +161,12 @@ var BotIntakeFallbackBudget = 5000 * time.Millisecond
 // fallback for a model that misses this too.
 var BotSmallTalkBudget = 4000 * time.Millisecond
 
+// BotAnswerAckBudget bounds the one-sentence contextual acknowledgement when
+// the user replies to a bot's question or waiting task. It is slightly wider
+// than BotSmallTalkBudget so fast remote models (2-4.5s) reliably produce a
+// natural, context-grounded reply instead of falling back to a canned phrase.
+var BotAnswerAckBudget = 6000 * time.Millisecond
+
 const botIntakeChangeMark = "【改变做法】"
 
 // botSmallTalkSystem writes the answer to a greeting. It is a different
@@ -326,8 +332,9 @@ Decision priority (apply in order, semantically in ANY language — never rely o
    - Only use kind "ask" when a critical fact only the user knows is missing and cannot be defaulted or checked during execution. When kind is "ask", always write an explicit question ending with "?" (or "？") in the user's language.
 
 Style rules for ack / told:
-- Speak directly in the user's language and persona's voice (say it in that persona's voice when a persona is kept below).
-- For work kinds, name the concrete job/object/step you are acting on. Do not point at a position in a list ("那项", "这个任务", "之前那个"), do not summarize the request back ("你要的东西我明白了"), do not open with mechanical receipts (收到/明白了/好的，我来). Do not promise a later report (做完给你看, 好了我告诉你).
+- Speak naturally like a helpful human teammate in the user's language and persona's voice (say it in that persona's voice when a persona is kept below).
+- Ground every work ack in the concrete scene/context: connect what the user just said to the specific object or next step you are about to do (for example, if they say "可以了，你再试一次" while a GitHub repo creation/push was blocked, say "好的，我这就去建仓库并把代码推上去。" rather than echoing their words).
+- Never point at a position in a list ("那项", "这个任务", "之前那个"), never echo or quote the user's raw words back ("收到「...」，这就开始做"), never summarize the request back ("你要的东西我明白了"), and never open with mechanical stamps (收到/明白了/好的，明白啦，我接着往下处理). Do not promise a later report (做完给你看, 好了我告诉你).
 - ` + botIntakeNoRoutingVoice + `
 
 While spec is true and still unsettled: kind "ask", phase "plan", instruction holds the spec so far, ack asks the one missing fact plainly (never mention plan mode / 规划模式). Once the user supplies the missing fact or delegates ("你自己决定", "up to you"), settle it with kind "new", phase "execute", spec true, and the full instruction.`
@@ -589,23 +596,41 @@ func parseSmallTalkReply(raw string) string {
 	return line
 }
 
-// botIntakeAnswerSystem asks for one sentence about the person's answer.
-// It is not the routing prompt: the answer's route is already decided (it
-// belongs to the run that asked), and only the wording is wanted here.
-const botIntakeAnswerSystem = `One person answered a question you asked. They are telling you what to do next, so their answer goes back to the work that is waiting for it.
+// botIntakeAnswerSystem asks for one natural, scene-grounded sentence about
+// the person's answer, given the waiting task and the question being answered.
+const botIntakeAnswerSystem = `One person just replied to a question you asked on an ongoing task. Their reply goes right back to that work so you can continue.
 
 Return one JSON object and nothing else: {"ack": "..."}
 
-- ack: one short sentence, in the language the person wrote in, saying you have their answer and are continuing on it. Name the thing you were waiting for when their answer makes it plain. Do not repeat or quote what they wrote. Do not say you started a new task, do not list a plan, and do not ask for permission. No lists, no emoji, no question on a line of its own.`
+Rules for ack:
+- Write ONE short, natural, human-like sentence in the same language as the user's reply (and in the persona's voice if a persona is given).
+- Connect their reply directly to the concrete task and immediate next action from the context (for example: "好的，我这就去建好仓库并继续提交代码。" or "明白，我马上再试一次推送。").
+- Never use mechanical templates or generic boilerplate like "好的，明白啦，我接着往下处理。", "收到「...」，这就开始做。", or "收到，已继续".
+- Never quote or repeat the user's raw message verbatim.
+- Do not say you started a new task, do not list steps, do not ask for permission, and do not add emoji or bullet points.`
 
-// botIntakeAnswerUserPrompt is the person's own words, and nothing else:
-// the model writes the sentence they read first.
-func botIntakeAnswerUserPrompt(content string) string {
-	rs := []rune(strings.TrimSpace(content))
-	if len(rs) > 200 {
-		rs = rs[:200]
+// botIntakeAnswerUserPrompt builds the context-rich prompt for composing a
+// human-like acknowledgement to a user's answer.
+func botIntakeAnswerUserPrompt(content, taskTitle, openQuestion, persona string) string {
+	var b strings.Builder
+	if p := strings.TrimSpace(persona); p != "" {
+		b.WriteString("Persona: ")
+		b.WriteString(oneLineRunes(p, 120))
+		b.WriteByte('\n')
 	}
-	return "The person wrote: " + string(rs)
+	if t := strings.TrimSpace(taskTitle); t != "" {
+		b.WriteString("Ongoing task: ")
+		b.WriteString(oneLineRunes(t, 140))
+		b.WriteByte('\n')
+	}
+	if q := strings.TrimSpace(openQuestion); q != "" {
+		b.WriteString("Question you previously asked: ")
+		b.WriteString(oneLineRunes(q, 200))
+		b.WriteByte('\n')
+	}
+	b.WriteString("The person replied: ")
+	b.WriteString(oneLineRunes(strings.TrimSpace(content), 200))
+	return b.String()
 }
 
 // parseBotIntakeAnswer reads the one sentence out of the model's answer.
@@ -654,7 +679,7 @@ func parseBotIntakeAnswer(raw string) string {
 // became a task named 「确认」 on hub3.
 //
 // askRun is the run that asked. running is the live runs of this bot.
-func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, running []BotIntakeRun, content, lang string, classify BotIntakeClassifier) (BotIntake, bool) {
+func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, running []BotIntakeRun, commitments []Commitment, content, lang, persona string, classify BotIntakeClassifier) (BotIntake, bool) {
 	askRun = strings.TrimSpace(askRun)
 	if askRun == "" {
 		return BotIntake{}, false
@@ -662,34 +687,32 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 	// The run that asked must still be live. A reply to a finished run
 	// has nothing to continue, and it is a new message of its own.
 	live := false
+	taskTitle := ""
 	for _, r := range running {
 		if strings.TrimSpace(r.RunID) == askRun {
 			live = true
+			taskTitle = strings.TrimSpace(r.Task)
 			break
 		}
 	}
 	if !live {
 		return BotIntake{}, false
 	}
-	// The answer is the person's own words. The model may write the
-	// sentence they read first; it may not turn their answer into an
-	// order of its own. A dedicated prompt asks for that one sentence:
-	// the routing prompt would read 「确认」 as work to be classified.
-	ack := ""
-	if classify != nil && ctx != nil {
-		// The wording is one sentence, like a greeting: it gets the
-		// small-talk budget, not the whole decision budget. The route is
-		// already decided, so a slow model must not hold the answer.
-		cctx, cancel := context.WithTimeout(ctx, BotSmallTalkBudget)
-		raw, err := classify(cctx, botIntakeAnswerSystem, botIntakeAnswerUserPrompt(content))
-		cancel()
-		if err == nil {
-			ack = strings.TrimSpace(parseBotIntakeAnswer(raw))
+	openQuestion := ""
+	for _, c := range commitments {
+		if strings.TrimSpace(c.ActiveRunID) == askRun || (taskTitle == "" && c.Status == CommitmentStatusWaiting) {
+			if taskTitle == "" {
+				taskTitle = strings.TrimSpace(c.Title)
+			}
+			if openQuestion == "" {
+				openQuestion = strings.TrimSpace(c.OpenQuestion)
+			}
+			if strings.TrimSpace(c.ActiveRunID) == askRun {
+				break
+			}
 		}
 	}
-	if ack == "" {
-		ack = answerFallbackForContent(lang, content)
-	}
+	ack := composeContextualAnswerAck(ctx, classify, lang, persona, taskTitle, openQuestion, content)
 	return BotIntake{
 		Kind:        "continue",
 		RunID:       askRun,
@@ -700,6 +723,63 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 		Phase:       "execute",
 		Reason:      "answer to a question",
 	}, true
+}
+
+// composeContextualAnswerAck asks the decision model for one natural,
+// context-grounded sentence connecting the user's reply to the ongoing task.
+// Structured payment replies take the instant fast path; model timeouts or
+// missing classifiers fall back to a task-aware sentence.
+func composeContextualAnswerAck(ctx context.Context, classify BotIntakeClassifier, lang, persona, taskTitle, openQuestion, content string) string {
+	if fast := paymentAnswerFastAck(lang, content); fast != "" {
+		return fast
+	}
+	if classify != nil && ctx != nil {
+		budget := BotAnswerAckBudget
+		if budget <= 0 {
+			budget = BotSmallTalkBudget
+		}
+		cctx, cancel := context.WithTimeout(ctx, budget)
+		raw, err := classify(cctx, botIntakeAnswerSystem, botIntakeAnswerUserPrompt(content, taskTitle, openQuestion, persona))
+		cancel()
+		if err == nil {
+			if ack := strings.TrimSpace(parseBotIntakeAnswer(raw)); ack != "" {
+				return ack
+			}
+		}
+	}
+	return answerFallbackWithContext(lang, content, taskTitle)
+}
+
+func paymentAnswerFastAck(lang, content string) string {
+	trimmed := strings.TrimSpace(content)
+	if !intakeLangIsChinese(lang) || trimmed == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(trimmed, "PAYMENT_PASSWORD"):
+		return "支付密码已安全加密保存好啦，接下来确认一下保留时长。"
+	case strings.Contains(trimmed, "开启自动支付"):
+		return "好的，已开启自动支付，我接着往下安排。"
+	case strings.Contains(trimmed, "手动支付") || strings.Contains(trimmed, "不开启自动支付"):
+		return "好的，下单前我会先发给你确认再提交。"
+	case trimmed == "一次" || trimmed == "一天" || trimmed == "一周" || trimmed == "一月":
+		return "记好啦，密码保留「" + trimmed + "」，我现在直接去帮你选品下单，你可以先忙别的。"
+	}
+	return ""
+}
+
+func answerFallbackWithContext(lang, content, taskTitle string) string {
+	if fast := paymentAnswerFastAck(lang, content); fast != "" {
+		return fast
+	}
+	title := oneLineRunes(strings.TrimSpace(taskTitle), 36)
+	if title != "" {
+		return desktopbot.HostPickForContent(lang, content,
+			"好的，我这就继续处理「"+title+"」。",
+			"好的，我這就繼續處理「"+title+"」。",
+			"Got it, continuing with \""+title+"\" now.")
+	}
+	return answerFallbackForContent(lang, content)
 }
 
 func intakeLangIsChinese(lang string) bool {
@@ -917,7 +997,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	// 「确认」, and that answer became a task named 「确认」 — six times
 	// over, while the work it answered waited for it.
 	if askRun := strings.TrimSpace(in.AskRun); askRun != "" {
-		if ans, ok := s.answerIntakeQuestion(ctx, askRun, running, content, in.Lang, classify); ok {
+		if ans, ok := s.answerIntakeQuestion(ctx, askRun, running, commitments, content, in.Lang, in.Persona, classify); ok {
 			return ans, nil
 		}
 	}
@@ -926,7 +1006,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	// keyword for a self-checking wait, or an honest clarification when the
 	// message fits more than one waiting task. A new request is never
 	// claimed here and falls through to the classifier.
-	if route, ok := s.routeWaitingReply(ctx, commitments, content, in.Lang); ok {
+	if route, ok := s.routeWaitingReplyWithClassifier(ctx, commitments, content, in.Lang, in.Persona, classify); ok {
 		return route, nil
 	}
 	// Pure punctuation/emoji with zero letters or digits in any script is

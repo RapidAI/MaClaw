@@ -823,6 +823,50 @@ func desktopStartedAck(content string) string {
 	return "收到「" + c + "」，这就开始做。"
 }
 
+// desktopStartedAckWithContext produces a natural, context-grounded fallback
+// acknowledgement when intake did not return an LLM-authored ack (for example,
+// on a classifier timeout). When the message is a short follow-up on an
+// existing thread with a known title (like "可以了，你再试一次"), it names the
+// thread's task instead of robotically echoing the user's raw words.
+func desktopStartedAckWithContext(lang, content string, continues bool, threadTitle string) string {
+	trimmed := strings.TrimSpace(desktopAckContent(content, continues))
+	title := clipDesktopRunes(strings.TrimSpace(threadTitle), 24)
+	useTitle := title != "" && (continues || trimmed == "" || len([]rune(trimmed)) <= 16)
+	target := trimmed
+	if useTitle {
+		target = title
+	}
+	c := clipDesktopRunes(target, 24)
+	if c != target {
+		c += "…"
+	}
+	if !desktopbot.HostLangPrefersChinese(lang, content) {
+		if c == "" {
+			return "Got it, I'm on it now."
+		}
+		if useTitle {
+			return "Got it, continuing with \"" + c + "\" now."
+		}
+		return "Got it, working on \"" + c + "\" now."
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh-hant") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh-tw") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh-hk") {
+		if c == "" {
+			return "好的，我這就接著處理。"
+		}
+		if useTitle {
+			return "好的，我這就接著處理「" + c + "」。"
+		}
+		return "好的，我這就去處理「" + c + "」。"
+	}
+	if c == "" {
+		return "好的，我这就接着处理。"
+	}
+	if useTitle {
+		return "好的，我这就接着处理「" + c + "」。"
+	}
+	return "好的，我这就去处理「" + c + "」。"
+}
+
 func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, botID, content, phase, clientMessageID, continueSession string, admit bool, action string) (outAdmission BotAdmission, outErr error) {
 	// A password typed into the message is taken out here, before routing,
 	// intake (an LLM call that may write a schedule row), the turn queue, or
@@ -1477,7 +1521,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		// is running, not waiting in a line, so the fallback says so.
 		ack := intakeAck
 		if strings.TrimSpace(ack) == "" {
-			ack = desktopStartedAck(desktopAckContent(content, continues))
+			ack = desktopStartedAckWithContext(desktopLangOf(ctx), content, continues, title)
 		}
 		if admit {
 			return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack, Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided}, nil

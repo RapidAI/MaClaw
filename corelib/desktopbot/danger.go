@@ -501,6 +501,8 @@ func classifyDanger(call DangerCall) (label string, always, listed, readonly boo
 			label = "MCP"
 		}
 		return label, true, true, false
+	case action == "create_repo":
+		return "创建仓库", true, true, false
 	case action == "release":
 		return "发版", true, true, false
 	case action == "pr":

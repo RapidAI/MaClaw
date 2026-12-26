@@ -568,17 +568,25 @@ func (s *Service) waitQuestionForCommitment(ctx context.Context, c Commitment) s
 // routeWaitingReply decides a message that answers a waiting commitment.
 // handled=false leaves the message to the normal intake.
 func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitment, content, lang string) (BotIntake, bool) {
+	return s.routeWaitingReplyWithClassifier(ctx, commitments, content, lang, "", nil)
+}
+
+func (s *Service) routeWaitingReplyWithClassifier(ctx context.Context, commitments []Commitment, content, lang, persona string, classify BotIntakeClassifier) (BotIntake, bool) {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return BotIntake{}, false
 	}
 	rechecks := waitRecheckCandidates(commitments)
 	candidates := waitReplyCandidates(commitments)
+	composeAck := func(c Commitment, userReply string) string {
+		return composeContextualAnswerAck(ctx, classify, lang, persona, commitmentWaitTitle(c), s.waitQuestionForCommitment(ctx, c), userReply)
+	}
 	// A clicked clarify option names the task the original words belong to,
 	// or says the words are a new task after all: those start it as written.
 	if original, ok := parseWaitClarifyNewTask(content); ok {
+		ack := composeContextualAnswerAck(ctx, classify, lang, persona, original, "", original)
 		return BotIntake{
-			Kind: "new", Instruction: original, Pace: "direct", Phase: "execute",
+			Kind: "new", Instruction: original, Ack: ack, Told: ack, Pace: "direct", Phase: "execute",
 			Reason: "clarify new task",
 		}, true
 	}
@@ -596,9 +604,10 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 				// The clarification card timed out: drop the clarify and keep
 				// the original wait. The person's words still travel as written
 				// so the message itself is never lost.
-				return BotIntake{Kind: "new", Instruction: answer, Pace: "direct", Phase: "execute", Reason: "clarify expired"}, true
+				ack := composeContextualAnswerAck(ctx, classify, lang, persona, answer, "", answer)
+				return BotIntake{Kind: "new", Instruction: answer, Ack: ack, Told: ack, Pace: "direct", Phase: "execute", Reason: "clarify expired"}, true
 			}
-			ack := answerFallbackForContent(lang, content)
+			ack := composeAck(c, answer)
 			if c.WaitReason == CommitmentWaitRecheck {
 				return BotIntake{Kind: "continue", CommitmentID: c.ID, Ack: ack, Told: ack, Pace: "direct", Phase: "execute", Reason: "condition cleared"}, true
 			}
@@ -630,7 +639,7 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 	// so it wins over a generic "continue" keyword aimed at a recheck wait.
 	if len(matches) == 1 {
 		c, option := matches[0].commitment, matches[0].option
-		ack := answerFallbackForContent(lang, content)
+		ack := composeAck(c, option)
 		return BotIntake{
 			Kind: "continue", CommitmentID: c.ID, Answer: option, Ack: ack, Told: ack,
 			Pace: "direct", Phase: "execute", Reason: "answer to a question",
@@ -646,7 +655,7 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 			return s.waitReplyClarify(ctx, lang, rechecks, content), true
 		}
 		c := rechecks[0]
-		ack := answerFallbackForContent(lang, content)
+		ack := composeAck(c, content)
 		return BotIntake{
 			Kind: "continue", CommitmentID: c.ID, Ack: ack, Told: ack,
 			Pace: "direct", Phase: "execute", Reason: "condition cleared",
@@ -678,7 +687,7 @@ func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitmen
 		return answered[i].commitment.UpdatedAt.After(answered[j].commitment.UpdatedAt)
 	})
 	routeAnswer := func(c Commitment) (BotIntake, bool) {
-		ack := answerFallbackForContent(lang, content)
+		ack := composeAck(c, content)
 		return BotIntake{
 			Kind: "continue", CommitmentID: c.ID, Answer: content, Ack: ack, Told: ack,
 			Pace: "direct", Phase: "execute", Reason: "answer to a question",
