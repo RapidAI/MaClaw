@@ -1431,6 +1431,7 @@ func openRecreatedRedroid(t *testing.T, rmErr error) (*int, []string, error) {
 		t.Fatal(err)
 	}
 	modes, n, _ := countingProxyModes(containerName("tenant", "alice"))
+	withBinderMount(t)
 	var seq []string
 	orig := modes.resolver
 	modes.resolver = func(ctx context.Context) (map[string]string, error) {
@@ -1447,9 +1448,11 @@ func openRecreatedRedroid(t *testing.T, rmErr error) (*int, []string, error) {
 		AdvertiseHost:   "docker.example",
 		PublishBind:     "127.0.0.1",
 		DesktopProxyURL: "http://172.17.0.1:18083",
+		redroidGPU:      redroidGPUGuestProbe(),
 		ProxyModes:      modes,
 		fdroidHook:      func(int) {},
 		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
 		Run: func(_ context.Context, args ...string) (string, error) {
 			line := strings.Join(args, " ")
 			seq = append(seq, line)
@@ -2144,11 +2147,13 @@ func openIsolatedRedroid(t *testing.T, resolved desktop.RedroidResolved, lockFai
 		return []HostNIC{{Name: "vethred", IfIndex: 30, IfLink: 12, Master: IsolationDevRedroid}}, nil
 	}
 	created := false
+	withBinderMount(t)
 	var calls []string
 	svc := &Service{
 		UserIsolation:   true,
 		PublishBind:     "127.0.0.1",
 		DesktopProxyURL: "http://172.17.0.1:18083",
+		redroidGPU:      redroidGPUGuestProbe(),
 		isolationARP:    "ebtables",
 		fdroidHook:      func(int) {},
 		adbKeyboardHook: func(int) {},

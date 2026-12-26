@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -16,10 +17,13 @@ import (
 // so the session creates it, boots it, and then applies the proxy.
 func redroidProxyFixture(t *testing.T, proxyURL string) ([]string, int) {
 	t.Helper()
+	withBinderMount(t)
+	var mu sync.Mutex
 	var hostCalls []string
 	svc := &Service{
 		AdvertiseHost:   "docker.example",
 		DesktopProxyURL: proxyURL,
+		redroidGPU:      redroidGPUGuestProbe(),
 		Run: func(_ context.Context, args ...string) (string, error) {
 			switch args[0] {
 			case "image":
@@ -37,13 +41,17 @@ func redroidProxyFixture(t *testing.T, proxyURL string) ([]string, int) {
 			return "", nil
 		},
 		RunHost: func(_ context.Context, args ...string) (string, error) {
+			mu.Lock()
 			hostCalls = append(hostCalls, strings.Join(args, " "))
+			mu.Unlock()
 			if len(args) >= 2 && args[0] == "adb" && args[1] == "connect" {
 				return "connected to " + args[2], nil
 			}
 			return "", nil
 		},
-		fdroidHook: func(int) {},
+		fdroidHook:      func(int) {},
+		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
 	}
 	spec := Spec{
 		TenantID: "tenant", UserID: "alice", BotID: "bot_1",
@@ -53,11 +61,16 @@ func redroidProxyFixture(t *testing.T, proxyURL string) ([]string, int) {
 	if _, err := svc.openRedroidSession(context.Background(), spec); err != nil {
 		t.Fatalf("openRedroidSession: %v", err)
 	}
+	// Keyboard and browser installs run after ready and append to the same
+	// slice. Copy under the lock so the caller does not race those writes.
+	mu.Lock()
+	recorded := append([]string(nil), hostCalls...)
+	mu.Unlock()
 	port, err := desktop.RedroidADBHostPort("tenant", desktop.BotDesktopUser("alice", "bot_1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return hostCalls, port
+	return recorded, port
 }
 
 func TestRedroidProxyWrittenAfterBoot(t *testing.T) {
@@ -132,6 +145,7 @@ func TestRedroidProxyDoesNotRecreateContainer(t *testing.T) {
 	svc := &Service{
 		AdvertiseHost:   "docker.example",
 		DesktopProxyURL: "http://172.17.0.1:18083",
+		redroidGPU:      redroidGPUGuestProbe(),
 		Run: func(_ context.Context, args ...string) (string, error) {
 			dockerCalls = append(dockerCalls, strings.Join(args, " "))
 			if len(args) > 0 && args[0] == "inspect" && args[len(args)-1] != resolved.Spec.Image {
@@ -152,7 +166,9 @@ func TestRedroidProxyDoesNotRecreateContainer(t *testing.T) {
 			}
 			return "", nil
 		},
-		fdroidHook: func(int) {},
+		fdroidHook:      func(int) {},
+		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
 	}
 	if _, err := svc.openRedroidSession(context.Background(), spec); err != nil {
 		t.Fatalf("openRedroidSession: %v", err)

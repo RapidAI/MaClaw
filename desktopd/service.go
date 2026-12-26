@@ -66,6 +66,10 @@ type Service struct {
 	redroidRefreshMu      sync.Mutex
 	redroidRefreshPending bool
 	Run                   Runner
+	// redroidGPU replaces host GPU detection for a new redroid container.
+	// Nil reads this host. Tests inject a node so creation does not depend
+	// on a real DRM device.
+	redroidGPU *redroidGPUProbe
 	// RunHost runs a host binary such as adb. Nil uses defaultRunBinary.
 	// It is not Run: redroid adb must not be recorded as a docker argv, and
 	// Linux desktop tests that stub Run must not see adb.

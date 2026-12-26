@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"net"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -66,6 +67,15 @@ const (
 	RedroidDeviceLabel      = "maclaw.redroid.device"
 	RedroidOrientationLabel = "maclaw.redroid.orientation"
 	RedroidADBPortLabel     = "maclaw.redroid.adb_port"
+	// RedroidGPUModeLabel records the androidboot.redroid_gpu_mode a
+	// container was created with. GPU mode is a kernel argument, so a
+	// running container cannot pick up a newly detected host node until
+	// it is recreated. An empty label is a container from before this
+	// bookkeeping and means guest.
+	RedroidGPUModeLabel = "maclaw.redroid.gpu_mode"
+	// RedroidGPUNodeLabel records the host render node passed to a host
+	// mode container. Guest mode leaves it empty.
+	RedroidGPUNodeLabel = "maclaw.redroid.gpu_node"
 )
 
 // RedroidDeviceKind is the hardware class a redroid container emulates. It
@@ -312,6 +322,15 @@ type RedroidResolved struct {
 	// default. Only IPv4 literals are accepted: docker takes one address
 	// per --dns, and an address with a port would change the argv.
 	DNSServers []string
+	// GPUMode is androidboot.redroid_gpu_mode. Empty and guest are software
+	// rendering. host names the host render node in GPUNode, passes it as
+	// --device <node>:<node>, and sets androidboot.redroid_gpu_node to
+	// that same path. The mode is a kernel argument, so a running container
+	// keeps the mode it was created with until it is recreated.
+	GPUMode string
+	// GPUNode is the host DRM render node a host-mode container opens.
+	// Guest mode ignores it.
+	GPUNode string
 }
 
 // NormalizeRedroidSpec validates a redroid spec and derives every field the
@@ -414,6 +433,8 @@ func RedroidRunArgs(r RedroidResolved, bind string) ([]string, error) {
 		"--label", RedroidDeviceLabel + "=" + string(r.Kind),
 		"--label", RedroidOrientationLabel + "=" + string(r.Orient),
 		"--label", RedroidADBPortLabel + "=" + strconv.Itoa(r.ADBPort),
+		"--label", RedroidGPUModeLabel + "=" + redroidGPUModeLabel(r.GPUMode),
+		"--label", RedroidGPUNodeLabel + "=" + redroidGPUNodeLabel(r.GPUMode, r.GPUNode),
 		"--volume", r.Volume + ":/data",
 		"--publish", bind + ":" + strconv.Itoa(r.ADBPort) + ":" + strconv.Itoa(RedroidADBContainerPort) + "/tcp",
 	}
@@ -446,17 +467,89 @@ func RedroidRunArgs(r RedroidResolved, bind string) ([]string, error) {
 		}
 		args = append(args, "--mount", "type=bind,source="+path+",target="+RedroidBinderFSPath)
 	}
+	// The render node has to be a device inside the container at the same
+	// path redroid opens. A kernel argument that names it is not enough:
+	// docker does not pass /dev/dri through unless it is listed here.
+	// host:host keeps a non-default node such as renderD129 from landing
+	// on renderD128. Guest mode names no device.
+	if node := redroidGPUNodeLabel(r.GPUMode, r.GPUNode); node != "" {
+		if err := redroidGPUNodePath(node); err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+		}
+		args = append(args, "--device", node+":"+node)
+	}
 	args = append(args, r.Spec.Image,
 		"androidboot.redroid_width="+strconv.Itoa(r.BootWidth),
 		"androidboot.redroid_height="+strconv.Itoa(r.BootHeight),
 		"androidboot.redroid_dpi="+strconv.Itoa(r.Profile.DPI),
 		"androidboot.redroid_fps=30",
-		"androidboot.redroid_gpu_mode=guest",
+		"androidboot.redroid_gpu_mode=" + redroidGPUModeLabel(r.GPUMode),
 		// redroid exposes this device as the front camera. A QR scan frame
 		// written there is what an Android app's camera scanner reads.
 		"androidboot.redroid_virtual_camera=1",
 	)
+	if node := redroidGPUNodeLabel(r.GPUMode, r.GPUNode); node != "" {
+		args = append(args, "androidboot.redroid_gpu_node="+node)
+	}
 	return args, nil
+}
+
+// redroidGPUModeLabel is the mode written into both the kernel argument
+// and the inspect label. An empty field is guest, which is what every
+// container booted with before host detection existed.
+func redroidGPUModeLabel(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "", "guest":
+		return "guest"
+	case "host":
+		return "host"
+	default:
+		return strings.TrimSpace(mode)
+	}
+}
+
+// redroidGPUNodeLabel is the render node recorded for host mode. Guest
+// mode never names a node, even if a caller left one on the spec.
+func redroidGPUNodeLabel(mode, node string) string {
+	if redroidGPUModeLabel(mode) != "host" {
+		return ""
+	}
+	return strings.TrimSpace(node)
+}
+
+func redroidGPUNodePath(node string) error {
+	return RedroidGPUNodePath(node)
+}
+
+// RedroidGPUNodePath accepts only a canonical /dev/dri/renderD128-or-later
+// path. Intel and AMD integrated GPUs and other DRM devices all publish
+// render nodes under this name; the number is the DRM minor, not a vendor
+// id. A dot segment, a parent segment, a leading zero, a sign, a NUL, or a
+// comma would change the docker --device argument.
+func RedroidGPUNodePath(node string) error {
+	const dri = "/dev/dri/"
+	if node == "" || strings.ContainsRune(node, 0) || strings.Contains(node, "..") || path.Clean(node) != node || !strings.HasPrefix(node, dri) {
+		return fmt.Errorf("host render node must be an absolute path under /dev/dri")
+	}
+	name := strings.TrimPrefix(node, dri)
+	const prefix = "renderD"
+	if !strings.HasPrefix(name, prefix) || strings.ContainsAny(name, `/\ ,`+"\t\r\n") || strings.HasPrefix(name, "-") {
+		return fmt.Errorf("host render node must name a renderD device")
+	}
+	suffix := name[len(prefix):]
+	if suffix == "" || suffix[0] < '1' || suffix[0] > '9' {
+		return fmt.Errorf("host render node must be renderD128 or later")
+	}
+	for _, c := range suffix {
+		if c < '0' || c > '9' {
+			return fmt.Errorf("host render node must be renderD128 or later")
+		}
+	}
+	n, err := strconv.Atoi(suffix)
+	if err != nil || n < 128 || strconv.Itoa(n) != suffix {
+		return fmt.Errorf("host render node must be renderD128 or later")
+	}
+	return nil
 }
 
 // RedroidADBArgs prefixes an adb argv with the device serial for one bot's

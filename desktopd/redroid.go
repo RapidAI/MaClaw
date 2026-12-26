@@ -86,7 +86,11 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 	if err != nil {
 		return Session{}, err
 	}
-	if reason := redroidRecreateReason(current, resolved); reason != "" {
+	gpu, err := s.detectRedroidGPU()
+	if err != nil {
+		return Session{}, fmt.Errorf("%w: %s", ErrDocker, err.Error())
+	}
+	if reason := redroidRecreateReason(current, resolved, gpu); reason != "" {
 		if err := s.requireWakeToStart(spec, "redroid-recreate"); err != nil {
 			return Session{}, err
 		}
@@ -178,9 +182,15 @@ type redroidState struct {
 	Device      string
 	Orientation string
 	ADBPort     string
+	// GPUMode and GPUNode are the labels written at create time. GPU mode
+	// is a kernel argument, so a running container cannot pick up a newly
+	// detected host node until it is recreated. An empty mode is a
+	// container from before this bookkeeping and means guest.
+	GPUMode string
+	GPUNode string
 }
 
-const redroidInspectFormat = `{{.State.Running}}|{{index .Config.Labels "` + desktop.RedroidImageLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidDeviceLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidOrientationLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidADBPortLabel + `"}}`
+const redroidInspectFormat = `{{.State.Running}}|{{index .Config.Labels "` + desktop.RedroidImageLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidDeviceLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidOrientationLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidADBPortLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidGPUModeLabel + `"}}|{{index .Config.Labels "` + desktop.RedroidGPUNodeLabel + `"}}`
 
 func (s *Service) inspectRedroid(ctx context.Context, name string) (redroidState, error) {
 	out, callErr := s.docker(ctx, "inspect", "--format", redroidInspectFormat, name)
@@ -190,7 +200,7 @@ func (s *Service) inspectRedroid(ctx context.Context, name string) (redroidState
 		}
 		return redroidState{}, callErr
 	}
-	parts := strings.SplitN(strings.TrimSpace(out), "|", 5)
+	parts := strings.SplitN(strings.TrimSpace(out), "|", 7)
 	state := redroidState{Exists: true, Running: parts[0] == "true"}
 	if len(parts) > 1 {
 		state.Image = labelValue(parts[1])
@@ -204,14 +214,23 @@ func (s *Service) inspectRedroid(ctx context.Context, name string) (redroidState
 	if len(parts) > 4 {
 		state.ADBPort = labelValue(parts[4])
 	}
+	if len(parts) > 5 {
+		state.GPUMode = labelValue(parts[5])
+	}
+	if len(parts) > 6 {
+		state.GPUNode = labelValue(parts[6])
+	}
 	return state, nil
 }
 
-// redroidRecreateReason replaces a container whose device kind, image, or
-// published adb port no longer matches. Orientation is applied live over
-// adb, so a rotation does not recreate. A missing container is created, not
-// recreated.
-func redroidRecreateReason(current redroidState, resolved desktop.RedroidResolved) string {
+// redroidRecreateReason replaces a container whose device kind, image,
+// published adb port, or GPU mode no longer matches. Orientation is applied
+// live over adb, so a rotation does not recreate. GPU mode is a kernel
+// argument, so a guest container cannot start using a newly detected host
+// node until it is recreated; the data volume is kept. A missing container
+// is created, not recreated. An empty recorded mode is the guest mode every
+// container used before this label existed.
+func redroidRecreateReason(current redroidState, resolved desktop.RedroidResolved, gpu redroidGPUChoice) string {
 	if !current.Exists {
 		return ""
 	}
@@ -224,7 +243,64 @@ func redroidRecreateReason(current redroidState, resolved desktop.RedroidResolve
 	if current.ADBPort != strconv.Itoa(resolved.ADBPort) {
 		return "adb port changed"
 	}
+	if reason := redroidGPURecreateReason(current, gpu); reason != "" {
+		return reason
+	}
 	return ""
+}
+
+// redroidGPURecreateReason reports when the container's recorded GPU spec
+// cannot be what this probe would write. A missing container is not a
+// recreate. Guest and host are compared on the label, not on leftover
+// kernel text: a guest label with a stale node is already guest, and a
+// host label whose node is blank or not a render node was never a host
+// boot. An automatic probe that names a different render node than the
+// one already recorded does not recreate. renderD128 and renderD129 can
+// trade places between two opens when a node flickers, and deleting the
+// container to follow that flicker would loop. Only an explicit node
+// override (StickyNode) replaces a different recorded node.
+func redroidGPURecreateReason(current redroidState, gpu redroidGPUChoice) string {
+	if !current.Exists {
+		return ""
+	}
+	recorded := redroidGPURecordedMode(current.GPUMode)
+	wanted := redroidGPURecordedMode(gpu.Mode)
+	recordedNode := redroidGPURecordedNode(current.GPUNode)
+	wantedNode := redroidGPURecordedNode(gpu.Node)
+	if recorded == wanted {
+		if wanted != redroidGPUModeHost || recordedNode == wantedNode || !gpu.StickyNode {
+			return ""
+		}
+		return "gpu node changed from " + recordedNode + " to " + wantedNode
+	}
+	// A probe that failed open and fell back to guest must not delete a
+	// container that is already on host. The next open may see the node
+	// again; recreating here and recreating back is the loop.
+	if recorded == redroidGPUModeHost && wanted == redroidGPUModeGuest && !gpu.Forced {
+		return ""
+	}
+	return "gpu mode changed from " + recorded + " to " + wanted
+}
+
+// redroidGPURecordedMode is the mode a label or a probe can be compared
+// as. Anything other than host is guest: that is what a missing label, a
+// blank label, and a guest boot all mean.
+func redroidGPURecordedMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), redroidGPUModeHost) {
+		return redroidGPUModeHost
+	}
+	return redroidGPUModeGuest
+}
+
+// redroidGPURecordedNode is the render node a label can be compared as.
+// A missing label, docker's "<no value>", and a path that is not a
+// render node are the same empty node. Guest never records one.
+func redroidGPURecordedNode(node string) string {
+	node = labelValue(node)
+	if desktop.RedroidGPUNodePath(node) != nil {
+		return ""
+	}
+	return node
 }
 
 func (s *Service) ensureRedroidVolume(ctx context.Context, name string) error {
@@ -260,6 +336,12 @@ func (s *Service) runRedroid(ctx context.Context, resolved desktop.RedroidResolv
 	// resolvers here gives the container one for its whole life; the
 	// running container is repaired below.
 	resolved.DNSServers = s.redroidDNSServers()
+	choice, err := s.detectRedroidGPU()
+	if err != nil {
+		return fmt.Errorf("%w: %s", ErrDocker, err.Error())
+	}
+	resolved.GPUMode = choice.Mode
+	resolved.GPUNode = choice.Node
 	args, err := desktop.RedroidRunArgs(resolved, bind)
 	if err != nil {
 		return err

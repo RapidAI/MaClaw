@@ -191,11 +191,30 @@ func TestRedroidRunArgs(t *testing.T) {
 		"androidboot.redroid_height=" + strconv.Itoa(r.BootHeight),
 		"androidboot.redroid_dpi=420",
 		"androidboot.redroid_virtual_camera=1",
+		"androidboot.redroid_gpu_mode=guest",
+		RedroidGPUModeLabel + "=guest",
 		RedroidImage,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "--device") || strings.Contains(joined, "androidboot.redroid_gpu_node=") {
+		t.Fatalf("guest mode named a host device: %s", joined)
+	}
+	guest := r
+	guest.GPUMode = "guest"
+	guest.GPUNode = "/dev/dri/renderD129"
+	guestArgs, err := RedroidRunArgs(guest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guestJoined := strings.Join(guestArgs, " ")
+	if strings.Contains(guestJoined, "--device") || strings.Contains(guestJoined, "androidboot.redroid_gpu_node=") || strings.Contains(guestJoined, "renderD") {
+		t.Fatalf("explicit guest mode named a host device: %s", guestJoined)
+	}
+	if !strings.Contains(guestJoined, "androidboot.redroid_gpu_mode=guest") {
+		t.Fatalf("explicit guest mode missing: %s", guestJoined)
 	}
 	for _, banned := range []string{"--network", "--cap-drop", "--pids-limit", "--userns"} {
 		if strings.Contains(joined, banned) {

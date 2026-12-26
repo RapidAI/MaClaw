@@ -222,13 +222,21 @@ func TestOpenSessionDoesNotWaitForFDroid(t *testing.T) {
 			close(release)
 		}
 	})
+	var callMu sync.Mutex
 	var dockerCalls []string
 	var hostCalls []string
 	svc := &Service{
 		AdvertiseHost: "docker.example",
+		// Keyboard and browser installs also start after redroid ready.
+		// Without hooks they call RunHost on their own goroutines and race
+		// the slice this test reads after the session returns.
+		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
 		Run: func(_ context.Context, args ...string) (string, error) {
 			line := strings.Join(args, " ")
+			callMu.Lock()
 			dockerCalls = append(dockerCalls, line)
+			callMu.Unlock()
 			switch args[0] {
 			case "image":
 				return "sha256:redroid", nil
@@ -246,7 +254,9 @@ func TestOpenSessionDoesNotWaitForFDroid(t *testing.T) {
 		},
 		RunHost: func(_ context.Context, args ...string) (string, error) {
 			line := strings.Join(args, " ")
+			callMu.Lock()
 			hostCalls = append(hostCalls, line)
+			callMu.Unlock()
 			if len(args) >= 2 && args[0] == "adb" && args[1] == "connect" {
 				return "connected to " + args[2], nil
 			}
@@ -285,11 +295,14 @@ func TestOpenSessionDoesNotWaitForFDroid(t *testing.T) {
 		t.Fatal("F-Droid install was not scheduled after redroid ready")
 	}
 	close(release)
+	callMu.Lock()
 	joined := strings.Join(dockerCalls, "\n")
+	hostJoined := strings.Join(hostCalls, "\n")
+	callMu.Unlock()
 	if strings.Contains(joined, "maclaw-desktop-") || redroidDockerTouchedLinux(joined) {
 		t.Fatalf("fdroid schedule touched the Linux desktop path:\n%s", joined)
 	}
-	if !strings.Contains(strings.Join(hostCalls, "\n"), "adb connect ") {
+	if !strings.Contains(hostJoined, "adb connect ") {
 		t.Fatal("session returned before adb connect")
 	}
 }

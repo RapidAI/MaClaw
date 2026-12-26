@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -47,9 +48,11 @@ func newRedroidViewService() *Service {
 			}
 			return "", nil
 		},
-		// The IME install never runs in these tests: it would fetch the
-		// pinned APK from the network.
+		// Background installs never run in these tests: they would fetch
+		// pinned APKs and call RunHost on another goroutine.
+		fdroidHook:      func(int) {},
 		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
 	}
 }
 
@@ -238,12 +241,20 @@ func TestViewStateRunningContainerWithoutADBIsNotRunning(t *testing.T) {
 // retry that connect. It must not capture against a serial that was never
 // paired, and it must not docker start a container that is already up.
 func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
+	var callMu sync.Mutex
 	var hostCalls []string
 	var dockerCalls []string
 	svc := newRedroidViewService()
+	// F-Droid, the IME, and the browser start after adb connect. Their
+	// hooks must stay empty: the default install path calls RunHost on
+	// another goroutine and races the slice this test reads.
 	svc.fdroidHook = func(int) {}
+	svc.adbKeyboardHook = func(int) {}
+	svc.browserHook = func(int) {}
 	svc.Run = func(_ context.Context, args ...string) (string, error) {
+		callMu.Lock()
 		dockerCalls = append(dockerCalls, strings.Join(args, " "))
+		callMu.Unlock()
 		if len(args) > 0 && args[0] == "inspect" && strings.Contains(args[len(args)-1], "redroid") {
 			return "true", nil
 		}
@@ -251,7 +262,9 @@ func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
 	}
 	svc.RunHost = func(_ context.Context, args ...string) (string, error) {
 		line := strings.Join(args, " ")
+		callMu.Lock()
 		hostCalls = append(hostCalls, line)
+		callMu.Unlock()
 		if strings.Contains(line, "screencap") {
 			return redroidTestPNG(), nil
 		}
@@ -273,11 +286,14 @@ func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
 	if out["mime"] != "image/jpeg" {
 		t.Fatalf("frame %#v", out["mime"])
 	}
+	callMu.Lock()
 	joined := strings.Join(hostCalls, "\n")
+	dockerJoined := strings.Join(dockerCalls, "\n")
+	callMu.Unlock()
 	if !strings.Contains(joined, "adb connect") {
 		t.Fatalf("capture skipped adb connect: %v", hostCalls)
 	}
-	if strings.Contains(strings.Join(dockerCalls, "\n"), " start ") {
+	if strings.Contains(dockerJoined, " start ") {
 		t.Fatalf("capture started a container that was already up: %v", dockerCalls)
 	}
 	view, ok := svc.redroidDisplayOf("tenant-a", perBotUser)

@@ -47,3 +47,54 @@ func TestRedroidRunArgsRefuseABinderFSPathWithAComma(t *testing.T) {
 		t.Fatal("a path with a comma was accepted")
 	}
 }
+
+func TestRedroidRunArgsPassAHostRenderNode(t *testing.T) {
+	resolved := redroidResolvedForTest()
+	resolved.GPUMode = "host"
+	resolved.GPUNode = "/dev/dri/renderD129"
+	args, err := RedroidRunArgs(resolved, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--device /dev/dri/renderD129:/dev/dri/renderD129",
+		"androidboot.redroid_gpu_mode=host",
+		"androidboot.redroid_gpu_node=/dev/dri/renderD129",
+		RedroidGPUModeLabel + "=host",
+		RedroidGPUNodeLabel + "=/dev/dri/renderD129",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args missing %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "androidboot.redroid_gpu_mode=guest") {
+		t.Fatalf("guest mode stayed in a host argv: %s", joined)
+	}
+	deviceAt, imageAt := -1, -1
+	for i, arg := range args {
+		if arg == "--device" {
+			deviceAt = i
+		}
+		if arg == resolved.Spec.Image {
+			imageAt = i
+		}
+	}
+	if deviceAt < 0 || imageAt < 0 || deviceAt > imageAt || args[deviceAt+1] != "/dev/dri/renderD129:/dev/dri/renderD129" {
+		t.Fatalf("device must be the selected node mapped onto itself, before the image: %v", args)
+	}
+	if strings.Contains(joined, "renderD128") {
+		t.Fatalf("host node fell back to renderD128: %s", joined)
+	}
+}
+
+func TestRedroidRunArgsRefuseARenderNodeOutsideDRI(t *testing.T) {
+	resolved := redroidResolvedForTest()
+	resolved.GPUMode = "host"
+	for _, node := range []string{"/tmp/renderD128", "/dev/dri/card0", "/dev/dri/../dri/renderD128", "renderD128"} {
+		resolved.GPUNode = node
+		if _, err := RedroidRunArgs(resolved, "127.0.0.1"); err == nil {
+			t.Fatalf("node %q was accepted", node)
+		}
+	}
+}

@@ -46,6 +46,7 @@ Linux/macOS 上用 `deploy/linux/rollout_desktop_gui2.sh`(编译、打包、断�
 | `DESKTOPD_DESKTOP_PROXY_URL` | 消费端：注入桌面容器的代理 URL（`http://<网桥网关>:<端口>`，如 `http://172.17.0.1:18083`）；desktopd 据此在本机网桥地址上开免鉴权监听 |
 | `DESKTOPD_IMAGE_SOURCE` | 本机缺少 `maclaw-gui:2` 时拉取的公开镜像,默认 `ghcr.io/rapidai/maclaw-gui:2`;可写 `@sha256:` digest;`off` 关闭。已有的本地镜像从不被拉取覆盖。`maclaw-redroid:12` 在同一份清单里登记自己的源(默认上游 redroid Android 12 镜像),见下文「Android 镜像 maclaw-redroid:12」 |
 | `DESKTOPD_IMAGE_PULL_TIMEOUT` | 上面那次拉取的超时,默认 `30m` |
+| `MACLAW_REDROID_GPU_MODE` / `MACLAW_REDROID_GPU_NODE` | redroid GPU 主开关。模式 `host`/`guest`/`auto`，节点为 `/dev/dri/renderD128` 及更高编号；留空则自动探测。选定 host 时日志带节点路径，回退 guest 时带原因。非法模式告警后按自动探测处理。强制 `host` 但没有可用节点，或指定节点不存在、非法、是符号链接、非字符设备、打不开时，告警并回退 `guest`，不拒绝创建容器。同一探测结果和同一告警在进程内只记录一次，重复打开、检查、探测不再刷屏。`DESKTOPD_REDROID_GPU_MODE` / `DESKTOPD_REDROID_GPU_NODE` 只在对应主变量未设置时作为只读别名，主变量已设置（含空值或非法值）时优先主变量；使用别名的提示同样只记录一次 |
 
 全部变量的示例见 [`deploy/desktopd.env.example`](deploy/desktopd.env.example)。
 
@@ -144,6 +145,12 @@ Android 桌面(redroid Android 12 容器)用的本地镜像是 `maclaw-redroid:1
 (`pullImageFromSource`)。后者优先用工作目录下的 `image/Dockerfile.redroid`;部署目录
 没有该文件时,会把嵌入二进制的同内容 Dockerfile 写进临时目录再构建——**只部署
 desktopd 二进制的主机也能自动完成预取**。
+
+GPU 渲染开关的主名是 `MACLAW_REDROID_GPU_MODE` / `MACLAW_REDROID_GPU_NODE`。
+`DESKTOPD_REDROID_GPU_MODE` / `DESKTOPD_REDROID_GPU_NODE` 只在对应主变量未设置时作为只读别名；
+主变量已设置（含空值或非法值）时优先主变量，不会回落到别名。模式与节点各自独立。
+探测结果缓存和「同一结果只记一次」的日志状态都由同一把锁保护；并发打开共用一次探测。
+见 `deploy/desktopd.env.example`。
 
 手工构建薄层(可选;base 用 `--build-arg` 覆盖):
 
