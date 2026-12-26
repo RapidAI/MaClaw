@@ -102,6 +102,106 @@ function preloadFrame(url: string): Promise<void> {
 // one request per burst instead of one request per key.
 export const ANDROID_TEXT_FLUSH_MS = 80;
 
+// ANDROID_WHEEL_FLUSH_MS is how long a burst of wheel notches waits before
+// it becomes one swipe. Trackpads emit a wheel event per frame; each one
+// as its own `adb shell input swipe` fills the device queue and the picture
+// lags the finger. 80ms is inside the 60–100ms window: a flick still feels
+// immediate, and a second of spinning collapses into about a dozen swipes.
+export const ANDROID_WHEEL_FLUSH_MS = 80;
+
+// DOM_DELTA_LINE / DOM_DELTA_PAGE have no pixel size of their own. A line
+// is the CSS default (the UA line height wheel events are specified
+// against); a page is one viewport of the device picture, so a Page-mode
+// notch crosses the screen instead of nudging it.
+const WHEEL_LINE_PX = 16;
+
+// How far one pixel of wheel travel moves the finger, in device pixels.
+// The finger travels opposite the wheel, so a downward notch (deltaY > 0)
+// moves the finger up and the content up, revealing what is below. A
+// notch that would not move a pixel is dropped.
+const WHEEL_DEVICE_PX_PER_DELTA = 1.5;
+
+// A wheel swipe is a flick, not a drag. Long enough for Android to treat
+// it as a scroll (under ~50ms some builds inject a tap), short enough that
+// the next coalesced swipe is not still travelling when it starts.
+const WHEEL_SWIPE_MS = 80;
+
+// One coalesced swipe never crosses more than this fraction of the picture.
+// A stuck wheel or a page-mode burst must not fling the list off the screen.
+const WHEEL_SWIPE_MAX_FRACTION = 0.6;
+
+type WheelDeltaMode = { readonly DOM_DELTA_PIXEL: 0; readonly DOM_DELTA_LINE: 1; readonly DOM_DELTA_PAGE: 2 };
+
+// One event cannot add more than this, in CSS pixels after deltaMode
+// scaling. A stuck wheel or a non-finite-looking huge value must not push
+// the burst accumulator to Infinity and drop every later notch with it.
+const WHEEL_DELTA_ABS_CAP = 100_000;
+
+// clampWheelTravel keeps one notch and a whole flush window inside the same
+// bound. A trackpad can add capped notches until the sum is Infinity, and
+// Infinity makes the flush throw the gesture away.
+const clampWheelTravel = (v: number) => Math.max(-WHEEL_DELTA_ABS_CAP, Math.min(WHEEL_DELTA_ABS_CAP, v));
+
+// wheelDeltaPixels turns one wheel event into CSS-pixel travel.
+// DOM_DELTA_PIXEL is already CSS pixels, the same space as
+// getBoundingClientRect. Do not multiply by devicePixelRatio: the later
+// map from that CSS box onto the device bitmap already accounts for a 2x
+// display, and a second scale would fling twice as far. DOM_DELTA_LINE is
+// lines (Firefox and some mice). DOM_DELTA_PAGE is viewports. An unknown
+// mode is treated as pixels so a future mode still moves the picture
+// instead of being dropped. NaN and Infinity are not travel.
+export function wheelDeltaPixels(
+    deltaX: number,
+    deltaY: number,
+    deltaMode: number,
+    viewport: { w: number; h: number } = { w: 0, h: 0 },
+): { dx: number; dy: number } {
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return { dx: 0, dy: 0 };
+    const modes = (typeof WheelEvent === 'undefined' ? { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 } : WheelEvent) as WheelDeltaMode;
+    let scaleX = 1;
+    let scaleY = 1;
+    if (deltaMode === modes.DOM_DELTA_LINE) {
+        scaleX = WHEEL_LINE_PX;
+        scaleY = WHEEL_LINE_PX;
+    } else if (deltaMode === modes.DOM_DELTA_PAGE) {
+        scaleX = viewport.w > 0 && Number.isFinite(viewport.w) ? viewport.w : WHEEL_LINE_PX * 20;
+        scaleY = viewport.h > 0 && Number.isFinite(viewport.h) ? viewport.h : WHEEL_LINE_PX * 20;
+    }
+    return { dx: clampWheelTravel(deltaX * scaleX), dy: clampWheelTravel(deltaY * scaleY) };
+}
+
+// wheelSwipeGesture folds accumulated wheel travel into one short swipe.
+// The finger starts at the wheel point and moves opposite the wheel:
+// deltaY > 0 ends above the start (content moves up, revealing what is
+// below) and deltaX > 0 ends left of the start. Travel is capped to a
+// fraction of the picture and clamped to the bitmap. A nudge below one
+// device pixel is not a gesture.
+export function wheelSwipeGesture(
+    point: { x: number; y: number },
+    accX: number,
+    accY: number,
+    size: { w: number; h: number },
+): { x1: number; y1: number; x2: number; y2: number; duration_ms: number } | null {
+    if (!Number.isFinite(accX) || !Number.isFinite(accY)) return null;
+    if (size.w <= 0 || size.h <= 0) return null;
+    const maxX = Math.max(1, Math.floor(size.w * WHEEL_SWIPE_MAX_FRACTION));
+    const maxY = Math.max(1, Math.floor(size.h * WHEEL_SWIPE_MAX_FRACTION));
+    const clampTravel = (v: number, max: number) => Math.max(-max, Math.min(max, v));
+    const travelX = clampTravel(Math.round(-accX * WHEEL_DEVICE_PX_PER_DELTA), maxX);
+    const travelY = clampTravel(Math.round(-accY * WHEEL_DEVICE_PX_PER_DELTA), maxY);
+    if (travelX === 0 && travelY === 0) return null;
+    const clamp = (v: number, max: number) => Math.max(0, Math.min(max - 1, v));
+    const x1 = clamp(Math.round(point.x), size.w);
+    const y1 = clamp(Math.round(point.y), size.h);
+    return {
+        x1,
+        y1,
+        x2: clamp(x1 + travelX, size.w),
+        y2: clamp(y1 + travelY, size.h),
+        duration_ms: WHEEL_SWIPE_MS,
+    };
+}
+
 // ANDROID_TEXT_CHUNK_RUNES is the longest text one request carries. The
 // device's own `input text` line is bounded, so a long paste is split into
 // pieces that each fit.
@@ -239,17 +339,43 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     staleRef.current = stale;
     const [controlling, setControlling] = useState(false);
     if (!canControl && controlling) setControlling(false);
+    // The wheel listener reads this during the event, not at bind time. A
+    // click that drops control and a wheel in the same turn must both see
+    // the new value: not controlling means do not cancel the wheel and do
+    // not send an injection.
+    const controllingRef = useRef(false);
+    controllingRef.current = canControl && controlling;
     const [expanded, setExpanded] = useState(false);
     const imgRef = useRef<HTMLImageElement | null>(null);
     // The H.264 stream of this device. A stream that keeps failing is not
     // the picture: the polled frame route is the fallback, so the viewer
     // still sees the device.
     const [streamBroken, setStreamBroken] = useState(false);
+    // The socket dropped. That is not the same as the stream giving up:
+    // the box can still be on screen while JPEG is fetched. The wheel
+    // listener must not stay on a picture that is no longer playing.
+    const [streamDown, setStreamDown] = useState(false);
     const activeStream = streamURL && !streamBroken ? streamURL : '';
+    // A new address is a new socket. The down flag belongs to the address
+    // that dropped, not to the one that just replaced it.
+    const streamURLRef = useRef(streamURL);
+    if (streamURLRef.current !== streamURL) {
+        streamURLRef.current = streamURL;
+        if (streamDown) setStreamDown(false);
+    }
     // The poll effect must not restart for the stream, so the flag lives
     // in a ref.
     const streamOnRef = useRef('');
     streamOnRef.current = activeStream;
+    // Which picture the wheel listener is bound to. JPEG and H.264 are
+    // different surfaces. A burst accepted on one must not flush onto the
+    // other after the switch: the timer would still be live, and the point
+    // was mapped against a box that is no longer showing.
+    const wheelSurfaceRef = useRef('');
+    // The listener currently on the picture. A bot switch has to take it
+    // off during render, before the effect cleanup runs, so the ref is
+    // created up here with the other picture state.
+    const detachWheelRef = useRef<() => void>(() => undefined);
     const streamRef = useRef<HTMLDivElement | null>(null);
     const rootRef = useRef<HTMLDivElement | null>(null);
     const expandRef = useRef<HTMLButtonElement | null>(null);
@@ -266,11 +392,38 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     // that ends a typing burst.
     const composedRef = useRef(false);
     const textTimerRef = useRef(0);
+    // Wheel notches since the last flush, in pixels after deltaMode
+    // conversion, and the device point the coalesced swipe starts at.
+    // The timer is the 60–100ms gate: a burst becomes one swipe.
+    const wheelAccRef = useRef({ x: 0, y: 0, point: null as DevicePoint | null });
+    const wheelTimerRef = useRef(0);
+    // The control session that accepted the burst. A flush timer already
+    // scheduled, or a swipe already in the injection queue, belongs to this
+    // generation. Release and a dead stream bump it so the callback cannot
+    // inject after the picture is no longer ours.
+    const wheelEpochRef = useRef(0);
     // One injection at a time, in the order it was made. The queue holds
     // what still has to go out; the runner takes the next one when the
     // previous one has landed.
     const queueRef = useRef<Array<() => Promise<void>>>([]);
     const runningRef = useRef(false);
+    // Swipe closures still waiting to leave. dropPendingWheel removes these
+    // without touching a tap or a keystroke that was queued beside them.
+    const wheelSendsRef = useRef<Set<() => Promise<void>>>(new Set());
+    // inputEnabled flipping off only clears controlling above. That unbinds
+    // the listener. A swipe already in this queue, and the burst still in
+    // the accumulator, would still write. controlling is still true on this
+    // render; controllingRef was just cleared, so it cannot be the signal.
+    // A screenshot-only mount never held control, so it does not bump.
+    // setWheelPoint lives further down: this must not set state.
+    if (!canControl && controlling) {
+        wheelEpochRef.current += 1;
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = 0;
+        wheelAccRef.current = { x: 0, y: 0, point: null };
+        queueRef.current = queueRef.current.filter(run => !wheelSendsRef.current.has(run));
+        wheelSendsRef.current.clear();
+    }
     const [keyboardError, setKeyboardError] = useState('');
     const shownRef = useRef('');
     const shownSizeRef = useRef('');
@@ -297,6 +450,12 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     // on the bot just selected.
     const [pictureBot, setPictureBot] = useState(botId);
     if (botId !== pictureBot) {
+        // The effect that unbinds the wheel runs after paint. A wheel on the
+        // picture still showing this turn would cancel the panel scroll and
+        // start a burst for a phone this screen no longer owns. Take the
+        // listener off now; the effect's own cleanup removes the same one.
+        detachWheelRef.current();
+        wheelSurfaceRef.current = '';
         setPictureBot(botId);
         genRef.current += 1;
         shownRef.current = '';
@@ -311,9 +470,14 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         // A queued injection belongs to the phone that was selected. The
         // new one starts with a clean keyboard.
         queueRef.current = [];
+        wheelSendsRef.current.clear();
         textBufferRef.current = '';
         window.clearTimeout(textTimerRef.current);
         textTimerRef.current = 0;
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = 0;
+        wheelAccRef.current = { x: 0, y: 0, point: null };
+        wheelEpochRef.current += 1;
         setKeyboardError('');
         setExpanded(false);
         setControlling(false);
@@ -613,11 +777,82 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         keyboardRef.current?.focus({ preventScroll: true });
     }, [controlling, canControl]);
 
+    // A wheel over a picture we control must not scroll the panel behind it.
+    // React's onWheel is passive at the root, so preventDefault there is a
+    // no-op. The listener is the native one, non-passive, on whichever
+    // surface is actually showing: the JPEG <img>, or the stream box around
+    // the player. It stays up only while control is held. The handler still
+    // reads controllingRef: a wheel that arrives after control is dropped
+    // (or before it is taken) is left alone and sends nothing. The player
+    // keeps its own wheel for a desktop stream; this one must not ride the
+    // player's view_only channel. The mapped device point is recorded below,
+    // after the letterbox math, and is not injected from here.
+    const [wheelPoint, setWheelPoint] = useState<DevicePoint | null>(null);
+    // A wheel already counted, but not yet flushed, belongs to the control
+    // session that accepted it. Giving the picture back must not let that
+    // timer inject a swipe after the surface is view-only again. A swipe
+    // already sitting in the injection queue is the same gesture: it has
+    // not reached the phone, and the phone is no longer ours to move.
+    const dropPendingWheel = () => {
+        wheelEpochRef.current += 1;
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = 0;
+        wheelAccRef.current = { x: 0, y: 0, point: null };
+        setWheelPoint(null);
+        queueRef.current = queueRef.current.filter(run => !wheelSendsRef.current.has(run));
+        wheelSendsRef.current.clear();
+    };
+    const dropPendingWheelRef = useRef(dropPendingWheel);
+    dropPendingWheelRef.current = dropPendingWheel;
+    const onPictureWheelRef = useRef<(event: WheelEvent, surface: HTMLElement | null) => void>(() => undefined);
+    useEffect(() => {
+        if (!controlling || !canControl) return;
+        // A dead stream is not a picture. The socket already dropped the
+        // burst; the listener must leave with it, or a wheel on the black
+        // box still cancels the panel scroll and starts a new one. JPEG
+        // takes over only after the next frame arrives, so there is nothing
+        // to bind until then. streamDown is the socket; streamBroken is
+        // the player giving the picture up for good.
+        const showingStream = Boolean(streamURL) && !streamBroken && !streamDown;
+        if (!showingStream && !frame) return;
+        const surface: HTMLElement | null = showingStream ? streamRef.current : imgRef.current;
+        if (!surface) return;
+        // The listener moves with the picture. A notch counted on the stream
+        // box is not a notch on the JPEG that replaced it, and the reverse
+        // is the same. Drop the burst before the new listener is bound, so
+        // the old timer cannot inject after the switch. The first bind has
+        // nothing to drop.
+        const surfaceKey = showingStream ? 'stream' : 'jpeg';
+        if (wheelSurfaceRef.current && wheelSurfaceRef.current !== surfaceKey) {
+            dropPendingWheelRef.current();
+        }
+        wheelSurfaceRef.current = surfaceKey;
+        const onWheel = (event: WheelEvent) => onPictureWheelRef.current(event, surface);
+        surface.addEventListener('wheel', onWheel, { passive: false });
+        const detach = () => surface.removeEventListener('wheel', onWheel);
+        detachWheelRef.current = detach;
+        return () => {
+            detach();
+            if (detachWheelRef.current === detach) detachWheelRef.current = () => undefined;
+        };
+    }, [controlling, canControl, activeStream, streamBroken, streamDown, frame]);
+
     // A pending flush and a queued injection belong to this picture. When
     // the picture goes away they go with it.
     useEffect(() => () => {
         window.clearTimeout(textTimerRef.current);
         textTimerRef.current = 0;
+        // The timer and the queue are not the whole gesture. A swipe already
+        // taken by the pump is in flight, and it checks the epoch before it
+        // writes. Bump that here so unmount cannot inject into a picture
+        // this component no longer owns. dropPendingWheel also sets state;
+        // this cleanup must not.
+        wheelEpochRef.current += 1;
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = 0;
+        wheelAccRef.current = { x: 0, y: 0, point: null };
+        queueRef.current = queueRef.current.filter(run => !wheelSendsRef.current.has(run));
+        wheelSendsRef.current.clear();
         queueRef.current = [];
     }, []);
 
@@ -635,8 +870,13 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         return { w: info.width, h: info.height };
     };
 
-    const devicePoint = (ev: { clientX: number; clientY: number }, clamp: boolean, size: FrameSize): DevicePoint | null => {
-        const surface = (imgRef.current || streamRef.current) as HTMLElement | null;
+    const devicePoint = (ev: { clientX: number; clientY: number }, clamp: boolean, size: FrameSize, surfaceOverride?: HTMLElement | null): DevicePoint | null => {
+        // The wheel lands on whichever surface the listener is bound to.
+        // Prefer that box: a JPEG frame and the stream wrapper can differ,
+        // and measuring the other one shifts the device point. A native
+        // wheel's currentTarget is not reliable here (jsdom leaves it null),
+        // so the listener passes the element it was attached to.
+        const surface = surfaceOverride || ((imgRef.current || streamRef.current) as HTMLElement | null);
         const { w, h } = size;
         if (!surface || w <= 0 || h <= 0) return null;
         const rect = surface.getBoundingClientRect();
@@ -655,13 +895,65 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         return { x: Math.floor(x), y: Math.floor(y), at: Date.now() };
     };
 
+    // Middle of the device picture. A wheel whose client point cannot be
+    // mapped (no surface, or no device size yet) still needs a coordinate
+    // inside the bitmap; the later injection uses this instead of dropping
+    // the gesture. No size means there is no center to fall back to.
+    const deviceCenter = (size: FrameSize): DevicePoint | null => {
+        if (size.w <= 0 || size.h <= 0) return null;
+        return { x: Math.floor(size.w / 2), y: Math.floor(size.h / 2), at: Date.now() };
+    };
+
+    // Map the wheel with the drag's letterbox math, clamped so a notch on
+    // the black bars lands on the bitmap edge. devicePoint returns null
+    // when the surface or the scale cannot be computed; that case is the
+    // center of the picture, not a dropped event.
+    //
+    // The notch is not injected here. deltaMode is converted to pixels,
+    // then accumulated. The flush that folds the burst into one swipe is
+    // installed after send, below: it has to call send, and send is a
+    // const in this function.
+    onPictureWheelRef.current = (event: WheelEvent, surface: HTMLElement | null) => {
+        if (!controllingRef.current) return;
+        event.preventDefault();
+        const size = surfaceSize();
+        const mapped = devicePoint(event, true, size, surface);
+        const point = mapped ?? deviceCenter(size);
+        if (point) setWheelPoint(point);
+        if (!point) return;
+        const px = wheelDeltaPixels(event.deltaX, event.deltaY, event.deltaMode, size);
+        if (!Number.isFinite(px.dx) || !Number.isFinite(px.dy)) return;
+        if (px.dx === 0 && px.dy === 0) return;
+        const acc = wheelAccRef.current;
+        // Each notch is already capped. The window is not: a trackpad burst
+        // can add past Number.MAX_VALUE, and Infinity then sticks until the
+        // flush throws the whole gesture away.
+        acc.x = clampWheelTravel(acc.x + px.dx);
+        acc.y = clampWheelTravel(acc.y + px.dy);
+        acc.point = point;
+        if (wheelTimerRef.current) return;
+        const epoch = wheelEpochRef.current;
+        wheelTimerRef.current = window.setTimeout(() => {
+            if (epoch !== wheelEpochRef.current) return;
+            flushWheelRef.current();
+        }, ANDROID_WHEEL_FLUSH_MS);
+    };
+
     // One injection at a time, in the order it was made. A tap that opens
     // a field and the text typed after it must arrive in that order. A lost
     // touch is not a state change; the next one retries. A lost keystroke
     // is reported, because the person is looking at a phone that did not
     // receive the word.
-    const send = (input: Record<string, unknown>, reportError = false) => {
+    const send = (input: Record<string, unknown>, reportError = false, wheel = false) => {
+        const epoch = wheel ? wheelEpochRef.current : 0;
+        // A release or a dead stream can land between flush and enqueue.
+        // Do not park that swipe behind a tap that is still in flight.
+        if (wheel && epoch !== wheelEpochRef.current) return;
         const run = async () => {
+            wheelSendsRef.current.delete(run);
+            // Released, switched bot, or the stream died while this swipe
+            // waited its turn. The phone is no longer ours to move.
+            if (wheel && epoch !== wheelEpochRef.current) return;
             try {
                 await writeInput(botId, input);
                 if (reportError) setKeyboardError('');
@@ -671,6 +963,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 setKeyboardError(message || 'input failed');
             }
         };
+        if (wheel) wheelSendsRef.current.add(run);
         queueRef.current.push(run);
         if (runningRef.current) return;
         runningRef.current = true;
@@ -702,6 +995,21 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     // The timer must reach the latest flush.
     const flushTextRef = useRef(flushText);
     flushTextRef.current = flushText;
+
+    // One timer folds the wheel burst into a single short swipe. Installed
+    // here, after send: the callback closes over the injection queue. A
+    // lost flick is not a state change; the next notch retries.
+    const flushWheelRef = useRef<() => void>(() => undefined);
+    flushWheelRef.current = () => {
+        wheelTimerRef.current = 0;
+        const epoch = wheelEpochRef.current;
+        const acc = wheelAccRef.current;
+        wheelAccRef.current = { x: 0, y: 0, point: null };
+        if (epoch !== wheelEpochRef.current || !controllingRef.current || !acc.point) return;
+        const gesture = wheelSwipeGesture(acc.point, acc.x, acc.y, surfaceSize());
+        if (!gesture) return;
+        send({ action: 'swipe', ...gesture }, false, true);
+    };
 
     const pushText = (value: string) => {
         if (!value) return;
@@ -825,6 +1133,16 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     // The device size comes from the stream's hello: the picture is not a
     // bitmap any more, so its natural size is not the adb coordinate
     // space.
+    const onStreamDisconnect = () => {
+        if (paintedRef.current) setStale(true);
+        // The socket is gone. A burst accepted on that picture must not
+        // inject after it. The listener is taken off here, not on the next
+        // render: a wheel can arrive in the same turn, before the effect
+        // that watches streamDown runs.
+        setStreamDown(true);
+        detachWheelRef.current();
+        dropPendingWheelRef.current();
+    };
     const onStreamHello = (info: { deviceWidth?: number; deviceHeight?: number; deviceName?: string }) => {
         const w = info.deviceWidth || 0;
         const h = info.deviceHeight || 0;
@@ -881,8 +1199,19 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         </button>
     );
 
+    // The mapped wheel point is visible to the next step and to tests.
+    // It exists only while control is held: a watching picture must not
+    // keep a coordinate from a gesture that is no longer allowed.
+    const shownWheel = controlling && canControl ? wheelPoint : null;
+
     return (
-        <div ref={rootRef} className={'desktop-bot-android' + (expanded ? ' is-expanded' : '')} data-testid="desktop-bot-android-screen">
+        <div
+            ref={rootRef}
+            className={'desktop-bot-android' + (expanded ? ' is-expanded' : '')}
+            data-testid="desktop-bot-android-screen"
+            data-wheel-x={shownWheel ? String(shownWheel.x) : undefined}
+            data-wheel-y={shownWheel ? String(shownWheel.y) : undefined}
+        >
             <div className="desktop-bot-android__stage">
                 {activeStream || frame ? (
                     <div className={'desktop-bot-android__picture' + (stale ? ' is-stale' : '')}>
@@ -919,15 +1248,19 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                                 <DesktopBotH264Player
                                     url={activeStream}
                                     streamWidth={0}
+                                    // This picture injects from the box around
+                                    // the player. The player's own wheel would
+                                    // cancel the panel scroll on a view-only
+                                    // channel and, if that channel ever opened
+                                    // input, send a second gesture.
+                                    wheelEnabled={false}
                                     onHello={onStreamHello}
                                     onFrame={onStreamFrame}
                                     // The channel died: the picture on screen
                                     // is the last frame of a dead channel. With
                                     // nothing painted yet there is no picture
                                     // to doubt, so the empty state stays clean.
-                                    onDisconnect={() => {
-                                        if (paintedRef.current) setStale(true);
-                                    }}
+                                    onDisconnect={onStreamDisconnect}
                                     onStreamFailed={() => { setStreamBroken(true); }}
                                     // A phone has no noVNC page to fall back to:
                                     // the frame route is the fallback, and it is
@@ -1010,6 +1343,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                     aria-pressed={!controlling}
                     onClick={() => {
                         releaseHeldPress();
+                        dropPendingWheel();
                         setControlling(false);
                     }}
                 >

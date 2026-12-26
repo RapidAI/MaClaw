@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1487,6 +1488,104 @@ func (s *Service) hostCommand(ctx context.Context, args ...string) (string, erro
 		return s.RunHost(ctx, args...)
 	}
 	return defaultRunBinary(ctx, args[0], args[1:])
+}
+
+// hostCommandInterruptible runs one host binary and kills it when ctx ends.
+// hostCommand cannot do that: a test replaces RunHost, and that replacement
+// is a function, not a process. A wheel that has already given the finger up
+// still has to get the device back, or the next notch and the frame poll
+// wait behind an adb shell that ignored the cancelled context.
+func (s *Service) hostCommandInterruptible(ctx context.Context, args ...string) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("%w: host command is empty", ErrInvalid)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if s != nil && s.RunHost != nil {
+		return runHostUntilContext(ctx, s.RunHost, args...)
+	}
+	return defaultRunBinaryInterruptible(ctx, args[0], args[1:])
+}
+
+// runHostUntilContext runs a stubbed host command on the caller's context
+// and abandons it when that context ends. The stub is not a process, so it
+// cannot be killed; leaving it running would keep the device lock. The
+// caller gets ctx.Err and can release the device. The stub still sees the
+// cancel and is expected to return.
+func runHostUntilContext(ctx context.Context, run func(context.Context, ...string) (string, error), args ...string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	done := make(chan struct{})
+	var text string
+	var err error
+	go func() {
+		defer close(done)
+		text, err = run(ctx, args...)
+	}()
+	select {
+	case <-done:
+		return text, err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// defaultRunBinaryInterruptible starts a host binary and kills the process
+// when ctx ends, including a child that survived CommandContext. Production
+// adb is that child often enough that a timed-out swipe must not keep the
+// device. The returned error is ctx.Err once the process is gone.
+func defaultRunBinaryInterruptible(ctx context.Context, name string, args []string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, " \t\r\n\x00") {
+		return "", fmt.Errorf("%w: host command is invalid", ErrInvalid)
+	}
+	cmd := exec.Command(name, args...)
+	out := newDockerOutput(args)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("%w: %s", ErrDocker, err.Error())
+	}
+	waited := make(chan error, 1)
+	go func() {
+		waited <- cmd.Wait()
+	}()
+	select {
+	case err := <-waited:
+		text := strings.TrimSpace(out.String())
+		if err != nil {
+			if text == "" {
+				text = err.Error()
+			}
+			return text, fmt.Errorf("%w: %s", ErrDocker, text)
+		}
+		return text, nil
+	case <-ctx.Done():
+		killHostProcess(cmd)
+		<-waited
+		return strings.TrimSpace(out.String()), fmt.Errorf("%w: %w", ErrDocker, ctx.Err())
+	}
+}
+
+// killHostProcess stops a host binary and the children it started. adb
+// shell on Windows does not die with the parent, so Kill on the parent
+// alone leaves the device lock held by a process nobody is waiting for.
+func killHostProcess(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	if err := killHostProcessTree(cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+	}
 }
 
 // hostCommandBytes runs a host binary and returns stdout untouched.

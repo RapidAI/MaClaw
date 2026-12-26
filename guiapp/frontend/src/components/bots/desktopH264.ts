@@ -82,6 +82,108 @@ export function h264VideoMessage(buf: ArrayBuffer): { h: H264VideoHeader; data: 
     return { h, data: new Uint8Array(buf, 8 + hl, pl) };
 }
 
+// One player notch is 100 CSS-pixel units. The backend turns each integer
+// notch into a fifth of the device edge, so this accumulator must not emit
+// device pixels and must not multiply by devicePixelRatio: deltaX/deltaY in
+// pixel mode are already CSS pixels, the same space as getBoundingClientRect.
+export const H264_WHEEL_UNIT = 100;
+
+// Firefox often reports one mouse notch as 3 lines. 33 * 3 is one player
+// notch. This is not the CSS line height (16): that scale belongs to the
+// picture path, which converts to device pixels instead of notches.
+export const H264_WHEEL_LINE_UNITS = 33;
+
+// Used only when the surface has no CSS size yet. A real page uses the
+// letterboxed surface, so one page-mode notch crosses what is on screen.
+export const H264_WHEEL_PAGE_FALLBACK = 400;
+
+// Matches redroidH264WheelMaxNotches. A stuck wheel or a huge delta must
+// not emit more notches than one swipe will keep.
+export const H264_WHEEL_MAX_NOTCHES = 8;
+
+// How many wheel gestures may sit in one flush. A trackpad coast emits a
+// notch per frame, and each new point used to append. Eight is about a
+// second of distinct flicks; a longer coast keeps the newest instead of
+// growing the queue the device is still draining after the finger stopped.
+export const H264_WHEEL_QUEUE_CAP = 8;
+
+// h264WheelAccumulate folds a wheel event into integer notches and keeps the
+// sub-notch remainder for the next trackpad step. A non-finite delta is
+// ignored and does not poison the remainder. A remainder that is already
+// non-finite is dropped before the new event is applied.
+export function h264WheelAccumulate(
+    accX: number,
+    accY: number,
+    deltaX: number,
+    deltaY: number,
+    deltaMode: number,
+    viewport: { w: number; h: number } = { w: 0, h: 0 },
+): { accX: number; accY: number; dx: number; dy: number } {
+    let x = Number.isFinite(accX) ? accX : 0;
+    let y = Number.isFinite(accY) ? accY : 0;
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+        return { accX: x, accY: y, dx: 0, dy: 0 };
+    }
+    let scaleX = 1;
+    let scaleY = 1;
+    if (deltaMode === 1) {
+        scaleX = H264_WHEEL_LINE_UNITS;
+        scaleY = H264_WHEEL_LINE_UNITS;
+    } else if (deltaMode === 2) {
+        scaleX = viewport.w > 0 && Number.isFinite(viewport.w) ? viewport.w : H264_WHEEL_PAGE_FALLBACK;
+        scaleY = viewport.h > 0 && Number.isFinite(viewport.h) ? viewport.h : H264_WHEEL_PAGE_FALLBACK;
+    }
+    const cap = H264_WHEEL_MAX_NOTCHES * H264_WHEEL_UNIT;
+    const clamp = (v: number) => Math.max(-cap, Math.min(cap, v));
+    x = clamp(x + clamp(deltaX * scaleX));
+    y = clamp(y + clamp(deltaY * scaleY));
+    const dx = Math.trunc(x / H264_WHEEL_UNIT);
+    const dy = Math.trunc(y / H264_WHEEL_UNIT);
+    return {
+        accX: x - dx * H264_WHEEL_UNIT,
+        accY: y - dy * H264_WHEEL_UNIT,
+        dx,
+        dy,
+    };
+}
+
+const wheelNotch = (v: number) => {
+    const n = Math.trunc(Number.isFinite(v) ? v : 0);
+    return Math.max(-H264_WHEEL_MAX_NOTCHES, Math.min(H264_WHEEL_MAX_NOTCHES, n));
+};
+
+// h264WheelFold keeps a coast from growing the flush queue. A wheel at the
+// same point as the last queued wheel adds into that gesture, still inside
+// the per-swipe notch cap. A wheel at a new point is queued until the cap;
+// past the cap it replaces the last gesture, so the newest flick is the one
+// that still travels and the older ones are not a second of backlog.
+export function h264WheelFold(
+    pending: Array<Record<string, unknown>>,
+    ev: Record<string, unknown>,
+    cap = H264_WHEEL_QUEUE_CAP,
+): Array<Record<string, unknown>> {
+    const limit = cap > 0 && Number.isFinite(cap) ? cap : H264_WHEEL_QUEUE_CAP;
+    let last = -1;
+    let wheels = 0;
+    for (let i = 0; i < pending.length; i++) {
+        if (pending[i].t !== 'wheel') continue;
+        wheels += 1;
+        last = i;
+    }
+    if (last >= 0 && pending[last].x === ev.x && pending[last].y === ev.y) {
+        const next = pending.slice();
+        next[last] = Object.assign({}, pending[last], {
+            dx: wheelNotch(wheelNotch(Number(pending[last].dx)) + wheelNotch(Number(ev.dx))),
+            dy: wheelNotch(wheelNotch(Number(pending[last].dy)) + wheelNotch(Number(ev.dy))),
+        });
+        return next;
+    }
+    if (wheels < limit || last < 0) return pending.concat(ev);
+    const next = pending.slice();
+    next[last] = ev;
+    return next;
+}
+
 // h264SurfacePoint maps a client coordinate onto normalized video space for
 // an object-fit:contain surface (letterboxing included).
 export function h264SurfacePoint(

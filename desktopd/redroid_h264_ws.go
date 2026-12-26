@@ -176,6 +176,9 @@ func (v *redroidH264Viewer) sendLoop() {
 		}
 		_ = v.conn.SetWriteDeadline(time.Now().Add(redroidH264WriteTimeout))
 		if err := v.conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+			// One line, then the socket is done. A slow viewer used to
+			// leave this loop with no record of why the picture stopped.
+			v.noteOnce("write", "desktopd: h264 write failed: %v", err)
 			return
 		}
 	}
@@ -209,22 +212,24 @@ func (v *redroidH264Viewer) readLoop() {
 			return
 		}
 		if kind != websocket.TextMessage {
+			// A binary frame on the control socket is not a pointer. The
+			// picture still has to keep flowing, and one bad client must
+			// not print a line for every frame it sends.
+			v.noteOnce("frame", "desktopd: h264 dropped a control frame that was not text")
 			continue
 		}
 		var message struct {
-			Type   string `json:"type"`
-			Reason string `json:"reason"`
-			Seq    uint64 `json:"seq"`
-			Events []struct {
-				T    string  `json:"t"`
-				X    float64 `json:"x"`
-				Y    float64 `json:"y"`
-				DX   float64 `json:"dx"`
-				DY   float64 `json:"dy"`
-				Down bool    `json:"down"`
-			} `json:"events"`
+			Type   string               `json:"type"`
+			Reason string               `json:"reason"`
+			Seq    uint64               `json:"seq"`
+			Events []redroidH264Pointer `json:"events"`
 		}
 		if err := json.Unmarshal(data, &message); err != nil {
+			// A bad payload is one viewer's mistake. The picture and the
+			// next control message still matter, so the read continues.
+			// The first failure is enough: a stuck client must not fill
+			// the log one line per frame.
+			v.noteOnce("json", "desktopd: h264 dropped a control message that was not JSON: %v", err)
 			continue
 		}
 		switch message.Type {
@@ -245,30 +250,37 @@ func (v *redroidH264Viewer) readLoop() {
 	}
 }
 
+// redroidH264Pointer is one player control event. X and Y are pointers so
+// a real top-left coordinate (0, 0) is not the same as a wheel that omitted
+// both fields. A missing pair falls back; a present zero does not.
+type redroidH264Pointer struct {
+	T    string   `json:"t"`
+	X    *float64 `json:"x"`
+	Y    *float64 `json:"y"`
+	DX   float64  `json:"dx"`
+	DY   float64  `json:"dy"`
+	Down bool     `json:"down"`
+}
+
 // handleInput turns the player's normalized pointer events into the
 // android input the device understands.
-func (v *redroidH264Viewer) handleInput(events []struct {
-	T    string  `json:"t"`
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
-	DX   float64 `json:"dx"`
-	DY   float64 `json:"dy"`
-	Down bool    `json:"down"`
-}) {
+func (v *redroidH264Viewer) handleInput(events []redroidH264Pointer) {
 	if v.enc == nil || v.enc.view.ADBPort <= 0 {
 		return
 	}
 	for _, event := range events {
 		switch event.T {
 		case "down":
+			x, y := pointerNorm(event.X, event.Y)
 			v.mu.Lock()
-			v.pointer = v.devicePoint(event.X, event.Y)
+			v.pointer = v.devicePoint(x, y)
 			v.pointerSet = true
 			v.mu.Unlock()
 		case "up":
+			x, y := pointerNorm(event.X, event.Y)
 			v.mu.Lock()
 			start, had := v.pointer, v.pointerSet
-			end := v.devicePoint(event.X, event.Y)
+			end := v.devicePoint(x, y)
 			v.pointerSet = false
 			v.mu.Unlock()
 			if !had {
@@ -276,32 +288,25 @@ func (v *redroidH264Viewer) handleInput(events []struct {
 			}
 			dx, dy := end[0]-start[0], end[1]-start[1]
 			if dx*dx+dy*dy <= redroidH264TapSlop*redroidH264TapSlop {
-				v.inject(map[string]any{"action": "tap", "x": end[0], "y": end[1]})
+				v.input(map[string]any{"action": "tap", "x": float64(end[0]), "y": float64(end[1])})
 				continue
 			}
-			v.inject(map[string]any{
-				"action": "swipe", "x1": start[0], "y1": start[1],
-				"x2": end[0], "y2": end[1], "duration_ms": 300,
+			v.input(map[string]any{
+				"action": "swipe", "x1": float64(start[0]), "y1": float64(start[1]),
+				"x2": float64(end[0]), "y2": float64(end[1]), "duration_ms": float64(300),
 			})
 		case "wheel":
-			// A wheel is a scroll on a phone: one swipe in the direction
-			// the wheel turned.
-			dy := int(event.DY)
-			if dy == 0 {
-				continue
-			}
-			start := v.pointer
-			if !v.pointerSet {
-				continue
-			}
-			step := dy
-			if step > 0 {
-				step = -step
-			}
-			v.inject(map[string]any{
-				"action": "swipe", "x1": start[0], "y1": start[1],
-				"x2": start[0], "y2": start[1] + step, "duration_ms": 300,
-			})
+			// The player sends one integer notch per 100 normalized
+			// pixels, not a device-pixel travel. A phone has no wheel, so
+			// the finger moves the other way: dy > 0 ends above the start
+			// (content moves up, revealing what is below) and dx > 0 ends
+			// left of the start. Either axis is enough; a wheel before the
+			// first press uses the coordinates on the event.
+			//
+			// The swipe itself leaves this loop. adb shell input swipe
+			// does not return until the finger has travelled, and a
+			// blocked read drops the next frame and the next click.
+			v.enqueueWheelSwipe(event.X, event.Y, event.DX, event.DY)
 		}
 	}
 }
@@ -310,14 +315,43 @@ func (v *redroidH264Viewer) handleInput(events []struct {
 // device pixels.
 const redroidH264TapSlop = 24
 
+// redroidH264WheelNotch is how far one player wheel notch travels, as a
+// fraction of the device edge. The player counts one notch per 100
+// normalized pixels, so a bare notch is one device pixel and never moves
+// a list. A fifth of the edge stays inside the picture and above the tap
+// slop.
+const redroidH264WheelNotch = 0.2
+
+// redroidH264WheelMaxNotches caps one swipe so a burst cannot fling the
+// finger off the far edge in a single gesture.
+const redroidH264WheelMaxNotches = 8
+
+// redroidH264WheelQueueCap is how many different-point swipes may wait
+// behind the one in flight. A trackpad coast that jumps points would
+// otherwise append forever, and adb would still be injecting after the
+// finger stopped. Past the cap the newest gesture replaces the last
+// waiting one: the queue cannot grow, and the latest flick still travels.
+const redroidH264WheelQueueCap = 8
+
+// redroidH264WheelSwipeMS is how long one wheel finger travels. The
+// picture path uses the same 80ms: long enough that Android treats it as
+// a scroll rather than a tap, short enough that the next coalesced swipe
+// is not still travelling when it starts. A drag keeps the slower 300ms.
+const redroidH264WheelSwipeMS = 80
+
 // devicePoint maps a normalized player coordinate onto the device's own
-// pixels.
+// pixels. A non-finite coordinate is not a point: int(NaN) is the minimum
+// int, which would survive the range checks below and inject an off-picture
+// swipe.
 func (v *redroidH264Viewer) devicePoint(x, y float64) [2]int {
 	if v.enc == nil {
 		return [2]int{}
 	}
 	width, height := v.enc.view.Width, v.enc.view.Height
 	if width <= 0 || height <= 0 {
+		return [2]int{}
+	}
+	if !finiteNorm(x) || !finiteNorm(y) {
 		return [2]int{}
 	}
 	px := int(x*float64(width-1) + 0.5)
@@ -337,16 +371,325 @@ func (v *redroidH264Viewer) devicePoint(x, y float64) [2]int {
 	return [2]int{px, py}
 }
 
-// inject sends one android input to the device.
-func (v *redroidH264Viewer) inject(request map[string]any) {
+// injectWheelSwipe turns one wheel event into a short swipe. dx and dy
+// are player notches. The finger moves against the wheel, matching the
+// viewer's own wheel-to-swipe gesture, and the end stays on the picture.
+func (v *redroidH264Viewer) injectWheelSwipe(x, y *float64, dx, dy float64) {
+	notchesX, notchesY := wheelNotches(dx), wheelNotches(dy)
+	if notchesX == 0 && notchesY == 0 {
+		return
+	}
+	width, height := 0, 0
+	if v.enc != nil {
+		width, height = v.enc.view.Width, v.enc.view.Height
+	}
+	start := v.wheelStart(x, y, width, height)
+	// Positive notches are a downward or rightward wheel. The finger moves
+	// up or left, so the content moves up or left and reveals what is
+	// below or to the right, matching the viewer's own gesture.
+	endX := clampPixel(start[0]-notchesX*wheelStep(width), width)
+	endY := clampPixel(start[1]-notchesY*wheelStep(height), height)
+	if endX == start[0] && endY == start[1] {
+		return
+	}
+	// androidInputCoord accepts a JSON number, which arrives as float64.
+	// An int is rejected before adb starts, so a wheel would count as
+	// finished without ever moving the picture.
+	v.input(map[string]any{
+		"action":      "swipe",
+		"x1":          float64(start[0]),
+		"y1":          float64(start[1]),
+		"x2":          float64(endX),
+		"y2":          float64(endY),
+		"duration_ms": float64(redroidH264WheelSwipeMS),
+	})
+}
+
+// enqueueWheelSwipe injects one wheel swipe without holding the socket
+// read. Two overlapping input swipe calls fight for the same pointer, so
+// only one job is in flight. A later wheel at the same point folds into
+// that job: a trackpad burst is one continued finger. A later wheel at a
+// different point waits, then starts at its own event. Folding it into
+// the travelling finger would walk that finger to the edge and stall.
+//
+// The point is a copy. The caller's pointer fields belong to the message
+// that is about to be discarded.
+func (v *redroidH264Viewer) enqueueWheelSwipe(x, y *float64, dx, dy float64) {
+	nx, ny := wheelNotches(dx), wheelNotches(dy)
+	if nx == 0 && ny == 0 {
+		return
+	}
+	job := wheelJob{dx: float64(nx), dy: float64(ny)}
+	if x != nil && y != nil {
+		copiedX, copiedY := *x, *y
+		job.x, job.y = &copiedX, &copiedY
+	}
+	v.wheelMu.Lock()
+	defer v.wheelMu.Unlock()
+	if v.wheelClosed {
+		return
+	}
+	v.wheelGen++
+	if v.wheelStop == nil {
+		v.wheelKick = make(chan struct{}, 1)
+		v.wheelStop = make(chan struct{})
+		v.wheelDone = make(chan struct{})
+		go v.wheelLoop()
+	}
+	// The job already taken by the injector is travelling. Folding more
+	// notches into it would not change the swipe that adb is running, so
+	// a burst that arrives mid-travel starts the next job instead.
+	tail := (*wheelJob)(nil)
+	if n := len(v.wheelRest); n > 0 {
+		tail = v.wheelRest[n-1]
+	} else if v.wheelNext != nil && !v.wheelBusy {
+		tail = v.wheelNext
+	}
+	if tail != nil && sameWheelPoint(tail, &job) {
+		// Each event is already capped. The sum is not: a trackpad burst
+		// at one point would otherwise add past eight notches and fling
+		// that finger to the edge in one swipe.
+		tail.dx = float64(wheelNotches(tail.dx + job.dx))
+		tail.dy = float64(wheelNotches(tail.dy + job.dy))
+	} else if v.wheelNext == nil {
+		v.wheelNext = &job
+	} else if len(v.wheelRest) >= redroidH264WheelQueueCap {
+		// The tail is a different point: the same point already folded
+		// above. Replacing it keeps the newest flick and stops a coast
+		// from stacking adb swipes the device is still draining.
+		copied := job
+		v.wheelRest[len(v.wheelRest)-1] = &copied
+	} else {
+		copied := job
+		v.wheelRest = append(v.wheelRest, &copied)
+	}
+	select {
+	case v.wheelKick <- struct{}{}:
+	default:
+	}
+}
+
+func sameWheelPoint(a, b *wheelJob) bool {
+	if a == nil || b == nil || a.x == nil || a.y == nil || b.x == nil || b.y == nil {
+		return false
+	}
+	return *a.x == *b.x && *a.y == *b.y
+}
+
+// wheelJob is one wheel the reader already accepted.
+type wheelJob struct {
+	x, y *float64
+	dx   float64
+	dy   float64
+}
+
+// wheelLoop is the only goroutine that turns a wheel into adb. It injects
+// the newest pending job, then waits. A job that arrives during the inject
+// is the next one, never a second adb process. Closing the viewer drops
+// whatever has not started.
+func (v *redroidH264Viewer) wheelLoop() {
+	defer close(v.wheelDone)
+	for {
+		v.wheelMu.Lock()
+		job := v.wheelNext
+		stop := v.wheelStop
+		closed := v.wheelClosed
+		if job != nil && !closed {
+			v.wheelBusy = true
+		}
+		v.wheelMu.Unlock()
+		if job != nil {
+			// A close that landed before this take drops the finger. The
+			// one already inside adb is the only swipe that still runs.
+			// Check again: stopWheel can clear the queue between the take
+			// and this call, and that job must not start. wheelHold is
+			// nil outside tests; it only pauses this window so a test can
+			// close the viewer while the job is already in hand. A close
+			// also ends the pause, so the loop cannot sit here after the
+			// socket is gone.
+			if v.wheelHold != nil {
+				select {
+				case <-v.wheelHold:
+				case <-v.wheelStop:
+				}
+			}
+			v.wheelMu.Lock()
+			closed = closed || v.wheelClosed || v.wheelNext != job
+			v.wheelMu.Unlock()
+			if !closed {
+				v.injectWheelSwipe(job.x, job.y, job.dx, job.dy)
+			}
+			v.wheelMu.Lock()
+			v.wheelBusy = false
+			if v.wheelNext == job {
+				v.wheelNext = nil
+				// Re-read under this lock. stopWheel can land while adb
+				// is still travelling and clear the rest; promoting that
+				// rest here would start a finger on a socket that is gone.
+				if !v.wheelClosed && len(v.wheelRest) > 0 {
+					v.wheelNext = v.wheelRest[0]
+					v.wheelRest = v.wheelRest[1:]
+				}
+			}
+			// Count the attempt, not the adb call. A finger already on the
+			// edge has nothing to travel, and that is still a finished job.
+			v.wheelDoneN++
+			v.wheelMu.Unlock()
+			continue
+		}
+		select {
+		case <-v.wheelKick:
+		case <-stop:
+			return
+		}
+	}
+}
+
+// stopWheel ends the swipe goroutine. A finger already inside adb is left
+// to finish; a job that has not started is dropped with the socket.
+//
+// The socket loop and the encoder can both call this. Closing the stop
+// channel has to happen under the wheel lock: two callers that both saw
+// it open would both close it, and the second close panics. The wait for
+// the goroutine stays outside the lock so the loop can still finish.
+func (v *redroidH264Viewer) stopWheel() {
+	v.wheelMu.Lock()
+	v.wheelClosed = true
+	v.wheelNext = nil
+	v.wheelRest = nil
+	stop := v.wheelStop
+	done := v.wheelDone
+	if stop != nil {
+		select {
+		case <-stop:
+		default:
+			close(stop)
+		}
+	}
+	v.wheelMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (v *redroidH264Viewer) input(request map[string]any) {
+	if v.inject != nil {
+		v.inject(request)
+		return
+	}
+	v.sendInput(request)
+}
+
+// finiteNorm rejects NaN and the infinities. A JSON number can carry either
+// when a client forwards a bad pointer.
+func finiteNorm(v float64) bool {
+	return v == v && v <= 1e6 && v >= -1e6
+}
+
+// pointerNorm reads a present pair. A missing field is not a coordinate;
+// the caller that needs a fallback must not treat (0, 0) as absent.
+func pointerNorm(x, y *float64) (float64, float64) {
+	if x == nil || y == nil {
+		return 0, 0
+	}
+	return *x, *y
+}
+
+// wheelStart prefers the coordinates on the wheel event. X and Y are
+// pointers so JSON 0 is the top-left corner, not "no coordinate". A wheel
+// that omitted both fields falls back to the last pointer and then the
+// middle of the picture.
+func (v *redroidH264Viewer) wheelStart(x, y *float64, width, height int) [2]int {
+	if x != nil && y != nil {
+		return v.devicePoint(*x, *y)
+	}
+	v.mu.Lock()
+	start, pressed := v.pointer, v.pointerSet
+	v.mu.Unlock()
+	if pressed {
+		return start
+	}
+	if width <= 0 || height <= 0 {
+		return [2]int{}
+	}
+	return [2]int{width / 2, height / 2}
+}
+
+// wheelNotches keeps a fractional notch and caps a burst. A sub-notch
+// from a truncated player message is not a scroll.
+func wheelNotches(amount float64) int {
+	if amount != amount || amount > 1e6 || amount < -1e6 {
+		return 0
+	}
+	n := int(amount)
+	if n > redroidH264WheelMaxNotches {
+		return redroidH264WheelMaxNotches
+	}
+	if n < -redroidH264WheelMaxNotches {
+		return -redroidH264WheelMaxNotches
+	}
+	return n
+}
+
+// wheelStep is one notch in device pixels. A missing size still moves
+// past the tap slop, so a wheel is never a 1px swipe.
+func wheelStep(edge int) int {
+	if edge <= 1 {
+		return redroidH264TapSlop * 4
+	}
+	step := int(float64(edge-1)*redroidH264WheelNotch + 0.5)
+	if step < 1 {
+		return 1
+	}
+	return step
+}
+
+// clampPixel keeps a swipe end on the picture. A missing size leaves the
+// pixel alone: there is no edge to clamp against.
+func clampPixel(value, edge int) int {
+	if edge <= 0 {
+		return value
+	}
+	if value < 0 {
+		return 0
+	}
+	if value > edge-1 {
+		return edge - 1
+	}
+	return value
+}
+
+// redroidH264InputTimeout bounds one adb injection. A swipe is 80ms on
+// the device; ten seconds covers a slow adb shell and still returns the
+// wheel loop to the next finger. The shared input route can spend minutes
+// reconnecting a dead adb, which would freeze every later wheel, so the
+// stream path injects against the display it already has.
+var redroidH264InputTimeout = 10 * time.Second
+
+// sendInput sends one android input to the device. The wait is bounded
+// even when adb ignores the cancelled context: a stuck shell must not
+// keep the wheel loop, or every later notch stays queued behind a finger
+// that will never land. The late call is left to finish on its own.
+func (v *redroidH264Viewer) sendInput(request map[string]any) {
 	if v.enc == nil || v.enc.svc == nil {
 		return
 	}
-	spec := redroidH264SpecOf(v.enc.view.TenantID, v.enc.view.DesktopUser)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), redroidH264InputTimeout)
 	defer cancel()
-	if _, ok, err := v.enc.svc.redroidInputCtl(ctx, spec, request); err != nil || !ok {
-		return
+	done := make(chan error, 1)
+	go func() {
+		_, err := v.enc.svc.redroidH264Inject(ctx, v.enc.view, request)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			// The finger already failed. The next wheel is a new attempt,
+			// not a reason to print again or to stop the loop.
+			v.noteOnce("adb", "desktopd: h264 %s input failed: %v", v.enc.key, err)
+		}
+	case <-ctx.Done():
+		v.noteOnce("adb", "desktopd: h264 %s input timed out: %v", v.enc.key, ctx.Err())
 	}
 }
 

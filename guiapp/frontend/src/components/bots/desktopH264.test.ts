@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage } from './desktopH264';
+import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage, h264WheelAccumulate, h264WheelFold } from './desktopH264';
 
 describe('h264PageParams', () => {
     it('reads the player query off the page URL', () => {
@@ -94,6 +94,73 @@ describe('h264MapCode', () => {
     });
 });
 
+
+describe('h264WheelAccumulate', () => {
+    it('keeps a trackpad remainder and emits one notch after 100 CSS pixels', () => {
+        const first = h264WheelAccumulate(0, 0, 0, 40, 0);
+        expect(first).toEqual({ accX: 0, accY: 40, dx: 0, dy: 0 });
+        const second = h264WheelAccumulate(first.accX, first.accY, 0, 70, 0);
+        expect(second).toEqual({ accX: 0, accY: 10, dx: 0, dy: 1 });
+        // The leftover is not dropped, so the next small step still counts.
+        const third = h264WheelAccumulate(second.accX, second.accY, 0, 90, 0);
+        expect(third.dy).toBe(1);
+        expect(third.accY).toBe(0);
+    });
+
+    it('scales lines and pages without multiplying by devicePixelRatio', () => {
+        // Three Firefox lines (33 each) are one notch. Pixel mode is already
+        // CSS pixels, so a 2x display must not be scaled again here.
+        expect(h264WheelAccumulate(0, 0, 0, 3, 1)).toEqual({ accX: 0, accY: 99, dx: 0, dy: 0 });
+        expect(h264WheelAccumulate(0, 0, 0, 120, 0, { w: 2, h: 2 })).toEqual({ accX: 0, accY: 20, dx: 0, dy: 1 });
+        // Page mode uses the on-screen CSS box, not the device bitmap.
+        const page = h264WheelAccumulate(0, 0, 0, 1, 2, { w: 320, h: 180 });
+        expect(page.dy).toBe(1);
+        expect(page.accY).toBe(80);
+    });
+
+    it('drops NaN and Infinity without poisoning the remainder', () => {
+        const kept = h264WheelAccumulate(40, -20, Number.NaN, 50, 0);
+        expect(kept).toEqual({ accX: 40, accY: -20, dx: 0, dy: 0 });
+        const inf = h264WheelAccumulate(40, -20, 10, Number.POSITIVE_INFINITY, 0);
+        expect(inf).toEqual({ accX: 40, accY: -20, dx: 0, dy: 0 });
+        // A remainder that was already poisoned is discarded, then the new
+        // finite step starts a fresh accumulator.
+        const healed = h264WheelAccumulate(Number.NaN, Number.NEGATIVE_INFINITY, 0, 40, 0);
+        expect(healed).toEqual({ accX: 0, accY: 40, dx: 0, dy: 0 });
+    });
+
+    it('caps a huge delta to eight notches and keeps a finite remainder', () => {
+        const huge = h264WheelAccumulate(0, 0, 0, 1e16, 0);
+        expect(huge.dy).toBe(8);
+        expect(huge.accY).toBe(0);
+        expect(Number.isFinite(huge.accX)).toBe(true);
+        expect(Number.isFinite(huge.accY)).toBe(true);
+        const page = h264WheelAccumulate(0, 90, -1, 0, 2, { w: 1e12, h: 1e12 });
+        expect(page.dx).toBe(-8);
+        expect(page.accX).toBe(0);
+        // The untouched axis keeps its sub-notch remainder.
+        expect(page.accY).toBe(90);
+    });
+});
+
+describe('h264WheelFold', () => {
+    const wheel = (x: number, y: number, dy: number) => ({ t: 'wheel', x, y, dx: 0, dy });
+
+    it('adds a coast at one point into the last gesture and stays inside eight notches', () => {
+        let pending = [wheel(0.5, 0.5, 8)];
+        pending = h264WheelFold(pending, wheel(0.5, 0.5, 8));
+        expect(pending).toEqual([wheel(0.5, 0.5, 8)]);
+    });
+
+    it('stops appending once a coast has a second of distinct points', () => {
+        let pending: Array<Record<string, unknown>> = [{ t: 'move', x: 0.1, y: 0.1 }];
+        for (let i = 0; i < 40; i++) pending = h264WheelFold(pending, wheel(i / 100, 0.2, 1));
+        const wheels = pending.filter(ev => ev.t === 'wheel');
+        expect(wheels).toHaveLength(8);
+        expect(wheels[7]).toEqual(wheel(0.39, 0.2, 1));
+        expect(pending[0]).toEqual({ t: 'move', x: 0.1, y: 0.1 });
+    });
+});
 
 describe('h264DropName', () => {
     it('keeps a plain basename and strips a path or drive', () => {

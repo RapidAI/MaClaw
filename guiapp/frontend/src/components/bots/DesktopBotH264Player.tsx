@@ -10,6 +10,8 @@ import {
     h264SocketURL,
     h264SurfacePoint,
     h264VideoMessage,
+    h264WheelAccumulate,
+    h264WheelFold,
 } from './desktopH264';
 
 // DesktopBotH264Player renders the desktop H.264 stream inside the app
@@ -56,11 +58,18 @@ type Props = {
     // first picture. Zero keeps the old behaviour: only the handshake
     // failures count.
     silentFallbackMs?: number;
+    // Wheel lives on this player only when the desktop channel itself
+    // injects it. An android picture keeps view_only=1 and injects from the
+    // outer box, so this listener must stay off: a non-passive handler here
+    // would cancel the panel scroll and start a second gesture the phone
+    // path already owns. Omitted means the desktop default, which follows
+    // view_only.
+    wheelEnabled?: boolean;
 };
 
 type Badge = { text: string; cls: string };
 
-export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0 }: Props) {
+export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, onFrame, onStopped, onUnsupported, onStreamFailed, silentFallbackMs = 0, wheelEnabled = true }: Props) {
     const surfaceRef = useRef<HTMLCanvasElement | HTMLVideoElement | null>(null);
     const [statusText, setStatusText] = useState('连接中…');
     const [badge, setBadge] = useState<Badge>({ text: '连接中…', cls: '' });
@@ -143,7 +152,16 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         let seq = Math.floor(Math.random() * 1e6);
         let pending: Array<Record<string, unknown>> = [];
         let flushQueued = false;
+        // The socket that owns the queued flush. dropWheel bumps this so a
+        // microtask already scheduled cannot send a wheel the reconnect or
+        // the lease change just threw away.
+        let inputEpoch = 0;
         let inputOn = false;
+        // The socket that accepted the last hello. onclose clears it before
+        // the next open, so a wheel in that gap cannot cancel the panel
+        // scroll even if the listener is still attached. inputOn stays true
+        // across that gap: the lease did not change, only the picture died.
+        let socketLive = false;
         let lease = '';
         const held = new Set<string>();
         let pasteHold: { code: string; timer: number } | null = null;
@@ -265,13 +283,41 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             });
         };
 
-        const releaseLocal = () => { held.clear(); if (pasteHold) { clearTimeout(pasteHold.timer); pasteHold = null; } };
+        // A notch that has not crossed the unit boundary is still a gesture
+        // from the session that accepted it. Reconnect and giving control
+        // back must not let the next wheel finish that old remainder, and
+        // must not flush a wheel that was queued for a socket that is gone.
+        const dropWheel = () => {
+            inputEpoch += 1;
+            wheelAcc[0] = 0;
+            wheelAcc[1] = 0;
+            if (pending.some(ev => ev.t === 'wheel')) pending = pending.filter(ev => ev.t !== 'wheel');
+        };
+        const releaseLocal = () => { held.clear(); if (pasteHold) { clearTimeout(pasteHold.timer); pasteHold = null; } dropWheel(); };
         const queue = (ev: Record<string, unknown>) => {
             if (!inputOn) return;
             const last = pending[pending.length - 1];
+            // Moves collapse into the latest point. A wheel coast does the
+            // same for notches at one point, and stops appending once the
+            // flush already holds a second of distinct flicks. Without that
+            // cap a trackpad coast grows pending for the whole gesture and
+            // the device is still scrolling after the finger stopped.
             if (ev.t === 'move' && last && last.t === 'move') pending[pending.length - 1] = ev;
+            else if (ev.t === 'wheel') pending = h264WheelFold(pending, ev);
             else pending.push(ev);
-            if (!flushQueued) { flushQueued = true; queueMicrotask(() => { flushQueued = false; if (pending.length) { send('input', { seq, events: pending }); seq += 1; pending = []; } }); }
+            if (!flushQueued) {
+                flushQueued = true;
+                const epoch = inputEpoch;
+                queueMicrotask(() => {
+                    flushQueued = false;
+                    // A reconnect or a lease change already dropped this burst.
+                    // Sending it would finish a gesture on a socket that is gone.
+                    if (epoch !== inputEpoch || !inputOn || !pending.length) return;
+                    send('input', { seq, events: pending });
+                    seq += 1;
+                    pending = [];
+                });
+            }
         };
         const point = (e: { clientX: number; clientY: number }) => {
             const r = surface.getBoundingClientRect();
@@ -282,6 +328,10 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
 
         const connect = () => {
             if (closed) return;
+            // The remainder belongs to the socket that accepted the notches.
+            // A reconnect opens a new one; carrying the old fraction across
+            // would finish a gesture the user made on a picture that is gone.
+            dropWheel();
             connectAt = performance.now();
             gotFrame = false;
             streamStopped = false;
@@ -301,7 +351,17 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             const sock = new WebSocket(sockURL);
             ws = sock;
             sock.binaryType = 'arraybuffer';
-            sock.onopen = () => { opened = true; everOpened = true; diag('open'); };
+            sock.onopen = () => {
+                opened = true;
+                everOpened = true;
+                socketLive = true;
+                diag('open');
+                // onclose took the listener off so a wheel in the gap could
+                // not start a gesture on a dead picture. The next socket is
+                // live, so the same listener has to come back. addEventListener
+                // ignores a second add of the same function.
+                if (wheelEnabled) surface.addEventListener('wheel', onWheel, { passive: false });
+            };
             show();
             sock.onmessage = (e) => {
                 if (typeof e.data === 'string') { control(JSON.parse(e.data)); return; }
@@ -314,6 +374,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 if (mq.length >= 8) {
                     mq = [];
                     diag('mse-mq-close', { msReady, updating: sb ? sb.updating : null });
+                    // close() returns before onclose. A wheel in that gap
+                    // must not cancel the panel scroll.
+                    socketLive = false;
                     try { sock.close(); } catch { /* already closing */ }
                     return;
                 }
@@ -322,6 +385,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             };
             sock.onclose = (e?: CloseEvent) => {
                 if (ws === sock) ws = null;
+                // Only the socket that just died. A late close from the
+                // previous one must not mark the reconnect as dead.
+                if (ws === null) socketLive = false;
                 mq = [];
                 // code 1006 = the upgrade never completed (proxy/auth
                 // rejection); 1000/1001 = the server accepted then hung up.
@@ -335,6 +401,13 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 if (!wasRenegotiating) disconnectRef.current?.();
                 resetDecoder();
                 releaseLocal();
+                // The socket that accepted the burst is gone. A reconnect
+                // opens the next one and calls releaseLocal again, but the
+                // parent has already been told this picture died. A wheel
+                // that lands in that gap must not start a gesture the parent
+                // thinks it dropped. Renegotiation is the same socket, so it
+                // keeps the listener.
+                if (wheelEnabled && !wasRenegotiating) surface.removeEventListener('wheel', onWheel);
                 show();
                 if (closed) return;
                 if (streamStopped) { status('桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续'); window.setTimeout(connect, 5000); return; }
@@ -362,6 +435,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             if (!streamStopped) stoppedCbRef.current?.();
             streamStopped = true;
             status('桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续');
+            // close() returns before onclose. The picture is already gone.
+            socketLive = false;
             try { ws?.close(); } catch { /* already closing */ }
         };
         const control = (m: { type?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
@@ -439,18 +514,26 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         };
         const onContextMenu = (e: Event) => e.preventDefault();
         const onWheel = (e: WheelEvent) => {
-            if (!inputOn) return;
+            // The parent owns this wheel. Do not cancel the panel scroll
+            // and do not queue a notch the desktop channel will not send.
+            if (!wheelEnabled) return;
+            // inputOn survives the close: the lease did not change. The
+            // picture did. A wheel on a dead socket must leave the panel
+            // scroll alone, and must not start a notch the next handshake
+            // would send.
+            // readyState CLOSING is the gap close() leaves before onclose.
+            // socketLive is cleared by our own close, but a server close can
+            // reach the listener first. Either one means the picture is gone.
+            if (!inputOn || !socketLive || (ws != null && ws.readyState >= 2)) return;
             e.preventDefault();
-            const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-            wheelAcc[0] += e.deltaX * k;
-            wheelAcc[1] += e.deltaY * k;
-            const dx = Math.trunc(wheelAcc[0] / 100);
-            const dy = Math.trunc(wheelAcc[1] / 100);
-            if (dx || dy) {
-                wheelAcc[0] -= dx * 100;
-                wheelAcc[1] -= dy * 100;
-                queue(Object.assign({ t: 'wheel', dx, dy }, point(e)));
-            }
+            // CSS pixels, same space as the surface box. Do not scale by
+            // devicePixelRatio. Page mode uses that box so one page crosses
+            // the picture on screen, not a fixed 400.
+            const box = surface.getBoundingClientRect();
+            const next = h264WheelAccumulate(wheelAcc[0], wheelAcc[1], e.deltaX, e.deltaY, e.deltaMode, { w: box.width, h: box.height });
+            wheelAcc[0] = next.accX;
+            wheelAcc[1] = next.accY;
+            if (next.dx || next.dy) queue(Object.assign({ t: 'wheel', dx: next.dx, dy: next.dy }, point(e)));
         };
         const onKeyDown = (e: KeyboardEvent) => {
             if (!inputOn) return;
@@ -521,7 +604,9 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         surface.addEventListener('pointermove', onPointerMove);
         surface.addEventListener('pointerup', onPointerUp);
         surface.addEventListener('contextmenu', onContextMenu);
-        surface.addEventListener('wheel', onWheel, { passive: false });
+        // An android picture injects from the box around this canvas. Binding
+        // here too would eat that wheel before the outer listener sees it.
+        if (wheelEnabled) surface.addEventListener('wheel', onWheel, { passive: false });
         // Keys live on the focused surface, not window — inside the app
         // document a window-level handler would eat the app's own shortcuts.
         surface.addEventListener('keydown', onKeyDown);
@@ -545,7 +630,12 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             if (!ws || ws.readyState !== 1) return;
             const idle = performance.now() - (gotFrame ? lastRender : connectAt);
             if (idle > 1800) requestKey('stalled');
-            if (idle > 6000) { try { ws.close(); } catch { /* already closing */ } }
+            if (idle > 6000) {
+                // close() returns before onclose. A wheel in that gap must
+                // not cancel the panel scroll on a stalled picture.
+                socketLive = false;
+                try { ws.close(); } catch { /* already closing */ }
+            }
         }, 1000);
 
         if (useMSE) {
@@ -569,6 +659,13 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
 
         return () => {
             closed = true;
+            // close() is asynchronous. A wheel already sitting in a microtask
+            // would still see a live socket and finish a gesture on a picture
+            // this effect just tore down. Drop it before the socket starts
+            // closing. That also retires the rest of the same flush: the
+            // epoch no longer matches. Button-up is not invented here; blur
+            // and the server still own a press that was already down.
+            dropWheel();
             if (audio) {
                 audio.pause();
                 audio.removeAttribute('src');
@@ -581,7 +678,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             surface.removeEventListener('pointermove', onPointerMove);
             surface.removeEventListener('pointerup', onPointerUp);
             surface.removeEventListener('contextmenu', onContextMenu);
-            surface.removeEventListener('wheel', onWheel);
+            if (wheelEnabled) surface.removeEventListener('wheel', onWheel);
             surface.removeEventListener('keydown', onKeyDown);
             surface.removeEventListener('keyup', onKeyUp);
             surface.removeEventListener('paste', onPaste);
@@ -590,13 +687,17 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             window.removeEventListener('blur', onBlur);
             video.removeEventListener('playing', markRender);
             video.removeEventListener('timeupdate', markRender);
+            // Unmount closes the socket. onclose may run after this effect
+            // has returned, and the listener is already gone, but a wheel
+            // dispatched in that same turn must not start a notch.
+            socketLive = false;
             try { ws?.close(); } catch { /* already closed */ }
             ws = null;
             resetDecoder();
             if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } ms = null; }
             if (video.src) { try { URL.revokeObjectURL(video.src); } catch { /* ignore */ } }
         };
-    }, [url, useMSE, hasWC, hasMSE, preferMSE, params.wantInput, params.vnc, params.w, silentFallbackMs]);
+    }, [url, useMSE, hasWC, hasMSE, preferMSE, params.wantInput, params.vnc, params.w, silentFallbackMs, wheelEnabled]);
 
     useEffect(() => {
         renegotiateRef.current(streamWidth);

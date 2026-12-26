@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, ANDROID_KEY_CODES, ANDROID_TEXT_FLUSH_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
+import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, ANDROID_KEY_CODES, ANDROID_TEXT_FLUSH_MS, ANDROID_WHEEL_FLUSH_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS, wheelDeltaPixels, wheelSwipeGesture } from './DesktopBotAndroidScreen';
 import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -12,8 +12,11 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
 // The player is mocked so the test decides when the stream gives up. The
 // button stands for the player reporting a stream that stays silent.
 vi.mock('./DesktopBotH264Player', () => ({
-    DesktopBotH264Player: ({ onStreamFailed }: { onStreamFailed?: (vnc: string) => void }) => (
-        <button type="button" data-testid="desktop-bot-h264-player" onClick={() => onStreamFailed?.('')} />
+    DesktopBotH264Player: ({ url, onStreamFailed, onDisconnect }: { url?: string; onStreamFailed?: (vnc: string) => void; onDisconnect?: () => void }) => (
+        <>
+            <button type="button" data-testid="desktop-bot-h264-player" data-stream-url={url || ''} onClick={() => onStreamFailed?.('')} />
+            <button type="button" data-testid="desktop-bot-h264-disconnect" hidden onClick={() => onDisconnect?.()} />
+        </>
     ),
 }));
 
@@ -269,12 +272,12 @@ describe('DesktopBotAndroidScreen', () => {
         vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
         // 600×500 showing 1080×2400: height-limited (scale 0.2083, drawn
         // 225×500, left margin 187.5). A width-only scale would overshoot.
-        const rectSpy = vi.spyOn(HTMLImageElement.prototype, 'getBoundingClientRect').mockReturnValue({
-            width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
-        } as DOMRect);
-        try {
-            render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
             const img = await screen.findByTestId('desktop-bot-android-frame');
+            const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+        try {
             fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
             fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, clientX: 400, clientY: 125 });
             fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, clientX: 402, clientY: 127 });
@@ -1103,6 +1106,169 @@ describe('android screen with an H.264 stream', () => {
         expect(DesktopBotDesktopFrame).not.toHaveBeenCalled();
     });
 
+    it('binds a non-passive wheel listener on the picture so the panel does not scroll', async () => {
+        const added: Array<{ type: string; options?: unknown }> = [];
+        const realAdd = EventTarget.prototype.addEventListener;
+        const addSpy = vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+            if (type === 'wheel') added.push({ type, options });
+            return realAdd.call(this, type, listener, options);
+        });
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        try {
+            const view = render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            const img = await screen.findByTestId('desktop-bot-android-frame');
+            // Watch mode is a picture. A wheel there still belongs to the panel.
+            img.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, cancelable: true, bubbles: true }));
+            expect(added.some(entry => entry.options && typeof entry.options === 'object' && (entry.options as AddEventListenerOptions).passive === false)).toBe(false);
+
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const bound = added.find(entry => entry.options && typeof entry.options === 'object' && (entry.options as AddEventListenerOptions).passive === false);
+            expect(bound).toBeTruthy();
+            const wheel = new WheelEvent('wheel', { deltaY: 120, cancelable: true, bubbles: true });
+            img.dispatchEvent(wheel);
+            expect(wheel.defaultPrevented).toBe(true);
+            // Control is required before a wheel is cancelled or injected.
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+
+            // Giving control back drops the listener, so a later wheel scrolls again.
+            const removed: string[] = [];
+            const realRemove = EventTarget.prototype.removeEventListener;
+            const removeSpy = vi.spyOn(EventTarget.prototype, 'removeEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) {
+                if (type === 'wheel') removed.push(type);
+                return realRemove.call(this, type, listener, options);
+            });
+            try {
+                fireEvent.click(screen.getByTestId('desktop-bot-android-watch-only'));
+            } finally {
+                removeSpy.mockRestore();
+            }
+            expect(removed).toContain('wheel');
+            view.unmount();
+        } finally {
+            addSpy.mockRestore();
+        }
+    });
+
+    it('leaves a wheel alone and sends nothing until control is taken', async () => {
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        const view = render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        const img = await screen.findByTestId('desktop-bot-android-frame');
+        const watching = new WheelEvent('wheel', { deltaY: 80, cancelable: true, bubbles: true });
+        img.dispatchEvent(watching);
+        expect(watching.defaultPrevented).toBe(false);
+        expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const held = new WheelEvent('wheel', { deltaY: 80, cancelable: true, bubbles: true });
+        img.dispatchEvent(held);
+        expect(held.defaultPrevented).toBe(true);
+
+        fireEvent.click(screen.getByTestId('desktop-bot-android-watch-only'));
+        const released = new WheelEvent('wheel', { deltaY: 80, cancelable: true, bubbles: true });
+        img.dispatchEvent(released);
+        expect(released.defaultPrevented).toBe(false);
+        expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+        view.unmount();
+
+        const streamed = render(
+            <DesktopBotAndroidScreen
+                botId="bot_1"
+                labels={labels}
+                streamURL="https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1"
+            />,
+        );
+        const box = await screen.findByTestId('desktop-bot-android-stream');
+        const streamWheel = new WheelEvent('wheel', { deltaY: -40, cancelable: true, bubbles: true });
+        box.dispatchEvent(streamWheel);
+        expect(streamWheel.defaultPrevented).toBe(false);
+        expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+        streamed.unmount();
+    });
+
+    it('binds the same non-passive wheel listener on the stream box', async () => {
+        const added: Array<{ type: string; options?: unknown }> = [];
+        const realAdd = EventTarget.prototype.addEventListener;
+        const addSpy = vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function (this: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) {
+            if (type === 'wheel') added.push({ type, options });
+            return realAdd.call(this, type, listener, options);
+        });
+        try {
+            render(
+                <DesktopBotAndroidScreen
+                    botId="bot_1"
+                    labels={labels}
+                    streamURL="https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1"
+                />,
+            );
+            const box = await screen.findByTestId('desktop-bot-android-stream');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            expect(added.some(entry => entry.options && typeof entry.options === 'object' && (entry.options as AddEventListenerOptions).passive === false)).toBe(true);
+            const wheel = new WheelEvent('wheel', { deltaY: -40, cancelable: true, bubbles: true });
+            box.dispatchEvent(wheel);
+            expect(wheel.defaultPrevented).toBe(true);
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            // Controlling must not rewrite the stream to view_only=0. That
+            // flag is what DesktopBotH264Player reads as wantInput; opening
+            // it would also send desktop pointer/wheel events into the
+            // phone stream, on top of the swipe this screen already injects.
+            expect(screen.getByTestId('desktop-bot-h264-player').getAttribute('data-stream-url')).toBe(
+                'https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1',
+            );
+        } finally {
+            addSpy.mockRestore();
+        }
+    });
+
+it('maps a wheel onto device pixels, clamping the bars and falling back to the picture center', async () => {
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        // Same letterbox as the tap test: 600×500 showing 1080×2400,
+        // height-limited (scale 0.2083, drawn 225×500, left margin 187.5).
+        // Take control first. The wheel listener is attached then, and a
+        // later spy on the live node is the rect that listener measures.
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        const img = await screen.findByTestId('desktop-bot-android-frame');
+        const screenEl = screen.getByTestId('desktop-bot-android-screen');
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+            width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        try {
+            // Inside the bitmap: client (400, 125) on a 600×500 box showing
+            // 1080×2400. Height limits the scale to 500/2400, the drawn
+            // width is 225, and the left bar is 187.5. devicePoint floors
+            // (400-187.5)/(500/2400) = 1020, and 125/(500/2400) = 600.
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 120, cancelable: true, bubbles: true }));
+            });
+            expect(screenEl.getAttribute('data-wheel-x')).toBe('1020');
+            expect(screenEl.getAttribute('data-wheel-y')).toBe('600');
+
+            // A notch on the left black bar clamps to the bitmap edge
+            // instead of being dropped. clientX 0 is left of the 187.5 margin.
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 0, clientY: 125, deltaY: 120, cancelable: true, bubbles: true }));
+            });
+            expect(screenEl.getAttribute('data-wheel-x')).toBe('0');
+            expect(screenEl.getAttribute('data-wheel-y')).toBe('600');
+
+            // No drawable rect means the letterbox cannot be computed. The
+            // point falls back to the middle of the 1080×2400 picture.
+            rectSpy.mockReturnValue({
+                width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 120, cancelable: true, bubbles: true }));
+            });
+            expect(screenEl.getAttribute('data-wheel-x')).toBe('540');
+            expect(screenEl.getAttribute('data-wheel-y')).toBe('1200');
+
+            // Mapping is not an injection. The gesture is a later step.
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+        } finally {
+            rectSpy.mockRestore();
+        }
+    });
+
     it('falls back to the frame route when the stream gives up', async () => {
         vi.useFakeTimers();
         (DesktopBotDesktopFrame as unknown as ReturnType<typeof vi.fn>).mockClear();
@@ -1125,4 +1291,320 @@ describe('android screen with an H.264 stream', () => {
         expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
         expect(DesktopBotDesktopFrame).toHaveBeenCalled();
     });
+
+    it('converts wheel deltaMode to pixels before a swipe is measured', () => {
+        expect(ANDROID_WHEEL_FLUSH_MS).toBeGreaterThanOrEqual(60);
+        expect(ANDROID_WHEEL_FLUSH_MS).toBeLessThanOrEqual(100);
+        // Pixels pass through. Lines are the CSS line (16px). A page is one
+        // viewport of the picture, so a page-mode notch crosses the screen.
+        expect(wheelDeltaPixels(0, 120, WheelEvent.DOM_DELTA_PIXEL)).toEqual({ dx: 0, dy: 120 });
+        expect(wheelDeltaPixels(2, -3, WheelEvent.DOM_DELTA_LINE)).toEqual({ dx: 32, dy: -48 });
+        expect(wheelDeltaPixels(0, 1, WheelEvent.DOM_DELTA_PAGE, { w: 1080, h: 2400 })).toEqual({ dx: 0, dy: 2400 });
+        expect(wheelDeltaPixels(-1, 0, WheelEvent.DOM_DELTA_PAGE, { w: 1080, h: 2400 })).toEqual({ dx: -1080, dy: 0 });
+        // An unknown mode still moves the picture, as pixels.
+        expect(wheelDeltaPixels(0, 40, 9)).toEqual({ dx: 0, dy: 40 });
+        // CSS pixels already. A 2x display is not scaled again here.
+        expect(wheelDeltaPixels(0, 16, WheelEvent.DOM_DELTA_PIXEL, { w: 2, h: 2 })).toEqual({ dx: 0, dy: 16 });
+        // NaN, Infinity, and a stuck huge delta are not travel, and they do
+        // not come back as Infinity for the burst accumulator to keep.
+        expect(wheelDeltaPixels(Number.NaN, 10, WheelEvent.DOM_DELTA_PIXEL)).toEqual({ dx: 0, dy: 0 });
+        expect(wheelDeltaPixels(1, Number.POSITIVE_INFINITY, WheelEvent.DOM_DELTA_LINE)).toEqual({ dx: 0, dy: 0 });
+        const capped = wheelDeltaPixels(0, 1e16, WheelEvent.DOM_DELTA_PIXEL);
+        expect(capped.dy).toBe(100_000);
+        expect(Number.isFinite(capped.dy)).toBe(true);
+        expect(wheelDeltaPixels(0, 1, WheelEvent.DOM_DELTA_PAGE, { w: Number.NaN, h: 0 })).toEqual({ dx: 0, dy: 320 });
+    });
+
+    it('folds wheel travel into one short swipe opposite the notch', () => {
+        // A downward notch (positive deltaY) moves the finger up, so the
+        // content moves up and reveals what is below. 120px * 1.5 = 180 device pixels.
+        const down = wheelSwipeGesture({ x: 540, y: 1200 }, 0, 120, { w: 1080, h: 2400 });
+        expect(down).toEqual({ x1: 540, y1: 1200, x2: 540, y2: 1020, duration_ms: 80 });
+        // Horizontal travel follows the same opposition.
+        const right = wheelSwipeGesture({ x: 540, y: 1200 }, 40, 0, { w: 1080, h: 2400 });
+        expect(right).toEqual({ x1: 540, y1: 1200, x2: 480, y2: 1200, duration_ms: 80 });
+        // A page-mode burst is capped to 60% of the picture, not flung off it.
+        const page = wheelSwipeGesture({ x: 100, y: 100 }, 0, 2400, { w: 1080, h: 2400 });
+        expect(page?.y2).toBe(0);
+        expect(page?.y1).toBe(100);
+        // Below one device pixel is not a gesture, and a missing size is not one either.
+        expect(wheelSwipeGesture({ x: 10, y: 10 }, 0, 0.2, { w: 1080, h: 2400 })).toBeNull();
+        expect(wheelSwipeGesture({ x: 10, y: 10 }, 0, 120, { w: 0, h: 0 })).toBeNull();
+    });
+
+    it('coalesces a wheel burst into one swipe after the flush window', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const img = screen.getByTestId('desktop-bot-android-frame');
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+            width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        try {
+            // Three notches inside the window are one swipe, not three.
+            // deltaMode is pixels here. 40+40+40 = 120, finger travels 180 up.
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 40, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 40, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 40, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+            });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS - 1); });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', {
+                action: 'swipe', x1: 1020, y1: 600, x2: 1020, y2: 420, duration_ms: 80,
+            });
+
+            // A line-mode notch is scaled before it is accumulated. 3 lines
+            // are 48px, and the finger travels 72 device pixels up from the
+            // same mapped point.
+            vi.mocked(DesktopBotAndroidInput).mockClear();
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 3, deltaMode: WheelEvent.DOM_DELTA_LINE, cancelable: true, bubbles: true }));
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', {
+                action: 'swipe', x1: 1020, y1: 600, x2: 1020, y2: 528, duration_ms: 80,
+            });
+
+            // A page-mode notch uses the device viewport (2400), then the
+            // travel cap (60% = 1440) clamps the finger to the bitmap edge.
+            vi.mocked(DesktopBotAndroidInput).mockClear();
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE, cancelable: true, bubbles: true }));
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', {
+                action: 'swipe', x1: 1020, y1: 600, x2: 1020, y2: 0, duration_ms: 80,
+            });
+
+            // A burst of capped notches must not overflow the accumulator.
+            // Without the window cap the sum becomes Infinity and the flush
+            // throws the gesture away, so the next ordinary notch is lost too.
+            vi.mocked(DesktopBotAndroidInput).mockClear();
+            await act(async () => {
+                for (let i = 0; i < 20; i++) {
+                    img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 1e8, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+                }
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', {
+                action: 'swipe', x1: 1020, y1: 600, x2: 1020, y2: 0, duration_ms: 80,
+            });
+
+            // Dropping control before the window ends drops the burst. It
+            // must not inject a swipe into a picture we no longer hold.
+            vi.mocked(DesktopBotAndroidInput).mockClear();
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, cancelable: true, bubbles: true }));
+            });
+            fireEvent.click(screen.getByTestId('desktop-bot-android-watch-only'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+        } finally {
+            rectSpy.mockRestore();
+        }
+    });
+
+    it('does not inject a queued wheel swipe after control is given back', async () => {
+        let releaseTap: () => void = () => undefined;
+        vi.mocked(DesktopBotAndroidInput).mockImplementation(() => new Promise(resolve => {
+            releaseTap = () => resolve({ ok: true });
+        }));
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        try {
+            render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 400, clientY: 125 });
+            fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 400, clientY: 125 });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            fireEvent.click(screen.getByTestId('desktop-bot-android-watch-only'));
+            await act(async () => { releaseTap(); await Promise.resolve(); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+            rectSpy.mockRestore();
+        } finally {
+            vi.mocked(DesktopBotAndroidInput).mockResolvedValue({ ok: true });
+            vi.useRealTimers();
+        }
+    });
+
+    it('drops a wheel burst when the picture falls back from H.264 to JPEG', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        const streamURL = 'https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1';
+        try {
+            const view = render(
+                <DesktopBotAndroidScreen botId="bot_1" labels={labels} streamURL={streamURL} />,
+            );
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const box = screen.getByTestId('desktop-bot-android-stream');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const rectSpy = vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            await act(async () => {
+                box.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+            });
+            // The stream gave up. The JPEG that replaces it is a different
+            // picture: the burst counted on the stream box must not flush
+            // onto the phone after the switch.
+            fireEvent.click(screen.getByTestId('desktop-bot-h264-player'));
+            view.rerender(<DesktopBotAndroidScreen botId="bot_1" labels={labels} streamURL="" />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            // The JPEG poll is slower than the flush. Advance it so the
+            // assertion is that the new picture is up and still idle.
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+            expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            rectSpy.mockRestore();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('drops a wheel burst when the stream socket dies before the flush', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        try {
+            render(
+                <DesktopBotAndroidScreen
+                    botId="bot_1"
+                    labels={labels}
+                    streamURL="https://hub.example/api/v1/desktop-handoff/0123456789abcdef/h264.html?view_only=1"
+                />,
+            );
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const box = screen.getByTestId('desktop-bot-android-stream');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const rectSpy = vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            await act(async () => {
+                box.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+            });
+            fireEvent.click(screen.getByTestId('desktop-bot-h264-disconnect'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            // The box is still in the tree until JPEG arrives, but it is no
+            // longer the picture. A wheel on it must not start another burst.
+            const late = new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true });
+            box.dispatchEvent(late);
+            expect(late.defaultPrevented).toBe(false);
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            rectSpy.mockRestore();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('takes the wheel listener off the old picture when the bot changes', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        try {
+            const view = render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            view.rerender(<DesktopBotAndroidScreen botId="bot_2" labels={labels} />);
+            // The effect that unbinds runs after paint. This wheel is on the
+            // picture still showing, and it belongs to the phone just left.
+            const late = new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true });
+            img.dispatchEvent(late);
+            expect(late.defaultPrevented).toBe(false);
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+            rectSpy.mockRestore();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('does not inject a swipe already in flight when the picture unmounts', async () => {
+        let releaseTap: () => void = () => undefined;
+        vi.mocked(DesktopBotAndroidInput).mockImplementation(() => new Promise(resolve => {
+            releaseTap = () => resolve({ ok: true });
+        }));
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        try {
+            const view = render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 400, clientY: 125 });
+            fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 400, clientY: 125 });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            view.unmount();
+            await act(async () => { releaseTap(); await Promise.resolve(); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+            rectSpy.mockRestore();
+        } finally {
+            vi.mocked(DesktopBotAndroidInput).mockResolvedValue({ ok: true });
+            vi.useRealTimers();
+        }
+    });
+
+    it('does not inject a queued wheel swipe when injection is turned off', async () => {
+        let releaseTap: () => void = () => undefined;
+        vi.mocked(DesktopBotAndroidInput).mockImplementation(() => new Promise(resolve => {
+            releaseTap = () => resolve({ ok: true });
+        }));
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        try {
+            const view = render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockReturnValue({
+                width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+            } as DOMRect);
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 400, clientY: 125 });
+            fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 400, clientY: 125 });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                img.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 125, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL, cancelable: true, bubbles: true }));
+            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_WHEEL_FLUSH_MS); });
+            view.rerender(<DesktopBotAndroidScreen botId="bot_1" labels={labels} inputEnabled={false} />);
+            await act(async () => { releaseTap(); await Promise.resolve(); });
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
+            rectSpy.mockRestore();
+        } finally {
+            vi.mocked(DesktopBotAndroidInput).mockResolvedValue({ ok: true });
+            vi.useRealTimers();
+        }
+    });
 });
+

@@ -833,6 +833,41 @@ type redroidH264Viewer struct {
 	// pointer is the last position of a drag, in device pixels.
 	pointer    [2]int
 	pointerSet bool
+
+	// inject sends one android input. Tests replace it; the method is the
+	// default.
+	inject func(map[string]any)
+
+	// wheelMu keeps one wheel swipe in flight. A trackpad burst must not
+	// stack adb shell input swipe on the device, and must not block the
+	// socket read that feeds the picture. wheelNext is the job in flight
+	// or the next one to start. wheelRest holds later gestures that asked
+	// for a different point, so they are not folded into this finger.
+	// wheelClosed drops both queues: a finger already inside adb finishes,
+	// and a job that has not started does not.
+	wheelMu     sync.Mutex
+	wheelNext   *wheelJob
+	wheelRest   []*wheelJob
+	wheelBusy   bool
+	wheelClosed bool
+	wheelKick   chan struct{}
+	wheelStop   chan struct{}
+	wheelDone   chan struct{}
+
+	// wheelGen counts accepted swipes. wheelDoneN counts finished ones.
+	// Tests wait on the pair; production only uses it as a quiet counter.
+	wheelGen   int
+	wheelDoneN int
+
+	// wheelHold is nil in production. A test closes it to pause the loop
+	// after a job has been taken and before adb starts, which is the only
+	// window where stopWheel can drop a finger the loop already holds.
+	wheelHold chan struct{}
+
+	// noted keeps one log line per failure class. A dead adb or a client
+	// that keeps sending garbage must not print once per event.
+	notedMu sync.Mutex
+	noted   map[string]struct{}
 }
 
 // push queues one access unit for this viewer.
@@ -916,22 +951,45 @@ func (v *redroidH264Viewer) next() (redroidH264Frame, bool) {
 	return frame, true
 }
 
-// close ends the viewer.
-func (v *redroidH264Viewer) close() {
-	v.mu.Lock()
-	if v.closed {
-		v.mu.Unlock()
+// noteOnce prints one line for a failure class. The wheel loop, the
+// socket write and the control reader can all fail on every event; the
+// first line says what broke, and the rest stay quiet.
+func (v *redroidH264Viewer) noteOnce(kind, format string, args ...any) {
+	if v == nil || kind == "" {
 		return
 	}
-	v.closed = true
-	v.mu.Unlock()
-	v.cond.Broadcast()
+	v.notedMu.Lock()
+	if v.noted == nil {
+		v.noted = map[string]struct{}{}
+	}
+	if _, seen := v.noted[kind]; seen {
+		v.notedMu.Unlock()
+		return
+	}
+	v.noted[kind] = struct{}{}
+	v.notedMu.Unlock()
+	log.Printf(format, args...)
+}
+
+// close ends the viewer.
+func (v *redroidH264Viewer) close() {
+	v.end()
 }
 
 // encoderGone ends the viewer because the encoder gave up. The socket is
 // closed with it, so the player falls back to the frame route instead of
 // waiting for a frame that will never come.
 func (v *redroidH264Viewer) encoderGone() {
+	v.end()
+}
+
+// end is the one closer. The socket loop and the encoder can both decide
+// the picture is over in the same moment. Two of them used to call
+// stopWheel after dropping the picture lock, so both waited on the wheel
+// goroutine and the second close of its stop channel panicked. The first
+// caller owns the wait; a later caller only sees that the picture is
+// already over.
+func (v *redroidH264Viewer) end() {
 	v.mu.Lock()
 	if v.closed {
 		v.mu.Unlock()
@@ -940,6 +998,7 @@ func (v *redroidH264Viewer) encoderGone() {
 	v.closed = true
 	v.mu.Unlock()
 	v.cond.Broadcast()
+	v.stopWheel()
 }
 
 // redroidH264EncoderKey names one encoder in the log. The key is
@@ -1099,6 +1158,100 @@ func (t *redroidH264Tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return strings.TrimSpace(string(t.buf))
+}
+
+// redroidH264Inject sends one android input for a live stream. It uses the
+// display the encoder already holds, so a dead adb fails this one finger
+// and returns. The shared input route would reconnect first, and that
+// reconnect can sit for the whole boot wait; the wheel loop cannot wait
+// with it or every later notch stays queued behind a finger that will
+// never land.
+func (s *Service) redroidH264Inject(ctx context.Context, view redroidDisplay, request map[string]any) (map[string]any, error) {
+	if s == nil {
+		return nil, fmt.Errorf("%w: desktop service is missing", ErrInvalid)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !view.ADBReady || view.ADBPort <= 0 {
+		return nil, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
+	}
+	action, _ := request["action"].(string)
+	var adbArgs []string
+	switch strings.TrimSpace(action) {
+	case "tap":
+		x, err1 := androidInputCoord(request["x"])
+		y, err2 := androidInputCoord(request["y"])
+		if err1 != nil || err2 != nil {
+			return nil, fmt.Errorf("%w: tap needs integer x and y", ErrInvalid)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "tap",
+			strconv.Itoa(x), strconv.Itoa(y))
+	case "swipe":
+		x1, err1 := androidInputCoord(request["x1"])
+		y1, err2 := androidInputCoord(request["y1"])
+		x2, err3 := androidInputCoord(request["x2"])
+		y2, err4 := androidInputCoord(request["y2"])
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			return nil, fmt.Errorf("%w: swipe needs integer x1 y1 x2 y2", ErrInvalid)
+		}
+		duration := 300
+		if d, ok := request["duration_ms"].(float64); ok && d >= 0 && d <= 10000 {
+			duration = int(d)
+		} else if d, ok := request["duration_ms"].(int); ok && d >= 0 && d <= 10000 {
+			duration = d
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "swipe",
+			strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(x2), strconv.Itoa(y2), strconv.Itoa(duration))
+	case "text":
+		text, _ := request["text"].(string)
+		if err := validateAndroidInputText(text); err != nil {
+			return nil, err
+		}
+		escaped := strings.ReplaceAll(text, " ", "%s")
+		if len(escaped) > androidInputTextFastMaxBytes || !androidInputTextRE.MatchString(escaped) {
+			return nil, fmt.Errorf("%w: android text input needs the ADBKeyBoard IME", ErrInvalid)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "text", escaped)
+	case "key":
+		code, err := androidInputCoord(request["code"])
+		if err != nil || code > androidInputKeyMax {
+			return nil, fmt.Errorf("%w: key needs a keyevent code in [0, %d]", ErrInvalid, androidInputKeyMax)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "keyevent",
+			strconv.Itoa(code))
+	default:
+		return nil, fmt.Errorf("%w: android input action must be tap, swipe, text or key", ErrInvalid)
+	}
+	if err := ctx.Err(); err != nil {
+		// The wheel loop already gave up on this finger. Starting adb
+		// now would only hold the next notch behind a swipe that cannot
+		// land.
+		return nil, err
+	}
+	// A timed-out swipe must leave the device. hostCommand waits for a
+	// stub that ignores cancel, and a real adb shell on Windows survives
+	// the parent. Either one keeps the serial, so the next notch and the
+	// frame poll sit behind a finger the loop has already dropped.
+	// The serial is the same one the frame poll locks. A missing serial
+	// still has to take a gate, or two fingers on a half-open display
+	// share the device.
+	serial := strings.TrimSpace(view.Serial)
+	if serial == "" {
+		serial = desktop.RedroidADBSerial(view.ADBPort)
+	}
+	unlock, err := s.lockADBSerial(ctx, serial)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := s.hostCommandInterruptible(ctx, adbArgs...); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "action": strings.TrimSpace(action)}, nil
 }
 
 // redroidH264SpecOf is the desktop spec of one remembered display, so the
