@@ -4,6 +4,8 @@ import {
     H264_BUTTONS,
     H264_IS_MAC,
     h264MapCode,
+    h264AudioURL,
+    h264DropName,
     h264PageParams,
     h264SocketURL,
     h264SurfacePoint,
@@ -362,7 +364,7 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             status('桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续');
             try { ws?.close(); } catch { /* already closing */ }
         };
-        const control = (m: { type?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
+        const control = (m: { type?: string; input?: boolean; display_state?: string; state?: string; holder?: string; text?: string; image_base64?: string; name?: string; path?: string; code?: string; expected?: number; width?: number; height?: number; device_width?: number; device_height?: number; device_name?: string }) => {
             if (m.type === 'hello') {
                 helloRef.current?.({
                     width: m.width || 0,
@@ -382,8 +384,22 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
                 inputOn = wantInput && !!m.input;
                 if (was === 'you' && lease !== 'you') releaseLocal();
                 show();
+            } else if (m.type === 'clipboard' && typeof m.image_base64 === 'string' && m.image_base64) {
+                if (m.image_base64.length > 1024 * 1024 * 2) return;
+                try {
+                    const bin = atob(m.image_base64);
+                    if (bin.length < 24 || bin.charCodeAt(0) !== 0x89 || bin.slice(1, 8) !== 'PNG\r\n\x1a\n' || bin.slice(12, 16) !== 'IHDR') return;
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    const blob = new Blob([bytes], { type: 'image/png' });
+                    const item = new ClipboardItem({ 'image/png': blob });
+                    if (navigator.clipboard?.write) navigator.clipboard.write([item]).catch(() => undefined);
+                } catch { /* malformed base64 is not a clipboard write */ }
             } else if (m.type === 'clipboard' && typeof m.text === 'string') {
                 if (navigator.clipboard?.writeText) navigator.clipboard.writeText(m.text).catch(() => undefined);
+            } else if (m.type === 'file_saved') {
+                const saved = typeof m.name === 'string' && m.name ? m.name : (typeof m.path === 'string' ? m.path : '');
+                if (saved) status('已放入桌面：' + saved);
             } else if (m.type === 'input_error' && m.code === 'sequence_gap' && typeof m.expected === 'number') {
                 seq = m.expected;
             }
@@ -459,12 +475,45 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             queue({ t: 'key', code, down: false });
             if ((e.ctrlKey || e.metaKey || code.startsWith('Control')) && (e.code === 'KeyC' || e.code === 'KeyX')) window.setTimeout(() => send('clipboard_get'), 250);
         };
+        const readFileB64 = (file: File, done: (b: string) => void, limit = 1024 * 1024) => {
+            if (file && file.size > limit) { done(''); return; }
+            const reader = new FileReader();
+            reader.onload = () => { const s = String(reader.result || ''); done(s.slice(s.indexOf(',') + 1)); };
+            reader.onerror = () => done('');
+            reader.readAsDataURL(file);
+        };
         const onPaste = (e: ClipboardEvent) => {
             if (!inputOn) return;
-            const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
             e.preventDefault();
-            if (text) send('clipboard_set', { text });
+            const items = (e.clipboardData && e.clipboardData.items) || [];
+            let image: File | null = null;
+            for (let i = 0; i < items.length; i++) {
+                if (items[i].type === 'image/png') { image = items[i].getAsFile(); break; }
+            }
+            if (image) {
+                if (image.size > 1024 * 1024) return;
+                readFileB64(image, (b) => { if (b) send('clipboard_set', { image_base64: b }); });
+            }
+            else {
+                const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+                if (text) send('clipboard_set', { text });
+            }
             if (pasteHold) { clearTimeout(pasteHold.timer); const code = pasteHold.code; pasteHold = null; queue({ t: 'key', code, down: true }); }
+        };
+        const onDragOver = (e: DragEvent) => { if (inputOn) e.preventDefault(); };
+        const onDrop = (e: DragEvent) => {
+            if (!inputOn) return;
+            e.preventDefault();
+            const files = (e.dataTransfer && e.dataTransfer.files) || [];
+            for (let i = 0; i < files.length && i < 8; i++) {
+                const file = files[i];
+                // Same ceiling as the supervisor (H264_DROP_MAX). A larger
+                // file is not read at all, so it never becomes one base64 string.
+                if (!file || file.size <= 0 || file.size > 8 * 1024 * 1024) continue;
+                const name = h264DropName(file.name);
+                if (!name) continue;
+                readFileB64(file, (b) => { if (b) send('file_drop', { name, data_base64: b }); }, 8 * 1024 * 1024);
+            }
         };
         const onBlur = () => { if (held.size || pasteHold) { releaseLocal(); queue({ t: 'release' }); } };
 
@@ -478,6 +527,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         surface.addEventListener('keydown', onKeyDown);
         surface.addEventListener('keyup', onKeyUp);
         surface.addEventListener('paste', onPaste);
+        surface.addEventListener('dragover', onDragOver);
+        surface.addEventListener('drop', onDrop);
         window.addEventListener('blur', onBlur);
 
         const watchTimer = window.setInterval(() => {
@@ -504,9 +555,26 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
         }
         if (wantInput) surface.focus();
         connect();
+        // The sound card is a separate token-checked stream on the same gate.
+        // A browser only starts audio after a gesture, so the first click on
+        // the desktop retries playback; a gate without /audio just stays quiet.
+        const audioURL = h264AudioURL(url);
+        const audio = audioURL ? new Audio(audioURL) : null;
+        const resumeAudio = () => { try { const played = audio?.play(); if (played && typeof played.catch === 'function') played.catch(() => undefined); } catch { /* jsdom and a missing /audio both stay quiet */ } };
+        if (audio) {
+            audio.autoplay = true;
+            resumeAudio();
+            surface.addEventListener('pointerdown', resumeAudio);
+        }
 
         return () => {
             closed = true;
+            if (audio) {
+                audio.pause();
+                audio.removeAttribute('src');
+                try { audio.load(); } catch { /* already torn down */ }
+                surface.removeEventListener('pointerdown', resumeAudio);
+            }
             renegotiateRef.current = () => undefined;
             window.clearInterval(watchTimer);
             surface.removeEventListener('pointerdown', onPointerDown);
@@ -517,6 +585,8 @@ export function DesktopBotH264Player({ url, streamWidth, onHello, onDisconnect, 
             surface.removeEventListener('keydown', onKeyDown);
             surface.removeEventListener('keyup', onKeyUp);
             surface.removeEventListener('paste', onPaste);
+            surface.removeEventListener('dragover', onDragOver);
+            surface.removeEventListener('drop', onDrop);
             window.removeEventListener('blur', onBlur);
             video.removeEventListener('playing', markRender);
             video.removeEventListener('timeupdate', markRender);

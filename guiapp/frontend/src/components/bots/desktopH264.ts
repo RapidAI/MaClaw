@@ -55,6 +55,23 @@ export function h264SocketURL(pageURL: string, useMSE: boolean, wantInput: boole
     return u.toString();
 }
 
+// h264AudioURL derives the sound-card stream from the player page URL: same
+// directory and the same query (the handoff token rides the path), http(s)
+// kept so a plain <audio> element can play the WebM/Opus stream the gate's
+// /audio endpoint returns. A page without a usable URL yields "".
+export function h264AudioURL(pageURL: string): string {
+    try {
+        const u = new URL(pageURL);
+        u.pathname = /h264\.html$/.test(u.pathname)
+            ? u.pathname.replace(/h264\.html$/, 'audio')
+            : u.pathname.replace(/[^/]*$/, 'audio');
+        u.hash = '';
+        return u.toString();
+    } catch {
+        return '';
+    }
+}
+
 // h264VideoMessage splits the binary frame envelope: uint32 header length,
 // uint32 payload length, JSON header, Annex B payload.
 export function h264VideoMessage(buf: ArrayBuffer): { h: H264VideoHeader; data: Uint8Array } {
@@ -93,4 +110,20 @@ export function h264MapCode(code: string, isMac: boolean): string {
     if (isMac && code === 'MetaLeft') return 'ControlLeft';
     if (isMac && code === 'MetaRight') return 'ControlRight';
     return code;
+}
+
+
+// h264DropName is the client half of the supervisor's h264_drop_name.
+// A path, Windows drive, NUL, control character, shell metacharacter, or
+// device name never leaves the player. The server still rejects the same
+// shapes; this only stops a bad name from being sent.
+export function h264DropName(raw: string): string {
+    let name = String(raw || '').replace(/\0/g, '').replace(/\\/g, '/');
+    if (name.length >= 2 && name[1] === ':' && /[A-Za-z]/.test(name[0])) name = name.slice(2);
+    name = (name.split('/').pop() || '').trim().replace(/[. ]+$/g, '');
+    if (!name || name === '.' || name === '..' || name.startsWith('.') || name.length > 180) return '';
+    if (/[\u0000-\u001f\\/:*?"<>|;$`!&]/.test(name)) return '';
+    const stem = name.split('.')[0].replace(/[. ]+$/g, '').toLowerCase();
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(stem)) return '';
+    return name;
 }

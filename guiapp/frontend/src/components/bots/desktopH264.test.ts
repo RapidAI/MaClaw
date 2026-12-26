@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage } from './desktopH264';
+import { h264AudioURL, h264DropName, h264MapCode, h264PageParams, h264SocketURL, h264SurfacePoint, h264VideoMessage } from './desktopH264';
 
 describe('h264PageParams', () => {
     it('reads the player query off the page URL', () => {
@@ -35,6 +35,18 @@ describe('h264SocketURL', () => {
 
     it('keeps H.264 widths even', () => {
         expect(new URL(h264SocketURL(page, false, false, 801)).searchParams.get('w')).toBe('800');
+    });
+});
+
+describe('h264AudioURL', () => {
+    it('keeps the handoff path and query, and swaps only the page name', () => {
+        const audio = h264AudioURL('https://hub.example/api/v1/desktop-handoff/tok/h264.html?view_only=1&w=640#frag');
+        expect(audio).toBe('https://hub.example/api/v1/desktop-handoff/tok/audio?view_only=1&w=640');
+    });
+
+    it('does not invent a stream for a page that is not a URL', () => {
+        expect(h264AudioURL('not a url')).toBe('');
+        expect(h264AudioURL('')).toBe('');
     });
 });
 
@@ -79,5 +91,27 @@ describe('h264MapCode', () => {
         expect(h264MapCode('MetaRight', true)).toBe('ControlRight');
         expect(h264MapCode('MetaLeft', false)).toBe('MetaLeft');
         expect(h264MapCode('KeyA', true)).toBe('KeyA');
+    });
+});
+
+
+describe('h264DropName', () => {
+    it('keeps a plain basename and strips a path or drive', () => {
+        expect(h264DropName('notes.txt')).toBe('notes.txt');
+        expect(h264DropName('../../etc/passwd')).toBe('passwd');
+        expect(h264DropName('C:\\Windows\\notepad.exe')).toBe('notepad.exe');
+        expect(h264DropName('C:notepad.exe')).toBe('notepad.exe');
+    });
+
+    it('refuses traversal leftovers, hidden names, devices, and shell characters', () => {
+        expect(h264DropName('..')).toBe('');
+        expect(h264DropName('.')).toBe('');
+        expect(h264DropName('.secret')).toBe('');
+        expect(h264DropName('CON.txt')).toBe('');
+        expect(h264DropName('a;b.txt')).toBe('');
+        // A NUL is stripped before the name is judged, so it cannot truncate
+        // what the kernel would see. The remaining name is what gets sent.
+        expect(h264DropName('a\u0000b.txt')).toBe('ab.txt');
+        expect(h264DropName('')).toBe('');
     });
 });

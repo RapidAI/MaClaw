@@ -61,8 +61,9 @@ RUN set -eux; \
       dbus-x11 xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf \
       thunar xfce4-terminal xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-notifyd \
       xfce4-appfinder zenity mousepad ristretto xarchiver galculator atril zip p7zip-full adwaita-icon-theme xdg-utils \
-      xfce4-screenshooter mpv poppler-utils unrar-free \
-      locales tzdata fonts-noto-cjk fonts-noto-color-emoji \
+      xfce4-screenshooter flameshot drawing pdfarranger mpv poppler-utils unrar-free \
+      locales tzdata fonts-noto-cjk fonts-noto-color-emoji fonts-liberation2 \
+      pulseaudio pulseaudio-utils \
       fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 \
       sudo ca-certificates curl wget gnupg git unzip xz-utils less nano procps psmisc iproute2 \
       xauth x11-utils x11-xserver-utils xclip xsel libfuse2 file xxd \
@@ -152,6 +153,30 @@ RUN set -eux; \
     printf '%s\n' '<?xml version="1.0"?>' '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">' '<fontconfig>' \
       '<alias><family>sans-serif</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
       '<alias><family>monospace</family><prefer><family>Noto Sans Mono CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>SimSun</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>NSimSun</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>宋体</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>新宋体</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>SimHei</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>黑体</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>Microsoft YaHei</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>微软雅黑</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>Microsoft YaHei UI</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>KaiTi</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>楷体</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>FangSong</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>仿宋</family><prefer><family>Noto Serif CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>DengXian</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>等线</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>' \
+      '<alias binding="strong"><family>Calibri</family><prefer><family>Liberation Sans</family></prefer></alias>' \
+      '<alias binding="strong"><family>Cambria</family><prefer><family>Liberation Serif</family></prefer></alias>' \
+      '<alias binding="strong"><family>Calibri Light</family><prefer><family>Liberation Sans</family></prefer></alias>' \
+      '<alias binding="strong"><family>Cambria Math</family><prefer><family>Liberation Serif</family></prefer></alias>' \
+      '<alias binding="strong"><family>Segoe UI</family><prefer><family>Liberation Sans</family></prefer></alias>' \
+      '<alias binding="strong"><family>Arial</family><prefer><family>Liberation Sans</family></prefer></alias>' \
+      '<alias binding="strong"><family>Times New Roman</family><prefer><family>Liberation Serif</family></prefer></alias>' \
+      '<alias binding="strong"><family>Courier New</family><prefer><family>Liberation Mono</family></prefer></alias>' \
+      '<match target="pattern"><test name="lang" compare="contains"><string>zh</string></test><edit name="hintstyle" mode="assign"><const>hintslight</const></edit><edit name="hinting" mode="assign"><bool>true</bool></edit><edit name="antialias" mode="assign"><bool>true</bool></edit><edit name="rgba" mode="assign"><const>rgb</const></edit></match>' \
       '</fontconfig>' > /etc/fonts/local.conf; fc-cache -f >/dev/null
 # Debian ships no fcitx5 autostart (it relies on im-config); start it with the XFCE session.
 # Drop xscreensaver's autostart if a later package adds it. Xvfb's own saver
@@ -190,7 +215,8 @@ RUN python3 /desktop_supervisor.py install-browser \
  && grep -qx 'application/pdf=atril.desktop' /etc/xdg/mimeapps.list \
  && grep -qx 'application/pdf=atril.desktop' /etc/skel/.config/mimeapps.list \
  && grep -qx 'application/pdf=atril.desktop' /home/desktop/.config/mimeapps.list \
- && command -v xfce4-screenshooter >/dev/null && command -v mpv >/dev/null && command -v pdftotext >/dev/null && command -v unrar >/dev/null \
+ && command -v xfce4-screenshooter >/dev/null && command -v flameshot >/dev/null && command -v drawing >/dev/null && command -v pdfarranger >/dev/null && command -v mpv >/dev/null && command -v pdftotext >/dev/null && command -v unrar >/dev/null && command -v pactl >/dev/null \
+ && test -f /usr/share/applications/org.flameshot.Flameshot.desktop && test -f /usr/share/applications/com.github.maoschanz.drawing.desktop && test -f /usr/share/applications/com.github.jeromerobert.pdfarranger.desktop \
  && test -f /usr/share/backgrounds/maclaw/maclaw-soft-25.jpg \
  && test -f /etc/chromium/policies/managed/maclaw-agent.json \
  && grep -qx 'Hidden=true' /home/desktop/.config/autostart/xfce4-notifyd.desktop \

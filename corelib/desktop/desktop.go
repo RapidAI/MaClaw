@@ -855,23 +855,67 @@ var (
 const MaxScreenshotBytes = 16 << 20
 
 // ScreenshotScript runs inside a desktop container (sh -c, DISPLAY set) and
-// prints the root window as base64 PNG. ImageMagick import is preferred
-// (maclaw-gui:2); scrot covers maclaw-gui:1. Base64 keeps the image intact
-// through runners that return combined text output, and tool diagnostics go
-// to /dev/null so they cannot corrupt it. The temp file is removed. Nothing
-// is left on the desktop unless ScreenshotScriptFor is given a file name.
+// prints the root window as base64 PNG. The fast path is xwd piped into
+// ImageMagick convert; import covers maclaw-gui:2 when that path fails, and
+// scrot covers maclaw-gui:1. A fast-path failure, timeout, or empty file must
+// fall through — it is not a successful capture. Diagnostics stay on stderr
+// (the runner keeps them off the base64 line). The temp directory and any
+// timed-out xwd/convert children are removed. Nothing is left on the desktop
+// unless ScreenshotScriptFor is given a file name.
 const ScreenshotScript = `d=$(mktemp -d) || exit 1
+trap 'rm -rf "$d"' EXIT
 f="$d/screen.png"
-if command -v import >/dev/null 2>&1; then
-  import -window root "png:$f" >/dev/null 2>&1
+s=1
+# xwd can block on a dead X socket. Bound the pipe, and if the deadline hits
+# kill the whole group so convert is not left reading a closed writer.
+fast() {
+  command -v xwd >/dev/null 2>&1 || return 1
+  command -v convert >/dev/null 2>&1 || return 1
+  rm -f "$f"
+  set -o pipefail
+  timeout -k 2 8 xwd -silent -root 2>"$d/fast.err" | timeout -k 2 8 convert xwd:- "png:$f" 2>>"$d/fast.err"
+  fs=$?
+  set +o pipefail
+  if [ "$fs" -eq 0 ] && [ -s "$f" ]; then
+    return 0
+  fi
+  rm -f "$f"
+  # 124/137 are the timeout's own exits, not a reason to skip import.
+  if [ "$fs" -eq 124 ] || [ "$fs" -eq 137 ]; then
+    echo "desktop screenshot fast path timed out; falling back" >&2
+  elif [ -s "$d/fast.err" ]; then
+    echo "desktop screenshot fast path failed; falling back" >&2
+    cat "$d/fast.err" >&2
+  else
+    echo "desktop screenshot fast path produced no image; falling back" >&2
+  fi
+  return 1
+}
+if fast; then
+  s=0
+elif command -v import >/dev/null 2>&1; then
+  import -window root "png:$f" 2>"$d/import.err"
+  s=$?
+  if [ "$s" -ne 0 ] || [ ! -s "$f" ]; then
+    s=1
+    echo "desktop screenshot import failed" >&2
+    [ -s "$d/import.err" ] && cat "$d/import.err" >&2
+  fi
 elif command -v scrot >/dev/null 2>&1; then
-  scrot -o "$f" >/dev/null 2>&1
+  scrot -o "$f" 2>"$d/scrot.err"
+  s=$?
+  if [ "$s" -ne 0 ] || [ ! -s "$f" ]; then
+    s=1
+    echo "desktop screenshot scrot failed" >&2
+    [ -s "$d/scrot.err" ] && cat "$d/scrot.err" >&2
+  fi
 else
-  false
+  echo "desktop screenshot has no capture tool" >&2
+  s=1
 fi
-s=$?
 if [ "$s" -eq 0 ]; then base64 -w0 "$f"; s=$?; fi
 rm -rf "$d"
+trap - EXIT
 exit "$s"`
 
 // desktopShotDir is the folder the person sees as ~/Desktop.

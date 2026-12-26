@@ -110,9 +110,11 @@ jobs:
             grep -qx "application/pdf=atril.desktop" /home/desktop/.config/mimeapps.list
             grep -q "\"HideRestoreDialogEnabled\": true" /etc/chromium/policies/managed/maclaw-agent.json
             command -v xfce4-screenshooter >/dev/null && command -v mpv >/dev/null && command -v pdftotext >/dev/null && command -v pdfinfo >/dev/null
+            command -v flameshot >/dev/null && command -v drawing >/dev/null && command -v pdfarranger >/dev/null && command -v pactl >/dev/null && command -v ffmpeg >/dev/null
             command -v unrar >/dev/null || command -v unrar-free >/dev/null
             grep -q "AudioVideo" /usr/share/applications/mpv.desktop
             test -f /usr/share/applications/xfce4-screenshooter.desktop
+            test -f /usr/share/applications/org.flameshot.Flameshot.desktop && test -f /usr/share/applications/com.github.maoschanz.drawing.desktop && test -f /usr/share/applications/com.github.jeromerobert.pdfarranger.desktop
             grep -q "APP_MENU_FREQUENT_IDS" /desktop_supervisor.py
             python3 -c "import sys; sys.path.insert(0, chr(47)); import desktop_supervisor as s; rows = s.app_menu_rows(); text = s.start_menu_rows_text(rows); first = text.splitlines()[0].split(chr(31))[3]; groups = [g[0] for g in s.app_menu_groups(rows)]; ids = [r[2] for r in rows]; sys.exit(0 if first == chr(24120)+chr(29992) and groups[0] == chr(24120)+chr(29992) and chr(109)+chr(112)+chr(118)+chr(46)+chr(100)+chr(101)+chr(115)+chr(107)+chr(116)+chr(111)+chr(112) in ids and s.app_menu_category(chr(65)+chr(117)+chr(100)+chr(105)+chr(111)+chr(86)+chr(105)+chr(100)+chr(101)+chr(111)+chr(59)+chr(65)+chr(117)+chr(100)+chr(105)+chr(111)+chr(59)+chr(86)+chr(105)+chr(100)+chr(101)+chr(111)+chr(59)+chr(80)+chr(108)+chr(97)+chr(121)+chr(101)+chr(114)+chr(59)) == chr(24433)+chr(38899) else 1)"
             grep -q "wall=[$]W/maclaw-soft-25[.]jpg" /usr/bin/maclaw-theme-variant

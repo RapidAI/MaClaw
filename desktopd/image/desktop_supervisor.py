@@ -28,6 +28,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -114,6 +115,336 @@ def desktop_geometry():
     if not (640 <= width <= 3840 and 480 <= height <= 2160 and depth in (16, 24)):
         return DEFAULT_DESKTOP_GEOMETRY
     return "%dx%dx%d" % (width, height, depth)
+
+
+OFFICE_COMPAT_MARKER = "maclaw-cjk-compat"
+# First family is the preferred substitute. Later names are only used when
+# that face is not installed. Serif names stay on Noto Serif; sans names stay
+# on Noto Sans. Latin faces stay on Liberation and are not pulled into CJK.
+OFFICE_FONT_FALLBACKS = (
+    ("SimSun", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("NSimSun", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("宋体", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("新宋体", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("KaiTi", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("楷体", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("FangSong", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("仿宋", ("Noto Serif CJK SC", "Noto Sans CJK SC")),
+    ("SimHei", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("黑体", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("Microsoft YaHei", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("微软雅黑", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("Microsoft YaHei UI", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("DengXian", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("等线", ("Noto Sans CJK SC", "Noto Serif CJK SC")),
+    ("Calibri", ("Liberation Sans",)),
+    ("Calibri Light", ("Liberation Sans",)),
+    ("Cambria", ("Liberation Serif",)),
+    ("Cambria Math", ("Liberation Serif",)),
+    ("Segoe UI", ("Liberation Sans",)),
+    ("Arial", ("Liberation Sans",)),
+    ("Times New Roman", ("Liberation Serif",)),
+    ("Courier New", ("Liberation Mono",)),
+)
+
+
+def _xml_text(value):
+    return (
+        str(value)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def office_font_snippet():
+    """One LibreOffice substitution node per missing face.
+
+    SubstFonts is searched first to last (VCL.xcs). A user node on the same
+    path is left alone: this only fills a face that is not already listed.
+    """
+    parts = []
+    for name, fonts in OFFICE_FONT_FALLBACKS:
+        parts.append(
+            '<item oor:path="/org.openoffice.VCL/FontSubstitutions/zh-CN/%s">'
+            '<prop oor:name="SubstFonts" oor:op="fuse"><value>%s</value></prop>'
+            "</item>" % (_xml_text(name), _xml_text(";".join(fonts)))
+        )
+    parts.append(
+        '<item oor:path="/org.openoffice.Office.Common/I18N/CTL">'
+        '<prop oor:name="CJKGrid" oor:op="fuse"><value>true</value></prop></item>'
+        '<item oor:path="/org.openoffice.Office.Common/I18N/CJK">'
+        '<prop oor:name="AsianTypography" oor:op="fuse"><value>true</value></prop></item>'
+    )
+    return "".join(parts)
+
+
+def office_compat_body(body):
+    """Replace only this supervisor's block. A user's own items stay.
+
+    A missing or unclosed document is not spliced. That would make the file
+    invalid XML, so the block is written as a new document and the old text
+    is left untouched. Repeating the call with the same snippet is a no-op.
+    """
+    snippet = office_font_snippet()
+    block = "<!-- %s -->%s<!-- /%s -->" % (OFFICE_COMPAT_MARKER, snippet, OFFICE_COMPAT_MARKER)
+    text = body if isinstance(body, str) else ""
+    start = text.find("<!-- %s -->" % OFFICE_COMPAT_MARKER)
+    end = text.find("<!-- /%s -->" % OFFICE_COMPAT_MARKER)
+    if start >= 0 and end > start:
+        end += len("<!-- /%s -->" % OFFICE_COMPAT_MARKER)
+        if text[start:end] == block:
+            return text, False
+        return text[:start] + block + text[end:], True
+    close = text.rfind("</oor:items>")
+    if close < 0 or "<oor:items" not in text[:close]:
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+            'xmlns:xs="http://www.w3.org/2001/XMLSchema">'
+            + block + "</oor:items>\n"
+        ), True
+    return text[:close] + block + text[close:], True
+
+
+def ensure_office_compat():
+    """Chinese font fallback and line-breaking for LibreOffice.
+
+    An old container keeps the supervisor that was copied in at start, so a
+    font or office tweak that only lives in the image never reaches a desktop
+    that was already running. /etc/fonts/local.conf is not rewritten here.
+    This only fills faces the user has not already substituted, and only when
+    soffice is installed. A second call with the same mapping does not write.
+    """
+    if shutil.which("soffice") is None and shutil.which("libreoffice") is None:
+        return
+    try:
+        root = Path("/home/desktop/.config/libreoffice/4/user")
+        root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        registrymodifications = root / "registrymodifications.xcu"
+        current = registrymodifications.read_text(encoding="utf-8") if registrymodifications.exists() else ""
+        body, changed = office_compat_body(current)
+        if changed:
+            registrymodifications.write_text(body, encoding="utf-8")
+        os.chmod(registrymodifications, 0o600)
+    except OSError:
+        pass
+
+
+def ensure_atspi():
+    """Start the AT-SPI registry the agent reads, once per container.
+
+    XFCE no longer sets NO_AT_BRIDGE, but nothing launches the registry, so the
+    first a11y read pays for a cold start and sometimes finds no bus. The dock
+    keeps its own NO_AT_BRIDGE=1 and is not part of this tree. A container
+    without the launcher (an older image) is left as it is.
+    """
+    if os.environ.get("MACLAW_NO_ATSPI") == "1":
+        return 0
+    if shutil.which("at-spi-bus-launcher") is None:
+        return 0
+    for entry in PROC.iterdir() if PROC.is_dir() else []:
+        if not entry.name.isdigit():
+            continue
+        argv = proc_argv(int(entry.name))
+        if argv and os.path.basename(argv[0]) == "at-spi-bus-launcher":
+            return int(entry.name)
+    env = os.environ.copy()
+    env.pop("NO_AT_BRIDGE", None)
+    env.setdefault("GTK_MODULES", "gail:atk-bridge")
+    log = None
+    try:
+        log = open("/tmp/maclaw-atspi.log", "ab")
+    except OSError:
+        log = subprocess.DEVNULL
+    try:
+        proc = spawn(["at-spi-bus-launcher"], env, log)
+        return proc.pid
+    finally:
+        if log not in (None, subprocess.DEVNULL):
+            try:
+                log.close()
+            except OSError:
+                pass
+
+
+def audio_runtime(display):
+    """PulseAudio runtime for one display. Missing pulseaudio yields no paths.
+
+    Each display gets its own runtime directory. A shared /run/maclaw/audio
+    makes every daemon see the same native socket, pid file and cookie, so
+    the second display attaches to the first daemon instead of starting one.
+    """
+    if os.environ.get("MACLAW_NO_AUDIO") == "1" or shutil.which("pulseaudio") is None:
+        return None
+    try:
+        display = int(display)
+    except (TypeError, ValueError):
+        return None
+    runtime = Path("/run/maclaw/audio") / str(display)
+    try:
+        runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return runtime, runtime / "native"
+
+
+def audio_pulse_env(display):
+    """Environment that pins PulseAudio commands to this display's daemon."""
+    located = audio_runtime(display)
+    if located is None:
+        return {}
+    runtime, _sock = located
+    env = os.environ.copy()
+    env["DISPLAY"] = ":%d" % int(display)
+    env["XDG_RUNTIME_DIR"] = str(runtime)
+    env["PULSE_RUNTIME_PATH"] = str(runtime)
+    env["PULSE_STATE_PATH"] = str(runtime)
+    return env
+
+
+def ensure_audio(display):
+    """One virtual sound card for this display, shared by every container user.
+
+    The stream is published on the display's own loopback socket and reaches the
+    browser only inside the token-checked noVNC channel (see start_vnc). No new
+    listening port is opened. Containers without pulseaudio keep working.
+    The daemon pid is recorded so stop_desktop_audio can exit it instead of
+    leaving a daemonized pulseaudio after the screen is gone.
+    """
+    located = audio_runtime(display)
+    if located is None:
+        return ""
+    runtime, sock = located
+    env = audio_pulse_env(display)
+    pid_file = runtime / "pulse.pid"
+    # A failed start must not spawn another --disallow-exit daemon on every
+    # later call. The socket is the only sign the daemon is actually up.
+    if not sock.exists() and not pid_file.exists():
+        log = None
+        try:
+            log = open("/tmp/maclaw-audio-%d.log" % display, "ab")
+        except OSError:
+            log = subprocess.DEVNULL
+        try:
+            # --daemonize forks; the launcher pid exits immediately. Record the
+            # pid pulseaudio itself writes, otherwise stop kills a dead launcher
+            # and the real daemon keeps the sink after the screen is gone.
+            proc = spawn(["pulseaudio", "--daemonize=yes", "--exit-idle-time=-1", "--disallow-exit",
+                          "-n", "--load=module-native-protocol-unix", "socket=%s" % sock,
+                          "--load=module-null-sink", "sink_name=maclaw", "sink_properties=device.description=MaClaw",
+                          "--use-pid-file=yes", "--pid-file=%s" % pid_file], env, log)
+            try:
+                proc.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        finally:
+            if log not in (None, subprocess.DEVNULL):
+                try:
+                    log.close()
+                except OSError:
+                    pass
+        for _ in range(20):
+            if sock.exists():
+                break
+            time.sleep(0.1)
+        # The launcher pid is already gone. Writing it would make the next call
+        # skip a retry and would make stop signal a process that is not the daemon.
+        if not sock.exists():
+            try:
+                pid_file.unlink()
+            except OSError:
+                pass
+    if not sock.exists():
+        return ""
+    return "unix:%s" % sock
+
+
+def audio_env(display):
+    """Environment entries that point players at this display's sound card."""
+    server = ensure_audio(display)
+    if not server:
+        return {}
+    return {"PULSE_SERVER": server, "PULSE_SINK": "maclaw"}
+
+
+# ffmpeg children started by serve_audio. The gate thread that owns a
+# connection is the one that waits on its child; stop_desktop also signals
+# every child of a display so an idle screen does not keep capturing audio.
+_audio_forwarders = {}
+_audio_forwarders_lock = threading.Lock()
+
+
+def register_audio_forwarder(display, proc):
+    with _audio_forwarders_lock:
+        _audio_forwarders.setdefault(int(display), []).append(proc)
+
+
+def unregister_audio_forwarder(display, proc):
+    with _audio_forwarders_lock:
+        procs = _audio_forwarders.get(int(display))
+        if not procs:
+            return
+        _audio_forwarders[int(display)] = [item for item in procs if item is not proc]
+        if not _audio_forwarders[int(display)]:
+            _audio_forwarders.pop(int(display), None)
+
+
+def stop_audio_forwarders(display):
+    """Terminate every ffmpeg reading this display, then wait so they do not linger as zombies."""
+    with _audio_forwarders_lock:
+        procs = list(_audio_forwarders.pop(int(display), []))
+    for proc in procs:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    for proc in procs:
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        except OSError:
+            pass
+
+
+def stop_desktop_audio(display):
+    """Stop this display's PulseAudio daemon and its virtual sink.
+
+    The daemon was started with --disallow-exit, so unloading the sink is not
+    enough: the process itself has to be signaled. A missing daemon, or a
+    container without pulseaudio, is not an error.
+    """
+    try:
+        display = int(display)
+    except (TypeError, ValueError):
+        return
+    stop_audio_forwarders(display)
+    located = audio_runtime(display)
+    if located is None:
+        return
+    runtime, sock = located
+    pid_file = runtime / "pulse.pid"
+    pid = 0
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        pid = 0
+    if pid > 0:
+        kill_pid(pid)
+    for path in (sock, pid_file):
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def session_argv():
@@ -1810,6 +2141,9 @@ def start_desktop(key, display):
     write_pids(key, pids)
     wait_for(lambda: Path("/tmp/.X11-unix/X%d" % display).exists(), "display :%d" % display)
     keep_screen_awake(display)
+    ensure_atspi()
+    ensure_office_compat()
+    env.update(audio_env(display))
     token = desktop_token_for(key)
     kept_vgate = pids.get("vgate") if display == DISPLAY_MIN and pid_alive(pids.get("vgate")) else 0
     vnc = start_vnc(env, log, display, token, with_gate=not kept_vgate) if token else None
@@ -1855,6 +2189,9 @@ def start_desktop(key, display):
 def restart_browser(key, display, profile, env, log, chrome_port, pids):
     """Start only the browser on a desktop whose session is still running."""
     keep_screen_awake(display)
+    # A live session skips the audio setup in start_desktop. Without this the
+    # replacement browser has no PULSE_SERVER and plays into the void.
+    env.update(audio_env(display))
     bus = Path("/tmp/.maclaw-dbus-%d" % display)
     if pid_alive(pids.get("dbus")) and bus.exists():
         env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s" % bus
@@ -2230,21 +2567,146 @@ def file_bytes(path, limit):
     return base64.b64encode(file_read(path, limit))
 
 
-def deliverable_file(path):
-    """The real path of a file the person may fetch through /desktop-file.
+def _link_root(real):
+    roots = (FILE_HOME + "/work", FILE_HOME + "/Desktop", FILE_HOME + "/桌面")
+    for root in roots:
+        if real == root or real.startswith(root + "/"):
+            return root
+    return ""
 
-    Symlinks are resolved before the work-tree and Desktop check, and
-    before a hidden directory is refused. The lexical path is not enough.
-    The shared file read does not use this.
-    """
-    real = os.path.realpath(path)
+
+def _reject_link_parts(real):
     parts = [part for part in real.split("/") if part not in ("", ".", "..")]
     if any(part.startswith(".") for part in parts):
         raise ValueError("path is invalid")
-    roots = (FILE_HOME + "/work", FILE_HOME + "/Desktop", FILE_HOME + "/桌面")
-    if not any(real == root or real.startswith(root + "/") for root in roots):
+
+
+def _posix_path(value):
+    """A container path, even when this process is not running on Linux.
+
+    os.path on Windows rejects /home/desktop before any injected check runs.
+    The container always uses slash-separated absolute paths.
+    """
+    if not isinstance(value, str):
+        return ""
+    text = value.replace("\\", "/")
+    if len(text) >= 2 and text[1] == ":":
+        text = text[2:]
+    return posixpath.normpath(text)
+
+
+def _walk_deliverable(path, is_link, exists, realpath, is_dir):
+    """Walk one /desktop-file path without opening it.
+
+    is_link, exists, realpath, and is_dir are injected so the refusal can
+    be tested where creating a symlink is not allowed. A symlink component
+    is refused before realpath is asked to follow it. realpath's answer is
+    read as a POSIX path: a Windows host must not turn /home/desktop into
+    an invalid path before the injected function is called.
+    """
+    lexical = _posix_path(path)
+    if not lexical.startswith("/") or ":" in lexical or "\\" in lexical:
         raise ValueError("path is invalid")
-    return real
+    _reject_link_parts(lexical)
+    root = _link_root(lexical)
+    if not root:
+        raise ValueError("path is invalid")
+    current = "/"
+    for part in [item for item in lexical.split("/") if item not in ("", ".", "..")]:
+        current = current.rstrip("/") + "/" + part
+        if is_link(current):
+            raise ValueError("path is invalid")
+        if not exists(current):
+            raise ValueError("path is invalid")
+        real = _posix_path(realpath(current))
+        if not real.startswith("/") or ":" in real:
+            raise ValueError("path is invalid")
+        _reject_link_parts(real)
+        # Parents such as /home and /home/desktop are not themselves a
+        # deliverable root. A resolved parent may only be a strict ancestor
+        # of that root (/home matches /home/desktop, /home/desk does not).
+        # The file itself must resolve inside the same root.
+        resolved = _link_root(real)
+        parent = real.rstrip("/")
+        ancestor = parent != "" and root.startswith(parent + "/")
+        if current == lexical:
+            if resolved != root:
+                raise ValueError("path is invalid")
+        elif resolved != root and not ancestor:
+            raise ValueError("path is invalid")
+    if is_dir(current):
+        raise ValueError("path is invalid")
+    return current
+
+
+def deliverable_file(path):
+    """The real path of a regular file the person may fetch through /desktop-file.
+
+    A symlink anywhere on the path is refused before it is opened. The
+    lexical path is not enough: each existing component is resolved, and
+    both that component and the final path must stay inside the work tree
+    or the Desktop. A hidden directory is refused. The shared file read
+    does not use this. The link op reads through read_deliverable so a
+    symlink swapped in after this check is not followed.
+    """
+    return _walk_deliverable(
+        path,
+        os.path.islink,
+        os.path.lexists,
+        os.path.realpath,
+        os.path.isdir,
+    )
+
+
+def read_deliverable(path, limit):
+    """Read one deliverable file without following a symlink.
+
+    Each component is opened with O_NOFOLLOW from the parent directory fd.
+    A symlink on the path, including one created after deliverable_file
+    returned, fails closed. The bytes come from that fd, not from a later
+    path open. Missing O_NOFOLLOW also fails closed.
+    """
+    lexical = _posix_path(path)
+    if not lexical.startswith("/") or ":" in lexical or "\\" in lexical:
+        raise ValueError("path is invalid")
+    _reject_link_parts(lexical)
+    root = _link_root(lexical)
+    if not root:
+        raise ValueError("path is invalid")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    if not nofollow or not directory:
+        raise ValueError("path is invalid")
+    parts = [item for item in lexical.split("/") if item not in ("", ".", "..")]
+    if not parts:
+        raise ValueError("path is invalid")
+    flags = os.O_RDONLY | nofollow
+    fd = -1
+    try:
+        fd = os.open("/", flags | directory)
+        for index, part in enumerate(parts):
+            last = index == len(parts) - 1
+            opened = os.open(part, flags if last else flags | directory, dir_fd=fd)
+            os.close(fd)
+            fd = opened
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("path is invalid")
+        proc = "/proc/self/fd/%d" % fd
+        try:
+            real = _posix_path(os.readlink(proc))
+        except OSError:
+            real = ""
+        if real.endswith(" (deleted)"):
+            real = real[: -len(" (deleted)")]
+        if real and _link_root(real) != root:
+            raise ValueError("path is invalid")
+        return base64.b64encode(os.read(fd, limit))
+    except OSError as exc:
+        raise ValueError("path is invalid") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def file_list(path):
@@ -2286,16 +2748,19 @@ def run_file(argv):
         return 2
     if op == "link":
         try:
-            path = deliverable_file(path)
+            payload = read_deliverable(path, limit)
         except ValueError:
             print("path is invalid", file=sys.stderr)
             return 2
+        if payload:
+            sys.stdout.buffer.write(payload)
+        return 0
     try:
         if op == "list":
             return file_list(path)
         if op == "write":
             payload = file_write(path, sys.stdin.buffer)
-        elif op in ("bytes", "link"):
+        elif op == "bytes":
             payload = file_bytes(path, limit)
         else:
             payload = file_read(path, limit)
@@ -4838,6 +5303,17 @@ def print_idle(key):
 
 def stop_desktop(key):
     log_event("display_stop", key=key)
+    # The audio forwarder is not a pid in pids.json: it is an ffmpeg child of
+    # this process, plus a daemonized PulseAudio. Stop both before the screen
+    # is torn down so an idle desktop does not keep capturing audio.
+    try:
+        entry = (load_registry().get("users", {}) or {}).get(key) or {}
+        display = int(entry.get("display") or 0)
+    except (TypeError, ValueError, OSError):
+        display = 0
+    if DISPLAY_MIN <= display <= DISPLAY_MAX:
+        stop_desktop_audio(display)
+        stop_clipboard_servers(display)
     # Write cookies and tabs before the process is gone. The next start of
     # this same profile then still has the website login.
     flush_browser(key)
@@ -5020,6 +5496,10 @@ def gate_connection(client, listen_port, target_port, token):
     try:
         head = read_request_head(client)
         if head is not None and listen_port == VNC_GATE_PORT and h264_path(head):
+            if h264_path(head) == "/audio":
+                # Sound rides the same gate and the same token as the picture.
+                serve_audio(client, head, token)
+                return
             if h264_enabled():
                 serve_h264(client, head, token)
                 return
@@ -5297,11 +5777,76 @@ def h264_requested(head, env=None):
 
 
 def h264_path(head):
-    """"/h264", "/h264.html" or "". A Hub or desktopd tunnel prefix is kept
-    in front of the path, so only the last segment counts."""
+    """"/h264", "/h264.html", "/audio" or "". A Hub or desktopd tunnel prefix is
+    kept in front of the path, so only the last segment counts."""
     _, path = request_target(head)
     last = "/" + path.rsplit("/", 1)[-1]
-    return last if last in ("/h264", "/h264.html") else ""
+    return last if last in ("/h264", "/h264.html", "/audio") else ""
+
+
+def serve_audio(client, head, owner_token):
+    """Stream this display's sound card to the browser, Opus in a WebM stream.
+
+    It rides the same token-checked gate as /h264, so audio opens no new port
+    and a viewer without the desktop token gets nothing. ffmpeg reads the
+    monitor of the null sink ensure_audio created; without a sound card the
+    endpoint answers 404 and the player simply stays silent.
+    """
+    try:
+        if h264_screen(request_bearer(head), owner_token) is None:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        display = h264_display(request_bearer(head), owner_token)
+        server = ensure_audio(display) if isinstance(display, int) else ""
+        if not server or shutil.which("ffmpeg") is None:
+            client.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: audio/webm\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+        env = os.environ.copy()
+        env["PULSE_SERVER"] = server
+        proc = subprocess.Popen(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+             "-f", "pulse", "-i", "maclaw.monitor",
+             "-c:a", "libopus", "-b:a", "64k", "-frame_duration", "20",
+             "-f", "webm", "-cluster_time_limit", "200", "pipe:1"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
+        try:
+            register_audio_forwarder(display, proc)
+            while True:
+                chunk = proc.stdout.read(8192)
+                if not chunk:
+                    break
+                client.sendall(chunk)
+        finally:
+            # The viewer left, or stop_desktop_audio already signaled this
+            # child. Either way wait for it: kill() alone leaves a zombie
+            # until this process exits, and a second signal on a dead pid
+            # is ignored.
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            except OSError:
+                pass
+            unregister_audio_forwarder(display, proc)
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
 
 
 def h264_fallback_location(head):
@@ -5862,19 +6407,386 @@ def clipboard_tool():
     return shutil.which("xclip")
 
 
+# One xclip at a time. A set forks a selection server; the parent exits.
+# Timeout or failure must kill that process group, or the fork stays behind.
+_clipboard_lock = threading.Lock()
+_clipboard_groups = {}
+
+H264_CLIP_MAX = 1024 * 1024
+H264_DROP_MAX = 8 << 20
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def png_payload_ok(data, limit):
+    """Reject oversized, truncated, or non-PNG bytes before they reach xclip.
+
+    The signature is 8 bytes and IHDR is the chunk type at offset 12. A prefix
+    of only ``\\x89PNG`` is not a PNG: GIF and crafted junk can share those
+    four bytes and must not become a selection.
+    """
+    if not isinstance(data, (bytes, bytearray)):
+        return "clipboard_invalid"
+    if len(data) > limit:
+        return "clipboard_too_large"
+    if len(data) < 24 or not data.startswith(PNG_MAGIC) or data[12:16] != b"IHDR":
+        return "clipboard_invalid"
+    return ""
+
+
+def _clipboard_display(display):
+    """Display number for a clipboard call, or None when it cannot be keyed.
+
+    The module-level _display_number rejects anything outside DISPLAY_MIN..MAX
+    and returns 0. Clipboard tracking needs the raw number (including a
+    DISPLAY fallback) and must not overwrite that validator.
+    """
+    if display is not None:
+        try:
+            return int(display)
+        except (TypeError, ValueError):
+            return None
+    raw = os.environ.get("DISPLAY", "").split(":")[-1].split(".")[0]
+    if raw.lstrip("-").isdigit():
+        return int(raw)
+    return None
+
+
+def _kill_process_group(pgid):
+    if not pgid:
+        return
+    try:
+        os.killpg(int(pgid), getattr(signal, "SIGKILL", signal.SIGTERM))
+    except (AttributeError, OSError):
+        pass
+
+
+def _xclip_children(pid):
+    """Direct children of an xclip parent. Silent mode forks after it owns the selection."""
+    kids = []
+    if not pid:
+        return kids
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return kids
+    needle = "PPid:\t%d\n" % int(pid)
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/status" % name, "r", encoding="utf-8", errors="replace") as handle:
+                status = handle.read(4096)
+        except OSError:
+            continue
+        if needle in status:
+            kids.append(int(name))
+    return kids
+
+
+def _reap_xclip(proc, kill=False):
+    """Wait out an xclip parent. On timeout, also kill the selection server it forked.
+
+    Default xclip (silent) calls fork() only after XSetSelectionOwner succeeds,
+    then the parent exits. The child does not setsid, so it keeps the parent's
+    group when we started a new session — but if the parent has already exited,
+    killpg on that pid is ESRCH and the server is left behind. Scan /proc for
+    the child before the parent is reaped, and kill that pid directly.
+    """
+    if proc is None:
+        return
+    children = []
+    if kill:
+        parent = int(getattr(proc, "pid", 0) or 0)
+        children = _xclip_children(parent)
+        _kill_process_group(parent)
+        for child in children:
+            try:
+                os.kill(child, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    except OSError:
+        pass
+    # Parent exit can race the /proc scan. One more pass after wait, then
+    # the group kill covers a child that inherited the new session.
+    if kill:
+        parent = int(getattr(proc, "pid", 0) or 0)
+        for child in _xclip_children(parent):
+            if child not in children:
+                try:
+                    os.kill(child, getattr(signal, "SIGKILL", signal.SIGTERM))
+                except OSError:
+                    pass
+        _kill_process_group(parent)
+
+
+def _drop_clipboard_group(display):
+    number = _clipboard_display(display)
+    if number is None:
+        return
+    groups = _clipboard_groups.pop(number, ())
+    for pgid in groups:
+        _kill_process_group(pgid)
+
+
+def stop_clipboard_servers(display):
+    """Drop selection servers for a display that is going away."""
+    with _clipboard_lock:
+        _drop_clipboard_group(display)
+
+
+def xclip_call(argv, data, env, timeout, display=None):
+    """Serialize xclip. A timed-out set must not leave its forked server running."""
+    output = "-o" in argv
+    with _clipboard_lock:
+        if not output:
+            _drop_clipboard_group(display)
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                # A set forks and keeps inherited pipes open. DEVNULL lets the
+                # parent exit; a get must use a pipe so we can read the bytes.
+                stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                start_new_session=True,
+            )
+            pgid = proc.pid
+            out, _ = proc.communicate(data, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _reap_xclip(proc, kill=True)
+            return None, "timeout"
+        except OSError:
+            _reap_xclip(proc, kill=True)
+            return None, "error"
+        if proc.returncode not in (0, None):
+            _reap_xclip(proc, kill=True)
+            return None, "error"
+        if not output:
+            number = _clipboard_display(display)
+            if number is not None and pgid:
+                _clipboard_groups.setdefault(number, set()).add(int(pgid))
+        return out or b"", ""
+
+
 def clipboard_set(display, text):
     tool = clipboard_tool()
     if tool is None:
         return False
     env = dict(os.environ, DISPLAY=":%d" % display)
-    try:
-        # xclip forks to keep serving the selection; the parent exits once it
-        # has read stdin.
-        subprocess.run([tool, "-selection", "clipboard", "-i"], input=text.encode("utf-8"), env=env,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
-        return True
-    except (OSError, subprocess.SubprocessError):
+    _, err = xclip_call([tool, "-selection", "clipboard", "-i"], text.encode("utf-8"), env, 3, display)
+    return err == ""
+
+
+def clipboard_set_png(display, data):
+    """Put one PNG on the desktop clipboard. data is already decoded."""
+    tool = clipboard_tool()
+    if tool is None or png_payload_ok(data, H264_CLIP_MAX):
         return False
+    env = dict(os.environ, DISPLAY=":%d" % display)
+    _, err = xclip_call(
+        [tool, "-selection", "clipboard", "-t", "image/png", "-i"],
+        data, env, 5, display,
+    )
+    return err == ""
+
+
+def clipboard_get_png(display):
+    tool = clipboard_tool()
+    if tool is None:
+        return None
+    env = dict(os.environ, DISPLAY=":%d" % display)
+    out, err = xclip_call(
+        [tool, "-selection", "clipboard", "-o", "-t", "image/png"],
+        None, env, 3, display,
+    )
+    if err or png_payload_ok(out, H264_CLIP_MAX):
+        return None
+    return out
+
+
+# Windows reserved device names, compared case-insensitively without an extension.
+_DROP_RESERVED = {
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+}
+# Path separators, drive punctuation, and shell/glob metacharacters never
+# survive as a filename. A NUL is stripped before this check so it cannot
+# truncate the name the kernel sees.
+_DROP_BAD = set("\\/:*?\"<>|;$`!&")
+
+
+def h264_drop_name(name):
+    """One safe basename. Paths, '..', and illegal characters never survive.
+
+    Windows and Linux disagree on what a filename may contain. Collapse both
+    path styles, including a drive letter, an absolute path, and a traversal
+    such as ``../../etc/passwd``, so the drop cannot leave the incoming
+    folder. Hidden names, device names, and control characters are refused
+    rather than rewritten: a rewritten name would hide what the viewer sent.
+    """
+    if not isinstance(name, str):
+        raise ValueError("name is invalid")
+    raw = name.replace("\x00", "").replace("\\", "/")
+    # "C:/Windows/notepad.exe" and "C:notepad.exe" both lose the drive.
+    if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+        raw = raw[2:]
+    raw = raw.split("/")[-1].strip().rstrip(". ")
+    if not raw or raw in (".", "..") or raw.startswith(".") or len(raw) > 180:
+        raise ValueError("name is invalid")
+    if any(ord(ch) < 32 or ch in _DROP_BAD for ch in raw):
+        raise ValueError("name is invalid")
+    stem = raw.split(".", 1)[0].rstrip(" .").lower()
+    if stem in _DROP_RESERVED:
+        raise ValueError("name is invalid")
+    return raw
+
+
+def h264_drop_dir():
+    """The only directory a player drop may create, mode 0o755."""
+    folder = Path(FILE_HOME) / "素材" / "传入"
+    folder.mkdir(parents=True, mode=0o755, exist_ok=True)
+    try:
+        os.chmod(folder, 0o755)
+    except OSError:
+        pass
+    resolved = folder.resolve()
+    home = Path(FILE_HOME).resolve()
+    if resolved != home / "素材" / "传入":
+        raise ValueError("drop directory escaped")
+    if not folder.is_dir() or folder.is_symlink():
+        raise ValueError("drop directory is not a directory")
+    return folder
+
+
+def h264_drop_path(name):
+    """A file dropped onto the player lands in ~/素材/传入, under UploadHardMax.
+
+    The cleaned basename is joined lexically first. resolve() then follows a
+    symlink that an earlier drop (or anything else) planted in the incoming
+    folder, and that resolved path is refused. The destination itself must
+    not already be a symlink either.
+    """
+    base = h264_drop_name(name)
+    folder = h264_drop_dir()
+    lexical = folder / base
+    if lexical.parent != folder or lexical.name != base:
+        raise ValueError("name is invalid")
+    path = lexical.resolve()
+    if path.parent != folder.resolve() or lexical.is_symlink() or path.is_symlink():
+        raise ValueError("name is invalid")
+    return str(path)
+
+
+class _B64Chunks:
+    """Decode a base64 string in pieces. The whole file is never one buffer."""
+
+    def __init__(self, payload, limit):
+        if not isinstance(payload, str) or not payload.isascii():
+            raise ValueError("payload is invalid")
+        compact = "".join(payload.split())
+        if not compact or len(compact) % 4 or len(compact) > limit * 2:
+            raise ValueError("payload is invalid")
+        self._payload = compact
+        self._limit = limit
+        self._at = 0
+        self.total = 0
+
+    def read(self, size):
+        if self._at >= len(self._payload):
+            return b""
+        # Keep the slice a multiple of 4 so each decode stands alone.
+        take = max(4, (size // 3) * 4)
+        piece = self._payload[self._at:self._at + take]
+        self._at += len(piece)
+        try:
+            data = base64.b64decode(piece, validate=True)
+        except ValueError as exc:
+            raise ValueError("payload is invalid") from exc
+        self.total += len(data)
+        if self.total > self._limit:
+            raise ValueError("file is too large")
+        return data
+
+
+def h264_drop_write(path, payload):
+    """Write one drop under the incoming folder, 1 MiB at a time.
+
+    The sibling .partial is renamed only after the whole decode succeeds, so
+    a bad or oversized payload never becomes a visible file. The payload is
+    decoded in 4-character pieces and copied in 1 MiB reads: neither the
+    base64 string nor the file is held as one buffer. A symlink that appears
+    between the path check and the rename is unlinked rather than followed.
+    """
+    folder = h264_drop_dir()
+    dest = Path(path)
+    if not dest.is_absolute():
+        raise ValueError("name is invalid")
+    dest = dest.resolve()
+    if dest.parent != folder.resolve() or dest.is_symlink():
+        raise ValueError("name is invalid")
+    if h264_drop_name(dest.name) != dest.name:
+        raise ValueError("name is invalid")
+    partial = dest.with_name(dest.name + ".partial")
+    if partial.parent != folder.resolve() or partial.is_symlink():
+        raise ValueError("name is invalid")
+    source = _B64Chunks(payload, H264_DROP_MAX)
+    fd = None
+    try:
+        # O_NOFOLLOW is not portable here. Refuse a symlink, open the sibling
+        # without creating a parent, then rename over dest so a replaced file
+        # cannot be followed. file_write would mkdir the parent, which a
+        # dropped payload must never do.
+        if dest.is_symlink() or partial.is_symlink():
+            raise ValueError("name is invalid")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(str(partial), flags, 0o644)
+        while True:
+            chunk = source.read(1 << 20)
+            if not chunk:
+                break
+            os.write(fd, chunk)
+        if source.total > H264_DROP_MAX or source.total == 0:
+            raise ValueError("file is too large" if source.total else "payload is invalid")
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        if dest.is_symlink():
+            dest.unlink()
+        os.replace(partial, dest)
+    except Exception:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if not partial.is_symlink():
+                partial.unlink()
+        except OSError:
+            pass
+        raise
+    return source.total
 
 
 def clipboard_get(display):
@@ -5921,8 +6833,7 @@ function requestKey(reason){const n=performance.now();if(n-lastKeyReq<500)return
 // ---- video
 function parseVideo(buf){const dv=new DataView(buf),hl=dv.getUint32(0),pl=dv.getUint32(4);const h=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,8,hl)));return{h,data:new Uint8Array(buf,8+hl,pl)}}
 function resetDecoder(){try{decoder&&decoder.state!=="closed"&&decoder.close()}catch(_){}decoder=null;needKey=true}
-function onVideo(buf){const{h,data}=parseVideo(buf);
- if(h.key&&decoder&&decoder.state!=="closed"&&decoder.decodeQueueSize>4)resetDecoder();
+function onVideo(buf){const{h,data}=parseVideo(buf);if(h.key&&decoder&&decoder.state!=="closed"&&decoder.decodeQueueSize>4)resetDecoder();
  if(!decoder||decoder.state==="closed"){if(!h.key){requestKey("missing_key");return}
   decoder=new VideoDecoder({output:f=>{try{if(surface.width!==f.displayWidth)surface.width=f.displayWidth;if(surface.height!==f.displayHeight)surface.height=f.displayHeight;ctx.drawImage(f,0,0);markRender()}finally{setTimeout(()=>f.close(),30)}},error:()=>{resetDecoder();requestKey("decoder_error")}});
   decoder.configure({codec:h.codec||"avc1.42C029",optimizeForLatency:true});needKey=true}
@@ -5938,7 +6849,8 @@ function pump(){if(!sb||sb.updating||!mq.length)return;sb.appendBuffer(mq.shift(
 // ---- connection
 function watchVideo(){if(!ws||ws.readyState!==1)return;const idle=performance.now()-(gotFrame?lastRender:connectAt);if(idle>1800)requestKey("stalled");if(idle>6000){try{ws.close()}catch(_){}}}
 setInterval(watchVideo,1000);
-function connect(){connectAt=performance.now();gotFrame=false;streamStopped=false;const qs=[];if(USE_MSE)qs.push("mse=1");if(WANT_INPUT)qs.push("input=1");for(const k of["w","fps"]){const v=Q.get(k);if(v)qs.push(k+"="+encodeURIComponent(v))}const url=location.href.split("#")[0].replace(/^http/,"ws").replace(/h264\.html.*$/,"h264")+(qs.length?"?"+qs.join("&"):"");
+function startAudio(){if(window.__maclawAudio)return;window.__maclawAudio=1;const a=document.createElement("audio");a.autoplay=true;a.src=location.pathname.replace(/h264\.html$/,"audio")+location.search;const go=()=>{a.play().catch(()=>{})};document.addEventListener("pointerdown",go,{once:true});go()}
+function connect(){connectAt=performance.now();gotFrame=false;streamStopped=false;const qs=[];if(USE_MSE)qs.push("mse=1");if(WANT_INPUT)qs.push("input=1");for(const k of["w","fps"]){const v=Q.get(k);if(v)qs.push(k+"="+encodeURIComponent(v))}startAudio();const url=location.href.split("#")[0].replace(/^http/,"ws").replace(/h264\.html.*$/,"h264")+(qs.length?"?"+qs.join("&"):"");
  opened=false;ws=new WebSocket(url);ws.binaryType="arraybuffer";show();
  ws.onopen=()=>{opened=true;noteStream("connect")};
  ws.onmessage=e=>{if(typeof e.data==="string"){control(JSON.parse(e.data));return}if(!USE_MSE)onVideo(e.data);else{if(mq.length>=8){mq=[];ws.close();return}mq.push(e.data);pump()}};
@@ -5952,6 +6864,7 @@ let renegTimer=0;
 function renegotiateStream(w){const width=Math.round(w||0);if(width<320||width>3840||streamStopped)return;const next=String(width-width%2);if(Q.get("w")===next)return;Q.set("w",next);clearTimeout(renegTimer);renegTimer=setTimeout(()=>{if(!ws){connect();return}renegotiating=true;try{if(ws.readyState<2)ws.close()}catch(_){}},400)}
 window.addEventListener("message",event=>{const data=event.data;if(event.source!==window.parent||!data||data.source!=="maclaw-desktop")return;if(data.type==="stream-ping"){noteStream("pong");return}if(data.type==="stream-resize")renegotiateStream(data.w)});
 function control(m){if(m.type==="hello"){inputOn=WANT_INPUT&&!!m.input;if(m.display_state&&m.display_state!=="running"){streamStopped=true;status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");try{ws.close()}catch(_){}}show()}else if(m.type==="display_state"){if(m.state&&m.state!=="running"){streamStopped=true;status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");try{ws.close()}catch(_){}}}else if(m.type==="lease"){const was=lease;lease=m.holder||"";inputOn=WANT_INPUT&&!!m.input;if(was==="you"&&lease!=="you")releaseLocal();show()}
+ else if(m.type==="clipboard"&&typeof m.image_base64==="string"&&m.image_base64){if(m.image_base64.length>1048576*2)return;try{const bin=atob(m.image_base64);if(bin.length<24||bin.charCodeAt(0)!==0x89||bin.slice(1,8)!=="PNG\r\n\x1a\n"||bin.slice(12,16)!=="IHDR")return;const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);const item=new ClipboardItem({"image/png":new Blob([bytes],{type:"image/png"})});if(navigator.clipboard&&navigator.clipboard.write)navigator.clipboard.write([item]).catch(()=>{})}catch(_){}}
  else if(m.type==="clipboard"&&typeof m.text==="string"){if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(m.text).catch(()=>{})}
  else if(m.type==="input_error"){if(m.code==="sequence_gap"&&typeof m.expected==="number")seq=m.expected}}
 // ---- input
@@ -5975,8 +6888,17 @@ function bind(){const el=surface;
   if(pasteHold&&pasteHold.code===code){clearTimeout(pasteHold.timer);pasteHold=null;queue({t:"key",code,down:true})}
   held.delete(code);queue({t:"key",code,down:false});
   if((e.ctrlKey||e.metaKey||code.startsWith("Control"))&&(e.code==="KeyC"||e.code==="KeyX"))setTimeout(()=>send("clipboard_get"),250)});
- window.addEventListener("paste",e=>{if(!inputOn)return;const text=(e.clipboardData&&e.clipboardData.getData("text/plain"))||"";e.preventDefault();if(text)send("clipboard_set",{text});
+ function readFileB64(file,done,limit){if(file&&file.size>(limit||1048576)){done("");return}const r=new FileReader();r.onload=()=>{const s=String(r.result||"");done(s.slice(s.indexOf(",")+1))};r.onerror=()=>done("");r.readAsDataURL(file)}
+ window.addEventListener("paste",e=>{if(!inputOn)return;e.preventDefault();
+  const items=(e.clipboardData&&e.clipboardData.items)||[];let image=null;
+  for(let i=0;i<items.length;i++){if(items[i].type==="image/png"){image=items[i].getAsFile();break}}
+  if(image){if(image.size>1048576)return;readFileB64(image,b=>{if(b)send("clipboard_set",{image_base64:b})});}
+  else{const text=(e.clipboardData&&e.clipboardData.getData("text/plain"))||"";if(text)send("clipboard_set",{text})}
   if(pasteHold){clearTimeout(pasteHold.timer);const code=pasteHold.code;pasteHold=null;queue({t:"key",code,down:true})}});
+  function dropName(raw){let name=String(raw||"").replace(/\0/g,"").replace(/\\/g,"/");if(name.length>=2&&name[1]===":"&&/[A-Za-z]/.test(name[0]))name=name.slice(2);name=(name.split("/").pop()||"").trim().replace(/[. ]+$/g,"");if(!name||name==="."||name===".."||name.startsWith(".")||name.length>180)return"";if(/[\u0000-\u001f\\/:*?"<>|;$`!&]/.test(name))return"";const stem=name.split(".")[0].replace(/[. ]+$/g,"").toLowerCase();if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(stem))return"";return name}
+  window.addEventListener("dragover",e=>{if(inputOn)e.preventDefault()});
+  window.addEventListener("drop",e=>{if(!inputOn)return;e.preventDefault();const files=(e.dataTransfer&&e.dataTransfer.files)||[];
+   for(let i=0;i<files.length&&i<8;i++){(function(file){if(!file||file.size<=0||file.size>8388608)return;const name=dropName(file.name);if(!name)return;readFileB64(file,b=>{if(b)send("file_drop",{name:name,data_base64:b})},8388608)})(files[i])}});
  window.addEventListener("blur",()=>{if(held.size||pasteHold){releaseLocal();queue({t:"release"})}})}
 async function start(){if(!HAS_WC&&!HAS_MSE){fallback();return}if(USE_MSE)await setupMSE();else ctx=surface.getContext("2d");bind();if(WANT_INPUT)surface.focus();connect()}
 start();
@@ -6516,20 +7438,81 @@ class H264Viewer:
         elif kind == "input":
             self.handle_input(message)
         elif kind == "clipboard_set":
-            text = message.get("text")
-            if not isinstance(text, str) or len(text) > 1024 * 1024:
-                return
             if not self.input_allowed():
                 self.send_json({"type": "input_error", "code": "view_only"})
+                return
+            image = message.get("image_base64")
+            if isinstance(image, str) and image:
+                # Base64 grows by 4/3. Reject before decoding so a huge string
+                # never becomes a buffer, and a non-PNG never reaches xclip.
+                if len(image) > H264_CLIP_MAX * 2:
+                    self.send_json({"type": "input_error", "code": "clipboard_too_large"})
+                    return
+                try:
+                    data = base64.b64decode(image, validate=True)
+                except ValueError:
+                    self.send_json({"type": "input_error", "code": "clipboard_invalid"})
+                    return
+                reason = png_payload_ok(data, H264_CLIP_MAX)
+                if reason:
+                    self.send_json({"type": "input_error", "code": reason})
+                    return
+                if not clipboard_set_png(self.display, data):
+                    self.send_json({"type": "input_error", "code": "clipboard_unavailable"})
+                return
+            text = message.get("text")
+            if not isinstance(text, str) or len(text) > 1024 * 1024:
                 return
             if not clipboard_set(self.display, text):
                 self.send_json({"type": "input_error", "code": "clipboard_unavailable"})
         elif kind == "clipboard_get":
             if not self.input_allowed():
                 return
+            png = clipboard_get_png(self.display)
+            if png is not None:
+                self.send_json({"type": "clipboard", "mime": "image/png",
+                                "image_base64": base64.b64encode(png).decode("ascii")})
+                return
             text = clipboard_get(self.display)
             if text is not None:
                 self.send_json({"type": "clipboard", "text": text})
+        elif kind == "file_drop":
+            # View-only never writes. Check that before decoding the payload
+            # so a watcher cannot spend memory or disk on a file it cannot save.
+            if not self.want_input or not self.input_allowed():
+                self.send_json({"type": "input_error", "code": "view_only"})
+                return
+            name = message.get("name")
+            payload = message.get("data_base64")
+            if not isinstance(name, str) or not isinstance(payload, str):
+                self.send_json({"type": "input_error", "code": "file_rejected"})
+                return
+            # Length is the cheap gate. Decoding and the path check happen
+            # only after it, and both still re-check the decoded size.
+            if len(payload) > H264_DROP_MAX * 2:
+                self.send_json({"type": "input_error", "code": "file_too_large"})
+                return
+            try:
+                path = h264_drop_path(name)
+                written = h264_drop_write(path, payload)
+            except ValueError as exc:
+                text = str(exc)
+                code = "file_too_large" if "too large" in text else "file_rejected"
+                self.send_json({"type": "input_error", "code": code})
+                return
+            except OSError:
+                self.send_json({"type": "input_error", "code": "file_rejected"})
+                return
+            # Tell the viewer the cleaned name, not the container path.
+            # name is the cleaned basename. path stays for older players that
+            # still render the container location; it is never outside the
+            # incoming folder (h264_drop_path already refused that).
+            self.send_json({
+                "type": "file_saved",
+                "name": Path(path).name,
+                "path": path,
+                "bytes": written,
+            })
 
     def handle_input(self, message):
         try:
@@ -7285,6 +8268,9 @@ def start_bot_desktop(key, display, proxy=""):
         write_pids(key, pids)
         wait_for(lambda: Path("/tmp/.X11-unix/X%d" % display).exists(), "display :%d" % display)
     keep_screen_awake(display)
+    ensure_atspi()
+    ensure_office_compat()
+    env.update(audio_env(display))
     bus = Path("/tmp/.maclaw-dbus-%d" % display)
     if pid_alive(pids.get("dbus")) and bus.exists():
         env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s" % bus
@@ -7824,6 +8810,8 @@ def ensure_bot_vnc(key, display):
         env = os.environ.copy()
         env["DISPLAY"] = ":%d" % display
         rfb = vnc_rfb_port(display)
+        # x11vnc carries no audio. The sound card is the same one (audio_env);
+        # the browser plays it through the token-checked /audio endpoint.
         x11 = spawn(["x11vnc", "-display", ":%d" % display, "-nopw", "-localhost", "-forever", "-shared", "-rfbport", str(rfb)], env, log)
         web = spawn(["websockify", "--web", "/usr/share/novnc", "127.0.0.1:%d" % ws, "localhost:%d" % rfb], env, log)
         pids["x11vnc"] = x11.pid
@@ -9251,11 +10239,16 @@ def ctl_run(argv, data=None, timeout=10):
 def ctl_clipboard_get(request):
     target = str(request.get("type") or "text")
     if target == "image":
-        code, out, _ = ctl_run(["xclip", "-selection", "clipboard", "-o", "-t", "image/png"])
-        if code != 0 or not out.startswith(b"\x89PNG"):
+        out, err = xclip_call(
+            ["xclip", "-selection", "clipboard", "-o", "-t", "image/png"],
+            None, os.environ, 3, None,
+        )
+        if err or not out:
             return {"ok": True, "type": "image", "empty": True}
         if len(out) > CTL_IMAGE_MAX:
             return {"ok": False, "error": "clipboard image is larger than %d bytes" % CTL_IMAGE_MAX}
+        if png_payload_ok(out, CTL_IMAGE_MAX):
+            return {"ok": True, "type": "image", "empty": True}
         return {"ok": True, "type": "image", "mime": "image/png", "image_base64": base64.b64encode(out).decode()}
     code, out, _ = ctl_run(["xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING"])
     if code != 0:
@@ -9268,11 +10261,16 @@ def ctl_clipboard_get(request):
 
 def ctl_clipboard_set(request):
     if request.get("image_base64"):
+        raw = request["image_base64"]
+        # Same 4/3 bound as the viewer path: reject before decode so a huge
+        # string never becomes a buffer.
+        if not isinstance(raw, str) or len(raw) > CTL_IMAGE_MAX * 2:
+            return {"ok": False, "error": "clipboard image must be a PNG up to %d bytes" % CTL_IMAGE_MAX}
         try:
-            data = base64.b64decode(str(request["image_base64"]), validate=True)
+            data = base64.b64decode(raw, validate=True)
         except ValueError:
             return {"ok": False, "error": "image_base64 is not base64"}
-        if not data.startswith(b"\x89PNG") or len(data) > CTL_IMAGE_MAX:
+        if png_payload_ok(data, CTL_IMAGE_MAX):
             return {"ok": False, "error": "clipboard image must be a PNG up to %d bytes" % CTL_IMAGE_MAX}
         targets = [("clipboard", "image/png", data)]
     else:
@@ -9293,18 +10291,13 @@ def ctl_clipboard_set(request):
                 return {"ok": False, "error": "clipboard html is larger than %d bytes" % CTL_TEXT_MAX}
             targets = [("clipboard", "text/html", hdata), ("primary", "UTF8_STRING", data)]
     for selection, mime, payload in targets:
-        # xclip keeps serving the selection in the background; its output
-        # must not hold the docker exec pipe open.
-        try:
-            proc = subprocess.Popen(
-                ["xclip", "-selection", selection, "-t", mime, "-i"],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            proc.communicate(payload, timeout=10)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"ok": False, "error": "xclip failed: %s" % exc}
-        if proc.returncode != 0:
+        # xclip forks a selection server. Timeout or a non-zero exit kills
+        # that process group so it cannot outlive this docker exec.
+        _, err = xclip_call(
+            ["xclip", "-selection", selection, "-t", mime, "-i"],
+            payload, os.environ, 10, None,
+        )
+        if err:
             return {"ok": False, "error": "xclip failed"}
     return {"ok": True, "bytes": len(data)}
 
@@ -9977,7 +10970,11 @@ def app_menu_category(categories):
 
 # 常用: the applications a person reaches for most, listed first in the start
 # menu. Each stays in its own category too. Only the ones installed are shown,
-# in this order. The first desktop id found wins for each entry.
+# in this order. The first desktop id found wins for each entry. A missing id
+# falls back to an installed entry whose Exec starts the same program, so a
+# renamed .desktop (drawing.desktop, pdfarranger.desktop) still appears. An
+# entry with no matching file is skipped, never pointed at a path that is not
+# there.
 APP_MENU_FREQUENT_IDS = (
     ("maclaw-browser.desktop", "chromium.desktop"),
     ("maclaw-files.desktop", "thunar.desktop"),
@@ -9987,21 +10984,71 @@ APP_MENU_FREQUENT_IDS = (
     ("atril.desktop",),
     ("galculator.desktop",),
     ("xfce4-screenshooter.desktop",),
+    ("org.flameshot.Flameshot.desktop", "flameshot.desktop"),
+    ("com.github.maoschanz.drawing.desktop", "drawing.desktop", "org.gnome.drawing.desktop"),
+    ("com.github.jeromerobert.pdfarranger.desktop", "pdfarranger.desktop"),
     ("mpv.desktop",),
     ("xarchiver.desktop",),
     ("mousepad.desktop",),
 )
+# Basename of Exec when none of the desktop ids above is installed.
+APP_MENU_FREQUENT_BINS = (
+    ("chromium", "chromium-browser"),
+    ("thunar",),
+    ("xfce4-terminal",),
+    ("libreoffice", "soffice"),
+    ("libreoffice", "soffice"),
+    ("atril", "evince"),
+    ("galculator",),
+    ("xfce4-screenshooter",),
+    ("flameshot",),
+    ("drawing",),
+    ("pdfarranger",),
+    ("mpv",),
+    ("xarchiver",),
+    ("mousepad",),
+)
+
+
+def app_menu_exec_bin(exec_line):
+    """Basename of the program an Exec line starts, without field codes."""
+    argv = desktop_exec_argv(exec_line)
+    if not argv:
+        return ""
+    binary = os.path.basename(argv[0]).casefold()
+    if binary in ("env", "gtk-launch", "exo-open") and len(argv) > 1:
+        binary = os.path.basename(argv[1]).casefold()
+    return binary
 
 
 def app_menu_frequent(rows):
-    """Rows of the installed frequent applications, in APP_MENU_FREQUENT_IDS order."""
+    """Rows of the installed frequent applications, in APP_MENU_FREQUENT_IDS order.
+
+    Each entry is a real row from app_menu_rows, so its desktop id is a file
+    that was listed. A preferred id wins. Otherwise the first row whose Exec
+    starts the same program is used. Nothing is invented when neither matches.
+    """
     by_id = {item[2]: item for item in rows or ()}
     picked = []
-    for ids in APP_MENU_FREQUENT_IDS:
+    used = set()
+    for index, ids in enumerate(APP_MENU_FREQUENT_IDS):
+        chosen = None
         for desktop_id in ids:
-            if desktop_id in by_id:
-                picked.append(by_id[desktop_id])
+            if desktop_id in by_id and desktop_id not in used:
+                chosen = by_id[desktop_id]
                 break
+        if chosen is None and index < len(APP_MENU_FREQUENT_BINS):
+            wanted = {name.casefold() for name in APP_MENU_FREQUENT_BINS[index]}
+            for item in rows or ():
+                if item[2] in used:
+                    continue
+                if app_menu_exec_bin(item[3]) in wanted:
+                    chosen = item
+                    break
+        if chosen is None:
+            continue
+        used.add(chosen[2])
+        picked.append(chosen)
     return picked
 
 

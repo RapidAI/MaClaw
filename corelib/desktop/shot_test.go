@@ -81,10 +81,16 @@ func TestShotScriptAndDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`-resize "1024x>"`, `"webp:$o"`, "-quality 80", "getmouselocation", "maclaw-a11y-", `-crop "${rw}x${rh}+${rx}+${ry}"`, shotMetaPrefix} {
+	for _, want := range []string{`-resize "1024x>"`, `"webp:$o"`, "-quality 80", "getmouselocation", "maclaw-a11y-", `-crop "${rw}x${rh}+${rx}+${ry}"`, shotMetaPrefix, "timeout -k 2 8 xwd", "set -o pipefail", "fast path timed out", "falling back", `import -window root "png:$f"`, "import failed; falling back", "scrot -o", "scrot failed", "has no capture tool", "trap 'rm -rf \"$d\"' EXIT", "trap - EXIT"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script lacks %q", want)
 		}
+	}
+	if strings.Contains(script, "xwd -silent -root 2>/dev/null") || strings.Contains(script, `convert xwd:- "png:$f" >/dev/null 2>&1`) {
+		t.Fatal("fast path must not swallow xwd or convert errors")
+	}
+	if strings.Contains(script, "rm -rf \"$d\"; exit 1") || strings.Contains(script, "rm -rf \"$d\"\n  exit 1") {
+		t.Fatal("failure paths must leave cleanup to the EXIT trap")
 	}
 	win, err := ShotScript("snake.png", ShotOptions{Window: "NEON SERPENT"})
 	if err != nil {

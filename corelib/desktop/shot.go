@@ -272,12 +272,12 @@ consider $(xdotool search --onlyvisible --name ` + pattern + ` 2>/dev/null)
 if [ -z "$wid" ]; then
   consider $(xdotool search --name ` + pattern + ` 2>/dev/null)
 fi
-[ -n "$wid" ] || { echo "desktop screenshot window was not found" >&2; rm -rf "$d"; exit 1; }
+[ -n "$wid" ] || { echo "desktop screenshot window was not found" >&2; exit 1; }
 `)
 	}
 	// A missing id fails here. Importing the root first would spend a full
 	// frame grab and only then report that the window does not exist.
-	b.WriteString(`xwininfo -id "$wid" >/dev/null 2>&1 || { echo "desktop screenshot window was not found" >&2; rm -rf "$d"; exit 1; }
+	b.WriteString(`xwininfo -id "$wid" >/dev/null 2>&1 || { echo "desktop screenshot window was not found" >&2; exit 1; }
 `)
 	// Map first so a minimized game is on the composite, then raise and
 	// activate. --sync returns when the window manager has focused it;
@@ -292,23 +292,23 @@ sleep 0.3
 
 // shotWindowGeometry reads the window frame from xwininfo and sets the crop.
 func shotWindowGeometry() string {
-	return `geo=$(xwininfo -id "$wid" 2>/dev/null) || { echo "desktop screenshot window was not found" >&2; rm -rf "$d"; exit 1; }
+	return `geo=$(xwininfo -id "$wid" 2>/dev/null) || { echo "desktop screenshot window was not found" >&2; exit 1; }
 ax=$(printf '%s\n' "$geo" | awk '/Absolute upper-left X:/ {print $NF; exit}')
 ay=$(printf '%s\n' "$geo" | awk '/Absolute upper-left Y:/ {print $NF; exit}')
 aw=$(printf '%s\n' "$geo" | awk '/^[[:space:]]*Width:/ {print $NF; exit}')
 ah=$(printf '%s\n' "$geo" | awk '/^[[:space:]]*Height:/ {print $NF; exit}')
-case "$ax" in ''|*[!0-9-]*|-*[!0-9]*|-) echo "desktop screenshot window has no geometry" >&2; rm -rf "$d"; exit 1 ;; esac
-case "$ay" in ''|*[!0-9-]*|-*[!0-9]*|-) echo "desktop screenshot window has no geometry" >&2; rm -rf "$d"; exit 1 ;; esac
-case "$aw" in ''|*[!0-9]*) echo "desktop screenshot window has no geometry" >&2; rm -rf "$d"; exit 1 ;; esac
-case "$ah" in ''|*[!0-9]*) echo "desktop screenshot window has no geometry" >&2; rm -rf "$d"; exit 1 ;; esac
-[ "$aw" -ge 1 ] && [ "$ah" -ge 1 ] || { echo "desktop screenshot window has no geometry" >&2; rm -rf "$d"; exit 1; }
+case "$ax" in ''|*[!0-9-]*|-*[!0-9]*|-) echo "desktop screenshot window has no geometry" >&2; exit 1 ;; esac
+case "$ay" in ''|*[!0-9-]*|-*[!0-9]*|-) echo "desktop screenshot window has no geometry" >&2; exit 1 ;; esac
+case "$aw" in ''|*[!0-9]*) echo "desktop screenshot window has no geometry" >&2; exit 1 ;; esac
+case "$ah" in ''|*[!0-9]*) echo "desktop screenshot window has no geometry" >&2; exit 1 ;; esac
+[ "$aw" -ge 1 ] && [ "$ah" -ge 1 ] || { echo "desktop screenshot window has no geometry" >&2; exit 1; }
 [ "$ax" -lt 0 ] && aw=$((aw+ax)) && ax=0
 [ "$ay" -lt 0 ] && ah=$((ah+ay)) && ay=0
-[ "$aw" -ge 1 ] && [ "$ah" -ge 1 ] || { echo "desktop screenshot window is outside the ${sw}x${sh} screen" >&2; rm -rf "$d"; exit 1; }
-[ "$ax" -lt "$sw" ] && [ "$ay" -lt "$sh" ] || { echo "desktop screenshot window is outside the ${sw}x${sh} screen" >&2; rm -rf "$d"; exit 1; }
+[ "$aw" -ge 1 ] && [ "$ah" -ge 1 ] || { echo "desktop screenshot window is outside the ${sw}x${sh} screen" >&2; exit 1; }
+[ "$ax" -lt "$sw" ] && [ "$ay" -lt "$sh" ] || { echo "desktop screenshot window is outside the ${sw}x${sh} screen" >&2; exit 1; }
 [ $((ax+aw)) -le "$sw" ] || aw=$((sw-ax))
 [ $((ay+ah)) -le "$sh" ] || ah=$((sh-ay))
-[ "$aw" -ge 1 ] && [ "$ah" -ge 1 ] || { echo "desktop screenshot window is outside the ${sw}x${sh} screen" >&2; rm -rf "$d"; exit 1; }
+[ "$aw" -ge 1 ] && [ "$ah" -ge 1 ] || { echo "desktop screenshot window is outside the ${sw}x${sh} screen" >&2; exit 1; }
 rx=$ax; ry=$ay; rw=$aw; rh=$ah
 `
 }
@@ -321,7 +321,6 @@ func shotWindowBlankGuard() string {
 	return `stats=$(convert "$f" -format '%[fx:mean] %[fx:standard_deviation]' info: 2>/dev/null) || stats=
 if [ -n "$stats" ] && echo "$stats" | awk '($1+0 < 0.02 && $2+0 < 0.004) { bad=1 } END { exit (bad ? 0 : 1) }'; then
   echo "desktop screenshot window is blank after raising it. Call action=screenshot with the same window again." >&2
-  rm -rf "$d"
   exit 1
 fi
 `
@@ -350,22 +349,63 @@ func ShotScript(name string, opts ShotOptions) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(`d=$(mktemp -d) || exit 1
+trap 'rm -rf "$d"' EXIT
 f="$d/screen.png"
 o="$d/out"
-command -v convert >/dev/null 2>&1 || { echo "desktop screenshot options need ImageMagick convert" >&2; rm -rf "$d"; exit 1; }
+command -v convert >/dev/null 2>&1 || { echo "desktop screenshot options need ImageMagick convert" >&2; exit 1; }
 `)
 	b.WriteString(shotWindowPrelude(opts.Window))
-	b.WriteString(`import -window root "png:$f" >/dev/null 2>&1 || { rm -rf "$d"; exit 1; }
+	b.WriteString(`fast() {
+  command -v xwd >/dev/null 2>&1 || return 1
+  rm -f "$f"
+  set -o pipefail
+  timeout -k 2 8 xwd -silent -root 2>"$d/fast.err" | timeout -k 2 8 convert xwd:- "png:$f" 2>>"$d/fast.err"
+  fs=$?
+  set +o pipefail
+  if [ "$fs" -eq 0 ] && [ -s "$f" ]; then
+    return 0
+  fi
+  rm -f "$f"
+  if [ "$fs" -eq 124 ] || [ "$fs" -eq 137 ]; then
+    echo "desktop screenshot fast path timed out; falling back" >&2
+  elif [ -s "$d/fast.err" ]; then
+    echo "desktop screenshot fast path failed; falling back" >&2
+    cat "$d/fast.err" >&2
+  else
+    echo "desktop screenshot fast path produced no image; falling back" >&2
+  fi
+  return 1
+}
+if ! fast; then
+  rm -f "$f"
+  if command -v import >/dev/null 2>&1; then
+    import -window root "png:$f" 2>"$d/import.err"
+    if [ $? -ne 0 ] || [ ! -s "$f" ]; then
+      echo "desktop screenshot import failed; falling back" >&2
+      [ -s "$d/import.err" ] && cat "$d/import.err" >&2
+      rm -f "$f"
+    fi
+  fi
+  if [ ! -s "$f" ] && command -v scrot >/dev/null 2>&1; then
+    scrot -o "$f" 2>"$d/scrot.err"
+    if [ $? -ne 0 ] || [ ! -s "$f" ]; then
+      echo "desktop screenshot scrot failed" >&2
+      [ -s "$d/scrot.err" ] && cat "$d/scrot.err" >&2
+      rm -f "$f"
+    fi
+  fi
+  [ -s "$f" ] || { echo "desktop screenshot has no capture tool" >&2; exit 1; }
+fi
 `)
 	// A window shot is saved after the crop. Saving $f here would store the
 	// whole desktop, including whatever else is open beside the window.
 	if safe != "" && opts.Window == "" {
 		path := desktopShotDir + "/" + safe
-		b.WriteString("mkdir -p " + desktopShotDir + ` && cp "$f" ` + path + " && chmod 644 " + path + ` || { rm -rf "$d"; exit 1; }` + "\n")
+		b.WriteString("mkdir -p " + desktopShotDir + ` && cp "$f" ` + path + " && chmod 644 " + path + ` || exit 1` + "\n")
 	}
 	b.WriteString(`set -- $(identify -format '%w %h' "$f" 2>/dev/null)
 sw=$1; sh=$2
-[ -n "$sw" ] && [ -n "$sh" ] || { rm -rf "$d"; exit 1; }
+[ -n "$sw" ] && [ -n "$sh" ] || exit 1
 cx=-; cy=-
 eval "$(xdotool getmouselocation --shell 2>/dev/null | grep -E '^[XY]=[0-9]+$')"
 [ -n "$X" ] && cx=$X && cy=$Y
@@ -376,7 +416,7 @@ eval "$(xdotool getmouselocation --shell 2>/dev/null | grep -E '^[XY]=[0-9]+$')"
 	if opts.Cursor {
 		b.WriteString(`if [ "$cx" != "-" ]; then
   p="$cx,$cy $cx,$((cy+17)) $((cx+4)),$((cy+13)) $((cx+7)),$((cy+20)) $((cx+10)),$((cy+19)) $((cx+7)),$((cy+12)) $((cx+12)),$((cy+12))"
-  convert "$f" -fill black -stroke white -strokewidth 1 -draw "polygon $p" "png:$d/draw.png" >/dev/null 2>&1 || { rm -rf "$d"; exit 1; }
+  convert "$f" -fill black -stroke white -strokewidth 1 -draw "polygon $p" "png:$d/draw.png" >/dev/null 2>&1 || exit 1
   mv "$d/draw.png" "$f"
 fi
 `)
@@ -386,7 +426,7 @@ fi
 		// primitives go inline instead (they hold only numbers and colors).
 		b.WriteString(`m="/tmp/.maclaw-a11y-$(echo "${DISPLAY#:}" | cut -d. -f1).mvg"
 if [ -s "$m" ]; then
-  convert "$f" -draw "$(cat "$m")" "png:$d/draw.png" >/dev/null 2>&1 || { rm -rf "$d"; exit 1; }
+  convert "$f" -draw "$(cat "$m")" "png:$d/draw.png" >/dev/null 2>&1 || exit 1
   mv "$d/draw.png" "$f"
 fi
 `)
@@ -397,18 +437,18 @@ fi
 		b.WriteString(shotWindowGeometry())
 		// Crop into a second file. convert refuses to read and write the
 		// same path, and an in-place crop comes back truncated.
-		b.WriteString(`convert "$f" -crop "${rw}x${rh}+${rx}+${ry}" +repage "png:$d/win.png" >/dev/null 2>&1 || { rm -rf "$d"; exit 1; }
+		b.WriteString(`convert "$f" -crop "${rw}x${rh}+${rx}+${ry}" +repage "png:$d/win.png" >/dev/null 2>&1 || exit 1
 mv "$d/win.png" "$f"
 `)
 		b.WriteString(shotWindowBlankGuard())
 		if safe != "" {
 			path := desktopShotDir + "/" + safe
-			b.WriteString("mkdir -p " + desktopShotDir + ` && cp "$f" ` + path + " && chmod 644 " + path + ` || { rm -rf "$d"; exit 1; }` + "\n")
+			b.WriteString("mkdir -p " + desktopShotDir + ` && cp "$f" ` + path + " && chmod 644 " + path + ` || exit 1` + "\n")
 		}
 	} else if !opts.Region.Empty() {
 		r := opts.Region
 		b.WriteString(fmt.Sprintf(`rx=%d; ry=%d; rw=%d; rh=%d
-[ "$rx" -lt "$sw" ] && [ "$ry" -lt "$sh" ] || { echo "desktop screenshot region is outside the ${sw}x${sh} screen" >&2; rm -rf "$d"; exit 1; }
+[ "$rx" -lt "$sw" ] && [ "$ry" -lt "$sh" ] || { echo "desktop screenshot region is outside the ${sw}x${sh} screen" >&2; exit 1; }
 [ $((rx+rw)) -le "$sw" ] || rw=$((sw-rx))
 [ $((ry+rh)) -le "$sh" ] || rh=$((sh-ry))
 `, r.X, r.Y, r.Width, r.Height))
@@ -435,17 +475,18 @@ mv "$d/win.png" "$f"
 	if opts.Format == "png" && opts.MaxWidth == 0 && opts.MaxHeight == 0 && len(args) == 1 {
 		// The pixels are already the image to send. A second convert only
 		// re-encodes the same PNG.
-		b.WriteString("cp \"$f\" \"$o\" || { rm -rf \"$d\"; exit 1; }\n")
+		b.WriteString("cp \"$f\" \"$o\" || exit 1\n")
 	} else {
 		args = append(args, `"`+opts.Format+`:$o"`)
-		b.WriteString("convert " + strings.Join(args, " ") + " >/dev/null 2>&1 || { rm -rf \"$d\"; exit 1; }\n")
+		b.WriteString("convert " + strings.Join(args, " ") + " >/dev/null 2>&1 || exit 1\n")
 	}
 	b.WriteString(`set -- $(identify -format '%w %h' "$o" 2>/dev/null | head -n 1)
 ow=$1; oh=$2
-[ -n "$ow" ] && [ -n "$oh" ] || { rm -rf "$d"; exit 1; }
+[ -n "$ow" ] && [ -n "$oh" ] || exit 1
 echo "` + shotMetaPrefix + ` $sw $sh ` + rx + " " + ry + " " + rw + " " + rh + ` $ow $oh $cx $cy"
 base64 -w0 "$o"; s=$?
 rm -rf "$d"
+trap - EXIT
 exit "$s"`)
 	return b.String(), nil
 }

@@ -375,6 +375,14 @@ func TestScreenshotScriptSavesOnlyAPlainPngName(t *testing.T) {
 	if err != nil || plain != ScreenshotScript || strings.Contains(plain, "cp ") {
 		t.Fatalf("plain script changed: err=%v", err)
 	}
+	for _, want := range []string{"timeout -k 2 8 xwd", "set -o pipefail", "trap 'rm -rf \"$d\"' EXIT", "fast path timed out", "import failed", "scrot failed", "has no capture tool"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("plain script lacks %q", want)
+		}
+	}
+	if strings.Contains(plain, "xwd -silent -root 2>/dev/null") || strings.Contains(plain, ">/dev/null 2>&1 && [ -s \"$f\" ]") {
+		t.Fatal("fast path must not treat a swallowed failure as success")
+	}
 	script, err := ScreenshotScriptFor("baidu_screenshot.png")
 	if err != nil || !strings.Contains(script, `cp "$f" /home/desktop/Desktop/baidu_screenshot.png`) || !strings.Contains(script, "mkdir -p /home/desktop/Desktop") || !strings.Contains(script, "chmod 644 /home/desktop/Desktop/baidu_screenshot.png") || !strings.Contains(script, "base64 -w0") {
 		t.Fatalf("script=%s err=%v", script, err)

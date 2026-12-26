@@ -3,7 +3,9 @@ package desktopd
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
+	"os/exec"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +30,9 @@ func TestDesktopBotFileCases(t *testing.T) {
 		}
 		if strings.Count(text, "18000 +") != 1 || strings.Contains(text, "18000+") {
 			t.Fatal("chrome port formula moved")
+		}
+		if !strings.Contains(text, "payload = read_deliverable(path, limit)") || !strings.Contains(text, "os.O_NOFOLLOW") {
+			t.Fatal("desktop-file link must read through O_NOFOLLOW")
 		}
 
 		name := containerName("tenant", "alice")
@@ -120,11 +125,64 @@ func TestDesktopBotFileCases(t *testing.T) {
 			t.Fatalf("meta file=%q err=%v", raw, err)
 		}
 
+		out := runSupervisorPython(t, `
+def walk(path, links, dirs, reals):
+    def is_link(cur):
+        return cur in links
+    def exists(cur):
+        return True
+    def realpath(cur):
+        return reals.get(cur, cur)
+    def is_dir(cur):
+        return cur in dirs
+    try:
+        got = sup._walk_deliverable(path, is_link, exists, realpath, is_dir)
+    except ValueError as exc:
+        return "no " + str(exc)
+    return got
+home = "/home/desktop"
+work = home + "/work/a.txt"
+print("plain " + walk(work, set(), set(), {}))
+print("file-link " + walk(work, {work}, set(), {work: "/etc/passwd"}))
+hop = home + "/work/hop"
+escaped = hop + "/secret.txt"
+print("dir-link " + walk(escaped, {hop}, {hop}, {hop: "/tmp", escaped: "/tmp/secret.txt"}))
+print("outside " + walk("/etc/passwd", set(), set(), {}))
+print("hidden " + walk(home + "/work/.secret/a.txt", set(), set(), {}))
+print("desktop " + walk(home + "/Desktop/shot.png", set(), set(), {}))
+print("downloads " + walk(home + "/Downloads/a.bin", set(), set(), {}))
+print("home-link " + walk(work, {home}, set(), {home: "/tmp/elsewhere"}))
+print("dotdot " + walk(home + "/work/../Downloads/a.bin", set(), set(), {}))
+print("final-escape " + walk(work, set(), set(), {work: "/etc/passwd"}))
+print("root-only " + walk(home + "/work", set(), {home + "/work"}, {}))
+print("prefix-parent " + walk(work, set(), set(), {home: "/home/desk"}))
+print("root-parent " + walk(work, set(), set(), {home: "/"}))
+`)
+		for _, want := range []string{
+			"plain /home/desktop/work/a.txt",
+			"file-link no",
+			"dir-link no",
+			"outside no",
+			"hidden no",
+			"desktop /home/desktop/Desktop/shot.png",
+			"downloads no",
+			"home-link no",
+			"dotdot no",
+			"final-escape no",
+			"root-only no",
+			"prefix-parent no",
+			"root-parent no",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("deliverable walk missing %q\n%s", want, out)
+			}
+		}
 		if runtime.GOOS == "windows" {
 			// The remainder creates a symlink and an AF_UNIX X socket under /tmp.
 			return
 		}
-		out := runSupervisorPython(t, `
+
+		out = runSupervisorPython(t, `
 dest = (tmp / "desk" / "sub" / "a.c").as_posix()
 sup.file_write(dest, b"int main(){}\n")
 class Chunks:
@@ -174,6 +232,18 @@ print("link-dl " + str(sup.run_file(["py", "file", "link", (downloads / "a.bin")
 print("link-tmp " + str(sup.run_file(["py", "file", "link", tmpf.as_posix(), "10"])))
 print("link-symlink " + str(sup.run_file(["py", "file", "link", link.as_posix(), "10"])))
 print("link-kept " + str(sup.run_file(["py", "file", "link", (work / "ok.txt").as_posix(), "10"])))
+outside = tmp / "outside-secret.txt"
+outside.write_bytes(b"secret-bytes")
+hop = work / "hop"
+hop.symlink_to(tmp, target_is_directory=True)
+print("link-dir " + str(sup.run_file(["py", "file", "link", (hop / "outside-secret.txt").as_posix(), "20"])))
+nested = work / "nested"
+nested.mkdir()
+(nested / "keep.txt").write_bytes(b"kept")
+print("link-nested " + str(sup.run_file(["py", "file", "link", (nested / "keep.txt").as_posix(), "10"])))
+print("link-dot " + str(sup.run_file(["py", "file", "link", (work / ".hidden.txt").as_posix(), "10"])))
+(work / ".hidden.txt").write_bytes(b"hid")
+print("link-hidden " + str(sup.run_file(["py", "file", "link", (work / ".hidden.txt").as_posix(), "10"])))
 print("parent " + ("1" if (tmp / "desk" / "sub" / "a.c").is_file() else "0"))
 print("registry " + ("1" if (sup.ROOT / "registry.json").exists() else "0"))
 watch = sup.SentinelDisplay()
@@ -217,6 +287,10 @@ again.close()
 			"link-tmp 2",
 			"link-symlink 2",
 			"link-kept 0",
+			"link-dir 2",
+			"link-nested 0",
+			"link-dot 2",
+			"link-hidden 2",
 			"hit True",
 			"reclaim True",
 		} {
@@ -225,6 +299,96 @@ again.close()
 			}
 		}
 	})
+}
+
+func TestOfficeCompatFontMapping(t *testing.T) {
+	supervisor, err := os.ReadFile("image/desktop_supervisor.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(supervisor)
+	for _, want := range []string{
+		`("SimSun", ("Noto Serif CJK SC", "Noto Sans CJK SC"))`,
+		`("微软雅黑", ("Noto Sans CJK SC", "Noto Serif CJK SC"))`,
+		`("Arial", ("Liberation Sans",))`,
+		`/org.openoffice.VCL/FontSubstitutions/zh-CN/`,
+		`oor:name="SubstFonts"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("font mapping missing %s", want)
+		}
+	}
+	serif := strings.Index(text, `"SimSun"`)
+	sans := strings.Index(text, `"SimHei"`)
+	latin := strings.Index(text, `"Arial"`)
+	if serif < 0 || sans < serif || latin < sans {
+		t.Fatal("font fallback order is not serif, sans, then latin")
+	}
+
+	start := strings.Index(text, "OFFICE_COMPAT_MARKER = ")
+	end := strings.Index(text, "\ndef ensure_office_compat(")
+	if start < 0 || end < start {
+		t.Fatal("office compat helpers moved")
+	}
+	probe := text[start:end] + "\nimport json, sys\nraw = sys.stdin.buffer.read(256 << 10)\ntry:\n    body, changed = office_compat_body(raw.decode('utf-8'))\nexcept UnicodeError:\n    body, changed = office_compat_body('')\nagain, again_changed = office_compat_body(body)\nsys.stdout.buffer.write(json.dumps({'body': body, 'changed': changed, 'stable': again == body and not again_changed}).encode('utf-8'))\n"
+	run := func(body string) (string, bool) {
+		t.Helper()
+		cmd := exec.Command("python3", "-c", probe)
+		cmd.Stdin = strings.NewReader(body)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			Body    string `json:"body"`
+			Changed bool   `json:"changed"`
+			Stable  bool   `json:"stable"`
+		}
+		if err := json.Unmarshal(out, &decoded); err != nil || !decoded.Stable {
+			t.Fatalf("compat body is not idempotent: %s", out)
+		}
+		return decoded.Body, decoded.Changed
+	}
+
+	first, changed := run("")
+	if !changed || !strings.Contains(first, "<?xml") || !strings.Contains(first, "</oor:items>") {
+		t.Fatalf("empty profile changed=%v body=%q", changed, first)
+	}
+	if strings.Count(first, "<!-- maclaw-cjk-compat -->") != 1 || strings.Count(first, "<!-- /maclaw-cjk-compat -->") != 1 {
+		t.Fatal("marker is not a single closed block")
+	}
+	if _, changed = run(first); changed {
+		t.Fatal("repeat must be a no-op")
+	}
+
+	user := `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+		`<oor:items xmlns:oor="http://openoffice.org/2001/registry">` +
+		`<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="Theme" oor:op="fuse"><value>user-theme</value></prop></item>` +
+		`<item oor:path="/org.openoffice.VCL/FontSubstitutions/zh-CN/SimSun"><prop oor:name="SubstFonts" oor:op="fuse"><value>User Serif</value></prop></item>` +
+		`</oor:items>` + "\n"
+	merged, changed := run(user)
+	if !changed || !strings.Contains(merged, "user-theme") || !strings.Contains(merged, "User Serif") {
+		t.Fatalf("user settings were not kept changed=%v body=%q", changed, merged)
+	}
+	if strings.Index(merged, "user-theme") > strings.Index(merged, "maclaw-cjk-compat") {
+		t.Fatal("user item was moved behind the compat block")
+	}
+	simsun := strings.Index(merged, "zh-CN/SimSun")
+	if simsun < 0 || strings.Contains(merged[simsun:], "Noto Serif CJK SC") && strings.Index(merged[simsun:], "Noto Serif CJK SC") < strings.Index(merged[simsun:], "</item>") {
+		t.Fatal("an existing SimSun substitution was overwritten")
+	}
+	if !strings.Contains(merged, "zh-CN/微软雅黑") {
+		t.Fatal("an unmapped face was not added")
+	}
+	if _, changed = run(merged); changed {
+		t.Fatal("merged profile changed again")
+	}
+
+	broken := `<oor:items><item oor:path="/org.openoffice.Office.Common/Misc">`
+	rebuilt, changed := run(broken)
+	if !changed || strings.Contains(rebuilt, "/org.openoffice.Office.Common/Misc") || !strings.HasPrefix(rebuilt, "<?xml") {
+		t.Fatalf("broken xml was spliced changed=%v body=%q", changed, rebuilt)
+	}
 }
 
 func assertFileServiceCall(t *testing.T, args []string, container, op, path string, limit int) {

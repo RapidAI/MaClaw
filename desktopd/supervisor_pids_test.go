@@ -348,6 +348,29 @@ print("办公" in labels, "图形" in labels, "互联网" in labels, "附件" in
 print(next(item[4] for item in rows if item[2] == "xfce4-terminal.desktop") == "系统", next(item[4] for item in rows if item[2] == "mousepad.desktop") == "附件")
 print(any(item[2] == "libreoffice-writer.desktop" for item in office), any(item[0] == "Picture Composer" for item in next(item[1] for item in groups if item[0] == "图形")))
 print(sup.app_menu_search(rows, "libre")[0][2] == "libreoffice-writer.desktop", sup.app_menu_search(rows, "") == [])
+light = tmp / "light-apps"
+light.mkdir()
+def light_write(name, body):
+    (light / name).write_text(body)
+light_write("xfce4-screenshooter.desktop", "[Desktop Entry]\nType=Application\nName=截图\nExec=xfce4-screenshooter\nCategories=Utility;\n")
+light_write("flameshot.desktop", "[Desktop Entry]\nType=Application\nName=Flameshot\nExec=flameshot\nCategories=Graphics;\n")
+light_write("drawing.desktop", "[Desktop Entry]\nType=Application\nName=Drawing\nExec=drawing %F\nCategories=Graphics;2DGraphics;\n")
+light_write("pdfarranger.desktop", "[Desktop Entry]\nType=Application\nName=PDF Arranger\nExec=pdfarranger %f\nCategories=Office;\n")
+light_rows = sup.app_menu_rows([light])
+light_ids = [item[2] for item in sup.app_menu_frequent(light_rows)]
+print(light_ids == ["xfce4-screenshooter.desktop", "flameshot.desktop", "drawing.desktop", "pdfarranger.desktop"])
+print(all(name in {item[2] for item in light_rows} for name in light_ids))
+renamed = tmp / "renamed-apps"
+renamed.mkdir()
+(renamed / "shot-renamed.desktop").write_text("[Desktop Entry]\nType=Application\nName=区域截图\nExec=/usr/bin/flameshot gui\nCategories=Graphics;\n")
+(renamed / "draw-renamed.desktop").write_text("[Desktop Entry]\nType=Application\nName=画图\nExec=/usr/bin/env drawing\nCategories=Graphics;\n")
+(renamed / "pdf-renamed.desktop").write_text("[Desktop Entry]\nType=Application\nName=PDF\nExec=/usr/bin/pdfarranger %U\nCategories=Office;\n")
+renamed_rows = sup.app_menu_rows([renamed])
+renamed_ids = [item[2] for item in sup.app_menu_frequent(renamed_rows)]
+print(renamed_ids == ["shot-renamed.desktop", "draw-renamed.desktop", "pdf-renamed.desktop"])
+print(all(item[2].endswith(".desktop") and "/" not in item[2] and item[2] in {row[2] for row in renamed_rows} for item in sup.app_menu_frequent(renamed_rows)))
+print("org.flameshot.Flameshot.desktop" not in renamed_ids, "com.github.maoschanz.drawing.desktop" not in renamed_ids, "com.github.jeromerobert.pdfarranger.desktop" not in renamed_ids)
+print(sup.app_menu_frequent(sup.app_menu_rows([tmp / "missing-apps"])) == [])
 anchor = sup.app_menu_anchor(1440, 900)
 panel = sup.app_menu_panel_box(6, 1440, 900, anchor[0], anchor[1])
 child = sup.app_menu_child_box(dict(panel, row_y=panel["y"] + 36), 5, 1440, 900)
@@ -393,7 +416,7 @@ print("borderwidth=0" in script, "highlightthickness=0" in script)
 graphic = sup.menu_category_icon_file("图形", tmp / "graphic-icon", [theme])
 print(open(graphic, "rb").read() != sup.category_glyph_png("图形", 22))
 `)
-	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True\nTrue True True True True\nTrue True\nTrue True\nTrue True\nTrue True True True\nTrue True True\nTrue True True\nTrue\nTrue True True True True True True True True True True True True True True True True True True True\nTrue True True\nTrue True\nTrue True\nTrue\nTrue\nTrue True\nTrue\nTrue\nTrue True\nTrue True\nTrue True True\nTrue True\nTrue True\nTrue"
+	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True\nTrue True True True True\nTrue True\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True True\nTrue\nTrue True True True\nTrue True True\nTrue True True\nTrue\nTrue True True True True True True True True True True True True True True True True True True True\nTrue True True\nTrue True\nTrue True\nTrue\nTrue\nTrue True\nTrue\nTrue\nTrue True\nTrue True\nTrue True True\nTrue True\nTrue True\nTrue"
 	if out != want {
 		t.Fatalf("app grid: %q", out)
 	}

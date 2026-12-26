@@ -53,10 +53,9 @@ print(sup.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="))
 `)
 	want := "False True\n[True, True, True, False, False, False, False, False]\nFalse True\ns3pPLMBiTxaQ9kYGzzhZRbK+xOo="
 	if out != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+		t.Fatalf("got %q want %q", out, want)
 	}
 }
-
 // The gate token picks the screen: a bot's token its display, the owner's
 // token the owner display, anything else nothing.
 func TestSupervisorH264TokenSelectsDisplay(t *testing.T) {
@@ -1022,6 +1021,466 @@ print(sup.bot_file_age(bot, "human_input") is None)
 sb.close(); sa.close(); ub.close()
 `)
 	want := "True\nTrue\nTrue\nTrue"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// Audio forwarding is a child of this process, not a pids.json entry. Stopping
+// the desktop must terminate that ffmpeg and the display's PulseAudio daemon,
+// then wait so neither is left running after the screen is gone.
+func TestSupervisorStopDesktopReleasesAudioForwarder(t *testing.T) {
+	out := runSupervisorPython(t, `
+import types
+key = "ab" * 8
+(sup.ROOT / key).mkdir(exist_ok=True)
+sup.save_registry({"users": {key: {"display": 20, "token": "aa" * 16}}})
+runtime = tmp / "audio-run"
+runtime.mkdir()
+sup.Path = __import__("pathlib").Path
+class Proc:
+    def __init__(self):
+        self.signals = []
+        self.waited = []
+        self.returncode = None
+    def terminate(self):
+        self.signals.append("term")
+    def kill(self):
+        self.signals.append("kill")
+    def wait(self, timeout=None):
+        self.waited.append(timeout)
+        self.returncode = 0
+        return 0
+proc = Proc()
+sup._audio_forwarders[20] = [proc]
+calls = []
+def run(argv, **kwargs):
+    calls.append(argv)
+    return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+sup.subprocess.run = run
+unloaded = []
+def kill(pid):
+    unloaded.append(pid)
+sup.kill_pid = kill
+sup.flush_browser = lambda key: None
+sup.profiles_of = lambda *args, **kwargs: []
+sup.read_pids = lambda key: {}
+# stop_desktop looks up the display, then releases audio before tearing the screen down.
+sup.stop_desktop(key)
+print(proc.signals, proc.waited, 20 in sup._audio_forwarders)
+`, "MACLAW_NO_AUDIO=1")
+	want := "['term'] [2] False"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// A viewer disconnect kills the ffmpeg it started and waits for it. A second
+// stop of the same display must not signal that child again.
+func TestSupervisorAudioViewerDisconnectReapsFFmpeg(t *testing.T) {
+	out := runSupervisorPython(t, `
+class Proc:
+    def __init__(self):
+        self.signals = []
+        self.waited = 0
+        self.stdout = self
+    def read(self, n):
+        return b""
+    def terminate(self):
+        self.signals.append("term")
+    def kill(self):
+        self.signals.append("kill")
+    def wait(self, timeout=None):
+        self.waited += 1
+        return 0
+proc = Proc()
+class Client:
+    def sendall(self, data):
+        pass
+    def close(self):
+        pass
+sup.h264_screen = lambda credential, owner: (20, "ab" * 8, True)
+sup.h264_display = lambda credential, owner: 20
+sup.request_bearer = lambda head: "tok"
+sup.ensure_audio = lambda display: "unix:/run/maclaw/audio/native-20"
+sup.shutil.which = lambda name: "/usr/bin/" + name
+sup.subprocess.Popen = lambda *args, **kwargs: proc
+sup.register_audio_forwarder(20, proc)
+# serve_audio registers its own child; drop the pre-registered one so the
+# disconnect path is what removes it.
+sup._audio_forwarders.clear()
+sup.serve_audio(Client(), "GET /audio HTTP/1.1\r\n\r\n", "aa" * 16)
+print(proc.signals, proc.waited, sup._audio_forwarders.get(20))
+`)
+	want := "['term'] 1 None"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// register_audio_forwarder runs after Popen. If that bookkeeping raises, the
+// ffmpeg child must still be terminated and waited, not left capturing audio.
+func TestSupervisorAudioRegisterFailureStillReapsFFmpeg(t *testing.T) {
+	out := runSupervisorPython(t, `
+class Proc:
+    def __init__(self):
+        self.signals = []
+        self.waited = 0
+        self.stdout = self
+    def read(self, n):
+        return b"webm"
+    def terminate(self):
+        self.signals.append("term")
+    def kill(self):
+        self.signals.append("kill")
+    def wait(self, timeout=None):
+        self.waited += 1
+        return 0
+proc = Proc()
+class Client:
+    def sendall(self, data):
+        pass
+    def close(self):
+        pass
+sup.h264_screen = lambda credential, owner: (20, "ab" * 8, True)
+sup.h264_display = lambda credential, owner: 20
+sup.request_bearer = lambda head: "tok"
+sup.ensure_audio = lambda display: "unix:/run/maclaw/audio/native-20"
+sup.shutil.which = lambda name: "/usr/bin/" + name
+sup.subprocess.Popen = lambda *args, **kwargs: proc
+def fail_register(display, child):
+    raise OSError("register failed")
+sup.register_audio_forwarder = fail_register
+sup.serve_audio(Client(), "GET /audio HTTP/1.1\r\n\r\n", "aa" * 16)
+print(proc.signals, proc.waited, 20 in sup._audio_forwarders)
+`)
+	want := "['term'] 1 False"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+
+// A restarted browser must inherit this display's Pulse socket. Two displays
+// must not share one runtime directory, or the second daemon attaches to the
+// first. The recorded pid is the daemon's pid file, not the launcher that
+// --daemonize already exited.
+func TestSupervisorAudioRuntimeIsPerDisplay(t *testing.T) {
+	out := runSupervisorPython(t, `
+import inspect, os
+root = tmp / "run" / "maclaw" / "audio"
+calls = []
+class Proc:
+    def __init__(self):
+        self.pid = 4242
+    def wait(self, timeout=None):
+        return 0
+def fake_spawn(argv, env, log):
+    calls.append((list(argv), dict(env)))
+    pid_arg = [item for item in argv if str(item).startswith("--pid-file=")]
+    if pid_arg:
+        Path(pid_arg[0].split("=", 1)[1]).write_text("9001", encoding="utf-8")
+    return Proc()
+real_runtime = sup.audio_runtime
+def recording_runtime(display):
+    located = real_runtime(display)
+    calls.append(("runtime", str(located[0]) if located else "", str(located[1]) if located else ""))
+    return located
+print(sup.audio_runtime(20) is None)
+print(sup.audio_runtime(21) is None)
+print(sup.audio_env(20) == {})
+print(len(calls))
+sup.shutil.which = lambda name: "/usr/bin/" + name if name == "pulseaudio" else None
+located = sup.audio_runtime(20)
+other = sup.audio_runtime(21)
+print(located is not None and other is not None)
+print(located[0] != other[0])
+print(str(located[0]).replace("\\", "/").endswith("/audio/20"))
+print(str(located[1]).replace("\\", "/").endswith("/20/native"))
+src = inspect.getsource(sup.audio_runtime).replace(" ", "")
+print("mode=0o700" in src)
+def isolated_runtime(display):
+    display = int(display)
+    runtime = root / str(display)
+    runtime.mkdir(parents=True, exist_ok=True)
+    return runtime, runtime / "native"
+sup.audio_runtime = isolated_runtime
+def touch_sock(display):
+    _runtime, sock = isolated_runtime(display)
+    sock.write_bytes(b"")
+    return "unix:%s" % sock
+real_ensure_audio = sup.ensure_audio
+sup.ensure_audio = lambda display: (fake_spawn(
+    ["pulseaudio", "--pid-file=%s" % (root / str(int(display)) / "pulse.pid")],
+    sup.audio_pulse_env(display), None), touch_sock(display))[1]
+one = sup.audio_env(20).get("PULSE_SERVER") or ""
+two = sup.audio_env(21).get("PULSE_SERVER") or ""
+print(one.replace("\\", "/").endswith("/20/native"))
+print(two.replace("\\", "/").endswith("/21/native"))
+print((root / "20" / "pulse.pid").read_text(encoding="utf-8").strip())
+spawned = [item for item in calls if isinstance(item, tuple) and item and isinstance(item[0], list)]
+print(str(spawned[0][1].get("XDG_RUNTIME_DIR")).endswith(os.sep + "20"))
+print(str(spawned[1][1].get("XDG_RUNTIME_DIR")).endswith(os.sep + "21"))
+print(spawned[0][1].get("XDG_RUNTIME_DIR") != spawned[1][1].get("XDG_RUNTIME_DIR"))
+# Session already up: restart_browser still points the new browser at Pulse.
+seen = {}
+def start_browser(key, profile, env, log, chrome_port, bot=False, proxy=""):
+    seen.update(env)
+sup.start_browser = start_browser
+sup.keep_screen_awake = lambda display: None
+sup.ensure_vnc = lambda key, display: None
+sup.ensure_proxy = lambda key, display: None
+sup.restore_page_login_background = lambda key: None
+sup.browser_pid = lambda profile: 7
+sup.write_pids = lambda key, pids: None
+sup.shutil.which = lambda name: None
+env = {"DISPLAY": ":20"}
+sup.restart_browser("ab" * 8, 20, tmp / "profile", env, None, 18020, {})
+print(str(seen.get("PULSE_SERVER") or "").replace("\\", "/").endswith("/20/native"))
+print("PULSE_SERVER" in env)
+# A failed start must not open another daemon, and the log handle closes.
+class CountingLog:
+    def __init__(self):
+        self.closed = 0
+    def close(self):
+        self.closed += 1
+    def write(self, data):
+        return len(data)
+logs = []
+def open_log(path, mode):
+    handle = CountingLog()
+    logs.append((path, handle))
+    return handle
+sup.open = open_log
+sup.time.sleep = lambda _seconds: None
+failed = []
+class FailedProc:
+    def __init__(self):
+        self.pid = 5151
+        failed.append(self)
+    def wait(self, timeout=None):
+        return 1
+def failing_spawn(argv, env, log):
+    return FailedProc()
+sup.spawn = failing_spawn
+miss = root / "22"
+miss.mkdir(parents=True, exist_ok=True)
+def miss_runtime(display):
+    return miss, miss / "native"
+sup.audio_runtime = miss_runtime
+sup.ensure_audio = real_ensure_audio
+print(sup.ensure_audio(22) == "")
+print(not (miss / "pulse.pid").exists())
+print(sup.ensure_audio(22) == "")
+print(len(failed) == 2)
+print(logs[-1][0].endswith("maclaw-audio-22.log") and logs[-1][1].closed == 1)
+`)
+
+	want := strings.Join([]string{
+		"True",
+		"True",
+		"True",
+		"0",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"9001",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+		"True",
+	}, "\n")
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+// _display_number stays the range check used by display_of. The clipboard
+// helper must not replace it, or a display of 0 or 99 would be treated as a
+// real screen.
+func TestSupervisorDisplayNumberIsNotShadowed(t *testing.T) {
+	out := runSupervisorPython(t, `
+print(sup._display_number(20), sup._display_number(0), sup._display_number(99), sup._display_number("nope"))
+print(sup._clipboard_display(None))
+os.environ["DISPLAY"] = ":21.0"
+print(sup._clipboard_display(None))
+print(sup._display_number.__code__.co_firstlineno < sup._clipboard_display.__code__.co_firstlineno)
+`)
+	want := "20 0 0 0\nNone\n21\nTrue"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+
+
+// A PNG paste is capped before xclip, bad base64 and non-PNG never become a
+// selection, and a timed-out xclip is killed with its process group.
+func TestSupervisorClipboardPNGGuards(t *testing.T) {
+	out := runSupervisorPython(t, `
+import base64, inspect, socket
+owner = "ab" * 8
+os.environ["MACLAW_DESKTOP_KEY"] = owner
+v = sup.H264Viewer(socket.socketpair()[0], 20, owner, True, want_input=True)
+sent = []
+v.send_json = sent.append
+v.screen = type("S", (), {"holder_now": lambda self: None})()
+print(sup.png_payload_ok(b"not-a-png", 32), sup.png_payload_ok(b"\x89PNG\r\n\x1a\n" + b"x" * 20, 8))
+tiny = b"\x89PNG\r\n\x1a\n" + b"xxxx" + b"IHDR" + b"\x00" * 8
+print(sup.png_payload_ok(tiny, 64))
+v.handle({"type": "clipboard_set", "image_base64": "!!!!"})
+v.handle({"type": "clipboard_set", "image_base64": base64.b64encode(b"GIF89a").decode()})
+v.handle({"type": "clipboard_set", "image_base64": "A" * (sup.H264_CLIP_MAX * 2 + 1)})
+print([m.get("code") for m in sent])
+killed = []
+class Proc:
+    def __init__(self, *args, **kwargs):
+        self.pid = 4242
+        self.returncode = None
+        self.args = args
+    def communicate(self, data=None, timeout=None):
+        raise sup.subprocess.TimeoutExpired(self.args, timeout)
+    def poll(self):
+        return self.returncode
+    def kill(self):
+        killed.append("kill")
+        self.returncode = -9
+    def wait(self, timeout=None):
+        return self.returncode
+sup.subprocess.Popen = Proc
+sup.os.killpg = lambda pgid, sig: killed.append(("group", pgid))
+sup.os.kill = lambda pid, sig: killed.append(("child", pid))
+# Silent xclip forks after it owns the selection. The child is not the
+# parent pid, so a timeout must kill that pid, not only killpg(parent).
+sup._xclip_children = lambda pid: [4243] if pid == 4242 else []
+sup.shutil.which = lambda name: "/usr/bin/" + name
+print(sup.clipboard_set_png(20, tiny), killed, 20 in sup._clipboard_groups)
+short = b"\x89PNG" + b"not-a-real-png-header!!"
+print(sup.ctl_clipboard_set({"image_base64": "!!!!"}).get("ok"), sup.ctl_clipboard_set({"image_base64": base64.b64encode(short).decode()}).get("ok"))
+print("limit||1048576" in sup.H264_PLAYER, "image.size>1048576" in sup.H264_PLAYER, "bin.slice(12,16)!==" in sup.H264_PLAYER and "IHDR" in sup.H264_PLAYER)
+`)
+	want := "clipboard_invalid clipboard_too_large\n\n['clipboard_invalid', 'clipboard_invalid', 'clipboard_too_large']\nFalse [('group', 4242), ('child', 4243), 'kill', ('group', 4242)] False\nFalse False\nTrue True True"
+
+
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+
+// A dropped file stays inside the incoming folder. A path, a symlink, a
+// view-only viewer, and an oversized payload never become a visible file,
+// and the payload is never decoded as one buffer.
+func TestSupervisorH264FileDropGuards(t *testing.T) {
+	out := runSupervisorPython(t, `
+import base64, inspect, socket
+owner = "ab" * 8
+os.environ["MACLAW_DESKTOP_KEY"] = owner
+home = tmp / "home"
+sup.FILE_HOME = str(home)
+v = sup.H264Viewer(socket.socketpair()[0], 20, owner, True, want_input=True)
+sent = []
+v.send_json = sent.append
+v.screen = type("S", (), {"holder_now": lambda self: None})()
+watch = sup.H264Viewer(socket.socketpair()[0], 20, owner, True, want_input=False)
+watched = []
+watch.send_json = watched.append
+watch.screen = v.screen
+payload = base64.b64encode(b"hello-drop").decode()
+watch.handle({"type": "file_drop", "name": "notes.txt", "data_base64": payload})
+print(watched[-1].get("code"), (home / "素材" / "传入").exists())
+v.handle({"type": "file_drop", "name": "../../etc/passwd", "data_base64": payload})
+v.handle({"type": "file_drop", "name": "C:\\\\Windows\\\\notepad.exe", "data_base64": payload})
+v.handle({"type": "file_drop", "name": "CON.txt", "data_base64": payload})
+v.handle({"type": "file_drop", "name": ".secret", "data_base64": payload})
+saved = [m for m in sent if m.get("type") == "file_saved"]
+print(sorted(m["name"] for m in saved))
+print(not (home / "etc" / "passwd").exists(), (home / "素材" / "传入" / "passwd").read_bytes() == b"hello-drop")
+print([m.get("code") for m in sent if m.get("type") == "input_error"])
+v.handle({"type": "file_drop", "name": "big.bin", "data_base64": "A" * (sup.H264_DROP_MAX * 2 + 4)})
+print(sent[-1].get("code"), (home / "素材" / "传入" / "big.bin").exists())
+# A planted symlink must not be followed. Windows CI cannot create one, so
+# the path check reports the destination as a symlink.
+real_is_symlink = sup.Path.is_symlink
+def planted(self):
+    return self.name == "linked.txt" or real_is_symlink(self)
+sup.Path.is_symlink = planted
+v.handle({"type": "file_drop", "name": "linked.txt", "data_base64": payload})
+print(sent[-1].get("code"), not (home / "素材" / "传入" / "linked.txt").exists())
+sup.Path.is_symlink = real_is_symlink
+reads = []
+real_read = sup._B64Chunks.read
+def counting_read(self, size):
+    reads.append(size)
+    return real_read(self, size)
+sup._B64Chunks.read = counting_read
+chunky = base64.b64encode(b"x" * (2 * 1024 * 1024)).decode()
+v.handle({"type": "file_drop", "name": "chunky.bin", "data_base64": chunky})
+print(max(reads) <= 2 * 1024 * 1024, (home / "素材" / "传入" / "chunky.bin").stat().st_size)
+print("dropName" in sup.H264_PLAYER, "file.size>8388608" in sup.H264_PLAYER, 'if(!inputOn)return' in sup.H264_PLAYER)
+src = inspect.getsource(sup.h264_drop_write)
+print(src.count("return source.total") == 1)
+`)
+	want := "view_only False\n" +
+		"['notepad.exe', 'passwd']\n" +
+		"True True\n" +
+		"['file_rejected', 'file_rejected']\n" +
+		"file_too_large False\n" +
+		"file_rejected True\n" +
+		"True 2097152\n" +
+		"True True True\n" +
+		"True"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+
+// ensure_atspi opens /tmp/maclaw-atspi.log for the launcher. The parent must
+// close that handle after spawn: the child already inherited it, and a later
+// call that finds the launcher already running must not leave another fd.
+func TestSupervisorAtspiLogClosesAfterSpawn(t *testing.T) {
+	out := runSupervisorPython(t, `
+class CountingLog:
+    def __init__(self):
+        self.closed = 0
+    def close(self):
+        self.closed += 1
+logs = []
+def open_log(path, mode):
+    handle = CountingLog()
+    logs.append((path, handle))
+    return handle
+class Proc:
+    def __init__(self):
+        self.pid = 4242
+def fake_spawn(argv, env, log):
+    return Proc()
+sup.open = open_log
+sup.spawn = fake_spawn
+sup.shutil.which = lambda name: "/usr/bin/" + name
+sup.os.environ.pop("MACLAW_NO_ATSPI", None)
+sup.PROC = tmp / "empty-proc"
+print(sup.ensure_atspi() == 4242)
+print(logs[-1][0].endswith("maclaw-atspi.log") and logs[-1][1].closed == 1)
+sup.spawn = lambda argv, env, log: (_ for _ in ()).throw(OSError("spawn failed"))
+try:
+    sup.ensure_atspi()
+    print("raised")
+except OSError:
+    print("closed")
+print(logs[-1][1].closed == 1)
+`)
+	want := "True\nTrue\nclosed\nTrue"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
