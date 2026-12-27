@@ -16,7 +16,7 @@ import { startVisibleInterval } from "../../utils/visibleInterval";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentFileChanges, type CodingAgentFileChangesChrome } from "./CodingAgentFileChanges";
 import type { CodingAgentFileChange } from "./CodingAgentProgressStatus";
-import { goalBarView, goalElapsedFrozen, goalElapsedText, type GoalBarSnapshot } from "./goalQuickBarModel";
+import { goalBarView, goalBlocksNewGoalCreate, goalElapsedFrozen, goalElapsedText, type GoalBarSnapshot } from "./goalQuickBarModel";
 import { normalizeAssistantSessionKey } from "./aiAssistantPanelSessionUtils";
 
 type Props = {
@@ -175,6 +175,8 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
         settled: typeof goalApp()?.GetSessionGoalBar !== "function",
     }));
     const snap = snapState.key === sessionKey ? snapState.snap : null;
+    const snapRef = useRef<GoalBarSnapshot | null>(snap);
+    snapRef.current = snap;
     const onSnapshotChangeRef = useRef(onSnapshotChange);
     onSnapshotChangeRef.current = onSnapshotChange;
     const onSnapshotSettledRef = useRef(onSnapshotSettled);
@@ -255,6 +257,14 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
                 setNotice("");
                 void refresh();
                 return;
+            }
+            // When a brand-new goal starts while no non-terminal goal owns the
+            // bar (empty, complete, cleared, or a terminal failed/budget bar
+            // being replaced) and no user click is in flight, adopt the active
+            // snapshot synchronously so the composer/queue gate locks before
+            // the fast ack response lands.
+            if (!actionInflight.current && status === "active" && !goalBlocksNewGoalCreate(snapRef.current)) {
+                setSnap(payload, sessionKeyRef.current, true);
             }
             // A payload can be older than a click. Re-read, and drop that read
             // when it overlaps the click or a goal that has already finished.

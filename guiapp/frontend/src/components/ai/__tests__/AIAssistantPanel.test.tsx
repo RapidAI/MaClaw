@@ -13596,36 +13596,7 @@ describe('goal and composer state sync', () => {
             GetSessionGoalBar: vi.fn().mockImplementation(async () => ({ ...currentGoal })),
         };
         (window as any).go = { main: { App: api } };
-        const sendMessage = vi.fn().mockImplementation(async (text: string) => {
-            if (text.includes('目标二')) {
-                currentGoal = {
-                    visible: true,
-                    user_id: sessionKey,
-                    goal_id: 'g-2',
-                    objective: '目标二',
-                    status: 'active',
-                    phase: 'plan',
-                    turns_used: 0,
-                    max_turns: 20,
-                    summary: '',
-                    awaiting_user: false,
-                };
-            } else if (text.includes('目标三')) {
-                currentGoal = {
-                    visible: true,
-                    user_id: sessionKey,
-                    goal_id: 'g-3',
-                    objective: '目标三',
-                    status: 'active',
-                    phase: 'plan',
-                    turns_used: 0,
-                    max_turns: 20,
-                    summary: '',
-                    awaiting_user: false,
-                };
-            }
-            return true;
-        });
+        const sendMessage = vi.fn().mockResolvedValue(true);
         const cancelSession = vi.fn().mockResolvedValue({ canceledText: '' });
         try {
             const base = defaultPanelProps();
@@ -13676,7 +13647,10 @@ describe('goal and composer state sync', () => {
             expect(sendMessage).not.toHaveBeenCalled();
             expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(2);
 
-            // Goal 1 completes -> Goal 2 should drain, and Goal 3 must stay queued until Goal 2 completes!
+            // Goal 1 completes -> Goal 2 drains.
+            // Crucially, reproduce the real backend race: SendAIMessage resolves BEFORE
+            // handleGoalCreate stores Goal 2 (so GetSessionGoalBar still returns Goal 1's
+            // `complete` snapshot while the goroutine starts). Goal 3 must NOT leak out!
             const emitGoalState = (payload: Record<string, any>) => {
                 for (const [eventName, handler] of runtimeEventsOnMock.mock.calls) {
                     if (eventName === 'goal-state-changed' && typeof handler === 'function') {
@@ -13692,10 +13666,38 @@ describe('goal and composer state sync', () => {
             await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
             expect(sendMessage.mock.calls[0][0]).toBe('/goal 目标二');
             await waitFor(() => expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(1));
-            // Give microtasks a chance to settle; Goal 3 must still NOT be consumed because Goal 2 is now active.
+
+            // Still before handleGoalCreate finishes (currentGoal is still Goal 1's complete):
+            // Goal 3 must stay held in the queue!
             await act(async () => {
-                await new Promise(resolve => setTimeout(resolve, 20));
+                await new Promise(resolve => setTimeout(resolve, 30));
             });
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(1);
+
+            // Now the ack round starts, handleGoalCreate persists Goal 2 and emits active,
+            // and the fast ack response finishes (sending: true -> false).
+            view.rerender(<AIAssistantPanel {...liveProps} state={{ ...baseState, sending: true, streaming: false, sendingSessionKey: sessionKey }} />);
+            currentGoal = {
+                visible: true,
+                user_id: sessionKey,
+                goal_id: 'g-2',
+                objective: '目标二',
+                status: 'active',
+                phase: 'plan',
+                turns_used: 0,
+                max_turns: 20,
+                summary: '',
+                awaiting_user: false,
+            };
+            await act(async () => {
+                emitGoalState(currentGoal);
+            });
+            view.rerender(<AIAssistantPanel {...liveProps} state={{ ...baseState, sending: false, streaming: false }} />);
+            await act(async () => {
+                await new Promise(resolve => setTimeout(resolve, 30));
+            });
+            // Goal 3 must still NOT be consumed while Goal 2 is active!
             expect(sendMessage).toHaveBeenCalledTimes(1);
             expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(1);
 

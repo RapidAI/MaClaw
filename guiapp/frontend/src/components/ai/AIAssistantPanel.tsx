@@ -5484,10 +5484,11 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         blocksCreate: boolean;
         settled: boolean;
     } | null>(null);
-    // Bridges the brief gap after dispatching `/goal <objective>` (whose ack
+    // Bridges the brief gap after dispatching `/goal <objective>` (whose
+    // SendAIMessage RPC returns before handleGoalCreate finishes and whose ack
     // turn completes immediately while the first continuation is scheduled in
-    // 2s) before GoalQuickBar's GetSessionGoalBar refresh confirms `active`.
-    const [pendingGoalLaunch, setPendingGoalLaunch] = useState<{ sessionKey: string } | null>(null);
+    // 2s) before GoalQuickBar confirms `active`.
+    const [pendingGoalLaunch, setPendingGoalLaunch] = useState<{ sessionKey: string; sawLiveWork: boolean } | null>(null);
     const handleGoalSnapshotChange = useCallback((sessionKey: string, snap: GoalBarSnapshot | null) => {
         const running = goalDrivesComposerBusy(snap);
         const blocksCreate = goalBlocksNewGoalCreate(snap);
@@ -5574,16 +5575,25 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const liveWorkActive = liveWork.active;
     const liveWorkStreaming = liveWork.streaming;
     activeSessionStreamingRef.current = liveWorkStreaming;
-    // Once a `/goal <objective>` ack turn settles, reconcile with the backend
-    // goal store so `goalComposerRunning` takes over seamlessly (or clears the
-    // launch hold if creation failed) before the next queued command can drain.
+    // Reconcile a newly dispatched `/goal <objective>` with the backend goal
+    // store. Do NOT query GetSessionGoalBar before the ack round has actually
+    // started (`sawLiveWork`), because SendAIMessage resolves as soon as the
+    // backend goroutine is enqueued — querying early reads the previous
+    // completed goal and prematurely releases the next queued `/goal`. Once
+    // `sawLiveWork` has been observed and `liveWorkActive` drops back to false
+    // (or after a safety fallback if no round starts), reconcile and release.
     useEffect(() => {
-        if (!pendingGoalLaunchActive) return;
+        if (!pendingGoalLaunchActive || !pendingGoalLaunch) return;
         if (goalComposerRunning) {
             setPendingGoalLaunch(null);
             return;
         }
-        if (liveWorkActive) return;
+        if (liveWorkActive) {
+            if (!pendingGoalLaunch.sawLiveWork) {
+                setPendingGoalLaunch(prev => (prev && !prev.sawLiveWork ? { ...prev, sawLiveWork: true } : prev));
+            }
+            return;
+        }
         const getGoalBar = getSessionGoalBarFn();
         if (!getGoalBar) {
             setPendingGoalLaunch(null);
@@ -5591,23 +5601,33 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         }
         let cancelled = false;
         const targetSessionKey = activeSessionKey;
-        void Promise.resolve(getGoalBar(targetSessionKey))
-            .then((snap) => {
-                if (cancelled) return;
-                if (snap && typeof snap === "object") {
-                    handleGoalSnapshotChange(targetSessionKey, snap);
-                    handleGoalSnapshotSettled(targetSessionKey, true);
-                }
-                setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, targetSessionKey) ? null : prev));
-            })
-            .catch(() => {
-                if (cancelled) return;
-                setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, targetSessionKey) ? null : prev));
-            });
+        const reconcile = () => {
+            void Promise.resolve(getGoalBar(targetSessionKey))
+                .then((snap) => {
+                    if (cancelled) return;
+                    if (snap && typeof snap === "object") {
+                        handleGoalSnapshotChange(targetSessionKey, snap);
+                        handleGoalSnapshotSettled(targetSessionKey, true);
+                    }
+                    setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, targetSessionKey) ? null : prev));
+                })
+                .catch(() => {
+                    if (cancelled) return;
+                    setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, targetSessionKey) ? null : prev));
+                });
+        };
+        if (pendingGoalLaunch.sawLiveWork) {
+            reconcile();
+            return () => {
+                cancelled = true;
+            };
+        }
+        const fallbackTimer = window.setTimeout(reconcile, 1500);
         return () => {
             cancelled = true;
+            window.clearTimeout(fallbackTimer);
         };
-    }, [activeSessionKey, goalComposerRunning, handleGoalSnapshotChange, handleGoalSnapshotSettled, liveWorkActive, pendingGoalLaunchActive]);
+    }, [activeSessionKey, goalComposerRunning, handleGoalSnapshotChange, handleGoalSnapshotSettled, liveWorkActive, pendingGoalLaunch, pendingGoalLaunchActive]);
     // Stop the work the user can see. When that round owns another session key,
     // a bare cancel would look up the tab key, find nothing, and leave the
     // spinner running with no way to stop it.
@@ -7077,7 +7097,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     && !!goalCreateCommand(text)
                     && !!getSessionGoalBarFn()
                 ) {
-                    setPendingGoalLaunch({ sessionKey: activeSessionKey });
+                    setPendingGoalLaunch({ sessionKey: activeSessionKey, sawLiveWork: false });
                 }
                 recordPrompt(text, displayAttachments);
             }
@@ -7257,7 +7277,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
 				// queue item may continue draining or mutate prompt history.
 				if (!removeEntry(entry.id)) return;
                 if (!guideOwnsQueue && !!goalCreateCommand(entryText) && hasGoalBarAPI) {
-                    setPendingGoalLaunch({ sessionKey: entrySessionKey });
+                    setPendingGoalLaunch({ sessionKey: entrySessionKey, sawLiveWork: false });
                 }
 				continueQueueDrainSessionKeysRef.current.add(entrySessionKey);
                 // dispatchBtwText already records the prompt; only record normal sends here.
