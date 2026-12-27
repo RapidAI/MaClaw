@@ -62,6 +62,9 @@ func TestCodingFinalReviewDecisionForTriggersAndSkips(t *testing.T) {
 		{"stat-only two files trigger multi_file", &TaskItem{Title: "调整布局"}, &CodingSubAgentResult{Status: TaskExecPassed, DiffStat: &SubAgentDiffStat{FilesChanged: 2, FileStats: []SubAgentFileDiffStat{{Path: "a.go", HasCounts: true}, {Path: "b.go", HasCounts: true}}}}, defaultTriggers, "multi_file", ""},
 		{"diff stat adds a second file so not single_file_small", &TaskItem{Title: "实现功能"}, &CodingSubAgentResult{Status: TaskExecPassed, FilesModified: []string{"a.go"}, DiffStat: &SubAgentDiffStat{FilesChanged: 2, FileStats: []SubAgentFileDiffStat{{Path: "a.go", Insertions: 10, Deletions: 5, HasCounts: true}, {Path: "b.go", Insertions: 1, HasCounts: true}}}}, defaultTriggers, "multi_file", ""},
 		{"same file in diff stat with another path form counts once", &TaskItem{Title: "实现功能"}, &CodingSubAgentResult{Status: TaskExecPassed, FilesModified: []string{"a.go"}, DiffStat: &SubAgentDiffStat{FilesChanged: 1, FileStats: []SubAgentFileDiffStat{{Path: "/proj/a.go", Insertions: 10, Deletions: 5, HasCounts: true}}}}, defaultTriggers, "", "single_file_small"},
+		{"large single file code change triggers review", &TaskItem{Title: "继续提升vulkan推理性能", Description: "优化算子融合"}, &CodingSubAgentResult{Status: TaskExecPassed, FilesModified: []string{"src/backend/vulkan.rs"}, DiffStat: &SubAgentDiffStat{FilesChanged: 1, FileStats: []SubAgentFileDiffStat{{Path: "src/backend/vulkan.rs", Insertions: 75, Deletions: 25, HasCounts: true}}}}, defaultTriggers, "large_single_file", ""},
+		{"large single file docs change still skipped", &TaskItem{Title: "补充性能文档"}, &CodingSubAgentResult{Status: TaskExecPassed, FilesModified: []string{"docs/perf.md"}, DiffStat: &SubAgentDiffStat{FilesChanged: 1, FileStats: []SubAgentFileDiffStat{{Path: "docs/perf.md", Insertions: 120, Deletions: 10, HasCounts: true}}}}, defaultTriggers, "", "docs_only"},
+		{"large single file skipped when multi_file trigger disabled", &TaskItem{Title: "优化算子"}, &CodingSubAgentResult{Status: TaskExecPassed, FilesModified: []string{"src/backend/vulkan.rs"}, DiffStat: &SubAgentDiffStat{FilesChanged: 1, FileStats: []SubAgentFileDiffStat{{Path: "src/backend/vulkan.rs", Insertions: 90, Deletions: 10, HasCounts: true}}}}, []string{corelib.CodingFinalReviewTriggerBugfix}, "", "no_trigger"},
 	}
 	for _, tc := range cases {
 		got := codingFinalReviewDecisionFor(tc.task, tc.result, tc.triggers)
@@ -195,5 +198,51 @@ func TestReserveFinalReviewSlotIsConcurrencySafe(t *testing.T) {
 	wg.Wait()
 	if admitted != 3 {
 		t.Fatalf("admitted %d, want 3", admitted)
+	}
+}
+
+func TestHandlerMaybeRunCodingFinalReviewUsesReviewModelAndLimiter(t *testing.T) {
+	prevLaunch := codingFinalReviewLaunch
+	var jobs []*codingFinalReviewJob
+	codingFinalReviewLaunch = func(job *codingFinalReviewJob) { jobs = append(jobs, job) }
+	t.Cleanup(func() { codingFinalReviewLaunch = prevLaunch })
+
+	app := newTaskLLMTestApp(t)
+	saveCodingProfiles(t, app,
+		corelib.MaclawLLMProfile{ProviderID: "local", Model: "review-model"},
+		corelib.MaclawLLMProfile{ProviderID: "local", Model: "coding-model"},
+	)
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_final_review_enabled": true}); err != nil {
+		t.Fatalf("enable final review: %v", err)
+	}
+	h := &IMMessageHandler{app: app}
+	limiter := &codingFinalReviewTurnLimiter{}
+
+	// Large single-file optimization (e.g. Vulkan backend rewrite) triggers final review on the review model.
+	largeSingle := &CodingSubAgentResult{
+		Status:        TaskExecPassed,
+		FilesModified: []string{"src/backend/vulkan.rs"},
+		Summary:       "fused matvec kernel",
+		DiffStat: &SubAgentDiffStat{
+			FilesChanged: 1,
+			FileStats:    []SubAgentFileDiffStat{{Path: "src/backend/vulkan.rs", Insertions: 85, Deletions: 15, HasCounts: true}},
+		},
+	}
+	task := &TaskItem{Index: 1, Title: "继续提升vulkan推理性能", Description: "优化算子融合"}
+	if ok := h.maybeRunCodingFinalReview("u-pure-coding", task, largeSingle, limiter); !ok {
+		t.Fatal("expected large single-file pure-coding result to launch final review")
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("launched %d jobs, want 1", len(jobs))
+	}
+	if jobs[0].cfg.Model != "review-model" || jobs[0].entry.ReviewerModel != "review-model" || jobs[0].entry.TaskID != "T1" {
+		t.Fatalf("unexpected final review job: model=%q reviewer=%q task=%q", jobs[0].cfg.Model, jobs[0].entry.ReviewerModel, jobs[0].entry.TaskID)
+	}
+	// Second call in the same turn is capped by the shared limiter (default cap=1).
+	if ok := h.maybeRunCodingFinalReview("u-pure-coding", task, largeSingle, limiter); ok {
+		t.Fatal("second call in the same turn must be capped by limiter")
+	}
+	if limiter.count() != 1 {
+		t.Fatalf("limiter count = %d, want 1", limiter.count())
 	}
 }

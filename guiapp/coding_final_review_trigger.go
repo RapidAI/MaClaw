@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -13,6 +14,11 @@ import (
 // below which a review is skipped. It only applies when the diff stat carries
 // measured line counts; an observed touch with unknown counts is not small.
 const codingFinalReviewSmallChangeMaxLines = 20
+
+// codingFinalReviewLargeSingleFileMinLines is the measured single-file diff
+// size (insertions + deletions) at or above which a non-doc code change
+// triggers a final review even without bugfix keywords or multi-file spread.
+const codingFinalReviewLargeSingleFileMinLines = 80
 
 // codingFinalReviewDecision is the deterministic outcome of the trigger and
 // skip rules: either a trigger id or a skip reason.
@@ -206,9 +212,11 @@ func codingFinalReviewDecisionFor(task *TaskItem, result *CodingSubAgentResult, 
 			return codingFinalReviewDecision{SkipReason: "single_file_small"}
 		}
 	}
+	multiFileEnabled := false
 	for _, trigger := range triggers {
 		switch strings.ToLower(strings.TrimSpace(trigger)) {
 		case corelib.CodingFinalReviewTriggerMultiFile:
+			multiFileEnabled = true
 			if len(files) >= 2 {
 				return codingFinalReviewDecision{Trigger: corelib.CodingFinalReviewTriggerMultiFile}
 			}
@@ -220,6 +228,11 @@ func codingFinalReviewDecisionFor(task *TaskItem, result *CodingSubAgentResult, 
 			if codingFinalReviewRequirementItemCount(task) >= 2 {
 				return codingFinalReviewDecision{Trigger: corelib.CodingFinalReviewTriggerRequirementMulti}
 			}
+		}
+	}
+	if multiFileEnabled && len(files) == 1 {
+		if lines, known := codingFinalReviewChangedLines(result); known && lines >= codingFinalReviewLargeSingleFileMinLines {
+			return codingFinalReviewDecision{Trigger: "large_single_file"}
 		}
 	}
 	return codingFinalReviewDecision{SkipReason: "no_trigger"}
@@ -240,11 +253,16 @@ func codingFinalReviewPolicy(h *IMMessageHandler) ([]string, int) {
 	return cfg.CodingFinalReviewTriggerList(), cfg.CodingFinalReviewMaxPerTurnValue()
 }
 
-// reserveFinalReviewSlot claims one of this turn's final-review slots. The
-// runner is created per turn, so the counter resets with each turn.
-func (r *SubAgentTaskRunner) reserveFinalReviewSlot(maxPerTurn int) bool {
-	if r == nil {
-		return false
+// codingFinalReviewTurnLimiter enforces the per-turn cap on host-triggered
+// final reviews across both SubAgentTaskRunner and pure-coding workbench turns.
+type codingFinalReviewTurnLimiter struct {
+	mu       sync.Mutex
+	launched int
+}
+
+func (l *codingFinalReviewTurnLimiter) reserve(maxPerTurn int) bool {
+	if l == nil {
+		return true
 	}
 	if maxPerTurn <= 0 {
 		maxPerTurn = corelib.CodingFinalReviewMaxPerTurnDefault
@@ -252,11 +270,29 @@ func (r *SubAgentTaskRunner) reserveFinalReviewSlot(maxPerTurn int) bool {
 	if maxPerTurn > corelib.CodingFinalReviewMaxPerTurnLimit {
 		maxPerTurn = corelib.CodingFinalReviewMaxPerTurnLimit
 	}
-	r.finalReviewMu.Lock()
-	defer r.finalReviewMu.Unlock()
-	if r.finalReviewCount >= maxPerTurn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.launched >= maxPerTurn {
 		return false
 	}
-	r.finalReviewCount++
+	l.launched++
 	return true
+}
+
+func (l *codingFinalReviewTurnLimiter) count() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.launched
+}
+
+// reserveFinalReviewSlot claims one of this turn's final-review slots. The
+// runner is created per turn, so the counter resets with each turn.
+func (r *SubAgentTaskRunner) reserveFinalReviewSlot(maxPerTurn int) bool {
+	if r == nil {
+		return false
+	}
+	return r.finalReviewLimiter.reserve(maxPerTurn)
 }

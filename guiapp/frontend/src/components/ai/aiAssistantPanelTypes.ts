@@ -138,6 +138,7 @@ export interface AIAssistantPanelProps {
         providerId: string;
         providerName: string;
         model: string;
+        isHubService?: boolean;
         modelOptions: string[];
         modelsLoading?: boolean;
         providers: SidebarLLMProviderSummary[];

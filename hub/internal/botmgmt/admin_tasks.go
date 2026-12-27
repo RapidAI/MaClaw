@@ -1,0 +1,600 @@
+package botmgmt
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	adminBotTasksDefaultPageSize = 20
+	adminBotTasksMaxPageSize     = 100
+	adminBotTasksFetchLimit      = 500
+)
+
+// AdminBotTask is one task item shown in the Hub admin MBot tasks dialog.
+// Status is normalized to one of: running, queued, waiting, paused,
+// completed, failed, cancelled.
+type AdminBotTask struct {
+	ID           string     `json:"id"`
+	RunID        string     `json:"run_id,omitempty"`
+	CommitmentID string     `json:"commitment_id,omitempty"`
+	BotID        string     `json:"bot_id"`
+	Title        string     `json:"title"`
+	Status       string     `json:"status"`
+	Source       string     `json:"source"`
+	Summary      string     `json:"summary,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
+	DurationMs   int64      `json:"duration_ms,omitempty"`
+}
+
+// AdminBotTaskList is a paginated view of one MBot's ongoing and historical tasks.
+type AdminBotTaskList struct {
+	BotID       string         `json:"bot_id"`
+	BotName     string         `json:"bot_name"`
+	OwnerUserID string         `json:"owner_user_id"`
+	Items       []AdminBotTask `json:"items"`
+	Total       int            `json:"total"`
+	Page        int            `json:"page"`
+	PageSize    int            `json:"page_size"`
+	TotalPages  int            `json:"total_pages"`
+	Degraded    bool           `json:"degraded,omitempty"`
+	Warning     string         `json:"warning,omitempty"`
+}
+
+type adminSrvRunRow struct {
+	ID             string            `json:"id"`
+	Status         string            `json:"status"`
+	Error          string            `json:"error,omitempty"`
+	WaitingForUser bool              `json:"waiting_for_user,omitempty"`
+	Paused         bool              `json:"paused,omitempty"`
+	DurationMs     int64             `json:"duration_ms,omitempty"`
+	StartedAt      time.Time         `json:"started_at"`
+	CompletedAt    *time.Time        `json:"completed_at,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+}
+
+func normalizeAdminTaskStatus(raw, waitReason string, waitingForUser, paused bool) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	w := strings.ToLower(strings.TrimSpace(waitReason))
+	switch s {
+	case "running", "in_progress", "verifying":
+		if paused {
+			return "paused"
+		}
+		if waitingForUser {
+			return "waiting"
+		}
+		return "running"
+	case "queued", "held", "pending", "open":
+		return "queued"
+	case "paused":
+		return "paused"
+	case "waiting", "waiting_for_user":
+		switch w {
+		case "user_pause":
+			return "paused"
+		case "user_input", "manual_review", "":
+			return "waiting"
+		default:
+			return "running"
+		}
+	case "succeeded", "completed", "done", "finished":
+		return "completed"
+	case "failed", "error":
+		return "failed"
+	case "cancelled", "canceled", "closed":
+		return "cancelled"
+	default:
+		if paused {
+			return "paused"
+		}
+		if waitingForUser {
+			return "waiting"
+		}
+		return "queued"
+	}
+}
+
+func adminTaskStatusRank(status string) int {
+	switch status {
+	case "running":
+		return 0
+	case "waiting":
+		return 1
+	case "paused":
+		return 2
+	case "queued":
+		return 3
+	case "failed":
+		return 4
+	case "completed":
+		return 5
+	case "cancelled":
+		return 6
+	default:
+		return 7
+	}
+}
+
+func adminTaskIsActive(status string) bool {
+	switch status {
+	case "running", "waiting", "paused", "queued":
+		return true
+	default:
+		return false
+	}
+}
+
+func adminTaskSortTime(item AdminBotTask) time.Time {
+	if item.UpdatedAt != nil && !item.UpdatedAt.IsZero() {
+		return *item.UpdatedAt
+	}
+	if item.FinishedAt != nil && !item.FinishedAt.IsZero() {
+		return *item.FinishedAt
+	}
+	if item.StartedAt != nil && !item.StartedAt.IsZero() {
+		return *item.StartedAt
+	}
+	return time.Time{}
+}
+
+func timePtrIfSet(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	cp := t.UTC()
+	return &cp
+}
+
+func timePtrCopy(t *time.Time) *time.Time {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	cp := t.UTC()
+	return &cp
+}
+
+func (s *Service) srvAllRuns(ctx context.Context, tenantID, userID, instanceID, nodeID string) ([]adminSrvRunRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Items []adminSrvRunRow `json:"items"`
+	}
+	path := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs?limit=" + strconv.Itoa(adminBotTasksFetchLimit)
+	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+func (s *Service) srvAllCommitments(ctx context.Context, tenantID, userID, nodeID string) ([]srvCommitmentRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Items []srvCommitmentRow `json:"items"`
+	}
+	path := "/api/v1/commitments?limit=" + strconv.Itoa(adminBotTasksFetchLimit)
+	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+func matchesAdminTaskFilter(status, filter string) bool {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	if f == "" || f == "all" {
+		return true
+	}
+	if f == "active" {
+		return adminTaskIsActive(status)
+	}
+	return status == f
+}
+
+// ListBotTasksAdmin returns a paginated list of ongoing and historical tasks
+// for a single MBot belonging to the tenant.
+func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string, page, pageSize int, statusFilter string) (AdminBotTaskList, error) {
+	if s == nil {
+		return AdminBotTaskList{}, ErrSettingsUnavailable
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return AdminBotTaskList{}, ErrNotFound
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = adminBotTasksDefaultPageSize
+	}
+	if pageSize > adminBotTasksMaxPageSize {
+		pageSize = adminBotTasksMaxPageSize
+	}
+
+	s.mu.Lock()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		s.mu.Unlock()
+		return AdminBotTaskList{}, err
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 {
+		s.mu.Unlock()
+		return AdminBotTaskList{}, ErrNotFound
+	}
+	bot := rec.Bots[index]
+	s.ensureDesktopHydrated(tenantID)
+	now := s.now()
+	s.dropAbandonedDesktopReserves(tenantID, bot.OwnerUserID, bot.ID, now)
+
+	items := make([]AdminBotTask, 0)
+	idxByRun := map[string]int{}
+	idxByCommitment := map[string]int{}
+	admitCMIDs := map[string]bool{}
+	prefix := desktopAdmitKey(tenantID, bot.OwnerUserID, bot.ID, "")
+
+	for key, state := range s.desktopAdmits {
+		if state == nil || !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		state.mu.Lock()
+		if desktopTaskExpired(state.done, state.delivered, state.finished, now) {
+			state.mu.Unlock()
+			continue
+		}
+		row := statusFromState(state)
+		started := state.started
+		finished := state.finished
+		cmid := strings.TrimSpace(state.clientMessageID)
+		state.mu.Unlock()
+
+		paused := row.RunID != "" && row.Status == "running" && s.desktopRunPaused(tenantID, bot.OwnerUserID, bot.ID, row.RunID, now)
+		st := normalizeAdminTaskStatus(row.Status, "", false, paused)
+		summary := firstNonEmptyString(strings.TrimSpace(row.WhereWeAre), strings.TrimSpace(row.Text))
+		item := AdminBotTask{
+			ID:         firstNonEmptyString(row.RunID, cmid),
+			RunID:      row.RunID,
+			BotID:      bot.ID,
+			Title:      firstNonEmptyString(strings.TrimSpace(row.Task), row.RunID),
+			Status:     st,
+			Source:     "admit",
+			Summary:    clipDesktopRunes(summary, 300),
+			Error:      clipDesktopRunes(strings.TrimSpace(row.Error), 300),
+			StartedAt:  timePtrIfSet(started),
+			FinishedAt: timePtrIfSet(finished),
+		}
+		if !finished.IsZero() && !started.IsZero() && finished.After(started) {
+			item.DurationMs = finished.Sub(started).Milliseconds()
+		}
+		if item.ID == "" {
+			item.ID = bot.ID + "-task"
+		}
+		idx := len(items)
+		items = append(items, item)
+		if row.RunID != "" {
+			idxByRun[row.RunID] = idx
+		}
+		if cmid != "" {
+			admitCMIDs[cmid] = true
+		}
+	}
+
+	queueKey := desktopQueueKey(tenantID, bot.OwnerUserID, bot.ID)
+	queuedSeen := map[string]bool{}
+	queuedCMIDByIdx := map[int]string{}
+	for _, qitem := range s.desktopQueues[queueKey] {
+		if qitem == nil {
+			continue
+		}
+		st := strings.TrimSpace(qitem.State)
+		if st == "" {
+			st = "queued"
+		}
+		if st != "queued" && st != "held" {
+			continue
+		}
+		cmid := strings.TrimSpace(qitem.ClientMessageID)
+		if cmid != "" {
+			if admitCMIDs[cmid] {
+				continue
+			}
+			queuedSeen[cmid] = true
+		}
+		qIdx := len(items)
+		items = append(items, AdminBotTask{
+			ID:        firstNonEmptyString(cmid, "queued-"+qitem.EnqueuedAt.UTC().Format("20060102150405.000")),
+			BotID:     bot.ID,
+			Title:     firstNonEmptyString(desktopTaskBody(qitem.Content), cmid),
+			Status:    "queued",
+			Source:    "queue",
+			StartedAt: timePtrIfSet(qitem.EnqueuedAt),
+		})
+		if cmid != "" {
+			queuedCMIDByIdx[qIdx] = cmid
+		}
+	}
+	startPrefix := queueKey + "\x01"
+	for key, sitem := range s.desktopStarting {
+		if sitem == nil || !strings.HasPrefix(key, startPrefix) {
+			continue
+		}
+		cmid := strings.TrimSpace(sitem.ClientMessageID)
+		if cmid != "" && (admitCMIDs[cmid] || queuedSeen[cmid]) {
+			continue
+		}
+		if sitem.RunID != "" {
+			if _, ok := idxByRun[sitem.RunID]; ok {
+				continue
+			}
+		}
+		qIdx := len(items)
+		items = append(items, AdminBotTask{
+			ID:        firstNonEmptyString(sitem.RunID, cmid, "starting-"+sitem.EnqueuedAt.UTC().Format("20060102150405.000")),
+			RunID:     sitem.RunID,
+			BotID:     bot.ID,
+			Title:     firstNonEmptyString(desktopTaskBody(sitem.Content), sitem.RunID, cmid),
+			Status:    "queued",
+			Source:    "queue",
+			StartedAt: timePtrIfSet(sitem.EnqueuedAt),
+		})
+		if cmid != "" {
+			queuedCMIDByIdx[qIdx] = cmid
+		}
+	}
+	s.mu.Unlock()
+
+	var degraded bool
+	var warnings []string
+	instanceID := strings.TrimSpace(bot.InstanceID)
+	if instanceID != "" {
+		var (
+			runs        []adminSrvRunRow
+			rerr        error
+			commitments []srvCommitmentRow
+			cerr        error
+			wg          sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			runs, rerr = s.srvAllRuns(ctx, tenantID, bot.OwnerUserID, instanceID, bot.NodeID)
+		}()
+		go func() {
+			defer wg.Done()
+			commitments, cerr = s.srvAllCommitments(ctx, tenantID, bot.OwnerUserID, bot.NodeID)
+		}()
+		wg.Wait()
+
+		liveCMIDs := map[string]bool{}
+		if rerr != nil {
+			degraded = true
+			warnings = append(warnings, rerr.Error())
+		} else {
+			for _, run := range runs {
+				id := strings.TrimSpace(run.ID)
+				if id == "" {
+					continue
+				}
+				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != bot.ID {
+					continue
+				}
+				cmid := strings.TrimSpace(run.Metadata["client_message_id"])
+				if cmid != "" {
+					liveCMIDs[cmid] = true
+				}
+				title := desktopTaskBody(firstNonEmptyString(
+					strings.TrimSpace(run.Metadata["bot_task"]),
+					strings.TrimSpace(run.Metadata["task"]),
+					strings.TrimSpace(run.Metadata["title"]),
+				))
+				paused := run.Paused || s.desktopRunPaused(tenantID, bot.OwnerUserID, bot.ID, id, now)
+				st := normalizeAdminTaskStatus(run.Status, "", run.WaitingForUser, paused)
+				if idx, ok := idxByRun[id]; ok {
+					existing := &items[idx]
+					if existing.Title == "" || existing.Title == id {
+						if title != "" {
+							existing.Title = title
+						}
+					}
+					if existing.Error == "" && run.Error != "" {
+						existing.Error = clipDesktopRunes(strings.TrimSpace(run.Error), 300)
+					}
+					if existing.StartedAt == nil && !run.StartedAt.IsZero() {
+						existing.StartedAt = timePtrIfSet(run.StartedAt)
+					}
+					if existing.FinishedAt == nil && run.CompletedAt != nil && !run.CompletedAt.IsZero() {
+						existing.FinishedAt = timePtrCopy(run.CompletedAt)
+					}
+					if existing.DurationMs == 0 && run.DurationMs > 0 {
+						existing.DurationMs = run.DurationMs
+					} else if existing.DurationMs == 0 && existing.FinishedAt != nil && existing.StartedAt != nil && existing.FinishedAt.After(*existing.StartedAt) {
+						existing.DurationMs = existing.FinishedAt.Sub(*existing.StartedAt).Milliseconds()
+					}
+					if !adminTaskIsActive(st) || (existing.Status == "running" && st != "running") {
+						existing.Status = st
+					}
+					continue
+				}
+				startedPtr := timePtrIfSet(run.StartedAt)
+				finishedPtr := timePtrCopy(run.CompletedAt)
+				durMs := run.DurationMs
+				if durMs == 0 && finishedPtr != nil && startedPtr != nil && finishedPtr.After(*startedPtr) {
+					durMs = finishedPtr.Sub(*startedPtr).Milliseconds()
+				}
+				idxByRun[id] = len(items)
+				items = append(items, AdminBotTask{
+					ID:         id,
+					RunID:      id,
+					BotID:      bot.ID,
+					Title:      firstNonEmptyString(title, id),
+					Status:     st,
+					Source:     "run",
+					Error:      clipDesktopRunes(strings.TrimSpace(run.Error), 300),
+					StartedAt:  startedPtr,
+					FinishedAt: finishedPtr,
+					DurationMs: durMs,
+				})
+			}
+		}
+
+		// Drop queued placeholders whose turn already exists as a run.
+		if len(liveCMIDs) > 0 && len(queuedCMIDByIdx) > 0 {
+			filtered := make([]AdminBotTask, 0, len(items))
+			for idx, item := range items {
+				if cmid, isQueued := queuedCMIDByIdx[idx]; isQueued && liveCMIDs[cmid] {
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			items = filtered
+			// Rebuild run index after filtering.
+			idxByRun = map[string]int{}
+			for i, item := range items {
+				if item.RunID != "" {
+					idxByRun[item.RunID] = i
+				}
+			}
+		}
+
+		if cerr != nil {
+			degraded = true
+			warnings = append(warnings, cerr.Error())
+		} else {
+			for _, c := range commitments {
+				if !commitmentBelongsInTaskList(c, bot.ID, instanceID) {
+					continue
+				}
+				cid := strings.TrimSpace(c.ID)
+				runID := strings.TrimSpace(c.ActiveRunID)
+				st := normalizeAdminTaskStatus(c.Status, c.WaitReason, false, false)
+				summary := firstNonEmptyString(
+					strings.TrimSpace(c.OpenQuestion),
+					strings.TrimSpace(c.ProgressSummary),
+					strings.TrimSpace(c.NextAction),
+				)
+				if runID != "" {
+					if idx, ok := idxByRun[runID]; ok {
+						existing := &items[idx]
+						existing.CommitmentID = cid
+						if strings.TrimSpace(c.Title) != "" && (existing.Title == "" || existing.Title == runID) {
+							existing.Title = strings.TrimSpace(c.Title)
+						}
+						if existing.Summary == "" && summary != "" {
+							existing.Summary = clipDesktopRunes(summary, 300)
+						}
+						if existing.Error == "" && strings.TrimSpace(c.Blocker) != "" {
+							existing.Error = clipDesktopRunes(strings.TrimSpace(c.Blocker), 300)
+						}
+						if !c.UpdatedAt.IsZero() {
+							existing.UpdatedAt = timePtrIfSet(c.UpdatedAt)
+						}
+						if st != "running" || (existing.Status != "paused" && existing.Status != "waiting") {
+							existing.Status = st
+						}
+						if cid != "" {
+							idxByCommitment[cid] = idx
+						}
+						continue
+					}
+				}
+				if cid != "" {
+					if _, exists := idxByCommitment[cid]; exists {
+						continue
+					}
+					idxByCommitment[cid] = len(items)
+				}
+				items = append(items, AdminBotTask{
+					ID:           firstNonEmptyString(cid, runID),
+					RunID:        runID,
+					CommitmentID: cid,
+					BotID:        bot.ID,
+					Title:        firstNonEmptyString(strings.TrimSpace(c.Title), cid, runID),
+					Status:       st,
+					Source:       "commitment",
+					Summary:      clipDesktopRunes(summary, 300),
+					Error:        clipDesktopRunes(strings.TrimSpace(c.Blocker), 300),
+					StartedAt:    timePtrIfSet(c.CreatedAt),
+					UpdatedAt:    timePtrIfSet(c.UpdatedAt),
+				})
+			}
+		}
+	}
+
+	filtered := make([]AdminBotTask, 0, len(items))
+	for _, item := range items {
+		if matchesAdminTaskFilter(item.Status, statusFilter) {
+			filtered = append(filtered, item)
+		}
+	}
+
+	sort.SliceStable(filtered, func(i, j int) bool {
+		ri := adminTaskStatusRank(filtered[i].Status)
+		rj := adminTaskStatusRank(filtered[j].Status)
+		ai := adminTaskIsActive(filtered[i].Status)
+		aj := adminTaskIsActive(filtered[j].Status)
+		if ai != aj {
+			return ai
+		}
+		if ai && ri != rj {
+			return ri < rj
+		}
+		ti := adminTaskSortTime(filtered[i])
+		tj := adminTaskSortTime(filtered[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		return filtered[i].ID < filtered[j].ID
+	})
+
+	total := len(filtered)
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + pageSize - 1) / pageSize
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	paged := make([]AdminBotTask, 0, end-start)
+	paged = append(paged, filtered[start:end]...)
+
+	return AdminBotTaskList{
+		BotID:       bot.ID,
+		BotName:     bot.Name,
+		OwnerUserID: bot.OwnerUserID,
+		Items:       paged,
+		Total:       total,
+		Page:        page,
+		PageSize:    pageSize,
+		TotalPages:  totalPages,
+		Degraded:    degraded,
+		Warning:     strings.Join(warnings, "; "),
+	}, nil
+}

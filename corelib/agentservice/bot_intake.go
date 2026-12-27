@@ -316,9 +316,10 @@ Decision priority (apply in order, semantically in ANY language — never rely o
    - Use kind "status" ONLY when asking whether a task is currently running/queued/paused/waiting (or whether a running task has finished), how far along an active task is, how many or which tasks are active, or what timers/schedules exist — in ANY language.
    - Do NOT use "status" for questions about the substance, details, verification, testing, quality, UX, visuals, or reasoning of already-delivered or previously discussed work (e.g. whether it was actually run/tested, whether quality/experience was polished, how a result works, or why something behaves a certain way). Those require conversation history/workspace/action -> route them to kind "new" (phase "execute").
    - NEVER open a new task for a pure live-status question. Only if the message asks about delivered content/verification/details OR explicitly orders new work should it be kind "new".
-3. Casual chat, greetings, thanks, reactions, banter, feelings, questions about you, or pure open-ended discussion that asks for NO action or tool work -> kind "reply":
+3. Casual chat, greetings, thanks, reactions, banter, feelings, questions about you, or pure open-ended discussion that asks for NO action or tool work -> kind "reply", pace "reply":
    - Handle conversationally in "told" (and "ack") in the user's language. NEVER open a task (instruction="").
-   - IMPORTANT: Distinguish pure chat/opinion/small-talk ("reply") from requests that ask you to DO work or use tools ("new"). If the user asks you to search the web/memory/knowledge/files/email/SSH/DB/MCP, inspect/modify code or models, train/tune/evaluate, compare architectures for their project, fetch data, or operate the computer, that is work -> kind "new".
+   - IMPORTANT: Distinguish pure chat/opinion/small-talk ("reply") from requests that ask you to DO work or use tools ("new"). If the user asks you to search the web/memory/knowledge/files/email/SSH/DB/MCP, inspect/modify/enhance/upgrade code or models or a previously built project, train/tune/evaluate, compare architectures for their project, fetch data, or operate the computer, that is work -> kind "new", pace "direct".
+   - Consistency rule: kind "reply" ALWAYS uses pace "reply" (never "direct") and must NEVER promise to do work. If your "ack" commits to doing something (building, modifying, enhancing, upgrading, checking, running, etc.), kind MUST be "new" (or "supplement"/"change"/"continue" for a running task) with pace "direct" and a concrete "instruction" — NEVER "reply".
 4. Controlling an actively running task or open commitment -> kind "supplement", "change", "stop", "pause", or "continue":
    - Only use these when matching a real running task or open commitment (for stop/pause with nothing running, still return stop/pause with run=0 so nothing new starts).
    - A complete new work order is new even when it resembles a running task: a different city, recipient, file, product, topic, or experiment is an independent order unless the user explicitly redirects/cancels the running task (for example, while Beijing weather is running, "重庆天气，生成pdf" is kind new with run 0).
@@ -328,8 +329,8 @@ Decision priority (apply in order, semantically in ANY language — never rely o
      * If the user says to proceed/continue and "earlier messages" clearly contain a concrete, agreed/discussed unstarted work goal (e.g. a technical modification, experiment, or task discussed right before), route to kind "new" (run=0) and synthesize that concrete goal into "instruction"!
      * Otherwise: A bare 继续 with nothing running is kind reply — say plainly that nothing is going right now and ask what they want to do. Neither one is kind new: a bare continue with no concrete work in context is not a work order.
 5. Recurring / delayed timer or updating an armed timer under "timers already armed" -> kind "schedule".
-6. Actionable work order -> kind "new", phase "execute", spec false:
-   - Any clear request asking you to build, code, adjust, optimize, research, train, analyze, search, fetch, write, send, or run something starts directly without asking permission.
+6. Actionable work order -> kind "new", pace "direct", phase "execute", spec false:
+   - Any clear request asking you to build, code, adjust, enhance, upgrade, extend, optimize, research, train, analyze, search, fetch, write, send, or run something — including follow-up requests to enhance or add features to previously delivered work when no task is currently running — starts directly without asking permission.
    - Only use kind "ask" when a critical fact only the user knows is missing and cannot be defaulted or checked during execution. When kind is "ask", always write an explicit question ending with "?" (or "？") in the user's language.
 
 Style rules for ack / told:
@@ -359,8 +360,8 @@ Rules:
 - Answering an open waiting_for commitment question -> continue/supplement with that commitment id (never new).
 - Asking live task progress, running/queued/waiting state, active task count/list, or schedules (in any language) -> kind "status". Never new. (Note: "status" only sees the live task table, not chat history or deliverables.)
 - Questions about the substance, verification, testing, quality, UX, visuals, or details of already-delivered work (e.g. whether it was actually run/tested or polished) -> kind "new" with concrete "instruction" so the worker answers from context/workspace.
-- Greetings, thanks, feelings, jokes, or casual chat asking for NO action/tools -> kind "reply" with a natural response in "told" and "ack" (instruction=""). Never new.
-- Actionable work request, tool lookup, coding/research/experiment, or proceeding with concrete work discussed right before (when nothing is running) -> kind "new" with concrete "instruction" and natural "ack". A complete new work order is new even when it resembles a running task ("重庆天气，生成pdf" is kind new with run 0).
+- Greetings, thanks, feelings, jokes, or casual chat asking for NO action/tools -> kind "reply", pace "reply" with a natural response in "told" and "ack" (instruction=""). Never new, and never promise work in "ack" when kind is "reply".
+- Actionable work request, tool lookup, coding/research/experiment, follow-up enhancement/upgrade of previous work, or proceeding with concrete work discussed right before (when nothing is running) -> kind "new", pace "direct" with concrete "instruction" and natural "ack". A complete new work order is new even when it resembles a running task ("重庆天气，生成pdf" is kind new with run 0).
 - Controlling a running task/commitment -> supplement/change/stop/pause/continue with matching run or commitment. Revising a running task's constraint/selection (price range, product pick, quantity, address; "重新找…/换成…") -> supplement/change on that run, never new. Bare continue with nothing running and no concrete recent work -> kind "reply".
 - Timers/repeats -> kind "schedule" with schedule object.
 - Always reply in the user's language. ` + botIntakeNoRoutingVoice
@@ -1151,6 +1152,12 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntakeForLang(parsed, content, in.Lang, running, commitments, commitmentRuns)
+	if rawKind := strings.ToLower(strings.TrimSpace(parsed.Kind)); rawKind != out.Kind || (out.Kind == "reply" && strings.EqualFold(strings.TrimSpace(parsed.Pace), "direct")) {
+		log.Printf("[bot-intake] normalized bot=%s raw_kind=%q raw_pace=%q has_instruction=%v has_told=%v -> kind=%s pace=%s",
+			bot, rawKind, strings.ToLower(strings.TrimSpace(parsed.Pace)),
+			strings.TrimSpace(parsed.Instruction) != "", strings.TrimSpace(parsed.Told) != "",
+			out.Kind, out.Pace)
+	}
 	out = preferOpenSpecCardForLang(p.TenantID, p.UserID, bot, content, in.Lang, out)
 	out = enforceIntakeAskForLang(content, in.Lang, out)
 	// When the classifier routed casual chat as kind="reply" without writing
@@ -3589,6 +3596,41 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 
 func normalizeBotIntakeForLang(in BotIntake, content, lang string, running []BotIntakeRun, commitments []Commitment, commitmentRuns map[string]string) BotIntake {
 	kind := canonicalIntakeKind(in.Kind, in.Pace)
+	// Reconcile contradictory reply + pace="direct" decisions:
+	// Genuine conversational replies use pace="reply" (or "") with an empty
+	// instruction and a response in "told". When a model emits pace="direct"
+	// alongside a concrete work instruction, an unrecognized action kind, or
+	// an empty "told" with a work-committing "ack", collapsing to "reply"
+	// would drop the work order and send the promise to the user while
+	// starting zero tasks.
+	if kind == "reply" && strings.EqualFold(strings.TrimSpace(in.Pace), "direct") {
+		rawKind := strings.ToLower(strings.TrimSpace(in.Kind))
+		explicitReply := rawKind == "reply" || rawKind == "chat" || rawKind == "small_talk"
+		hasInstruction := strings.TrimSpace(in.Instruction) != ""
+		hasTold := strings.TrimSpace(in.Told) != ""
+		hasAck := strings.TrimSpace(in.Ack) != ""
+		if hasInstruction || (!explicitReply && (hasAck || strings.TrimSpace(content) != "")) || (!hasTold && hasAck) {
+			targetsExisting := false
+			if cid := strings.TrimSpace(in.CommitmentID); cid != "" {
+				for _, c := range commitments {
+					if c.ID == cid {
+						targetsExisting = true
+						break
+					}
+				}
+			}
+			if !targetsExisting {
+				if n, ok := atoi(in.RunID); ok && n >= 1 && n <= len(running) {
+					targetsExisting = true
+				}
+			}
+			if targetsExisting {
+				kind = "supplement"
+			} else {
+				kind = "new"
+			}
+		}
+	}
 	if spec, ok := normalizeSpecIntake(in, kind, content); ok {
 		return spec
 	}
@@ -3729,6 +3771,9 @@ func normalizeBotIntakeForLang(in BotIntake, content, lang string, running []Bot
 			out.Pace = "direct"
 		}
 	}
+	if kind == "reply" {
+		out.Pace = "reply"
+	}
 	if kind == "reply" || kind == "ask" {
 		if strings.TrimSpace(out.Told) == "" {
 			out.Told = out.Ack
@@ -3823,9 +3868,9 @@ func canonicalIntakeKind(kind, pace string) string {
 		return kind
 	case "chat", "small_talk":
 		return "reply"
-	case "new_task", "parallel", "separate":
+	case "new_task", "parallel", "separate", "task", "work", "execute", "action", "create", "build", "run":
 		return "new"
-	case "modify", "replace", "redirect":
+	case "modify", "replace", "redirect", "update", "upgrade", "enhance", "improve", "extend", "revise", "edit", "refactor":
 		return "change"
 	}
 	switch pace {

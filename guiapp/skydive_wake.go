@@ -325,8 +325,26 @@ var skydiveLLMConfig = func(a *App) corelib.MaclawLLMConfig {
 // counter and backoff see it instead of spinning on "none".
 // skydiveAskModelRequest is the production request behind the action-model
 // seams. A non-empty reference attaches a second, referenceOnly image.
+// skydiveApplyFastReasoningEffort caps Skydive's real-time desktop-control
+// beats to low reasoning effort so thinking-by-default models (e.g.
+// deepseek-v4.1-flash) do not stall 10-15s on unbounded reasoning while the
+// foreground window or operator moves on. Explicit lighter settings
+// ("none"/"minimal"/"low" or ThinkingMode="disabled") are preserved.
+func skydiveApplyFastReasoningEffort(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
+	if strings.EqualFold(strings.TrimSpace(cfg.ThinkingMode), "disabled") {
+		return cfg
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)) {
+	case "none", "minimal", "low":
+		return cfg
+	default:
+		cfg.ReasoningEffort = "low"
+		return cfg
+	}
+}
+
 func skydiveRequestModelRaw(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) (*llmSimpleResponse, error) {
-	cfg := skydiveLLMConfig(a)
+	cfg := skydiveApplyFastReasoningEffort(skydiveLLMConfig(a))
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return nil, errSkydiveModelNotConfigured
 	}
@@ -815,6 +833,19 @@ func skydiveWakePrompt() string {
 	return skydiveWakePromptWithVision(true)
 }
 
+func skydiveDSLVerbLine(withTyping, hasImage bool) string {
+	if hasImage {
+		if withTyping {
+			return "一行一个动作，每行一个动词：click ref:eN / click X Y / type \"文本\" / key 键 / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。"
+		}
+		return "一行一个动作，每行一个动词：click ref:eN / click X Y / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。"
+	}
+	if withTyping {
+		return "一行一个动作，每行一个动词：click ref:eN / type \"文本\" / key 键 / scroll N / focus 标题 / open 应用名 / drag from_ref to_ref / none / done / escalate 原因。"
+	}
+	return "一行一个动作，每行一个动词：click ref:eN / scroll N / focus 标题 / open 应用名 / drag from_ref to_ref / none / done / escalate 原因。"
+}
+
 func skydiveWakePromptWithVision(hasImage bool) string {
 	skydiveRT.mu.Lock()
 	said := strings.TrimSpace(skydiveRT.utterance)
@@ -822,10 +853,18 @@ func skydiveWakePromptWithVision(hasImage bool) string {
 	var b strings.Builder
 	b.WriteString(skydivePlaybook(false))
 	if skydiveDSLEnabled() {
+		b.WriteByte('\n')
+		b.WriteString(skydiveDSLVerbLine(false, hasImage))
 		if skydiveBatchEnabled() {
-			b.WriteString(fmt.Sprintf("\n一行一个动作，每行一个动词：click ref:eN / click X Y / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。连续不需要新观察的滚动可以连写多行（最多 %d 个）；点击、切换窗口或打开应用会结束这一批。say 后面跟一句不超过 40 字的短说明，写在动作行之前一行。跟当前要做的事无关就回答 none。无截图时只使用观察结果中的 ref:eN，不要编造坐标。只输出动作行，不要解释，不要使用代码块。", skydiveBatchMax()))
+			b.WriteString(fmt.Sprintf("连续不需要新观察的滚动可以连写多行（最多 %d 个）；点击、切换窗口或打开应用会结束这一批。say 后面跟一句不超过 40 字的短说明，写在动作行之前一行。跟当前要做的事无关就回答 none。", skydiveBatchMax()))
+		}
+		if !hasImage {
+			b.WriteString("当前无视觉截图，只能使用观察结果中的 ref:eN，禁止输出像素坐标 X Y；若任务依赖看画面或自由绘画，请直接输出 escalate 说明需要视觉能力。")
+		}
+		if skydiveBatchEnabled() {
+			b.WriteString("只输出动作行，不要解释，不要使用代码块。")
 		} else {
-			b.WriteString("\n一行一个动作，每行一个动词：click ref:eN / click X Y / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。无截图时只使用观察结果中的 ref:eN。只输出一行动作，不要解释，不要使用代码块。")
+			b.WriteString("只输出一行动作，不要解释，不要使用代码块。")
 		}
 	} else {
 		b.WriteString("\n这一轮最多一个会动前台的动作。跟当前要做的事无关就回答 {\"tool\":\"none\"}。")
@@ -921,6 +960,7 @@ func skydiveToolOutFailed(out string) bool {
 		"blocked", "missing", "unavailable", "could not", "no observe",
 		"no visible window", "stale_ref", "unknown ref", "not found",
 		"foreground window changed", "foreground document changed", "not responding",
+		"provide ", "control labels are from before", "is required",
 	} {
 		if strings.Contains(s, marker) {
 			return true
@@ -1647,10 +1687,18 @@ func skydiveVoicePromptWithVision(text string, hasImage bool) string {
 	var b strings.Builder
 	b.WriteString(skydivePlaybook(true))
 	if skydiveDSLEnabled() {
+		b.WriteByte('\n')
+		b.WriteString(skydiveDSLVerbLine(true, hasImage))
 		if skydiveBatchEnabled() {
-			b.WriteString(fmt.Sprintf("\n一行一个动作，每行一个动词：click ref:eN / click X Y / type \"文本\" / key 键 / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。连续不需要新观察的滚动、按键、输入可以连写多行（最多 %d 个）；如需先点中输入框/编辑区再打字，请在同一批里把 click 写在第一行、紧接着下一行写 type \"文本\"（如果当前已在记事本或文档编辑区，直接写 type \"文本\"，不要只 click 就结束）；不要在 type/key 后面再加 click、切换窗口或打开应用。say 后面跟一句不超过 40 字的短说明，写在动作行之前一行。跟当前要做的事无关就回答 none。x/y 只在已附带截图时使用，无截图时只使用观察结果中的 ref:eN。只输出动作行，不要解释，不要使用代码块。", skydiveBatchMax()))
+			b.WriteString(fmt.Sprintf("连续不需要新观察的滚动、按键、输入可以连写多行（最多 %d 个）；如需先点中输入框/编辑区再打字，请在同一批里把 click 写在第一行、紧接着下一行写 type \"文本\"（如果当前已在记事本或文档编辑区，直接写 type \"文本\"，不要只 click 就结束）；不要在 type/key 后面再加 click、切换窗口或打开应用。say 后面跟一句不超过 40 字的短说明，写在动作行之前一行。跟当前要做的事无关就回答 none。", skydiveBatchMax()))
+		}
+		if !hasImage {
+			b.WriteString("当前无视觉截图，只能使用观察结果中的 ref:eN，禁止输出像素坐标 X Y；若任务依赖看画面或自由绘画，请直接输出 escalate 说明需要视觉能力。")
+		}
+		if skydiveBatchEnabled() {
+			b.WriteString("只输出动作行，不要解释，不要使用代码块。")
 		} else {
-			b.WriteString("\n一行一个动作，每行一个动词：click ref:eN / click X Y / type \"文本\" / key 键 / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。无截图时只使用观察结果中的 ref:eN。只输出一行动作，不要解释，不要使用代码块。")
+			b.WriteString("只输出一行动作，不要解释，不要使用代码块。")
 		}
 	} else {
 		b.WriteString("\n这一句最多一个会动前台的动作。跟当前要做的事无关就回答 {\"tool\":\"none\"}。")
@@ -1869,22 +1917,32 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		}
 		return
 	}
-	if _, committed, blocked := skydiveCommitBatch(beat, calls); committed && a != nil && strings.TrimSpace(observed) != "" {
-		a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
-			RequestID:  requestID,
-			SessionKey: key,
-			Text:       skydiveCaption(call),
-		})
-	} else if blocked && a != nil {
-		skydiveRT.mu.Lock()
-		reason := skydiveRT.reason
-		skydiveRT.mu.Unlock()
-		if notice := skydiveBlockedVoiceNotice(reason); notice != "" {
+	if _, committed, blocked := skydiveCommitBatch(beat, calls); committed {
+		if a != nil && strings.TrimSpace(observed) != "" {
 			a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
 				RequestID:  requestID,
 				SessionKey: key,
-				Text:       notice,
+				Text:       skydiveCaption(call),
 			})
+		}
+		if len(calls) > 0 && calls[len(calls)-1].Tool == "computer_focus" {
+			skydiveMarkPendingWakeSince(epoch, voiceSeq, a)
+		}
+	} else if blocked {
+		skydiveRT.mu.Lock()
+		reason := skydiveRT.reason
+		skydiveRT.mu.Unlock()
+		if a != nil {
+			if notice := skydiveBlockedVoiceNotice(reason); notice != "" {
+				a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
+					RequestID:  requestID,
+					SessionKey: key,
+					Text:       notice,
+				})
+			}
+		}
+		if reason == skydiveReasonWindowChanged || reason == skydiveReasonWindowGeometryChanged {
+			skydiveMarkPendingWakeSince(epoch, voiceSeq, a)
 		}
 	}
 }
@@ -1895,6 +1953,10 @@ func skydiveBlockedVoiceNotice(reason string) string {
 		return "检测到键鼠按下，已暂停操作，松开后再说一次"
 	case skydiveReasonPointerMoved:
 		return "检测到鼠标移动，已暂停点击"
+	case skydiveReasonWindowChanged:
+		return "前台窗口已切换，正在重新观察目标窗口"
+	case skydiveReasonWindowGeometryChanged:
+		return "目标窗口位置已变化，正在重新观察"
 	default:
 		return ""
 	}
@@ -2220,6 +2282,13 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		}
 		// M2: a say-carrying commit may have fulfilled a watch item.
 		skydiveWatchCleanup(a, beat, call)
+		// Focusing a target window is a preparatory step (e.g. bringing Paint
+		// back to the foreground after a window_changed block). Queue an
+		// immediate follow-up wake so the loop observes the newly focused
+		// window right away instead of waiting for a slow fallback tick.
+		if len(calls) > 0 && calls[len(calls)-1].Tool == "computer_focus" {
+			skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
+		}
 	} else if !blocked {
 		// A UIPI refusal is an environment fact, not a no-op beat: it
 		// must not advance the noop streak toward backoff.

@@ -20,7 +20,7 @@ func TestPublishSettledEndsTheRun(t *testing.T) {
 	cases := map[browser.PublishState]string{
 		browser.PublishLive:           "链接：https://x.test/p/1",
 		browser.PublishLiveIncomplete: "不完整",
-		browser.PublishSubmitted:      "没能确认",
+		browser.PublishSubmitted:      "没有发布成功",
 	}
 	for st, want := range cases {
 		id := "run_goal_" + string(st)

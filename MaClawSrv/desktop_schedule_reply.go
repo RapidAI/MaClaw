@@ -54,9 +54,9 @@ func desktopScheduleOutcomeText(outcome string) string {
 	case agentservice.TaskOutcomeNotSubmitted:
 		return "这一轮该交出去的东西没有交出去"
 	case agentservice.TaskOutcomeUnconfirmed:
-		return "这一轮交出去了，但没能确认结果"
+		return "这一轮提交后没有拿到成功结果，未完成"
 	case agentservice.TaskOutcomeUnverified:
-		return "这一轮没能核实结果"
+		return ""
 	case agentservice.TaskOutcomeAwaitingUser:
 		return "这一轮在等这个人回复"
 	case agentservice.TaskOutcomeRunning:

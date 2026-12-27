@@ -1120,13 +1120,9 @@ func desktopFailedRunMessage(svc *agentservice.Service, tenantID, userID string,
 // a requested output. It replaces a success claim that the evidence does not support.
 const desktopUndeliveredSentence = "这件没做完：结束时没有交回可核对的结果，我没有把它算作完成。"
 
-// desktopUnverifiedSentence is the visible line when execution finished but
-// the task effect was not verified. The reply's own text stays after it.
+// desktopUnverifiedSentence is kept for legacy log/reply matching only;
+// replies never prepend uncertain completion notices anymore.
 const desktopUnverifiedSentence = "这件还不能确认已经完成，请以实际结果为准。"
-
-// desktopCommitmentUnverifiedPrefix is the prefix agentservice prepends when
-// it downgrades a completion claim that lacks host verification evidence.
-const desktopCommitmentUnverifiedPrefix = "这件还不能确认已经完成："
 
 func desktopNoticeAttached(meta map[string]string) bool {
 	if meta == nil {
@@ -1137,10 +1133,6 @@ func desktopNoticeAttached(meta map[string]string) bool {
 		return true
 	}
 	return strings.TrimSpace(meta[agentservice.CommitmentVerificationDowngradedKey]) != ""
-}
-
-func desktopHasUnverifiedNotice(text string) bool {
-	return strings.Contains(text, desktopUnverifiedSentence) || strings.Contains(text, desktopCommitmentUnverifiedPrefix)
 }
 
 // deliveredOutputNames is files the deliver tool placed on the reply, with
@@ -2081,19 +2073,14 @@ func desktopSyncVisible(msg *agentservice.Message) {
 		msg.Metadata = map[string]string{}
 	}
 	outcome := strings.TrimSpace(msg.Metadata[agentservice.TaskOutcomeKey])
-	if outcome == agentservice.TaskOutcomeUnverified || outcome == agentservice.TaskOutcomePartial {
+	if outcome == agentservice.TaskOutcomePartial {
 		content := strings.TrimSpace(msg.Content)
 		send := strings.TrimSpace(msg.Metadata["send_to_user"])
 		// Do not short-circuit on TaskOutcomeNoticeAttached here:
 		// desktopApplyOutcome sets that flag after prepending to msg.Content
 		// without updating send_to_user, and this helper's job is precisely
 		// to sync the noticed receipt into send_to_user.
-		var alreadyNoticed bool
-		if outcome == agentservice.TaskOutcomePartial {
-			alreadyNoticed = strings.Contains(send, "这件还没完全做成")
-		} else {
-			alreadyNoticed = desktopHasUnverifiedNotice(send)
-		}
+		alreadyNoticed := strings.Contains(send, "这件还没完全做成")
 		if content != "" && !alreadyNoticed {
 			msg.Metadata["send_to_user"] = content
 			msg.Metadata["send_to_user_kind"] = "report"
@@ -2183,16 +2170,11 @@ func desktopOutcomeNotice(outcome, why, content string) string {
 		"partial":       "这件还没完全做成，只完成了一部分。",
 		"blocked":       "这件没做成，我已经停下，没有再重复尝试。",
 		"not_submitted": "这件还没提交，内容没有发出去。",
-		"unconfirmed":   "提交后没能确认结果，我没有重复提交，请以页面上的实际状态为准。",
-		"unverified":    desktopUnverifiedSentence,
+		"unconfirmed":   "这件没做完：提交后没有拿到成功结果，我没有重复提交。",
 		"running":       "后台任务还在跑，我会定时查看进度并告诉你。",
 	}[outcome]
-	// A still-running job's why names the shell, the job id and a log tail.
-	// That stays in task_outcome_evidence, not in the sentence. Other
-	// outcomes keep a short cause the person can read.
-	if line != "" && why != "" && outcome != "running" {
-		line += "（依据：" + why + "）"
-	}
+	// Internal diagnostic reasons stay on task_outcome_evidence metadata
+	// instead of leaking raw English "（依据：...）" clauses into user replies.
 	return line
 }
 

@@ -48,6 +48,10 @@ const (
 	FailureLeadGeneric = "这一步没能推进"
 	// FailureLeadBlocker is the generic blocker lead (the blocker follows).
 	FailureLeadBlocker = "卡在"
+	// FailureLeadNotFinished is a run that ended unfinished.
+	FailureLeadNotFinished = "这件我没做完"
+	// FailureLeadNotDone is a run that failed to complete.
+	FailureLeadNotDone = "这件我没做成"
 )
 
 // FailureLeadOpeners are the openings a failure receipt can have.
@@ -67,6 +71,8 @@ var FailureLeadOpeners = []string{
 	FailureLeadSelfRemediated,
 	FailureLeadGeneric,
 	FailureLeadBlocker,
+	FailureLeadNotFinished,
+	FailureLeadNotDone,
 }
 
 // IsFailureLeadSentence reports that the sentence carries a run-finish

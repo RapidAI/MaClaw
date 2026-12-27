@@ -186,40 +186,34 @@ func applyCodingFinalReviewRaw(entry codingagent.ReviewLedgerEntry, raw string, 
 // the model call to a background goroutine. It is default-on when coding and
 // review use distinct models, and advisory: failures record "unreviewed" and
 // never change the task outcome or delay delivery.
-func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *CodingSubAgentResult) {
-	if r == nil || r.handler == nil || task == nil || result == nil {
-		return
+func (h *IMMessageHandler) maybeRunCodingFinalReview(userID string, task *TaskItem, result *CodingSubAgentResult, limiter *codingFinalReviewTurnLimiter) bool {
+	if h == nil || task == nil || result == nil {
+		return false
 	}
-	if !codingFinalReviewEnabled(r.handler) {
-		return
+	if !codingFinalReviewEnabled(h) {
+		return false
 	}
 	if result.Status != TaskExecPassed {
-		return
+		return false
 	}
 	taskLabel := "-"
 	if n := taskDisplayNumber(task); n > 0 {
 		taskLabel = fmt.Sprintf("T%d", n)
 	}
-	userID := ""
-	if r.loopCtx != nil {
-		userID = strings.TrimSpace(r.loopCtx.UserID)
-		if userID == "" {
-			userID = strings.TrimSpace(r.loopCtx.Runtime.PolicyOwnerID)
-		}
-	}
-	if !r.handler.codingRolesDistinct(userID) {
+	userID = strings.TrimSpace(userID)
+	if !h.codingRolesDistinct(userID) {
 		log.Printf("[coding-review] final_review skipped task=%s reason=same_model", taskLabel)
-		return
+		return false
 	}
-	triggers, maxPerTurn := codingFinalReviewPolicy(r.handler)
+	triggers, maxPerTurn := codingFinalReviewPolicy(h)
 	decision := codingFinalReviewDecisionFor(task, result, triggers)
 	if decision.SkipReason != "" {
 		log.Printf("[coding-review] final_review skipped task=%s reason=%s", taskLabel, decision.SkipReason)
-		return
+		return false
 	}
-	if !r.reserveFinalReviewSlot(maxPerTurn) {
+	if limiter != nil && !limiter.reserve(maxPerTurn) {
 		log.Printf("[coding-review] final_review skipped task=%s reason=per_turn_cap(%d)", taskLabel, maxPerTurn)
-		return
+		return false
 	}
 	log.Printf("[coding-review] final_review trigger=%s task=%s", decision.Trigger, taskLabel)
 	materials := codingFinalReviewMaterials(task, result)
@@ -233,14 +227,29 @@ func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *C
 		Verdict:         codingagent.ReviewVerdictUnreviewed,
 	}
 	job := &codingFinalReviewJob{
-		handler:    r.handler,
+		handler:    h,
 		userID:     userID,
-		cfg:        r.handler.codingPlanLLMConfigForSession(userID),
-		layer:      r.handler.codingRoleLayer(userID, codingModelRoleReview),
+		cfg:        h.codingPlanLLMConfigForSession(userID),
+		layer:      h.codingRoleLayer(userID, codingModelRoleReview),
 		entry:      entry,
 		materials:  materials,
 		timeoutSec: codingFinalReviewTimeoutSec,
 	}
 	job.entry.ReviewerModel = strings.TrimSpace(job.cfg.Model)
 	codingFinalReviewLaunch(job)
+	return true
+}
+
+func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *CodingSubAgentResult) {
+	if r == nil || r.handler == nil || task == nil || result == nil {
+		return
+	}
+	userID := ""
+	if r.loopCtx != nil {
+		userID = strings.TrimSpace(r.loopCtx.UserID)
+		if userID == "" {
+			userID = strings.TrimSpace(r.loopCtx.Runtime.PolicyOwnerID)
+		}
+	}
+	r.handler.maybeRunCodingFinalReview(userID, task, result, &r.finalReviewLimiter)
 }

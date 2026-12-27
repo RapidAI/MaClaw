@@ -79,6 +79,22 @@ describe("conversationRenderTurnStart", () => {
         expect(conversationRenderTurnStart(messages, 3)).toBe(0);
         expect(conversationRenderTurnStart(messages, 0)).toBe(0);
     });
+
+    it("skips guideInjection, btwQuery, and goalChecklist rows inside the active round", () => {
+        const messages = [
+            { id: "u0", role: "user" },
+            { id: "a0", role: "assistant" },
+            { id: "u1", role: "user" },
+            { id: "g1", role: "user", kind: "goalChecklist" },
+            { id: "a1", role: "assistant" },
+            { id: "btw1", role: "user", kind: "btwQuery" },
+            { id: "steer1", role: "user", kind: "guideInjection" },
+        ];
+        expect(conversationRenderTurnStart(messages, 6)).toBe(2);
+        expect(conversationRenderTurnStart(messages, 5)).toBe(2);
+        expect(conversationRenderTurnStart(messages, 4)).toBe(2);
+        expect(conversationRenderTurnStart(messages, 3)).toBe(2);
+    });
 });
 
 describe("conversationRenderTrimStart", () => {
@@ -110,6 +126,17 @@ describe("conversationRenderTrimStart", () => {
             ...Array.from({ length: 19 }, (_, index) => ({ id: `a${index}`, role: "assistant", content: "step" })),
         ];
         const next = conversationRenderTrimStart({ messages, windowStart: 0, viewportPx: 500, contentPx: 4000 });
+        expect(next).toBe(20);
+    });
+
+    it("keeps a long final turn whole when followed by a guideInjection steer", () => {
+        const messages = [
+            ...userRows(20),
+            { id: "turn", role: "user", content: "long turn" },
+            ...Array.from({ length: 9 }, (_, index) => ({ id: `a${index}`, role: "assistant", content: "step" })),
+            { id: "steer", role: "user", kind: "guideInjection", content: "为什么折腾q6?" },
+        ];
+        const next = conversationRenderTrimStart({ messages, windowStart: 0, viewportPx: 710, contentPx: 26276 });
         expect(next).toBe(20);
     });
 
@@ -1823,5 +1850,106 @@ describe("useConversationRenderWindow", () => {
         } finally {
             restore();
         }
+    });
+
+    it("measures prefix rows when a hidden goalChecklist row has no DOM node", async () => {
+        type KindRow = Row & { kind?: string };
+        const messages: KindRow[] = userRows(40).map((row, index) => (
+            index === 10 ? { ...row, kind: "goalChecklist" } : row
+        ));
+        const restore = installAsyncRowGeometry({ shrunk: { current: false }, shouldShrink: () => false });
+        try {
+            function HiddenChecklistProbe({ rows }: { rows: KindRow[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const win = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "hidden-checklist",
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(win.windowStart).map((message) => (
+                                message.kind === "goalChecklist"
+                                    ? null
+                                    : <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{win.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<HiddenChecklistProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            view.rerender(<HiddenChecklistProbe rows={[...messages]} />);
+            // Wait for trim to index 25. Use a DOM-sibling offsetTop mock below
+            // to check exact 2400px, or assert measured span here:
+            // installAsyncRowGeometry stamps offsetTop from the testid suffix
+            // (0..24 => 2500px span), proving measurePrefixRows succeeded
+            // without aborting on the hidden goalChecklist row.
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+            expect(parseFloat(screen.getByTestId("spacer").style.height)).toBe(2500);
+        } finally {
+            restore();
+        }
+    });
+
+    it("refuses a fallback scrollHeight-delta trim that leaves less than a viewport mounted", async () => {
+        const messages = [
+            ...userRows(6),
+            { id: "tall-turn", role: "user", content: "tall" },
+            { id: "tall-reply", role: "assistant", content: "huge" },
+        ];
+        function FallbackGuardProbe({ rows }: { rows: Row[] }) {
+            const containerRef = useRef<HTMLDivElement | null>(null);
+            const win = useConversationRenderWindow({
+                containerRef,
+                messages: rows,
+                conversationKey: "fallback-guard",
+                enabled: true,
+            });
+            return (
+                <div ref={containerRef} data-testid="scroll">
+                    <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                    <div className="mc-conversation-body">
+                        {rows.slice(win.windowStart).map((message) => (
+                            <div key={message.id} data-testid={`row-${message.id}`}>{message.content}</div>
+                        ))}
+                    </div>
+                    <span data-testid="start">{win.windowStart}</span>
+                </div>
+            );
+        }
+        const view = render(<FallbackGuardProbe rows={messages} />);
+        const container = screen.getByTestId("scroll");
+        Object.defineProperty(container, "clientHeight", { configurable: true, value: 500 });
+        Object.defineProperty(container, "scrollHeight", {
+            configurable: true,
+            get: () => {
+                const spacer = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                const rows = Array.from(container.querySelectorAll('[data-testid^="row-"]'));
+                const rowsHeight = rows.reduce((sum, el) => {
+                    const testId = el.getAttribute("data-testid") || "";
+                    return sum + (testId === "row-tall-turn" || testId === "row-tall-reply" ? 100 : 1000);
+                }, 0);
+                return spacer + rowsHeight;
+            },
+        });
+        view.rerender(<FallbackGuardProbe rows={[...messages]} />);
+        await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("0"));
+        expect(parseFloat(screen.getByTestId("spacer").style.height)).toBe(0);
     });
 });

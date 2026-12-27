@@ -389,6 +389,44 @@ export function resolveLiveModelTarget(input: {
     };
 }
 
+/**
+ * Resolve the per-task model pin passed to resolveLiveModelTarget.
+ * For coding tasks, taskModelProviderName / taskModelCurrent hold the review
+ * model while taskCoding holds the coding model that coding turns actually
+ * call. Always prefer taskCoding on coding tasks (and never leak the review
+ * pin into the coding turn's live status label).
+ */
+export function resolveTaskLiveModelPin(input: {
+    known: boolean;
+    taskFollows?: boolean;
+    taskProviderName?: string;
+    taskModelId?: string;
+    taskIsHubService?: boolean;
+    taskCoding?: {
+        providerName?: string;
+        model?: string;
+        isHubService?: boolean;
+    };
+}): { taskProviderName?: string; taskModelId?: string; taskIsHubService?: boolean } {
+    if (!input.known) return {};
+    if (input.taskCoding) {
+        const providerName = String(input.taskCoding.providerName || "").trim();
+        const modelId = String(input.taskCoding.model || "").trim();
+        if (!providerName && !modelId) return {};
+        return {
+            taskProviderName: providerName,
+            taskModelId: modelId,
+            taskIsHubService: !!input.taskCoding.isHubService,
+        };
+    }
+    if (input.taskFollows !== false) return {};
+    return {
+        taskProviderName: input.taskProviderName,
+        taskModelId: input.taskModelId,
+        taskIsHubService: input.taskIsHubService,
+    };
+}
+
 export type LiveModelTarget = { providerName: string; modelId: string; isHubService: boolean };
 
 export type LatchedLiveModel = { held: LiveModelTarget | null; value: LiveModelTarget };

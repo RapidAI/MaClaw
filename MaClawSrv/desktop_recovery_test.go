@@ -755,7 +755,7 @@ func TestRecoveryTaskOutcomeMetadataForTheService(t *testing.T) {
 	eng.Finish(sk, l.ID, recovery.Observation{Goal: "publish|x#1|example", Method: "publish", Side: "unconfirmed", Error: "submitted, no result"})
 	desktopRecNoteRunGoal(rid, sk+"\x01publish|x#1|example")
 	m := desktopTaskOutcomeMetadata(rid, agentservice.Message{Content: "发好了！"})
-	if m[agentservice.TaskOutcomeKey] != "unconfirmed" || !strings.Contains(m[agentservice.TaskOutcomeNoticeKey], "没能确认") {
+	if m[agentservice.TaskOutcomeKey] != "unconfirmed" || !strings.Contains(m[agentservice.TaskOutcomeNoticeKey], "这件没做完") {
 		t.Fatalf("%v", m)
 	}
 }

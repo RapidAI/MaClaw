@@ -4639,6 +4639,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 	var usageMu sync.Mutex
 	var mergeMu sync.Mutex // serialize worktree cherry-picks into main tree
 	var attachOnce sync.Once
+	finalReviewLimiter := &codingFinalReviewTurnLimiter{}
 	var mergedModified, mergedCreated []string
 	// sessionProject stays the task's real directory. projectPath becomes a
 	// private worktree for a later implementation turn. Sticky memory and the
@@ -4883,6 +4884,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		}
 		status, stepStatus, stepSummary, resultErr := codingWorkbenchStepOutcome(v1Result)
 		summary := v1Result.Summary
+		stepVerifySummary := ""
 		// Step verification runs where this turn's bytes are. A private checkout
 		// is checked in place until the merge. After the merge the primary has
 		// the combined tree, and paths recorded earlier are rewritten onto it.
@@ -5043,6 +5045,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 					}
 				}
 				h.updateStickyCodingStepVerify(userID, t.Index, vcmd, true, gateSum)
+				stepVerifySummary = gateSum
 				if summary != "" {
 					summary = summary + "\n\n" + gateSum
 				} else {
@@ -5064,6 +5067,17 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 			h.recordOrchestratedCodingStepChild(planned, userID, t.Index, stepStatus, stepSummary, firstChildTaskID(v1Result))
 		}
 		_ = runCodingWorkbenchHookPhase(parallelTurn.shellDir(sessionProject), hooks, "post_step")
+		if status == v2.TaskPassed && v1Result.Status == TaskExecPassed {
+			// Advisory post-turn review runs asynchronously so it never delays
+			// step delivery, while feeding unresolved issues back into the next turn.
+			reviewResult := v1Result
+			if stepVerifySummary != "" && strings.TrimSpace(v1Result.VerificationSummary) == "" {
+				copied := *v1Result
+				copied.VerificationSummary = stepVerifySummary
+				reviewResult = &copied
+			}
+			h.maybeRunCodingFinalReview(userID, v1Task, reviewResult, finalReviewLimiter)
+		}
 		return &v2.TaskRunResult{
 			TaskIndex:      t.Index,
 			Title:          t.Title,
@@ -5186,6 +5200,18 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		// earlier deliveries.
 		if carry := codingWorkbenchStickyCarry(reported, lastCodingResult.Summary); carry != "" {
 			lastCodingResult.Summary = carry
+		}
+		// Multi-step turns can touch one file per step (so no individual step
+		// hits multi_file) while modifying multiple files overall. Evaluate the
+		// aggregated turn result once if no per-step review launched yet.
+		if len(tasks) > 1 && !turnCancelled && lastCodingResult.Status == TaskExecPassed && finalReviewLimiter.count() == 0 {
+			aggTask := &TaskItem{
+				DisplayNumber: 1,
+				Title:         truncateRunesV2(strings.TrimSpace(userText), 160),
+				Description:   userText,
+				RequestKind:   requestKind,
+			}
+			h.maybeRunCodingFinalReview(userID, aggTask, lastCodingResult, finalReviewLimiter)
 		}
 	}
 	// Refresh the preview from files this turn actually created or modified.

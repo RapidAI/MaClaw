@@ -1473,3 +1473,86 @@ func TestBotIntakeChangeTargetingScheduledRunSetsRunOrigin(t *testing.T) {
 		t.Fatalf("expected kind=change run_origin=schedule for scheduled run, got %+v", got)
 	}
 }
+
+func TestNormalizeBotIntakeReconcilesDirectReplyAndActionSynonyms(t *testing.T) {
+	const userReq = "再增强点关卡数及画面效果，需要3d画质。"
+	const workAck = "我会在现有 Flutter 版愤怒的小鸟上增加关卡数量，并把画面升级到 3D 质感的渲染效果。"
+
+	// 1. Non-enum action synonyms (enhance/upgrade/update/custom_action) with
+	// pace="direct" and nothing running must become kind="new", never silently
+	// collapse to kind="reply" and drop the work order.
+	for _, rawKind := range []string{"enhance", "upgrade", "update", "extend", "improve", "execute", "custom_action"} {
+		out := normalizeBotIntake(BotIntake{
+			Kind:        rawKind,
+			Pace:        "direct",
+			Phase:       "execute",
+			Instruction: "在现有 Flutter 版愤怒的小鸟上增加关卡并升级 3D 渲染效果",
+			Ack:         workAck,
+		}, userReq, nil, nil, nil)
+		if out.Kind != "new" || out.Pace != "direct" || out.Instruction == "" {
+			t.Fatalf("rawKind=%q with pace=direct dropped work: %+v", rawKind, out)
+		}
+	}
+
+	// 2. Contradictory kind="reply" + pace="direct" with a concrete work
+	// instruction must reconcile to kind="new" and keep the instruction.
+	outWithInstr := normalizeBotIntake(BotIntake{
+		Kind:        "reply",
+		Pace:        "direct",
+		Phase:       "execute",
+		Instruction: "增加关卡数量并升级到 3D 画质",
+		Ack:         workAck,
+	}, userReq, nil, nil, nil)
+	if outWithInstr.Kind != "new" || outWithInstr.Pace != "direct" || outWithInstr.Instruction != "增加关卡数量并升级到 3D 画质" {
+		t.Fatalf("reply+direct with instruction dropped work: %+v", outWithInstr)
+	}
+
+	// 3. Contradictory kind="reply" + pace="direct" + empty instruction + empty
+	// told + work-committing ack (exact angrybird production failure shape)
+	// must reconcile to kind="new" with user content as the work order.
+	outEmptyTold := normalizeBotIntake(BotIntake{
+		Kind:  "reply",
+		Pace:  "direct",
+		Phase: "execute",
+		Ack:   workAck,
+	}, userReq, nil, nil, nil)
+	if outEmptyTold.Kind != "new" || outEmptyTold.Pace != "direct" || outEmptyTold.Instruction != userReq {
+		t.Fatalf("reply+direct with empty told dropped work: %+v", outEmptyTold)
+	}
+
+	// 4. Genuine conversational reply with stray pace="direct" (no instruction,
+	// non-empty told) stays a reply and normalizes pace to "reply".
+	outChat := normalizeBotIntake(BotIntake{
+		Kind: "reply",
+		Pace: "direct",
+		Ack:  "不客气！",
+		Told: "不客气，随时找我！",
+	}, "谢谢你", nil, nil, nil)
+	if outChat.Kind != "reply" || outChat.Pace != "reply" || outChat.Instruction != "" || outChat.Told != "不客气，随时找我！" {
+		t.Fatalf("chat reply with stray pace=direct misrouted: %+v", outChat)
+	}
+
+	// 5. Unknown kind with empty pace and no direct intent still fails safe as
+	// reply with pace="reply".
+	outUnknown := normalizeBotIntake(BotIntake{
+		Kind: "mystery",
+		Ack:  "嗯？",
+	}, "随便聊聊", nil, nil, nil)
+	if outUnknown.Kind != "reply" || outUnknown.Pace != "reply" || outUnknown.Instruction != "" {
+		t.Fatalf("unknown kind without direct pace started work: %+v", outUnknown)
+	}
+
+	// 6. Contradictory reply+direct targeting an active running task reconciles
+	// to "supplement" on that run instead of spawning a duplicate new task.
+	running := []BotIntakeRun{{RunID: "run_live_1", Task: "开发愤怒的小鸟"}}
+	outSupp := normalizeBotIntake(BotIntake{
+		Kind:        "reply",
+		Pace:        "direct",
+		RunID:       "1",
+		Instruction: "顺便增加到 30 关",
+		Ack:         "好的，我会顺便把关卡加到 30 关。",
+	}, "顺便增加到 30 关", running, nil, nil)
+	if outSupp.Kind != "supplement" || outSupp.RunID != "run_live_1" || outSupp.Instruction != "顺便增加到 30 关" {
+		t.Fatalf("reply+direct targeting live run = %+v, want supplement on run_live_1", outSupp)
+	}
+}

@@ -888,7 +888,24 @@ func skydiveReleaseVoiceSlot(a *App, epoch uint64) {
 	skydiveRT.voicePendingHas = false
 	skydiveRT.voiceActiveKey = ""
 	skydiveRT.voiceRunning = false
+	rerunWake := false
+	if skydiveRT.armed && skydiveRT.epoch == epoch && skydiveRT.pendingWake &&
+		!skydiveRT.wakeRunning && !skydiveRT.partialHas && !skydiveRT.partialWorker &&
+		!skydiveDecisionSuppressedLocked(now) && !skydiveBackoffBlockedLocked(now) &&
+		skydiveUtteranceFreshLocked(now) && !skydiveScreenBusy() {
+		skydiveRT.wakeRunning = true
+		skydiveRT.wakeEpoch = epoch
+		skydiveRT.wakeCancelSeq = skydiveRT.cancelSeq
+		skydiveRT.pendingWake = false
+		rerunWake = true
+		if a == nil {
+			a = skydiveRT.app
+		}
+	}
 	skydiveRT.mu.Unlock()
+	if rerunWake {
+		go skydiveWakeLoop(a, epoch)
+	}
 }
 
 func skydiveResetPartials() {
@@ -1097,6 +1114,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	log.Printf("[skydive] armed epoch=%d session=%q model=%q url=%q vision=%t stop_shortcut=%q(%t) text_shortcut=%q paint_shortcut=%q",
 		epoch, resolvedSessionKey, llmCfg.Model, llmCfg.URL, llmCfg.SupportsVision,
 		stopShortcutChord, stopShortcutOK, textInputShortcutChord, paintShortcutChord)
+	skydiveMaybeProbeVisionAsync(ctx, a, llmCfg)
 	skydiveResetVADStream()
 	go skydiveLoop(ctx, epoch, done)
 	go a.skydivePTTLoop(ctx)

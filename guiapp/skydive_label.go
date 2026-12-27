@@ -121,6 +121,24 @@ func skydiveShowPointerLabel(x, y int, text string) {
 	})
 }
 
+func skydiveEnsureLabelPolished(win *application.WebviewWindow) {
+	if win == nil || skydivePolishWorkCard == nil {
+		return
+	}
+	skydiveLabelMu.Lock()
+	polished := skydiveLabelPolished
+	skydiveLabelMu.Unlock()
+	if polished {
+		return
+	}
+	if hwnd := uintptr(win.NativeWindow()); hwnd != 0 {
+		skydivePolishWorkCard(hwnd)
+		skydiveLabelMu.Lock()
+		skydiveLabelPolished = true
+		skydiveLabelMu.Unlock()
+	}
+}
+
 func skydiveShowPointerLabelSync(app *App, gen uint64, x, y int, text string) {
 	if skydiveLabelGen.Load() != gen {
 		return
@@ -140,21 +158,9 @@ func skydiveShowPointerLabelSync(app *App, gen uint64, x, y int, text string) {
 	if win == nil || skydiveLabelGen.Load() != gen {
 		return
 	}
-	// Ensure WS_EX_NOACTIVATE is applied once the native HWND exists (Wails3
-	// may materialize the HWND after NewWithOptions returns).
-	if skydivePolishWorkCard != nil {
-		skydiveLabelMu.Lock()
-		polished := skydiveLabelPolished
-		skydiveLabelMu.Unlock()
-		if !polished {
-			if hwnd := uintptr(win.NativeWindow()); hwnd != 0 {
-				skydivePolishWorkCard(hwnd)
-				skydiveLabelMu.Lock()
-				skydiveLabelPolished = true
-				skydiveLabelMu.Unlock()
-			}
-		}
-	}
+	// Ensure WS_EX_NOACTIVATE and layered attributes are applied once the
+	// native HWND exists (Wails3 may materialize the HWND after NewWithOptions).
+	skydiveEnsureLabelPolished(win)
 	// Bounds are best-effort: the primary-screen seam may be unavailable
 	// (tests, non-Windows), in which case the label is only flipped
 	// below the point and left unclamped. The seam reports DIP.
@@ -168,6 +174,10 @@ func skydiveShowPointerLabelSync(app *App, gen uint64, x, y int, text string) {
 	}
 	win.SetPosition(lx, ly)
 	skydiveLabelShowFn(win)
+	// Wails3 may materialize the native HWND inside ShowNoActivate/Run; apply
+	// the layered/no-activate polish once it exists (especially for
+	// SetLayeredWindowAttributes, which CreateWindowExW ExStyle alone does not set).
+	skydiveEnsureLabelPolished(win)
 	skydiveLabelMu.Lock()
 	if skydiveLabelGen.Load() != gen {
 		skydiveLabelMu.Unlock()
@@ -214,6 +224,7 @@ func skydiveEnsureLabelWindow(app *App) error {
 		AlwaysOnTop:      true,
 		HideOnClose:      true,
 		BackgroundColour: application.RGBA{Red: 0, Green: 0, Blue: 0, Alpha: 0},
+		Windows:          skydiveLabelWindowsOptions(),
 	})
 	if win == nil {
 		return errors.New("skydive label window creation failed")

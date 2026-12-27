@@ -338,16 +338,7 @@ func desktopAbandonPendingReceipt(ctx context.Context, svc *agentservice.Service
 	default:
 		outcome = agentservice.TaskOutcomeUnverified
 		msg.Metadata[agentservice.TaskOutcomeKey] = outcome
-		alreadyNoticed := desktopNoticeAttached(msg.Metadata)
-		if !alreadyNoticed && !desktopHasUnverifiedNotice(msg.Content) {
-			if strings.TrimSpace(msg.Content) == "" {
-				msg.Content = desktopUnverifiedSentence
-			} else {
-				msg.Content = desktopUnverifiedSentence + "\n" + msg.Content
-			}
-			msg.Metadata[agentservice.TaskOutcomeNoticeAttached] = "1"
-		}
-		if !alreadyNoticed && !desktopHasUnverifiedNotice(msg.Metadata["send_to_user"]) {
+		if strings.TrimSpace(msg.Metadata["send_to_user"]) == "" && strings.TrimSpace(msg.Content) != "" {
 			msg.Metadata["send_to_user"] = strings.TrimSpace(msg.Content)
 			msg.Metadata["send_to_user_kind"] = "report"
 		}

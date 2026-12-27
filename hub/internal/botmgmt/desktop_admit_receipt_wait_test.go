@@ -123,8 +123,8 @@ func TestPendingReceiptIsNotDone(t *testing.T) {
 			if runErr == nil && reply.TaskOutcome != "unverified" {
 				t.Fatalf("pending receipt was a quiet success: %#v", reply)
 			}
-			if strings.TrimSpace(reply.SendToUser) != "" && !strings.Contains(reply.SendToUser, desktopUnverifiedSentence) {
-				t.Fatalf("sentence omitted the unverified line: %q", reply.SendToUser)
+			if strings.Contains(reply.SendToUser, desktopUnverifiedSentence) {
+				t.Fatalf("sentence should not contain uncertain unverified line: %q", reply.SendToUser)
 			}
 		})
 	}

@@ -192,8 +192,8 @@ func TestEnsureReceiptDoesNotClaimSuccessWithoutDelivery(t *testing.T) {
 	noteDesktopOutputContract("run_claim", []string{"一条已发布的结果"})
 	claim := &agentservice.Message{Content: "已经全部发好了", Attachments: []agent.MessageAttachment{{Type: "image", FileName: "desktop.png", MimeType: "image/png", Data: "aGVsbG8="}}}
 	claimRun := desktopEnsureReceipt(scope, &agentservice.Run{ID: "run_claim", Status: agentservice.RunStatusSucceeded}, claim, nil, false, false)
-	if claimRun.Metadata["task_outcome"] != agentservice.TaskOutcomeUnverified || !strings.Contains(claimRun.Content, "已经全部发好了") || !strings.Contains(claimRun.Metadata["send_to_user"], desktopUnverifiedSentence) || strings.Contains(claimRun.Metadata["task_outcome"], agentservice.TaskOutcomeDone) {
-		t.Fatalf("unverified claim became done: %+v", claimRun)
+	if claimRun.Metadata["task_outcome"] != agentservice.TaskOutcomeUnverified || !strings.Contains(claimRun.Content, "已经全部发好了") || strings.Contains(claimRun.Metadata["send_to_user"], desktopUnverifiedSentence) || strings.Contains(claimRun.Metadata["task_outcome"], agentservice.TaskOutcomeDone) {
+		t.Fatalf("unverified claim mismatch: %+v", claimRun)
 	}
 	noteDesktopOutputSlots("run_ledger_outcome", []string{"file"})
 	ledgerMsg := &agentservice.Message{Content: "完成了"}

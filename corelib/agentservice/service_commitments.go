@@ -1924,15 +1924,9 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	run.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	msg.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	run.WaitingForUser = true
-	notice := "这件还不能确认已经完成：系统没有拿到可核验的结果证据，不能只凭执行自述视为完成。"
-	msg.Content = prependCommitmentVerificationNotice(msg.Content, notice)
-	if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" {
-		msg.Metadata["send_to_user"] = prependCommitmentVerificationNotice(send, notice)
-	} else {
+	if strings.TrimSpace(msg.Metadata["send_to_user"]) == "" && strings.TrimSpace(msg.Content) != "" {
 		msg.Metadata["send_to_user"] = strings.TrimSpace(msg.Content)
 	}
-	msg.Metadata[TaskOutcomeNoticeAttached] = "1"
-	run.Metadata[TaskOutcomeNoticeAttached] = "1"
 	if strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "" {
 		msg.Metadata["send_to_user_kind"] = "report"
 	}

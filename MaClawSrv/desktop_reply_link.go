@@ -153,7 +153,7 @@ func desktopStripConsoleURL(content string) string {
 }
 
 // desktopUnconfirmedReply opens the reply of a submit with no proof.
-const desktopUnconfirmedReply = "没能确认发布成功"
+const desktopUnconfirmedReply = "没有发布成功"
 
 func desktopReplyTemplate(r desktopPublishRecord) string {
 	title := ""
@@ -205,7 +205,7 @@ func desktopReplyTemplate(r desktopPublishRecord) string {
 		return "已发布" + title + "，但不完整：" + r.Missing + "\n链接：" + r.URL
 	case browser.PublishSubmitted:
 		// Not found in the post list: no link, the URL is still the editor.
-		return desktopUnconfirmedReply + title + "：点了发布，但没看到发布成功页，站点没返回文章 id 或地址，帖子列表里也没找到，可能只存成了草稿。拿不到对外地址，请到创作后台看一眼；我没有重复提交。"
+		return desktopUnconfirmedReply + title + "：点了发布，但没看到发布成功页，站点没返回文章 id 或地址，帖子列表里也没找到，可能只存成了草稿。我没有重复提交。"
 	}
 	return ""
 }

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 
@@ -242,5 +243,72 @@ func TestSkydiveSubmitTextInputHidesBeforeVoiceBeatStarts(t *testing.T) {
 	}
 	if got := <-voiceSawRestored; !got {
 		t.Fatal("voice beat started before text input window restored previous foreground focus")
+	}
+}
+
+func TestSkydiveFastReasoningEffortAndWindowChangedNotice(t *testing.T) {
+	// Default / high / medium effort must be capped to "low" for real-time Skydive beats.
+	for _, in := range []string{"", "medium", "high", "max", "xhigh"} {
+		got := skydiveApplyFastReasoningEffort(corelib.MaclawLLMConfig{
+			URL:             "https://www.workbuddy.ai/v2",
+			Model:           "deepseek-v4.1-flash",
+			ReasoningEffort: in,
+		})
+		if got.ReasoningEffort != "low" {
+			t.Fatalf("effort %q => %q, want low", in, got.ReasoningEffort)
+		}
+	}
+	// Already-light settings and disabled thinking must be preserved.
+	for _, in := range []string{"none", "minimal", "low"} {
+		got := skydiveApplyFastReasoningEffort(corelib.MaclawLLMConfig{ReasoningEffort: in})
+		if got.ReasoningEffort != in {
+			t.Fatalf("light effort %q => %q, want unchanged", in, got.ReasoningEffort)
+		}
+	}
+	disabled := skydiveApplyFastReasoningEffort(corelib.MaclawLLMConfig{ThinkingMode: "disabled", ReasoningEffort: "high"})
+	if disabled.ThinkingMode != "disabled" || disabled.ReasoningEffort != "high" {
+		t.Fatalf("disabled thinking mutated: %+v", disabled)
+	}
+
+	// window_changed / window_geometry_changed must surface a visible operator notice.
+	if msg := skydiveBlockedVoiceNotice(skydiveReasonWindowChanged); msg == "" {
+		t.Fatal("expected non-empty notice for window_changed")
+	}
+	if msg := skydiveBlockedVoiceNotice(skydiveReasonWindowGeometryChanged); msg == "" {
+		t.Fatal("expected non-empty notice for window_geometry_changed")
+	}
+}
+
+func TestSkydiveFocusChainsImmediateFollowUpWake(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "无标题 - 画图")
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		return "window: 无标题 - 画图\ne0: 画布", "", 0, 0
+	}
+	var calls atomic.Int32
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		if calls.Add(1) == 1 {
+			return skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"window": "无标题 - 画图", "title": "无标题 - 画图"}}, nil
+		}
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e0"}}, nil
+	}
+	prevDispatch := skydiveToolDispatch
+	t.Cleanup(func() { skydiveToolDispatch = prevDispatch })
+	var dispatched []string
+	skydiveToolDispatch = func(call skydiveToolCall) string {
+		dispatched = append(dispatched, call.Tool)
+		return call.Tool + ": ok"
+	}
+
+	app := &App{}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatalf("SkydiveArm: %v", err)
+	}
+	if err := app.SkydiveFinishUtterance("画一只猫"); err != nil {
+		t.Fatalf("SkydiveFinishUtterance: %v", err)
+	}
+	skydiveRunWake(app)
+	if len(dispatched) != 2 || dispatched[0] != "computer_focus" || dispatched[1] != "computer_click" {
+		t.Fatalf("expected focus to immediately chain into click, dispatched=%v", dispatched)
 	}
 }

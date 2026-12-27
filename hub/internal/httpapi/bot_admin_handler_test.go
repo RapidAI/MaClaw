@@ -480,3 +480,29 @@ func TestForceDeleteBotAdminRemovesTheRowAndAudits(t *testing.T) {
 		t.Fatalf("the other bot's file: %v", err)
 	}
 }
+
+func TestGetBotTasksAdminHandlerValidationAndNotFound(t *testing.T) {
+	svc := botmgmt.NewService(&botSettingsMem{value: "{}"})
+	handler := GetBotTasksAdminHandler(svc)
+	admin := func(id, query string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/bots/"+id+"/tasks"+query, nil)
+		req.SetPathValue("id", id)
+		return req.WithContext(context.WithValue(req.Context(), adminUserContextKey, &store.AdminUser{ID: "admin-1", Scope: "tenant", TenantID: "tenant-a"}))
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, admin("bot_1", "?page=0"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad page status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, admin("bot_1", "?page_size=200"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad page_size status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, admin("missing", "?page=1&page_size=20"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing bot status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

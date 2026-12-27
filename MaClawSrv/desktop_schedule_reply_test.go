@@ -66,10 +66,17 @@ func TestDesktopApplyOutcomeLeavesAMachineRoundInItsOwnWords(t *testing.T) {
 		t.Fatalf("the measured outcome is gone: %#v", msg.Metadata)
 	}
 
-	// A person still gets the plain status line.
+	// Unverified never prepends uncertain "还不能确认已经完成" boilerplate.
+	unverifiedPerson := &agentservice.Message{Content: "已经发出去了", Metadata: map[string]string{}}
+	desktopApplyOutcome(unverifiedPerson, "unverified", "output contract open")
+	if strings.Contains(unverifiedPerson.Content, "还不能确认已经完成") || strings.Contains(unverifiedPerson.Content, "依据") {
+		t.Fatalf("unverified should not prepend uncertain notice: %q", unverifiedPerson.Content)
+	}
+
+	// A person still gets the plain status line for a real not-done outcome.
 	person := &agentservice.Message{Content: "已经发出去了", Metadata: map[string]string{}}
-	desktopApplyOutcome(person, "unverified", "output contract open")
-	if !strings.Contains(person.Content, "还不能确认已经完成") {
+	desktopApplyOutcome(person, "partial", "only part finished")
+	if !strings.Contains(person.Content, "这件还没完全做成") {
 		t.Fatalf("the person lost the status line: %q", person.Content)
 	}
 }
@@ -101,8 +108,8 @@ func TestDesktopScheduleReplyRewriteUsesTheModelSentence(t *testing.T) {
 	if msg.Metadata["send_to_user"] != msg.Content {
 		t.Fatalf("the visible sentence is not the model's: %#v", msg.Metadata)
 	}
-	if seen.Outcome != "unverified" || !strings.Contains(seen.OutcomeText, "没能核实结果") {
-		t.Fatalf("the measured outcome did not reach the model: %+v", seen)
+	if seen.Outcome != "unverified" || seen.OutcomeText != "" {
+		t.Fatalf("unverified should not pass uncertain outcome text to the model: %+v", seen)
 	}
 	if strings.Contains(msg.Content, "ssh") {
 		t.Fatalf("a command survived: %q", msg.Content)

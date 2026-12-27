@@ -27,6 +27,7 @@ import {
     latchLiveModel,
     resolveLiveModelTarget,
     resolveStandaloneLiveActivityLabel,
+    resolveTaskLiveModelPin,
 } from '../assistantLiveActivity';
 
 describe('assistantLiveActivity', () => {
@@ -623,6 +624,74 @@ describe('assistantLiveActivity', () => {
             taskProviderName: 'WorkBuddy 国内版',
             taskModelId: 'hy4flash-free',
         })).toEqual({ providerName: 'WorkBuddy 国内版', modelId: 'hy4flash-free', isHubService: false });
+    });
+
+    it('prefers the coding model over the review model for coding-task live activity', () => {
+        // Coding task with distinct coding & review models: live status must name the coding model.
+        const codingPin = resolveTaskLiveModelPin({
+            known: true,
+            taskFollows: false,
+            taskProviderName: 'Gemini Ultra',
+            taskModelId: 'gemini-4-neon',
+            taskIsHubService: false,
+            taskCoding: {
+                providerName: 'MiniMax Code',
+                model: 'DeepSeek-Flash',
+                isHubService: false,
+            },
+        });
+        expect(resolveLiveModelTarget({
+            contactProviderName: 'Gemini Ultra',
+            contactModelId: 'gemini-helium',
+            ...codingPin,
+        })).toEqual({ providerName: 'MiniMax Code', modelId: 'DeepSeek-Flash', isHubService: false });
+
+        // Coding task where review is pinned and coding has hub official service: keeps isHubService.
+        expect(resolveTaskLiveModelPin({
+            known: true,
+            taskFollows: false,
+            taskProviderName: 'Gemini Ultra',
+            taskModelId: 'gemini-4-neon',
+            taskCoding: {
+                providerName: 'MaClaw官方',
+                model: 'auto',
+                isHubService: true,
+            },
+        })).toEqual({ taskProviderName: 'MaClaw官方', taskModelId: 'auto', taskIsHubService: true });
+
+        // Coding task with empty coding pair must not leak the review pin.
+        expect(resolveTaskLiveModelPin({
+            known: true,
+            taskFollows: false,
+            taskProviderName: 'Gemini Ultra',
+            taskModelId: 'gemini-4-neon',
+            taskCoding: { providerName: '', model: '' },
+        })).toEqual({});
+
+        // Unsettled task choice returns empty pin.
+        expect(resolveTaskLiveModelPin({
+            known: false,
+            taskFollows: false,
+            taskProviderName: 'Gemini Ultra',
+            taskModelId: 'gemini-4-neon',
+            taskCoding: { providerName: 'MiniMax Code', model: 'DeepSeek-Flash' },
+        })).toEqual({});
+
+        // Non-coding (chat) task still uses the task pin when not following assignment.
+        expect(resolveTaskLiveModelPin({
+            known: true,
+            taskFollows: false,
+            taskProviderName: 'WorkBuddy 国内版',
+            taskModelId: 'hy4flash-free',
+            taskIsHubService: false,
+        })).toEqual({ taskProviderName: 'WorkBuddy 国内版', taskModelId: 'hy4flash-free', taskIsHubService: false });
+
+        expect(resolveTaskLiveModelPin({
+            known: true,
+            taskFollows: true,
+            taskProviderName: 'WorkBuddy 国内版',
+            taskModelId: 'hy4flash-free',
+        })).toEqual({});
     });
 
     it('holds the model for a running turn and waits until the task choice is ready', () => {

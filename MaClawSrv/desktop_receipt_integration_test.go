@@ -455,7 +455,7 @@ func TestPlanFileIsNotDelivery(t *testing.T) {
 		_ = view.svc.Close()
 		view.server.Close()
 	})
-	assertReceipt(t, view.message, view.run, agentservice.TaskOutcomeUnverified, "不能确认", "", true)
+	assertReceipt(t, view.message, view.run, agentservice.TaskOutcomeUnverified, "", "不能确认", false)
 }
 
 // A real file was delivered but the deliverable contract read failed. The run
@@ -479,7 +479,7 @@ func TestVerifiedArtifactFailedExtractionCauseDoesNotLeak(t *testing.T) {
 		view.server.Close()
 	})
 	// The delivered artifact does not rescue a failed extraction: stays unverified.
-	assertReceipt(t, view.message, view.run, agentservice.TaskOutcomeUnverified, "不能确认", "", true)
+	assertReceipt(t, view.message, view.run, agentservice.TaskOutcomeUnverified, "", "不能确认", false)
 
 	visible := view.message.Content + "\n" + view.message.Metadata["send_to_user"]
 	for _, priv := range []string{secretPath, token} {

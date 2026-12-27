@@ -94,7 +94,7 @@ import { AssistantWorkflowMaximizeSuggestion } from "./AssistantWorkflowMaximize
 import { useAssistantThemeMode } from "./useAssistantThemeMode";
 import { activeCodingAgentProgress, codingAgentComposerStatusText, codingAgentMessagesHavePlainTrail, codingAgentToolOperandText, codingAgentTurnFileChanges, latestCodingAgentTurnSnapshot, renderCodingAgentWorkingTrail } from "./CodingAgentProgressStatus";
 import { isToolProgressMessage } from "./aiAssistantProgressUtils";
-import { assistantLiveActivityIconKind, assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
+import { assistantLiveActivityIconKind, assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel, resolveTaskLiveModelPin } from "./assistantLiveActivity";
 import { IconBranch, IconDownload, IconHourglass, IconPause, IconRocket } from "./WorkbenchIcons";
 import { AITabBar } from "./AITabBar";
 import { localAssistantTabTitle } from "./aiAssistantI18n";
@@ -5981,11 +5981,14 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         liveModelEditBeforeReadRef.current = true;
     }
     const liveModelKnown = taskModelSettled !== false && !liveModelEditBeforeReadRef.current;
-    const liveModelPin = liveModelKnown && taskModelFollows === false ? {
+    const liveModelPin = resolveTaskLiveModelPin({
+        known: liveModelKnown,
+        taskFollows: taskModelFollows,
         taskProviderName: taskModelProviderName,
         taskModelId: taskModelCurrent,
         taskIsHubService: taskModelIsHubService,
-    } : {};
+        taskCoding: taskModelCoding,
+    });
     const liveModelCandidate = liveModelKnown
         ? resolveLiveModelTarget({
             contactProviderName,
@@ -8660,7 +8663,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                                             </span>
                                             {(["auto", "primary", "reasoning", "vision"] as const).map((pref) => {
                                                 const cap = codingRouteCaps.find((c) => c.pref === pref);
-                                                const routeModel = codingRouteChipModel(pref, cap, taskModelCurrent);
+                                                const routeModel = codingRouteChipModel(pref, cap, taskModelCoding ? taskModelCoding.model : taskModelCurrent);
                                                 const isFallback = !!cap?.source && (cap.source === "fallback" || cap.source === "primary") && (pref === "reasoning" || pref === "vision") && !!cap?.note;
                                                 const title = [
                                                     routeModel ? `model: ${routeModel}` : "",

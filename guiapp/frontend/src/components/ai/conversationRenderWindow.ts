@@ -83,6 +83,7 @@ export function conversationRenderTrimCeilingPx(viewportPx: number, rows: number
 export interface ConversationRenderWindowMessage {
     id: string;
     role?: string;
+    kind?: string;
 }
 
 export interface ConversationRenderWindowParams {
@@ -113,11 +114,21 @@ export function conversationRenderRowHeightPx(contentPx: number, rows: number): 
  * the transcript starts mid-turn (the hot window always cuts on a user row, so
  * this is the "load everything" boundary).
  */
+/**
+ * User-role message kinds that sit inside an existing turn rather than opening
+ * a new one (in-round steers, /btw side queries, floating/inline goal cards).
+ */
+const NON_TURN_USER_KINDS = new Set(["guideInjection", "btwQuery", "goalChecklist"]);
+
 export function conversationRenderTurnStart(messages: ConversationRenderWindowMessage[], index: number): number {
     if (index <= 0 || messages.length === 0) return 0;
     const last = messages.length - 1;
     for (let i = Math.min(index, last); i > 0; i -= 1) {
-        if (conversationRenderRole(messages[i]) === "user") return i;
+        const message = messages[i];
+        // Cutting on an in-round steer/side-query/card unmounts the live reply above it.
+        if (conversationRenderRole(message) === "user" && !(message?.kind && NON_TURN_USER_KINDS.has(message.kind))) {
+            return i;
+        }
     }
     return 0;
 }

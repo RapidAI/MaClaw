@@ -33,10 +33,9 @@ type SubAgentTaskRunner struct {
 	loopCtx       *LoopContext // propagates cancellation from main agent loop
 	codeSessionID string
 
-	// finalReviewMu guards finalReviewCount, the per-turn cap on host-triggered
-	// final reviews. A runner is created per turn, so the count resets with it.
-	finalReviewMu    sync.Mutex
-	finalReviewCount int
+	// finalReviewLimiter enforces the per-turn cap on host-triggered final
+	// reviews. A runner is created per turn, so the count resets with it.
+	finalReviewLimiter codingFinalReviewTurnLimiter
 }
 
 // NewSubAgentTaskRunner creates a runner bound to the orchestrator.

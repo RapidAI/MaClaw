@@ -1567,6 +1567,65 @@ async function testLLMVisionDetectShowsBusyAndAnnouncesInconclusive() {
   assert(gated.toasts.every(function (toast) { return toast.kind !== 'info'; }), 'a conclusive answer needs no extra toast');
 }
 
+async function testBotTasksDialogShowsCardsAndPaginates() {
+  console.log('  Test: bot card view tasks button opens card grid dialog with paging and filters');
+  const h = createHarness();
+  h.settings.bots = [
+    { id: 'bot_1', name: '小助手', owner_user_id: 'u_alice', instance_id: 'inst_1', desktop_mode: 'shared' }
+  ];
+  const baseApi = h.context.api;
+  h.context.api = function (url, opts) {
+    if (String(url).indexOf('/api/admin/bots/bot_1/tasks') === 0) {
+      h.calls.push({ url: url, opts: opts });
+      if (url.indexOf('status=completed') !== -1) {
+        return Promise.resolve({
+          bot_id: 'bot_1', bot_name: '小助手', total: 1, page: 1, page_size: 20, total_pages: 1,
+          items: [{ id: 'run_done', run_id: 'run_done', title: '完成任务', status: 'completed', duration_ms: 12000 }]
+        });
+      }
+      if (url.indexOf('page=2') !== -1) {
+        return Promise.resolve({
+          bot_id: 'bot_1', bot_name: '小助手', total: 22, page: 2, page_size: 20, total_pages: 2,
+          items: [{ id: 'run_21', run_id: 'run_21', title: '第21个任务', status: 'completed' }]
+        });
+      }
+      const items = [];
+      for (let i = 1; i <= 20; i += 1) {
+        items.push({ id: 'run_' + i, run_id: 'run_' + i, title: '任务 ' + i, status: i === 1 ? 'running' : 'completed' });
+      }
+      return Promise.resolve({
+        bot_id: 'bot_1', bot_name: '小助手', total: 22, page: 1, page_size: 20, total_pages: 2,
+        items: items
+      });
+    }
+    return baseApi(url, opts);
+  };
+  await h.open();
+  await flush();
+  assertIncludes(h.elements.botList._html, 'data-bot-tasks="bot_1"', 'card renders view tasks button');
+  assertIncludes(h.elements.botList._html, '查看任务', 'card shows zh button label');
+  h.elements.botList.listeners.click[0]({
+    target: { getAttribute: function (name) { return name === 'data-bot-tasks' ? 'bot_1' : null; }, parentElement: null }
+  });
+  await flush();
+  assert(h.elements.botTasksModal.hidden === false, 'tasks modal opens');
+  assertIncludes(h.elements.botTasksBody._html, 'bot-tasks-grid', 'tasks render in card grid');
+  assertIncludes(h.elements.botTasksBody._html, '进行中', 'running status label shown');
+  assertIncludes(h.elements.botTasksBody._html, '已完成', 'completed status label shown');
+  assertIncludes(h.elements.botTasksPager._html, 'data-task-page="next"', 'pager shown when total > 20');
+  h.elements.botTasksPager.listeners.click[0]({
+    target: { getAttribute: function (name) { return name === 'data-task-page' ? 'next' : null; }, parentElement: null }
+  });
+  await flush();
+  assertIncludes(h.elements.botTasksBody._html, '第21个任务', 'next page loads remaining tasks');
+  h.elements.botTasksFilters.listeners.click[0]({
+    target: { getAttribute: function (name) { return name === 'data-task-filter' ? 'completed' : null; }, parentElement: null }
+  });
+  await flush();
+  assertIncludes(h.elements.botTasksBody._html, '完成任务', 'filter reloads tasks');
+  assert(h.calls.some(function (c) { return String(c.url).indexOf('page_size=20') !== -1; }), 'requests 20 items per page');
+}
+
 Promise.resolve()
   .then(testPickerSelectsDepartmentAndUser)
   .then(testAccountSearchIgnoresSharedDomain)
@@ -1593,6 +1652,7 @@ Promise.resolve()
   .then(testBotOwnerUsesDirectoryName)
   .then(testBotListFilterAndPagination)
   .then(testForceDeleteBotConfirmsThenRemovesTheRow)
+  .then(testBotTasksDialogShowsCardsAndPaginates)
   .then(testBotCardMovesToAnotherSrv)
   .then(testLLMSettingsProvidersAreManagedAndRolesPickTheModel)
   .then(testLLMRoleSettingsFollowForegroundAndPinSeparately)

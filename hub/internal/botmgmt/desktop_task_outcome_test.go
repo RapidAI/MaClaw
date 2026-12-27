@@ -30,10 +30,10 @@ func TestDesktopRunTaskOutcomeReachesEveryReader(t *testing.T) {
 		{name: "unconfirmed from run metadata after a restart", status: "succeeded", content: "发好了", runMeta: map[string]string{"task_outcome": "unconfirmed"}, want: "unconfirmed", notDone: true},
 		{name: "awaiting_user", status: "succeeded", content: "要发到哪个账号？", msgMeta: map[string]string{"task_outcome": "awaiting_user", "response_source": "ask_user", "ask_user_question": "要发到哪个账号？"}, want: "awaiting_user", notDone: true},
 		{name: "running", status: "succeeded", content: "后台任务还在跑，我会定时查看进度并告诉你。\n已经启动训练。", msgMeta: map[string]string{"task_outcome": "running"}, want: "running", notDone: true},
-		{name: "ordinary question", status: "succeeded", content: "你想发到哪个网站？", msgMeta: map[string]string{"response_source": "ask_user", "ask_user_question": "你想发到哪个网站？"}, notDone: true},
-		{name: "older srv", status: "succeeded", content: "完成了", want: "unverified", notDone: true},
-		{name: "unknown value", status: "succeeded", content: "完成了", msgMeta: map[string]string{"task_outcome": "kinda"}, want: "unverified", notDone: true},
-		{name: "unverified", status: "succeeded", content: "已经全部发好了", msgMeta: map[string]string{"task_outcome": "unverified"}, want: "unverified", notDone: true},
+		{name: "ordinary question", status: "succeeded", content: "你想发到哪个网站？", msgMeta: map[string]string{"response_source": "ask_user", "ask_user_question": "你想发到哪个网站？"}},
+		{name: "older srv", status: "succeeded", content: "完成了", want: "unverified"},
+		{name: "unknown value", status: "succeeded", content: "完成了", msgMeta: map[string]string{"task_outcome": "kinda"}, want: "unverified"},
+		{name: "unverified", status: "succeeded", content: "已经全部发好了", msgMeta: map[string]string{"task_outcome": "unverified"}, want: "unverified"},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,15 +173,17 @@ func TestDesktopOutcomeSentenceSkipsTheLeadForAFailureReceipt(t *testing.T) {
 		"卡在账号上。你告诉我用哪个账号，我再继续。",
 		"卡在登录。",
 		"这一步没能推进。",
+		"这件我没做完：模型服务 认证失败。",
+		"这件我没做成：中途出了问题。",
 	}
 	for _, receipt := range receipts {
-		if got := desktopOutcomeSentence("unverified", receipt, nil); got != receipt {
+		if got := desktopOutcomeSentence("blocked", receipt, nil); got != receipt {
 			t.Fatalf("receipt %q gained a lead: %q", receipt, got)
 		}
 	}
 	// The model's own prose inside a receipt is short and does not carry the
 	// blocker and the next step, so the status lead still belongs in front.
-	if got := desktopOutcomeSentence("unverified", "首页没打开。", nil); got == "首页没打开。" {
+	if got := desktopOutcomeSentence("blocked", "首页没打开。", nil); got == "首页没打开。" {
 		t.Fatal("the status lead was dropped from a plain model sentence")
 	}
 }
@@ -192,13 +194,13 @@ func TestDesktopOutcomeSentenceSkipsTheLeadForAFailureReceipt(t *testing.T) {
 // because the blocker kind behind it is not fixed.
 func TestDesktopOutcomeSentenceReadsTheOpeningNotTheWords(t *testing.T) {
 	receipt := "卡在登录。你在这个桌面完成登录或验证，我就从这一页接着做。"
-	if got := desktopOutcomeSentence("unverified", receipt, nil); got != receipt {
+	if got := desktopOutcomeSentence("blocked", receipt, nil); got != receipt {
 		t.Fatalf("receipt gained a lead: %q", got)
 	}
 	// The same word in the middle of a model sentence says nothing about the
 	// opening, so the status line still belongs in front.
 	prose := "首页没打开，卡在验证码。"
-	if got := desktopOutcomeSentence("unverified", prose, nil); got == prose {
+	if got := desktopOutcomeSentence("blocked", prose, nil); got == prose {
 		t.Fatal("the status lead was dropped from a plain model sentence")
 	}
 }

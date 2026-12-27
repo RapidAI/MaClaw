@@ -185,7 +185,32 @@
       nodeDesktopService: '\u684c\u9762\u670d\u52a1',
       nodeServiceAssigned: '\u5df2\u5206\u914d',
       nodeServiceUnassigned: '\u672a\u5206\u914d',
-      nodeNoDesktopService: '\u5c1a\u672a\u7ed1\u5b9a\u684c\u9762\u670d\u52a1'
+      nodeNoDesktopService: '\u5c1a\u672a\u7ed1\u5b9a\u684c\u9762\u670d\u52a1',
+      viewTasks: '\u67e5\u770b\u4efb\u52a1',
+      tasksModalTitle: '\u300c{name}\u300d\u7684\u4efb\u52a1\u8bb0\u5f55',
+      tasksModalSub: '\u5171 {n} \u6761\u4efb\u52a1',
+      tasksLoading: '\u6b63\u5728\u52a0\u8f7d\u4efb\u52a1...',
+      tasksEmpty: '\u6682\u65e0\u4efb\u52a1\u8bb0\u5f55\u3002',
+      tasksFailed: '\u4efb\u52a1\u52a0\u8f7d\u5931\u8d25',
+      tasksDegraded: '\u90e8\u5206\u8fdc\u7aef\u4efb\u52a1\u6682\u65f6\u65e0\u6cd5\u8bfb\u53d6\uff0c\u4ee5\u4e0b\u4e3a\u5f53\u524d\u53ef\u7528\u8bb0\u5f55\u3002',
+      tasksFilterAll: '\u5168\u90e8',
+      tasksFilterActive: '\u8fdb\u884c\u4e2d',
+      tasksFilterCompleted: '\u5df2\u5b8c\u6210',
+      tasksFilterFailed: '\u5df2\u5931\u8d25',
+      tasksFilterCancelled: '\u5df2\u53d6\u6d88',
+      tasksStatusRunning: '\u8fdb\u884c\u4e2d',
+      tasksStatusQueued: '\u6392\u961f\u4e2d',
+      tasksStatusWaiting: '\u7b49\u5f85\u56de\u590d',
+      tasksStatusPaused: '\u5df2\u6682\u505c',
+      tasksStatusCompleted: '\u5df2\u5b8c\u6210',
+      tasksStatusFailed: '\u5df2\u5931\u8d25',
+      tasksStatusCancelled: '\u5df2\u53d6\u6d88',
+      tasksRefresh: '\u5237\u65b0',
+      tasksClose: '\u5173\u95ed',
+      tasksUntitled: '\u672a\u547d\u540d\u4efb\u52a1',
+      tasksStarted: '\u5f00\u59cb',
+      tasksFinished: '\u7ed3\u675f',
+      tasksDuration: '\u8017\u65f6'
     },
     en: {
       title: 'MBot management',
@@ -370,7 +395,32 @@
       nodeDesktopService: 'Desktop service',
       nodeServiceAssigned: 'Assigned',
       nodeServiceUnassigned: 'Not assigned',
-      nodeNoDesktopService: 'No desktop service yet'
+      nodeNoDesktopService: 'No desktop service yet',
+      viewTasks: 'View tasks',
+      tasksModalTitle: 'Tasks for "{name}"',
+      tasksModalSub: '{n} tasks',
+      tasksLoading: 'Loading tasks...',
+      tasksEmpty: 'No tasks yet.',
+      tasksFailed: 'Could not load tasks',
+      tasksDegraded: 'Some remote task records are temporarily unavailable. Showing available items.',
+      tasksFilterAll: 'All',
+      tasksFilterActive: 'In progress',
+      tasksFilterCompleted: 'Completed',
+      tasksFilterFailed: 'Failed',
+      tasksFilterCancelled: 'Cancelled',
+      tasksStatusRunning: 'Running',
+      tasksStatusQueued: 'Queued',
+      tasksStatusWaiting: 'Waiting',
+      tasksStatusPaused: 'Paused',
+      tasksStatusCompleted: 'Completed',
+      tasksStatusFailed: 'Failed',
+      tasksStatusCancelled: 'Cancelled',
+      tasksRefresh: 'Refresh',
+      tasksClose: 'Close',
+      tasksUntitled: 'Untitled task',
+      tasksStarted: 'Started',
+      tasksFinished: 'Finished',
+      tasksDuration: 'Duration'
     }
   };
 
@@ -498,6 +548,10 @@
     }
     var listBadge = byID('botListBadge');
     if (listBadge) listBadge.hidden = true;
+    var tasksModal = byID('botTasksModal');
+    if (tasksModal && !tasksModal.hidden && panel._botTasksState && panel._botTasksState.lastData) {
+      renderBotTasksModal(panel._botTasksState.lastData);
+    }
     if (panel._botView) render(panel._botView);
   }
 
@@ -671,6 +725,44 @@
       + '#tab-bots .bot-card-chip-over{background:#fff7e6;color:#9a6700}'
       + '#tab-bots .bot-card-delete{flex:0 0 auto;height:26px;min-height:26px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:#64748b;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;transition:color .15s ease,border-color .15s ease,background .15s ease}'
       + '#tab-bots .bot-card-delete:hover{color:#b42318;border-color:#f0c4c0;background:#fff5f5}'
+      + '#tab-bots .bot-card-tasks{flex:0 0 auto;height:26px;min-height:26px;padding:0 10px;border:1px solid #d9e1ec;border-radius:8px;background:#fff;color:#2563eb;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;transition:color .15s ease,border-color .15s ease,background .15s ease}'
+      + '#tab-bots .bot-card-tasks:hover{color:#1d4ed8;border-color:#bfdbfe;background:#eff6ff}'
+      + '.bot-tasks-modal{width:min(1160px,96vw);max-height:86vh;display:flex;flex-direction:column;gap:12px}'
+      + '.bot-tasks-head-copy{min-width:0;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}'
+      + '.bot-tasks-sub{font-size:12px;color:#64748b;font-weight:500}'
+      + '.bot-tasks-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}'
+      + '.bot-tasks-filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}'
+      + '.bot-tasks-filter{height:28px;min-height:28px;padding:0 11px;border:1px solid #d9e1ec;border-radius:999px;background:#fff;color:#475569;font-size:12px;font-weight:600;cursor:pointer;transition:all .15s ease}'
+      + '.bot-tasks-filter:hover{border-color:#93c5fd;color:#1d4ed8;background:#f8fbff}'
+      + '.bot-tasks-filter.is-active{border-color:#2563eb;background:#2563eb;color:#fff}'
+      + '.bot-tasks-body{flex:1 1 auto;min-height:180px;overflow:auto;padding-right:2px}'
+      + '.bot-tasks-warn{margin:0 0 10px;padding:8px 12px;border:1px solid #fde68a;border-radius:9px;background:#fffbeb;color:#92400e;font-size:12px;line-height:1.45}'
+      + '.bot-tasks-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}'
+      + '.bot-task-card{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;border:1px solid #e2e8f0;border-radius:11px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
+      + '.bot-task-card:hover{border-color:#cbd5e1;box-shadow:0 4px 12px rgba(15,23,42,.06)}'
+      + '.bot-task-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}'
+      + '.bot-task-status{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:650;white-space:nowrap;background:#f1f5f9;color:#475569}'
+      + '.bot-task-status::before{content:"";width:6px;height:6px;border-radius:999px;background:currentColor}'
+      + '.bot-task-status-running{background:#eff6ff;color:#1d4ed8}'
+      + '.bot-task-status-queued{background:#f5f3ff;color:#6d28d9}'
+      + '.bot-task-status-waiting{background:#fff7ed;color:#c2410c}'
+      + '.bot-task-status-paused{background:#fefce8;color:#a16207}'
+      + '.bot-task-status-completed{background:#ecfdf5;color:#047857}'
+      + '.bot-task-status-failed{background:#fef2f2;color:#b91c1c}'
+      + '.bot-task-status-cancelled{background:#f1f5f9;color:#64748b}'
+      + '.bot-task-id{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10px;color:#94a3b8}'
+      + '.bot-task-title{margin:0;font-size:13px;font-weight:650;line-height:1.4;color:#0f172a;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}'
+      + '.bot-task-summary{margin:0;font-size:12px;line-height:1.45;color:#475569;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}'
+      + '.bot-task-error{margin:0;font-size:11.5px;line-height:1.4;color:#b91c1c;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}'
+      + '.bot-task-foot{margin-top:auto;padding-top:8px;border-top:1px solid #f1f5f9;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#64748b}'
+      + '.bot-task-foot span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '.bot-tasks-empty{padding:40px 16px;text-align:center;font-size:13px;color:#64748b}'
+      + '.bot-tasks-empty.is-error{color:#b91c1c}'
+      + '.bot-tasks-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:10px;border-top:1px solid #eef2f7;flex-wrap:wrap}'
+      + '.bot-tasks-pager{display:flex;align-items:center;gap:8px}'
+      + '.bot-tasks-pager button{height:28px;min-height:28px;padding:0 12px;font-size:12px}'
+      + '@media (max-width:1024px){.bot-tasks-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}'
+      + '@media (max-width:640px){.bot-tasks-grid{grid-template-columns:1fr}}'
       + '#tab-bots .bot-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 14px;padding-top:10px;border-top:1px solid #eef2f7}'
       + '#tab-bots .bot-card-meta-item{display:flex;align-items:baseline;gap:8px;min-width:0}'
       + '#tab-bots .bot-card-instance{grid-column:1 / -1;align-items:center}'
@@ -825,18 +917,28 @@
       + '<div class="bot-list-toolbar"><input id="botListFilter" type="search" autocomplete="off" spellcheck="false">'
       + '<span class="bot-list-count" id="botListCount"></span></div>'
       + '<div id="botList" class="bot-cards"></div></section>'
+      + '<div id="botTasksModal" class="bot-modal-overlay" hidden>'
+      + '<div class="bot-modal bot-tasks-modal" role="dialog" aria-modal="true" aria-labelledby="botTasksModalTitle">'
+      + '<div class="bot-modal-head"><div class="bot-tasks-head-copy"><h4 id="botTasksModalTitle"></h4><span id="botTasksModalSub" class="bot-tasks-sub"></span></div>'
+      + '<button type="button" class="bot-modal-close" id="botTasksClose" aria-label="close">\u00d7</button></div>'
+      + '<div class="bot-tasks-toolbar">'
+      + '<div id="botTasksFilters" class="bot-tasks-filters"></div>'
+      + '<button type="button" class="btn-ghost" id="botTasksRefresh"></button></div>'
+      + '<div id="botTasksBody" class="bot-tasks-body"></div>'
+      + '<div class="bot-tasks-foot">'
+      + '<div id="botTasksPager" class="bot-tasks-pager"></div>'
+      + '<button type="button" class="btn-secondary" id="botTasksCloseBtn"></button></div>'
+      + '</div></div>'
       + '</div>';
-    // Fixed overlays must live outside #tab-bots. The panel is a z-index:1
-    // stacking context, so this z-60 overlay is trapped under the sticky
-    // .top header (z-index:40) and the header paints over the dialog,
-    // hiding its title row. Reparenting to <body> lets the overlay compete
-    // at document level; the listeners below keep working (same node).
     var llmModal = byID('botLLMPModal');
     if (llmModal && document.body && llmModal.parentElement !== document.body) {
-      // Drop any stale body-level copy from a previous mount before moving
-      // the fresh one, so IDs can never duplicate.
       document.querySelectorAll('body > #botLLMPModal').forEach(function (stale) { stale.remove(); });
       document.body.appendChild(llmModal);
+    }
+    var tasksModal = byID('botTasksModal');
+    if (tasksModal && document.body && tasksModal.parentElement !== document.body) {
+      document.querySelectorAll('body > #botTasksModal').forEach(function (stale) { stale.remove(); });
+      document.body.appendChild(tasksModal);
     }
     byID('botLLMAdd').addEventListener('click', addLLMProvider);
     byID('botLLMSave').addEventListener('click', saveLLM);
@@ -852,6 +954,13 @@
     byID('botLLMPModal').addEventListener('change', onLLMPDialogEdit);
     byID('botLLMPModal').addEventListener('click', onBotLLMPModalOverlayClick);
     document.addEventListener('keydown', onBotLLMPModalKeydown);
+    byID('botTasksClose').addEventListener('click', closeBotTasksDialog);
+    byID('botTasksCloseBtn').addEventListener('click', closeBotTasksDialog);
+    byID('botTasksRefresh').addEventListener('click', function () { loadBotTasks(); });
+    byID('botTasksFilters').addEventListener('click', onBotTasksFilterClick);
+    byID('botTasksPager').addEventListener('click', onBotTasksPagerClick);
+    byID('botTasksModal').addEventListener('click', onBotTasksOverlayClick);
+    document.addEventListener('keydown', onBotTasksKeydown);
     byID('botGlobal').addEventListener('change', toggleGlobal);
     byID('botGlobalLimit').addEventListener('change', function () { saveGrantLimit(byID('botGlobalLimit')); });
     byID('botDefaultLimit').addEventListener('change', function () { saveDefaultLimit(byID('botDefaultLimit')); });
@@ -1934,6 +2043,13 @@
       + '</div>';
   }
 
+  function botViewTasksButton(bot) {
+    var id = String(bot && bot.id || '').trim();
+    if (!id) return '';
+    return '<button type="button" class="bot-card-tasks" data-bot-tasks="'
+      + escapeHtml(id) + '">' + escapeHtml(text().viewTasks) + '</button>';
+  }
+
   function botForceDeleteButton(bot) {
     var id = String(bot && bot.id || '').trim();
     if (!id) return '';
@@ -2038,7 +2154,7 @@
         + '<span class="bot-card-title-row"><strong>' + escapeHtml(name) + '</strong>' + botDesktopChip(bot) + '</span>'
         + (bot.description ? '<small>' + escapeHtml(bot.description) + '</small>' : '')
         + '</div>'
-        + '<span class="bot-card-actions">' + botForceDeleteButton(bot) + '</span>'
+        + '<span class="bot-card-actions">' + botViewTasksButton(bot) + botForceDeleteButton(bot) + '</span>'
         + '</div>'
         + '<div class="bot-card-meta">'
         + botCardMeta(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '', 'bot-card-owner')
@@ -2097,19 +2213,254 @@
 
   function onBotListClick(event) {
     var node = event && event.target;
+    var tasks = '';
     var id = '';
     var page = '';
     var copy = '';
     while (node && node.getAttribute) {
       page = node.getAttribute('data-bot-page') || '';
+      tasks = node.getAttribute('data-bot-tasks') || '';
       id = node.getAttribute('data-bot-force-delete') || '';
       copy = node.getAttribute('data-bot-copy') || '';
-      if (id || page || copy) break;
+      if (tasks || id || page || copy) break;
       node = node.parentElement;
     }
-    if (id) forceDeleteBot(id);
+    if (tasks) openBotTasksDialog(tasks, node);
+    else if (id) forceDeleteBot(id);
     else if (copy) copyBotInstance(copy);
     else if (page) turnBotPage(page);
+  }
+
+  var botTasksPageSize = 20;
+
+  function botTasksState() {
+    var panel = byID('tab-bots');
+    if (!panel) return { botId: '', botName: '', page: 1, status: 'all', seq: 0, lastData: null, returnFocus: null };
+    if (!panel._botTasksState) panel._botTasksState = { botId: '', botName: '', page: 1, status: 'all', seq: 0, lastData: null, returnFocus: null };
+    return panel._botTasksState;
+  }
+
+  function botTaskStatusLabel(status) {
+    var t = text();
+    switch (String(status || '').toLowerCase()) {
+      case 'running': return t.tasksStatusRunning;
+      case 'queued': return t.tasksStatusQueued;
+      case 'waiting': return t.tasksStatusWaiting;
+      case 'paused': return t.tasksStatusPaused;
+      case 'completed': return t.tasksStatusCompleted;
+      case 'failed': return t.tasksStatusFailed;
+      case 'cancelled': return t.tasksStatusCancelled;
+      default: return String(status || '').trim() || t.tasksStatusQueued;
+    }
+  }
+
+  function botTaskDurationText(ms) {
+    var n = Number(ms || 0);
+    if (!(n > 0)) return '';
+    if (n < 1000) return '<1s';
+    var sec = Math.round(n / 1000);
+    if (sec < 60) return sec + 's';
+    var min = Math.floor(sec / 60);
+    var remSec = sec % 60;
+    if (min < 60) return remSec ? (min + 'm ' + remSec + 's') : (min + 'm');
+    var hr = Math.floor(min / 60);
+    var remMin = min % 60;
+    return remMin ? (hr + 'h ' + remMin + 'm') : (hr + 'h');
+  }
+
+  function botTaskFilterOptions() {
+    var t = text();
+    return [
+      { id: 'all', label: t.tasksFilterAll },
+      { id: 'active', label: t.tasksFilterActive },
+      { id: 'completed', label: t.tasksFilterCompleted },
+      { id: 'failed', label: t.tasksFilterFailed },
+      { id: 'cancelled', label: t.tasksFilterCancelled }
+    ];
+  }
+
+  function renderBotTasksFilters() {
+    var box = byID('botTasksFilters');
+    if (!box) return;
+    var state = botTasksState();
+    box.innerHTML = botTaskFilterOptions().map(function (opt) {
+      var active = state.status === opt.id ? ' is-active' : '';
+      return '<button type="button" class="bot-tasks-filter' + active + '" data-task-filter="'
+        + escapeHtml(opt.id) + '">' + escapeHtml(opt.label) + '</button>';
+    }).join('');
+  }
+
+  function renderBotTasksModal(data) {
+    var t = text();
+    var state = botTasksState();
+    var titleEl = byID('botTasksModalTitle');
+    var subEl = byID('botTasksModalSub');
+    var refreshBtn = byID('botTasksRefresh');
+    var closeBtn = byID('botTasksCloseBtn');
+    var body = byID('botTasksBody');
+    var pager = byID('botTasksPager');
+    if (titleEl) titleEl.textContent = String(t.tasksModalTitle || '').replace('{name}', data && data.bot_name || state.botName || state.botId);
+    if (refreshBtn) refreshBtn.textContent = t.tasksRefresh;
+    if (closeBtn) closeBtn.textContent = t.tasksClose;
+    renderBotTasksFilters();
+
+    var items = data && Array.isArray(data.items) ? data.items : [];
+    var total = Number(data && data.total || 0);
+    var page = Number(data && data.page || state.page || 1);
+    var totalPages = Number(data && data.total_pages || Math.max(1, Math.ceil(total / botTasksPageSize)));
+    if (subEl) subEl.textContent = String(t.tasksModalSub || '').replace('{n}', total);
+
+    var warnHTML = data && data.degraded
+      ? '<p class="bot-tasks-warn">' + escapeHtml(t.tasksDegraded) + '</p>'
+      : '';
+    if (!items.length) {
+      if (body) body.innerHTML = warnHTML + '<div class="bot-tasks-empty">' + escapeHtml(t.tasksEmpty) + '</div>';
+      if (pager) pager.innerHTML = '';
+      return;
+    }
+
+    var cards = items.map(function (item) {
+      var st = String(item && item.status || 'queued').toLowerCase();
+      var idText = String(item && (item.run_id || item.commitment_id || item.id) || '').trim();
+      var titleText = String(item && item.title || '').trim() || idText || t.tasksUntitled;
+      var summaryText = String(item && item.summary || '').trim();
+      var errText = String(item && item.error || '').trim();
+      var timeRaw = (item && (item.finished_at || item.updated_at || item.started_at)) || '';
+      var timeLabel = timeRaw ? shortTime(timeRaw) : '';
+      var durText = botTaskDurationText(item && item.duration_ms);
+      return '<div class="bot-task-card">'
+        + '<div class="bot-task-card-top">'
+        + '<span class="bot-task-status bot-task-status-' + escapeHtml(st) + '">' + escapeHtml(botTaskStatusLabel(st)) + '</span>'
+        + (idText ? '<span class="bot-task-id" title="' + escapeHtml(idText) + '">' + escapeHtml(idText) + '</span>' : '')
+        + '</div>'
+        + '<p class="bot-task-title" title="' + escapeHtml(titleText) + '">' + escapeHtml(titleText) + '</p>'
+        + (summaryText ? '<p class="bot-task-summary" title="' + escapeHtml(summaryText) + '">' + escapeHtml(summaryText) + '</p>' : '')
+        + (errText ? '<p class="bot-task-error" title="' + escapeHtml(errText) + '">' + escapeHtml(errText) + '</p>' : '')
+        + '<div class="bot-task-foot">'
+        + '<span title="' + escapeHtml(timeLabel) + '">' + escapeHtml(timeLabel || '\u2014') + '</span>'
+        + (durText ? '<span>' + escapeHtml(durText) + '</span>' : '')
+        + '</div>'
+        + '</div>';
+    }).join('');
+    if (body) body.innerHTML = warnHTML + '<div class="bot-tasks-grid">' + cards + '</div>';
+    if (pager) {
+      pager.innerHTML = totalPages > 1
+        ? '<button type="button" class="btn-ghost" data-task-page="prev"' + (page <= 1 ? ' disabled' : '') + '>' + escapeHtml(t.pagePrev) + '</button>'
+          + '<span class="bot-page-info">' + escapeHtml(String(t.pageInfo || '').replace('{page}', page).replace('{pages}', totalPages)) + '</span>'
+          + '<button type="button" class="btn-ghost" data-task-page="next"' + (page >= totalPages ? ' disabled' : '') + '>' + escapeHtml(t.pageNext) + '</button>'
+        : '';
+    }
+  }
+
+  function loadBotTasks() {
+    var state = botTasksState();
+    if (!state.botId) return Promise.resolve();
+    var seq = state.seq = (state.seq || 0) + 1;
+    var t = text();
+    var titleEl = byID('botTasksModalTitle');
+    var subEl = byID('botTasksModalSub');
+    var refreshBtn = byID('botTasksRefresh');
+    var closeBtn = byID('botTasksCloseBtn');
+    var body = byID('botTasksBody');
+    var pager = byID('botTasksPager');
+    if (titleEl) titleEl.textContent = String(t.tasksModalTitle || '').replace('{name}', state.botName || state.botId);
+    if (subEl) subEl.textContent = '';
+    if (refreshBtn) refreshBtn.textContent = t.tasksRefresh;
+    if (closeBtn) closeBtn.textContent = t.tasksClose;
+    renderBotTasksFilters();
+    if (body) body.innerHTML = '<div class="bot-tasks-empty">' + escapeHtml(t.tasksLoading) + '</div>';
+    if (pager) pager.innerHTML = '';
+    var query = '?page=' + encodeURIComponent(state.page)
+      + '&page_size=' + encodeURIComponent(botTasksPageSize)
+      + (state.status && state.status !== 'all' ? '&status=' + encodeURIComponent(state.status) : '');
+    return api('/api/admin/bots/' + encodeURIComponent(state.botId) + '/tasks' + query).then(function (data) {
+      if (state.seq !== seq) return;
+      state.lastData = data || {};
+      if (data && data.page) state.page = Number(data.page) || 1;
+      renderBotTasksModal(state.lastData);
+    }).catch(function (err) {
+      if (state.seq !== seq) return;
+      state.lastData = null;
+      var msg = messageOf(err) || t.tasksFailed;
+      if (body) body.innerHTML = '<div class="bot-tasks-empty is-error">' + escapeHtml(msg) + '</div>';
+    });
+  }
+
+  function openBotTasksDialog(id, triggerEl) {
+    id = String(id || '').trim();
+    var modal = byID('botTasksModal');
+    if (!id || !modal) return Promise.resolve();
+    var panel = byID('tab-bots');
+    var view = panel && panel._botView;
+    var bots = view && Array.isArray(view.bots) ? view.bots : [];
+    var name = id;
+    for (var i = 0; i < bots.length; i += 1) {
+      if (bots[i] && bots[i].id === id && bots[i].name) {
+        name = bots[i].name;
+        break;
+      }
+    }
+    var state = botTasksState();
+    state.botId = id;
+    state.botName = name;
+    state.page = 1;
+    state.status = 'all';
+    state.lastData = null;
+    state.returnFocus = triggerEl && typeof triggerEl.focus === 'function' ? triggerEl : null;
+    modal.hidden = false;
+    var closeIcon = byID('botTasksClose');
+    if (closeIcon && typeof closeIcon.focus === 'function') closeIcon.focus();
+    return loadBotTasks();
+  }
+
+  function closeBotTasksDialog() {
+    var modal = byID('botTasksModal');
+    if (modal) modal.hidden = true;
+    var state = botTasksState();
+    state.seq = (state.seq || 0) + 1;
+    var back = state.returnFocus;
+    state.returnFocus = null;
+    if (back && typeof back.focus === 'function') back.focus();
+  }
+
+  function onBotTasksOverlayClick(event) {
+    if (event && event.target && event.target.id === 'botTasksModal') closeBotTasksDialog();
+  }
+
+  function onBotTasksKeydown(event) {
+    if (!event || event.key !== 'Escape') return;
+    var modal = byID('botTasksModal');
+    if (modal && !modal.hidden) closeBotTasksDialog();
+  }
+
+  function onBotTasksFilterClick(event) {
+    var node = event && event.target;
+    var filter = '';
+    while (node && node.getAttribute) {
+      filter = node.getAttribute('data-task-filter') || '';
+      if (filter) break;
+      node = node.parentElement;
+    }
+    if (!filter) return;
+    var state = botTasksState();
+    if (state.status === filter) return;
+    state.status = filter;
+    state.page = 1;
+    loadBotTasks();
+  }
+
+  function onBotTasksPagerClick(event) {
+    var node = event && event.target;
+    var dir = '';
+    while (node && node.getAttribute) {
+      dir = node.getAttribute('data-task-page') || '';
+      if (dir) break;
+      node = node.parentElement;
+    }
+    if (!dir) return;
+    var state = botTasksState();
+    state.page = Math.max(1, (state.page || 1) + (dir === 'prev' ? -1 : 1));
+    loadBotTasks();
   }
 
   function forceDeleteBot(id) {

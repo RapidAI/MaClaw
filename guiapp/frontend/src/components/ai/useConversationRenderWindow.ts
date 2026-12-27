@@ -238,18 +238,34 @@ function measurePrefixRows(body: Element, messages: ConversationRenderWindowMess
         if (owner && !childOf.has(owner)) childOf.set(owner, child);
     }
     const rows: HTMLElement[] = [];
+    const measuredIds: string[] = [];
+    const hiddenZeroIds: string[] = [];
     const seen = new Set<HTMLElement>();
-    for (const id of ids) {
+    for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i];
         const row = childOf.get(id);
-        // A missing row, or two ids climbing to one element, would skip height.
-        if (!row || seen.has(row)) return null;
+        if (!row) {
+            // While GoalChecklistOverlay owns the card, transcript rendering
+            // returns null for goalChecklist rows. Treat those as 0px instead
+            // of forcing every trim during /goal onto the scrollHeight-delta
+            // fallback path (which bypasses measured guards and drops the ledger).
+            if (messages[from + i]?.kind === "goalChecklist") {
+                hiddenZeroIds.push(id);
+                continue;
+            }
+            return null;
+        }
+        // Two ids climbing to one element would skip height.
+        if (seen.has(row)) return null;
         if (!(row.offsetHeight > 0)) {
             const rect = row.getBoundingClientRect();
             if (!(rect.bottom > rect.top)) return null;
         }
         seen.add(row);
         rows.push(row);
+        measuredIds.push(id);
     }
+    if (rows.length === 0) return null;
     let first = rows[0];
     let last = rows[0];
     for (let i = 1; i < rows.length; i += 1) {
@@ -266,7 +282,7 @@ function measurePrefixRows(body: Element, messages: ConversationRenderWindowMess
     // row's top; that delta prices the row's box plus the collapsed margin
     // below it exactly, so boundaries that split a batch stay consistent.
     const ordered = rows
-        .map((row, index) => ({ row, id: ids[index] }))
+        .map((row, index) => ({ row, id: measuredIds[index] }))
         .sort((a, b) => {
             const position = a.row.compareDocumentPosition(b.row);
             if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
@@ -285,6 +301,7 @@ function measurePrefixRows(body: Element, messages: ConversationRenderWindowMess
     // Scale the shares onto the measured total and let the last row absorb
     // rounding, so the entries always sum to exactly totalPx.
     const shares = new Map<string, number>();
+    for (const id of hiddenZeroIds) shares.set(id, 0);
     let assigned = 0;
     for (let i = 0; i < ordered.length; i += 1) {
         const share = i === ordered.length - 1
@@ -824,6 +841,19 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                 const ceiling = conversationRenderTrimCeilingPx(container.clientHeight, messagesRef.current.length);
                 if (removed > ceiling) {
                     geometryHoldRef.current = true;
+                    container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+                    deferEvaluateRef.current = false;
+                    setStartId(pending.previousStartId);
+                    return;
+                }
+                // Same viewport-fill invariant as the measured path: when
+                // measurePrefixRows returned null (for example because a
+                // floating goalChecklist row has no DOM node), the fallback
+                // scrollHeight-delta path must still never leave less than a
+                // full viewport of real DOM rows mounted below the spacer.
+                const remainingPx = contentPx - spacerPxRef.current;
+                if (container.clientHeight > 0 && remainingPx < container.clientHeight) {
+                    trimHoldUntilRef.current = Date.now() + 1500;
                     container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
                     deferEvaluateRef.current = false;
                     setStartId(pending.previousStartId);

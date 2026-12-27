@@ -113,8 +113,8 @@ func TestExternalCompletionSelfReportDowngradedBeforeCommitmentCompletion(t *tes
 	if run.Metadata[CommitmentVerificationDowngradedKey] != TaskOutcomeDone {
 		t.Fatalf("downgrade marker missing: %#v", run.Metadata)
 	}
-	if msg == nil || !strings.Contains(msg.Content, "系统没有拿到可核验的结果证据") || !strings.Contains(msg.Metadata["send_to_user"], "系统没有拿到可核验的结果证据") {
-		t.Fatalf("receipt did not carry the verification warning: %#v", msg)
+	if msg == nil || strings.Contains(msg.Content, "这件还不能确认已经完成") || strings.Contains(msg.Metadata["send_to_user"], "这件还不能确认已经完成") {
+		t.Fatalf("receipt should not carry uncertain completion notice: %#v", msg)
 	}
 	commitments, err := store.ListCommitments(ctx, 10)
 	if err != nil || len(commitments) != 1 {

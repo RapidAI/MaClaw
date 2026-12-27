@@ -40,6 +40,7 @@ export interface OpenTaskModelBinding {
         providerId: string;
         providerName: string;
         model: string;
+        isHubService?: boolean;
         modelOptions: string[];
         modelsLoading?: boolean;
         providers: SidebarLLMProviderSummary[];
@@ -622,6 +623,7 @@ export function useOpenTaskModelChoice(args: {
         providerId: codingProviderId,
         providerName: presetProviderDisplayName(lang, codingProvider?.name || choice?.codingProviderName || ""),
         model: codingModel,
+        isHubService: !!codingProvider?.isHubService,
         modelOptions: codingModelOptions,
         modelsLoading: !!codingProviderId && codingLoadingId === codingProviderId,
         providers: codingSorted,

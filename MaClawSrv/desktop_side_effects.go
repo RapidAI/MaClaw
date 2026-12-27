@@ -117,7 +117,7 @@ func desktopSideNotePublish(runID string, spec browser.PublishSpec, rep *browser
 	}
 	switch {
 	case rep.State == browser.PublishSubmitted:
-		b.WriteString("，点过发布但没能确认是否发出，请以页面为准")
+		b.WriteString("，点过发布但没有拿到成功结果，未完成")
 	case submitted:
 		b.WriteString("，点过一次发布，没有发出去")
 	default:

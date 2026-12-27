@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
@@ -555,6 +556,47 @@ func optionalLimitPatch(raw []byte, field string) (*int, error) {
 		return nil, errors.New(field + " must be zero or greater")
 	}
 	return &n, nil
+}
+
+// GetBotTasksAdminHandler GET /api/admin/bots/{id}/tasks?page=&page_size=&status=
+// returns a paginated list of ongoing and historical tasks for one MBot.
+func GetBotTasksAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
+			return
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "bot id is required")
+			return
+		}
+		page := 1
+		if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 1 {
+				writeError(w, http.StatusBadRequest, "INVALID_PAGE", "page must be a positive integer")
+				return
+			}
+			page = v
+		}
+		pageSize := 20
+		if raw := strings.TrimSpace(r.URL.Query().Get("page_size")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 1 || v > 100 {
+				writeError(w, http.StatusBadRequest, "INVALID_PAGE_SIZE", "page_size must be between 1 and 100")
+				return
+			}
+			pageSize = v
+		}
+		statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+		out, err := svc.ListBotTasksAdmin(r.Context(), botTenantID(r), id, page, pageSize, statusFilter)
+		if err != nil {
+			writeBotError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
 }
 
 // ForceDeleteBotAdminHandler POST /api/admin/bots/{id}/force-delete

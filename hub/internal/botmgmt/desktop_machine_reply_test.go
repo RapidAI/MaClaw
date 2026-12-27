@@ -36,8 +36,11 @@ func TestDesktopOutcomeSentenceStripsTheCommandOfAMachineRound(t *testing.T) {
 }
 
 func TestDesktopOutcomeSentenceKeepsTheStatusLineForAPersonRound(t *testing.T) {
-	got := desktopOutcomeSentence("unverified", "已经发出去了", map[string]string{})
-	if !strings.Contains(got, "还不能确认已经完成") {
+	if got := desktopOutcomeSentence("unverified", "已经发出去了", map[string]string{}); strings.Contains(got, "还不能确认已经完成") {
+		t.Fatalf("unverified should not prepend uncertain notice: %q", got)
+	}
+	got := desktopOutcomeSentence("partial", "已经发出去了", map[string]string{})
+	if !strings.Contains(got, "只做完了一部分") {
 		t.Fatalf("the person lost the status line: %q", got)
 	}
 }

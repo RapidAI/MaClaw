@@ -614,6 +614,7 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("POST /api/admin/bots/grants", requireTenantAdmin(PostBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PATCH /api/admin/bots/grants/{id}", requireTenantAdmin(PatchBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PUT /api/admin/bots/{id}/desktop-mode", requireTenantAdmin(PutBotDesktopModeAdminHandler(botSvc)))
+	mux.HandleFunc("GET /api/admin/bots/{id}/tasks", requireTenantAdmin(GetBotTasksAdminHandler(botSvc)))
 	mux.HandleFunc("POST /api/admin/bots/{id}/force-delete", requireTenantAdmin(ForceDeleteBotAdminHandler(botSvc, adminAudit)))
 	// Moving a bot to another srv: the bot's agent instance is created
 	// again on the target srv and the bot record is pointed at it.
