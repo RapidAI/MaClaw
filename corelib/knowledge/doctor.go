@@ -360,6 +360,9 @@ func (s *SQLiteStore) Doctor(ctx context.Context) (DoctorResult, error) {
 					// could hide a damaged asset mapping.
 					assetID = ""
 				}
+				if extractMetadataValue(metadataJSON, MetaImageIsVector) == "true" {
+					continue
+				}
 				// New imports persist only an opaque asset ID. Resolve the original
 				// via the asset manager so health checks remain valid after a data-dir
 				// move and never need a host path inside node metadata. The legacy

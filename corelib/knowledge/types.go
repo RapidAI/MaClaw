@@ -250,15 +250,16 @@ type DocumentNode struct {
 // the storage query boundary so a GUI preview cannot turn a few large indexed
 // nodes into an unbounded IPC payload.
 type DocumentNodePreview struct {
-	ID        string `json:"id"`
-	Type      string `json:"type"`
-	Title     string `json:"title,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Page      int    `json:"page,omitempty"`
-	SheetName string `json:"sheet_name,omitempty"`
-	Offset    int    `json:"offset,omitempty"`
-	Extractor string `json:"extractor,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	ID           string `json:"id"`
+	Type         string `json:"type"`
+	Title        string `json:"title,omitempty"`
+	Text         string `json:"text,omitempty"`
+	Page         int    `json:"page,omitempty"`
+	SheetName    string `json:"sheet_name,omitempty"`
+	Offset       int    `json:"offset,omitempty"`
+	Extractor    string `json:"extractor,omitempty"`
+	ImageAssetID string `json:"image_asset_id,omitempty"`
+	Truncated    bool   `json:"truncated,omitempty"`
 }
 
 // KnowledgeTable represents one structured sheet/table imported from a source.

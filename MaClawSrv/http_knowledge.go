@@ -2950,7 +2950,10 @@ func (s *HTTPServer) handleKnowledgeImportImage(w http.ResponseWriter, r *http.R
 	if !s.requireKnowledge(w) {
 		return
 	}
-	maxSize := knowledgeMaxUploadSize
+	maxSize := knowledge.MaxKnowledgeImageAssetBytes
+	if knowledgeMaxUploadSize > 0 && knowledgeMaxUploadSize < maxSize {
+		maxSize = knowledgeMaxUploadSize
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, knowledgeMultipartRequestLimitForFiles(maxSize, 1))
 	if err := r.ParseMultipartForm(maxSize); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file too large or invalid multipart form"})
@@ -2967,15 +2970,24 @@ func (s *HTTPServer) handleKnowledgeImportImage(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("unsupported image format: %s", ext)})
 		return
 	}
-	tmpDir := filepath.Join(s.svc.DataRoot(), "knowledge", "tmp")
-	_ = os.MkdirAll(tmpDir, 0o755)
-	tmpFile, err := os.CreateTemp(tmpDir, "img-upload-*"+ext)
+	tmpBase := filepath.Join(s.svc.DataRoot(), "knowledge", "tmp")
+	_ = os.MkdirAll(tmpBase, 0o755)
+	reqTmpDir, err := os.MkdirTemp(tmpBase, "img-upload-*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create temp directory"})
+		return
+	}
+	defer os.RemoveAll(reqTmpDir)
+	safeName := filepath.Base(strings.TrimSpace(header.Filename))
+	if safeName == "" || safeName == "." || safeName == string(filepath.Separator) || strings.HasPrefix(safeName, ".") {
+		safeName = "image" + ext
+	}
+	tmpPath := filepath.Join(reqTmpDir, safeName)
+	tmpFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create temp file"})
 		return
 	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
 	written, err := io.Copy(tmpFile, io.LimitReader(file, maxSize+1))
 	if err != nil {
 		tmpFile.Close()
@@ -2984,7 +2996,7 @@ func (s *HTTPServer) handleKnowledgeImportImage(w http.ResponseWriter, r *http.R
 	}
 	if written > maxSize {
 		tmpFile.Close()
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "image file is too large"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("image file is too large (max %d bytes)", maxSize)})
 		return
 	}
 	tmpFile.Close()
@@ -2995,7 +3007,7 @@ func (s *HTTPServer) handleKnowledgeImportImage(w http.ResponseWriter, r *http.R
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
-		title = strings.TrimSuffix(header.Filename, ext)
+		title = strings.TrimSuffix(safeName, filepath.Ext(safeName))
 	}
 	officeReadConfig, err := s.knowledgeOfficeReadConfigForPrincipal(r.Context(), p)
 	if err != nil {
@@ -3004,18 +3016,27 @@ func (s *HTTPServer) handleKnowledgeImportImage(w http.ResponseWriter, r *http.R
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	result, err := store.ImportDirectory(ctx, knowledge.DirectoryImportRequest{
-		RootPath:         filepath.Dir(tmpPath),
+	result, err := store.ImportFiles(ctx, knowledge.DirectoryImportRequest{
+		RootPath:         reqTmpDir,
 		OwnerID:          p.UserID,
 		TenantID:         p.TenantID,
 		TopicHint:        title,
 		IncludeExts:      []string{ext},
 		Recursive:        false,
 		OfficeReadConfig: officeReadConfig,
-	})
+	}, []string{tmpPath})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("import failed: %v", err)})
 		return
+	}
+	for _, item := range result.Items {
+		if item.Status == knowledge.ItemStatusImported && title != "" && strings.TrimSpace(item.SourceID) != "" {
+			_, _ = store.UpdateSourceMetadata(ctx, knowledge.SourceUpdateRequest{
+				ID:          item.SourceID,
+				Title:       title,
+				SourceTrust: -1,
+			})
+		}
 	}
 	result = sanitizeKnowledgeDirectoryImportResultForAPI(s.svc.DataRoot(), result)
 	assetIDs := make([]string, 0, len(result.Items))

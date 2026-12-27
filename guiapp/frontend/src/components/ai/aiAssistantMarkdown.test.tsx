@@ -1055,6 +1055,36 @@ describe("renderContentWithCodeBlocks", () => {
         expect(knowledgeOpenImageAssetMock).not.toHaveBeenCalled();
     });
 
+    it("renders a KB image marker embedded inside a list item or inline prose", () => {
+        const { container } = render(
+            <div>{renderContentWithCodeBlocks(`- 架构图预览 [KB_IMAGE:asset-inline|data:image/jpeg;base64,${safeKBImageJPEG}]`, lightTheme)}</div>
+        );
+
+        const img = container.querySelector("img") as HTMLImageElement | null;
+        expect(img).not.toBeNull();
+        expect(img?.alt).toBe("asset-inline");
+        expect(container.textContent).toContain("架构图预览");
+        expect(container.textContent).not.toContain("[KB_IMAGE:");
+    });
+
+    it("skips JPEG APP1 payload bytes containing 0xFF 0xC0 before reading the real SOF frame", () => {
+        // SOI + APP1(len=12, payload contains fake oversized SOF bytes FF C0 00 0B 08 10 00 10 00) + real SOF0(16x16) + EOI
+        const bytes = new Uint8Array([
+            0xff, 0xd8,
+            0xff, 0xe1, 0x00, 0x0d, 0x45, 0x78, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x10, 0x00, 0x10, 0x00,
+            0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00,
+            0xff, 0xd9,
+        ]);
+        const b64 = Buffer.from(bytes).toString("base64");
+        const { container } = render(
+            <div>{renderContentWithCodeBlocks(`[KB_IMAGE:asset-exif|data:image/jpeg;base64,${b64}]`, lightTheme)}</div>
+        );
+
+        const img = container.querySelector("img") as HTMLImageElement | null;
+        expect(img).not.toBeNull();
+        expect(img?.alt).toBe("asset-exif");
+    });
+
     it("keeps screenshot previews inside the message width", () => {
         const { container } = render(<div>{renderScreenshotPreview("abc", "C:\\Users\\demo\\screen.png", lightTheme, "zh")}</div>);
 

@@ -250,7 +250,12 @@ func (c *coreAgentCallbacks) executeKnowledgeContextPack(args map[string]interfa
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
+	help := c.onlineHelpEmployee()
 	searchOpts := knowledgetool.BuildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
+	if help {
+		searchOpts.SearchScope = ""
+		searchOpts.ProjectPath = ""
+	}
 	maxItems := intArg(args, "max_items", 10)
 	maxChars := intArg(args, "max_chars", 4000)
 
@@ -262,7 +267,40 @@ func (c *coreAgentCallbacks) executeKnowledgeContextPack(args map[string]interfa
 		MaxItems:      maxItems,
 		MaxChars:      maxChars,
 	})
-	if err != nil {
+	if !help {
+		seen := make(map[string]struct{}, len(result.Items))
+		for _, item := range result.Items {
+			seen[item.SourceID+"|"+item.Citation+"|"+item.Text] = struct{}{}
+		}
+		for _, sc := range c.knowledgePrincipalScopes() {
+			if sc.TenantID == strings.TrimSpace(searchOpts.TenantID) && sc.OwnerID == strings.TrimSpace(searchOpts.OwnerID) {
+				continue
+			}
+			extraOpts := knowledgetool.BuildSearchOptions(args, sc.TenantID, sc.OwnerID)
+			extra, extraErr := c.knowledgeStore.ContextPack(ctx, knowledge.ContextPackOptions{
+				SearchOptions: extraOpts,
+				MaxItems:      maxItems,
+				MaxChars:      maxChars,
+			})
+			if extraErr != nil {
+				continue
+			}
+			for _, item := range extra.Items {
+				if len(result.Items) >= maxItems || result.CharacterCount >= maxChars {
+					break
+				}
+				key := item.SourceID + "|" + item.Citation + "|" + item.Text
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				result.Items = append(result.Items, item)
+				result.CharacterCount += len([]rune(item.Text))
+			}
+			result.Count = len(result.Items)
+		}
+	}
+	if err != nil && len(result.Items) == 0 {
 		return fmt.Sprintf("Error: knowledge context pack failed: %v", err)
 	}
 	if len(result.Items) == 0 {

@@ -1781,6 +1781,8 @@ export function KnowledgeFactIndex(arg1:knowledge.FactIndexOptions):Promise<know
 
 export function KnowledgeGetImageAssetPaths(arg1:string):Promise<Record<string, string>>;
 
+export function KnowledgeGetImagePreview(arg1:string):Promise<Record<string, string>>;
+
 export function KnowledgeGetSource(arg1:string):Promise<knowledge.Source>;
 
 export function KnowledgeHealth(arg1:Record<string, any>):Promise<Record<string, any>>;
@@ -1898,6 +1900,8 @@ export function KnowledgeScanFiles(arg1:knowledge.DirectoryImportRequest,arg2:Ar
 export function KnowledgeScanSensitiveContent(arg1:number):Promise<knowledge.SensitiveScanResult>;
 
 export function KnowledgeSearch(arg1:knowledge.SearchOptions):Promise<Array<knowledge.SearchResult>>;
+
+export function KnowledgeSearchImages(arg1:Record<string, any>):Promise<Array<knowledge.SearchResult>>;
 
 export function KnowledgeSearchFacets(arg1:knowledge.SearchOptions):Promise<knowledge.SearchFacetsResult>;
 

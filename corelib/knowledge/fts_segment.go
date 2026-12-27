@@ -215,7 +215,8 @@ func strictAnchorsAlreadyCovered(query string, results []SearchResult, want int)
 }
 
 func evidenceHasAnchors(result SearchResult, anchors []string) bool {
-	fields := []string{
+	fields := make([]string, 0, 14+len(result.Source.Labels))
+	fields = append(fields,
 		result.CardTitle,
 		result.Claim,
 		result.Summary,
@@ -227,7 +228,10 @@ func evidenceHasAnchors(result SearchResult, anchors []string) bool {
 		result.ColumnName,
 		result.SheetName,
 		result.Source.Title,
-	}
+		result.Source.RelativePath,
+		result.Source.TopicHint,
+	)
+	fields = append(fields, result.Source.Labels...)
 	for _, anchor := range anchors {
 		if !fieldContainsAnchor(fields, strings.ToLower(anchor)) {
 			return false
@@ -447,6 +451,12 @@ func (s *SQLiteStore) RebuildFTSSegmentation(ctx context.Context) error {
 	}
 	if err := s.rebuildFactsFTS(ctx); err != nil {
 		return fmt.Errorf("rebuild knowledge_facts_fts: %w", err)
+	}
+	if err := s.rebuildKBCardsFTS(ctx); err != nil {
+		return fmt.Errorf("rebuild kb_cards_fts: %w", err)
+	}
+	if err := s.rebuildKBFactsFTS(ctx); err != nil {
+		return fmt.Errorf("rebuild kb_facts_fts: %w", err)
 	}
 	return nil
 }
@@ -769,6 +779,102 @@ func (s *SQLiteStore) rebuildFactsFTS(ctx context.Context) error {
 			args[i] = []any{f.id, segmentTextForFTS(f.subject), segmentTextForFTS(f.predicate), segmentTextForFTS(f.object)}
 		}
 		if err := s.insertFTSPage(ctx, `INSERT INTO knowledge_facts_fts(fact_id, subject, predicate, object) VALUES (?, ?, ?, ?)`, args); err != nil {
+			return err
+		}
+		if len(page) < ftsRebuildPageSize {
+			return nil
+		}
+		after = page[len(page)-1].id
+	}
+}
+
+func (s *SQLiteStore) rebuildKBCardsFTS(ctx context.Context) error {
+	if exists, err := tableExists(ctx, s.db, "kb_cards_fts"); err != nil || !exists {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM kb_cards_fts`); err != nil {
+		return err
+	}
+	after := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(title, ''), COALESCE(claim, ''), COALESCE(summary, '') FROM kb_cards WHERE id > ? ORDER BY id LIMIT ?`, after, ftsRebuildPageSize)
+		if err != nil {
+			return err
+		}
+		type kbCardRow struct{ id, title, claim, summary string }
+		page := make([]kbCardRow, 0, ftsRebuildPageSize)
+		for rows.Next() {
+			var c kbCardRow
+			if err := rows.Scan(&c.id, &c.title, &c.claim, &c.summary); err != nil {
+				rows.Close()
+				return err
+			}
+			page = append(page, c)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		args := make([][]any, len(page))
+		for i, c := range page {
+			args[i] = []any{c.id, segmentTextForFTS(c.title), segmentTextForFTS(c.claim), segmentTextForFTS(c.summary)}
+		}
+		if err := s.insertFTSPage(ctx, `INSERT INTO kb_cards_fts(card_id, title, claim, summary) VALUES (?, ?, ?, ?)`, args); err != nil {
+			return err
+		}
+		if len(page) < ftsRebuildPageSize {
+			return nil
+		}
+		after = page[len(page)-1].id
+	}
+}
+
+func (s *SQLiteStore) rebuildKBFactsFTS(ctx context.Context) error {
+	if exists, err := tableExists(ctx, s.db, "kb_facts_fts"); err != nil || !exists {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM kb_facts_fts`); err != nil {
+		return err
+	}
+	after := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(subject, ''), COALESCE(predicate, ''), COALESCE(object, '') FROM kb_facts WHERE id > ? ORDER BY id LIMIT ?`, after, ftsRebuildPageSize)
+		if err != nil {
+			return err
+		}
+		type kbFactRow struct{ id, subject, predicate, object string }
+		page := make([]kbFactRow, 0, ftsRebuildPageSize)
+		for rows.Next() {
+			var f kbFactRow
+			if err := rows.Scan(&f.id, &f.subject, &f.predicate, &f.object); err != nil {
+				rows.Close()
+				return err
+			}
+			page = append(page, f)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		args := make([][]any, len(page))
+		for i, f := range page {
+			args[i] = []any{f.id, segmentTextForFTS(f.subject), segmentTextForFTS(f.predicate), segmentTextForFTS(f.object)}
+		}
+		if err := s.insertFTSPage(ctx, `INSERT INTO kb_facts_fts(fact_id, subject, predicate, object) VALUES (?, ?, ?, ?)`, args); err != nil {
 			return err
 		}
 		if len(page) < ftsRebuildPageSize {

@@ -8,7 +8,7 @@ import { consumePendingKnowledgeSearch, KNOWLEDGE_SEARCH_EVENT, peekPendingKnowl
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 import { DeepCrawlConfig, DeepCrawlPanel, DeepCrawlPreviewResult, DeepCrawlRunResult } from './DeepCrawlPanel';
 import { buildHubCardStoreURL } from '../../utils/hubCredits';
-import { EnterpriseKnowledgeListLibraries, EnterpriseKnowledgeSetLibraryUserSync, EnterprisePurgeRevokedLibrary, EnterpriseSetSyncPaused, EnterpriseSyncNow, EnterpriseSyncStatus, GetHubLLMServiceStatus, KnowledgeBackfillSourceAutoLabels, KnowledgeBrowseAddFolderWatch, KnowledgeCapabilities, KnowledgeClearAll, KnowledgeCloudSyncNow, KnowledgeCloudSyncSetEnabled, KnowledgeCloudSyncStatus, KnowledgeContextPack, KnowledgeDeepCrawl, KnowledgeDeepCrawlPreview, KnowledgeDeleteHubShare, KnowledgeDeleteFragment, KnowledgeDeleteSource, KnowledgeDisableSensitiveSources, KnowledgeDisableSource, KnowledgeDisableSources, KnowledgeDisableSourcesByFilter, KnowledgeDiscoverURLs, KnowledgeDoctor, KnowledgeEnableSource, KnowledgeEnableSourcesByFilter, KnowledgeEntityProfile, KnowledgeExecuteSourceQualityMaintenancePlan, KnowledgeExplain, KnowledgeExportSnapshotWithOptions, KnowledgeFactGraph, KnowledgeFactIndex, KnowledgeGetImageAssetPaths, KnowledgeHealth, KnowledgeImportDirectory, KnowledgeImportFiles, KnowledgeImportHubShare, KnowledgeImportSnapshot, KnowledgeLinkSources, KnowledgeListCardsBySource, KnowledgeListDuplicateCards, KnowledgeListFactsBySource, KnowledgeListFolderWatches, KnowledgeListImportBatches, KnowledgeListImportItems, KnowledgeListMyHubShares, KnowledgeListSourceLabels, KnowledgeListSourceLinkEvents, KnowledgeListSourceLinks, KnowledgeListSourceVersions, KnowledgeListSources, KnowledgeListCollections, KnowledgeCreateCollection, KnowledgeListCollectionMembers, KnowledgeAddCollectionMember, KnowledgeRemoveCollectionMember, KnowledgeListUnassignedSources, KnowledgeListSourceCollectionRefs, KnowledgeListSuppressedCards, KnowledgeListURLDomainPolicies, KnowledgeMaintain, KnowledgeOpenImageAsset, KnowledgePreviewNodesBySource, KnowledgePreviewSourceRefresh, KnowledgePreviewSourceTopicLinks, KnowledgePreviewSourcesRefreshByFilter, KnowledgeQualityMaintenancePolicies, KnowledgeRebuildSourceDerived, KnowledgeRebuildSourcesDerived, KnowledgeRebuildSourcesDerivedByFilter, KnowledgeRefreshChangedSources, KnowledgeRefreshChangedSourcesByFilter, KnowledgeRefreshSource, KnowledgeRefreshSourceTopicLinks, KnowledgeRefreshSourceTopicLinksByFilter, KnowledgeRefreshSources, KnowledgeRefreshSourcesByFilter, KnowledgeRemoveFolderWatch, KnowledgeRestoreSuppressedCards, KnowledgeRetryImportBatch, KnowledgeSaveText, KnowledgeSaveURL, KnowledgeSaveURLs, KnowledgeScanDirectory, KnowledgeScanFiles, KnowledgeScanSensitiveContent, KnowledgeSearch, KnowledgeSearchFacets, KnowledgeSearchStructured, DigitalAssetListContributableLibraries, DigitalAssetListMySubmissions, DigitalAssetWithdrawSubmission, KnowledgeContributeToOrg, KnowledgeShareToHub, KnowledgeSourceDigest, KnowledgeSourceGraph, KnowledgeSourceNeighborhood, KnowledgeSourcePath, KnowledgeSourceQualityMaintenancePlan, KnowledgeSourceQualityReport, KnowledgeSourceTimeline, KnowledgeStartImportDirectory, KnowledgeStructuredCatalog, KnowledgeSuggest, KnowledgeSuppressDuplicateCards, KnowledgeSyncDelete, KnowledgeSyncDownload, KnowledgeSyncStatus, KnowledgeSyncUpload, KnowledgeSyncVerifyPassword, KnowledgeTopicRelevance, KnowledgeUnlinkSources, KnowledgeUpdateHubShare, KnowledgeUpdateSourceLabels, KnowledgeUpdateSourceMetadata, KnowledgeUpdateURLDomainPolicies, LoadConfig, OpenFileOrShowInFolder, OpenSystemUrl, SelectKnowledgeDirectory, SelectKnowledgeFiles, SelectKnowledgeSnapshotExportPath, SelectKnowledgeSnapshotFile } from '../../../wailsjs/go/main/App';
+import { EnterpriseKnowledgeListLibraries, EnterpriseKnowledgeSetLibraryUserSync, EnterprisePurgeRevokedLibrary, EnterpriseSetSyncPaused, EnterpriseSyncNow, EnterpriseSyncStatus, GetHubLLMServiceStatus, KnowledgeBackfillSourceAutoLabels, KnowledgeBrowseAddFolderWatch, KnowledgeCapabilities, KnowledgeClearAll, KnowledgeCloudSyncNow, KnowledgeCloudSyncSetEnabled, KnowledgeCloudSyncStatus, KnowledgeContextPack, KnowledgeDeepCrawl, KnowledgeDeepCrawlPreview, KnowledgeDeleteHubShare, KnowledgeDeleteFragment, KnowledgeDeleteSource, KnowledgeDisableSensitiveSources, KnowledgeDisableSource, KnowledgeDisableSources, KnowledgeDisableSourcesByFilter, KnowledgeDiscoverURLs, KnowledgeDoctor, KnowledgeEnableSource, KnowledgeEnableSourcesByFilter, KnowledgeEntityProfile, KnowledgeExecuteSourceQualityMaintenancePlan, KnowledgeExplain, KnowledgeExportSnapshotWithOptions, KnowledgeFactGraph, KnowledgeFactIndex, KnowledgeGetImageAssetPaths, KnowledgeGetImagePreview, KnowledgeHealth, KnowledgeImportDirectory, KnowledgeImportFiles, KnowledgeImportHubShare, KnowledgeImportSnapshot, KnowledgeLinkSources, KnowledgeListCardsBySource, KnowledgeListDuplicateCards, KnowledgeListFactsBySource, KnowledgeListFolderWatches, KnowledgeListImportBatches, KnowledgeListImportItems, KnowledgeListMyHubShares, KnowledgeListSourceLabels, KnowledgeListSourceLinkEvents, KnowledgeListSourceLinks, KnowledgeListSourceVersions, KnowledgeListSources, KnowledgeListCollections, KnowledgeCreateCollection, KnowledgeListCollectionMembers, KnowledgeAddCollectionMember, KnowledgeRemoveCollectionMember, KnowledgeListUnassignedSources, KnowledgeListSourceCollectionRefs, KnowledgeListSuppressedCards, KnowledgeListURLDomainPolicies, KnowledgeMaintain, KnowledgeOpenImageAsset, KnowledgePreviewNodesBySource, KnowledgePreviewSourceRefresh, KnowledgePreviewSourceTopicLinks, KnowledgePreviewSourcesRefreshByFilter, KnowledgeQualityMaintenancePolicies, KnowledgeRebuildSourceDerived, KnowledgeRebuildSourcesDerived, KnowledgeRebuildSourcesDerivedByFilter, KnowledgeRefreshChangedSources, KnowledgeRefreshChangedSourcesByFilter, KnowledgeRefreshSource, KnowledgeRefreshSourceTopicLinks, KnowledgeRefreshSourceTopicLinksByFilter, KnowledgeRefreshSources, KnowledgeRefreshSourcesByFilter, KnowledgeRemoveFolderWatch, KnowledgeRestoreSuppressedCards, KnowledgeRetryImportBatch, KnowledgeSaveText, KnowledgeSaveURL, KnowledgeSaveURLs, KnowledgeScanDirectory, KnowledgeScanFiles, KnowledgeScanSensitiveContent, KnowledgeSearch, KnowledgeSearchFacets, KnowledgeSearchImages, KnowledgeSearchStructured, DigitalAssetListContributableLibraries, DigitalAssetListMySubmissions, DigitalAssetWithdrawSubmission, KnowledgeContributeToOrg, KnowledgeShareToHub, KnowledgeSourceDigest, KnowledgeSourceGraph, KnowledgeSourceNeighborhood, KnowledgeSourcePath, KnowledgeSourceQualityMaintenancePlan, KnowledgeSourceQualityReport, KnowledgeSourceTimeline, KnowledgeStartImportDirectory, KnowledgeStructuredCatalog, KnowledgeSuggest, KnowledgeSuppressDuplicateCards, KnowledgeSyncDelete, KnowledgeSyncDownload, KnowledgeSyncStatus, KnowledgeSyncUpload, KnowledgeSyncVerifyPassword, KnowledgeTopicRelevance, KnowledgeUnlinkSources, KnowledgeUpdateHubShare, KnowledgeUpdateSourceLabels, KnowledgeUpdateSourceMetadata, KnowledgeUpdateURLDomainPolicies, LoadConfig, OpenFileOrShowInFolder, OpenSystemUrl, SelectKnowledgeDirectory, SelectKnowledgeFiles, SelectKnowledgeSnapshotExportPath, SelectKnowledgeSnapshotFile } from '../../../wailsjs/go/main/App';
 import { knowledge } from '../../../wailsjs/go/models';
 import { SuggestCombobox } from '../ui/SuggestCombobox';
 import { knowledgeEnterpriseLabel, knowledgeHitPreview, knowledgeHitTitle, knowledgeResultKey } from '../ai/unifiedHeaderSearch';
@@ -93,12 +93,14 @@ type KnowledgeNode = {
     xpath?: string;
     offset?: number;
     extractor?: string;
+    image_asset_id?: string;
     truncated?: boolean;
     token_count?: number;
 };
 
 type SourcePreview = {
     sourceID: string;
+    sourceKind?: string;
     title: string;
     nodes: KnowledgeNode[];
 };
@@ -1520,7 +1522,7 @@ export function knowledgeStructuredSearchHasFilter(form: { columnName?: string; 
     );
 }
 
-export function knowledgeSearchShouldReload(mode: 'semantic' | 'structured', query: string, structured: { columnName?: string; columnValue?: string; numberMin?: string; numberMax?: string; dateStart?: string; dateEnd?: string }) {
+export function knowledgeSearchShouldReload(mode: 'semantic' | 'structured' | 'images', query: string, structured: { columnName?: string; columnValue?: string; numberMin?: string; numberMax?: string; dateStart?: string; dateEnd?: string }) {
     if (mode === 'structured') {
         return !!String(query || '').trim() || knowledgeStructuredSearchHasFilter(structured);
     }
@@ -1956,7 +1958,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
     const searchRequestRef = useRef(0);
     const loadSearchResultsRef = useRef<(form?: typeof searchForm) => Promise<{ count: number }>>(async () => ({ count: 0 }));
     const runPanelSearchRef = useRef<(form: typeof searchForm) => Promise<unknown>>(async () => null);
-    const [searchMode, setSearchMode] = useState<'semantic' | 'structured'>('semantic');
+    const [searchMode, setSearchMode] = useState<'semantic' | 'structured' | 'images'>('semantic');
     const searchModeRef = useRef(searchMode);
     const [structuredSearchForm, setStructuredSearchForm] = useState({ sheetName: '', columnName: '', matchMode: 'equals', columnValue: '', numberMin: '', numberMax: '', dateStart: '', dateEnd: '' });
     const structuredSearchFormRef = useRef(structuredSearchForm);
@@ -3189,6 +3191,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
             if (sourcePreviewRequestRef.current === requestID) {
                 setSourcePreview({
                     sourceID,
+                    sourceKind: String(source.kind || '').trim().toLowerCase(),
                     title: String(source.title || source.relative_path || source.uri || sourceID),
                     nodes: safeNodes,
                 });
@@ -3324,6 +3327,10 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
         if (searchModeRef.current === 'structured') {
             applyKnowledgeStructuredSearchPayload(payload, { ...form, ...structuredSearchFormRef.current });
             results = await KnowledgeSearchStructured(payload);
+        } else if (searchModeRef.current === 'images') {
+            payload.query = form.query.trim();
+            applyKnowledgeSearchFilterPayload(payload, form);
+            results = await KnowledgeSearchImages(payload);
         } else {
             payload.query = form.query.trim();
             applyKnowledgeSearchFilterPayload(payload, form);
@@ -3375,7 +3382,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
         commitSearchFilters(toggleKnowledgeSearchFacet(searchFormRef.current, group, value), true);
     };
 
-    const changeSearchMode = (mode: 'semantic' | 'structured') => {
+    const changeSearchMode = (mode: 'semantic' | 'structured' | 'images') => {
         if (searchModeRef.current === mode) return;
         searchModeRef.current = mode;
         setSearchMode(mode);
@@ -3400,7 +3407,10 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
     const onSearchModeKeyDown = (event: { key: string; preventDefault: () => void; currentTarget: HTMLElement }) => {
         if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         event.preventDefault();
-        const next = searchModeRef.current === 'semantic' ? 'structured' : 'semantic';
+        const order: Array<'semantic' | 'structured' | 'images'> = ['semantic', 'structured', 'images'];
+        const curIdx = order.indexOf(searchModeRef.current);
+        const step = (event.key === 'ArrowLeft' || event.key === 'ArrowUp') ? -1 : 1;
+        const next = order[(curIdx + step + order.length) % order.length];
         changeSearchMode(next);
         event.currentTarget.querySelector<HTMLElement>(`[role="radio"][data-mode="${next}"]`)?.focus();
     };
@@ -4547,10 +4557,15 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                     <button type="button" className="knowledge-mode-button" role="radio" data-mode="structured" aria-checked={searchMode === 'structured'} tabIndex={searchMode === 'structured' ? 0 : -1} data-active={searchMode === 'structured' ? 'true' : undefined} onClick={() => changeSearchMode('structured')}>
                                         {t('Table Filters', '表格筛选')}
                                     </button>
+                                    <button type="button" className="knowledge-mode-button" role="radio" data-mode="images" aria-checked={searchMode === 'images'} tabIndex={searchMode === 'images' ? 0 : -1} data-active={searchMode === 'images' ? 'true' : undefined} onClick={() => changeSearchMode('images')}>
+                                        {t('Image Search', '图片检索')}
+                                    </button>
                                 </div>
                                 <span className="knowledge-muted-line">{searchMode === 'structured'
                                     ? t('Filter Excel/CSV rows by column values, ranges, and optional keywords.', '按列值、范围和可选关键词筛选 Excel/CSV 行。')
-                                    : t('Search cards, facts, documents, and table rows with natural language.', '用自然语言检索卡片、事实、文档和表格行。')}</span>
+                                    : searchMode === 'images'
+                                        ? t('Search imported standalone and document-embedded images by OCR, caption, filename, or labels.', '按 OCR、视觉描述、文件名或标签检索已导入图片和文档插图。')
+                                        : t('Search cards, facts, documents, and table rows with natural language.', '用自然语言检索卡片、事实、文档和表格行。')}</span>
                             </div>
                             <div className="knowledge-search-input-wrapper">
                                 <span className="knowledge-search-icon" aria-hidden="true"><SearchHeroIcon structured={searchMode === 'structured'} /></span>
@@ -4559,7 +4574,11 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                     value={searchForm.query}
                                     onChange={event => commitSearchForm({ query: event.target.value })}
                                     onKeyDown={onSearchEnter}
-                                    placeholder={searchMode === 'structured' ? t('Optional keywords inside matched rows...', '可选：在匹配行内继续按关键词筛选...') : t('Search knowledge base...', '搜索知识库...')}
+                                    placeholder={searchMode === 'structured'
+                                        ? t('Optional keywords inside matched rows...', '可选：在匹配行内继续按关键词筛选...')
+                                        : searchMode === 'images'
+                                            ? t('Search images by text, filename, or description...', '按文字、文件名或画面描述搜索图片...')
+                                            : t('Search knowledge base...', '搜索知识库...')}
                                     autoFocus={!knowledgeNavKeyboardRef.current}
                                 />
                                 <button type="button" className="knowledge-button knowledge-button--primary knowledge-search-button" disabled={searchFiltersLocked} onClick={runSearch}>
@@ -4745,8 +4764,11 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                     ? t('Loading sources...', '正在加载来源...')
                                     : t('No knowledge sources yet. Adjust the filters or import content first.', '暂无知识来源。可调整筛选，或先在导入页添加内容。')}
                             </div>
-                        ) : sources.length ? sources.map(source => (
-                            <div key={source.id || source.uri || source.title} className="knowledge-row">
+                        ) : sources.length ? sources.map(source => {
+                            const isImageSource = String(source.kind || '').trim().toLowerCase() === 'image' && !!source.id;
+                            return (
+                            <div key={source.id || source.uri || source.title} className={`knowledge-row ${isImageSource ? 'knowledge-row--image' : ''}`}>
+                                {isImageSource ? <ImageResultThumbnail assetID={source.id!} title={source.title || source.relative_path || source.id!} /> : null}
                                 <div className="knowledge-row-main">
                                     <strong>{source.title || source.relative_path || source.uri || source.id}</strong>
                                     <span className="knowledge-muted-line">
@@ -4771,7 +4793,8 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                     <button type="button" className="knowledge-button knowledge-button--danger" disabled={!!busy} onClick={() => deleteSource(source)}>{t('Delete', '删除')}</button>
                                 </div>
                             </div>
-                        )) : <div className="knowledge-empty">{t('No sources match the current filters.', '当前筛选条件下没有匹配的来源。')}</div>}
+                            );
+                        }) : <div className="knowledge-empty">{t('No sources match the current filters.', '当前筛选条件下没有匹配的来源。')}</div>}
                     </div>
                     {sourcePreview ? (
                         <PanelBlock title={`${t('Document Preview', '文档预览')} · ${sourcePreview.title}`}>
@@ -4781,13 +4804,16 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                             {sourcePreview.nodes.length ? <div className="knowledge-list" data-testid="knowledge-source-preview">
                                 {sourcePreview.nodes.map((node, index) => {
                                     const extractor = String(node.extractor || '').trim();
+                                    const isImageNode = String(node.type || '').trim().toLowerCase() === 'image';
+                                    const nodeAssetID = String(node.image_asset_id || (isImageNode && sourcePreview.sourceKind === 'image' ? sourcePreview.sourceID : '')).trim();
                                     const metadata = [
                                         node.type,
                                         node.sheet_name ? `sheet ${node.sheet_name}` : '',
                                         node.page ? `page ${node.page}` : '',
                                         extractor === 'officeread_structured_markdown' ? 'OfficeRead Markdown' : '',
                                     ].filter(Boolean).join(' · ');
-                                    return <div key={node.id || `${sourcePreview.sourceID}-${index}`} className="knowledge-row knowledge-row--preview">
+                                    return <div key={node.id || `${sourcePreview.sourceID}-${index}`} className={`knowledge-row knowledge-row--preview ${isImageNode ? 'knowledge-row--image' : ''}`}>
+                                        {isImageNode && nodeAssetID ? <ImageResultThumbnail assetID={nodeAssetID} title={node.title || sourcePreview.title} /> : null}
                                         <div className="knowledge-row-main">
                                             {node.title ? <strong>{node.title}</strong> : null}
                                             {metadata ? <span className="knowledge-muted-line">{metadata}</span> : null}
@@ -5105,6 +5131,9 @@ function highlightText(text: string, regex: RegExp | null): React.ReactNode {
 
 function ImageResultThumbnail({ assetID, title }: { assetID: string; title: string }) {
     const [thumbPath, setThumbPath] = useState('');
+    const [lightboxOpen, setLightboxOpen] = useState(false);
+    const [previewSrc, setPreviewSrc] = useState('');
+    const [loadingPreview, setLoadingPreview] = useState(false);
 
     useEffect(() => {
         if (!assetID) return;
@@ -5120,9 +5149,32 @@ function ImageResultThumbnail({ assetID, title }: { assetID: string; title: stri
         return () => { cancelled = true; };
     }, [assetID]);
 
-    if (!thumbPath) return null;
+    useEffect(() => {
+        if (!lightboxOpen) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setLightboxOpen(false);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [lightboxOpen]);
 
-    const handleClick = async () => {
+    const handleOpenLightbox = async () => {
+        setLightboxOpen(true);
+        if (previewSrc) return;
+        setLoadingPreview(true);
+        try {
+            const preview = typeof KnowledgeGetImagePreview === 'function'
+                ? await KnowledgeGetImagePreview(assetID)
+                : null;
+            setPreviewSrc(preview?.preview_data_url || thumbPath || '');
+        } catch {
+            setPreviewSrc(thumbPath || '');
+        } finally {
+            setLoadingPreview(false);
+        }
+    };
+
+    const handleOpenExternal = async () => {
         try {
             await KnowledgeOpenImageAsset(assetID);
         } catch (e) {
@@ -5131,9 +5183,79 @@ function ImageResultThumbnail({ assetID, title }: { assetID: string; title: stri
     };
 
     return (
-        <button type="button" className="knowledge-image-thumb" onClick={handleClick} title={title + ' (click to open)'}>
-            <img src={thumbPath} alt={title} loading="lazy" />
-        </button>
+        <>
+            <button
+                type="button"
+                className="knowledge-image-thumb"
+                onClick={handleOpenLightbox}
+                title={`${title} (click to preview)`}
+            >
+                {thumbPath ? (
+                    <img src={thumbPath} alt={title} loading="lazy" />
+                ) : (
+                    <span className="knowledge-chip knowledge-chip--image" aria-label={title}>IMG</span>
+                )}
+            </button>
+            {lightboxOpen ? (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={title}
+                    onClick={() => setLightboxOpen(false)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        zIndex: 9999,
+                        background: 'rgba(0, 0, 0, 0.72)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '24px',
+                    }}
+                >
+                    <div
+                        onClick={event => event.stopPropagation()}
+                        style={{
+                            background: 'var(--bg-primary, #1e1e1e)',
+                            color: 'var(--text-primary, #f5f5f5)',
+                            borderRadius: '10px',
+                            padding: '16px',
+                            maxWidth: '90vw',
+                            maxHeight: '88vh',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '12px',
+                            boxShadow: '0 12px 40px rgba(0,0,0,0.45)',
+                        }}
+                    >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
+                            <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '60vw' }}>{title}</strong>
+                            <div style={{ display: 'flex', gap: '8px' }}>
+                                <button type="button" className="knowledge-button knowledge-button--secondary" onClick={handleOpenExternal}>
+                                    Open original
+                                </button>
+                                <button type="button" className="knowledge-button knowledge-button--secondary" onClick={() => setLightboxOpen(false)}>
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: '240px', minHeight: '160px', overflow: 'auto' }}>
+                            {loadingPreview ? (
+                                <span className="knowledge-muted-line">Loading preview...</span>
+                            ) : (previewSrc || thumbPath) ? (
+                                <img
+                                    src={previewSrc || thumbPath}
+                                    alt={title}
+                                    style={{ maxWidth: '80vw', maxHeight: '72vh', objectFit: 'contain', borderRadius: '6px' }}
+                                />
+                            ) : (
+                                <span className="knowledge-muted-line">Preview unavailable</span>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+        </>
     );
 }
 
@@ -5149,6 +5271,7 @@ function ResultList({ results, empty, query, t, busy, onDelete }: {
     const regex = buildHighlightRegex((query || '').trim());
     return <div className="knowledge-list">{results.map((result, index) => {
         const isImage = result.node_type === 'image' || result.source?.kind === 'image';
+        const imageAssetID = String(result.media?.asset_id || (result.source?.kind === 'image' ? result.source?.id : '') || '').trim();
         const isTableRow = result.result_type === 'table_row';
         const canDelete = knowledgeSearchFragmentDeletable(result);
         const plainLabel = isTableRow
@@ -5174,7 +5297,7 @@ function ResultList({ results, empty, query, t, busy, onDelete }: {
         const rowKey = knowledgeResultKey(result, index);
         return (
             <div key={rowKey} className={`knowledge-row ${isImage ? 'knowledge-row--image' : ''}`}>
-                {isImage && result.media?.asset_id && <ImageResultThumbnail assetID={result.media.asset_id} title={sourceLabel} />}
+                {isImage && imageAssetID ? <ImageResultThumbnail assetID={imageAssetID} title={sourceLabel} /> : null}
                 <div className="knowledge-row-main">
                     <strong>
                         {isImage && <span className="knowledge-chip knowledge-chip--image">IMG</span>}

@@ -66,6 +66,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => {
         'KnowledgeFactGraph',
         'KnowledgeFactIndex',
         'KnowledgeGetImageAssetPaths',
+        'KnowledgeGetImagePreview',
         'KnowledgeExportSnapshotWithOptions',
         'KnowledgeHealth',
         'KnowledgeImportDirectory',
@@ -118,6 +119,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => {
         'KnowledgeScanSensitiveContent',
         'KnowledgeScanDirectory',
         'KnowledgeScanFiles',
+        'KnowledgeSearchImages',
         'KnowledgeSearch',
         'KnowledgeSearchStructured',
         'KnowledgeStructuredCatalog',
@@ -191,6 +193,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => {
         KnowledgeBrowseAddFolderWatch: vi.fn(async () => ({})),
         KnowledgeRemoveFolderWatch: vi.fn(async () => undefined),
         KnowledgeSearch: arrayResult,
+        KnowledgeSearchImages: arrayResult,
         KnowledgeSearchStructured: arrayResult,
         KnowledgeStructuredCatalog: vi.fn(async () => ({
             count: 1,
@@ -1142,6 +1145,8 @@ describe('KnowledgeSettingsPanel component', () => {
         const thumb = await screen.findByAltText('Gateway topology');
         expect(KnowledgeGetImageAssetPaths).toHaveBeenCalledWith('architecture-doc_media-image-7');
         fireEvent.click(thumb.closest('button')!);
+        const openOriginalBtn = await screen.findByRole('button', { name: 'Open original' });
+        fireEvent.click(openOriginalBtn);
         await waitFor(() => expect(KnowledgeOpenImageAsset).toHaveBeenCalledWith('architecture-doc_media-image-7'));
     });
 
@@ -1243,6 +1248,10 @@ describe('KnowledgeSettingsPanel component', () => {
 
         const modeGroup = screen.getByRole('radiogroup', { name: '检索模式' });
         fireEvent.keyDown(modeGroup, { key: 'ArrowRight' });
+        expect(screen.getByRole('radio', { name: '表格筛选' }).getAttribute('aria-checked')).toBe('true');
+        fireEvent.keyDown(modeGroup, { key: 'ArrowRight' });
+        expect(screen.getByRole('radio', { name: '图片检索' }).getAttribute('aria-checked')).toBe('true');
+        fireEvent.keyDown(modeGroup, { key: 'ArrowLeft' });
         expect(screen.getByRole('radio', { name: '表格筛选' }).getAttribute('aria-checked')).toBe('true');
         fireEvent.keyDown(modeGroup, { key: 'ArrowLeft' });
         expect(screen.getByRole('radio', { name: '语义检索' }).getAttribute('aria-checked')).toBe('true');

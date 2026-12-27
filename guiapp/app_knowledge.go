@@ -804,8 +804,10 @@ func (a *App) SelectKnowledgeDirectory() string {
 
 func (a *App) SelectKnowledgeFiles() []string {
 	selections, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Knowledge Documents",
+		Title: "Select Knowledge Documents & Images",
 		Filters: []runtime.FileFilter{
+			{DisplayName: "Documents & Images (*.docx, *.pdf, *.pptx, *.xlsx, *.md, *.txt, *.png, *.jpg, ...)", Pattern: "*.docx;*.pdf;*.ppt;*.pptx;*.xlsx;*.csv;*.md;*.txt;*.doc;*.xls;*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp"},
+			{DisplayName: "Images (*.png, *.jpg, *.jpeg, *.webp, *.gif, *.bmp)", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp"},
 			{DisplayName: "Documents (*.docx, *.pdf, *.ppt, *.pptx, *.xlsx, *.csv, *.md, *.txt, *.doc, *.xls)", Pattern: "*.docx;*.pdf;*.ppt;*.pptx;*.xlsx;*.csv;*.md;*.txt;*.doc;*.xls"},
 		},
 	})
@@ -3325,7 +3327,11 @@ func (a *App) KnowledgeDeleteSource(id string) error {
 		return err
 	}
 	defer store.Close()
-	return store.DeleteSource(a.knowledgeContext(), id)
+	err = store.DeleteSource(a.knowledgeContext(), id)
+	if err == nil {
+		a.triggerKnowledgeCloudSync()
+	}
+	return err
 }
 
 func (a *App) KnowledgeDeleteFragment(result knowledge.SearchResult) ([]string, error) {
@@ -3343,7 +3349,11 @@ func (a *App) KnowledgeDisableSource(id string) (knowledge.Source, error) {
 		return knowledge.Source{}, err
 	}
 	defer store.Close()
-	return store.DisableSource(a.knowledgeContext(), id)
+	source, err := store.DisableSource(a.knowledgeContext(), id)
+	if err == nil {
+		a.triggerKnowledgeCloudSync()
+	}
+	return source, err
 }
 
 func (a *App) KnowledgeDisableSources(ids []string) (knowledge.SourceStatusUpdateResult, error) {
@@ -3352,7 +3362,11 @@ func (a *App) KnowledgeDisableSources(ids []string) (knowledge.SourceStatusUpdat
 		return knowledge.SourceStatusUpdateResult{}, err
 	}
 	defer store.Close()
-	return store.DisableSources(a.knowledgeContext(), ids), nil
+	res := store.DisableSources(a.knowledgeContext(), ids)
+	if res.Updated > 0 {
+		a.triggerKnowledgeCloudSync()
+	}
+	return res, nil
 }
 
 func (a *App) KnowledgeDisableSourcesByFilter(opts knowledge.ListSourcesOptions) (knowledge.SourceStatusUpdateResult, error) {
@@ -4281,6 +4295,9 @@ func (a *App) KnowledgeSaveURL(rawURL string, saveScope string, topicHint string
 		Labels:      labels,
 		AutoLabels:  autoLabels,
 	})
+	if err == nil {
+		a.triggerKnowledgeCloudSync()
+	}
 	return source, err
 }
 
@@ -4303,6 +4320,9 @@ func (a *App) KnowledgeSaveURLs(rawURLs []string, saveScope string, topicHint st
 		Labels:      labels,
 		AutoLabels:  autoLabels,
 	})
+	if result.Saved > 0 {
+		a.triggerKnowledgeCloudSync()
+	}
 	return result, nil
 }
 
@@ -4338,7 +4358,24 @@ func (a *App) KnowledgeSaveText(req knowledge.TextSaveRequest) (knowledge.Source
 	return source, err
 }
 
+func (a *App) knowledgeIncludeImagesEnabled() bool {
+	if a == nil {
+		return false
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return false
+	}
+	return cfg.KnowledgeIncludeImages
+}
+
 func (a *App) normalizeKnowledgeImportRequest(req knowledge.DirectoryImportRequest) knowledge.DirectoryImportRequest {
+	if len(req.IncludeExts) == 0 && a.knowledgeIncludeImagesEnabled() {
+		exts := make([]string, 0, len(knowledge.DefaultIncludeExts)+len(knowledge.ImageIncludeExts))
+		exts = append(exts, knowledge.DefaultIncludeExts...)
+		exts = append(exts, knowledge.ImageIncludeExts...)
+		req.IncludeExts = exts
+	}
 	req = knowledge.NormalizeDirectoryImportRequest(req)
 	if req.SaveScope == knowledge.SaveScopePersonal || req.SaveScope == knowledge.SaveScopeLocalOnly {
 		req.ProjectPath = ""
@@ -4760,6 +4797,36 @@ func (a *App) KnowledgeGetImageAssetPaths(assetID string) map[string]string {
 	// markers and HTTP endpoints; never rebuild a thumbnail path from an ID.
 	if thumbData, err := knowledge.ReadKnowledgeImageThumbnail(assets.BaseDir(), assetID); err == nil {
 		result["thumb_data_url"] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(thumbData)
+	}
+	return result
+}
+
+// KnowledgeGetImagePreview returns a display-safe 480px preview JPEG data URL
+// (falling back to the 120px thumbnail if preview is unavailable) for an
+// authorized local image asset. Keeping preview separate from
+// KnowledgeGetImageAssetPaths avoids transferring larger preview images for
+// every list row while still supporting an in-app lightbox.
+func (a *App) KnowledgeGetImagePreview(assetID string) map[string]string {
+	result := map[string]string{}
+	if !knowledge.IsSafeImageAssetID(assetID) {
+		return result
+	}
+	store, err := a.openKnowledgeStore()
+	if err != nil {
+		return result
+	}
+	defer store.Close()
+	if _, err := store.FindImageAssetSource(a.knowledgeContext(), assetID); err != nil {
+		return result
+	}
+	assets := store.ImageAssets()
+	if assets == nil {
+		return result
+	}
+	if previewData, _, err := knowledge.ReadKnowledgeImageAsset(assets.BaseDir(), assetID, "preview"); err == nil {
+		result["preview_data_url"] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(previewData)
+	} else if thumbData, err := knowledge.ReadKnowledgeImageThumbnail(assets.BaseDir(), assetID); err == nil {
+		result["preview_data_url"] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(thumbData)
 	}
 	return result
 }

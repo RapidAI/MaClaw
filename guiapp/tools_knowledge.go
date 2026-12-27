@@ -14,7 +14,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
-const knowledgeToolSourceKindsDescription = "Optional source kinds: url, pdf, doc, docx, ppt, pptx, xls, xlsx, csv, markdown, text, conversation, workflow_artifact"
+const knowledgeToolSourceKindsDescription = "Optional source kinds: url, pdf, doc, docx, ppt, pptx, xls, xlsx, csv, markdown, text, image, conversation, workflow_artifact"
 
 // executeCodingKnowledgeToolSearch is the shared main-agent search path for
 // the registry handler and the legacy no-context Handler. It returns the
@@ -70,7 +70,7 @@ func registerKnowledgeTools(registry *ToolRegistry, app *App) {
 				"items":       map[string]string{"type": "string"},
 				"description": "Optional current conversation/project terms for local re-ranking.",
 			},
-			"result_types": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node"},
+			"result_types": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node, table_row"},
 			"source_kinds": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": knowledgeToolSourceKindsDescription},
 			"source_ids":   knowledgeSourceIDsSchema("Optional exact source IDs to search within."),
 			"ids":          knowledgeSourceIDsAliasSchema(),
@@ -165,7 +165,7 @@ func registerKnowledgeTools(registry *ToolRegistry, app *App) {
 				"items":       map[string]string{"type": "string"},
 				"description": "Optional current conversation/project terms for local re-ranking.",
 			},
-			"result_types": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node"},
+			"result_types": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node, table_row"},
 			"source_kinds": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": knowledgeToolSourceKindsDescription},
 			"source_ids":   knowledgeSourceIDsSchema("Optional exact source IDs to search within."),
 			"ids":          knowledgeSourceIDsAliasSchema(),
@@ -201,7 +201,7 @@ func registerKnowledgeTools(registry *ToolRegistry, app *App) {
 				"items":       map[string]string{"type": "string"},
 				"description": "Optional current conversation/project terms for local re-ranking.",
 			},
-			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node"},
+			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node, table_row"},
 			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": knowledgeToolSourceKindsDescription},
 			"source_ids":       knowledgeSourceIDsSchema("Optional exact source IDs to search within."),
 			"ids":              knowledgeSourceIDsAliasSchema(),
@@ -233,7 +233,7 @@ func registerKnowledgeTools(registry *ToolRegistry, app *App) {
 				"items":       map[string]string{"type": "string"},
 				"description": "Optional current conversation/project terms for local re-ranking.",
 			},
-			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node"},
+			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional result types: card, fact, node, table_row"},
 			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": knowledgeToolSourceKindsDescription},
 			"source_ids":       knowledgeSourceIDsSchema("Optional exact source IDs to search within."),
 			"ids":              knowledgeSourceIDsAliasSchema(),
@@ -2057,9 +2057,8 @@ func (a *App) enrichKnowledgeImageResults(results []knowledge.SearchResult) []in
 		}
 		if embed := knowledge.EmbedImageThumbForSearchResult(r, assetBaseDir); embed != nil {
 			item["media"] = map[string]interface{}{
-				"asset_id":           embed.AssetID,
-				"thumbnail_data_url": embed.DataURL,
-				"alt":                a.knowledgeImageDisplayText(r.NodeTitle, "image evidence"),
+				"asset_id": embed.AssetID,
+				"alt":      a.knowledgeImageDisplayText(r.NodeTitle, "image evidence"),
 			}
 			item["display_marker"] = knowledge.FormatKBImageMarker(&knowledge.SearchResultImageEmbed{
 				AssetID: embed.AssetID,

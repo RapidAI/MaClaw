@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
+	_ "modernc.org/sqlite"
 )
 
 // The cloud knowledge mirror, read side.
@@ -40,8 +42,10 @@ const (
 	knowledgeCloudSyncFirstDelay = 45 * time.Second
 	// knowledgeCloudSyncPath is the Hub route that keeps the mirror.
 	knowledgeCloudSyncPath = "/api/knowledge/cloud/package"
-	// knowledgeCloudSyncStateFile records what this desktop already has.
+	// knowledgeCloudSyncStateFile is the legacy JSON state filename (migrated once to SQLite).
 	knowledgeCloudSyncStateFile = "knowledge_cloud_sync.json"
+	// knowledgeCloudSyncDBFile stores mirror pull bookkeeping in SQLite relational tables.
+	knowledgeCloudSyncDBFile = "knowledge_cloud_sync.db"
 	// knowledgeCloudSyncDigestHeader carries the mirror digest.
 	knowledgeCloudSyncDigestHeader = "X-Maclaw-Knowledge-Digest"
 )
@@ -241,7 +245,7 @@ func (c *knowledgeCloudSyncCoordinator) syncUser(ctx context.Context, p agentser
 	if notModified {
 		return 0, nil
 	}
-	if env == nil || len(env.Package.Sources) == 0 {
+	if env == nil || (len(env.Package.Sources) == 0 && len(state.Imported) == 0) {
 		return 0, nil
 	}
 
@@ -288,25 +292,35 @@ func (c *knowledgeCloudSyncCoordinator) syncUser(ctx context.Context, p agentser
 		}
 	}
 	sort.Strings(removed)
+	hadDeleteFailure := false
 	for _, id := range removed {
 		if err := c.store.DeleteSource(ctx, id); err != nil {
 			log.Printf("[knowledge-cloud-sync] could not remove the deleted note %s: %v", id, err)
+			hadDeleteFailure = true
 			continue
 		}
 		delete(state.Imported, id)
 	}
 
 	written := 0
+	failedIDs := map[string]bool{}
+	hadImportFailure := false
 	if len(changed) > 0 {
 		result := knowledge.ImportPackageSources(ctx, c.store, changed, knowledge.PackageImportOptions{
-			OwnerID:        owner,
-			TenantID:       tenant,
-			TopicHint:      "knowledge cloud mirror",
-			RootPath:       "cloud://knowledge-cloud-mirror",
-			KeepSourceIDs:  true,
+			OwnerID:          owner,
+			TenantID:         tenant,
+			TopicHint:        "knowledge cloud mirror",
+			RootPath:         "cloud://knowledge-cloud-mirror",
+			KeepSourceIDs:    true,
 			PerSourceTimeout: 30 * time.Second,
 		})
 		written = result.Imported
+		if result.Failed > 0 {
+			hadImportFailure = true
+			for _, failedID := range result.FailedSourceIDs {
+				failedIDs[strings.TrimSpace(failedID)] = true
+			}
+		}
 		for _, warning := range result.Warnings {
 			log.Printf("[knowledge-cloud-sync] %s", warning)
 		}
@@ -317,12 +331,16 @@ func (c *knowledgeCloudSyncCoordinator) syncUser(ctx context.Context, p agentser
 	}
 	for _, item := range env.Package.Sources {
 		id := strings.TrimSpace(item.ID)
-		if id == "" {
+		if id == "" || failedIDs[id] {
 			continue
 		}
 		state.Imported[id] = knowledgeCloudSourceFingerprint(item)
 	}
-	state.Digest = digest
+	// Only advance the mirror digest when every changed item and deletion succeeded;
+	// otherwise keep the previous digest so the next pull retries failed notes.
+	if !hadImportFailure && !hadDeleteFailure {
+		state.Digest = digest
+	}
 	state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	saveKnowledgeCloudSyncState(c.svc.UserDataRoot(p), state)
 	return written, nil
@@ -389,34 +407,109 @@ func fetchKnowledgeCloudMirror(ctx context.Context, hubURL, token, digest string
 	return &env, newDigest, false, nil
 }
 
-// knowledgeCloudSyncStatePath is where this desktop remembers the mirror it
-// already imported.
+// knowledgeCloudSyncStatePath is the legacy JSON state path (one-time migration source).
 func knowledgeCloudSyncStatePath(dataRoot string) string {
 	return filepath.Join(dataRoot, knowledgeCloudSyncStateFile)
 }
 
-// loadKnowledgeCloudSyncState reads the mirror bookkeeping. A file that
-// cannot be read means "nothing imported yet": the mirror is imported again,
-// which is slow but never wrong.
+func knowledgeCloudSyncDBPath(dataRoot string) string {
+	return filepath.Join(dataRoot, knowledgeCloudSyncDBFile)
+}
+
+func openKnowledgeCloudSyncDB(dataRoot string) (*sql.DB, error) {
+	path := knowledgeCloudSyncDBPath(dataRoot)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		`PRAGMA busy_timeout=5000`,
+		`PRAGMA journal_mode=WAL`,
+		`CREATE TABLE IF NOT EXISTS knowledge_cloud_sync_meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS knowledge_cloud_sync_items (
+			source_id TEXT PRIMARY KEY,
+			fingerprint TEXT NOT NULL
+		)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	return db, nil
+}
+
+// loadKnowledgeCloudSyncState reads the mirror bookkeeping from SQLite,
+// migrating a legacy knowledge_cloud_sync.json file once if present.
 func loadKnowledgeCloudSyncState(dataRoot string) knowledgeCloudSyncState {
 	state := knowledgeCloudSyncState{Imported: map[string]string{}}
 	if strings.TrimSpace(dataRoot) == "" {
 		return state
 	}
-	data, err := os.ReadFile(knowledgeCloudSyncStatePath(dataRoot))
+	db, err := openKnowledgeCloudSyncDB(dataRoot)
 	if err != nil {
 		return state
 	}
-	if err := json.Unmarshal(data, &state); err != nil {
-		return knowledgeCloudSyncState{Imported: map[string]string{}}
+	defer db.Close()
+
+	hasData := false
+	metaRows, err := db.Query(`SELECT key, value FROM knowledge_cloud_sync_meta`)
+	if err == nil {
+		for metaRows.Next() {
+			var k, v string
+			if scanErr := metaRows.Scan(&k, &v); scanErr == nil {
+				hasData = true
+				switch k {
+				case "digest":
+					state.Digest = v
+				case "updated_at":
+					state.UpdatedAt = v
+				}
+			}
+		}
+		_ = metaRows.Close()
 	}
-	if state.Imported == nil {
-		state.Imported = map[string]string{}
+	itemRows, err := db.Query(`SELECT source_id, fingerprint FROM knowledge_cloud_sync_items`)
+	if err == nil {
+		for itemRows.Next() {
+			var id, fp string
+			if scanErr := itemRows.Scan(&id, &fp); scanErr == nil && strings.TrimSpace(id) != "" {
+				hasData = true
+				state.Imported[id] = fp
+			}
+		}
+		_ = itemRows.Close()
 	}
-	return state
+	if hasData {
+		return state
+	}
+	// One-time read-only migration from legacy JSON file, then archive it.
+	legacyPath := knowledgeCloudSyncStatePath(dataRoot)
+	raw, readErr := os.ReadFile(legacyPath)
+	if readErr != nil {
+		return state
+	}
+	var legacy knowledgeCloudSyncState
+	if unmarshalErr := json.Unmarshal(raw, &legacy); unmarshalErr != nil {
+		return state
+	}
+	if legacy.Imported == nil {
+		legacy.Imported = map[string]string{}
+	}
+	if saveErr := saveKnowledgeCloudSyncStateToDB(db, legacy); saveErr == nil {
+		_ = os.Rename(legacyPath, legacyPath+".migrated")
+	}
+	return legacy
 }
 
-// saveKnowledgeCloudSyncState writes the mirror bookkeeping.
+// saveKnowledgeCloudSyncState writes the mirror bookkeeping into SQLite relational tables.
 func saveKnowledgeCloudSyncState(dataRoot string, state knowledgeCloudSyncState) {
 	if strings.TrimSpace(dataRoot) == "" {
 		return
@@ -424,15 +517,42 @@ func saveKnowledgeCloudSyncState(dataRoot string, state knowledgeCloudSyncState)
 	if state.Imported == nil {
 		state.Imported = map[string]string{}
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	db, err := openKnowledgeCloudSyncDB(dataRoot)
 	if err != nil {
+		log.Printf("[knowledge-cloud-sync] could not open mirror state db: %v", err)
 		return
 	}
-	path := knowledgeCloudSyncStatePath(dataRoot)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	defer db.Close()
+	if err := saveKnowledgeCloudSyncStateToDB(db, state); err != nil {
 		log.Printf("[knowledge-cloud-sync] could not save the mirror state: %v", err)
 	}
+}
+
+func saveKnowledgeCloudSyncStateToDB(db *sql.DB, state knowledgeCloudSyncState) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO knowledge_cloud_sync_meta(key, value) VALUES ('digest', ?), ('updated_at', ?)`, state.Digest, state.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM knowledge_cloud_sync_items`); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`INSERT INTO knowledge_cloud_sync_items(source_id, fingerprint) VALUES (?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for id, fp := range state.Imported {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.Exec(id, fp); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

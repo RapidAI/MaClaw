@@ -247,14 +247,38 @@ func (c *coreAgentCallbacks) AdministerReviewedHostKnowledge(ctx context.Context
 		}
 		return reviewedHostKnowledgeAdminProjection("refreshed", source), nil
 	default:
-		sources, err := c.knowledgeStore.ListSources(ctx, knowledge.ListSourcesOptions{
-			TenantID:        principal.TenantID,
-			OwnerID:         principal.UserID,
-			IncludeDisabled: true,
-			Limit:           reviewedHostKnowledgeAdminListLimit,
-		})
-		if err != nil {
-			return "", err
+		scopes := c.knowledgePrincipalScopes()
+		if len(scopes) == 0 {
+			scopes = []knowledgePrincipalScope{{TenantID: principal.TenantID, OwnerID: principal.UserID}}
+		}
+		seen := make(map[string]struct{})
+		sources := make([]knowledge.Source, 0, reviewedHostKnowledgeAdminListLimit)
+		for _, sc := range scopes {
+			batch, err := c.knowledgeStore.ListSources(ctx, knowledge.ListSourcesOptions{
+				TenantID:        sc.TenantID,
+				OwnerID:         sc.OwnerID,
+				IncludeDisabled: true,
+				Limit:           reviewedHostKnowledgeAdminListLimit,
+			})
+			if err != nil {
+				if len(sources) == 0 {
+					return "", err
+				}
+				continue
+			}
+			for _, item := range batch {
+				if _, exists := seen[item.ID]; exists {
+					continue
+				}
+				seen[item.ID] = struct{}{}
+				sources = append(sources, item)
+				if len(sources) >= reviewedHostKnowledgeAdminListLimit {
+					break
+				}
+			}
+			if len(sources) >= reviewedHostKnowledgeAdminListLimit {
+				break
+			}
 		}
 		if len(sources) == 0 {
 			return "当前没有知识来源。", nil

@@ -300,10 +300,13 @@ func runTUIWithOptions(startup tuiStartupOptions) {
 			"manage_schedule":        newManageScheduleHandler(app),
 			"im_message":             newIMMessageHandler(app),
 			"tts":                    newTTSHandler(app),
-			"knowledge_search":       app.toolKnowledgeSearch,
-			"knowledge_context_pack": app.toolKnowledgeContextPack,
-			"knowledge_save_text":    app.toolKnowledgeSaveText,
-			"knowledge_save_url":     app.toolKnowledgeSaveURL,
+			"knowledge_search":           app.toolKnowledgeSearch,
+			"knowledge_image_search":     app.toolKnowledgeImageSearch,
+			"knowledge_context_pack":     app.toolKnowledgeContextPack,
+			"knowledge_save_text":        app.toolKnowledgeSaveText,
+			"knowledge_save_url":         app.toolKnowledgeSaveURL,
+			"knowledge_import_directory": app.toolKnowledgeImportDirectory,
+			"knowledge_import_files":     app.toolKnowledgeImportFiles,
 		},
 		WebSearchHandlerCtx: func(ctx context.Context, args map[string]interface{}) string {
 			return agent.ToolWebSearchWithStrategyCtx(ctx, tuiWebSearchStrategy(app.appConfig), args)

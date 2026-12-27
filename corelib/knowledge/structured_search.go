@@ -374,7 +374,7 @@ func (s *SQLiteStore) searchTableRowsFTS(ctx context.Context, opts SearchOptions
 	}
 	where := []string{"kb_rows_fts MATCH ?"}
 	args := []interface{}{query}
-	where, args = appendKBSourceFilters(where, args, "s", ownerScopeFromSearch(opts), opts.TenantID, opts.ProjectPath, opts.SearchScope, opts.SourceKinds, append(append([]string{}, opts.SourceIDs...), opts.SourceID), opts.IncludeDisabled)
+	where, args = appendSearchFilters(where, args, "s", opts)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.table_id, r.row_index, COALESCE(r.primary_key_text, ''), COALESCE(r.row_text, ''),
 		t.sheet_name,
@@ -417,9 +417,9 @@ func (s *SQLiteStore) searchKBTableCardsFTS(ctx context.Context, opts SearchOpti
 	if limit > 100 {
 		limit = 100
 	}
-	where := []string{"kb_cards_fts MATCH ?", "c.row_id IS NOT NULL", "c.origin_type = 'table_row'"}
+	where := []string{"kb_cards_fts MATCH ?", "c.row_id IS NOT NULL", "c.origin_type = 'table_row'", "COALESCE(c.invalid_at, '') = ''"}
 	args := []interface{}{query}
-	where, args = appendKBSourceFilters(where, args, "s", ownerScopeFromSearch(opts), opts.TenantID, opts.ProjectPath, opts.SearchScope, opts.SourceKinds, append(append([]string{}, opts.SourceIDs...), opts.SourceID), opts.IncludeDisabled)
+	where, args = appendSearchFilters(where, args, "s", opts)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.row_id, c.title, c.claim, c.summary,
 		COALESCE(r.table_id, ''), COALESCE(r.row_index, 0), COALESCE(t.sheet_name, ''),
@@ -483,9 +483,9 @@ func (s *SQLiteStore) searchKBTableFactsFTS(ctx context.Context, opts SearchOpti
 	if limit > 100 {
 		limit = 100
 	}
-	where := []string{"kb_facts_fts MATCH ?", "f.row_id IS NOT NULL", "c.origin_type = 'table_row'"}
+	where := []string{"kb_facts_fts MATCH ?", "f.row_id IS NOT NULL", "c.origin_type = 'table_row'", "COALESCE(f.invalid_at, '') = ''"}
 	args := []interface{}{query}
-	where, args = appendKBSourceFilters(where, args, "s", ownerScopeFromSearch(opts), opts.TenantID, opts.ProjectPath, opts.SearchScope, opts.SourceKinds, append(append([]string{}, opts.SourceIDs...), opts.SourceID), opts.IncludeDisabled)
+	where, args = appendSearchFilters(where, args, "s", opts)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT f.id, f.card_id, f.row_id, f.subject, f.predicate, f.object, c.title, c.claim, c.summary,
 		COALESCE(r.table_id, ''), COALESCE(r.row_index, 0), COALESCE(t.sheet_name, ''),

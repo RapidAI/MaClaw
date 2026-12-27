@@ -45,8 +45,9 @@ func knowledgeTextSaveRequestForBubao(content, title, category, kind string, lab
 		title = knowledgeTitleFromContent(content)
 	}
 	req := knowledge.TextSaveRequest{
-		Text:      content,
-		Title:     title,
+		Text:       content,
+		Title:      title,
+		SaveScope:  knowledge.SaveScopePersonal,
 		AutoLabels: true,
 	}
 	kind = strings.TrimSpace(kind)
@@ -67,7 +68,14 @@ func knowledgeTextSaveRequestForBubao(content, title, category, kind string, lab
 // 知识库认的是固定那套词。给一个不认的，就按「文本」算 —— 布宝这边不拿
 // 分类当类型（分类是「讲什么」，类型是「哪一类资料」）。
 func knowledgeSourceKindForBubao(fields map[string]interface{}) string {
-	kind := strings.ToLower(strings.TrimSpace(bubaoDataString(fields, "kind")))
+	return knowledgeSourceKindForBubaoWithTopLevel("", fields)
+}
+
+func knowledgeSourceKindForBubaoWithTopLevel(topLevelKind string, fields map[string]interface{}) string {
+	kind := strings.ToLower(strings.TrimSpace(topLevelKind))
+	if kind == "" {
+		kind = strings.ToLower(strings.TrimSpace(bubaoDataString(fields, "kind")))
+	}
 	switch kind {
 	case knowledge.SourceKindURL, knowledge.SourceKindHTML, knowledge.SourceKindDOCX,
 		knowledge.SourceKindDOC, knowledge.SourceKindPDF, knowledge.SourceKindPPTX,

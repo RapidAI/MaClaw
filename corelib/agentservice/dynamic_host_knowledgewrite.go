@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -210,6 +211,13 @@ func (c *coreAgentCallbacks) IngestReviewedHostKnowledge(ctx context.Context, pr
 	})
 	if err != nil {
 		return "", err
+	}
+	if facts := agent.ClaimsFromText(text, "knowledge save"); len(facts) > 0 {
+		for _, fact := range facts {
+			c.syncVerifiedFactMemory(fact)
+		}
+	} else if fact, ok := agent.ExtractSessionFactFromMemoryContent(text); ok {
+		c.syncVerifiedFactMemory(fact)
 	}
 	return reviewedHostKnowledgeIngestProjection("Text", source), nil
 }

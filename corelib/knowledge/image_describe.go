@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -79,22 +80,49 @@ func (c *CompositeImageDescriber) Describe(ctx context.Context, imagePath string
 	if c.vision != nil && c.vision.IsVerified() {
 		desc, err := c.vision.Describe(ctx, imagePath, hints)
 		if err == nil {
-			// Supplement with OCR text (Vision might miss some text)
+			// Supplement with OCR text (Vision might miss or omit text)
 			if c.ocr != nil && c.ocr.IsAvailable() {
 				ocrText := c.ocrImage(imagePath)
-				if ocrText != "" && desc.OCRText == "" {
-					desc.OCRText = ocrText
+				if ocrText != "" {
+					if desc.OCRText == "" {
+						desc.OCRText = ocrText
+					} else if !strings.Contains(strings.ToLower(desc.OCRText), strings.ToLower(ocrText)) {
+						desc.OCRText = strings.TrimSpace(desc.OCRText + " " + ocrText)
+					}
 				}
 			}
 			return desc, nil
 		}
-		// Vision runtime failure → degrade, clear verified
-		c.vision.ClearVerified()
+		// Only permanently clear verified state on persistent endpoint/auth/capability
+		// failures. Never permanently disable Vision on caller cancellation, timeout,
+		// rate limit (429), or transient 5xx responses.
+		if !isTransientVisionError(ctx, err) {
+			c.vision.ClearVerified()
+		}
 		log.Printf("[knowledge-image] vision LLM failed, falling back to OCR: %v", err)
 	}
 
 	// Layer 2: OCR + context inference
 	return c.describeWithOCR(ctx, imagePath, hints)
+}
+
+func isTransientVisionError(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, token := range []string{"http 429", "http 500", "http 502", "http 503", "http 504", "timeout", "deadline exceeded", "connection reset", "eof", "context canceled"} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close releases resources.
@@ -128,17 +156,17 @@ func (c *CompositeImageDescriber) describeWithOCR(ctx context.Context, imagePath
 
 // ocrImage reads an image file and runs OCR, returning concatenated text.
 func (c *CompositeImageDescriber) ocrImage(imagePath string) string {
-	data, err := os.ReadFile(imagePath)
+	readPath := preferredRasterImagePath(imagePath, 4*1024*1024)
+	data, err := os.ReadFile(readPath)
 	if err != nil {
 		return ""
 	}
 
-	// The OCR engine expects base64 image bytes. For non-PNG formats, we still
-	// send base64 of the raw bytes — JPEG/PNG are decoded internally.
+	// The OCR engine expects base64 image bytes (PNG/JPEG).
 	b64 := base64.StdEncoding.EncodeToString(data)
 	results, err := c.ocr.Recognize(b64)
 	if err != nil {
-		log.Printf("[knowledge-image] OCR failed for %s: %v", filepath.Base(imagePath), err)
+		log.Printf("[knowledge-image] OCR failed for %s: %v", filepath.Base(readPath), err)
 		return ""
 	}
 
@@ -150,6 +178,27 @@ func (c *CompositeImageDescriber) ocrImage(imagePath string) string {
 		}
 	}
 	return strings.Join(texts, " ")
+}
+
+// preferredRasterImagePath returns the managed preview_480.jpg sibling when the
+// original is a format poorly supported by OCR/Vision APIs (bmp/webp/gif) or
+// exceeds maxBytes, falling back to imagePath when no sibling preview exists.
+func preferredRasterImagePath(imagePath string, maxBytes int64) string {
+	ext := strings.ToLower(filepath.Ext(imagePath))
+	needsPreview := ext == ".bmp" || ext == ".webp" || ext == ".gif"
+	if !needsPreview && maxBytes > 0 {
+		if info, err := os.Stat(imagePath); err == nil && info.Size() > maxBytes {
+			needsPreview = true
+		}
+	}
+	if !needsPreview {
+		return imagePath
+	}
+	previewPath := filepath.Join(filepath.Dir(imagePath), "preview_480.jpg")
+	if info, err := os.Stat(previewPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		return previewPath
+	}
+	return imagePath
 }
 
 // inferImageTitle generates a title from available hints.
@@ -225,6 +274,19 @@ func FormatImageNodeText(desc ImageDescription) string {
 	if desc.OCRText != "" {
 		sb.WriteString("OCR: ")
 		sb.WriteString(desc.OCRText)
+		sb.WriteString("\n")
+	}
+	if len(desc.Entities) > 0 {
+		clean := make([]string, 0, len(desc.Entities))
+		for _, e := range desc.Entities {
+			if e = strings.TrimSpace(e); e != "" {
+				clean = append(clean, e)
+			}
+		}
+		if len(clean) > 0 {
+			sb.WriteString("Entities: ")
+			sb.WriteString(strings.Join(clean, ", "))
+		}
 	}
 	return strings.TrimSpace(sb.String())
 }

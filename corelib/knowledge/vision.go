@@ -183,13 +183,15 @@ func (v *VisionDescriber) Describe(ctx context.Context, imagePath string, hints 
 		return ImageDescription{}, fmt.Errorf("vision LLM not configured")
 	}
 
-	// Read and encode image.
-	data, err := os.ReadFile(imagePath)
+	// Read and encode image, preferring the bounded JPEG preview when the original
+	// is oversized or uses a format (bmp/webp/gif) poorly supported by Vision APIs.
+	readPath := preferredRasterImagePath(imagePath, 2*1024*1024)
+	data, err := os.ReadFile(readPath)
 	if err != nil {
 		return ImageDescription{}, fmt.Errorf("read image: %w", err)
 	}
 	b64 := base64.StdEncoding.EncodeToString(data)
-	mime := mimeFromPath(imagePath)
+	mime := mimeFromPath(readPath)
 
 	// Build prompt with context hints and the active interface language.
 	v.mu.RLock()

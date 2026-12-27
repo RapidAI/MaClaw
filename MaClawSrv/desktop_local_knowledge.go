@@ -180,10 +180,14 @@ func localKnowledgeCloudHalf(ctx context.Context, request agentruntime.TurnReque
 	if !localKnowledgeCloudSearchEnabled() {
 		return nil, localKnowledgeCloudStatusSkipped, nil
 	}
+	owners := localKnowledgeCloudOwners(request)
+	if len(owners) == 0 {
+		return nil, localKnowledgeCloudStatusSkipped, nil
+	}
 	var out []knowledge.SearchResult
-	seen := map[string]bool{}
+	indexByKey := map[string]int{}
 	var firstErr error
-	for _, owner := range localKnowledgeCloudOwners(request) {
+	for _, owner := range owners {
 		results, err := localKnowledgeCloudSearch(ctx, owner.tenantID, owner.userID, query, limit)
 		if err != nil {
 			if firstErr == nil {
@@ -193,13 +197,16 @@ func localKnowledgeCloudHalf(ctx context.Context, request agentruntime.TurnReque
 		}
 		for _, hit := range results {
 			// The same row can be filed under both of the person's
-			// identities; it is one fact and belongs on the page once.
+			// identities; keep the highest-scoring copy once.
 			key := localKnowledgeHitKey(hit)
 			if key != "" {
-				if seen[key] {
+				if idx, ok := indexByKey[key]; ok {
+					if hit.Score > out[idx].Score {
+						out[idx] = hit
+					}
 					continue
 				}
-				seen[key] = true
+				indexByKey[key] = len(out)
 			}
 			out = append(out, hit)
 		}

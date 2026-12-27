@@ -386,8 +386,8 @@ func (a *App) importMBotKnowledgeImage(ctx context.Context, result *MBotKnowledg
 		result.addCounts(0, 1, 0)
 		return
 	}
-	if info.Size() > mbotKnowledgeMaxFileBytes {
-		result.note(filepath.Base(path) + " 超过 50MB，已跳过")
+	if info.Size() > knowledge.MaxKnowledgeImageAssetBytes {
+		result.note(filepath.Base(path) + " 超过 20MB，已跳过")
 		result.addCounts(0, 1, 0)
 		return
 	}

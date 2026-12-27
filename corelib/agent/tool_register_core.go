@@ -960,8 +960,8 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"project_path":     map[string]string{"type": "string", "description": "Restrict results to sources imported under this project path"},
 			"domain":           map[string]string{"type": "string", "description": "Restrict results to a source domain"},
 			"context_terms":    map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Extra terms used only for ranking, not as hard filters"},
-			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Result kinds to return, e.g. card | fact | source"},
-			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Source kinds to restrict the search to"},
+			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Result kinds to return, e.g. card | fact | node | table_row"},
+			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Source kinds to restrict the search to, e.g. file | url | text | image"},
 			"source_ids":       map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Restrict results to these source IDs"},
 			"source_id":        map[string]string{"type": "string", "description": "Alias for a single source_ids item."},
 			"id":               map[string]string{"type": "string", "description": "Alias for a single source_ids item."},
@@ -974,6 +974,24 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 	})
 
 	r.Register(ToolEntry{
+		Name:        "knowledge_image_search",
+		Description: "Search imported images in the local knowledge base by OCR text, visual description, filename, labels, or surrounding document context.",
+		Properties: map[string]interface{}{
+			"query":            map[string]string{"type": "string", "description": "Search query describing the image content, OCR text, or filename"},
+			"search_scope":     map[string]string{"type": "string", "description": "all | project | personal. Default all."},
+			"topic_hint":       map[string]string{"type": "string", "description": "Optional topic hint to narrow ranking"},
+			"project_path":     map[string]string{"type": "string", "description": "Restrict results to sources imported under this project path"},
+			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional source kinds filter; results always contain image nodes only"},
+			"source_ids":       map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Restrict results to these source IDs"},
+			"labels":           map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Restrict results to sources carrying these labels"},
+			"include_disabled": map[string]string{"type": "boolean", "description": "Include disabled sources. Default false."},
+			"limit":            map[string]string{"type": "integer", "description": "Max image results, default 5, max 10"},
+		},
+		Required: []string{"query"},
+		Handler:  extraHandler(deps, "knowledge_image_search", "Error: knowledge image search is not configured on this host."),
+	})
+
+	r.Register(ToolEntry{
 		Name:        "knowledge_context_pack",
 		Description: "Build a compact, citation-backed context bundle from the local knowledge base under a character budget. Use when you need a prompt-ready bundle of ranked cards, facts, and source nodes for answering from stored knowledge.",
 		Properties: map[string]interface{}{
@@ -983,8 +1001,8 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"project_path":     map[string]string{"type": "string", "description": "Restrict the pack to sources imported under this project path"},
 			"domain":           map[string]string{"type": "string", "description": "Restrict the pack to a source domain"},
 			"context_terms":    map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Extra terms used only for ranking, not as hard filters"},
-			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Result kinds to include, e.g. card | fact | source"},
-			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Source kinds to restrict the pack to"},
+			"result_types":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Result kinds to include, e.g. card | fact | node | table_row"},
+			"source_kinds":     map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Source kinds to restrict the pack to, e.g. file | url | text | image"},
 			"source_ids":       map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Restrict the pack to these source IDs"},
 			"source_id":        map[string]string{"type": "string", "description": "Alias for a single source_ids item."},
 			"id":               map[string]string{"type": "string", "description": "Alias for a single source_ids item."},
@@ -1018,7 +1036,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"package_path": map[string]string{"type": "string", "description": "Path to a MaClaw knowledge JSON package"},
 			"package_json": map[string]string{"type": "object", "description": "Inline package JSON when supplied by the host"},
 		},
-		Handler: extraHandler(deps, "knowledge_import_package", "Error: knowledge_import_package is available — call it directly with package_json or package_path parameter."),
+		Handler: extraHandler(deps, "knowledge_import_package", "Error: knowledge_import_package is not configured on this host."),
 	})
 
 	r.Register(ToolEntry{
@@ -1029,12 +1047,12 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"share_link":   map[string]string{"type": "string", "description": "Human-readable share link that also carries import data"},
 			"hub_url":      map[string]string{"type": "string", "description": "Optional Hub URL hint"},
 		},
-		Handler: extraHandler(deps, "knowledge_import_share", "Error: knowledge_import_share is available — call it directly with share_link or knowledge_id parameter."),
+		Handler: extraHandler(deps, "knowledge_import_share", "Error: knowledge_import_share is not configured on this host."),
 	})
 
 	r.Register(ToolEntry{
 		Name:        "knowledge_import_directory",
-		Description: "Scan or import a local directory/folder of documents into the local knowledge base. Supports DOC/DOCX, PPT/PPTX, XLS/XLSX, PDF, CSV, Markdown, and TXT; PPT rich knowledge content requires the OfficeRead Knowledge opt-in. Only use after the user explicitly provides or approves the directory path.",
+		Description: "Scan or import a local directory/folder of documents (and optionally images) into the local knowledge base. Supports DOC/DOCX, PPT/PPTX, XLS/XLSX, PDF, CSV, Markdown, TXT, and image formats (PNG/JPG/WEBP/GIF/BMP when included). Only use after the user explicitly provides or approves the directory path.",
 		Properties: map[string]interface{}{
 			"root_path":     map[string]string{"type": "string", "description": "Directory containing documents"},
 			"path":          map[string]string{"type": "string", "description": "Alias for root_path."},
@@ -1046,7 +1064,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"save_scope":    map[string]string{"type": "string", "description": "project | personal | local_only. Default project."},
 			"topic_hint":    map[string]string{"type": "string", "description": "Optional topic hint"},
 			"recursive":     map[string]string{"type": "boolean", "description": "Include subdirectories, default true"},
-			"include_exts":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Extensions to include, e.g. .doc,.docx,.ppt,.pptx,.xls,.xlsx,.pdf,.md"},
+			"include_exts":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Extensions to include, e.g. .doc,.docx,.ppt,.pptx,.xls,.xlsx,.pdf,.md,.png,.jpg"},
 			"exclude_globs": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Glob patterns to exclude from the scan"},
 			"max_file_mb":   map[string]string{"type": "integer", "description": "Max file size in MB, default 100"},
 			"start_async":   map[string]string{"type": "boolean", "description": "For import action, start async job. Default true."},
@@ -1059,9 +1077,9 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 
 	r.Register(ToolEntry{
 		Name:        "knowledge_import_files",
-		Description: "Scan or import explicitly provided local document file paths into the local knowledge base. Supports DOC/DOCX, PPT/PPTX, XLS/XLSX, PDF, CSV, Markdown, and TXT; PPT rich knowledge content requires the OfficeRead Knowledge opt-in. Only use after the user explicitly provides or approves the file paths.",
+		Description: "Scan or import explicitly provided local document or image file paths into the local knowledge base. Supports DOC/DOCX, PPT/PPTX, XLS/XLSX, PDF, CSV, Markdown, TXT, and images (PNG/JPG/WEBP/GIF/BMP). Only use after the user explicitly provides or approves the file paths.",
 		Properties: map[string]interface{}{
-			"file_paths":    map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Explicit local document file paths to scan or import"},
+			"file_paths":    map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Explicit local document or image file paths to scan or import"},
 			"paths":         map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Alias for file_paths."},
 			"files":         map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Alias for file_paths."},
 			"file_path":     map[string]string{"type": "string", "description": "Alias for a single file_paths item."},
@@ -1070,7 +1088,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"action":        map[string]string{"type": "string", "description": "scan | import. Default import."},
 			"save_scope":    map[string]string{"type": "string", "description": "project | personal | local_only. Default project."},
 			"topic_hint":    map[string]string{"type": "string", "description": "Optional topic hint"},
-			"include_exts":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Extensions to include, e.g. .doc,.docx,.ppt,.pptx,.xls,.xlsx,.pdf,.md"},
+			"include_exts":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Extensions to include, e.g. .doc,.docx,.ppt,.pptx,.xls,.xlsx,.pdf,.md,.png,.jpg"},
 			"exclude_globs": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Glob patterns to exclude from the scan"},
 			"max_file_mb":   map[string]string{"type": "integer", "description": "Max file size in MB, default 100"},
 			"start_async":   map[string]string{"type": "boolean", "description": "For import action, start async job when the host handler supports it. Default true."},
@@ -1085,9 +1103,12 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 		Name:        "knowledge_save_text",
 		Description: "Save text into the local knowledge base. Only use when the user explicitly asks to save, remember, or persist a specific piece of text to the knowledge base.",
 		Properties: map[string]interface{}{
-			"text":       map[string]string{"type": "string", "description": "Text content to save"},
-			"title":      map[string]string{"type": "string", "description": "Optional source title"},
-			"topic_hint": map[string]string{"type": "string", "description": "Optional topic hint to improve write-time structure"},
+			"text":         map[string]string{"type": "string", "description": "Text content to save"},
+			"title":        map[string]string{"type": "string", "description": "Optional source title"},
+			"topic_hint":   map[string]string{"type": "string", "description": "Optional topic hint to improve write-time structure"},
+			"save_scope":   map[string]string{"type": "string", "description": "Optional save scope: personal | project | local_only"},
+			"project_path": map[string]string{"type": "string", "description": "Optional project path when save_scope is project"},
+			"labels":       map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional labels to attach"},
 		},
 		Required: []string{"text"},
 		Handler:  extraHandler(deps, "knowledge_save_text", "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"),
@@ -1097,12 +1118,15 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 		Name:        "knowledge_save_url",
 		Description: "Fetch a public URL and save its content into the local knowledge base. Only use when the user explicitly asks to save, archive, or add a web page to the knowledge base.",
 		Properties: map[string]interface{}{
-			"url":        map[string]string{"type": "string", "description": "Public HTTP(S) URL to save"},
-			"link":       map[string]string{"type": "string", "description": "Alias for url."},
-			"href":       map[string]string{"type": "string", "description": "Alias for url."},
-			"uri":        map[string]string{"type": "string", "description": "Alias for url."},
-			"target":     map[string]string{"type": "string", "description": "Alias for url."},
-			"topic_hint": map[string]string{"type": "string", "description": "Optional topic hint to improve write-time structure"},
+			"url":          map[string]string{"type": "string", "description": "Public HTTP(S) URL to save"},
+			"link":         map[string]string{"type": "string", "description": "Alias for url."},
+			"href":         map[string]string{"type": "string", "description": "Alias for url."},
+			"uri":          map[string]string{"type": "string", "description": "Alias for url."},
+			"target":       map[string]string{"type": "string", "description": "Alias for url."},
+			"topic_hint":   map[string]string{"type": "string", "description": "Optional topic hint to improve write-time structure"},
+			"save_scope":   map[string]string{"type": "string", "description": "Optional save scope: personal | project | local_only"},
+			"project_path": map[string]string{"type": "string", "description": "Optional project path when save_scope is project"},
+			"labels":       map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional labels to attach"},
 		},
 		Handler: extraHandler(deps, "knowledge_save_url", "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"),
 	})

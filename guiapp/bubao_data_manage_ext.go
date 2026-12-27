@@ -49,7 +49,7 @@ func bubaoDataActionIsRead(id string) bool {
 	case "task.list", "task.read", "task.progress", "schedule.list", "config.read", "config.schema",
 		"skill.list", "mcp.list", "session.list", "session.read", "session.search",
 		"session.history.list", "session.history.read",
-		"memory.list", "knowledge.list", "incident.list", "incident.read":
+		"memory.list", "knowledge.list", "knowledge.search", "knowledge.image_search", "knowledge.get", "incident.list", "incident.read":
 		return true
 	}
 	return false

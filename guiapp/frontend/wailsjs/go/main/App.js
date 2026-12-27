@@ -3539,6 +3539,10 @@ export function KnowledgeGetImageAssetPaths(arg1) {
   return window['go']['main']['App']['KnowledgeGetImageAssetPaths'](arg1);
 }
 
+export function KnowledgeGetImagePreview(arg1) {
+  return window['go']['main']['App']['KnowledgeGetImagePreview'](arg1);
+}
+
 export function KnowledgeGetSource(arg1) {
   return window['go']['main']['App']['KnowledgeGetSource'](arg1);
 }
@@ -3773,6 +3777,10 @@ export function KnowledgeScanSensitiveContent(arg1) {
 
 export function KnowledgeSearch(arg1) {
   return window['go']['main']['App']['KnowledgeSearch'](arg1);
+}
+
+export function KnowledgeSearchImages(arg1) {
+  return window['go']['main']['App']['KnowledgeSearchImages'](arg1);
 }
 
 export function KnowledgeSearchFacets(arg1) {

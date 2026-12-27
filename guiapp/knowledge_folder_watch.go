@@ -618,7 +618,7 @@ func (a *App) handleKnowledgeFolderWatchEvent(event fsnotify.Event) {
 		}
 		return
 	}
-	if !changed || !info.Mode().IsRegular() || knowledgeFolderWatchIgnoredFile(path) {
+	if !changed || !info.Mode().IsRegular() || knowledgeFolderWatchIgnoredFileWithImages(path, a.knowledgeIncludeImagesEnabled()) {
 		return
 	}
 	item, ok := a.knowledgeFolderWatchForPath(path)
@@ -892,6 +892,7 @@ func (a *App) importKnowledgeFolderWatchSubtree(id, dir string) {
 	if a != nil {
 		dataDir = a.GetDataDir()
 	}
+	includeImages := a.knowledgeIncludeImagesEnabled()
 	files := make([]string, 0)
 	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -903,7 +904,7 @@ func (a *App) importKnowledgeFolderWatchSubtree(id, dir string) {
 			}
 			return nil
 		}
-		if knowledgeFolderWatchIgnoredFile(path) || knowledgeFolderWatchPathSkipped(item.Path, path, dataDir) {
+		if knowledgeFolderWatchIgnoredFileWithImages(path, includeImages) || knowledgeFolderWatchPathSkipped(item.Path, path, dataDir) {
 			return nil
 		}
 		files = append(files, path)
@@ -933,6 +934,7 @@ func (a *App) importKnowledgeFolderWatchFiles(id string, paths []string) {
 	if a != nil {
 		dataDir = a.GetDataDir()
 	}
+	includeImages := a.knowledgeIncludeImagesEnabled()
 	cleaned := make([]string, 0, len(paths))
 	seen := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
@@ -944,7 +946,7 @@ func (a *App) importKnowledgeFolderWatchFiles(id string, paths []string) {
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		if knowledgeFolderWatchIgnoredFile(path) || knowledgeFolderWatchPathSkipped(item.Path, path, dataDir) {
+		if knowledgeFolderWatchIgnoredFileWithImages(path, includeImages) || knowledgeFolderWatchPathSkipped(item.Path, path, dataDir) {
 			continue
 		}
 		if !pathEqual(item.Path, path) && !knowledgeWatchPathInside(item.Path, path) {
@@ -2163,6 +2165,10 @@ func knowledgeFolderWatchDataDirExcludeGlob(root, dataDir string) string {
 }
 
 func knowledgeFolderWatchIgnoredFile(path string) bool {
+	return knowledgeFolderWatchIgnoredFileWithImages(path, false)
+}
+
+func knowledgeFolderWatchIgnoredFileWithImages(path string, includeImages bool) bool {
 	base := filepath.Base(path)
 	if base == "" || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "~$") {
 		return true
@@ -2180,6 +2186,9 @@ func knowledgeFolderWatchIgnoredFile(path string) bool {
 		if ext == strings.ToLower(want) {
 			return false
 		}
+	}
+	if includeImages && knowledge.IsImageExt(ext) {
+		return false
 	}
 	return true
 }

@@ -3276,7 +3276,7 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 		tools = append(tools, codingKnowledgeSearchToolDef())
 	}
 	if c.subagent.generalKB != nil {
-		tools = append(tools, knowledgeSearchToolDef(), knowledgeImageSearchToolDef())
+		tools = append(tools, knowledgeSearchToolDef(), knowledgeImageSearchToolDef(), knowledgeSaveToolDef())
 		tools = appendCodingDataOntologyTools(tools)
 	}
 	if c.subagent.memoryStore != nil {
@@ -4310,6 +4310,8 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		return c.executeKnowledgeSearch(argsJSON)
 	case "knowledge_image_search":
 		return c.executeKnowledgeImageSearch(argsJSON)
+	case "knowledge_save":
+		return c.executeKnowledgeSave(argsJSON)
 	case "memory_search":
 		return c.executeMemorySearch(argsJSON)
 	case "web_search":

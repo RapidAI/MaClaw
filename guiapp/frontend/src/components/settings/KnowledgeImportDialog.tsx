@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     ExportTextFile,
     KnowledgeCancelImportIndexing,
@@ -17,9 +17,10 @@ import { surfaceText } from '../../i18n/mnSurface';
 
 const dialogFocusableSelector = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"])';
 
+const imageExts = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'];
 // Fallback only used if capabilities haven't loaded yet (e.g. dialog opened before API returns).
 // The authoritative list comes from the backend via the supportedExts prop.
-const fallbackExts = ['.pdf', '.ppt', '.pptx', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.md', '.txt'];
+const fallbackExts = ['.pdf', '.ppt', '.pptx', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.md', '.txt', ...imageExts];
 
 import {
     isKnowledgeImportJobActive,
@@ -42,9 +43,9 @@ export type { ImportFailedItem, ImportJob, ImportResult, KnowledgeImportTFunc };
 type TFunc = KnowledgeImportTFunc;
 
 export const knowledgeImportSupportedFormatsHint =
-    'Supported: PDF, PPT/PPTX, DOC/DOCX, XLS/XLSX, CSV, Markdown, TXT (.ppt rich content requires OfficeRead Knowledge rollout)';
+    'Supported: PDF, PPT/PPTX, DOC/DOCX, XLS/XLSX, CSV, Markdown, TXT, Images (PNG/JPG/WEBP/GIF/BMP) (.ppt rich content requires OfficeRead Knowledge rollout)';
 export const knowledgeImportSupportedFormatsHintZhHans =
-    '支持格式：PDF、PPT/PPTX、DOC/DOCX、XLS/XLSX、CSV、Markdown、TXT（.ppt 富内容需启用 OfficeRead 知识库灰度）';
+    '支持格式：PDF、PPT/PPTX、DOC/DOCX、XLS/XLSX、CSV、Markdown、TXT、图片（PNG/JPG/WEBP/GIF/BMP）（.ppt 富内容需启用 OfficeRead 知识库灰度）';
 
 type LogEntry = {
     path: string;
@@ -71,8 +72,11 @@ export function KnowledgeImportDialog({ open, onClose, onJobUpdate, restoreJob, 
             ? surfaceText(lang || 'mn', en, zhHans, zhHant)
             : translate(en, zhHans, zhHant)
     );
-    // Single source of truth: backend-provided list, fallback only if not yet loaded.
-    const allExts = supportedExts && supportedExts.length > 0 ? supportedExts : fallbackExts;
+    // Single source of truth: backend-provided list merged with image formats.
+    const allExts = useMemo(() => {
+        if (!supportedExts || supportedExts.length === 0) return fallbackExts;
+        return Array.from(new Set([...supportedExts, ...imageExts]));
+    }, [supportedExts]);
     const [step, setStep] = useState<ImportDialogStep>('choose');
     const [importMode, setImportMode] = useState<'directory' | 'files'>('directory');
     const [selectedPath, setSelectedPath] = useState('');

@@ -308,11 +308,11 @@ func officeReadImagesFromRichContentForImport(
 		if !shouldImportOfficeReadImageData(image.Data) {
 			continue
 		}
-		ext := normalizeImageExt(image.Ext)
-		if ext == "." || ext == "" {
-			ext = filepath.Ext(image.Name)
+		rawExt := strings.TrimSpace(image.Ext)
+		if rawExt == "" || rawExt == "." {
+			rawExt = filepath.Ext(image.Name)
 		}
-		ext = normalizeImageExt(ext)
+		ext := normalizeImageExt(rawExt)
 		nodeID := NewID("kdn")
 		metadata := map[string]string{
 			MetaImageFormat:    strings.TrimPrefix(ext, "."),

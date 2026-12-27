@@ -36,7 +36,7 @@ func (s *SQLiteStore) SearchImages(ctx context.Context, opts ImageSearchOptions)
 	if err != nil {
 		return nil, err
 	}
-	if containsNoSpaceScriptRunes(searchOpts.Query) {
+	if containsNoSpaceScriptRunes(searchOpts.Query) || len(results) == 0 {
 		likeResults, err := s.searchImageNodesLike(ctx, searchOpts)
 		if err != nil {
 			return nil, err
@@ -120,9 +120,9 @@ func (s *SQLiteStore) searchImageNodesFTS(ctx context.Context, opts SearchOption
 	args := []interface{}{query, NodeTypeImage}
 	where, args = appendSearchFilters(where, args, "s", opts)
 	args = append(args, candidateLimit)
-	rows, err := s.db.QueryContext(ctx, `SELECT n.id, n.title, n.type, n.page, n.sheet_name, n.row_range, n.col_range,
-		s.id, s.kind, s.uri, s.canonical_uri, s.title, s.author, s.site_name, s.published_at, s.fetched_at, s.content_hash,
-		s.owner_id, s.tenant_id, s.project_path, s.topic_hint, s.source_trust, s.batch_id, s.relative_path, s.status, s.error_message, s.created_at, s.updated_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT n.id, COALESCE(n.title, ''), n.type, n.page, COALESCE(n.sheet_name, ''), COALESCE(n.row_range, ''), COALESCE(n.col_range, ''),
+		s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
+		COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), s.source_trust, COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at,
 		snippet(document_nodes_fts, 2, '', '', '...', 32), bm25(document_nodes_fts)
 		FROM document_nodes_fts JOIN document_nodes n ON n.id = document_nodes_fts.node_id
 		JOIN knowledge_sources s ON s.id = n.source_id
@@ -135,35 +135,61 @@ func (s *SQLiteStore) searchImageNodesFTS(ctx context.Context, opts SearchOption
 }
 
 func (s *SQLiteStore) searchImageNodesLike(ctx context.Context, opts SearchOptions) ([]SearchResult, error) {
+	searchCols := []string{"COALESCE(n.text, '')", "COALESCE(n.title, '')", "COALESCE(s.title, '')", "COALESCE(s.relative_path, '')", "COALESCE(s.topic_hint, '')"}
 	whereSQL := ""
 	patternArgs := []interface{}{}
+	var rankExprs []string
+	var rankArgs []interface{}
 	if anchors, strict := bm25.QueryAnchors(normalizeKnowledgeLexicalText(opts.Query)); strict && len(anchors) > 0 {
-		whereSQL, patternArgs = likeAllAnchorsWhere([]string{"n.text", "n.title"}, anchors)
+		whereSQL, patternArgs = likeAllAnchorsWhere(searchCols, anchors)
 	}
 	if whereSQL == "" {
 		terms := imageSearchTerms(opts.Query)
 		if len(terms) == 0 {
 			return nil, nil
 		}
-		conditions := make([]string, 0, len(terms)*2)
-		patternArgs = make([]interface{}, 0, len(terms)*2)
+		conditions := make([]string, 0, len(terms)*(len(searchCols)+1))
+		patternArgs = make([]interface{}, 0, len(terms)*(len(searchCols)+1))
 		for _, term := range terms {
 			pattern := "%" + escapeLikePattern(term) + "%"
-			conditions = append(conditions, "n.text LIKE ? ESCAPE '\\'", "n.title LIKE ? ESCAPE '\\'")
-			patternArgs = append(patternArgs, pattern, pattern)
+			termConds := make([]string, 0, len(searchCols)+1)
+			for _, col := range searchCols {
+				termConds = append(termConds, col+" LIKE ? ESCAPE '\\'")
+				patternArgs = append(patternArgs, pattern)
+			}
+			termConds = append(termConds, "EXISTS (SELECT 1 FROM knowledge_source_labels sl WHERE sl.source_id = s.id AND sl.label LIKE ? ESCAPE '\\')")
+			patternArgs = append(patternArgs, pattern)
+			group := "(" + strings.Join(termConds, " OR ") + ")"
+			conditions = append(conditions, group)
+			weight := 1
+			if len([]rune(term)) >= 2 {
+				weight = 3
+			}
+			rankExprs = append(rankExprs, "CASE WHEN "+group+" THEN "+itoa(weight)+" ELSE 0 END")
+			for range searchCols {
+				rankArgs = append(rankArgs, pattern)
+			}
+			rankArgs = append(rankArgs, pattern)
 		}
 		whereSQL = "(" + strings.Join(conditions, " OR ") + ")"
 	}
 	where := []string{"n.type = ?", whereSQL}
-	args := append([]interface{}{NodeTypeImage}, patternArgs...)
+	args := make([]interface{}, 0, len(rankArgs)+len(patternArgs)+16)
+	orderExpr := "s.fetched_at DESC, n.id ASC"
+	if len(rankExprs) > 0 {
+		orderExpr = "(" + strings.Join(rankExprs, " + ") + ") DESC, s.fetched_at DESC, n.id ASC"
+	}
+	args = append(args, NodeTypeImage)
+	args = append(args, patternArgs...)
 	where, args = appendSearchFilters(where, args, "s", opts)
+	args = append(args, rankArgs...)
 	args = append(args, opts.Limit*4)
-	rows, err := s.db.QueryContext(ctx, `SELECT n.id, n.title, n.type, n.page, n.sheet_name, n.row_range, n.col_range,
-		s.id, s.kind, s.uri, s.canonical_uri, s.title, s.author, s.site_name, s.published_at, s.fetched_at, s.content_hash,
-		s.owner_id, s.tenant_id, s.project_path, s.topic_hint, s.source_trust, s.batch_id, s.relative_path, s.status, s.error_message, s.created_at, s.updated_at,
-		n.text, 0.0
+	rows, err := s.db.QueryContext(ctx, `SELECT n.id, COALESCE(n.title, ''), n.type, n.page, COALESCE(n.sheet_name, ''), COALESCE(n.row_range, ''), COALESCE(n.col_range, ''),
+		s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
+		COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), s.source_trust, COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at,
+		COALESCE(n.text, ''), 0.0
 		FROM document_nodes n JOIN knowledge_sources s ON s.id = n.source_id
-		WHERE `+strings.Join(where, " AND ")+` ORDER BY s.fetched_at DESC, n.id ASC LIMIT ?`, args...)
+		WHERE `+strings.Join(where, " AND ")+` ORDER BY `+orderExpr+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,14 +219,18 @@ func scanImageSearchRows(rows interface {
 		result.Source, result.ResultType, result.Snippet = source, "node", strings.TrimSpace(snippet)
 		base := -rank
 		if isLike {
-			matches := 0
-			text := strings.ToLower(result.NodeTitle + "\n" + result.Snippet)
+			matches := 0.0
+			text := strings.ToLower(strings.Join([]string{result.NodeTitle, result.Snippet, source.Title, source.RelativePath, source.TopicHint}, "\n"))
 			for _, term := range imageSearchTerms(opts.Query) {
 				if strings.Contains(text, strings.ToLower(term)) {
-					matches++
+					if len([]rune(term)) >= 2 {
+						matches += 1.0
+					} else {
+						matches += 0.35
+					}
 				}
 			}
-			base = 1.5 + 0.3*float64(matches)
+			base = 0.8 + 0.45*matches
 		}
 		result.Score = scoreSearchResult(result, opts, base)
 		result.Citation = formatResultCitation(result)
@@ -209,31 +239,70 @@ func scanImageSearchRows(rows interface {
 	return results, rows.Err()
 }
 
+func isGenericImageSearchChar(r rune) bool {
+	switch r {
+	case '图', '片', '照', '截', '影', '像', '画', '看', '找', '搜', '查':
+		return true
+	}
+	return false
+}
+
 func imageSearchTerms(query string) []string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
 	seen := make(map[string]struct{})
 	terms := make([]string, 0, 12)
-	for _, r := range query {
-		if isNoSpaceScriptRune(r) && !isCJKStopChar(r) {
-			term := string(r)
-			if _, exists := seen[term]; !exists {
-				seen[term] = struct{}{}
-				terms = append(terms, term)
+	add := func(term string) bool {
+		term = strings.TrimSpace(term)
+		if term == "" {
+			return false
+		}
+		key := strings.ToLower(term)
+		if _, exists := seen[key]; exists {
+			return false
+		}
+		seen[key] = struct{}{}
+		terms = append(terms, term)
+		return len(terms) >= 12
+	}
+
+	// 1. Multi-char CJK words, Latin/alphanumeric tokens, and CJK bigrams first.
+	queryLower := strings.ToLower(query)
+	for _, field := range strings.Fields(query) {
+		field = strings.Trim(field, `"'()[]{}.,;:!?，。；：！？`)
+		if len([]rune(field)) >= 2 && !containsNoSpaceScriptRunes(field) {
+			if add(field) {
+				return terms
 			}
 		}
 	}
 	for _, term := range append(bm25.Tokenize(query), scriptNGrams(query, 2)...) {
 		term = strings.TrimSpace(term)
-		if len([]rune(term)) < 2 || !strings.Contains(strings.ToLower(query), strings.ToLower(term)) {
+		if len([]rune(term)) < 2 || !strings.Contains(queryLower, strings.ToLower(term)) {
 			continue
 		}
-		if _, exists := seen[term]; exists {
-			continue
+		if add(term) {
+			return terms
 		}
-		seen[term] = struct{}{}
-		terms = append(terms, term)
-		if len(terms) >= 12 {
-			break
+	}
+	// 2. Single-character CJK fallback only when multi-char terms leave room,
+	// excluding ultra-generic image words ('图', '片', '照', ...) when we already
+	// have specific multi-char terms so one character never floods the candidate window.
+	hasSpecific := len(terms) > 0
+	for _, r := range query {
+		if isNoSpaceScriptRune(r) && !isCJKStopChar(r) {
+			if hasSpecific && isGenericImageSearchChar(r) {
+				continue
+			}
+			if add(string(r)) {
+				return terms
+			}
 		}
+	}
+	if len(terms) == 0 {
+		add(query)
 	}
 	return terms
 }

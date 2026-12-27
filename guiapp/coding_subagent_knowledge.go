@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/enterpriseknowledge"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	corememory "github.com/RapidAI/CodeClaw/corelib/memory"
 )
@@ -63,6 +64,11 @@ func codingKnowledgeReadOptions(opts knowledge.SearchOptions, projectPath, userI
 	if owner, _ := codingMemoryOwner(userID); owner == desktopUserID {
 		opts.OwnerID, opts.OwnerLineage, opts.SearchScope = applyDesktopKnowledgeMembershipRead("", "all")
 		opts.UseMembership = true
+		opts.IncludeEmptyOwner = false
+	} else {
+		opts.OwnerID = owner
+		opts.OwnerLineage = false
+		opts.UseMembership = false
 		opts.IncludeEmptyOwner = false
 	}
 	opts.ProjectPath = strings.TrimSpace(projectPath)
@@ -301,8 +307,64 @@ func knowledgeSearchToolDef() map[string]interface{} {
 				"type":        "string",
 				"description": "搜索关键词，描述你需要的项目信息",
 			},
+			"limit": map[string]interface{}{
+				"type":        "integer",
+				"description": "可选的最大返回条数，默认 8，最大 20。",
+			},
+			"labels": map[string]interface{}{
+				"type":        "array",
+				"items":       map[string]interface{}{"type": "string"},
+				"description": "可选的来源标签过滤（需同时包含所有指定标签）。",
+			},
+			"source_kinds": map[string]interface{}{
+				"type":        "array",
+				"items":       map[string]interface{}{"type": "string"},
+				"description": "可选的来源类型过滤，如 file、url、text、image。",
+			},
+			"domain": map[string]interface{}{
+				"type":        "string",
+				"description": "可选的 URL 来源域名过滤。",
+			},
+			"retrieval": map[string]interface{}{
+				"type":        "string",
+				"description": "可选检索模式：hybrid（默认）、lexical、semantic。",
+			},
 		},
 		[]string{"query"},
+	)
+}
+
+// knowledgeSaveToolDef lets coding subagents persist project specifications,
+// architecture notes, verified API contracts, or user-requested knowledge into
+// the general knowledge base.
+func knowledgeSaveToolDef() map[string]interface{} {
+	return buildToolDef(
+		"knowledge_save",
+		"将重要的项目规范、架构结论、接口契约或用户要求沉淀的资料保存到知识库中，便于后续会话和编程任务检索复用。",
+		map[string]interface{}{
+			"text": map[string]interface{}{
+				"type":        "string",
+				"description": "要保存的知识正文内容（必填）。",
+			},
+			"title": map[string]interface{}{
+				"type":        "string",
+				"description": "可选的知识标题。",
+			},
+			"labels": map[string]interface{}{
+				"type":        "array",
+				"items":       map[string]interface{}{"type": "string"},
+				"description": "可选的标签列表，便于后续按标签检索。",
+			},
+			"topic_hint": map[string]interface{}{
+				"type":        "string",
+				"description": "可选的主题提示。",
+			},
+			"save_scope": map[string]interface{}{
+				"type":        "string",
+				"description": "保存范围：project（默认，关联当前项目）或 personal（个人通用知识库）。",
+			},
+		},
+		[]string{"text"},
 	)
 }
 
@@ -466,6 +528,114 @@ func (c *codingSubAgentCallbacks) executeCodingKnowledgeSearch(argsJSON string) 
 	}
 }
 
+func codingGeneralKnowledgeSearchOptions(args map[string]interface{}, projectPath, userID string) knowledge.SearchOptions {
+	limit := knowledgeToolIntArg(args, "limit", 8)
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	return codingKnowledgeReadOptions(knowledge.SearchOptions{
+		Query:       knowledgeToolStringArg(args, "query"),
+		Labels:      knowledgeToolStringSlice(args["labels"]),
+		SourceKinds: knowledgeToolStringSlice(args["source_kinds"]),
+		Domain:      knowledgeToolStringArg(args, "domain"),
+		Retrieval:   knowledgeToolStringArg(args, "retrieval"),
+		Limit:       limit,
+	}, projectPath, userID)
+}
+
+func runCodingGeneralKnowledgeSearch(app *App, generalKB *knowledge.SQLiteStore, args map[string]interface{}, projectPath, userID, fallbackAdvice string) (string, int, error) {
+	query := knowledgeToolStringArg(args, "query")
+	if query == "" {
+		return "Error: query parameter is required", 0, fmt.Errorf("missing query")
+	}
+	ctx, cancel := context.WithTimeout(knowledgeSearchContext(context.Background()), 8*time.Second)
+	defer cancel()
+
+	opts := codingGeneralKnowledgeSearchOptions(args, projectPath, userID)
+	results, err := generalKB.Search(ctx, opts)
+	if err != nil {
+		return fmt.Sprintf("项目知识库当前不可用；%s(%v)", fallbackAdvice, err), 0, nil
+	}
+	if enriched, ctxErr := generalKB.AttachSearchNodeContext(ctx, query, results); ctxErr == nil {
+		results = enriched
+	}
+	if app != nil && opts.OwnerID == desktopUserID && len(opts.Labels) == 0 && len(opts.SourceKinds) == 0 && opts.Domain == "" {
+		if entResults, entErr := app.EnterpriseKnowledgeSearch(query, ""); entErr == nil && len(entResults) > 0 {
+			results = enterpriseknowledge.MergeSearchResults(results, entResults, opts.Limit, true)
+		}
+	}
+	results = knowledge.ProjectImageSearchResultsForTool(results)
+	if len(results) == 0 {
+		return fmt.Sprintf("未找到与 %q 相关的项目资料。", query), 0, nil
+	}
+
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("找到 %d 条相关项目资料：\n\n", len(results)))
+	for i, r := range results {
+		source := knowledge.FormatSourceLabel(r)
+		text := knowledgeSearchSnippet(r)
+		b.WriteString(fmt.Sprintf("%d. [%.1f] **%s**", i+1, r.Score, source))
+		if id := strings.TrimSpace(r.Source.ID); id != "" {
+			b.WriteString(fmt.Sprintf(" (source_id: %s)", id))
+		}
+		b.WriteString("\n")
+		if cite := strings.TrimSpace(r.Citation); cite != "" && cite != source {
+			b.WriteString(fmt.Sprintf("   引用: %s\n", cite))
+		}
+		b.WriteString(fmt.Sprintf("   %s\n\n", text))
+	}
+	return corememory.WrapUntrustedRecall("knowledge", b.String()), len(results), nil
+}
+
+func runCodingGeneralKnowledgeSave(app *App, generalKB *knowledge.SQLiteStore, args map[string]interface{}, projectPath, userID string) (string, bool) {
+	if generalKB == nil {
+		return "项目知识库未配置，无法保存知识。", false
+	}
+	text := strings.TrimSpace(knowledgeToolStringArg(args, "text"))
+	if text == "" {
+		return "Error: text parameter is required", false
+	}
+	owner, _ := codingMemoryOwner(userID)
+	saveScope := strings.ToLower(strings.TrimSpace(knowledgeToolStringArg(args, "save_scope")))
+	if saveScope == "" {
+		if strings.TrimSpace(projectPath) != "" {
+			saveScope = knowledge.SaveScopeProject
+		} else {
+			saveScope = knowledge.SaveScopePersonal
+		}
+	}
+	reqProjectPath := strings.TrimSpace(projectPath)
+	if saveScope == knowledge.SaveScopePersonal || saveScope == knowledge.SaveScopeLocalOnly {
+		reqProjectPath = ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	src, err := generalKB.SaveText(ctx, knowledge.TextSaveRequest{
+		Text:        text,
+		Title:       knowledgeToolStringArg(args, "title"),
+		OwnerID:     owner,
+		ProjectPath: reqProjectPath,
+		TopicHint:   knowledgeToolStringArg(args, "topic_hint"),
+		SaveScope:   saveScope,
+		Labels:      knowledgeToolStringSlice(args["labels"]),
+		AutoLabels:  true,
+	})
+	if err != nil {
+		return fmt.Sprintf("保存到知识库失败: %v", err), false
+	}
+	if app != nil && owner == desktopUserID {
+		app.triggerKnowledgeCloudSync()
+	}
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = src.ID
+	}
+	return fmt.Sprintf("已保存到知识库：%s (source_id: %s, scope: %s)", title, src.ID, saveScope), true
+}
+
 // executeKnowledgeSearch handles the knowledge_search tool call (general knowledge).
 func (c *codingSubAgentCallbacks) executeKnowledgeSearch(argsJSON string) codingToolExecutionResult {
 	if c.subagent.generalKB == nil {
@@ -476,53 +646,40 @@ func (c *codingSubAgentCallbacks) executeKnowledgeSearch(argsJSON string) coding
 	}
 
 	args := parseCodingSubAgentToolArgs(argsJSON)
-	query, _ := args["query"].(string)
-	if query == "" {
-		return codingToolExecutionResult{
-			Text:    "Error: query parameter is required",
-			Outcome: codingToolOutcomeFailed,
-		}
+	var app *App
+	if c.subagent.handler != nil {
+		app = c.subagent.handler.app
 	}
-
-	ctx, cancel := context.WithTimeout(knowledgeSearchContext(context.Background()), 8*time.Second)
-	defer cancel()
-
-	results, err := c.subagent.generalKB.Search(ctx, codingKnowledgeReadOptions(knowledge.SearchOptions{
-		Query: query,
-		Limit: 5,
-	}, c.subagent.projectPath, c.subagent.taskPermissionOwnerID()))
+	text, count, err := runCodingGeneralKnowledgeSearch(
+		app,
+		c.subagent.generalKB,
+		args,
+		c.subagent.projectPath,
+		c.subagent.taskPermissionOwnerID(),
+		"请使用 read_file、Glob 或 ripgrep 获取一手项目证据。",
+	)
 	if err != nil {
-		return codingToolExecutionResult{
-			// Do not make optional project-document recall a task blocker. The
-			// agent still has its normal read/search tools for primary evidence.
-			Text:    fmt.Sprintf("项目知识库当前不可用；请使用 read_file、Glob 或 ripgrep 获取一手项目证据。(%v)", err),
-			Outcome: codingToolOutcomeSuccess,
-		}
+		return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeFailed}
 	}
-	results = knowledge.ProjectImageSearchResultsForTool(results)
-	if len(results) == 0 {
-		return codingToolExecutionResult{
-			Text:    fmt.Sprintf("未找到与 %q 相关的项目资料。", query),
-			Outcome: codingToolOutcomeSuccess,
-		}
+	if count > 0 {
+		c.trackSearchResult("knowledge_search", map[string]interface{}{"query": knowledgeToolStringArg(args, "query")},
+			fmt.Sprintf("%d results", count), true)
 	}
+	return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeSuccess}
+}
 
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("找到 %d 条相关项目资料：\n\n", len(results)))
-	for i, r := range results {
-		source := knowledge.FormatSourceLabel(r)
-		text := knowledgeSearchSnippet(r)
-		b.WriteString(fmt.Sprintf("%d. [%.1f] **%s**\n   %s\n\n", i+1, r.Score, source, text))
+// executeKnowledgeSave handles the knowledge_save tool call.
+func (c *codingSubAgentCallbacks) executeKnowledgeSave(argsJSON string) codingToolExecutionResult {
+	if c == nil || c.subagent == nil || c.subagent.generalKB == nil {
+		return codingToolExecutionResult{Text: "项目知识库未配置，无法保存知识。", Outcome: codingToolOutcomeFailed}
 	}
-
-	// Track search for audit
-	c.trackSearchResult("knowledge_search", map[string]interface{}{"query": query},
-		fmt.Sprintf("%d results", len(results)), true)
-
-	return codingToolExecutionResult{
-		Text:    corememory.WrapUntrustedRecall("knowledge", b.String()),
-		Outcome: codingToolOutcomeSuccess,
+	args := parseCodingSubAgentToolArgs(argsJSON)
+	var app *App
+	if c.subagent.handler != nil {
+		app = c.subagent.handler.app
 	}
+	text, ok := runCodingGeneralKnowledgeSave(app, c.subagent.generalKB, args, c.subagent.projectPath, c.subagent.taskPermissionOwnerID())
+	return codingToolExecutionResult{Text: text, Outcome: codingOutcomeFromSuccess(ok)}
 }
 
 func (c *codingSubAgentCallbacks) executeKnowledgeImageSearch(argsJSON string) codingToolExecutionResult {
@@ -698,7 +855,7 @@ func knowledgeSearchSnippet(r knowledge.SearchResult) string {
 	if text == "" {
 		return "(no content)"
 	}
-	return truncateRunesForSubAgent(text, 300)
+	return truncateRunesForSubAgent(text, 1200)
 }
 
 // parseCodingSubAgentToolArgs is a simple JSON parse helper for tool arguments.

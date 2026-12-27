@@ -115,6 +115,8 @@ type BubaoOpsTurnRequest struct {
 	Lang string `json:"lang,omitempty"`
 	// MentionedTasks 是用户通过 @ 明确指定的任务列表（可选）。
 	MentionedTasks []BubaoOpsMentionedTask `json:"mentioned_tasks,omitempty"`
+	// FilePaths 是用户随消息附带的本地文件/图片路径（可选，供知识库导入使用）。
+	FilePaths []string `json:"file_paths,omitempty"`
 }
 
 // BubaoOpsStepResult 是一个动作的执行结果。
@@ -198,7 +200,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 	defer cancel()
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": bubaoOpsSystemPrompt()},
-		map[string]string{"role": "user", "content": bubaoOpsUserPrompt(text, req.Lang, req.MentionedTasks)},
+		map[string]string{"role": "user", "content": bubaoOpsUserPromptWithFiles(text, req.Lang, req.MentionedTasks, req.FilePaths)},
 	}
 	result = BubaoOpsTurnResult{Handled: true}
 	defer func() {
@@ -206,6 +208,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 	}()
 	totalActions := 0
 	lastReply := ""
+	var imageMarkers []string
 	for round := 1; round <= bubaoOpsMaxRounds; round++ {
 		raw, err := a.bubaoOpsCallLLM(ctx, messages)
 		if err != nil {
@@ -214,6 +217,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 				return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
 			}
 			a.bubaoOpsConcludeInterrupted(&result, lastReply, "模型没回上来："+clipBubaoRunes(err.Error(), 160), err.Error())
+			result.Reply = appendBubaoImageMarkers(result.Reply, imageMarkers)
 			return result
 		}
 		plan, err := parseBubaoOpsPlan(raw)
@@ -222,6 +226,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 				return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
 			}
 			a.bubaoOpsConcludeInterrupted(&result, lastReply, "模型的回答我没看懂："+clipBubaoRunes(err.Error(), 160), err.Error())
+			result.Reply = appendBubaoImageMarkers(result.Reply, imageMarkers)
 			return result
 		}
 		if round == 1 && (plan.Handled == nil || !*plan.Handled) {
@@ -237,7 +242,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 				return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
 			}
 			result.Status = bubaoOpsStatusDone
-			result.Reply = bubaoOpsFinalReply(lastReply, result.Steps)
+			result.Reply = appendBubaoImageMarkers(bubaoOpsFinalReply(lastReply, result.Steps), imageMarkers)
 			a.bubaoIncidentResolve(bubaoOpsIncidentTurnFailed, "turn")
 			return result
 		}
@@ -255,10 +260,14 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 			}
 			if totalActions >= bubaoOpsMaxActionsTotal {
 				a.bubaoOpsConcludeInterrupted(&result, lastReply, "这次要做的动作太多，我先停在这里。", "动作数超过上限")
+				result.Reply = appendBubaoImageMarkers(result.Reply, imageMarkers)
 				return result
 			}
 			totalActions++
-			sr, obs := a.bubaoOpsExecuteStep(step, false)
+			sr, obs, markers := a.bubaoOpsExecuteStepWithMarkers(step, false)
+			if len(markers) > 0 {
+				imageMarkers = appendUniqueBubaoMarkers(imageMarkers, markers, 3)
+			}
 			result.Steps = append(result.Steps, sr)
 			observations = append(observations, bubaoOpsObservationLine(i+1, step, sr, obs))
 		}
@@ -285,6 +294,7 @@ func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) (result BubaoOpsTurnResult) 
 	// 轮数用完：照实说办到哪了，能总结的总结，不能的如实说没做完。
 	fallback := bubaoOpsFallbackReply(bubaoOpsStepsSummary(result.Steps), "这件事我查了几轮还没处理完，先停在这里。")
 	a.bubaoOpsConcludeInterrupted(&result, lastReply, fallback, "轮数用完了")
+	result.Reply = appendBubaoImageMarkers(result.Reply, imageMarkers)
 	return result
 }
 
@@ -369,6 +379,7 @@ func bubaoOpsSystemPrompt() string {
 	b.WriteString("- 停止任务用 task.stop，步骤边界暂停用 task.pause，恢复/继续用 task.resume；如涉及定时/周期任务可一并查 schedule.list 并按需调 schedule.pause。如果筛选后没有正在运行或启用的相关任务，如实告诉用户即可，不要编造已经停止。\n")
 	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句。\n")
 	b.WriteString("- 动作字段：action（必填）, id, query, limit, detail, targets, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。task.progress 可用 targets 一次查多件（最多 8 件，超出折叠）。\n")
+	b.WriteString("- 知识库操作：检索内容用 knowledge.search（query 填关键词）；找图/看图用 knowledge.image_search（宿主会自动把找到的缩略图附到回复里，无需你手写图片编码）；看某份资料正文用 knowledge.get（id 填资料 ID）；存文字用 knowledge.save（content 填正文，name 填标题，tags 填标签）；存网址用 knowledge.save_url（content 填网址）；导入本地文件/图片/目录用 knowledge.import_file（targets 填路径列表）。\n")
 	b.WriteString("- 改配置用 config.patch，fields 里是「配置键: 值」；键必须是 config.schema 里 patchable 为 true 的。不确定当前值就先 config.read（可用 query 过滤键）。\n")
 	b.WriteString("- config.read 里密钥显示为 ***，不要试图改密钥；确实要改密钥类字段时把动作交出来，宿主会停下来问用户。\n")
 	b.WriteString("- 删除、断开、改密钥这类动作要用户点头：你只管把动作交出来，不要自己写 confirm，也不要假装已经做了。\n")
@@ -399,11 +410,24 @@ func sanitizeBubaoPromptField(s string) string {
 }
 
 func bubaoOpsUserPrompt(text, lang string, mentioned []BubaoOpsMentionedTask) string {
+	return bubaoOpsUserPromptWithFiles(text, lang, mentioned, nil)
+}
+
+func bubaoOpsUserPromptWithFiles(text, lang string, mentioned []BubaoOpsMentionedTask, filePaths []string) string {
 	var b strings.Builder
 	b.WriteString("当前时间：")
 	b.WriteString(bubaoDeleteSelectNow().Local().Format("2006-01-02 15:04"))
 	b.WriteString("\n用户说：")
 	b.WriteString(clipBubaoRunes(strings.TrimSpace(text), 1200))
+	if len(filePaths) > 0 {
+		b.WriteString("\n\n用户随消息附带了以下本地文件/图片路径（如用户要求导入或存进知识库，请直接调用 knowledge.import_file 并将这些路径填入 targets；如果是其它文件处理任务则返回 handled=false）：")
+		for _, p := range filePaths {
+			if clean := sanitizeBubaoPromptField(p); clean != "" {
+				b.WriteString("\n- ")
+				b.WriteString(clean)
+			}
+		}
+	}
 	if len(mentioned) > 0 {
 		b.WriteString("\n\n用户通过 @ 明确指定了以下任务（请直接对这些任务使用对应的 id 操作，不要新建任务，也不要猜其他任务）：")
 		for _, item := range mentioned {
@@ -475,18 +499,23 @@ func bubaoOpsStepRequiresConfirm(step BubaoOpsStep) bool {
 
 // bubaoOpsExecuteStep 执行一个动作。confirmed 只能由宿主给（确认门之后）。
 func (a *App) bubaoOpsExecuteStep(step BubaoOpsStep, confirmed bool) (BubaoOpsStepResult, string) {
+	res, obs, _ := a.bubaoOpsExecuteStepWithMarkers(step, confirmed)
+	return res, obs
+}
+
+func (a *App) bubaoOpsExecuteStepWithMarkers(step BubaoOpsStep, confirmed bool) (BubaoOpsStepResult, string, []string) {
 	action := strings.TrimSpace(step.Action)
 	res := BubaoOpsStepResult{Action: action}
 	if action == "" {
 		res.Error = "动作是空的"
 		res.Message = res.Error
-		return res, res.Error
+		return res, res.Error, nil
 	}
 	if _, ok := bubaoDataAction(action); !ok {
 		res.Error = fmt.Sprintf("布宝不认识这个动作：%s", action)
 		res.Message = res.Error
 		a.bubaoIncidentRecord(bubaoOpsIncidentActionFailed, action, "运维动作没做成", res.Error)
-		return res, res.Error
+		return res, res.Error, nil
 	}
 	if bubaoDataActionIsRead(action) {
 		res.Mode = "read"
@@ -495,26 +524,33 @@ func (a *App) bubaoOpsExecuteStep(step BubaoOpsStep, confirmed bool) (BubaoOpsSt
 			res.Error = err.Error()
 			res.Message = "读取失败：" + res.Error
 			a.bubaoIncidentRecord(bubaoOpsIncidentActionFailed, action, "运维动作没做成", res.Error)
-			return res, "读取失败：" + res.Error
+			return res, "读取失败：" + res.Error, nil
 		}
 		res.OK = true
 		res.Message = "读取成功"
+		var markers []string
+		if action == "knowledge.image_search" {
+			if rawMarkers, ok := data["display_markers"].([]string); ok && len(rawMarkers) > 0 {
+				markers = append(markers, rawMarkers...)
+				delete(data, "display_markers")
+			}
+		}
 		if action == "task.list" {
 			if compact := bubaoOpsCompactTaskListObs(data); compact != "" {
-				return res, clipBubaoRunes(compact, bubaoOpsObservationMaxRunes)
+				return res, clipBubaoRunes(compact, bubaoOpsObservationMaxRunes), markers
 			}
 		}
 		raw, err := json.Marshal(data)
 		if err != nil {
-			return res, "读取成功"
+			return res, "读取成功", markers
 		}
-		return res, clipBubaoRunes(string(raw), bubaoOpsObservationMaxRunes)
+		return res, clipBubaoRunes(string(raw), bubaoOpsObservationMaxRunes), markers
 	}
 	res.Mode = "write"
 	if bubaoOpsStepRequiresConfirm(step) && !confirmed {
 		res.Error = "这一步要用户确认：" + action
 		res.Message = res.Error
-		return res, res.Error
+		return res, res.Error, nil
 	}
 	target := action + "|" + strings.TrimSpace(step.ID)
 	out, err := a.BubaoDataWrite(bubaoOpsStepToWriteRequest(step, confirmed))
@@ -522,16 +558,56 @@ func (a *App) bubaoOpsExecuteStep(step BubaoOpsStep, confirmed bool) (BubaoOpsSt
 		res.Error = err.Error()
 		res.Message = "没做成：" + res.Error
 		a.bubaoIncidentRecord(bubaoOpsIncidentActionFailed, target, "运维动作没做成", res.Error)
-		return res, fmt.Sprintf("动作 %s 失败：%s", action, res.Error)
+		return res, fmt.Sprintf("动作 %s 失败：%s", action, res.Error), nil
 	}
 	res.OK = true
 	res.Message = out.Message
 	a.bubaoIncidentResolve(bubaoOpsIncidentActionFailed, target)
 	raw, err := json.Marshal(map[string]interface{}{"message": out.Message, "changed": out.Changed})
 	if err != nil {
-		return res, out.Message
+		return res, out.Message, nil
 	}
-	return res, clipBubaoRunes(string(raw), bubaoOpsObservationMaxRunes)
+	return res, clipBubaoRunes(string(raw), bubaoOpsObservationMaxRunes), nil
+}
+
+func appendUniqueBubaoMarkers(dst, incoming []string, maxCount int) []string {
+	seen := make(map[string]struct{}, len(dst))
+	for _, m := range dst {
+		seen[m] = struct{}{}
+	}
+	for _, m := range incoming {
+		if maxCount > 0 && len(dst) >= maxCount {
+			break
+		}
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if _, dup := seen[m]; dup {
+			continue
+		}
+		seen[m] = struct{}{}
+		dst = append(dst, m)
+	}
+	return dst
+}
+
+func appendBubaoImageMarkers(reply string, markers []string) string {
+	if len(markers) == 0 {
+		return reply
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(reply))
+	for _, m := range markers {
+		if strings.Contains(reply, m) {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(m)
+	}
+	return b.String()
 }
 
 func bubaoOpsStepToReadRequest(step BubaoOpsStep) BubaoDataReadRequest {
@@ -565,6 +641,7 @@ func bubaoOpsStepToWriteRequest(step BubaoOpsStep, confirmed bool) BubaoDataWrit
 		Fields:      step.Fields,
 		Entry:       step.Entry,
 		Kind:        step.Kind,
+		Targets:     step.Targets,
 		Confirm:     confirmed,
 	}
 }

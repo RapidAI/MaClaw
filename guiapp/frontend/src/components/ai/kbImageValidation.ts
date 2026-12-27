@@ -9,6 +9,7 @@
 // request while rendering a chat reply.
 const KB_IMAGE_DATA_URL_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/i;
 export const KB_IMAGE_MARKER_RE = /^\[KB_IMAGE:([A-Za-z0-9_-]{1,200})\|([^|\]]+)\]$/;
+export const KB_IMAGE_INLINE_MARKER_RE = /\[KB_IMAGE:([A-Za-z0-9_-]{1,200})\|([^|\]]+)\]/g;
 // Mirrors knowledge.MaxKBImageMarkerDataBytes. A marker is model-visible text,
 // so syntax validation alone must not allow an arbitrary data URL to be handed
 // to the browser image decoder. This is intentionally a character ceiling to
@@ -36,33 +37,60 @@ export function isSafeKBImageDataURL(value: string): boolean {
 }
 
 // isBoundedKBImageJPEG performs a bounded JPEG header scan after base64 decode.
-// It is not a replacement for browser decoding; it rejects non-JPEG bytes and
-// oversized SOF dimensions synchronously, while KBImageThumbnail waits for
-// onLoad before enabling the asset-ID-only open action. This mirrors the Go
-// producer's JPEG and ThumbSize boundary without accepting arbitrary base64 as
-// an image.
+// It walks JPEG marker segments by declared length so EXIF/APP/COM payload
+// bytes cannot falsely trigger or hide a SOF frame marker. Browser onLoad
+// remains the definitive decoder check before the asset-ID action is enabled.
 function isBoundedKBImageJPEG(bytes: string): boolean {
     const length = bytes.length;
     if (length < 12 || bytes.charCodeAt(0) !== 0xff || bytes.charCodeAt(1) !== 0xd8 || bytes.charCodeAt(length - 2) !== 0xff || bytes.charCodeAt(length - 1) !== 0xd9) {
         return false;
     }
-    // Look only at the first frame marker. This intentionally avoids treating
-    // a later SOF-looking byte sequence as an alternate small image after an
-    // oversized frame declaration. Browser onLoad remains the definitive
-    // decoder check before the asset-ID action is enabled.
-    for (let offset = 2; offset + 8 < length; offset++) {
-        if (bytes.charCodeAt(offset) !== 0xff) continue;
-        const marker = bytes.charCodeAt(offset + 1);
+    let offset = 2;
+    while (offset + 1 < length) {
+        if (bytes.charCodeAt(offset) !== 0xff) {
+            return false;
+        }
+        // Skip fill 0xFF padding bytes between markers.
+        while (offset < length && bytes.charCodeAt(offset) === 0xff) {
+            offset++;
+        }
+        if (offset >= length) {
+            return false;
+        }
+        const marker = bytes.charCodeAt(offset);
+        offset++;
+        // Standalone markers with no payload length (TEM, RST0..RST7, SOI, EOI).
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+            if (marker === 0xd9) return false;
+            continue;
+        }
+        // SOS (Start of Scan): frame header must precede scan data.
+        if (marker === 0xda) {
+            return false;
+        }
+        if (offset + 2 > length) {
+            return false;
+        }
+        const segmentLength = (bytes.charCodeAt(offset) << 8) | bytes.charCodeAt(offset + 1);
         const isFrame = (marker >= 0xc0 && marker <= 0xc3)
             || (marker >= 0xc5 && marker <= 0xc7)
             || (marker >= 0xc9 && marker <= 0xcb)
             || (marker >= 0xcd && marker <= 0xcf);
-        if (!isFrame) continue;
-        const segmentLength = (bytes.charCodeAt(offset + 2) << 8) | bytes.charCodeAt(offset + 3);
-        if (segmentLength < 8 || offset + 2 + segmentLength > length) return false;
-        const height = (bytes.charCodeAt(offset + 5) << 8) | bytes.charCodeAt(offset + 6);
-        const width = (bytes.charCodeAt(offset + 7) << 8) | bytes.charCodeAt(offset + 8);
-        return width > 0 && height > 0 && width <= 120 && height <= 120;
+        if (isFrame) {
+            if (segmentLength < 8 || offset + segmentLength > length || offset + 7 > length) return false;
+            const height = (bytes.charCodeAt(offset + 3) << 8) | bytes.charCodeAt(offset + 4);
+            const width = (bytes.charCodeAt(offset + 5) << 8) | bytes.charCodeAt(offset + 6);
+            return width > 0 && height > 0 && width <= 120 && height <= 120;
+        }
+        if (segmentLength >= 2 && offset + segmentLength < length && bytes.charCodeAt(offset + segmentLength) === 0xff) {
+            offset += segmentLength;
+            continue;
+        }
+        // Fallback resync to next 0xFF marker for non-standard/truncated table lengths.
+        offset += 2;
+        while (offset < length && bytes.charCodeAt(offset) !== 0xff) {
+            offset++;
+        }
     }
     return false;
 }

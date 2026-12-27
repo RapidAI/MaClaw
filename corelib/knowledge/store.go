@@ -2006,11 +2006,13 @@ func (s *SQLiteStore) ListNodePreviewsBySource(ctx context.Context, sourceID str
 		CASE WHEN length(COALESCE(title, '')) > ? THEN substr(COALESCE(title, ''), 1, ?) || '...' ELSE COALESCE(title, '') END,
 		CASE WHEN length(COALESCE(text, '')) > ? THEN substr(COALESCE(text, ''), 1, ?) || '...' ELSE COALESCE(text, '') END,
 		page, COALESCE(sheet_name, ''), offset,
-		extractor,
+		COALESCE(extractor, ''), COALESCE(image_asset_id, ''),
+		CASE WHEN COALESCE(extractor, '') = '' OR (type = ? AND COALESCE(image_asset_id, '') = '') THEN COALESCE(metadata_json, '') ELSE '' END,
 		CASE WHEN length(COALESCE(title, '')) > ? OR length(COALESCE(text, '')) > ? THEN 1 ELSE 0 END
 		FROM document_nodes WHERE source_id = ? ORDER BY offset ASC, level ASC, id ASC LIMIT ?`,
 		maxSourceNodePreviewTitle, maxSourceNodePreviewTitle,
 		maxSourceNodePreviewRunes, maxSourceNodePreviewRunes,
+		NodeTypeImage,
 		maxSourceNodePreviewTitle, maxSourceNodePreviewRunes,
 		sourceID, limit)
 	if err != nil {
@@ -2020,9 +2022,19 @@ func (s *SQLiteStore) ListNodePreviewsBySource(ctx context.Context, sourceID str
 	previews := make([]DocumentNodePreview, 0)
 	for rows.Next() {
 		var preview DocumentNodePreview
+		var rawAssetID, fallbackMetaJSON string
 		var truncated int
-		if err := rows.Scan(&preview.ID, &preview.Type, &preview.Title, &preview.Text, &preview.Page, &preview.SheetName, &preview.Offset, &preview.Extractor, &truncated); err != nil {
+		if err := rows.Scan(&preview.ID, &preview.Type, &preview.Title, &preview.Text, &preview.Page, &preview.SheetName, &preview.Offset, &preview.Extractor, &rawAssetID, &fallbackMetaJSON, &truncated); err != nil {
 			return nil, err
+		}
+		if preview.Extractor == "" && fallbackMetaJSON != "" {
+			preview.Extractor = extractMetadataValue(fallbackMetaJSON, "extractor")
+		}
+		if rawAssetID == "" && preview.Type == NodeTypeImage && fallbackMetaJSON != "" {
+			rawAssetID = extractMetadataValue(fallbackMetaJSON, MetaImageAssetID)
+		}
+		if preview.Type == NodeTypeImage && ImageAssetIDBelongsToSourceID(rawAssetID, sourceID) {
+			preview.ImageAssetID = rawAssetID
 		}
 		preview.Truncated = truncated != 0
 		previews = append(previews, preview)
@@ -3353,6 +3365,11 @@ func (s *SQLiteStore) hydrateSearchResultNodeMetadata(ctx context.Context, resul
 		}
 	}
 	if len(nodeIDs) == 0 {
+		for i := range results {
+			if results[i].Media == nil && results[i].Source.Kind == SourceKindImage && IsSafeImageAssetID(results[i].Source.ID) {
+				results[i].Media = &SearchResultMedia{AssetID: results[i].Source.ID}
+			}
+		}
 		return nil
 	}
 	type nodeMetaRow struct {
@@ -3403,28 +3420,23 @@ func (s *SQLiteStore) hydrateSearchResultNodeMetadata(ctx context.Context, resul
 	}
 	for i := range results {
 		nodeID := strings.TrimSpace(results[i].NodeID)
-		if nodeID == "" {
-			continue
-		}
-		meta, ok := metaByID[nodeID]
-		if !ok {
-			continue
-		}
-		results[i].ParentNodeID = meta.parentID
-		results[i].Language = meta.language
-		results[i].Script = meta.script
-		// Image assets have a stable, opaque identifier recorded at import time.
-		// Surface it through Media as soon as the result is hydrated so callers do
-		// not have to reconstruct an embedded-image asset ID from source/node IDs.
-		// The field is safe to expose: it is an asset lookup key, never a host path
-		// or image payload.
-		if results[i].NodeType == NodeTypeImage {
-			if assetID := meta.imageAssetID; ImageAssetIDBelongsToSourceID(assetID, results[i].Source.ID) {
-				if results[i].Media == nil {
-					results[i].Media = &SearchResultMedia{}
+		if nodeID != "" {
+			if meta, ok := metaByID[nodeID]; ok {
+				results[i].ParentNodeID = meta.parentID
+				results[i].Language = meta.language
+				results[i].Script = meta.script
+				if results[i].NodeType == NodeTypeImage {
+					if assetID := meta.imageAssetID; ImageAssetIDBelongsToSourceID(assetID, results[i].Source.ID) {
+						if results[i].Media == nil {
+							results[i].Media = &SearchResultMedia{}
+						}
+						results[i].Media.AssetID = assetID
+					}
 				}
-				results[i].Media.AssetID = assetID
 			}
+		}
+		if results[i].Media == nil && results[i].Source.Kind == SourceKindImage && IsSafeImageAssetID(results[i].Source.ID) {
+			results[i].Media = &SearchResultMedia{AssetID: results[i].Source.ID}
 		}
 	}
 	return nil
@@ -5276,6 +5288,9 @@ func retryImportFilePaths(items []ImportItem, req ImportRetryRequest) []string {
 }
 
 func (s *SQLiteStore) ScanFiles(ctx context.Context, req DirectoryImportRequest, filePaths []string) (DirectoryImportResult, error) {
+	if len(req.IncludeExts) == 0 {
+		req.IncludeExts = append(append([]string(nil), DefaultIncludeExts...), ImageIncludeExts...)
+	}
 	req = NormalizeDirectoryImportRequest(req)
 	result, items, err := ScanFilesProgress(ctx, req, filePaths, nil, s.currentScanProgressCallback())
 	if err != nil {
@@ -5303,6 +5318,9 @@ func (s *SQLiteStore) ImportDirectory(ctx context.Context, req DirectoryImportRe
 }
 
 func (s *SQLiteStore) ImportFiles(ctx context.Context, req DirectoryImportRequest, filePaths []string) (DirectoryImportResult, error) {
+	if len(req.IncludeExts) == 0 {
+		req.IncludeExts = append(append([]string(nil), DefaultIncludeExts...), ImageIncludeExts...)
+	}
 	req = NormalizeDirectoryImportRequest(req)
 	if err := rejectSaveScopeSession(req.SaveScope); err != nil {
 		return DirectoryImportResult{}, err
@@ -5682,6 +5700,22 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 	if result.QueuedFiles > 1 {
 		bm25.PrewarmDict()
 	}
+	// Process documents before standalone images so Markdown/HTML image
+	// references from the same batch can enrich standalone image descriptions.
+	if hasQueuedStandaloneImage(items) {
+		nonImages := make([]ImportItem, 0, len(items))
+		images := make([]ImportItem, 0)
+		for _, it := range items {
+			if it.Status == ItemStatusQueued && it.Kind == SourceKindImage {
+				images = append(images, it)
+			} else {
+				nonImages = append(nonImages, it)
+			}
+		}
+		items = append(nonImages, images...)
+	}
+	imageRefsBuilt := false
+	var imageRefMap map[string][]ImageReference
 
 	for i := 0; i < len(items); {
 		// Commit the previous file before the next one starts. Folder-watch
@@ -6086,6 +6120,12 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 					continue
 				}
 			}
+			if len(nodes) == 0 && parseErr == nil && item.Kind != SourceKindImage && (!isSpreadsheetKind(item.Kind) || richOfficeContentAvailable) {
+				if imageNodes := s.extractAndProcessDocumentImagesUsingRichOfficeContent(ctx, source, imageParsePath, item.Kind, nil, richOfficeContent, richOfficeContentAvailable); len(imageNodes) > 0 {
+					provisionalImageAssetIDs = append(provisionalImageAssetIDs, officeReadImageAssetIDs(imageNodes)...)
+					nodes = append(nodes, imageNodes...)
+				}
+			}
 			if len(nodes) > 0 {
 				// Extract embedded images from the document. For explicitly enabled
 				// OfficeRead rich content this consumes the payload already captured
@@ -6093,7 +6133,7 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 				// become searchable without reopening its container before the
 				// authoritative table import. Legacy spreadsheet imports retain their
 				// established no-image behavior because richContentAvailable is false.
-				if !isSpreadsheetKind(item.Kind) || richOfficeContentAvailable {
+				if (!isSpreadsheetKind(item.Kind) || richOfficeContentAvailable) && len(provisionalImageAssetIDs) == 0 {
 					if imageNodes := s.extractAndProcessDocumentImagesUsingRichOfficeContent(ctx, source, imageParsePath, item.Kind, nodes, richOfficeContent, richOfficeContentAvailable); len(imageNodes) > 0 {
 						provisionalImageAssetIDs = append(provisionalImageAssetIDs, officeReadImageAssetIDs(imageNodes)...)
 						nodes = append(nodes, imageNodes...)
@@ -6278,72 +6318,103 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 			} else {
 				officeImportParse.close()
 				if item.Kind == SourceKindImage && parseErr == nil {
-					// Standalone image: no text nodes from parsing, process as image.
+					// Standalone image: build two-pass Markdown/HTML references once
+					// from earlier text documents in this batch, then process image.
+					if !imageRefsBuilt {
+						imageRefsBuilt = true
+						imageRefMap = s.buildBatchImageReferenceMap(ctx, importedSourceIDs, result.RootPath)
+					}
 					emitStepProgress(item, "processing image", 4, 5)
-					imageNodes := s.ProcessStandaloneImage(ctx, source, item.FilePath, nil)
-					if len(imageNodes) > 0 {
+					imageNodes := s.ProcessStandaloneImage(ctx, source, item.FilePath, imageRefMap[filepath.Clean(item.FilePath)])
+					if len(imageNodes) == 0 {
 						if err := ensure(); err != nil {
 							return result, err
 						}
-						if err := bindReplacement(); err != nil {
-							return result, err
+						imageErr := "failed to decode or store image asset"
+						if s.imageAssets == nil {
+							imageErr = "image asset storage is not configured"
+						} else if ctx.Err() != nil {
+							imageErr = ctx.Err().Error()
 						}
-						if err := insertDocumentNodes(ctx, tx, imageNodes); err != nil {
-							nodeErr := err
-							if replacementPending {
-								replacementPending = false
-								replacementBound = false
-								delete(supersededAssets, source.ID)
-								if tx != nil {
-									_ = tx.Rollback()
-									tx = nil
-								}
-							} else {
-								source.Status = StatusFailed
-								source.ErrorMessage = nodeErr.Error()
-								if saveErr := s.insertSource(ctx, tx, source); saveErr != nil {
-									return result, saveErr
-								}
-							}
-							if err := ensure(); err != nil {
-								return result, err
-							}
-							item.Status = ItemStatusFailed
-							item.ErrorMessage = nodeErr.Error()
-							failed++
-							recordFailedItem(item)
-							if err := insertImportItem(ctx, tx, item); err != nil {
-								return result, err
-							}
-							markImportItemProcessed(i, item)
-							i++
-							continue
-						}
-						source.NodeCount = len(imageNodes)
-						emitStepProgress(item, "distilling", 5, 5)
-						nextSource, err := distillNow(imageNodes)
-						if err != nil {
-							if ensureErr := ensure(); ensureErr != nil {
-								return result, ensureErr
-							}
+						if !replaceExisting {
 							source.Status = StatusFailed
-							source.ErrorMessage = err.Error()
+							source.ErrorMessage = imageErr
 							if saveErr := s.insertSource(ctx, tx, source); saveErr != nil {
 								return result, saveErr
 							}
-							item.Status = ItemStatusFailed
-							item.ErrorMessage = err.Error()
-							failed++
-							recordFailedItem(item)
-							if err := insertImportItem(ctx, tx, item); err != nil {
-								return result, err
-							}
-							markImportItemProcessed(i, item)
-							i++
-							continue
 						}
-						source = nextSource
+						item.Status = ItemStatusFailed
+						item.ErrorMessage = imageErr
+						failed++
+						recordFailedItem(item)
+						if err := insertImportItem(ctx, tx, item); err != nil {
+							return result, err
+						}
+						markImportItemProcessed(i, item)
+						i++
+						continue
 					}
+					if err := ensure(); err != nil {
+						return result, err
+					}
+					if err := bindReplacement(); err != nil {
+						return result, err
+					}
+					if err := insertDocumentNodes(ctx, tx, imageNodes); err != nil {
+						nodeErr := err
+						if replacementPending {
+							replacementPending = false
+							replacementBound = false
+							delete(supersededAssets, source.ID)
+							if tx != nil {
+								_ = tx.Rollback()
+								tx = nil
+							}
+						} else {
+							source.Status = StatusFailed
+							source.ErrorMessage = nodeErr.Error()
+							if saveErr := s.insertSource(ctx, tx, source); saveErr != nil {
+								return result, saveErr
+							}
+						}
+						if err := ensure(); err != nil {
+							return result, err
+						}
+						item.Status = ItemStatusFailed
+						item.ErrorMessage = nodeErr.Error()
+						failed++
+						recordFailedItem(item)
+						if err := insertImportItem(ctx, tx, item); err != nil {
+							return result, err
+						}
+						markImportItemProcessed(i, item)
+						i++
+						continue
+					}
+					source.NodeCount = len(imageNodes)
+					emitStepProgress(item, "distilling", 5, 5)
+					nextSource, err := distillNow(imageNodes)
+					if err != nil {
+						if ensureErr := ensure(); ensureErr != nil {
+							return result, ensureErr
+						}
+						source.Status = StatusFailed
+						source.ErrorMessage = err.Error()
+						if saveErr := s.insertSource(ctx, tx, source); saveErr != nil {
+							return result, saveErr
+						}
+						item.Status = ItemStatusFailed
+						item.ErrorMessage = err.Error()
+						failed++
+						recordFailedItem(item)
+						if err := insertImportItem(ctx, tx, item); err != nil {
+							return result, err
+						}
+						markImportItemProcessed(i, item)
+						i++
+						continue
+					}
+					source = nextSource
 				}
 			}
 		}
@@ -7233,14 +7304,161 @@ func buildFTSQuery(query string) string {
 	return strings.Join(parts, " AND ")
 }
 
+func buildFTSQueryOR(query string) string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return ""
+	}
+	terms := strings.Fields(query)
+	if len(terms) <= 1 {
+		return ""
+	}
+	parts := make([]string, 0, len(terms))
+	seen := make(map[string]struct{}, len(terms))
+	for _, term := range terms {
+		term = strings.Trim(strings.TrimSpace(term), `"'()[]{}.,;:!?`)
+		if len([]rune(term)) < 2 {
+			continue
+		}
+		key := strings.ToLower(term)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		parts = append(parts, quoteFTSTerm(term))
+	}
+	if len(parts) <= 1 {
+		return ""
+	}
+	return strings.Join(parts, " OR ")
+}
+
 func quoteFTSTerm(term string) string {
 	term = strings.ReplaceAll(term, `"`, `""`)
 	return `"` + term + `"`
 }
 
-// searchCJKLikeFallback performs a LIKE-based search when FTS fails for CJK text.
-// It tokenizes the query using gse and searches for each meaningful term individually,
-// then scores results by how many terms matched.
+// searchLatinLikeFallback supplements FTS for non-CJK queries when substring
+// identifiers (e.g. "auth" matching "auth_token"), source filenames/titles,
+// or source labels were not matched by unicode61 whole-token FTS.
+func (s *SQLiteStore) searchLatinLikeFallback(ctx context.Context, opts SearchOptions) ([]SearchResult, error) {
+	query := strings.TrimSpace(opts.Query)
+	if query == "" {
+		return nil, nil
+	}
+	terms := extractLatinLikeTerms(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 5
+	}
+	resultTypes := normalizeSearchResultTypes(opts.ResultTypes)
+	if !wantsSearchType(resultTypes, "node") {
+		return nil, nil
+	}
+	searchCols := []string{"n.text", "n.title", "COALESCE(s.title, '')", "COALESCE(s.relative_path, '')", "COALESCE(s.topic_hint, '')"}
+	conditions := make([]string, 0, len(terms))
+	patternArgs := make([]interface{}, 0, len(terms)*(len(searchCols)+1))
+	rankExprs := make([]string, 0, len(terms))
+	rankArgs := make([]interface{}, 0, len(terms)*(len(searchCols)+1))
+	for _, term := range terms {
+		pattern := "%" + escapeLikePattern(term) + "%"
+		termConds := make([]string, 0, len(searchCols)+1)
+		for _, col := range searchCols {
+			termConds = append(termConds, col+" LIKE ? ESCAPE '\\'")
+			patternArgs = append(patternArgs, pattern)
+		}
+		termConds = append(termConds, "EXISTS (SELECT 1 FROM knowledge_source_labels sl WHERE sl.source_id = s.id AND sl.label LIKE ? ESCAPE '\\')")
+		patternArgs = append(patternArgs, pattern)
+		group := "(" + strings.Join(termConds, " OR ") + ")"
+		conditions = append(conditions, group)
+		rankExprs = append(rankExprs, "CASE WHEN "+group+" THEN 1 ELSE 0 END")
+		for range searchCols {
+			rankArgs = append(rankArgs, pattern)
+		}
+		rankArgs = append(rankArgs, pattern)
+	}
+	nodeWhere := []string{"(" + strings.Join(conditions, " OR ") + ")"}
+	nodeArgs := append([]interface{}{}, patternArgs...)
+	nodeWhere, nodeArgs = appendSearchFilters(nodeWhere, nodeArgs, "s", opts)
+	nodeArgs = append(nodeArgs, rankArgs...)
+	nodeArgs = append(nodeArgs, limit)
+	nodeQuery := `SELECT n.id, COALESCE(n.title, ''), n.type, COALESCE(n.text, ''), n.page,
+		s.id, s.kind, s.uri, COALESCE(s.canonical_uri, ''), COALESCE(s.title, ''), COALESCE(s.author, ''), COALESCE(s.site_name, ''), COALESCE(s.published_at, ''), s.fetched_at, s.content_hash,
+		COALESCE(s.owner_id, ''), COALESCE(s.tenant_id, ''), COALESCE(s.project_path, ''), COALESCE(s.topic_hint, ''), s.source_trust, COALESCE(s.batch_id, ''), COALESCE(s.relative_path, ''), s.status, COALESCE(s.error_message, ''), s.created_at, s.updated_at
+		FROM document_nodes n
+		JOIN knowledge_sources s ON s.id = n.source_id
+		WHERE ` + strings.Join(nodeWhere, " AND ") + ` ORDER BY (` + strings.Join(rankExprs, " + ") + `) DESC, n.page ASC, n.id ASC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, nodeQuery, nodeArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := make([]SearchResult, 0, limit)
+	for rows.Next() {
+		var result SearchResult
+		var source Source
+		var publishedAt, fetchedAt, createdAt, updatedAt string
+		var nodeText string
+		if err := rows.Scan(&result.NodeID, &result.NodeTitle, &result.NodeType, &nodeText, &result.Page,
+			&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt,
+			&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
+			&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
+			return nil, err
+		}
+		source.PublishedAt = parseTime(publishedAt)
+		source.FetchedAt = parseTime(fetchedAt)
+		source.CreatedAt = parseTime(createdAt)
+		source.UpdatedAt = parseTime(updatedAt)
+		result.Source = source
+		result.ResultType = "node"
+		result.Snippet = nodeText
+		haystack := strings.ToLower(strings.Join([]string{nodeText, result.NodeTitle, source.Title, source.RelativePath, source.TopicHint}, "\n"))
+		matchCount := 0
+		for _, term := range terms {
+			if strings.Contains(haystack, strings.ToLower(term)) {
+				matchCount++
+			}
+		}
+		// Keep LIKE fallback below strong exact FTS hits while still rewarding multi-term matches.
+		base := 0.8 + float64(matchCount)*0.35
+		result.Score = scoreSearchResult(result, opts, base)
+		result.Citation = formatResultCitation(result)
+		results = append(results, result)
+	}
+	return results, rows.Err()
+}
+
+func extractLatinLikeTerms(query string) []string {
+	seen := make(map[string]struct{})
+	terms := make([]string, 0, 8)
+	for _, field := range strings.Fields(query) {
+		field = strings.Trim(strings.TrimSpace(field), `"'()[]{}.,;:!?`)
+		if len([]rune(field)) < 2 {
+			continue
+		}
+		key := strings.ToLower(field)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		terms = append(terms, field)
+		if len(terms) >= 8 {
+			break
+		}
+	}
+	if len(terms) == 0 && len([]rune(strings.TrimSpace(query))) >= 2 {
+		terms = append(terms, strings.TrimSpace(query))
+	}
+	return terms
+}
+
+// searchCJKLikeFallback performs a LIKE-based search when FTS misses CJK text,
+// source titles/filenames, or source labels.
+// Term priority: multi-char gse compound words & Latin/alphanumeric tokens FIRST
+// (most specific), then distinctive single CJK characters within the term cap.
 func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOptions) ([]SearchResult, error) {
 	query := strings.TrimSpace(opts.Query)
 	if query == "" {
@@ -7252,69 +7470,70 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		entityAnchors = nil
 	}
 
-	// Extract meaningful search terms from the query using gse tokenization.
-	// For LIKE search, we use two sources of terms:
-	// 1. gse tokenization (multi-char words: "马勇", "博士", "著译")
-	// 2. Individual CJK characters from the original query ("书", "译")
-	// Source 2 is critical: LIKE '%书%' matches "书籍" in the original text,
-	// which gse may not produce as a standalone token. This is the mechanism
-	// that bridges the gap between user's word choice and document's phrasing.
-	//
-	// Term priority: gse compound words first (most specific), then single CJK
-	// chars that are NOT already covered by a compound word. This ensures the
-	// cap doesn't cut high-value single chars like "书" which may be the only
-	// term that matches the target text.
 	var terms []string
+	const maxTotalTerms = 12
 	if len(entityAnchors) > 0 {
 		// Name-like queries search the anchors themselves. Single-character OR
 		// would treat 奇 from 奇安信 as evidence for 奇强.
 		terms = append(terms, entityAnchors...)
 	} else if containsNoSpaceScriptRunes(query) {
 		seen := make(map[string]struct{})
+		addTerm := func(t string) bool {
+			t = strings.TrimSpace(t)
+			if t == "" {
+				return false
+			}
+			key := strings.ToLower(t)
+			if _, ok := seen[key]; ok {
+				return false
+			}
+			seen[key] = struct{}{}
+			terms = append(terms, t)
+			return len(terms) >= maxTotalTerms
+		}
 
-		// Source 1 (high priority): individual CJK characters from the raw query.
-		// LIKE '%书%' matches "书籍", '%译%' matches "一译" — single chars have
-		// the broadest recall and must not be truncated by the cap.
-		for _, r := range query {
-			if isNoSpaceScriptRune(r) && !isCJKStopChar(r) {
-				ch := string(r)
-				if _, ok := seen[ch]; ok {
+		// Source 1 (highest priority): Latin/alphanumeric words in mixed queries
+		// plus gse multi-char compound words and CJK bigrams from the query.
+		queryLower := strings.ToLower(query)
+		for _, field := range strings.Fields(query) {
+			field = strings.Trim(field, `"'()[]{}.,;:!?，。；：！？`)
+			if len([]rune(field)) >= 2 && !containsNoSpaceScriptRunes(field) {
+				if addTerm(field) {
+					break
+				}
+			}
+		}
+		if len(terms) < maxTotalTerms {
+			tokens := append(bm25.Tokenize(query), scriptNGrams(query, 2)...)
+			for _, t := range tokens {
+				t = strings.TrimSpace(t)
+				if t == "" || len([]rune(t)) < 2 {
 					continue
 				}
-				seen[ch] = struct{}{}
-				terms = append(terms, ch)
+				if !strings.Contains(queryLower, strings.ToLower(t)) {
+					continue
+				}
+				if addTerm(t) {
+					break
+				}
 			}
 		}
 
-		// Source 2 (supplementary): gse multi-char tokens (compound words).
-		// These provide more specific matching ("马勇" vs just "马"+"勇").
-		// Only keep tokens ≥2 chars that are substrings of the original query
-		// (filters out ngram noise like "勇博" that spans word boundaries).
-		tokens := append(bm25.Tokenize(query), scriptNGrams(query, 2)...)
-		queryLower := strings.ToLower(query)
-		for _, t := range tokens {
-			t = strings.TrimSpace(t)
-			if t == "" || len([]rune(t)) < 2 {
-				continue
+		// Source 2 (recall net): individual non-stop CJK characters so LIKE '%书%'
+		// still matches "书籍" when compound words don't match verbatim.
+		if len(terms) < maxTotalTerms {
+			for _, r := range query {
+				if isNoSpaceScriptRune(r) && !isCJKStopChar(r) {
+					if addTerm(string(r)) {
+						break
+					}
+				}
 			}
-			if !strings.Contains(queryLower, strings.ToLower(t)) {
-				continue
-			}
-			if _, ok := seen[t]; ok {
-				continue
-			}
-			seen[t] = struct{}{}
-			terms = append(terms, t)
 		}
 	}
 	if len(terms) == 0 {
 		terms = []string{query}
 	}
-	// Limit total LIKE conditions to prevent query explosion.
-	// Strategy: keep all single-char terms (high recall, max ~10 CJK chars in a query)
-	// and cap multi-char terms (lower priority since single chars subsume their matching).
-	// Final cap ensures total doesn't exceed database performance budget.
-	const maxTotalTerms = 12
 	if len(terms) > maxTotalTerms {
 		terms = terms[:maxTotalTerms]
 	}
@@ -7322,9 +7541,6 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 	// Split terms by length for precision control:
 	// - multiCharTerms (≥2 chars): higher precision, used for cards/facts LIKE
 	// - allTerms (including single CJK chars): higher recall, used for nodes LIKE
-	// Single-char LIKE on cards produces too much noise (e.g., '%士%' matches every
-	// card mentioning "博士", "硕士", "战士"). Node full-text search benefits from
-	// single chars because the target info may only share one character with the query.
 	var multiCharTerms []string
 	for _, t := range terms {
 		if len([]rune(t)) >= 2 {
@@ -7332,7 +7548,6 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		}
 	}
 	if len(multiCharTerms) == 0 {
-		// All terms are single-char — use them for cards too (no alternative)
 		multiCharTerms = terms
 	}
 
@@ -7346,30 +7561,32 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 
 	// Build OR-based LIKE conditions for given terms and columns.
 	// Entity anchors are ANDed: every span must occur, while each span may
-	// sit in any of the searched columns.
-	buildLikeWhereWith := func(columns []string, termsToUse []string) (string, []interface{}) {
+	// sit in any of the searched columns (or source labels).
+	buildLikeWhereWith := func(columns []string, termsToUse []string, includeLabels bool) (string, []interface{}) {
 		if len(entityAnchors) > 0 {
-			return likeAllAnchorsWhere(columns, entityAnchors)
+			return likeAllAnchorsWhereWithLabels(columns, entityAnchors, includeLabels)
 		}
 		var conditions []string
 		var args []interface{}
-		for _, col := range columns {
-			for _, term := range termsToUse {
-				// Terms originate at the query boundary. Escape LIKE metacharacters
-				// so a literal '%' or '_' in CJK/Thai text cannot turn this recall
-				// fallback into a broad wildcard scan.
+		for _, term := range termsToUse {
+			pattern := "%" + escapeLikePattern(term) + "%"
+			for _, col := range columns {
 				conditions = append(conditions, col+" LIKE ? ESCAPE '\\'")
-				args = append(args, "%"+escapeLikePattern(term)+"%")
+				args = append(args, pattern)
+			}
+			if includeLabels {
+				conditions = append(conditions, "EXISTS (SELECT 1 FROM knowledge_source_labels sl WHERE sl.source_id = s.id AND sl.label LIKE ? ESCAPE '\\')")
+				args = append(args, pattern)
 			}
 		}
 		return "(" + strings.Join(conditions, " OR ") + ")", args
 	}
 
-	// Search cards by claim/title LIKE — use multi-char terms only for precision
+	// Search cards by claim/title/summary/source metadata LIKE — use multi-char terms only
 	if wantsSearchType(resultTypes, "card") {
 		committed := len(results)
-		likeExpr, likeArgs := buildLikeWhereWith([]string{"c.claim", "c.title", "c.summary"}, multiCharTerms)
-		cardWhere := []string{likeExpr, "NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)"}
+		likeExpr, likeArgs := buildLikeWhereWith([]string{"c.claim", "c.title", "c.summary", "COALESCE(s.title, '')", "COALESCE(s.relative_path, '')"}, multiCharTerms, true)
+		cardWhere := []string{likeExpr, "NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)", "COALESCE(c.invalid_at, '') = ''"}
 		cardArgs := append([]interface{}{}, likeArgs...)
 		cardWhere, cardArgs = appendSearchFilters(cardWhere, cardArgs, "s", opts)
 		cardArgs = append(cardArgs, limit)
@@ -7414,8 +7631,8 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 	// Search facts by subject/object LIKE — use multi-char terms only for precision
 	if wantsSearchType(resultTypes, "fact") {
 		committed := len(results)
-		likeExpr, likeArgs := buildLikeWhereWith([]string{"f.subject", "f.object"}, multiCharTerms)
-		factWhere := []string{likeExpr, "NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)"}
+		likeExpr, likeArgs := buildLikeWhereWith([]string{"f.subject", "f.object"}, multiCharTerms, false)
+		factWhere := []string{likeExpr, "NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)", "COALESCE(f.invalid_at, '') = ''"}
 		factArgs := append([]interface{}{}, likeArgs...)
 		factWhere, factArgs = appendSearchFilters(factWhere, factArgs, "s", opts)
 		factArgs = append(factArgs, limit)
@@ -7458,28 +7675,45 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		}
 	}
 
-	// Search nodes by text LIKE — always search document_nodes regardless of
-	// card/fact results above. Uses ALL terms (including single CJK chars) for
-	// maximum recall against the original document full text. This is the
-	// root-cause fix for distillation loss: LIKE '%书%' matches "书籍" in the
-	// original text even when FTS and card LIKE cannot.
+	// Search nodes by text/title/source metadata/labels LIKE — rank in SQL by
+	// weighted term matches (multi-char = 3, single-char = 1) so LIMIT never
+	// cuts off strong multi-term hits behind arbitrary page-1 single-char hits.
 	if wantsSearchType(resultTypes, "node") {
 		committed := len(results)
 		nodeLimit := limit
 		if nodeLimit < 3 {
 			nodeLimit = 3
 		}
-		likeExpr, likeArgs := buildLikeWhereWith([]string{"n.text", "n.title"}, terms)
+		nodeCols := []string{"n.text", "n.title", "COALESCE(s.title, '')", "COALESCE(s.relative_path, '')", "COALESCE(s.topic_hint, '')"}
+		likeExpr, likeArgs := buildLikeWhereWith(nodeCols, terms, true)
 		nodeWhere := []string{likeExpr}
 		nodeArgs := append([]interface{}{}, likeArgs...)
 		nodeWhere, nodeArgs = appendSearchFilters(nodeWhere, nodeArgs, "s", opts)
+		orderExpr := "n.page ASC, n.id ASC"
+		if len(entityAnchors) == 0 && len(terms) > 1 {
+			rankExprs := make([]string, 0, len(terms)*2)
+			for _, term := range terms {
+				pattern := "%" + escapeLikePattern(term) + "%"
+				nodeW := 2
+				metaW := 1
+				if len([]rune(term)) >= 2 {
+					nodeW = 6
+					metaW = 2
+				}
+				rankExprs = append(rankExprs, "CASE WHEN (n.text LIKE ? ESCAPE '\\' OR n.title LIKE ? ESCAPE '\\') THEN "+strconv.Itoa(nodeW)+" ELSE 0 END")
+				nodeArgs = append(nodeArgs, pattern, pattern)
+				rankExprs = append(rankExprs, "CASE WHEN (COALESCE(s.title, '') LIKE ? ESCAPE '\\' OR COALESCE(s.relative_path, '') LIKE ? ESCAPE '\\' OR COALESCE(s.topic_hint, '') LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM knowledge_source_labels sl WHERE sl.source_id = s.id AND sl.label LIKE ? ESCAPE '\\')) THEN "+strconv.Itoa(metaW)+" ELSE 0 END")
+				nodeArgs = append(nodeArgs, pattern, pattern, pattern, pattern)
+			}
+			orderExpr = "(" + strings.Join(rankExprs, " + ") + ") DESC, n.page ASC, n.id ASC"
+		}
 		nodeArgs = append(nodeArgs, nodeLimit)
 		nodeQuery := `SELECT n.id, n.title, n.type, n.text, n.page,
 		s.id, s.kind, s.uri, s.canonical_uri, s.title, s.author, s.site_name, s.published_at, s.fetched_at, s.content_hash,
 		s.owner_id, s.tenant_id, s.project_path, s.topic_hint, s.source_trust, s.batch_id, s.relative_path, s.status, s.error_message, s.created_at, s.updated_at
 		FROM document_nodes n
 		JOIN knowledge_sources s ON s.id = n.source_id
-		WHERE ` + strings.Join(nodeWhere, " AND ") + ` ORDER BY n.page ASC, n.id ASC LIMIT ?`
+		WHERE ` + strings.Join(nodeWhere, " AND ") + ` ORDER BY ` + orderExpr + ` LIMIT ?`
 		rows, err := s.db.QueryContext(ctx, nodeQuery, nodeArgs...)
 		if err != nil {
 			return finishedRecall(results[:committed], err)
@@ -7502,24 +7736,30 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 			source.UpdatedAt = parseTime(updatedAt)
 			result.Source = source
 			result.ResultType = "node"
-			// Return the FULL node text when LIKE matches. Unlike FTS which may
-			// return many low-relevance nodes, LIKE with multi-term matching has
-			// already proven this node contains the query terms. Truncating to a
-			// fixed-size snippet loses information that the LLM needs to answer
-			// count/list questions accurately (e.g., "how many books").
-			// Average node is ~1300 chars (~325 tokens) — acceptable for LLM context.
 			result.Snippet = nodeText
-			// Score by number of distinct terms matched — nodes with more term hits
-			// are more likely to be relevant. This prevents single-char matches on
-			// common characters from ranking as high as multi-term matches.
-			textLower := strings.ToLower(nodeText)
-			matchCount := 0
+			nodeHaystack := strings.ToLower(nodeText + "\n" + result.NodeTitle)
+			metaHaystack := strings.ToLower(strings.Join([]string{source.Title, source.RelativePath, source.TopicHint}, "\n"))
+			matchScore := 0.0
 			for _, term := range terms {
-				if strings.Contains(textLower, strings.ToLower(term)) {
-					matchCount++
+				lt := strings.ToLower(term)
+				if strings.Contains(nodeHaystack, lt) {
+					if len([]rune(term)) >= 2 {
+						matchScore += 0.30
+					} else {
+						matchScore += 0.08
+					}
+				} else if strings.Contains(metaHaystack, lt) {
+					if len([]rune(term)) >= 2 {
+						matchScore += 0.08
+					} else {
+						matchScore += 0.02
+					}
 				}
 			}
-			result.Score = 1.5 + float64(matchCount)*0.3 // range: 1.8 (1 match) to ~5.0 (12 matches)
+			if matchScore > 0.90 {
+				matchScore = 0.90
+			}
+			result.Score = 1.0 + matchScore
 			result.Citation = formatResultCitation(result)
 			results = append(results, result)
 		}
@@ -7530,6 +7770,28 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 	}
 
 	return results, nil
+}
+
+func likeAllAnchorsWhereWithLabels(columns, anchors []string, includeLabels bool) (string, []interface{}) {
+	groups := make([]string, 0, len(anchors))
+	args := make([]interface{}, 0, len(anchors)*(len(columns)+1))
+	for _, anchor := range anchors {
+		conds := make([]string, 0, len(columns)+1)
+		pattern := "%" + escapeLikePattern(anchor) + "%"
+		for _, col := range columns {
+			conds = append(conds, col+" LIKE ? ESCAPE '\\'")
+			args = append(args, pattern)
+		}
+		if includeLabels {
+			conds = append(conds, "EXISTS (SELECT 1 FROM knowledge_source_labels sl WHERE sl.source_id = s.id AND sl.label LIKE ? ESCAPE '\\')")
+			args = append(args, pattern)
+		}
+		groups = append(groups, "("+strings.Join(conds, " OR ")+")")
+	}
+	if len(groups) == 0 {
+		return "", nil
+	}
+	return strings.Join(groups, " AND "), args
 }
 
 // escapeLikePattern makes a user-supplied term literal in a SQLite LIKE

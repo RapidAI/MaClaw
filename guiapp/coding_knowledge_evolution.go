@@ -53,8 +53,12 @@ func (a *App) CodingKnowledgeGraduateToSteering(id string) (string, error) {
 	steeringContent := buildSteeringFileFromExperience(exp)
 	filename := buildSteeringFilename(exp)
 
-	// Write to user-level steering directory
+	// Project-scoped steering rules belong inside that project's .maclaw/steering
+	// directory so inclusion: always never leaks into unrelated repositories.
 	steeringDir := filepath.Join(a.getMaclawBaseDir(), "steering")
+	if exp.Scope == knowledge.CodingScopeProject && strings.TrimSpace(exp.ProjectPath) != "" {
+		steeringDir = filepath.Join(strings.TrimSpace(exp.ProjectPath), ".maclaw", "steering")
+	}
 	if err := os.MkdirAll(steeringDir, 0o755); err != nil {
 		return "", fmt.Errorf("create steering dir: %w", err)
 	}

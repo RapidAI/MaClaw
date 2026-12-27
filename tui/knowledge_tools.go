@@ -4,38 +4,97 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"path/filepath"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
-	"github.com/RapidAI/CodeClaw/tui/commands"
 )
 
-// toolKnowledgeSearch performs an FTS search against the knowledge store.
+func tuiKnowledgeProjectPath(args map[string]interface{}, scope string) string {
+	if p, ok := args["project_path"].(string); ok && strings.TrimSpace(p) != "" {
+		return strings.TrimSpace(p)
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), knowledge.SaveScopeProject) {
+		if cwd, err := os.Getwd(); err == nil {
+			return strings.TrimSpace(cwd)
+		}
+	}
+	return ""
+}
+
+func tuiKnowledgeStringSlice(raw interface{}) []string {
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []interface{}:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			return []string{s}
+		}
+	}
+	return nil
+}
+
+func tuiKnowledgeFirstString(args map[string]interface{}, keys ...string) string {
+	for _, key := range keys {
+		if s, ok := args[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func tuiKnowledgeBool(args map[string]interface{}, key string, fallback bool) bool {
+	if v, ok := args[key].(bool); ok {
+		return v
+	}
+	return fallback
+}
+
+func tuiKnowledgeInt(args map[string]interface{}, key string, fallback int) int {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	}
+	return fallback
+}
+
+// toolKnowledgeSearch performs an FTS/hybrid search against the knowledge store.
 func (app *TUIApp) toolKnowledgeSearch(args map[string]interface{}) string {
 	if app.knowledgeStore == nil {
 		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
 	}
 	query, _ := args["query"].(string)
-	if query == "" {
+	if strings.TrimSpace(query) == "" {
 		return "Error: query parameter is required"
 	}
 
-	opts := knowledge.SearchOptions{
-		Query: query,
-		Limit: 8,
-	}
-	if scope, ok := args["search_scope"].(string); ok && scope != "" {
-		opts.SearchScope = scope
-	}
-	if limit, ok := args["limit"].(float64); ok && limit > 0 {
-		opts.Limit = int(limit)
-		if opts.Limit > 50 {
-			opts.Limit = 50
-		}
+	opts := knowledgetool.BuildSearchOptions(args, "", "")
+	if opts.ProjectPath == "" {
+		opts.ProjectPath = tuiKnowledgeProjectPath(args, opts.SearchScope)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -48,9 +107,40 @@ func (app *TUIApp) toolKnowledgeSearch(args map[string]interface{}) string {
 	if len(results) == 0 {
 		return knowledge.EmptySearchResultMessage
 	}
-	// Pass asset base dir for inline image thumbnail embedding.
-	assetDir := filepath.Join(commands.ResolveDataDir(), "knowledge_assets")
-	return formatKnowledgeSearchResults(results, assetDir)
+	results = knowledge.ProjectImageSearchResultsForTool(results)
+	return formatKnowledgeSearchResults(results)
+}
+
+// toolKnowledgeImageSearch searches imported images in the local knowledge store.
+func (app *TUIApp) toolKnowledgeImageSearch(args map[string]interface{}) string {
+	if app.knowledgeStore == nil {
+		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
+	}
+	query, _ := args["query"].(string)
+	if strings.TrimSpace(query) == "" {
+		return "Error: query parameter is required"
+	}
+
+	opts := knowledgetool.BuildSearchOptions(args, "", "")
+	if opts.ProjectPath == "" {
+		opts.ProjectPath = tuiKnowledgeProjectPath(args, opts.SearchScope)
+	}
+	if opts.Limit <= 0 || opts.Limit > 10 {
+		opts.Limit = 5
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	results, err := app.knowledgeStore.SearchImages(ctx, knowledge.ImageSearchOptions{SearchOptions: opts})
+	if err != nil {
+		return fmt.Sprintf("Error: knowledge image search failed: %v", err)
+	}
+	if len(results) == 0 {
+		return knowledge.EmptySearchResultMessage
+	}
+	results = knowledge.ProjectImageSearchResultsForTool(results)
+	return formatKnowledgeSearchResults(results)
 }
 
 // toolKnowledgeContextPack builds a citation-backed context bundle under a character budget.
@@ -59,31 +149,31 @@ func (app *TUIApp) toolKnowledgeContextPack(args map[string]interface{}) string 
 		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
 	}
 	query, _ := args["query"].(string)
-	if query == "" {
+	if strings.TrimSpace(query) == "" {
 		return "Error: query parameter is required"
 	}
 
-	searchOpts := knowledge.SearchOptions{
-		Query: query,
-		Limit: 20,
+	searchOpts := knowledgetool.BuildSearchOptions(args, "", "")
+	if searchOpts.ProjectPath == "" {
+		searchOpts.ProjectPath = tuiKnowledgeProjectPath(args, searchOpts.SearchScope)
 	}
-	if scope, ok := args["search_scope"].(string); ok && scope != "" {
-		searchOpts.SearchScope = scope
+	if searchOpts.Limit < 20 {
+		searchOpts.Limit = 20
 	}
 
-	maxItems := 8
-	if mi, ok := args["max_items"].(float64); ok && mi > 0 {
-		maxItems = int(mi)
-		if maxItems > 30 {
-			maxItems = 30
-		}
+	maxItems := tuiKnowledgeInt(args, "max_items", 8)
+	if maxItems <= 0 {
+		maxItems = 8
 	}
-	maxChars := 6000
-	if mc, ok := args["max_chars"].(float64); ok && mc > 0 {
-		maxChars = int(mc)
-		if maxChars > 20000 {
-			maxChars = 20000
-		}
+	if maxItems > 30 {
+		maxItems = 30
+	}
+	maxChars := tuiKnowledgeInt(args, "max_chars", 6000)
+	if maxChars <= 0 {
+		maxChars = 6000
+	}
+	if maxChars > 20000 {
+		maxChars = 20000
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -108,25 +198,30 @@ func (app *TUIApp) toolKnowledgeSaveText(args map[string]interface{}) string {
 	if app.knowledgeStore == nil {
 		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
 	}
-	text, _ := args["text"].(string)
-	if text == "" {
-		// Try "content" as alias.
-		text, _ = args["content"].(string)
-	}
+	text := tuiKnowledgeFirstString(args, "text", "content")
 	if text == "" {
 		return "Error: text parameter is required"
 	}
 
-	title, _ := args["title"].(string)
-	topicHint, _ := args["topic_hint"].(string)
+	title := tuiKnowledgeFirstString(args, "title")
+	topicHint := tuiKnowledgeFirstString(args, "topic_hint")
+	saveScope := tuiKnowledgeFirstString(args, "save_scope")
+	kind := tuiKnowledgeFirstString(args, "kind")
+	labels := tuiKnowledgeStringSlice(args["labels"])
+	projectPath := tuiKnowledgeProjectPath(args, saveScope)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	source, err := app.knowledgeStore.SaveText(ctx, knowledge.TextSaveRequest{
-		Text:      text,
-		Title:     title,
-		TopicHint: topicHint,
+		Text:        text,
+		Title:       title,
+		Kind:        kind,
+		TopicHint:   topicHint,
+		SaveScope:   saveScope,
+		ProjectPath: projectPath,
+		Labels:      labels,
+		AutoLabels:  tuiKnowledgeBool(args, "auto_labels", len(labels) == 0),
 	})
 	if err != nil {
 		return fmt.Sprintf("Error: failed to save text: %v", err)
@@ -169,10 +264,10 @@ func (app *TUIApp) syncVerifiedFactKnowledge(fact agent.SessionFact) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	if _, err := app.knowledgeStore.ApplyVerifiedFact(ctx, knowledge.VerifiedFactRequest{
-		Entity:  fact.Entity,
-		Claim:   fact.Claim,
+		Entity:   fact.Entity,
+		Claim:    fact.Claim,
 		Evidence: fact.Evidence,
-		Aliases: append([]string(nil), fact.Aliases...),
+		Aliases:  append([]string(nil), fact.Aliases...),
 	}); err != nil {
 		log.Printf("[session-facts] knowledge verified-fact sync failed: %v", err)
 	}
@@ -183,19 +278,26 @@ func (app *TUIApp) toolKnowledgeSaveURL(args map[string]interface{}) string {
 	if app.knowledgeStore == nil {
 		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
 	}
-	url, _ := args["url"].(string)
-	if url == "" {
+	rawURL := tuiKnowledgeFirstString(args, "url", "link", "href", "uri", "target")
+	if rawURL == "" {
 		return "Error: url parameter is required"
 	}
 
-	topicHint, _ := args["topic_hint"].(string)
+	topicHint := tuiKnowledgeFirstString(args, "topic_hint")
+	saveScope := tuiKnowledgeFirstString(args, "save_scope")
+	labels := tuiKnowledgeStringSlice(args["labels"])
+	projectPath := tuiKnowledgeProjectPath(args, saveScope)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	source, err := app.knowledgeStore.SaveURL(ctx, knowledge.URLSaveRequest{
-		URL:       url,
-		TopicHint: topicHint,
+		URL:         rawURL,
+		TopicHint:   topicHint,
+		SaveScope:   saveScope,
+		ProjectPath: projectPath,
+		Labels:      labels,
+		AutoLabels:  tuiKnowledgeBool(args, "auto_labels", len(labels) == 0),
 	})
 	if err != nil {
 		return fmt.Sprintf("Error: failed to save URL: %v", err)
@@ -207,14 +309,112 @@ func (app *TUIApp) toolKnowledgeSaveURL(args map[string]interface{}) string {
 	return result
 }
 
-// formatKnowledgeSearchResults formats search results for LLM consumption.
-// When assetBaseDir is non-empty, image results include inline thumbnail markers
-// that the frontend can parse and render as images.
-func formatKnowledgeSearchResults(results []knowledge.SearchResult, assetBaseDir ...string) string {
-	baseDir := ""
-	if len(assetBaseDir) > 0 {
-		baseDir = assetBaseDir[0]
+func (app *TUIApp) toolKnowledgeImportDirectory(args map[string]interface{}) string {
+	if app.knowledgeStore == nil {
+		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
 	}
+	rootPath := tuiKnowledgeFirstString(args, "root_path", "path", "dir", "directory", "folder", "root")
+	if rootPath == "" {
+		return "Error: root_path parameter is required"
+	}
+	action := strings.ToLower(tuiKnowledgeFirstString(args, "action"))
+	saveScope := tuiKnowledgeFirstString(args, "save_scope")
+	includeExts := tuiKnowledgeStringSlice(args["include_exts"])
+	if len(includeExts) == 0 && app.appConfig.KnowledgeIncludeImages {
+		includeExts = append(append([]string(nil), knowledge.DefaultIncludeExts...), knowledge.ImageIncludeExts...)
+	}
+	var maxFileBytes int64
+	if mb := tuiKnowledgeInt(args, "max_file_mb", 0); mb > 0 {
+		maxFileBytes = int64(mb) * 1024 * 1024
+	}
+	req := knowledge.NormalizeDirectoryImportRequest(knowledge.DirectoryImportRequest{
+		RootPath:     rootPath,
+		SaveScope:    saveScope,
+		ProjectPath:  tuiKnowledgeProjectPath(args, saveScope),
+		TopicHint:    tuiKnowledgeFirstString(args, "topic_hint"),
+		Recursive:    tuiKnowledgeBool(args, "recursive", true),
+		IncludeExts:  includeExts,
+		ExcludeGlobs: tuiKnowledgeStringSlice(args["exclude_globs"]),
+		MaxFileBytes: maxFileBytes,
+		Labels:       tuiKnowledgeStringSlice(args["labels"]),
+		DistillMode:  tuiKnowledgeFirstString(args, "distill_mode"),
+		AutoLabels:   tuiKnowledgeBool(args, "auto_labels", false),
+		DryRun:       action == "scan",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if action == "scan" {
+		scan, err := app.knowledgeStore.ScanDirectory(ctx, req)
+		if err != nil {
+			return fmt.Sprintf("Error: knowledge directory scan failed: %v", err)
+		}
+		return fmt.Sprintf("Scanned directory %s: total=%d, queued=%d, skipped=%d", rootPath, scan.TotalFiles, scan.QueuedFiles, scan.SkippedFiles)
+	}
+	res, err := app.knowledgeStore.ImportDirectory(ctx, req)
+	if err != nil {
+		return fmt.Sprintf("Error: knowledge directory import failed: %v", err)
+	}
+	return fmt.Sprintf("Imported directory %s: imported=%d, skipped=%d, duplicate=%d, failed=%d", rootPath, res.ImportedFiles, res.SkippedFiles, res.DuplicateFiles, res.FailedFiles)
+}
+
+func (app *TUIApp) toolKnowledgeImportFiles(args map[string]interface{}) string {
+	if app.knowledgeStore == nil {
+		return "Error: knowledge base is not configured. Import documents first with: maclaw-tui knowledge import <path>"
+	}
+	filePaths := tuiKnowledgeStringSlice(args["file_paths"])
+	if len(filePaths) == 0 {
+		filePaths = tuiKnowledgeStringSlice(args["paths"])
+	}
+	if len(filePaths) == 0 {
+		filePaths = tuiKnowledgeStringSlice(args["files"])
+	}
+	if len(filePaths) == 0 {
+		if single := tuiKnowledgeFirstString(args, "file_path", "path"); single != "" {
+			filePaths = []string{single}
+		}
+	}
+	if len(filePaths) == 0 {
+		return "Error: file_paths parameter is required"
+	}
+	action := strings.ToLower(tuiKnowledgeFirstString(args, "action"))
+	saveScope := tuiKnowledgeFirstString(args, "save_scope")
+	var maxFileBytes int64
+	if mb := tuiKnowledgeInt(args, "max_file_mb", 0); mb > 0 {
+		maxFileBytes = int64(mb) * 1024 * 1024
+	}
+	req := knowledge.DirectoryImportRequest{
+		RootPath:     tuiKnowledgeFirstString(args, "root_path"),
+		SaveScope:    saveScope,
+		ProjectPath:  tuiKnowledgeProjectPath(args, saveScope),
+		TopicHint:    tuiKnowledgeFirstString(args, "topic_hint"),
+		IncludeExts:  tuiKnowledgeStringSlice(args["include_exts"]),
+		ExcludeGlobs: tuiKnowledgeStringSlice(args["exclude_globs"]),
+		MaxFileBytes: maxFileBytes,
+		Labels:       tuiKnowledgeStringSlice(args["labels"]),
+		DistillMode:  tuiKnowledgeFirstString(args, "distill_mode"),
+		AutoLabels:   tuiKnowledgeBool(args, "auto_labels", false),
+		DryRun:       action == "scan",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if action == "scan" {
+		scan, err := app.knowledgeStore.ScanFiles(ctx, req, filePaths)
+		if err != nil {
+			return fmt.Sprintf("Error: knowledge files scan failed: %v", err)
+		}
+		return fmt.Sprintf("Scanned %d files: queued=%d, skipped=%d", len(filePaths), scan.QueuedFiles, scan.SkippedFiles)
+	}
+	res, err := app.knowledgeStore.ImportFiles(ctx, req, filePaths)
+	if err != nil {
+		return fmt.Sprintf("Error: knowledge files import failed: %v", err)
+	}
+	return fmt.Sprintf("Imported %d files: imported=%d, skipped=%d, duplicate=%d, failed=%d", len(filePaths), res.ImportedFiles, res.SkippedFiles, res.DuplicateFiles, res.FailedFiles)
+}
+
+// formatKnowledgeSearchResults formats search results for terminal/LLM consumption.
+// Base64 [KB_IMAGE:...] markers are intentionally omitted in TUI because terminal
+// output cannot render inline data URLs.
+func formatKnowledgeSearchResults(results []knowledge.SearchResult, _ ...string) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("Found %d results:\n\n", len(results)))
 	b.WriteString(knowledge.SearchResultsHeader)
@@ -231,22 +431,25 @@ func formatKnowledgeSearchResults(results []knowledge.SearchResult, assetBaseDir
 			text = "(no snippet)"
 		}
 
-		// Image result: annotate with [图片] prefix + inline thumbnail
 		if r.NodeType == knowledge.NodeTypeImage || r.Source.Kind == knowledge.SourceKindImage {
-			prefix := "[图片] "
-			b.WriteString(fmt.Sprintf("%d. [%.2f] %s%s\n   %s\n", i+1, r.Score, prefix, source, text))
-			// Embed inline thumbnail marker (frontend renders as image)
-			if baseDir != "" {
-				if embed := knowledge.EmbedImageThumbForSearchResult(r, baseDir); embed != nil {
-					b.WriteString("   ")
-					b.WriteString(knowledge.FormatKBImageMarker(embed))
-					b.WriteString("\n")
-				}
+			displayTitle := knowledge.SafeImageDisplayText(source)
+			if displayTitle == "" {
+				displayTitle = "knowledge image"
 			}
-			if r.Citation != "" {
-				b.WriteString(fmt.Sprintf("   图片路径: %s\n", r.Citation))
+			assetID := ""
+			if r.Media != nil && knowledge.IsSafeImageAssetID(r.Media.AssetID) {
+				assetID = r.Media.AssetID
+			} else if knowledge.IsSafeImageAssetID(r.Source.ID) {
+				assetID = r.Source.ID
 			}
-			b.WriteString("   提示: 使用 send_file 工具可将此图片发送给用户，或图片已通过上方标记显示给用户\n")
+			b.WriteString(fmt.Sprintf("%d. [%.2f] [图片] %s", i+1, r.Score, displayTitle))
+			if assetID != "" {
+				b.WriteString(fmt.Sprintf(" (asset_id: %s)", assetID))
+			}
+			b.WriteString(fmt.Sprintf("\n   %s\n", text))
+			if cite := knowledge.FormatImageCitationLabel(r); cite != "" {
+				b.WriteString(fmt.Sprintf("   引用: %s\n", cite))
+			}
 		} else {
 			b.WriteString(fmt.Sprintf("%d. [%.2f] %s\n   %s\n", i+1, r.Score, source, text))
 		}

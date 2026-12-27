@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/enterpriseknowledge"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -93,10 +94,15 @@ func (h *IMMessageHandler) readTrustedKnowledge(principalID, query string) (stri
 	ctx, cancel := trustedKnowledgeReadContext(knowledgeSearchContext(h.app.knowledgeContext()))
 	defer cancel()
 	owner, lineage, _ := knowledgeOwnerScope(principalID)
+	searchScope := ""
+	if trustedDesktopPrincipal(principalID) {
+		searchScope = "all"
+	}
 	results, err := store.Search(ctx, knowledge.SearchOptions{
 		Query:             query,
 		OwnerID:           owner,
 		OwnerLineage:      lineage,
+		SearchScope:       searchScope,
 		IncludeEmptyOwner: false,
 		UseMembership:     true,
 		Limit:             semanticTrustedKnowledgeReadLimit,
@@ -105,17 +111,22 @@ func (h *IMMessageHandler) readTrustedKnowledge(principalID, query string) (stri
 		return "", err
 	}
 	owned := make([]knowledge.SearchResult, 0, len(results))
+	isDesktop := trustedDesktopPrincipal(principalID)
 	for _, item := range results {
-		if !trustedKnowledgeSourceOwned(item.Source, principalID) {
-			continue
+		if trustedKnowledgeSourceOwned(item.Source, principalID) || (isDesktop && strings.TrimSpace(item.LibraryID) != "") {
+			owned = append(owned, item)
 		}
-		owned = append(owned, item)
+	}
+	if isDesktop {
+		if entResults, entErr := h.app.EnterpriseKnowledgeSearch(query, ""); entErr == nil && len(entResults) > 0 {
+			owned = enterpriseknowledge.MergeSearchResults(owned, entResults, semanticTrustedKnowledgeReadLimit, true)
+		}
 	}
 	owned, err = store.AttachSearchNodeContext(ctx, query, owned)
 	if err != nil {
 		return "", err
 	}
-	return semanticTrustedKnowledgeReadProjection(owned), nil
+	return semanticTrustedKnowledgeReadProjectionWithAssets(owned, store.ImageAssetBaseDir()), nil
 }
 
 func trustedKnowledgeReadContext(parent context.Context) (context.Context, context.CancelFunc) {
@@ -129,13 +140,17 @@ func trustedKnowledgeReadContext(parent context.Context) (context.Context, conte
 }
 
 func semanticTrustedKnowledgeReadProjection(results []knowledge.SearchResult) string {
-	results = knowledge.ProjectImageSearchResultsForTool(results)
-	if len(results) == 0 {
+	return semanticTrustedKnowledgeReadProjectionWithAssets(results, "")
+}
+
+func semanticTrustedKnowledgeReadProjectionWithAssets(results []knowledge.SearchResult, assetBaseDir string) string {
+	projected := knowledge.ProjectImageSearchResultsForTool(results)
+	if len(projected) == 0 {
 		return "No matching knowledge found."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Found %d knowledge hits:\n", len(results))
-	for i, item := range results {
+	fmt.Fprintf(&b, "Found %d knowledge hits:\n", len(projected))
+	for i, item := range projected {
 		title := strings.TrimSpace(item.CardTitle)
 		if title == "" {
 			title = strings.TrimSpace(item.Source.Title)
@@ -149,6 +164,13 @@ func semanticTrustedKnowledgeReadProjection(results []knowledge.SearchResult) st
 		fmt.Fprintf(&b, "%d. %s\n", i+1, title)
 		if body := strings.TrimSpace(knowledge.SearchEvidenceText(item)); body != "" && body != title {
 			fmt.Fprintf(&b, "   %s\n", body)
+		}
+		if assetBaseDir != "" && (item.NodeType == knowledge.NodeTypeImage || item.Source.Kind == knowledge.SourceKindImage) {
+			if embed := knowledge.EmbedImageThumbForSearchResult(results[i], assetBaseDir); embed != nil {
+				if marker := knowledge.FormatKBImageMarker(embed); marker != "" {
+					fmt.Fprintf(&b, "   %s\n", marker)
+				}
+			}
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

@@ -1,6 +1,8 @@
 package knowledge
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -20,12 +22,12 @@ type ImageReference struct {
 
 // imageRefPatterns are regexes for detecting image references in text.
 var imageRefPatterns = []*regexp.Regexp{
-	// Markdown: ![alt](path)
-	regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+\.(?:png|jpg|jpeg|gif|webp|bmp|svg))\)`),
+	// Markdown: ![alt](path) or ![alt](<path>) or ![alt](path "title")
+	regexp.MustCompile(`(?i)!\[([^\]]*)\]\(\s*<?([^)>\s"']+\.(?:png|jpg|jpeg|gif|webp|bmp|svg))>?(?:\s+["'][^"']*["'])?\s*\)`),
 	// HTML: <img src="path" alt="...">
-	regexp.MustCompile(`<img[^>]+src=["']([^"']+\.(?:png|jpg|jpeg|gif|webp|bmp|svg))["'][^>]*>`),
+	regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+\.(?:png|jpg|jpeg|gif|webp|bmp|svg))["'][^>]*>`),
 	// HTML alt extraction helper
-	regexp.MustCompile(`alt=["']([^"']*)["']`),
+	regexp.MustCompile(`(?i)alt=["']([^"']*)["']`),
 }
 
 // BuildImageReferenceMap scans text DocumentNodes for image file references.
@@ -121,31 +123,35 @@ func resolveImageRefPath(refPath, sourceDir, rootPath string) string {
 		return ""
 	}
 	// Skip URLs
-	if strings.HasPrefix(refPath, "http://") || strings.HasPrefix(refPath, "https://") {
+	lower := strings.ToLower(refPath)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		return ""
 	}
 	// Skip data URIs
-	if strings.HasPrefix(refPath, "data:") {
+	if strings.HasPrefix(lower, "data:") {
 		return ""
 	}
 
-	// Resolve relative to source directory
+	// Resolve relative to source directory first.
 	var absPath string
 	if filepath.IsAbs(refPath) {
-		absPath = refPath
+		absPath = filepath.Clean(refPath)
 	} else {
-		absPath = filepath.Join(sourceDir, refPath)
+		absPath = filepath.Clean(filepath.Join(sourceDir, refPath))
 	}
 
-	// Clean and normalize
-	absPath = filepath.Clean(absPath)
-
-	// Also try resolving relative to root
-	if rootPath != "" {
-		altPath := filepath.Clean(filepath.Join(rootPath, refPath))
-		// Prefer the path that's within rootPath
-		if strings.HasPrefix(altPath, rootPath) {
-			absPath = altPath
+	// Only fall back to rootPath when the source-relative candidate does not
+	// exist on disk (e.g. root-relative Markdown links like "assets/arch.png")
+	// and the root-relative candidate does exist within rootPath.
+	if rootPath != "" && !filepath.IsAbs(refPath) {
+		cleanRoot := filepath.Clean(rootPath)
+		if _, err := os.Stat(absPath); err != nil {
+			altPath := filepath.Clean(filepath.Join(cleanRoot, strings.TrimLeft(refPath, "/\\")))
+			if rel, relErr := filepath.Rel(cleanRoot, altPath); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				if _, altErr := os.Stat(altPath); altErr == nil {
+					return altPath
+				}
+			}
 		}
 	}
 
@@ -174,4 +180,45 @@ func ClassifyImageKind(ext string) string {
 		return SourceKindImage
 	}
 	return ""
+}
+
+func hasQueuedStandaloneImage(items []ImportItem) bool {
+	for _, it := range items {
+		if it.Status == ItemStatusQueued && it.Kind == SourceKindImage {
+			return true
+		}
+	}
+	return false
+}
+
+// buildBatchImageReferenceMap loads the Markdown/text sources already committed
+// during this import batch and extracts local image references for pass 2.
+func (s *SQLiteStore) buildBatchImageReferenceMap(ctx context.Context, sourceIDs []string, rootPath string) map[string][]ImageReference {
+	if s == nil || s.db == nil || len(sourceIDs) == 0 {
+		return nil
+	}
+	sources := make([]Source, 0, len(sourceIDs))
+	nodesBySource := make(map[string][]DocumentNode, len(sourceIDs))
+	for _, id := range sourceIDs {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		src, err := s.GetSource(ctx, id)
+		if err != nil {
+			continue
+		}
+		if src.Kind != SourceKindMarkdown && src.Kind != SourceKindText {
+			continue
+		}
+		nodes, err := s.ListNodesBySource(ctx, src.ID, 500)
+		if err != nil || len(nodes) == 0 {
+			continue
+		}
+		sources = append(sources, src)
+		nodesBySource[src.ID] = nodes
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	return BuildImageReferenceMap(sources, nodesBySource, rootPath)
 }

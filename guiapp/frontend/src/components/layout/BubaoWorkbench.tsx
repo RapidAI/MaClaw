@@ -1387,15 +1387,16 @@ export function BubaoWorkbench({
                     return;
                 }
             }
+            const attachedPaths = target.files.map((f) => (f.path || "").trim()).filter(Boolean);
             const opsEligible = bubaoOpsBindingAvailable()
-                && target.files.length === 0
+                && (target.files.length === 0 || attachedPaths.length > 0)
                 && (target.plan.kind === "config" || target.plan.kind === "create_task");
             if (!opsEligible) {
                 runFinalPlan();
                 return;
             }
             updateBubaoChatMessage(target.replyId, "", { composing: true, thinking: true });
-            void bubaoOpsTurn(target.text ?? "", lang ?? "").then((ops) => {
+            void bubaoOpsTurn(target.text ?? "", lang ?? "", undefined, attachedPaths).then((ops) => {
                 if (ops && ops.handled && ops.status !== "not_handled") {
                     const opsReply = bubaoOpsDisplayReply(ops, target.plan.reply);
                     updateBubaoChatMessage(target.replyId, opsReply, { composing: false, thinking: false });
@@ -4308,16 +4309,17 @@ export function BubaoWorkbench({
         // Skill、MCP、会话、记忆、知识库、异常台账，模型直接调用登记过的
         // 后端动作完成，绝不新建多余的 Agent 任务；真正需要派活的业务请求
         // 模型返回 not_handled，无缝回退到下方的常规派活链路。
+        const attachedPaths = files.map((f) => (f.path || "").trim()).filter(Boolean);
         const opsEligible = bubaoOpsBindingAvailable()
             && !opts?.kind
             && !opts?.local
-            && files.length === 0
+            && (files.length === 0 || attachedPaths.length > 0)
             && (plan.kind === "config" || plan.kind === "create_task");
         if (opsEligible) {
             if (plan.kind === "config" || smallTalkCandidate) {
                 updateBubaoChatMessage(replyId, "", { composing: true, thinking: true });
             }
-            const ops = await bubaoOpsTurn(effectiveText, lang ?? "");
+            const ops = await bubaoOpsTurn(effectiveText, lang ?? "", undefined, attachedPaths);
             if (turn !== turnSeqRef.current) return;
             if (ops && ops.handled && ops.status !== "not_handled") {
                 const opsReply = bubaoOpsDisplayReply(ops, effectivePlan.reply);

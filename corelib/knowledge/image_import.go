@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -414,7 +415,7 @@ func (s *SQLiteStore) processOneExtractedImage(
 			logKnowledgeImageEvent("describe_failed", "", 0)
 		} else {
 			node.Text = FormatImageNodeText(desc)
-			if desc.Title != "" && node.Title == "" {
+			if desc.Title != "" && (node.Title == "" || isPlaceholderImageTitle(node.Title)) {
 				node.Title = desc.Title
 			}
 			if desc.OCRText != "" {
@@ -534,20 +535,53 @@ func (s *SQLiteStore) ProcessStandaloneImage(
 		metadata[MetaImageRefNode] = refs[0].NodeID
 	}
 
+	nodeText := FormatImageNodeText(desc)
+	if baseName := strings.TrimSpace(fileNameWithoutExt(hints.FileName)); baseName != "" && !strings.Contains(strings.ToLower(nodeText), strings.ToLower(baseName)) {
+		nodeText = strings.TrimSpace(nodeText + "\n" + baseName)
+	}
+
 	node := DocumentNode{
 		ID:         NewID("kdn"),
 		SourceID:   source.ID,
 		Type:       NodeTypeImage,
 		Title:      desc.Title,
-		Text:       FormatImageNodeText(desc),
+		Text:       nodeText,
 		Metadata:   metadata,
-		TokenCount: estimateTokens(FormatImageNodeText(desc)),
+		TokenCount: estimateTokens(nodeText),
 	}
 
 	return []DocumentNode{node}
 }
 
 // --- helpers ---
+
+// isPlaceholderImageTitle reports whether a parser-supplied image node title is
+// a generic positional placeholder rather than a meaningful alt text or caption.
+func isPlaceholderImageTitle(title string) bool {
+	lower := strings.ToLower(strings.TrimSpace(title))
+	if lower == "" {
+		return true
+	}
+	for _, prefix := range []string{"pdf image ", "picture ", "image ", "image", "图片 ", "图片"} {
+		if strings.HasPrefix(lower, prefix) {
+			rest := strings.TrimSpace(strings.TrimPrefix(lower, prefix))
+			if rest == "" {
+				return true
+			}
+			allDigitsOrDots := true
+			for _, r := range rest {
+				if (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' {
+					allDigitsOrDots = false
+					break
+				}
+			}
+			if allDigitsOrDots {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // cleanImageNodeMetadata removes internal temp keys that shouldn't be persisted.
 func cleanImageNodeMetadata(node *DocumentNode) {

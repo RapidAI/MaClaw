@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -57,7 +58,14 @@ func ExtractPPTXImages(source Source, filePath string, textNodes []DocumentNode)
 	mediaData := make(map[string][]byte)
 	mediaReadFailed := make(map[string]bool)
 
-	for slideNum, refs := range slideImages {
+	slideNums := make([]int, 0, len(slideImages))
+	for slideNum := range slideImages {
+		slideNums = append(slideNums, slideNum)
+	}
+	sort.Ints(slideNums)
+
+	for _, slideNum := range slideNums {
+		refs := slideImages[slideNum]
 		slideContext := slideTextMap[slideNum]
 		for _, ref := range refs {
 			data, ok := mediaData[ref.mediaPath]
@@ -184,13 +192,30 @@ func parsePPTXSlideImages(r *zip.ReadCloser, slideRels map[string]map[string]str
 		}
 	}
 
-	// Sort by name to get correct slide order
+	// Sort numerically by slide number (slide1.xml, slide2.xml, ..., slide10.xml)
+	// rather than lexicographically (which puts slide10.xml before slide2.xml).
+	pptxSlideNumber := func(name string) int {
+		base := strings.TrimPrefix(filepath.Base(name), "slide")
+		base = strings.TrimSuffix(base, ".xml")
+		n, err := strconv.Atoi(base)
+		if err != nil {
+			return 0
+		}
+		return n
+	}
 	sort.Slice(slideFiles, func(i, j int) bool {
+		ni, nj := pptxSlideNumber(slideFiles[i].Name), pptxSlideNumber(slideFiles[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
 		return slideFiles[i].Name < slideFiles[j].Name
 	})
 
 	for slideIdx, f := range slideFiles {
-		slideNum := slideIdx + 1
+		slideNum := pptxSlideNumber(f.Name)
+		if slideNum <= 0 {
+			slideNum = slideIdx + 1
+		}
 		rels := slideRels[f.Name]
 		if len(rels) == 0 {
 			continue

@@ -3164,7 +3164,7 @@ func (c *remoteCodingCallbacks) BuildTools(userText string) []map[string]interfa
 		tools = append(tools, codingKnowledgeSearchToolDef())
 	}
 	if c != nil && c.agent != nil && c.agent.generalKB != nil {
-		tools = append(tools, knowledgeSearchToolDef(), knowledgeImageSearchToolDef())
+		tools = append(tools, knowledgeSearchToolDef(), knowledgeImageSearchToolDef(), knowledgeSaveToolDef())
 		tools = appendCodingDataOntologyTools(tools)
 	}
 	if c != nil && c.agent != nil && c.agent.memoryStore != nil {
@@ -4002,6 +4002,9 @@ func (c *remoteCodingCallbacks) executeRemoteTool(name, argsJSON string) string 
 		return result
 	case "knowledge_image_search":
 		result = c.executeRemoteKnowledgeImageSearch(normalizedArgsJSON)
+		return result
+	case "knowledge_save":
+		result = c.executeRemoteKnowledgeSave(normalizedArgsJSON)
 		return result
 	case "memory_search":
 		result = c.executeRemoteMemorySearch(normalizedArgsJSON)
@@ -7118,34 +7121,36 @@ func (c *remoteCodingCallbacks) executeRemoteKnowledgeSearch(argsJSON string) st
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf("参数解析失败: %v", err)
 	}
-	query, _ := args["query"].(string)
-	if query == "" {
-		return "Error: query parameter is required"
+	var app *App
+	if c.agent.handler != nil {
+		app = c.agent.handler.app
 	}
+	text, _, _ := runCodingGeneralKnowledgeSearch(
+		app,
+		c.agent.generalKB,
+		args,
+		c.agent.projectDir,
+		c.agent.taskPermissionOwnerID(),
+		"请使用 ssh_read_file、ssh_list_dir 或 ssh_bash 获取一手项目证据。",
+	)
+	return text
+}
 
-	ctx, cancel := context.WithTimeout(knowledgeSearchContext(context.Background()), 8*time.Second)
-	defer cancel()
-
-	results, err := c.agent.generalKB.Search(ctx, codingKnowledgeReadOptions(knowledge.SearchOptions{
-		Query: query,
-		Limit: 5,
-	}, c.agent.projectDir, c.agent.taskPermissionOwnerID()))
-	if err != nil {
-		return fmt.Sprintf("项目知识库当前不可用；请使用 ssh_read_file、ssh_list_dir 或 ssh_bash 获取一手项目证据。(%v)", err)
+// executeRemoteKnowledgeSave handles knowledge_save tool call on RemoteCodingSubAgent.
+func (c *remoteCodingCallbacks) executeRemoteKnowledgeSave(argsJSON string) string {
+	if c == nil || c.agent == nil || c.agent.generalKB == nil {
+		return "项目知识库未配置，无法保存知识。"
 	}
-	results = knowledge.ProjectImageSearchResultsForTool(results)
-	if len(results) == 0 {
-		return fmt.Sprintf("未找到与 %q 相关的项目资料。", query)
+	var args map[string]interface{}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return fmt.Sprintf("参数解析失败: %v", err)
 	}
-
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("找到 %d 条相关项目资料：\n\n", len(results)))
-	for i, r := range results {
-		source := knowledge.FormatSourceLabel(r)
-		text := remoteKnowledgeSnippet(r)
-		b.WriteString(fmt.Sprintf("%d. [%.1f] **%s**\n   %s\n\n", i+1, r.Score, source, text))
+	var app *App
+	if c.agent.handler != nil {
+		app = c.agent.handler.app
 	}
-	return corememory.WrapUntrustedRecall("knowledge", b.String())
+	text, _ := runCodingGeneralKnowledgeSave(app, c.agent.generalKB, args, c.agent.projectDir, c.agent.taskPermissionOwnerID())
+	return text
 }
 
 // executeRemoteKnowledgeImageSearch searches the local, display-capable image
@@ -7225,8 +7230,8 @@ func remoteKnowledgeSnippet(r knowledge.SearchResult) string {
 	if text == "" {
 		return "(no content)"
 	}
-	if len([]rune(text)) > 300 {
-		text = string([]rune(text)[:300]) + "..."
+	if len([]rune(text)) > 1200 {
+		text = string([]rune(text)[:1200]) + "..."
 	}
 	return text
 }

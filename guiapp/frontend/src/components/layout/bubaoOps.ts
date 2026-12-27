@@ -26,7 +26,7 @@ export interface BubaoOpsTurnResult {
 }
 
 type BubaoOpsBindings = {
-    BubaoOpsTurn?: (req: { text: string; lang?: string; mentioned_tasks?: BubaoOpsMentionedTask[] }) => Promise<BubaoOpsTurnResult>;
+    BubaoOpsTurn?: (req: { text: string; lang?: string; mentioned_tasks?: BubaoOpsMentionedTask[]; file_paths?: string[] }) => Promise<BubaoOpsTurnResult>;
     BubaoOpsConfirm?: (token: string) => Promise<BubaoOpsTurnResult>;
 };
 
@@ -57,13 +57,17 @@ export async function bubaoOpsTurn(
     text: string,
     lang: string,
     mentionedTasks?: readonly BubaoOpsMentionedTask[],
+    filePaths?: readonly string[],
 ): Promise<BubaoOpsTurnResult | null> {
     const turn = readOpsBinding("BubaoOpsTurn");
     if (typeof turn !== "function") return null;
     try {
-        const req: { text: string; lang?: string; mentioned_tasks?: BubaoOpsMentionedTask[] } = { text, lang };
+        const req: { text: string; lang?: string; mentioned_tasks?: BubaoOpsMentionedTask[]; file_paths?: string[] } = { text, lang };
         if (mentionedTasks && mentionedTasks.length > 0) {
             req.mentioned_tasks = [...mentionedTasks];
+        }
+        if (filePaths && filePaths.length > 0) {
+            req.file_paths = filePaths.map((p) => p.trim()).filter(Boolean);
         }
         return await turn(req);
     } catch (err) {

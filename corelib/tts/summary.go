@@ -148,8 +148,35 @@ func isInternalResponseMetadataLine(line string) bool {
 // are useful in the desktop detail view but are not part of an assistant's
 // answer. Hardware clients use the returned text for both their result page and
 // TTS, keeping the two output channels consistent.
+func stripKBImageMarkersForTTS(text string) string {
+	const prefix = "[KB_IMAGE:"
+	if !strings.Contains(text, prefix) {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	pos := 0
+	for pos < len(text) {
+		idx := strings.Index(text[pos:], prefix)
+		if idx < 0 {
+			out.WriteString(text[pos:])
+			break
+		}
+		out.WriteString(text[pos : pos+idx])
+		markerStart := pos + idx
+		closeRel := strings.IndexByte(text[markerStart:], ']')
+		if closeRel < 0 {
+			out.WriteString(text[markerStart:])
+			break
+		}
+		pos = markerStart + closeRel + 1
+	}
+	return out.String()
+}
+
 func StripInternalResponseMetadata(text string) string {
 	text = strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff")
+	text = stripKBImageMarkersForTTS(text)
 	lines := strings.Split(text, "\n")
 	kept := make([]string, 0, len(lines))
 	firstContent := true

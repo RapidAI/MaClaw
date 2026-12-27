@@ -156,6 +156,7 @@ var localChildExtraTools = map[string]bool{
 	"current_datetime":               true,
 	"coding_knowledge_search":        true,
 	"knowledge_search":               true,
+	"knowledge_image_search":         true,
 	"memory_search":                  true,
 	"data_ontology_readiness":        true,
 	"data_ontology_search_terms":     true,

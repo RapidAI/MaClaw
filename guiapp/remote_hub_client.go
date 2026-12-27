@@ -16,6 +16,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	coreim "github.com/RapidAI/CodeClaw/corelib/im"
+	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/qqbot"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
@@ -3210,8 +3211,40 @@ func (c *RemoteHubClient) handleNicknameAssigned(msg inboundHubEnvelope) {
 	})
 }
 
+// sanitizeIMAgentResponseKBImages strips [KB_IMAGE:...] display markers from
+// outbound IM replies so messaging channels never receive raw base64 data URLs
+// as literal text. When the reply does not already carry an ImageKey, the first
+// valid KB image marker is promoted to a native IM image attachment (preferring
+// the 480px managed preview when registered locally, falling back to the
+// marker's thumbnail JPEG).
+func (c *RemoteHubClient) sanitizeIMAgentResponseKBImages(resp *IMAgentResponse) *IMAgentResponse {
+	if resp == nil || !strings.Contains(resp.Text, knowledge.KBImageMarkerPrefix) {
+		return resp
+	}
+	cleaned, embeds := knowledge.ExtractAndStripKBImageMarkers(resp.Text)
+	copied := *resp
+	copied.Text = cleaned
+	if copied.ImageKey == "" && len(embeds) > 0 {
+		first := embeds[0]
+		if c != nil && c.app != nil && knowledge.IsSafeImageAssetID(first.AssetID) {
+			if preview := c.app.KnowledgeGetImagePreview(first.AssetID); preview["preview_data_url"] != "" {
+				if idx := strings.Index(preview["preview_data_url"], ","); idx > 0 {
+					copied.ImageKey = preview["preview_data_url"][idx+1:]
+				}
+			}
+		}
+		if copied.ImageKey == "" {
+			if idx := strings.Index(first.DataURL, ","); idx > 0 {
+				copied.ImageKey = first.DataURL[idx+1:]
+			}
+		}
+	}
+	return &copied
+}
+
 // sendIMAgentResponse sends the Agent's reply back to Hub.
 func (c *RemoteHubClient) sendIMAgentResponse(requestID string, resp *IMAgentResponse) error {
+	resp = c.sanitizeIMAgentResponseKBImages(resp)
 	if resp != nil {
 		log.Printf("[hub-client] im.agent_response sending request=%s text_runes=%d voice=%t voice_parts=%d error=%t deferred=%t",
 			requestID, len([]rune(resp.Text)), resp.VoiceData != "", len(resp.VoiceParts), resp.Error != "", resp.Deferred)

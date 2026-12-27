@@ -79,7 +79,7 @@ import {
 import { ATTACHMENT_DOC_SHOT_WIDTH } from "./attachmentOpeningPreview";
 import { partitionUserAttachments, UserAttachmentChip } from "./UserAttachmentChip";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
-import { isSafeKBImageDataURL, KB_IMAGE_MARKER_RE } from "./kbImageValidation";
+import { isSafeKBImageDataURL, KB_IMAGE_INLINE_MARKER_RE, KB_IMAGE_MARKER_RE } from "./kbImageValidation";
 
 import { assistantLiveActivityLabel, codingThoughtTextIsBlank, codingTimelineLastThoughtIndex } from "./assistantLiveActivity";
 import { isTraditionalLang } from "../../i18n";
@@ -823,6 +823,35 @@ function splitEmphasisContainingMath(text: string): EmphasisPiece[] | null {
 }
 
 export function renderInlineMarkdown(text: string, t: Theme, quietCode = false): React.ReactNode[] {
+    if (text.includes("[KB_IMAGE:")) {
+        KB_IMAGE_INLINE_MARKER_RE.lastIndex = 0;
+        const parts: React.ReactNode[] = [];
+        let lastIndex = 0;
+        let match: RegExpExecArray | null;
+        let foundValid = false;
+        while ((match = KB_IMAGE_INLINE_MARKER_RE.exec(text)) !== null) {
+            const [full, assetId, dataUrl] = match;
+            if (!isSafeKBImageDataURL(dataUrl)) {
+                continue;
+            }
+            foundValid = true;
+            if (match.index > lastIndex) {
+                parts.push(...renderInlineMarkdownNoKBImage(text.slice(lastIndex, match.index), t, quietCode));
+            }
+            parts.push(<KBImageThumbnail key={`kbimg-${match.index}-${assetId}`} assetId={assetId} dataUrl={dataUrl} theme={t} />);
+            lastIndex = match.index + full.length;
+        }
+        if (foundValid) {
+            if (lastIndex < text.length) {
+                parts.push(...renderInlineMarkdownNoKBImage(text.slice(lastIndex), t, quietCode));
+            }
+            return parts;
+        }
+    }
+    return renderInlineMarkdownNoKBImage(text, t, quietCode);
+}
+
+function renderInlineMarkdownNoKBImage(text: string, t: Theme, quietCode = false): React.ReactNode[] {
     // `$`, `$$`, `\(`, and `\[` open inline math. A $$ pair in a sentence is
     // one formula, not two dollars. Backticks hide those openers, so a line
     // with none of them is one text segment.

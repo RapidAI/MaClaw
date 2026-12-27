@@ -161,6 +161,7 @@ func (h *IMMessageHandler) ingestTrustedKnowledge(principalID, text, url, path s
 		if err != nil {
 			return "", err
 		}
+		h.app.triggerKnowledgeCloudSync()
 		return semanticTrustedKnowledgeIngestProjection("URL", source), nil
 	}
 	if utf8.RuneCountInString(text) > semanticTrustedKnowledgeIngestMaxRunes {
@@ -173,6 +174,8 @@ func (h *IMMessageHandler) ingestTrustedKnowledge(principalID, text, url, path s
 	if err != nil {
 		return "", err
 	}
+	h.app.syncMemoryFromVerifiedKnowledgeText(text)
+	h.app.triggerKnowledgeCloudSync()
 	return semanticTrustedKnowledgeIngestProjection("Text", source), nil
 }
 
@@ -198,12 +201,18 @@ func (h *IMMessageHandler) ingestTrustedKnowledgePath(ctx context.Context, store
 		if err != nil {
 			return "", err
 		}
+		if result.ImportedFiles > 0 {
+			h.app.triggerKnowledgeCloudSync()
+		}
 		return semanticTrustedKnowledgeImportProjection("Directory", display, result), nil
 	}
 	req.RootPath = workspace
 	result, err := store.ImportFiles(ctx, req, []string{absPath})
 	if err != nil {
 		return "", err
+	}
+	if result.ImportedFiles > 0 {
+		h.app.triggerKnowledgeCloudSync()
 	}
 	return semanticTrustedKnowledgeImportProjection("File", display, result), nil
 }

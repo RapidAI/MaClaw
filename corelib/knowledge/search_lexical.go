@@ -233,13 +233,6 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 	// 3. FTS found card/fact results but missed relevant document_nodes content
 	//    (distillation loss: cards/facts may not cover all original document text)
 	if containsNoSpaceScriptRunes(opts.Query) && !strictAnchorsAlreadyCovered(opts.Query, results, likeLimit) {
-		// For no-space scripts, run LIKE fallback to search document_nodes original
-		// text when lexical FTS has not already covered a composite name. FTS
-		// tokenization mismatch means FTS may find some nodes (via "马勇"
-		// matching page 1) but miss others (page 2 has "书籍" which doesn't match
-		// query token "书"). LIKE handles arbitrary substrings correctly.
-		// Performance: O(nodes × terms) string matching. For typical knowledge bases
-		// (<2000 nodes, <12 terms), this is <50ms — acceptable tradeoff for recall.
 		likeOpts := opts
 		if likeLimit > 0 {
 			likeOpts.Limit = likeLimit
@@ -250,6 +243,38 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 		results = appendFinishedRecall(results, likeResults)
 		if err := unreadRecallError(results, likeErr); err != nil {
 			return nil, err
+		}
+	} else if !containsNoSpaceScriptRunes(opts.Query) && strings.TrimSpace(opts.rawFTSQuery) == "" {
+		// Multi-word non-CJK queries default to strict AND in buildFTSQuery.
+		// When strict AND yields no matches (e.g. "Redis cache timeout" against
+		// a doc mentioning "Redis" and "timeout", or substring/identifier/title/
+		// label queries like "auth" -> "auth_token"), relax to OR FTS and a
+		// bounded LIKE fallback over node text + source metadata/labels.
+		if len(results) == 0 {
+			if orQuery := buildFTSQueryOR(opts.Query); orQuery != "" && orQuery != ftsQuery {
+				orOpts := opts
+				orOpts.rawFTSQuery = orQuery
+				orResults, orErr := s.collectLexicalResults(ctx, orOpts, orQuery, candidateLimit, likeLimit)
+				if orErr == nil {
+					for i := range orResults {
+						orResults[i].Score *= 0.85
+					}
+					results = appendFinishedRecall(results, orResults)
+				} else if unreadErr == nil {
+					unreadErr = orErr
+				}
+			}
+		}
+		if len(results) < opts.Limit {
+			likeOpts := opts
+			if likeLimit > 0 {
+				likeOpts.Limit = likeLimit
+			}
+			likeResults, likeErr := s.searchLatinLikeFallback(ctx, likeOpts)
+			results = appendFinishedRecall(results, likeResults)
+			if err := unreadRecallError(results, likeErr); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := unreadRecallError(results, unreadErr); err != nil {
@@ -287,14 +312,33 @@ func appendFinishedRecall(have, extra []SearchResult) []SearchResult {
 	if len(extra) == 0 {
 		return have
 	}
+	indexByKey := make(map[string]int, len(have))
 	seen := make(map[string]struct{}, len(have)+len(extra))
-	for _, result := range have {
+	for i, result := range have {
 		markSearchResultIDs(seen, result)
+		if key := searchResultEntityKey(result); key != "" {
+			if _, exists := indexByKey[key]; !exists {
+				indexByKey[key] = i
+			}
+		}
 	}
 	for _, extraResult := range extra {
 		if searchResultIDsSeen(seen, extraResult) {
+			// An exact FTS hit on a small corpus can have a small positive BM25
+			// score (< 1.0) while LIKE fallback assigns a synthetic >= 1.0 score.
+			// Ensure an item matched by both FTS and LIKE always outranks a
+			// LIKE-only partial hit instead of keeping its lower raw BM25 score.
+			if key := searchResultEntityKey(extraResult); key != "" {
+				if idx, ok := indexByKey[key]; ok {
+					boosted := extraResult.Score + 0.5
+					if boosted > have[idx].Score {
+						have[idx].Score = boosted
+					}
+				}
+			}
 			continue
 		}
+		indexByKey[searchResultEntityKey(extraResult)] = len(have)
 		have = append(have, extraResult)
 		markSearchResultIDs(seen, extraResult)
 	}

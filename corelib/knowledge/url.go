@@ -1029,7 +1029,7 @@ func (s *SQLiteStore) replaceSourceDerivedRowsWithSpreadsheet(ctx context.Contex
 
 func isRefreshableFileSource(kind string) bool {
 	switch kind {
-	case SourceKindMarkdown, SourceKindText, SourceKindDOCX, SourceKindPDF, SourceKindPPT, SourceKindPPTX, SourceKindXLSX, SourceKindCSV, SourceKindDOC, SourceKindXLS:
+	case SourceKindMarkdown, SourceKindText, SourceKindDOCX, SourceKindPDF, SourceKindPPT, SourceKindPPTX, SourceKindXLSX, SourceKindCSV, SourceKindDOC, SourceKindXLS, SourceKindImage:
 		return true
 	default:
 		return false

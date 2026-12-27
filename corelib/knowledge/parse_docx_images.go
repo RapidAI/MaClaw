@@ -193,8 +193,13 @@ func parseDocxRels(r *zip.ReadCloser) (map[string]string, error) {
 				}
 			}
 			// Only image relationships
-			if strings.Contains(relType, "/image") || strings.HasPrefix(target, "media/") {
-				relsMap[id] = "word/" + target
+			if strings.Contains(relType, "/image") || strings.Contains(target, "media/") {
+				cleanTarget := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(target), "\\", "/"), "/")
+				cleanTarget = strings.TrimPrefix(cleanTarget, "./")
+				if !strings.HasPrefix(cleanTarget, "word/") {
+					cleanTarget = "word/" + cleanTarget
+				}
+				relsMap[id] = cleanTarget
 			}
 		}
 		break
@@ -344,12 +349,16 @@ func getTextNodeContext(index int, textNodes []DocumentNode, maxRunes int) (befo
 
 // BuildImageHintsFromNode constructs ImageHints from a DocumentNode's metadata.
 func BuildImageHintsFromNode(node DocumentNode, source Source) ImageHints {
+	parentTitle := node.Title
+	if isPlaceholderImageTitle(parentTitle) {
+		parentTitle = ""
+	}
 	return ImageHints{
 		FileName:      fmt.Sprintf("%s_image_%s", source.Title, node.ID),
 		ContextBefore: node.Metadata["context_before"],
 		ContextAfter:  node.Metadata["context_after"],
 		AltText:       node.Metadata[MetaImageAltText],
-		ParentTitle:   node.Title,
+		ParentTitle:   parentTitle,
 		PageNumber:    node.Page,
 		SourceTitle:   source.Title,
 		OwnerID:       source.OwnerID,

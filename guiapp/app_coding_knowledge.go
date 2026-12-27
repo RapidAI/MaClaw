@@ -359,16 +359,38 @@ func (a *App) CodingKnowledgeSearch(query string, limit int, filter knowledge.Co
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	statuses := []string{knowledge.CodingStatusCandidate, knowledge.CodingStatusActive, knowledge.CodingStatusVerified, knowledge.CodingStatusDeprecated}
+	if st := strings.TrimSpace(filter.Status); st != "" {
+		statuses = []string{st}
+	}
+	wantCategory := strings.ToLower(strings.TrimSpace(filter.Category))
+	searchLimit := limit
+	if wantCategory != "" && searchLimit < 100 {
+		searchLimit = 100
+	}
 	items, err := store.SearchExperiences(ctx, knowledge.CodingSearchOptions{
 		Query:       query,
-		Limit:       limit,
+		Limit:       searchLimit,
 		Scope:       filter.Scope,
 		Language:    filter.Language,
-		Status:      []string{knowledge.CodingStatusCandidate, knowledge.CodingStatusActive, knowledge.CodingStatusVerified, knowledge.CodingStatusDeprecated},
+		ProjectPath: filter.ProjectPath,
+		Status:      statuses,
 		OmitContent: true,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if wantCategory != "" {
+		filtered := make([]knowledge.CodingExperience, 0, len(items))
+		for _, exp := range items {
+			if strings.EqualFold(strings.TrimSpace(exp.Category), wantCategory) {
+				filtered = append(filtered, exp)
+				if len(filtered) >= limit {
+					break
+				}
+			}
+		}
+		items = filtered
 	}
 	return codingExperienceUIList(items), nil
 }

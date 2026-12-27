@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"io"
 	"os"
@@ -689,16 +690,21 @@ func saveScaledJPEG(src image.Image, dstPath string, maxW, maxH int, fitSquare b
 
 	var dstW, dstH int
 	if fitSquare {
-		// Fit within maxW x maxH square, maintaining aspect ratio.
-		ratio := float64(srcW) / float64(srcH)
-		if ratio > 1 {
-			// Landscape
-			dstW = maxW
-			dstH = int(float64(maxW) / ratio)
+		// Fit within maxW x maxH square, maintaining aspect ratio without upscaling.
+		if srcW <= maxW && srcH <= maxH {
+			dstW = srcW
+			dstH = srcH
 		} else {
-			// Portrait or square
-			dstH = maxH
-			dstW = int(float64(maxH) * ratio)
+			ratio := float64(srcW) / float64(srcH)
+			if ratio > 1 {
+				// Landscape
+				dstW = maxW
+				dstH = int(float64(maxW) / ratio)
+			} else {
+				// Portrait or square
+				dstH = maxH
+				dstW = int(float64(maxH) * ratio)
+			}
 		}
 	} else {
 		// Scale to maxW, proportional height.
@@ -720,6 +726,7 @@ func saveScaledJPEG(src image.Image, dstPath string, maxW, maxH int, fitSquare b
 	}
 
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	draw.BiLinear.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
 
 	f, err := os.Create(dstPath)

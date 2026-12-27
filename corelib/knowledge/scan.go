@@ -208,6 +208,9 @@ func ScanFiles(ctx context.Context, req DirectoryImportRequest, filePaths []stri
 
 // ScanFilesProgress is ScanFiles with optional progress callbacks.
 func ScanFilesProgress(ctx context.Context, req DirectoryImportRequest, filePaths []string, existingHashes map[string]struct{}, onProgress ScanProgressFunc) (DirectoryImportResult, []ImportItem, error) {
+	if len(req.IncludeExts) == 0 {
+		req.IncludeExts = append(append([]string(nil), DefaultIncludeExts...), ImageIncludeExts...)
+	}
 	req = NormalizeDirectoryImportRequest(req)
 	filePaths = splitFilePathInputs(filePaths)
 	cleaned := make([]string, 0, len(filePaths))

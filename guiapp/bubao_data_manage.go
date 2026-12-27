@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
 )
 
@@ -159,11 +162,16 @@ func BubaoDataCatalog() []BubaoDataDomain {
 		{
 			ID:      "knowledge",
 			Title:   "知识库",
-			Summary: "收进来的资料：存一段、改元数据、删一份。",
+			Summary: "收进来的资料与图片：搜索、搜图、看详情、列出、存文字、存网页、导入文件或图片、改元数据、删一份。",
 			Actions: []BubaoDataAction{
-				{ID: "knowledge.list", Domain: "knowledge", Title: "列出知识库", Summary: "读一遍知识库里的资料。"},
-				{ID: "knowledge.save", Domain: "knowledge", Title: "存进知识库", Summary: "把一段内容存进知识库。"},
-				{ID: "knowledge.update", Domain: "knowledge", Title: "改知识库条目", Summary: "改一份资料的元数据或标签。"},
+				{ID: "knowledge.list", Domain: "knowledge", Title: "列出知识库", Summary: "按条件列出知识库里的资料（可用 query 过滤）。"},
+				{ID: "knowledge.search", Domain: "knowledge", Title: "搜索知识库", Summary: "按关键词检索知识库（含本地资料、图片描述与企业知识库）。"},
+				{ID: "knowledge.image_search", Domain: "knowledge", Title: "搜索知识库图片", Summary: "按关键词搜索已导入的图片并展示缩略图。"},
+				{ID: "knowledge.get", Domain: "knowledge", Title: "查看知识库详情", Summary: "读取指定知识库条目的摘要和内容片段。"},
+				{ID: "knowledge.save", Domain: "knowledge", Title: "存进知识库", Summary: "把一段文字存进知识库。"},
+				{ID: "knowledge.save_url", Domain: "knowledge", Title: "收藏网页到知识库", Summary: "抓取公开网址的正文存进知识库（content 或 fields.url 填网址）。"},
+				{ID: "knowledge.import_file", Domain: "knowledge", Title: "导入文件或图片到知识库", Summary: "把本地文档、图片或目录导入知识库（targets 或 working_dir 填路径）。"},
+				{ID: "knowledge.update", Domain: "knowledge", Title: "改知识库条目", Summary: "改一份资料的标题、主题提示或标签。"},
 				{ID: "knowledge.delete", Domain: "knowledge", Title: "删除知识库条目", Summary: "删掉一份资料。", RequiresConfirm: true, Destructive: true},
 			},
 		},
@@ -251,8 +259,10 @@ type BubaoDataWriteRequest struct {
 	Fields map[string]interface{} `json:"fields,omitempty"`
 	// Entry 是 MCP 服务器的登记内容（mcp.register 用）。
 	Entry map[string]interface{} `json:"entry,omitempty"`
-	// Kind 是哪一类（mcp.register 用："local" 或 "remote"）。
+	// Kind 是哪一类（mcp.register / knowledge.save 用）。
 	Kind string `json:"kind,omitempty"`
+	// Targets 是批量目标路径或 ID（knowledge.import_file 用）。
+	Targets []string `json:"targets,omitempty"`
 	// Confirm 是人点过头了没有。
 	//
 	// 要确认的动作（删除、密钥、部署、花钱）没有这一位就不许做 ——
@@ -314,7 +324,13 @@ func (a *App) BubaoDataRead(req BubaoDataReadRequest) (map[string]interface{}, e
 	case "memory.list":
 		return a.bubaoDataReadMemory(req.Category, req.Query, req.Limit)
 	case "knowledge.list":
-		return a.bubaoDataReadKnowledge(req.Limit)
+		return a.bubaoDataReadKnowledge(req.Query, req.Limit)
+	case "knowledge.search":
+		return a.bubaoDataSearchKnowledge(req.Query, req.Limit)
+	case "knowledge.image_search":
+		return a.bubaoDataSearchKnowledgeImages(req.Query, req.Limit)
+	case "knowledge.get":
+		return a.bubaoDataGetKnowledge(req.ID, req.Limit)
 	default:
 		return nil, fmt.Errorf("这个动作不能读：%s", action.ID)
 	}
@@ -412,6 +428,10 @@ func (a *App) bubaoDataApply(action BubaoDataAction, req BubaoDataWriteRequest) 
 		return a.bubaoDataApplyMemoryDelete(req)
 	case "knowledge.save":
 		return a.bubaoDataApplyKnowledgeSave(req)
+	case "knowledge.save_url":
+		return a.bubaoDataApplyKnowledgeSaveURL(req)
+	case "knowledge.import_file":
+		return a.bubaoDataApplyKnowledgeImportFile(req)
 	case "knowledge.update":
 		return a.bubaoDataApplyKnowledgeUpdate(req)
 	case "knowledge.delete":
@@ -1334,11 +1354,17 @@ func (a *App) bubaoDataApplyMemoryDelete(req BubaoDataWriteRequest) (BubaoDataWr
 
 // --- 知识库 ---
 
-func (a *App) bubaoDataReadKnowledge(limit int) (map[string]interface{}, error) {
+func (a *App) bubaoDataReadKnowledge(query string, limit int) (map[string]interface{}, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	sources, err := a.KnowledgeListSources(knowledgeListOptionsForBubao())
+	if limit > 500 {
+		limit = 500
+	}
+	opts := knowledgeListOptionsForBubao()
+	opts.Query = strings.TrimSpace(query)
+	opts.Limit = limit
+	sources, err := a.KnowledgeListSources(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1347,16 +1373,196 @@ func (a *App) bubaoDataReadKnowledge(limit int) (map[string]interface{}, error) 
 	}
 	items := make([]map[string]interface{}, 0, len(sources))
 	for _, source := range sources {
-		items = append(items, map[string]interface{}{
-			"id":         source.ID,
-			"title":      source.Title,
-			"kind":       source.Kind,
-			"uri":        source.URI,
-			"status":     source.Status,
-			"topic_hint": source.TopicHint,
-		})
+		safe := knowledge.ProjectImageSourceForTool(source)
+		item := map[string]interface{}{
+			"id":         safe.ID,
+			"title":      safe.Title,
+			"kind":       safe.Kind,
+			"uri":        safe.URI,
+			"status":     safe.Status,
+			"topic_hint": safe.TopicHint,
+			"labels":     safe.Labels,
+		}
+		if !safe.UpdatedAt.IsZero() {
+			item["updated_at"] = safe.UpdatedAt.UTC().Format("2006-01-02 15:04")
+		}
+		items = append(items, item)
 	}
 	return map[string]interface{}{"items": items, "count": len(items)}, nil
+}
+
+func (a *App) bubaoDataSearchKnowledge(query string, limit int) (map[string]interface{}, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, errors.New("搜索关键词是空的")
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	results, err := a.KnowledgeSearch(knowledge.SearchOptions{
+		Query:       query,
+		SearchScope: "all",
+		Limit:       limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	results = knowledge.ProjectImageSearchResultsForTool(results)
+	items := make([]map[string]interface{}, 0, len(results))
+	for _, r := range results {
+		title := strings.TrimSpace(r.Source.Title)
+		if title == "" {
+			title = knowledge.FormatSourceLabel(r)
+		}
+		snippet := strings.TrimSpace(knowledge.BestContentText(r))
+		if len([]rune(snippet)) > 500 {
+			snippet = string([]rune(snippet)[:500]) + "..."
+		}
+		item := map[string]interface{}{
+			"source_id":   r.Source.ID,
+			"title":       title,
+			"kind":        r.Source.Kind,
+			"result_type": r.ResultType,
+			"score":       r.Score,
+			"citation":    r.Citation,
+			"snippet":     snippet,
+		}
+		if r.Media != nil && knowledge.IsSafeImageAssetID(r.Media.AssetID) {
+			item["media_asset_id"] = r.Media.AssetID
+		}
+		items = append(items, item)
+	}
+	return map[string]interface{}{"query": query, "items": items, "count": len(items)}, nil
+}
+
+func (a *App) bubaoDataSearchKnowledgeImages(query string, limit int) (map[string]interface{}, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, errors.New("搜索关键词是空的")
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 10 {
+		limit = 10
+	}
+	results, err := a.KnowledgeSearchImages(knowledge.ImageSearchOptions{
+		SearchOptions: knowledge.SearchOptions{
+			Query:       query,
+			SearchScope: "all",
+			Limit:       limit,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	assetBaseDir := filepath.Join(a.GetDataDir(), "knowledge_assets")
+	items := make([]map[string]interface{}, 0, len(results))
+	markers := make([]string, 0, len(results))
+	for _, r := range results {
+		if r.NodeType != knowledge.NodeTypeImage && r.Source.Kind != knowledge.SourceKindImage {
+			continue
+		}
+		title := knowledge.SafeImageDisplayText(r.NodeTitle)
+		if title == "" {
+			title = knowledge.SafeImageDisplayText(r.Source.Title)
+		}
+		if title == "" {
+			title = "知识库图片"
+		}
+		desc := strings.TrimSpace(knowledge.BestContentText(r))
+		if len([]rune(desc)) > 400 {
+			desc = string([]rune(desc)[:400]) + "..."
+		}
+		assetID := ""
+		if r.Media != nil && knowledge.IsSafeImageAssetID(r.Media.AssetID) {
+			assetID = r.Media.AssetID
+		} else if knowledge.IsSafeImageAssetID(r.Source.ID) {
+			assetID = r.Source.ID
+		}
+		item := map[string]interface{}{
+			"source_id":   r.Source.ID,
+			"asset_id":    assetID,
+			"title":       title,
+			"description": desc,
+			"citation":    knowledge.FormatImageCitationLabel(r),
+			"score":       r.Score,
+		}
+		if embed := knowledge.EmbedImageThumbForSearchResult(r, assetBaseDir); embed != nil {
+			if marker := knowledge.FormatKBImageMarker(embed); marker != "" {
+				markers = append(markers, marker)
+				item["has_thumbnail"] = true
+			}
+		}
+		items = append(items, item)
+	}
+	out := map[string]interface{}{"query": query, "items": items, "count": len(items)}
+	if len(markers) > 0 {
+		out["display_markers"] = markers
+	}
+	return out, nil
+}
+
+func (a *App) bubaoDataGetKnowledge(id string, limit int) (map[string]interface{}, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, errors.New("没有指定资料 ID")
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	digest, err := a.KnowledgeSourceDigest(id, 0, 5, 5, 0)
+	if err != nil {
+		return nil, err
+	}
+	safe := knowledge.ProjectImageSourceForTool(digest.Source)
+	nodes, _ := a.KnowledgePreviewNodesBySource(id, limit)
+	nodeItems := make([]map[string]interface{}, 0, len(nodes))
+	for _, n := range nodes {
+		preview := strings.TrimSpace(n.Text)
+		if len([]rune(preview)) > 500 {
+			preview = string([]rune(preview)[:500]) + "..."
+		}
+		entry := map[string]interface{}{
+			"id":      n.ID,
+			"type":    n.Type,
+			"title":   n.Title,
+			"page":    n.Page,
+			"preview": preview,
+		}
+		if n.ImageAssetID != "" {
+			entry["image_asset_id"] = n.ImageAssetID
+		}
+		nodeItems = append(nodeItems, entry)
+	}
+	summary := ""
+	for _, card := range digest.Cards {
+		if s := strings.TrimSpace(card.Summary); s != "" {
+			summary = s
+			break
+		}
+	}
+	return map[string]interface{}{
+		"id":         safe.ID,
+		"title":      safe.Title,
+		"kind":       safe.Kind,
+		"uri":        safe.URI,
+		"status":     safe.Status,
+		"topic_hint": safe.TopicHint,
+		"labels":     safe.Labels,
+		"summary":    summary,
+		"topics":     digest.Topics,
+		"node_count": digest.NodeCount,
+		"card_count": digest.CardCount,
+		"fact_count": digest.FactCount,
+		"nodes":      nodeItems,
+	}, nil
 }
 
 // bubaoDataApplyKnowledgeSave 把一段内容存进知识库。
@@ -1369,15 +1575,158 @@ func (a *App) bubaoDataApplyKnowledgeSave(req BubaoDataWriteRequest) (BubaoDataW
 		content,
 		req.Name,
 		req.Category,
-		knowledgeSourceKindForBubao(req.Fields),
+		knowledgeSourceKindForBubaoWithTopLevel(req.Kind, req.Fields),
 		req.Tags,
 	))
 	if err != nil {
 		return BubaoDataWriteResult{}, err
 	}
+	a.triggerKnowledgeCloudSync()
 	return BubaoDataWriteResult{
 		Message: "存进知识库了。",
 		Changed: map[string]interface{}{"id": source.ID, "title": source.Title},
+	}, nil
+}
+
+// bubaoDataApplyKnowledgeSaveURL 把公开网页存进知识库。
+func (a *App) bubaoDataApplyKnowledgeSaveURL(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
+	rawURL := strings.TrimSpace(req.Content)
+	if rawURL == "" {
+		rawURL = bubaoDataString(req.Fields, "url")
+	}
+	if rawURL == "" {
+		return BubaoDataWriteResult{}, errors.New("没有提供要收藏的网址")
+	}
+	labels := append([]string(nil), req.Tags...)
+	if len(labels) == 0 {
+		labels = bubaoDataStrings(req.Fields, "labels")
+	}
+	topicHint := strings.TrimSpace(req.Category)
+	if topicHint == "" {
+		topicHint = strings.TrimSpace(req.Description)
+	}
+	source, err := a.KnowledgeSaveURL(rawURL, knowledge.SaveScopePersonal, topicHint, "", labels, len(labels) == 0)
+	if err != nil {
+		return BubaoDataWriteResult{}, err
+	}
+	return BubaoDataWriteResult{
+		Message: "网页存进知识库了。",
+		Changed: map[string]interface{}{"id": source.ID, "title": source.Title, "uri": source.URI},
+	}, nil
+}
+
+// bubaoDataApplyKnowledgeImportFile 导入本地文件、图片或目录到知识库。
+func (a *App) bubaoDataApplyKnowledgeImportFile(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
+	paths := make([]string, 0, len(req.Targets)+2)
+	seen := make(map[string]struct{})
+	addPath := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		paths = append(paths, p)
+	}
+	for _, t := range req.Targets {
+		addPath(t)
+	}
+	addPath(req.WorkingDir)
+	addPath(bubaoDataString(req.Fields, "path"))
+	for _, p := range bubaoDataStrings(req.Fields, "paths") {
+		addPath(p)
+	}
+	if len(paths) == 0 {
+		addPath(req.Content)
+	}
+	if len(paths) == 0 {
+		return BubaoDataWriteResult{}, errors.New("没有指定要导入的文件或目录路径")
+	}
+	labels := append([]string(nil), req.Tags...)
+	if len(labels) == 0 {
+		labels = bubaoDataStrings(req.Fields, "labels")
+	}
+	topicHint := strings.TrimSpace(req.Category)
+	if topicHint == "" {
+		topicHint = strings.TrimSpace(req.Description)
+	}
+	allExts := make([]string, 0, len(knowledge.DefaultIncludeExts)+len(knowledge.ImageIncludeExts))
+	allExts = append(allExts, knowledge.DefaultIncludeExts...)
+	allExts = append(allExts, knowledge.ImageIncludeExts...)
+
+	var filePaths []string
+	var dirPaths []string
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			return BubaoDataWriteResult{}, fmt.Errorf("找不到路径：%s", filepath.Base(p))
+		}
+		if info.IsDir() {
+			dirPaths = append(dirPaths, p)
+		} else {
+			filePaths = append(filePaths, p)
+		}
+	}
+
+	imported, skipped, dupes, failed := 0, 0, 0, 0
+	for _, dir := range dirPaths {
+		res, err := a.KnowledgeImportDirectory(knowledge.DirectoryImportRequest{
+			RootPath:    dir,
+			SaveScope:   knowledge.SaveScopePersonal,
+			TopicHint:   topicHint,
+			Labels:      labels,
+			AutoLabels:  len(labels) == 0,
+			Recursive:   true,
+			IncludeExts: allExts,
+		})
+		if err != nil {
+			return BubaoDataWriteResult{}, err
+		}
+		imported += res.ImportedFiles
+		skipped += res.SkippedFiles
+		dupes += res.DuplicateFiles
+		failed += res.FailedFiles
+	}
+	if len(filePaths) > 0 {
+		res, err := a.KnowledgeImportFiles(a.knowledgeContext(), knowledge.DirectoryImportRequest{
+			SaveScope:   knowledge.SaveScopePersonal,
+			TopicHint:   topicHint,
+			Labels:      labels,
+			AutoLabels:  len(labels) == 0,
+			IncludeExts: allExts,
+		}, filePaths)
+		if err != nil {
+			return BubaoDataWriteResult{}, err
+		}
+		imported += res.ImportedFiles
+		skipped += res.SkippedFiles
+		dupes += res.DuplicateFiles
+		failed += res.FailedFiles
+	}
+	if imported > 0 {
+		a.triggerKnowledgeCloudSync()
+	}
+	msg := fmt.Sprintf("导入完成：新增 %d 份", imported)
+	if dupes > 0 {
+		msg += fmt.Sprintf("，已存在跳过 %d 份", dupes)
+	}
+	if skipped > 0 {
+		msg += fmt.Sprintf("，不支持跳过 %d 份", skipped)
+	}
+	if failed > 0 {
+		msg += fmt.Sprintf("，失败 %d 份", failed)
+	}
+	msg += "。"
+	return BubaoDataWriteResult{
+		Message: msg,
+		Changed: map[string]interface{}{
+			"imported":  imported,
+			"duplicate": dupes,
+			"skipped":   skipped,
+			"failed":    failed,
+		},
 	}, nil
 }
 
@@ -1387,16 +1736,18 @@ func (a *App) bubaoDataApplyKnowledgeUpdate(req BubaoDataWriteRequest) (BubaoDat
 	if id == "" {
 		return BubaoDataWriteResult{}, errors.New("没有找到这份资料")
 	}
-	if len(req.Fields) == 0 {
+	hasTopLevel := strings.TrimSpace(req.Name) != "" || strings.TrimSpace(req.Description) != "" || len(req.Tags) > 0
+	if len(req.Fields) == 0 && !hasTopLevel {
 		return BubaoDataWriteResult{}, errors.New("没有要改的内容")
 	}
 	source, err := a.KnowledgeUpdateSourceMetadata(knowledgeSourceUpdateRequestForBubao(id, req))
 	if err != nil {
 		return BubaoDataWriteResult{}, err
 	}
+	a.triggerKnowledgeCloudSync()
 	return BubaoDataWriteResult{
 		Message: "资料改好了。",
-		Changed: map[string]interface{}{"id": source.ID},
+		Changed: map[string]interface{}{"id": source.ID, "title": source.Title},
 	}, nil
 }
 

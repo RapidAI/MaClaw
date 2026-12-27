@@ -102,6 +102,54 @@ func ParseKBImageMarker(marker string) *SearchResultImageEmbed {
 	}
 }
 
+// ExtractAndStripKBImageMarkers removes all [KB_IMAGE:...] markers from text
+// and returns the cleaned text along with any validated embeds extracted from
+// those markers. Non-GUI channels (IM, hardware/TTS, TUI) use this so raw
+// base64 data URLs never leak as literal text.
+func ExtractAndStripKBImageMarkers(text string) (string, []SearchResultImageEmbed) {
+	if !strings.Contains(text, KBImageMarkerPrefix) {
+		return text, nil
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	var embeds []SearchResultImageEmbed
+	pos := 0
+	for pos < len(text) {
+		idx := strings.Index(text[pos:], KBImageMarkerPrefix)
+		if idx < 0 {
+			out.WriteString(text[pos:])
+			break
+		}
+		out.WriteString(text[pos : pos+idx])
+		markerStart := pos + idx
+		closeRel := strings.IndexByte(text[markerStart:], ']')
+		if closeRel < 0 {
+			// Malformed unclosed marker; keep remaining text intact so normal
+			// prose is not truncated unexpectedly.
+			out.WriteString(text[markerStart:])
+			break
+		}
+		marker := text[markerStart : markerStart+closeRel+1]
+		if embed := ParseKBImageMarker(marker); embed != nil {
+			embeds = append(embeds, *embed)
+		}
+		pos = markerStart + closeRel + 1
+	}
+	lines := strings.Split(out.String(), "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(cleaned) > 0 && cleaned[len(cleaned)-1] != "" {
+				cleaned = append(cleaned, "")
+			}
+			continue
+		}
+		cleaned = append(cleaned, strings.TrimRight(line, " \t"))
+	}
+	return strings.TrimSpace(strings.Join(cleaned, "\n")), embeds
+}
+
 func isSafeKBImageAssetID(value string) bool {
 	return IsSafeImageAssetID(value)
 }
