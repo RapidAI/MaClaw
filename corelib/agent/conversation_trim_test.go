@@ -397,6 +397,46 @@ func TestProjectToolResultWithContextKeepsLargerDocumentPageInline(t *testing.T)
 	}
 }
 
+func TestToolResultPreviewLimitKeepsPDFReadPagesInline(t *testing.T) {
+	if got := toolResultPreviewLimit("pdf_read_pages"); got != DocumentReadMaxToolResult {
+		t.Fatalf("toolResultPreviewLimit(pdf_read_pages) = %d, want %d", got, DocumentReadMaxToolResult)
+	}
+	page := strings.Repeat("a", 30_297)
+	projection, err := ProjectToolResultWithContextAndFooter("pdf_read_pages", "owner", page, 200_000, false)
+	if err != nil {
+		t.Fatalf("ProjectToolResultWithContextAndFooter() error = %v", err)
+	}
+	if projection.Spilled || projection.Preview != page {
+		t.Fatalf("pdf_read_pages 30KB payload must stay inline, got spilled=%v len=%d", projection.Spilled, len(projection.Preview))
+	}
+}
+
+func TestProjectToolResultWithContextAndFooterOmitsFooterWhenDisabled(t *testing.T) {
+	oversized := strings.Repeat("x", MaxToolResultLen*3)
+	projection, err := ProjectToolResultWithContextAndFooter("unknown_tool", "owner", oversized, 0, false)
+	if err != nil {
+		t.Fatalf("ProjectToolResultWithContextAndFooter() error = %v", err)
+	}
+	if !projection.Spilled {
+		t.Fatal("expected oversized result to still spill")
+	}
+	if strings.Contains(projection.Preview, "read_tool_result") || strings.Contains(projection.Preview, "[tool_result_handle]") {
+		t.Fatalf("preview must not tell the model to call unavailable read_tool_result: %q", projection.Preview)
+	}
+}
+
+func TestRegisterToolResultBudgetClassOverridesDefault(t *testing.T) {
+	const toolName = "custom_paginated_reader_test"
+	if got := ToolResultPreviewLimit(toolName); got != MaxToolResultLen {
+		t.Fatalf("unregistered tool limit = %d, want %d", got, MaxToolResultLen)
+	}
+	RegisterToolResultBudgetClass(toolName, ToolResultBudgetDocument)
+	t.Cleanup(func() { RegisterToolResultBudgetClass(toolName, ToolResultBudgetDefault) })
+	if got := ToolResultPreviewLimit(toolName); got != DocumentReadMaxToolResult {
+		t.Fatalf("registered document tool limit = %d, want %d", got, DocumentReadMaxToolResult)
+	}
+}
+
 func TestInferFileDeliveryMessageUsesStructuredDocType(t *testing.T) {
 	generic := InferFileDeliveryMessage("requirements_design_tasks.pdf")
 	if strings.Contains(generic, "需求文档") || strings.Contains(generic, "技术设计") || strings.Contains(generic, "任务列表") {

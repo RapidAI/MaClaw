@@ -176,3 +176,41 @@ func TestFileCompanionScanPrompts(t *testing.T) {
 		t.Fatalf("paper prompt = %q", paper)
 	}
 }
+
+func TestFileCompanionPrepareScannedPDFStopsAtWholePageBoundary(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	withCompanionScanHooks(t, 1, func(_ []byte, page int) (string, error) {
+		return strings.Repeat(fmt.Sprintf("P%d", page), 6_000), nil
+	}, func() bool { return true })
+	path := filepath.Join(t.TempDir(), "longscan.pdf")
+	jpegBytes := mustJPEG(t, 8, 8)
+	pages := make([]imagePDFPage, 4)
+	for i := range pages {
+		pages[i] = imagePDFPage{jpeg: jpegBytes, width: 8, height: 8}
+	}
+	if err := os.WriteFile(path, buildImagePDF(t, pages...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := app.fileCompanionPrepareScannedPDF(IMUserMessage{Text: "读"}, path, "读", nil)
+	if !strings.Contains(out.Text, "## Page 1") || !strings.Contains(out.Text, "## Page 2") {
+		t.Fatalf("expected whole pages 1-2 in scan window, got len=%d", len(out.Text))
+	}
+	if strings.Contains(out.Text, "## Page 3") {
+		t.Fatal("scan window must stop cleanly at whole-page boundary before Page 3")
+	}
+	if strings.Contains(out.Text, "本窗文字已截断") {
+		t.Fatal("scan window must not emit mid-page truncation notice when whole pages fit")
+	}
+	if !strings.Contains(out.Text, "3") {
+		t.Fatalf("scan window should point continuation to page 3: %.300q", out.Text)
+	}
+	// Deferred Page 3 must NOT have its image attached to the Page 1-2 window.
+	for _, att := range out.Attachments {
+		if strings.HasSuffix(att.FileName, "-page-3.jpg") || strings.HasSuffix(att.FileName, "-page-4.jpg") {
+			t.Fatalf("deferred page image was attached: %s", att.FileName)
+		}
+	}
+	if len(out.Attachments) != 2 {
+		t.Fatalf("expected 2 attached scan images for pages 1-2, got %d", len(out.Attachments))
+	}
+}

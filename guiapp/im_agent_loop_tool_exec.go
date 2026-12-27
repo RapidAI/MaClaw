@@ -572,11 +572,7 @@ func (h *IMMessageHandler) executeAgentLoopToolCalls(opts agentLoopToolCallsOpti
 		if h != nil {
 			projectionOwnerID = h.workflowPolicyOwnerID(opts.UserID, opts.Context)
 		}
-		proj, err := agent.ProjectToolResultWithContext(tc.Function.Name, projectionOwnerID, toolContent, opts.Config.EffectiveContextTokens())
-		truncated := proj.Preview
-		if err != nil && truncated == "" {
-			truncated = truncateToolResultForToolWithSession(tc.Function.Name, projectionOwnerID, toolContent)
-		}
+		truncated := projectAgentLoopToolResult(tc.Function.Name, projectionOwnerID, toolContent, opts.Config.EffectiveContextTokens(), opts.ExposedTools)
 		// OpenHuman-inspired: check tool result for prompt injection attempts.
 		// Only check external-source tools (web_fetch, web_search, read_file, bash)
 		// to avoid wasting CPU on internal tools that return safe content.

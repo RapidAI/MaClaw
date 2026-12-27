@@ -98,6 +98,12 @@ func (h *IMMessageHandler) initialAgentLoopPhase(userText string, ctx *LoopConte
 		return phase
 	}
 	ownerID := agentGuidedSkillOwnerID(ctx, "")
+	// Closed tool surfaces (file-companion, pet-companion) never expose the
+	// general skill catalog or skill runners; short-circuit before scanning
+	// local skills so those turns do not pay full skill-catalog discovery cost.
+	if petCompanionToolsDisabled(ownerID) || fileCompanionTurnWithoutTools(ownerID, platform) {
+		return phase
+	}
 	exec := h.getSkillExecutor()
 	skillName, skillReason, skillMode := matchPreferredLocalSkillMode(exec, userText, h.skillExperienceDomainForOwner(ownerID))
 	taskWantsSkill := shouldPreferSkillForTask(userText)

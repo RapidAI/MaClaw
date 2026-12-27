@@ -98,7 +98,10 @@ func (a *App) fileCompanionPrepareScannedPDF(msg IMUserMessage, canonical, quest
 	scanPages := map[int]struct{}{}
 	lead := fileCompanionScanLead{}
 	var body strings.Builder
-	for _, slot := range slots {
+	usedRunes := 0
+	includedEnd := 0
+	deferredNext := 0
+	recordSlotLead := func(slot fileCompanionScanSlot) {
 		switch slot.kind {
 		case "native":
 			lead.native = true
@@ -111,20 +114,61 @@ func (a *App) fileCompanionPrepareScannedPDF(msg IMUserMessage, canonical, quest
 		default:
 			lead.missed = true
 			scanPages[slot.page] = struct{}{}
+		}
+	}
+	for _, slot := range slots {
+		if slot.kind != "native" && slot.kind != "ocr" && slot.kind != "empty" {
+			recordSlotLead(slot)
 			continue
 		}
 		if strings.TrimSpace(slot.body) == "" {
+			recordSlotLead(slot)
+			includedEnd = slot.page
 			continue
 		}
+		sep := ""
 		if body.Len() > 0 {
-			body.WriteString("\n\n")
+			sep = "\n\n"
 		}
-		fmt.Fprintf(&body, "## Page %d\n%s", slot.page, slot.body)
+		block := fmt.Sprintf("%s## Page %d\n%s", sep, slot.page, slot.body)
+		blockRunes := len([]rune(block))
+		if usedRunes+blockRunes <= fileCompanionReadPagesCapRunes {
+			recordSlotLead(slot)
+			body.WriteString(block)
+			usedRunes += blockRunes
+			includedEnd = slot.page
+			continue
+		}
+		if includedEnd >= start {
+			// Stop cleanly at the whole-page boundary without recording this
+			// deferred page into lead/scanPages so its image is not attached.
+			deferredNext = slot.page
+			break
+		}
+		// Even the first page alone exceeds the cap; keep its prefix cleanly.
+		recordSlotLead(slot)
+		prefix := fmt.Sprintf("%s## Page %d\n", sep, slot.page)
+		budget := fileCompanionReadPagesCapRunes - len([]rune(prefix))
+		if budget < 0 {
+			budget = 0
+		}
+		textRunes := []rune(slot.body)
+		if len(textRunes) > budget {
+			textRunes = textRunes[:budget]
+		}
+		body.WriteString(prefix)
+		body.WriteString(string(textRunes))
+		body.WriteString(fmt.Sprintf("\n\n（第 %d 页文字过长，仅保留前 %d 字）", slot.page, len(textRunes)))
+		includedEnd = slot.page
+		if slot.page < end {
+			deferredNext = slot.page + 1
+		}
+		break
+	}
+	if deferredNext > 0 && includedEnd >= start {
+		end = includedEnd
 	}
 	pageText := body.String()
-	if runes := []rune(pageText); len(runes) > fileCompanionReadPagesCapRunes {
-		pageText = string(runes[:fileCompanionReadPagesCapRunes]) + "\n\n（本窗文字已截断）"
-	}
 
 	attached := 0
 	if vision && len(scanPages) > 0 {
@@ -139,7 +183,9 @@ func (a *App) fileCompanionPrepareScannedPDF(msg IMUserMessage, canonical, quest
 	lead.start = start
 	lead.end = end
 	lead.total = count
-	if lead.native || lead.recognized || lead.empty {
+	if deferredNext > 0 && deferredNext <= count {
+		lead.next = deferredNext
+	} else if lead.native || lead.recognized || lead.empty {
 		lead.next = fileCompanionScanNextPage(merged, start, end, count)
 	}
 

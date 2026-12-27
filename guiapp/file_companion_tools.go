@@ -116,6 +116,15 @@ const (
 // just adds lock contention on a path that already ran the probe.
 var errNoRasterEngine = errors.New("no pdf raster engine available")
 
+func init() {
+	// Declare outer projection budget classes alongside the companion tool
+	// definitions so paginated readers never silently fall back to the generic
+	// 4 KiB tool-result preview cap.
+	agent.RegisterToolResultBudgetClass(fileCompanionToolReadPages, agent.ToolResultBudgetDocument)
+	agent.RegisterToolResultBudgetClass(fileCompanionToolReadDocument, agent.ToolResultBudgetDocument)
+	agent.RegisterToolResultBudgetClass(fileCompanionToolWebFetch, agent.ToolResultBudgetWebFetch)
+}
+
 func fileCompanionToolDefinitions() []map[string]interface{} {
 	return []map[string]interface{}{
 		{
@@ -492,10 +501,10 @@ func (a *App) fileCompanionToolReadPages(canonical string, args map[string]inter
 		return "无法解析这份 PDF 的页数，文档工具读不出原文。", false
 	}
 	var inRange []int
-	dropped := 0
+	var outOfRange []int
 	for _, page := range pages {
 		if page > count {
-			dropped++
+			outOfRange = append(outOfRange, page)
 			continue
 		}
 		inRange = append(inRange, page)
@@ -503,11 +512,11 @@ func (a *App) fileCompanionToolReadPages(canonical string, args map[string]inter
 	if len(inRange) == 0 {
 		return fmt.Sprintf("页码超出范围：这份 PDF 共 %d 页。", count), false
 	}
+	var overBatch []int
 	if len(inRange) > fileCompanionReadPagesMax {
-		dropped += len(inRange) - fileCompanionReadPagesMax
+		overBatch = append([]int(nil), inRange[fileCompanionReadPagesMax:]...)
 		inRange = inRange[:fileCompanionReadPagesMax]
 	}
-	var pagesB strings.Builder
 	ocrUsed := false
 	// Text and OCR share this open. ExtractPageText's empty result falls
 	// back to a raw scan of every stream, which is how a scan page is stored.
@@ -528,6 +537,7 @@ func (a *App) fileCompanionToolReadPages(canonical string, args map[string]inter
 		}
 		scanned = a.fileCompanionReadEmptyScanPages(canonical, tree, empty)
 	}
+	pageItems := make([]fileCompanionReadPage, 0, len(inRange))
 	for _, page := range inRange {
 		var text string
 		if textErr != nil {
@@ -550,22 +560,94 @@ func (a *App) fileCompanionToolReadPages(canonical string, args map[string]inter
 				text = "(本页没有可提取的文字)"
 			}
 		}
-		fmt.Fprintf(&pagesB, "\n\n--- 第 %d 页 ---\n%s", page, text)
+		pageItems = append(pageItems, fileCompanionReadPage{Number: page, Text: text})
+	}
+	return fileCompanionFormatReadPagesResult(filepath.Base(canonical), count, pageItems, overBatch, outOfRange, ocrUsed), true
+}
+
+type fileCompanionReadPage struct {
+	Number int
+	Text   string
+}
+
+func fileCompanionFormatReadPagesResult(base string, totalPages int, pages []fileCompanionReadPage, overBatch, outOfRange []int, ocrUsed bool) string {
+	// Reserve headroom for the dynamic header and continuation notice so we
+	// stop cleanly at whole-page boundaries whenever at least one page fits.
+	const envelopeReserve = 240
+	var returned []fileCompanionReadPage
+	var deferred []int
+	var pagesB strings.Builder
+	usedRunes := 0
+	truncatedSinglePage := false
+	truncatedPageNum := 0
+	truncatedChars := 0
+	for i, p := range pages {
+		block := fmt.Sprintf("\n\n--- 第 %d 页 ---\n%s", p.Number, p.Text)
+		blockRunes := len([]rune(block))
+		if usedRunes+blockRunes+envelopeReserve <= fileCompanionReadPagesCapRunes {
+			pagesB.WriteString(block)
+			usedRunes += blockRunes
+			returned = append(returned, p)
+			continue
+		}
+		if len(returned) > 0 {
+			for _, rem := range pages[i:] {
+				deferred = append(deferred, rem.Number)
+			}
+			break
+		}
+		// Even the first requested page alone exceeds the cap; return its
+		// prefix and name that exact page instead of a vague cut notice.
+		prefix := fmt.Sprintf("\n\n--- 第 %d 页 ---\n", p.Number)
+		budget := fileCompanionReadPagesCapRunes - envelopeReserve - len([]rune(prefix))
+		if budget < 0 {
+			budget = 0
+		}
+		textRunes := []rune(p.Text)
+		if len(textRunes) > budget {
+			textRunes = textRunes[:budget]
+		}
+		pagesB.WriteString(prefix)
+		pagesB.WriteString(string(textRunes))
+		returned = append(returned, p)
+		truncatedSinglePage = true
+		truncatedPageNum = p.Number
+		truncatedChars = len(textRunes)
+		for _, rem := range pages[i+1:] {
+			deferred = append(deferred, rem.Number)
+		}
+		break
+	}
+	returnedNums := make([]int, len(returned))
+	for i, p := range returned {
+		returnedNums[i] = p.Number
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "《%s》共 %d 页，以下为第 %s 页原文：", filepath.Base(canonical), count, fileCompanionJoinPages(inRange))
+	fmt.Fprintf(&b, "《%s》共 %d 页，以下为第 %s 页原文：", base, totalPages, fileCompanionJoinPages(returnedNums))
 	if ocrUsed {
 		b.WriteString("没有文字层的页已用本机 PP-OCRv6 识别。")
 	}
 	b.WriteString(pagesB.String())
-	out := b.String()
-	if dropped > 0 {
-		out += fmt.Sprintf("\n\n(另有 %d 页未返回：单次最多 %d 页，需要时请分批调用。)", dropped, fileCompanionReadPagesMax)
+	if truncatedSinglePage {
+		fmt.Fprintf(&b, "\n\n(第 %d 页正文过长，仅返回前 %d 字。)", truncatedPageNum, truncatedChars)
 	}
-	if runes := []rune(out); len(runes) > fileCompanionReadPagesCapRunes {
-		out = string(runes[:fileCompanionReadPagesCapRunes]) + "\n\n(文字过长已截断；如需后续内容请按页分批读取。)"
+	unreturned := make([]int, 0, len(deferred)+len(overBatch))
+	unreturned = append(unreturned, deferred...)
+	unreturned = append(unreturned, overBatch...)
+	if len(unreturned) > 0 {
+		switch {
+		case len(deferred) > 0 && len(overBatch) > 0:
+			fmt.Fprintf(&b, "\n\n(另有 %d 页未返回：第 %s 页（受单次最多 %d 页 / %d 字上限限制），请按这些页码继续分批调用 pdf_read_pages。)", len(unreturned), fileCompanionJoinPages(unreturned), fileCompanionReadPagesMax, fileCompanionReadPagesCapRunes)
+		case len(deferred) > 0:
+			fmt.Fprintf(&b, "\n\n(另有 %d 页未返回：第 %s 页因单次长度上限（%d 字）未返回，请按这些页码继续分批调用 pdf_read_pages。)", len(unreturned), fileCompanionJoinPages(unreturned), fileCompanionReadPagesCapRunes)
+		default:
+			fmt.Fprintf(&b, "\n\n(另有 %d 页未返回：第 %s 页超出单次最多 %d 页上限，请按这些页码继续分批调用 pdf_read_pages。)", len(unreturned), fileCompanionJoinPages(unreturned), fileCompanionReadPagesMax)
+		}
 	}
-	return out, true
+	if len(outOfRange) > 0 {
+		fmt.Fprintf(&b, "\n\n(已忽略超出总页数的页码：第 %s 页，文档共 %d 页。)", fileCompanionJoinPages(outOfRange), totalPages)
+	}
+	return b.String()
 }
 
 // fileCompanionToolRenderPage rasterizes one page and joins the turn's 图N

@@ -2046,6 +2046,23 @@ func truncateToolResultForToolWithSession(toolName, sessionKey, original string)
 	return agent.TruncateToolResultForToolWithSession(toolName, sessionKey, original)
 }
 
+// projectAgentLoopToolResult is the single authoritative tool-result projector
+// for all GUI agent loop execution paths (shared loop, legacy tool_exec, and
+// bonus rounds). It gates the [tool_result_handle] / read_tool_result footer on
+// whether read_tool_result is actually present in exposedTools so closed or
+// filtered tool surfaces never instruct the model to invoke an unavailable tool.
+func projectAgentLoopToolResult(toolName, sessionKey, original string, contextTokens int, exposedTools []map[string]interface{}) string {
+	includeHandleFooter := len(exposedTools) == 0 || toolsIncludeName(exposedTools, "read_tool_result")
+	proj, err := agent.ProjectToolResultWithContextAndFooter(toolName, sessionKey, original, contextTokens, includeHandleFooter)
+	if err == nil || proj.Preview != "" {
+		return proj.Preview
+	}
+	if includeHandleFooter {
+		return truncateToolResultForToolWithSession(toolName, sessionKey, original)
+	}
+	return truncateToolResultForTool(toolName, original)
+}
+
 // projectToolResultHandle spills oversized full results and appends a handle
 // footer so the model can re-read via read_tool_result. Failures fall back to preview.
 func projectToolResultHandle(toolName, sessionKey, original, preview string, limit int) string {

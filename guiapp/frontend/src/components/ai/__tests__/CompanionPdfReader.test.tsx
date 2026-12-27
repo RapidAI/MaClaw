@@ -2544,4 +2544,82 @@ describe("companion pdf reader", () => {
         expect(document.activeElement).toBe(input);
         expect(loadPdfMarks("C:/docs/Paper.PDF")).toEqual([]);
     });
+
+    it("renders embedded PDF outline bookmarks, supports expand/collapse, and jumps to target pages", async () => {
+        const ref1 = { num: 1, gen: 0 };
+        const ref3 = { num: 3, gen: 0 };
+        const getPage = vi.fn(async (page: number) => ({
+            getViewport: ({ scale }: { scale: number }) => ({
+                width: 200 * scale,
+                height: 400 * scale,
+                scale,
+                transform: [scale, 0, 0, -scale, 0, 400 * scale],
+            }),
+            getTextContent: async () => ({
+                items: [{ str: `Page ${page}`, transform: [12, 0, 0, 12, 40, 300], width: 40, height: 12 }],
+            }),
+            render: () => ({ promise: Promise.resolve(), cancel: () => undefined }),
+        }));
+        getDocument.mockImplementation(() => ({
+            promise: Promise.resolve({
+                numPages: 3,
+                getPage,
+                getOutline: async () => [
+                    {
+                        title: "Chapter 1",
+                        dest: [ref1, { name: "Fit" }],
+                        items: [
+                            { title: "Section 1.1", dest: "sec-1-1", items: [] },
+                        ],
+                    },
+                    {
+                        title: "Chapter 2",
+                        dest: [ref3, { name: "Fit" }],
+                        items: [],
+                    },
+                ],
+                getDestination: async (name: string) => (name === "sec-1-1" ? [{ num: 2, gen: 0 }, { name: "Fit" }] : null),
+                getPageIndex: async (ref: { num?: number }) => (ref.num ?? 1) - 1,
+                destroy: () => undefined,
+            }),
+            destroy: () => undefined,
+        }));
+
+        render(<CompanionPdfReader absPath="C:/docs/Outline.PDF" theme={theme} lang="zh-Hans" />);
+        await screen.findByTestId("pdf-outline-rail");
+        expect(screen.getByTestId("pdf-outline-title").textContent).toContain("目录");
+        expect(screen.getByTestId("pdf-outline-o_0").textContent).toContain("Chapter 1");
+        expect(screen.getByTestId("pdf-outline-o_0_0").textContent).toContain("Section 1.1");
+        expect(screen.getByTestId("pdf-outline-o_1").textContent).toContain("Chapter 2");
+
+        // Collapse and re-expand Chapter 1
+        const nodeToggle = screen.getByTestId("pdf-outline-toggle-o_0");
+        fireEvent.click(nodeToggle);
+        expect(screen.queryByTestId("pdf-outline-o_0_0")).toBeNull();
+        fireEvent.click(nodeToggle);
+        expect(screen.getByTestId("pdf-outline-o_0_0")).toBeTruthy();
+
+        // Jump to Chapter 2 (page 3)
+        const scroller = screen.getByTestId("companion-pdf-scroll");
+        const page3 = screen.getByTestId("companion-pdf-page-3");
+        scroller.getBoundingClientRect = () => clientRect(0, 0, 300, 400);
+        page3.getBoundingClientRect = () => clientRect(40, 1000 - scroller.scrollTop, 200, 400) as DOMRect;
+        await act(async () => {
+            fireEvent.click(screen.getByTestId("pdf-outline-o_1"));
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+        expect(scroller.scrollTop).toBe(928);
+        expect(screen.getByTestId("pdf-outline-o_1").getAttribute("aria-current")).toBe("true");
+
+        // Toolbar button collapses and expands the rail
+        const toolbarToggle = screen.getByTestId("pdf-outline-toggle");
+        expect(toolbarToggle.getAttribute("aria-pressed")).toBe("true");
+        fireEvent.click(toolbarToggle);
+        expect(toolbarToggle.getAttribute("aria-pressed")).toBe("false");
+        expect(screen.getByTestId("pdf-bookmark-column").getAttribute("data-collapsed")).toBe("true");
+        fireEvent.click(toolbarToggle);
+        expect(toolbarToggle.getAttribute("aria-pressed")).toBe("true");
+        expect(screen.getByTestId("pdf-bookmark-column").getAttribute("data-collapsed")).toBe("false");
+    });
 });

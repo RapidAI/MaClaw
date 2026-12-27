@@ -206,11 +206,7 @@ func (h *IMMessageHandler) applyBonusRoundChoice(conversation []interface{}, his
 			toolExecElapsed += time.Since(toolExecStartedAt)
 		}
 		projectionOwnerID := h.workflowPolicyOwnerID(opts.UserID, opts.Context)
-		proj, err := agent.ProjectToolResultWithContext(tc.Function.Name, projectionOwnerID, toolResult, opts.Config.EffectiveContextTokens())
-		truncated := proj.Preview
-		if err != nil && truncated == "" {
-			truncated = truncateToolResultForToolWithSession(tc.Function.Name, projectionOwnerID, toolResult)
-		}
+		truncated := projectAgentLoopToolResult(tc.Function.Name, projectionOwnerID, toolResult, opts.Config.EffectiveContextTokens(), opts.Tools)
 		if opts.RecordToolResult != nil {
 			opts.RecordToolResult(tc.ID, truncated, tc.Function.Name, execResult.Outcome.String())
 		}

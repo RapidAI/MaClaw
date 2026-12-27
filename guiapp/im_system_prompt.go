@@ -1232,6 +1232,9 @@ func (h *IMMessageHandler) appendKnowledgeSkillSection(b *strings.Builder, userM
 	if h.app == nil || h.getSkillExecutor() == nil || userMessage == "" {
 		return
 	}
+	if petCompanionToolsDisabled(ownerID) || fileCompanionToolsDisabled(ownerID) {
+		return
+	}
 
 	skills := h.getSkillExecutor().List()
 	// Documentation for a skill learned in another experience pool is the same
@@ -1406,6 +1409,9 @@ func collectMatchedSkillDocs(skills []NLSkillDefinition, userMessage string) []m
 
 func (h *IMMessageHandler) agentGuidedNamedSkillTurn(ownerID, userMessage string) bool {
 	if h == nil || strings.TrimSpace(userMessage) == "" || h.getSkillExecutor() == nil {
+		return false
+	}
+	if petCompanionToolsDisabled(ownerID) || fileCompanionToolsDisabled(ownerID) {
 		return false
 	}
 	skills := filterSkillsForExperienceDomain(h.skillExperienceDomainForOwner(ownerID), h.getSkillExecutor().List())

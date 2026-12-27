@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -1096,13 +1097,111 @@ func ProjectToolResult(toolName, sessionKey, original string) (toolresult.Projec
 // model's usable context window. A zero contextTokens keeps the stable default
 // used by legacy callers and direct tests.
 func ProjectToolResultWithContext(toolName, sessionKey, original string, contextTokens int) (toolresult.Projection, error) {
+	return ProjectToolResultWithContextAndFooter(toolName, sessionKey, original, contextTokens, true)
+}
+
+// ProjectToolResultWithContextAndFooter projects a tool result against the
+// active model's usable context window. Callers whose active tool surface does
+// not expose read_tool_result should pass includeHandleFooter=false so the
+// preview does not instruct the model to invoke an unavailable tool.
+func ProjectToolResultWithContextAndFooter(toolName, sessionKey, original string, contextTokens int, includeHandleFooter bool) (toolresult.Projection, error) {
 	limit := toolResultPreviewLimitForContext(toolName, contextTokens)
 	return toolresult.Project(toolresult.ProjectOptions{
-		ToolName:   toolName,
-		SessionKey: sessionKey,
-		Content:    original,
-		Limit:      limit,
+		ToolName:            toolName,
+		SessionKey:          sessionKey,
+		Content:             original,
+		Limit:               limit,
+		IncludeHandleFooter: &includeHandleFooter,
 	})
+}
+
+// ToolResultBudgetClass declares the outer projection budget class for a tool.
+// Tools with their own pagination or structured windowing contract register
+// their class alongside their definition instead of relying solely on a
+// central string switch.
+type ToolResultBudgetClass string
+
+const (
+	ToolResultBudgetDefault         ToolResultBudgetClass = "default"
+	ToolResultBudgetDocument        ToolResultBudgetClass = "document"
+	ToolResultBudgetWebFetch        ToolResultBudgetClass = "web_fetch"
+	ToolResultBudgetComputerObserve ToolResultBudgetClass = "computer_observe"
+	ToolResultBudgetBrowserObserve  ToolResultBudgetClass = "browser_observe"
+	ToolResultBudgetTerminal        ToolResultBudgetClass = "terminal"
+	ToolResultBudgetDesktop         ToolResultBudgetClass = "desktop"
+	ToolResultBudgetToolResultRead  ToolResultBudgetClass = "tool_result_read"
+	ToolResultBudgetToolsSearch     ToolResultBudgetClass = "tools_search"
+	ToolResultBudgetCodeNavigation  ToolResultBudgetClass = "code_navigation"
+	ToolResultBudgetKnowledgeRead   ToolResultBudgetClass = "knowledge_read"
+)
+
+var (
+	toolResultBudgetMu       sync.RWMutex
+	toolResultBudgetRegistry = map[string]ToolResultBudgetClass{}
+)
+
+// RegisterToolResultBudgetClass associates a tool name with an outer
+// projection budget class. Host packages call this from init() alongside
+// paginated tool definitions so new readers cannot silently fall back to
+// MaxToolResultLen (4 KiB).
+func RegisterToolResultBudgetClass(toolName string, class ToolResultBudgetClass) {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if name == "" {
+		return
+	}
+	toolResultBudgetMu.Lock()
+	defer toolResultBudgetMu.Unlock()
+	if class == "" || class == ToolResultBudgetDefault {
+		delete(toolResultBudgetRegistry, name)
+		return
+	}
+	toolResultBudgetRegistry[name] = class
+}
+
+// ToolResultBudgetClassFor returns the effective budget class for toolName.
+func ToolResultBudgetClassFor(toolName string) ToolResultBudgetClass {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	toolResultBudgetMu.RLock()
+	if class, ok := toolResultBudgetRegistry[name]; ok {
+		toolResultBudgetMu.RUnlock()
+		return class
+	}
+	toolResultBudgetMu.RUnlock()
+	switch name {
+	case "office", "read_document", "read_doc", "read_docx", "read_pdf", "pdf_read_pages", "read_excel", "read_pptx",
+		"read_file", "file_read", "fileread", "read_files":
+		return ToolResultBudgetDocument
+	case "web_fetch":
+		return ToolResultBudgetWebFetch
+	case "computer_observe":
+		return ToolResultBudgetComputerObserve
+	case "browser":
+		return ToolResultBudgetBrowserObserve
+	case "bash", "get_session_output", "run_terminal_command":
+		return ToolResultBudgetTerminal
+	case "desktop":
+		return ToolResultBudgetDesktop
+	case "read_tool_result":
+		return ToolResultBudgetToolResultRead
+	case "tools_search":
+		return ToolResultBudgetToolsSearch
+	case "code_navigation":
+		return ToolResultBudgetCodeNavigation
+	case "semantic_read_trusted_knowledge", "knowledge_search", "knowledge_context_pack", "coding_knowledge_search":
+		return ToolResultBudgetKnowledgeRead
+	default:
+		if strings.HasPrefix(name, "ssh") {
+			return ToolResultBudgetTerminal
+		}
+		return ToolResultBudgetDefault
+	}
+}
+
+// ToolResultPreviewLimit returns the static outer preview byte budget for a
+// tool. Host contract tests can check that paginated readers do not silently
+// fall back to MaxToolResultLen.
+func ToolResultPreviewLimit(toolName string) int {
+	return toolResultPreviewLimitForContext(toolName, 0)
 }
 
 // toolResultPreviewLimit keeps the outer tool-result projection aligned with
@@ -1116,35 +1215,31 @@ func toolResultPreviewLimit(toolName string) int {
 
 func toolResultPreviewLimitForContext(toolName string, contextTokens int) int {
 	name := strings.ToLower(strings.TrimSpace(toolName))
-	switch name {
-	case "office", "read_document", "read_doc", "read_docx", "read_pdf", "read_excel", "read_pptx",
-		"read_file", "file_read", "fileread", "read_files":
+	switch ToolResultBudgetClassFor(name) {
+	case ToolResultBudgetDocument:
 		if contextTokens > 0 {
 			return DocumentReadToolResultLimit(contextTokens)
 		}
 		return DocumentReadMaxToolResult
-	case "web_fetch":
+	case ToolResultBudgetWebFetch:
 		return WebFetchMaxToolResult
-	case "computer_observe":
+	case ToolResultBudgetComputerObserve:
 		return ComputerObserveMaxToolResult
-	case "browser":
+	case ToolResultBudgetBrowserObserve:
 		return BrowserObserveMaxToolResult
-	case "bash", "get_session_output", "run_terminal_command":
+	case ToolResultBudgetTerminal:
 		return TerminalMaxToolResult
-	case "desktop":
+	case ToolResultBudgetDesktop:
 		return desktop.ToolResultMax
-	case "read_tool_result":
+	case ToolResultBudgetToolResultRead:
 		return ToolResultReadMaxToolResult
-	case "tools_search":
+	case ToolResultBudgetToolsSearch:
 		return ToolsSearchMaxToolResult
-	case "code_navigation":
+	case ToolResultBudgetCodeNavigation:
 		return CodeNavigationMaxToolResult
-	case "semantic_read_trusted_knowledge", "knowledge_search", "knowledge_context_pack", "coding_knowledge_search":
+	case ToolResultBudgetKnowledgeRead:
 		return KnowledgeReadMaxToolResult
 	default:
-		if strings.HasPrefix(name, "ssh") {
-			return TerminalMaxToolResult
-		}
 		if strings.HasPrefix(name, "browser") {
 			return max(MaxToolResultLen, 4096)
 		}

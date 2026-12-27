@@ -469,6 +469,111 @@ func TestFileCompanionHostToolRejectsNonPDF(t *testing.T) {
 	}
 }
 
+func TestFileCompanionFormatReadPagesResultStopsAtPageBoundary(t *testing.T) {
+	pages := []fileCompanionReadPage{
+		{Number: 9, Text: strings.Repeat("a", 12_000)},
+		{Number: 10, Text: strings.Repeat("b", 12_000)},
+		{Number: 11, Text: strings.Repeat("c", 12_000)},
+		{Number: 12, Text: strings.Repeat("d", 1_000)},
+	}
+	out := fileCompanionFormatReadPagesResult("book.pdf", 100, pages, nil, nil, false)
+	if !strings.Contains(out, "以下为第 9、10 页原文") {
+		t.Fatalf("header must list only whole returned pages, got: %.120q", out)
+	}
+	if !strings.Contains(out, "--- 第 9 页 ---") || !strings.Contains(out, "--- 第 10 页 ---") {
+		t.Fatal("missing returned pages 9 and 10")
+	}
+	if strings.Contains(out, "--- 第 11 页 ---") || strings.Contains(out, "--- 第 12 页 ---") {
+		t.Fatal("must stop cleanly at page boundary before page 11")
+	}
+	if !strings.Contains(out, "另有 2 页未返回：第 11、12 页") {
+		t.Fatalf("continuation notice must name exact deferred pages, got tail: %q", out[len(out)-160:])
+	}
+}
+
+func TestFileCompanionFormatReadPagesResultSingleOversizedPage(t *testing.T) {
+	pages := []fileCompanionReadPage{
+		{Number: 5, Text: strings.Repeat("z", fileCompanionReadPagesCapRunes+5000)},
+		{Number: 6, Text: "next page"},
+	}
+	out := fileCompanionFormatReadPagesResult("big.pdf", 20, pages, nil, nil, false)
+	if !strings.Contains(out, "以下为第 5 页原文") {
+		t.Fatalf("header must list page 5, got: %.120q", out)
+	}
+	if !strings.Contains(out, "第 5 页正文过长，仅返回前") {
+		t.Fatalf("must explain single oversized page truncation, got tail: %q", out[len(out)-200:])
+	}
+	if !strings.Contains(out, "另有 1 页未返回：第 6 页") {
+		t.Fatalf("must list remaining deferred page 6, got tail: %q", out[len(out)-200:])
+	}
+}
+
+func TestFileCompanionFormatReadPagesResultSeparatesOverBatchAndOutOfRange(t *testing.T) {
+	pages := []fileCompanionReadPage{
+		{Number: 1, Text: strings.Repeat("a", 16_000)},
+		{Number: 2, Text: strings.Repeat("b", 16_000)},
+	}
+	out := fileCompanionFormatReadPagesResult("book.pdf", 10, pages, []int{9, 10}, []int{11, 12}, false)
+	if !strings.Contains(out, "另有 3 页未返回：第 2、9、10 页") {
+		t.Fatalf("deferred + overBatch must merge into one exact continuation list, got: %q", out[len(out)-260:])
+	}
+	if !strings.Contains(out, "已忽略超出总页数的页码：第 11、12 页，文档共 10 页") {
+		t.Fatalf("outOfRange pages must be reported factually without asking to retry, got: %q", out[len(out)-260:])
+	}
+}
+
+func TestFileCompanionPaginatedToolsDoNotFallBackToDefaultBudget(t *testing.T) {
+	for _, name := range []string{fileCompanionToolReadPages, fileCompanionToolReadDocument, fileCompanionToolWebFetch} {
+		if got := agent.ToolResultPreviewLimit(name); got <= agent.MaxToolResultLen {
+			t.Fatalf("companion paginated tool %q fell back to default limit %d", name, got)
+		}
+	}
+}
+
+func TestSharedAgentLoopCallbacksProjectToolResultGatesHandleFooterOnSurface(t *testing.T) {
+	oversized := strings.Repeat("x", agent.MaxToolResultLen*3)
+	closedCB := &sharedAgentLoopCallbacks{
+		userID: "file-companion:s1",
+		tools:  fileCompanionUnifiedToolDefinitions(),
+	}
+	closedOut := closedCB.ProjectToolResult("craft_tool", agent.ToolExecutionResult{Result: oversized, Outcome: agent.ToolExecutionOutcomeOK})
+	if strings.Contains(closedOut, "read_tool_result") || strings.Contains(closedOut, "[tool_result_handle]") {
+		t.Fatalf("closed surface must not advertise unavailable read_tool_result: %q", closedOut)
+	}
+
+	openTools := append(fileCompanionUnifiedToolDefinitions(), map[string]interface{}{
+		"type":     "function",
+		"function": map[string]interface{}{"name": "read_tool_result"},
+	})
+	openCB := &sharedAgentLoopCallbacks{
+		userID: "desktop-user",
+		tools:  openTools,
+	}
+	openOut := openCB.ProjectToolResult("craft_tool", agent.ToolExecutionResult{Result: oversized, Outcome: agent.ToolExecutionOutcomeOK})
+	if !strings.Contains(openOut, "[tool_result_handle]") || !strings.Contains(openOut, "read_tool_result") {
+		t.Fatalf("surface exposing read_tool_result must retain handle footer: %q", openOut)
+	}
+}
+
+func TestInitialAgentLoopPhaseShortCircuitsClosedSurfaces(t *testing.T) {
+	h := &IMMessageHandler{}
+	petCompanionToolMode.Store("pet-closed-surface-test", petToolModeChat)
+	t.Cleanup(func() { petCompanionToolMode.Delete("pet-closed-surface-test") })
+	for _, tc := range []struct {
+		userID   string
+		platform string
+	}{
+		{"file-companion:fc_123", "file-companion"},
+		{"pet-closed-surface-test", "pet-companion"},
+	} {
+		ctx := &LoopContext{UserID: tc.userID, Platform: tc.platform}
+		phase := h.initialAgentLoopPhase("用 pdf-reader skill 读取文档", ctx)
+		if phase.ForceSkillPreference || phase.SkillMode != skillPreferenceNone {
+			t.Fatalf("closed surface (%s/%s) should short-circuit skill phase, got %+v", tc.userID, tc.platform, phase)
+		}
+	}
+}
+
 func TestFileCompanionHostToolReadPagesUnparseablePDF(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	app.seedFileCompanionPaths(nil)

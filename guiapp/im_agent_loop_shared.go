@@ -12550,23 +12550,22 @@ func (c *sharedAgentLoopCallbacks) ProjectToolCallArguments(conversation []inter
 	return conversation, history
 }
 
-// ProjectToolResult implements agent.ToolResultProjector. It deliberately uses
-// the same dual-view projector as the legacy GUI loop.
+// ProjectToolResult implements agent.ToolResultProjector. It uses the shared
+// surface-aware projector so closed tool surfaces never emit read_tool_result
+// instructions when read_tool_result is not exposed.
 func (c *sharedAgentLoopCallbacks) ProjectToolResult(name string, result agent.ToolExecutionResult) string {
 	sessionKey := ""
 	contextTokens := 0
+	var exposedTools []map[string]interface{}
 	if c != nil {
 		sessionKey = c.userID
 		contextTokens = c.llmCfg.EffectiveContextTokens()
+		exposedTools = c.tools
 		if c.handler != nil {
 			sessionKey = c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
 		}
 	}
-	proj, err := agent.ProjectToolResultWithContext(name, sessionKey, result.Result, contextTokens)
-	if err != nil && proj.Preview == "" {
-		return truncateToolResultForToolWithSession(name, sessionKey, result.Result)
-	}
-	return proj.Preview
+	return projectAgentLoopToolResult(name, sessionKey, result.Result, contextTokens, exposedTools)
 }
 
 // runtimeEventsLive reports a sink that can accept Emit. A nil pointer stored

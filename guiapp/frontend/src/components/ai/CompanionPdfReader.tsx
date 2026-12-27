@@ -57,6 +57,17 @@ import {
     type PdfBookmarkColor,
 } from "../filecompanion/pdfBookmarks";
 import {
+    countPdfOutlineItems,
+    defaultExpandedOutlineIds,
+    extractPdfOutline,
+    findActiveOutlineId,
+    findOutlineAncestorIds,
+    flattenPdfOutline,
+    resolveVisibleOutlineId,
+    type PdfOutlineItem,
+    type PdfRawOutlineNode,
+} from "../filecompanion/pdfOutline";
+import {
     beginPdfTranslation,
     failPdfTranslation,
     finishPdfTranslation,
@@ -117,6 +128,9 @@ type PdfPage = {
 type PdfDocument = {
     numPages: number;
     getPage: (page: number) => Promise<PdfPage>;
+    getOutline?: () => Promise<PdfRawOutlineNode[] | null>;
+    getDestination?: (dest: string) => Promise<unknown[] | null>;
+    getPageIndex?: (ref: unknown) => Promise<number>;
     destroy?: () => Promise<void> | void;
 };
 
@@ -2455,34 +2469,46 @@ function writePdfBookmarkRailWidth(width: number): void {
     }
 }
 
-/** The side rail: bookmarks on top, notes below. The list owns its page
- *  highlight. A scroll must not re-render every page. */
+/** The side rail: outline on top, bookmarks in the middle, notes below.
+ *  The list owns its page highlight. A scroll must not re-render every page. */
 function PdfReaderRail({
     lang,
     path,
+    outline,
     bookmarks,
     annotations,
     scrollerRef,
+    outlineFocusRef,
     focusRef,
     annotationFocusRef,
+    collapsed,
+    onCollapsedChange,
+    onJumpOutline,
     onJump,
     onJumpAnnotation,
 }: {
     lang: string;
     path: string;
+    outline: PdfOutlineItem[];
     bookmarks: PdfBookmark[];
     annotations: PdfTranslation[];
     scrollerRef: React.RefObject<HTMLDivElement | null>;
+    outlineFocusRef: React.MutableRefObject<RailFocus>;
     focusRef: React.MutableRefObject<RailFocus>;
     annotationFocusRef: React.MutableRefObject<RailFocus>;
+    collapsed?: boolean;
+    onCollapsedChange?: (next: boolean) => void;
+    onJumpOutline: (item: PdfOutlineItem) => void;
     onJump: (bookmark: PdfBookmark) => void;
     onJumpAnnotation: (note: PdfTranslation) => void;
 }) {
+    const outlineRailRef = useRef<HTMLDivElement>(null);
     const railRef = useRef<HTMLDivElement>(null);
     const notesRailRef = useRef<HTMLDivElement>(null);
     // A store write (a translation starting, a card drag) rebuilds the lists
     // even when the rail did not change. Re-revealing on those writes would
     // yank a list the reader scrolled by hand back to the current page.
+    const outlineRevealKey = useRef("");
     const bookmarkRevealKey = useRef("");
     const noteRevealKey = useRef("");
     const columnRef = useRef<HTMLDivElement>(null);
@@ -2493,13 +2519,33 @@ function PdfReaderRail({
     const [railDragging, setRailDragging] = useState(false);
     // The divider starts open. Folding only hides this visit's list; the saved
     // width comes back on the next expand.
-    const [railCollapsed, setRailCollapsed] = useState(false);
+    const [localCollapsed, setLocalCollapsed] = useState(false);
+    const railCollapsed = collapsed ?? localCollapsed;
+    const railCollapsedRef = useRef(railCollapsed);
+    railCollapsedRef.current = railCollapsed;
+    const setRailCollapsed = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+        const value = typeof next === "function" ? next(railCollapsedRef.current) : next;
+        railCollapsedRef.current = value;
+        if (onCollapsedChange) onCollapsedChange(value);
+        else setLocalCollapsed(value);
+    }, [onCollapsedChange]);
+    const [expandedOutlineIds, setExpandedOutlineIds] = useState<Set<string>>(() => defaultExpandedOutlineIds(outline));
+    const outlineCount = useMemo(() => countPdfOutlineItems(outline), [outline]);
+    const outlineRows = useMemo(() => flattenPdfOutline(outline, expandedOutlineIds), [outline, expandedOutlineIds]);
     const columnId = useId();
     const preferredRef = useRef(preferredWidth);
     preferredRef.current = preferredWidth;
     const dragStopRef = useRef<(() => void) | null>(null);
     const railMountedRef = useRef(true);
     const railWidth = clampPdfBookmarkRailWidth(preferredWidth, stageWidth);
+
+    const outlineInitRef = useRef<{ path: string; outline: PdfOutlineItem[] }>({ path, outline });
+    useEffect(() => {
+        if (outlineInitRef.current.path === path && outlineInitRef.current.outline === outline) return;
+        outlineInitRef.current = { path, outline };
+        setExpandedOutlineIds(defaultExpandedOutlineIds(outline));
+        outlineRevealKey.current = "";
+    }, [outline, path]);
 
     const rememberRailWidth = (next: number) => {
         const width = clampPdfBookmarkRailWidth(next, 0);
@@ -2529,19 +2575,21 @@ function PdfReaderRail({
     }, []);
 
     useEffect(() => {
-        for (const focus of [focusRef.current, annotationFocusRef.current]) {
+        for (const focus of [outlineFocusRef.current, focusRef.current, annotationFocusRef.current]) {
             focus.gen += 1;
             focus.id = "";
             focus.page = 0;
         }
         // A share import can keep the host's ids. The new document still has
         // to reveal its own first row, so forget the previous reveal.
+        outlineRevealKey.current = "";
         bookmarkRevealKey.current = "";
         noteRevealKey.current = "";
         setReadingPage(1);
-    }, [path, focusRef, annotationFocusRef]);
+    }, [path, outlineFocusRef, focusRef, annotationFocusRef]);
 
     useEffect(() => {
+        const outlineFocus = outlineFocusRef.current;
         const bookmarkFocus = focusRef.current;
         const noteFocus = annotationFocusRef.current;
         const onFocus = (focus: RailFocus) => () => {
@@ -2557,15 +2605,18 @@ function PdfReaderRail({
             }
             setFocusEpoch((epoch) => epoch + 1);
         };
+        const onOutlineFocus = onFocus(outlineFocus);
         const onBookmarkFocus = onFocus(bookmarkFocus);
         const onNoteFocus = onFocus(noteFocus);
+        outlineFocus.listeners.add(onOutlineFocus);
         bookmarkFocus.listeners.add(onBookmarkFocus);
         noteFocus.listeners.add(onNoteFocus);
         return () => {
+            outlineFocus.listeners.delete(onOutlineFocus);
             bookmarkFocus.listeners.delete(onBookmarkFocus);
             noteFocus.listeners.delete(onNoteFocus);
         };
-    }, [focusRef, annotationFocusRef, scrollerRef]);
+    }, [outlineFocusRef, focusRef, annotationFocusRef, scrollerRef]);
 
     useEffect(() => {
         const scroller = scrollerRef.current;
@@ -2575,14 +2626,17 @@ function PdfReaderRail({
             frame = 0;
             // A jump parks the mark 72px down, so the previous page can still
             // own the top edge. Keep the jumped page until the reader scrolls.
-            // Either list's jump pins its page the same way.
+            // Any list's jump pins its page the same way.
+            const outlinePin = outlineFocusRef.current;
             const bookmarkPin = focusRef.current;
             const notePin = annotationFocusRef.current;
-            const focus = bookmarkPin.id && bookmarkPin.page > 0
-                ? bookmarkPin
-                : notePin.id && notePin.page > 0
-                    ? notePin
-                    : null;
+            const focus = outlinePin.id && outlinePin.page > 0
+                ? outlinePin
+                : bookmarkPin.id && bookmarkPin.page > 0
+                    ? bookmarkPin
+                    : notePin.id && notePin.page > 0
+                        ? notePin
+                        : null;
             if (focus) {
                 setReadingPage((current) => (current === focus.page ? current : focus.page));
                 return;
@@ -2600,7 +2654,30 @@ function PdfReaderRail({
             scroller.removeEventListener("scroll", onScroll);
             if (frame) cancelAnimationFrame(frame);
         };
-    }, [scrollerRef, focusRef, annotationFocusRef]);
+    }, [scrollerRef, outlineFocusRef, focusRef, annotationFocusRef]);
+
+    const activeOutlineId = useMemo(() => {
+        const focusedId = outlineFocusRef.current.id;
+        const target = focusedId || findActiveOutlineId(outline, readingPage);
+        return resolveVisibleOutlineId(outline, target, outlineRows);
+        // focusEpoch ensures we re-read outlineFocusRef.current.id after a jump or release
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [outline, outlineRows, readingPage, focusEpoch, outlineFocusRef]);
+
+    useEffect(() => {
+        if (railCollapsed || outline.length === 0) return;
+        const rail = outlineRailRef.current;
+        if (!rail || !activeOutlineId) return;
+        const key = `${readingPage}|${activeOutlineId}|${outlineCount}`;
+        if (outlineRevealKey.current === key) return;
+        const chip = /^[a-z0-9_]+$/i.test(activeOutlineId)
+            ? rail.querySelector<HTMLElement>(`[data-pdf-outline="${activeOutlineId}"]`)
+            : Array.from(rail.querySelectorAll<HTMLElement>("[data-pdf-outline]"))
+                .find((el) => el.getAttribute("data-pdf-outline") === activeOutlineId) ?? null;
+        if (chip && revealRailItem(rail, chip)) {
+            outlineRevealKey.current = key;
+        }
+    }, [readingPage, activeOutlineId, outline.length, outlineCount, railCollapsed]);
 
     useEffect(() => {
         // A folded list has no box. Leave the reveal key so opening it again
@@ -2662,8 +2739,32 @@ function PdfReaderRail({
 
     const resizeLabel = pdfReaderText(lang, "Drag to resize the side list", "拖动调整侧栏宽度", "Хажуугийн жагсаалтын өргөнийг өөрчлөх");
     const foldLabel = railCollapsed
-        ? pdfReaderText(lang, "Expand bookmarks and notes", "展开书签和批注", "Хавчуурга ба тэмдэглэлийг дэлгэх")
-        : pdfReaderText(lang, "Collapse bookmarks and notes", "折叠书签和批注", "Хавчуурга ба тэмдэглэлийг хураах");
+        ? (outline.length > 0
+            ? pdfReaderText(lang, "Expand contents, bookmarks, and notes", "展开目录、书签和批注", "Гарчиг, хавчуурга, тэмдэглэлийг дэлгэх")
+            : pdfReaderText(lang, "Expand bookmarks and notes", "展开书签和批注", "Хавчуурга ба тэмдэглэлийг дэлгэх"))
+        : (outline.length > 0
+            ? pdfReaderText(lang, "Collapse contents, bookmarks, and notes", "折叠目录、书签和批注", "Гарчиг, хавчуурга, тэмдэглэлийг хураах")
+            : pdfReaderText(lang, "Collapse bookmarks and notes", "折叠书签和批注", "Хавчуурга ба тэмдэглэлийг хураах"));
+    const toggleOutlineNode = (id: string) => {
+        setExpandedOutlineIds((current) => {
+            const next = new Set(current);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    };
+    const handleJumpOutline = (item: PdfOutlineItem) => {
+        const ancestors = findOutlineAncestorIds(outline, item.id);
+        if (ancestors.length > 0) {
+            setExpandedOutlineIds((current) => {
+                if (ancestors.every((id) => current.has(id))) return current;
+                const next = new Set(current);
+                for (const id of ancestors) next.add(id);
+                return next;
+            });
+        }
+        onJumpOutline(item);
+    };
     const railMax = clampPdfBookmarkRailWidth(PDF_BOOKMARK_RAIL_MAX, stageWidth);
 
     const startRailResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -2755,11 +2856,105 @@ function PdfReaderRail({
                 </svg>
             </button>
             <div id={columnId} className="companion-pdf-bookmark-body" hidden={railCollapsed}>
+            {outline.length > 0 ? (
+                <section
+                    className={[
+                        "companion-pdf-rail-section",
+                        "companion-pdf-rail-section--outline",
+                        (bookmarks.length > 0 && annotations.length > 0)
+                            ? "companion-pdf-rail-section--triple"
+                            : (bookmarks.length > 0 || annotations.length > 0)
+                                ? "companion-pdf-rail-section--capped"
+                                : "",
+                    ].filter(Boolean).join(" ")}
+                >
+                    <p className="companion-pdf-rail-title" data-testid="pdf-outline-title">
+                        {pdfReaderText(lang, "Contents", "目录", "Гарчиг")}
+                        <span className="companion-pdf-rail-count">{outlineCount}</span>
+                    </p>
+                    <div
+                        ref={outlineRailRef}
+                        className="companion-pdf-outline"
+                        data-testid="pdf-outline-rail"
+                        role="navigation"
+                        aria-label={pdfReaderText(lang, "Contents", "目录", "Гарчиг")}
+                    >
+                        {outlineRows.map(({ item, depth, hasChildren, expanded }) => {
+                            const here = item.id === activeOutlineId;
+                            const indent = Math.min(depth, 5) * 12;
+                            return (
+                                <div
+                                    key={item.id}
+                                    className="companion-pdf-outline-row"
+                                    style={{ paddingLeft: indent }}
+                                >
+                                    {hasChildren ? (
+                                        <button
+                                            type="button"
+                                            className="companion-pdf-outline-toggle"
+                                            data-testid={`pdf-outline-toggle-${item.id}`}
+                                            aria-expanded={expanded}
+                                            aria-label={expanded
+                                                ? pdfReaderText(lang, `Collapse ${item.title}`, `折叠 ${item.title}`, `${item.title} хураах`)
+                                                : pdfReaderText(lang, `Expand ${item.title}`, `展开 ${item.title}`, `${item.title} дэлгэх`)}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                toggleOutlineNode(item.id);
+                                            }}
+                                        >
+                                            <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false">
+                                                <path
+                                                    d={expanded ? "M2.5 4.25 6 7.75 9.5 4.25" : "M4.25 2.5 7.75 6 4.25 9.5"}
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    strokeWidth="1.5"
+                                                    strokeLinecap="round"
+                                                    strokeLinejoin="round"
+                                                />
+                                            </svg>
+                                        </button>
+                                    ) : (
+                                        <span className="companion-pdf-outline-spacer" aria-hidden="true" />
+                                    )}
+                                    <button
+                                        type="button"
+                                        className={here ? "companion-pdf-outline-item companion-pdf-outline-item--here" : "companion-pdf-outline-item"}
+                                        data-pdf-outline={item.id}
+                                        data-pdf-outline-page={item.page ?? undefined}
+                                        data-testid={`pdf-outline-${item.id}`}
+                                        disabled={item.page === null && !hasChildren}
+                                        title={item.page !== null
+                                            ? pdfReaderText(lang, `Page ${item.page}, ${item.title}`, `第 ${item.page} 页，${item.title}`, `${item.page}-р хуудас, ${item.title}`)
+                                            : item.title}
+                                        aria-current={here ? "true" : undefined}
+                                        onClick={() => {
+                                            if (item.page !== null) handleJumpOutline(item);
+                                            else if (hasChildren) toggleOutlineNode(item.id);
+                                        }}
+                                    >
+                                        <span className="companion-pdf-outline-name">{item.title}</span>
+                                        {item.page !== null ? (
+                                            <span className="companion-pdf-outline-page">{item.page}</span>
+                                        ) : null}
+                                    </button>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            ) : null}
             {bookmarks.length > 0 ? (
                 <section
-                    className={annotations.length > 0
-                        ? "companion-pdf-rail-section companion-pdf-rail-section--bookmarks companion-pdf-rail-section--capped"
-                        : "companion-pdf-rail-section companion-pdf-rail-section--bookmarks"}
+                    className={[
+                        "companion-pdf-rail-section",
+                        "companion-pdf-rail-section--bookmarks",
+                        outline.length > 0 ? "companion-pdf-rail-section--divided" : "",
+                        (outline.length > 0 && annotations.length > 0)
+                            ? "companion-pdf-rail-section--triple"
+                            : annotations.length > 0
+                                ? "companion-pdf-rail-section--capped"
+                                : "",
+                    ].filter(Boolean).join(" ")}
                 >
                     <p className="companion-pdf-rail-title" data-testid="pdf-bookmark-title">
                         {pdfReaderText(lang, "Bookmarks", "书签", "Хавчуурга")}
@@ -2808,9 +3003,12 @@ function PdfReaderRail({
             ) : null}
             {annotations.length > 0 ? (
                 <section
-                    className={bookmarks.length > 0
-                        ? "companion-pdf-rail-section companion-pdf-rail-section--annotations companion-pdf-rail-section--divided"
-                        : "companion-pdf-rail-section companion-pdf-rail-section--annotations"}
+                    className={[
+                        "companion-pdf-rail-section",
+                        "companion-pdf-rail-section--annotations",
+                        (outline.length > 0 || bookmarks.length > 0) ? "companion-pdf-rail-section--divided" : "",
+                        (outline.length > 0 && bookmarks.length > 0) ? "companion-pdf-rail-section--triple" : "",
+                    ].filter(Boolean).join(" ")}
                 >
                     <p className="companion-pdf-rail-title" data-testid="pdf-note-title">
                         {pdfReaderText(lang, "Notes", "批注", "Тэмдэглэл")}
@@ -2930,6 +3128,8 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     const [seen, setSeen] = useState<Record<number, boolean>>({ 1: true });
     const pagesBoxRef = useRef<HTMLDivElement>(null);
     const [marks, setMarks] = useState<PdfMark[]>(() => loadPdfMarks(absPath));
+    const [outline, setOutline] = useState<PdfOutlineItem[]>([]);
+    const [railCollapsed, setRailCollapsed] = useState(false);
     const [bookmarks, setBookmarks] = useState<PdfBookmark[]>(() => loadPdfBookmarks(absPath));
     const [translations, setTranslations] = useState<PdfTranslation[]>(() => loadPdfTranslations(absPath));
     // The note rail only lists annotations. Keep the array stable across
@@ -2959,6 +3159,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     bookmarksRef.current = bookmarks;
     const placeJumpToken = useRef(0);
     const placeJumpStop = useRef<(() => void) | null>(null);
+    const outlineFocusRef = useRef<RailFocus>({ id: "", page: 0, gen: 0, listeners: new Set() });
     const bookmarkFocusRef = useRef<RailFocus>({ id: "", page: 0, gen: 0, listeners: new Set() });
     const annotationFocusRef = useRef<RailFocus>({ id: "", page: 0, gen: 0, listeners: new Set() });
     const translationsRef = useRef(translations);
@@ -3004,13 +3205,14 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     useEffect(() => {
         placeJumpToken.current += 1;
         placeJumpStop.current?.();
-        for (const focus of [bookmarkFocusRef.current, annotationFocusRef.current]) {
+        for (const focus of [outlineFocusRef.current, bookmarkFocusRef.current, annotationFocusRef.current]) {
             focus.gen += 1;
             focus.id = "";
             focus.page = 0;
         }
         applyStoredTranslations(absPath);
         setMarks(loadPdfMarks(absPath));
+        setOutline([]);
         setBookmarks(loadPdfBookmarks(absPath));
         setDrawings(loadPdfDrawings(absPath));
         setDrawMode(false);
@@ -3117,6 +3319,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         let task: PdfLoadingTask | null = null;
         let doc: PdfDocument | null = null;
         setPdf(null);
+        setOutline([]);
         void (async () => {
             try {
                 const pdfjs = await import("pdfjs-dist");
@@ -3144,6 +3347,9 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                 }
                 doc = opened;
                 setPdf(opened);
+                void extractPdfOutline(opened).then((items) => {
+                    if (!cancelled) setOutline(items);
+                });
             } catch (err) {
                 if (!cancelled) setError(localizeTaskResultPreviewError(err instanceof Error ? err.message : String(err || ""), lang));
             }
@@ -3572,9 +3778,17 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     const jumpToPlaceRef = useRef(jumpToPlace);
     jumpToPlaceRef.current = jumpToPlace;
 
+    const jumpOutline = useCallback((item: PdfOutlineItem) => {
+        if (item.page === null) return;
+        releaseRailFocus(bookmarkFocusRef.current, bookmarkFocusRef.current.gen);
+        releaseRailFocus(annotationFocusRef.current, annotationFocusRef.current.gen);
+        jumpToPlaceRef.current(item.page, 0, outlineFocusRef.current, item.id);
+    }, []);
+
     const jumpBookmark = useCallback((bookmark: PdfBookmark) => {
         // A note jump names a note, so the bookmark row it replaces must let go.
         // Otherwise its highlight would outlive the jump that set it.
+        releaseRailFocus(outlineFocusRef.current, outlineFocusRef.current.gen);
         releaseRailFocus(annotationFocusRef.current, annotationFocusRef.current.gen);
         jumpToPlaceRef.current(bookmark.page, bookmark.y, bookmarkFocusRef.current, bookmark.id);
     }, []);
@@ -3585,6 +3799,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         const part = note.parts[0];
         const rect = part?.rects[0];
         if (!part || !rect) return;
+        releaseRailFocus(outlineFocusRef.current, outlineFocusRef.current.gen);
         releaseRailFocus(bookmarkFocusRef.current, bookmarkFocusRef.current.gen);
         jumpToPlace(part.page, rect.y, annotationFocusRef.current, note.id);
     };
@@ -3918,7 +4133,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
 
     const pages = [];
     for (let page = 1; page <= pdf.numPages; page += 1) pages.push(page);
-    const showRail = bookmarks.length > 0 || annotations.length > 0;
+    const showRail = outline.length > 0 || bookmarks.length > 0 || annotations.length > 0;
     const menuNote = menu ? translations.find((item) => item.id === menu.hitNoteId && item.kind === "annotation") : undefined;
     const selectionText = menu?.parts[0]?.text.trim() ?? "";
     const selectionFullText = menu?.parts.map((part) => part.text.trim()).filter(Boolean).join("\n") ?? "";
@@ -3935,6 +4150,24 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     return (
         <div className="companion-pdf-reader" data-testid="companion-pdf-reader" style={fill} onContextMenu={onContextMenu}>
             <div className="companion-doc-toolbar">
+            {outline.length > 0 ? (
+                <button
+                    type="button"
+                    className={railCollapsed ? "companion-pdf-outline-btn" : "companion-pdf-outline-btn companion-pdf-outline-btn--active"}
+                    data-testid="pdf-outline-toggle"
+                    aria-pressed={!railCollapsed}
+                    aria-label={pdfReaderText(lang, "Toggle contents", "切换目录", "Гарчиг нээх/хаах")}
+                    title={pdfReaderText(lang, "Toggle contents", "切换目录", "Гарчиг нээх/хаах")}
+                    onClick={() => setRailCollapsed((collapsed) => !collapsed)}
+                >
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false">
+                        <path d="M2.5 4h11" />
+                        <path d="M2.5 8h8" />
+                        <path d="M2.5 12h11" />
+                    </svg>
+                    <span>{pdfReaderText(lang, "Contents", "目录", "Гарчиг")}</span>
+                </button>
+            ) : null}
             <PdfPager
                 lang={lang}
                 total={pdf.numPages}
@@ -3968,11 +4201,16 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                 <PdfReaderRail
                     lang={lang}
                     path={absPath}
+                    outline={outline}
                     bookmarks={bookmarks}
                     annotations={annotations}
                     scrollerRef={scrollerRef}
+                    outlineFocusRef={outlineFocusRef}
                     focusRef={bookmarkFocusRef}
                     annotationFocusRef={annotationFocusRef}
+                    collapsed={railCollapsed}
+                    onCollapsedChange={setRailCollapsed}
+                    onJumpOutline={jumpOutline}
                     onJump={jumpBookmark}
                     onJumpAnnotation={jumpAnnotation}
                 />

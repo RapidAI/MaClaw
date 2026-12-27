@@ -257,8 +257,9 @@ func (h *IMMessageHandler) appendGUIPostSSHRulesForToolList(b *strings.Builder, 
 			appendManagedSemanticSurfaceRulesForToolList(b, strictToolList)
 		}
 	}
+	closedSurface := petCompanionToolsDisabled(ownerID) || fileCompanionToolsDisabled(ownerID)
 	// Skills with usage stats
-	if !managedSemantic && h.getSkillExecutor() != nil {
+	if !managedSemantic && !closedSurface && h.getSkillExecutor() != nil {
 		skills := h.getSkillExecutor().List()
 		// Expert session: only advertise the expert's bound skills (empty = all).
 		skills = h.filterSkillsForExpertUser(ownerID, skills)
@@ -270,7 +271,7 @@ func (h *IMMessageHandler) appendGUIPostSSHRulesForToolList(b *strings.Builder, 
 	}
 
 	// Skill priority strategy
-	if h.app != nil {
+	if h.app != nil && !closedSurface {
 		if !managedSemantic {
 			b.WriteString(`
 ## Skill 优先策略（重要）
