@@ -32,6 +32,15 @@ describe('Bubao casual chat (small_talk)', () => {
             '你是谁',
             '你能做什么？',
             '陪我聊聊天',
+            '你好唠点',
+            '你好，聊聊',
+            '今天怎样?',
+            '最近怎么样？',
+            'how are you?',
+            '唠两句',
+            '唠嗑',
+            '陪我唠唠',
+            'hi let\'s chat',
             '讲个笑话',
             '布宝',
         ];
@@ -89,6 +98,7 @@ describe('Bubao casual chat (small_talk)', () => {
 
     it('provides warm localized fallback replies when no model is available', () => {
         expect(stewardSmallTalkFallbackReply('你好呀', 'zh-Hans')).toContain('你好呀');
+        expect(stewardSmallTalkFallbackReply('今天怎样?', 'zh-Hans')).toContain('挺好的');
         expect(stewardSmallTalkFallbackReply('早安', 'zh-Hans')).toContain('早安');
         expect(stewardSmallTalkFallbackReply('在吗', 'zh-Hans')).toContain('我在呢');
         expect(stewardSmallTalkFallbackReply('收到', 'zh-Hans')).toContain('好嘞');

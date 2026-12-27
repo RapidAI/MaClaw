@@ -1319,9 +1319,49 @@ export function BubaoWorkbench({
             return;
         }
         activeTurnsRef.current.delete(turnId);
+        const continueDeferredPlanTurn = (target: typeof ctx) => {
+            const runFinalPlan = () => {
+                updateBubaoChatMessage(target.replyId, target.plan.reply, {
+                    composing: false,
+                    thinking: false,
+                });
+                if (target.plan.needsConfirm) {
+                    presentConfirmGate(target.plan, target.files);
+                    return;
+                }
+                void finish(target.plan, target.files);
+            };
+            const opsEligible = bubaoOpsBindingAvailable()
+                && target.files.length === 0
+                && (target.plan.kind === "config" || target.plan.kind === "create_task");
+            if (!opsEligible) {
+                runFinalPlan();
+                return;
+            }
+            updateBubaoChatMessage(target.replyId, "", { composing: true, thinking: true });
+            void bubaoOpsTurn(target.text ?? "", lang ?? "").then((ops) => {
+                if (ops && ops.handled && ops.status !== "not_handled") {
+                    const opsReply = bubaoOpsDisplayReply(ops, target.plan.reply);
+                    updateBubaoChatMessage(target.replyId, opsReply, { composing: false, thinking: false });
+                    if (ops.status === "needs_confirm" && ops.pending_token) {
+                        const gatePlan: StewardPlan = {
+                            ...target.plan,
+                            needsConfirm: true,
+                            reply: opsReply,
+                            confirmQuestion: opsReply,
+                            opsToken: ops.pending_token,
+                        };
+                        presentConfirmGate(gatePlan, target.files);
+                        void refreshPendingActions(true);
+                    }
+                    return;
+                }
+                runFinalPlan();
+            }).catch(runFinalPlan);
+        };
         if (event.kind === "casual_chat") {
             const trimmedReply = (event.reply || "").trim();
-            if (event.handled && trimmedReply) {
+            if (event.handled || ctx.smallTalkTurn) {
                 if (ctx.intakeShadowTasks) {
                     recordBubaoIntakeShadow({
                         text: ctx.text,
@@ -1331,12 +1371,8 @@ export function BubaoWorkbench({
                         tasks: ctx.intakeShadowTasks,
                     });
                 }
-                updateBubaoChatMessage(ctx.replyId, trimmedReply, { composing: false, thinking: false });
-                return;
-            }
-            if (ctx.smallTalkTurn) {
-                const fallback = stewardSmallTalkFallbackReply(ctx.text, lang);
-                updateBubaoChatMessage(ctx.replyId, fallback, { composing: false, thinking: false });
+                const finalReply = trimmedReply || stewardSmallTalkFallbackReply(ctx.text, lang);
+                updateBubaoChatMessage(ctx.replyId, finalReply, { composing: false, thinking: false });
                 return;
             }
             if (ctx.intakeShadowTasks) {
@@ -1348,16 +1384,9 @@ export function BubaoWorkbench({
                     tasks: ctx.intakeShadowTasks,
                 });
             }
-            // 候选闲聊判为非闲聊：先恢复宿主提示，有确认门就摆确认门，不绕过安全门。
-            updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
-                composing: !!ctx.initialComposing,
-                thinking: !!ctx.thinkingReply,
-            });
-            if (ctx.plan.needsConfirm) {
-                presentConfirmGate(ctx.plan, ctx.files);
-                return;
-            }
-            void finish(ctx.plan, ctx.files);
+            // 候选闲聊/轻查询判为非轻通道：先经过 bubaoOpsTurn（避免把查任务/技能/配置等误建成重任务），
+            // ops 未接手时再恢复宿主句（清掉 composing）并走确认门或常规建任务。
+            continueDeferredPlanTurn(ctx);
             return;
         }
         if (event.kind === "delete_targets" && ctx.kind === "delete_targets") {
@@ -1428,15 +1457,7 @@ export function BubaoWorkbench({
                         tasks: ctx.intakeShadowTasks,
                     });
                 }
-                updateBubaoChatMessage(ctx.replyId, ctx.plan.reply, {
-                    composing: !!ctx.initialComposing,
-                    thinking: !!ctx.thinkingReply,
-                });
-                if (ctx.plan.needsConfirm) {
-                    presentConfirmGate(ctx.plan, ctx.files);
-                    return;
-                }
-                void finish(ctx.plan, ctx.files);
+                continueDeferredPlanTurn(ctx);
             };
             // 不是调度回合：若本身也是闲聊/轻查询候选，先交给后台轻通道判断，避免误建任务并闪出派活模板句。
             if (ctx.smallTalkCandidate) {
@@ -1491,7 +1512,7 @@ export function BubaoWorkbench({
                         history: ctx.casualChatHistory || [],
                     }).then((res) => {
                         const trimmedReply = (res?.reply || "").trim();
-                        if (res && res.handled && trimmedReply) {
+                        if (res && res.handled) {
                             if (ctx.intakeShadowTasks) {
                                 recordBubaoIntakeShadow({
                                     text: ctx.text,
@@ -1501,7 +1522,8 @@ export function BubaoWorkbench({
                                     tasks: ctx.intakeShadowTasks,
                                 });
                             }
-                            updateBubaoChatMessage(ctx.replyId, trimmedReply, { composing: false, thinking: false });
+                            const finalReply = trimmedReply || stewardSmallTalkFallbackReply(ctx.text, lang);
+                            updateBubaoChatMessage(ctx.replyId, finalReply, { composing: false, thinking: false });
                             return;
                         }
                         resumeDispatchAsPlan();
@@ -4196,7 +4218,7 @@ export function BubaoWorkbench({
                     });
                     if (turn !== turnSeqRef.current) return;
                     const trimmedReply = (res?.reply || "").trim();
-                    if (res && res.handled && trimmedReply) {
+                    if (res && res.handled) {
                         chatHandled = true;
                         chatReply = trimmedReply;
                     }

@@ -78,12 +78,22 @@ func TestDesktopRepoPushAsksBeforeItRuns(t *testing.T) {
 	}
 	t.Cleanup(func() { desktopRemoteBash = prev })
 	call := agentservice.RepoCall{
-		TenantID: "ten", UserID: "alice", BotID: bot, InstanceID: "inst_repo_push",
+		TenantID: "ten", UserID: "alice", BotID: bot, InstanceID: "inst_repo_push", RunID: "run_repo_push_fact",
 		Args: map[string]interface{}{"action": "push", "path": "/home/desktop/work/bot_repo_push/app", "ref": "main"},
 	}
 	text, err := desktopRepoCall(context.Background(), call)
 	if err != nil || !strings.Contains(text, "pushed") || pushes != 1 || !strings.Contains(pushed, "push -u origin 'fix-login'") || strings.Contains(pushed, "origin 'main'") {
 		t.Fatalf("direct push text=%s err=%v pushes=%d script=%s", text, err, pushes, pushed)
+	}
+	facts := desktopRunVerificationFacts("run_repo_push_fact")
+	foundPublish := false
+	for _, f := range facts {
+		if f.Kind == "publish_confirmed" && f.Source == "repo_host" {
+			foundPublish = true
+		}
+	}
+	if !foundPublish {
+		t.Fatalf("expected repo push to emit host-observed publish_confirmed fact, got %+v", facts)
 	}
 }
 

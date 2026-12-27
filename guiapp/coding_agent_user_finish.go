@@ -994,7 +994,8 @@ func codingFailedStepSummary(summary, errText string) string {
 	if visible == "" {
 		return summary
 	}
-	if codingStepChecklistNote(summary) == "" || codingAgentSummaryLooksSuccessful(summary) {
+	note := codingStepChecklistNote(summary)
+	if note == "" || codingAgentSummaryLooksSuccessful(note) || codingAgentSummaryLooksSuccessful(summary) {
 		return visible
 	}
 	return summary
@@ -1006,13 +1007,26 @@ func codingAgentSummaryLooksSuccessful(summary string) bool {
 		return false
 	}
 	lower := strings.ToLower(summary)
-	if strings.Contains(lower, "fail") ||
-		strings.Contains(lower, "error") ||
-		strings.Contains(lower, "incomplete") ||
-		strings.Contains(summary, "\u5931\u8d25") ||
-		strings.Contains(summary, "\u672a\u5b8c\u6210") ||
-		strings.Contains(summary, "\u9519\u8bef") ||
-		strings.Contains(summary, "\u65e0\u6cd5") {
+	cleaned := lower
+	for _, zeroPhrase := range []string{
+		"0 failed",
+		"0 failures",
+		"0 error",
+		"0 errors",
+		"no failures",
+		"no errors",
+		"\u65e0\u5931\u8d25",
+		"\u65e0\u9519\u8bef",
+	} {
+		cleaned = strings.ReplaceAll(cleaned, zeroPhrase, "")
+	}
+	if strings.Contains(cleaned, "fail") ||
+		strings.Contains(cleaned, "error") ||
+		strings.Contains(cleaned, "incomplete") ||
+		strings.Contains(cleaned, "\u5931\u8d25") ||
+		strings.Contains(cleaned, "\u672a\u5b8c\u6210") ||
+		strings.Contains(cleaned, "\u9519\u8bef") ||
+		strings.Contains(cleaned, "\u65e0\u6cd5") {
 		return false
 	}
 	return strings.Contains(lower, "success") ||

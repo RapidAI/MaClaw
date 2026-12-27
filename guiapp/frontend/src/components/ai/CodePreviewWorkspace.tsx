@@ -11,6 +11,7 @@ import { isPdfFileName } from "./taskResultPreview";
 import { cloudAgentPreviewOpenGeneration, materializeCloudAgentPreviewFile } from "./cloudAgentVisualPreview";
 import { previewAutoOpenRasterImage } from "./previewAutoOpenSetting";
 import { scrubCloudWorkspaceError } from "./codingTaskMode";
+import { markdownPreviewIsDark } from "./markdownPreviewInk";
 import { cloudAgentInstanceIdFromProjectPath, cloudAgentWorkspaceDownloadPending, downloadCloudAgentProjectWorkspace } from "./remoteWorkspaceDownload";
 
 type DirectoryEntry = { name: string; path: string; is_dir: boolean };
@@ -397,11 +398,102 @@ function isBinaryPreviewError(error: unknown) {
     return lastSeg === "binary files cannot be previewed";
 }
 
+function fileAccentColor(name: string, theme: CodePreviewTheme, isDark: boolean): string {
+    const lower = name.toLowerCase();
+    const dot = lower.lastIndexOf(".");
+    const ext = dot > 0 ? lower.slice(dot + 1) : "";
+    if (ext === "rs") return isDark ? "#fbbf24" : "#d97706";
+    if (ext === "ts" || ext === "tsx") return isDark ? "#60a5fa" : "#2563eb";
+    if (ext === "js" || ext === "jsx" || ext === "mjs" || ext === "cjs") return isDark ? "#facc15" : "#ca8a04";
+    if (ext === "go") return isDark ? "#38bdf8" : "#0284c7";
+    if (ext === "py") return isDark ? "#2dd4bf" : "#0d9488";
+    if (ext === "c" || ext === "cpp" || ext === "cc" || ext === "h" || ext === "hpp") return isDark ? "#818cf8" : "#4f46e5";
+    if (ext === "json" || ext === "toml" || ext === "yaml" || ext === "yml") return isDark ? "#c084fc" : "#9333ea";
+    if (ext === "md" || ext === "mdx" || ext === "txt") return isDark ? "#5eead4" : "#0f766e";
+    if (ext === "html" || ext === "htm" || ext === "css" || ext === "scss" || ext === "svg") return isDark ? "#f472b6" : "#db2777";
+    if (ext === "pdf") return isDark ? "#f87171" : "#dc2626";
+    if (ext === "zip" || ext === "tar" || ext === "gz" || ext === "tgz" || ext === "7z") return isDark ? "#fb923c" : "#b45309";
+    if (ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "gif" || ext === "webp") return isDark ? "#a78bfa" : "#7c3aed";
+    if (ext === "sh" || ext === "bash" || ext === "zsh" || ext === "ps1") return isDark ? "#4ade80" : "#15803d";
+    if (ext === "lock" || ext === "gguf" || ext === "bin" || ext === "wasm") return theme.textMuted;
+    const kind = workspaceFileIconKind(name).kind;
+    return kind === "code" ? theme.syntaxKeyword : kind === "text" ? theme.syntaxString : theme.textMuted;
+}
+
 const FileIcon = React.memo(function FileIcon({ entry, theme, open }: { entry: DirectoryEntry; theme: CodePreviewTheme; open: boolean }) {
-    const icon = entry.is_dir ? { badge: "", kind: "data" as const } : workspaceFileIconKind(entry.name);
-    const color = open ? theme.tabActiveText : icon.kind === "code" ? theme.syntaxKeyword : icon.kind === "text" ? theme.syntaxString : theme.syntaxNumber;
-    return <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" className="cpws-icon"><path d={entry.is_dir ? "M2.5 5.5c0-1.1.9-2 2-2h3l1.4 1.7h6.6c1.1 0 2 .9 2 2v6.3c0 1.1-.9 2-2 2h-11c-1.1 0-2-.9-2-2V5.5Z" : "M4.25 2.5h7l4.5 4.5v9.25c0 .69-.56 1.25-1.25 1.25H5.5c-.69 0-1.25-.56-1.25-1.25V3.75c0-.69.56-1.25 1.25-1.25Z"} fill={color} opacity=".22" stroke={color} strokeWidth="1.2" /><text x="10" y="14" textAnchor="middle" fill={color} fontSize="5.5" fontWeight="700">{icon.badge}</text></svg>;
+    const isDark = markdownPreviewIsDark(theme.bg);
+    if (entry.is_dir) {
+        const folderColor = open ? (isDark ? "#60a5fa" : "#3b82f6") : (isDark ? "#94a3b8" : "#64748b");
+        return (
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" className="cpws-icon">
+                {open ? (
+                    <path d="M1.75 4.25c0-.69.56-1.25 1.25-1.25h2.7c.35 0 .68.15.92.41l.78.84h4.6c.69 0 1.25.56 1.25 1.25v.75H3.35a1 1 0 0 0-.96.73L1.75 9.4V4.25Zm1.6 3h10.9c.52 0 .9.49.76 1l-1.15 4.1A1.25 1.25 0 0 1 12.66 13H2.9a1.15 1.15 0 0 1-1.11-1.45l1.05-3.8A.75.75 0 0 1 3.35 7.25Z" fill={folderColor} fillOpacity={isDark ? ".24" : ".2"} stroke={folderColor} strokeWidth="1.2" strokeLinejoin="round" />
+                ) : (
+                    <path d="M2 4.25C2 3.56 2.56 3 3.25 3h2.7c.35 0 .68.15.92.41l.78.84h5.1c.69 0 1.25.56 1.25 1.25v6.25c0 .69-.56 1.25-1.25 1.25h-9.5C2.56 13 2 12.44 2 11.75V4.25Z" fill={folderColor} fillOpacity={isDark ? ".2" : ".16"} stroke={folderColor} strokeWidth="1.2" strokeLinejoin="round" />
+                )}
+            </svg>
+        );
+    }
+    const color = fileAccentColor(entry.name, theme, isDark);
+    return (
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" className="cpws-icon">
+            <path d="M3.5 2.25c0-.41.34-.75.75-.75h5.2L12.75 4.8v8.95c0 .41-.34.75-.75.75H4.25a.75.75 0 0 1-.75-.75V2.25Z" fill={color} fillOpacity={isDark ? ".15" : ".10"} stroke={color} strokeWidth="1.15" strokeLinejoin="round" />
+            <path d="M9.25 1.75V4.5c0 .28.22.5.5.5h2.75M5.75 8.25h4.5M5.75 10.75h3" stroke={color} strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
 });
+
+function ChevronIcon({ expanded }: { expanded: boolean }) {
+    return (
+        <svg
+            aria-hidden="true"
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            className="cpws-chevron"
+            data-expanded={expanded ? "true" : "false"}
+        >
+            <path d="M6 4.25 10 8l-4 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+    return (
+        <svg
+            aria-hidden="true"
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            className={spinning ? "cpws-spin" : undefined}
+        >
+            <path d="M13 8a5 5 0 1 1-1.35-3.42M13 2.75v2.5h-2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function CollapseAllIcon() {
+    return (
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+            <path d="M4 5.5 8 2.5l4 3M4 10.5 8 13.5l4-3M3.5 8h9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function CopyPathIcon({ copied }: { copied: boolean }) {
+    return copied ? (
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    ) : (
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none">
+            <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v6A1.5 1.5 0 0 0 4 11.5h1.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+    );
+}
 
 type VisibleRow =
     | { kind: "entry"; key: string; entry: DirectoryEntry; depth: number }
@@ -450,11 +542,12 @@ const EntryRow = React.memo(function EntryRow({ entry, depth, expanded, selected
     onBlur: (path: string) => void;
 }) {
     const style: React.CSSProperties = {
-        display: "flex", width: "100%", border: 0, padding: `4px 10px 4px ${12 + depth * 16}px`, gap: 6,
-        background: manageFiles ? undefined : "transparent", color: theme.text, textAlign: "left", cursor: "pointer", font: "inherit", fontSize: 12,
-        ...(virtualIndex === undefined ? {} : { position: "absolute", top: virtualIndex * workspaceRowHeight, left: 0, height: workspaceRowHeight, boxSizing: "border-box" }),
+        display: "flex", alignItems: "center", width: "calc(100% - 12px)", margin: "0 6px", border: 0, borderRadius: 6, height: workspaceRowHeight, boxSizing: "border-box",
+        padding: `0 8px 0 ${8 + depth * 16}px`, gap: 6,
+        color: theme.text, textAlign: "left", cursor: "pointer", font: "inherit", fontSize: 12.5,
+        ...(virtualIndex === undefined ? {} : { position: "absolute", top: virtualIndex * workspaceRowHeight, left: 0 }),
     };
-    return <button type="button" data-testid={entry.is_dir ? "code-preview-workspace-directory" : "code-preview-workspace-file"} data-entry-path={entry.path}
+    return <button type="button" className="cpws-row" data-testid={entry.is_dir ? "code-preview-workspace-directory" : "code-preview-workspace-file"} data-entry-path={entry.path}
         onClick={event => onActivate(entry, event.detail)}
         data-selected={manageFiles && selected ? "true" : undefined}
         onDoubleClick={event => { event.preventDefault(); onDoubleClick(entry); }}
@@ -468,7 +561,7 @@ const EntryRow = React.memo(function EntryRow({ entry, depth, expanded, selected
         onFocus={() => { if (virtualIndex !== undefined) onFocus(entry.path); }} onBlur={() => { if (virtualIndex !== undefined) onBlur(entry.path); }}
         aria-expanded={entry.is_dir ? expanded : undefined} aria-haspopup="menu"
         title={cloudMode && !entry.is_dir ? `${entry.path}\n${cloudEntryHint(entry.name, manageFiles, lang)}` : entry.path}
-        style={style}><span className="cpws-tw">{entry.is_dir ? (expanded ? "v" : ">") : ""}</span><FileIcon entry={entry} theme={theme} open={expanded} /><span className="cpws-entry-name">{entry.name}</span></button>;
+        style={style}><span className="cpws-tw" style={{ color: theme.textMuted }}>{entry.is_dir ? <ChevronIcon expanded={expanded} /> : null}</span><FileIcon entry={entry} theme={theme} open={expanded} /><span className="cpws-entry-name">{entry.name}</span></button>;
 });
 
 function CodePreviewWorkspaceImpl({ projectPath, refreshToken = 0, resetOnRefresh = false, cloudMode = false, paperWorkspace = false, hideHeader = false, hideTitle = false, manageFiles = false, onRefreshReady, cloudDownloadName = "", onDownloadReady, lang, theme, onOpenFile, onFileDeleted }: { projectPath?: string; refreshToken?: number; resetOnRefresh?: boolean; cloudMode?: boolean; paperWorkspace?: boolean; hideHeader?: boolean; hideTitle?: boolean; manageFiles?: boolean; onRefreshReady?: (refresh: () => void, refreshing: boolean) => void; cloudDownloadName?: string; onDownloadReady?: (download: (() => void) | null, downloading: boolean) => void; lang: string; theme: CodePreviewTheme; onOpenFile: (file: CodeFile) => void; onFileDeleted?: (path: string) => void }) {
@@ -494,6 +587,13 @@ function CodePreviewWorkspaceImpl({ projectPath, refreshToken = 0, resetOnRefres
     const [rootResolved, setRootResolved] = useState(false);
     const [notice, setNotice] = useState("");
     const [noticeIsError, setNoticeIsError] = useState(false);
+    const [copiedRoot, setCopiedRoot] = useState(false);
+    const copyRootTimerRef = useRef<number | null>(null);
+    useEffect(() => () => {
+        if (copyRootTimerRef.current !== null) {
+            window.clearTimeout(copyRootTimerRef.current);
+        }
+    }, []);
     const [menu, setMenu] = useState<ContextMenu | null>(null);
     const [selectedPath, setSelectedPath] = useState("");
     const [propertiesEntry, setPropertiesEntry] = useState<DirectoryEntry | null>(null);
@@ -1167,10 +1267,28 @@ function CodePreviewWorkspaceImpl({ projectPath, refreshToken = 0, resetOnRefres
         ? (rootResolved ? label(lang, "Cloud files", "云端文件", "雲端檔案") : label(lang, "Loading cloud files...", "正在加载云端文件...", "正在載入雲端檔案..."))
         : (root || (rootResolved ? label(lang, "Working directory", "工作目录", "工作目錄") : label(lang, "Resolving directory...", "正在定位目录...", "正在定位目錄...")));
     const propertiesPanel = propertiesEntry ? <Properties entry={propertiesEntry} properties={properties} loading={propertiesLoading} error={propertiesError} lang={lang} theme={theme} hideAbsPath={cloudMode} onClose={() => { propertyRef.current++; setPropertiesEntry(null); setPropertiesLoading(false); }} /> : null;
-    return <div data-testid="code-preview-workspace" data-cloud-mode={cloudMode ? "true" : undefined} data-manage-files={manageFiles ? "true" : undefined} style={{ display: "flex", flexDirection: "column", height: "100%", background: theme.bg, ["--cpws-row-hover" as string]: theme.tabHoverBg, ["--cpws-row-accent" as string]: theme.syntaxKeyword }}>{!hideHeader ? <div data-testid="code-preview-workspace-header" style={{ display: "flex", alignItems: "center", gap: 8, boxSizing: "border-box", height: 42, minWidth: 0, flexShrink: 0, overflow: "hidden", padding: "0 14px", borderBottom: `1px solid ${theme.border}`, color: theme.textMuted, fontSize: 12, ["--wails-draggable" as string]: "no-drag" }}>{hideTitle ? null : <strong style={{ color: theme.tabActiveText, fontWeight: 600, flexShrink: 0, lineHeight: 1.2 }}>{cloudMode ? label(lang, "Cloud workspace", "云端工作区", "雲端工作區") : label(lang, "WORKING DIRECTORY", "工作目录", "工作目錄")}</strong>}<span data-testid="code-preview-workspace-root-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: "1 1 auto", color: rootResolved ? theme.textMuted : theme.lineNumText, fontSize: rootResolved ? 11 : 10.5, fontWeight: 400, lineHeight: 1.2 }}>{rootLabel}</span>{exportButton}{cloudDownloadButton}<button type="button" aria-label={cloudMode ? label(lang, "Refresh cloud files", "刷新云端文件", "重新整理雲端檔案") : label(lang, "Refresh working directory", "刷新工作目录", "重新整理工作目錄")} title={label(lang, "Refresh", "刷新", "重新整理")} aria-busy={loading.has("")} onClick={refreshRoot} style={{ marginLeft: paperWorkspace || cloudAgentInstanceId ? 0 : "auto", border: 0, borderRadius: 4, padding: "2px 5px", background: "transparent", color: theme.tabActiveText, cursor: "pointer", font: "inherit", lineHeight: 1.2, flexShrink: 0 }}>{label(lang, "Refresh", "刷新", "重新整理")}</button></div> : null}{hideHeader && exportButton ? <div style={{ display: "flex", alignItems: "center", padding: "8px 14px", borderBottom: `1px solid ${theme.border}` }}>{exportButton}</div> : null}{manageFiles && propertiesPanel ? <div className="cpws-properties">{propertiesPanel}</div> : null}<div ref={entriesRef} className="cpws-entries" onScroll={handleEntriesScroll} style={{ position: "relative" }}>{rootError ? <WorkspaceNotice message={rootError} isError lang={lang} theme={theme} onClose={() => setErrors(prev => { const next = new Map(prev); next.delete(""); return next; })} /> : null}{notice ? <WorkspaceNotice message={notice} isError={noticeIsError} lang={lang} theme={theme} onClose={() => { setNotice(""); setNoticeIsError(false); }} /> : null}{manageFiles ? null : propertiesPanel}{loading.has("") && !pagesRef.current.has("") ? <DirectoryLoading root lang={lang} theme={theme} cloudMode={cloudMode} /> : null}{rootResolved && !rootError && pagesRef.current.has("") && !pagesRef.current.get("")?.entries?.length ? <EmptyDirectory lang={lang} theme={theme} cloudMode={cloudMode} /> : null}<div ref={treeRef} data-testid="code-preview-workspace-tree" style={virtualized ? { position: "relative", height: visibleRows.length * workspaceRowHeight } : undefined}>{renderedEntries}</div></div>{menu ? <Menu menu={menu} theme={theme} lang={lang} showPreview={!manageFiles && (menu.entry.is_dir || !cloudMode || !isLikelyBinaryName(menu.entry.name) || !!visualPreviewLanguage(menu.entry.name))} showDownload={cloudMode} showOpenLocal={cloudMode && !menu.entry.is_dir} showVSCode={!cloudMode && vscodeAvailable && isVSCodeSourceFile(menu.entry)} actionRef={menuActionRef} onPreview={() => { closeMenu(); menu.entry.is_dir ? void load(menu.entry.path, true) : void openFile(menu.entry); }} onOpenLocal={() => { closeMenu(); void openLocally(menu.entry); }} onDownload={() => { closeMenu(); void downloadEntry(menu.entry); }} onVSCode={() => { closeMenu(); void openVSCode(menu.entry); }} onProperties={() => { closeMenu(); void openProperties(menu.entry); }} latexEdit={(cloudMode || paperWorkspace) && !menu.entry.is_dir && isLatexSourceName(menu.entry.name)} showDelete={cloudMode} menuZIndex={manageFiles ? 110000 : 20} onDelete={() => { closeMenu(); void deleteEntry(menu.entry); }} /> : null}</div>;
+    const canCopyRoot = !cloudMode && Boolean(root);
+    const canCollapseAll = expanded.size > 1;
+    const handleCopyRoot = () => {
+        if (!root) return;
+        try {
+            void navigator.clipboard?.writeText(root);
+            setCopiedRoot(true);
+            if (copyRootTimerRef.current !== null) {
+                window.clearTimeout(copyRootTimerRef.current);
+            }
+            copyRootTimerRef.current = window.setTimeout(() => {
+                copyRootTimerRef.current = null;
+                setCopiedRoot(false);
+            }, 1500);
+        } catch {
+            // Clipboard unavailable in restricted environment
+        }
+    };
+    return <div data-testid="code-preview-workspace" data-cloud-mode={cloudMode ? "true" : undefined} data-manage-files={manageFiles ? "true" : undefined} style={{ display: "flex", flexDirection: "column", height: "100%", background: theme.bg, ["--cpws-row-hover" as string]: theme.tabHoverBg, ["--cpws-row-accent" as string]: theme.syntaxKeyword, ["--cpp-hover-bg" as string]: theme.tabHoverBg }}>{!hideHeader ? <div data-testid="code-preview-workspace-header" style={{ display: "flex", alignItems: "center", gap: 6, boxSizing: "border-box", height: 42, minWidth: 0, flexShrink: 0, overflow: "hidden", padding: "0 12px", borderBottom: `1px solid ${theme.border}`, background: theme.bg, color: theme.textMuted, fontSize: 12, ["--wails-draggable" as string]: "no-drag" }}>{hideTitle ? null : <strong style={{ color: theme.tabActiveText, fontWeight: 600, flexShrink: 0, lineHeight: 1.2 }}>{cloudMode ? label(lang, "Cloud workspace", "云端工作区", "雲端工作區") : label(lang, "WORKING DIRECTORY", "工作目录", "工作目錄")}</strong>}<span data-testid="code-preview-workspace-root-label" title={rootLabel} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: "1 1 auto", color: rootResolved ? theme.textMuted : theme.lineNumText, fontSize: rootResolved ? 11.5 : 10.5, fontFamily: !cloudMode && rootResolved ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" : "inherit", fontWeight: 400, lineHeight: 1.3 }}>{rootLabel}</span>{canCopyRoot ? <button type="button" className="cpp-icon-btn" aria-label={label(lang, "Copy path", "复制路径", "複製路徑")} title={copiedRoot ? label(lang, "Copied", "已复制", "已複製") : label(lang, "Copy path", "复制路径", "複製路徑")} onClick={handleCopyRoot} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, border: 0, borderRadius: 6, padding: 0, color: copiedRoot ? theme.diffAddText : theme.textMuted, cursor: "pointer", flexShrink: 0, transition: "background 120ms ease, color 120ms ease" }}><CopyPathIcon copied={copiedRoot} /></button> : null}{canCollapseAll ? <button type="button" className="cpp-icon-btn" aria-label={label(lang, "Collapse all folders", "折叠全部文件夹", "折疊全部資料夾")} title={label(lang, "Collapse all folders", "折叠全部文件夹", "折疊全部資料夾")} onClick={() => setExpanded(new Set([""]))} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, border: 0, borderRadius: 6, padding: 0, color: theme.textMuted, cursor: "pointer", flexShrink: 0, transition: "background 120ms ease, color 120ms ease" }}><CollapseAllIcon /></button> : null}{exportButton}{cloudDownloadButton}<button type="button" className="cpp-icon-btn" aria-label={cloudMode ? label(lang, "Refresh cloud files", "刷新云端文件", "重新整理雲端檔案") : label(lang, "Refresh working directory", "刷新工作目录", "重新整理工作目錄")} title={label(lang, "Refresh", "刷新", "重新整理")} aria-busy={loading.has("")} onClick={refreshRoot} style={{ marginLeft: paperWorkspace || cloudAgentInstanceId ? 0 : "auto", display: "inline-flex", alignItems: "center", gap: 4, border: 0, borderRadius: 6, padding: "4px 7px", color: theme.textMuted, cursor: "pointer", font: "inherit", fontSize: 11.5, fontWeight: 500, lineHeight: 1, flexShrink: 0, transition: "background 120ms ease, color 120ms ease" }}><RefreshIcon spinning={loading.has("")} /><span>{label(lang, "Refresh", "刷新", "重新整理")}</span></button></div> : null}{hideHeader && exportButton ? <div style={{ display: "flex", alignItems: "center", padding: "8px 14px", borderBottom: `1px solid ${theme.border}` }}>{exportButton}</div> : null}{manageFiles && propertiesPanel ? <div className="cpws-properties">{propertiesPanel}</div> : null}<div ref={entriesRef} className="cpws-entries" onScroll={handleEntriesScroll} style={{ position: "relative" }}>{rootError ? <WorkspaceNotice message={rootError} isError lang={lang} theme={theme} onClose={() => setErrors(prev => { const next = new Map(prev); next.delete(""); return next; })} /> : null}{notice ? <WorkspaceNotice message={notice} isError={noticeIsError} lang={lang} theme={theme} onClose={() => { setNotice(""); setNoticeIsError(false); }} /> : null}{manageFiles ? null : propertiesPanel}{loading.has("") && !pagesRef.current.has("") ? <DirectoryLoading root lang={lang} theme={theme} cloudMode={cloudMode} /> : null}{rootResolved && !rootError && pagesRef.current.has("") && !pagesRef.current.get("")?.entries?.length ? <EmptyDirectory lang={lang} theme={theme} cloudMode={cloudMode} /> : null}<div ref={treeRef} data-testid="code-preview-workspace-tree" style={virtualized ? { position: "relative", height: visibleRows.length * workspaceRowHeight } : undefined}>{renderedEntries}</div></div>{menu ? <Menu menu={menu} theme={theme} lang={lang} showPreview={!manageFiles && (menu.entry.is_dir || !cloudMode || !isLikelyBinaryName(menu.entry.name) || !!visualPreviewLanguage(menu.entry.name))} showDownload={cloudMode} showOpenLocal={cloudMode && !menu.entry.is_dir} showVSCode={!cloudMode && vscodeAvailable && isVSCodeSourceFile(menu.entry)} actionRef={menuActionRef} onPreview={() => { closeMenu(); menu.entry.is_dir ? void load(menu.entry.path, true) : void openFile(menu.entry); }} onOpenLocal={() => { closeMenu(); void openLocally(menu.entry); }} onDownload={() => { closeMenu(); void downloadEntry(menu.entry); }} onVSCode={() => { closeMenu(); void openVSCode(menu.entry); }} onProperties={() => { closeMenu(); void openProperties(menu.entry); }} latexEdit={(cloudMode || paperWorkspace) && !menu.entry.is_dir && isLatexSourceName(menu.entry.name)} showDelete={cloudMode} menuZIndex={manageFiles ? 110000 : 20} onDelete={() => { closeMenu(); void deleteEntry(menu.entry); }} /> : null}</div>;
 }
 
-function Menu({ menu, theme, lang, showPreview = true, showDownload = false, showOpenLocal = false, showVSCode, showDelete = false, latexEdit = false, menuZIndex = 20, actionRef, onPreview, onOpenLocal, onDownload, onVSCode, onProperties, onDelete }: { menu: ContextMenu; theme: CodePreviewTheme; lang: string; showPreview?: boolean; showDownload?: boolean; showOpenLocal?: boolean; showVSCode: boolean; showDelete?: boolean; latexEdit?: boolean; menuZIndex?: number; actionRef: React.RefObject<HTMLButtonElement>; onPreview: () => void; onOpenLocal: () => void; onDownload: () => void; onVSCode: () => void; onProperties: () => void; onDelete: () => void }) { const style: React.CSSProperties = { display: "block", width: "100%", border: 0, background: "transparent", color: theme.text, padding: "7px 12px", textAlign: "left", cursor: "pointer" }; const openLocalRef = !showPreview && showOpenLocal ? actionRef : undefined; const downloadRef = !showPreview && !showOpenLocal && showDownload ? actionRef : undefined; const propertiesRef = !showPreview && !showOpenLocal && !showDownload ? actionRef : undefined; return <div role="menu" aria-label={menu.entry.name} data-testid="code-preview-workspace-context-menu" style={{ position: "fixed", zIndex: menuZIndex, left: menu.x, top: menu.y, width: "min(196px, calc(100vw - 16px))", padding: 4, border: `1px solid ${theme.border}`, borderRadius: 6, background: theme.tabBg }}>{showPreview ? <button ref={actionRef} type="button" role="menuitem" data-testid="code-preview-workspace-context-preview" style={style} onClick={onPreview}>{menu.entry.is_dir ? label(lang, "Preview folder", "预览文件夹", "預覽資料夾") : latexEdit ? label(lang, "Edit LaTeX", "编辑 LaTeX", "編輯 LaTeX") : label(lang, "Preview", "预览", "預覽")}</button> : null}{showOpenLocal ? <button ref={openLocalRef} type="button" role="menuitem" data-testid="code-preview-workspace-context-open-local" style={style} onClick={onOpenLocal}>{label(lang, "Open locally", "在本地打开", "在本機開啟")}</button> : null}{showDownload ? <button type="button" role="menuitem" data-testid="code-preview-workspace-context-download" ref={downloadRef} style={style} onClick={onDownload}>{label(lang, "Download", "下载", "下載")}</button> : null}{showVSCode ? <button type="button" role="menuitem" data-testid="code-preview-workspace-context-open-vscode" style={style} onClick={onVSCode}>{label(lang, "Open with VS Code", "使用 VS Code 打开", "使用 VS Code 開啟")}</button> : null}<button type="button" role="menuitem" data-testid="code-preview-workspace-context-properties" ref={propertiesRef} style={style} onClick={onProperties}>{label(lang, "Properties", "属性", "屬性")}</button>{showDelete ? <button type="button" role="menuitem" data-testid="code-preview-workspace-context-delete" style={{ ...style, color: theme.diffDeleteText, borderTop: `1px solid ${theme.border}`, marginTop: 2 }} onClick={onDelete}>{menu.entry.is_dir ? label(lang, "Delete folder", "删除文件夹", "刪除資料夾") : label(lang, "Delete", "删除", "刪除")}</button> : null}</div>; }
+function Menu({ menu, theme, lang, showPreview = true, showDownload = false, showOpenLocal = false, showVSCode, showDelete = false, latexEdit = false, menuZIndex = 20, actionRef, onPreview, onOpenLocal, onDownload, onVSCode, onProperties, onDelete }: { menu: ContextMenu; theme: CodePreviewTheme; lang: string; showPreview?: boolean; showDownload?: boolean; showOpenLocal?: boolean; showVSCode: boolean; showDelete?: boolean; latexEdit?: boolean; menuZIndex?: number; actionRef: React.RefObject<HTMLButtonElement>; onPreview: () => void; onOpenLocal: () => void; onDownload: () => void; onVSCode: () => void; onProperties: () => void; onDelete: () => void }) { const style: React.CSSProperties = { display: "block", width: "100%", border: 0, borderRadius: 6, color: theme.text, padding: "6px 10px", fontSize: 12.5, textAlign: "left", cursor: "pointer", transition: "background 120ms ease" }; const openLocalRef = !showPreview && showOpenLocal ? actionRef : undefined; const downloadRef = !showPreview && !showOpenLocal && showDownload ? actionRef : undefined; const propertiesRef = !showPreview && !showOpenLocal && !showDownload ? actionRef : undefined; return <div role="menu" aria-label={menu.entry.name} data-testid="code-preview-workspace-context-menu" style={{ position: "fixed", zIndex: menuZIndex, left: menu.x, top: menu.y, width: "min(200px, calc(100vw - 16px))", padding: 4, border: `1px solid ${theme.border}`, borderRadius: 9, background: theme.bg, boxShadow: "0 10px 28px -6px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.06)", ["--cpws-row-hover" as string]: theme.tabHoverBg }}>{showPreview ? <button ref={actionRef} type="button" role="menuitem" className="cpws-menu-item" data-testid="code-preview-workspace-context-preview" style={style} onClick={onPreview}>{menu.entry.is_dir ? label(lang, "Preview folder", "预览文件夹", "預覽資料夾") : latexEdit ? label(lang, "Edit LaTeX", "编辑 LaTeX", "編輯 LaTeX") : label(lang, "Preview", "预览", "預覽")}</button> : null}{showOpenLocal ? <button ref={openLocalRef} type="button" role="menuitem" className="cpws-menu-item" data-testid="code-preview-workspace-context-open-local" style={style} onClick={onOpenLocal}>{label(lang, "Open locally", "在本地打开", "在本機開啟")}</button> : null}{showDownload ? <button type="button" role="menuitem" className="cpws-menu-item" data-testid="code-preview-workspace-context-download" ref={downloadRef} style={style} onClick={onDownload}>{label(lang, "Download", "下载", "下載")}</button> : null}{showVSCode ? <button type="button" role="menuitem" className="cpws-menu-item" data-testid="code-preview-workspace-context-open-vscode" style={style} onClick={onVSCode}>{label(lang, "Open with VS Code", "使用 VS Code 打开", "使用 VS Code 開啟")}</button> : null}<button type="button" role="menuitem" className="cpws-menu-item" data-testid="code-preview-workspace-context-properties" ref={propertiesRef} style={style} onClick={onProperties}>{label(lang, "Properties", "属性", "屬性")}</button>{showDelete ? <button type="button" role="menuitem" className="cpws-menu-item" data-testid="code-preview-workspace-context-delete" style={{ ...style, color: theme.diffDeleteText, borderTop: `1px solid ${theme.border}`, borderTopLeftRadius: 0, borderTopRightRadius: 0, marginTop: 3, paddingTop: 7 }} onClick={onDelete}>{menu.entry.is_dir ? label(lang, "Delete folder", "删除文件夹", "刪除資料夾") : label(lang, "Delete", "删除", "刪除")}</button> : null}</div>; }
 
 function WorkspaceNotice({ message, isError, lang, theme, onClose }: { message: string; isError: boolean; lang: string; theme: CodePreviewTheme; onClose: () => void }) {
     const foreground = isError ? theme.diffDeleteText : theme.tabActiveText;

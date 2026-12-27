@@ -762,6 +762,10 @@ func desktopRunMeasuredResultsAndFacts(runID string) ([]string, []agentservice.V
 		out = append(out, line)
 		facts = append(facts, agentservice.VerificationFact{Kind: "publish_confirmed", Source: "desktop_host", Summary: line})
 	}
+	for _, line := range desktopForgePublishFacts(runID) {
+		out = append(out, line)
+		facts = append(facts, agentservice.VerificationFact{Kind: "publish_confirmed", Source: "repo_host", Summary: line})
+	}
 	for _, j := range desktopLongJobAll() {
 		if j.SourceRun != runID && j.OutcomeRun != runID {
 			continue

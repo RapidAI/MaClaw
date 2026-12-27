@@ -78,7 +78,6 @@ export interface PreviewFileActionsProps {
  * path), and reveal the file in its OS folder.
  */
 export function PreviewFileActions({ absPath, lang, color, buttonStyle }: PreviewFileActionsProps) {
-    const isZh = lang.startsWith("zh");
     const [uploading, setUploading] = useState(false);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
     const noticeTimer = useRef<number | undefined>(undefined);
@@ -133,11 +132,11 @@ export function PreviewFileActions({ absPath, lang, color, buttonStyle }: Previe
         justifyContent: "center",
         border: "none",
         borderRadius: 6,
-        background: "transparent",
         color: color || "inherit",
         cursor: "pointer",
         padding: 0,
         flexShrink: 0,
+        transition: "background 120ms ease, color 120ms ease",
         ...buttonStyle,
     };
 
@@ -149,6 +148,7 @@ export function PreviewFileActions({ absPath, lang, color, buttonStyle }: Previe
         <span data-testid="preview-file-actions" className="pfa-root">
             <button
                 type="button"
+                className="cpp-icon-btn"
                 data-testid="preview-file-action-upload"
                 onClick={() => { void handleUpload(); }}
                 disabled={uploading}
@@ -160,6 +160,7 @@ export function PreviewFileActions({ absPath, lang, color, buttonStyle }: Previe
             </button>
             <button
                 type="button"
+                className="cpp-icon-btn"
                 data-testid="preview-file-action-share"
                 onClick={() => { void handleShare(); }}
                 title={shareLabel}
@@ -170,6 +171,7 @@ export function PreviewFileActions({ absPath, lang, color, buttonStyle }: Previe
             </button>
             <button
                 type="button"
+                className="cpp-icon-btn"
                 data-testid="preview-file-action-reveal"
                 onClick={handleReveal}
                 title={revealLabel}
@@ -185,7 +187,7 @@ export function PreviewFileActions({ absPath, lang, color, buttonStyle }: Previe
                     style={{
                         fontSize: 11,
                         lineHeight: 1.3,
-                        color: notice.ok ? (color || "inherit") : "#c0392b",
+                        color: notice.ok ? (color || "inherit") : "#ef4444",
                         opacity: notice.ok ? 0.85 : 1,
                         whiteSpace: "nowrap",
                         overflow: "hidden",

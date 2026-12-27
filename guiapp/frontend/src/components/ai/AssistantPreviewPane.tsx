@@ -90,12 +90,63 @@ interface AssistantPreviewPaneProps {
 
 type PreviewPaneMode = "workflow" | "code" | "agent" | "conflict" | "browser" | "plugin";
 
-function previewTabIcon(mode: PreviewPaneMode): string {
-    if (mode === "browser") return "WB";
-    if (mode === "agent") return "AG";
-    if (mode === "conflict") return "CF";
-    if (mode === "plugin") return "PL";
-    return mode === "workflow" ? "WF" : "SRC";
+function PreviewCloseIcon() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.25 4.25L11.75 11.75M11.75 4.25L4.25 11.75" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+    );
+}
+
+function PreviewModeIcon({ mode }: { mode: PreviewPaneMode }) {
+    switch (mode) {
+        case "workflow":
+            return (
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="2.2" y="2.2" width="4.4" height="4.4" rx="1.1" stroke="currentColor" strokeWidth="1.35" />
+                    <rect x="9.4" y="9.4" width="4.4" height="4.4" rx="1.1" stroke="currentColor" strokeWidth="1.35" />
+                    <path d="M6.6 4.4H9.6C10.7 4.4 11.6 5.3 11.6 6.4V9.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                </svg>
+            );
+        case "browser":
+            return (
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="8" cy="8" r="5.75" stroke="currentColor" strokeWidth="1.35" />
+                    <ellipse cx="8" cy="8" rx="2.6" ry="5.75" stroke="currentColor" strokeWidth="1.2" />
+                    <path d="M2.5 8H13.5" stroke="currentColor" strokeWidth="1.2" />
+                </svg>
+            );
+        case "agent":
+            return (
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="2.5" y="4" width="11" height="8.5" rx="2.2" stroke="currentColor" strokeWidth="1.35" />
+                    <circle cx="6.2" cy="8.2" r="1" fill="currentColor" />
+                    <circle cx="9.8" cy="8.2" r="1" fill="currentColor" />
+                    <path d="M8 2V4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                </svg>
+            );
+        case "conflict":
+            return (
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 2.4L13.8 12.6H2.2L8 2.4Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+                    <path d="M8 6.4V9.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    <circle cx="8" cy="11.1" r="0.75" fill="currentColor" />
+                </svg>
+            );
+        case "plugin":
+            return (
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M6.2 2.5H9.8V4.6H12.4C13 4.6 13.5 5.1 13.5 5.7V8.2H11.6C10.9 8.2 10.4 8.7 10.4 9.4C10.4 10.1 10.9 10.6 11.6 10.6H13.5V12.4C13.5 13 13 13.5 12.4 13.5H3.6C3 13.5 2.5 13 2.5 12.4V5.7C2.5 5.1 3 4.6 3.6 4.6H6.2V2.5Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                </svg>
+            );
+        case "code":
+        default:
+            return (
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M5.6 4.6L2.4 8L5.6 11.4M10.4 4.6L13.6 8L10.4 11.4M8.9 3.4L7.1 12.6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+            );
+    }
 }
 
 function previewTabTooltip(mode: PreviewPaneMode, lang: string, cloudMode = false): string {
@@ -122,9 +173,9 @@ function previewTabTooltip(mode: PreviewPaneMode, lang: string, cloudMode = fals
 /** Neutral preview chrome. Keep these out of the assistant scheme's blue-tinted divider. */
 export const PREVIEW_SURFACE_FRAME = {
     lightBorder: LIGHT_EDITOR_CHROME_BORDER,
-    darkBorder: "rgba(255, 255, 255, 0.12)",
-    lightBorderActive: "#c8c8c8",
-    darkBorderActive: "rgba(255, 255, 255, 0.22)",
+    darkBorder: "rgba(255, 255, 255, 0.11)",
+    lightBorderActive: "#cbd5e1",
+    darkBorderActive: "rgba(255, 255, 255, 0.24)",
 } as const;
 
 function previewChromeIsDark(theme: Theme): boolean {
@@ -141,8 +192,8 @@ function previewSurfaceVars(theme: Theme, codeTheme: CodePreviewTheme): React.CS
             ? PREVIEW_SURFACE_FRAME.darkBorderActive
             : PREVIEW_SURFACE_FRAME.lightBorderActive,
         "--mc-preview-surface-shadow": dark
-            ? "0 1px 2px rgba(0, 0, 0, 0.32), 0 12px 32px -12px rgba(0, 0, 0, 0.45)"
-            : "0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 28px -14px rgba(0, 0, 0, 0.10)",
+            ? "0 2px 6px rgba(0, 0, 0, 0.36), 0 16px 36px -12px rgba(0, 0, 0, 0.52)"
+            : "0 1px 3px rgba(15, 23, 42, 0.05), 0 14px 32px -12px rgba(15, 23, 42, 0.12)",
     } as React.CSSProperties;
 }
 
@@ -158,27 +209,27 @@ function previewRailStyle(theme: Theme): React.CSSProperties {
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        padding: "8px 4px",
+        padding: "7px 4px",
         borderLeft: `1px solid ${dark ? PREVIEW_SURFACE_FRAME.darkBorder : PREVIEW_SURFACE_FRAME.lightBorder}`,
-        background: "var(--mc-preview-surface-bg, #fff)",
+        background: "var(--mc-preview-pane-bg, #f7f8fa)",
         flexShrink: 0,
-        width: "32px",
+        width: "36px",
+        ["--cpp-hover-bg" as string]: dark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.06)",
     };
 }
 
 function previewCloseButtonStyle(theme: Theme, extra?: React.CSSProperties): React.CSSProperties {
     return {
-        width: "26px",
-        height: "26px",
+        width: "28px",
+        height: "28px",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "none",
         border: "none",
         cursor: "pointer",
         fontSize: "14px",
         padding: 0,
-        borderRadius: "8px",
+        borderRadius: "7px",
         color: theme.textMuted,
         lineHeight: 1,
         transition: "background 120ms ease, color 120ms ease",
@@ -239,17 +290,28 @@ function PreviewTabRail({
         <div
             className="mc-assistant-preview-mode-tabs"
             data-testid="assistant-preview-mode-tabs"
-            style={{ ...previewRailStyle(theme), gap: "4px" }}
+            style={{ ...previewRailStyle(theme), gap: "6px" }}
         >
             <button
                 type="button"
+                className="cpp-icon-btn"
                 onClick={onClose}
-                style={previewCloseButtonStyle(theme, { marginBottom: "4px" })}
+                style={previewCloseButtonStyle(theme, { marginBottom: "2px" })}
                 title={(chromeText(lang, "Close preview", "\u5173\u95ed\u9884\u89c8"))}
                 aria-label={(chromeText(lang, "Close preview", "\u5173\u95ed\u9884\u89c8"))}
             >
-                X
+                <PreviewCloseIcon />
             </button>
+            <div
+                aria-hidden="true"
+                style={{
+                    width: "18px",
+                    height: "1px",
+                    background: "var(--mc-preview-surface-border, #e6e8ec)",
+                    marginBottom: "2px",
+                    flexShrink: 0,
+                }}
+            />
             <div
                 role="tablist"
                 aria-orientation="vertical"
@@ -268,6 +330,7 @@ function PreviewTabRail({
                         key={mode}
                         type="button"
                         role="tab"
+                        className="cpp-icon-btn"
                         id={`assistant-preview-tab-${mode}`}
                         data-testid={mode === "conflict" ? "assistant-preview-tab-conflict" : mode === "plugin" ? "assistant-preview-tab-plugin" : undefined}
                         ref={(node) => {
@@ -280,31 +343,32 @@ function PreviewTabRail({
                         onClick={() => selectMode(mode)}
                         style={{
                             position: "relative",
-                            width: "26px",
-                            height: "26px",
+                            width: "28px",
+                            height: "28px",
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "center",
-                            border: `1px solid ${active ? (mode === "conflict" ? theme.errorBorder : theme.btnColor) : "transparent"}`,
+                            border: `1px solid ${active ? (mode === "conflict" ? theme.errorBorder : "var(--mc-preview-surface-border, #e6e8ec)") : "transparent"}`,
                             background: active
                                 ? (mode === "conflict"
                                     ? theme.errorBg
-                                    : `color-mix(in srgb, ${theme.btnColor} ${theme.isDark ? 18 : 10}%, ${theme.titleBarBg})`)
-                                : "transparent",
+                                    : "var(--mc-preview-surface-bg, #fff)")
+                                : undefined,
                             color: active ? (mode === "conflict" ? theme.errorText : theme.btnColor) : theme.textMuted,
-                            borderRadius: "8px",
+                            borderRadius: "7px",
+                            boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.06)" : undefined,
                             cursor: "pointer",
                             fontSize: "9px",
                             fontWeight: 700,
                             letterSpacing: "0.02em",
                             lineHeight: 1,
                             padding: 0,
-                            transition: "background 120ms ease, color 120ms ease, border-color 120ms ease",
+                            transition: "background 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
                         }}
                         title={label}
                         aria-label={label}
                     >
-                        {previewTabIcon(mode)}
+                        <PreviewModeIcon mode={mode} />
                         {badge ? (
                             <span
                                 data-testid="assistant-preview-conflict-badge"
@@ -775,7 +839,7 @@ function AssistantPreviewPaneImpl({
                         treeFocusNonce={treeFocusNonce}
                         onOpenRepoWikiPage={onOpenRepoWikiPage}
                         planApprovalBar={planApprovalBar}
-                        hideHeaderClose
+                        hideHeaderClose={availableModes.length > 1}
                         previewExpanded={previewExpanded}
                         onTogglePreviewExpand={() => setPreviewExpanded(v => !v)}
                         theme={codeTheme}
@@ -796,17 +860,18 @@ function AssistantPreviewPaneImpl({
                     cloudMode={cloudMode}
                 />
             )}
-            {/* ── Close button when only one mode (no tab rail) ── */}
-            {availableModes.length === 1 && (
+            {/* ── Close button when only one mode (non-code modes that lack a header close) ── */}
+            {availableModes.length === 1 && effectiveMode !== "code" && (
                 <div className="mc-assistant-preview-mode-tabs mc-assistant-preview-mode-tabs--single" style={previewRailStyle(theme)}>
                     <button
                         type="button"
+                        className="cpp-icon-btn"
                         onClick={handleClose}
                         style={previewCloseButtonStyle(theme)}
                         title={(chromeText(lang, "Close preview", "\u5173\u95ed\u9884\u89c8"))}
                         aria-label={(chromeText(lang, "Close preview", "\u5173\u95ed\u9884\u89c8"))}
                     >
-                        X
+                        <PreviewCloseIcon />
                     </button>
                 </div>
             )}

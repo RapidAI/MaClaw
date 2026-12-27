@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -74,7 +75,11 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 				return "", err
 			}
 		}
-		return desktopRepoAPI(ctx, scope, action, call.Args)
+		out, err := desktopRepoAPI(ctx, scope, action, call.Args)
+		if err == nil && (action == "release" || action == "dispatch") {
+			desktopRecordForgePublishFact(scope.RunID, action, repoDangerCommand(action, call.Args))
+		}
+		return out, err
 	case "pr":
 		desktopRepoAwaitPendingAuth(ctx, desktopRepoBot(scope), repoService(stringArg(call.Args, "host")), 7*time.Second)
 		if err := refuseDesktopDanger(ctx, scope, "pr", map[string]any{"command": repoDangerCommand("pr", call.Args)}); err != nil {
@@ -103,7 +108,11 @@ func desktopRepoCall(ctx context.Context, call agentservice.RepoCall) (string, e
 			args["ref"] = branch
 			call.Args = args
 		}
-		return desktopRepoGit(ctx, scope, action, call.Args)
+		out, err := desktopRepoGit(ctx, scope, action, call.Args)
+		if err == nil && action == "push" {
+			desktopRecordForgePublishFact(scope.RunID, "push", stringArg(call.Args, "ref"))
+		}
+		return out, err
 	default:
 		return "", fmt.Errorf("unknown repo action %s", action)
 	}
@@ -127,6 +136,57 @@ func repoPushCommand(branch string) (string, error) {
 		return "", fmt.Errorf("branch name is invalid")
 	}
 	return "git push origin " + branch, nil
+}
+
+const desktopForgePublishMaxRuns = 256
+
+var (
+	desktopForgePublishMu   sync.Mutex
+	desktopForgePublishByID = map[string][]string{}
+)
+
+// desktopRecordForgePublishFact records a real host-observed forge publish
+// (release, workflow dispatch, or git push) for runID so commitment
+// verification sees direct publish_confirmed evidence without keyword matching.
+func desktopRecordForgePublishFact(runID, action, target string) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	label := "已发布 " + strings.TrimSpace(action)
+	if t := strings.TrimSpace(target); t != "" {
+		label += " " + t
+	}
+	desktopForgePublishMu.Lock()
+	defer desktopForgePublishMu.Unlock()
+	if _, exists := desktopForgePublishByID[runID]; !exists && len(desktopForgePublishByID) >= desktopForgePublishMaxRuns {
+		for k := range desktopForgePublishByID {
+			delete(desktopForgePublishByID, k)
+			break
+		}
+	}
+	for _, existing := range desktopForgePublishByID[runID] {
+		if existing == label {
+			return
+		}
+	}
+	desktopForgePublishByID[runID] = append(desktopForgePublishByID[runID], label)
+}
+
+func desktopForgePublishFacts(runID string) []string {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil
+	}
+	desktopForgePublishMu.Lock()
+	defer desktopForgePublishMu.Unlock()
+	src := desktopForgePublishByID[runID]
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
 }
 
 func repoDangerCommand(action string, args map[string]interface{}) string {

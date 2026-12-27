@@ -5680,6 +5680,58 @@ describe('布宝开机给的那张画像卡', () => {
             w.go = prevGo;
         }
     });
+
+    it('异步轻通道判为非轻任务时，先走 bubaoOpsTurn 而不直接建重任务', async () => {
+        let turnHandler: ((raw: unknown) => void) | null = null;
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            if (args[0] === 'bubao:turn:event' && typeof args[1] === 'function') {
+                turnHandler = args[1] as (raw: unknown) => void;
+            }
+            return vi.fn();
+        });
+        const submitMock = vi.fn().mockResolvedValueOnce({
+            accepted: true,
+            turn_id: 'ops-fallback-1',
+            phase: 'accepted',
+        });
+        bubaoOpsTurnMock.mockResolvedValueOnce({
+            handled: true,
+            status: 'completed',
+            reply: '你当前装了 3 个常用技能。',
+        });
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        w.go = {
+            main: {
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    BubaoCasualChat: vi.fn(),
+                    BubaoSubmitTurn: submitMock,
+                },
+            },
+        };
+        try {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('看看我有哪些技能');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+            turnHandler!({
+                turn_id: 'ops-fallback-1',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: false,
+                reason: 'not chat',
+            });
+            await waitFor(() => expect(bubaoOpsTurnMock).toHaveBeenCalledWith(expect.objectContaining({
+                text: '看看我有哪些技能',
+            })));
+            await waitFor(() => expect(screen.getByText('你当前装了 3 个常用技能。')).toBeTruthy());
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            expect(bubaoCreateRoutedTaskMock).not.toHaveBeenCalled();
+        } finally {
+            w.go = prevGo;
+        }
+    });
 });
 
 

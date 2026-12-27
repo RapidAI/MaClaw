@@ -7142,7 +7142,7 @@ func codegraphNavigationHit(result codingToolExecutionResult) bool {
 // is a project write. Inquiry, launch/host commands, read-only nested roles,
 // and the compatibility surface must not do it.
 func (c *codingSubAgentCallbacks) codegraphBootstrapAllowed() bool {
-	if c == nil || codingTaskLooksInquiry(c.task) || codingTaskLooksOperational(c.task) {
+	if c == nil || codingTaskLooksInquiry(c.task) || codingTaskLooksOperational(c.task) || taskIsGoalPlanPhase(c.task, c.reqCtx) {
 		return false
 	}
 	if c.usesUncorrelatedStaticCompatibilityModelSurface() {

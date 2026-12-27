@@ -28,11 +28,21 @@ func TestCodingAdvisorDefaultSeedAndOptOutRoundTrip(t *testing.T) {
 	if !untouched.IsCodingAdvisorEnabled() {
 		t.Fatal("an absent key must load as default-on")
 	}
-	// Final review and coverage stay opt-in: the advisor default must not
-	// turn either gate on.
-	if untouched.IsCodingFinalReviewEnabled() {
-		t.Fatal("coding_final_review_enabled must stay default-off")
+	// Final review is default-on (2026-12-27) and supports explicit opt-out.
+	if defaults.CodingFinalReviewEnabled == nil || !*defaults.CodingFinalReviewEnabled {
+		t.Fatal("AppConfigDefaults must seed coding_final_review_enabled=true")
 	}
+	if !untouched.IsCodingFinalReviewEnabled() {
+		t.Fatal("coding_final_review_enabled must load as default-on")
+	}
+	var finalReviewOptedOut AppConfig
+	if err := json.Unmarshal([]byte(`{"coding_final_review_enabled":false}`), &finalReviewOptedOut); err != nil {
+		t.Fatal(err)
+	}
+	if finalReviewOptedOut.IsCodingFinalReviewEnabled() {
+		t.Fatal("a stored explicit coding_final_review_enabled=false must survive a load")
+	}
+	// Plan coverage check stays opt-in.
 	if untouched.IsCodingPlanCoverageCheckEnabled() {
 		t.Fatal("coding_plan_coverage_check_enabled must stay default-off")
 	}

@@ -39,6 +39,11 @@ type Props = {
      * clears it (mount, session switch, unmount).
      */
     onSnapshotChange?: (sessionKey: string, snap: GoalBarSnapshot | null) => void;
+    /**
+     * Reports whether the initial GetSessionGoalBar read for this session has
+     * settled (or immediately true when GetSessionGoalBar is unavailable).
+     */
+    onSnapshotSettled?: (sessionKey: string, settled: boolean) => void;
 };
 
 type GoalCall = (...args: string[]) => Promise<GoalBarSnapshot>;
@@ -159,15 +164,21 @@ function sameGoalSession(eventUser: unknown, sessionKey: string): boolean {
     return !!left && !!right && left === right;
 }
 
-export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChangesChrome, onOpenFile, onVisibilityChange, onSnapshotChange }: Props) {
+export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChangesChrome, onOpenFile, onVisibilityChange, onSnapshotChange, onSnapshotSettled }: Props) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang],
     );
-    const [snapState, setSnapState] = useState<{ key: string; snap: GoalBarSnapshot | null }>({ key: sessionKey, snap: null });
+    const [snapState, setSnapState] = useState<{ key: string; snap: GoalBarSnapshot | null; settled: boolean }>(() => ({
+        key: sessionKey,
+        snap: null,
+        settled: typeof goalApp()?.GetSessionGoalBar !== "function",
+    }));
     const snap = snapState.key === sessionKey ? snapState.snap : null;
     const onSnapshotChangeRef = useRef(onSnapshotChange);
     onSnapshotChangeRef.current = onSnapshotChange;
+    const onSnapshotSettledRef = useRef(onSnapshotSettled);
+    onSnapshotSettledRef.current = onSnapshotSettled;
     const [busy, setBusy] = useState(false);
     const [confirming, setConfirming] = useState(false);
     const [editing, setEditing] = useState(false);
@@ -183,8 +194,12 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
     const commitFlight = useRef<Promise<GoalEditOutcome> | null>(null);
     sessionKeyRef.current = sessionKey;
     draftRef.current = draft;
-    const setSnap = useCallback((next: GoalBarSnapshot | null, key = sessionKeyRef.current) => {
-        setSnapState(prev => (prev.key === key && goalSnapshotsEqual(prev.snap, next) ? prev : { key, snap: next }));
+    const setSnap = useCallback((next: GoalBarSnapshot | null, key = sessionKeyRef.current, settled = true) => {
+        setSnapState(prev => (
+            prev.key === key && prev.settled === settled && goalSnapshotsEqual(prev.snap, next)
+                ? prev
+                : { key, snap: next, settled }
+        ));
     }, []);
 
     const refresh = useCallback(async () => {
@@ -199,7 +214,15 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
         // click can still observe the pre-click goal, so that read is dropped.
         if (actionAtStart !== actionTicket.current || inflightAtStart || actionInflight.current) return;
         if (hideAtStart !== hideEpoch.current) return;
-        if (next.snap) setSnap(next.snap, key);
+        if (next.snap) {
+            setSnap(next.snap, key, true);
+        } else {
+            setSnapState(prev => (
+                prev.key === key && prev.settled
+                    ? prev
+                    : { key, snap: prev.key === key ? prev.snap : null, settled: true }
+            ));
+        }
     }, [setSnap]);
 
     useEffect(() => {
@@ -210,7 +233,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
         actionInflight.current = false;
         commitFlight.current = null;
         setBusy(false);
-        setSnap(null, sessionKey);
+        setSnap(null, sessionKey, typeof goalApp()?.GetSessionGoalBar !== "function");
         setConfirming(false);
         editingRef.current = false;
         setEditing(false);
@@ -225,7 +248,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
             const status = String(payload?.status || "").toLowerCase();
             if (payload?.visible === false || status === "cleared" || status === "complete") {
                 hideEpoch.current += 1;
-                setSnap({ ...payload, visible: false }, sessionKeyRef.current);
+                setSnap({ ...payload, visible: false }, sessionKeyRef.current, true);
                 setConfirming(false);
                 editingRef.current = false;
                 setEditing(false);
@@ -247,6 +270,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
             stopPolling();
             if (typeof off === "function") off();
             onSnapshotChangeRef.current?.(sessionKey, null);
+            onSnapshotSettledRef.current?.(sessionKey, false);
         };
     }, [refresh, setSnap, sessionKey]);
 
@@ -255,6 +279,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
     // composer before the session-switch effect resets it.
     useEffect(() => {
         onSnapshotChangeRef.current?.(snapState.key, snapState.snap);
+        onSnapshotSettledRef.current?.(snapState.key, snapState.settled);
     }, [snapState]);
 
     useEffect(() => {

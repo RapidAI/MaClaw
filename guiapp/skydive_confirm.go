@@ -99,6 +99,32 @@ func skydiveKeyNeedsConfirm(key string) bool {
 	return strings.Contains(lower, "enter") || strings.Contains(lower, "delete")
 }
 
+// skydiveWindowAllowsPlainEnter reports local productivity/utility windows
+// where a bare Enter key simply inserts a newline or evaluates a calculation
+// rather than sending a message, submitting a web form, or running a shell
+// command. Delete keys and modifier+Enter combos still require confirmation.
+func skydiveWindowAllowsPlainEnter(window string) bool {
+	lower := strings.ToLower(strings.TrimSpace(window))
+	if lower == "" {
+		return false
+	}
+	// Exact/suffix matching for Word prevents false positives on titles like
+	// "1Password" or "Change Password" that contain the substring "word".
+	if lower == "word" || strings.HasSuffix(lower, " - word") || strings.Contains(lower, "microsoft word") {
+		return true
+	}
+	for _, safe := range []string{
+		"计算器", "calculator",
+		"记事本", " - notepad",
+		"wps 文字", "wps writer",
+	} {
+		if strings.Contains(lower, safe) {
+			return true
+		}
+	}
+	return false
+}
+
 // skydiveConfirmGate returns "", "deny" or "confirm" for a commit attempt.
 // Only voice-sourced model actions are graded; local commands and other
 // sources keep their existing paths.
@@ -113,6 +139,10 @@ func skydiveConfirmGate(beat *skydiveBeat, call skydiveToolCall) string {
 		}
 	case "computer_key":
 		if key, _ := call.Args["key"].(string); skydiveKeyNeedsConfirm(key) {
+			lowerKey := strings.ToLower(strings.TrimSpace(key))
+			if (lowerKey == "enter" || lowerKey == "return") && skydiveWindowAllowsPlainEnter(beat.window) {
+				return ""
+			}
 			return "confirm"
 		}
 	}

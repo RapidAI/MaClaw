@@ -88,34 +88,34 @@ export {
 
 // ── Theme Constants ──
 
-/** Light-mode editor chrome: gutter, minimap, path bar, tab strip. Neutral gray, not the chat's blue wash. */
-export const LIGHT_EDITOR_CHROME_BG = '#f5f5f5';
-export const LIGHT_EDITOR_CHROME_BORDER = '#e4e4e4';
-const LIGHT_EDITOR_CHROME_HOVER = '#eeeeee';
+/** Light-mode editor chrome: gutter, minimap, path bar, tab strip. Neutral cool gray, crisp and modern. */
+export const LIGHT_EDITOR_CHROME_BG = '#f7f8fa';
+export const LIGHT_EDITOR_CHROME_BORDER = '#e6e8ec';
+const LIGHT_EDITOR_CHROME_HOVER = '#eef0f4';
 
 /** Dark theme for the code preview panel. */
 export const darkCodePreviewTheme: CodePreviewTheme = {
-    bg: '#0f1720',
-    text: '#d7dee8',
-    textMuted: '#a0abbe',
-    border: '#263447',
-    lineNumBg: '#111b27',
-    lineNumText: '#8494a8',
-    tabBg: '#111b27',
-    tabActiveBg: '#162233',
-    tabActiveText: '#edf3f9',
-    tabHoverBg: '#1a293b',
-    diffAddBg: 'rgba(122, 168, 154, 0.16)',
-    diffAddText: '#b8d7cf',
-    diffDeleteBg: 'rgba(196, 61, 52, 0.12)',
-    diffDeleteText: '#e07a72',
-    syntaxKeyword: '#9bc2ea',
-    syntaxString: '#b8d7cf',
-    syntaxComment: '#8d9eb2',
-    syntaxNumber: '#b7d3ef',
-    syntaxFunction: '#d7dee8',
-    syntaxType: '#b7d3ef',
-    syntaxOperator: '#c3ccd8',
+    bg: '#0f141b',
+    text: '#dce3ed',
+    textMuted: '#8d9bb0',
+    border: '#232e3e',
+    lineNumBg: '#131922',
+    lineNumText: '#6d7c92',
+    tabBg: '#131922',
+    tabActiveBg: '#1b2432',
+    tabActiveText: '#f1f5f9',
+    tabHoverBg: '#18212e',
+    diffAddBg: 'rgba(52, 211, 153, 0.14)',
+    diffAddText: '#6ee7b7',
+    diffDeleteBg: 'rgba(248, 113, 113, 0.13)',
+    diffDeleteText: '#f87171',
+    syntaxKeyword: '#93c5fd',
+    syntaxString: '#86efac',
+    syntaxComment: '#7c8ea6',
+    syntaxNumber: '#a5b4fc',
+    syntaxFunction: '#e2e8f0',
+    syntaxType: '#7dd3fc',
+    syntaxOperator: '#cbd5e1',
 };
 
 /** Light theme for the code preview panel. */
@@ -130,16 +130,16 @@ export const lightCodePreviewTheme: CodePreviewTheme = {
     tabActiveBg: '#ffffff',
     tabActiveText: '#111827',
     tabHoverBg: LIGHT_EDITOR_CHROME_HOVER,
-    diffAddBg: 'rgba(79, 127, 111, 0.12)',
-    diffAddText: '#4f7f6f',
-    diffDeleteBg: 'rgba(196, 61, 52, 0.10)',
-    diffDeleteText: '#c43d34',
-    syntaxKeyword: '#2f6fbc',
-    syntaxString: '#4f7f6f',
+    diffAddBg: 'rgba(16, 185, 129, 0.10)',
+    diffAddText: '#15803d',
+    diffDeleteBg: 'rgba(239, 68, 68, 0.09)',
+    diffDeleteText: '#dc2626',
+    syntaxKeyword: '#2563eb',
+    syntaxString: '#0f766e',
     syntaxComment: '#64748b',
-    syntaxNumber: '#2f6fbc',
+    syntaxNumber: '#4f46e5',
     syntaxFunction: '#334155',
-    syntaxType: '#2f6fbc',
+    syntaxType: '#0369a1',
     syntaxOperator: '#334155',
 };
 
@@ -273,13 +273,46 @@ function isPreviewHeaderInteractiveTarget(target: EventTarget | null, currentTar
 
 function CloudGlyph({ color }: { color: string }) {
     return (
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="cpp-glyph">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="cpp-glyph">
             <path
                 d="M5 12.3h6a2.75 2.75 0 0 0 .9-5.4 3.55 3.55 0 0 0-6.6-.95 2.5 2.5 0 0 0-1.7 3.65A1.55 1.55 0 0 0 5 12.3Z"
+                stroke={color}
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
+}
+
+function WorkspaceFolderGlyph({ color }: { color: string }) {
+    return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="cpp-glyph">
+            <path
+                d="M2.25 4.25c0-.69.56-1.25 1.25-1.25h2.7c.35 0 .68.15.92.41l.78.84h4.6c.69 0 1.25.56 1.25 1.25v6.25c0 .69-.56 1.25-1.25 1.25h-9c-.69 0-1.25-.56-1.25-1.25V4.25Z"
                 stroke={color}
                 strokeWidth="1.3"
                 strokeLinejoin="round"
             />
+        </svg>
+    );
+}
+
+function ExpandPreviewIcon({ expanded }: { expanded: boolean }) {
+    return expanded ? (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6 10 2.5 13.5M6 10H3.2M6 10v2.8M10 6l3.5-3.5M10 6h2.8M10 6V3.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    ) : (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M9.5 6.5 13.5 2.5M13.5 2.5H10.5M13.5 2.5v3M6.5 9.5 2.5 13.5M2.5 13.5h3M2.5 13.5v-3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function ClosePanelIcon() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
     );
 }
@@ -561,7 +594,6 @@ function CodePreviewFindBar({
     onClose: () => void;
     inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
-    const isZh = lang.startsWith('zh');
     const isZhHant = lang === 'zh-Hant';
     const counter = regexError
         ? (tailText(lang, 'Invalid regex', '正则无效'))
@@ -573,7 +605,7 @@ function CodePreviewFindBar({
         border: `1px solid ${active ? theme.tabActiveText : theme.border}`,
         background: active ? theme.tabActiveBg : theme.bg,
         color: active ? theme.tabActiveText : theme.textMuted,
-        borderRadius: 4,
+        borderRadius: 6,
         padding: '2px 6px',
         cursor: 'pointer',
         fontSize: 11,
@@ -581,6 +613,7 @@ function CodePreviewFindBar({
         fontFamily: 'inherit',
         lineHeight: '18px',
         flexShrink: 0,
+        transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
     });
 
     return (
@@ -590,10 +623,11 @@ function CodePreviewFindBar({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 4,
-                padding: '4px 10px 6px',
+                padding: '5px 10px 6px',
                 borderBottom: `1px solid ${theme.border}`,
                 background: theme.tabBg,
                 flexShrink: 0,
+                ['--cpp-hover-bg' as string]: theme.tabHoverBg,
             }}
         >
             <div className="cpp-find-row">
@@ -608,7 +642,7 @@ function CodePreviewFindBar({
                         flex: 1,
                         minWidth: 0,
                         border: `1px solid ${regexError ? theme.diffDeleteText : theme.border}`,
-                        borderRadius: 4,
+                        borderRadius: 6,
                         padding: '4px 8px',
                         fontSize: 12,
                         background: theme.bg,
@@ -625,6 +659,7 @@ function CodePreviewFindBar({
                         whiteSpace: 'nowrap',
                         minWidth: 64,
                         textAlign: 'right',
+                        fontVariantNumeric: 'tabular-nums',
                     }}
                 >
                     {counter}
@@ -661,54 +696,81 @@ function CodePreviewFindBar({
                 </button>
                 <button
                     type="button"
+                    className="cpp-icon-btn"
                     data-testid="code-preview-find-prev"
                     onClick={onPrev}
                     title={tailText(lang, 'Previous (Shift+Enter)', '上一个 (Shift+Enter)')}
+                    aria-label={tailText(lang, 'Previous match', '上一个匹配项')}
                     style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 24,
+                        height: 24,
                         border: `1px solid ${theme.border}`,
-                        background: theme.bg,
                         color: theme.text,
-                        borderRadius: 4,
-                        padding: '2px 8px',
+                        borderRadius: 6,
+                        padding: 0,
                         cursor: 'pointer',
-                        fontSize: 12,
+                        flexShrink: 0,
+                        transition: 'background 120ms ease',
                     }}
                 >
-                    ↑
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M4.25 9.75 8 6l3.75 3.75" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
                 </button>
                 <button
                     type="button"
+                    className="cpp-icon-btn"
                     data-testid="code-preview-find-next"
                     onClick={onNext}
                     title={tailText(lang, 'Next (Enter)', '下一个 (Enter)')}
+                    aria-label={tailText(lang, 'Next match', '下一个匹配项')}
                     style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 24,
+                        height: 24,
                         border: `1px solid ${theme.border}`,
-                        background: theme.bg,
                         color: theme.text,
-                        borderRadius: 4,
-                        padding: '2px 8px',
+                        borderRadius: 6,
+                        padding: 0,
                         cursor: 'pointer',
-                        fontSize: 12,
+                        flexShrink: 0,
+                        transition: 'background 120ms ease',
                     }}
                 >
-                    ↓
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M4.25 6.25 8 10l3.75-3.75" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
                 </button>
                 <button
                     type="button"
+                    className="cpp-icon-btn"
                     data-testid="code-preview-find-close"
                     onClick={onClose}
                     title="Esc"
+                    aria-label={tailText(lang, 'Close find bar', '关闭查找栏')}
                     style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 24,
+                        height: 24,
                         border: 'none',
-                        background: 'transparent',
                         color: theme.textMuted,
-                        borderRadius: 4,
-                        padding: '2px 6px',
+                        borderRadius: 6,
+                        padding: 0,
                         cursor: 'pointer',
-                        fontSize: 14,
+                        flexShrink: 0,
+                        transition: 'background 120ms ease, color 120ms ease',
                     }}
                 >
-                    {'\u00d7'}
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                    </svg>
                 </button>
             </div>
             {regexError && (
@@ -752,89 +814,119 @@ function CodePreviewViewToolbar({
     onZoomOut: () => void;
     onZoomReset: () => void;
 }) {
-    const isZh = lang.startsWith('zh');
     const isZhHant = lang === 'zh-Hant';
     const btnStyle: React.CSSProperties = {
-        border: `1px solid ${theme.border}`,
-        background: theme.bg,
+        border: '1px solid transparent',
         color: theme.textMuted,
-        borderRadius: 4,
+        borderRadius: 5,
         padding: '1px 6px',
         cursor: 'pointer',
         fontSize: 11,
         lineHeight: '18px',
         fontFamily: 'inherit',
         flexShrink: 0,
+        transition: 'background 120ms ease, color 120ms ease',
+    };
+    const activeBtnStyle: React.CSSProperties = {
+        border: `1px solid ${theme.border}`,
+        background: theme.tabActiveBg,
+        color: theme.tabActiveText,
+        fontWeight: 600,
+        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05)',
     };
     return (
         <div
             data-testid="code-preview-view-toolbar"
             className="cpp-view-toolbar"
+            style={{ ['--cpp-hover-bg' as string]: theme.tabHoverBg }}
         >
             <button
                 type="button"
+                className="cpp-tool-btn"
                 data-testid="code-preview-wrap-toggle"
                 data-active={wordWrap ? 'true' : 'false'}
                 onClick={onToggleWrap}
                 title={isZhHant ? '自動換行 (Alt+Z)' : tailText(lang, 'Toggle Word Wrap (Alt+Z)', '自动换行 (Alt+Z)')}
-                style={{
-                    ...btnStyle,
-                    background: wordWrap ? theme.tabActiveBg : theme.bg,
-                    color: wordWrap ? theme.tabActiveText : theme.textMuted,
-                    fontWeight: wordWrap ? 600 : 400,
-                }}
+                style={wordWrap ? { ...btnStyle, ...activeBtnStyle } : btnStyle}
             >
                 {tailText(lang, 'Wrap', '换行')}
             </button>
-            <button
-                type="button"
-                data-testid="code-preview-zoom-out"
-                onClick={onZoomOut}
-                disabled={fontSize <= CODE_PREVIEW_FONT_MIN}
-                title={tailText(lang, 'Zoom Out (Ctrl+-)', '缩小 (Ctrl+-)')}
+            <span
                 style={{
-                    ...btnStyle,
-                    opacity: fontSize <= CODE_PREVIEW_FONT_MIN ? 0.45 : 1,
-                    cursor: fontSize <= CODE_PREVIEW_FONT_MIN ? 'default' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: 6,
+                    background: theme.bg,
+                    overflow: 'hidden',
+                    flexShrink: 0,
                 }}
             >
-                A-
-            </button>
+                <button
+                    type="button"
+                    className="cpp-tool-btn"
+                    data-testid="code-preview-zoom-out"
+                    onClick={onZoomOut}
+                    disabled={fontSize <= CODE_PREVIEW_FONT_MIN}
+                    title={tailText(lang, 'Zoom Out (Ctrl+-)', '缩小 (Ctrl+-)')}
+                    style={{
+                        ...btnStyle,
+                        border: 'none',
+                        borderRadius: 0,
+                        padding: '1px 6px',
+                        opacity: fontSize <= CODE_PREVIEW_FONT_MIN ? 0.4 : 1,
+                        cursor: fontSize <= CODE_PREVIEW_FONT_MIN ? 'default' : 'pointer',
+                    }}
+                >
+                    A-
+                </button>
+                <button
+                    type="button"
+                    className="cpp-tool-btn"
+                    data-testid="code-preview-zoom-reset"
+                    onClick={onZoomReset}
+                    title={tailText(lang, 'Reset Zoom (Ctrl+0)', '重置字号 (Ctrl+0)')}
+                    style={{
+                        ...btnStyle,
+                        borderTop: 'none',
+                        borderBottom: 'none',
+                        borderRadius: 0,
+                        borderLeft: `1px solid ${theme.border}`,
+                        borderRight: `1px solid ${theme.border}`,
+                        minWidth: 28,
+                        padding: '1px 4px',
+                        fontVariantNumeric: 'tabular-nums',
+                    }}
+                >
+                    {fontSize}
+                </button>
+                <button
+                    type="button"
+                    className="cpp-tool-btn"
+                    data-testid="code-preview-zoom-in"
+                    onClick={onZoomIn}
+                    disabled={fontSize >= CODE_PREVIEW_FONT_MAX}
+                    title={tailText(lang, 'Zoom In (Ctrl+=)', '放大 (Ctrl+=)')}
+                    style={{
+                        ...btnStyle,
+                        border: 'none',
+                        borderRadius: 0,
+                        padding: '1px 6px',
+                        opacity: fontSize >= CODE_PREVIEW_FONT_MAX ? 0.4 : 1,
+                        cursor: fontSize >= CODE_PREVIEW_FONT_MAX ? 'default' : 'pointer',
+                    }}
+                >
+                    A+
+                </button>
+            </span>
             <button
                 type="button"
-                data-testid="code-preview-zoom-reset"
-                onClick={onZoomReset}
-                title={tailText(lang, 'Reset Zoom (Ctrl+0)', '重置字号 (Ctrl+0)')}
-                style={{ ...btnStyle, minWidth: 36 }}
-            >
-                {fontSize}
-            </button>
-            <button
-                type="button"
-                data-testid="code-preview-zoom-in"
-                onClick={onZoomIn}
-                disabled={fontSize >= CODE_PREVIEW_FONT_MAX}
-                title={tailText(lang, 'Zoom In (Ctrl+=)', '放大 (Ctrl+=)')}
-                style={{
-                    ...btnStyle,
-                    opacity: fontSize >= CODE_PREVIEW_FONT_MAX ? 0.45 : 1,
-                    cursor: fontSize >= CODE_PREVIEW_FONT_MAX ? 'default' : 'pointer',
-                }}
-            >
-                A+
-            </button>
-            <button
-                type="button"
+                className="cpp-tool-btn"
                 data-testid="code-preview-minimap-toggle"
                 data-active={minimap ? 'true' : 'false'}
                 onClick={onToggleMinimap}
                 title={isZhHant ? '文件縮略圖 / 按頁定位' : tailText(lang, 'Document minimap / jump by page', '文件缩略图 / 按页定位')}
-                style={{
-                    ...btnStyle,
-                    background: minimap ? theme.tabActiveBg : theme.bg,
-                    color: minimap ? theme.tabActiveText : theme.textMuted,
-                    fontWeight: minimap ? 600 : 400,
-                }}
+                style={minimap ? { ...btnStyle, ...activeBtnStyle } : btnStyle}
             >
                 {tailText(lang, 'Map', '缩略')}
             </button>
@@ -863,7 +955,6 @@ function CodePreviewGoToLineBar({
     onClose: () => void;
     inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
-    const isZh = lang.startsWith('zh');
     const isZhHant = lang === 'zh-Hant';
     return (
         <div
@@ -872,10 +963,11 @@ function CodePreviewGoToLineBar({
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
-                padding: '4px 10px',
+                padding: '5px 10px',
                 borderBottom: `1px solid ${theme.border}`,
                 background: theme.tabBg,
                 flexShrink: 0,
+                ['--cpp-hover-bg' as string]: theme.tabHoverBg,
             }}
         >
             <span style={{ fontSize: 12, color: theme.textMuted, whiteSpace: 'nowrap' }}>
@@ -898,7 +990,7 @@ function CodePreviewGoToLineBar({
                 style={{
                     width: 96,
                     border: `1px solid ${theme.border}`,
-                    borderRadius: 4,
+                    borderRadius: 6,
                     padding: '4px 8px',
                     fontSize: 12,
                     background: theme.bg,
@@ -907,41 +999,52 @@ function CodePreviewGoToLineBar({
                     fontFamily: 'inherit',
                 }}
             />
-            <span style={{ fontSize: 11, color: theme.textMuted, flex: 1 }}>
+            <span style={{ fontSize: 11, color: theme.textMuted, flex: 1, fontVariantNumeric: 'tabular-nums' }}>
                 {isZhHant ? `共 ${maxLines} 行` : tailText(lang, `${maxLines} lines`, `共 ${maxLines} 行`)}
             </span>
             <button
                 type="button"
+                className="cpp-icon-btn"
                 data-testid="code-preview-goto-go"
                 onClick={onSubmit}
                 style={{
                     border: `1px solid ${theme.border}`,
-                    background: theme.bg,
                     color: theme.text,
-                    borderRadius: 4,
-                    padding: '2px 10px',
+                    borderRadius: 6,
+                    padding: '3px 10px',
                     cursor: 'pointer',
                     fontSize: 12,
+                    lineHeight: '16px',
+                    transition: 'background 120ms ease',
                 }}
             >
                 {tailText(lang, 'Go', '跳转')}
             </button>
             <button
                 type="button"
+                className="cpp-icon-btn"
                 data-testid="code-preview-goto-close"
                 onClick={onClose}
                 title="Esc"
+                aria-label={tailText(lang, 'Close go-to-line bar', '关闭跳转栏')}
                 style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 24,
+                    height: 24,
                     border: 'none',
-                    background: 'transparent',
                     color: theme.textMuted,
-                    borderRadius: 4,
-                    padding: '2px 6px',
+                    borderRadius: 6,
+                    padding: 0,
                     cursor: 'pointer',
-                    fontSize: 14,
+                    flexShrink: 0,
+                    transition: 'background 120ms ease, color 120ms ease',
                 }}
             >
-                {'\u00d7'}
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
             </button>
         </div>
     );
@@ -1755,14 +1858,15 @@ function CodePreviewPanelImpl({
                 border: `1px solid ${theme.border}`,
                 background: showWebPreview ? theme.tabActiveBg : theme.bg,
                 color: showWebPreview ? theme.tabActiveText : theme.text,
-                borderRadius: 4,
+                borderRadius: 6,
                 padding: '0 8px',
-                height: 20,
+                height: 22,
                 cursor: 'pointer',
                 font: 'inherit',
                 fontSize: 11,
                 fontWeight: 600,
-                lineHeight: '18px',
+                lineHeight: '20px',
+                transition: 'background 120ms ease, color 120ms ease',
             }}
         >
             {showWebPreview
@@ -1797,10 +1901,13 @@ function CodePreviewPanelImpl({
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            padding: '8px 14px',
+                            height: 42,
+                            boxSizing: 'border-box',
+                            padding: '0 8px 0 14px',
                             borderBottom: `1px solid ${theme.border}`,
                             background: theme.tabBg,
                             flexShrink: 0,
+                            ['--cpp-hover-bg' as string]: theme.tabHoverBg,
                             '--wails-draggable': 'no-drag',
                         } as any}
                     >
@@ -1825,23 +1932,23 @@ function CodePreviewPanelImpl({
                         {cloudAgentDownloadId ? (
                         <button
                             type="button"
+                            className="cpp-icon-btn"
                             data-testid="code-preview-header-download"
                             onClick={() => workspaceDownloadRef.current?.()}
                             onDoubleClick={(event) => event.stopPropagation()}
                             aria-busy={workspaceDownloading}
                             disabled={!projectPath || workspaceDownloading}
                             style={{
-                                background: 'none',
                                 border: 'none',
                                 cursor: projectPath && !workspaceDownloading ? 'pointer' : 'default',
                                 fontSize: 12,
-                                padding: '2px 6px',
-                                borderRadius: 8,
+                                padding: '5px 8px',
+                                borderRadius: 6,
                                 color: theme.tabActiveText,
                                 lineHeight: 1,
                                 flexShrink: 0,
                                 opacity: !projectPath || workspaceDownloading ? 0.55 : 1,
-                                transition: 'opacity 120ms ease',
+                                transition: 'background 120ms ease, opacity 120ms ease',
                                 '--wails-draggable': 'no-drag',
                             } as any}
                             title={localizeText(lang, 'Pack the whole cloud directory as .tar.gz and download it', '将整个云端目录打包为 .tar.gz 下载', '將整個雲端目錄打包為 .tar.gz 下載')}
@@ -1851,23 +1958,24 @@ function CodePreviewPanelImpl({
                         </button>
                         ) : null}
                         <button
+                            type="button"
+                            className="cpp-icon-btn"
                             data-testid="code-preview-header-refresh"
                             onClick={() => workspaceRefreshRef.current?.()}
                             onDoubleClick={(event) => event.stopPropagation()}
                             aria-busy={workspaceRefreshing}
                             disabled={!projectPath}
                             style={{
-                                background: 'none',
                                 border: 'none',
                                 cursor: projectPath ? 'pointer' : 'default',
                                 fontSize: 12,
-                                padding: '2px 6px',
-                                borderRadius: 8,
+                                padding: '5px 8px',
+                                borderRadius: 6,
                                 color: theme.tabActiveText,
                                 lineHeight: 1,
                                 flexShrink: 0,
                                 opacity: !projectPath || workspaceRefreshing ? 0.55 : 1,
-                                transition: 'opacity 120ms ease',
+                                transition: 'background 120ms ease, opacity 120ms ease',
                                 '--wails-draggable': 'no-drag',
                             } as any}
                             title={cloudMode ? (tailText(lang, 'Refresh cloud files', '刷新云端文件', '重新整理雲端檔案')) : (tailText(lang, 'Refresh working directory', '刷新工作目录', '重新整理工作目錄'))}
@@ -1877,22 +1985,29 @@ function CodePreviewPanelImpl({
                         </button>
                         {!hideHeaderClose ? (
                         <button
+                            type="button"
+                            className="cpp-icon-btn"
                             onClick={onClose}
                             style={{
-                                background: 'none',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: 28,
+                                height: 28,
                                 border: 'none',
                                 cursor: 'pointer',
-                                fontSize: 16,
-                                padding: '2px 6px',
-                                borderRadius: 8,
+                                padding: 0,
+                                borderRadius: 7,
                                 color: theme.textMuted,
                                 lineHeight: 1,
+                                marginLeft: 4,
                                 transition: 'background 120ms ease, color 120ms ease',
                                 '--wails-draggable': 'no-drag',
                             } as any}
-                            title="Close code preview"
+                            title={tailText(lang, 'Close code preview', '关闭预览')}
+                            aria-label={tailText(lang, 'Close code preview', '关闭预览')}
                         >
-                            X
+                            <ClosePanelIcon />
                         </button>
                         ) : null}
                         </span>
@@ -1929,12 +2044,16 @@ function CodePreviewPanelImpl({
                 style={{
                     display: 'flex',
                     alignItems: 'center',
-                    padding: '4px 8px 4px 0',
+                    gap: 4,
+                    height: 42,
+                    boxSizing: 'border-box',
+                    padding: '0 8px',
                     borderBottom: `1px solid ${theme.border}`,
                     background: theme.tabBg,
                     flexShrink: 0,
                     // Allow FileTabBar open-editors dropdown to extend below the header.
                     overflow: 'visible',
+                    ['--cpp-hover-bg' as string]: theme.tabHoverBg,
                     '--wails-draggable': 'no-drag',
                 } as any}
             >
@@ -1954,9 +2073,11 @@ function CodePreviewPanelImpl({
                     aria-label={tailText(lang, 'Code preview tabs', '代码预览标签')}
                     style={{
                         display: 'flex',
-                        alignItems: 'stretch',
+                        alignItems: 'center',
+                        gap: 4,
                         flex: 1,
                         minWidth: 0,
+                        height: '100%',
                         // Keep open-editors dropdown paintable outside the strip.
                         overflow: 'visible',
                         '--wails-draggable': 'no-drag',
@@ -1966,6 +2087,7 @@ function CodePreviewPanelImpl({
                         ref={workspaceTabRef}
                         type="button"
                         role="tab"
+                        className="cpp-ws-tab"
                         aria-selected={workspaceActive}
                         data-testid="code-preview-workspace-tab"
                         onClick={activateWorkspaceTab}
@@ -1982,27 +2104,38 @@ function CodePreviewPanelImpl({
                         style={{
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: 6,
+                            gap: 5,
                             flexShrink: 0,
                             minWidth: 0,
-                            height: 36,
+                            height: 28,
                             padding: '0 10px',
-                            border: 'none',
-                            borderRight: `1px solid ${theme.border}`,
-                            borderBottom: workspaceActive ? `2px solid ${theme.tabActiveText}` : '2px solid transparent',
-                            background: workspaceActive ? theme.tabActiveBg : theme.tabBg,
+                            border: workspaceActive ? `1px solid ${theme.border}` : '1px solid transparent',
+                            borderRadius: 7,
+                            background: workspaceActive ? theme.tabActiveBg : undefined,
+                            boxShadow: workspaceActive ? '0 1px 2px rgba(15, 23, 42, 0.06)' : undefined,
                             color: workspaceActive ? theme.tabActiveText : theme.textMuted,
                             cursor: 'pointer',
                             font: 'inherit',
                             fontSize: 12,
-                            fontWeight: 600,
-                            letterSpacing: '0.01em',
+                            fontWeight: workspaceActive ? 600 : 500,
+                            letterSpacing: '0.005em',
+                            transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
                         }}
                     >
-                        {cloudMode ? <CloudGlyph color={workspaceActive ? theme.tabActiveText : theme.textMuted} /> : null}
-                        {cloudMode ? (tailText(lang, 'Cloud files', '云端文件')) : (tailText(lang, 'Working directory', '工作目录'))}
+                        {cloudMode ? <CloudGlyph color={workspaceActive ? theme.tabActiveText : theme.textMuted} /> : <WorkspaceFolderGlyph color={workspaceActive ? theme.tabActiveText : theme.textMuted} />}
+                        <span>{cloudMode ? (tailText(lang, 'Cloud files', '云端文件')) : (tailText(lang, 'Working directory', '工作目录'))}</span>
                         {cloudMode ? <CloudWorkspaceNameLabel name={resolvedCloudName} theme={theme} compact /> : null}
                     </button>
+                    <span
+                        aria-hidden="true"
+                        style={{
+                            width: 1,
+                            height: 16,
+                            background: theme.border,
+                            flexShrink: 0,
+                            margin: '0 1px',
+                        }}
+                    />
                     <div className="cpp-tabbar-slot">
                         <FileTabBar
                             files={files}
@@ -2026,52 +2159,76 @@ function CodePreviewPanelImpl({
                         />
                     </div>
                 </div>
+                {(onTogglePreviewExpand || !hideHeaderClose) ? (
+                <span
+                    data-preview-no-maximize="true"
+                    style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        flexShrink: 0,
+                        paddingLeft: 4,
+                        borderLeft: `1px solid ${theme.border}`,
+                    }}
+                >
                 {onTogglePreviewExpand ? (
                 <button
                     type="button"
+                    className="cpp-icon-btn"
                     data-testid="code-preview-expand-toggle"
                     data-active={previewExpanded ? 'true' : 'false'}
                     onClick={onTogglePreviewExpand}
                     title={previewExpanded ? tailText(lang, 'Restore preview width', '还原预览宽度') : tailText(lang, 'Expand preview to full width', '放大预览至全宽')}
                     aria-label={previewExpanded ? tailText(lang, 'Restore preview width', '还原预览宽度') : tailText(lang, 'Expand preview to full width', '放大预览至全宽')}
                     style={{
-                        border: `1px solid ${theme.border}`,
-                        background: previewExpanded ? theme.tabActiveBg : theme.bg,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 28,
+                        height: 28,
+                        border: previewExpanded ? `1px solid ${theme.border}` : '1px solid transparent',
+                        background: previewExpanded ? theme.tabActiveBg : undefined,
                         color: previewExpanded ? theme.tabActiveText : theme.textMuted,
-                        borderRadius: 4,
-                        padding: '1px 6px',
+                        boxShadow: previewExpanded ? '0 1px 2px rgba(15, 23, 42, 0.06)' : undefined,
+                        borderRadius: 7,
+                        padding: 0,
                         cursor: 'pointer',
-                        fontSize: 12,
-                        lineHeight: '18px',
-                        fontFamily: 'inherit',
+                        lineHeight: 1,
                         flexShrink: 0,
-                        marginLeft: 4,
+                        transition: 'background 120ms ease, color 120ms ease',
                     }}
                 >
-                    {previewExpanded ? '⤡' : '⤢'}
+                    <ExpandPreviewIcon expanded={Boolean(previewExpanded)} />
                 </button>
                 ) : null}
                 {!hideHeaderClose ? (
                 <button
+                    type="button"
+                    className="cpp-icon-btn"
                     onClick={onClose}
                     style={{
-                        background: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 28,
+                        height: 28,
                         border: 'none',
                         cursor: 'pointer',
-                        fontSize: 16,
-                        padding: '2px 6px',
-                        borderRadius: 8,
+                        padding: 0,
+                        borderRadius: 7,
                         color: theme.textMuted,
                         lineHeight: 1,
                         flexShrink: 0,
-                        marginLeft: 4,
                         transition: 'background 120ms ease, color 120ms ease',
                         '--wails-draggable': 'no-drag',
                     } as any}
-                    title="Close code preview"
+                    title={tailText(lang, 'Close code preview', '关闭预览')}
+                    aria-label={tailText(lang, 'Close code preview', '关闭预览')}
                 >
-                    X
+                    <ClosePanelIcon />
                 </button>
+                ) : null}
+                </span>
                 ) : null}
             </div>
             ) : !isVisualDocumentPreview(activeFile) ? (
@@ -2103,7 +2260,7 @@ function CodePreviewPanelImpl({
                         display: 'flex',
                         alignItems: 'center',
                         gap: 8,
-                        padding: '3px 12px',
+                        padding: '4px 12px',
                         borderBottom: `1px solid ${theme.border}`,
                         background: theme.lineNumBg,
                         color: theme.textMuted,
@@ -2116,6 +2273,7 @@ function CodePreviewPanelImpl({
                         flexWrap: 'wrap',
                         rowGap: 2,
                         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                        ['--cpp-hover-bg' as string]: theme.tabHoverBg,
                     }}
                 >
                     <span className="cpp-path-ellipsis">
@@ -2130,7 +2288,7 @@ function CodePreviewPanelImpl({
                         style={{
                             flexShrink: 0,
                             padding: '0 6px',
-                            borderRadius: 3,
+                            borderRadius: 5,
                             border: `1px solid ${theme.border}`,
                             lineHeight: '16px',
                             fontSize: 10,

@@ -36,6 +36,12 @@ func TestGoalToolSharedRefusalsStayFailures(t *testing.T) {
 func TestGoalToolTerminalResultsEndTheGoalTurn(t *testing.T) {
 	for _, closing := range []string{
 		"目标已完成\n总结: 性能提升20%",
+		"### 目标已完成\n\n**目标**：提升性能",
+		"### **目标已完成**\n\n**目标**：提升性能",
+		"### Goal completed\n\n**Goal:** ship it",
+		"### 目标失败\n\n**原因**：验收未过",
+		"### Goal failed\n\n**Reason:** build failed",
+		goal.FormatCompletionReport(&goal.Goal{Objective: "提升性能"}, "性能提升20%"),
 		"目标失败\n原因: 验收未过，不能收尾",
 		"目标已暂停: 等待用户确认\n使用 goal(action=\"resume\") 或发送 /goal resume 恢复。",
 		"目标已清除。",
@@ -62,6 +68,7 @@ func TestGoalToolTerminalResultsEndTheGoalTurn(t *testing.T) {
 		"[ERR] 当前目标 [failed]\n理解: 上一轮执行失败",
 		"目标不在活跃状态（当前: paused），无法暂停。",
 		"错误: 不能完成目标\n总结未覆盖验收标准：性能提升20%",
+		"####### 目标已完成",
 	} {
 		if got := GoalToolExecutionResult(open); got.EndsGoalTurn {
 			t.Fatalf("non-closing goal result ended the turn: %q", open)

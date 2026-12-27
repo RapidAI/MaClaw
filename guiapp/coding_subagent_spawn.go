@@ -1260,6 +1260,10 @@ func (parent *CodingSubAgent) newReadOnlyNestedCodingAgent(spec codingSpawnSpec,
 	// explicit child/review boundary.
 	child.nestDepth, child.role = parent.nestDepth+1, spec.Role
 	child.permissionOwnerID = parent.taskPermissionOwnerID()
+	// The spawn itself was admitted under the parent's host-verified boundary,
+	// so the child inherits only the provenance flag — never the parent's
+	// identity, relation handle, workspace binding, or grants.
+	child.correlatedLocalExecution = parent.correlatedLocalExecution
 	// The detached child receives its own Attempt in ExecuteReadOnlyChild; the
 	// shared Store is only for observing that fresh Attempt's cancellation.
 	child.runtimeStore = parent.runtimeStore

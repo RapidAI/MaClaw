@@ -110,8 +110,10 @@ const (
 	skydiveReasonWindowChanged         = "window_changed"
 	skydiveReasonWindowGeometryChanged = "window_geometry_changed"
 	skydiveReasonConfirmPending        = "confirm_pending"
-	skydiveReasonDestructive    = "destructive_denied"
-	skydiveReasonUIPIBlocked    = "uipi_blocked"
+	skydiveReasonDestructive           = "destructive_denied"
+	skydiveReasonUIPIBlocked           = "uipi_blocked"
+	skydiveReasonObserveTimeout        = "observe_timeout"
+	skydiveReasonObserveBusy           = "observe_busy"
 )
 
 var errSkydiveSecurityWindow = errors.New("skydive: security window")
@@ -307,6 +309,10 @@ type skydiveRuntime struct {
 
 	voiceRunning     bool
 	voiceWorkerEpoch uint64
+	// voiceActiveKey tracks the normalised text of the currently executing
+	// voice decision so repeating the same utterance while the model is still
+	// thinking does not cancel and restart the in-flight request.
+	voiceActiveKey   string
 	// voicePartialGen is the partial generation at sentence finish; a newer
 	// partial bumps partialGen and preempts this voice decision.
 	voicePartialGen  uint64
@@ -868,6 +874,7 @@ func skydiveReleaseVoiceSlot(a *App, epoch uint64) {
 		nextText := skydiveRT.voicePendingText
 		skydiveRT.voicePendingText = ""
 		skydiveRT.voicePendingHas = false
+		skydiveRT.voiceActiveKey = skydivePartialTextKey(nextText)
 		if a == nil {
 			a = skydiveRT.app
 		}
@@ -877,6 +884,7 @@ func skydiveReleaseVoiceSlot(a *App, epoch uint64) {
 	}
 	skydiveRT.voicePendingText = ""
 	skydiveRT.voicePendingHas = false
+	skydiveRT.voiceActiveKey = ""
 	skydiveRT.voiceRunning = false
 	skydiveRT.mu.Unlock()
 }
@@ -1047,6 +1055,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.wakeRunning = false
 	skydiveRT.wakeEpoch = epoch
 	skydiveRT.voiceRunning = false
+	skydiveRT.voiceActiveKey = ""
 	skydiveRT.voiceWorkerEpoch = epoch
 	skydiveRT.voicePartialGen = 0
 	skydiveRT.partialWorker = false
@@ -1337,6 +1346,38 @@ func skydiveObserveRefused(msg string) bool {
 		return true
 	}
 	return false
+}
+
+// skydiveObserveRefusalReason maps a refused observe message to the structured
+// Skydive status reason so timeout/busy refusals surface in status and
+// diagnostics instead of failing silently.
+func skydiveObserveRefusalReason(msg string) string {
+	switch {
+	case strings.Contains(msg, "security window"):
+		return skydiveReasonSecurityWindow
+	case strings.Contains(msg, "observe timed out"):
+		return skydiveReasonObserveTimeout
+	case strings.Contains(msg, "observe busy"):
+		return skydiveReasonObserveBusy
+	default:
+		return ""
+	}
+}
+
+// skydiveClearTransientObserveReason clears a prior observe_timeout or
+// observe_busy status once a subsequent observe succeeds, without disturbing
+// unrelated reasons such as backoff or partial_budget.
+func skydiveClearTransientObserveReason() {
+	skydiveRT.mu.Lock()
+	if !skydiveRT.armed || (skydiveRT.reason != skydiveReasonObserveTimeout && skydiveRT.reason != skydiveReasonObserveBusy) {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	skydiveRT.reason = ""
+	app := skydiveRT.app
+	st := skydiveBumpStatusLocked()
+	skydiveRT.mu.Unlock()
+	skydiveEmitStatusPayload(st, app)
 }
 
 func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {

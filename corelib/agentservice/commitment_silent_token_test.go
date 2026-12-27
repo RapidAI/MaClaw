@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,6 +91,17 @@ func TestSilencedScheduleRunDoesNotQueueGenericWaitingNotice(t *testing.T) {
 	}
 	if rows != 0 {
 		t.Fatalf("silenced schedule run must not queue generic waiting notice, got %d row(s)", rows)
+	}
+}
+
+func TestVerificationNoticeStripsContradictoryDoneStamp(t *testing.T) {
+	// Prepending an unverified notice must strip a contradictory leading "做成了。".
+	got := prependCommitmentVerificationNotice("做成了。\nRelease 已发布。", "这件还不能确认已经完成：系统没有拿到可核验的结果证据。")
+	if strings.Contains(got, "做成了。") {
+		t.Fatalf("contradictory 做成了。 survived under unverified notice: %q", got)
+	}
+	if !strings.Contains(got, "Release 已发布。") {
+		t.Fatalf("body lost after stripping completion stamp: %q", got)
 	}
 }
 

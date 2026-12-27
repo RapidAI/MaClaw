@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatGoalElapsed, goalBarView, goalDrivesComposerBusy, goalElapsedEndMs, goalElapsedFrozen, goalElapsedText } from "../goalQuickBarModel";
+import { formatGoalElapsed, goalBarView, goalBlocksNewGoalCreate, goalDrivesComposerBusy, goalElapsedEndMs, goalElapsedFrozen, goalElapsedText } from "../goalQuickBarModel";
 
 const base = {
     visible: true,
@@ -116,5 +116,22 @@ describe("goalDrivesComposerBusy", () => {
     it("leaves the composer free while the goal waits for the user's answer", () => {
         expect(goalDrivesComposerBusy({ ...base, status: "active", awaiting_user: true })).toBe(false);
         expect(goalDrivesComposerBusy({ ...base, status: "paused", awaiting_user: false })).toBe(false);
+    });
+});
+
+describe("goalBlocksNewGoalCreate", () => {
+    it("blocks new /goal creation while a goal is active (including awaiting user) or paused", () => {
+        expect(goalBlocksNewGoalCreate({ ...base, status: "active", awaiting_user: false })).toBe(true);
+        expect(goalBlocksNewGoalCreate({ ...base, status: "active", awaiting_user: true })).toBe(true);
+        expect(goalBlocksNewGoalCreate({ ...base, status: "paused", awaiting_user: false })).toBe(true);
+    });
+
+    it("allows new /goal creation once the previous goal is terminal or cleared", () => {
+        for (const status of ["complete", "failed", "budget_limited", "cleared", ""]) {
+            expect(goalBlocksNewGoalCreate({ ...base, status })).toBe(false);
+        }
+        expect(goalBlocksNewGoalCreate({ ...base, status: "active", visible: false })).toBe(false);
+        expect(goalBlocksNewGoalCreate({ ...base, status: "active", objective: "", goal_id: "" })).toBe(false);
+        expect(goalBlocksNewGoalCreate(null)).toBe(false);
     });
 });

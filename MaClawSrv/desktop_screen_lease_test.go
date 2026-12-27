@@ -98,6 +98,133 @@ func TestScreenLeaseClassifiesSteps(t *testing.T) {
 	if !desktopScreenLeaseNeeded("bash", map[string]any{"command": "echo hi", "needs_screen": true}) {
 		t.Error("needs_screen opens the screen")
 	}
+	if desktopScreenLeaseNeeded("screen_info", nil) {
+		t.Error("screen_info is read-only and must not wait for the exclusive screen lease")
+	}
+	if desktopScreenLeaseNeeded("android_app", map[string]any{"op": "list"}) {
+		t.Error("android_app op=list is read-only and must not wait for the exclusive screen lease")
+	}
+	if desktopScreenLeaseNeeded("android_app", map[string]any{"do": "list"}) {
+		t.Error("android_app do=list is read-only and must not wait for the exclusive screen lease")
+	}
+	for _, op := range []string{"install", "launch", "stop", ""} {
+		if !desktopScreenLeaseNeeded("android_app", map[string]any{"op": op}) {
+			t.Errorf("android_app op=%q modifies or drives the device and needs the screen lease", op)
+		}
+	}
+}
+
+func TestScreenLeaseReadOnlyQueryDoesNotWait(t *testing.T) {
+	oldOp := operateDesktopFunc
+	t.Cleanup(func() { operateDesktopFunc = oldOp })
+	oldCtl := desktopRemoteCtl
+	desktopRemoteCtl = func(context.Context, string, string, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+	t.Cleanup(func() { desktopRemoteCtl = oldCtl })
+	oldTidy := desktopTidyBash
+	var tidyRuns []string
+	var tidyMu sync.Mutex
+	desktopTidyBash = func(_ context.Context, scope agentruntime.Scope, _ string) (string, error) {
+		tidyMu.Lock()
+		tidyRuns = append(tidyRuns, scope.RunID)
+		tidyMu.Unlock()
+		return `{"done": true, "closed": []}`, nil
+	}
+	t.Cleanup(func() { desktopTidyBash = oldTidy })
+	_, _ = leaseTestEnv(t)
+
+	user := desktop.BotDesktopUser("daniel", fmt.Sprintf("bot_ro%d", time.Now().UnixNano()))
+	runA := fmt.Sprintf("run_roA%d", time.Now().UnixNano())
+	runB := fmt.Sprintf("run_roB%d", time.Now().UnixNano())
+	reqA := recoveryTurn("tenant-ro", user, runA, "实机验证")
+	reqB := recoveryTurn("tenant-ro", user, runB, "查代码修布局")
+	t.Cleanup(func() { desktopScreenLeaseEndRun(runA, "test"); desktopScreenLeaseEndRun(runB, "test") })
+
+	releaseA := make(chan struct{})
+	enteredA := make(chan struct{}, 1)
+	enteredInstallB := make(chan struct{}, 1)
+	operateDesktopFunc = func(ctx context.Context, scope agentruntime.Scope, args map[string]any) (string, error) {
+		action := desktopArg(args, "action")
+		if scope.RunID == runA {
+			enteredA <- struct{}{}
+			<-releaseA
+			return "a ok", nil
+		}
+		if action == "screen_info" {
+			return "Android 平板，横屏. Screen 1920x1200.", nil
+		}
+		if action == "android_app" {
+			if desktopArg(args, "op") == "list" || desktopArg(args, "do") == "list" {
+				return "Android 平板 installed apps (4):", nil
+			}
+			enteredInstallB <- struct{}{}
+			return "installed", nil
+		}
+		return "ok", nil
+	}
+
+	mod := desktopRuntimeModule{}
+	aDone := make(chan error, 1)
+	go func() {
+		_, err := mod.InvokeTool(context.Background(), reqA, desktopToolName, map[string]any{"action": "probe"})
+		aDone <- err
+	}()
+	<-enteredA
+
+	// Run B's read-only queries must return immediately while Run A holds the screen.
+	out, err := mod.InvokeTool(context.Background(), reqB, desktopToolName, map[string]any{"action": "screen_info"})
+	if err != nil || !strings.Contains(out, "1920x1200") {
+		t.Fatalf("screen_info while A holds screen: out=%q err=%v", out, err)
+	}
+	out, err = mod.InvokeTool(context.Background(), reqB, desktopToolName, map[string]any{"action": "android_app", "op": "list"})
+	if err != nil || !strings.Contains(out, "installed apps") {
+		t.Fatalf("android_app op=list while A holds screen: out=%q err=%v", out, err)
+	}
+	out, err = mod.InvokeTool(context.Background(), reqB, desktopToolName, map[string]any{"action": "android_app", "do": "list"})
+	if err != nil || !strings.Contains(out, "installed apps") {
+		t.Fatalf("android_app do=list while A holds screen: out=%q err=%v", out, err)
+	}
+	if st := desktopScreenLeaseStatus(runB); st != "" {
+		t.Fatalf("read-only query left wait status: %q", st)
+	}
+	tidyMu.Lock()
+	for _, rid := range tidyRuns {
+		if rid == runB {
+			tidyMu.Unlock()
+			t.Fatal("read-only query triggered desktopTidyOnce while another run holds the screen")
+		}
+	}
+	tidyMu.Unlock()
+
+	// Mutating android_app op=install must still wait behind Run A.
+	bInstallDone := make(chan error, 1)
+	go func() {
+		_, err := mod.InvokeTool(context.Background(), reqB, desktopToolName, map[string]any{"action": "android_app", "op": "install", "path": "/home/desktop/work/a.apk"})
+		bInstallDone <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for desktopScreenLeaseStatus(runB) == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st := desktopScreenLeaseStatus(runB); !strings.Contains(st, "等待屏幕：另一任务正在使用") {
+		t.Fatalf("install should wait for screen, got status=%q", st)
+	}
+	select {
+	case <-enteredInstallB:
+		t.Fatal("android_app install entered while A still holds the screen")
+	default:
+	}
+
+	close(releaseA)
+	if err := <-aDone; err != nil {
+		t.Fatal(err)
+	}
+	desktopScreenLeaseEndRun(runA, "run_end")
+	<-enteredInstallB
+	if err := <-bInstallDone; err != nil {
+		t.Fatalf("install after A released: %v", err)
+	}
 }
 
 // The lease is the run's across its screen steps; another run waits in FIFO

@@ -184,6 +184,91 @@ func (c *codingSubAgentCallbacks) codingAdvisorSurfaceOffers() bool {
 	return codingAdvisorToolAvailableForTask(c.task, c.reqCtx)
 }
 
+// codingAdvisorDistinctModelAvailable reports whether the advisor would run on
+// a model distinct from the current coding turn. When both pairs are known and
+// identical, hiding the tool from the prompt and tool list avoids wasting
+// prompt tokens on a call that would short-circuit with self_check anyway.
+// executeConsultAdvisor still keeps its own R5 short-circuit as defense in
+// depth for direct or stale calls.
+func (c *codingSubAgentCallbacks) codingAdvisorDistinctModelAvailable() bool {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
+		return true
+	}
+	if strings.TrimSpace(c.subagent.cfg.URL) == "" || strings.TrimSpace(c.subagent.cfg.Model) == "" {
+		return true
+	}
+	cfg := codingAdvisorLLMConfig(c.subagent.handler, c.codingAdvisorOwnerID())
+	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return true
+	}
+	return !codingAdvisorSameModelAsTurn(cfg, c.subagent.cfg)
+}
+
+// codingAdvisorOfferedInPromptAndTools is the single gate for rendering the
+// advisor tool definition, its prompt section, and host-side stuck nudges.
+func (c *codingSubAgentCallbacks) codingAdvisorOfferedInPromptAndTools() bool {
+	return c.codingAdvisorSurfaceOffers() && c.codingAdvisorDistinctModelAvailable()
+}
+
+const codingAdvisorStuckNudgeThreshold = 3
+
+// codingAdvisorRecordToolOutcomeAndNudge tracks consecutive failed/timed-out
+// tool calls in the current turn and appends a one-shot hint once the coding
+// model hits a failure streak while a distinct advisor is offered and still
+// has call budget left. Policy blocks (codingToolOutcomeBlocked) are ignored
+// because the advisor cannot grant permission.
+func (c *codingSubAgentCallbacks) codingAdvisorRecordToolOutcomeAndNudge(name string, result *codingToolExecutionResult) {
+	if c == nil || result == nil {
+		return
+	}
+	c.advisorNudgeMu.Lock()
+	if strings.EqualFold(strings.TrimSpace(name), codingAdvisorToolName) {
+		c.advisorFailStreak = 0
+		c.advisorNudgeSent = false
+		c.advisorNudgeMu.Unlock()
+		return
+	}
+	switch result.Outcome {
+	case codingToolOutcomeSuccess:
+		c.advisorFailStreak = 0
+		c.advisorNudgeSent = false
+		c.advisorNudgeMu.Unlock()
+		return
+	case codingToolOutcomeFailed, codingToolOutcomeTimeout:
+		c.advisorFailStreak++
+	default:
+		// Policy blocks and other non-execution outcomes do not indicate a
+		// coding impasse that the advisor can help resolve.
+		c.advisorNudgeMu.Unlock()
+		return
+	}
+	streak := c.advisorFailStreak
+	if streak < codingAdvisorStuckNudgeThreshold || c.advisorNudgeSent {
+		c.advisorNudgeMu.Unlock()
+		return
+	}
+	c.advisorNudgeMu.Unlock()
+
+	if !c.codingAdvisorOfferedInPromptAndTools() {
+		return
+	}
+	if c.subagent != nil && c.subagent.handler != nil {
+		if calls, _, _, _ := c.subagent.handler.reviewBudgetUsageSnapshot(c.codingAdvisorOwnerID(), codingAdvisorTaskLabel(c)); calls >= codingAdvisorMaxCallsPerTask {
+			return
+		}
+	}
+	c.advisorNudgeMu.Lock()
+	if c.advisorNudgeSent {
+		c.advisorNudgeMu.Unlock()
+		return
+	}
+	c.advisorNudgeSent = true
+	c.advisorNudgeMu.Unlock()
+
+	nudge := fmt.Sprintf("\n\n[系统提示] 工具已连续失败 %d 次。建议调用 %s 向审查模型简要说明当前卡点与失败输出，获取独立诊断后再继续修改。", streak, codingAdvisorToolName)
+	result.Text += nudge
+}
+
 // codingAdvisorInspectionRole reports whether this subagent is a read-only
 // inspection child. Those children get their own lean prompt and a
 // role-filtered tool list, so neither of them carries the advisor.

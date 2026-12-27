@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { isAwayFromBottom } from "./assistantOutputScrollLogic";
 import {
     CONVERSATION_RENDER_BLANK_PX,
+    CONVERSATION_RENDER_PRELOAD_SCREENS,
     TRANSCRIPT_WINDOW_ADJUSTING_ATTR,
     cssPerVisualPx,
     conversationRenderCanWindow,
@@ -301,13 +302,14 @@ interface CachedConversationWindow {
     firstId: string;
     startIdx: number;
     compactedPrefixCount: number;
+    ledger: Map<string, number>;
 }
 
 function resolveCachedWindow<T extends ConversationRenderWindowMessage>(
     cache: Map<string, CachedConversationWindow>,
     conversationKey: string,
     messages: T[],
-): { startId: string; spacerPx: number; startIdx: number } | null {
+): { startId: string; spacerPx: number; startIdx: number; ledger: Map<string, number> } | null {
     const cached = cache.get(conversationKey);
     if (!cached || messages.length === 0 || (messages[0]?.id || "") !== cached.firstId) {
         return null;
@@ -319,7 +321,7 @@ function resolveCachedWindow<T extends ConversationRenderWindowMessage>(
         if ((messages[i] as { compactedToolTurn?: boolean })?.compactedToolTurn) compactedPrefixCount += 1;
     }
     if (compactedPrefixCount !== cached.compactedPrefixCount) return null;
-    return { startId: cached.startId, spacerPx: cached.spacerPx, startIdx: curStartIdx };
+    return { startId: cached.startId, spacerPx: cached.spacerPx, startIdx: curStartIdx, ledger: cached.ledger };
 }
 
 export function useConversationRenderWindow<T extends ConversationRenderWindowMessage>({
@@ -439,6 +441,7 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                     firstId: prevMsgs[0]?.id || "",
                     startIdx: prevStartIdx,
                     compactedPrefixCount,
+                    ledger: new Map(ledgerRef.current),
                 });
                 while (windowCacheRef.current.size > 20) {
                     const oldest = windowCacheRef.current.keys().next().value;
@@ -464,6 +467,11 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         const cachedWindow = resolveCachedWindow(windowCacheRef.current, conversationKey, messagesRef.current);
         if (cachedWindow) {
+            // Restore the per-row height ledger together with the cached
+            // spacer so scrolling up after switching back to a long task
+            // shrinks the spacer by the settled trim-time heights instead of
+            // falling back to mount-time deltas that leave a blank band.
+            ledgerRef.current = new Map(cachedWindow.ledger);
             if (startIdRef.current !== cachedWindow.startId || spacerPxRef.current !== cachedWindow.spacerPx) {
                 switchSyncPendingRef.current = true;
                 setStartId(cachedWindow.startId);
@@ -550,6 +558,7 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         const edge = spacerBottomRef.current;
         const previousScrollTop = observedScrollTopRef.current;
         const scrollMoved = scrollTop !== previousScrollTop;
+        const preloadMarginPx = viewportPx * CONVERSATION_RENDER_PRELOAD_SCREENS;
         // Same inputs as the decision that cached this edge. Tail growth does
         // not move the body's content-Y, so a token commit here would only
         // repeat that layout.
@@ -562,7 +571,7 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             && edge > 0
             && viewportPx > 0
             && list.length === observedMessageCountRef.current
-            && scrollTop >= edge + viewportPx
+            && scrollTop >= edge + preloadMarginPx
         ) {
             return;
         }
@@ -572,11 +581,15 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         // not leave, so the mark stands. Landing on the tail clears it.
         // An unmoved scrollTop keeps the mark, and scrollTop 0 on the first
         // layout is not a gesture. Learning the first pin still reads the
-        // live position.
+        // live position. If a cached trimmed window is already mounted with a
+        // non-zero scrollTop away from the tail, treat the reader as away so
+        // they cannot get stranded in the spacer before a tail pin arrives.
         if (!pinnedOnceRef.current || scrollMoved) {
             const awayNow = isAwayFromBottom(container);
             if (pinnedOnceRef.current && scrollMoved && (scrollTop < previousScrollTop || !awayNow)) {
                 readerAwayRef.current = awayNow;
+            } else if (!pinnedOnceRef.current && awayNow && currentStart > 0 && spacerPxRef.current > 0 && scrollTop > 0) {
+                readerAwayRef.current = true;
             }
             if (!awayNow) pinnedOnceRef.current = true;
         }
@@ -594,22 +607,62 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             const edge = container.scrollTop + offset;
             spacerBottomRef.current = edge > 0 ? edge : 0;
         };
+        const loadOlderBatch = (loaded: number) => {
+            // When mounting all the way to the head, or when the ledger already
+            // holds the settled height of every row being remounted, shrink
+            // the spacer in the SAME commit as mounting the rows. This halves
+            // React re-renders during scroll-up, eliminates the intermediate
+            // frame where scrollHeight balloons with both the old spacer and
+            // the newly mounted rows, and lets the next scroll batch chain
+            // immediately without ignoring scroll events in a two-commit gap.
+            // compBaseRef still compensates any delta between the ledger height
+            // and the newly mounted rows' initial layout.
+            if (loaded === 0) {
+                holdWindow();
+                ledgerRef.current.clear();
+                container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
+                compBaseRef.current = { scrollHeight, active: true };
+                setSpacerPx(0);
+                setStartId(null);
+                return;
+            }
+            const mountedIds = list.slice(loaded, currentStart).map((message) => message.id);
+            let ledgerShrink = 0;
+            let exact = mountedIds.length > 0;
+            if (exact) {
+                for (const id of mountedIds) {
+                    const px = ledgerRef.current.get(id);
+                    if (px === undefined) {
+                        exact = false;
+                        break;
+                    }
+                    ledgerShrink += px;
+                }
+            }
+            holdWindow();
+            container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
+            compBaseRef.current = { scrollHeight, active: true };
+            if (exact) {
+                for (const id of mountedIds) ledgerRef.current.delete(id);
+                setSpacerPx(Math.max(0, spacerPxRef.current - ledgerShrink));
+                setStartId(list[loaded].id);
+                return;
+            }
+            pendingRef.current = { kind: "load", contentPx: scrollHeight, mountedIds };
+            setStartId(list[loaded].id);
+        };
         const extendWindow = (offset: number) => {
             // Blank means the viewport sits inside the spacer itself, so the
             // spacer must be positive: padding plus the archive banner can push
             // the body top past the threshold at scrollTop 0 without any blank.
             if (offset > CONVERSATION_RENDER_BLANK_PX && spacerPxRef.current > 0) {
                 // The reader dragged past everything that is mounted. Batches
-                // would leave them staring at the spacer, so put the rest back.
-                holdWindow();
-                container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-                compBaseRef.current = { scrollHeight, active: true };
-                pendingRef.current = { kind: "load", contentPx: scrollHeight, mountedIds: list.slice(0, currentStart).map((message) => message.id) };
-                setSpacerPx(0);
-                setStartId(null);
+                // would leave them staring at the spacer, so put the rest back
+                // and zero the spacer in the same commit.
+                loadOlderBatch(0);
                 return;
             }
-            if (offset <= -viewportPx) {
+            if (offset <= -preloadMarginPx) {
                 rememberSpacerBottom(offset);
                 return;
             }
@@ -618,30 +671,69 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                 rememberSpacerBottom(offset);
                 return;
             }
-            holdWindow();
-            container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-            compBaseRef.current = { scrollHeight, active: true };
-            pendingRef.current = { kind: "load", contentPx: scrollHeight, mountedIds: list.slice(loaded, currentStart).map((message) => message.id) };
-            setStartId(loaded === 0 ? null : list[loaded].id);
+            loadOlderBatch(loaded);
         };
 
         if (!readerAwayRef.current) {
+            // A pinned transcript whose mounted rows are shorter than the
+            // viewport (for example after a long turn collapsed or a cached
+            // window was restored) exposes the empty spacer above the tail.
+            // Backfill one batch so the viewport is filled with real rows.
+            if (currentStart > 0 && spacerPxRef.current > 0 && contentPx < viewportPx) {
+                const loaded = conversationRenderLoadStart({ messages: list, windowStart: currentStart, viewportPx, contentPx });
+                if (loaded !== null) {
+                    loadOlderBatch(loaded);
+                    return;
+                }
+            }
             if (Date.now() < trimHoldUntilRef.current) return;
             if (geometryHoldRef.current) {
                 if (contentPx <= ceiling) geometryHoldRef.current = false;
                 else return;
             }
-            const next = conversationRenderTrimStart({ messages: list, windowStart: currentStart, viewportPx, contentPx });
+            let next = conversationRenderTrimStart({ messages: list, windowStart: currentStart, viewportPx, contentPx });
             if (next === null) {
                 // One measurement after a trim. Later pinned commits keep the
                 // edge, so tail scrolls can skip layout. A trim clears it.
                 if (spacerPxRef.current > 0 && spacerBottomRef.current === 0) rememberSpacerBottom(measureOffset());
                 return;
             }
-            const measured = measurePrefixRows(body, list, currentStart, next);
+            let measured = measurePrefixRows(body, list, currentStart, next);
             if (measured && measured.totalPx > ceiling) {
                 geometryHoldRef.current = true;
                 return;
+            }
+            // Never trim down to less than a full viewport of actual DOM rows.
+            // A long coding turn followed by a short new user message skews the
+            // average row height in conversationRenderTrimStart, so the initial
+            // candidate can land on the new user message itself and leave only
+            // ~150px mounted below a tall blank spacer — showing a white screen
+            // right above the command the user just sent.
+            if (measured) {
+                while (contentPx - measured.totalPx < viewportPx) {
+                    const earlier = conversationRenderTurnStart(list, next - 1);
+                    if (earlier <= currentStart || earlier >= next) {
+                        measured = null;
+                        next = null;
+                        break;
+                    }
+                    const retry = measurePrefixRows(body, list, currentStart, earlier);
+                    if (!retry) {
+                        measured = null;
+                        next = null;
+                        break;
+                    }
+                    if (retry.totalPx > ceiling) {
+                        geometryHoldRef.current = true;
+                        return;
+                    }
+                    next = earlier;
+                    measured = retry;
+                }
+                if (next === null) {
+                    if (spacerPxRef.current > 0 && spacerBottomRef.current === 0) rememberSpacerBottom(measureOffset());
+                    return;
+                }
             }
             holdWindow();
             if (measured) {
@@ -706,6 +798,7 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             // scroll hook's anchor restore takes back out on the next commit.
             if (delta !== 0 && readerAwayRef.current) {
                 container.scrollTop += delta;
+                observedScrollTopRef.current = container.scrollTop;
             }
         } else if (comp.active) {
             comp.scrollHeight = container.scrollHeight;
@@ -861,9 +954,10 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             }
             const viewport = container.clientHeight;
             const edge = spacerBottomRef.current;
-            // Known edge, still a full viewport below the body. A stale-high
-            // edge evaluates early. Unknown (0) falls through and measures.
-            if (spacerPxRef.current > 0 && edge > 0 && viewport > 0 && container.scrollTop >= edge + viewport) return;
+            // Known edge, still more than the preload runway below the body. A
+            // stale-high edge evaluates early. Unknown (0) falls through and
+            // measures.
+            if (spacerPxRef.current > 0 && edge > 0 && viewport > 0 && container.scrollTop >= edge + viewport * CONVERSATION_RENDER_PRELOAD_SCREENS) return;
             evaluateRef.current();
         };
         container.addEventListener("scroll", onScroll, { passive: true });

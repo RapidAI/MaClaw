@@ -216,8 +216,9 @@ describe('SkydiveRailButton consent panel', () => {
         render(<SkydiveRailButton />);
         fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
         await screen.findByTestId('skydive-rail-panel');
-        // Mount pushes the stored default.
-        expect(mockState.SkydiveSetWorkCardPositionMode).toHaveBeenCalledWith('center');
+        // Mount pushes the stored default (top-right compact floating bar).
+        expect(mockState.SkydiveSetWorkCardPositionMode).toHaveBeenCalledWith('top_right');
+        expect(mockState.SkydiveSetWorkCardCompact).toHaveBeenCalledWith(true);
         fireEvent.click(screen.getByRole('radio', { name: '跟随前台窗口' }));
         await waitFor(() => expect(mockState.SkydiveSetWorkCardPositionMode).toHaveBeenCalledWith('follow'));
         expect(localStorage.getItem('maclaw:skydive-work-position')).toBe('follow');

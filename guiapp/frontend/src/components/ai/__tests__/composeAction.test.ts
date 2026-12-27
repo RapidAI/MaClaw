@@ -10,6 +10,7 @@ import {
     isBtwCommandText,
     isConversationBranchCommandText,
     isConversationBranchRewindCommand,
+    isGoalSessionControlCommandText,
     isHistoryResetCommandText,
     LOOP_COMMAND_TEMPLATE,
     PLUS_MENU_ACTION_ITEMS,
@@ -99,6 +100,19 @@ describe("goalCreateCommand", () => {
         expect(goalCreateCommand("/goal status")).toBeNull();
         expect(goalCreateCommand("/goal 继续")).toBeNull();
         expect(goalCreateCommand("/clear")).toBeNull();
+    });
+});
+
+describe("isGoalSessionControlCommandText", () => {
+    it("matches bare /goal and session control verbs without matching new goal objectives", () => {
+        expect(isGoalSessionControlCommandText("/goal")).toBe(true);
+        expect(isGoalSessionControlCommandText("／goal status")).toBe(true);
+        expect(isGoalSessionControlCommandText("/goal pause")).toBe(true);
+        expect(isGoalSessionControlCommandText("/goal cancel")).toBe(true);
+        expect(isGoalSessionControlCommandText("/goal 取消")).toBe(true);
+        expect(isGoalSessionControlCommandText("/goal 继续")).toBe(true);
+        expect(isGoalSessionControlCommandText("/goal 整理周报")).toBe(false);
+        expect(isGoalSessionControlCommandText("/clear")).toBe(false);
     });
 });
 

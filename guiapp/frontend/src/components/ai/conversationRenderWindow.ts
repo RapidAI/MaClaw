@@ -13,6 +13,13 @@
 export const CONVERSATION_RENDER_ABOVE_SCREENS = 2;
 /** Screens of older rows re-mounted per scroll-up batch. */
 export const CONVERSATION_RENDER_LOAD_SCREENS = 3;
+/**
+ * Screens of mounted content left above the viewport before an upward scroll
+ * preloads the next batch. Larger than one viewport so fast compositor wheel
+ * or trackpad inertia has runway while React mounts the next batch, preventing
+ * the viewport from overshooting into the blank spacer.
+ */
+export const CONVERSATION_RENDER_PRELOAD_SCREENS = 1.5;
 /** Below this viewport height the window logic stands down (hidden pane, jsdom). */
 export const CONVERSATION_RENDER_MIN_VIEWPORT_PX = 80;
 /** Floor for the measured row height so a degenerate layout cannot divide by ~0. */

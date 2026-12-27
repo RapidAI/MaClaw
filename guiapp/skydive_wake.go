@@ -46,6 +46,7 @@ type skydiveBeat struct {
 	source     string
 	ownsChat   bool
 	text       string
+	window     string
 	// A13 + N2: top-level window and its screen-space bounds observed for
 	// this beat; zero when unknown.
 	foregroundRoot uintptr
@@ -228,32 +229,34 @@ var skydiveObserveForWake = func(window string) (msg, image string, visionW, vis
 		usedVision       bool
 		ok               bool
 	}
+	obsCtx, cancelObs := context.WithTimeout(context.Background(), skydiveObserveTimeout)
+	defer cancelObs()
 	done := make(chan observeResult, 1)
 	go func() {
 		defer skydiveObserveInFlight.Store(false)
 		var r observeResult
 		r.ok = skydiveRunToolEpoch(epoch, func() {
-			skydiveWithVision(skydiveCurrentApp(), func() {
-				r.usedVision = computerUseLLMSupportsVision()
-				res := computerUseObserve(0, window, withOCR, true)
-				r.msg = res.Message
-				r.elemCount = res.ElementCount
-				globalComputerUse.mu.Lock()
-				r.image = globalComputerUse.pendingModelImage
-				globalComputerUse.mu.Unlock()
-				if sess := cuSessionForOwner(skydiveOwner); sess != nil {
-					if last := sess.LastObserve(); last != nil {
-						r.visionW = last.Meta.VisionWidth
-						r.visionH = last.Meta.VisionHeight
+			callWithObserveContext(obsCtx, func() {
+				skydiveWithVision(skydiveCurrentApp(), func() {
+					r.usedVision = computerUseLLMSupportsVision()
+					res := computerUseObserve(0, window, withOCR, true)
+					r.msg = res.Message
+					r.elemCount = res.ElementCount
+					globalComputerUse.mu.Lock()
+					r.image = globalComputerUse.pendingModelImage
+					globalComputerUse.mu.Unlock()
+					if sess := cuSessionForOwner(skydiveOwner); sess != nil {
+						if last := sess.LastObserve(); last != nil {
+							r.visionW = last.Meta.VisionWidth
+							r.visionH = last.Meta.VisionHeight
+						}
 					}
-				}
+				})
 			})
 		})
 		done <- r
 	}()
 
-	timer := time.NewTimer(skydiveObserveTimeout)
-	defer timer.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -263,16 +266,31 @@ var skydiveObserveForWake = func(window string) (msg, image string, visionW, vis
 				log.Printf("[skydive] observe aborted reason=epoch_invalid window=%q", window)
 				return "", "", 0, 0
 			}
+			if !skydiveObserveRefused(r.msg) {
+				skydiveClearTransientObserveReason()
+			}
 			log.Printf("[skydive] observe done window=%q vision=%t ocr=%t elems=%d obs_len=%d img_len=%d vision_dim=%dx%d",
 				window, r.usedVision, withOCR, r.elemCount, len(r.msg), len(r.image), r.visionW, r.visionH)
 			return r.msg, r.image, r.visionW, r.visionH
-		case <-timer.C:
+		case <-obsCtx.Done():
 			skydiveNoteObserveTimeoutForWindow(window)
 			log.Printf("[skydive] observe timeout after %s window=%q ocr=%t", skydiveObserveTimeout, window, withOCR)
+			// Brief grace window for the canceled observe goroutine to unwind
+			// and release skydiveObserveInFlight so an immediately queued
+			// follow-up utterance does not hit a spurious "observe busy".
+			select {
+			case <-done:
+			case <-time.After(50 * time.Millisecond):
+			}
 			return "skydive: observe timed out", "", 0, 0
 		case <-ticker.C:
 			if !skydiveRuntimeEpochValid(epoch) {
+				cancelObs()
 				log.Printf("[skydive] observe aborted reason=disarmed_wait window=%q", window)
+				select {
+				case <-done:
+				case <-time.After(50 * time.Millisecond):
+				}
 				return "", "", 0, 0
 			}
 		}
@@ -1601,7 +1619,7 @@ func skydiveVoicePrompt(text string) string {
 	b.WriteString(skydivePlaybook(true))
 	if skydiveDSLEnabled() {
 		if skydiveBatchEnabled() {
-			b.WriteString(fmt.Sprintf("\n一行一个动作，每行一个动词：click ref:eN / click X Y / type \"文本\" / key 键 / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。连续不需要新观察的滚动、按键、输入可以连写多行（最多 %d 个）；点击、切换窗口或打开应用会结束这一批。say 后面跟一句不超过 40 字的短说明，写在动作行之前一行。跟当前要做的事无关就回答 none。x/y 只在已附带截图时使用，无截图时只使用观察结果中的 ref:eN。只输出动作行，不要解释，不要使用代码块。", skydiveBatchMax()))
+			b.WriteString(fmt.Sprintf("\n一行一个动作，每行一个动词：click ref:eN / click X Y / type \"文本\" / key 键 / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。连续不需要新观察的滚动、按键、输入可以连写多行（最多 %d 个）；如需先点中输入框/编辑区再打字，请在同一批里把 click 写在第一行、紧接着下一行写 type \"文本\"（如果当前已在记事本或文档编辑区，直接写 type \"文本\"，不要只 click 就结束）；不要在 type/key 后面再加 click、切换窗口或打开应用。say 后面跟一句不超过 40 字的短说明，写在动作行之前一行。跟当前要做的事无关就回答 none。x/y 只在已附带截图时使用，无截图时只使用观察结果中的 ref:eN。只输出动作行，不要解释，不要使用代码块。", skydiveBatchMax()))
 		} else {
 			b.WriteString("\n一行一个动作，每行一个动词：click ref:eN / click X Y / type \"文本\" / key 键 / scroll N / scroll X Y / focus 标题 / open 应用名 / drag X1 Y1 X2 Y2 / none / done / escalate 原因。无截图时只使用观察结果中的 ref:eN。只输出一行动作，不要解释，不要使用代码块。")
 		}
@@ -1717,11 +1735,13 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		observeAt = skydiveNowFn()
 	}
 	if skydiveObserveRefused(observed) {
-		if strings.Contains(observed, "security window") {
-			skydiveSetReason(skydiveReasonSecurityWindow)
+		diagReason := "observe_refused"
+		if reason := skydiveObserveRefusalReason(observed); reason != "" {
+			skydiveSetReason(reason)
+			diagReason = reason
 		}
-		log.Printf("[skydive] voice skip reason=observe_refused window=%q out=%q", window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: "observe_refused"})
+		log.Printf("[skydive] voice skip reason=%s window=%q out=%q", diagReason, window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: diagReason})
 		return
 	}
 	if !handedOff {
@@ -1779,6 +1799,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		source:         skydiveSourceVoice,
 		ownsChat:       true,
 		text:           text,
+		window:         window,
 		foregroundRoot: obsRoot,
 		observedRect:   obsRect,
 	}
@@ -2009,6 +2030,10 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		skydiveSetReason(skydiveReasonSecurityWindow)
 		return
 	}
+	if skydiveIsSelfHUDWindow(window) {
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "self_hud"})
+		return
+	}
 	observed, image, visionW, visionH, obsRoot, obsRect, observeAt, handedOff := skydiveTakeHandoffObserve(epoch, window, skydiveSourceWake)
 	if !handedOff {
 		observed, image, visionW, visionH = skydiveObserveForWake(window)
@@ -2016,10 +2041,12 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		observeAt = skydiveNowFn()
 	}
 	if skydiveObserveRefused(observed) {
-		if strings.Contains(observed, "security window") {
-			skydiveSetReason(skydiveReasonSecurityWindow)
+		diagReason := "observe_refused"
+		if reason := skydiveObserveRefusalReason(observed); reason != "" {
+			skydiveSetReason(reason)
+			diagReason = reason
 		}
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "observe_refused"})
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: diagReason})
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {
@@ -2067,6 +2094,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		observeGen:     observeGen,
 		source:         skydiveSourceWake,
 		ownsChat:       true,
+		window:         window,
 		foregroundRoot: obsRoot,
 		observedRect:   obsRect,
 		utterance:      beatUtterance,

@@ -90,7 +90,7 @@ export function getOpTypeIndicator(opType: 'create' | 'modify' | 'read'): string
     return 'NEW';
 }
 
-/** Codex-style `+12 -3` marks for a preview file. */
+/** Compact `+12 -3` marks for a preview file (omits zero side to avoid `-0` noise). */
 export function CodeFileDiffStat({
     file,
     theme,
@@ -107,8 +107,8 @@ export function CodeFileDiffStat({
             data-testid={testId || 'code-file-diff-stat'}
             className="ftb-diff-stat"
         >
-            <span style={{ color: theme.diffAddText }}>+{delta.added}</span>
-            <span style={{ color: theme.diffDeleteText }}>-{delta.removed}</span>
+            {delta.added > 0 && <span style={{ color: theme.diffAddText }}>+{delta.added}</span>}
+            {delta.removed > 0 && <span style={{ color: theme.diffDeleteText }}>-{delta.removed}</span>}
         </span>
     );
 }
@@ -591,20 +591,22 @@ function FileTabContextMenu({
     const itemStyle: React.CSSProperties = {
         display: 'block',
         width: '100%',
-        padding: '6px 14px',
+        padding: '6px 10px',
         border: 'none',
+        borderRadius: 6,
         background: 'none',
         color: theme.text,
-        fontSize: 12,
+        fontSize: 12.5,
         textAlign: 'left',
         cursor: 'pointer',
         whiteSpace: 'nowrap',
+        transition: 'background 120ms ease',
     };
     const disabledItemStyle: React.CSSProperties = {
         ...itemStyle,
         color: theme.textMuted,
         cursor: 'default',
-        opacity: 0.55,
+        opacity: 0.5,
     };
 
     const hoverHandlers = (enabled: boolean) => ({
@@ -622,15 +624,15 @@ function FileTabContextMenu({
             data-testid="file-tab-context-menu"
             style={{
                 position: 'fixed',
-                left: Math.min(menu.x, window.innerWidth - 200),
-                top: Math.min(menu.y, window.innerHeight - 220),
+                left: Math.max(8, Math.min(menu.x, window.innerWidth - 204)),
+                top: Math.max(8, Math.min(menu.y, window.innerHeight - 260)),
                 background: theme.bg,
                 border: `1px solid ${theme.border}`,
-                borderRadius: 6,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.18)',
+                borderRadius: 9,
+                boxShadow: '0 10px 28px -6px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.06)',
                 zIndex: Z.topmost,
-                padding: '4px 0',
-                minWidth: 180,
+                padding: 4,
+                minWidth: 188,
             }}
         >
             {hasAbsPath && (
@@ -794,12 +796,20 @@ const FileTabButton = React.memo(function FileTabButton({
         ? `${displayPath}  ${deltaLabel}`
         : displayPath;
 
-    let backgroundColor = theme.tabBg;
+    let backgroundColor = 'transparent';
     if (isActive) {
         backgroundColor = theme.tabActiveBg;
     } else if (hovered) {
         backgroundColor = theme.tabHoverBg;
     }
+    const dragShadow =
+        dragOverSide === 'before'
+            ? `inset 2px 0 0 ${theme.tabActiveText}`
+            : dragOverSide === 'after'
+                ? `inset -2px 0 0 ${theme.tabActiveText}`
+                : isActive
+                    ? '0 1px 2px rgba(15, 23, 42, 0.06)'
+                    : undefined;
 
     return (
         <button
@@ -858,27 +868,27 @@ const FileTabButton = React.memo(function FileTabButton({
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
             style={{
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: 4,
-                padding: '4px 8px 4px 12px',
-                border: 'none',
-                borderRight: `1px solid ${theme.border}`,
-                borderLeft: dragOverSide === 'before' ? `2px solid ${theme.tabActiveText}` : '2px solid transparent',
-                borderBottom: isActive ? `2px solid ${theme.tabActiveText}` : '2px solid transparent',
-                boxShadow: dragOverSide === 'after' ? `inset -2px 0 0 ${theme.tabActiveText}` : undefined,
+                gap: 5,
+                padding: onCloseFile ? '0 5px 0 9px' : '0 10px',
+                border: isActive ? `1px solid ${theme.border}` : '1px solid transparent',
+                borderRadius: 7,
+                boxShadow: dragShadow,
                 backgroundColor,
-                color: isActive ? theme.tabActiveText : theme.text,
+                color: isActive ? theme.tabActiveText : theme.textMuted,
                 cursor: canDrag ? 'grab' : 'pointer',
                 whiteSpace: 'nowrap',
-                fontSize: 13,
+                fontSize: 12,
+                fontWeight: isActive ? 600 : 500,
                 fontFamily: 'inherit',
-                lineHeight: '28px',
+                lineHeight: '26px',
                 flexShrink: 0,
-                maxWidth: 180,
+                maxWidth: 196,
                 minWidth: 0,
                 boxSizing: 'border-box',
-                height: '100%',
+                height: 28,
+                transition: 'background-color 120ms ease, color 120ms ease, border-color 120ms ease',
             }}
         >
             {isPinned && (
@@ -886,65 +896,81 @@ const FileTabButton = React.memo(function FileTabButton({
                     data-testid="file-tab-pin-marker"
                     aria-hidden
                     style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
                         color: theme.textMuted,
-                        fontSize: 10,
                         lineHeight: 1,
                         flexShrink: 0,
-                        opacity: 0.9,
+                        opacity: 0.85,
                     }}
                     title="Pinned"
                 >
-                    {/* Text pin mark — more reliable across fonts than emoji. */}
-                    {'\u25B2'}
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M9.8 2.2 13.8 6.2l-1.4 1.4-1.1-.4-2.5 2.5.4 1.8-1.1 1.1-2.4-2.4-2.8 2.8-.7-.7 2.8-2.8-2.4-2.4 1.1-1.1 1.8.4 2.5-2.5-.4-1.1 1.4-1.4Z" fill="currentColor" />
+                    </svg>
                 </span>
             )}
+            <span className="ftb-tab-name" style={{ color: isActive ? theme.tabActiveText : theme.text }}>{fileName}</span>
             <FileOpOrDiffBadge file={file} theme={theme} testId="file-tab-diff-stat" />
-            <span className="ftb-tab-name">{fileName}</span>
-            {dirty && (
+            {(dirty || onCloseFile) && (
                 <span
-                    data-testid="file-tab-dirty"
-                    aria-label="Changed"
-                    title="Changed"
                     style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: '50%',
-                        background: isActive ? theme.tabActiveText : theme.textMuted,
-                        flexShrink: 0,
-                        marginLeft: 1,
-                        opacity: 0.85,
-                    }}
-                />
-            )}
-            {onCloseFile && (
-                <span
-                    role="button"
-                    data-testid="file-tab-close"
-                    aria-label="Close file tab"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onCloseFile(filePath);
-                    }}
-                    style={{
+                        position: 'relative',
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        width: 16,
-                        height: 16,
-                        marginLeft: 2,
-                        borderRadius: 3,
-                        fontSize: 14,
-                        lineHeight: 1,
-                        color: theme.textMuted,
+                        width: 18,
+                        height: 18,
                         flexShrink: 0,
-                        // Hide × when dirty and not hovered/active — show dirty dot instead (VS Code-like).
-                        opacity: isActive || hovered ? 1 : (dirty ? 0 : 0.55),
                     }}
-                    title="Close"
-                    onMouseEnter={(e) => { e.currentTarget.style.background = theme.border; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
                 >
-                    {'\u00d7'}
+                    {dirty && (
+                        <span
+                            data-testid="file-tab-dirty"
+                            aria-label="Changed"
+                            title="Changed"
+                            style={{
+                                position: onCloseFile ? 'absolute' : 'static',
+                                width: 6,
+                                height: 6,
+                                borderRadius: '50%',
+                                background: theme.diffAddText,
+                                opacity: onCloseFile && (isActive || hovered) ? 0 : 0.9,
+                                pointerEvents: 'none',
+                                transition: 'opacity 100ms ease',
+                            }}
+                        />
+                    )}
+                    {onCloseFile && (
+                        <span
+                            role="button"
+                            data-testid="file-tab-close"
+                            aria-label="Close file tab"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onCloseFile(filePath);
+                            }}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: 18,
+                                height: 18,
+                                borderRadius: 5,
+                                color: theme.textMuted,
+                                flexShrink: 0,
+                                opacity: isActive || hovered ? 0.85 : 0,
+                                transition: 'opacity 100ms ease, background 120ms ease',
+                            }}
+                            title="Close"
+                            onMouseEnter={(e) => { e.currentTarget.style.background = theme.border; e.currentTarget.style.opacity = '1'; }}
+                            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.opacity = ''; }}
+                        >
+                            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                            </svg>
+                        </span>
+                    )}
                 </span>
             )}
         </button>
@@ -1420,10 +1446,10 @@ export function FileTabBar({
                     // Tabs live in a clipped strip; sticky +N control stays on the right.
                     overflowX: 'visible',
                     overflowY: 'visible',
-                    backgroundColor: theme.tabBg,
-                    // Header already draws the bottom edge; avoid a double hairline.
+                    backgroundColor: embedded ? 'transparent' : theme.tabBg,
                     minHeight: 36,
-                    alignItems: 'stretch',
+                    alignItems: 'center',
+                    gap: 4,
                     position: 'relative',
                     minWidth: 0,
                     width: '100%',
@@ -1468,6 +1494,7 @@ export function FileTabBar({
                 {showEditorsButton && (
                     <button
                         type="button"
+                        className="cpp-icon-btn"
                         data-testid="file-tab-overflow-btn"
                         aria-haspopup="listbox"
                         aria-expanded={dropdownOpen}
@@ -1476,22 +1503,29 @@ export function FileTabBar({
                             else openEditorsPicker();
                         }}
                         style={{
-                            border: 'none',
-                            borderLeft: `1px solid ${theme.border}`,
-                            background: dropdownOpen ? theme.tabActiveBg : theme.tabBg,
-                            color: theme.textMuted,
-                            fontSize: 12,
-                            padding: '4px 0',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            border: dropdownOpen || hasOverflow ? `1px solid ${theme.border}` : '1px solid transparent',
+                            borderRadius: 7,
+                            background: dropdownOpen ? theme.tabActiveBg : undefined,
+                            boxShadow: dropdownOpen ? '0 1px 2px rgba(15, 23, 42, 0.06)' : undefined,
+                            color: dropdownOpen ? theme.tabActiveText : theme.textMuted,
+                            fontSize: 11.5,
+                            padding: 0,
                             cursor: 'pointer',
                             flexShrink: 0,
                             whiteSpace: 'nowrap',
                             fontFamily: 'inherit',
-                            fontWeight: 700,
-                            lineHeight: '28px',
+                            fontWeight: 600,
+                            fontVariantNumeric: 'tabular-nums',
+                            height: 26,
+                            lineHeight: '24px',
                             // Fixed width so "+N" vs "⋯" never reflows the tab strip.
                             width: OVERFLOW_CONTROL_WIDTH,
                             minWidth: OVERFLOW_CONTROL_WIDTH,
                             textAlign: 'center',
+                            transition: 'background 120ms ease, color 120ms ease',
                         }}
                         title={hasOverflow
                             ? chromeText(lang, 'Open Editors — {count} more (Ctrl+P)', '已打开的编辑器 — 还有 {count} 个 (Ctrl+P)', '已開啟編輯器 — 還有 {count} 個 (Ctrl+P)').replace('{count}', String(overflowCount))
@@ -1511,13 +1545,14 @@ export function FileTabBar({
                             position: 'absolute',
                             top: '100%',
                             right: 0,
+                            marginTop: 6,
                             zIndex: Z.overlay,
                             background: theme.bg,
                             border: `1px solid ${theme.border}`,
-                            borderRadius: 6,
-                            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-                            padding: '6px 0 4px',
-                            minWidth: 260,
+                            borderRadius: 10,
+                            boxShadow: '0 12px 32px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06)',
+                            padding: '8px 0 4px',
+                            minWidth: 272,
                             maxWidth: 420,
                             maxHeight: 360,
                             display: 'flex',
@@ -1540,7 +1575,7 @@ export function FileTabBar({
                                     width: '100%',
                                     boxSizing: 'border-box',
                                     border: `1px solid ${theme.border}`,
-                                    borderRadius: 4,
+                                    borderRadius: 6,
                                     padding: '5px 8px',
                                     fontSize: 12,
                                     background: theme.tabBg,
@@ -1551,7 +1586,7 @@ export function FileTabBar({
                             />
                             <div style={{
                                 marginTop: 4,
-                                fontSize: 10,
+                                fontSize: 10.5,
                                 color: theme.textMuted,
                                 padding: '0 2px',
                             }}>
@@ -1591,19 +1626,26 @@ export function FileTabBar({
                                                 display: 'flex',
                                                 alignItems: 'center',
                                                 gap: 6,
-                                                padding: '6px 12px',
+                                                margin: '1px 6px',
+                                                padding: '6px 8px',
+                                                borderRadius: 6,
                                                 cursor: 'pointer',
                                                 fontSize: 12,
-                                                color: isActive ? theme.tabActiveText : theme.textMuted,
+                                                color: isActive ? theme.tabActiveText : theme.text,
                                                 fontWeight: isActive ? 600 : 400,
                                                 background: isHighlighted ? theme.tabHoverBg : 'transparent',
+                                                transition: 'background 100ms ease',
                                             }}
                                             title={cloudMode ? filePath : (file.absPath || filePath)}
                                             onClick={() => handleEditorsActivate(filePath)}
                                             onMouseEnter={() => setHighlightIndex(index)}
                                         >
                                             {isPinned && (
-                                                <span className="ftb-pin-marker" aria-hidden>{'▲'}</span>
+                                                <span className="ftb-pin-marker" aria-hidden style={{ display: 'inline-flex', alignItems: 'center', color: theme.textMuted }}>
+                                                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                                        <path d="M9.8 2.2 13.8 6.2l-1.4 1.4-1.1-.4-2.5 2.5.4 1.8-1.1 1.1-2.4-2.4-2.8 2.8-.7-.7 2.8-2.8-2.4-2.4 1.1-1.1 1.8.4 2.5-2.5-.4-1.1 1.4-1.4Z" fill="currentColor" />
+                                                    </svg>
+                                                </span>
                                             )}
                                             <FileOpOrDiffBadge file={file} theme={theme} testId="file-tab-overflow-diff-stat" />
                                             <span className="ftb-ovr-textcol">
@@ -1626,14 +1668,25 @@ export function FileTabBar({
                                                         handleEditorsClose(filePath);
                                                     }}
                                                     style={{
-                                                        fontSize: 14,
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        justifyContent: 'center',
+                                                        width: 20,
+                                                        height: 20,
+                                                        borderRadius: 5,
                                                         color: theme.textMuted,
                                                         cursor: 'pointer',
                                                         flexShrink: 0,
-                                                        padding: '0 2px',
+                                                        transition: 'background 120ms ease',
                                                     }}
+                                                    onMouseEnter={(e) => { e.currentTarget.style.background = theme.border; }}
+                                                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
                                                     title={chromeText(lang, 'Close', '关闭')}
-                                                >{'\u00d7'}</span>
+                                                >
+                                                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                                        <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                                                    </svg>
+                                                </span>
                                             )}
                                         </div>
                                     );

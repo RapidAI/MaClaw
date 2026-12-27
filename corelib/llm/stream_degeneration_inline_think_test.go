@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -84,12 +85,11 @@ func TestParseSSEStreamKeepsLegitInlineThinkReasoningWhenContentHalts(t *testing
 func TestParseSSEStreamTrimsInlineThinkWhenReasoningGuardHaltsFirst(t *testing.T) {
 	unit := "反复思考。"
 	var body strings.Builder
-	// A fenced block suppresses the raw content guard; the inline-think lane
-	// guard must halt and the final assembled reasoning must still be trimmed.
-	body.WriteString(openAISSEContentDelta("```\n"))
-	body.WriteString(openAISSEContentDelta("<think>"))
+	// Varying visible counters between inline think blocks keep the raw
+	// content stream non-periodic so the inline-think reasoning lane guard
+	// halts first, and the final assembled reasoning must still be trimmed.
 	for i := 0; i < 160; i++ {
-		body.WriteString(openAISSEContentDelta(unit))
+		body.WriteString(openAISSEContentDelta(fmt.Sprintf("%d<think>%s</think>", i, unit)))
 	}
 	body.WriteString(openAISSEContentDelta("后文"))
 	body.WriteString("data: {\"id\":\"dp-1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")

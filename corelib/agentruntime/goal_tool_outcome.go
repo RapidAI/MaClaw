@@ -188,5 +188,16 @@ func goalHandlerSuccessLine(text string) bool {
 
 func goalOutcomeFirstLine(text string) string {
 	first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	return strings.TrimSpace(first)
+	first = strings.TrimSpace(first)
+	// Strip leading CommonMark ATX heading prefix (1-6 '#' followed by space
+	// or tab, e.g. "### 目标已完成") or outer bold wrapper so formatted
+	// closeout reports still match the first-line outcome contract.
+	if stripped := strings.TrimLeft(first, "#"); len(stripped) < len(first) && len(first)-len(stripped) <= 6 &&
+		(strings.HasPrefix(stripped, " ") || strings.HasPrefix(stripped, "\t")) {
+		first = strings.TrimSpace(stripped)
+	}
+	if len(first) > 4 && strings.HasPrefix(first, "**") && strings.HasSuffix(first, "**") {
+		first = strings.TrimSpace(first[2 : len(first)-2])
+	}
+	return first
 }

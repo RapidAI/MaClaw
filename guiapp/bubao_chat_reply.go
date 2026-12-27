@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/embedding"
+	"github.com/RapidAI/CodeClaw/corelib/intent/decision"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
@@ -31,14 +35,18 @@ import (
 //     Handled=false，绝不把用户的正事弄丢。
 
 const (
-	bubaoCasualChatTimeout       = 12 * time.Second
-	bubaoCasualChatSearchTimeout = 12 * time.Second
-	bubaoCasualChatSearchLimit   = 5
-	bubaoCasualChatMaxQueryRunes = 120
-	bubaoCasualChatMaxHistory    = 10
-	bubaoCasualChatMaxTurnRunes  = 300
-	bubaoCasualChatMaxTextRunes  = 600
-	bubaoCasualChatMaxReplyRunes = 600
+	bubaoCasualChatTimeout               = 12 * time.Second
+	bubaoCasualChatPrimaryAttemptTimeout = 7 * time.Second
+	bubaoCasualChatFallbackTimeout       = 10 * time.Second
+	bubaoCasualChatTotalTimeout          = 18 * time.Second
+	bubaoCasualChatFailoverCooldown      = 90 * time.Second
+	bubaoCasualChatSearchTimeout         = 12 * time.Second
+	bubaoCasualChatSearchLimit           = 5
+	bubaoCasualChatMaxQueryRunes         = 120
+	bubaoCasualChatMaxHistory            = 10
+	bubaoCasualChatMaxTurnRunes          = 300
+	bubaoCasualChatMaxTextRunes          = 600
+	bubaoCasualChatMaxReplyRunes         = 600
 )
 
 // BubaoCasualChatTurn is one prior message in the workbench conversation.
@@ -72,21 +80,189 @@ var bubaoCasualChatConfig = func(a *App, availability string) (corelib.MaclawLLM
 	return a.bubaoReplyLLMConfig(availability)
 }
 
-// bubaoCasualChatAskLLM invokes the model. Tests replace it to stay offline.
+// bubaoCasualChatFallbackConfig resolves a distinct backup endpoint when the
+// primary Bubao model times out or hits a transient/rate-limit error.
+// Priority: pairing/profile rate-limit fallback -> the operator's active
+// primary Maclaw LLM (e.g. direct Gemini/OpenAI when Hub auto is slow).
+// Tests may replace it to stay offline.
+var bubaoCasualChatFallbackConfig = func(a *App, primary corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+	if a == nil {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if fallback, found := bubaoCasualChatConfig(a, "rate_limited"); found && !sameBubaoReplyEndpoint(primary, fallback) {
+		return fallback, true
+	}
+	mainCfg := a.GetMaclawLLMConfig()
+	if strings.TrimSpace(mainCfg.URL) != "" && strings.TrimSpace(mainCfg.Model) != "" {
+		mainCfg = attachLightweightHubHint(mainCfg, llm.TaskFast).WithOwnerModelRoute()
+		if !sameBubaoReplyEndpoint(primary, mainCfg) {
+			return mainCfg, true
+		}
+	}
+	return corelib.MaclawLLMConfig{}, false
+}
+
+// bubaoCasualChatDoRequest executes a single simple LLM request. Tests may
+// replace it to exercise failover logic without real network calls.
+var bubaoCasualChatDoRequest = func(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration) (*llmSimpleResponse, error) {
+	return doSimpleLLMRequest(ctx, cfg, messages, client, timeout)
+}
+
+// bubaoCasualChatFailoverState briefly remembers a primary endpoint that just
+// timed out or errored when a backup endpoint succeeded, so follow-up turns
+// (and light-search synthesis) do not repeatedly stall for 7s on a slow primary.
+var bubaoCasualChatFailoverState = struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}{}
+
+func bubaoCasualChatEndpointKey(cfg corelib.MaclawLLMConfig) string {
+	return strings.TrimSpace(cfg.URL) + "\x00" + strings.TrimSpace(cfg.Model)
+}
+
+func isBubaoCasualChatPrimaryCoolingDown(cfg corelib.MaclawLLMConfig) bool {
+	key := bubaoCasualChatEndpointKey(cfg)
+	if key == "\x00" {
+		return false
+	}
+	bubaoCasualChatFailoverState.mu.Lock()
+	defer bubaoCasualChatFailoverState.mu.Unlock()
+	exp, ok := bubaoCasualChatFailoverState.until[key]
+	if !ok {
+		return false
+	}
+	if bubaoCasualChatNow().After(exp) {
+		delete(bubaoCasualChatFailoverState.until, key)
+		return false
+	}
+	return true
+}
+
+func markBubaoCasualChatPrimaryCooldown(cfg corelib.MaclawLLMConfig) {
+	key := bubaoCasualChatEndpointKey(cfg)
+	if key == "\x00" {
+		return
+	}
+	bubaoCasualChatFailoverState.mu.Lock()
+	defer bubaoCasualChatFailoverState.mu.Unlock()
+	if bubaoCasualChatFailoverState.until == nil {
+		bubaoCasualChatFailoverState.until = make(map[string]time.Time)
+	}
+	bubaoCasualChatFailoverState.until[key] = bubaoCasualChatNow().Add(bubaoCasualChatFailoverCooldown)
+}
+
+func clearBubaoCasualChatPrimaryCooldown(cfg corelib.MaclawLLMConfig) {
+	key := bubaoCasualChatEndpointKey(cfg)
+	if key == "\x00" {
+		return
+	}
+	bubaoCasualChatFailoverState.mu.Lock()
+	defer bubaoCasualChatFailoverState.mu.Unlock()
+	delete(bubaoCasualChatFailoverState.until, key)
+}
+
+// bubaoCasualChatAskLLM invokes the model, failing over to a distinct backup
+// endpoint (including the user's primary LLM) on timeout or transient error.
+// Tests replace it to stay offline.
 var bubaoCasualChatAskLLM = func(ctx context.Context, a *App, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client) (string, error) {
-	resp, err := doSimpleLLMRequest(ctx, cfg, messages, client, bubaoCasualChatTimeout)
-	if err != nil && ctx.Err() == nil && (isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error())) {
-		if fallback, found := bubaoCasualChatConfig(a, "rate_limited"); found && !sameBubaoReplyEndpoint(cfg, fallback) {
-			resp, err = doSimpleLLMRequest(ctx, fallback, messages, client, bubaoCasualChatTimeout)
+	fallback, hasFallback := bubaoCasualChatFallbackConfig(a, cfg)
+	if hasFallback && isBubaoCasualChatPrimaryCoolingDown(cfg) {
+		fbCtx, fbCancel := context.WithTimeout(ctx, bubaoCasualChatFallbackTimeout)
+		defer fbCancel()
+		fbClient := &http.Client{Timeout: bubaoCasualChatFallbackTimeout}
+		resp, err := bubaoCasualChatDoRequest(fbCtx, fallback, messages, fbClient, bubaoCasualChatFallbackTimeout)
+		if err == nil && resp != nil && strings.TrimSpace(resp.Content) != "" {
+			return resp.Content, nil
+		}
+		// Backup failed during cooldown: clear cooldown and probe primary below.
+		clearBubaoCasualChatPrimaryCooldown(cfg)
+		if ctx.Err() != nil {
+			if err != nil {
+				return "", err
+			}
+			return "", errors.New("casual chat fallback model returned empty content")
+		}
+	}
+	firstTimeout := bubaoCasualChatTimeout
+	if hasFallback {
+		firstTimeout = bubaoCasualChatPrimaryAttemptTimeout
+	}
+	firstCtx, firstCancel := context.WithTimeout(ctx, firstTimeout)
+	defer firstCancel()
+	firstClient := client
+	if firstClient == nil || firstClient.Timeout != firstTimeout {
+		firstClient = &http.Client{Timeout: firstTimeout}
+	}
+	resp, err := bubaoCasualChatDoRequest(firstCtx, cfg, messages, firstClient, firstTimeout)
+	if err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
+		err = errors.New("casual chat model returned empty content")
+	}
+	if err != nil && hasFallback && ctx.Err() == nil {
+		log.Printf("[bubao] casual chat failover from=%s model=%s to=%s model=%s err=%v",
+			cfg.URL, cfg.Model, fallback.URL, fallback.Model, err)
+		fbCtx, fbCancel := context.WithTimeout(ctx, bubaoCasualChatFallbackTimeout)
+		defer fbCancel()
+		fbClient := &http.Client{Timeout: bubaoCasualChatFallbackTimeout}
+		resp, err = bubaoCasualChatDoRequest(fbCtx, fallback, messages, fbClient, bubaoCasualChatFallbackTimeout)
+		if err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
+			err = errors.New("casual chat fallback model returned empty content")
+		}
+		if err == nil {
+			markBubaoCasualChatPrimaryCooldown(cfg)
 		}
 	}
 	if err != nil {
 		return "", err
 	}
-	if resp == nil || strings.TrimSpace(resp.Content) == "" {
-		return "", errors.New("casual chat model returned empty content")
-	}
 	return resp.Content, nil
+}
+
+// bubaoCasualChatLocalIsChat checks the local semantic intake decision head
+// when available. It is only consulted as a safety net when LLM judgment fails
+// or is unavailable, preventing high-confidence casual chat from being dumped
+// into create_task on network/provider hiccups. Tests may replace it.
+var bubaoCasualChatLocalIsChat = func(a *App, text string, history []BubaoCasualChatTurn) (isChat bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			isChat = false
+		}
+	}()
+	if a == nil || strings.TrimSpace(text) == "" {
+		return false
+	}
+	model, emb := a.guiIntakeShadowPrepare()
+	if model == nil || emb == nil {
+		return false
+	}
+	u, err := embedding.EmbedAs(emb, text, embedding.RoleClassification)
+	if err != nil || len(u) == 0 || len(u) != model.Dim {
+		return false
+	}
+	var prevText string
+	for i := len(history) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(history[i].Role), "user") {
+			if prev := strings.TrimSpace(history[i].Text); prev != "" {
+				prevText = prev
+				break
+			}
+		}
+	}
+	var prevVec []float32
+	if prevText != "" {
+		prevVec, _ = embedding.EmbedAs(emb, prevText, embedding.RoleNone)
+		if len(prevVec) != len(u) {
+			prevVec = nil
+		}
+	}
+	v, err := model.Decide(u, decision.State{PrevText: prevText}, nil, prevVec)
+	if err != nil || v.Undecided {
+		return false
+	}
+	tau := model.Tau
+	if tau <= 0 {
+		tau = 0.90
+	}
+	return v.Action == decision.ActionChat && v.Conf >= tau
 }
 
 // bubaoCasualChatWebSearch runs a lightweight unattended web search for simple
@@ -114,21 +290,22 @@ const bubaoCasualChatForcePrompt = `你是「布宝」，用户的 MaClaw 个人
 要求：
 - 像一个靠谱、亲切、有温度的真人管家一样自然回复，不要端着，也不要说官话套话。
 - 回复简短自然，通常 1～3 句话即可；如果用户让你讲笑话或聊具体话题，可以自然展开一点，但不要长篇大论。
-- 使用与用户一致的语言（中文简体/中文繁体/英文）。
+- 使用与用户最新消息一致的语言回复（不限语种）。
 - 严格遵守当前本机时间与季节，不要猜错月份或季节。
 - 你在这一轮闲聊里没有联网或工具权限：如果用户顺口提到实时天气、气温、股价或新闻，不要编造具体数值或虚构天气状况，坦诚说这边看不到实时信息，并自然问一句要不要帮你查。
 - 不要说「我交给任务了」「已经安排好了」之类的话——这一轮只是聊天，没有创建后台任务。
 - 不要输出 JSON 或多余的格式标签，直接输出回复正文。`
 
-const bubaoCasualChatDecidePrompt = `你是「布宝」，用户的 MaClaw 个人管家。请判断用户最新一句话应该怎么处理，并只输出 JSON（不要解释、不要 Markdown 代码块）：
+const bubaoCasualChatDecidePrompt = `你是「布宝」，用户的 MaClaw 个人管家。请结合上下文判断用户最新一句话应该怎么处理（适用于所有语言），并只输出 JSON（不要解释、不要 Markdown 代码块）：
 {"mode":"chat|quick_answer|search|task","reply":"","query":""}
 
 判断规则：
 - 若对话历史里上一条仍是 user 消息（中间没有 assistant 回复），或用户最新一句话明显是在给上一句补充说明、纠正语音/输入法错别字（例如上一句「总共有多少任凭国？」紧跟「任务？」），必须把它们结合起来理解真实意图，不要孤立地猜旧词。
-- mode="chat"（闲聊）：打招呼、寒暄、道谢、道别、夸奖、吐槽、倾诉情绪、开玩笑、讲笑话、问「你是谁/你能做什么」、带轻微寒暄问候的开场（如「你好呀，最近怎样？」），不需要查实时信息或工具。
+- 结合对话连续性判断：如果上一轮刚在闲聊或寒暄，用户这一句只是自然接话、回问或没有提出具体可执行的任务目标，应留在 chat，不要硬拆成后台任务。
+- mode="chat"（闲聊 / 模糊时对话内确认）：打招呼、寒暄、随口找布宝聊天/唠嗑/唠两句、道谢、道别、夸奖、吐槽、倾诉情绪、开玩笑、讲笑话、问「你是谁/你能做什么」、任意语言的日常随口寒暄或问候近况；以及意图过于宽泛、缺少具体对象或交付物、后台任务无从下手的短句——这类句子绝不能新建后台任务，应在 chat 里自然接话，拿不准用户是想聊两句还是想办某件具体的事时，顺口简短问一句即可。
 - mode="quick_answer"（轻问答）：不需要联网、不用读写文件、不用写代码、不用跑命令、不用产出交付物文件的简单问答/翻译/一句话解释/小常识/小计算/文案润色。
-- mode="search"（轻联网查询）：只需要一次简单联网搜索就能直接回答的实时或外部信息查询（例如查某个城市天气、查汇率、查金价、查某条新闻/比分、查某个概念/时间/地址等），不需要生成文件/PPT/报告/代码，也不需要多步操作。此时把 reply 留空 ""，在 query 里写出适合搜索引擎的简洁中文或英文查询词（如「南京天气 今日」）。
-- mode="task"（正式任务）：需要多步执行或动用本机/远端工具——包括查本机任务数量/状态、写代码/修 bug/跑命令、读写或分析文件/附件、生成文档/周报/文章/邮件/PPT/PDF、安排日程/提醒、或者用户明确说「建个任务」。纠错或补充后若变成查任务/干活需求，一律判为 task。拿不准且风险较大时判为 task，绝不能把用户的重活吞掉。
+- mode="search"（轻联网查询）：只需要一次简单联网搜索就能直接回答的实时或外部信息查询（例如查某个城市天气、查汇率、查金价、查某条新闻/比分、查某个概念/时间/地址等），不需要生成文件/PPT/报告/代码，也不需要多步操作。此时把 reply 留空 ""，在 query 里写出适合搜索引擎的简洁查询词。
+- mode="task"（正式任务）：必须包含明确、具体、可执行的目标，且需要多步执行或动用本机/远端工具——包括查本机任务数量/状态、管理任务/配置/排期、写代码/修 bug/跑命令、读写或分析文件/附件、生成文档/周报/文章/邮件/PPT/PDF、安排日程/提醒、或者用户明确要求建任务。纠错或补充后若变成查任务/干活需求，判为 task。切忌把没有具体目标的寒暄或模糊短句判为 task。
 - 当 mode="chat" 或 mode="quick_answer" 时，在 reply 里直接写出布宝的回复：亲切、自然、简洁（1～3 句），使用与用户一致的语言，严格遵守当前本机时间与季节，不要编造实时天气/气温/新闻，不要说「我交给任务了」或「已经安排好了」。
 - 当 mode="search" 或 mode="task" 时，reply 留空字符串 ""。`
 
@@ -136,7 +313,7 @@ const bubaoCasualChatSearchSynthPrompt = `你是「布宝」，用户的 MaClaw 
 要求：
 - 只依据下面提供的检索结果和当前本机时间回答，不要编造结果里没有的数字或事实，也不要沿用历史对话中可能过时或错误的天气/季节说法；如果结果里没有明确答案，就坦诚说没查到确切信息。
 - 1～3 句话即可，口吻亲切自然，像真人管家顺口告诉你答案，不要打官腔，不要说「任务已完成」「结果落在这台电脑上」「我交给任务了」。
-- 使用与用户一致的语言（中文简体/中文繁体/英文）。
+- 使用与用户最新消息一致的语言回复（不限语种）。
 - 严格遵守当前本机时间与季节。
 - 不要输出 JSON 或多余标签，直接输出回复正文。`
 
@@ -159,8 +336,15 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	}
 	cfg, ok := bubaoCasualChatConfig(a, "")
 	if !ok {
+		cfg, ok = bubaoCasualChatFallbackConfig(a, corelib.MaclawLLMConfig{})
+	}
+	if !ok {
 		if req.ForceChat {
 			return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "no model"}
+		}
+		if bubaoCasualChatLocalIsChat(a, text, req.History) {
+			log.Printf("[bubao] casual chat decision force=false handled=true source=fallback reason=local_chat_no_model")
+			return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "local chat fallback"}
 		}
 		return BubaoCasualChatResult{Handled: false, Reason: "no model"}
 	}
@@ -172,7 +356,7 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	systemPrompt := bubaoCasualChatSystemPrompt(basePrompt, req.Lang)
 
 	messages := bubaoCasualChatMessages(systemPrompt, req.History, text)
-	ctx, cancel := context.WithTimeout(context.Background(), bubaoCasualChatTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), bubaoCasualChatTotalTimeout)
 	defer cancel()
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-casual-chat"})
 	client := &http.Client{Timeout: bubaoCasualChatTimeout}
@@ -180,16 +364,24 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	raw, err := bubaoCasualChatAskLLM(traceCtx, a, cfg, messages, client)
 	if err != nil {
 		if req.ForceChat {
+			log.Printf("[bubao] casual chat decision force=true handled=true reason=model_error err=%v", err)
 			return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "model error"}
 		}
+		if bubaoCasualChatLocalIsChat(a, text, req.History) {
+			log.Printf("[bubao] casual chat decision force=false handled=true source=fallback reason=local_chat_model_error err=%v", err)
+			return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "local chat fallback"}
+		}
+		log.Printf("[bubao] casual chat decision force=false handled=false reason=model_error err=%v", err)
 		return BubaoCasualChatResult{Handled: false, Reason: "model error"}
 	}
 
 	if req.ForceChat {
 		reply := cleanBubaoCasualReply(raw)
 		if reply == "" {
+			log.Printf("[bubao] casual chat decision force=true handled=true source=fallback reason=empty_reply")
 			return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "empty reply"}
 		}
+		log.Printf("[bubao] casual chat decision force=true handled=true source=model reply_runes=%d", utf8.RuneCountInString(reply))
 		return BubaoCasualChatResult{
 			Handled: true,
 			Reply:   reply,
@@ -201,12 +393,18 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	switch decision.Mode {
 	case "chat", "quick_answer":
 		if decision.Reply == "" {
+			if decision.Mode == "chat" {
+				log.Printf("[bubao] casual chat decision force=false mode=chat handled=true source=fallback reason=empty_reply")
+				return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "empty reply"}
+			}
+			log.Printf("[bubao] casual chat decision force=false mode=%s handled=false reason=empty_reply", decision.Mode)
 			return BubaoCasualChatResult{Handled: false, Reason: "empty reply"}
 		}
 		source := "model"
 		if decision.Mode == "quick_answer" {
 			source = "quick_answer"
 		}
+		log.Printf("[bubao] casual chat decision force=false mode=%s handled=true source=%s reply_runes=%d", decision.Mode, source, utf8.RuneCountInString(decision.Reply))
 		return BubaoCasualChatResult{
 			Handled: true,
 			Reply:   decision.Reply,
@@ -222,15 +420,28 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 		}
 		reply, ok := a.bubaoCasualChatRunLightSearch(cfg, text, query, req.Lang, req.History)
 		if !ok || reply == "" {
+			log.Printf("[bubao] casual chat decision force=false mode=search handled=false reason=light_search_unavailable")
 			return BubaoCasualChatResult{Handled: false, Reason: "light search unavailable"}
 		}
+		log.Printf("[bubao] casual chat decision force=false mode=search handled=true source=search reply_runes=%d", utf8.RuneCountInString(reply))
 		return BubaoCasualChatResult{
 			Handled: true,
 			Reply:   reply,
 			Source:  "search",
 		}
 	default:
-		return BubaoCasualChatResult{Handled: false, Reason: "not chat"}
+		reason := "not chat"
+		logReason := "not_chat"
+		if decision.ParseFailed {
+			if bubaoCasualChatLocalIsChat(a, text, req.History) {
+				log.Printf("[bubao] casual chat decision force=false mode=%s handled=true source=fallback reason=local_chat_parse_failed", decision.Mode)
+				return BubaoCasualChatResult{Handled: true, Source: "fallback", Reason: "local chat fallback"}
+			}
+			reason = "parse error"
+			logReason = "parse_failed"
+		}
+		log.Printf("[bubao] casual chat decision force=false mode=%s handled=false reason=%s", decision.Mode, logReason)
+		return BubaoCasualChatResult{Handled: false, Reason: reason}
 	}
 }
 
@@ -265,7 +476,7 @@ func (a *App) bubaoCasualChatRunLightSearch(cfg corelib.MaclawLLMConfig, userTex
 	systemPrompt := bubaoCasualChatSystemPrompt(bubaoCasualChatSearchSynthPrompt, lang)
 	userPrompt := "用户问：" + userText + "\n检索词：" + query + "\n检索结果：\n" + strings.Join(snippetLines, "\n")
 	messages := bubaoCasualChatMessages(systemPrompt, history, userPrompt)
-	ctx, cancel := context.WithTimeout(context.Background(), bubaoCasualChatTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), bubaoCasualChatTotalTimeout)
 	defer cancel()
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-light-search"})
 	client := &http.Client{Timeout: bubaoCasualChatTimeout}
@@ -286,9 +497,9 @@ func bubaoCasualChatLangHint(lang string) string {
 	l := strings.ToLower(strings.TrimSpace(lang))
 	switch {
 	case strings.HasPrefix(l, "en"):
-		return "界面语言为英文；若用户用中文则用中文回，若用户用英文则用英文回。"
+		return "界面语言为英文；始终使用与用户最新消息一致的语言回复，仅在消息本身无明确语种时使用界面语言。"
 	case strings.Contains(l, "hant") || strings.Contains(l, "tw") || strings.Contains(l, "hk"):
-		return "界面语言为繁体中文；若用户用繁体则用繁体回。"
+		return "界面语言为繁体中文；始终使用与用户最新消息一致的语言回复，仅在消息本身无明确语种时使用界面语言。"
 	default:
 		return ""
 	}
@@ -336,26 +547,60 @@ type bubaoCasualChatDecisionPayload struct {
 }
 
 type bubaoCasualChatDecision struct {
-	Mode  string
-	Reply string
-	Query string
+	Mode        string
+	Reply       string
+	Query       string
+	ParseFailed bool
 }
 
-func parseBubaoCasualChatDecision(raw string) bubaoCasualChatDecision {
-	text := strings.TrimSpace(raw)
+var bubaoThinkBlockRe = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)`)
+
+// stripBubaoThinkBlocks removes <think>...</think> reasoning tags emitted by
+// thinking models so braces or reasoning prose never pollute JSON parsing or
+// user-visible replies.
+func stripBubaoThinkBlocks(raw string) string {
+	return strings.TrimSpace(bubaoThinkBlockRe.ReplaceAllString(raw, ""))
+}
+
+func unmarshalBubaoCasualChatPayload(text string) (bubaoCasualChatDecisionPayload, bool) {
+	var payload bubaoCasualChatDecisionPayload
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
 	if start < 0 || end <= start {
-		return bubaoCasualChatDecision{Mode: "task"}
+		return payload, false
 	}
-	var payload bubaoCasualChatDecisionPayload
-	if err := json.Unmarshal([]byte(text[start:end+1]), &payload); err != nil {
-		return bubaoCasualChatDecision{Mode: "task"}
+	if err := json.Unmarshal([]byte(text[start:end+1]), &payload); err == nil {
+		return payload, true
+	}
+	// Fallback: if extra prose before/after the JSON object contains braces,
+	// decode the first valid JSON object starting at any '{'.
+	for i := start; i >= 0 && i < len(text); {
+		dec := json.NewDecoder(strings.NewReader(text[i:]))
+		var candidate bubaoCasualChatDecisionPayload
+		if err := dec.Decode(&candidate); err == nil {
+			if strings.TrimSpace(candidate.Mode) != "" || candidate.Chat != nil {
+				return candidate, true
+			}
+		}
+		next := strings.Index(text[i+1:], "{")
+		if next < 0 {
+			break
+		}
+		i = i + 1 + next
+	}
+	return payload, false
+}
+
+func parseBubaoCasualChatDecision(raw string) bubaoCasualChatDecision {
+	text := stripBubaoThinkBlocks(raw)
+	payload, ok := unmarshalBubaoCasualChatPayload(text)
+	if !ok {
+		return bubaoCasualChatDecision{Mode: "task", ParseFailed: true}
 	}
 	reply := cleanBubaoCasualReply(payload.Reply)
 	query := strings.TrimSpace(payload.Query)
 	switch strings.ToLower(strings.TrimSpace(payload.Mode)) {
-	case "chat":
+	case "chat", "clarify", "ask", "small_talk", "conversation":
 		return bubaoCasualChatDecision{Mode: "chat", Reply: reply}
 	case "quick_answer", "answer", "light":
 		return bubaoCasualChatDecision{Mode: "quick_answer", Reply: reply}
@@ -372,7 +617,7 @@ func parseBubaoCasualChatDecision(raw string) bubaoCasualChatDecision {
 }
 
 func cleanBubaoCasualReply(raw string) string {
-	text := strings.TrimSpace(raw)
+	text := stripBubaoThinkBlocks(raw)
 	if text == "" {
 		return ""
 	}

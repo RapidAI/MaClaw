@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -57,6 +58,13 @@ func (p *VisionFirstOCRProvider) Recognize(pngBase64 string) ([]OCRResult, error
 		if err == nil {
 			p.recordVisionSuccess()
 			return results, nil
+		}
+		// Caller cancellation (e.g. Skydive observe timeout/disarm) is neither
+		// a vision-endpoint failure nor a reason to spend time running local
+		// fallback OCR for an abandoned request.
+		if errors.Is(err, context.Canceled) {
+			p.releaseVisionProbe()
+			return nil, err
 		}
 		// ErrVisionUnsupported means the active model simply has no image
 		// capability — the expected steady state for text-only models, not an

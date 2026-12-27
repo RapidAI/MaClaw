@@ -458,7 +458,7 @@ For update, change is appended verbatim to the step's instructions and a non-emp
 Write change as direct instructions to the agent executing that step (what to implement or verify, with issue IDs and verification method when asked), NEVER meta-instructions about rewriting the plan or the step description itself (never phrases like "删除描述中残留的评审意见" or "将描述改为"). Keep change concise so it fits alongside the existing brief.
 Delete only a step the plan itself makes redundant. Do not drop a step the goal still needs.
 Step kind is a host role contract: explore steps run on a shell-free read-only explorer (read/search/list only — no builds, tests, compiler or toolchain checks); review steps are read-only but may run read-only diagnostic shell commands; implement and verify steps can edit files and run commands. If an explore step's description requires running commands, return an update issue that moves that work into a verify, implement or review step.
-The host applies your issues and reviews that updated plan again. Return {"ok":true} only when nothing important is still missing. Do not repeat an issue the current plan already states.
+The host applies your issues and reviews that updated plan again. Return {"ok":true} only when nothing important is still missing. Actively check for hidden gaps rather than rubber-stamping: verify that risky changes have concrete verification or regression/benchmark gates (not just vague "test it"), that failure modes or edge cases implied by the goal are addressed, and that step order and file scope actually cover the goal. Do not repeat an issue the current plan already states.
 Do not claim files were changed. No markdown.`
 
 func (h *IMMessageHandler) codingPlanSelfReviewConfigured(userID string) bool {

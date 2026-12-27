@@ -133,6 +133,45 @@ describe("splitInlineThinkTags", () => {
         expect(ordinary.reasoning).toBe("");
     });
 
+    it("preserves literal think tags inside inline code spans and fenced code blocks", () => {
+        const regression = [
+            '- 贪婪解码（`--prompt "Hello" --max-tokens 16`）：CPU 与 Vulkan 输出完全一致，均为 `<think>The user says "Hello". We need to respond in a friendly manner.`。',
+            "- 吞吐量基准对比（`LFM3-1.7B-Q4_K_M.gguf`）：",
+            "  - CPU (AVX-512F, 16 threads)：Prefill 4 tok `79.27 tok/s`；Decode 64 tok `29.29 tok/s`。",
+            "  - Vulkan (AMD Radeon 780M)：Prefill 4 tok `99.81 tok/s`；Decode 64 tok `12.82 tok/s`。",
+        ].join("\n");
+        const split = splitInlineThinkTags(regression);
+        expect(split.content).toBe(regression);
+        expect(split.reasoning).toBe("");
+
+        // Inline code with closed think tags, orphan close, and multi-backtick spans.
+        const inlineClosed = "Use `<think>reasoning</think>` or `</think>` or `` `<think>` `` in markdown.";
+        expect(splitInlineThinkTags(inlineClosed)).toEqual({ content: inlineClosed, reasoning: "" });
+
+        // Fenced code blocks (backtick and tilde) containing unclosed <think> or </think>.
+        const fenced = "Example:\n```xml\n<think>literal example\n```\nAfter backtick fence.\n~~~\n</think>\n~~~\nAfter tilde fence.";
+        expect(splitInlineThinkTags(fenced)).toEqual({ content: fenced, reasoning: "" });
+
+        // Live streaming: in-progress inline code span or fenced block must not hide content.
+        const liveInline = 'CPU 与 Vulkan 输出完全一致，均为 `<think>The user says "Hello"';
+        expect(splitInlineThinkTags(liveInline, true)).toEqual({ content: liveInline, reasoning: "" });
+        const liveFence = "```xml\n<thi";
+        expect(splitInlineThinkTags(liveFence, true)).toEqual({ content: liveFence, reasoning: "" });
+
+        // Real think tags outside code still work, including when thought contains backticks
+        // or when vLLM prefill contains inline code before </think>.
+        const realAfterCode = "Note `code` <think>plan with `tick`</think>Done.";
+        expect(splitInlineThinkTags(realAfterCode)).toEqual({ content: "Note `code` Done.", reasoning: "plan with `tick`" });
+        const vllmWithCode = "Check `foo` first.\n</think>\nFinal answer.";
+        expect(splitInlineThinkTags(vllmWithCode)).toEqual({ content: "\nFinal answer.", reasoning: "Check `foo` first." });
+        const vllmWithUnclosedTick = "Check `unclosed\n</think>\nFinal answer.";
+        expect(splitInlineThinkTags(vllmWithUnclosedTick)).toEqual({ content: "\nFinal answer.", reasoning: "Check `unclosed" });
+
+        // List-indented fenced code block (4 spaces) with an internal blank line.
+        const indentedFence = "1. Example:\n    ```xml\n    <think>literal\n\n    more\n    ```\nDone.";
+        expect(splitInlineThinkTags(indentedFence)).toEqual({ content: indentedFence, reasoning: "" });
+    });
+
     it("keeps a reasoning-lane review with the peeled scratchpad", () => {
         const split = visibleAssistantReplyForMessage("<think>The user wants a plan.</think>", longReview);
         expect(split.content).toBe("");

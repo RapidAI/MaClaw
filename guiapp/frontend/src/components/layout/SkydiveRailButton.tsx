@@ -29,18 +29,47 @@ const CONSENT_KEY = 'maclaw:skydive-consent';
 // mid-session takes effect on the next arm.
 const WORK_POSITION_KEY = 'maclaw:skydive-work-position';
 const WORK_COMPACT_KEY = 'maclaw:skydive-work-compact';
-type SkydiveWorkPosition = 'center' | 'follow' | 'top_right';
+const WORK_DEFAULT_MIGRATED_KEY = 'maclaw:skydive-work-default-v2';
+type SkydiveWorkPosition = 'top_right' | 'bottom_right' | 'follow' | 'center';
 const WORK_POSITIONS: Array<{ id: SkydiveWorkPosition; label: string }> = [
-    { id: 'center', label: '居中主窗口' },
-    { id: 'follow', label: '跟随前台窗口' },
     { id: 'top_right', label: '屏幕右上角' },
+    { id: 'bottom_right', label: '屏幕右下角' },
+    { id: 'follow', label: '跟随前台窗口' },
+    { id: 'center', label: '居中主窗口' },
 ];
+function migrateLegacyWorkCardDefaultsOnce(): void {
+    try {
+        if (typeof localStorage === 'undefined') return;
+        if (localStorage.getItem(WORK_DEFAULT_MIGRATED_KEY) === '1') return;
+        // Older builds persisted the old defaults ('center' / 'no') on mount;
+        // migrate untouched legacy defaults to the new top-right mini-bar.
+        if (localStorage.getItem(WORK_POSITION_KEY) === 'center') {
+            localStorage.setItem(WORK_POSITION_KEY, 'top_right');
+        }
+        if (localStorage.getItem(WORK_COMPACT_KEY) === 'no') {
+            localStorage.setItem(WORK_COMPACT_KEY, 'yes');
+        }
+        localStorage.setItem(WORK_DEFAULT_MIGRATED_KEY, '1');
+    } catch { /* blocked store */ }
+}
 function readStoredWorkPosition(): SkydiveWorkPosition {
     try {
+        migrateLegacyWorkCardDefaultsOnce();
         const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(WORK_POSITION_KEY) : null;
-        return stored === 'follow' || stored === 'top_right' ? stored : 'center';
+        return stored === 'center' || stored === 'follow' || stored === 'top_right' || stored === 'bottom_right'
+            ? stored
+            : 'top_right';
     } catch {
-        return 'center';
+        return 'top_right';
+    }
+}
+function readStoredWorkCompact(): boolean {
+    try {
+        migrateLegacyWorkCardDefaultsOnce();
+        if (typeof localStorage === 'undefined') return true;
+        return localStorage.getItem(WORK_COMPACT_KEY) !== 'no';
+    } catch {
+        return true;
     }
 }
 
@@ -143,9 +172,7 @@ export function SkydiveRailButton() {
     const [toastPos, setToastPos] = useState<{ left: number; top: number } | null>(null);
     const [consentGiven, setConsentGiven] = useState(readStoredConsent);
     const [workPosition, setWorkPosition] = useState<SkydiveWorkPosition>(readStoredWorkPosition);
-    const [workCompact, setWorkCompact] = useState<boolean>(() => {
-        try { return typeof localStorage !== 'undefined' && localStorage.getItem(WORK_COMPACT_KEY) === 'yes'; } catch { return false; }
-    });
+    const [workCompact, setWorkCompact] = useState<boolean>(readStoredWorkCompact);
     const [captureMode, setCaptureMode] = useState<SkydiveCaptureMode>(readSkydiveCaptureMode);
     const [voiceThreshold, setVoiceThreshold] = useState<number>(readSkydiveVoiceThreshold);
     const [voiceprintEnrolled, setVoiceprintEnrolled] = useState<boolean>(false);

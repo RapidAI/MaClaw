@@ -13304,12 +13304,15 @@ describe('plan gate auto-approve countdown', () => {
         try {
             getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
             const sendMessage = vi.fn().mockResolvedValue(true);
-            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, 'D:/tasks/auto-approve-edit');
+            const { getByTestId, queryByTestId, onHandled } = renderAutoApproveGate(sendMessage, 'D:/tasks/auto-approve-edit');
             await openAutoApproveGate(getByTestId, onHandled);
 
-            // The gate row lives in the control popover. The panel auto-expands
-            // the popover on the pending_approval rising edge (2814 effect) —
-            // do NOT click the chip, that would collapse it.
+            // The gate row lives in the control popover; it no longer
+            // auto-expands on pending_approval now that steps surface in the
+            // right preview pane, so assert it stays collapsed and open it
+            // explicitly to exercise plan editing.
+            expect(queryByTestId('coding-control-popover')).toBeNull();
+            fireEvent.click(getByTestId('remote-coding-env-banner'));
             await waitFor(() => expect(getByTestId('coding-plan-gate-countdown')).toBeTruthy(), { timeout: 4000 });
             const heldReadout = getByTestId('coding-plan-gate-countdown').textContent || '';
 
@@ -13564,6 +13567,283 @@ describe('goal and composer state sync', () => {
             await waitFor(() => expect(screen.getByTestId('ai-cancel-progress')).toBeTruthy());
         } finally {
             cleanup();
+            (window as any).go = previousGo;
+        }
+    });
+
+    it('holds queued /goal commands across continuation gaps and drains them strictly sequentially after each goal finishes', async () => {
+        localStorage.removeItem('ai_assistant_buffer_queue');
+        const previousGo = (window as any).go;
+        const projectPath = 'D:/tasks/goal-queue-seq';
+        const sessionKey = `desktop-user:${projectPath}`;
+        loadProjectConversationHistoryMock.mockResolvedValue([
+            { role: 'user', content: '/goal 目标一' },
+            { role: 'assistant', content: '目标已开始：目标一' },
+        ]);
+        let currentGoal: Record<string, any> = {
+            visible: true,
+            user_id: sessionKey,
+            goal_id: 'g-1',
+            objective: '目标一',
+            status: 'active',
+            phase: 'execute',
+            turns_used: 1,
+            max_turns: 20,
+            summary: '',
+            awaiting_user: false,
+        };
+        const api = {
+            GetSessionGoalBar: vi.fn().mockImplementation(async () => ({ ...currentGoal })),
+        };
+        (window as any).go = { main: { App: api } };
+        const sendMessage = vi.fn().mockImplementation(async (text: string) => {
+            if (text.includes('目标二')) {
+                currentGoal = {
+                    visible: true,
+                    user_id: sessionKey,
+                    goal_id: 'g-2',
+                    objective: '目标二',
+                    status: 'active',
+                    phase: 'plan',
+                    turns_used: 0,
+                    max_turns: 20,
+                    summary: '',
+                    awaiting_user: false,
+                };
+            } else if (text.includes('目标三')) {
+                currentGoal = {
+                    visible: true,
+                    user_id: sessionKey,
+                    goal_id: 'g-3',
+                    objective: '目标三',
+                    status: 'active',
+                    phase: 'plan',
+                    turns_used: 0,
+                    max_turns: 20,
+                    summary: '',
+                    awaiting_user: false,
+                };
+            }
+            return true;
+        });
+        const cancelSession = vi.fn().mockResolvedValue({ canceledText: '' });
+        try {
+            const base = defaultPanelProps();
+            const baseState = {
+                ...base.state,
+                messages: [],
+                sending: false,
+                streaming: false,
+                ready: true,
+            };
+            const props = {
+                ...base,
+                lang: 'zh-Hans' as const,
+                pendingProjectTabOpen: {
+                    projectPath,
+                    taskTitle: 'Goal queue seq',
+                    autoSend: false,
+                    prepareMode: 'restore-context' as const,
+                    agentMode: 'coding_dev' as const,
+                },
+                onPendingProjectTabOpenHandled: vi.fn(),
+                state: baseState,
+                actions: { ...base.actions, sendMessage, cancelSession },
+            };
+            const view = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
+
+            await waitFor(() => expect(screen.getByTestId('goal-quick-bar')).toBeTruthy());
+            await waitFor(() => expect(screen.getByTestId('ai-cancel-progress')).toBeTruthy());
+
+            // Queue two more /goal commands during the cooldown gap between steps (sending=false).
+            const input = screen.getByTestId('ai-input') as HTMLTextAreaElement;
+            fireEvent.change(input, { target: { value: '/goal 目标二' } });
+            fireEvent.keyDown(input, { key: 'Enter' });
+            fireEvent.change(input, { target: { value: '/goal 目标三' } });
+            fireEvent.keyDown(input, { key: 'Enter' });
+
+            await waitFor(() => expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(2));
+            expect(sendMessage).not.toHaveBeenCalled();
+
+            // Simulate a continuation turn starting and finishing while Goal 1 is still active.
+            const liveProps = { ...props, pendingProjectTabOpen: null };
+            view.rerender(<AIAssistantPanel {...liveProps} state={{ ...baseState, sending: true, streaming: true, sendingSessionKey: sessionKey, streamingSessionKey: sessionKey }} />);
+            view.rerender(<AIAssistantPanel {...liveProps} state={{ ...baseState, sending: false, streaming: false }} />);
+            await act(async () => {
+                await Promise.resolve();
+            });
+            // Neither queued /goal should be consumed while Goal 1 is still active.
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(2);
+
+            // Goal 1 completes -> Goal 2 should drain, and Goal 3 must stay queued until Goal 2 completes!
+            const emitGoalState = (payload: Record<string, any>) => {
+                for (const [eventName, handler] of runtimeEventsOnMock.mock.calls) {
+                    if (eventName === 'goal-state-changed' && typeof handler === 'function') {
+                        handler({ ...payload });
+                    }
+                }
+            };
+            currentGoal = { ...currentGoal, status: 'complete', visible: false };
+            await act(async () => {
+                emitGoalState(currentGoal);
+            });
+
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+            expect(sendMessage.mock.calls[0][0]).toBe('/goal 目标二');
+            await waitFor(() => expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(1));
+            // Give microtasks a chance to settle; Goal 3 must still NOT be consumed because Goal 2 is now active.
+            await act(async () => {
+                await new Promise(resolve => setTimeout(resolve, 20));
+            });
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(1);
+
+            // Goal 2 completes -> Goal 3 finally drains!
+            currentGoal = { ...currentGoal, status: 'complete', visible: false };
+            await act(async () => {
+                emitGoalState(currentGoal);
+            });
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+            expect(sendMessage.mock.calls[1][0]).toBe('/goal 目标三');
+            await waitFor(() => expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(0));
+        } finally {
+            cleanup();
+            localStorage.removeItem('ai_assistant_buffer_queue');
+            (window as any).go = previousGo;
+        }
+    });
+
+    it('keeps a queued /goal create command held while the current goal is paused until cancelled', async () => {
+        localStorage.removeItem('ai_assistant_buffer_queue');
+        const previousGo = (window as any).go;
+        const projectPath = 'D:/tasks/goal-queue-paused';
+        const sessionKey = `desktop-user:${projectPath}`;
+        loadProjectConversationHistoryMock.mockResolvedValue([
+            { role: 'user', content: '/goal 暂停中的目标' },
+            { role: 'assistant', content: '目标已开始：暂停中的目标' },
+        ]);
+        let currentGoal: Record<string, any> = {
+            visible: true,
+            user_id: sessionKey,
+            goal_id: 'g-paused',
+            objective: '暂停中的目标',
+            status: 'paused',
+            phase: 'execute',
+            turns_used: 2,
+            max_turns: 20,
+            summary: '用户已暂停',
+            awaiting_user: false,
+        };
+        const api = {
+            GetSessionGoalBar: vi.fn().mockImplementation(async () => ({ ...currentGoal })),
+        };
+        (window as any).go = { main: { App: api } };
+        localStorage.setItem('ai_assistant_buffer_queue', JSON.stringify([
+            { id: 'queued-goal-paused', text: '/goal 下一个目标', attachments: [], createdAt: 1, autoDrain: true, sessionKey },
+        ]));
+        const sendMessage = vi.fn().mockResolvedValue(true);
+        try {
+            const base = defaultPanelProps();
+            render(<AIAssistantPanel
+                {...base}
+                lang="zh-Hans"
+                pendingProjectTabOpen={{
+                    projectPath,
+                    taskTitle: 'Goal queue paused',
+                    autoSend: false,
+                    prepareMode: 'restore-context',
+                    agentMode: 'coding_dev',
+                }}
+                onPendingProjectTabOpenHandled={vi.fn()}
+                state={{ ...base.state, messages: [], ready: true }}
+                actions={{ ...base.actions, sendMessage }}
+            />, { wrapper: DialogProvider });
+
+            await waitFor(() => expect(screen.getByTestId('goal-quick-bar')).toBeTruthy());
+            await act(async () => {
+                await new Promise(resolve => setTimeout(resolve, 20));
+            });
+            // Must NOT drain while the existing goal is paused (backend would reject with 已有活跃目标).
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(document.querySelectorAll('[data-testid^="buffer-entry-"]').length).toBe(1);
+
+            // Clearing the paused goal releases the queued /goal command.
+            currentGoal = { visible: false, user_id: sessionKey, goal_id: '', objective: '', status: 'cleared' };
+            await act(async () => {
+                for (const [eventName, handler] of runtimeEventsOnMock.mock.calls) {
+                    if (eventName === 'goal-state-changed' && typeof handler === 'function') {
+                        handler({ ...currentGoal });
+                    }
+                }
+            });
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+            expect(sendMessage.mock.calls[0][0]).toBe('/goal 下一个目标');
+        } finally {
+            cleanup();
+            localStorage.removeItem('ai_assistant_buffer_queue');
+            (window as any).go = previousGo;
+        }
+    });
+
+    it('lets /goal cancel send immediately between continuation turns while a goal is active', async () => {
+        localStorage.removeItem('ai_assistant_buffer_queue');
+        const previousGo = (window as any).go;
+        const projectPath = 'D:/tasks/goal-queue-cancel';
+        const sessionKey = `desktop-user:${projectPath}`;
+        loadProjectConversationHistoryMock.mockResolvedValue([
+            { role: 'user', content: '/goal 运行中的目标' },
+            { role: 'assistant', content: '目标已开始：运行中的目标' },
+        ]);
+        const activeSnap = {
+            visible: true,
+            user_id: sessionKey,
+            goal_id: 'g-cancel-bypass',
+            objective: '运行中的目标',
+            status: 'active',
+            phase: 'execute',
+            turns_used: 1,
+            max_turns: 20,
+            summary: '',
+            awaiting_user: false,
+        };
+        (window as any).go = {
+            main: {
+                App: {
+                    GetSessionGoalBar: vi.fn().mockResolvedValue(activeSnap),
+                },
+            },
+        };
+        const sendMessage = vi.fn().mockResolvedValue(true);
+        const cancelSession = vi.fn().mockResolvedValue({ canceledText: '' });
+        try {
+            const base = defaultPanelProps();
+            render(<AIAssistantPanel
+                {...base}
+                lang="zh-Hans"
+                pendingProjectTabOpen={{
+                    projectPath,
+                    taskTitle: 'Goal queue cancel',
+                    autoSend: false,
+                    prepareMode: 'restore-context',
+                    agentMode: 'coding_dev',
+                }}
+                onPendingProjectTabOpenHandled={vi.fn()}
+                state={{ ...base.state, messages: [], ready: true }}
+                actions={{ ...base.actions, sendMessage, cancelSession }}
+            />, { wrapper: DialogProvider });
+            await waitFor(() => expect(screen.getByTestId('goal-quick-bar')).toBeTruthy());
+            await waitFor(() => expect(screen.getByTestId('ai-cancel-progress')).toBeTruthy());
+
+            const input = screen.getByTestId('ai-input') as HTMLTextAreaElement;
+            fireEvent.change(input, { target: { value: '/goal cancel' } });
+            fireEvent.keyDown(input, { key: 'Enter' });
+
+            await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('/goal cancel', expect.anything()));
+            expect(screen.queryByTestId('buffer-queue-panel')).toBeNull();
+        } finally {
+            cleanup();
+            localStorage.removeItem('ai_assistant_buffer_queue');
             (window as any).go = previousGo;
         }
     });

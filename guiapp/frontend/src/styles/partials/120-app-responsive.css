@@ -244,23 +244,17 @@
 }
 .mc-assistant-preview-mode-tabs {
   background: var(--mc-preview-surface-bg, #fff) !important;
-  border-left-color: var(--mc-preview-surface-border, #e4e4e4) !important;
+  border-left-color: var(--mc-preview-surface-border, #e5e7eb) !important;
 }
 .mc-assistant-preview-mode-tabs button:focus-visible {
-  outline: 2px solid var(--mc-preview-surface-border-active, #c8c8c8);
+  outline: 2px solid var(--mc-preview-surface-border-active, #cbd5e1);
   outline-offset: 1px;
 }
 .mc-assistant-preview-mode-tabs button:not([aria-selected='true']):not(:disabled):hover {
-  background: color-mix(in srgb, var(--mc-preview-surface-border-active, #c8c8c8) 40%, transparent) !important;
-}
-.mc-file-tab-bar {
-  border-bottom: 1px solid var(--mc-preview-surface-border, #e4e4e4);
-}
-.mc-file-tab-bar [data-testid='file-tab-overflow-btn'] {
-  border-left-color: var(--mc-preview-surface-border, #e4e4e4) !important;
+  background: color-mix(in srgb, var(--mc-preview-surface-border-active, #cbd5e1) 35%, transparent) !important;
 }
 .mc-file-tab-bar:focus-visible {
-  outline: 2px solid var(--mc-preview-surface-border-active, #c8c8c8);
+  outline: 2px solid var(--mc-preview-surface-border-active, #cbd5e1);
   outline-offset: -2px;
 }
 @media (max-width: 900px) {

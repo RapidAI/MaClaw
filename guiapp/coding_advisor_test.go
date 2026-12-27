@@ -1065,3 +1065,87 @@ func TestCodingAdvisorWithoutARequirementStillAnswers(t *testing.T) {
 		t.Fatalf("the payload must say that no requirement was given:\n%s", bodies[len(bodies)-1])
 	}
 }
+
+func TestCodingAdvisorHiddenOnSameModelSurface(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	if !cb.codingAdvisorOfferedInPromptAndTools() {
+		t.Fatal("distinct review and coding models must offer the advisor")
+	}
+	cb.subagent.cfg = corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "REVIEW-MODEL"}
+	if cb.codingAdvisorOfferedInPromptAndTools() {
+		t.Fatal("same-model pair must hide the advisor from prompt and tools")
+	}
+	if names := codingAdvisorSurfaceNames(t, cb); containsStringForTest(names, codingAdvisorToolName) {
+		t.Fatalf("same-model tool list must omit %s: %v", codingAdvisorToolName, names)
+	}
+	// System prompt cache must stay fresh on same-model turns (cachedAdvisorState
+	// must record codingAdvisorOfferedInPromptAndTools, not codingAdvisorSurfaceOffers).
+	cb.sealCodingSystemPrompt("base prompt")
+	if !cb.cachedSystemPromptFresh() {
+		t.Fatal("same-model turn must hit system prompt cache after sealCodingSystemPrompt")
+	}
+}
+
+func TestCodingAdvisorStuckNudgeFiresOncePerFailureStreakOnDistinctModel(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+
+	// First two failures do not nudge.
+	for i := 1; i <= 2; i++ {
+		res := codingToolExecutionResult{Text: "exit 1", Outcome: codingToolOutcomeFailed}
+		cb.codingAdvisorRecordToolOutcomeAndNudge("bash", &res)
+		if strings.Contains(res.Text, codingAdvisorToolName) {
+			t.Fatalf("failure %d nudged too early: %q", i, res.Text)
+		}
+	}
+	// Third consecutive failure appends a one-shot nudge.
+	res3 := codingToolExecutionResult{Text: "exit 1", Outcome: codingToolOutcomeFailed}
+	cb.codingAdvisorRecordToolOutcomeAndNudge("bash", &res3)
+	if !strings.Contains(res3.Text, codingAdvisorToolName) {
+		t.Fatalf("3rd failure must nudge advisor: %q", res3.Text)
+	}
+	// Fourth consecutive failure in the same streak does not spam.
+	res4 := codingToolExecutionResult{Text: "exit 1", Outcome: codingToolOutcomeFailed}
+	cb.codingAdvisorRecordToolOutcomeAndNudge("bash", &res4)
+	if strings.Contains(res4.Text, codingAdvisorToolName) {
+		t.Fatalf("4th failure must not repeat nudge in same streak: %q", res4.Text)
+	}
+	// A success resets the streak.
+	okRes := codingToolExecutionResult{Text: "ok", Outcome: codingToolOutcomeSuccess}
+	cb.codingAdvisorRecordToolOutcomeAndNudge("bash", &okRes)
+	if cb.advisorFailStreak != 0 || cb.advisorNudgeSent {
+		t.Fatalf("success must reset streak: streak=%d sent=%v", cb.advisorFailStreak, cb.advisorNudgeSent)
+	}
+	// Policy-blocked outcomes do not count toward a coding failure streak.
+	for i := 1; i <= 3; i++ {
+		blocked := codingToolExecutionResult{Text: "blocked", Outcome: codingToolOutcomeBlocked}
+		cb.codingAdvisorRecordToolOutcomeAndNudge("bash", &blocked)
+		if strings.Contains(blocked.Text, codingAdvisorToolName) || cb.advisorFailStreak != 0 {
+			t.Fatalf("blocked outcome %d must not increment streak or nudge: streak=%d text=%q", i, cb.advisorFailStreak, blocked.Text)
+		}
+	}
+	// Once the per-task advisor cap is exhausted, failures do not nudge.
+	for i := 0; i < codingAdvisorMaxCallsPerTask; i++ {
+		if reason := cb.codingAdvisorReserveBudget("payload"); reason != "" {
+			t.Fatalf("reserve %d failed unexpectedly: %s", i, reason)
+		}
+	}
+	for i := 1; i <= 3; i++ {
+		res := codingToolExecutionResult{Text: "exit 1", Outcome: codingToolOutcomeFailed}
+		cb.codingAdvisorRecordToolOutcomeAndNudge("bash", &res)
+		if strings.Contains(res.Text, codingAdvisorToolName) {
+			t.Fatalf("exhausted advisor cap must not nudge on failure %d: %q", i, res.Text)
+		}
+	}
+	// Same-model turns never nudge (fresh task with budget remaining).
+	cb2 := codingAdvisorTestCallbacks(t, stub, "review-model")
+	cb2.subagent.cfg = corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "review-model"}
+	for i := 1; i <= 3; i++ {
+		res := codingToolExecutionResult{Text: "exit 1", Outcome: codingToolOutcomeFailed}
+		cb2.codingAdvisorRecordToolOutcomeAndNudge("bash", &res)
+		if strings.Contains(res.Text, codingAdvisorToolName) {
+			t.Fatalf("same-model turn must not nudge advisor: %q", res.Text)
+		}
+	}
+}

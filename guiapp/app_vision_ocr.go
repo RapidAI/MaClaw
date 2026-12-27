@@ -25,9 +25,25 @@ func (a *App) visionRecognizeImage(pngB64, prompt string) (string, error) {
 	if a == nil {
 		return "", fmt.Errorf("app not available")
 	}
+	// Honor the active call-chain vision override (e.g. Skydive pinned to a
+	// text-only model, or a non-vision computer-use turn) instead of leaking
+	// the global main model's SupportsVision into an OCR fallback call.
+	// Skydive's goroutine-local override takes precedence over the main chat's
+	// turnVision, matching computerUseLLMSupportsVision.
+	if v, ok := boundSkydiveVisionOverride(); ok {
+		if !v {
+			return "", browser.ErrVisionUnsupported
+		}
+	} else if known, turn := currentComputerUseTurnVision(); known && !turn {
+		return "", browser.ErrVisionUnsupported
+	}
 	cfg := a.GetMaclawLLMConfig()
 	if !cfg.SupportsVision {
 		return "", browser.ErrVisionUnsupported
+	}
+	baseCtx := currentObserveContext()
+	if baseCtx.Err() != nil {
+		return "", context.Canceled
 	}
 
 	var imageBlock interface{}
@@ -59,9 +75,12 @@ func (a *App) visionRecognizeImage(pngB64, prompt string) (string, error) {
 	}
 
 	client := &http.Client{Timeout: 75 * time.Second}
-	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "vision-ocr", OwnerID: "vision-ocr"})
+	ctx := llm.WithRequestTrace(baseCtx, llm.RequestTrace{Caller: "vision-ocr", OwnerID: "vision-ocr"})
 	resp, err := doSimpleLLMRequest(ctx, cfg, messages, client, 60*time.Second)
 	if err != nil {
+		if baseCtx.Err() != nil {
+			return "", context.Canceled
+		}
 		return "", err
 	}
 	if resp == nil || resp.Content == "" {

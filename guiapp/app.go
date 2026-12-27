@@ -1606,7 +1606,7 @@ func (a *App) ensureMemoryStore() {
 					return
 				}
 				a.activateIntentClassifierEmbedderAsync(emb)
-				log.Println("[ensureMemoryStore] intent embedding model loaded in background")
+				log.Println("[ensureMemoryStore] memory/tool vector search disabled (vector_search_enabled=false); intent embedding model loaded for routing only")
 			}()
 			a.logMemorySnapshot("ensureMemoryStore:ready")
 		}
@@ -3302,6 +3302,8 @@ func (a *App) startup(ctx context.Context) {
 	a.migrateSharedAgentLoopOnce()
 	// One-time turn on skill self-evolution for pre-default installs.
 	a.migrateSkillEvolutionDefaultOnce()
+	// One-time repair vector search for installs overwritten by a bulk zero write.
+	a.migrateVectorSearchDefaultOnce()
 	// Initialize independent credential store (OAuth tokens separated from config.json).
 	a.credentialStore = oauth.NewFileCredentialStore(oauth.DefaultCredentialStorePath())
 	// A connected GitHub account upgrades every GitHub-backed feature (skill

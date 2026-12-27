@@ -12,6 +12,7 @@ import (
 )
 
 func TestScreenIntentFollowsTheFlagNotTheCommandText(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_TIDY", "off")
 	req := d97Env(t)
 	dir := t.TempDir()
 	prevPath, prevGrace, prevExec := desktopLongJobPath, desktopLongJobGrace, desktopLongJobExec

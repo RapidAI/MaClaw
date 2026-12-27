@@ -75,7 +75,7 @@ import { KnowledgeDialog } from "./KnowledgeDialog";
 import { AssistantInputStack } from "./AssistantInputStack";
 import type { AssistantPermissionMode } from "./AssistantInputComposerTypes";
 import type { ComposeAction, FireSlashCommand, PlusMenuActionId } from "./composeAction";
-import { applyComposeActionToText, btwQueryFromText, getComposeActionPlaceholder, isBtwCommandText, isConversationBranchCommandText, isHistoryResetCommandText, isInstallCommandText, normalizeInstallCommandText } from "./composeAction";
+import { applyComposeActionToText, btwQueryFromText, getComposeActionPlaceholder, goalCreateCommand, isBtwCommandText, isConversationBranchCommandText, isGoalSessionControlCommandText, isHistoryResetCommandText, isInstallCommandText, normalizeInstallCommandText } from "./composeAction";
 import { InlineChatCard } from "./InlineChatCard";
 import { syncLocalStartMenuTemplates, type WelcomeComposerProps, type WelcomePromptSubmitMeta } from "./AssistantWelcomeView";
 import { useTaskConfigWiring } from "./task-config/useTaskConfigWiring";
@@ -168,7 +168,14 @@ import { ComputerUseOperatorPanel } from "./ComputerUseOperatorPanel";
 import { callAgentBrowserClose, callAgentBrowserConfirm, callAgentBrowserFinish, callAgentBrowserInput, callAgentBrowserSetControl, callAgentBrowserSubmitSecret, mergeAgentBrowserStage, type AgentBrowserStageState } from "./AgentBrowserStage";
 import { ComputerUseQuickBar } from "./ComputerUseQuickBar";
 import { GoalQuickBar } from "./GoalQuickBar";
-import { goalDrivesComposerBusy, type GoalBarSnapshot } from "./goalQuickBarModel";
+import { goalBlocksNewGoalCreate, goalDrivesComposerBusy, type GoalBarSnapshot } from "./goalQuickBarModel";
+
+function getSessionGoalBarFn(): ((sessionKey: string) => Promise<GoalBarSnapshot>) | null {
+    const fn = (window as unknown as {
+        go?: { main?: { App?: { GetSessionGoalBar?: (sessionKey: string) => Promise<GoalBarSnapshot> } } };
+    })?.go?.main?.App?.GetSessionGoalBar;
+    return typeof fn === "function" ? fn : null;
+}
 import { ChatTaskTray } from "./ChatTaskTray";
 import { chatTaskTerminal } from "./chatTaskModel";
 import { useChatTaskActionBridge, useRunChatTaskInBackground } from "./useChatTaskPanelWiring";
@@ -2912,21 +2919,20 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const codingInterruptScopeKey = isProjectTabActive
         ? `project:${activeTab.projectPath || activeTab.id}`
         : (isPureCodingEnvironment ? `tab:${activeTab.id}` : "");
-    const prevCodingInterruptRef = useRef({ key: "", pending: false, conflicts: false, reconnect: false });
+    const prevCodingInterruptRef = useRef({ key: "", conflicts: false, reconnect: false });
     useEffect(() => {
         if (!isPureCodingEnvironment || !codingInterruptScopeKey) {
             setCodingControlExpanded(false);
             setCodingConflictOpen(false);
-            prevCodingInterruptRef.current = { key: "", pending: false, conflicts: false, reconnect: false };
+            prevCodingInterruptRef.current = { key: "", conflicts: false, reconnect: false };
             return;
         }
-        const pending = !!codingPendingApproval;
         const conflicts = codingConflictCount > 0;
         const reconnect = remoteCodingNeedsReconnect;
         const prev = prevCodingInterruptRef.current;
         if (prev.key !== codingInterruptScopeKey) {
-            // New coding tab/session: open float only for plan/SSH; conflicts use the side panel.
-            setCodingControlExpanded(pending || reconnect);
+            // New coding tab/session: open float only for SSH reconnect; plan/steps surface in the preview pane.
+            setCodingControlExpanded(reconnect);
             setCodingConflictOpen(conflicts);
             // Drop previous tab's active conflict UI until the new session status loads.
             setCodingConflictActiveId("");
@@ -2939,20 +2945,21 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             setCodingConflictFocusFile("");
             codingConflictFocusFileRef.current = "";
             setCodingConflictPeak(conflicts ? codingConflictCount : 0);
-            prevCodingInterruptRef.current = { key: codingInterruptScopeKey, pending, conflicts, reconnect };
+            prevCodingInterruptRef.current = { key: codingInterruptScopeKey, conflicts, reconnect };
             return;
         }
         // Rising edge only so the user can re-collapse without being forced open again.
         // Conflicts open the side panel (not the float) — see below.
-        if ((pending && !prev.pending) || (reconnect && !prev.reconnect)) {
+        // Pending plans/steps now surface in the right preview pane, so do not auto-expand the coding panel.
+        if (reconnect && !prev.reconnect) {
             setCodingControlExpanded(true);
         }
         // New isolation conflicts open the dedicated side panel (three-way lives there).
         if (conflicts && !prev.conflicts) {
             setCodingConflictOpen(true);
         }
-        prevCodingInterruptRef.current = { key: codingInterruptScopeKey, pending, conflicts, reconnect };
-    }, [isPureCodingEnvironment, codingInterruptScopeKey, codingPendingApproval, codingConflictCount, remoteCodingNeedsReconnect]);
+        prevCodingInterruptRef.current = { key: codingInterruptScopeKey, conflicts, reconnect };
+    }, [isPureCodingEnvironment, codingInterruptScopeKey, codingConflictCount, remoteCodingNeedsReconnect]);
     // A mirrored remote/cloud session covers whatever local tab is active, so
     // the type-ahead queue key follows it — entries typed while a cloud task
     // runs belong to that task, the same way local entries belong to the
@@ -5466,24 +5473,61 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     // While a goal command owns the session, the goal quick bar hosts the
     // changed-files chip in its right half; the plan checklist drops its copy.
     const [goalQuickBarVisible, setGoalQuickBarVisible] = useState(false);
-    // The goal bar owns the goal snapshot. This mirrors only its running
-    // state so the composer shows the same Stop control and returns to Send
-    // the moment the goal pauses, fails, finishes, or waits for a reply.
-    const [goalComposerState, setGoalComposerState] = useState<{ sessionKey: string } | null>(null);
+    // The goal bar owns the goal snapshot. This mirrors its running and
+    // non-terminal state so the composer shows the same Stop control, treats
+    // the entire goal execution as one running command for the input queue, and
+    // holds queued `/goal <objective>` entries until the active/paused goal
+    // reaches a terminal state or is cleared.
+    const [goalComposerState, setGoalComposerState] = useState<{
+        sessionKey: string;
+        running: boolean;
+        blocksCreate: boolean;
+        settled: boolean;
+    } | null>(null);
+    // Bridges the brief gap after dispatching `/goal <objective>` (whose ack
+    // turn completes immediately while the first continuation is scheduled in
+    // 2s) before GoalQuickBar's GetSessionGoalBar refresh confirms `active`.
+    const [pendingGoalLaunch, setPendingGoalLaunch] = useState<{ sessionKey: string } | null>(null);
     const handleGoalSnapshotChange = useCallback((sessionKey: string, snap: GoalBarSnapshot | null) => {
-        if (!goalDrivesComposerBusy(snap)) {
-            setGoalComposerState(prev => (prev === null ? prev : null));
-            return;
+        const running = goalDrivesComposerBusy(snap);
+        const blocksCreate = goalBlocksNewGoalCreate(snap);
+        if (running) {
+            setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, sessionKey) ? null : prev));
         }
-        setGoalComposerState(prev => (
-            prev && sessionKeysMatch(prev.sessionKey, sessionKey) ? prev : { sessionKey }
-        ));
+        setGoalComposerState(prev => {
+            const settled = prev && sessionKeysMatch(prev.sessionKey, sessionKey) ? prev.settled : false;
+            if (
+                prev
+                && sessionKeysMatch(prev.sessionKey, sessionKey)
+                && prev.running === running
+                && prev.blocksCreate === blocksCreate
+                && prev.settled === settled
+            ) {
+                return prev;
+            }
+            return { sessionKey, running, blocksCreate, settled };
+        });
+    }, []);
+    const handleGoalSnapshotSettled = useCallback((sessionKey: string, settled: boolean) => {
+        setGoalComposerState(prev => {
+            if (prev && sessionKeysMatch(prev.sessionKey, sessionKey)) {
+                return prev.settled === settled ? prev : { ...prev, settled };
+            }
+            return { sessionKey, running: false, blocksCreate: false, settled };
+        });
     }, []);
     useEffect(() => {
         setGoalComposerState(null);
+        setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, activeSessionKey) ? prev : null));
     }, [activeSessionKey]);
     const goalComposerRunning = !!goalComposerState
-        && sessionKeysMatch(goalComposerState.sessionKey, activeSessionKey);
+        && sessionKeysMatch(goalComposerState.sessionKey, activeSessionKey)
+        && goalComposerState.running;
+    const goalBlocksCreate = !!goalComposerState
+        && sessionKeysMatch(goalComposerState.sessionKey, activeSessionKey)
+        && goalComposerState.blocksCreate;
+    const pendingGoalLaunchActive = !!pendingGoalLaunch
+        && sessionKeysMatch(pendingGoalLaunch.sessionKey, activeSessionKey);
     const [cloudGitConnectOpen, setCloudGitConnectOpen] = useState(false);
     const [taskGitConnectOpen, setTaskGitConnectOpen] = useState(false);
     const [taskGitOverride, setTaskGitOverride] = useState<{ path: string; baseKey: string; view: GitConnectView } | null>(null);
@@ -5530,6 +5574,40 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const liveWorkActive = liveWork.active;
     const liveWorkStreaming = liveWork.streaming;
     activeSessionStreamingRef.current = liveWorkStreaming;
+    // Once a `/goal <objective>` ack turn settles, reconcile with the backend
+    // goal store so `goalComposerRunning` takes over seamlessly (or clears the
+    // launch hold if creation failed) before the next queued command can drain.
+    useEffect(() => {
+        if (!pendingGoalLaunchActive) return;
+        if (goalComposerRunning) {
+            setPendingGoalLaunch(null);
+            return;
+        }
+        if (liveWorkActive) return;
+        const getGoalBar = getSessionGoalBarFn();
+        if (!getGoalBar) {
+            setPendingGoalLaunch(null);
+            return;
+        }
+        let cancelled = false;
+        const targetSessionKey = activeSessionKey;
+        void Promise.resolve(getGoalBar(targetSessionKey))
+            .then((snap) => {
+                if (cancelled) return;
+                if (snap && typeof snap === "object") {
+                    handleGoalSnapshotChange(targetSessionKey, snap);
+                    handleGoalSnapshotSettled(targetSessionKey, true);
+                }
+                setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, targetSessionKey) ? null : prev));
+            })
+            .catch(() => {
+                if (cancelled) return;
+                setPendingGoalLaunch(prev => (prev && sessionKeysMatch(prev.sessionKey, targetSessionKey) ? null : prev));
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [activeSessionKey, goalComposerRunning, handleGoalSnapshotChange, handleGoalSnapshotSettled, liveWorkActive, pendingGoalLaunchActive]);
     // Stop the work the user can see. When that round owns another session key,
     // a bare cancel would look up the tab key, find nothing, and leave the
     // spinner running with no way to stop it.
@@ -5710,7 +5788,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         handlePasteBase, handleDragOverBase, handleDropBase, handleNativeDropBase,
     });
     const isACPMirrorTabActive = activeTab.type === "project" && isACPAssistantSessionKey(activeTab.sessionKey);
-    const inputLocked = remoteChat ? !remoteChat.canSend : (liveWorkActive || cancelPending || !codingTaskReadyForIntents || recordingActive || isACPMirrorTabActive || cloudShareReadOnly);
+    const baseInputLocked = remoteChat ? !remoteChat.canSend : (liveWorkActive || cancelPending || !codingTaskReadyForIntents || recordingActive || isACPMirrorTabActive || cloudShareReadOnly);
+    const inputLocked = remoteChat ? baseInputLocked : (baseInputLocked || goalComposerRunning || pendingGoalLaunchActive);
     // Busy agent allows type-ahead queue; live mic does not — keep submitLocked true
     // for lock UI, but send paths hard-return when recordingActive.
     const submitLocked = inputLocked;
@@ -5735,8 +5814,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const remoteComposerBusy = !!remoteChat
         && !!remoteChat.canSend
         && (remoteChat.busy || (!!remoteChat.live && !remoteChat.live.responded) || !!remoteChat.activity?.stopping);
-    const composerVisualBusy = remoteChat ? remoteComposerBusy : (inputVisualBusy || goalComposerRunning);
-    const composerShowBusySpinner = remoteChat ? remoteComposerBusy : (showBusySpinner || goalComposerRunning);
+    const composerVisualBusy = remoteChat ? remoteComposerBusy : (inputVisualBusy || goalComposerRunning || pendingGoalLaunchActive);
+    const composerShowBusySpinner = remoteChat ? remoteComposerBusy : (showBusySpinner || goalComposerRunning || pendingGoalLaunchActive);
     const headerProgressMessages = useMemo<ChatMessage[]>(
         () => progressMessagesForStage(displayProgressMessages, displayMessages, activeSessionKey),
         [activeSessionKey, displayMessages, displayProgressMessages],
@@ -6918,7 +6997,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             }
             return;
         }
-        if (submitLocked || queueEditDraftActive) {
+        const goalControlBypass = !baseInputLocked && !queueEditDraftActive && isGoalSessionControlCommandText(text) && sendAttachments.length === 0 && sendPaths.length === 0;
+        if ((submitLocked && !goalControlBypass) || queueEditDraftActive) {
             if (!text && sendAttachments.length === 0 && sendPaths.length === 0) {
                 if (queueEditDraftActive) {
                     setQueueEditDraftActive(false);
@@ -6991,7 +7071,16 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 displayText: buildAttachmentDisplayText(text, displayAttachments),
                 displayAttachments,
             });
-            if (sent !== false) recordPrompt(text, displayAttachments);
+            if (sent !== false) {
+                if (
+                    !(showWelcomeViewBase && isLocalTabActive)
+                    && !!goalCreateCommand(text)
+                    && !!getSessionGoalBarFn()
+                ) {
+                    setPendingGoalLaunch({ sessionKey: activeSessionKey });
+                }
+                recordPrompt(text, displayAttachments);
+            }
             // The shared send path refused the turn (e.g. cloud workspace lease
             // recovery failed). Restore the draft so the user can retry instead
             // of losing the text — but never clobber typing started mid-flight.
@@ -6999,7 +7088,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         } finally {
             sendInFlightRef.current = false;
         }
-    }, [activeSessionIsSending, activeSessionIsStreaming, activeSessionKey, clearScrolledUp, activeTab.expertId, activeTab.id, activeTab.projectPath, activeTab.type, addEntry, busySessionKeys, cancelPending, clearComposerDraft, codingTaskReadyForIntents, composeAction, dismissWorkbenchHome, dispatchBtwText, inputValue, pendingAttachments, queueEditDraftActive, recordPrompt, recordingActive, refreshQueueInFlight, remoteComposerBusy, remoteReconnect.success, selectedFilePaths, sendBtwMessage, sendMessageForTab, sending, sendingSessionKey, startOnWorkbenchHome, streaming, streamingSessionKey, streamingSessionKeys, submitLocked, updateInputValue, workbenchHomeRequested]);
+    }, [activeSessionIsSending, activeSessionIsStreaming, activeSessionKey, baseInputLocked, clearScrolledUp, activeTab.expertId, activeTab.id, activeTab.projectPath, activeTab.type, addEntry, busySessionKeys, cancelPending, clearComposerDraft, codingTaskReadyForIntents, composeAction, dismissWorkbenchHome, dispatchBtwText, inputValue, isLocalTabActive, pendingAttachments, queueEditDraftActive, recordPrompt, recordingActive, refreshQueueInFlight, remoteComposerBusy, remoteReconnect.success, selectedFilePaths, sendBtwMessage, sendMessageForTab, sending, sendingSessionKey, showWelcomeViewBase, startOnWorkbenchHome, streaming, streamingSessionKey, streamingSessionKeys, submitLocked, updateInputValue, workbenchHomeRequested]);
 
     // --- New-task wizard (TaskConfigBar) wiring ---
     // Draft state, expert/workflow loading and the send orchestration live in
@@ -7077,12 +7166,28 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         const headText = queue[0]?.text?.trim() ?? "";
         const headIsInstall = headText.length > 0 && isInstallCommandText(headText);
         const headIsReset = isHistoryResetCommandText(headText);
+        const headIsGoalControl = isGoalSessionControlCommandText(headText);
+        const headGuideOwnsQueue = showWelcomeView && isLocalTabActive && !headIsReset && !isConversationBranchCommandText(headText);
+        const headIsGoalCreate = !headGuideOwnsQueue && !!goalCreateCommand(headText);
+        const goalQuickBarMounted = !showWelcomeView && !remoteChat && !wizardScreen;
+        const hasGoalBarAPI = !!getSessionGoalBarFn();
+        const goalSnapshotSettled = !goalQuickBarMounted
+            || !hasGoalBarAPI
+            || (!!goalComposerState && sessionKeysMatch(goalComposerState.sessionKey, activeSessionKey) && goalComposerState.settled);
         const readyBase = ready && showChatUI && !sendInFlightRef.current;
         // A remote coding queue must never drain through a stale/disconnected SSH
         // workbench. Install commands also wait here: this tab owns a remote
         // coding session, so every queued control turn must retain that ordering.
         // /clear /new /reset interrupt the current turn and do not need SSH.
-        const readyToDrainQueue = readyBase && (codingTaskReadyForIntents || headIsReset) && (!submitLocked || headIsInstall || headIsReset);
+        // Treat an active goal's full multi-turn lifecycle as one running command:
+        // queued entries wait until the goal finishes, and queued `/goal <objective>`
+        // commands also wait while a paused or awaiting-user goal still owns the session.
+        const effectiveSubmitLocked = headIsGoalControl ? baseInputLocked : submitLocked;
+        const goalQueueHold = !headIsReset && !headIsInstall && !headIsGoalControl && (
+            (headIsGoalCreate && goalBlocksCreate)
+            || (!headGuideOwnsQueue && !goalSnapshotSettled)
+        );
+        const readyToDrainQueue = readyBase && (codingTaskReadyForIntents || headIsReset) && (!effectiveSubmitLocked || headIsInstall || headIsReset) && !goalQueueHold;
         const becameIdle = prevSubmitLockedRef.current && readyToDrainQueue;
         const returnedToChatIdle = !prevShowChatUIRef.current && readyToDrainQueue;
         const continueIdleDrain = continueQueueDrainSessionKeysRef.current.has(activeSessionKey) && readyToDrainQueue;
@@ -7151,6 +7256,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
 				// send was unresolved. Only the operation that still owns the durable
 				// queue item may continue draining or mutate prompt history.
 				if (!removeEntry(entry.id)) return;
+                if (!guideOwnsQueue && !!goalCreateCommand(entryText) && hasGoalBarAPI) {
+                    setPendingGoalLaunch({ sessionKey: entrySessionKey });
+                }
 				continueQueueDrainSessionKeysRef.current.add(entrySessionKey);
                 // dispatchBtwText already records the prompt; only record normal sends here.
                 if (!entryIsBtw) recordPrompt(entryInstall ?? entry.text, entryInstall ? [] : entry.attachments);
@@ -7161,7 +7269,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         }
         prevSubmitLockedRef.current = submitLocked;
         prevShowChatUIRef.current = showChatUI;
-    }, [activeSessionKey, activeTab.id, activeTab.projectPath, activeTab.type, codingTaskReadyForIntents, dispatchBtwText, displayMessages, isLocalTabActive, queue, queueEditDraftActive, queueInFlightVersion, ready, recordPrompt, refreshQueueInFlight, removeEntry, sendBtwMessage, sendMessageForTab, showChatUI, showWelcomeView, submitLocked, taskConfigWiring.launchNewTaskFromText, updateEntry]);
+    }, [activeSessionKey, activeTab.id, activeTab.projectPath, activeTab.type, baseInputLocked, codingTaskReadyForIntents, dispatchBtwText, displayMessages, goalBlocksCreate, goalComposerRunning, goalComposerState, isLocalTabActive, pendingGoalLaunchActive, queue, queueEditDraftActive, queueInFlightVersion, ready, recordPrompt, refreshQueueInFlight, remoteChat, removeEntry, sendBtwMessage, sendMessageForTab, showChatUI, showWelcomeView, submitLocked, taskConfigWiring.launchNewTaskFromText, updateEntry, wizardScreen]);
     // The mirrored task's own drain: once the round goes idle, the queue head
     // goes out one entry per idle window — remoteAssistantSend starts the next
     // turn, busy flips true, and the next drain waits for it to settle. A
@@ -7255,6 +7363,13 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 if (sent !== false) removeEntry(id);
                 return;
             }
+            if (!baseInputLocked && isGoalSessionControlCommandText(entryText)) {
+                const sent = await sendEntryAsTurn(entryText);
+                if (sent !== false) {
+                    if (removeEntry(id)) recordPrompt(entryText);
+                }
+                return;
+            }
             const outgoing = buildOutgoingMessageMulti(entry.text, entry.attachments.map(att => att.filePath));
             let injected = false;
             // Local-session lines open a task. Other owners still steer that turn.
@@ -7280,7 +7395,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             firingEntryIdsRef.current.delete(id);
             refreshQueueInFlight();
         }
-    }, [activeSessionKey, codingTaskReadyForIntents, dispatchBtwText, guideLaunchReference, injectSupplementary, queue, recordPrompt, refreshQueueInFlight, remoteAssistantCanSend, remoteAssistantSend, removeEntry, sendBtwMessage, sendMessageForTab, updateEntry]);
+    }, [activeSessionKey, baseInputLocked, codingTaskReadyForIntents, dispatchBtwText, guideLaunchReference, injectSupplementary, queue, recordPrompt, refreshQueueInFlight, remoteAssistantCanSend, remoteAssistantSend, removeEntry, sendBtwMessage, sendMessageForTab, updateEntry]);
     useEffect(() => {
         if (remoteAssistantActive()) return;
         if (activeProjectPreparing || cancelPending || recordingActive) return;
@@ -8794,7 +8909,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 {!showWelcomeView && !remoteChat && <ComputerUseReadinessBanner lang={lang} theme={t} />}
                 {!showWelcomeView && !remoteChat && <ComputerUseQuickBar lang={lang} theme={t} themeMode={themeMode} />}
                 {!showWelcomeView && !remoteChat && !isPureCodingEnvironment && !isACPMirrorTabActive && !isExpertTabActive && <ChatTaskTray tasks={chatTasks.filter((task: { sessionKey?: string }) => chatTaskInSession(task.sessionKey, activeSessionKey))} canDispatch={draftTextGate.hasText && !!dispatchChatTask} lang={lang} theme={t} onRunInBackground={handleRunChatTaskInBackground} onCancel={taskID => { void cancelChatTask?.(taskID); }} />}
-                {!showWelcomeView && !remoteChat && !wizardScreen && <GoalQuickBar lang={lang} theme={t} sessionKey={activeSessionKey} fileChanges={isPureCodingEnvironment ? codingTurnFiles.files : undefined} fileChangesChrome={codingBannerChrome} onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined} onVisibilityChange={setGoalQuickBarVisible} onSnapshotChange={handleGoalSnapshotChange} />}
+                {!showWelcomeView && !remoteChat && !wizardScreen && <GoalQuickBar lang={lang} theme={t} sessionKey={activeSessionKey} fileChanges={isPureCodingEnvironment ? codingTurnFiles.files : undefined} fileChangesChrome={codingBannerChrome} onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined} onVisibilityChange={setGoalQuickBarVisible} onSnapshotChange={handleGoalSnapshotChange} onSnapshotSettled={handleGoalSnapshotSettled} />}
                 {!showWelcomeView && !remoteChat && !wizardScreen && (
                     <ContextWindowMeter
                         lang={lang}

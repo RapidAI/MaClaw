@@ -1,3 +1,5 @@
+import { eventsOnMultiple } from "../../../wailsjs/runtime/v3bridge";
+
 // The PDF renderer asks the window to draw one fence, then waits for the PNG.
 // Keep AssistantMermaidDiagram and aiAssistantPanelTheme out of top-level
 // imports so installing this listener during app startup does not pull KaTeX,
@@ -54,53 +56,68 @@ function runtimeEventsOn(): ((eventName: string, callback: (...data: unknown[]) 
     return typeof runtime?.EventsOn === "function" ? runtime.EventsOn.bind(runtime) : null;
 }
 
+function handleMermaidPdfRaster(payload: unknown): void {
+    void deliverMermaidPdfRaster(
+        payload as MermaidPdfRasterRequest,
+        async (source) => {
+            const [{ renderMermaidFenceToPNGDataURL }, { lightTheme }] = await Promise.all([
+                import("./AssistantMermaidDiagram"),
+                import("./aiAssistantPanelTheme"),
+            ]);
+            return renderMermaidFenceToPNGDataURL(source, lightTheme);
+        },
+        (id, dataURL) => {
+            void goApp()?.SubmitMermaidRaster?.(id, dataURL);
+        },
+    );
+}
+
+const MERMAID_RASTER_SUBSCRIBE_MAX_RETRIES = 20;
+const MERMAID_RASTER_SUBSCRIBE_RETRY_MS = 250;
+
 /**
  * Listen for PDF diagram requests for the life of the window.
  *
  * The PDF is built in Go, which cannot run mermaid. The same drawer the chat
  * uses paints the fence onto a white page and returns the PNG. Installed once,
- * including when the runtime appears a moment after this module loads.
+ * supporting both the legacy injected window.runtime (Wails v2 / tests) and
+ * the Wails v3 runtime bridge.
  */
 export function installMermaidPdfRaster(): void {
     const flag = window as unknown as { __maclawMermaidPdfRaster?: boolean; __maclawMermaidPdfRasterWait?: boolean };
     if (flag.__maclawMermaidPdfRaster) return;
     const eventsOn = runtimeEventsOn();
-    if (!eventsOn) {
-        if (flag.__maclawMermaidPdfRasterWait) return;
-        flag.__maclawMermaidPdfRasterWait = true;
-        let tries = 0;
-        const timer = window.setInterval(() => {
-            tries += 1;
-            if (runtimeEventsOn() || tries > 50) {
-                window.clearInterval(timer);
+    if (eventsOn) {
+        flag.__maclawMermaidPdfRaster = true;
+        try {
+            eventsOn(MERMAID_PDF_RASTER_EVENT, handleMermaidPdfRaster);
+        } catch {
+            flag.__maclawMermaidPdfRaster = false;
+            return;
+        }
+        announceMermaidPdfRasterReady();
+        return;
+    }
+    if (flag.__maclawMermaidPdfRasterWait) return;
+    flag.__maclawMermaidPdfRasterWait = true;
+    subscribeV3MermaidPdfRaster(0);
+}
+
+function subscribeV3MermaidPdfRaster(tries: number): void {
+    const flag = window as unknown as { __maclawMermaidPdfRaster?: boolean; __maclawMermaidPdfRasterWait?: boolean };
+    eventsOnMultiple(MERMAID_PDF_RASTER_EVENT, handleMermaidPdfRaster, -1)
+        .then(() => {
+            flag.__maclawMermaidPdfRasterWait = false;
+            flag.__maclawMermaidPdfRaster = true;
+            announceMermaidPdfRasterReady();
+        })
+        .catch(() => {
+            if (tries >= MERMAID_RASTER_SUBSCRIBE_MAX_RETRIES) {
                 flag.__maclawMermaidPdfRasterWait = false;
-                if (runtimeEventsOn()) installMermaidPdfRaster();
+                return;
             }
-        }, 100);
-        return;
-    }
-    flag.__maclawMermaidPdfRaster = true;
-    try {
-        eventsOn(MERMAID_PDF_RASTER_EVENT, (payload: unknown) => {
-            void deliverMermaidPdfRaster(
-                payload as MermaidPdfRasterRequest,
-                async (source) => {
-                    const [{ renderMermaidFenceToPNGDataURL }, { lightTheme }] = await Promise.all([
-                        import("./AssistantMermaidDiagram"),
-                        import("./aiAssistantPanelTheme"),
-                    ]);
-                    return renderMermaidFenceToPNGDataURL(source, lightTheme);
-                },
-                (id, dataURL) => {
-                    void goApp()?.SubmitMermaidRaster?.(id, dataURL);
-                },
-            );
+            window.setTimeout(() => subscribeV3MermaidPdfRaster(tries + 1), MERMAID_RASTER_SUBSCRIBE_RETRY_MS);
         });
-    } catch {
-        flag.__maclawMermaidPdfRaster = false;
-        return;
-    }
-    announceMermaidPdfRasterReady();
 }
 
 function announceMermaidPdfRasterReady(tries = 0): void {

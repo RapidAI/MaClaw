@@ -200,6 +200,19 @@ export function goalCreateCommand(text: string): { command: string; objective: s
     return { command, objective };
 }
 
+/**
+ * Bare `/goal` and its session control verbs (`status`, `pause`, `resume`,
+ * `cancel`, etc.) inspect or control an existing goal rather than starting a
+ * new one.
+ */
+export function isGoalSessionControlCommandText(text: string): boolean {
+    const command = commandSlashText(text);
+    const match = command.match(/^\/goal(?:\s+([\s\S]+))?$/i);
+    if (!match) return false;
+    const body = (match[1] || "").trim();
+    return !body || GOAL_SESSION_VERBS.has(body.toLowerCase());
+}
+
 const HOP_KNOWN_ACTIONS = new Set([
     "help", "usage", "--help", "-h",
     "run", "compile", "resume", "status", "abort",

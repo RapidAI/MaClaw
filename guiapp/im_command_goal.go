@@ -293,8 +293,14 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 		writeID = addr.id
 	}
 
-	// Create the goal
-	g, err := store.Set(writeID, objective)
+	// Create the goal and bind the session's local project directory when one
+	// exists so host verification commands run in the same project tree as
+	// execution instead of failing as unbound.
+	var opts []goal.SetOption
+	if projPath := h.resolveGoalProjectPath(userID); projPath != "" {
+		opts = append(opts, goal.WithProjectPath(projPath))
+	}
+	g, err := store.Set(writeID, objective, opts...)
 	if err != nil {
 		return &IMAgentResponse{Error: fmt.Sprintf(askUserHintPick(h.imUILang(),
 			"Goal creation failed: %v",

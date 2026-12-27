@@ -256,10 +256,12 @@ func skydiveRunLocalDecision(a *App, epoch uint64, text string, call skydiveTool
 	_ = visionW
 	_ = visionH
 	if skydiveObserveRefused(observed) {
-		if strings.Contains(observed, "security window") {
-			skydiveSetReason(skydiveReasonSecurityWindow)
+		diagReason := "observe_refused"
+		if reason := skydiveObserveRefusalReason(observed); reason != "" {
+			skydiveSetReason(reason)
+			diagReason = reason
 		}
-		log.Printf("[skydive] local skip reason=observe_refused source=%s tool=%s window=%q out=%q", source, call.Tool, window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
+		log.Printf("[skydive] local skip reason=%s source=%s tool=%s window=%q out=%q", diagReason, source, call.Tool, window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {

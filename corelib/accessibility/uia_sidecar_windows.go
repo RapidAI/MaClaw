@@ -45,6 +45,11 @@ const (
 	// skydiveObserveTimeout (15s) so slow-CPU UIA walks still complete while a
 	// truly hung UIA target is killed and restarted cleanly inside the sidecar.
 	uiaCallTimeout = 12 * time.Second
+	// uiaActionTimeout bounds best-effort semantic click/type attempts
+	// (invoke_at / set_value_at). Callers immediately fall back to pixel/key
+	// input on failure, so a slow UIA tree (e.g. Office start screen) must
+	// never stall a click for 24s.
+	uiaActionTimeout = 2 * time.Second
 )
 
 // Embedded as EncodedCommand (UTF-16LE base64) at start time.
@@ -559,6 +564,13 @@ func (s *uiaSidecar) startProcess(exe string, args []string, backend string) err
 }
 
 func (s *uiaSidecar) call(req map[string]interface{}) (*uiaResponse, error) {
+	return s.callWithTimeout(req, uiaCallTimeout)
+}
+
+func (s *uiaSidecar) callWithTimeout(req map[string]interface{}, timeout time.Duration) (*uiaResponse, error) {
+	if timeout <= 0 {
+		timeout = uiaCallTimeout
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensure(); err != nil {
@@ -610,9 +622,9 @@ func (s *uiaSidecar) call(req map[string]interface{}) (*uiaResponse, error) {
 		}
 		s.resetIdle()
 		return r.resp, nil
-	case <-time.After(uiaCallTimeout):
+	case <-time.After(timeout):
 		s.stop()
-		return nil, fmt.Errorf("uia sidecar op %q timed out after %s", req["op"], uiaCallTimeout)
+		return nil, fmt.Errorf("uia sidecar op %q timed out after %s", req["op"], timeout)
 	}
 }
 
@@ -715,47 +727,26 @@ func (s *uiaSidecar) find(window, role, name string) (*Element, error) {
 }
 
 func (s *uiaSidecar) invokeAt(x, y int) (bool, string, error) {
-	resp, err := s.call(map[string]interface{}{
+	resp, err := s.callWithTimeout(map[string]interface{}{
 		"op": "invoke_at",
 		"x":  x,
 		"y":  y,
-	})
+	}, uiaActionTimeout)
 	if err != nil {
-		s.mu.Lock()
-		s.stop()
-		s.mu.Unlock()
-		resp, err = s.call(map[string]interface{}{
-			"op": "invoke_at",
-			"x":  x,
-			"y":  y,
-		})
-		if err != nil {
-			return false, "", err
-		}
+		return false, "", err
 	}
 	return resp.Invoked, resp.Strategy, nil
 }
 
 func (s *uiaSidecar) setValueAt(x, y int, text string) (bool, error) {
-	resp, err := s.call(map[string]interface{}{
+	resp, err := s.callWithTimeout(map[string]interface{}{
 		"op":   "set_value_at",
 		"x":    x,
 		"y":    y,
 		"text": text,
-	})
+	}, uiaActionTimeout)
 	if err != nil {
-		s.mu.Lock()
-		s.stop()
-		s.mu.Unlock()
-		resp, err = s.call(map[string]interface{}{
-			"op":   "set_value_at",
-			"x":    x,
-			"y":    y,
-			"text": text,
-		})
-		if err != nil {
-			return false, err
-		}
+		return false, err
 	}
 	if resp.Strategy == "password" {
 		return false, ErrPasswordField

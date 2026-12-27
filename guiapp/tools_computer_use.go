@@ -1091,6 +1091,16 @@ func computerUseObserveCaption(screenIdx int, windowHint string, withOCR, cropFo
 		out.Message = cuAppendRaisedNote(out.Message)
 	}()
 	totalStart := time.Now()
+	obsCtx := currentObserveContext()
+	canceledResult := func(err error) computerUseObserveResult {
+		out.Error = err.Error()
+		out.TotalMs = time.Since(totalStart).Milliseconds()
+		out.Message = fmt.Sprintf("computer_observe canceled: %v", err)
+		return out
+	}
+	if err := obsCtx.Err(); err != nil {
+		return canceledResult(err)
+	}
 
 	if cropFocused && screenIdx >= 0 {
 		explicitHint := strings.TrimSpace(windowHint)
@@ -1174,8 +1184,15 @@ func computerUseObserveCaption(screenIdx int, windowHint string, withOCR, cropFo
 	bridge := rt.bridge
 	rt.mu.Unlock()
 	ocrOnVision := len(forceOCR) > 0 && forceOCR[0]
-	if ocrOnVision && ocrSidecar != nil {
+	// Desktop observe runs OCR only when the active model lacks vision (or
+	// forceOCR is explicitly requested on a vision turn). Prefer the local
+	// PP-OCRv6 sidecar directly whenever it is wired so real-time observes
+	// never pay a 10-20s remote vision-LLM round-trip on a text-only turn.
+	if ocrSidecar != nil && (ocrOnVision || !vision) {
 		ocr = &taskOCRFromBrowser{inner: &configGatedOCRProvider{inner: ocrSidecar}}
+	}
+	if err := obsCtx.Err(); err != nil {
+		return canceledResult(err)
 	}
 
 	yoloN, a11yN := 0, 0
@@ -1194,6 +1211,9 @@ func computerUseObserveCaption(screenIdx int, windowHint string, withOCR, cropFo
 		}
 	}
 	out.TimingMs["yolo"] = time.Since(tYolo).Milliseconds()
+	if err := obsCtx.Err(); err != nil {
+		return canceledResult(err)
+	}
 
 	var windows []string
 	var a11yEls []taskengine.UIElement
@@ -1222,6 +1242,9 @@ func computerUseObserveCaption(screenIdx int, windowHint string, withOCR, cropFo
 		}
 	}
 	out.TimingMs["a11y"] = time.Since(tA11y).Milliseconds()
+	if err := obsCtx.Err(); err != nil {
+		return canceledResult(err)
+	}
 
 	elements, _ := guiautomation.NewCompositeScreenParser(
 		&guiautomation.StaticScreenParser{Els: yoloEls},
@@ -1245,6 +1268,9 @@ func computerUseObserveCaption(screenIdx int, windowHint string, withOCR, cropFo
 		}
 	}
 	out.TimingMs["ocr"] = time.Since(tOCR).Milliseconds()
+	if err := obsCtx.Err(); err != nil {
+		return canceledResult(err)
+	}
 
 	tCommit := time.Now()
 	obs := sess.CommitObserve(meta, windows, elements, ocrResults, pngB64)

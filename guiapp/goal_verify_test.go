@@ -829,3 +829,112 @@ func TestSanitizeGoalVerifyTextDropsControlCharacters(t *testing.T) {
 		t.Fatalf("sanitized = %q", got)
 	}
 }
+
+func newLocalCodingGoalTestEnv(t *testing.T, taskName string) (*IMMessageHandler, *goal.Store, string, string) {
+	t.Helper()
+	app, store, _ := newGoalBarApp(t)
+	h := app.imHandler
+	dir := t.TempDir()
+	userID := "desktop-user:" + filepath.Join(t.TempDir(), "data", "tasks", taskName)
+	t.Cleanup(func() {
+		h.clearStickyCodingWorkbenchMemory(userID)
+		app.memoryStoreMu.Lock()
+		if app.memoryStore != nil {
+			app.memoryStore.Stop()
+			app.memoryStore = nil
+		}
+		app.memoryStoreMu.Unlock()
+	})
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:        "local",
+		ProjectPath: dir,
+	})
+	return h, store, userID, dir
+}
+
+func TestHandleGoalCreateBindsLocalProjectPath(t *testing.T) {
+	h, store, userID, dir := newLocalCodingGoalTestEnv(t, "task-1")
+
+	resp := h.handleGoalCreate(IMUserMessage{UserID: userID}, "优化推理性能")
+	if resp.Error != "" {
+		t.Fatalf("handleGoalCreate error: %s", resp.Error)
+	}
+	g := store.Get(userID)
+	if g == nil {
+		t.Fatal("goal missing")
+	}
+	want := normalizeProjectSessionPath(dir)
+	if got := normalizeProjectSessionPath(g.ProjectPath); got != want {
+		t.Fatalf("ProjectPath = %q, want %q", g.ProjectPath, want)
+	}
+}
+
+func TestGoalCreateToolBindsLocalProjectPathWhenOmitted(t *testing.T) {
+	h, store, userID, dir := newLocalCodingGoalTestEnv(t, "task-2")
+
+	out := h.goalCreateForUser(userID, map[string]interface{}{"objective": "优化推理性能"})
+	if strings.Contains(out, "失败") || strings.Contains(out, "错误") {
+		t.Fatalf("goalCreateForUser failed: %s", out)
+	}
+	g := store.Get(userID)
+	if g == nil {
+		t.Fatal("goal missing")
+	}
+	want := normalizeProjectSessionPath(dir)
+	if got := normalizeProjectSessionPath(g.ProjectPath); got != want {
+		t.Fatalf("ProjectPath = %q, want %q", g.ProjectPath, want)
+	}
+}
+
+func TestRunGoalVerificationResolvesSessionProjectPathWhenUnstored(t *testing.T) {
+	h, store, userID, _ := newLocalCodingGoalTestEnv(t, "task-3")
+
+	// Simulate an existing goal row created before project_path binding.
+	g, err := store.Set(userID, "优化推理性能", goal.WithAcceptanceCriteria([]string{"检查目录"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := []goal.VerificationCheck{{Criterion: "检查目录", Command: "echo ok"}}
+	if err := store.SavePlanWithVerification(userID, g.GoalID, "计划",
+		[]goal.Step{{Title: "步骤"}}, []string{"检查目录"}, checks); err != nil {
+		t.Fatal(err)
+	}
+	updated := store.Get(userID)
+	if updated == nil || strings.TrimSpace(updated.ProjectPath) != "" {
+		t.Fatalf("expected unstored project_path fixture, got %+v", updated)
+	}
+
+	decision := h.runGoalVerification(updated, "检查目录")
+	if updated.ProjectPath != "" {
+		t.Fatalf("runGoalVerification must not mutate caller goal ProjectPath, got %q", updated.ProjectPath)
+	}
+	if !decision.Complete {
+		t.Fatalf("verification did not complete: %+v", decision)
+	}
+	var sawVerified bool
+	for _, f := range decision.Facts {
+		if f.Kind == verify.KindCommandUnverified {
+			t.Fatalf("unexpected unverified fact: %+v", f)
+		}
+		if f.Kind == verify.KindCommandVerified {
+			sawVerified = true
+		}
+	}
+	if !sawVerified {
+		t.Fatalf("expected host-verified command fact, got %+v", decision.Facts)
+	}
+}
+
+func TestResolveGoalProjectPathSkipsRemoteCodingSession(t *testing.T) {
+	app, _, _ := newGoalBarApp(t)
+	h := app.imHandler
+	userID := "desktop-user:" + t.TempDir()
+	t.Cleanup(func() { h.clearStickyCodingWorkbenchMemory(userID) })
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:        "remote",
+		ProjectPath: "/remote/repo",
+	})
+	if got := h.resolveGoalProjectPath(userID); got != "" {
+		t.Fatalf("remote session resolveGoalProjectPath = %q, want empty", got)
+	}
+}

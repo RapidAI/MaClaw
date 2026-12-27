@@ -59,13 +59,34 @@ export interface CodePreviewFileListButtonProps {
     onSelectFile: (filePath: string) => void;
 }
 
+function FileListToggleIcon() {
+    return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h7.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+    );
+}
+
+function PinPanelIcon({ pinned }: { pinned: boolean }) {
+    return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+                d="M9.8 2.2 13.8 6.2l-1.4 1.4-1.1-.4-2.5 2.5.4 1.8-1.1 1.1-2.4-2.4-2.8 2.8-.7-.7 2.8-2.8-2.4-2.4 1.1-1.1 1.8.4 2.5-2.5-.4-1.1 1.4-1.4Z"
+                fill={pinned ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="1.25"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
+}
+
 /**
- * Leftmost header button (≡) opening the preview file list: every file in the
+ * Leftmost header button opening the preview file list: every file in the
  * preview, active one highlighted, paginated behind "show more". The pin keeps
  * the panel open across file selections and outside clicks.
  */
 export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, theme, lang, onSelectFile }: CodePreviewFileListButtonProps) {
-    const isZh = lang.startsWith("zh");
     const [open, setOpen] = useState(false);
     const [pinned, setPinned] = useState(false);
     const [showAll, setShowAll] = useState(false);
@@ -116,7 +137,9 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
         <span className="cpfl-anchor" data-preview-no-maximize="true">
             <button
                 type="button"
+                className="cpp-icon-btn"
                 data-testid="code-preview-file-list-toggle"
+                data-active={open ? "true" : "false"}
                 aria-expanded={open}
                 aria-label={listLabel}
                 title={listLabel}
@@ -124,23 +147,23 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                 style={{
                     width: 28,
                     height: 28,
-                    marginLeft: 4,
                     alignSelf: "center",
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
                     border: "none",
-                    borderRadius: 6,
-                    background: open ? theme.tabActiveBg : "transparent",
+                    borderRadius: 7,
+                    background: open ? theme.tabActiveBg : undefined,
                     color: open ? theme.tabActiveText : theme.textMuted,
+                    boxShadow: open ? "0 1px 2px rgba(15, 23, 42, 0.08)" : undefined,
                     cursor: "pointer",
-                    fontSize: 15,
                     lineHeight: 1,
                     padding: 0,
                     flexShrink: 0,
+                    transition: "background 120ms ease, color 120ms ease",
                 }}
             >
-                ≡
+                <FileListToggleIcon />
             </button>
             {open && (
                 <>
@@ -159,24 +182,26 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                             position: "absolute",
                             top: "100%",
                             left: 0,
-                            marginTop: 4,
+                            marginTop: 6,
                             zIndex: Z.overlay,
-                            width: 280,
+                            width: 292,
                             maxHeight: "60vh",
                             display: "flex",
                             flexDirection: "column",
                             background: theme.bg,
                             border: `1px solid ${theme.border}`,
                             borderRadius: 10,
-                            boxShadow: "0 12px 32px rgba(15, 23, 42, 0.18)",
+                            boxShadow: "0 12px 32px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06)",
                             overflow: "hidden",
                             fontFamily: "inherit",
+                            ["--cpfl-hover-bg" as string]: theme.tabHoverBg,
                         }}
                     >
                         <div className="cpfl-head">
-                            <span style={{ fontSize: 13, fontWeight: 700, color: theme.text }}>{tailText(lang, "Overview", "概览")}</span>
+                            <span style={{ fontSize: 12.5, fontWeight: 600, color: theme.text, letterSpacing: "0.01em" }}>{tailText(lang, "Overview", "概览")}</span>
                             <button
                                 type="button"
+                                className="cpp-icon-btn"
                                 data-testid="code-preview-file-list-pin"
                                 data-active={pinned ? "true" : "false"}
                                 onClick={() => setPinned(v => !v)}
@@ -191,14 +216,14 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                                     justifyContent: "center",
                                     border: "none",
                                     borderRadius: 6,
-                                    background: pinned ? theme.tabActiveBg : "transparent",
+                                    background: pinned ? theme.tabHoverBg : undefined,
                                     color: pinned ? theme.tabActiveText : theme.textMuted,
                                     cursor: "pointer",
-                                    fontSize: 12,
                                     padding: 0,
+                                    transition: "background 120ms ease, color 120ms ease",
                                 }}
                             >
-                                ⌖
+                                <PinPanelIcon pinned={pinned} />
                             </button>
                         </div>
                         <div
@@ -207,18 +232,20 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                                 display: "flex",
                                 alignItems: "center",
                                 gap: 8,
-                                padding: "2px 14px 6px",
+                                padding: "2px 14px 8px",
                                 fontSize: 11,
-                                fontWeight: 600,
+                                fontWeight: 500,
                                 color: theme.textMuted,
+                                borderBottom: `1px solid ${theme.border}`,
+                                marginBottom: 4,
                             }}
                         >
                             <span>{tailText(lang, `Artifacts (${paths.length})`, `产物 (${paths.length})`)}</span>
                             {(totals.added > 0 || totals.removed > 0) && (
-                                <span style={{ marginLeft: "auto", fontWeight: 700 }}>
-                                    <span style={{ color: theme.diffAddText }}>+{totals.added}</span>
-                                    {' '}
-                                    <span style={{ color: theme.diffDeleteText }}>-{totals.removed}</span>
+                                <span style={{ marginLeft: "auto", fontWeight: 600, fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontVariantNumeric: "tabular-nums" }}>
+                                    {totals.added > 0 && <span style={{ color: theme.diffAddText }}>+{totals.added}</span>}
+                                    {totals.added > 0 && totals.removed > 0 ? ' ' : null}
+                                    {totals.removed > 0 && <span style={{ color: theme.diffDeleteText }}>-{totals.removed}</span>}
                                 </span>
                             )}
                         </div>
@@ -231,6 +258,7 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                                         key={filePath}
                                         type="button"
                                         role="menuitem"
+                                        className="cpfl-item"
                                         data-testid="code-preview-file-list-item"
                                         data-file-path={filePath}
                                         data-active={active ? "true" : "false"}
@@ -242,27 +270,30 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                                             gap: 8,
                                             width: "100%",
                                             border: "none",
-                                            borderRadius: 6,
+                                            borderRadius: 7,
                                             padding: "6px 8px",
-                                            background: active ? theme.tabActiveBg : "transparent",
+                                            background: active ? theme.tabHoverBg : undefined,
                                             color: active ? theme.tabActiveText : theme.text,
+                                            fontWeight: active ? 600 : 400,
                                             cursor: "pointer",
                                             fontSize: 12,
                                             fontFamily: "inherit",
                                             textAlign: "left",
+                                            transition: "background 120ms ease",
                                         }}
                                     >
                                         <span style={{
                                             flexShrink: 0,
                                             padding: "0 5px",
                                             borderRadius: 4,
-                                            background: active ? theme.tabActiveBg : theme.tabBg,
+                                            background: theme.tabBg,
                                             border: `1px solid ${theme.border}`,
-                                            color: theme.tabActiveText,
+                                            color: theme.textMuted,
                                             fontSize: 9,
-                                            fontWeight: 700,
+                                            fontWeight: 600,
                                             lineHeight: "16px",
                                             letterSpacing: "0.02em",
+                                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
                                         }}>
                                             {formatCodeLanguageLabel(file?.language) || "FILE"}
                                         </span>
@@ -276,20 +307,21 @@ export function CodePreviewFileListButton({ files, pinnedPaths, activeFilePath, 
                             {hiddenCount > 0 && (
                                 <button
                                     type="button"
+                                    className="cpfl-item"
                                     data-testid="code-preview-file-list-more"
                                     onClick={() => setShowAll(true)}
                                     style={{
                                         display: "block",
                                         width: "100%",
                                         border: "none",
-                                        borderRadius: 6,
+                                        borderRadius: 7,
                                         padding: "6px 8px",
-                                        background: "transparent",
                                         color: theme.textMuted,
                                         cursor: "pointer",
                                         fontSize: 12,
                                         fontFamily: "inherit",
                                         textAlign: "left",
+                                        transition: "background 120ms ease",
                                     }}
                                 >
                                     {tailText(lang, `Show more (${hiddenCount})`, `展开更多（${hiddenCount}）`)}

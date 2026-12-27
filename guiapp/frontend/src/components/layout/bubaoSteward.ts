@@ -4204,9 +4204,10 @@ const SMALL_TALK_STRIP_EDGES = /^[\s，,。\.！!？?～~、…—\-·•]+|[\s�
 const SMALL_TALK_VOCATIVE_LEAD = /^(?:布宝|布寶|管家|小布|bubao)(?:[\s，,、！!？?：:]+|$)/i;
 const SMALL_TALK_VOCATIVE_TAIL = /(?:^|[\s，,、！!？?：:]+)(?:布宝|布寶|管家|小布|bubao)$/i;
 
-const SMALL_TALK_GREETING_RE = /^(?:(?:你|您)好(?:呀|啊|哇|哦|喔|呢|吗|嘛|哈|啦)?|嗨+|哈[喽啰咯]+|喂+|在(?:吗|不在|么|不|哪儿?|哪里)|早(?:上好|安)?|上午好|中午好|下午好|晚上好|晚安(?:呀|啊|啦)?|(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening|night)|morning|evening)(?:\s+there)?)$/i;
+const SMALL_TALK_GREETING_RE = /^(?:(?:你|您)好(?:呀|啊|哇|哦|喔|呢|吗|嘛|哈|啦)?|你还好吗|嗨+|哈[喽啰咯]+|喂+|在(?:吗|不在|么|不|哪儿?|哪里)|早(?:上好|安)?|上午好|中午好|下午好|晚上好|晚安(?:呀|啊|啦)?|(?:今天|最近|近来)(?:过得)?(?:怎样|怎么样|咋样|好吗|还好吗|忙吗)|(?:hi+|hello+|hey+|yo+|good\s+(?:morning|afternoon|evening|night)|morning|evening)(?:\s+there)?|how\s+are\s+you(?:\s+doing)?|how'?s\s+it\s+going|what'?s\s+up)$/i;
+const SMALL_TALK_GREETING_LEAD = /^(?:(?:你|您)好(?:呀|啊|哇|哦|喔|哈|啦)?|嗨+|哈[喽啰咯]+|早(?:上好|安)?|上午好|中午好|下午好|晚上好|(?:hi+|hello+|hey+)(?:\s+there)?)(?:[\s，,、！!？?：:~～]+|(?=[唠聊陪讲说来]))/i;
 const SMALL_TALK_SOCIAL_RE = /^(?:谢谢(?:你|您|啦|呀|啊)?|多谢(?:啦|了)?|感谢(?:你|您)?|谢了|辛苦了|辛苦啦|麻烦了|麻烦你了|不客气|没关系|好的|好嘞|好哒|好呀|好啊|知道了|明白|明白了|收到|懂了|嗯+|哦+|喔+|哈哈+|嘿嘿+|嘻嘻+|呵呵+|厉害|牛+|真棒|不错|可以|再见|拜拜|回头见|下回见|撤了|溜了|thanks|thank\s+you|thx|ty|bye+|goodbye|see\s+you|ok|okay|got\s+it|haha+|lol|nice|cool|great|awesome)$/i;
-const SMALL_TALK_META_RE = /^(?:你是谁|你是誰|你叫什么(?:名字)?|你叫什麼(?:名字)?|介绍一下你自己|自我介绍(?:一下)?|你能(?:做什么|干什么|干嘛|帮我做什么|帮我干什么|帮我干嘛)|你會什麼|你会什么|你会干什么|你会干嘛|你有什么功能|你有什麼功能|陪我聊(?:聊|聊天|会儿|一会|一下)?|聊聊天|闲聊(?:一下|一会儿)?|随便聊聊|讲个笑话|講個笑話|说个笑话|說個笑話|来个笑话|who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|what\s+can\s+you\s+do|tell\s+me\s+a\s+joke|let'?s\s+chat)$/i;
+const SMALL_TALK_META_RE = /^(?:你是谁|你是誰|你叫什么(?:名字)?|你叫什麼(?:名字)?|介绍一下你自己|自我介绍(?:一下)?|你能(?:做什么|干什么|干嘛|帮我做什么|帮我干什么|帮我干嘛)|你會什麼|你会什么|你会干什么|你会干嘛|你有什么功能|你有什麼功能|陪我(?:聊(?:聊|聊天|会儿|一会|一下|两句|几句|点|点什么|点啥)?|唠(?:唠|嗑|会儿|一会|一下|两句|几句|点|点什么|点啥)?)|聊(?:聊|聊天|两句|几句|会儿|一会|一下|点|点什么|点啥)|唠(?:嗑|唠|点|点什么|点啥|两句|几句|会儿|一会|一下)|想(?:聊聊天|聊聊|唠唠|唠嗑)|闲聊(?:一下|一会儿)?|随便(?:聊聊|唠唠)|讲个笑话|講個笑話|说个笑话|說個笑話|来个笑话|who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|what\s+can\s+you\s+do|tell\s+me\s+a\s+joke|let'?s\s+chat)$/i;
 
 function normalizeSmallTalkBody(text: string): string {
     let body = (text || '').trim().replace(SMALL_TALK_STRIP_EDGES, '');
@@ -4226,9 +4227,16 @@ export function isStewardSmallTalkUtterance(text: string): boolean {
         // Pure vocative like "布宝" or "布宝！"
         return /^(?:布宝|布寶|管家|小布|bubao)$/i.test(trimmed.replace(SMALL_TALK_STRIP_EDGES, ''));
     }
-    return SMALL_TALK_GREETING_RE.test(body)
+    if (SMALL_TALK_GREETING_RE.test(body)
         || SMALL_TALK_SOCIAL_RE.test(body)
-        || SMALL_TALK_META_RE.test(body);
+        || SMALL_TALK_META_RE.test(body)) {
+        return true;
+    }
+    const afterGreeting = body.replace(SMALL_TALK_GREETING_LEAD, '').replace(SMALL_TALK_STRIP_EDGES, '');
+    if (afterGreeting && afterGreeting !== body) {
+        return SMALL_TALK_META_RE.test(afterGreeting) || SMALL_TALK_SOCIAL_RE.test(afterGreeting);
+    }
+    return false;
 }
 
 const ACTIONABLE_TASK_CUE_RE = /帮我(?:做|写|改|修|生成|整理|建|跑|发|下载|安装|配置|打开)|给我(?:做|写|生成|整理)|生成|创建|新建|制作|下载|安装|扫描|抓取|爬取|汇总|统计|对比|评估|解决|改写|重构|编译|部署|调试|放到|保存|写一段|写一份|写个|写篇|致辞|周报|日报|月报|PPT|PDF|Excel|文档|邮件|\bc\+\+\b|\bgolang\b|\bpython\b|\brust\b|\bjava\b|\b(?:create|build|write|fix|debug|analyze|generate|download|install|run|execute|deploy)\b/i;
@@ -4265,6 +4273,14 @@ export function stewardSmallTalkFallbackReply(text: string, lang?: string): stri
             'Hi! Good to hear from you — want to chat for a bit or have something for me to arrange?',
             '你好呀！这会儿想随便聊聊，还是有什么事需要我帮你安排？',
             '你好呀！這會兒想隨便聊聊，還是有什麼事需要我幫你安排？',
+        );
+    }
+    if (/^(?:(?:今天|最近|近来)(?:过得)?(?:怎样|怎么样|咋样|好吗|还好吗|忙吗)|你(?:还)?好吗|how\s+are\s+you(?:\s+doing)?|how'?s\s+it\s+going|what'?s\s+up)$/i.test(body)) {
+        return localizeText(
+            lang,
+            'Doing great here! Want to chat for a bit, or is there something I can help you arrange today?',
+            '我这边挺好的呀！随时都在，想随便聊聊，还是今天有什么事要我帮你安排？',
+            '我這邊挺好的呀！隨時都在，想隨便聊聊，還是今天有什麼事要我幫你安排？',
         );
     }
     if (/^(?:在(?:吗|不在|么|不|哪儿?|哪里))$/i.test(body)) {

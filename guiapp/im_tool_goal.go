@@ -140,7 +140,12 @@ func (h *IMMessageHandler) goalCreateForUser(userID string, args map[string]inte
 	if criteria := getStringSliceArg(args, "acceptance_criteria"); len(criteria) > 0 {
 		opts = append(opts, goal.WithAcceptanceCriteria(criteria))
 	}
-	if projPath, _ := args["project_path"].(string); projPath != "" {
+	projPath, _ := args["project_path"].(string)
+	projPath = strings.TrimSpace(projPath)
+	if projPath == "" {
+		projPath = h.resolveGoalProjectPath(userID)
+	}
+	if projPath != "" {
 		opts = append(opts, goal.WithProjectPath(projPath))
 	}
 

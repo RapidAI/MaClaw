@@ -2394,10 +2394,16 @@ func goalCompletionReport(g *goal.Goal, summary, lang string) string {
 		return report
 	}
 	// The shared report already carries the host's measurement.
+	var stats []string
 	if g.TokenBudget > 0 {
-		report += fmt.Sprintf(askUserHintPick(lang, "\nTokens used: %d / %d", "\nToken 使用: %d / %d", "\nToken 使用: %d / %d"), g.TokensUsed, g.TokenBudget)
+		stats = append(stats, fmt.Sprintf(askUserHintPick(lang, "**Tokens used:** %d / %d", "**Token 使用**：%d / %d", "**Token 使用**：%d / %d"), g.TokensUsed, g.TokenBudget))
 	}
-	report += fmt.Sprintf(askUserHintPick(lang, "\nTotal turns: %d | Elapsed: %ds", "\n总轮次: %d | 耗时: %ds", "\n總輪次: %d | 耗時: %ds"), g.TurnsUsed, g.TimeUsedSeconds)
+	stats = append(stats, fmt.Sprintf(askUserHintPick(lang, "**Total turns:** %d | **Elapsed:** %ds", "**总轮次**：%d | **耗时**：%ds", "**總輪次**：%d | **耗時**：%ds"), g.TurnsUsed, g.TimeUsedSeconds))
+	if goal.FormatVerificationSummaryLang(g, lang) != "" {
+		report += "\n\n" + strings.Join(stats, " | ")
+	} else {
+		report += "\n\n---\n\n" + strings.Join(stats, " | ")
+	}
 	return report
 }
 
@@ -2409,12 +2415,12 @@ func goalFailureReport(g *goal.Goal, reason, lang string) string {
 		reason = askUserHintPick(lang, "the goal failed", "目标失败", "目標失敗")
 	}
 	if g == nil {
-		return askUserHintPick(lang, "Goal failed\nReason: ", "目标失败\n原因: ", "目標失敗\n原因: ") + reason
+		return askUserHintPick(lang, "### Goal failed\n\n**Reason:** ", "### 目标失败\n\n**原因**：", "### 目標失敗\n\n**原因**：") + reason
 	}
 	return fmt.Sprintf(askUserHintPick(lang,
-		"Goal failed\nGoal: %s\nReason: %s\nTokens used: %d | Total turns: %d",
-		"目标失败\n目标: %s\n原因: %s\nToken 使用: %d | 总轮次: %d",
-		"目標失敗\n目標: %s\n原因: %s\nToken 使用: %d | 總輪次: %d"),
+		"### Goal failed\n\n**Goal:** %s\n\n**Reason:** %s\n\n---\n\n**Tokens used:** %d | **Total turns:** %d",
+		"### 目标失败\n\n**目标**：%s\n\n**原因**：%s\n\n---\n\n**Token 使用**：%d | **总轮次**：%d",
+		"### 目標失敗\n\n**目標**：%s\n\n**原因**：%s\n\n---\n\n**Token 使用**：%d | **總輪次**：%d"),
 		g.Objective, reason, g.TokensUsed, g.TurnsUsed)
 }
 

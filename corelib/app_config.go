@@ -710,8 +710,10 @@ type AppConfig struct {
 	// spend turns it off explicitly.
 	CodingAdvisorEnabled *bool `json:"coding_advisor_enabled,omitempty"`
 	// CodingFinalReviewEnabled turns on the host-triggered post-turn review on
-	// the review slot. Nil or false means off (gray rollout default). A review
-	// is advisory only: it never blocks delivery or grants permission.
+	// the review slot. Nil or true means on (product default since 2026-12-27);
+	// same-model pairs are skipped automatically so only an independent review
+	// model spends tokens. A review is advisory only: it never blocks delivery
+	// or grants permission.
 	CodingFinalReviewEnabled *bool `json:"coding_final_review_enabled,omitempty"`
 	// CodingPlanCoverageCheckEnabled turns on the pre-approval requirement
 	// coverage check: the coding slot checks the review-written plan and lists
@@ -1033,6 +1035,13 @@ type AppConfig struct {
 	// true seed would mark every legacy install as already migrated.
 	// No omitempty for the same default-true reason.
 	SkillEvolutionDefaultMigrated bool `json:"skill_evolution_default_migrated"`
+	// VectorSearchDefaultMigrated is set after the one-time repair that turns
+	// vector search back on for installs whose stored false came from a seed
+	// or bulk zero-value write rather than an explicit toggle (see
+	// configdb.KeySetAfterSeed). Deliberately NOT seeded in AppConfigDefaults:
+	// an absent key must run the migration once, and once true a later opt-out
+	// is preserved.
+	VectorSearchDefaultMigrated bool `json:"vector_search_default_migrated"`
 	// SharedAgentLoopCanaryPercent is optional sticky canary 0..100 for the
 	// shared agent loop. nil = use env MACLAW_SHARED_AGENT_LOOP_PERCENT or 100.
 	// Env always wins when set. 0 explicitly means 0% (never divert by canary).
@@ -1838,6 +1847,22 @@ func (c *AppConfig) SetSkillEvolutionEnabled(v bool) {
 	c.SkillEvolutionEnabled = &v
 }
 
+// ApplyVectorSearchDefaultMigration repairs a stored false on
+// VectorSearchEnabled once when it was written as part of a seed or bulk
+// write rather than on its own (configdb.KeySetAfterSeed).
+//
+// Returns true when cfg changed.
+func ApplyVectorSearchDefaultMigration(cfg *AppConfig, storedChoiceIsExplicit bool) bool {
+	if cfg == nil || cfg.VectorSearchDefaultMigrated {
+		return false
+	}
+	cfg.VectorSearchDefaultMigrated = true
+	if !cfg.VectorSearchEnabled && !storedChoiceIsExplicit {
+		cfg.VectorSearchEnabled = true
+	}
+	return true
+}
+
 // IsSkillMaintenanceObservationEnabled reports whether read-only maintenance
 // observation and experience collection are enabled. Nil defaults to true.
 func (c AppConfig) IsSkillMaintenanceObservationEnabled() bool {
@@ -2321,6 +2346,9 @@ func AppConfigDefaults() AppConfig {
 		// pointer explicitly mirrors IsCodingAdvisorEnabled's nil->true read
 		// semantics; an operator's explicit false still wins on load.
 		CodingAdvisorEnabled: boolPtrValue(true),
+		// Post-turn final review is on by default (2026-12-27) and skips when
+		// coding and review share the same model. An explicit false still wins.
+		CodingFinalReviewEnabled: boolPtrValue(true),
 		// Shared agent loop: new installs divert eligible chat/background turns
 		// to corelib/agent.RunLoop. Existing installs are migrated once via
 		// ApplySharedAgentLoopMigration (sets SharedAgentLoopMigrated).
@@ -2983,10 +3011,11 @@ func (c *AppConfig) SetCodingFinalReviewMaxPerTurn(v int) {
 }
 
 // IsCodingFinalReviewEnabled reports whether finished coding turns may run a
-// host-triggered review on the review slot. The product default is off.
+// host-triggered review on the review slot. The product default is on (nil->true);
+// an explicit false disables it.
 func (c *AppConfig) IsCodingFinalReviewEnabled() bool {
 	if c == nil || c.CodingFinalReviewEnabled == nil {
-		return false
+		return true
 	}
 	return *c.CodingFinalReviewEnabled
 }

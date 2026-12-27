@@ -711,6 +711,32 @@ func TestThinkFilter_ReasoningCallback_CharByChar(t *testing.T) {
 	}
 }
 
+func TestThinkFilter_PreservesMarkdownCode(t *testing.T) {
+	chunks := []string{
+		"贪婪解码：均为 `",
+		"<thi",
+		"nk>The user says \"Hello\".",
+		"`。\n- 吞吐量基准对比：99.81 tok/s\n",
+		"  ```xml\n<think>in fence\n  ```\nAfter.",
+	}
+	var content, reasoning strings.Builder
+	tf := newThinkFilterWithReasoning(
+		func(s string) { content.WriteString(s) },
+		func(s string) { reasoning.WriteString(s) },
+	)
+	for _, chunk := range chunks {
+		tf.Write(chunk)
+	}
+	tf.Flush()
+	want := strings.Join(chunks, "")
+	if got := content.String(); got != want {
+		t.Errorf("content: got %q, want %q", got, want)
+	}
+	if got := reasoning.String(); got != "" {
+		t.Errorf("reasoning: expected empty, got %q", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // funcCallFilter tests
 // ---------------------------------------------------------------------------

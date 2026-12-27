@@ -447,6 +447,33 @@ describe('isActiveTaskRow', () => {
             cloudWorkspaceId: 'cws_math',
         })).toBe(true);
     });
+
+    it('does not highlight sibling tasks that merely share a local working_dir', () => {
+        const direct = {
+            ...baseProject,
+            id: 'probe-direct',
+            name: 'Direct probe',
+            project_path: 'D:/work/repo_probe',
+            working_dir: 'D:/work/repo_probe',
+        };
+        const siblingA = {
+            ...baseProject,
+            id: 'probe-a',
+            name: 'Probe A',
+            project_path: 'C:/Users/me/.maclaw/data/tasks/probe-a',
+            working_dir: 'D:/work/repo_probe',
+        };
+        const siblingB = {
+            ...baseProject,
+            id: 'probe-b',
+            name: 'Probe B',
+            project_path: 'C:/Users/me/.maclaw/data/tasks/probe-b',
+            working_dir: 'D:/work/repo_probe',
+        };
+        expect(isActiveTaskRow(direct, { projectPath: 'D:/work/repo_probe' })).toBe(true);
+        expect(isActiveTaskRow(siblingA, { projectPath: 'D:/work/repo_probe' })).toBe(false);
+        expect(isActiveTaskRow(siblingB, { projectPath: 'D:/work/repo_probe' })).toBe(false);
+    });
 });
 
 describe('countRunningTaskRows', () => {
@@ -481,6 +508,15 @@ describe('countRunningTaskRows', () => {
         })).toBe(1);
         expect(countRunningTaskRows([mongolian, quantum, literacy], {
             busyTaskRuns: { projectPaths: ['D:/tasks/quantum'], expertIds: [] },
+        })).toBe(1);
+    });
+
+    it('counts only the busy task when sibling rows share a local working_dir', () => {
+        const direct = { ...baseProject, id: 'd', project_path: 'D:/work/repo_probe', working_dir: 'D:/work/repo_probe', active_workflow: { status: 'pending' } };
+        const siblingA = { ...baseProject, id: 'a', project_path: 'C:/Users/me/.maclaw/data/tasks/probe-a', working_dir: 'D:/work/repo_probe', active_workflow: { status: 'pending' } };
+        const siblingB = { ...baseProject, id: 'b', project_path: 'C:/Users/me/.maclaw/data/tasks/probe-b', working_dir: 'D:/work/repo_probe', active_workflow: { status: 'pending' } };
+        expect(countRunningTaskRows([direct, siblingA, siblingB], {
+            busyTaskRuns: { projectPaths: ['D:/work/repo_probe'], expertIds: [] },
         })).toBe(1);
     });
 
@@ -2146,6 +2182,71 @@ describe('SidebarTaskManagement', () => {
         const cleared = screen.getAllByTestId('sidebar-task-row');
         expect(cleared.every((row) => row.getAttribute('data-active') === 'false')).toBe(true);
         expect(cleared.every((row) => !row.querySelector('.sidebar-task-row.is-active'))).toBe(true);
+    });
+
+    it('highlights only one row when multiple sibling tasks share a working_dir or cloud workspace', () => {
+        const direct = {
+            ...baseProject,
+            id: 'probe-direct',
+            name: 'Direct probe',
+            project_path: 'D:/work/repo_probe',
+            working_dir: 'D:/work/repo_probe',
+            last_activity: '2026-12-27T05:00:00Z',
+        };
+        const siblingA = {
+            ...baseProject,
+            id: 'probe-a',
+            name: 'Probe A',
+            project_path: 'C:/Users/me/.maclaw/data/tasks/probe-a',
+            working_dir: 'D:/work/repo_probe',
+            last_activity: '2026-12-27T04:00:00Z',
+        };
+        const siblingB = {
+            ...baseProject,
+            id: 'probe-b',
+            name: 'Probe B',
+            project_path: 'C:/Users/me/.maclaw/data/tasks/probe-b',
+            working_dir: 'D:/work/repo_probe',
+            last_activity: '2026-12-27T03:00:00Z',
+        };
+        const rendered = renderTaskManagement({
+            tasks: [direct, siblingA, siblingB],
+            activeAssistantTask: { projectPath: 'D:/work/repo_probe' },
+        });
+        const { rerender, container, ...props } = rendered;
+        const activeRows = Array.from(container.querySelectorAll('[data-testid="sidebar-task-row"][data-active="true"]'));
+        expect(activeRows.length).toBeGreaterThanOrEqual(1);
+        expect(new Set(activeRows.map((row) => row.getAttribute('data-task-path')))).toEqual(new Set(['D:/work/repo_probe']));
+
+        const cachePath = 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant/cws_shared';
+        const cloudPrimary = {
+            ...baseProject,
+            id: 'cloud-1',
+            name: 'Cloud 1',
+            project_path: cachePath,
+            working_dir: cachePath,
+            tags: ['task_management', 'cloud_workspace:cws_shared'],
+            last_activity: '2026-12-27T05:00:00Z',
+        };
+        const cloudSibling = {
+            ...baseProject,
+            id: 'cloud-2',
+            name: 'Cloud 2',
+            project_path: 'C:/Users/me/.maclaw/data/tasks/cloud-2',
+            working_dir: cachePath,
+            tags: ['task_management', 'cloud_workspace:cws_shared'],
+            last_activity: '2026-12-27T04:00:00Z',
+        };
+        rerender(
+            <SidebarTaskManagement
+                {...props}
+                tasks={[cloudPrimary, cloudSibling]}
+                activeAssistantTask={{ projectPath: cachePath, cloudWorkspaceId: 'cws_shared' }}
+            />,
+        );
+        const activeCloudRows = Array.from(container.querySelectorAll('[data-testid="sidebar-task-row"][data-active="true"]'));
+        expect(activeCloudRows.length).toBeGreaterThanOrEqual(1);
+        expect(new Set(activeCloudRows.map((row) => row.getAttribute('data-task-path')))).toEqual(new Set([cachePath]));
     });
 
     it('scrolls the current task into view once the matching row mounts', () => {

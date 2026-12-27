@@ -118,6 +118,19 @@ export function goalDrivesComposerBusy(input: GoalBarSnapshot | null | undefined
     return view.visible && view.running;
 }
 
+/**
+ * Whether the session currently owns a non-terminal goal (`active` or `paused`).
+ * The backend refuses `/goal <new objective>` while a non-terminal goal exists,
+ * so a queued `/goal` create command must wait until the current goal reaches a
+ * terminal state (`complete`, `failed`, `budget_limited`) or is cleared.
+ */
+export function goalBlocksNewGoalCreate(input: GoalBarSnapshot | null | undefined): boolean {
+    if (!input || input.visible === false) return false;
+    const status = goalText(input.status).toLowerCase();
+    if (status !== "active" && status !== "paused") return false;
+    return !!(goalText(input.objective) || goalText(input.goal_id));
+}
+
 /** What the composer goal bar shows. The transcript checklist is a separate card. */
 export function goalBarView(input: GoalBarSnapshot | null | undefined): GoalBarView {
     const empty: GoalBarView = { visible: false, running: false, label: "paused", reason: "", objective: "", turns: "" };

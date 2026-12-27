@@ -1536,4 +1536,292 @@ describe("useConversationRenderWindow", () => {
         expect(seenStarts.every((entry) => entry.start === trimmedStart)).toBe(true);
         expect(screen.queryByTestId("row-a0")).toBeNull();
     });
+
+    it("shrinks the spacer in the same commit as mounting rows when the ledger is populated", async () => {
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk });
+        try {
+            const messages = userRows(40);
+            const commits: Array<{ start: number; spacerPx: number }> = [];
+            function AtomicLoadProbe({ rows }: { rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const win = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "atomic-load",
+                    enabled: true,
+                });
+                commits.push({ start: win.windowStart, spacerPx: win.spacerPx });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(win.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{win.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<AtomicLoadProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            view.rerender(<AtomicLoadProbe rows={[...messages]} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+            expect(parseFloat(screen.getByTestId("spacer").style.height)).toBe(2500);
+
+            const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+            body.getBoundingClientRect = () => {
+                const start = Number(container.querySelector('[data-testid="start"]')?.textContent || "0");
+                const top = start >= 25 ? -600 : -2000;
+                return { top, bottom: top + 4000, left: 0, right: 0, width: 0, height: 4000, x: 0, y: top, toJSON: () => ({}) };
+            };
+            commits.length = 0;
+            container.scrollTop = 1000;
+            fireEvent.scroll(container);
+
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("10"));
+            // Preload triggers at offset -600 (within 1.5 * 500 = 750px) and
+            // shrinks the spacer atomically in the same commit as mounting rows
+            // 10..24 — never rendering an intermediate commit with start=10 and
+            // the old 2500px spacer.
+            const firstLoadedCommit = commits.find((entry) => entry.start === 10);
+            expect(firstLoadedCommit).toEqual({ start: 10, spacerPx: 1000 });
+            expect(commits.some((entry) => entry.start === 10 && entry.spacerPx === 2500)).toBe(false);
+        } finally {
+            restore();
+        }
+    });
+
+    it("preserves the height ledger across conversation switches so scrolling up leaves no phantom blank band", async () => {
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk });
+        try {
+            const taskA = userRows(40);
+            const taskB = Array.from({ length: 5 }, (_, i) => ({ id: `b${i}`, role: "user", content: `B ${i}` }));
+            function CacheLedgerProbe({ convKey, rows }: { convKey: string; rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const win = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: convKey,
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(win.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{win.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<CacheLedgerProbe convKey="task-a" rows={taskA} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            view.rerender(<CacheLedgerProbe convKey="task-a" rows={[...taskA]} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+            expect(parseFloat(screen.getByTestId("spacer").style.height)).toBe(2500);
+
+            // Switch away to task B and back to task A.
+            view.rerender(<CacheLedgerProbe convKey="task-b" rows={taskB} />);
+            view.rerender(<CacheLedgerProbe convKey="task-a" rows={taskA} />);
+            expect(screen.getByTestId("start").textContent).toBe("25");
+            expect(parseFloat(screen.getByTestId("spacer").style.height)).toBe(2500);
+
+            // Simulate async rows remounting at 30px instead of settled 100px:
+            // with the ledger preserved, spacer still shrinks by 1500px (to 1000px),
+            // never leaving a 1050px phantom blank band.
+            shrunk.current = true;
+            const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+            body.getBoundingClientRect = () => {
+                const start = Number(container.querySelector('[data-testid="start"]')?.textContent || "0");
+                const top = start >= 25 ? -100 : -2000;
+                return { top, bottom: top + 4000, left: 0, right: 0, width: 0, height: 4000, x: 0, y: top, toJSON: () => ({}) };
+            };
+            container.scrollTop = 2000;
+            fireEvent.scroll(container);
+
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("10"));
+            expect(screen.getByTestId("spacer").style.height).toBe("1000px");
+        } finally {
+            restore();
+        }
+    });
+
+    it("never trims down to less than a full viewport of DOM rows after a long turn and short new command", async () => {
+        // Turn 0..1 (u0 + huge a0 = 2600px), Turn 2..3 (u1 + huge a1 = 2600px),
+        // then 6 short trailing rows (u2..u7 = 100px each? No, make u2 = 120px + 5 tiny 10px rows).
+        // Total = 5370px, avg = 537px/row, budgetPx = 1500px -> keepRows = 2 -> candidate = 8.
+        // Without the suffix guard, trim walks to the new user turn (leaving < 500px visible
+        // below a giant blank spacer). With the guard, it steps back to keep a full viewport.
+        const messages: Row[] = [
+            { id: "u0", role: "user", content: "turn 0" },
+            { id: "a0", role: "assistant", content: "long reply 0" },
+            { id: "u1", role: "user", content: "turn 1" },
+            { id: "a1", role: "assistant", content: "long reply 1" },
+            { id: "u2", role: "user", content: "turn 2" },
+            { id: "a2", role: "assistant", content: "reply 2" },
+            { id: "a3", role: "assistant", content: "reply 3" },
+            { id: "a4", role: "assistant", content: "reply 4" },
+            { id: "u3", role: "user", content: "new command" },
+            { id: "a5", role: "assistant", content: "thinking" },
+        ];
+        const heights: Record<string, number> = {
+            u0: 80, a0: 2500,
+            u1: 80, a1: 2500,
+            u2: 60, a2: 40, a3: 40, a4: 40,
+            u3: 80, a5: 40,
+        };
+        const totalOf = (ids: string[]) => ids.reduce((sum, id) => sum + (heights[id] ?? 40), 0);
+
+        function SkewedProbe({ rows }: { rows: Row[] }) {
+            const containerRef = useRef<HTMLDivElement | null>(null);
+            const win = useConversationRenderWindow({
+                containerRef,
+                messages: rows,
+                conversationKey: "skewed",
+                enabled: true,
+            });
+            return (
+                <div ref={containerRef} data-testid="scroll">
+                    <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                    <div className="mc-conversation-body">
+                        {rows.slice(win.windowStart).map((message) => (
+                            <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                        ))}
+                    </div>
+                    <span data-testid="start">{win.windowStart}</span>
+                </div>
+            );
+        }
+
+        const view = render(<SkewedProbe rows={messages} />);
+        const container = screen.getByTestId("scroll");
+        Object.defineProperty(container, "clientHeight", { configurable: true, value: 500 });
+        Object.defineProperty(container, "scrollTop", { configurable: true, value: 0, writable: true });
+        Object.defineProperty(container, "scrollHeight", {
+            configurable: true,
+            get: () => {
+                const spacer = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                const mountedIds: string[] = [];
+                container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((el) => {
+                    const id = el.getAttribute("data-testid")!.replace("assistant-chat-user-", "");
+                    mountedIds.push(id);
+                });
+                return spacer + totalOf(mountedIds);
+            },
+        });
+        const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+        const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+        const origOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+        const origOffsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetParent");
+        const applyRects = () => {
+            let y = 0;
+            body.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((el) => {
+                const id = el.getAttribute("data-testid")!.replace("assistant-chat-user-", "");
+                const h = heights[id] ?? 40;
+                const top = y;
+                y += h;
+                Object.defineProperty(el, "offsetHeight", { configurable: true, get: () => h });
+                Object.defineProperty(el, "offsetTop", { configurable: true, get: () => top });
+                Object.defineProperty(el, "offsetParent", { configurable: true, get: () => body });
+                (el as HTMLElement).getBoundingClientRect = () => ({
+                    top, bottom: top + h, left: 0, right: 0, width: 0, height: h, x: 0, y: top, toJSON: () => ({}),
+                });
+            });
+        };
+        try {
+            applyRects();
+            view.rerender(<SkewedProbe rows={[...messages]} />);
+            await waitFor(() => expect(Number(screen.getByTestId("start").textContent)).toBe(2));
+            // Must NOT trim to index 4 (u2..a5 = 300px < 500px) or index 8 (u3..a5 = 120px < 500px).
+            // Stepping back to index 2 (u1..a5) keeps 2880px mounted (>= 500px viewport).
+            expect(screen.getByTestId("assistant-chat-user-u1")).toBeTruthy();
+            expect(screen.queryByTestId("assistant-chat-user-u0")).toBeNull();
+            expect(screen.getByTestId("spacer").style.height).toBe("2580px");
+        } finally {
+            if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+            if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
+            if (origOffsetParent) Object.defineProperty(HTMLElement.prototype, "offsetParent", origOffsetParent);
+        }
+    });
+
+    it("backfills an older batch when pinned at the bottom with less than a viewport mounted", async () => {
+        const messages = userRows(40);
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk, shouldShrink: (index) => index >= 25 });
+        try {
+            function BackfillProbe({ rows }: { rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const win = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "backfill",
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={win.spacerRef} style={{ height: win.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(win.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{win.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<BackfillProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            view.rerender(<BackfillProbe rows={[...messages]} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+            expect(parseFloat(screen.getByTestId("spacer").style.height)).toBe(2500);
+
+            // Simulate the mounted tail collapsing below the 500px viewport (15 * 30px = 450px)
+            // while still pinned at the bottom.
+            shrunk.current = true;
+            view.rerender(<BackfillProbe rows={[...messages]} />);
+
+            await waitFor(() => expect(Number(screen.getByTestId("start").textContent)).toBeLessThan(25));
+            expect(parseFloat(screen.getByTestId("spacer").style.height)).toBeLessThan(2500);
+        } finally {
+            restore();
+        }
+    });
 });

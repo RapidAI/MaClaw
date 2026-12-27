@@ -1098,4 +1098,76 @@ describe('useAssistantOutputScroll', () => {
         // 400 visual px is 200 CSS px at scale 2, then the 12px gap.
         expect(box.scrollTop).toBe(188);
     });
+
+    it('re-captures the anchor instead of snapping back after a window adjustment clears', () => {
+        const first = makeMsg({ id: 'a1', role: 'assistant', content: 'first' });
+        const second = makeMsg({ id: 'a2', role: 'assistant', content: 'second' });
+        function AdjustHarness({ messages }: { messages: ChatMessage[] }) {
+            const api = useAssistantOutputScroll({ hasConversation: true, messages, ready: true });
+            return (
+                <div
+                    ref={api.outputContainerRef}
+                    data-testid="scroll-box"
+                    onScroll={api.handleScroll}
+                    onWheel={api.handleUserScrollIntent}
+                    onTouchMove={api.handleUserScrollIntent}
+                    onPointerDown={api.handleUserScrollIntent}
+                >
+                    <div className="mc-conversation-body">
+                        <div data-testid="assistant-chat-ai-a1">first</div>
+                        <div data-testid="assistant-chat-ai-a2">second</div>
+                    </div>
+                    <div
+                        ref={(node) => {
+                            api.outputEndRef.current = node;
+                            if (node) node.scrollIntoView = scrollIntoViewMock;
+                        }}
+                    />
+                </div>
+            );
+        }
+        const { getByTestId, rerender } = render(<AdjustHarness messages={[first, second]} />);
+        const box = getByTestId('scroll-box');
+        const row1 = getByTestId('assistant-chat-ai-a1');
+        const row2 = getByTestId('assistant-chat-ai-a2');
+        stubRect(box, 0, 100);
+        stubRect(row1, -200, -100);
+        stubRect(row2, 0, 100);
+        Object.defineProperties(box, {
+            clientHeight: { configurable: true, value: 100 },
+            scrollHeight: { configurable: true, value: 600 },
+            scrollTop: { configurable: true, value: 200, writable: true },
+        });
+        // Reader scrolls up and captures row2 at relTop = 0.
+        fireEvent.wheel(box, { deltaY: -40 });
+        fireEvent.scroll(box);
+
+        // Next upward scroll triggers the render window's native listener first,
+        // setting TRANSCRIPT_WINDOW_ADJUSTING_ATTR before handleScroll runs.
+        // The reader moves further up so row2 is now at top = 260, and the
+        // window finishes adjusting and clears the attribute.
+        box.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, '');
+        box.scrollTop = 50;
+        stubRect(row1, 0, 100);
+        stubRect(row2, 260, 360);
+        fireEvent.scroll(box);
+        box.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+
+        // A streaming token arrives on the next commit: scrollTop must stay at
+        // 50 (re-capturing row1) instead of restoring the stale row2 anchor (+260).
+        rerender(<AdjustHarness messages={[first, { ...second, content: 'second more' }]} />);
+        expect(box.scrollTop).toBe(50);
+
+        // Once the reader scrolls normally after adjustment clears, anchor
+        // restore must resume working on the very next commit.
+        box.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, '');
+        fireEvent.scroll(box);
+        box.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+        stubRect(row1, -10, 90);
+        fireEvent.scroll(box);
+        // Simulate a 30px layout shift pushing row1 down to +20.
+        stubRect(row1, 20, 120);
+        rerender(<AdjustHarness messages={[first, { ...second, content: 'second even more' }]} />);
+        expect(box.scrollTop).toBe(80);
+    });
 });

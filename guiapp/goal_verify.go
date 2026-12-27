@@ -118,6 +118,39 @@ func (goalVerificationRunner) RunVerificationCommand(ctx context.Context, comman
 	}
 }
 
+// resolveGoalProjectPath returns the local project directory bound to the
+// goal's session owner, or empty when the session has none. Remote coding
+// sessions return empty so a remote path is never handed to the local
+// verification runner. It never falls back to the process default workspace.
+func (h *IMMessageHandler) resolveGoalProjectPath(userID string) string {
+	if h == nil {
+		return ""
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return ""
+	}
+	mem := h.getStickyCodingWorkbenchMemory(userID)
+	if strings.EqualFold(strings.TrimSpace(mem.Kind), "remote") {
+		return ""
+	}
+	if h.app != nil {
+		if dir := strings.TrimSpace(h.app.BoundProjectDirForOwner(userID)); dir != "" {
+			return dir
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(mem.Kind), "local") {
+		if dir := strings.TrimSpace(mem.ProjectPath); dir != "" {
+			dir = normalizeProjectSessionPath(dir)
+			if h.app != nil {
+				return h.app.exclusiveWorkRoot(projectPathFromSessionOwnerID(userID), dir)
+			}
+			return dir
+		}
+	}
+	return ""
+}
+
 // runGoalVerification grades the goal's acceptance criteria against what the
 // host measured.
 //
@@ -126,6 +159,13 @@ func (goalVerificationRunner) RunVerificationCommand(ctx context.Context, comman
 // answer task the deliverable is the reply, and saying so is the only
 // evidence there is.
 func (h *IMMessageHandler) runGoalVerification(g *goal.Goal, summary string) goal.CompletionDecision {
+	if g != nil && strings.TrimSpace(g.ProjectPath) == "" {
+		if projPath := h.resolveGoalProjectPath(g.UserID); projPath != "" {
+			copied := *g
+			copied.ProjectPath = projPath
+			g = &copied
+		}
+	}
 	var plan []goal.VerificationCheck
 	if g != nil && g.Verification != nil {
 		plan = g.Verification.Plan

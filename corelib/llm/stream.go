@@ -639,62 +639,253 @@ func SplitInlineThinkTags(content string) (visible, reasoning string) {
 	return splitInlineThinkTagsWalk(content)
 }
 
+func isBlankLineBreakAt(s string, at int) bool {
+	if at < 0 || at >= len(s) {
+		return false
+	}
+	j := at
+	if s[j] == '\r' {
+		j++
+	}
+	if j >= len(s) || s[j] != '\n' {
+		return false
+	}
+	j++
+	for j < len(s) {
+		switch s[j] {
+		case ' ', '\t', '\r':
+			j++
+		case '\n':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// skipMarkdownFencedCodeBlock checks whether a CommonMark fenced code block
+// opens at lineStart. If so, it returns the index right after the closing fence
+// line (or len(s) if unclosed). Otherwise it returns -1.
+func skipMarkdownFencedCodeBlock(s string, lineStart int) int {
+	p := lineStart
+	for p < len(s) && (s[p] == ' ' || s[p] == '\t') {
+		p++
+	}
+	if p >= len(s) {
+		return -1
+	}
+	ch := s[p]
+	if ch != '`' && ch != '~' {
+		return -1
+	}
+	fenceLen := 0
+	for p+fenceLen < len(s) && s[p+fenceLen] == ch {
+		fenceLen++
+	}
+	if fenceLen < 3 {
+		return -1
+	}
+	nl := strings.IndexByte(s[p+fenceLen:], '\n')
+	if nl < 0 {
+		nl = len(s)
+	} else {
+		nl += p + fenceLen
+	}
+	if ch == '`' {
+		// CommonMark: backtick fence info strings cannot contain backticks.
+		if strings.IndexByte(s[p+fenceLen:nl], '`') >= 0 {
+			return -1
+		}
+	}
+	line := len(s)
+	if nl < len(s) {
+		line = nl + 1
+	}
+	for line < len(s) {
+		nextNl := strings.IndexByte(s[line:], '\n')
+		if nextNl < 0 {
+			nextNl = len(s)
+		} else {
+			nextNl += line
+		}
+		q := line
+		for q < nextNl && (s[q] == ' ' || s[q] == '\t') {
+			q++
+		}
+		closeLen := 0
+		for q+closeLen < nextNl && s[q+closeLen] == ch {
+			closeLen++
+		}
+		if closeLen >= fenceLen {
+			tail := q + closeLen
+			for tail < nextNl && (s[tail] == ' ' || s[tail] == '\t' || s[tail] == '\r') {
+				tail++
+			}
+			if tail == nextNl {
+				if nextNl < len(s) {
+					return nextNl + 1
+				}
+				return len(s)
+			}
+		}
+		if nextNl < len(s) {
+			line = nextNl + 1
+		} else {
+			line = len(s)
+		}
+	}
+	return len(s)
+}
+
+func matchThinkMarkerLenAt(s string, at int, markers []string) int {
+	best := 0
+	for _, tag := range markers {
+		if len(tag) > best && at+len(tag) <= len(s) && matchInlineThinkASCIIFold(s[at:at+len(tag)], tag) {
+			best = len(tag)
+		}
+	}
+	return best
+}
+
+// findThinkMarkerOutsideCode finds the earliest think open (and optionally
+// close) marker in s[from:] that is not inside a Markdown fenced code block or
+// inline code span.
+func findThinkMarkerOutsideCode(s string, from int, includeClose bool) (idx, n int, isClose bool) {
+	if !strings.ContainsAny(s[from:], "`~") {
+		openIdx, openN := thinkMarkerAt(s[from:], thinkOpenMarkers)
+		if includeClose {
+			closeIdx, closeN := thinkMarkerAt(s[from:], thinkCloseMarkers)
+			if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
+				return from + closeIdx, closeN, true
+			}
+		}
+		if openIdx >= 0 {
+			return from + openIdx, openN, false
+		}
+		return -1, 0, false
+	}
+
+	var failedInlineUntil map[int]int
+	pos := from
+	for pos < len(s) {
+		if pos == 0 || s[pos-1] == '\n' {
+			if fenceEnd := skipMarkdownFencedCodeBlock(s, pos); fenceEnd >= 0 {
+				if fenceEnd >= len(s) {
+					return -1, 0, false
+				}
+				pos = fenceEnd
+				continue
+			}
+		}
+		ch := s[pos]
+		if ch == '`' {
+			ticks := 1
+			for pos+ticks < len(s) && s[pos+ticks] == '`' {
+				ticks++
+			}
+			if failedInlineUntil != nil {
+				if knownEnd, ok := failedInlineUntil[ticks]; ok && pos < knownEnd {
+					pos += ticks
+					continue
+				}
+			}
+			j := pos + ticks
+			closedAt := -1
+			for j < len(s) {
+				jc := s[j]
+				if jc == '\n' || jc == '\r' {
+					if isBlankLineBreakAt(s, j) {
+						break
+					}
+					j++
+					continue
+				}
+				if jc == '`' {
+					closeTicks := 1
+					for j+closeTicks < len(s) && s[j+closeTicks] == '`' {
+						closeTicks++
+					}
+					if closeTicks == ticks {
+						closedAt = j + closeTicks
+						break
+					}
+					j += closeTicks
+					continue
+				}
+				j++
+			}
+			if closedAt >= 0 {
+				pos = closedAt
+				continue
+			}
+			if failedInlineUntil == nil {
+				failedInlineUntil = make(map[int]int)
+			}
+			failedInlineUntil[ticks] = j
+			pos += ticks
+			continue
+		}
+		if ch == '<' || ch == '&' {
+			openN := matchThinkMarkerLenAt(s, pos, thinkOpenMarkers)
+			closeN := 0
+			if includeClose {
+				closeN = matchThinkMarkerLenAt(s, pos, thinkCloseMarkers)
+			}
+			if closeN > 0 && openN == 0 {
+				return pos, closeN, true
+			}
+			if openN > 0 {
+				return pos, openN, false
+			}
+		}
+		pos++
+	}
+	return -1, 0, false
+}
+
 func splitInlineThinkTagsWalk(content string) (visible, reasoning string) {
 	var vis strings.Builder
 	var parts []string
-	rest := content
+	i := 0
 	inside := false
 	implicitClosed := false
 	sawExplicitOpen := false
 	var cur strings.Builder
-	for rest != "" {
-		if !inside && !implicitClosed && !sawExplicitOpen {
-			openIdx, openN := thinkMarkerAt(rest, thinkOpenMarkers)
-			closeIdx, closeN := thinkMarkerAt(rest, thinkCloseMarkers)
-			if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
-				if text := strings.TrimSpace(rest[:closeIdx]); text != "" {
+	for i < len(content) {
+		if !inside {
+			includeClose := !implicitClosed && !sawExplicitOpen
+			idx, n, isClose := findThinkMarkerOutsideCode(content, i, includeClose)
+			if idx < 0 {
+				vis.WriteString(content[i:])
+				break
+			}
+			if isClose {
+				if text := strings.TrimSpace(content[i:idx]); text != "" {
 					parts = append(parts, text)
 				}
 				implicitClosed = true
-				rest = rest[closeIdx+closeN:]
+				i = idx + n
 				continue
 			}
-			if openIdx < 0 {
-				vis.WriteString(rest)
-				break
-			}
-			vis.WriteString(rest[:openIdx])
+			vis.WriteString(content[i:idx])
 			sawExplicitOpen = true
 			inside = true
-			rest = rest[openIdx+openN:]
+			i = idx + n
 			continue
 		}
-		markers := thinkOpenMarkers
-		if inside {
-			markers = thinkCloseMarkers
-		}
-		idx, n := thinkMarkerAt(rest, markers)
-		if idx < 0 {
-			if inside {
-				cur.WriteString(rest)
-			} else {
-				vis.WriteString(rest)
-			}
+		relIdx, n := thinkMarkerAt(content[i:], thinkCloseMarkers)
+		if relIdx < 0 {
+			cur.WriteString(content[i:])
 			break
 		}
-		if inside {
-			cur.WriteString(rest[:idx])
-			if text := strings.TrimSpace(cur.String()); text != "" {
-				parts = append(parts, text)
-			}
-			cur.Reset()
-			inside = false
-		} else {
-			vis.WriteString(rest[:idx])
-			sawExplicitOpen = true
-			inside = true
+		cur.WriteString(content[i : i+relIdx])
+		if text := strings.TrimSpace(cur.String()); text != "" {
+			parts = append(parts, text)
 		}
-		rest = rest[idx+n:]
+		cur.Reset()
+		inside = false
+		i += relIdx + n
 	}
 	if text := strings.TrimSpace(cur.String()); text != "" {
 		parts = append(parts, text)
@@ -795,6 +986,225 @@ func partialThinkMarkerSuffixLen(s string, markers []string) int {
 // bubble is not reset. A stream that was not held still publishes the prefix
 // as the answer, and the closer drops an already published prefix with one
 // leading U+0002 that the next splitter forwards.
+type mdStreamLineState uint8
+
+const (
+	mdLineStart mdStreamLineState = iota
+	mdLineBody
+	mdFenceInfo
+)
+
+// MarkdownCodeStreamState tracks Markdown fenced code blocks and single-line
+// inline code spans incrementally across streamed visible deltas so literal
+// <think> / </think> examples inside code are not mistaken for reasoning tags.
+type MarkdownCodeStreamState struct {
+	lineState   mdStreamLineState
+	fenceChar   byte
+	fenceLen    int
+	inlineTicks int
+}
+
+// Reset clears the markdown code tracking state (e.g. when entering a real
+// <think> block or retracting an implicit prefix).
+func (m *MarkdownCodeStreamState) Reset() {
+	*m = MarkdownCodeStreamState{}
+}
+
+// InCode reports whether the stream is currently inside a fenced code block
+// or an inline code span.
+func (m *MarkdownCodeStreamState) InCode() bool {
+	return m.fenceLen > 0 || m.inlineTicks > 0
+}
+
+// ScanVisible scans s, advancing m across visible text until one of:
+//   - a complete marker in openMarkers (or closeMarkers when non-empty) is
+//     found outside Markdown code: markerPos >= 0, markerLen > 0, isClose set;
+//   - a trailing partial marker or split fence/backtick run must be held until
+//     more bytes arrive (!force): markerPos == -1, emitLen < len(s);
+//   - all of s is safe to emit as visible text: markerPos == -1, emitLen == len(s).
+func (m *MarkdownCodeStreamState) ScanVisible(s string, openMarkers, closeMarkers []string, force bool) (emitLen, markerPos, markerLen int, isClose bool) {
+	pos := 0
+	for pos < len(s) {
+		if m.fenceLen > 0 {
+			if m.lineState == mdFenceInfo {
+				nl := strings.IndexByte(s[pos:], '\n')
+				if nl < 0 {
+					return len(s), -1, 0, false
+				}
+				pos += nl + 1
+				m.lineState = mdLineStart
+				continue
+			}
+			if m.lineState == mdLineStart {
+				for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+					pos++
+				}
+				if pos >= len(s) {
+					return len(s), -1, 0, false
+				}
+				if s[pos] == '\n' {
+					pos++
+					continue
+				}
+				if s[pos] == m.fenceChar {
+					runStart := pos
+					n := 0
+					for pos+n < len(s) && s[pos+n] == m.fenceChar {
+						n++
+					}
+					if !force && pos+n == len(s) {
+						return runStart, -1, 0, false
+					}
+					if n >= m.fenceLen {
+						tail := pos + n
+						for tail < len(s) && (s[tail] == ' ' || s[tail] == '\t' || s[tail] == '\r') {
+							tail++
+						}
+						if tail == len(s) {
+							if !force {
+								return runStart, -1, 0, false
+							}
+							m.fenceChar = 0
+							m.fenceLen = 0
+							m.lineState = mdLineStart
+							return len(s), -1, 0, false
+						}
+						if s[tail] == '\n' {
+							m.fenceChar = 0
+							m.fenceLen = 0
+							m.lineState = mdLineStart
+							pos = tail + 1
+							continue
+						}
+					}
+					m.lineState = mdLineBody
+					pos += n
+					continue
+				}
+				m.lineState = mdLineBody
+			}
+			nl := strings.IndexByte(s[pos:], '\n')
+			if nl < 0 {
+				return len(s), -1, 0, false
+			}
+			pos += nl + 1
+			m.lineState = mdLineStart
+			continue
+		}
+
+		if m.inlineTicks > 0 {
+			ch := s[pos]
+			if ch == '\n' {
+				m.inlineTicks = 0
+				m.lineState = mdLineStart
+				pos++
+				continue
+			}
+			if ch == '`' {
+				runStart := pos
+				n := 0
+				for pos+n < len(s) && s[pos+n] == '`' {
+					n++
+				}
+				if !force && pos+n == len(s) {
+					return runStart, -1, 0, false
+				}
+				if n == m.inlineTicks {
+					m.inlineTicks = 0
+				}
+				pos += n
+				continue
+			}
+			pos++
+			continue
+		}
+
+		// Outside code.
+		ch := s[pos]
+		if ch == '\n' {
+			m.lineState = mdLineStart
+			pos++
+			continue
+		}
+		if m.lineState == mdLineStart && (ch == ' ' || ch == '\t') {
+			pos++
+			continue
+		}
+		if ch == '`' || (m.lineState == mdLineStart && ch == '~') {
+			runStart := pos
+			n := 0
+			for pos+n < len(s) && s[pos+n] == ch {
+				n++
+			}
+			if !force && pos+n == len(s) {
+				return runStart, -1, 0, false
+			}
+			if m.lineState == mdLineStart && n >= 3 {
+				if ch == '~' {
+					m.fenceChar = '~'
+					m.fenceLen = n
+					m.lineState = mdFenceInfo
+					pos += n
+					continue
+				}
+				// Backtick fence vs inline 3+ backtick code span: CommonMark
+				// forbids backticks in a backtick fence info string.
+				nl := strings.IndexByte(s[pos+n:], '\n')
+				infoEnd := len(s)
+				if nl >= 0 {
+					infoEnd = pos + n + nl
+				}
+				if strings.IndexByte(s[pos+n:infoEnd], '`') >= 0 {
+					m.inlineTicks = n
+					m.lineState = mdLineBody
+					pos += n
+					continue
+				}
+				if nl < 0 && !force {
+					return runStart, -1, 0, false
+				}
+				m.fenceChar = '`'
+				m.fenceLen = n
+				m.lineState = mdFenceInfo
+				pos += n
+				continue
+			}
+			if ch == '`' {
+				m.inlineTicks = n
+				m.lineState = mdLineBody
+				pos += n
+				continue
+			}
+			m.lineState = mdLineBody
+			pos += n
+			continue
+		}
+		if ch == '<' || ch == '&' {
+			openN := matchThinkMarkerLenAt(s, pos, openMarkers)
+			closeN := 0
+			if len(closeMarkers) > 0 {
+				closeN = matchThinkMarkerLenAt(s, pos, closeMarkers)
+			}
+			if closeN > 0 && openN == 0 {
+				return pos, pos, closeN, true
+			}
+			if openN > 0 {
+				return pos, pos, openN, false
+			}
+			if !force {
+				rem := s[pos:]
+				if partialThinkMarkerSuffixLen(rem, openMarkers) == len(rem) ||
+					(len(closeMarkers) > 0 && partialThinkMarkerSuffixLen(rem, closeMarkers) == len(rem)) {
+					return pos, -1, 0, false
+				}
+			}
+		}
+		m.lineState = mdLineBody
+		pos++
+	}
+	return len(s), -1, 0, false
+}
+
 type openAIThinkTagStreamFilter struct {
 	onVisible         TokenCallback
 	onReasoning       TokenCallback
@@ -807,6 +1217,7 @@ type openAIThinkTagStreamFilter struct {
 	implicitEmitted   bool
 	prefillHold       bool
 	prefillScan       int
+	mdCode            MarkdownCodeStreamState
 	emittedImplicit   strings.Builder
 	pending           strings.Builder
 }
@@ -832,6 +1243,7 @@ func (f *openAIThinkTagStreamFilter) Write(delta string) {
 		f.inside = false
 		f.prefillHold = false
 		f.prefillScan = 0
+		f.mdCode.Reset()
 		if emitted && f.onVisible != nil {
 			f.onVisible("\x02")
 		}
@@ -847,9 +1259,13 @@ func (f *openAIThinkTagStreamFilter) Write(delta string) {
 		f.drain(false)
 		return
 	}
-	// Ordinary answer tokens have neither bracket. Skip the scan; the cloud
-	// turn already runs this filter more than once.
-	if !f.inside && f.pending.Len() == 0 && !strings.ContainsAny(delta, "<&") {
+	// Ordinary answer tokens have neither bracket nor markdown code/line
+	// boundaries. Skip the scan; the cloud turn already runs this filter more
+	// than once.
+	if !f.inside && f.pending.Len() == 0 && !f.mdCode.InCode() && !strings.ContainsAny(delta, "<&`~\n") {
+		if f.mdCode.lineState == mdLineStart && strings.TrimLeft(delta, " \t") != "" {
+			f.mdCode.lineState = mdLineBody
+		}
 		f.emitVisible(delta)
 		return
 	}
@@ -876,47 +1292,42 @@ func (f *openAIThinkTagStreamFilter) drain(force bool) {
 			case prefillHoldStop:
 				return
 			}
+			var closeMarkers []string
 			if f.implicitWindowOpen() {
-				openIdx, openN := thinkMarkerAt(s, thinkOpenMarkers)
-				closeIdx, closeN := thinkMarkerAt(s, thinkCloseMarkers)
-				if closeIdx >= 0 && (openIdx < 0 || closeIdx < openIdx) {
-					f.retractImplicitPrefix(s[:closeIdx])
+				closeMarkers = thinkCloseMarkers
+			}
+			emitLen, markerPos, markerLen, isClose := f.mdCode.ScanVisible(s, thinkOpenMarkers, closeMarkers, force)
+			if markerPos >= 0 {
+				if isClose {
+					f.retractImplicitPrefix(s[:markerPos])
+					f.mdCode.Reset()
 					f.pending.Reset()
-					if rest := s[closeIdx+closeN:]; rest != "" {
+					if rest := s[markerPos+markerLen:]; rest != "" {
 						f.pending.WriteString(rest)
 					}
 					continue
 				}
-				if openIdx >= 0 {
+				if f.implicitWindowOpen() {
 					// Text before a real open stays the answer. Forget the
 					// implicit copy without retracting what was already shown.
-					f.sawExplicitOpen = true
 					f.emittedImplicit.Reset()
 					f.implicitEmitted = false
-					if openIdx > 0 {
-						f.emitVisible(s[:openIdx])
-					}
-					f.inside = true
-					f.pending.Reset()
-					f.pending.WriteString(s[openIdx+openN:])
-					continue
 				}
-			} else if idx, n := thinkMarkerAt(s, thinkOpenMarkers); idx >= 0 {
 				f.sawExplicitOpen = true
-				if idx > 0 {
-					f.emitVisible(s[:idx])
+				if markerPos > 0 {
+					f.emitVisible(s[:markerPos])
 				}
 				f.inside = true
 				f.pending.Reset()
-				f.pending.WriteString(s[idx+n:])
+				f.pending.WriteString(s[markerPos+markerLen:])
 				continue
 			}
-			if suffixLen := f.visibleTagSuffixLen(s); suffixLen > 0 && !force {
-				if len(s) > suffixLen {
-					f.emitVisible(s[:len(s)-suffixLen])
+			if emitLen < len(s) && !force {
+				if emitLen > 0 {
+					f.emitVisible(s[:emitLen])
 				}
 				f.pending.Reset()
-				f.pending.WriteString(s[len(s)-suffixLen:])
+				f.pending.WriteString(s[emitLen:])
 				return
 			}
 			f.emitVisible(s)
@@ -971,21 +1382,6 @@ func (f *openAIThinkTagStreamFilter) emitReasoning(delta string) {
 
 func (f *openAIThinkTagStreamFilter) implicitWindowOpen() bool {
 	return f != nil && !f.inside && !f.implicitClosed && !f.sawExplicitOpen
-}
-
-// visibleTagSuffixLen is the trailing span that could still grow into a think
-// tag. While the implicit window is open that includes a close, because the
-// completion may contain only </think>. After the window closes, only an open
-// is held, so a close in the answer streams through.
-func (f *openAIThinkTagStreamFilter) visibleTagSuffixLen(s string) int {
-	if f.implicitWindowOpen() {
-		n := partialThinkMarkerSuffixLen(s, thinkOpenMarkers)
-		if c := partialThinkMarkerSuffixLen(s, thinkCloseMarkers); c > n {
-			return c
-		}
-		return n
-	}
-	return partialThinkMarkerSuffixLen(s, thinkOpenMarkers)
 }
 
 func (f *openAIThinkTagStreamFilter) emitVisible(delta string) {

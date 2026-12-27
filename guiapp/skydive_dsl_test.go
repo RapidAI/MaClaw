@@ -320,3 +320,46 @@ func TestSkydiveObserveCacheHitsAndInvalidates(t *testing.T) {
 		t.Fatal("invalidated observe cache should miss")
 	}
 }
+
+func TestSkydiveParseActions_MultilineTypePayload(t *testing.T) {
+	raw := "say 正在记事本中输入马卡龙的简历\r\ntype \"马卡龙的简历\r\n姓名：马卡龙\r\n职业：\t甜点师\""
+	calls := skydiveParseActions(raw)
+	if len(calls) != 1 {
+		t.Fatalf("len(calls) = %d, want 1 (%+v)", len(calls), calls)
+	}
+	if calls[0].Tool != "computer_type" {
+		t.Fatalf("tool = %q, want computer_type", calls[0].Tool)
+	}
+	wantText := "马卡龙的简历\n姓名：马卡龙\n职业：\t甜点师"
+	if got, _ := calls[0].Args["text"].(string); got != wantText {
+		t.Fatalf("text = %q, want %q", got, wantText)
+	}
+	if calls[0].Say == "" {
+		t.Fatal("expected Say to be preserved on multiline type action")
+	}
+}
+
+func TestSkydiveParseActions_GluedProseBeforeVerb(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantTool string
+		wantWin  string
+	}{
+		{"切换到 Word 文档，准备输入简历。focus 文档1 - Word", "computer_focus", "文档1 - Word"},
+		{"正在切换到 Word 创建新文档focus 文档1 - Word", "computer_focus", "文档1 - Word"},
+		{"切换到 Word 窗口继续输入。focus Word", "computer_focus", "Word"},
+		{"不要 click 这里，改切窗口\nfocus Word", "computer_focus", "Word"},
+	}
+	for _, tc := range cases {
+		calls := skydiveParseActions(tc.raw)
+		if len(calls) != 1 {
+			t.Fatalf("raw=%q: len(calls) = %d, want 1", tc.raw, len(calls))
+		}
+		if calls[0].Tool != tc.wantTool {
+			t.Fatalf("raw=%q: tool = %q, want %q", tc.raw, calls[0].Tool, tc.wantTool)
+		}
+		if got, _ := calls[0].Args["window"].(string); got != tc.wantWin {
+			t.Fatalf("raw=%q: window = %q, want %q", tc.raw, got, tc.wantWin)
+		}
+	}
+}

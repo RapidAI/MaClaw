@@ -30,6 +30,14 @@ func skydiveLaunchAppOS(app string) (string, error) {
 		return "", fmt.Errorf("empty app name")
 	}
 	if alias := skydiveResolveAppAlias(query); alias != "" {
+		// Static built-in URI schemes (e.g. "ms-clock:", "ms-settings:") open
+		// Windows UWP/MSIX system apps directly through ShellExecuteW.
+		if strings.HasSuffix(alias, ":") {
+			if err := skydiveShellOpen(alias); err != nil {
+				return "", err
+			}
+			return alias, nil
+		}
 		if target := skydiveFindWindowsExecutable(alias); target != "" {
 			if err := skydiveShellOpen(target); err != nil {
 				return "", err

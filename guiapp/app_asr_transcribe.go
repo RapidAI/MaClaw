@@ -419,11 +419,13 @@ func (a *App) transcribeWAVBytes(wavData []byte, opts asrTranscribeOpts) (string
 	// VAD filtering uses the embedded model, but for normal voice-input segments
 	// raw PCM is safer. VAD is allowed to replace raw PCM only for longer audio
 	// when it keeps a plausible amount of speech with comparable energy.
+	vadAllSilence := false
 	if !opts.SkipVAD {
 		if vadModel, err := vad.Load(); err == nil {
 			originalPCM := pcm
 			filteredPCM := vadModel.FilterSpeech(pcm)
 			if len(filteredPCM) == 0 {
+				vadAllSilence = true
 				log.Printf("[asr] VAD filtered all %d samples as silence; keeping raw PCM (duration=%.2fs rms=%.5f)", len(originalPCM), originalDurationSec, originalRMS)
 			} else {
 				filteredDurationSec := float64(len(filteredPCM)) / float64(sampleRate)
@@ -457,6 +459,15 @@ func (a *App) transcribeWAVBytes(wavData []byte, opts asrTranscribeOpts) (string
 		return "", fmt.Errorf("transcribe: %w", err)
 	}
 
+	if vadAllSilence && isASRSilenceHallucination(text) {
+		if opts.Quiet {
+			log.Printf("[asr] dropped silence-hallucination transcript")
+		} else {
+			log.Printf("[asr] dropped silence-hallucination transcript: %q", safeTaskForLog(text, 512))
+		}
+		return "", nil
+	}
+
 	if drop, reason := shouldDropASRText(text, len(pcm)); drop {
 		if opts.Quiet {
 			log.Printf("[asr] dropped suspicious transcript (%s)", reason)
@@ -472,6 +483,28 @@ func (a *App) transcribeWAVBytes(wavData []byte, opts asrTranscribeOpts) (string
 		log.Printf("[asr] transcribed %d samples -> %q", len(pcm), safeTaskForLog(text, 512))
 	}
 	return text, nil
+}
+
+// isASRSilenceHallucination detects short phantom transcripts (such as "The.",
+// "Yeah.", "You.") that SenseVoice/Whisper commonly emit when VAD found 0%
+// speech and raw ambient noise was passed through with gentle normalization.
+// Real short commands (e.g. "fix", "git", "no", "确认") are preserved.
+func isASRSilenceHallucination(text string) bool {
+	key := strings.ToLower(strings.TrimSpace(text))
+	key = strings.Trim(key, "。，、！？…,.!?;；:：'\"()（）[]【】 ")
+	if key == "" {
+		return true
+	}
+	if len([]rune(key)) <= 1 {
+		return true
+	}
+	switch key {
+	case "the", "an", "it", "is", "to", "of", "in", "on", "at",
+		"you", "yeah", "oh", "uh", "um", "hm", "hmm", "ah", "eh",
+		"嗯", "啊", "哦", "呃", "额", "唔", "哎", "诶", "哈":
+		return true
+	}
+	return false
 }
 
 // IsASRReady returns true if ASR is enabled and the model file exists.

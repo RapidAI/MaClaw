@@ -134,7 +134,7 @@ describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
         );
 
         expect(screen.getByText(/顾问默认开启不等于产出已经过独立复核/)).toBeTruthy();
-        expect(screen.getByText(/需求覆盖核对与产出复核仍默认关闭/)).toBeTruthy();
+        expect(screen.getByText(/需求覆盖核对仍默认关闭/)).toBeTruthy();
     });
 
     it('states the same distinction in the English help text', () => {
@@ -151,7 +151,7 @@ describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
 });
 
 describe('ProgrammingToolsSettingsPanel gray review gates', () => {
-    it('shows final review and coverage check off by default', () => {
+    it('shows final review on by default and coverage check off by default', () => {
         render(
             <ProgrammingToolsSettingsPanel
                 config={new corelib.AppConfig({})}
@@ -160,11 +160,11 @@ describe('ProgrammingToolsSettingsPanel gray review gates', () => {
             />,
         );
 
-        expect((screen.getByLabelText('产出复核') as HTMLInputElement).checked).toBe(false);
+        expect((screen.getByLabelText('产出复核') as HTMLInputElement).checked).toBe(true);
         expect((screen.getByLabelText('需求覆盖核对') as HTMLInputElement).checked).toBe(false);
     });
 
-    it('persists turning final review on and off', () => {
+    it('persists turning final review off and back on', () => {
         render(
             <ProgrammingToolsSettingsPanel
                 config={new corelib.AppConfig({})}
@@ -174,21 +174,21 @@ describe('ProgrammingToolsSettingsPanel gray review gates', () => {
         );
 
         fireEvent.click(screen.getByLabelText('产出复核'));
-        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_final_review_enabled: true });
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_final_review_enabled: false });
 
         cleanup();
         PatchConfigFieldsMock.mockClear();
         render(
             <ProgrammingToolsSettingsPanel
-                config={new corelib.AppConfig({ coding_final_review_enabled: true })}
+                config={new corelib.AppConfig({ coding_final_review_enabled: false })}
                 setConfig={vi.fn()}
                 lang="zh-Hans"
             />,
         );
         const toggle = screen.getByLabelText('产出复核') as HTMLInputElement;
-        expect(toggle.checked).toBe(true);
+        expect(toggle.checked).toBe(false);
         fireEvent.click(toggle);
-        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_final_review_enabled: false });
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_final_review_enabled: true });
     });
 
     it('persists turning the coverage check on and hydrates an explicit opt-in', () => {

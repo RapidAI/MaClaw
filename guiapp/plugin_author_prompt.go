@@ -27,7 +27,7 @@ func (c *codingSubAgentCallbacks) sealCodingSystemPrompt(prompt string) string {
 	prompt = agent.AppendResponseLanguageRules(prompt, lang)
 	if c != nil {
 		c.cachedSystemPrompt = prompt
-		c.cachedAdvisorState = c.codingAdvisorSurfaceOffers()
+		c.cachedAdvisorState = c.codingAdvisorOfferedInPromptAndTools()
 		c.cachedResponseLanguage = lang
 	}
 	return prompt

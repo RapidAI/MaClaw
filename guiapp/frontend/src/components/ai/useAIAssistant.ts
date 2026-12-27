@@ -18,7 +18,7 @@ import { ROUND_PROSE_PRESERVE_MIN_CHARS, clearAssistantRoundProse, isRejectedRou
 import { appendToolCallMarker, assistantHostCancelReply, contentHasAssistantToolCall, isProgressOnlyToolAction, isTranscriptToolCallText, parseAssistantToolStatus, stripAssistantToolCallMarkers, type AssistantToolCall } from "./assistantToolCall";
 import { compactSettledTurnHistory } from "./assistantHistoryCompaction";
 import { goalStageCommandFromRound, goalStageHasReport } from "./goalStagePresentation";
-import { capReasoningForDisplay, cleanReasoningTrailForBody, parkReplacedStreamInReasoning } from "./assistantReasoningBody";
+import { capReasoningForDisplay, cleanReasoningTrailForBody, parkReplacedStreamInReasoning, stripClosedThinkTagsOutsideCode } from "./assistantReasoningBody";
 import { answerDesktopChatTask, appendChatTaskResultMessage, cancelDesktopChatTask, chatTaskCardMessage, chatTaskEventName, chatTasksToRestore, dispatchDesktopChatTask, isChatTaskResultResponse, listDesktopChatTasks, parseChatTaskEvent, resumeDesktopChatTask, steerDesktopChatTask, upsertChatTaskCard, upsertChatTaskList, type ChatTaskView } from "./chatTaskModel";
 import { takeAssistantStreamToken } from "../bots/visibleDesktopTurn";
 import { createTeammateWakeRequestID, isTeammateWakeRequestID, publishTeammateWakeReply } from "../bots/teammateWakeInbox";
@@ -1502,9 +1502,8 @@ function sanitizeCodingThoughtItem(item: CodingAgentTimelineItem): CodingAgentTi
 
 function stripAssistantProtocolArtifactsFrontend(text: string): string {
     if (!text) return text;
-    let out = text
-        .replace(/<details\b[\s\S]*?<\/details>/gi, '')
-        .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    let out = stripClosedThinkTagsOutsideCode(text
+        .replace(/<details\b[\s\S]*?<\/details>/gi, ''))
         .replace(/<\|FunctionCallBegin\|>[\s\S]*?(?:<\|FunctionCallEnd\|>|$)/g, '')
         .replace(/<turn:\s*tool_call\b[\s\S]*?(?:<\/turn>|$)/gi, '');
 

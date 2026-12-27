@@ -34,7 +34,7 @@ var skydivePartialFillerWords = map[string]bool{
 	"就是": true, "这个": true, "uh": true, "um": true, "er": true,
 	"ah": true, "eh": true, "hm": true, "hmm": true, "oh": true,
 	"yeah": true, "yes": true, "ok": true, "okay": true, "yep": true,
-	"yup": true, "right": true,
+	"yup": true, "right": true, "the": true,
 }
 
 // skydivePartialTextIsNoise reports a normalised key that must not run a
@@ -309,11 +309,13 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 		observeAt = skydiveNowFn()
 	}
 	if skydiveObserveRefused(observed) {
-		if strings.Contains(observed, "security window") {
-			skydiveSetReason(skydiveReasonSecurityWindow)
+		diagReason := "observe_refused"
+		if reason := skydiveObserveRefusalReason(observed); reason != "" {
+			skydiveSetReason(reason)
+			diagReason = reason
 		}
-		log.Printf("[skydive] partial skip reason=observe_refused window=%q out=%q", window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "observe_refused"})
+		log.Printf("[skydive] partial skip reason=%s window=%q out=%q", diagReason, window, skydiveTruncateRunes(skydiveOneLine(observed), 120))
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: diagReason})
 		return
 	}
 	if !handedOff {
@@ -457,7 +459,35 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		log.Printf("[skydive] finish ignored reason=suppressed text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		return nil
 	}
-	if text != "" {
+	finalKey := skydivePartialTextKey(text)
+	isNoise := finalKey == "" || skydivePartialTextIsNoise(finalKey)
+	// Do not cancel an in-flight voice or wake decision when an ambient
+	// silence/noise finish arrives, or when the operator repeats the exact
+	// same utterance while the model is still thinking — otherwise slow
+	// models get trapped in a cancel-and-restart loop.
+	if !localHit && (skydiveRT.voiceRunning || skydiveRT.wakeRunning) {
+		sameActiveVoice := skydiveRT.voiceRunning && finalKey != "" && (finalKey == skydiveRT.voiceActiveKey ||
+			(skydiveRT.voicePendingHas && finalKey == skydivePartialTextKey(skydiveRT.voicePendingText)))
+		if isNoise || sameActiveVoice {
+			epoch := skydiveRT.epoch
+			skydiveRT.partialText = ""
+			skydiveRT.partialHas = false
+			skydiveRT.partialCount = 0
+			skydiveRT.partialLastSent = ""
+			route := "skipped_noise_during_voice"
+			if !skydiveRT.voiceRunning {
+				route = "skipped_noise_during_wake"
+			}
+			if sameActiveVoice {
+				route = "skipped_duplicate_voice_in_flight"
+			}
+			skydiveRT.mu.Unlock()
+			log.Printf("[skydive] finish epoch=%d route=%s text=%q had_pending=false acted_same=false local_hit=false backoff=false",
+				epoch, route, skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
+			return nil
+		}
+	}
+	if text != "" && !isNoise {
 		skydiveRT.utterance = text
 		// A4: a finalized instruction becomes the round's goal. Questions
 		// and partials never write it: a question is about the running task,
@@ -466,9 +496,9 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		if !localHit && skydiveQuestionIntent(text) == skydiveQuestionNone {
 			skydiveRT.goal = skydiveTruncateRunes(text, 200)
 		}
+		skydiveRT.utteranceAt = skydiveNowFn()
+		skydiveRT.noopStreak = 0
 	}
-	skydiveRT.utteranceAt = skydiveNowFn()
-	skydiveRT.noopStreak = 0
 	// Snapshot before the reset below: whether a pending wake already owns the
 	// next decision, and the sentence a partial already acted on.
 	hadPending := skydiveRT.pendingWake
@@ -490,14 +520,12 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	// being downgraded to a stale pending diff-wake (which cannot type/key).
 	// Only keep pendingWake ahead when a wake worker is already actively
 	// running or the finished utterance carried no actionable text.
-	finalKey := skydivePartialTextKey(text)
 	voiceFn := skydiveRunVoiceBeat
 	voiceText := ""
 	startVoice := false
 	voiceQueued := false
 	backoffBlocked := skydiveBackoffBlockedLocked(now)
 	voiceEnabled := skydiveVoiceBeatEnabled()
-	isNoise := finalKey == "" || skydivePartialTextIsNoise(finalKey)
 	voiceEligible := text != "" && !isNoise && finalKey != actedKey &&
 		voiceFn != nil && voiceEnabled && !backoffBlocked
 	if voiceEligible {
@@ -526,6 +554,7 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	if startLocal {
 		skydiveRT.voiceRunning = true
 		skydiveRT.voiceWorkerEpoch = epoch
+		skydiveRT.voiceActiveKey = finalKey
 		skydiveRT.voicePartialGen = skydiveRT.partialGen
 		skydiveRT.voicePendingText = ""
 		skydiveRT.voicePendingHas = false
@@ -542,6 +571,7 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		} else {
 			skydiveRT.voiceRunning = true
 			skydiveRT.voiceWorkerEpoch = epoch
+			skydiveRT.voiceActiveKey = finalKey
 			skydiveRT.voicePartialGen = skydiveRT.partialGen
 			skydiveRT.voicePendingText = ""
 			skydiveRT.voicePendingHas = false

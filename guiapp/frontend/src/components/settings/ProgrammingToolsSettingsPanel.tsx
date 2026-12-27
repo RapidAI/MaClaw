@@ -25,7 +25,7 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
     const port = Number(cfgVal(config, 'acp_host_port', 0)) || 0;
     const qualityGate = cfgVal<boolean>(config, 'coding_quality_gate_enabled', false);
     const advisor = cfgVal<boolean>(config, 'coding_advisor_enabled', true);
-    const finalReview = cfgVal<boolean>(config, 'coding_final_review_enabled', false);
+    const finalReview = cfgVal<boolean>(config, 'coding_final_review_enabled', true);
     const planCoverage = cfgVal<boolean>(config, 'coding_plan_coverage_check_enabled', false);
     const acpClientEnabled = cfgVal<boolean>(config, 'acp_client_enabled', false);
     const acpTransport = (cfgVal(config, 'acp_agent_transport', 'stdio') as string) || 'stdio';
@@ -66,14 +66,14 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
                 <div className="prog-tools__field">
                     <div>
                         <label htmlFor="coding-advisor"><strong>{t(lang, 'Review-model advisor', '审查模型顾问', '審查模型顧問')}</strong></label>
-                        <div className="settings-help-text">{t(lang, 'When on, the coding model may ask the review model for advice before acting, while stuck, before changing direction, and before it calls the work done. The advisor only reads what the coding model hands it: its answer is advice, never an authorization and never a substitute for your own verification. On by default — but an advisor that is on by default does not mean the work has been independently reviewed (plan coverage check and final review stay off by default).', '开启后，编程模型可以在动手前、卡住时、准备换方向时、认为完成时向审查模型请教。顾问只读编程模型交给它的内容：它的意见是建议，不是授权，也不能替代你自己的验证。默认开启——但顾问默认开启不等于产出已经过独立复核（需求覆盖核对与产出复核仍默认关闭）。', '開啟後，程式模型可以在動手前、卡住時、準備換方向時、認為完成時向審查模型請教。顧問只讀程式模型交給它的內容：它的意見是建議，不是授權，也不能替代你自己的驗證。預設開啟——但顧問預設開啟不等於產出已經過獨立複核（需求覆蓋核對與產出複核仍預設關閉）。')}</div>
+                        <div className="settings-help-text">{t(lang, 'When on, the coding model may ask the review model for advice before acting, while stuck, before changing direction, and before it calls the work done. The advisor only reads what the coding model hands it: its answer is advice, never an authorization and never a substitute for your own verification. On by default — but an advisor that is on by default does not mean the work has been independently reviewed (plan coverage check stays off by default; final review runs only when coding and review use distinct models).', '开启后，编程模型可以在动手前、卡住时、准备换方向时、认为完成时向审查模型请教。顾问只读编程模型交给它的内容：它的意见是建议，不是授权，也不能替代你自己的验证。默认开启——但顾问默认开启不等于产出已经过独立复核（需求覆盖核对仍默认关闭；产出复核仅在编码与审查使用不同模型时运行）。', '開啟後，程式模型可以在動手前、卡住時、準備換方向時、認為完成時向審查模型請教。顧問只讀程式模型交給它的內容：它的意見是建議，不是授權，也不能替代你自己的驗證。預設開啟——但顧問預設開啟不等於產出已經過獨立複核（需求覆蓋核對仍預設關閉；產出複核僅在程式與審查使用不同模型時運行）。')}</div>
                     </div>
                     <input id="coding-advisor" type="checkbox" checked={advisor} onChange={(e) => patch({ coding_advisor_enabled: e.target.checked })} />
                 </div>
                 <div className="prog-tools__field">
                     <div>
                         <label htmlFor="coding-final-review"><strong>{t(lang, 'Final review', '产出复核', '產出複核')}</strong></label>
-                        <div className="settings-help-text">{t(lang, 'When on, a finished coding task whose changes match a review trigger (multi-file, bug fix, multi-item requirement) is reviewed in the background on the review model. It is advisory only: it never blocks delivery or grants permission. Off by default (gray rollout).', '开启后，已完成的编程任务若改动命中复核触发器（多文件、修复缺陷、需求条目多），会在后台由审查模型复核产出。只给建议：不阻塞交付，也不授予权限。默认关闭（灰度）。', '開啟後，已完成的程式任務若改動命中複核觸發器（多檔案、修復缺陷、需求條目多），會在背景下由審查模型複核產出。只給建議：不阻塞交付，也不授予權限。預設關閉（灰度）。')}</div>
+                        <div className="settings-help-text">{t(lang, 'When on, a finished coding task whose changes match a review trigger (multi-file, bug fix, multi-item requirement) is reviewed in the background on the review model. Skipped automatically when coding and review use the same model. It is advisory only: it never blocks delivery or grants permission. On by default.', '开启后，已完成的编程任务若改动命中复核触发器（多文件、修复缺陷、需求条目多），会在后台由审查模型复核产出；编码与审查为同一模型时自动跳过。只给建议：不阻塞交付，也不授予权限。默认开启。', '開啟後，已完成的程式任務若改動命中複核觸發器（多檔案、修復缺陷、需求條目多），會在背景下由審查模型複核產出；程式與審查為同一模型時自動跳過。只給建議：不阻塞交付，也不授予權限。預設開啟。')}</div>
                     </div>
                     <input id="coding-final-review" type="checkbox" checked={finalReview} onChange={(e) => patch({ coding_final_review_enabled: e.target.checked })} />
                 </div>

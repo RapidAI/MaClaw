@@ -410,21 +410,19 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 				}
 			}
 			// Models occasionally omit the "say " prefix on a brief single-line
-			// explanation before emitting valid DSL lines (e.g. "先打开文件对话框。\nkey ctrl+o").
-			// When line 1 fails but the remaining lines parse cleanly as DSL, treat
-			// line 1 as Say instead of dropping the whole action.
+			// explanation before emitting valid DSL lines (e.g. "先打开文件对话框。\nkey ctrl+o"),
+			// or glue the explanation directly onto a DSL verb on line 1
+			// (e.g. "切换到 Word 文档，准备输入简历。focus 文档1 - Word").
+			// When line 1 fails but the remainder parses cleanly as DSL, treat
+			// the leading prose as Say instead of dropping the whole action.
 			if badLine == 1 {
-				if nl := strings.IndexByte(text, '\n'); nl > 0 {
-					lead := strings.TrimSpace(text[:nl])
-					rest := strings.TrimSpace(text[nl+1:])
-					if rest != "" {
-						if restCalls, restBad := skydiveParseRowDSL(rest); restBad == 0 && len(restCalls) > 0 {
-							if restCalls[0].Say == "" && lead != "" {
-								restCalls[0].Say = skydiveParseSay(lead)
-							}
-							log.Printf("[skydive] parse fallback=implicit_say calls=%d", len(restCalls))
-							return restCalls
+				for _, cand := range skydiveLeadingProseDSLCandidates(text) {
+					if restCalls, restBad := skydiveParseRowDSL(cand.rest); restBad == 0 && len(restCalls) > 0 {
+						if restCalls[0].Say == "" && cand.lead != "" {
+							restCalls[0].Say = skydiveParseSay(cand.lead)
 						}
+						log.Printf("[skydive] parse fallback=implicit_say calls=%d", len(restCalls))
+						return restCalls
 					}
 				}
 			}
@@ -476,6 +474,121 @@ func skydiveDSLInt(token string) (int, bool) {
 	return int(math.Round(f)), true
 }
 
+type skydiveProseDSLCandidate struct {
+	lead string
+	rest string
+}
+
+// skydiveLeadingProseDSLCandidates returns candidate (lead, rest) splits when
+// line 1 failed DSL parsing: first a verb glued onto line 1 (e.g. "切换到 Word。focus Word"),
+// then dropping line 1 as prose before a newline. Trying both in order ensures
+// an incidental English word in line-1 prose never blocks the newline fallback.
+func skydiveLeadingProseDSLCandidates(text string) []skydiveProseDSLCandidate {
+	var out []skydiveProseDSLCandidate
+	firstLine := text
+	tail := ""
+	if nl := strings.IndexByte(text, '\n'); nl >= 0 {
+		firstLine = text[:nl]
+		tail = text[nl:]
+	}
+	verbs := []string{
+		"computer_focus ", "computer_open ", "computer_launch ", "computer_click ",
+		"computer_type ", "computer_key ", "computer_scroll ", "computer_drag ",
+		"say ", "focus ", "open ", "launch ", "click ", "type ", "key ", "scroll ", "drag ", "select ", "zoom ",
+	}
+	lower := strings.ToLower(firstLine)
+	bestIdx := -1
+	for _, v := range verbs {
+		idx := strings.Index(lower, v)
+		if idx <= 0 {
+			continue
+		}
+		prev := firstLine[idx-1]
+		if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' {
+			continue
+		}
+		if bestIdx < 0 || idx < bestIdx {
+			bestIdx = idx
+		}
+	}
+	if bestIdx > 0 {
+		l := strings.TrimSpace(firstLine[:bestIdx])
+		r := strings.TrimSpace(firstLine[bestIdx:] + tail)
+		if r != "" {
+			out = append(out, skydiveProseDSLCandidate{lead: l, rest: r})
+		}
+	}
+	if nl := strings.IndexByte(text, '\n'); nl > 0 {
+		l := strings.TrimSpace(text[:nl])
+		r := strings.TrimSpace(text[nl+1:])
+		if r != "" {
+			out = append(out, skydiveProseDSLCandidate{lead: l, rest: r})
+		}
+	}
+	return out
+}
+
+// skydiveSplitDSLLines splits raw DSL text into logical lines while keeping
+// literal newlines inside double-quoted strings (e.g. multiline `type "..."`
+// payloads such as resumes or emails) attached to the same logical statement.
+func skydiveSplitDSLLines(raw string) []string {
+	var lines []string
+	var cur strings.Builder
+	inQuote := false
+	curlyQuote := false
+	escaped := false
+	for i := 0; i < len(raw); {
+		b := raw[i]
+		if escaped {
+			cur.WriteByte(b)
+			escaped = false
+			i++
+			continue
+		}
+		if inQuote && b == '\\' {
+			cur.WriteByte(b)
+			escaped = true
+			i++
+			continue
+		}
+		if !inQuote && strings.HasPrefix(raw[i:], "\u201c") {
+			inQuote = true
+			curlyQuote = true
+			cur.WriteString("\u201c")
+			i += len("\u201c")
+			continue
+		}
+		if inQuote && curlyQuote && strings.HasPrefix(raw[i:], "\u201d") {
+			inQuote = false
+			curlyQuote = false
+			cur.WriteString("\u201d")
+			i += len("\u201d")
+			continue
+		}
+		if !curlyQuote && b == '"' {
+			inQuote = !inQuote
+			cur.WriteByte(b)
+			i++
+			continue
+		}
+		if b == '\n' && !inQuote {
+			lines = append(lines, cur.String())
+			cur.Reset()
+			i++
+			continue
+		}
+		if b == '\r' {
+			// Normalize CRLF to LF both outside and inside multiline quoted strings.
+			i++
+			continue
+		}
+		cur.WriteByte(b)
+		i++
+	}
+	lines = append(lines, cur.String())
+	return lines
+}
+
 // skydiveParseRowDSL parses one action per line. It returns the parsed
 // actions and the 1-based line number of the first bad line (0 on success).
 // A pending say line attaches to the next action, or to the last one when
@@ -489,7 +602,7 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			pendingSay = ""
 		}
 	}
-	for idx, line := range strings.Split(raw, "\n") {
+	for idx, line := range skydiveSplitDSLLines(raw) {
 		lineNo := idx + 1
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -823,6 +936,10 @@ func skydiveDSLQuoted(rest string) (string, bool) {
 		switch body[i] {
 		case 'n':
 			b.WriteByte(10)
+		case 'r':
+			b.WriteByte(13)
+		case 't':
+			b.WriteByte(9)
 		case 92:
 			b.WriteByte(92)
 		case 34:

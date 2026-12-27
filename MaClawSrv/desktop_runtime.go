@@ -445,12 +445,14 @@ func (m desktopRuntimeModule) InvokeTool(ctx context.Context, request agentrunti
 	// and only for an action that draws on the screen.
 	screenKey := desktopScreenKey(scope)
 	needsScreen := desktopScreenLeaseNeeded(action, args)
-	if desktopScreenLeaseEnabled() && needsScreen && !desktopScreenLeases.heldBy(screenKey, scope.RunID) {
+	readOnlyQuery := desktopScreenReadOnlyQuery(action, args)
+	needsDisplay := needsScreen || readOnlyQuery
+	if desktopScreenLeaseEnabled() && needsDisplay && !desktopScreenLeases.heldBy(screenKey, scope.RunID) && !(readOnlyQuery && desktopScreenLeases.hasHolder(screenKey)) {
 		if err := waitDesktopMemory(ctx, scope.TenantID, scope.UserID, scope.RunID); err != nil {
 			return "", err
 		}
 	}
-	if needsScreen {
+	if needsDisplay {
 		if err := ensureBotScreen(ctx, scope, false); err != nil {
 			desktopWatchdogAfter(scope, err)
 			desktopWatchdogResult(scope, action, args, "", err)
@@ -595,7 +597,10 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	if desktopMainAgentTurn(request) && desktopbot.MainDropsTool(strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))) {
 		return "", fmt.Errorf("这一步由操作电脑的帮手做")
 	}
-	desktopTidyOnce(ctx, desktopOwner(scope), strings.ToLower(strings.TrimSpace(desktopArg(args, "action"))))
+	tidyAction := strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))
+	if desktopScreenLeaseNeeded(tidyAction, args) {
+		desktopTidyOnce(ctx, desktopOwner(scope), tidyAction)
+	}
 	if err := desktopBudgetCheck(desktopOwner(scope), strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))); err != nil {
 		err = desktopGuardRefused(desktopOwner(scope), err)
 		log.Print(desktopStepLogLine(scope.UserID, args, "", err, 0) + " model=" + desktopModelLabel(request) + " " + desktopBudgetLogFields(desktopOwner(scope)))

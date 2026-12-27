@@ -49,6 +49,8 @@ describe('aiAssistantProgressUtils', () => {
         expect(prepareChatBodyForDisplay('<think>plan &lt;/think&gt; Ready')).toBe('Ready');
         expect(prepareChatBodyForDisplay('İ<THINK>secret</think>Ready')).toBe('İReady');
         expect(prepareChatBodyForDisplay('use <third> in the answer')).toBe('use <third> in the answer');
+        const inlineThinkCode = 'CPU 与 Vulkan 输出完全一致，均为 `<think>The user says "Hello".`。\n- 吞吐量基准对比：99.81 tok/s';
+        expect(prepareChatBodyForDisplay(inlineThinkCode)).toBe(inlineThinkCode);
         expect(prepareChatBodyForDisplay('no tags')).toBe('no tags');
         expect(prepareChatBodyForDisplay('\\[\nx + y```\n\\]\n\u{1F680} gone\n```\n\u{1F680} keep\n```')).toBe('\\[\nx + y```\n\\]\ngone\n```\n\u{1F680} keep\n```');
         expect(prepareChatBodyForDisplay('')).toBe('');

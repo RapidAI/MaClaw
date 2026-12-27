@@ -288,11 +288,14 @@ func (f tokenStreamFilter) Flush() {
 	}
 }
 
+var guiThinkOpenMarkers = []string{guiThinkOpen}
+
 type flushableThinkFilter struct {
 	downstream  llm.TokenCallback
 	reasoningCb llm.TokenCallback // optional: receives thinking content (forwarded to frontend as reasoning)
 	inside      bool
 	trimNext    bool
+	mdCode      llm.MarkdownCodeStreamState
 	pending     strings.Builder
 	emitted     bool
 }
@@ -332,6 +335,9 @@ func (f *flushableThinkFilter) drain(force bool) {
 				return
 			}
 			if trimmed != s {
+				if !f.emitted || strings.Contains(s[:len(s)-len(trimmed)], "\n") {
+					f.mdCode.Reset()
+				}
 				f.pending.Reset()
 				f.pending.WriteString(trimmed)
 				f.trimNext = false
@@ -341,30 +347,25 @@ func (f *flushableThinkFilter) drain(force bool) {
 		}
 
 		if !f.inside {
-			if prefix, remainder, found := consumeTagOpen(s, guiThinkOpen); found {
-				if prefix != "" {
-					f.downstream(prefix)
+			emitLen, markerPos, markerLen, _ := f.mdCode.ScanVisible(s, guiThinkOpenMarkers, nil, force)
+			if markerPos >= 0 {
+				if markerPos > 0 {
+					f.downstream(s[:markerPos])
 					f.emitted = true
 				}
 				f.inside = true
 				f.pending.Reset()
-				f.pending.WriteString(remainder)
+				f.pending.WriteString(s[markerPos+markerLen:])
 				continue
 			}
 
-			if partialLen := partialSuffixLen(s, guiThinkOpen); partialLen > 0 {
-				if force {
-					f.downstream(s)
+			if emitLen < len(s) && !force {
+				if emitLen > 0 {
+					f.downstream(s[:emitLen])
 					f.emitted = true
-					f.pending.Reset()
-					return
 				}
-				if len(s) > partialLen {
-					f.downstream(s[:len(s)-partialLen])
-					f.emitted = true
-					f.pending.Reset()
-					f.pending.WriteString(guiThinkOpen[:partialLen])
-				}
+				f.pending.Reset()
+				f.pending.WriteString(s[emitLen:])
 				return
 			}
 

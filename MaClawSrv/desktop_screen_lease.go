@@ -115,9 +115,32 @@ var desktopScreenLeaseNonScreen = map[string]bool{
 	"shop_compare_offers": true, "proxy_mode": true, "recover": true, "goal_check": true, "finish": true,
 }
 
+// desktopScreenReadOnlyQuery reports a control action that queries display or
+// device metadata without touching the screen or modifying apps. It still
+// needs the bot's screen container to exist (ensureBotScreen), but it never
+// contends for or acquires the exclusive screen lease.
+func desktopScreenReadOnlyQuery(action string, args map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "screen_info":
+		return true
+	case "android_app":
+		for _, key := range []string{"op", "do", "kind", "input"} {
+			if raw, ok := args[key].(string); ok {
+				if op := strings.TrimSpace(raw); op != "" {
+					return strings.EqualFold(op, desktop.AndroidAppList)
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 // desktopScreenLeaseNeeded reports a step that uses the screen or browser.
 // Bash uses the screen only when needs_screen is true. The command text
-// does not.
+// does not. Read-only device queries (screen_info, android_app op=list)
+// never take the exclusive lease.
 func desktopScreenLeaseNeeded(action string, args map[string]any) bool {
 	action = strings.ToLower(strings.TrimSpace(action))
 	if action == "" {
@@ -125,6 +148,9 @@ func desktopScreenLeaseNeeded(action string, args map[string]any) bool {
 	}
 	if action == "bash" {
 		return desktopBashNeedsScreen(args)
+	}
+	if desktopScreenReadOnlyQuery(action, args) {
+		return false
 	}
 	return !desktopScreenLeaseNonScreen[action]
 }
@@ -166,6 +192,16 @@ func (m *screenLeases) heldBy(key, run string) bool {
 	defer m.mu.Unlock()
 	l := m.leases[key]
 	return l != nil && l.holder == run
+}
+
+func (m *screenLeases) hasHolder(key string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.leases[key]
+	return l != nil && l.holder != ""
 }
 
 func (m *screenLeases) get(key string) *screenLease {

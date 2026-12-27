@@ -260,6 +260,9 @@ func (s *CodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request codin
 	child.runtimeAttempt = &request.Attempt
 	child.executionCtx = ctx
 	child.prepareAdmittedReadOnlyChildSemanticState(request)
+	if child.dynamicInvocationIdentity != nil && child.dynamicInvocationIdentity.complete() {
+		child.correlatedLocalExecution = true
+	}
 	result := child.ExecuteTask(&TaskItem{Index: 1, Title: request.Task.RequestedWork, Description: request.Task.RequestedWork, Status: TaskExecPending}, codingSpawnRolePromptHint(child.role), "", nil)
 	if result == nil {
 		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "no_result")
@@ -1471,6 +1474,13 @@ type codingSubAgentCallbacks struct {
 	// mid-task must not replay a prompt that still names the advisor while
 	// the tool list no longer offers it, or the reverse.
 	cachedAdvisorState bool
+
+	// advisorFailStreak and advisorNudgeSent track consecutive failed tool
+	// executions so the host can nudge the coding model to consult the
+	// review-model advisor once per failure streak.
+	advisorNudgeMu    sync.Mutex
+	advisorFailStreak int
+	advisorNudgeSent  bool
 
 	// cachedResponseLanguage is the interface language the cached prompt was
 	// sealed with. A mid-task UI language switch must not keep replaying the
@@ -2875,7 +2885,7 @@ func (c *codingSubAgentCallbacks) codingResponseLanguage() string {
 
 func (c *codingSubAgentCallbacks) cachedSystemPromptFresh() bool {
 	return c != nil && c.cachedSystemPrompt != "" &&
-		c.cachedAdvisorState == c.codingAdvisorSurfaceOffers() &&
+		c.cachedAdvisorState == c.codingAdvisorOfferedInPromptAndTools() &&
 		c.cachedResponseLanguage == c.codingResponseLanguage()
 }
 
@@ -2952,19 +2962,22 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 	}
 	fullEnv := c != nil && c.subagent != nil && c.subagent.isFullEnvironment()
 	operational := c != nil && codingTaskLooksOperational(c.task)
-	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorSurfaceOffers(), hostSSH: c.hostSSHClientOffered()})
 	inspectionRole := c != nil && c.subagent != nil && c.subagent.nestDepth > 0 &&
 		(c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer)
-	if c != nil && c.subagent != nil && c.subagent.nestDepth > 0 {
-		role := c.subagent.role
-		if role == "" {
-			role = codingRoleWorker
-		}
-		prompt = "## Nested coding subagent\n" + codingSpawnRolePromptHint(role) + "\n\n" + prompt
-		if inspectionRole {
-			// Replace write-oriented base prompt with a lean inspection brief.
-			prompt = "## Nested coding subagent\n" + codingSpawnRolePromptHint(role) + "\n\n" +
-				buildLocalInspectionRoleSystemPrompt(c.subagent.projectPath, role, c.reqCtx)
+	var prompt string
+	if inspectionRole {
+		// Lean inspection brief for explorer/reviewer; skip building the
+		// write-oriented base prompt only to discard it.
+		prompt = "## Nested coding subagent\n" + codingSpawnRolePromptHint(c.subagent.role) + "\n\n" +
+			buildLocalInspectionRoleSystemPrompt(c.subagent.projectPath, c.subagent.role, c.reqCtx)
+	} else {
+		prompt = buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorOfferedInPromptAndTools(), hostSSH: c.hostSSHClientOffered()})
+		if c != nil && c.subagent != nil && c.subagent.nestDepth > 0 {
+			role := c.subagent.role
+			if role == "" {
+				role = codingRoleWorker
+			}
+			prompt = "## Nested coding subagent\n" + codingSpawnRolePromptHint(role) + "\n\n" + prompt
 		}
 	}
 	if fullEnv && !inspectionRole && !operational {
@@ -3285,7 +3298,7 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 	//
 	// A turn without a task carries no requirement for the advisor to check,
 	// so the belt does not carry the advisor either.
-	if c.codingAdvisorOn() && c.task != nil {
+	if c.codingAdvisorOn() && c.task != nil && c.codingAdvisorDistinctModelAvailable() {
 		tools = append(tools, buildCodingAdvisorToolDefinition())
 	}
 	// The host SSH client is decided before posture filters, together with
@@ -3788,6 +3801,7 @@ func (c *codingSubAgentCallbacks) executeToolStructuredCanonical(name, argsJSON 
 		return agent.ToolExecutionResult{Result: fmt.Sprintf("tool %s is unavailable for a run/build/demo request", name), Outcome: agent.ToolExecutionOutcomeError}
 	}
 	result := c.executeToolWithOutcome(name, argsJSON)
+	c.codingAdvisorRecordToolOutcomeAndNudge(name, &result)
 	outcome := agent.ToolExecutionOutcomeOK
 	switch result.Outcome {
 	case codingToolOutcomeTimeout:
@@ -12604,6 +12618,9 @@ func recordSubAgentCommandSuccessResolutionKeys(keys map[string]bool, cmd Coding
 	if retryKey := subAgentCommandRetryResolutionKey(cmd); retryKey != "" {
 		keys[retryKey] = true
 	}
+	for _, targetKey := range subAgentCommandCLIUsageSuccessTargetKeys(cmd) {
+		keys[targetKey] = true
+	}
 }
 
 // subAgentCommandRetryResolutionKey recognizes retries of the same deletion
@@ -12671,7 +12688,231 @@ func subAgentCommandFailureResolvedByLaterSuccess(cmd CodingSubAgentCommandResul
 		return true
 	}
 	retryKey := subAgentCommandRetryResolutionKey(cmd)
-	return retryKey != "" && laterSucceeded[retryKey]
+	if retryKey != "" && laterSucceeded[retryKey] {
+		return true
+	}
+	// A CLI argument/usage error (e.g. unknown flag --prefill) can never be
+	// resolved by re-running the identical broken command string; the only
+	// valid fix is correcting the arguments and re-running the same invocation
+	// target (executable + subcommand in the same working directory).
+	if subAgentCommandFailureLooksLikeCLIUsageError(cmd) {
+		if targetKey := subAgentCommandCLIUsageFailureTargetKey(cmd); targetKey != "" && laterSucceeded[targetKey] {
+			return true
+		}
+	}
+	return false
+}
+
+const subAgentCLIUsageTargetKeyPrefix = "cli-usage:\x00"
+
+func formatSubAgentCLIUsageTargetKey(exe, subcmd, workingDir string) string {
+	if exe == "" {
+		return ""
+	}
+	target := exe
+	if subcmd != "" {
+		target = exe + " " + subcmd
+	}
+	if workingDir != "" {
+		return subAgentCLIUsageTargetKeyPrefix + target + "\x00" + workingDir
+	}
+	return subAgentCLIUsageTargetKeyPrefix + target
+}
+
+func subAgentCommandCLIUsageSegmentTarget(segment []string) (exe, subcmd string) {
+	stripped := stripVerificationCommandPrefixes(segment)
+	for len(stripped) > 0 && normalizeShellCommandToken(stripped[0]) == "&" {
+		stripped = stripped[1:]
+	}
+	if len(stripped) == 0 {
+		return "", ""
+	}
+	exe = strings.ToLower(commandNameBase(stripped[0]))
+	if exe == "" {
+		return "", ""
+	}
+	if len(stripped) > 1 {
+		arg := strings.ToLower(normalizeShellCommandToken(stripped[1]))
+		if arg != "" &&
+			!strings.HasPrefix(arg, "-") &&
+			!strings.HasPrefix(arg, "/") &&
+			!strings.ContainsAny(arg, "><|&;") {
+			arg = strings.ReplaceAll(arg, "\\", "/")
+			arg = strings.TrimPrefix(arg, "./")
+			subcmd = arg
+		}
+	}
+	return exe, subcmd
+}
+
+// subAgentCommandGuaranteedSucceededSegments returns the command segments that
+// are guaranteed to have exited 0 when the overall command succeeded.
+//   - Any `||`, `|`, or `|&` makes per-segment success ambiguous (return nil).
+//   - Across `;`, only the final semicolon-delimited statement determines the
+//     exit code (e.g. `cd repo; .\app.exe bench` guarantees `app.exe bench`
+//     succeeded, whereas `.\app.exe bench; echo ok` does NOT).
+//   - Within that final statement, every `&&`-chained segment exited 0.
+func subAgentCommandGuaranteedSucceededSegments(command string) [][]string {
+	fields := shellCommandFields(command)
+	if len(fields) == 0 {
+		return nil
+	}
+	lastStmtStart := 0
+	for i, field := range fields {
+		switch normalizeShellCommandToken(field) {
+		case "||", "|", "|&":
+			return nil
+		case ";":
+			lastStmtStart = i + 1
+		}
+	}
+	if lastStmtStart >= len(fields) {
+		return nil
+	}
+	segments := make([][]string, 0, 1)
+	var current []string
+	for _, field := range fields[lastStmtStart:] {
+		token := normalizeShellCommandToken(field)
+		if token == "" {
+			continue
+		}
+		if shellCommandStartsAfterToken(token, current) {
+			if len(current) > 0 {
+				segments = append(segments, current)
+				current = nil
+			}
+			continue
+		}
+		current = append(current, token)
+	}
+	if len(current) > 0 {
+		segments = append(segments, current)
+	}
+	return segments
+}
+
+func subAgentCommandCLIUsageSuccessTargetKeys(cmd CodingSubAgentCommandResult) []string {
+	trimmed := strings.TrimSpace(cmd.Command)
+	if trimmed == "" {
+		return nil
+	}
+	segments := subAgentCommandGuaranteedSucceededSegments(trimmed)
+	if len(segments) == 0 {
+		return nil
+	}
+	workingDir := normalizeSubAgentWorkingDirForEvidence(cmd.WorkingDir)
+	var keys []string
+	for _, seg := range segments {
+		if subAgentSegmentIsShellWrapperPrefix(seg) || subAgentSegmentIsDirectoryChangePrefix(seg) {
+			continue
+		}
+		exe, subcmd := subAgentCommandCLIUsageSegmentTarget(seg)
+		if exe == "" {
+			continue
+		}
+		keys = append(keys, formatSubAgentCLIUsageTargetKey(exe, "", workingDir))
+		if subcmd != "" {
+			keys = append(keys, formatSubAgentCLIUsageTargetKey(exe, subcmd, workingDir))
+		}
+	}
+	return keys
+}
+
+func subAgentCommandCLIUsageFailureTargetKey(cmd CodingSubAgentCommandResult) string {
+	segments := shellCommandSegments(strings.TrimSpace(cmd.Command))
+	if len(segments) == 0 {
+		return ""
+	}
+	lastIdx := len(segments) - 1
+	if lastIdx > 0 && !subAgentPriorSegmentsAreShellWrappers(segments, lastIdx) {
+		return ""
+	}
+	exe, subcmd := subAgentCommandCLIUsageSegmentTarget(segments[lastIdx])
+	if exe == "" {
+		return ""
+	}
+	workingDir := normalizeSubAgentWorkingDirForEvidence(cmd.WorkingDir)
+	return formatSubAgentCLIUsageTargetKey(exe, subcmd, workingDir)
+}
+
+func subAgentCommandFailureLooksLikeCLIUsageError(cmd CodingSubAgentCommandResult) bool {
+	if cmd.Succeeded {
+		return false
+	}
+	summary := strings.TrimSpace(cmd.Summary)
+	if summary == "" {
+		return false
+	}
+	lower := strings.ToLower(strings.Join(strings.Fields(summary), " "))
+	for _, hardMarker := range []string{
+		"assert",
+		"access denied",
+		"build stopped",
+		"fatal error",
+		"fail at",
+		"failed test",
+		"linker command failed",
+		"out of memory",
+		"panic:",
+		"permission denied",
+		"segmentation fault",
+		"sigsegv",
+		"test failed",
+		"traceback",
+		"undefined reference",
+		"prefill 失败",
+		"decode 失败",
+		"编译失败",
+		"构建失败",
+	} {
+		if strings.Contains(lower, hardMarker) {
+			return false
+		}
+	}
+	for _, usageMarker := range []string{
+		"unknown flag",
+		"unknown option",
+		"unknown argument",
+		"unknown parameter",
+		"unknown shorthand flag",
+		"unrecognized option",
+		"unrecognized flag",
+		"unrecognized argument",
+		"unrecognized arguments",
+		"unrecognized parameter",
+		"unexpected argument",
+		"unexpected option",
+		"unexpected flag",
+		"invalid option",
+		"invalid flag",
+		"illegal option",
+		"flag provided but not defined",
+		"no such option",
+		"missing required argument",
+		"missing argument",
+		"requires an argument",
+		"option requires an argument",
+		"expected one argument",
+		"the following required arguments were not provided",
+		"too many arguments",
+		"not enough arguments",
+		"a parameter cannot be found that matches parameter name",
+		"未知参数",
+		"未知选项",
+		"未知标志",
+		"无效参数",
+		"无效选项",
+		"参数错误",
+		"缺少参数",
+		"缺少必需参数",
+		"不支持的参数",
+		"不支持的选项",
+	} {
+		if strings.Contains(lower, usageMarker) {
+			return true
+		}
+	}
+	return false
 }
 
 func subAgentCommandFailureCanBeResolvedByLaterVerification(cmd CodingSubAgentCommandResult) bool {
@@ -19833,13 +20074,25 @@ func (c *codingSubAgentCallbacks) buildTaskUserMessage() string {
 		appendCodingReviewContext(&out, c.prevOutputs)
 		return out.String()
 	}
-	b.WriteString(fmt.Sprintf("请执行以下编码任务：\n\n## T%d: %s\n\n", taskDisplayNumber(c.task), compactSubAgentTaskTitle(c.task.Title)))
+	inspectionRole := c.subagent != nil && c.subagent.nestDepth > 0 &&
+		(c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer)
+	if inspectionRole {
+		if c.subagent.role == codingRoleReviewer {
+			b.WriteString(fmt.Sprintf("请执行以下只读审查/验证任务（不要修改文件）：\n\n## T%d: %s\n\n", taskDisplayNumber(c.task), compactSubAgentTaskTitle(c.task.Title)))
+		} else {
+			b.WriteString(fmt.Sprintf("请执行以下只读探索任务（不要修改文件或运行命令）：\n\n## T%d: %s\n\n", taskDisplayNumber(c.task), compactSubAgentTaskTitle(c.task.Title)))
+		}
+	} else {
+		b.WriteString(fmt.Sprintf("请执行以下编码任务：\n\n## T%d: %s\n\n", taskDisplayNumber(c.task), compactSubAgentTaskTitle(c.task.Title)))
+	}
 	if c.task.Description != "" {
 		b.WriteString(compactSubAgentTaskDescription(c.task.Description))
 		b.WriteString("\n\n")
 	}
 	if c.usesUncorrelatedStaticCompatibilityModelSurface() {
 		appendCodingSubAgentCompatibilityChecklist(&b)
+	} else if inspectionRole {
+		appendCodingSubAgentInspectionChecklist(&b, c.subagent.role)
 	} else {
 		appendCodingSubAgentPreflightChecklist(&b, c.codingQualityGateOn(), codingTaskIsHostCompileRepair(c.task))
 	}
@@ -19882,6 +20135,23 @@ func appendCodingSubAgentCompatibilityChecklist(b *strings.Builder) {
 	b.WriteString("2. 本轮不能直接执行实现、运行验证、派生子任务或提交结构化定位结果；不要尝试猜测未列出的工具。\n")
 	b.WriteString("3. 若任务需要这些操作，说明已收集的证据，并给出可由后续相关执行工作流完成的最小步骤。\n")
 	b.WriteString("4. 若本轮列出了 todo_write，只能携带定义中的 expected_revision 和 expected_version 更新清单；过期结果必须重新读取状态。\n\n")
+}
+
+func appendCodingSubAgentInspectionChecklist(b *strings.Builder, role codingSubAgentRole) {
+	if b == nil {
+		return
+	}
+	if role == codingRoleReviewer {
+		b.WriteString("**只读审查/验证要求**：\n")
+		b.WriteString("1. 先阅读相关代码与 git_diff，必要时使用 bash 执行只读诊断或验证命令；不要修改文件或改变仓库状态。\n")
+		b.WriteString("2. 有 .codegraph/ 时，结构、符号和调用关系优先 code_navigation；不知道名字、问行为或模块归属时用 code_search；精确文本用 ripgrep。\n")
+		b.WriteString("3. 完成后给出结构化问题清单、验证结果与建议；若任务含验收标准，逐项对应验证结论。\n\n")
+		return
+	}
+	b.WriteString("**只读探索要求**：\n")
+	b.WriteString("1. 先用 code_navigation（有 .codegraph/ 时）、code_search、Glob/ripgrep/read_file 收集可核查的路径、符号与根因证据；已经返回行的正文搜索直接复用，不要重复搜索。\n")
+	b.WriteString("2. 本步骤是只读探索角色，不修改文件、不运行 shell/编译命令；涉及改码、编译、命令执行或实机验证的子项，请在结论中明确交由后续实现/验证步骤完成。\n")
+	b.WriteString("3. 仅当排查已有代码的 bug 时，在确认根因后可调用 report_localization 记录定位证据。\n\n")
 }
 
 func compactCodingSubAgentTaskUserMessage(message string) string {
@@ -22661,12 +22931,18 @@ func runTaskWithSubAgentRuntimeOptions(
 		if identity, ok := bindVerifiedCodingTaskHandle(sa.verifiedTaskRelationService, sa.verifiedTaskSubject, sa.verifiedTaskHandle, store, request); ok {
 			sa.dynamicInvocationIdentity = identity
 		}
-		// The correlated local boundary exists only when the durable identity
-		// and the host-issued local workspace binding are both present. Either
-		// one missing keeps the S0.5 read-only compatibility surface; neither is
-		// ever reconstructed from projectPath, task text, or runtime fields.
+		// The correlated local boundary exists when the durable identity is
+		// complete; writable turns additionally require the host-issued local
+		// workspace binding. Read-only turns (explore/review/inquiry/goal-plan)
+		// deliberately strip staticWorkspaceBinding at ingress so they never
+		// carry writable workspace authority, yet they still run inside the
+		// host-verified desktop coding boundary rather than falling back to the
+		// S0.5 uncorrelated compatibility surface. Neither identity nor
+		// workspace is ever reconstructed from projectPath, task text, or
+		// runtime fields.
 		sa.correlatedLocalExecution = sa.dynamicInvocationIdentity != nil &&
-			sa.dynamicInvocationIdentity.complete() && sa.staticWorkspaceBinding.complete()
+			sa.dynamicInvocationIdentity.complete() &&
+			(!writableSurface || sa.staticWorkspaceBinding.complete())
 		// verifiedBound only means a relation handle was issued. The writable
 		// surface exists only after that handle is anchored to this attempt
 		// and the workspace binding is complete. An implementation turn that

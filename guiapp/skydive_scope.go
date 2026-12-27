@@ -183,6 +183,12 @@ func skydiveScopeCheckReason(beat *skydiveBeat, call skydiveToolCall) (bool, str
 	if !skydiveScopeEnabled() || beat == nil || beat.foregroundRoot == 0 {
 		return true, ""
 	}
+	// Launching a new app or focusing another window does not target the
+	// previously observed window's geometry; minimizing/hiding the old window
+	// must never block opening or switching to the requested app.
+	if call.Tool == "computer_launch" || call.Tool == "computer_focus" {
+		return true, ""
+	}
 	x, y, hasPoint := skydiveCallPoint(call)
 	if hasPoint {
 		root, known := skydiveHitTest(x, y)

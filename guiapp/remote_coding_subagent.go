@@ -188,6 +188,11 @@ func (r *RemoteCodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request
 	child.runtimeAttempt = &request.Attempt
 	child.executionCtx = ctx
 	child.prepareAdmittedReadOnlyChildSemanticState(request)
+	// Admitted remote read-only children run inside the same host-verified
+	// runtime Attempt boundary as ExecuteTask, so they must not fall back to
+	// the S0.5 uncorrelated compatibility surface. Require a populated
+	// AttemptID so a zero-value ExecutionRequest stays fail-closed.
+	child.correlatedRemoteExecution = strings.TrimSpace(request.Attempt.AttemptID) != ""
 	result := child.executeTask(request.Task.RequestedWork, remoteCodingSpawnRolePromptHint(child.role))
 	if result == nil {
 		return codingReadOnlyChildRefusal(codingruntime.TaskFailed, "no_result")

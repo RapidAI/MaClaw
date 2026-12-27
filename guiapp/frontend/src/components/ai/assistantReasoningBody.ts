@@ -183,6 +183,192 @@ function partialThinkSuffixLen(source: string, markers: string[]): number {
     return best;
 }
 
+function isBlankLineBreakAt(source: string, at: number): boolean {
+    if (at < 0 || at >= source.length) return false;
+    let j = at;
+    if (source.charCodeAt(j) === 13 /* \r */) j++;
+    if (j >= source.length || source.charCodeAt(j) !== 10 /* \n */) return false;
+    j++;
+    while (j < source.length) {
+        const c = source.charCodeAt(j);
+        if (c === 32 /* ' ' */ || c === 9 /* \t */ || c === 13 /* \r */) {
+            j++;
+            continue;
+        }
+        return c === 10 /* \n */;
+    }
+    return false;
+}
+
+/**
+ * If a CommonMark fenced code block opens at lineStart, return the index right
+ * after its closing fence line (or source.length if unclosed). Otherwise -1.
+ */
+function skipFencedCodeBlock(source: string, lineStart: number): number {
+    let p = lineStart;
+    while (p < source.length && (source.charCodeAt(p) === 32 /* ' ' */ || source.charCodeAt(p) === 9 /* \t */)) {
+        p++;
+    }
+    if (p >= source.length) return -1;
+    const ch = source.charCodeAt(p);
+    if (ch !== 96 /* ` */ && ch !== 126 /* ~ */) return -1;
+    let fenceLen = 0;
+    while (p + fenceLen < source.length && source.charCodeAt(p + fenceLen) === ch) {
+        fenceLen++;
+    }
+    if (fenceLen < 3) return -1;
+    let nl = source.indexOf("\n", p + fenceLen);
+    if (nl < 0) nl = source.length;
+    if (ch === 96 /* ` */) {
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        for (let k = p + fenceLen; k < nl; k++) {
+            if (source.charCodeAt(k) === 96 /* ` */) return -1;
+        }
+    }
+    let line = nl < source.length ? nl + 1 : source.length;
+    while (line < source.length) {
+        let nextNl = source.indexOf("\n", line);
+        if (nextNl < 0) nextNl = source.length;
+        let q = line;
+        while (q < nextNl && (source.charCodeAt(q) === 32 /* ' ' */ || source.charCodeAt(q) === 9 /* \t */)) {
+            q++;
+        }
+        let closeLen = 0;
+        while (q + closeLen < nextNl && source.charCodeAt(q + closeLen) === ch) {
+            closeLen++;
+        }
+        if (closeLen >= fenceLen) {
+            let tail = q + closeLen;
+            while (tail < nextNl) {
+                const tc = source.charCodeAt(tail);
+                if (tc !== 32 && tc !== 9 && tc !== 13) break;
+                tail++;
+            }
+            if (tail === nextNl) {
+                return nextNl < source.length ? nextNl + 1 : source.length;
+            }
+        }
+        line = nextNl < source.length ? nextNl + 1 : source.length;
+    }
+    return source.length;
+}
+
+function matchThinkMarkerAt(source: string, at: number, markers: string[]): number {
+    let bestLen = 0;
+    for (const tag of markers) {
+        if (tag.length > bestLen && matchASCIIFoldAt(source, at, tag)) {
+            bestLen = tag.length;
+        }
+    }
+    return bestLen;
+}
+
+/**
+ * Find the earliest think open (and optionally close) marker at or after `from`
+ * that is NOT inside a Markdown fenced code block or inline code span.
+ * When `holdPartial` is true, an unclosed backtick span in the trailing
+ * paragraph (no blank line after it) is treated as an in-progress code span.
+ */
+function findThinkMarkerOutsideCode(
+    source: string,
+    from: number,
+    includeClose: boolean,
+    holdPartial: boolean,
+): { at: number; len: number; kind: "open" | "close" } | null | { insideCodeAtEnd: true } {
+    // Fast path: if there are no backticks or tildes from `from` onward, fall
+    // back directly to the jump-scan.
+    if (source.indexOf("`", from) < 0 && source.indexOf("~", from) < 0) {
+        const open = thinkMarkerAt(source, from, THINK_OPEN_MARKERS);
+        const close = includeClose ? thinkMarkerAt(source, from, THINK_CLOSE_MARKERS) : null;
+        if (close && (!open || close.at < open.at)) {
+            return { at: close.at, len: close.len, kind: "close" };
+        }
+        if (open) {
+            return { at: open.at, len: open.len, kind: "open" };
+        }
+        return null;
+    }
+
+    // Memoize failed inline-code searches per backtick count to guarantee O(N)
+    // worst-case time even on input with many unclosed backticks.
+    const failedInlineUntil = new Map<number, number>();
+    let pos = from;
+    while (pos < source.length) {
+        if (pos === 0 || source.charCodeAt(pos - 1) === 10 /* \n */) {
+            const fenceEnd = skipFencedCodeBlock(source, pos);
+            if (fenceEnd >= 0) {
+                if (fenceEnd >= source.length) return { insideCodeAtEnd: true };
+                pos = fenceEnd;
+                continue;
+            }
+        }
+        const ch = source.charCodeAt(pos);
+        if (ch === 96 /* ` */) {
+            let ticks = 1;
+            while (pos + ticks < source.length && source.charCodeAt(pos + ticks) === 96 /* ` */) {
+                ticks++;
+            }
+            const knownFailEnd = failedInlineUntil.get(ticks);
+            if (knownFailEnd !== undefined && pos < knownFailEnd) {
+                if (holdPartial && knownFailEnd === source.length) {
+                    return { insideCodeAtEnd: true };
+                }
+                pos += ticks;
+                continue;
+            }
+            let j = pos + ticks;
+            let closedAt = -1;
+            let hitBlank = false;
+            while (j < source.length) {
+                const jc = source.charCodeAt(j);
+                if (jc === 10 /* \n */ || jc === 13 /* \r */) {
+                    if (isBlankLineBreakAt(source, j)) {
+                        hitBlank = true;
+                        break;
+                    }
+                    j++;
+                    continue;
+                }
+                if (jc === 96 /* ` */) {
+                    let closeTicks = 1;
+                    while (j + closeTicks < source.length && source.charCodeAt(j + closeTicks) === 96 /* ` */) {
+                        closeTicks++;
+                    }
+                    if (closeTicks === ticks) {
+                        closedAt = j + closeTicks;
+                        break;
+                    }
+                    j += closeTicks;
+                    continue;
+                }
+                j++;
+            }
+            if (closedAt >= 0) {
+                pos = closedAt;
+                continue;
+            }
+            failedInlineUntil.set(ticks, j);
+            if (holdPartial && !hitBlank) {
+                return { insideCodeAtEnd: true };
+            }
+            pos += ticks;
+            continue;
+        }
+        if (ch === 60 /* < */ || ch === 38 /* & */) {
+            const openLen = matchThinkMarkerAt(source, pos, THINK_OPEN_MARKERS);
+            const closeLen = includeClose ? matchThinkMarkerAt(source, pos, THINK_CLOSE_MARKERS) : 0;
+            if (closeLen > 0 && openLen === 0) {
+                return { at: pos, len: closeLen, kind: "close" };
+            }
+            if (openLen > 0) {
+                return { at: pos, len: openLen, kind: "open" };
+            }
+        }
+        pos++;
+    }
+    return null;
+}
+
 /**
  * Move inline think blocks out of a visible reply. The inside is reasoning.
  * A close with no earlier open is the vLLM prefill shape: the prefix is
@@ -190,7 +376,8 @@ function partialThinkSuffixLen(source: string, markers: string[]): number {
  * such close is consumed; a later close stays visible. While live, a
  * trailing fragment of a tag stays out of the bubble until the next chunk
  * shows whether it is a tag. Matching folds ASCII only, so a character
- * whose lowercase form grows cannot shift the cut.
+ * whose lowercase form grows cannot shift the cut. Markers inside Markdown
+ * fenced code blocks or inline code spans are literal code and stay visible.
  */
 export function splitInlineThinkTags(text: string, holdPartial = false): { content: string; reasoning: string } {
     const source = text || "";
@@ -208,45 +395,30 @@ export function splitInlineThinkTags(text: string, holdPartial = false): { conte
         reasoning = reasoning ? `${reasoning}\n${trimmed}` : trimmed;
     };
     while (i < source.length) {
-        if (!inside && !implicitClosed && !sawExplicitOpen) {
-            const open = thinkMarkerAt(source, i, THINK_OPEN_MARKERS);
-            const close = thinkMarkerAt(source, i, THINK_CLOSE_MARKERS);
-            if (close && (!open || close.at < open.at)) {
-                pushThought(source.slice(i, close.at));
-                i = close.at + close.len;
+        if (!inside) {
+            const includeClose = !implicitClosed && !sawExplicitOpen;
+            const found = findThinkMarkerOutsideCode(source, i, includeClose, holdPartial);
+            if (!found || "insideCodeAtEnd" in found) {
+                let rest = source.slice(i);
+                if (holdPartial && !found) {
+                    let n = partialThinkSuffixLen(rest, THINK_OPEN_MARKERS);
+                    if (includeClose) {
+                        const c = partialThinkSuffixLen(rest, THINK_CLOSE_MARKERS);
+                        if (c > n) n = c;
+                    }
+                    if (n > 0) rest = rest.slice(0, -n);
+                }
+                content += rest;
+                break;
+            }
+            if (found.kind === "close") {
+                pushThought(source.slice(i, found.at));
+                i = found.at + found.len;
                 implicitClosed = true;
                 continue;
             }
-            if (!open) {
-                let rest = source.slice(i);
-                if (holdPartial) {
-                    let n = partialThinkSuffixLen(rest, THINK_OPEN_MARKERS);
-                    const c = partialThinkSuffixLen(rest, THINK_CLOSE_MARKERS);
-                    if (c > n) n = c;
-                    if (n > 0) rest = rest.slice(0, -n);
-                }
-                content += rest;
-                break;
-            }
-            content += source.slice(i, open.at);
-            i = open.at + open.len;
-            inside = true;
-            sawExplicitOpen = true;
-            continue;
-        }
-        if (!inside) {
-            const open = thinkMarkerAt(source, i, THINK_OPEN_MARKERS);
-            if (!open) {
-                let rest = source.slice(i);
-                if (holdPartial) {
-                    const n = partialThinkSuffixLen(rest, THINK_OPEN_MARKERS);
-                    if (n > 0) rest = rest.slice(0, -n);
-                }
-                content += rest;
-                break;
-            }
-            content += source.slice(i, open.at);
-            i = open.at + open.len;
+            content += source.slice(i, found.at);
+            i = found.at + found.len;
             inside = true;
             sawExplicitOpen = true;
             continue;
@@ -266,6 +438,40 @@ export function splitInlineThinkTags(text: string, holdPartial = false): { conte
         inside = false;
     }
     return { content, reasoning };
+}
+
+/**
+ * Strip closed <think>...</think> blocks that appear outside Markdown fenced
+ * code blocks and inline code spans, leaving unclosed tags and code examples
+ * intact.
+ */
+export function stripClosedThinkTagsOutsideCode(text: string): string {
+    const source = text || "";
+    if (!source || !source.includes("<")) return source;
+    let out = "";
+    let i = 0;
+    while (i < source.length) {
+        const found = findThinkMarkerOutsideCode(source, i, false, false);
+        if (!found || "insideCodeAtEnd" in found) {
+            if (i === 0) return source;
+            out += source.slice(i);
+            break;
+        }
+        if (source.charCodeAt(found.at) !== 60 /* < */) {
+            out += source.slice(i, found.at + found.len);
+            i = found.at + found.len;
+            continue;
+        }
+        const close = thinkMarkerAt(source, found.at + found.len, ["</think>"]);
+        if (!close) {
+            if (i === 0) return source;
+            out += source.slice(i);
+            break;
+        }
+        out += source.slice(i, found.at);
+        i = close.at + close.len;
+    }
+    return out;
 }
 
 const INTERNAL_MONOLOGUE_RE = new RegExp(

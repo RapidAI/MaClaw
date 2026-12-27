@@ -9982,7 +9982,28 @@ func (a *App) EffectiveWorkingDirForOwner(ownerID string) string {
 	return a.exclusiveWorkRoot(projectPath, a.effectiveWorkingDirUnisolated(ownerID))
 }
 
-func (a *App) effectiveWorkingDirUnisolated(ownerID string) string {
+// BoundProjectDirForOwner returns the local project directory explicitly bound
+// to this runtime conversation owner (via repo-maint guard, cloud mount, tab
+// override, working_dir tag, or project-session owner id), run through the
+// exclusive work-root policy. It returns empty when no project directory is
+// bound and never falls back to the managed workspace/ sandbox or the global
+// EffectiveWorkspaceDir().
+func (a *App) BoundProjectDirForOwner(ownerID string) string {
+	if dir, active, blocked := a.repoMaintGuardForOwner(ownerID); active {
+		if blocked {
+			return ""
+		}
+		return dir
+	}
+	projectPath := projectPathFromSessionOwnerID(ownerID)
+	dir := a.boundProjectDirUnisolated(ownerID)
+	if dir == "" {
+		return ""
+	}
+	return a.exclusiveWorkRoot(projectPath, dir)
+}
+
+func (a *App) boundProjectDirUnisolated(ownerID string) string {
 	projectPath := projectPathFromSessionOwnerID(ownerID)
 	cloudDir := ""
 	if a != nil && projectPath != "" {
@@ -10009,6 +10030,14 @@ func (a *App) effectiveWorkingDirUnisolated(ownerID string) string {
 	if wd := a.codingTaskTaggedWorkRoot(projectPath); wd != "" {
 		return wd
 	}
+	return ""
+}
+
+func (a *App) effectiveWorkingDirUnisolated(ownerID string) string {
+	if dir := a.boundProjectDirUnisolated(ownerID); dir != "" {
+		return dir
+	}
+	projectPath := projectPathFromSessionOwnerID(ownerID)
 	if execDir := a.managedTaskExecutionDirForDisplay(projectPath); execDir != "" {
 		// An unconfigured managed task executes in its workspace/ sandbox
 		// (see im_tools_local.go), never the desktop default. Return the same

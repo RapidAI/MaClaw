@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -79,15 +80,68 @@ func callWithSkydiveVision(supports bool, fn func()) {
 	fn()
 }
 
+// observeContexts binds a goroutine-local cancellation context while a
+// real-time observe (e.g. Skydive) is running so downstream stages (YOLO/a11y/
+// OCR/vision-OCR HTTP) can abort immediately when the caller times out or
+// disarms without breaking the existing OCRProvider/observe signatures.
+var (
+	observeContextMu sync.Mutex
+	observeContexts  = map[uint64][]context.Context{}
+)
+
+func callWithObserveContext(ctx context.Context, fn func()) {
+	if ctx == nil {
+		fn()
+		return
+	}
+	id := computerUseGoroutineID()
+	if id == 0 {
+		fn()
+		return
+	}
+	observeContextMu.Lock()
+	observeContexts[id] = append(observeContexts[id], ctx)
+	observeContextMu.Unlock()
+	defer func() {
+		observeContextMu.Lock()
+		stack := observeContexts[id]
+		if len(stack) <= 1 {
+			delete(observeContexts, id)
+		} else {
+			observeContexts[id] = stack[:len(stack)-1]
+		}
+		observeContextMu.Unlock()
+	}()
+	fn()
+}
+
+func currentObserveContext() context.Context {
+	id := computerUseGoroutineID()
+	if id == 0 {
+		return context.Background()
+	}
+	observeContextMu.Lock()
+	defer observeContextMu.Unlock()
+	stack := observeContexts[id]
+	if len(stack) == 0 || stack[len(stack)-1] == nil {
+		return context.Background()
+	}
+	return stack[len(stack)-1]
+}
+
+func currentComputerUseTurnVision() (known, supports bool) {
+	globalComputerUse.mu.Lock()
+	known = globalComputerUse.turnVisionKnown
+	supports = globalComputerUse.turnVision
+	globalComputerUse.mu.Unlock()
+	return known, supports
+}
+
 func computerUseLLMSupportsVision() bool {
 	if v, ok := boundSkydiveVisionOverride(); ok {
 		return v
 	}
-	globalComputerUse.mu.Lock()
-	known := globalComputerUse.turnVisionKnown
-	turn := globalComputerUse.turnVision
-	globalComputerUse.mu.Unlock()
-	if known {
+	if known, turn := currentComputerUseTurnVision(); known {
 		return turn
 	}
 	if computerUseVisionFn == nil {

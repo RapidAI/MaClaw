@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -327,5 +328,30 @@ func TestVisionFirstOCRProvider_UnsupportedReleasesHalfOpenProbe(t *testing.T) {
 	p.cbMu.Unlock()
 	if !reopened {
 		t.Fatal("breaker did not re-open after post-probe real failure")
+	}
+}
+
+func TestVisionFirstOCRProvider_CanceledDoesNotFallbackOrTripBreaker(t *testing.T) {
+	var visionCalls int
+	vision := NewLLMVisionProvider(func(_, _ string) (string, error) {
+		visionCalls++
+		return "", context.Canceled
+	})
+	fallback := &stubOCRProvider{results: []OCRResult{{Text: "native"}}}
+	p := NewVisionFirstOCRProvider(vision, fallback, nil)
+	p.cbMaxFailure = 2
+	p.cbCooldown = time.Minute
+
+	for i := 0; i < 4; i++ {
+		_, err := p.Recognize("png")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("call %d: err = %v, want context.Canceled", i, err)
+		}
+	}
+	if fallback.calls != 0 {
+		t.Fatalf("fallback called %d times on canceled requests, want 0", fallback.calls)
+	}
+	if visionCalls != 4 {
+		t.Fatalf("visionCalls = %d, want 4 (canceled must not trip circuit breaker)", visionCalls)
 	}
 }

@@ -291,11 +291,19 @@ func (a *App) SetVectorSearchEnabled(enabled bool) error {
 		if a.toolRouter != nil {
 			a.toolRouter.SetEmbedder(noop)
 		}
+		knowledgeAutoRecallStoreMu.Lock()
+		if knowledgeAutoRecallStore != nil {
+			knowledgeAutoRecallStore.UseEmbedder(noop)
+		}
+		knowledgeAutoRecallStoreMu.Unlock()
 		codingKnowledgeStoreMu.Lock()
 		if a.codingKnowledgeStore != nil {
 			a.codingKnowledgeStore.Inner().UseEmbedder(noop)
 		}
 		codingKnowledgeStoreMu.Unlock()
+		if a.imHandler != nil && a.imHandler.toolBuilder != nil {
+			a.imHandler.toolBuilder.SetEmbedder(noop)
+		}
 		if a.remoteSessions != nil && a.remoteSessions.hubClient != nil {
 			if handler := a.remoteSessions.hubClient.currentIMHandler(); handler != nil && handler.toolBuilder != nil {
 				handler.toolBuilder.SetEmbedder(noop)

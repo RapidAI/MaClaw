@@ -806,17 +806,41 @@ function matchesActiveTaskRowContext(
     if (!copied && expertID) return false;
     const target = normalizeProjectSessionPath(proj.project_path);
     if (target && target === ctx.activePath) return true;
-    // A copy shares the source working directory. Matching that directory
-    // would light up the copy while the source chat is the open tab.
+    // A copy shares the source workspace. Matching that workspace would light
+    // up the copy while the source chat is the open tab.
     if (copied) return false;
-    const workDir = normalizeProjectSessionPath(proj.working_dir);
-    if (workDir && workDir === ctx.activePath) return true;
-    // Resume points the tab at the cache, or at a file inside it. That path
-    // is this workspace. A second task has its own directory, so the shared
-    // cache must not select this row.
+    // Do NOT match local working_dir against ctx.activePath: multiple tasks in
+    // the same directory folder share one working_dir, so opening a task whose
+    // project_path is that directory would highlight every sibling in the folder.
+    // Cloud workspace resume points the tab at the cache (or a file inside it);
+    // match that case by cloud workspace id only.
     const rowWorkspaceId = cloudWorkspaceIdFromTaskFields(proj);
     const activeCacheId = cloudWorkspaceIdFromPath(ctx.activePath);
     return !!rowWorkspaceId && !!activeCacheId && rowWorkspaceId === activeCacheId;
+}
+
+/** Resolve at most one winning row in the visible list for the active assistant tab.
+ * Exact project_path matches win over fuzzy fallbacks (cloud workspace cache path
+ * or legacy expert tabs without a task path), so switching tasks never paints a
+ * selection box on multiple sibling rows. */
+function resolveActiveListedTask(
+    tasks: readonly TaskManagementItem[],
+    ctx: ActiveTaskRowMatchContext | null,
+    isLiveExpertTask?: (task: Pick<TaskManagementItem, 'project_path' | 'tags'>) => boolean,
+): TaskManagementItem | null {
+    if (!ctx) return null;
+    let fallback: TaskManagementItem | null = null;
+    for (const proj of tasks) {
+        if (!matchesActiveTaskRowContext(proj, ctx)) continue;
+        if (ctx.activePath && normalizeProjectSessionPath(proj.project_path) === ctx.activePath) {
+            return proj;
+        }
+        if (ctx.expertId && !ctx.activePath && isLiveExpertTask?.(proj)) {
+            return proj;
+        }
+        if (!fallback) fallback = proj;
+    }
+    return fallback;
 }
 
 /** True when this durable task row is the currently visible AI assistant tab. */
@@ -880,10 +904,6 @@ export function isLiveRunningTaskRow(task: TaskManagementItem, ctx: LiveRunningR
     if (ctx.busyPathSet.size > 0) {
         const target = normalizeProjectSessionPath(task.project_path);
         if (target && ctx.busyPathSet.has(target)) return true;
-        if (!copied) {
-            const workDir = normalizeProjectSessionPath(task.working_dir);
-            if (workDir && ctx.busyPathSet.has(workDir)) return true;
-        }
     }
     if (!copied && ctx.busyWorkspaceIdSet.size > 0) {
         const rowWorkspaceId = cloudWorkspaceIdFromTaskFields(task);
@@ -4289,10 +4309,11 @@ export const SidebarTaskManagement = memo(({
         || workspaceFilterCounts.cloud > 0
         || workspaceFilterCounts.remote > 0;
     const taskListRef = useRef<HTMLDivElement | null>(null);
-    const activeListedTask = useMemo(() => {
-        if (!activeRowContext) return null;
-        return visibleTasks.find(proj => matchesActiveTaskRowContext(proj, activeRowContext)) ?? null;
-    }, [visibleTasks, activeRowContext]);
+    const activeListedTask = useMemo(
+        () => resolveActiveListedTask(visibleTasks, activeRowContext, isLiveExpertRow),
+        [visibleTasks, activeRowContext, isLiveExpertRow],
+    );
+    const activeListedTaskPath = activeListedTask ? normalizeProjectSessionPath(activeListedTask.project_path) : '';
     const activeFolderKind = activeListedTask ? taskListFolderKind(activeListedTask, archivedTaskKeys) : null;
     const activeRowPresent = activeListedTask != null;
     // Identity of the task whose folder we already revealed. A fresh object for
@@ -6781,7 +6802,10 @@ export const SidebarTaskManagement = memo(({
                 ? remote.detailPath === proj.project_path
                 : openCloudId
                     ? false
-                    : (activeRowContext ? matchesActiveTaskRowContext(proj, activeRowContext) : false);
+                    : (activeListedTask !== null && (
+                        proj === activeListedTask
+                        || (activeListedTaskPath !== '' && normalizeProjectSessionPath(proj.project_path) === activeListedTaskPath)
+                    ));
             const isOpen = !remote.selected && isTaskInstanceOpen(proj);
             const remoteOpening = !!remote.selected && remote.detailLoading && remote.detailPath === proj.project_path;
             const isBusy = (!remote.selected && (openingTaskPath === proj.project_path || isRemoving)) || remoteOpening;

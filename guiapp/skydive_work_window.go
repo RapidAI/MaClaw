@@ -56,7 +56,7 @@ const (
 
 var (
 	skydiveWorkCompactMu      sync.Mutex
-	skydiveWorkCompact        bool
+	skydiveWorkCompact        = true
 	skydiveWorkCompactApplied *bool
 	skydiveWorkMu             sync.Mutex
 	skydiveWorkWin            *application.WebviewWindow
@@ -111,14 +111,15 @@ var (
 // G3 placement modes, chosen in the L0 panel before arming and
 // fixed for the session (the mode is read once at show time).
 const (
-	skydiveWorkPositionCenter   = "center"
-	skydiveWorkPositionFollow   = "follow"
-	skydiveWorkPositionTopRight = "top_right"
+	skydiveWorkPositionBottomRight = "bottom_right"
+	skydiveWorkPositionCenter      = "center"
+	skydiveWorkPositionFollow      = "follow"
+	skydiveWorkPositionTopRight    = "top_right"
 )
 
 var (
 	skydiveWorkPositionMu   sync.Mutex
-	skydiveWorkPositionMode = skydiveWorkPositionCenter
+	skydiveWorkPositionMode = skydiveWorkPositionTopRight
 )
 
 // SkydiveSetWorkCardPositionMode is the L0 panel's binding for the G3
@@ -131,7 +132,7 @@ func (a *App) SkydiveSetWorkCardPositionMode(mode string) error {
 		return errors.New("skydive is armed; work-card position is fixed for this session")
 	}
 	switch mode {
-	case skydiveWorkPositionCenter, skydiveWorkPositionFollow, skydiveWorkPositionTopRight:
+	case skydiveWorkPositionBottomRight, skydiveWorkPositionCenter, skydiveWorkPositionFollow, skydiveWorkPositionTopRight:
 	default:
 		return errors.New("unknown skydive work-card position mode: " + mode)
 	}
@@ -277,6 +278,22 @@ func skydiveWorkPlacement(mode string, fg *skydiveRect, screenW, screenH int, ma
 		if fg != nil && fg.W > 0 && fg.H > 0 {
 			fx, fy := skydiveWorkOrigin(fg.X, fg.Y, fg.W, fg.H, cardW, cardH)
 			return fx, fy, true
+		}
+	case skydiveWorkPositionBottomRight:
+		if screenW > cardW && screenH > cardH {
+			const (
+				margin       = 16
+				bottomMargin = 56 // clear the Windows taskbar
+			)
+			x := screenW - cardW - margin
+			y := screenH - cardH - bottomMargin
+			if x < 0 {
+				x = 0
+			}
+			if y < 0 {
+				y = 0
+			}
+			return x, y, true
 		}
 	case skydiveWorkPositionTopRight:
 		if screenW > cardW && screenH > cardH {

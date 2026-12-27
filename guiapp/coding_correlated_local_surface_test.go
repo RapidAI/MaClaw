@@ -1,13 +1,19 @@
 package guiapp
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -259,4 +265,360 @@ func TestExecuteTaskStopsBeforeModelWhenWritableSurfaceUnbound(t *testing.T) {
 	if result == nil || result.Status != TaskExecFailed || !strings.Contains(result.Error, "可写执行面") {
 		t.Fatalf("unbound writable surface must fail before the model loop, got %+v", result)
 	}
+}
+
+type codingCapturedModelRequest struct {
+	System string
+	User   string
+	Tools  map[string]bool
+}
+
+func newCodingTestCaptureServer(t *testing.T, respID string) (*httptest.Server, func() codingCapturedModelRequest) {
+	t.Helper()
+	var mu sync.Mutex
+	var captured codingCapturedModelRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+		mu.Lock()
+		if captured.Tools == nil {
+			captured.Tools = map[string]bool{}
+			for _, m := range payload.Messages {
+				if m.Role == "system" && captured.System == "" {
+					captured.System = m.Content
+				}
+				if m.Role == "user" && captured.User == "" {
+					captured.User = m.Content
+				}
+			}
+			for _, tl := range payload.Tools {
+				if tl.Function.Name != "" {
+					captured.Tools[tl.Function.Name] = true
+				}
+			}
+		}
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"id":"`+respID+`","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	return server, func() codingCapturedModelRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return captured
+	}
+}
+
+// Regression: host-dispatched read-only steps (explore, review, inquiry) with a
+// verified desktop ingress deliberately strip staticWorkspaceBinding so they
+// never carry writable workspace authority. They still run inside the verified
+// local coding boundary and must NOT fall back to the S0.5 uncorrelated
+// compatibility surface (which hijacked the prompt into "Coding compatibility
+// mode" / "只读安全兼容模式" and stripped reviewer bash & report_localization).
+func TestVerifiedReadOnlyRootStepsUseCorrelatedLocalSurfaceWithoutWritableWorkspace(t *testing.T) {
+	runStep := func(t *testing.T, withIngress bool, task *TaskItem) codingCapturedModelRequest {
+		t.Helper()
+		server, getCaptured := newCodingTestCaptureServer(t, "resp-ro-1")
+		defer server.Close()
+
+		app := &App{testHomeDir: t.TempDir()}
+		t.Cleanup(func() {
+			CloseAutoRecallStore()
+			closeCodingKnowledgeStore(t, app)
+			app.closeCodingRuntimeStore()
+			app.closeCodingTaskRelationService()
+			if app.auditLog != nil {
+				_ = app.auditLog.Close()
+				app.auditLog = nil
+			}
+			if app.memoryStore != nil {
+				app.memoryStore.Stop()
+				app.memoryStore = nil
+			}
+			if app.enterpriseClient != nil {
+				_ = app.enterpriseClient.Close()
+				app.enterpriseClient = nil
+				app.enterpriseKnowledgeStore = nil
+			}
+		})
+		handler := &IMMessageHandler{app: app}
+		owner := projectSessionOwnerID("C:/workspace/read-only-check")
+		projectDir := t.TempDir()
+		loopCtx := NewLoopContext("coding-plan-approve", 1, nil)
+		loopCtx.UserID = owner
+		if withIngress {
+			loopCtx.CodingTaskIngressToken = app.beginDesktopCodingTaskIngress(owner)
+			if loopCtx.CodingTaskIngressToken == "" {
+				t.Fatal("failed to mint desktop coding ingress token")
+			}
+		}
+		prevReviewModel := codingReviewModelForChild
+		codingReviewModelForChild = func(*IMMessageHandler, string) corelib.MaclawLLMConfig {
+			return corelib.MaclawLLMConfig{URL: server.URL, Model: "test-review-model", Protocol: "openai"}
+		}
+		defer func() { codingReviewModelForChild = prevReviewModel }()
+		cfg := corelib.MaclawLLMConfig{URL: server.URL, Model: "test-model", Protocol: "openai", RouteSource: mcpCallerModelRoute}
+		_ = runTaskWithSubAgentRuntimeOptions(handler, cfg, server.Client(), task, projectDir, "", "", nil, loopCtx, nil, nil, nil)
+		return getCaptured()
+	}
+
+	t.Run("verified explore uses inspection prompt and keeps report_localization", func(t *testing.T) {
+		got := runStep(t, true, &TaskItem{
+			Index:       1,
+			Title:       "排查推理链路对齐偏差",
+			Description: "修复 LFM3 推理陷入重复输出的 bug，先定位根因",
+			Kind:        v2.TaskKindExplore,
+			RequestKind: codingRequestImplementation,
+		})
+		if strings.Contains(got.System, "Coding compatibility mode") {
+			t.Fatalf("verified explore step fell back to compatibility mode:\n%s", got.System)
+		}
+		if !strings.Contains(got.System, "Local Inspection SubAgent") {
+			t.Fatalf("verified explore step missing inspection system prompt:\n%s", got.System)
+		}
+		if strings.Contains(got.User, "当前安全兼容模式") || strings.Contains(got.User, "Before editing") {
+			t.Fatalf("verified explore step got wrong user checklist:\n%s", got.User)
+		}
+		if !strings.Contains(got.User, "只读探索要求") {
+			t.Fatalf("verified explore step missing explorer checklist:\n%s", got.User)
+		}
+		if !got.Tools[reportLocalizationToolName] {
+			t.Fatalf("verified explore step must keep report_localization, got tools=%v", got.Tools)
+		}
+		for _, forbidden := range []string{"write_file", "edit_file", "edit_lines", "bash"} {
+			if got.Tools[forbidden] {
+				t.Fatalf("verified explore step must not expose %q, got tools=%v", forbidden, got.Tools)
+			}
+		}
+	})
+
+	t.Run("verified review uses reviewer prompt and keeps read-only bash and report_localization", func(t *testing.T) {
+		got := runStep(t, true, &TaskItem{
+			Index:       2,
+			Title:       "审查并验证修复",
+			Description: "审查 bug 修复的 diff 并运行检查",
+			Kind:        v2.TaskKindReview,
+			RequestKind: codingRequestImplementation,
+		})
+		if strings.Contains(got.System, "Coding compatibility mode") {
+			t.Fatalf("verified review step fell back to compatibility mode:\n%s", got.System)
+		}
+		if !strings.Contains(got.System, "Local Inspection SubAgent") {
+			t.Fatalf("verified review step missing inspection system prompt:\n%s", got.System)
+		}
+		if !strings.Contains(got.User, "只读审查/验证要求") {
+			t.Fatalf("verified review step missing reviewer checklist:\n%s", got.User)
+		}
+		if !got.Tools["bash"] || !got.Tools[reportLocalizationToolName] {
+			t.Fatalf("verified review step must keep bash and report_localization, got tools=%v", got.Tools)
+		}
+		for _, forbidden := range []string{"write_file", "edit_file", "edit_lines"} {
+			if got.Tools[forbidden] {
+				t.Fatalf("verified review step must not expose %q, got tools=%v", forbidden, got.Tools)
+			}
+		}
+	})
+
+	t.Run("verified inquiry stays correlated without compatibility prompt", func(t *testing.T) {
+		got := runStep(t, true, &TaskItem{
+			Index:       1,
+			Title:       "解释当前实现",
+			Description: "只读解释 model.rs 的前向链路",
+			RequestKind: codingRequestInquiry,
+		})
+		if strings.Contains(got.System, "Coding compatibility mode") {
+			t.Fatalf("verified inquiry step fell back to compatibility mode:\n%s", got.System)
+		}
+		if !got.Tools["bash"] {
+			t.Fatalf("verified inquiry step must keep read-only bash, got tools=%v", got.Tools)
+		}
+		for _, forbidden := range []string{"write_file", "edit_file", "edit_lines"} {
+			if got.Tools[forbidden] {
+				t.Fatalf("verified inquiry step must not expose %q, got tools=%v", forbidden, got.Tools)
+			}
+		}
+	})
+
+	t.Run("unverified explore without ingress keeps compatibility containment", func(t *testing.T) {
+		got := runStep(t, false, &TaskItem{
+			Index:       1,
+			Title:       "排查推理链路对齐偏差",
+			Description: "排查 bug 根因",
+			Kind:        v2.TaskKindExplore,
+			RequestKind: codingRequestImplementation,
+		})
+		if !strings.Contains(got.System, "Coding compatibility mode") {
+			t.Fatalf("unverified explore step must keep S0.5 compatibility mode:\n%s", got.System)
+		}
+		if got.Tools[reportLocalizationToolName] || got.Tools["bash"] {
+			t.Fatalf("unverified explore step must strip effectful/uncorrelated tools, got tools=%v", got.Tools)
+		}
+	})
+
+	t.Run("correlated goal plan phase still forbids codegraph bootstrap", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir(), correlatedLocalExecution: true},
+			task:     &TaskItem{Index: 1, Title: "plan", RequestKind: codingRequestImplementation},
+			reqCtx:   "[系统续接][plan] 先理解并分解目标，不要实现。\n本轮只做规划",
+		}
+		if cb.codegraphBootstrapAllowed() {
+			t.Fatal("goal plan phase must not bootstrap codegraph even when correlated")
+		}
+	})
+}
+
+func TestAdmittedReadOnlyChildrenPreserveCorrelatedSurface(t *testing.T) {
+	t.Run("local admitted explorer and reviewer children inherit correlated boundary", func(t *testing.T) {
+		for _, role := range []codingSubAgentRole{codingRoleExplorer, codingRoleReviewer} {
+			t.Run(string(role), func(t *testing.T) {
+				server, getCaptured := newCodingTestCaptureServer(t, "resp-child-1")
+				defer server.Close()
+				cfg := corelib.MaclawLLMConfig{URL: server.URL, Model: "test-review-model", Protocol: "openai"}
+				projectDir := t.TempDir()
+				parent := &CodingSubAgent{
+					cfg:                      cfg,
+					httpClient:               server.Client(),
+					projectPath:              projectDir,
+					correlatedLocalExecution: true,
+				}
+				child := parent.newReadOnlyNestedCodingAgent(codingSpawnSpec{Role: role, Task: "修复 LFM3 推理陷入重复输出的 bug，排查模型推理链路"}, nil)
+				if !child.correlatedLocalExecution {
+					t.Fatalf("admitted local %s child must inherit correlatedLocalExecution", role)
+				}
+				req := codingruntime.ExecutionRequest{
+					Task:    codingruntime.Task{TaskID: "child-task-1", RequestedWork: "修复 LFM3 推理陷入重复输出的 bug，排查模型推理链路"},
+					Attempt: codingruntime.Attempt{AttemptID: "child-attempt-1", TaskID: "child-task-1", Policy: codingruntime.PolicySnapshot{ProjectRoot: projectDir, Mode: "local", ReadOnly: true}},
+				}
+				_ = child.ExecuteReadOnlyChild(t.Context(), req)
+				got := getCaptured()
+				if strings.Contains(got.System, "Coding compatibility mode") {
+					t.Fatalf("admitted local %s child fell back to compatibility mode:\n%s", role, got.System)
+				}
+				if strings.Contains(got.User, "当前安全兼容模式") {
+					t.Fatalf("admitted local %s child got compatibility user checklist:\n%s", role, got.User)
+				}
+				if !got.Tools[reportLocalizationToolName] {
+					t.Fatalf("admitted local %s child must keep report_localization, got tools=%v", role, got.Tools)
+				}
+				if role == codingRoleReviewer && !got.Tools["bash"] {
+					t.Fatalf("admitted local reviewer child must keep read-only bash, got tools=%v", got.Tools)
+				}
+				if role == codingRoleExplorer && got.Tools["bash"] {
+					t.Fatalf("admitted local explorer child must not expose bash, got tools=%v", got.Tools)
+				}
+				for _, forbidden := range []string{"write_file", "edit_file", "edit_lines"} {
+					if got.Tools[forbidden] {
+						t.Fatalf("admitted local %s child must not expose %q", role, forbidden)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("remote admitted explorer and reviewer children use correlated boundary", func(t *testing.T) {
+		for _, role := range []codingSubAgentRole{codingRoleExplorer, codingRoleReviewer} {
+			t.Run(string(role), func(t *testing.T) {
+				server, getCaptured := newCodingTestCaptureServer(t, "resp-child-1")
+				defer server.Close()
+				cfg := corelib.MaclawLLMConfig{URL: server.URL, Model: "test-review-model", Protocol: "openai"}
+				parent := &RemoteCodingSubAgent{
+					handler:    &IMMessageHandler{},
+					cfg:        cfg,
+					httpClient: server.Client(),
+					sessionID:  "ssh-test-1",
+					workDir:    "/repo",
+					projectDir: "/repo",
+				}
+				child := parent.newReadOnlyNestedRemoteCodingAgent(codingSpawnSpec{Role: role, Task: "修复 LFM3 推理陷入重复输出的 bug，排查远程推理链路"}, nil)
+				req := codingruntime.ExecutionRequest{
+					Task:    codingruntime.Task{TaskID: "remote-child-1", RequestedWork: "修复 LFM3 推理陷入重复输出的 bug，排查远程推理链路"},
+					Attempt: codingruntime.Attempt{AttemptID: "remote-attempt-1", TaskID: "remote-child-1", Policy: codingruntime.PolicySnapshot{ProjectRoot: "/repo", Mode: "remote", ReadOnly: true}},
+				}
+				_ = child.ExecuteReadOnlyChild(t.Context(), req)
+				got := getCaptured()
+				if strings.Contains(got.System, "Remote Coding compatibility mode") {
+					t.Fatalf("admitted remote %s child fell back to compatibility mode:\n%s", role, got.System)
+				}
+				if !got.Tools[reportLocalizationToolName] {
+					t.Fatalf("admitted remote %s child must keep report_localization, got tools=%v", role, got.Tools)
+				}
+				if role == codingRoleReviewer && !got.Tools["ssh_bash"] {
+					t.Fatalf("admitted remote reviewer child must keep read-only ssh_bash, got tools=%v", got.Tools)
+				}
+				if role == codingRoleExplorer && got.Tools["ssh_bash"] {
+					t.Fatalf("admitted remote explorer child must not expose ssh_bash, got tools=%v", got.Tools)
+				}
+				for _, forbidden := range []string{"ssh_write_file", "ssh_edit_file"} {
+					if got.Tools[forbidden] {
+						t.Fatalf("admitted remote %s child must not expose %q", role, forbidden)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("uncorrelated parent read-only child stays fail-closed", func(t *testing.T) {
+		server, getCaptured := newCodingTestCaptureServer(t, "resp-child-1")
+		defer server.Close()
+		cfg := corelib.MaclawLLMConfig{URL: server.URL, Model: "test-review-model", Protocol: "openai"}
+		projectDir := t.TempDir()
+		parent := &CodingSubAgent{
+			cfg:                      cfg,
+			httpClient:               server.Client(),
+			projectPath:              projectDir,
+			correlatedLocalExecution: false,
+		}
+		child := parent.newReadOnlyNestedCodingAgent(codingSpawnSpec{Role: codingRoleReviewer, Task: "修复 bug"}, nil)
+		if child.correlatedLocalExecution {
+			t.Fatal("uncorrelated parent must not produce correlated local child")
+		}
+		req := codingruntime.ExecutionRequest{
+			Task:    codingruntime.Task{TaskID: "child-uncorr-1", RequestedWork: "修复 bug"},
+			Attempt: codingruntime.Attempt{AttemptID: "attempt-uncorr-1", TaskID: "child-uncorr-1", Policy: codingruntime.PolicySnapshot{ProjectRoot: projectDir, Mode: "local", ReadOnly: true}},
+		}
+		_ = child.ExecuteReadOnlyChild(t.Context(), req)
+		got := getCaptured()
+		if !strings.Contains(got.System, "Coding compatibility mode") {
+			t.Fatalf("uncorrelated child must stay on compatibility surface, got:\n%s", got.System)
+		}
+		if got.Tools["bash"] || got.Tools[reportLocalizationToolName] {
+			t.Fatalf("uncorrelated child must strip bash/report_localization, got tools=%v", got.Tools)
+		}
+	})
+
+	t.Run("remote read-only child without AttemptID stays fail-closed", func(t *testing.T) {
+		server, getCaptured := newCodingTestCaptureServer(t, "resp-remote-uncorr-1")
+		defer server.Close()
+		cfg := corelib.MaclawLLMConfig{URL: server.URL, Model: "test-review-model", Protocol: "openai"}
+		parent := &RemoteCodingSubAgent{
+			handler:    &IMMessageHandler{},
+			cfg:        cfg,
+			httpClient: server.Client(),
+			sessionID:  "ssh-test-1",
+			workDir:    "/repo",
+			projectDir: "/repo",
+		}
+		child := parent.newReadOnlyNestedRemoteCodingAgent(codingSpawnSpec{Role: codingRoleReviewer, Task: "修复 bug"}, nil)
+		req := codingruntime.ExecutionRequest{
+			Task:    codingruntime.Task{TaskID: "remote-child-uncorr", RequestedWork: "修复 bug"},
+			Attempt: codingruntime.Attempt{AttemptID: "", TaskID: "remote-child-uncorr", Policy: codingruntime.PolicySnapshot{ProjectRoot: "/repo", Mode: "remote", ReadOnly: true}},
+		}
+		_ = child.ExecuteReadOnlyChild(t.Context(), req)
+		got := getCaptured()
+		if !strings.Contains(got.System, "Remote Coding compatibility mode") {
+			t.Fatalf("remote child without AttemptID must stay on compatibility surface, got:\n%s", got.System)
+		}
+		if got.Tools["ssh_bash"] || got.Tools[reportLocalizationToolName] {
+			t.Fatalf("remote child without AttemptID must strip ssh_bash/report_localization, got tools=%v", got.Tools)
+		}
+	})
 }

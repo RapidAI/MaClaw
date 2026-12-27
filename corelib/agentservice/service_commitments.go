@@ -1796,8 +1796,21 @@ func (s *Service) assessRunVerificationEvidence(run *Run, c Commitment, external
 	return input
 }
 
+func stripLeadingCompletionStamp(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) == 0 {
+		return ""
+	}
+	switch strings.TrimSpace(lines[0]) {
+	case "做成了。", "做完了。", "完成了。", "已经做完了。", "已完成。", "做好了。":
+		return strings.TrimSpace(strings.Join(lines[1:], "\n"))
+	default:
+		return strings.TrimSpace(text)
+	}
+}
+
 func prependCommitmentVerificationNotice(text, notice string) string {
-	text = strings.TrimSpace(text)
+	text = stripLeadingCompletionStamp(text)
 	notice = strings.TrimSpace(notice)
 	if notice == "" {
 		return text

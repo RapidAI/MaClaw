@@ -35,6 +35,11 @@ export function getV3() {
                 Browser: m.Browser || (m.default && m.default.Browser),
                 Quit: m.Quit || (m.default && m.default.Quit),
             };
+        }).catch((err) => {
+            // Allow a later call to retry loading /wails/runtime.js after a
+            // transient startup failure instead of caching the rejection forever.
+            v3Promise = null;
+            throw err;
         });
     }
     return v3Promise;

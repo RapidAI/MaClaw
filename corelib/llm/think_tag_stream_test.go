@@ -97,6 +97,80 @@ func TestSplitInlineThinkTagsDoesNotSwallowTheAnswer(t *testing.T) {
 	}
 }
 
+func TestSplitInlineThinkTagsPreservesMarkdownCode(t *testing.T) {
+	regression := "贪婪解码：CPU 与 Vulkan 输出完全一致，均为 `<think>The user says \"Hello\". We need to respond in a friendly manner.`。\n- 吞吐量基准对比：99.81 tok/s"
+	visible, reasoning := SplitInlineThinkTags(regression)
+	if visible != regression || reasoning != "" {
+		t.Fatalf("regression visible=%q reasoning=%q", visible, reasoning)
+	}
+
+	inlineClosed := "Use `<think>reasoning</think>` or `</think>` or `` `<think>` `` in markdown."
+	visible, reasoning = SplitInlineThinkTags(inlineClosed)
+	if visible != inlineClosed || reasoning != "" {
+		t.Fatalf("inlineClosed visible=%q reasoning=%q", visible, reasoning)
+	}
+
+	fenced := "Example:\n```xml\n<think>literal\n```\nAfter.\n~~~\n</think>\n~~~\nEnd."
+	visible, reasoning = SplitInlineThinkTags(fenced)
+	if visible != fenced || reasoning != "" {
+		t.Fatalf("fenced visible=%q reasoning=%q", visible, reasoning)
+	}
+
+	// Real think blocks outside code still split even when code is nearby.
+	visible, reasoning = SplitInlineThinkTags("Note `code` <think>plan with `tick`</think>Done.")
+	if visible != "Note `code` Done." || reasoning != "plan with `tick`" {
+		t.Fatalf("realAfterCode visible=%q reasoning=%q", visible, reasoning)
+	}
+
+	// vLLM orphan close still peels when preceded by closed inline code or unclosed backtick.
+	visible, reasoning = SplitInlineThinkTags("Check `foo` first.\n</think>\nFinal answer.")
+	if visible != "\nFinal answer." || reasoning != "Check `foo` first." {
+		t.Fatalf("vllmWithCode visible=%q reasoning=%q", visible, reasoning)
+	}
+	visible, reasoning = SplitInlineThinkTags("Check `unclosed\n</think>\nFinal answer.")
+	if visible != "\nFinal answer." || reasoning != "Check `unclosed" {
+		t.Fatalf("vllmWithUnclosedTick visible=%q reasoning=%q", visible, reasoning)
+	}
+
+	// List-indented fenced code block with blank line inside must stay intact.
+	indentedFence := "1. Example:\n    ```xml\n    <think>literal\n\n    more\n    ```\nDone."
+	visible, reasoning = SplitInlineThinkTags(indentedFence)
+	if visible != indentedFence || reasoning != "" {
+		t.Fatalf("indentedFence visible=%q reasoning=%q", visible, reasoning)
+	}
+}
+
+func TestDivertInlineThinkTagsPreservesMarkdownCodeAcrossChunks(t *testing.T) {
+	var visible, reasoning strings.Builder
+	write, flush := DivertInlineThinkTags(
+		func(delta string) { visible.WriteString(delta) },
+		func(delta string) { reasoning.WriteString(delta) },
+	)
+	chunks := []string{
+		"贪婪解码：CPU 与 Vulkan 输出完全一致，均为 `",
+		"<thi",
+		"nk>The user says \"Hello\".",
+		"`。\n- 吞吐量基准对比：99.81 tok/s\n",
+		"  ",
+		"``",
+		"`xml\n<think>in fence\n",
+		"</think>\n  ```",
+		"\nAfter fence.",
+	}
+	for _, c := range chunks {
+		write(c)
+	}
+	flush()
+
+	want := strings.Join(chunks, "")
+	if visible.String() != want {
+		t.Fatalf("visible = %q, want %q", visible.String(), want)
+	}
+	if reasoning.String() != "" {
+		t.Fatalf("reasoning = %q, want empty", reasoning.String())
+	}
+}
+
 func TestParseSSEEscapedThinkKeepsALeadingBackslash(t *testing.T) {
 	body := []byte(strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"&lt;think&gt;plan&lt;/think&gt;\\Ready"}}]}`,

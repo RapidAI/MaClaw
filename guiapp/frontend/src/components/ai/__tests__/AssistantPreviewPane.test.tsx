@@ -740,11 +740,12 @@ describe('AssistantPreviewPane', () => {
         expect(pane.style.width).toBe('58%');
 
         const toggle = screen.getByTestId('code-preview-expand-toggle');
-        expect(toggle.textContent).toBe('⤢');
+        expect(toggle.querySelector('svg')).toBeTruthy();
+        expect(toggle.getAttribute('data-active')).toBe('false');
         fireEvent.click(toggle);
 
         expect(pane.style.width).toBe('100%');
-        expect(toggle.textContent).toBe('⤡');
+        expect(toggle.querySelector('svg')).toBeTruthy();
         expect(toggle.getAttribute('data-active')).toBe('true');
         // The resize handle is hidden while expanded — it would have no effect.
         expect(screen.queryByTestId('assistant-preview-resize-handle')).toBeNull();

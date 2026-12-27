@@ -56,6 +56,26 @@ func TestSkydiveConfirmGateGrading(t *testing.T) {
 	if got := skydiveConfirmGate(voice, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}, Local: true}); got != "" {
 		t.Fatalf("local gate = %q, want empty", got)
 	}
+	// Calculator / Word / Notepad allow bare Enter without interrupting,
+	// while delete and modifier+Enter still require confirmation.
+	for _, win := range []string{"计算器", "Calculator", "文档1 - Word", "无标题 - Notepad", "记事本"} {
+		b := &skydiveBeat{source: skydiveSourceVoice, window: win}
+		if got := skydiveConfirmGate(b, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); got != "" {
+			t.Fatalf("bare enter in %q gate = %q, want empty", win, got)
+		}
+		if got := skydiveConfirmGate(b, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "ctrl+enter"}}); got != "confirm" {
+			t.Fatalf("ctrl+enter in %q gate = %q, want confirm", win, got)
+		}
+		if got := skydiveConfirmGate(b, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "delete"}}); got != "confirm" {
+			t.Fatalf("delete in %q gate = %q, want confirm", win, got)
+		}
+	}
+	for _, blockedWin := range []string{"微信", "1Password", "Change Password - Chrome", "Keyword Search"} {
+		b := &skydiveBeat{source: skydiveSourceVoice, window: blockedWin}
+		if got := skydiveConfirmGate(b, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); got != "confirm" {
+			t.Fatalf("enter in %q gate = %q, want confirm", blockedWin, got)
+		}
+	}
 }
 
 func TestSkydiveConfirmGateOff(t *testing.T) {

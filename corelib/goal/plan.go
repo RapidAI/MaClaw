@@ -268,30 +268,189 @@ func FormatCompletionReportLang(g *Goal, summary, lang string) string {
 		return strings.TrimSpace(summary)
 	}
 	var b strings.Builder
-	b.WriteString(goalPick(lang, "Goal completed\n", "目标已完成\n", "目標已完成\n"))
-	b.WriteString(goalPick(lang, "Goal: ", "目标: ", "目標: ") + g.Objective + "\n")
-	if strings.TrimSpace(g.Understanding) != "" {
-		b.WriteString(goalPick(lang, "Understanding: ", "理解: ", "理解: ") + g.Understanding + "\n")
+	b.WriteString(goalPick(lang, "### Goal completed\n\n", "### 目标已完成\n\n", "### 目標已完成\n\n"))
+	b.WriteString(goalPick(lang, "**Goal:** ", "**目标**：", "**目標**：") + strings.TrimSpace(g.Objective))
+	if understanding := strings.TrimSpace(g.Understanding); understanding != "" {
+		b.WriteString("\n\n" + goalPick(lang, "**Understanding:** ", "**理解**：", "**理解**：") + understanding)
 	}
 	if len(g.Steps) > 0 {
-		b.WriteString(goalPick(lang, "Step results:\n", "步骤结果:\n", "步驟結果:\n"))
+		b.WriteString("\n\n" + goalPick(lang, "#### Step results\n\n", "#### 步骤结果\n\n", "#### 步驟結果\n\n"))
+		hasMultiline := false
 		for _, step := range g.Steps {
-			b.WriteString(fmt.Sprintf("  %d. %s — %s\n", step.Index, step.Title, step.Result))
+			if strings.Contains(strings.TrimSpace(step.Result), "\n") {
+				hasMultiline = true
+				break
+			}
+		}
+		sep := "\n"
+		if hasMultiline {
+			sep = "\n\n"
+		}
+		for i, step := range g.Steps {
+			if i > 0 {
+				b.WriteString(sep)
+			}
+			b.WriteString(formatStepResultItem(step))
 		}
 	}
 	if len(g.AcceptanceCriteria) > 0 {
-		b.WriteString(goalPick(lang, "Acceptance check:\n", "验收核对:\n", "驗收核對:\n"))
-		for _, criterion := range g.AcceptanceCriteria {
-			b.WriteString("  • " + criterion + "\n")
+		b.WriteString("\n\n" + goalPick(lang, "#### Acceptance check\n\n", "#### 验收核对\n\n", "#### 驗收核對\n\n"))
+		for i, criterion := range g.AcceptanceCriteria {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(formatAcceptanceItem(criterion))
 		}
 	}
-	b.WriteString(goalPick(lang, "Summary: ", "总结: ", "總結: ") + strings.TrimSpace(summary))
+	if trimmedSummary := strings.TrimSpace(summary); trimmedSummary != "" {
+		b.WriteString("\n\n" + goalPick(lang, "#### Summary\n\n", "#### 总结\n\n", "#### 總結\n\n") + trimmedSummary)
+	}
 	// The closeout says what the host measured. Both hosts show it, so a
 	// goal closed on the deliverable alone is never silent about it.
-	if summary := FormatVerificationSummaryLang(g, lang); summary != "" {
-		b.WriteString("\n" + summary)
+	if verSummary := FormatVerificationSummaryLang(g, lang); verSummary != "" {
+		b.WriteString("\n\n---\n\n" + formatVerificationSummaryMarkdown(verSummary))
 	}
 	return b.String()
+}
+
+func formatStepResultItem(step Step) string {
+	prefix := fmt.Sprintf("%d. ", step.Index)
+	title := strings.Join(strings.Fields(strings.ReplaceAll(step.Title, "\r\n", "\n")), " ")
+	result := strings.TrimSpace(strings.ReplaceAll(step.Result, "\r\n", "\n"))
+	if result == "" {
+		if title == "" {
+			return strings.TrimRight(prefix, " ")
+		}
+		return fmt.Sprintf("%s**%s**", prefix, title)
+	}
+	lines := strings.Split(result, "\n")
+	if len(lines) == 1 {
+		if title == "" {
+			return prefix + lines[0]
+		}
+		return fmt.Sprintf("%s**%s** — %s", prefix, title, lines[0])
+	}
+	indent := strings.Repeat(" ", len(prefix))
+	var b strings.Builder
+	if title == "" {
+		b.WriteString(prefix + strings.TrimSpace(lines[0]))
+	} else {
+		b.WriteString(fmt.Sprintf("%s**%s** — %s", prefix, title, strings.TrimSpace(lines[0])))
+	}
+	var fenceChar byte
+	var fenceLen int
+	prevWasListItem := false
+	for _, line := range lines[1:] {
+		trimmed := strings.TrimRight(line, " \t")
+		if trimmed == "" {
+			b.WriteByte('\n')
+			prevWasListItem = false
+			continue
+		}
+		left := strings.TrimLeft(trimmed, " \t")
+		ws := trimmed[:len(trimmed)-len(left)]
+		isListItem := false
+		if nextChar, nextLen, ok := updateMarkdownFence(left, fenceChar, fenceLen); ok {
+			fenceChar, fenceLen = nextChar, nextLen
+		} else if fenceLen == 0 {
+			if strings.HasPrefix(left, "• ") {
+				trimmed = ws + "- " + left[len("• "):]
+				left = "- " + left[len("• "):]
+				isListItem = true
+			} else if isMarkdownListItemLine(left) {
+				isListItem = true
+			} else if prevWasListItem && ws == "" {
+				// Prevent CommonMark lazy continuation from merging a plain
+				// heading/label line (e.g. "剩余核心瓶颈：") into the prior bullet.
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		b.WriteString(indent)
+		b.WriteString(trimmed)
+		prevWasListItem = fenceLen == 0 && isListItem
+	}
+	return b.String()
+}
+
+func isMarkdownListItemLine(left string) bool {
+	if strings.HasPrefix(left, "- ") || strings.HasPrefix(left, "* ") || strings.HasPrefix(left, "+ ") {
+		return true
+	}
+	i := 0
+	for i < len(left) && left[i] >= '0' && left[i] <= '9' {
+		i++
+	}
+	return i > 0 && i+1 < len(left) && (left[i] == '.' || left[i] == ')') && left[i+1] == ' '
+}
+
+// updateMarkdownFence tracks CommonMark fenced code blocks (backtick or tilde,
+// length >= 3) so closing markers must match the opening character and meet
+// its length without trailing non-whitespace text.
+func updateMarkdownFence(left string, curChar byte, curLen int) (byte, int, bool) {
+	if len(left) < 3 {
+		return curChar, curLen, false
+	}
+	ch := left[0]
+	if ch != '`' && ch != '~' {
+		return curChar, curLen, false
+	}
+	n := 0
+	for n < len(left) && left[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return curChar, curLen, false
+	}
+	rest := left[n:]
+	if curLen == 0 {
+		// CommonMark: backtick info strings cannot contain backticks.
+		if ch == '`' && strings.ContainsRune(rest, '`') {
+			return curChar, curLen, false
+		}
+		return ch, n, true
+	}
+	if ch == curChar && n >= curLen && strings.TrimSpace(rest) == "" {
+		return 0, 0, true
+	}
+	return curChar, curLen, false
+}
+
+func formatAcceptanceItem(criterion string) string {
+	text := strings.TrimSpace(strings.ReplaceAll(criterion, "\r\n", "\n"))
+	lines := strings.Split(text, "\n")
+	if len(lines) == 1 {
+		return "- " + lines[0]
+	}
+	var b strings.Builder
+	b.WriteString("- " + strings.TrimSpace(lines[0]))
+	for _, line := range lines[1:] {
+		trimmed := strings.TrimRight(line, " \t")
+		if trimmed == "" {
+			b.WriteByte('\n')
+			continue
+		}
+		b.WriteString("\n  ")
+		b.WriteString(trimmed)
+	}
+	return b.String()
+}
+
+func formatVerificationSummaryMarkdown(verSummary string) string {
+	first, rest, hasRest := strings.Cut(strings.TrimSpace(verSummary), "\n")
+	out := "**" + strings.TrimSpace(first) + "**"
+	if hasRest && strings.TrimSpace(rest) != "" {
+		var bullets []string
+		for _, line := range strings.Split(rest, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				bullets = append(bullets, "- "+t)
+			}
+		}
+		if len(bullets) > 0 {
+			out += "\n\n" + strings.Join(bullets, "\n")
+		}
+	}
+	return out
 }
 
 // MissingCriteria lists acceptance criteria that the summary does not mention.

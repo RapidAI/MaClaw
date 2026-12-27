@@ -183,9 +183,9 @@ func applyCodingFinalReviewRaw(entry codingagent.ReviewLedgerEntry, raw string, 
 }
 
 // maybeRunCodingFinalReview snapshots the bounded review materials and hands
-// the model call to a background goroutine. It is a gray feature (default
-// off) and advisory: failures record "unreviewed" and never change the task
-// outcome or delay delivery.
+// the model call to a background goroutine. It is default-on when coding and
+// review use distinct models, and advisory: failures record "unreviewed" and
+// never change the task outcome or delay delivery.
 func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *CodingSubAgentResult) {
 	if r == nil || r.handler == nil || task == nil || result == nil {
 		return
@@ -200,6 +200,17 @@ func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *C
 	if n := taskDisplayNumber(task); n > 0 {
 		taskLabel = fmt.Sprintf("T%d", n)
 	}
+	userID := ""
+	if r.loopCtx != nil {
+		userID = strings.TrimSpace(r.loopCtx.UserID)
+		if userID == "" {
+			userID = strings.TrimSpace(r.loopCtx.Runtime.PolicyOwnerID)
+		}
+	}
+	if !r.handler.codingRolesDistinct(userID) {
+		log.Printf("[coding-review] final_review skipped task=%s reason=same_model", taskLabel)
+		return
+	}
 	triggers, maxPerTurn := codingFinalReviewPolicy(r.handler)
 	decision := codingFinalReviewDecisionFor(task, result, triggers)
 	if decision.SkipReason != "" {
@@ -211,20 +222,13 @@ func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *C
 		return
 	}
 	log.Printf("[coding-review] final_review trigger=%s task=%s", decision.Trigger, taskLabel)
-	userID := ""
-	if r.loopCtx != nil {
-		userID = strings.TrimSpace(r.loopCtx.UserID)
-		if userID == "" {
-			userID = strings.TrimSpace(r.loopCtx.Runtime.PolicyOwnerID)
-		}
-	}
 	materials := codingFinalReviewMaterials(task, result)
 	files := codingFinalReviewChangedFiles(result)
 	entry := codingagent.ReviewLedgerEntry{
 		TaskID:          taskLabel,
 		Trigger:         codingagent.ReviewTriggerFinalReview,
 		ReviewerRole:    codingModelRoleReview,
-		SameModel:       !r.handler.codingRolesDistinct(userID),
+		SameModel:       false,
 		MaterialsDigest: codingagent.ReviewMaterialsDigest(taskLabel, task.Title, task.Description, result.Summary, result.GitDiffSummary, strings.Join(files, "\n")),
 		Verdict:         codingagent.ReviewVerdictUnreviewed,
 	}

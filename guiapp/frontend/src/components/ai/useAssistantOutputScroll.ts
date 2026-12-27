@@ -72,6 +72,14 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
     // view ended up 15,000px above the goal closeout that kept streaming
     // below the fold.
     const anchorRef = useRef<{ el: Element | null; relTop: number; index: number; testId: string | null } | null>(null);
+    // Tracks whether the render window had TRANSCRIPT_WINDOW_ADJUSTING_ATTR set
+    // during a scroll or commit. The render window's native scroll listener
+    // runs before React's synthetic onScroll, so when an upward scroll triggers
+    // a batch load it sets the attribute before handleScroll can capture the
+    // new anchor. Once the attribute clears, the first layout must re-capture
+    // the compensated viewport instead of restoring the pre-scroll anchor and
+    // snapping the reader back down on the next streaming token.
+    const wasWindowAdjustingRef = useRef(false);
 
     const commitScrolledUp = useCallback((up: boolean) => {
         const wasLatched = userScrolledUpRef.current;
@@ -92,6 +100,7 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
 
     const clearScrolledUp = useCallback(() => {
         userIntentRef.current = false;
+        wasWindowAdjustingRef.current = false;
         commitScrolledUp(false);
         anchorRef.current = null;
     }, [commitScrolledUp]);
@@ -284,6 +293,7 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
             testId: anchorEl.getAttribute("data-testid"),
         };
         const away = isAwayFromBottom(container);
+        wasWindowAdjustingRef.current = false;
         userIntentRef.current = away;
         commitScrolledUp(away);
         return true;
@@ -301,9 +311,21 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
         if (conversationKey !== anchorConversationKeyRef.current) {
             anchorConversationKeyRef.current = conversationKey;
             anchorRef.current = null;
+            wasWindowAdjustingRef.current = false;
         }
         if (!userScrolledUpRef.current) {
             anchorRef.current = null;
+            wasWindowAdjustingRef.current = false;
+            return;
+        }
+        const container = outputContainerRef.current;
+        if (container?.hasAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR)) {
+            wasWindowAdjustingRef.current = true;
+            return;
+        }
+        if (wasWindowAdjustingRef.current) {
+            wasWindowAdjustingRef.current = false;
+            if (!suspendedRef?.current) captureAnchor();
             return;
         }
         if (!suspendedRef?.current) restoreAnchor();
@@ -501,12 +523,16 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
         // window keeps those rows, so the next token must not pin. Capture
         // stays down either way; a sample from this gap is the hole.
         if (container.hasAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR)) {
+            wasWindowAdjustingRef.current = true;
             if (away && !userScrolledUpRef.current) {
                 userIntentRef.current = true;
                 commitScrolledUp(true);
             }
             return;
         }
+        // The adjusting attribute is gone and this normal scroll event will
+        // capture a fresh anchor below, so do not skip the next restoreAnchor.
+        wasWindowAdjustingRef.current = false;
         const next = applyUserScrollFollow(userIntentRef.current, away, userScrolledUpRef.current);
         if (next.userScrolledUp !== userScrolledUpRef.current || next.userIntent !== userIntentRef.current) {
             logAIScrollEvent("latch", {

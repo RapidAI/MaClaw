@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,11 +39,36 @@ var (
 	skydiveLabelMu       sync.Mutex
 	skydiveLabelWin      *application.WebviewWindow
 	skydiveLabelShown    bool // intent: the label should be visible
+	skydiveLabelPolished bool
 	skydiveLabelTimer    *time.Timer
+	skydiveLabelGen      atomic.Uint64
+	skydiveLabelQueue    chan func()
+	skydiveLabelQueueOne sync.Once
 	skydiveLabelCreateFn func(opts application.WebviewWindowOptions) *application.WebviewWindow
-	skydiveLabelShowFn   = func(win *application.WebviewWindow) { win.Show() }
-	skydiveLabelHideFn   = func(win *application.WebviewWindow) { win.Hide() }
+	// ShowNoActivate keeps keyboard focus on the operated target window
+	// instead of stealing foreground focus to the pointer-label HUD.
+	skydiveLabelShowFn = func(win *application.WebviewWindow) { win.ShowNoActivate() }
+	skydiveLabelHideFn = func(win *application.WebviewWindow) { win.Hide() }
 )
+
+func skydiveEnqueueLabelOp(fn func()) {
+	skydiveLabelQueueOne.Do(func() {
+		skydiveLabelQueue = make(chan func(), 16)
+		go func() {
+			for op := range skydiveLabelQueue {
+				if op != nil {
+					op()
+				}
+			}
+		}()
+	})
+	select {
+	case skydiveLabelQueue <- fn:
+	default:
+		// Drop stale HUD updates when the UI thread is busy rather than
+		// ever blocking computer_click execution.
+	}
+}
 
 // skydivePointerLabelOrigin places the label beside a landing point:
 // above-right of the point, flipped below it when there is no room
@@ -81,13 +107,24 @@ func skydiveClickLabelText(markName string) string {
 
 // skydiveShowPointerLabel shows the label for a click preview. Empty
 // text is a no-op so a refused or unnamed click never flashes a
-// blank pill.
+// blank pill. Dispatched asynchronously so WebView2 creation or UI-thread
+// contention can never stall computer_click.
 func skydiveShowPointerLabel(x, y int, text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	app := skydiveCurrentApp()
+	gen := skydiveLabelGen.Add(1)
+	skydiveEnqueueLabelOp(func() {
+		skydiveShowPointerLabelSync(app, gen, x, y, text)
+	})
+}
+
+func skydiveShowPointerLabelSync(app *App, gen uint64, x, y int, text string) {
+	if skydiveLabelGen.Load() != gen {
+		return
+	}
 	skydiveLabelMu.Lock()
 	win := skydiveLabelWin
 	skydiveLabelMu.Unlock()
@@ -100,8 +137,23 @@ func skydiveShowPointerLabel(x, y int, text string) {
 		win = skydiveLabelWin
 		skydiveLabelMu.Unlock()
 	}
-	if win == nil {
+	if win == nil || skydiveLabelGen.Load() != gen {
 		return
+	}
+	// Ensure WS_EX_NOACTIVATE is applied once the native HWND exists (Wails3
+	// may materialize the HWND after NewWithOptions returns).
+	if skydivePolishWorkCard != nil {
+		skydiveLabelMu.Lock()
+		polished := skydiveLabelPolished
+		skydiveLabelMu.Unlock()
+		if !polished {
+			if hwnd := uintptr(win.NativeWindow()); hwnd != 0 {
+				skydivePolishWorkCard(hwnd)
+				skydiveLabelMu.Lock()
+				skydiveLabelPolished = true
+				skydiveLabelMu.Unlock()
+			}
+		}
 	}
 	// Bounds are best-effort: the primary-screen seam may be unavailable
 	// (tests, non-Windows), in which case the label is only flipped
@@ -111,9 +163,17 @@ func skydiveShowPointerLabel(x, y int, text string) {
 		boundW, boundH = sw, sh
 	}
 	lx, ly := skydivePointerLabelOrigin(x, y, skydiveLabelWidth, skydiveLabelHeight, boundW, boundH)
+	if skydiveLabelGen.Load() != gen {
+		return
+	}
 	win.SetPosition(lx, ly)
 	skydiveLabelShowFn(win)
 	skydiveLabelMu.Lock()
+	if skydiveLabelGen.Load() != gen {
+		skydiveLabelMu.Unlock()
+		skydiveLabelHideFn(win)
+		return
+	}
 	skydiveLabelShown = true
 	if skydiveLabelTimer != nil {
 		skydiveLabelTimer.Stop()
@@ -146,7 +206,7 @@ func skydiveEnsureLabelWindow(app *App) error {
 	}
 	win := create(application.WebviewWindowOptions{
 		Name:             skydiveLabelWindowName,
-		Title:            brand.Current().DisplayName + " Skydive",
+		Title:            brand.Current().DisplayName + " Skydive Label",
 		Width:            skydiveLabelWidth,
 		Height:           skydiveLabelHeight,
 		Frameless:        true,
@@ -157,6 +217,14 @@ func skydiveEnsureLabelWindow(app *App) error {
 	})
 	if win == nil {
 		return errors.New("skydive label window creation failed")
+	}
+	if skydivePolishWorkCard != nil {
+		if hwnd := uintptr(win.NativeWindow()); hwnd != 0 {
+			skydivePolishWorkCard(hwnd)
+			skydiveLabelMu.Lock()
+			skydiveLabelPolished = true
+			skydiveLabelMu.Unlock()
+		}
 	}
 	skydiveLabelMu.Lock()
 	if skydiveLabelWin == nil {
@@ -171,6 +239,7 @@ func skydiveEnsureLabelWindow(app *App) error {
 // skydiveResumePointerLabel instead, so a capture does not eat the
 // label's hold time.
 func skydiveHidePointerLabel() {
+	skydiveLabelGen.Add(1)
 	skydiveLabelMu.Lock()
 	skydiveLabelShown = false
 	if skydiveLabelTimer != nil {
@@ -188,6 +257,7 @@ func skydiveHidePointerLabel() {
 // clearing its intent; the capture exclusion restores it afterwards
 // when the intent is still set.
 func skydiveSuspendPointerLabel() {
+	skydiveLabelGen.Add(1)
 	skydiveLabelMu.Lock()
 	win := skydiveLabelWin
 	skydiveLabelMu.Unlock()

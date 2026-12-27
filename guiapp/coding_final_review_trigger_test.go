@@ -77,7 +77,7 @@ func TestCodingFinalReviewRespectsSwitchSkipRulesAndPerTurnCap(t *testing.T) {
 	codingFinalReviewLaunch = func(job *codingFinalReviewJob) { launched++ }
 	t.Cleanup(func() { codingFinalReviewLaunch = prevLaunch })
 
-	app := newProjectSearchTestApp(t)
+	app := newTaskLLMTestApp(t)
 	h := &IMMessageHandler{app: app}
 	runner := func() *SubAgentTaskRunner {
 		return &SubAgentTaskRunner{handler: h, loopCtx: &LoopContext{UserID: "u-final-review"}}
@@ -85,10 +85,23 @@ func TestCodingFinalReviewRespectsSwitchSkipRulesAndPerTurnCap(t *testing.T) {
 	task := &TaskItem{DisplayNumber: 1, Title: "实现导出", Description: "改两个文件"}
 	multi := &CodingSubAgentResult{Status: TaskExecPassed, FilesModified: []string{"a.go", "b.go"}, Summary: "done"}
 
-	// Disabled by default.
+	// Default-on, but skipped automatically when coding and review use the same model.
 	runner().maybeRunCodingFinalReview(task, multi)
 	if launched != 0 {
-		t.Fatalf("default-off final review launched %d", launched)
+		t.Fatalf("same-model final review launched %d, want 0", launched)
+	}
+	// Configure distinct review and coding models so final review can run.
+	saveCodingProfiles(t, app,
+		corelib.MaclawLLMProfile{ProviderID: "local", Model: "review-model"},
+		corelib.MaclawLLMProfile{ProviderID: "local", Model: "coding-model"},
+	)
+	// Explicit opt-out disables final review even with distinct models.
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_final_review_enabled": false}); err != nil {
+		t.Fatalf("disable final review: %v", err)
+	}
+	runner().maybeRunCodingFinalReview(task, multi)
+	if launched != 0 {
+		t.Fatalf("opted-out final review launched %d, want 0", launched)
 	}
 	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_final_review_enabled": true}); err != nil {
 		t.Fatalf("enable final review: %v", err)
