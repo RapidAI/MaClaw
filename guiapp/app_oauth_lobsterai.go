@@ -216,6 +216,7 @@ func (a *App) saveLobsterAILogin(token *lobsterai.Token) error {
 				log.Printf("[lobsterai] credential store save failed: %v", err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", lobsterai.Name)

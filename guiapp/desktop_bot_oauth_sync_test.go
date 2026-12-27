@@ -166,3 +166,84 @@ func TestSyncDesktopBotOAuthTokensRepushesRotatedGrant(t *testing.T) {
 		t.Fatalf("second push carried = %+v", puts[1].Roles.Foreground)
 	}
 }
+
+func TestSyncDesktopBotOAuthTokensHandlesStoreOnlyRefreshAndLocalRoles(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	store := oauth.NewFileCredentialStore(filepath.Join(tmpHome, "credentials.json"))
+	if err := store.Modify("xai-grok", func(_ *oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		return &oauth.StoredCredential{
+			Type:         "oauth",
+			AccessToken:  "store-access",
+			RefreshToken: "store-refresh",
+			ExpiresAt:    1730009999,
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{testHomeDir: tmpHome, credentialStore: store}
+	// Config row has NO refresh token — it lives only in credentials.json.
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{Name: "xAI-Grok", URL: "https://api.x.ai/v1", Key: "stale-access", Model: "grok-4.7", AuthType: "oauth"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resetDesktopBotOAuthSyncForTest()
+	defer func() { desktopBotExchangeOverride = nil }()
+
+	var puts []DesktopBotLLMInput
+	desktopBotExchangeOverride = func(_ context.Context, method, path string, body any, dest any, _ time.Duration, _ map[string]string) (int, error) {
+		switch {
+		case method == http.MethodGet && path == "/api/v1/bots/llm":
+			view := DesktopBotLLM{
+				Mode: "default",
+				LocalRoles: &DesktopBotLLMRoles{
+					Foreground:  DesktopBotLLMRole{Name: "xAI-Grok", URL: "https://api.x.ai/v1", Model: "grok-4.7", Protocol: "openai", KeySet: true},
+					Background:  DesktopBotLLMRole{Official: true, Model: "auto"},
+					ComputerUse: DesktopBotLLMRole{Official: true, Model: "auto"},
+					Grounder:    DesktopBotLLMRole{Official: true, Model: "auto"},
+				},
+				Choice: "default",
+			}
+			raw, err := json.Marshal(view)
+			if err != nil {
+				return 0, err
+			}
+			if err := json.Unmarshal(raw, dest); err != nil {
+				return 0, err
+			}
+			return http.StatusOK, nil
+		case method == http.MethodPut && path == "/api/v1/bots/llm":
+			in, ok := body.(DesktopBotLLMInput)
+			if !ok {
+				return 0, errors.New("unexpected put body type")
+			}
+			puts = append(puts, in)
+			raw, err := json.Marshal(in)
+			if err != nil {
+				return 0, err
+			}
+			if err := json.Unmarshal(raw, dest); err != nil {
+				return 0, err
+			}
+			return http.StatusOK, nil
+		default:
+			return http.StatusNotFound, errors.New("unexpected call " + method + " " + path)
+		}
+	}
+
+	app.syncDesktopBotOAuthTokens()
+	if len(puts) != 1 {
+		t.Fatalf("expected 1 push for store-only refresh + local_roles, got %d", len(puts))
+	}
+	if puts[0].Mode != "default" || puts[0].LocalRoles == nil {
+		t.Fatalf("unexpected push payload: %+v", puts[0])
+	}
+	fg := puts[0].LocalRoles.Foreground
+	if fg.AuthType != "oauth" || fg.Key != "store-access" || fg.RefreshToken != "store-refresh" || fg.TokenExpiresAt != 1730009999 {
+		t.Fatalf("local_roles foreground = %+v", fg)
+	}
+}

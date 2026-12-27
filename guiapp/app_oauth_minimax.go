@@ -495,6 +495,7 @@ func (a *App) saveMiniMaxCodeLogin(profile minimaxcode.Profile, token minimaxcod
 		}
 		clearMiniMaxCatalogCache()
 		a.kickCloudMiniMaxTokenSync()
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", profile.Name)

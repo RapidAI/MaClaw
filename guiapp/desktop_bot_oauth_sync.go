@@ -17,6 +17,9 @@ const (
 	// gap well below the hours an access token lives; the remote refreshes
 	// from its own copy in the meantime.
 	desktopBotOAuthSyncInterval = 5 * time.Minute
+	// desktopBotOAuthSyncInitialDelay runs one sweep shortly after startup so
+	// tokens rotated before a restart or while asleep reach MBot promptly.
+	desktopBotOAuthSyncInitialDelay = 12 * time.Second
 )
 
 // desktopBotOAuthSyncState is process-global: tests build bare App values and
@@ -53,12 +56,23 @@ func (a *App) startDesktopBotOAuthTokenSync() {
 	}
 	desktopBotOAuthSyncStarted.Do(func() {
 		go func() {
-			ticker := time.NewTicker(desktopBotOAuthSyncInterval)
-			defer ticker.Stop()
 			var done <-chan struct{}
 			if a.ctx != nil {
 				done = a.ctx.Done()
 			}
+			initialTimer := time.NewTimer(desktopBotOAuthSyncInitialDelay)
+			select {
+			case <-done:
+				initialTimer.Stop()
+				return
+			case <-initialTimer.C:
+			case <-desktopBotOAuthSyncKick:
+				initialTimer.Stop()
+			}
+			a.syncDesktopBotOAuthTokens()
+
+			ticker := time.NewTicker(desktopBotOAuthSyncInterval)
+			defer ticker.Stop()
 			for {
 				select {
 				case <-done:
@@ -79,13 +93,18 @@ func (a *App) syncDesktopBotOAuthTokens() {
 		return
 	}
 	// Local gate first: a computer without an OAuth managed login has nothing
-	// that can rotate, so the hub is not asked on this tick at all.
+	// that can rotate, so the hub is not asked on this tick at all. Check the
+	// credential store too: after migration or a partial sync the config row
+	// may hold a blank refresh token while credentials.json still has it.
 	providers := a.GetMaclawLLMProviders().Providers
 	managed := false
-	for _, provider := range providers {
-		if normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() && strings.TrimSpace(provider.RefreshToken) != "" {
+	for i := range providers {
+		if !normalizeMaclawLLMAuthTypeKind(providers[i].AuthType).IsOAuth() {
+			continue
+		}
+		providers[i] = a.applyStoredOAuthCredential(providers[i])
+		if strings.TrimSpace(providers[i].RefreshToken) != "" {
 			managed = true
-			break
 		}
 	}
 	if !managed {
@@ -97,17 +116,29 @@ func (a *App) syncDesktopBotOAuthTokens() {
 		// Signed out or hub offline: nothing to compare against this tick.
 		return
 	}
-	if view == nil || view.Mode != "custom" || view.Roles == nil {
+	hasCloudCustom := view != nil && view.Mode == "custom" && view.Roles != nil
+	hasLocalRoles := view != nil && localRolesComplete(view.LocalRoles)
+	if !hasCloudCustom && !hasLocalRoles {
 		noteDesktopBotOAuthIssue("")
 		return
 	}
 	owner := a.configuredRemoteUserID()
-	roles := view.Roles
 	roleNames := map[string]struct{}{}
-	for _, role := range []DesktopBotLLMRole{roles.Foreground, roles.Background, roles.ComputerUse, roles.Grounder, roles.Decision} {
-		if name := strings.TrimSpace(role.Name); name != "" {
-			roleNames[name] = struct{}{}
+	addRoleNames := func(r *DesktopBotLLMRoles) {
+		if r == nil {
+			return
 		}
+		for _, role := range []DesktopBotLLMRole{r.Foreground, r.Background, r.ComputerUse, r.Grounder, r.Decision} {
+			if name := strings.TrimSpace(role.Name); name != "" {
+				roleNames[name] = struct{}{}
+			}
+		}
+	}
+	if hasCloudCustom {
+		addRoleNames(view.Roles)
+	}
+	if hasLocalRoles {
+		addRoleNames(view.LocalRoles)
 	}
 	if len(roleNames) == 0 {
 		noteDesktopBotOAuthIssue("")
@@ -134,7 +165,6 @@ func (a *App) syncDesktopBotOAuthTokens() {
 		if !normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() {
 			continue
 		}
-		provider = a.applyStoredOAuthCredential(provider)
 		grants = append(grants, grant{
 			name: provider.Name,
 			sig:  desktopBotOAuthGrantSig(provider.Key, provider.RefreshToken, provider.TokenExpiresAt),
@@ -180,19 +210,51 @@ func desktopBotLLMInputFromView(view DesktopBotLLM) DesktopBotLLMInput {
 			WireAPI:  in.WireAPI,
 		}
 	}
-	return DesktopBotLLMInput{
-		Mode: "custom",
-		Roles: &DesktopBotLLMRolesInput{
-			Foreground:  role(view.Roles.Foreground),
-			Background:  role(view.Roles.Background),
-			ComputerUse: role(view.Roles.ComputerUse),
-			Grounder:    role(view.Roles.Grounder),
+	convertRoles := func(in *DesktopBotLLMRoles) *DesktopBotLLMRolesInput {
+		if in == nil {
+			return nil
+		}
+		return &DesktopBotLLMRolesInput{
+			Foreground:  role(in.Foreground),
+			Background:  role(in.Background),
+			ComputerUse: role(in.ComputerUse),
+			Grounder:    role(in.Grounder),
 			// The decision role is pushed with the rest. Leaving it out
 			// sends an empty row, and the Hub reads that as "no decision
 			// model" — the owner's choice is silently cleared.
-			Decision: role(view.Roles.Decision),
-		},
+			Decision: role(in.Decision),
+		}
 	}
+	mode := strings.TrimSpace(view.Mode)
+	if mode == "" {
+		mode = "custom"
+	}
+	var localRoles *DesktopBotLLMRolesInput
+	if localRolesComplete(view.LocalRoles) {
+		localRoles = convertRoles(view.LocalRoles)
+	}
+	return DesktopBotLLMInput{
+		Mode:       mode,
+		Roles:      convertRoles(view.Roles),
+		LocalRoles: localRoles,
+	}
+}
+
+func localRolePresent(r DesktopBotLLMRole) bool {
+	return r.Official || strings.TrimSpace(r.Name) != ""
+}
+
+// localRolesComplete matches Hub's normalizeLocalStages requirement: all four
+// primary local desktop stages must be set before local_roles is sent on PUT,
+// otherwise Hub rejects the whole save with ErrInvalidInput.
+func localRolesComplete(in *DesktopBotLLMRoles) bool {
+	if in == nil {
+		return false
+	}
+	return localRolePresent(in.Foreground) &&
+		localRolePresent(in.Background) &&
+		localRolePresent(in.ComputerUse) &&
+		localRolePresent(in.Grounder)
 }
 
 func desktopBotOAuthGrantSig(key, refreshToken string, expiresAt int64) string {

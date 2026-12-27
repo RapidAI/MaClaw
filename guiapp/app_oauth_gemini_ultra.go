@@ -320,6 +320,7 @@ func (a *App) saveGeminiUltraLogin(token *googleaiultra.TokenResult) error {
 				log.Printf("[gemini-ultra] credential store save failed: %v", err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", googleaiultra.Name)

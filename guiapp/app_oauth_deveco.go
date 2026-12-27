@@ -279,6 +279,7 @@ func (a *App) saveDevEcoLogin(token devecocode.Token) error {
 				log.Printf("[deveco-code] credential store save failed: %v", err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", devecocode.Name)

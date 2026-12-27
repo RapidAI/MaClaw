@@ -26,10 +26,36 @@ func parentClientSessionKey(key string) string {
 		return ""
 	}
 	rest := key[i+1:]
-	if strings.HasPrefix(rest, "t-") || strings.HasPrefix(rest, "xdel-") || strings.HasPrefix(rest, "xwake-") || strings.HasPrefix(rest, "xroom-") {
+	if strings.HasPrefix(rest, "t-") || strings.HasPrefix(rest, "xdel-") || strings.HasPrefix(rest, "xwake-") || strings.HasPrefix(rest, "xroom-") || strings.HasPrefix(rest, "xcollab-") {
 		return key[:i]
 	}
 	return ""
+}
+
+// hubInternalWakeSessionKey reports whether client_session_key belongs to a
+// Hub-triggered internal wake turn (teammate mailbox wake, group-room wake,
+// or cross-user collab wake). Those turns carry system prompts rather than
+// direct human requests and must not linger as human-answerable waiting tasks
+// unless the bot explicitly asked the person a question.
+func hubInternalWakeSessionKey(key string) bool {
+	key = strings.TrimSpace(key)
+	i := strings.Index(key, "#")
+	if i <= 0 {
+		return false
+	}
+	rest := key[i+1:]
+	return strings.HasPrefix(rest, "xwake-") || strings.HasPrefix(rest, "xroom-") || strings.HasPrefix(rest, "xcollab-")
+}
+
+// hubDelegateSessionKey reports whether client_session_key belongs to a
+// cross-bot delegated turn ("<bot>#xdel-...").
+func hubDelegateSessionKey(key string) bool {
+	key = strings.TrimSpace(key)
+	i := strings.Index(key, "#")
+	if i <= 0 {
+		return false
+	}
+	return strings.HasPrefix(key[i+1:], "xdel-")
 }
 
 // withParentSessionHistory prepends a bounded recent slice of the parent

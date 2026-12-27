@@ -88,6 +88,9 @@ var workOrderVerbStarts = []string{
 	// 「检查一下」也是）。它不在 workOrderMarkers 里 —— 「检查」单独出现
 	// 时多半是在描述（「这个检查很奇怪」），只有**开头**才是下单。
 	"检查",
+	// 开头直接下达重试/重连动作（「重试连接你自己的云桌面」「重连云桌面」）
+	// 属于新指令；单独两个字「重试」后面没有宾语，仍按短回复放行。
+	"重新连接", "重试", "重连",
 }
 
 // workOrderEnglishMarkers are the English request markers. They are
@@ -99,7 +102,7 @@ var workOrderEnglishMarkers = []string{
 	"organize", "clean", "delete", "export", "import", "screenshot",
 	"print", "copy", "send", "publish", "schedule", "remind", "need",
 	"want", "please", "help", "show", "list", "explain", "draw", "design",
-	"develop", "convert", "extract", "summarize", "report", "check",
+	"develop", "convert", "extract", "summarize", "report", "check", "retry", "reconnect",
 }
 
 // workOrderNegations are the words that turn a marker into a refusal.

@@ -328,6 +328,7 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	// for your answer" and cannot tell a reply from a new job.
 	s.syncCommitmentOpenQuestion(db, lease, run)
 	s.parkMachineConditionCommitment(db, lease, run)
+	s.retireUnaskedInternalWakeWait(db, lease)
 	if scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"]); scheduleTaskID != "" && run.Status == RunStatusSucceeded {
 		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
 			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
@@ -758,6 +759,9 @@ func (s *Service) FallbackCommitmentToPerson(ctx context.Context, commitmentID, 
 	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
 		return nil
 	}
+	if s.commitmentIsUnaskedInternalWake(ctx, db, c) {
+		return db.CancelCommitment(ctx, c.ID, "internal_wake_blocked", "internal hub wake machine recheck gave up")
+	}
 	question = strings.TrimSpace(question)
 	if question == "" {
 		question = "我一直没能连上那台机器。你确认一下它开着、和你这台电脑在同一个网段，我就接着做。"
@@ -1181,6 +1185,15 @@ func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID,
 			}
 			if len(out) >= 8 {
 				return out, runs
+			}
+			// Internal Hub wake turns (xwake-/xroom-/xcollab-) and cross-bot
+			// delegates (xdel-) that parked without asking the person a
+			// question must not surface in intake as open user-answerable
+			// tasks (their title is the internal wake/delegate prompt).
+			if c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitUserInput || c.WaitReason == CommitmentWaitManualReview || c.WaitReason == CommitmentWaitRecheck) {
+				if s.commitmentIsUnaskedHubDispatchWithDB(ctx, db, c) {
+					continue
+				}
 			}
 			seen[c.ID] = struct{}{}
 			// A duty that parked before the question was recorded carries
@@ -3979,19 +3992,84 @@ func commitmentHandoffAskOptions() []string {
 // duty ran in. A session that cannot be read, or one that is not waiting,
 // has no pending ask.
 func pendingAskOfCommitmentSession(ctx context.Context, db *SQLiteStore, out *CommitmentProjection) *SessionPendingAsk {
-	sessionID := strings.TrimSpace(out.SessionID)
-	if sessionID == "" {
-		return nil
-	}
-	instanceID, err := db.InstanceIDForSession(ctx, out.TenantID, out.UserID, sessionID)
-	if err != nil || strings.TrimSpace(instanceID) == "" {
-		return nil
-	}
-	sess, err := db.GetSession(out.TenantID, out.UserID, instanceID, sessionID)
-	if err != nil {
+	sess, ok := commitmentSession(ctx, db, out.TenantID, out.UserID, out.SessionID)
+	if !ok {
 		return nil
 	}
 	return pendingAskOfSession(sess)
+}
+
+func commitmentSession(ctx context.Context, db *SQLiteStore, tenantID, userID, sessionID string) (Session, bool) {
+	sessionID = strings.TrimSpace(sessionID)
+	if db == nil || sessionID == "" {
+		return Session{}, false
+	}
+	instanceID, err := db.InstanceIDForSession(ctx, tenantID, userID, sessionID)
+	if err != nil || strings.TrimSpace(instanceID) == "" {
+		return Session{}, false
+	}
+	sess, err := db.GetSession(tenantID, userID, instanceID, sessionID)
+	if err != nil {
+		return Session{}, false
+	}
+	return sess, true
+}
+
+// commitmentIsUnaskedInternalWake reports whether c belongs to a Hub internal
+// wake session (xwake-/xroom-/xcollab-) that has no explicit pending ask for
+// the human user.
+func (s *Service) commitmentIsUnaskedInternalWake(ctx context.Context, db *SQLiteStore, c Commitment) bool {
+	sess, ok := commitmentSession(ctx, db, c.TenantID, c.UserID, c.SessionID)
+	if !ok {
+		return false
+	}
+	if !hubInternalWakeSessionKey(sessionClientKey(sess)) {
+		return false
+	}
+	return pendingAskOfSession(sess) == nil
+}
+
+// commitmentIsUnaskedHubDispatchWithDB reports whether c belongs to a Hub
+// internal wake or cross-bot delegate session (xwake-/xroom-/xcollab-/xdel-)
+// that has no explicit pending ask for the human user.
+func (s *Service) commitmentIsUnaskedHubDispatchWithDB(ctx context.Context, db *SQLiteStore, c Commitment) bool {
+	sess, ok := commitmentSession(ctx, db, c.TenantID, c.UserID, c.SessionID)
+	if !ok {
+		return false
+	}
+	return sessionIsUnaskedHubDispatch(sess)
+}
+
+func sessionIsUnaskedHubDispatch(sess Session) bool {
+	key := sessionClientKey(sess)
+	if !hubInternalWakeSessionKey(key) && !hubDelegateSessionKey(key) {
+		return false
+	}
+	return pendingAskOfSession(sess) == nil
+}
+
+// retireUnaskedInternalWakeWait closes a waiting (user_input / manual_review)
+// commitment from a Hub internal wake session when the turn blocked or failed
+// without explicitly asking the person a question. Leaving it parked leaks the
+// internal dispatch wake prompt into reminders and disambiguation cards.
+func (s *Service) retireUnaskedInternalWakeWait(db *SQLiteStore, lease WorkerLease) {
+	if db == nil || strings.TrimSpace(lease.CommitmentID) == "" {
+		return
+	}
+	ctx := context.Background()
+	c, err := db.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return
+	}
+	if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
+		return
+	}
+	if !s.commitmentIsUnaskedInternalWake(ctx, db, c) {
+		return
+	}
+	if err := db.CancelCommitment(ctx, c.ID, "internal_wake_blocked", "internal hub wake ended without user question"); err == nil {
+		log.Printf("[commitment] closed unasked internal wake wait commitment=%s session=%s", c.ID, c.SessionID)
+	}
 }
 
 // pendingAskAnswersQuestion reports whether the choices belong to the

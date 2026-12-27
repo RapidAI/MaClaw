@@ -239,6 +239,7 @@ func (a *App) saveTraeLogin(profile trae.Profile, token *trae.Token) error {
 				log.Printf("[trae] credential store save failed: %v", err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", profile.Name)

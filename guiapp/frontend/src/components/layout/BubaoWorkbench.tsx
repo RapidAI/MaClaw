@@ -1384,7 +1384,7 @@ export function BubaoWorkbench({
                     tasks: ctx.intakeShadowTasks,
                 });
             }
-            // 候选闲聊/轻查询判为非轻通道：先经过 bubaoOpsTurn（避免把查任务/技能/配置等误建成重任务），
+            // 候选闲聊/轻问答判为非轻通道：先经过 bubaoOpsTurn（避免把查任务/技能/配置等误建成重任务），
             // ops 未接手时再恢复宿主句（清掉 composing）并走确认门或常规建任务。
             continueDeferredPlanTurn(ctx);
             return;
@@ -1459,7 +1459,7 @@ export function BubaoWorkbench({
                 }
                 continueDeferredPlanTurn(ctx);
             };
-            // 不是调度回合：若本身也是闲聊/轻查询候选，先交给后台轻通道判断，避免误建任务并闪出派活模板句。
+            // 不是调度回合：若本身也是闲聊/轻问答候选，先交给后台轻通道判断，避免误建任务并闪出派活模板句。
             if (ctx.smallTalkCandidate) {
                 const submitTurnFn = optionalBubaoAppBinding<(req: {
                     kind: "casual_chat";
@@ -4128,8 +4128,8 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
             }
         }
-        // 候选闲聊/轻查询在后台尚未给出结果前，先不写 shadow、也不抢跑 composeReply，
-        // 避免把「你好呀」「是查南京天气」误记成 create_task 或覆盖轻回答。
+        // 候选闲聊/轻问答在后台尚未给出结果前，先不写 shadow、也不抢跑 composeReply，
+        // 避免把「你好呀」「翻译一下 Hello world」误记成 create_task 或覆盖轻回答。
         const deferToCasualChat = smallTalkCandidate && dispatchOutcome.kind === "none";
         if (!deferToCasualChat) {
             recordBubaoIntakeShadow({

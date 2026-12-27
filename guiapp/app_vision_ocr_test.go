@@ -750,3 +750,22 @@ func TestSkydiveHearPartialReleasesPendingConfirmAndDedupsFinish(t *testing.T) {
 		t.Fatalf("expected finalized confirm after partial release not to start voice LLM, voiceCalls=%d", voiceCalls)
 	}
 }
+
+func TestSkydiveDSLWindowsBackslashPathAndStandaloneSay(t *testing.T) {
+	calls := skydiveParseActions("key f12\nkey ctrl+a\ntype \"C:\\马卡龙简历.docx\"\nkey enter")
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 calls for save-as path batch, got %d (%+v)", len(calls), calls)
+	}
+	if calls[2].Tool != "computer_type" || calls[2].Args["text"] != `C:\马卡龙简历.docx` {
+		t.Fatalf("unexpected type path call: %+v", calls[2])
+	}
+
+	sayOnly := skydiveParseActions("say 抱歉，没听清，请再说一遍要做什么？")
+	if len(sayOnly) != 1 || sayOnly[0].Tool != "none" || sayOnly[0].Say != "抱歉，没听清，请再说一遍要做什么？" {
+		t.Fatalf("expected standalone say to become none+say, got %+v", sayOnly)
+	}
+
+	if !strings.Contains(skydivePlaybook(true), "MaClaw") || !strings.Contains(skydivePlaybook(true), "马卡龙") {
+		t.Fatal("voice playbook should include MaClaw / 马卡龙 self-identity")
+	}
+}

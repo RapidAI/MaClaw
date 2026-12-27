@@ -463,3 +463,205 @@ func TestWaitClarifyExpiredMatchesTheClickedCard(t *testing.T) {
 		t.Fatal("a card that was never issued must not be treated as expired")
 	}
 }
+
+func TestRouteWaitingReplySkipsUnaskedHubWakeAndDelegate(t *testing.T) {
+	ctx, store, svc, p, inst, _ := notificationDelivererTestService(t)
+	const botID = "bot_route_hub_internal"
+
+	parkUnasked := func(clientKey, messageID, title, question string) Commitment {
+		t.Helper()
+		sess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{
+			Title:    title,
+			Metadata: map[string]string{"client_session_key": clientKey},
+		})
+		if err != nil {
+			t.Fatalf("CreateSession(%s): %v", clientKey, err)
+		}
+		c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+			MessageID: messageID,
+			TenantID:  p.TenantID,
+			UserID:    p.UserID,
+			BotID:     botID,
+			SessionID: sess.ID,
+			Title:     title,
+			Request:   title,
+		})
+		if err != nil || !ok {
+			t.Fatalf("CreateCommitmentIdempotent ok=%v err=%v", ok, err)
+		}
+		if _, err := store.db.ExecContext(ctx, "UPDATE commitments SET status=?,wait_reason=?,open_question=? WHERE id=?", CommitmentStatusWaiting, CommitmentWaitUserInput, question, c.ID); err != nil {
+			t.Fatalf("park commitment: %v", err)
+		}
+		c.Status = CommitmentStatusWaiting
+		c.WaitReason = CommitmentWaitUserInput
+		c.OpenQuestion = question
+		return c
+	}
+
+	cWake := parkUnasked(botID+"#xwake-note_1", "msg-hub-wake", "你的 Hub 信箱里有其他 MBot 发来的新消息...", "这一步没能推进。云桌面连不上，重试也没用。")
+	cDel := parkUnasked(botID+"#xdel-note_2", "msg-hub-del", "你之前做的实测截图还没发...", "这一步没能推进。云桌面连不上，重试也没用。")
+
+	if out, handled := svc.routeWaitingReply(ctx, []Commitment{cWake, cDel}, "云桌面好了吗", "zh"); handled {
+		t.Fatalf("unasked hub wake/delegate waits should not hijack human chat, got %+v", out)
+	}
+
+	// intakeOpenCommitments must also hide unasked internal wakes and
+	// delegates so neither pendingAnswerCommitment nor the LLM classifier
+	// sees them as open user duties.
+	openList, _ := svc.intakeOpenCommitments(ctx, p, botID, inst.ID)
+	for _, item := range openList {
+		if item.ID == cWake.ID || item.ID == cDel.ID {
+			t.Fatalf("intakeOpenCommitments leaked unasked hub dispatch commitment %s", item.ID)
+		}
+	}
+
+	// An internal wake parked on CommitmentWaitRecheck must not hijack a bare
+	// resume keyword ("继续") in direct human chat either.
+	cWakeRecheck := cWake
+	cWakeRecheck.WaitReason = CommitmentWaitRecheck
+	if out, handled := svc.routeWaitingReply(ctx, []Commitment{cWakeRecheck}, "继续", "zh"); handled {
+		t.Fatalf("internal wake recheck wait should not hijack human resume keyword, got %+v", out)
+	}
+
+	// A delegated turn that explicitly asked the human (pending_ask set) must
+	// still be answerable.
+	delAskSess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{
+		Title: "del-ask",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession del-ask: %v", err)
+	}
+	cDelAsk := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, delAskSess, botID, "msg-hub-del-ask", "协助登录验证", "请确认是否继续？", []string{"确认", "取消"})
+	delAskSess.Metadata["client_session_key"] = botID + "#xdel-note_3"
+	if err := store.SaveSession(*delAskSess); err != nil {
+		t.Fatalf("SaveSession del-ask: %v", err)
+	}
+	out, handled := svc.routeWaitingReply(ctx, []Commitment{cWake, cDel, cDelAsk}, "确认", "zh")
+	if !handled || out.Kind != "continue" || out.CommitmentID != cDelAsk.ID || out.Answer != "确认" {
+		t.Fatalf("explicitly asked delegate reply = %+v handled=%v, want continue %s", out, handled, cDelAsk.ID)
+	}
+}
+
+func TestRouteWaitingReplyMultiCandidateStaleWaitsFallThroughToClassifier(t *testing.T) {
+	ctx, store, svc, p, inst, sess1 := notificationDelivererTestService(t)
+	sess2, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s2"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	const botID = "bot_route_stale_multi"
+	c1 := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess1, botID, "msg-stale-1", "任务一", "云桌面连不上，先暂停了。", nil)
+	c2 := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess2, botID, "msg-stale-2", "任务二", "云桌面连不上，先暂停了。", nil)
+	staleAt := time.Now().UTC().Add(-2 * time.Hour)
+	c1.UpdatedAt = staleAt
+	c2.UpdatedAt = staleAt
+
+	classify := func(_ context.Context, _, _ string) (string, error) {
+		return `{"kind":"new"}`, nil
+	}
+	if out, handled := svc.routeWaitingReplyWithOptions(ctx, []Commitment{c1, c2}, "云桌面怎么又断了", "zh", "", classify, false); handled {
+		t.Fatalf("stale tied waits with classifier should fall through instead of ambushing with clarify, got %+v", out)
+	}
+}
+
+func TestRetireUnaskedInternalWakeWaitClosesBlockedWake(t *testing.T) {
+	ctx, store, svc, p, inst, _ := notificationDelivererTestService(t)
+	const botID = "bot_retire_wake"
+	wakeSess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{
+		Title:    "wake",
+		Metadata: map[string]string{"client_session_key": botID + "#xwake-note_99"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	c, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-retire-wake",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     botID,
+		SessionID: wakeSess.ID,
+		Title:     "你的 Hub 信箱里有其他 MBot 发来的新消息...",
+		Request:   "你的 Hub 信箱里有其他 MBot 发来的新消息...",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommitmentIdempotent: %v", err)
+	}
+	if _, err := store.BeginExecution(ctx, c.ID, "run-retire-wake", "maclawsrv", "worker-1", time.Minute); err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, "run-retire-wake")
+	if err != nil {
+		t.Fatalf("ActiveLeaseForRun: %v", err)
+	}
+	if err := store.FinishExecutionLease(ctx, lease.LeaseID, lease.ExecutionEpoch, string(RunStatusPaused), TaskOutcomeBlocked, ""); err != nil {
+		t.Fatalf("FinishExecutionLease: %v", err)
+	}
+	svc.retireUnaskedInternalWakeWait(store, lease)
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.Status != CommitmentStatusClosed || got.CloseReason != "cancelled" {
+		t.Fatalf("commitment after retireUnaskedInternalWakeWait = (%s, %s), want (closed, cancelled)", got.Status, got.CloseReason)
+	}
+
+	// Failed internal wake (manual_review) without an explicit ask must also
+	// retire cleanly instead of lingering as a waiting task.
+	cFail, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-retire-wake-fail",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     botID,
+		SessionID: wakeSess.ID,
+		Title:     "你的 Hub 信箱里有其他 MBot 发来的新消息...",
+		Request:   "你的 Hub 信箱里有其他 MBot 发来的新消息...",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommitmentIdempotent fail: %v", err)
+	}
+	if _, err := store.BeginExecution(ctx, cFail.ID, "run-retire-wake-fail", "maclawsrv", "worker-1", time.Minute); err != nil {
+		t.Fatalf("BeginExecution fail: %v", err)
+	}
+	leaseFail, err := store.ActiveLeaseForRun(ctx, "run-retire-wake-fail")
+	if err != nil {
+		t.Fatalf("ActiveLeaseForRun fail: %v", err)
+	}
+	if err := store.FinishExecutionLease(ctx, leaseFail.LeaseID, leaseFail.ExecutionEpoch, string(RunStatusFailed), "", "upstream 402"); err != nil {
+		t.Fatalf("FinishExecutionLease fail: %v", err)
+	}
+	svc.retireUnaskedInternalWakeWait(store, leaseFail)
+	gotFail, err := store.GetCommitment(ctx, cFail.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment fail: %v", err)
+	}
+	if gotFail.Status != CommitmentStatusClosed || gotFail.CloseReason != "cancelled" {
+		t.Fatalf("failed internal wake after retireUnaskedInternalWakeWait = (%s, %s), want (closed, cancelled)", gotFail.Status, gotFail.CloseReason)
+	}
+
+	// Machine-recheck fallback for an internal wake must also close instead of
+	// falling back to a person wait + reminder.
+	cRecheck, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-retire-wake-recheck",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     botID,
+		SessionID: wakeSess.ID,
+		Title:     "你的 Hub 信箱里有其他 MBot 发来的新消息...",
+		Request:   "你的 Hub 信箱里有其他 MBot 发来的新消息...",
+	})
+	if err != nil {
+		t.Fatalf("CreateCommitmentIdempotent recheck: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE commitments SET status=?,wait_reason=? WHERE id=?", CommitmentStatusWaiting, CommitmentWaitRecheck, cRecheck.ID); err != nil {
+		t.Fatalf("park recheck: %v", err)
+	}
+	if err := svc.FallbackCommitmentToPerson(ctx, cRecheck.ID, "机器连不上"); err != nil {
+		t.Fatalf("FallbackCommitmentToPerson: %v", err)
+	}
+	gotRecheck, err := store.GetCommitment(ctx, cRecheck.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment recheck: %v", err)
+	}
+	if gotRecheck.Status != CommitmentStatusClosed || gotRecheck.CloseReason != "cancelled" {
+		t.Fatalf("recheck fallback for internal wake = (%s, %s), want (closed, cancelled)", gotRecheck.Status, gotRecheck.CloseReason)
+	}
+}

@@ -356,6 +356,7 @@ func (a *App) saveQoderLogin(profile qoder.Profile, token qoder.Token, defaultMo
 				log.Printf("[qoder] credential store save failed: %v", err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", profile.Name)

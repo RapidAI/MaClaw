@@ -4735,6 +4735,7 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 					return err
 				}
 				a.kickCloudKimiTokenSync()
+				a.kickDesktopBotOAuthSync()
 				return nil
 			}
 			if devecocode.Matches(p.Name, p.URL) && (force || oauth.NeedsRefresh(p)) {
@@ -4830,6 +4831,7 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 					return err
 				}
 				a.kickCloudMiniMaxTokenSync()
+				a.kickDesktopBotOAuthSync()
 				return nil
 			}
 			saveVendorRefresh := func(accessToken, refreshToken string, expiresAt int64) error {

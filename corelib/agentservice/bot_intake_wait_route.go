@@ -543,28 +543,6 @@ func parseWaitClarifyReply(content string) (title, answer string, ok bool) {
 	return "", "", false
 }
 
-// pendingAskForCommitment reads the choices of a waiting commitment from its
-// session. A commitment without a session ask has no choices to match; its
-// open question still accepts a free-text answer through DetectPendingAnswer.
-func (s *Service) pendingAskForCommitment(ctx context.Context, c Commitment) *SessionPendingAsk {
-	db, ok := s.store.(*SQLiteStore)
-	if !ok || db == nil {
-		return nil
-	}
-	proj := commitmentProjection(c)
-	return pendingAskOfCommitmentSession(ctx, db, &proj)
-}
-
-func (s *Service) waitQuestionForCommitment(ctx context.Context, c Commitment) string {
-	if question := strings.TrimSpace(c.OpenQuestion); question != "" {
-		return question
-	}
-	if ask := s.pendingAskForCommitment(ctx, c); ask != nil {
-		return strings.TrimSpace(ask.Question)
-	}
-	return ""
-}
-
 // routeWaitingReply decides a message that answers a waiting commitment.
 // handled=false leaves the message to the normal intake.
 func (s *Service) routeWaitingReply(ctx context.Context, commitments []Commitment, content, lang string) (BotIntake, bool) {
@@ -580,10 +558,63 @@ func (s *Service) routeWaitingReplyWithOptions(ctx context.Context, commitments 
 	if content == "" {
 		return BotIntake{}, false
 	}
-	rechecks := waitRecheckCandidates(commitments)
-	candidates := waitReplyCandidates(commitments)
+	sessionCache := map[string]*Session{}
+	loadSession := func(c Commitment) (Session, bool) {
+		sid := strings.TrimSpace(c.SessionID)
+		if sid == "" || s == nil {
+			return Session{}, false
+		}
+		if cached, hit := sessionCache[sid]; hit {
+			if cached == nil {
+				return Session{}, false
+			}
+			return *cached, true
+		}
+		db, ok := s.store.(*SQLiteStore)
+		if !ok || db == nil {
+			sessionCache[sid] = nil
+			return Session{}, false
+		}
+		sess, ok := commitmentSession(ctx, db, c.TenantID, c.UserID, sid)
+		if !ok {
+			sessionCache[sid] = nil
+			return Session{}, false
+		}
+		sessionCache[sid] = &sess
+		return sess, true
+	}
+	filterDispatch := func(list []Commitment) []Commitment {
+		if len(list) == 0 {
+			return list
+		}
+		out := make([]Commitment, 0, len(list))
+		for _, c := range list {
+			if sess, ok := loadSession(c); ok && sessionIsUnaskedHubDispatch(sess) {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	pendingAskFor := func(c Commitment) *SessionPendingAsk {
+		if sess, ok := loadSession(c); ok {
+			return pendingAskOfSession(sess)
+		}
+		return nil
+	}
+	waitQuestionFor := func(c Commitment) string {
+		if question := strings.TrimSpace(c.OpenQuestion); question != "" {
+			return question
+		}
+		if ask := pendingAskFor(c); ask != nil {
+			return strings.TrimSpace(ask.Question)
+		}
+		return ""
+	}
+	rechecks := filterDispatch(waitRecheckCandidates(commitments))
+	candidates := filterDispatch(waitReplyCandidates(commitments))
 	composeAck := func(c Commitment, userReply string) string {
-		return composeContextualAnswerAck(ctx, classify, lang, persona, commitmentWaitTitle(c), s.waitQuestionForCommitment(ctx, c), userReply)
+		return composeContextualAnswerAck(ctx, classify, lang, persona, commitmentWaitTitle(c), waitQuestionFor(c), userReply)
 	}
 	// A clicked clarify option names the task the original words belong to,
 	// or says the words are a new task after all: those start it as written.
@@ -624,7 +655,7 @@ func (s *Service) routeWaitingReplyWithOptions(ctx context.Context, commitments 
 	}
 	matches := make([]optionMatch, 0, 2)
 	for _, c := range candidates {
-		ask := s.pendingAskForCommitment(ctx, c)
+		ask := pendingAskFor(c)
 		if ask == nil {
 			continue
 		}
@@ -675,7 +706,7 @@ func (s *Service) routeWaitingReplyWithOptions(ctx context.Context, commitments 
 	}
 	answered := make([]answeredCandidate, 0, len(candidates))
 	for _, c := range candidates {
-		question := s.waitQuestionForCommitment(ctx, c)
+		question := waitQuestionFor(c)
 		if _, ok := desktopbot.DetectPendingAnswer(content, question); !ok {
 			continue
 		}
@@ -722,6 +753,23 @@ func (s *Service) routeWaitingReplyWithOptions(ctx context.Context, commitments 
 	// wins; a generic reply asks which task it belongs to.
 	if answered[0].score > 0 && answered[0].score > answered[1].score {
 		return routeAnswer(answered[0].commitment)
+	}
+	// When a classifier is available and all tied candidates are stale (>10m)
+	// or the user has an active open draft, let the LLM intake classifier
+	// inspect full context instead of ambushing the user with a multi-option
+	// clarify card for hours-old tasks.
+	if classify != nil {
+		_, explicitConfirm := desktopbot.DangerAnswer(content)
+		allStale := true
+		for _, a := range answered {
+			if a.commitment.UpdatedAt.IsZero() || time.Since(a.commitment.UpdatedAt) <= 10*time.Minute {
+				allStale = false
+				break
+			}
+		}
+		if hasOpenDraft || (allStale && !explicitConfirm) {
+			return BotIntake{}, false
+		}
 	}
 	ordered := make([]Commitment, 0, len(answered))
 	for _, a := range answered {

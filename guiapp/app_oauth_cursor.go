@@ -202,6 +202,7 @@ func (a *App) saveCursorLogin(token cursorcode.Token) error {
 				log.Printf("[cursor] credential store save failed: %v", err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 Cursor provider")

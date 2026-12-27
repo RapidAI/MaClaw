@@ -269,6 +269,7 @@ func (a *App) saveWorkBuddyLogin(profile workbuddy.Profile, cred *workbuddy.Acco
 				return fmt.Errorf("保存 %s 登录凭据失败: %w", profile.Name, err)
 			}
 		}
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 %s provider", profile.Name)
@@ -543,6 +544,7 @@ func (a *App) saveKimiCodeLogin(token kimicode.Token, baseURL string) error {
 		// A fresh login must reach cloud instances promptly, before their
 		// pushed token expires.
 		a.kickCloudKimiTokenSync()
+		a.kickDesktopBotOAuthSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 Kimi Code provider")

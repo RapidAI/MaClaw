@@ -95,6 +95,10 @@ func TestDetectPendingAnswerKeepsANewOrderThatOpensTheSentence(t *testing.T) {
 		{"an install order", "安装一下安卓环境"},
 		{"a do-it order", "把桌面上那个文件删了"},
 		{"a go-do-it order", "去查一下那台机器"},
+		{"a retry-action order", "重试连接你自己的云桌面"},
+		{"a reconnect order", "重连云桌面"},
+		{"a full reconnect order", "重新连接一下云桌面"},
+		{"an english reconnect order", "reconnect to your cloud desktop"},
 		{"an english request", "search for the mac mini address"},
 	}
 	for _, tc := range cases {

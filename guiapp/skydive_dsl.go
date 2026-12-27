@@ -814,8 +814,12 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			return nil, lineNo
 		}
 	}
-	if pendingSay != "" && len(out) > 0 {
-		out[len(out)-1].Say = skydiveParseSay(pendingSay)
+	if pendingSay != "" {
+		if len(out) > 0 {
+			out[len(out)-1].Say = skydiveParseSay(pendingSay)
+		} else {
+			out = append(out, skydiveToolCall{Tool: "none", Args: map[string]interface{}{}, Say: skydiveParseSay(pendingSay)})
+		}
 	}
 	return out, 0
 }
@@ -1007,7 +1011,10 @@ func skydiveDSLQuoted(rest string) (string, bool) {
 		case 34:
 			b.WriteByte(34)
 		default:
-			return "", false
+			// Preserve literal backslash for Windows paths like "C:\马卡龙简历.docx"
+			// or "C:\Users\...".
+			b.WriteByte(92)
+			b.WriteByte(body[i])
 		}
 	}
 	return b.String(), true
