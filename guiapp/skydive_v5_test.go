@@ -90,6 +90,37 @@ func skydiveForegroundForTest(t *testing.T, title string) {
 	_ = skydiveForegroundSwitchForTest(t, title)
 }
 
+// skydiveScopeWindowForTest stubs the A13/N2 scope probes
+// (skydiveForegroundRoot / skydiveHitTest / skydiveForegroundRectFn /
+// skydiveWindowStateFn) to one consistent fake window, so commit-driving
+// tests never depend on the real desktop: without it the scope check
+// compares the real foreground root against the real window under the click
+// point, and a foreground window that differs from the window under (1,1)
+// blocks every commit with window_changed — flaky by desktop state.
+func skydiveScopeWindowForTest(t *testing.T) {
+	t.Helper()
+	prevRoot := skydiveForegroundRoot
+	prevHit := skydiveHitTest
+	prevRectFn := skydiveForegroundRectFn
+	prevState := skydiveWindowStateFn
+	t.Cleanup(func() {
+		skydiveForegroundRoot = prevRoot
+		skydiveHitTest = prevHit
+		skydiveForegroundRectFn = prevRectFn
+		skydiveWindowStateFn = prevState
+	})
+	root := uintptr(0x5EED)
+	rect := skydiveRect{X: 0, Y: 0, W: 1920, H: 1080}
+	skydiveForegroundRoot = func() uintptr { return root }
+	skydiveHitTest = func(int, int) (uintptr, bool) { return root, true }
+	skydiveForegroundRectFn = func() (int, int, int, int, bool) {
+		return rect.X, rect.Y, rect.W, rect.H, true
+	}
+	skydiveWindowStateFn = func(uintptr) (skydiveRect, bool, bool, bool) {
+		return rect, true, false, true
+	}
+}
+
 // skydiveForegroundSwitchForTest installs a foreground-title hook backed by an
 // atomic string so a test can change the title while the Skydive loop is
 // ticking without mutating the hook pointer under the loop. The returned
@@ -487,6 +518,7 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 
 func TestSkydivePartialBudgetResetsPerSentence(t *testing.T) {
 	withSkydiveArmHooks(t)
+	skydiveScopeWindowForTest(t)
 	skydiveForegroundForTest(t, "Notepad")
 	app := &App{}
 	if _, err := app.SkydiveArm("", false); err != nil {
@@ -664,6 +696,7 @@ func TestSkydiveModelBackoffAndCircuitBreaker(t *testing.T) {
 
 func TestSkydiveNoVoiceActionsDisarm(t *testing.T) {
 	withSkydiveArmHooks(t)
+	skydiveScopeWindowForTest(t)
 	skydiveForegroundForTest(t, "Notepad")
 	log := newSkydiveEventLog()
 	app := &App{ctx: context.Background(), testEmit: log.emit}

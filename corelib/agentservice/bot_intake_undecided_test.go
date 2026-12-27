@@ -268,13 +268,16 @@ func TestEmptyLangFallbacksFollowContentScript(t *testing.T) {
 	// Hub intentionally leaves lang="" for Latin/Cyrillic/Arabic scripts so
 	// the LLM matches the user's real language. Host fallbacks must inspect
 	// content instead of defaulting to Chinese.
-	if got := answerFallbackForContent("", "Yes, go ahead"); strings.Contains(got, "收到") {
+	// Both Chinese variants (Hans and Hant) open with "好的", the English
+	// one never does: that is the discriminator for whether the fallback
+	// followed the content's script.
+	if got := answerFallbackForContent("", "Yes, go ahead"); strings.Contains(got, "好的") {
 		t.Fatalf("answerFallbackForContent(empty lang, en) leaked Chinese: %q", got)
 	}
-	if got := answerFallbackForContent("", "Oui, continuez"); strings.Contains(got, "收到") {
+	if got := answerFallbackForContent("", "Oui, continuez"); strings.Contains(got, "好的") {
 		t.Fatalf("answerFallbackForContent(empty lang, fr) leaked Chinese: %q", got)
 	}
-	if got := answerFallbackForContent("", "确认，继续"); !strings.Contains(got, "收到") {
+	if got := answerFallbackForContent("", "确认，继续"); !strings.Contains(got, "好的") {
 		t.Fatalf("answerFallbackForContent(empty lang, zh) = %q, want Chinese", got)
 	}
 
