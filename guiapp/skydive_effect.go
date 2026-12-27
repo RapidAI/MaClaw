@@ -250,6 +250,13 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 		skydiveRT.mu.Unlock()
 		return
 	}
+	if beat != nil && skydiveCanvasWindow(beat.window) && (call.Tool == "computer_drag" || call.Tool == "computer_click") {
+		// Thin 1-3px brush strokes or palette swatch clicks on a high-DPI
+		// canvas often fall below the coarse 64x36 diff-grid threshold; do
+		// not disarm Skydive mid-drawing on canvas strokes.
+		skydiveRT.mu.Unlock()
+		return
+	}
 	if skydiveRT.noEffectSigs == nil {
 		skydiveRT.noEffectSigs = map[string]int{}
 	}

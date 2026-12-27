@@ -1035,7 +1035,7 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool,
 		skydiveSetReason(skydiveReasonWhitelist)
 		return "", false, ""
 	}
-	if beat != nil && skydiveMovesForeground(call.Tool) && beat.actions >= 1 && !(beat.batch && skydiveBatchable(call)) {
+	if beat != nil && skydiveMovesForeground(call.Tool) && beat.actions >= 1 && !(beat.batch && skydiveBatchableForBeat(beat, call)) {
 		log.Printf("[skydive] commit refused source=%s tool=%s reason=already_acted actions=%d", source, call.Tool, beat.actions)
 		return call.Tool + ": refused, this wake already acted", false, ""
 	}
@@ -1050,7 +1050,7 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool,
 		skydiveSetReason(skydiveReasonNoEffect)
 		return "", false, ""
 	}
-	if !call.Local && source != skydiveSourceVoice && skydiveRepeatsLastSig(sig) && !(beat != nil && beat.batch && skydiveBatchable(call)) {
+	if !call.Local && source != skydiveSourceVoice && skydiveRepeatsLastSig(sig) && !(beat != nil && beat.batch && skydiveBatchableForBeat(beat, call)) {
 		log.Printf("[skydive] commit skipped source=%s tool=%s args=%s reason=repeat_last_sig", source, call.Tool, skydiveSafeArgsSummary(call.Args))
 		return "", false, ""
 	}

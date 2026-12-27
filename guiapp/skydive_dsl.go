@@ -436,6 +436,10 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 					return []skydiveToolCall{{Tool: "none", Args: map[string]interface{}{}, Say: say}}
 				}
 			}
+			if lenient := skydiveParseRowDSLLenient(text); len(lenient) > 0 {
+				log.Printf("[skydive] parse fallback=lenient_dsl calls=%d", len(lenient))
+				return lenient
+			}
 			badLineText := ""
 			if lines := strings.Split(text, "\n"); badLine-1 >= 0 && badLine-1 < len(lines) {
 				badLineText = skydiveTruncateRunes(skydiveOneLine(redactCredentialText(lines[badLine-1])), 80)
@@ -482,6 +486,51 @@ func skydiveDSLInt(token string) (int, bool) {
 		return 0, false
 	}
 	return int(math.Round(f)), true
+}
+
+// skydiveParseRowDSLLenient recovers valid DSL actions from multi-line scripts
+// where the model interspersed plain Chinese narration lines (without "say ")
+// between action groups (e.g. drawing strokes in Paint). It only succeeds when
+// every non-DSL line is a plain Chinese narration sentence and at least one
+// concrete DSL action is recovered; malformed English DSL still returns nil.
+func skydiveParseRowDSLLenient(raw string) []skydiveToolCall {
+	lines := skydiveSplitDSLLines(raw)
+	if len(lines) < 2 {
+		return nil
+	}
+	var out []skydiveToolCall
+	pendingSay := ""
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if calls, bad := skydiveParseRowDSL(trimmed); bad == 0 && len(calls) > 0 {
+			// A standalone "say ..." line became Tool:"none"+Say; keep it as
+			// pendingSay so it attaches to the next real action.
+			if len(calls) == 1 && calls[0].Tool == "none" && calls[0].Say != "" && !strings.HasPrefix(strings.ToLower(trimmed), "none") {
+				pendingSay = calls[0].Say
+				continue
+			}
+			if pendingSay != "" && calls[0].Say == "" {
+				calls[0].Say = skydiveParseSay(pendingSay)
+				pendingSay = ""
+			}
+			out = append(out, calls...)
+			continue
+		}
+		if say := skydivePlainChineseSay(trimmed); say != "" {
+			pendingSay = say
+			continue
+		}
+		// Any non-narration malformed line aborts lenient recovery so broken
+		// DSL arguments are never silently skipped.
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // skydivePlainChineseSay detects a short, single-line Chinese conversational

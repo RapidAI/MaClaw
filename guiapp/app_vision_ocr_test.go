@@ -769,3 +769,57 @@ func TestSkydiveDSLWindowsBackslashPathAndStandaloneSay(t *testing.T) {
 		t.Fatal("voice playbook should include MaClaw / 马卡龙 self-identity")
 	}
 }
+
+func TestSkydivePaintMultiStrokeScriptAndCanvasBatch(t *testing.T) {
+	raw := "先选黑色，画出猫头轮廓和耳朵。\nclick e50\ndrag 1500 550 1750 650\ndrag 1750 650 1850 900\n再选粉色画耳朵里面。\nclick e54\ndrag 1520 580 1560 620"
+	calls := skydiveParseActions(raw)
+	if len(calls) != 5 {
+		t.Fatalf("expected 5 paint actions, got %d (%+v)", len(calls), calls)
+	}
+	if calls[0].Tool != "computer_click" || calls[0].Say != "先选黑色，画出猫头轮廓和耳朵。" {
+		t.Fatalf("unexpected first call: %+v", calls[0])
+	}
+	if calls[3].Tool != "computer_click" || calls[3].Say != "再选粉色画耳朵里面。" {
+		t.Fatalf("unexpected fourth call: %+v", calls[3])
+	}
+	// Also verify mid-script Chinese narration when line 1 is already valid DSL (badLine > 1).
+	midCalls := skydiveParseActions("click e50\ndrag 1500 550 1750 650\n再选粉色画耳朵里面。\nclick e54")
+	if len(midCalls) != 3 || midCalls[2].Tool != "computer_click" || midCalls[2].Say != "再选粉色画耳朵里面。" {
+		t.Fatalf("expected mid-script narration recovery when badLine>1, got %+v", midCalls)
+	}
+
+	skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	skydiveRT.utterance = "画一个猫彩色的"
+	skydiveRT.utteranceAt = skydiveNowFn()
+	skydiveRT.mu.Unlock()
+	var dispatched int
+	skydiveToolDispatch = func(c skydiveToolCall) string {
+		dispatched++
+		return "clicked"
+	}
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	paintBeat := skydiveTestBeat(t, skydiveSourceVoice)
+	paintBeat.window = "无标题 - 画图"
+	committed, firstOK, _ := skydiveCommitBatch(paintBeat, calls)
+	if !firstOK || committed != 5 || dispatched != 5 {
+		t.Fatalf("expected all 5 paint strokes to commit in canvas batch, got committed=%d firstOK=%v dispatched=%d", committed, firstOK, dispatched)
+	}
+
+	wordBeat := &skydiveBeat{source: skydiveSourceVoice, window: "文档1 - Word"}
+	if skydiveBatchableForBeat(wordBeat, skydiveToolCall{Tool: "computer_drag"}) {
+		t.Fatal("non-canvas window must not batch computer_drag")
+	}
+	for _, nonCanvas := range []string{"MaClaw Skydive Paint", "repaint.go - VS Code", "Painting Supplies - Chrome"} {
+		if skydiveCanvasWindow(nonCanvas) {
+			t.Errorf("skydiveCanvasWindow(%q) = true, want false", nonCanvas)
+		}
+	}
+	// Thin canvas strokes below diff-grid threshold must not disarm Skydive.
+	skydiveEffectRecord(paintBeat, skydiveToolCall{Tool: "computer_drag"}, "drag-1", skydiveEffectUnchanged)
+	skydiveEffectRecord(paintBeat, skydiveToolCall{Tool: "computer_drag"}, "drag-2", skydiveEffectUnchanged)
+	if !skydiveArmed() {
+		t.Fatal("canvas drag strokes with low grid diff must not disarm Skydive")
+	}
+}
