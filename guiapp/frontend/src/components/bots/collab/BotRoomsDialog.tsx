@@ -5,7 +5,7 @@ import { isChineseLang, intlLocale } from '../../../i18n/langSelect';
 import { tailText } from '../../../i18n/mnTail';
 import { startVisibleInterval } from '../../../utils/visibleInterval';
 import {
-    answeredSinceLast, applyMention, ATTENTION_LABEL, attentionOf, botName, defaultCollabApi, mentionCandidates, mentionQuery,
+    answeredSinceLast, applyMention, ATTENTION_LABEL, attentionOf, botName, defaultCollabApi, MENTION_ALL_ID, mentionCandidates, mentionQuery,
     type Attention, type BotRef, type CollabApi, type Room, type SaidItem,
 } from './botCollab';
 import { defaultBotCollabChatApi, type BotCollabThread } from './botCollabChat';
@@ -466,6 +466,7 @@ function RoomChat({ room, bots, api, pollMs, lang }: { room: Room; bots: BotRef[
                             <button type="button" role="option" aria-selected={false} data-testid={`bot-room-mention-${b.id}`} onMouseDown={e => { e.preventDefault(); pick(b); }}>
                                 <MemberAvatar bot={b} size={20} />
                                 <span>@{b.title}</span>
+                                {b.id === MENTION_ALL_ID ? <small className="bot-room-chat__mention-hint">{tailText(lang, 'All MBots', '所有机器人')}</small> : null}
                             </button>
                         </li>
                     ))}

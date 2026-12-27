@@ -103,6 +103,36 @@ func TestSeveralListenersMayStayQuietButTheOnlyListenerMayNot(t *testing.T) {
 	}
 }
 
+func TestRoomMentionAllWakesEveryMember(t *testing.T) {
+	svc := assignFixture(t)
+	ctx := context.Background()
+	name := "全员群"
+	room, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{
+		Name:      &name,
+		Members:   []string{"主", "A", "B"},
+		Attention: map[string]string{"主": "all", "A": "mentions", "B": "off"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// @all wakes every member, including mentions-only and off.
+	for _, text := range []string{"@all 明天维护", "＠ALL 收到请回复", "@all明天关机", "你好@all", "(@all)", "@alloy @all"} {
+		_, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, text)
+		if err != nil || len(woken) != 3 {
+			t.Fatalf("text=%q woken=%v err=%v", text, woken, err)
+		}
+	}
+	// Email-like tokens and longer words must not wake everyone.
+	// (The fixture has a bot literally named "A", so existing substring matching
+	// on "@a" still wakes only bot_a, never all 3 members.)
+	for _, text := range []string{"foo@all 测试", "a.@all 测试", "@all-team 测试", "@alloy 测试"} {
+		_, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, text)
+		if err != nil || len(woken) != 1 || woken[0] != "bot_a" {
+			t.Fatalf("text=%q woken=%v err=%v", text, woken, err)
+		}
+	}
+}
+
 func TestRoomsKillSwitchAndValidation(t *testing.T) {
 	svc := assignFixture(t)
 	ctx := context.Background()

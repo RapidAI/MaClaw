@@ -1192,16 +1192,21 @@
     return { text: before + add + s.slice(to), caret: before.length + add.length };
   };
 
-  // 群成员里谁的名字能对上这个前缀。
+  // 群成员里谁的名字能对上这个前缀；多于 1 名成员且前缀匹配 all 时支持 @all。
   root.mbotMentionCandidates = function (query, members) {
     var q = String(query || "").trim().toLowerCase();
     var list = members || [];
+    var showAll = list.length > 1 && "all".indexOf(q) === 0;
     var out = [];
+    if (showAll) {
+      out.push({ id: "all", name: "all" });
+    }
     for (var i = 0; i < list.length; i++) {
       var m = list[i] || {};
       var name = String(m.name || "");
       var id = String(m.id || "");
       if (!name && !id) continue;
+      if (showAll && id === "all") continue;
       if (q && name.toLowerCase().indexOf(q) < 0 && id.toLowerCase().indexOf(q) < 0) continue;
       out.push({ id: id, name: name || id });
     }

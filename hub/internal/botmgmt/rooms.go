@@ -309,10 +309,45 @@ func (s *Service) DeleteRoom(ctx context.Context, tenantID, userID, id string) e
 	return s.save(ctx, tenantID, rec)
 }
 
-// roomMentions returns the members @named in text (by name or id).
+func isASCIIIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// roomMentionsAll reports whether lowercased text contains a standalone @all / ＠all mention.
+// Non-ASCII characters (e.g. "@all明天关机", "你好@all") count as boundaries, while
+// email-like tokens (e.g. "foo@all") and longer words (e.g. "@alloy", "@all-team") do not.
+func roomMentionsAll(low string) bool {
+	for _, prefix := range []string{"@all", "＠all"} {
+		offset := 0
+		for offset < len(low) {
+			idx := strings.Index(low[offset:], prefix)
+			if idx < 0 {
+				break
+			}
+			start := offset + idx
+			end := start + len(prefix)
+			beforeOK := start == 0 || (!isASCIIIdentByte(low[start-1]) && low[start-1] != '.')
+			afterOK := end == len(low) || !isASCIIIdentByte(low[end])
+			if beforeOK && afterOK {
+				return true
+			}
+			offset = end
+		}
+	}
+	return false
+}
+
+// roomMentions returns the members @named in text (by name or id), or all
+// members when text contains @all / ＠all.
 func roomMentions(rec record, userID string, r *BotRoom, text string) map[string]bool {
 	out := map[string]bool{}
 	low := strings.ToLower(text)
+	if roomMentionsAll(low) {
+		for _, member := range r.Members {
+			out[member] = true
+		}
+		return out
+	}
 	for _, b := range botsOwnedBy(rec.Bots, userID) {
 		if !r.hasMember(b.ID) {
 			continue

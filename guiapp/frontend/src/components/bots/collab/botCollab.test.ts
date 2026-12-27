@@ -41,6 +41,13 @@ describe('botCollab helpers', () => {
         expect(mentionCandidates(bots, '小').length).toBe(4);
         const out = applyMention('你好 @小', 3, 5, bots[1]);
         expect(out.text.startsWith('你好 @小A')).toBe(true);
+        const allList = mentionCandidates(bots, '');
+        expect(allList[0]).toEqual({ id: 'all', title: 'all' });
+        expect(mentionCandidates(bots, 'al')[0]).toEqual({ id: 'all', title: 'all' });
+        expect(mentionCandidates([{ id: 'm', title: 'Linux机' }, { id: 'a', title: '小A' }], 'l').map(b => b.id)).toEqual(['m']);
+        expect(mentionCandidates([{ id: 'all', title: 'AllBot' }, bots[1]], '').filter(b => b.id === 'all').length).toBe(1);
+        expect(mentionCandidates([bots[0]], '').some(b => b.id === 'all')).toBe(false);
+        expect(applyMention('@', 0, 1, allList[0])).toEqual({ text: '@all ', caret: 5 });
     });
     it('attention defaults by role', () => {
         const room = { id: 'r', name: 'x', members: ['m', 'a'], created_at: '' };

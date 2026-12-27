@@ -7817,6 +7817,7 @@ button.desktop-bot-feed__file { cursor: pointer; }
     text-align: left;
 }
 .bot-room-chat__mentions button:hover { background: var(--theme-primary-soft); color: var(--theme-primary); }
+.bot-room-chat__mention-hint { color: var(--theme-text-secondary); font-size: 12px; }
 .bot-room-chat__form {
     display: flex;
     align-items: flex-end;

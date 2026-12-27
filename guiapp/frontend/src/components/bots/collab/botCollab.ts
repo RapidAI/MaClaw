@@ -340,9 +340,17 @@ export function mentionQuery(text: string, caret: number): { start: number; quer
     return { start: before.length - m[0].length, query: m[1] };
 }
 
+export const MENTION_ALL_ID = 'all';
+export const MENTION_ALL_REF: BotRef = { id: MENTION_ALL_ID, title: 'all' };
+
 export function mentionCandidates(members: BotRef[], query: string): BotRef[] {
     const q = query.toLowerCase();
-    return members.filter(b => b.title.toLowerCase().includes(q) || b.id.toLowerCase().startsWith(q)).slice(0, 6);
+    const showAll = members.length > 1 && 'all'.startsWith(q);
+    const list = members
+        .filter(b => !(showAll && b.id === MENTION_ALL_ID))
+        .filter(b => b.title.toLowerCase().includes(q) || b.id.toLowerCase().startsWith(q))
+        .slice(0, 6);
+    return showAll ? [MENTION_ALL_REF, ...list] : list;
 }
 
 export function applyMention(text: string, start: number, caret: number, bot: BotRef): { text: string; caret: number } {

@@ -34,6 +34,18 @@ describe('BotRoomsDialog', () => {
         fireEvent.click(screen.getByTestId('bot-room-send'));
         await waitFor(() => expect(api.postRoom).toHaveBeenCalledWith('r1', expect.stringContaining('@小A')));
     });
+    it('shows and inserts @all to message every bot in the room', async () => {
+        const api = fakeApi();
+        render(<BotRoomsDialog bots={bots} api={api} onClose={() => {}} pollMs={60000} />);
+        fireEvent.click(await screen.findByTestId('bot-room-open-r1'));
+        const input = screen.getByTestId('bot-room-input') as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
+        fireEvent.mouseDown(await screen.findByTestId('bot-room-mention-all'));
+        expect(input.value).toBe('@all ');
+        fireEvent.change(input, { target: { value: '@all 服务器要关机', selectionStart: 10 } });
+        fireEvent.click(screen.getByTestId('bot-room-send'));
+        await waitFor(() => expect(api.postRoom).toHaveBeenCalledWith('r1', '@all 服务器要关机'));
+    });
     it('creates a room with members and attention', async () => {
         const api = fakeApi();
         render(<BotRoomsDialog bots={bots} api={api} onClose={() => {}} pollMs={60000} />);

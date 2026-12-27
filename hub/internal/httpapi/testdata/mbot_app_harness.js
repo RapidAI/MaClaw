@@ -1782,7 +1782,7 @@ if (!mentionKeys.length) throw new Error("the room composer has no key handler")
 // 已经被处理，后面的「回车发送」才不会把消息发出去。
 var enterEvent = { key: "Enter", preventDefault: function () {}, stopImmediatePropagation: function () {} };
 for (var mk = 0; mk < mentionKeys.length; mk++) mentionKeys[mk](enterEvent);
-if (mentionField.value !== "@Linux机 ") throw new Error("enter did not pick the name: " + mentionField.value);
+if (mentionField.value !== "@all ") throw new Error("enter did not pick the name: " + mentionField.value);
 var roomPostsAfter = mbotHarness.calls.filter(function (call) {
   return call.method === "POST" && call.url.indexOf("/bot-rooms/") >= 0 && call.url.indexOf("/messages") >= 0;
 }).length;

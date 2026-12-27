@@ -91,6 +91,9 @@ func skydiveMaybeProbeVisionAsync(ctx context.Context, a *App, cfg corelib.Macla
 		}
 		supported := result == visionProbeSupported
 		if err := a.saveVisionProbeResult(providerID, providerName, model, supported); err != nil {
+			skydiveVisionProbeMu.Lock()
+			delete(skydiveVisionProbeAttempt, key)
+			skydiveVisionProbeMu.Unlock()
 			log.Printf("[skydive] vision_probe persist failed provider=%q model=%q supported=%t err=%v", providerName, model, supported, err)
 			return
 		}

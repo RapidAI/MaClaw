@@ -501,7 +501,7 @@
       button.setAttribute("role", "option");
       button.setAttribute("aria-selected", i === 0 ? "true" : "false");
       button.className = "mention-item" + (i === 0 ? " is-active" : "");
-      button.textContent = item.name;
+      button.textContent = item.id === "all" ? "all（所有机器人）" : item.name;
       button.dataset.mentionId = item.id;
       button.addEventListener("click", (function (name) {
         return function () { applyMention(name); };
