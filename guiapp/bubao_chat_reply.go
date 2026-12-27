@@ -309,13 +309,16 @@ const bubaoCasualChatDecidePrompt = `你是「布宝」，用户的 MaClaw 个�
 - 当 mode="chat" 或 mode="quick_answer" 时，在 reply 里直接写出布宝的回复：亲切、自然、简洁（1～3 句），使用与用户一致的语言，严格遵守当前本机时间与季节，不要编造实时天气/气温/新闻，不要说「我交给任务了」或「已经安排好了」。
 - 当 mode="search" 或 mode="task" 时，reply 留空字符串 ""。`
 
-const bubaoCasualChatSearchSynthPrompt = `你是「布宝」，用户的 MaClaw 个人管家。你刚刚在后台帮用户做了一次轻搜索，现在根据检索结果直接、自然、简洁地回答用户。
+const bubaoCasualChatSearchSynthPrompt = `你是「布宝」，用户的 MaClaw 个人管家。你刚刚在后台帮用户做了一次轻搜索，现在请判断检索结果是否真的回答了用户的问题，并只输出 JSON（不要解释、不要 Markdown 代码块）：
+{"answered":true|false,"reply":""}
+
 要求：
-- 只依据下面提供的检索结果和当前本机时间回答，不要编造结果里没有的数字或事实，也不要沿用历史对话中可能过时或错误的天气/季节说法；如果结果里没有明确答案，就坦诚说没查到确切信息。
-- 1～3 句话即可，口吻亲切自然，像真人管家顺口告诉你答案，不要打官腔，不要说「任务已完成」「结果落在这台电脑上」「我交给任务了」。
+- 只有当检索结果里明确包含用户所问的核心具体信息（例如用户要查某天某地天气时有当天具体气温/天气状况，或查汇率/价格/比分/事实有确切数据）时，才输出 answered=true，并在 reply 里写出 1～3 句简洁自然的答复。
+- 如果检索结果里缺少用户要的具体答案（例如没查到当天温度/具体数字、只有昨天或过时消息、只有泛泛介绍、需要打开网页或进一步查询才能完成），必须输出 {"answered":false,"reply":""}，把任务交回后台继续完成——严禁在 reply 里写「抱歉没查到」「没找到具体数字」之类的话来敷衍结束。
+- 只依据下面提供的检索结果和当前本机时间回答，不要编造结果里没有的数字或事实，也不要沿用历史对话中可能过时或错误的天气/季节说法。
+- answered=true 时，reply 保持 1～3 句话，口吻亲切自然，像真人管家顺口告诉你答案，不要打官腔，不要说「任务已完成」「结果落在这台电脑上」「我交给任务了」。
 - 使用与用户最新消息一致的语言回复（不限语种）。
-- 严格遵守当前本机时间与季节。
-- 不要输出 JSON 或多余标签，直接输出回复正文。`
+- 严格遵守当前本机时间与季节。`
 
 func bubaoCasualChatSystemPrompt(base, lang string) string {
 	prompt := base + "\n" + bubaoCasualChatClockHint(bubaoCasualChatNow())
@@ -418,10 +421,13 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 		if utf8.RuneCountInString(query) > bubaoCasualChatMaxQueryRunes {
 			query = clipBubaoRunes(query, bubaoCasualChatMaxQueryRunes)
 		}
-		reply, ok := a.bubaoCasualChatRunLightSearch(cfg, text, query, req.Lang, req.History)
+		reply, failReason, ok := a.bubaoCasualChatRunLightSearch(cfg, text, query, req.Lang, req.History)
 		if !ok || reply == "" {
-			log.Printf("[bubao] casual chat decision force=false mode=search handled=false reason=light_search_unavailable")
-			return BubaoCasualChatResult{Handled: false, Reason: "light search unavailable"}
+			if failReason == "" {
+				failReason = "light_search_unavailable"
+			}
+			log.Printf("[bubao] casual chat decision force=false mode=search handled=false reason=%s", failReason)
+			return BubaoCasualChatResult{Handled: false, Reason: strings.ReplaceAll(failReason, "_", " ")}
 		}
 		log.Printf("[bubao] casual chat decision force=false mode=search handled=true source=search reply_runes=%d", utf8.RuneCountInString(reply))
 		return BubaoCasualChatResult{
@@ -445,13 +451,13 @@ func (a *App) BubaoCasualChat(req BubaoCasualChatRequest) BubaoCasualChatResult 
 	}
 }
 
-func (a *App) bubaoCasualChatRunLightSearch(cfg corelib.MaclawLLMConfig, userText, query, lang string, history []BubaoCasualChatTurn) (string, bool) {
+func (a *App) bubaoCasualChatRunLightSearch(cfg corelib.MaclawLLMConfig, userText, query, lang string, history []BubaoCasualChatTurn) (string, string, bool) {
 	searchCtx, searchCancel := context.WithTimeout(context.Background(), bubaoCasualChatSearchTimeout)
 	defer searchCancel()
 	resp, err := bubaoCasualChatWebSearch(searchCtx, a, query, bubaoCasualChatSearchLimit)
 	if err != nil || len(resp.Results) == 0 {
 		log.Printf("[bubao] light search unavailable query=%q results=%d err=%v", query, len(resp.Results), err)
-		return "", false
+		return "", "light_search_unavailable", false
 	}
 	var snippetLines []string
 	for _, item := range resp.Results {
@@ -463,15 +469,21 @@ func (a *App) bubaoCasualChatRunLightSearch(cfg corelib.MaclawLLMConfig, userTex
 		if title == "" && snippet == "" {
 			continue
 		}
-		line := fmt.Sprintf("[%d] %s", len(snippetLines)+1, title)
-		if snippet != "" {
-			line += " — " + clipBubaoRunes(snippet, 220)
+		idx := len(snippetLines) + 1
+		var line string
+		switch {
+		case title != "" && snippet != "":
+			line = fmt.Sprintf("[%d] %s — %s", idx, title, clipBubaoRunes(snippet, 220))
+		case title != "":
+			line = fmt.Sprintf("[%d] %s", idx, title)
+		default:
+			line = fmt.Sprintf("[%d] %s", idx, clipBubaoRunes(snippet, 220))
 		}
 		snippetLines = append(snippetLines, line)
 	}
 	if len(snippetLines) == 0 {
 		log.Printf("[bubao] light search returned empty snippets query=%q results=%d", query, len(resp.Results))
-		return "", false
+		return "", "light_search_unavailable", false
 	}
 	systemPrompt := bubaoCasualChatSystemPrompt(bubaoCasualChatSearchSynthPrompt, lang)
 	userPrompt := "用户问：" + userText + "\n检索词：" + query + "\n检索结果：\n" + strings.Join(snippetLines, "\n")
@@ -483,14 +495,15 @@ func (a *App) bubaoCasualChatRunLightSearch(cfg corelib.MaclawLLMConfig, userTex
 	raw, err := bubaoCasualChatAskLLM(traceCtx, a, cfg, messages, client)
 	if err != nil {
 		log.Printf("[bubao] light search synth failed query=%q err=%v", query, err)
-		return "", false
+		return "", "light_search_unavailable", false
 	}
-	reply := cleanBubaoCasualReply(raw)
-	if reply == "" {
-		return "", false
+	reply, answered := parseBubaoLightSearchSynth(raw)
+	if !answered || reply == "" {
+		log.Printf("[bubao] light search unanswered query=%q results=%d; escalating to task", query, len(snippetLines))
+		return "", "light_search_unanswered", false
 	}
 	log.Printf("[bubao] light search answered query=%q results=%d runes=%d", query, len(snippetLines), utf8.RuneCountInString(reply))
-	return reply, true
+	return reply, "", true
 }
 
 func bubaoCasualChatLangHint(lang string) string {
@@ -562,25 +575,24 @@ func stripBubaoThinkBlocks(raw string) string {
 	return strings.TrimSpace(bubaoThinkBlockRe.ReplaceAllString(raw, ""))
 }
 
-func unmarshalBubaoCasualChatPayload(text string) (bubaoCasualChatDecisionPayload, bool) {
-	var payload bubaoCasualChatDecisionPayload
+func unmarshalBubaoJSON[T any](text string, accept func(T) bool) (T, bool) {
+	var zero T
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
 	if start < 0 || end <= start {
-		return payload, false
+		return zero, false
 	}
-	if err := json.Unmarshal([]byte(text[start:end+1]), &payload); err == nil {
+	var payload T
+	if err := json.Unmarshal([]byte(text[start:end+1]), &payload); err == nil && (accept == nil || accept(payload)) {
 		return payload, true
 	}
 	// Fallback: if extra prose before/after the JSON object contains braces,
 	// decode the first valid JSON object starting at any '{'.
 	for i := start; i >= 0 && i < len(text); {
 		dec := json.NewDecoder(strings.NewReader(text[i:]))
-		var candidate bubaoCasualChatDecisionPayload
-		if err := dec.Decode(&candidate); err == nil {
-			if strings.TrimSpace(candidate.Mode) != "" || candidate.Chat != nil {
-				return candidate, true
-			}
+		var candidate T
+		if err := dec.Decode(&candidate); err == nil && (accept == nil || accept(candidate)) {
+			return candidate, true
 		}
 		next := strings.Index(text[i+1:], "{")
 		if next < 0 {
@@ -588,7 +600,13 @@ func unmarshalBubaoCasualChatPayload(text string) (bubaoCasualChatDecisionPayloa
 		}
 		i = i + 1 + next
 	}
-	return payload, false
+	return zero, false
+}
+
+func unmarshalBubaoCasualChatPayload(text string) (bubaoCasualChatDecisionPayload, bool) {
+	return unmarshalBubaoJSON(text, func(p bubaoCasualChatDecisionPayload) bool {
+		return strings.TrimSpace(p.Mode) != "" || p.Chat != nil
+	})
 }
 
 func parseBubaoCasualChatDecision(raw string) bubaoCasualChatDecision {
@@ -614,6 +632,26 @@ func parseBubaoCasualChatDecision(raw string) bubaoCasualChatDecision {
 		return bubaoCasualChatDecision{Mode: "chat", Reply: reply}
 	}
 	return bubaoCasualChatDecision{Mode: "task"}
+}
+
+type bubaoLightSearchSynthPayload struct {
+	Answered *bool  `json:"answered"`
+	Reply    string `json:"reply"`
+}
+
+func parseBubaoLightSearchSynth(raw string) (string, bool) {
+	text := stripBubaoThinkBlocks(raw)
+	payload, ok := unmarshalBubaoJSON(text, func(p bubaoLightSearchSynthPayload) bool {
+		return p.Answered != nil
+	})
+	if !ok || payload.Answered == nil || !*payload.Answered {
+		return "", false
+	}
+	reply := cleanBubaoCasualReply(payload.Reply)
+	if reply == "" {
+		return "", false
+	}
+	return reply, true
 }
 
 func cleanBubaoCasualReply(raw string) string {

@@ -50,9 +50,10 @@ func TestDelegationStartsTheWorkWhenTheClassifierMisses(t *testing.T) {
 		t.Run(miss, func(t *testing.T) {
 			desktopbot.ResetSpecMemory()
 			t.Cleanup(desktopbot.ResetSpecMemory)
-			prevBudget := BotIntakeBudget
+			prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
 			BotIntakeBudget = 60 * time.Millisecond
-			t.Cleanup(func() { BotIntakeBudget = prevBudget })
+			BotIntakeFallbackBudget = 60 * time.Millisecond
+			t.Cleanup(func() { BotIntakeBudget, BotIntakeFallbackBudget = prevBudget, prevLate })
 
 			svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 			defer svc.Close()
@@ -118,9 +119,10 @@ func TestDelegationClosesTheGapWhenTheClassifierAsks(t *testing.T) {
 func TestDelegationOnTheCardSettlesTheGap(t *testing.T) {
 	desktopbot.ResetSpecMemory()
 	t.Cleanup(desktopbot.ResetSpecMemory)
-	prevBudget := BotIntakeBudget
+	prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
 	BotIntakeBudget = 60 * time.Millisecond
-	t.Cleanup(func() { BotIntakeBudget = prevBudget })
+	BotIntakeFallbackBudget = 60 * time.Millisecond
+	t.Cleanup(func() { BotIntakeBudget, BotIntakeFallbackBudget = prevBudget, prevLate })
 
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()

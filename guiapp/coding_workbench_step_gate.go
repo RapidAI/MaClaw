@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 // hostCompileRepairMarker keeps a host-driven compile repair out of the
@@ -36,16 +37,41 @@ const (
 	stepCompileRepairStillFailNote = "已自动尝试修复编译错误，验证仍未通过。"
 )
 
-// stepNeedsVerifyGate returns true when a completed plan step should run an
-// external project verification command (implement/test/verify style steps).
+// stepNeedsVerifyGateForTask decides whether a completed plan step should run
+// the external project verification gate. The step's structured Kind contract
+// is authoritative: read-only steps (explore/review) are dispatched without
+// write tools and must never run the build/verify gate, while implement and
+// verify steps are always gated. Legacy untyped plans (empty Kind) fall back
+// to stepNeedsVerifyGate.
+func stepNeedsVerifyGateForTask(task *v2.TaskItem, stepTotal int) bool {
+	if task == nil {
+		return false
+	}
+	switch v2.NormalizeTaskKind(task.Kind) {
+	case v2.TaskKindExplore, v2.TaskKindReview:
+		return false
+	case v2.TaskKindImplement, v2.TaskKindVerify:
+		return true
+	}
+	return stepNeedsVerifyGate(task.Title, task.Description, task.Index, stepTotal)
+}
+
+// stepNeedsVerifyGate returns true when a legacy untyped plan step should run
+// an external project verification command (implement/test/verify style steps).
 func stepNeedsVerifyGate(title, description string, stepIndex, stepTotal int) bool {
+	blob := strings.ToLower(strings.TrimSpace(title + " " + description))
+	if blob == "" {
+		return stepTotal >= 2 && stepIndex == stepTotal
+	}
+	// Explicit read-only steps never mutate the workspace and must not run
+	// external build gates even when their descriptions mention file names
+	// like build.rs or phrases like 只读检查.
+	if strings.Contains(blob, "只读") || strings.Contains(blob, "read-only") || strings.Contains(blob, "readonly") {
+		return false
+	}
 	// Always gate the last step of a multi-step plan.
 	if stepTotal >= 2 && stepIndex == stepTotal {
 		return true
-	}
-	blob := strings.ToLower(strings.TrimSpace(title + " " + description))
-	if blob == "" {
-		return false
 	}
 	keywords := []string{
 		"verify", "test", "build", "lint", "typecheck", "regress", "check",
@@ -165,11 +191,47 @@ func codingWorkbenchStepGateSummary(ok bool, cmd, output string, skipped bool) s
 		}
 		return "step verify skipped (no project verify command detected)"
 	}
-	status := "PASS"
 	if !ok {
-		status = "FAIL"
+		excerpt := stepVerifyDiagnosticExcerpt(output, 600)
+		if excerpt == "" {
+			return fmt.Sprintf("step verify FAIL: %s", cmd)
+		}
+		return fmt.Sprintf("step verify FAIL: %s\n%s", cmd, excerpt)
 	}
-	return fmt.Sprintf("step verify %s: %s\n%s", status, cmd, truncateRunesForSubAgent(output, 600))
+	return fmt.Sprintf("step verify PASS: %s\n%s", cmd, truncateRunesForSubAgent(output, 600))
+}
+
+// stepVerifyDiagnosticExcerpt keeps the tail of a failed build/test log where
+// compiler/linker errors and exit codes appear, aligned to a line boundary.
+func stepVerifyDiagnosticExcerpt(output string, maxRunes int) string {
+	output = strings.TrimSpace(output)
+	if output == "" || maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(output)
+	if len(runes) <= maxRunes {
+		return output
+	}
+	tail := string(runes[len(runes)-maxRunes:])
+	if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl < len(tail)/2 {
+		tail = strings.TrimSpace(tail[nl+1:])
+	}
+	if tail == "" {
+		tail = strings.TrimSpace(string(runes[len(runes)-maxRunes:]))
+	}
+	return "…\n" + tail
+}
+
+// formatStepVerifyFailureError builds the error string carried by a failed
+// step-verify TaskRunResult so the final user report preserves the actual
+// compiler/linker/runtime diagnostic instead of a bare command name.
+func formatStepVerifyFailureError(cmd, output string) string {
+	base := "step verification failed: " + strings.TrimSpace(cmd)
+	excerpt := stepVerifyDiagnosticExcerpt(output, 600)
+	if excerpt == "" {
+		return base
+	}
+	return base + "\n" + excerpt
 }
 
 // verifyLogHasCompilerDiagnostic reports whether a failed verify log contains

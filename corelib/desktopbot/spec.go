@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // planModeWords are the labels a specifying turn must not show. The turn
@@ -43,12 +44,19 @@ type specRec struct {
 	text      string
 	gen       uint64
 	undecided bool
+	updatedAt int64
 }
 
+// UndecidedSpecTTL bounds how long a raw classifier-failure hold ("undecided")
+// stays active before expiring. An intentional multi-turn spec card
+// (undecided == false) is not expired by this TTL.
+var UndecidedSpecTTL = 15 * time.Minute
+
 var (
-	specMu   sync.Mutex
-	specRecs = map[string]specRec{}
-	specFile string
+	specMu    sync.Mutex
+	specRecs  = map[string]specRec{}
+	specFile  string
+	specNowFn = time.Now
 )
 
 type specDiskItem struct {
@@ -58,6 +66,17 @@ type specDiskItem struct {
 	Gen       uint64 `json:"gen"`
 	Text      string `json:"text"`
 	Undecided bool   `json:"undecided,omitempty"`
+	UpdatedAt int64  `json:"updated_at,omitempty"`
+}
+
+func isSpecExpiredLocked(rec specRec) bool {
+	if !rec.undecided || UndecidedSpecTTL <= 0 {
+		return false
+	}
+	if rec.updatedAt <= 0 {
+		return true
+	}
+	return specNowFn().Unix()-rec.updatedAt > int64(UndecidedSpecTTL/time.Second)
 }
 
 // BindSpecFile loads the open specs and keeps later edits in that file, so a
@@ -93,10 +112,15 @@ func BindSpecFile(path string) error {
 			if gen == 0 {
 				gen = 1
 			}
-			recs[key] = specRec{text: text, gen: gen, undecided: item.Undecided}
+			recs[key] = specRec{text: text, gen: gen, undecided: item.Undecided, updatedAt: item.UpdatedAt}
 		}
 	}
 	specMu.Lock()
+	for k, rec := range recs {
+		if isSpecExpiredLocked(rec) {
+			delete(recs, k)
+		}
+	}
 	specRecs = recs
 	specFile = path
 	specMu.Unlock()
@@ -123,7 +147,7 @@ func persistSpecsLocked() {
 		if len(parts) != 3 {
 			continue
 		}
-		items = append(items, specDiskItem{Tenant: parts[0], User: parts[1], Bot: parts[2], Gen: rec.gen, Text: text, Undecided: rec.undecided})
+		items = append(items, specDiskItem{Tenant: parts[0], User: parts[1], Bot: parts[2], Gen: rec.gen, Text: text, Undecided: rec.undecided, UpdatedAt: rec.updatedAt})
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Tenant != items[j].Tenant {
@@ -186,33 +210,45 @@ func noteSpec(tenant, user, bot, instruction string, undecided bool) uint64 {
 	rec.gen++
 	rec.text = instruction
 	rec.undecided = undecided
+	rec.updatedAt = specNowFn().Unix()
 	specRecs[key] = rec
 	persistSpecsLocked()
 	return rec.gen
 }
 
-// SpecIsUndecided reports whether this bot's open spec is only a raw
-// classifier-timeout hold rather than an intentional specification card.
-func SpecIsUndecided(tenant, user, bot string) bool {
+// SpecState atomically returns the open spec text and whether it is only a
+// raw undecided hold, expiring stale undecided holds under a single lock so
+// callers never observe a TOCTOU split between SpecOf and SpecIsUndecided.
+func SpecState(tenant, user, bot string) (string, bool) {
 	key := specKey(tenant, user, bot)
 	if key == "" {
-		return false
+		return "", false
 	}
 	specMu.Lock()
 	defer specMu.Unlock()
 	rec, ok := specRecs[key]
-	return ok && strings.TrimSpace(rec.text) != "" && rec.undecided
+	if !ok || strings.TrimSpace(rec.text) == "" {
+		return "", false
+	}
+	if isSpecExpiredLocked(rec) {
+		delete(specRecs, key)
+		persistSpecsLocked()
+		return "", false
+	}
+	return strings.TrimSpace(rec.text), rec.undecided
+}
+
+// SpecIsUndecided reports whether this bot's open spec is only a raw
+// classifier-timeout hold rather than an intentional specification card.
+func SpecIsUndecided(tenant, user, bot string) bool {
+	_, undecided := SpecState(tenant, user, bot)
+	return undecided
 }
 
 // SpecOf is the open spec, or empty when this bot is not specifying.
 func SpecOf(tenant, user, bot string) string {
-	key := specKey(tenant, user, bot)
-	if key == "" {
-		return ""
-	}
-	specMu.Lock()
-	defer specMu.Unlock()
-	return strings.TrimSpace(specRecs[key].text)
+	text, _ := SpecState(tenant, user, bot)
+	return text
 }
 
 // SpecGen is the generation of the open spec. Zero means there is none.
@@ -225,6 +261,11 @@ func SpecGen(tenant, user, bot string) uint64 {
 	defer specMu.Unlock()
 	rec, ok := specRecs[key]
 	if !ok || strings.TrimSpace(rec.text) == "" {
+		return 0
+	}
+	if isSpecExpiredLocked(rec) {
+		delete(specRecs, key)
+		persistSpecsLocked()
 		return 0
 	}
 	return rec.gen
@@ -244,7 +285,13 @@ func ReplaceSpec(tenant, user, bot string, gen uint64, text string) bool {
 	if !ok || rec.gen != gen || strings.TrimSpace(rec.text) == "" {
 		return false
 	}
+	if isSpecExpiredLocked(rec) {
+		delete(specRecs, key)
+		persistSpecsLocked()
+		return false
+	}
 	rec.text = text
+	rec.updatedAt = specNowFn().Unix()
 	specRecs[key] = rec
 	persistSpecsLocked()
 	return true

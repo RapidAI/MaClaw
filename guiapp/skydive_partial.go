@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
+	"testing"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -13,6 +15,24 @@ import (
 )
 
 const skydivePartialMax = 5
+
+// skydivePartialLLMEnabled controls whether mid-sentence ASR partials fire
+// speculative LLM calls. In production this is off by default (live HUD
+// subtitles, stop/cancel phrases, and instant local commands still run on
+// every partial) because speculative partial LLM calls are canceled mid-flight
+// on most multi-word utterances and compete for the observe lock. Set
+// MACLAW_SKYDIVE_PARTIAL_LLM=on to opt in; Go tests keep it enabled unless
+// explicitly set to "off" so partial-worker unit tests stay covered.
+func skydivePartialLLMEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_PARTIAL_LLM"))
+	if strings.EqualFold(v, "on") || v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	if strings.EqualFold(v, "off") || v == "0" || strings.EqualFold(v, "false") {
+		return false
+	}
+	return testing.Testing()
+}
 
 // skydivePartialTextKey normalises a transcript for sentence identity: it
 // lowercases, trims, and drops trailing punctuation so "打开记事本。" and
@@ -34,7 +54,7 @@ var skydivePartialFillerWords = map[string]bool{
 	"就是": true, "这个": true, "uh": true, "um": true, "er": true,
 	"ah": true, "eh": true, "hm": true, "hmm": true, "oh": true,
 	"yeah": true, "yes": true, "ok": true, "okay": true, "yep": true,
-	"yup": true, "right": true, "the": true,
+	"yup": true, "right": true, "the": true, "好的": true,
 	// Bare action verbs without any object are truncated mid-sentence ASR
 	// fragments (e.g. "打开."); ignore them instead of triggering an escalate.
 	"打开": true, "关闭": true, "启动": true, "输入": true, "搜索": true,
@@ -87,6 +107,10 @@ func (a *App) SkydiveHearPartial(text string) error {
 	if skydiveHandleStopPhraseGo(a, text) || skydiveHandleCancelMarkPhraseGo(text) {
 		return nil
 	}
+	if !skydiveSpeakerEnrolled(a) && skydiveHandleConfirmPhraseGo(a, text) {
+		log.Printf("[skydive] partial intercepted kind=confirm_phrase text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
+		return nil
+	}
 	// A6: computed before the lock, because the match reads the scroll
 	// memory under skydiveRT.mu. It is only honoured below once the
 	// armed/pause/dedup/budget checks have passed.
@@ -122,7 +146,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "await_speaker_verify"})
 		return nil
 	}
-	if !skydiveRT.voiceRunning {
+	if !skydiveRT.voiceRunning && skydivePartialLLMEnabled() {
 		skydiveRT.utterance = text
 	}
 	skydiveRT.utteranceAt = skydiveNowFn()
@@ -174,6 +198,10 @@ func (a *App) SkydiveHearPartial(text string) error {
 		skydiveRT.mu.Unlock()
 		log.Printf("[skydive] partial deferred reason=voice_running text=%q", skydiveTruncateRunes(skydiveOneLine(redactCredentialText(text)), 80))
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "voice_running"})
+		return nil
+	}
+	if !skydivePartialLLMEnabled() {
+		skydiveRT.mu.Unlock()
 		return nil
 	}
 	skydiveRT.partialLastSent = key

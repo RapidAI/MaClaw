@@ -7,6 +7,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // A11: a line-oriented action DSL. One action per line, a verb whitelist,
@@ -425,6 +427,14 @@ func skydiveParseActions(raw string) []skydiveToolCall {
 						return restCalls
 					}
 				}
+				// When the model replies with a brief plain Chinese sentence
+				// (e.g. "请再说一遍，我没听清你要做什么。") without a "say " or
+				// "none" prefix, surface it as a no-op Say so the operator sees
+				// feedback on the work card instead of silent failure.
+				if say := skydivePlainChineseSay(text); say != "" {
+					log.Printf("[skydive] parse fallback=plain_say len=%d", len(say))
+					return []skydiveToolCall{{Tool: "none", Args: map[string]interface{}{}, Say: say}}
+				}
 			}
 			badLineText := ""
 			if lines := strings.Split(text, "\n"); badLine-1 >= 0 && badLine-1 < len(lines) {
@@ -472,6 +482,33 @@ func skydiveDSLInt(token string) (int, bool) {
 		return 0, false
 	}
 	return int(math.Round(f)), true
+}
+
+// skydivePlainChineseSay detects a short, single-line Chinese conversational
+// reply (no JSON/code/DSL structure) so it can be surfaced as a no-op Say
+// instead of being silently dropped as dsl_parse_error.
+func skydivePlainChineseSay(text string) string {
+	s := strings.TrimSpace(text)
+	if s == "" || strings.ContainsAny(s, "\r\n{}[]`") {
+		return ""
+	}
+	if utf8.RuneCountInString(s) > 80 {
+		return ""
+	}
+	first, _ := utf8.DecodeRuneInString(s)
+	if !unicode.Is(unicode.Han, first) {
+		return ""
+	}
+	hanCount := 0
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			hanCount++
+		}
+	}
+	if hanCount < 4 {
+		return ""
+	}
+	return skydiveParseSay(s)
 }
 
 type skydiveProseDSLCandidate struct {
@@ -621,10 +658,27 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			}
 			verb = "say"
 		}
+		if len(verb) > 4 && strings.HasPrefix(verb, "none") {
+			afterNone := strings.TrimLeft(rawVerb[4:], "，,。.:：;；—- ")
+			if afterNone != rawVerb[4:] {
+				verb = "none"
+				if afterNone != "" && rest != "" {
+					rest = afterNone + " " + rest
+				} else if afterNone != "" {
+					rest = afterNone
+				}
+			}
+		}
 		verb = strings.TrimPrefix(verb, "computer_")
 		switch verb {
 		case "none":
 			call := skydiveToolCall{Tool: "none", Args: map[string]interface{}{}}
+			if pendingSay == "" && rest != "" {
+				sayText := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(rest, "说："), "说:"))
+				if sayText != "" {
+					call.Say = skydiveParseSay(sayText)
+				}
+			}
 			flushSay(&call)
 			out = append(out, call)
 		case "done":
@@ -820,11 +874,19 @@ func skydiveDSLRefToken(rest string) (string, bool) {
 	}
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "ref:") || strings.HasPrefix(lower, "ref=") {
-		name := strings.TrimSpace(strings.Trim(strings.TrimSpace(s[4:]), "'\""))
+		after := strings.TrimSpace(s[4:])
+		if fields := strings.Fields(after); len(fields) > 0 {
+			after = fields[0]
+		}
+		name := strings.TrimSpace(strings.Trim(after, "'\"，,。.;；—-()（）"))
 		return name, name != ""
 	}
-	if skydiveLooksLikeBareRef(s) {
-		return strings.ToLower(s), true
+	first := s
+	if fields := strings.Fields(s); len(fields) > 0 {
+		first = strings.Trim(fields[0], "'\"，,。.;；—-()（）")
+	}
+	if skydiveLooksLikeBareRef(first) {
+		return strings.ToLower(first), true
 	}
 	return "", false
 }

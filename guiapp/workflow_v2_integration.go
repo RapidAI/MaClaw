@@ -4886,7 +4886,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		// Step verification runs where this turn's bytes are. A private checkout
 		// is checked in place until the merge. After the merge the primary has
 		// the combined tree, and paths recorded earlier are rewritten onto it.
-		if status == v2.TaskPassed && planned && stepNeedsVerifyGate(t.Title, t.Description, t.Index, planStepTotal) {
+		if status == v2.TaskPassed && planned && stepNeedsVerifyGateForTask(t, planStepTotal) {
 			preV := runCodingWorkbenchHookPhase(parallelTurn.shellDir(sessionProject), hooks, "pre_verify")
 			if preV.Report != "" {
 				log.Printf("[coding-hooks] pre_verify T%d: %s", t.Index, truncateRunesV2(preV.Report, 160))
@@ -4990,7 +4990,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 			if repairNote != "" {
 				gateSum = repairNote + "\n" + gateSum
 			}
-			stepVerifyErr := "step verification failed: " + vcmd
+			stepVerifyErr := formatStepVerifyFailureError(vcmd, vout)
 			if !skipped {
 				if ok {
 					if unresolved := dropInspectOnlyInventoryFailures(unresolvedFailedSubAgentCommands(v1Result.CommandsRun)); len(unresolved) > 0 {
@@ -5011,7 +5011,11 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 						log.Printf("[workflow-v2] T%d step verify passed: %s", t.Index, vcmd)
 					}
 				} else {
-					log.Printf("[workflow-v2] T%d step verify failed: %s", t.Index, vcmd)
+					if excerpt := stepVerifyDiagnosticExcerpt(vout, 600); excerpt != "" {
+						log.Printf("[workflow-v2] T%d step verify failed: %s — %s", t.Index, vcmd, excerpt)
+					} else {
+						log.Printf("[workflow-v2] T%d step verify failed: %s", t.Index, vcmd)
+					}
 				}
 				postV := runCodingWorkbenchHookPhase(parallelTurn.shellDir(sessionProject), hooks, "post_verify")
 				if postV.Report != "" {
@@ -5832,7 +5836,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 			stepStatus, sum, childID := remoteCodingStickyStep(stepResult)
 			// Remote step verification gate (parity with local pure-coding).
 			if stepResult.Status == "success" && planned &&
-				stepNeedsVerifyGate(step.Title, step.Description, step.Index, planStepTotal) {
+				stepNeedsVerifyGateForTask(step, planStepTotal) {
 				preV := runCodingWorkbenchHookPhase(localHooksPath, hooks, "pre_verify")
 				if preV.Report != "" {
 					log.Printf("[coding-hooks] remote pre_verify T%d: %s", step.Index, truncateRunesV2(preV.Report, 160))
@@ -5912,7 +5916,11 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 					if ok {
 						log.Printf("[workflow-v2] T%d remote step verify passed: %s", step.Index, vcmd)
 					} else {
-						log.Printf("[workflow-v2] T%d remote step verify failed: %s", step.Index, vcmd)
+						if excerpt := stepVerifyDiagnosticExcerpt(vout, 600); excerpt != "" {
+							log.Printf("[workflow-v2] T%d remote step verify failed: %s — %s", step.Index, vcmd, excerpt)
+						} else {
+							log.Printf("[workflow-v2] T%d remote step verify failed: %s", step.Index, vcmd)
+						}
 					}
 					if postV := runCodingWorkbenchHookPhase(localHooksPath, hooks, "post_verify"); postV.Report != "" {
 						log.Printf("[coding-hooks] remote post_verify T%d: %s", step.Index, truncateRunesV2(postV.Report, 160))
@@ -5920,6 +5928,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 					if !ok {
 						stepStatus = codingStepVerifyFail
 						stepResult.Status = "failed"
+						stepResult.Error = formatStepVerifyFailureError(vcmd, vout)
 						if sum != "" {
 							sum = sum + "\n\n" + gateSum
 						} else {

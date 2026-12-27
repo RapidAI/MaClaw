@@ -245,6 +245,9 @@ export default function SkydiveWorkWindow() {
                 const text = (payload as { text?: unknown }).text;
                 if (typeof text === 'string' && text.trim()) {
                     const next = text.trim();
+                    if (next !== lastUtteranceRef.current) {
+                        setCaption('');
+                    }
                     setPartial(next);
                     lastUtteranceRef.current = next;
                 }
@@ -349,7 +352,7 @@ export default function SkydiveWorkWindow() {
         } else if (phase === 'acting') {
             miniText = caption || copy.desc;
         } else {
-            miniText = partial || '…';
+            miniText = caption || partial || '…';
         }
         const stopHint = skydive.stopShortcutAvailable
             ? `说「停止」 · ${skydive.stopShortcutChord || 'Ctrl+Shift+M'}`

@@ -1020,7 +1020,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	running := s.mergeLiveStoreRuns(p, instanceID, bot, liveIntakeRuns(in.Running))
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot, instanceID)
-	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
+	draft, draftUndecided := desktopbot.SpecState(p.TenantID, p.UserID, bot)
 	in.Persona = mergeIntakePersonaWithBotStyle(in.Persona, inst.Metadata, s.botSavedPreferences(ctx, p, bot)...)
 	// This message answers a question the bot asked. The reply is a word
 	// ("确认", "继续", "就用这个"), not a work order, so it belongs to the
@@ -1114,29 +1114,40 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		}
 	}
 	if !decided {
-		if draft != "" {
+		// An intentional multi-turn spec card (!draftUndecided) must not be
+		// bypassed by the compact late pass, which lacks the spec-card rules
+		// and could start an unsettled card prematurely. A raw undecided hold
+		// from an earlier classifier outage is NOT a spec card: always give
+		// the compact late pass a shot so the model still writes a natural,
+		// humanized ack instead of dropping into host fallback templates.
+		if draft != "" && !draftUndecided {
 			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, in.Lang, miss), nil
 		}
-		// The first pass did not decide this message. One shorter pass
-		// does, over the same words and the same context, so the route and
-		// the first line stay the model's own. The person's own words start
-		// their own task only when that pass misses too.
 		late, ok := lateIntakeDecision(ctx, classify, botIntakeFallbackSystemFor(noDesktop), user)
-		if !ok {
+		if ok {
+			parsed, decided = parseBotIntake(late)
+			if !decided {
+				miss = "unreadable"
+				log.Printf("[bot-intake] unreadable pass=late bot=%s len=%d preview=%q", bot, len(late), oneLineRunes(late, 160))
+			} else {
+				// A late answer never opens a spec. The rules that decide what may
+				// be defaulted are the most intricate part of the contract and they
+				// are not in the late prompt, so a degraded decision would open
+				// specs the full pass would have started. A spec card outlives this
+				// turn and changes the ones after it; the late answer may not.
+				parsed.Spec = false
+			}
+		}
+		if !decided {
+			// If an undecided hold expired mid-turn while waiting for the
+			// classifier, do not misclassify it as an open spec card in
+			// retireOpenSpec; fall through cleanly to keepUndecidedOrderForLang.
+			if draft != "" && (!draftUndecided || desktopbot.SpecIsUndecided(p.TenantID, p.UserID, bot)) {
+				return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, in.Lang, miss), nil
+			}
 			// The decision never arrived. Fail safe without starting a task.
 			return s.keepUndecidedOrderForLang(p, bot, content, in.Lang, miss, intakeFallbackDecisionForLang(content, in.Lang, miss, in.Persona, in.Phase, pendingAnswerCommitment(commitments))), nil
 		}
-		parsed, decided = parseBotIntake(late)
-		if !decided {
-			log.Printf("[bot-intake] unreadable pass=late bot=%s len=%d preview=%q", bot, len(late), oneLineRunes(late, 160))
-			return s.keepUndecidedOrderForLang(p, bot, content, in.Lang, "unreadable", intakeFallbackDecisionForLang(content, in.Lang, "unreadable", in.Persona, in.Phase, pendingAnswerCommitment(commitments))), nil
-		}
-		// A late answer never opens a spec. The rules that decide what may
-		// be defaulted are the most intricate part of the contract and they
-		// are not in the late prompt, so a degraded decision would open
-		// specs the full pass would have started. A spec card outlives this
-		// turn and changes the ones after it; the late answer may not.
-		parsed.Spec = false
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntakeForLang(parsed, content, in.Lang, running, commitments, commitmentRuns)
@@ -1266,7 +1277,7 @@ func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotI
 		// execute the user's new request directly.
 		if desktopbot.SpecIsUndecided(tenant, user, bot) {
 			if trimmed := strings.TrimSpace(content); trimmed != "" {
-				ack := answerFallbackWithContext(lang, trimmed, trimmed)
+				ack := specStartFallbackForLang(lang, trimmed)
 				desktopbot.ClearSpec(tenant, user, bot)
 				return BotIntake{
 					Kind:        "new",
@@ -3466,29 +3477,33 @@ func decodeRawBotIntakePayload(raw string) (rawBotIntakePayload, bool) {
 	if json.Unmarshal([]byte(raw[start:end+1]), &v) == nil {
 		return v, true
 	}
-	// Fallback: when prose or thinking around the JSON also contains braces,
-	// scan balanced {...} blocks and pick the first decodable decision object.
+	// Fallback: when prose or thinking around the JSON also contains braces
+	// (including stray/unbalanced '{' in reasoning text), track a stack of
+	// open '{' positions and decode each balanced '{...}' span as it closes.
 	var fallback rawBotIntakePayload
 	hasFallback := false
-	depth := 0
+	var openStack []int
 	inString := false
 	escaped := false
-	objStart := -1
 	for i := 0; i < len(raw); i++ {
 		ch := raw[i]
-		if depth == 0 {
-			// Outside a JSON object, ignore quotes in surrounding prose so an
-			// unbalanced quote before the JSON block cannot swallow it.
+		if len(openStack) == 0 {
+			// Outside any candidate JSON object, ignore quotes in surrounding
+			// prose so an unbalanced quote before the JSON block cannot swallow it.
 			if ch == '{' {
-				objStart = i
-				depth = 1
+				openStack = append(openStack, i)
 				inString = false
 				escaped = false
 			}
 			continue
 		}
 		if inString {
-			if escaped {
+			if ch == '\n' {
+				// Raw newlines are illegal inside JSON string literals (RFC 8259),
+				// so a newline while inString means the earlier '"' came from prose.
+				inString = false
+				escaped = false
+			} else if escaped {
 				escaped = false
 			} else if ch == '\\' {
 				escaped = true
@@ -3501,21 +3516,19 @@ func decodeRawBotIntakePayload(raw string) (rawBotIntakePayload, bool) {
 		case '"':
 			inString = true
 		case '{':
-			depth++
+			openStack = append(openStack, i)
 		case '}':
-			depth--
-			if depth == 0 && objStart >= 0 {
-				var cand rawBotIntakePayload
-				if json.Unmarshal([]byte(raw[objStart:i+1]), &cand) == nil {
-					if strings.TrimSpace(cand.Kind) != "" {
-						return cand, true
-					}
-					if !hasFallback {
-						fallback = cand
-						hasFallback = true
-					}
+			objStart := openStack[len(openStack)-1]
+			openStack = openStack[:len(openStack)-1]
+			var cand rawBotIntakePayload
+			if json.Unmarshal([]byte(raw[objStart:i+1]), &cand) == nil {
+				if strings.TrimSpace(cand.Kind) != "" {
+					return cand, true
 				}
-				objStart = -1
+				if !hasFallback {
+					fallback = cand
+					hasFallback = true
+				}
 			}
 		}
 	}

@@ -15,9 +15,10 @@ import (
 func TestTheTimeoutPathClearsTheCardItSettled(t *testing.T) {
 	desktopbot.ResetSpecMemory()
 	t.Cleanup(desktopbot.ResetSpecMemory)
-	prevBudget := BotIntakeBudget
+	prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
 	BotIntakeBudget = 60 * time.Millisecond
-	t.Cleanup(func() { BotIntakeBudget = prevBudget })
+	BotIntakeFallbackBudget = 60 * time.Millisecond
+	t.Cleanup(func() { BotIntakeBudget, BotIntakeFallbackBudget = prevBudget, prevLate })
 
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()

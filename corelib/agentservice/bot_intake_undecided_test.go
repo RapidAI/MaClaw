@@ -340,11 +340,14 @@ func TestRetireOpenSpecSettlesUndecidedHoldOnConfirmationAndPreservesLang(t *tes
 		t.Fatalf("retireOpenSpec started on hold-back message: %+v", stayed)
 	}
 	// A fresh concrete message ("第二次安装时，签名冲突") must NOT be trapped
-	// by an unwritten raw hold with "这句没接住"; it clears the stale hold and
-	// runs directly.
+	// by an unwritten raw hold with "这句没接住", and must NOT echo the raw
+	// user sentence inside a mechanical "好的，我这就继续处理「...」" template.
 	fresh := retireOpenSpec(p.TenantID, p.UserID, bot, draft, "第二次安装时，签名冲突", "zh", "timeout")
 	if fresh.Kind != "new" || fresh.Instruction != "第二次安装时，签名冲突" || strings.Contains(fresh.Ack, "没接住") {
 		t.Fatalf("fresh concrete message was trapped by raw hold: %+v", fresh)
+	}
+	if strings.Contains(fresh.Ack, "继续处理「") || strings.Contains(fresh.Ack, "第二次安装时，签名冲突") {
+		t.Fatalf("fresh concrete message echoed raw text in template ack: %+v", fresh)
 	}
 	// Restore raw undecided hold to verify "开工" still settles it.
 	desktopbot.NoteUndecidedSpec(p.TenantID, p.UserID, bot, draft)
@@ -390,6 +393,61 @@ func TestValidIntakeScheduleDefaultsNilMinuteToZeroWhenHourGiven(t *testing.T) {
 	min := 30
 	if _, ok := validIntakeSchedule(&BotIntakeSchedule{Name: "weather", Mode: "create", Hour: nil, Minute: &min}); ok {
 		t.Fatal("validIntakeSchedule must reject minute without hour")
+	}
+}
+
+func TestIntakeTriesLatePassBeforeRetiringOpenUndecidedHold(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+
+	bot := "bot_late_over_undecided"
+	desktopbot.NoteUndecidedSpec(p.TenantID, p.UserID, bot, "下次可以过一段时间再复查状态")
+
+	calls := 0
+	classify := func(_ context.Context, _, _ string) (string, error) {
+		calls++
+		if calls == 1 {
+			// Primary pass returned verbose non-JSON prose.
+			return "我来分析一下用户这句话的意思，看起来是关于下次发布后延后检查审核状态的偏好。", nil
+		}
+		// Compact late pass succeeds with a natural humanized reply.
+		return `{"kind":"new","run":0,"instruction":"记住并在下次发布后延后一段时间再检查审核状态","ack":"好，记住啦，下次发完我会先等审核过一会儿再去复查。","pace":"direct","phase":"execute","spec":false}`, nil
+	}
+
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
+		BotID:   bot,
+		Content: "下次发完可以过一段时间再检查，避开审核 时间",
+		Lang:    "zh",
+	}, classify)
+	if err != nil {
+		t.Fatalf("IntakeBotMessage: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected primary + late pass (2 calls), got %d", calls)
+	}
+	if got.Ack != "好，记住啦，下次发完我会先等审核过一会儿再去复查。" {
+		t.Fatalf("expected humanized late-pass ack, got %+v", got)
+	}
+	if desktopbot.SpecOf(p.TenantID, p.UserID, bot) != "" {
+		t.Fatalf("stale undecided hold should be cleared after late pass, got %q", desktopbot.SpecOf(p.TenantID, p.UserID, bot))
+	}
+}
+
+func TestParseBotIntakeRecoversJSONAfterUnbalancedProseBrace(t *testing.T) {
+	for _, raw := range []string{
+		"Thinking: maybe format as {kind: new without closing brace...\n```json\n{\"kind\":\"new\",\"run\":0,\"instruction\":\"下次发完延后复查\",\"ack\":\"好，下次发完我先等审核过一会儿再查。\",\"pace\":\"direct\",\"phase\":\"execute\",\"spec\":false,\"schedule\":\"\"}\n```",
+		"Thinking: {foo \"unclosed quote in prose\n{\"kind\":\"new\",\"run\":0,\"instruction\":\"下次发完延后复查\",\"ack\":\"好，下次发完我先等审核过一会儿再查。\",\"pace\":\"direct\",\"phase\":\"execute\",\"spec\":false}",
+	} {
+		parsed, ok := parseBotIntake(raw)
+		if !ok {
+			t.Fatalf("parseBotIntake failed to recover valid JSON from %q", raw)
+		}
+		if parsed.Kind != "new" || parsed.Ack != "好，下次发完我先等审核过一会儿再查。" {
+			t.Fatalf("unexpected parsed decision: %+v", parsed)
+		}
 	}
 }
 

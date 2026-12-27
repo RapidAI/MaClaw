@@ -592,3 +592,161 @@ func TestSkydiveBareVerbFragmentsIgnoredAsNoise(t *testing.T) {
 		}
 	}
 }
+
+func TestSkydiveDSLRefStripsTrailingCommentAndNoneProse(t *testing.T) {
+	calls, badLine := skydiveParseRowDSL("click ref:e11 —— 打开编辑菜单找清除选项。")
+	if badLine != 0 || len(calls) != 1 {
+		t.Fatalf("expected 1 click call, got badLine=%d calls=%+v", badLine, calls)
+	}
+	if calls[0].Tool != "computer_click" || calls[0].Args["ref"] != "e11" {
+		t.Fatalf("unexpected click call: %+v", calls[0])
+	}
+
+	noneCalls, badLine := skydiveParseRowDSL("none，说：当前不允许删除，无法清除内容。")
+	if badLine != 0 || len(noneCalls) != 1 {
+		t.Fatalf("expected 1 none call, got badLine=%d calls=%+v", badLine, noneCalls)
+	}
+	if noneCalls[0].Tool != "none" || noneCalls[0].Say != "当前不允许删除，无法清除内容。" {
+		t.Fatalf("unexpected none call: %+v", noneCalls[0])
+	}
+}
+
+func TestSkydiveToolOutFailedRecognizesStaleRef(t *testing.T) {
+	if !skydiveToolOutFailed(`computer_click: stale_ref or unknown ref "e11" — call computer_observe again`) {
+		t.Fatal("stale_ref output must be classified as failure")
+	}
+	if !skydiveToolOutFailed(`computer_launch: application not found: foo`) {
+		t.Fatal("not found output must be classified as failure")
+	}
+}
+
+func TestSkydiveVoiceBeatNotBlockedByPreviousUtteranceRepeatSig(t *testing.T) {
+	skydiveV6Arm(t)
+	call := skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "ctrl+a", "keys": "ctrl+a"}}
+	sig := skydiveActionSig(call)
+	skydiveRT.mu.Lock()
+	skydiveRT.lastAction = sig
+	skydiveRT.recentSigs = []string{sig}
+	skydiveRT.mu.Unlock()
+
+	var dispatched int
+	skydiveToolDispatch = func(c skydiveToolCall) string {
+		dispatched++
+		return "pressed ctrl+a"
+	}
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	if _, ok, _ := skydiveCommitAction(beat, call); !ok || dispatched != 1 {
+		t.Fatalf("explicit voice command was blocked by previous utterance repeat sig: ok=%v dispatched=%d", ok, dispatched)
+	}
+}
+
+func TestSkydivePlainChineseProseReplySurfacedAsNoopSay(t *testing.T) {
+	calls := skydiveParseActions("请再说一遍，我没听清你要做什么。")
+	if len(calls) != 1 || calls[0].Tool != "none" || calls[0].Say != "请再说一遍，我没听清你要做什么。" {
+		t.Fatalf("expected plain Chinese prose to parse as none+say, got %+v", calls)
+	}
+	if bad := skydiveParseActions("bogus verb here"); bad != nil {
+		t.Fatalf("expected malformed English DSL to stay nil, got %+v", bad)
+	}
+}
+
+func TestSkydivePartialLLMDisabledSkipsModelButKeepsHUD(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_PARTIAL_LLM", "off")
+	app := skydiveV6Arm(t)
+	var hudText string
+	app.testEmit = func(event string, data ...any) {
+		if event == "skydive:partial" && len(data) > 0 {
+			if m, ok := data[0].(map[string]any); ok {
+				if s, ok := m["text"].(string); ok {
+					hudText = s
+				}
+			}
+		}
+	}
+	var modelCalls int
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls++
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if err := app.SkydiveHearPartial("打开记事本"); err != nil {
+		t.Fatalf("SkydiveHearPartial err = %v", err)
+	}
+	if hudText != "打开记事本" {
+		t.Fatalf("expected HUD partial event %q, got %q", "打开记事本", hudText)
+	}
+	if modelCalls != 0 {
+		t.Fatalf("expected 0 speculative partial LLM calls when disabled, got %d", modelCalls)
+	}
+}
+
+func TestSkydiveTakeoverPointerMovedAllowsKeyboardTools(t *testing.T) {
+	skydiveV6Arm(t)
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER", "on")
+	prevProbe := skydiveHumanInputProbe
+	t.Cleanup(func() { skydiveHumanInputProbe = prevProbe })
+
+	skydiveTakeoverSetPointerBase(100, 100)
+	skydiveHumanInputProbe = func() (bool, bool, int, int, bool) {
+		return false, false, 300, 300, true
+	}
+
+	for _, tool := range []string{"computer_type", "computer_key", "computer_launch"} {
+		if reason, blocked := skydiveTakeoverJudge(skydiveToolCall{Tool: tool}); blocked {
+			t.Fatalf("pointer drift must not block %s, got reason=%q", tool, reason)
+		}
+	}
+	voiceBeat := &skydiveBeat{source: skydiveSourceVoice}
+	if reason, blocked := skydiveTakeoverJudgeForBeat(voiceBeat, skydiveToolCall{Tool: "computer_focus"}); blocked {
+		t.Fatalf("pointer drift must not block explicit voice computer_focus, got reason=%q", reason)
+	}
+	wakeBeat := &skydiveBeat{source: skydiveSourceWake}
+	if reason, blocked := skydiveTakeoverJudgeForBeat(wakeBeat, skydiveToolCall{Tool: "computer_focus"}); !blocked || reason != skydiveReasonPointerMoved {
+		t.Fatalf("pointer drift must still block autonomous wake computer_focus, got blocked=%v reason=%q", blocked, reason)
+	}
+	// Reset base after wake focus updated it, then verify click is still blocked.
+	skydiveTakeoverSetPointerBase(100, 100)
+	if reason, blocked := skydiveTakeoverJudge(skydiveToolCall{Tool: "computer_click"}); !blocked || reason != skydiveReasonPointerMoved {
+		t.Fatalf("pointer drift must still block computer_click, got blocked=%v reason=%q", blocked, reason)
+	}
+
+	// Hard takeover (mouse button held) must still block computer_type.
+	skydiveHumanInputProbe = func() (bool, bool, int, int, bool) {
+		return false, true, 300, 300, true
+	}
+	if reason, blocked := skydiveTakeoverJudge(skydiveToolCall{Tool: "computer_type"}); !blocked || reason != skydiveReasonTakeover {
+		t.Fatalf("held mouse button must block computer_type, got blocked=%v reason=%q", blocked, reason)
+	}
+}
+
+func TestSkydiveHearPartialReleasesPendingConfirmAndDedupsFinish(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var dispatched int
+	skydiveToolDispatch = func(c skydiveToolCall) string {
+		dispatched++
+		return "pressed delete"
+	}
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	var voiceCalls int
+	prevVoice := skydiveRunVoiceBeat
+	skydiveRunVoiceBeat = func(_ *App, _ uint64, _ string) { voiceCalls++ }
+	t.Cleanup(func() { skydiveRunVoiceBeat = prevVoice })
+
+	call := skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "delete", "keys": "delete"}}
+	skydiveParkPendingConfirm(call, skydiveActionSig(call))
+
+	if err := app.SkydiveHearPartial("确认。"); err != nil {
+		t.Fatalf("SkydiveHearPartial err = %v", err)
+	}
+	if dispatched != 1 {
+		t.Fatalf("expected partial confirm to release parked action immediately, dispatched=%d", dispatched)
+	}
+	// The matching finalized utterance arriving right after must be swallowed.
+	if err := app.SkydiveFinishUtterance("确认。"); err != nil {
+		t.Fatalf("SkydiveFinishUtterance err = %v", err)
+	}
+	if voiceCalls != 0 {
+		t.Fatalf("expected finalized confirm after partial release not to start voice LLM, voiceCalls=%d", voiceCalls)
+	}
+}

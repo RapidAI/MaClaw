@@ -185,7 +185,8 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 			return err
 		}
 		if summary != "" {
-			if err != "" && !strings.Contains(summary, err) && !strings.Contains(summary, result.Error) {
+			if err != "" && !strings.Contains(summary, err) && !strings.Contains(summary, result.Error) &&
+				!(strings.Contains(summary, "step verify FAIL:") && strings.HasPrefix(strings.TrimSpace(result.Error), "step verification failed:")) {
 				return summary + "\n\n" + err
 			}
 			return summary

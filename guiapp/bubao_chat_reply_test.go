@@ -271,7 +271,7 @@ func TestBubaoCasualChatLightSearchAndQuickAnswer(t *testing.T) {
 		if callCount == 1 {
 			return `{"mode":"search","reply":"","query":"南京今日天气"}`, nil
 		}
-		return "南京今天晴转多云，1℃到8℃，风不算大，出门记得多穿点。", nil
+		return `{"answered":true,"reply":"南京今天晴转多云，1℃到8℃，风不算大，出门记得多穿点。"}`, nil
 	}
 	res = app.BubaoCasualChat(BubaoCasualChatRequest{Text: "是查南京天气"})
 	if !res.Handled || res.Source != "search" || gotQuery != "南京今日天气" {
@@ -298,7 +298,7 @@ func TestBubaoCasualChatLightSearchAndQuickAnswer(t *testing.T) {
 		if callCount == 1 {
 			return `{"mode":"search","reply":"","query":"` + longQuery + `"}`, nil
 		}
-		return "南京今天多云转晴，2℃到9℃。", nil
+		return `<think>snippets have exact forecast</think>{"answered":true,"reply":"南京今天多云转晴，2℃到9℃。"}`, nil
 	}
 	res = app.BubaoCasualChat(BubaoCasualChatRequest{Text: "南京天气"})
 	if !res.Handled || res.Source != "search" {
@@ -316,6 +316,51 @@ func TestBubaoCasualChatLightSearchAndQuickAnswer(t *testing.T) {
 	res = app.BubaoCasualChat(BubaoCasualChatRequest{Text: "是查南京天气"})
 	if res.Handled {
 		t.Fatalf("expected Handled=false when light search fails, got %+v", res)
+	}
+
+	// 5. search snippets lacking a concrete answer escalate to a background task (Handled=false)
+	// instead of swallowing the turn with an apology.
+	callCount = 0
+	bubaoCasualChatWebSearch = func(_ context.Context, _ *App, _ string, _ int) (websearch.SearchResponse, error) {
+		return websearch.SearchResponse{
+			Results: []websearch.SearchResult{
+				{Title: "北京寒潮预警", Snippet: "昨天北京发布寒潮蓝色预警，全天冰点以下。"},
+			},
+		}, nil
+	}
+	bubaoCasualChatAskLLM = func(_ context.Context, _ *App, _ corelib.MaclawLLMConfig, _ []interface{}, _ *http.Client) (string, error) {
+		callCount++
+		if callCount == 1 {
+			return `{"mode":"search","reply":"","query":"北京天气 2026年12月27日"}`, nil
+		}
+		return `{"answered":false,"reply":"抱歉没找到今天的具体温度"}`, nil
+	}
+	res = app.BubaoCasualChat(BubaoCasualChatRequest{Text: "好，帮我查下北京天气"})
+	if res.Handled || res.Reason != "light search unanswered" {
+		t.Fatalf("expected Handled=false with unanswered reason when snippets lack concrete answer, got %+v", res)
+	}
+
+	// 6. non-JSON / malformed synth output also fails closed to a background task.
+	callCount = 0
+	bubaoCasualChatAskLLM = func(_ context.Context, _ *App, _ corelib.MaclawLLMConfig, _ []interface{}, _ *http.Client) (string, error) {
+		callCount++
+		if callCount == 1 {
+			return `{"mode":"search","reply":"","query":"北京天气 2026年12月27日"}`, nil
+		}
+		return "抱歉，我没查到具体数字。", nil
+	}
+	res = app.BubaoCasualChat(BubaoCasualChatRequest{Text: "好，帮我查下北京天气"})
+	if res.Handled || res.Reason != "light search unanswered" {
+		t.Fatalf("expected Handled=false on non-JSON synth output, got %+v", res)
+	}
+
+	// 7. code-fenced JSON with stray braces still parses, and answered=true with empty reply fails closed.
+	reply, ok := parseBubaoLightSearchSynth("note {ignored} ```json\n{\"answered\":true,\"reply\":\"北京今天晴，-4℃～3℃。\"}\n```")
+	if !ok || reply != "北京今天晴，-4℃～3℃。" {
+		t.Fatalf("expected fenced JSON with stray braces to parse, got ok=%v reply=%q", ok, reply)
+	}
+	if reply, ok := parseBubaoLightSearchSynth(`{"answered":true,"reply":"   "}`); ok || reply != "" {
+		t.Fatalf("expected empty reply with answered=true to fail closed, got ok=%v reply=%q", ok, reply)
 	}
 }
 

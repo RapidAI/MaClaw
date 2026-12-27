@@ -224,6 +224,10 @@ func skydiveHumanInputProbeDefault() (keysHeld bool, buttonHeld bool, x, y int, 
 // human is operating the machine right now. It must be called with
 // skydiveRT.mu released: the takeover handling takes that mutex.
 func skydiveTakeoverJudge(call skydiveToolCall) (string, bool) {
+	return skydiveTakeoverJudgeForBeat(nil, call)
+}
+
+func skydiveTakeoverJudgeForBeat(beat *skydiveBeat, call skydiveToolCall) (string, bool) {
 	if !skydiveTakeoverEnabled() {
 		return "", false
 	}
@@ -240,6 +244,15 @@ func skydiveTakeoverJudge(call skydiveToolCall) (string, bool) {
 	if keysHeld || buttonHeld {
 		log.Printf("[skydive] takeover blocked tool=%s reason=%s keys_held=%t button_held=%t", call.Tool, skydiveReasonTakeover, keysHeld, buttonHeld)
 		return skydiveReasonTakeover, true
+	}
+	// Passive cursor drift conflicts with pointer-using tools (click, drag,
+	// scroll, select) and with autonomous background wake focus switches
+	// (which must not rip focus away after the user clicks another window).
+	// Keyboard-only tools (type, key), app launches, and explicit voice focus
+	// requests must not be aborted mid-batch by passive mouse drift.
+	allowFocusDrift := call.Tool == "computer_focus" && beat != nil && beat.source == skydiveSourceVoice
+	if !skydiveTakeoverMovesPointer(call.Tool) && (call.Tool != "computer_focus" || allowFocusDrift) {
+		return "", false
 	}
 	skydiveRT.mu.Lock()
 	baseSet := skydiveRT.pointerBaseSet

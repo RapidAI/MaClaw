@@ -235,12 +235,20 @@ func skydiveHandleConfirmPhraseGo(a *App, text string) bool {
 		return false
 	}
 	skydiveRT.mu.Lock()
+	now := skydiveNowFn()
 	pending := skydiveRT.pendingConfirm
-	expired := pending != nil && !skydiveNowFn().Before(pending.expiresAt)
-	skydiveRT.mu.Unlock()
+	expired := pending != nil && !now.Before(pending.expiresAt)
+	// If SkydiveHearPartial already consumed this confirm/cancel phrase a
+	// moment ago, swallow the matching finalized utterance so it does not
+	// get sent to the LLM as a brand-new voice command.
 	if pending == nil {
-		return false
+		consumedRecently := !skydiveRT.confirmConsumedAt.IsZero() &&
+			now.Sub(skydiveRT.confirmConsumedAt) < 4*time.Second &&
+			skydivePartialTextKey(text) == skydiveRT.confirmConsumedKey
+		skydiveRT.mu.Unlock()
+		return consumedRecently
 	}
+	skydiveRT.mu.Unlock()
 	if expired {
 		skydiveRT.mu.Lock()
 		skydiveClearPendingConfirmLocked()
@@ -252,11 +260,17 @@ func skydiveHandleConfirmPhraseGo(a *App, text string) bool {
 	if isCancel {
 		skydiveRT.mu.Lock()
 		skydiveClearPendingConfirmLocked()
+		skydiveRT.confirmConsumedAt = now
+		skydiveRT.confirmConsumedKey = skydivePartialTextKey(text)
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: "confirm_cancelled", Tool: pending.call.Tool})
 		skydivePublishStatus()
 		return true
 	}
+	skydiveRT.mu.Lock()
+	skydiveRT.confirmConsumedAt = now
+	skydiveRT.confirmConsumedKey = skydivePartialTextKey(text)
+	skydiveRT.mu.Unlock()
 	return skydiveReleasePendingConfirm(a, pending)
 }
 

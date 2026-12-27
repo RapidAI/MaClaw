@@ -362,7 +362,9 @@ type skydiveRuntime struct {
 
 	// A14: a voice action parked for confirmation (Enter/delete keys).
 	// Consumed by a confirm phrase or dropped on expiry.
-	pendingConfirm *skydivePendingConfirm
+	pendingConfirm     *skydivePendingConfirm
+	confirmConsumedAt  time.Time
+	confirmConsumedKey string
 
 	// G2: whether the stop chord was registered for this arm, and the
 	// chord attempted. Reported in the status payload so a
@@ -1076,6 +1078,8 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.textInputShortcutChord = textInputShortcutChord
 	skydiveRT.paintShortcutChord = paintShortcutChord
 	skydiveClearPendingConfirmLocked()
+	skydiveRT.confirmConsumedAt = time.Time{}
+	skydiveRT.confirmConsumedKey = ""
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydiveActingUntil.Store(0)
@@ -1154,6 +1158,8 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	paintShortcutChord := skydiveRT.paintShortcutChord
 	skydiveRT.paintShortcutChord = ""
 	skydiveClearPendingConfirmLocked()
+	skydiveRT.confirmConsumedAt = time.Time{}
+	skydiveRT.confirmConsumedKey = ""
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydivePartialReqSeq.Store(0)
