@@ -80,7 +80,7 @@
 
 .gh-settings-account__name {
     color: var(--theme-text-muted);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -88,7 +88,7 @@
 
 .gh-settings-account__link {
     margin-left: auto;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     white-space: nowrap;
 }
 
@@ -101,7 +101,7 @@
     padding: 3px 9px;
     border-radius: 999px;
     border: 1px solid var(--theme-border);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     color: var(--theme-text-muted);
 }
 
@@ -166,7 +166,7 @@
 }
 
 .gh-settings-field__label {
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 

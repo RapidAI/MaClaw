@@ -105,7 +105,7 @@
     /* Informational copy, so it must clear AA on the shell; --theme-text-muted
        only reaches ~3.9:1 on the dark shell. */
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.4;
 }
 
@@ -158,7 +158,7 @@
     flex: 0 0 auto;
     padding: 9px 12px;
     border-radius: var(--radius-md);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.45;
 }
 
@@ -171,7 +171,7 @@
 .mc-cloud-overview__status {
     flex: 0 0 auto;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.45;
 }
 
@@ -203,7 +203,7 @@
     align-items: center;
     max-width: 100%;
     color: var(--theme-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
@@ -311,7 +311,7 @@
     height: 18px;
     border-radius: var(--radius-pill);
     background: color-mix(in srgb, var(--theme-primary) 16%, transparent);
-    font-size: 0.9rem;
+    font-size: var(--font-size-lg);
     font-weight: 500;
     line-height: 1;
 }
@@ -344,7 +344,7 @@
     /* Real copy ("No cloud workspace yet."), not a label, so it needs AA on
        the shell; --theme-text-muted stops at ~3.9:1 in dark. */
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
     text-align: center;
 }
@@ -423,7 +423,7 @@
     display: block;
     overflow: hidden;
     color: var(--theme-text-primary);
-    font-size: 0.85rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     line-height: 1.35;
     text-overflow: ellipsis;
@@ -645,7 +645,7 @@
 
 .mc-cloud-overview__detail-meta {
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
 }
@@ -687,7 +687,7 @@
     background: var(--mc-cloud-shell);
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     line-height: 1.3;
     transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
@@ -754,7 +754,7 @@
     border-radius: var(--radius-md);
     background: var(--mc-cloud-danger-bg);
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
 }
 
@@ -778,7 +778,7 @@
     border: 1px dashed var(--mc-cloud-line);
     border-radius: var(--radius-md);
     color: var(--theme-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
     text-align: center;
 }
@@ -878,7 +878,7 @@
     color: var(--theme-text-secondary);
     cursor: pointer;
     font: inherit;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     line-height: 1;
     transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
@@ -904,7 +904,7 @@
     border-radius: var(--radius-md);
     background: var(--mc-cloud-danger-bg);
     color: var(--theme-danger);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.45;
 }
 
@@ -916,7 +916,7 @@
     border-radius: var(--radius-md);
     background: var(--mc-cloud-well);
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.45;
     overflow-wrap: anywhere;
 }

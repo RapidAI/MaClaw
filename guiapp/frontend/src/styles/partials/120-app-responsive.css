@@ -144,7 +144,7 @@
 }
 .remote-monitor-empty-state strong {
   color: var(--theme-text-primary);
-  font-size: 0.9rem;
+  font-size: var(--font-size-lg);
   font-weight: 700;
 }
 .remote-monitor-empty-state > span:last-child {
@@ -696,7 +696,7 @@
   background: var(--theme-info-bg);
   border-radius: var(--radius-pill);
   color: var(--theme-primary);
-  font-size: 0.75rem;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   box-shadow: var(--shadow-sm);
   backdrop-filter: blur(4px);
@@ -1285,7 +1285,7 @@
     background: transparent;
     color: rgba(203, 217, 233, 0.72);
     cursor: pointer;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
 }
 
 .app-loading-link:hover,
@@ -2381,10 +2381,10 @@
     height: 28px;
     padding: 0 8px 0 10px;
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: transparent;
     color: var(--mc-taskcfg-muted, var(--theme-text-muted, #8a94a6));
-    font-size: 12.5px;
+    font-size: var(--font-size-sm);
     font-weight: 500;
     font-family: system-ui, -apple-system, sans-serif;
     line-height: 1;
@@ -2428,7 +2428,7 @@
     height: 30px;
     padding: 0 12px;
     border: 1px dashed var(--mc-taskcfg-border, var(--theme-border, #dde5f0));
-    border-radius: 15px;
+    border-radius: var(--radius-pill);
 }
 .mc-taskcfg-bar--chip .mc-taskcfg-more::before {
     content: none;
@@ -2447,11 +2447,11 @@
     max-width: 100%;
     margin: 0;
     padding: 0 8px 0 2px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: transparent;
     white-space: nowrap;
     color: var(--theme-text-secondary, var(--mc-taskcfg-muted, #5c6b82));
-    font-size: 12.5px;
+    font-size: var(--font-size-sm);
     font-weight: 500;
     font-family: system-ui, -apple-system, sans-serif;
     line-height: 1;

@@ -196,7 +196,7 @@
     word-break: normal;
     overflow-wrap: break-word;
     text-align: left;
-    font-size: 12.5px;
+    font-size: var(--font-size-sm);
     line-height: 1.55;
     scrollbar-width: thin;
     scrollbar-color: var(--theme-border) transparent;

@@ -80,11 +80,10 @@
 .about-page {
     height: 100%;
     overflow-y: auto;
-    padding: 24px 28px 40px;
+    scrollbar-gutter: stable;
+    padding: var(--page-pad-top) var(--page-pad-x) var(--page-pad-bottom);
     box-sizing: border-box;
-    background:
-        radial-gradient(620px 240px at 50% -80px, color-mix(in srgb, var(--theme-primary) 8%, transparent), transparent 72%),
-        var(--theme-page-bg);
+    background: var(--theme-page-bg);
 }
 
 .about-page__container {
@@ -131,7 +130,7 @@
 .about-hero-card__icon-wrap {
     width: 92px;
     height: 92px;
-    border-radius: 24px;
+    border-radius: var(--radius-xl);
     flex-shrink: 0;
     display: flex;
     align-items: center;
@@ -231,7 +230,7 @@
 }
 
 .about-version-cluster__build {
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     color: var(--theme-text-muted);
 }
 
@@ -373,7 +372,7 @@
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     color: var(--theme-text-secondary);
 }
 
@@ -382,7 +381,7 @@
     border: 1px solid var(--theme-border-subtle);
     border-radius: var(--radius-pill);
     background: color-mix(in srgb, var(--theme-surface-muted) 55%, transparent);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.3;
     color: var(--theme-text-secondary);
 }
@@ -482,7 +481,7 @@
     min-width: 0;
     margin: 0;
     color: var(--theme-text-primary);
-    font-size: 0.86rem;
+    font-size: var(--font-size-lg);
     line-height: 1.35;
     text-align: right;
     word-break: break-word;
@@ -492,7 +491,7 @@
 .about-identity-item .about-kv-label {
     flex: 0 0 auto;
     color: var(--theme-text-muted);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
     text-transform: none;
     letter-spacing: 0.01em;
@@ -510,7 +509,7 @@
 .about-identity-value--mono {
     color: var(--theme-text-secondary);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 
 .about-contact-value {
@@ -564,7 +563,7 @@
 .about-stat__icon {
     width: 40px;
     height: 40px;
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     flex-shrink: 0;
     display: flex;
     align-items: center;
@@ -580,7 +579,7 @@
 
 .about-stat__label {
     margin: 0;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     color: var(--theme-text-muted);
     display: flex;
     align-items: center;
@@ -633,7 +632,7 @@
 
 .about-mobile-auth-qr-dialog__status {
     color: var(--theme-text-muted);
-    font-size: 0.85rem;
+    font-size: var(--font-size-lg);
 }
 
 .about-mobile-auth-qr-dialog__code-card {
@@ -652,7 +651,7 @@
 .about-mobile-auth-qr-dialog__expires {
     margin-bottom: 12px;
     color: var(--theme-text-muted);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     text-align: center;
 }
 
@@ -681,11 +680,11 @@
 }
 
 .about-error-log-dialog__count {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--theme-danger);
     background-color: var(--theme-surface-muted);
     padding: 2px 8px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     font-weight: 600;
 }
 
@@ -693,7 +692,7 @@
     background-color: var(--theme-surface-muted);
     color: var(--theme-text-primary);
     padding: 15px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     height: 400px;
     overflow-y: auto;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -735,7 +734,7 @@
 .about-contact-dialog__desc {
     margin: 0 0 14px;
     color: var(--theme-text-secondary);
-    font-size: 0.86rem;
+    font-size: var(--font-size-lg);
     line-height: 1.55;
 }
 
@@ -750,7 +749,7 @@
 .about-contact-dialog__field-row .form-label {
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
     line-height: 1.35;
 }
 
@@ -834,7 +833,7 @@
     display: block;
     margin-bottom: 4px;
     color: var(--theme-text-primary);
-    font-size: 0.9rem;
+    font-size: var(--font-size-lg);
 }
 
 .problem-report-dialog__collection .setting-desc {
@@ -942,7 +941,7 @@
 .problem-report-dialog__field .form-label {
     margin: 0;
     color: var(--theme-text-primary);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
     font-weight: 600;
 }
 
@@ -1106,7 +1105,7 @@
     overflow: hidden;
     color: var(--theme-text-primary);
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1259,7 +1258,7 @@
     border: 1px solid var(--theme-border);
     background: var(--theme-surface-muted);
     color: var(--theme-text-muted);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     white-space: nowrap;
 }
@@ -1288,7 +1287,7 @@
 }
 
 .about-action-button {
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     min-height: 32px;
     padding: 6px 12px;
     border: 1px solid var(--theme-border);
@@ -1342,7 +1341,7 @@
     content: "→";
     margin-left: auto;
     flex: 0 0 auto;
-    font-size: 0.85rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     color: var(--theme-primary);
     opacity: 0;
@@ -1377,7 +1376,7 @@
     width: 34px;
     height: 34px;
     flex-shrink: 0;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1433,7 +1432,7 @@
     margin-top: 6px;
     margin-bottom: 2px;
     line-height: 1.3;
-    font-size: 0.86rem;
+    font-size: var(--font-size-lg);
     color: var(--theme-text-primary);
 }
 

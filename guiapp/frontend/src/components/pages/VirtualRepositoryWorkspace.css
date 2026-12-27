@@ -163,12 +163,12 @@
 .vrepo-repository-list__task { display: block; min-height: 34px !important; margin: 2px 9px 4px; font-size: .68rem !important; text-align: left; }
 .vrepo-repository-list__empty { margin: 16px 8px; color: var(--vrepo-muted-ink); font-size: .73rem; line-height: 1.5; }
 /* Shared context menu (repository list + virtual directory tree). */
-.vrepo-menu { position: fixed; z-index: 60; box-sizing: border-box; width: 248px; padding: 6px; border: 1px solid color-mix(in srgb, var(--vrepo-border) 78%, var(--vrepo-secondary)); border-radius: 10px; background: var(--vrepo-surface); box-shadow: var(--shadow-lg, 0 14px 34px -10px color-mix(in srgb, var(--vrepo-ink) 26%, transparent)); animation: vrepo-menu-in 130ms cubic-bezier(.22, .9, .32, 1); transform-origin: top left; }
+.vrepo-menu { position: fixed; z-index: 60; box-sizing: border-box; width: 248px; padding: 6px; border: 1px solid color-mix(in srgb, var(--vrepo-border) 78%, var(--vrepo-secondary)); border-radius: var(--radius-md); background: var(--vrepo-surface); box-shadow: var(--shadow-lg, 0 14px 34px -10px color-mix(in srgb, var(--vrepo-ink) 26%, transparent)); animation: vrepo-menu-in 130ms cubic-bezier(.22, .9, .32, 1); transform-origin: top left; }
 .vrepo-menu__context { display: grid; gap: 2px; min-width: 0; margin: 0 2px 4px; padding: 6px 6px 8px; border-bottom: 1px solid var(--vrepo-border-subtle); }
 .vrepo-menu__context span { color: var(--vrepo-muted-ink); font-size: .62rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .vrepo-menu__context strong { overflow: hidden; color: var(--vrepo-ink); font-size: .74rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .vrepo-menu__separator { height: 1px; margin: 4px 6px; background: var(--vrepo-border-subtle); }
-.vrepo-menu__item { display: flex; width: 100%; min-height: 32px !important; align-items: center; justify-content: flex-start; gap: 9px; padding: 0 8px !important; border: 1px solid transparent !important; border-radius: 7px !important; background: transparent !important; color: var(--vrepo-secondary) !important; font-size: .74rem !important; font-weight: 600 !important; text-align: left; }
+.vrepo-menu__item { display: flex; width: 100%; min-height: 32px !important; align-items: center; justify-content: flex-start; gap: 9px; padding: 0 8px !important; border: 1px solid transparent !important; border-radius: var(--radius-md) !important; background: transparent !important; color: var(--vrepo-secondary) !important; font-size: .74rem !important; font-weight: 600 !important; text-align: left; }
 .vrepo-menu__item svg { width: 15px; height: 15px; flex: 0 0 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .vrepo-menu__item:hover:not(:disabled), .vrepo-menu__item:focus-visible { border-color: transparent !important; background: color-mix(in srgb, var(--vrepo-primary) 9%, var(--vrepo-surface)) !important; color: var(--vrepo-ink) !important; outline: none; }
 .vrepo-menu__item:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--vrepo-primary) 30%, transparent); }
@@ -184,10 +184,10 @@
 .vrepo-tree__head strong { color: var(--vrepo-muted-ink); font-size: .66rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .vrepo-tree__head span { margin-top: 4px; color: var(--vrepo-secondary); font-size: .68rem; font-weight: 400; overflow-wrap: anywhere; }
 .vrepo-tree__head > div:last-child { display: flex; flex: 0 0 auto; gap: 5px; }
-.vrepo-tree__head button:not(.vrepo-tree__root) { display: inline-flex; min-height: 30px; align-items: center; padding: 0 8px; border-color: var(--vrepo-border); border-radius: 7px; background: var(--vrepo-surface); color: var(--vrepo-secondary); font-size: .68rem; font-weight: 600; white-space: nowrap; }
+.vrepo-tree__head button:not(.vrepo-tree__root) { display: inline-flex; min-height: 30px; align-items: center; padding: 0 8px; border-color: var(--vrepo-border); border-radius: var(--radius-md); background: var(--vrepo-surface); color: var(--vrepo-secondary); font-size: .68rem; font-weight: 600; white-space: nowrap; }
 .vrepo-tree__head button:not(.vrepo-tree__root):hover:not(:disabled) { border-color: var(--vrepo-primary); background: var(--vrepo-primary-soft); color: var(--vrepo-primary); }
 .vrepo-tree__branch { content-visibility: auto; contain-intrinsic-size: auto 32px; }
-.vrepo-tree__item { display: flex; width: auto; box-sizing: border-box; align-items: center; gap: 6px; min-height: 32px; margin: 1px 6px; padding: 4px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--vrepo-secondary); text-align: left; cursor: default; transition: background-color 120ms ease; }
+.vrepo-tree__item { display: flex; width: auto; box-sizing: border-box; align-items: center; gap: 6px; min-height: 32px; margin: 1px 6px; padding: 4px 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--vrepo-secondary); text-align: left; cursor: default; transition: background-color 120ms ease; }
 .vrepo-tree__item:hover:not(:disabled) { background: color-mix(in srgb, var(--vrepo-primary) 6%, transparent); color: var(--vrepo-ink); }
 .vrepo-tree__item.is-selected { background: var(--vrepo-primary-soft); color: var(--vrepo-primary); }
 .vrepo-tree__item.is-dragging { opacity: .72; }

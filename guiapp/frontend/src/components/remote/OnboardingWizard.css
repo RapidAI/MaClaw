@@ -126,7 +126,7 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     background: var(--theme-control-well, var(--theme-surface-muted));
     color: var(--theme-text-muted);
@@ -467,7 +467,7 @@
 .onb-toast-detail {
     margin-top: 2px;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 500;
     line-height: 1.45;
 }

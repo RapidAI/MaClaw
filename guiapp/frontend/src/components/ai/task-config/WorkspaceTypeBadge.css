@@ -1,37 +1,43 @@
-/* Workspace kind marks. Light fills are the design accents.
-   Dark mode must not keep those near-white chips — they glare on navy surfaces. */
+/* Workspace kind marks. Restrained semantic palette per PRODUCT.md:
+   steel-blue / neutral / low-saturation green / amber — no purple badges. */
 
 .mc-workspace-kind {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 11px;
+    font-size: var(--font-size-2xs);
+    font-weight: 500;
     line-height: 1.4;
-    border-radius: 6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
     padding: 1px 6px;
     white-space: nowrap;
     flex-shrink: 0;
-    font-family: system-ui, -apple-system, sans-serif;
+    font-family: var(--font-ui);
 }
 
 .mc-workspace-kind--local {
     background: var(--theme-primary-soft);
+    border-color: color-mix(in srgb, var(--theme-primary) 18%, transparent);
     color: var(--theme-primary);
 }
 
 .mc-workspace-kind--cloud {
     background: var(--theme-success-bg);
+    border-color: color-mix(in srgb, var(--theme-success) 20%, transparent);
     color: var(--theme-success);
 }
 
 .mc-workspace-kind--remote {
-    background: #f3eefe;
-    color: #7c3aed;
+    background: color-mix(in srgb, var(--theme-link-color) 9%, var(--theme-surface));
+    border-color: color-mix(in srgb, var(--theme-link-color) 20%, transparent);
+    color: var(--theme-link-color);
 }
 
 .mc-workspace-kind--git {
-    background: #fff4e5;
-    color: #b45309;
+    background: var(--theme-warning-bg);
+    border-color: color-mix(in srgb, var(--theme-warning) 20%, transparent);
+    color: var(--theme-warning);
 }
 
 [data-ai-theme='dark'] .mc-workspace-kind--local {
@@ -45,11 +51,11 @@
 }
 
 [data-ai-theme='dark'] .mc-workspace-kind--remote {
-    background: rgba(124, 58, 237, 0.18);
-    color: #c4b5fd;
+    background: color-mix(in srgb, var(--theme-link-color) 16%, transparent);
+    color: color-mix(in srgb, var(--theme-link-color) 76%, var(--theme-text-secondary));
 }
 
 [data-ai-theme='dark'] .mc-workspace-kind--git {
-    background: rgba(217, 119, 6, 0.18);
-    color: #fcd34d;
+    background: color-mix(in srgb, var(--theme-warning) 16%, transparent);
+    color: color-mix(in srgb, var(--theme-warning) 76%, var(--theme-text-secondary));
 }

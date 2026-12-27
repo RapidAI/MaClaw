@@ -1,14 +1,14 @@
 /* Page-level type scale and control heights: five font steps, three control
    sizes. New rules should use these instead of ad-hoc px/rem literals. */
 .apps-page {
-    --apps-font-xs: 0.7rem;
-    --apps-font-sm: 0.76rem;
-    --apps-font-md: 0.82rem;
-    --apps-font-lg: 0.9rem;
-    --apps-font-xl: 1rem;
-    --apps-control-h-sm: 24px;
-    --apps-control-h-md: 28px;
-    --apps-control-h-lg: 32px;
+    --apps-font-xs: var(--font-size-xs);
+    --apps-font-sm: var(--font-size-sm);
+    --apps-font-md: var(--font-size-md);
+    --apps-font-lg: var(--font-size-lg);
+    --apps-font-xl: var(--font-size-xl);
+    --apps-control-h-sm: var(--control-h-sm);
+    --apps-control-h-md: var(--control-h-md);
+    --apps-control-h-lg: var(--control-h-lg);
 }
 
 .apps-page {

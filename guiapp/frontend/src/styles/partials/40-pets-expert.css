@@ -80,7 +80,7 @@
 
 .knowledge-my-share-row__main strong {
     color: var(--theme-text-primary);
-    font-size: 0.86rem;
+    font-size: var(--font-size-lg);
 }
 
 .knowledge-my-share-row__actions {
@@ -157,7 +157,7 @@
     padding-bottom: 9px;
     border-bottom: 1px solid var(--theme-border-subtle);
     color: var(--theme-text-primary);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
     font-weight: 600;
     text-align: left;
 }
@@ -181,7 +181,7 @@
     flex-shrink: 0;
     min-height: 28px;
     padding: 4px 10px;
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     white-space: nowrap;
 }
 
@@ -197,7 +197,7 @@
 .knowledge-muted-line,
 .knowledge-empty {
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
 }
 
@@ -221,7 +221,7 @@
     padding: 3px 8px;
     color: var(--theme-text-secondary);
     background: var(--theme-surface-muted);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
 }
 button.knowledge-chip {
@@ -360,7 +360,7 @@ button.knowledge-chip:disabled {
 .knowledge-details-summary {
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     text-align: left;
     user-select: none;
@@ -402,7 +402,7 @@ button.knowledge-chip:disabled {
     background: transparent;
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
@@ -461,7 +461,7 @@ button.knowledge-chip:disabled {
     border: none !important;
     background: transparent !important;
     box-shadow: none !important;
-    font-size: 0.92rem;
+    font-size: var(--font-size-xl);
     padding: 7px 2px;
     flex: 1;
 }
@@ -532,7 +532,7 @@ button.knowledge-chip:disabled {
     max-width: 160px;
     min-height: 30px;
     padding: 5px 8px;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 .knowledge-block.knowledge-search-facets {
     display: flex;
@@ -672,7 +672,7 @@ button.knowledge-chip:disabled {
     gap: 8px;
     flex-wrap: wrap;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.4;
 }
 
@@ -752,7 +752,7 @@ button.knowledge-chip:disabled {
 }
 .knowledge-chip--image {
     margin-right: 4px;
-    font-size: 0.85rem;
+    font-size: var(--font-size-lg);
 }
 
 @media (max-width: 640px) {
@@ -1115,7 +1115,7 @@ button.knowledge-chip:disabled {
 .ve-btn--sm {
     min-height: 28px;
     padding: 4px 10px;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
 }
 
 .ve-btn--xs {
@@ -1251,7 +1251,7 @@ button.knowledge-chip:disabled {
 
 .ve-rule-conditions-label {
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -1280,7 +1280,7 @@ button.knowledge-chip:disabled {
 }
 
 .ve-rule-reason-label {
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     color: var(--theme-text-secondary);
     font-weight: 600;
 }

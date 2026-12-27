@@ -127,7 +127,7 @@
     border-radius: var(--radius-pill);
     background: var(--theme-surface);
     color: var(--theme-primary-strong);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.01em;
     line-height: 1;
@@ -335,7 +335,7 @@
 
 .tbk-model-picker__error {
     flex: 1 1 100%;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     color: var(--theme-danger);
     word-break: break-word;
 }
@@ -346,7 +346,7 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--theme-text-secondary);
 }
 
@@ -471,7 +471,7 @@
 
 .tbk-audience__empty {
     margin: 0;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     color: var(--theme-text-secondary);
 }
 

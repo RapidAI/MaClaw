@@ -5,7 +5,7 @@
     z-index: 40;
     max-width: 280px;
     padding: 8px 12px;
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     background: rgba(20, 20, 20, 0.82);
     color: #fff;
     font-size: 14px;
@@ -30,7 +30,7 @@
     flex-direction: column;
     gap: 12px;
     padding: 16px;
-    border-radius: 16px;
+    border-radius: var(--radius-xl);
     background: var(--ai-surface, #fff);
     color: var(--ai-text, #111);
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);

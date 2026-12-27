@@ -9,7 +9,7 @@
     gap: 12px;
     padding: 14px;
     border: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 88%, transparent);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--theme-text-primary, #172033) 2%, var(--theme-surface, #ffffff));
 }
 
@@ -33,7 +33,7 @@
 
 .grc-label {
     color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
 }
 
@@ -44,7 +44,7 @@
     box-sizing: border-box;
     padding: 0 10px;
     border: 1px solid color-mix(in srgb, var(--theme-border, #d7dce5) 92%, transparent);
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: var(--theme-surface, #ffffff);
     color: var(--theme-text-primary, var(--theme-text, #172033));
     font-family: inherit;
@@ -64,7 +64,7 @@
     align-items: center;
     gap: 2px;
     padding: 2px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--theme-text-primary, #172033) 5.5%, transparent);
     align-self: center;
 }
@@ -73,11 +73,11 @@
     height: 28px;
     padding: 0 12px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
     font-family: inherit;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 500;
     cursor: pointer;
     transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
@@ -116,7 +116,7 @@
 
 .grc-note {
     margin: 0;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.45;
     color: var(--theme-text-secondary, var(--theme-text-muted, #5c6678));
 }
@@ -130,7 +130,7 @@
     border: none;
     background: none;
     padding: 0;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     color: var(--theme-primary, #2f6fed);
     cursor: pointer;
     text-decoration: underline;
@@ -138,7 +138,7 @@
 
 .grc-availability {
     margin: 0;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.45;
 }
 
@@ -155,7 +155,7 @@
     height: 34px;
     padding: 0 16px;
     border: 1px solid var(--mc-btn-primary-border);
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: var(--mc-btn-primary-bg);
     color: var(--mc-btn-primary-ink);
     font-family: inherit;

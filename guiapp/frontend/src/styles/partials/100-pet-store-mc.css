@@ -1331,7 +1331,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border-color: transparent !important;
 }
 .mc-conversation-body [data-testid^='assistant-chat-system-'], .mc-conversation-body [data-testid^='assistant-chat-error-'] { margin: 12px 0 !important; }
-.mc-conversation-body [data-testid='confirmation-card'], .mc-conversation-body [data-testid='recoverable-session-card'], .mc-conversation-body [data-testid='unfinished-slot-card'] { border-radius: var(--radius-lg) !important; border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important; background: var(--theme-surface) !important; box-shadow: 0 4px 14px rgba(35,55,80,.05); }
+.mc-conversation-body [data-testid='confirmation-card'], .mc-conversation-body [data-testid='recoverable-session-card'], .mc-conversation-body [data-testid='unfinished-slot-card'] { border-radius: var(--radius-lg) !important; border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important; background: var(--theme-surface) !important; box-shadow: var(--shadow-md); }
 
 /* Task execution workspace surface */
 .mc-task-execution { background: var(--theme-page-bg) !important; }
@@ -1530,7 +1530,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* Reference card hierarchy */
 .mc-welcome [data-testid='welcome-quick-access'] > *,
 .mc-welcome [data-testid='welcome-quick-hints'] > *,
-.mc-task-execution [data-testid='coding-step-statuses'] { box-shadow: 0 4px 14px rgba(35,55,80,.05); }
+.mc-task-execution [data-testid='coding-step-statuses'] { box-shadow: var(--shadow-md); }
 .mc-welcome [data-testid='welcome-quick-access'] > *:hover,
 .mc-welcome [data-testid='welcome-quick-hints'] > *:hover { transform: translateY(-1px); transition: transform .16s ease, border-color .16s ease; }
 
@@ -1768,7 +1768,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .aap-scope-fact-k {
     color: var(--theme-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     line-height: 1.45;
     white-space: nowrap;
@@ -1829,7 +1829,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-seg-btn--primary { font-weight: 600; }
 /* 计划待批准 callout strip: a quiet primary wash so the approval row reads as
    the panel's pending action instead of one more chip row. */
-.aap-pending-approval { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, transparent); border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); }
+.aap-pending-approval { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding: 6px 10px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, transparent); border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); }
 .aap-step-icon { width: 14px; flex-shrink: 0; text-align: center; }
 .aap-strong { font-weight: 600; }
 .aap-step-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: normal; }
@@ -1863,7 +1863,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     font-size: 11px;
     color: var(--theme-text-muted);
 }
-.aap-wf-sub { font-size: 0.75rem; opacity: 0.7; }
+.aap-wf-sub { font-size: var(--font-size-sm); opacity: 0.7; }
 .aap-expert-icon { font-size: 36px; line-height: 1; }
 .aap-expert-desc { font-size: 0.8rem; max-width: 420px; line-height: 1.5; }
 .aap-expert-msg { font-size: 0.78rem; opacity: 0.8; max-width: 420px; line-height: 1.5; }

@@ -9,61 +9,65 @@
     align-items: center;
     gap: 5px;
     padding: 2px 8px;
-    border-radius: 999px;
-    border: 1px solid rgba(15, 23, 42, 0.12);
-    background: #f8fafc;
-    color: #334155;
-    font-size: 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
     line-height: 1.4;
     cursor: pointer;
     white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .mc-task-git-capsule:hover {
-    background: #f1f5f9;
+    background: var(--theme-primary-soft);
+    border-color: color-mix(in srgb, var(--theme-primary) 26%, var(--theme-border));
+    color: var(--theme-text-primary);
 }
 
 .mc-task-git-capsule--dirty {
-    border-color: rgba(217, 119, 6, 0.35);
-    background: #fffbeb;
-    color: #92400e;
+    border-color: color-mix(in srgb, var(--theme-warning) 34%, var(--theme-border));
+    background: var(--theme-warning-bg);
+    color: var(--theme-warning);
 }
 
 .mc-task-git-capsule--ahead {
-    border-color: rgba(37, 99, 235, 0.35);
-    background: #eff6ff;
-    color: #1d4ed8;
+    border-color: color-mix(in srgb, var(--theme-link-color) 34%, var(--theme-border));
+    background: color-mix(in srgb, var(--theme-link-color) 9%, var(--theme-surface));
+    color: var(--theme-link-color);
 }
 
 .mc-task-git-capsule--open,
 .mc-task-git-capsule--synced {
-    border-color: rgba(22, 163, 74, 0.35);
-    background: #f0fdf4;
-    color: #166534;
+    border-color: color-mix(in srgb, var(--theme-success) 34%, var(--theme-border));
+    background: var(--theme-success-bg);
+    color: var(--theme-success);
 }
 
 .mc-task-git-capsule--merged {
-    border-color: rgba(124, 58, 237, 0.35);
-    background: #f5f3ff;
-    color: #5b21b6;
+    border-color: color-mix(in srgb, var(--theme-primary) 30%, var(--theme-border));
+    background: var(--theme-primary-soft);
+    color: var(--theme-primary-strong);
 }
 
 .mc-task-git-popover {
     position: absolute;
     top: calc(100% + 6px);
     left: 0;
-    z-index: 60;
+    z-index: var(--z-surface-popover);
     width: 300px;
     padding: 12px;
-    border-radius: 10px;
-    border: 1px solid var(--theme-border, rgba(15, 23, 42, 0.12));
-    background: var(--theme-surface, #ffffff);
-    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface);
+    box-shadow: var(--shadow-lg);
     display: flex;
     flex-direction: column;
     gap: 10px;
-    font-size: 12px;
-    color: var(--theme-text-primary, #0f172a);
+    font-size: var(--font-size-xs);
+    color: var(--theme-text-primary);
 }
 
 .mc-task-git-popover-head,
@@ -86,15 +90,15 @@
 }
 
 .mc-task-git-base {
-    color: #64748b;
+    color: var(--theme-text-muted);
     font-weight: 400;
 }
 
 .mc-task-git-link {
     border: none;
     background: transparent;
-    color: #2563eb;
-    font-size: 12px;
+    color: var(--theme-link-color);
+    font-size: var(--font-size-xs);
     cursor: pointer;
     padding: 0;
 }
@@ -107,17 +111,25 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding-top: 6px;
-    border-top: 1px solid rgba(15, 23, 42, 0.08);
+    padding-top: 8px;
+    border-top: 1px solid var(--theme-border-subtle);
 }
 
 .mc-task-git-input {
     width: 100%;
     box-sizing: border-box;
     padding: 6px 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(15, 23, 42, 0.18);
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+    font-size: var(--font-size-xs);
+}
+
+.mc-task-git-input:focus {
+    outline: none;
+    border-color: var(--theme-primary);
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
 }
 
 .mc-task-git-merge-opts {
@@ -129,16 +141,18 @@
 
 .mc-task-git-merge-opts select {
     padding: 4px 6px;
-    border-radius: 6px;
-    border: 1px solid rgba(15, 23, 42, 0.18);
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+    font-size: var(--font-size-xs);
 }
 
 .mc-task-git-check {
     display: flex;
     align-items: center;
     gap: 6px;
-    color: #475569;
+    color: var(--theme-text-secondary);
     cursor: pointer;
 }
 
@@ -151,19 +165,31 @@
 .mc-task-git-btn {
     flex: 1;
     padding: 6px 10px;
-    border-radius: 6px;
-    border: 1px solid rgba(15, 23, 42, 0.16);
-    background: #f8fafc;
-    color: #0f172a;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.mc-task-git-btn:hover:not(:disabled) {
+    background: var(--theme-primary-soft);
+    border-color: color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
 }
 
 .mc-task-git-btn--primary {
-    border-color: #111827;
-    background: #111827;
-    color: #ffffff;
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    font-weight: 600;
+}
+
+.mc-task-git-btn--primary:hover:not(:disabled) {
+    background: var(--mc-btn-primary-bg-hover);
 }
 
 .mc-task-git-btn:disabled {
@@ -172,49 +198,62 @@
 }
 
 .mc-task-git-policy-row {
-    padding-top: 6px;
-    border-top: 1px solid rgba(15, 23, 42, 0.08);
+    padding-top: 8px;
+    border-top: 1px solid var(--theme-border-subtle);
 }
 
 .mc-task-git-policy-label {
-    color: #64748b;
+    color: var(--theme-text-muted);
 }
 
 .mc-task-git-policy-tabs {
     display: inline-flex;
-    border-radius: 6px;
-    background: #f1f5f9;
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface-muted);
     padding: 2px;
     gap: 2px;
 }
 
 .mc-task-git-policy-tabs button {
-    border: none;
+    border: 1px solid transparent;
     background: transparent;
-    color: #475569;
-    font-size: 11px;
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-2xs);
     padding: 3px 7px;
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .mc-task-git-policy-tabs button.is-active {
-    background: #ffffff;
-    color: #0f172a;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    background: var(--theme-surface);
+    color: var(--theme-text-primary);
+    border-color: var(--theme-border-subtle);
+    box-shadow: var(--shadow-sm);
+    font-weight: 600;
 }
 
 .mc-task-git-notice {
-    color: #166534;
-    background: #f0fdf4;
-    border-radius: 6px;
+    color: var(--theme-success);
+    background: var(--theme-success-bg);
+    border: 1px solid color-mix(in srgb, var(--theme-success) 24%, var(--theme-border));
+    border-radius: var(--radius-sm);
     padding: 6px 8px;
 }
 
 .mc-task-git-error {
-    color: #991b1b;
-    background: #fef2f2;
-    border-radius: 6px;
+    color: var(--theme-danger);
+    background: var(--theme-danger-bg);
+    border: 1px solid color-mix(in srgb, var(--theme-danger) 24%, var(--theme-border));
+    border-radius: var(--radius-sm);
     padding: 6px 8px;
     word-break: break-word;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mc-task-git-capsule,
+    .mc-task-git-btn,
+    .mc-task-git-policy-tabs button {
+        transition: none;
+    }
 }

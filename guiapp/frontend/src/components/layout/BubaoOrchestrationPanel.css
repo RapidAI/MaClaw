@@ -14,6 +14,7 @@
     min-height: 360px;
     max-height: 68vh;
     overflow: hidden;
+    color: var(--theme-text-primary);
 }
 
 .bubao-orchestration__header {
@@ -21,8 +22,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--theme-border-subtle);
 }
 
 .bubao-orchestration__tabs {
@@ -35,30 +36,47 @@
 .bubao-kanban-card__actions button,
 .bubao-orchestration__steer-bar button {
     padding: 4px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.28));
-    background: var(--surface-secondary, transparent);
-    color: inherit;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
     cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bubao-orchestration__tabs button:hover:not(.is-active),
+.bubao-kanban-card__actions button:hover:not(:disabled),
+.bubao-orchestration__steer-bar button:hover:not(:disabled) {
+    background: var(--theme-primary-soft);
+    border-color: color-mix(in srgb, var(--theme-primary) 28%, var(--theme-border));
 }
 
 .bubao-orchestration__tabs button.is-active {
-    background: var(--accent, #2563eb);
-    border-color: var(--accent, #2563eb);
-    color: #fff;
+    background: var(--mc-btn-primary-bg);
+    border-color: var(--mc-btn-primary-border);
+    color: var(--mc-btn-primary-ink);
+    font-weight: 600;
 }
 
 .bubao-orchestration__pause-all {
-    border-color: rgba(220, 38, 38, 0.45);
-    color: #dc2626;
+    border-color: var(--mc-btn-danger-border);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
+}
+
+.bubao-orchestration__pause-all:hover:not(:disabled) {
+    background: var(--mc-btn-danger-bg-hover);
 }
 
 .bubao-orchestration__banner {
     padding: 6px 10px;
-    border-radius: 6px;
-    background: var(--surface-subtle, rgba(37, 99, 235, 0.08));
-    font-size: 12px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--theme-primary-soft);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-xs);
 }
 
 .bubao-orchestration__kanban {
@@ -81,8 +99,9 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px;
-    border-radius: 8px;
-    background: var(--surface-subtle, rgba(128, 128, 128, 0.08));
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
     min-width: 0;
 }
 
@@ -90,17 +109,19 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: var(--font-size-xs);
     font-weight: 600;
-    opacity: 0.85;
+    color: var(--theme-text-secondary);
 }
 
 .bubao-kanban-col__count {
     font-variant-numeric: tabular-nums;
     padding: 0 6px;
-    border-radius: 999px;
-    background: var(--border-subtle, rgba(128, 128, 128, 0.2));
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    background: var(--theme-control-well);
+    color: var(--theme-text-secondary);
+    font-size: var(--font-size-2xs);
+    font-weight: 500;
 }
 
 .bubao-kanban-col__cards {
@@ -114,17 +135,17 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px;
-    border-radius: 6px;
-    border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
-    background: var(--surface-primary, rgba(255, 255, 255, 0.04));
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface);
 }
 
 .bubao-kanban-card__name {
     border: none;
     background: transparent;
-    color: inherit;
+    color: var(--theme-text-primary);
     text-align: left;
-    font-size: 12px;
+    font-size: var(--font-size-xs);
     font-weight: 500;
     padding: 0;
     cursor: pointer;
@@ -139,7 +160,7 @@
 
 .bubao-kanban-card__actions button {
     padding: 2px 6px;
-    font-size: 11px;
+    font-size: var(--font-size-2xs);
 }
 
 .bubao-orchestration__thread {
@@ -155,7 +176,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: var(--font-size-xs);
+    color: var(--theme-text-secondary);
 }
 
 .bubao-orchestration__feed {
@@ -165,8 +187,9 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px;
-    border-radius: 8px;
-    background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
 }
 
 .bubao-feed-item {
@@ -174,20 +197,24 @@
     flex-direction: column;
     gap: 2px;
     padding: 6px 8px;
-    border-radius: 6px;
-    font-size: 12px;
-    background: var(--surface-primary, rgba(255, 255, 255, 0.04));
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-xs);
+    background: var(--theme-surface);
+    color: var(--theme-text-primary);
 }
 
 .bubao-feed-item[data-kind="process"] {
-    opacity: 0.72;
-    border-left: 2px dashed var(--border-subtle, rgba(128, 128, 128, 0.35));
+    background: var(--theme-info-bg);
+    border-style: dashed;
+    border-color: var(--theme-border);
+    color: var(--theme-text-muted);
 }
 
 .bubao-orchestration__empty {
     margin: 0;
-    opacity: 0.65;
-    font-size: 12px;
+    color: var(--theme-text-muted);
+    font-size: var(--font-size-xs);
 }
 
 .bubao-orchestration__steer-bar {
@@ -195,15 +222,31 @@
     grid-template-columns: minmax(120px, 160px) 110px minmax(0, 1fr) auto;
     gap: 6px;
     padding-top: 8px;
-    border-top: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+    border-top: 1px solid var(--theme-border-subtle);
 }
 
 .bubao-orchestration__steer-bar select,
 .bubao-orchestration__steer-bar input {
     padding: 5px 8px;
-    border-radius: 6px;
-    border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.28));
-    background: var(--surface-primary, transparent);
-    color: inherit;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface);
+    color: var(--theme-text-primary);
+    font-size: var(--font-size-xs);
+}
+
+.bubao-orchestration__steer-bar select:focus,
+.bubao-orchestration__steer-bar input:focus {
+    outline: none;
+    border-color: var(--theme-primary);
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bubao-orchestration__tabs button,
+    .bubao-orchestration__pause-all,
+    .bubao-kanban-card__actions button,
+    .bubao-orchestration__steer-bar button {
+        transition: none;
+    }
 }

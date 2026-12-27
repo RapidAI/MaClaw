@@ -19,7 +19,7 @@
 .general-settings-office-read__heading h3 {
     margin: 0 0 5px;
     color: var(--theme-text-primary);
-    font-size: 0.92rem;
+    font-size: var(--font-size-xl);
     font-weight: 700;
     line-height: 1.35;
 }
@@ -107,7 +107,7 @@
 .general-settings-office-read__option small {
     grid-column: 2;
     color: var(--theme-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 400;
     line-height: 1.45;
 }
@@ -157,7 +157,7 @@
     justify-self: start;
     text-align: left;
     color: var(--theme-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     line-height: 1.45;
 }
 
@@ -482,7 +482,7 @@
     background: var(--theme-surface-muted);
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 800;
 }
 
@@ -497,7 +497,7 @@
 .ui-settings-card p {
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.55;
 }
 
@@ -540,7 +540,7 @@
 .system-settings-card p {
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.55;
 }
 
@@ -583,7 +583,7 @@
     gap: 7px;
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -592,7 +592,7 @@
     width: 100%;
     min-height: 40px;
     border-radius: var(--radius-md);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
 }
 
 .system-settings-field input[type="number"] {
@@ -661,7 +661,7 @@
     background: var(--theme-surface-muted);
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 800;
 }
 
@@ -711,7 +711,7 @@
     gap: 8px;
     margin: 0;
     color: var(--theme-primary-strong);
-    font-size: 0.86rem;
+    font-size: var(--font-size-lg);
     font-weight: 700;
     line-height: 1.35;
 }
@@ -729,7 +729,7 @@
     margin: 0;
     max-width: 84ch;
     color: var(--theme-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     line-height: 1.55;
 }
 
@@ -792,7 +792,7 @@
 .bubao-setting-copy p {
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.55;
 }
 
@@ -900,7 +900,7 @@
 .system-cleanup-section__hint {
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.55;
 }
 
@@ -912,7 +912,7 @@
     border-radius: var(--radius-md);
     background: var(--theme-surface-muted);
     color: var(--theme-text-muted);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 
 .system-cleanup-section__stats strong {
@@ -925,7 +925,7 @@
     align-items: center;
     gap: 8px;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -945,7 +945,7 @@
     gap: 8px;
     min-width: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -964,7 +964,7 @@
     display: grid;
     gap: 6px;
     color: var(--theme-text-muted);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
 }
 
 .system-cleanup-section__progress [role='progressbar'] {
@@ -979,7 +979,7 @@
 
 .system-cleanup-section__actions {
     color: var(--theme-text-muted);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 
 .migration-settings-card {
@@ -1044,7 +1044,7 @@
     padding: 10px 12px;
     border: 1px solid var(--theme-border-subtle);
     border-radius: var(--radius-lg);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
 }
 
@@ -1068,7 +1068,7 @@
     border-radius: var(--radius-lg);
     background: var(--theme-surface-muted);
     color: var(--theme-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
 }
 
@@ -1129,7 +1129,7 @@
     min-width: 640px;
     border-collapse: collapse;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
 }
 
 .migration-instance-table th,
@@ -1165,7 +1165,7 @@
 
 .migration-progress-head span {
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 800;
 }
 
@@ -1361,7 +1361,7 @@
 
 .user-data-profile-section__mode-hint {
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.5;
 }
 
@@ -1433,7 +1433,7 @@
     border-radius: var(--radius-md);
     background: var(--theme-danger-bg, var(--theme-surface-muted));
     color: var(--theme-danger, var(--theme-text-primary));
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.5;
 }
 
@@ -1516,7 +1516,7 @@
 .user-data-profile-section__dim-clear {
     padding: 1px 7px;
     border: 1px solid var(--theme-border-subtle);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--theme-text-muted);
     font-size: 0.68rem;
@@ -1551,7 +1551,7 @@
     border-radius: 999px;
     background: var(--theme-surface-muted);
     color: var(--theme-text-primary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     line-height: 1.35;
 }
 
@@ -1566,7 +1566,7 @@
     border-radius: 999px;
     background: transparent;
     color: var(--theme-text-muted);
-    font-size: 0.85rem;
+    font-size: var(--font-size-lg);
     line-height: 1;
     cursor: pointer;
 }
@@ -1611,7 +1611,7 @@
 .user-data-profile-section__note {
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.55;
 }
 
@@ -1896,12 +1896,12 @@
 
 .im-settings-head__text strong {
     color: var(--theme-text-primary);
-    font-size: 0.92rem;
+    font-size: var(--font-size-xl);
     letter-spacing: -0.01em;
 }
 
 .im-settings-head__text .im-settings-description {
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 
 .im-settings-head .im-settings-toggle,
@@ -1955,7 +1955,7 @@
 
 .im-settings-toggle strong {
     color: var(--theme-text-primary);
-    font-size: 0.85rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     letter-spacing: -0.005em;
 }
@@ -2424,7 +2424,7 @@
 .im-group-permissions__empty {
     margin: 4px 0 0;
     color: var(--theme-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
 }
 
@@ -2495,7 +2495,7 @@
     min-width: 0;
     overflow: hidden;
     color: var(--theme-text-secondary);
-    font-size: 0.73rem;
+    font-size: var(--font-size-xs);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -2591,7 +2591,7 @@
 }
 
 .im-groups-modal__count {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 700;
     color: var(--theme-text-muted);
 }
@@ -2744,7 +2744,7 @@
 .im-groups-modal__hint {
     margin: 0 0 10px;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.5;
 }
 
@@ -2773,7 +2773,7 @@
     border-radius: var(--radius-pill);
     background: var(--theme-surface-muted);
     color: var(--theme-text-secondary);
-    font-size: 0.73rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     font-variant-numeric: tabular-nums;
 }
@@ -2815,7 +2815,7 @@
 
 .im-settings-mode-row > span {
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 700;
 }
 
@@ -2836,7 +2836,7 @@
     background: transparent;
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     transition: background-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
@@ -2892,7 +2892,7 @@
     gap: 6px;
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -2906,7 +2906,7 @@
     border-radius: var(--radius-md);
     background: var(--theme-surface);
     color: var(--theme-text-primary);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
@@ -2963,7 +2963,7 @@
 .email-settings-lead {
     max-width: 78ch;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     line-height: 1.55;
 }
 
@@ -3012,7 +3012,7 @@
 .email-settings-section__desc {
     margin: 0;
     color: var(--theme-text-muted);
-    font-size: 0.73rem;
+    font-size: var(--font-size-xs);
     line-height: 1.5;
 }
 
@@ -3131,7 +3131,7 @@
     gap: 2px 14px;
     margin: 0;
     color: var(--theme-text-muted);
-    font-size: 0.73rem;
+    font-size: var(--font-size-xs);
 }
 
 .email-settings-meta__item::before {
@@ -3235,7 +3235,7 @@
 
 .email-settings-provider__hint {
     color: var(--theme-text-muted);
-    font-size: 0.73rem;
+    font-size: var(--font-size-xs);
     line-height: 1.5;
 }
 
@@ -3284,7 +3284,7 @@
     min-width: 0;
     margin: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -3295,7 +3295,7 @@
     min-height: 40px;
     margin: 0;
     border-radius: var(--radius-md);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
 }
 
 .email-settings-field textarea {
@@ -3386,7 +3386,7 @@
     background: var(--theme-surface);
     color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     font-weight: 800;
     line-height: 1.2;
 }
@@ -3655,7 +3655,7 @@
 .mailbox-manage__batchbar__label {
     min-width: 0;
     color: var(--theme-text-secondary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3849,7 +3849,7 @@
 .mailbox-manage__attach {
     flex: 0 0 auto;
     color: var(--theme-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
 }
 
 .mailbox-manage__attach {
@@ -3955,7 +3955,7 @@
     background: transparent;
     color: var(--theme-text-muted);
     font: inherit;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     cursor: pointer;
 }
 
@@ -4002,7 +4002,7 @@
 .mailbox-manage__view__addr,
 .mailbox-manage__view__date {
     color: var(--theme-text-muted);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
 }
 
 .mailbox-manage__view__to {
@@ -4033,7 +4033,7 @@
     border-radius: var(--radius-pill);
     background: var(--theme-surface);
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -4050,7 +4050,7 @@
     border-radius: var(--radius-md);
     background: var(--theme-primary-soft);
     color: var(--theme-text-primary);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 
 .mailbox-manage__remote-bar button {
@@ -4060,7 +4060,7 @@
     background: var(--theme-surface);
     color: var(--theme-text-primary);
     font: inherit;
-    font-size: 0.74rem;
+    font-size: var(--font-size-xs);
     cursor: pointer;
 }
 
@@ -4083,7 +4083,7 @@
 .mailbox-manage__plaintext,
 .mailbox-manage__html {
     color: var(--theme-text-primary);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
     line-height: 1.65;
 }
 
@@ -4095,7 +4095,7 @@
 .mailbox-manage__truncated {
     margin: 10px 0 0;
     color: var(--theme-text-muted);
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
 }
 
 .mailbox-manage__placeholder {
@@ -4178,7 +4178,7 @@
 /* Markdown-rendered plain text. */
 .mailbox-md {
     color: var(--theme-text-primary);
-    font-size: 0.84rem;
+    font-size: var(--font-size-md);
     line-height: 1.65;
     overflow-wrap: anywhere;
 }
