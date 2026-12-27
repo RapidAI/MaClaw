@@ -45,6 +45,54 @@ func openWorkerAssignment(notes []BotCrossNote, userID, bot string, now time.Tim
 	return nil
 }
 
+// delegateCreatesCycle reports whether fromBot delegating to target would
+// close a cycle back to any ancestor bot that is currently waiting on an open
+// delegate chain reaching fromBot (e.g. Bot 1 -> Bot 3 -> Bot 1), including
+// when a bot holds multiple concurrent open worker assignments.
+func delegateCreatesCycle(notes []BotCrossNote, userID, fromBot, target string, now time.Time) bool {
+	fromBot = strings.TrimSpace(fromBot)
+	target = strings.TrimSpace(target)
+	if fromBot == "" || target == "" {
+		return false
+	}
+	if fromBot == target {
+		return true
+	}
+	visited := map[string]bool{fromBot: true}
+	queue := []string{fromBot}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for i := range notes {
+			n := &notes[i]
+			if n.Owner != userID || n.Kind != "delegate" || n.Target != cur || n.From == cur {
+				continue
+			}
+			if strings.TrimSpace(n.RejectedAt) != "" {
+				continue
+			}
+			if resultFor(notes, n.ID) != nil {
+				continue
+			}
+			if at, err := time.Parse(time.RFC3339, n.CreatedAt); err == nil && now.Sub(at) > dispatchMaxAge {
+				continue
+			}
+			parent := strings.TrimSpace(n.From)
+			if parent == "" {
+				continue
+			}
+			if parent == target {
+				return true
+			}
+			if !visited[parent] {
+				visited[parent] = true
+				queue = append(queue, parent)
+			}
+		}
+	}
+	return false
+}
+
 var workerSayPhrase = regexp.MustCompile(`(?i)[^。.;；\n]*(action\s*=\s*say|desktop\s+say|直接(把[^。;；\n]*)?(告诉|说给|发给)(人|主人|用户))[^。.;；\n]*[。.;；]?`)
 
 const workerBriefMarker = "（你是这件事的执行者：不要用 action=say"

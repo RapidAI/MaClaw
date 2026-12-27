@@ -177,4 +177,35 @@ describe('compactSettledTurnHistory', () => {
         expect(compacted[0]).toBe(hostRow);
         expect(compacted[2]).toBe(reply);
     });
+
+    it('counts the recent-round window per session so other sessions do not evict a tab turn', () => {
+        const projectTurn = assistantRow({
+            ...TOOL_TURN,
+            id: 'proj-latest',
+            requestId: 'req-proj-1',
+            sessionKey: 'desktop-user:C:/Users/me/.maclaw/data/tasks/t1',
+        });
+        const desktopNoise = Array.from({ length: 6 }, (_, i) => assistantRow({
+            id: `skydive-${i}`,
+            requestId: `skydive-req-${i}`,
+            sessionKey: 'desktop-user',
+            resultStatus: 'completed' as const,
+            content: `桌面消息 ${i}`,
+        }));
+        const compacted = compactSettledTurnHistory([projectTurn, ...desktopNoise]);
+        expect(compacted[0]).toBe(projectTurn);
+        expect(compacted[0].compactedToolTurn).toBeUndefined();
+    });
+
+    it('does not let card rows consume recent-round protection slots', () => {
+        const old = assistantRow({ ...TOOL_TURN, id: 'real-turn' });
+        const cards = Array.from({ length: 5 }, (_, i) => assistantRow({
+            id: `card-${i}`,
+            kind: 'chatTask',
+            content: `卡片 ${i}`,
+        }));
+        const compacted = compactSettledTurnHistory([old, ...cards]);
+        expect(compacted[0]).toBe(old);
+        expect(compacted[0].compactedToolTurn).toBeUndefined();
+    });
 });

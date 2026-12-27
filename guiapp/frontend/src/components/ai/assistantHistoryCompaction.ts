@@ -27,6 +27,11 @@ function assistantRoundKey(message: ChatMessage): string {
     return (message.requestId || "").trim() || message.id;
 }
 
+function assistantSessionScope(message: ChatMessage): string {
+    const raw = (message.sessionKey || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    return raw || "desktop-user";
+}
+
 // Card statuses that end a card's life. Empty or unknown statuses count as
 // open, the same bias conversationViewStayHot (backend) and the
 // pending-credential latch (frontend) apply.
@@ -110,28 +115,41 @@ function compactSettledAssistantMessage(message: ChatMessage): ChatMessage {
 
 /**
  * Compact every settled tool turn outside the newest
- * `FULL_DETAIL_RECENT_ROUNDS` assistant rounds. Returns the same array when
- * nothing changed, so callers keep reference equality on quiet histories.
+ * `FULL_DETAIL_RECENT_ROUNDS` assistant rounds of its own session. Returns the
+ * same array when nothing changed, so callers keep reference equality on quiet
+ * histories.
+ *
+ * `useAIAssistant` keeps one multi-session transcript array; counting recent
+ * rounds globally would let background/desktop turns (such as Skydive) evict
+ * the latest settled turn of an active project tab the moment it completes.
  */
 export function compactSettledTurnHistory(messages: ChatMessage[]): ChatMessage[] {
     if (messages.length <= FULL_DETAIL_RECENT_ROUNDS) return messages;
-    const recentRounds = new Set<string>();
-    let seen = 0;
-    let scanEnd = 0;
-    for (let i = messages.length - 1; i >= 0 && seen < FULL_DETAIL_RECENT_ROUNDS; i -= 1) {
+    const recentRoundsBySession = new Map<string, Set<string>>();
+    let hasOverflow = false;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
         const message = messages[i];
-        if (message?.role !== "assistant") continue;
+        if (message?.role !== "assistant" || message.kind) continue;
+        const session = assistantSessionScope(message);
+        let recent = recentRoundsBySession.get(session);
+        if (!recent) {
+            recent = new Set<string>();
+            recentRoundsBySession.set(session, recent);
+        }
         const key = assistantRoundKey(message);
-        if (recentRounds.has(key)) continue;
-        recentRounds.add(key);
-        seen += 1;
-        scanEnd = i;
+        if (recent.has(key)) continue;
+        if (recent.size < FULL_DETAIL_RECENT_ROUNDS) {
+            recent.add(key);
+        } else {
+            hasOverflow = true;
+        }
     }
-    if (seen < FULL_DETAIL_RECENT_ROUNDS || scanEnd === 0) return messages;
+    if (!hasOverflow) return messages;
     let next: ChatMessage[] | null = null;
-    for (let i = 0; i < scanEnd; i += 1) {
+    for (let i = 0; i < messages.length; i += 1) {
         const message = messages[i];
-        if (message.role !== "assistant" || recentRounds.has(assistantRoundKey(message))) continue;
+        if (message?.role !== "assistant" || message.kind) continue;
+        if (recentRoundsBySession.get(assistantSessionScope(message))?.has(assistantRoundKey(message))) continue;
         const compacted = compactSettledAssistantMessage(message);
         if (compacted !== message) {
             if (!next) next = messages.slice();

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -1109,6 +1110,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		parsed, decided = parseBotIntake(got.raw)
 		if !decided {
 			miss = "unreadable"
+			log.Printf("[bot-intake] unreadable pass=primary bot=%s len=%d preview=%q", bot, len(got.raw), oneLineRunes(got.raw, 160))
 		}
 	}
 	if !decided {
@@ -1126,6 +1128,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		}
 		parsed, decided = parseBotIntake(late)
 		if !decided {
+			log.Printf("[bot-intake] unreadable pass=late bot=%s len=%d preview=%q", bot, len(late), oneLineRunes(late, 160))
 			return s.keepUndecidedOrderForLang(p, bot, content, in.Lang, "unreadable", intakeFallbackDecisionForLang(content, in.Lang, "unreadable", in.Persona, in.Phase, pendingAnswerCommitment(commitments))), nil
 		}
 		// A late answer never opens a spec. The rules that decide what may
@@ -3379,10 +3382,31 @@ type rawIntakeSchedule struct {
 	Hour            flexIntakeInt `json:"hour"`
 	Minute          flexIntakeInt `json:"minute"`
 	DayOfWeek       flexIntakeInt `json:"day_of_week"`
+	valid           bool
+}
+
+// UnmarshalJSON tolerates non-object schedule values (such as "", "none",
+// false, or []) that models emit when kind is not "schedule", instead of
+// failing the entire intake JSON decode.
+func (r *rawIntakeSchedule) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" || trimmed[0] != '{' {
+		r.valid = false
+		return nil
+	}
+	type alias rawIntakeSchedule
+	var dec alias
+	if err := json.Unmarshal(data, &dec); err != nil {
+		r.valid = false
+		return nil
+	}
+	*r = rawIntakeSchedule(dec)
+	r.valid = true
+	return nil
 }
 
 func (r *rawIntakeSchedule) toBotIntakeSchedule() *BotIntakeSchedule {
-	if r == nil {
+	if r == nil || !r.valid {
 		return nil
 	}
 	out := &BotIntakeSchedule{
@@ -3407,31 +3431,100 @@ func (r *rawIntakeSchedule) toBotIntakeSchedule() *BotIntakeSchedule {
 	return out
 }
 
-func parseBotIntake(raw string) (BotIntake, bool) {
+// CanParseBotIntake reports whether raw decodes as a valid BotIntake JSON decision.
+func CanParseBotIntake(raw string) bool {
+	_, ok := parseBotIntake(raw)
+	return ok
+}
+
+type rawBotIntakePayload struct {
+	Kind           string             `json:"kind"`
+	Run            flexIntakeInt      `json:"run"`
+	Commitment     string             `json:"commitment"`
+	Answer         string             `json:"answer"`
+	Instruction    string             `json:"instruction"`
+	Ack            string             `json:"ack"`
+	Pace           string             `json:"pace"`
+	Told           string             `json:"told"`
+	Persona        string             `json:"persona"`
+	Schedule       *rawIntakeSchedule `json:"schedule"`
+	Reason         string             `json:"reason"`
+	Phase          string             `json:"phase"`
+	Spec           flexIntakeBool     `json:"spec"`
+	ShoppingIntent flexIntakeBool     `json:"shopping_intent"`
+	ShoppingSite   string             `json:"shopping_site"`
+	AutoPayChoice  string             `json:"auto_pay_choice"`
+	PayRetention   string             `json:"pay_retention"`
+}
+
+func decodeRawBotIntakePayload(raw string) (rawBotIntakePayload, bool) {
 	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
 	if start < 0 || end <= start {
-		return BotIntake{}, false
+		return rawBotIntakePayload{}, false
 	}
-	var v struct {
-		Kind        string             `json:"kind"`
-		Run         flexIntakeInt      `json:"run"`
-		Commitment  string             `json:"commitment"`
-		Answer      string             `json:"answer"`
-		Instruction string             `json:"instruction"`
-		Ack         string             `json:"ack"`
-		Pace        string             `json:"pace"`
-		Told        string             `json:"told"`
-		Persona     string             `json:"persona"`
-		Schedule    *rawIntakeSchedule `json:"schedule"`
-		Reason         string             `json:"reason"`
-		Phase          string             `json:"phase"`
-		Spec           flexIntakeBool     `json:"spec"`
-		ShoppingIntent flexIntakeBool     `json:"shopping_intent"`
-		ShoppingSite   string             `json:"shopping_site"`
-		AutoPayChoice  string             `json:"auto_pay_choice"`
-		PayRetention   string             `json:"pay_retention"`
+	var v rawBotIntakePayload
+	if json.Unmarshal([]byte(raw[start:end+1]), &v) == nil {
+		return v, true
 	}
-	if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil {
+	// Fallback: when prose or thinking around the JSON also contains braces,
+	// scan balanced {...} blocks and pick the first decodable decision object.
+	var fallback rawBotIntakePayload
+	hasFallback := false
+	depth := 0
+	inString := false
+	escaped := false
+	objStart := -1
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if depth == 0 {
+			// Outside a JSON object, ignore quotes in surrounding prose so an
+			// unbalanced quote before the JSON block cannot swallow it.
+			if ch == '{' {
+				objStart = i
+				depth = 1
+				inString = false
+				escaped = false
+			}
+			continue
+		}
+		if inString {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 && objStart >= 0 {
+				var cand rawBotIntakePayload
+				if json.Unmarshal([]byte(raw[objStart:i+1]), &cand) == nil {
+					if strings.TrimSpace(cand.Kind) != "" {
+						return cand, true
+					}
+					if !hasFallback {
+						fallback = cand
+						hasFallback = true
+					}
+				}
+				objStart = -1
+			}
+		}
+	}
+	return fallback, hasFallback
+}
+
+func parseBotIntake(raw string) (BotIntake, bool) {
+	v, ok := decodeRawBotIntakePayload(raw)
+	if !ok {
 		return BotIntake{}, false
 	}
 	// A decision that names no run is a decision about no run. The model is

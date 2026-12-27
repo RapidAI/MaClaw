@@ -26,6 +26,7 @@ func (h *IMMessageHandler) prepareAgentLoopConfig(ctx *LoopContext) agentLoopCon
 			if strings.TrimSpace(authType) != "" {
 				cfg.AuthType = authType
 			}
+			cfg = h.app.reattachVendorAccountForConfig(cfg)
 		}
 	} else {
 		if err := h.ensureOAuthToken(); err != nil {

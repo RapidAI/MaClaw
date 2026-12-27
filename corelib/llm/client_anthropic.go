@@ -18,6 +18,7 @@ import (
 type AnthropicMessagesRequestOptions struct {
 	Stream                  bool
 	Tools                   []map[string]interface{}
+	ToolChoice              interface{}
 	MaxTokens               int
 	ExplicitToolReplacement bool
 	// KeepZeroMaxTokens means MaxTokens 0 was chosen by the caller. Without
@@ -82,6 +83,9 @@ func finishAnthropicMessagesRequestBody(
 	if len(opts.Tools) > 0 || opts.ExplicitToolReplacement {
 		if at := ConvertToAnthropicTools(opts.Tools); len(at) > 0 {
 			reqBody["tools"] = at
+			if opts.ToolChoice != nil {
+				reqBody["tool_choice"] = opts.ToolChoice
+			}
 		} else if opts.ExplicitToolReplacement {
 			// An owner that is replacing a previously executable surface must
 			// communicate an empty surface explicitly. Omitting tools leaves

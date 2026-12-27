@@ -3544,6 +3544,21 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByTestId("assistant-processing-label")).toBeNull();
     });
 
+    it("renders compacted coding turns from resultText even without toolCalls or resultStatus", () => {
+        const node = renderMessage({
+            id: "assistant-compacted-coding",
+            role: "assistant",
+            content: "",
+            resultText: "已完成全部 4 个步骤的 Vulkan 优化。",
+            compactedToolTurn: true,
+            timestamp: Date.now(),
+        }, vi.fn(), lightTheme, false, "Saved file", "zh", false, undefined, undefined, true);
+
+        expect(node).not.toBeNull();
+        render(<div>{node}</div>);
+        expect(screen.getByText("已完成全部 4 个步骤的 Vulkan 优化。")).toBeTruthy();
+    });
+
     it("keeps ordinary system notices contained in the chat flow", () => {
         render(<div>{renderMessage({
             id: "system-notice",

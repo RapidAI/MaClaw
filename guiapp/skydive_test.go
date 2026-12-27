@@ -1719,7 +1719,7 @@ func TestSkydiveHearPartialReplacesTheInFlightCall(t *testing.T) {
 		mu.Unlock()
 		return "ran"
 	}
-	if err := app.SkydiveHearPartial("打开"); err != nil {
+	if err := app.SkydiveHearPartial("打开设"); err != nil {
 		t.Fatal(err)
 	}
 	select {

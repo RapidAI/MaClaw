@@ -84,3 +84,27 @@ func TestLLMAuthKeyRotated(t *testing.T) {
 		t.Fatal("empty next key is not a rotation")
 	}
 }
+
+func TestApplyLLMAuthKeyPropagatesVendorAccountFields(t *testing.T) {
+	dst := corelib.MaclawLLMConfig{
+		Key:                   "old-key",
+		AuthType:              "oauth",
+		WorkBuddyRefreshToken: "wb-refresh-old",
+		WorkBuddyDomain:       "dept-old",
+		TraeRefreshToken:      "trae-refresh-old",
+		TraeUserID:            "trae-uid-old",
+	}
+	src := corelib.MaclawLLMConfig{
+		Key:                   "new-key",
+		WorkBuddyRefreshToken: "wb-refresh-new",
+		WorkBuddyDomain:       "dept-new",
+		TraeRefreshToken:      "trae-refresh-new",
+		TraeUserID:            "trae-uid-new",
+	}
+	got := applyLLMAuthKey(dst, src)
+	if got.Key != "new-key" || got.AuthType != "oauth" ||
+		got.WorkBuddyRefreshToken != "wb-refresh-new" || got.WorkBuddyDomain != "dept-new" ||
+		got.TraeRefreshToken != "trae-refresh-new" || got.TraeUserID != "trae-uid-new" {
+		t.Fatalf("got = %+v", got)
+	}
+}

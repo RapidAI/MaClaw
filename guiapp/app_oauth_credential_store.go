@@ -51,19 +51,27 @@ func credentialStoreProviderID(provider corelib.MaclawLLMProvider) string {
 			return profile.StoreID
 		}
 		return ""
-	case provider.Name == workbuddy.NameChina && kind.IsOAuth():
-		return workbuddy.StoreChina
-	case provider.Name == workbuddy.NameGlobal && kind.IsOAuth():
-		return workbuddy.StoreGlobal
+	case workbuddy.Matches(corelib.MaclawLLMConfig{ProviderName: provider.Name, URL: provider.URL}) && kind.IsOAuth():
+		if profile, ok := workbuddy.ProfileByName(provider.Name); ok {
+			return profile.StoreID
+		}
+		if profile, ok := workbuddy.ProfileByURL(provider.URL); ok {
+			return profile.StoreID
+		}
+		return ""
 	case provider.Name == qoder.NameCN && kind.IsOAuth():
 		return qoder.StoreCN
 	case provider.Name == qoder.NameGlobal && kind.IsOAuth():
 		return qoder.StoreGlobal
-	case provider.Name == trae.NameCN && kind.IsOAuth():
-		return trae.StoreCN
-	case provider.Name == trae.NameGlobal && kind.IsOAuth():
-		return trae.StoreGlobal
-	case lobsterai.IsProviderName(provider.Name) && kind.IsOAuth():
+	case trae.Matches(provider.Name, provider.URL) && kind.IsOAuth():
+		if profile, ok := trae.ProfileByName(provider.Name); ok {
+			return profile.StoreID
+		}
+		if profile, ok := trae.ProfileByChatHost(provider.URL); ok {
+			return profile.StoreID
+		}
+		return ""
+	case lobsterai.Matches(provider.Name, provider.URL) && kind.IsOAuth():
 		return lobsterai.StoreID
 	case provider.Name == codegenProviderName && provider.AuthType == "sso":
 		return "codegen"

@@ -188,6 +188,50 @@ func TestDoSimpleLLMRequestContextWithOptionsSendsStrictIntentContract(t *testin
 	}
 }
 
+func TestDoSimpleLLMRequestContextWithOptionsAnthropicUsesToolChoice(t *testing.T) {
+	var gotBody map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_test","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"intent_tree_candidates","input":{"top":[{"skill":"live_data","score":0.9,"workflow_type":""}]}}],"stop_reason":"tool_use"}`))
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "claude-test", Protocol: "anthropic"}
+	response, err := DoSimpleLLMRequestContextWithOptions(context.Background(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "classify"}}, srv.Client(), 2*time.Second, SimpleLLMRequestOptions{
+		ResponseFormat:         intent.TreeResponseFormat(),
+		PreserveResponseFormat: true,
+	})
+	if err != nil || response == nil || !strings.Contains(response.Content, `"live_data"`) {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+	tc, _ := gotBody["tool_choice"].(map[string]interface{})
+	if tc["type"] != "tool" || tc["name"] != "intent_tree_candidates" {
+		t.Fatalf("Anthropic tool_choice = %#v, want forced tool intent_tree_candidates", tc)
+	}
+	tools, _ := gotBody["tools"].([]interface{})
+	if len(tools) != 1 {
+		t.Fatalf("Anthropic tools len = %d, want 1", len(tools))
+	}
+
+	// When thinking is explicitly enabled, Anthropic rejects forced tool_choice
+	// (type:"tool"); downgrade to tool_choice:"auto" while keeping the schema tool.
+	thinkingCfg := corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "claude-test", Protocol: "anthropic", ThinkingMode: "enabled"}
+	gotBody = nil
+	if _, err := DoSimpleLLMRequestContextWithOptions(context.Background(), thinkingCfg, []interface{}{map[string]interface{}{"role": "user", "content": "classify"}}, srv.Client(), 2*time.Second, SimpleLLMRequestOptions{
+		ResponseFormat:         intent.TreeResponseFormat(),
+		PreserveResponseFormat: true,
+	}); err != nil {
+		t.Fatalf("thinking anthropic structured call failed: %v", err)
+	}
+	tc, _ = gotBody["tool_choice"].(map[string]interface{})
+	if tc["type"] != "auto" {
+		t.Fatalf("Anthropic thinking tool_choice = %#v, want auto", tc)
+	}
+}
+
 func TestDoSimpleLLMRequestContextWithOptionsRejectsUnsupportedStructuredProtocol(t *testing.T) {
 	called := false
 	client := &http.Client{Transport: agentRoundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -195,7 +239,7 @@ func TestDoSimpleLLMRequestContextWithOptionsRejectsUnsupportedStructuredProtoco
 		return nil, errors.New("request must not be sent")
 	})}
 	_, err := DoSimpleLLMRequestContextWithOptions(context.Background(), corelib.MaclawLLMConfig{URL: "https://example.invalid", Model: "claude-test", Protocol: "anthropic"}, nil, client, time.Second, SimpleLLMRequestOptions{
-		ResponseFormat:         intent.TreeResponseFormat(),
+		ResponseFormat:         map[string]interface{}{"type": "json_object"},
 		PreserveResponseFormat: true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "unsupported for Anthropic") {
@@ -203,6 +247,20 @@ func TestDoSimpleLLMRequestContextWithOptionsRejectsUnsupportedStructuredProtoco
 	}
 	if called {
 		t.Fatal("Anthropic request was sent after structured-output capability failure")
+	}
+}
+
+func TestDoSimpleLLMRequestContextWithOptionsAnthropicDoesNotLeakTruncatedThinking(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_trunc","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Let me think carefully about this user message..."}],"stop_reason":"max_tokens"}`))
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "DeepSeek-Flash", Protocol: "anthropic"}
+	_, err := DoSimpleLLMRequestContextWithOptions(context.Background(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "classify"}}, srv.Client(), 2*time.Second, SimpleLLMRequestOptions{})
+	if err == nil {
+		t.Fatal("expected error when max_tokens truncated response inside thinking block with empty text")
 	}
 }
 

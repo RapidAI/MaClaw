@@ -121,13 +121,25 @@ func workBuddyCredential(provider *llmpool.ProviderConfig) workbuddy.AccountCred
 	}
 }
 
+var workBuddyRefreshFn = workbuddy.Refresh
+
 func refreshWorkBuddyProvider(ctx context.Context, provider *llmpool.ProviderConfig) *llmpool.ProviderConfig {
+	updated, _ := refreshWorkBuddyProviderMaybeForce(ctx, provider, false)
+	return updated
+}
+
+func forceRefreshWorkBuddyProvider(ctx context.Context, provider *llmpool.ProviderConfig) (*llmpool.ProviderConfig, bool) {
+	return refreshWorkBuddyProviderMaybeForce(ctx, provider, true)
+}
+
+func refreshWorkBuddyProviderMaybeForce(ctx context.Context, provider *llmpool.ProviderConfig, force bool) (*llmpool.ProviderConfig, bool) {
 	if provider == nil || strings.TrimSpace(provider.AuthKind) != llmpool.ProviderAuthWorkBuddy {
-		return provider
+		return provider, false
 	}
-	if !workBuddyCredential(provider).NeedsRefresh(time.Now()) {
-		return provider
+	if !force && !workBuddyCredential(provider).NeedsRefresh(time.Now()) {
+		return provider, false
 	}
+	prevKey := strings.TrimSpace(provider.APIKey)
 	guard := workBuddyRefreshGuard(provider.ID)
 	guard.Lock()
 	defer guard.Unlock()
@@ -135,21 +147,31 @@ func refreshWorkBuddyProvider(ctx context.Context, provider *llmpool.ProviderCon
 	if latest := loadWorkBuddyProvider(ctx, provider.ID); latest != nil && latest.AuthKind == llmpool.ProviderAuthWorkBuddy {
 		current = latest
 	}
+	if force && strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey {
+		// Another concurrent request already rotated the access token.
+		return current, true
+	}
 	cred := workBuddyCredential(current)
-	if !cred.NeedsRefresh(time.Now()) {
-		return current
+	if !force && !cred.NeedsRefresh(time.Now()) {
+		return current, strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey
+	}
+	if strings.TrimSpace(cred.RefreshToken) == "" {
+		return current, false
 	}
 	profile, ok := workbuddy.ProfileByEdition(current.WorkBuddyEdition)
 	if !ok {
 		profile, ok = workbuddy.ProfileByURL(current.APIURL)
 	}
 	if !ok {
-		return current
+		return current, false
 	}
-	next, err := workbuddy.Refresh(ctx, profile, cred, nil)
+	next, err := workBuddyRefreshFn(ctx, profile, cred, nil)
 	if err != nil {
-		log.Printf("[llm] workbuddy refresh provider=%s: %v", current.ID, err)
-		return current
+		log.Printf("[llm] workbuddy refresh provider=%s force=%t: %v", current.ID, force, err)
+		return current, false
+	}
+	if strings.TrimSpace(next.AccessToken) == "" {
+		return current, false
 	}
 	updated := *current
 	updated.APIKey = next.AccessToken
@@ -161,7 +183,7 @@ func refreshWorkBuddyProvider(ctx context.Context, provider *llmpool.ProviderCon
 	if err := saveWorkBuddyCredential(ctx, updated.ID, next); err != nil {
 		log.Printf("[llm] workbuddy persist provider=%s: %v", updated.ID, err)
 	}
-	return &updated
+	return &updated, strings.TrimSpace(updated.APIKey) != "" && strings.TrimSpace(updated.APIKey) != prevKey
 }
 
 func workBuddyRefreshGuard(id string) *sync.Mutex {
@@ -266,25 +288,30 @@ func tryForwardWorkBuddy(ctx context.Context, client *http.Client, provider *llm
 	if _, ok := workBuddyMaclawConfig(provider, upstreamModel); !ok {
 		return nil, false, nil
 	}
+	baseClient := client
 	provider = refreshWorkBuddyProvider(ctx, provider)
-	cfg, ok := workBuddyMaclawConfig(provider, upstreamModel)
-	if !ok {
-		return nil, false, nil
-	}
-	client = workBuddyHTTPClient(client, cfg, workBuddyAccountHeaders(provider))
-	var (
-		respBody   []byte
-		statusCode int
-		err        error
-	)
-	if retry {
-		respBody, statusCode, _, err = corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, body, client, responseModel)
-	} else {
+	sendOnce := func(p *llmpool.ProviderConfig) ([]byte, int, error) {
+		cfg, ok := workBuddyMaclawConfig(p, upstreamModel)
+		if !ok {
+			return nil, 0, fmt.Errorf("workbuddy config unavailable")
+		}
+		reqClient := workBuddyHTTPClient(baseClient, cfg, workBuddyAccountHeaders(p))
 		fwd := make(map[string]any, len(body))
 		for k, v := range body {
 			fwd[k] = v
 		}
-		respBody, statusCode, err = corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, client, responseModel)
+		if retry {
+			respBody, statusCode, _, err := corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, fwd, reqClient, responseModel)
+			return respBody, statusCode, err
+		}
+		return corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, reqClient, responseModel)
+	}
+	respBody, statusCode, err := sendOnce(provider)
+	if statusCode == http.StatusUnauthorized && strings.TrimSpace(provider.AuthKind) == llmpool.ProviderAuthWorkBuddy {
+		if refreshed, rotated := forceRefreshWorkBuddyProvider(ctx, provider); rotated {
+			provider = refreshed
+			respBody, statusCode, err = sendOnce(provider)
+		}
 	}
 	if err != nil {
 		if statusCode >= 400 && statusCode <= 599 {

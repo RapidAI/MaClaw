@@ -266,3 +266,39 @@ func TestReaperErrorsWhenBusyBotSessionStaysUp(t *testing.T) {
 		t.Fatalf("session that stayed up was not reported:\n%s", logs.String())
 	}
 }
+
+func TestReaperStopsIdleRedroidContainer(t *testing.T) {
+	now := time.Date(2026, 12, 27, 11, 30, 0, 0, time.UTC)
+	startedOld := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	startedFresh := now.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+
+	var stopped []string
+	svc := &Service{
+		Now: func() time.Time { return now },
+		Run: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			switch {
+			case strings.HasPrefix(line, "ps --filter label=maclaw.tenant"):
+				return "maclaw-redroid-old\ttenant\tu1::desk::bot_old\tredroid\n" +
+					"maclaw-redroid-fresh\ttenant\tu1::desk::bot_fresh\tredroid\n", nil
+			case strings.HasPrefix(line, "inspect --format {{.State.Running}} "):
+				return "true\n", nil
+			case line == "inspect --format {{.State.StartedAt}} maclaw-redroid-old":
+				return startedOld + "\n", nil
+			case line == "inspect --format {{.State.StartedAt}} maclaw-redroid-fresh":
+				return startedFresh + "\n", nil
+			case strings.HasPrefix(line, "stop "):
+				stopped = append(stopped, args[len(args)-1])
+				return "", nil
+			}
+			return "", nil
+		},
+	}
+	svc.RunHost = svc.Run
+
+	(&reaper{maxIdle: time.Hour}).once(context.Background(), svc)
+
+	if len(stopped) != 1 || stopped[0] != "maclaw-redroid-old" {
+		t.Fatalf("expected only maclaw-redroid-old stopped, got %v", stopped)
+	}
+}

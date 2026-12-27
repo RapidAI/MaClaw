@@ -2835,6 +2835,115 @@ func TestRunLoopAuthRefreshProgressStaysOnLiveStatus(t *testing.T) {
 	}
 }
 
+type workBuddyAuthRefreshCallbacks struct {
+	retryProgressCallbacks
+	refreshCalls atomic.Int64
+}
+
+func (m *workBuddyAuthRefreshCallbacks) RefreshLLMAuth(context.Context) (corelib.MaclawLLMConfig, bool) {
+	m.refreshCalls.Add(1)
+	cfg := m.config
+	cfg.Key = "wb-access-new"
+	cfg.AuthType = "oauth"
+	cfg.WorkBuddyRefreshToken = "wb-refresh-new"
+	cfg.WorkBuddyDomain = "dept-new"
+	return cfg, true
+}
+
+func TestRunLoopOAuthPlain401RefreshesAndRetriesWithUpdatedWorkBuddyHeaders(t *testing.T) {
+	useLLMRetryBackoff(t, time.Millisecond)
+	var requests atomic.Int64
+	var secondAuth, secondRefresh, secondDomain string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer wb-access-new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "Unauthorized")
+			return
+		}
+		secondAuth = r.Header.Get("Authorization")
+		secondRefresh = r.Header.Get("X-Refresh-Token")
+		secondDomain = r.Header.Get("X-Domain")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok-after-refresh"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	cb := &workBuddyAuthRefreshCallbacks{retryProgressCallbacks: retryProgressCallbacks{
+		hostDeadlineCallbacks: hostDeadlineCallbacks{
+			mockCallbacks: mockCallbacks{
+				config: corelib.MaclawLLMConfig{
+					URL:                   server.URL,
+					Key:                   "wb-access-old",
+					Model:                 "gpt-5.4",
+					ProviderName:          "WorkBuddy 国际版",
+					AuthType:              "oauth",
+					WorkBuddyRefreshToken: "wb-refresh-old",
+					WorkBuddyDomain:       "dept-old",
+				},
+				maxIter:   1,
+				sysPrompt: "sys",
+			},
+			ctx: context.Background(),
+		},
+	}}
+	result := RunLoop(cb, "test", nil, server.Client())
+	if result.Error != "" || result.Text != "ok-after-refresh" {
+		t.Fatalf("result=%+v progress=%q", result, cb.progress)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("requests=%d, want 2", got)
+	}
+	if got := cb.refreshCalls.Load(); got != 1 {
+		t.Fatalf("refreshCalls=%d, want 1", got)
+	}
+	if secondAuth != "Bearer wb-access-new" {
+		t.Fatalf("second Authorization=%q, want Bearer wb-access-new", secondAuth)
+	}
+	if secondRefresh != "wb-refresh-new" {
+		t.Fatalf("second X-Refresh-Token=%q, want wb-refresh-new", secondRefresh)
+	}
+	if secondDomain != "dept-new" {
+		t.Fatalf("second X-Domain=%q, want dept-new", secondDomain)
+	}
+}
+
+func TestRunLoopStaticAPIKeyPlain401DoesNotRefresh(t *testing.T) {
+	useLLMRetryBackoff(t, time.Millisecond)
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "Unauthorized")
+	}))
+	defer server.Close()
+
+	cb := &workBuddyAuthRefreshCallbacks{retryProgressCallbacks: retryProgressCallbacks{
+		hostDeadlineCallbacks: hostDeadlineCallbacks{
+			mockCallbacks: mockCallbacks{
+				config: corelib.MaclawLLMConfig{
+					URL:   server.URL,
+					Key:   "sk-static",
+					Model: "test",
+				},
+				maxIter:   1,
+				sysPrompt: "sys",
+			},
+			ctx: context.Background(),
+		},
+	}}
+	result := RunLoop(cb, "test", nil, server.Client())
+	if result.Error == "" {
+		t.Fatalf("expected error on static API key 401, got result=%+v", result)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests=%d, want 1", got)
+	}
+	if got := cb.refreshCalls.Load(); got != 0 {
+		t.Fatalf("refreshCalls=%d, want 0", got)
+	}
+}
+
 func TestRunLoopHostCancelDuringRetryBackoffDoesNotSendSuccessor(t *testing.T) {
 	useLLMRetryBackoff(t, 2*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())

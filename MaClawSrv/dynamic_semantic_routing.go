@@ -29,6 +29,12 @@ const srvIntentTreeHTTPTimeout = 35 * time.Second
 // the hub before this control-plane call is allowed to start.
 const srvIntentMaxOutputTokens = 512
 
+// srvIntentReasoningMaxOutputTokens reserves enough headroom for models whose
+// wire still emits a thinking trace when thinking is omitted or forced on
+// (e.g. MiniMax DeepSeek-Flash/M3.1/M4, Kimi K3, GLM-5.3, Gemini 3/4), so the
+// trace does not consume the entire budget before the JSON decision arrives.
+const srvIntentReasoningMaxOutputTokens = 2048
+
 type srvIntentPrincipalContextKey struct{}
 
 // srvIntentTreeFunc classifies one utterance with the requesting principal's
@@ -405,7 +411,13 @@ func srvIntentLLMConfig(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
 	if !corelib.IsAlwaysOnThinkingModel(cfg) {
 		cfg.ThinkingMode = "disabled"
 		cfg.ReasoningEffort = "none"
-		cfg.MaxOutputTokens = srvIntentMaxOutputTokens
+		if corelib.ProbeNeedsReasoningRoom(cfg) {
+			if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > srvIntentReasoningMaxOutputTokens {
+				cfg.MaxOutputTokens = srvIntentReasoningMaxOutputTokens
+			}
+		} else {
+			cfg.MaxOutputTokens = srvIntentMaxOutputTokens
+		}
 	} else if effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); effort == "" || effort == "high" || effort == "xhigh" || effort == "max" || effort == "medium" {
 		// Always-on thinking models reject thinking.type=disabled, but leaving
 		// reasoning effort at medium/high/default burns the entire intake

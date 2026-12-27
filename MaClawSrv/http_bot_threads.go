@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
@@ -184,6 +185,9 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 			if isChat {
 				maxTokens = 350
 			}
+			if corelib.ProbeNeedsReasoningRoom(cfg) {
+				maxTokens = srvIntentReasoningMaxOutputTokens
+			}
 			if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > maxTokens {
 				cfg.MaxOutputTokens = maxTokens
 			}
@@ -200,33 +204,42 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 					share = remaining
 				}
 			}
+			isDecisionPrompt := !isChat && agentservice.IsBotIntakeDecisionPrompt(system)
 			var opts agent.SimpleLLMRequestOptions
-			if cfg.Protocol != "anthropic" {
-				if isChat {
-					opts = agent.SimpleLLMRequestOptions{
-						ResponseFormat:         agentservice.BotChatReplyResponseFormat(),
-						PreserveResponseFormat: true,
-					}
-				} else if agentservice.IsBotIntakeDecisionPrompt(system) {
-					opts = agent.SimpleLLMRequestOptions{
-						ResponseFormat:         agentservice.BotIntakeResponseFormat(),
-						PreserveResponseFormat: true,
-					}
+			if isChat {
+				opts = agent.SimpleLLMRequestOptions{
+					ResponseFormat:         agentservice.BotChatReplyResponseFormat(),
+					PreserveResponseFormat: true,
+				}
+			} else if isDecisionPrompt {
+				opts = agent.SimpleLLMRequestOptions{
+					ResponseFormat:         agentservice.BotIntakeResponseFormat(),
+					PreserveResponseFormat: true,
 				}
 			}
 			attemptStart := time.Now()
 			resp, err := agent.DoSimpleLLMRequestContextWithOptions(ctx, cfg, messages, client, share, opts)
-			emptyWithSchema := err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "")
-			// Some OpenAI-compatible relays reject json_schema with HTTP 400 or
-			// HTTP 422 (or return HTTP 200 with empty content); retry once
-			// without ResponseFormat within this candidate's remaining share.
-			if opts.ResponseFormat != nil && ctx.Err() == nil && (emptyWithSchema || (err != nil && isResponseFormatRejection(err))) {
+			emptyWithSchema := (err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "")) || isEmptySimpleResponseError(err)
+			unreadableWithSchema := err == nil && !emptyWithSchema && isDecisionPrompt && !agentservice.CanParseBotIntake(resp.Content)
+			// Some OpenAI-compatible or Anthropic relays reject json_schema /
+			// forced tool_choice with HTTP 400/422 (or return empty/unparseable
+			// content); retry once without ResponseFormat within this
+			// candidate's remaining share.
+			if opts.ResponseFormat != nil && ctx.Err() == nil && (emptyWithSchema || unreadableWithSchema || (err != nil && isResponseFormatRejection(err))) {
 				if left := share - time.Since(attemptStart); left > 500*time.Millisecond {
 					resp, err = agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, left)
 				}
 			}
 			if err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
 				err = errors.New("empty model response")
+			}
+			if err == nil && isDecisionPrompt && !agentservice.CanParseBotIntake(resp.Content) {
+				if i+1 < len(chain) {
+					log.Printf("[bot-intake] classify user=%s pass=%s model=%s unreadable dur_ms=%d out_len=%d preview=%q; failing over", p.UserID, pass, cfg.Model, time.Since(started).Milliseconds(), len(resp.Content), clipIntakeLogPreview(resp.Content, 120))
+					lastErr = errors.New("unreadable intake decision")
+					continue
+				}
+				return resp.Content, nil
 			}
 			if err == nil {
 				log.Printf("[bot-intake] classify user=%s pass=%s model=%s ok dur_ms=%d out_len=%d", p.UserID, pass, cfg.Model, time.Since(started).Milliseconds(), len(resp.Content))
@@ -245,6 +258,32 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 	}
 }
 
+// clipIntakeLogPreview returns a UTF-8 safe, single-line snippet for intake
+// diagnostics without slicing mid-rune on multibyte CJK text.
+func clipIntakeLogPreview(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+// isEmptySimpleResponseError reports whether DoSimpleLLMRequestContextWithOptions
+// returned an empty-content error (e.g. a provider returned HTTP 200 with empty
+// text or truncated inside thinking when json_schema / tool_choice was set).
+func isEmptySimpleResponseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no response from model") ||
+		strings.Contains(msg, "no text response from model")
+}
+
 // isResponseFormatRejection reports whether an upstream error looks like a
 // relay rejecting json_schema / response_format (commonly HTTP 400 or 422).
 func isResponseFormatRejection(err error) bool {
@@ -259,7 +298,8 @@ func isResponseFormatRejection(err error) bool {
 	return strings.Contains(msg, "http 400") ||
 		strings.Contains(msg, "http 422") ||
 		strings.Contains(msg, "response_format") ||
-		strings.Contains(msg, "json_schema")
+		strings.Contains(msg, "json_schema") ||
+		strings.Contains(msg, "tool_choice")
 }
 
 // decisionFailoverReserve is the time the next decision model gets when the

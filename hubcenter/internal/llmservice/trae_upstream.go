@@ -91,14 +91,26 @@ func traeCredentialNeedsRefresh(cred traeCredential, now time.Time) bool {
 	return cred.ExpiresAt-300 <= now.Unix()
 }
 
+var traeRefreshFn = trae.Refresh
+
 func refreshTraeProvider(ctx context.Context, provider *llmpool.ProviderConfig) *llmpool.ProviderConfig {
+	updated, _ := refreshTraeProviderMaybeForce(ctx, provider, false)
+	return updated
+}
+
+func forceRefreshTraeProvider(ctx context.Context, provider *llmpool.ProviderConfig) (*llmpool.ProviderConfig, bool) {
+	return refreshTraeProviderMaybeForce(ctx, provider, true)
+}
+
+func refreshTraeProviderMaybeForce(ctx context.Context, provider *llmpool.ProviderConfig, force bool) (*llmpool.ProviderConfig, bool) {
 	if provider == nil || strings.TrimSpace(provider.AuthKind) != llmpool.ProviderAuthTrae {
-		return provider
+		return provider, false
 	}
 	cred := traeCredentialOf(provider)
-	if !traeCredentialNeedsRefresh(cred, time.Now()) {
-		return provider
+	if !force && !traeCredentialNeedsRefresh(cred, time.Now()) {
+		return provider, false
 	}
+	prevKey := strings.TrimSpace(provider.APIKey)
 	guard := traeRefreshGuard(provider.ID)
 	guard.Lock()
 	defer guard.Unlock()
@@ -106,22 +118,33 @@ func refreshTraeProvider(ctx context.Context, provider *llmpool.ProviderConfig) 
 	if latest := loadTraeProvider(ctx, provider.ID); latest != nil && latest.AuthKind == llmpool.ProviderAuthTrae {
 		current = latest
 	}
+	if force && strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey {
+		return current, true
+	}
 	cred = traeCredentialOf(current)
-	if !traeCredentialNeedsRefresh(cred, time.Now()) {
-		return current
+	if !force && !traeCredentialNeedsRefresh(cred, time.Now()) {
+		return current, strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey
+	}
+	if strings.TrimSpace(cred.RefreshToken) == "" {
+		return current, false
 	}
 	profile, ok := traeProfile(current)
 	if !ok {
-		return current
+		return current, false
 	}
-	token, err := trae.Refresh(ctx, profile, cred.RefreshToken, cred.MachineID, cred.DeviceID)
+	token, err := traeRefreshFn(ctx, profile, cred.RefreshToken, cred.MachineID, cred.DeviceID)
 	if err != nil {
-		log.Printf("[llm] trae refresh provider=%s: %v", current.ID, err)
-		return current
+		log.Printf("[llm] trae refresh provider=%s force=%t: %v", current.ID, force, err)
+		return current, false
+	}
+	if token == nil || strings.TrimSpace(token.AccessToken) == "" {
+		return current, false
 	}
 	next := *current
 	next.APIKey = token.AccessToken
-	next.TraeRefreshToken = token.RefreshToken
+	if strings.TrimSpace(token.RefreshToken) != "" {
+		next.TraeRefreshToken = token.RefreshToken
+	}
 	next.TraeExpiresAt = token.ExpiresAt
 	if strings.TrimSpace(token.MachineID) != "" {
 		next.TraeMachineID = token.MachineID
@@ -142,7 +165,7 @@ func refreshTraeProvider(ctx context.Context, provider *llmpool.ProviderConfig) 
 	}); err != nil {
 		log.Printf("[llm] trae persist provider=%s: %v", next.ID, err)
 	}
-	return &next
+	return &next, strings.TrimSpace(next.APIKey) != "" && strings.TrimSpace(next.APIKey) != prevKey
 }
 
 func traeRefreshGuard(id string) *sync.Mutex {
@@ -260,25 +283,30 @@ func tryForwardTrae(ctx context.Context, client *http.Client, provider *llmpool.
 	if _, ok := traeMaclawConfig(provider, upstreamModel); !ok {
 		return nil, false, nil
 	}
+	baseClient := client
 	provider = refreshTraeProvider(ctx, provider)
-	cfg, ok := traeMaclawConfig(provider, upstreamModel)
-	if !ok {
-		return nil, false, nil
-	}
-	client = traeHTTPClient(client, cfg)
-	var (
-		respBody   []byte
-		statusCode int
-		err        error
-	)
-	if retry {
-		respBody, statusCode, _, err = corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, body, client, responseModel)
-	} else {
+	sendOnce := func(p *llmpool.ProviderConfig) ([]byte, int, error) {
+		cfg, ok := traeMaclawConfig(p, upstreamModel)
+		if !ok {
+			return nil, 0, fmt.Errorf("trae config unavailable")
+		}
+		reqClient := traeHTTPClient(baseClient, cfg)
 		fwd := make(map[string]any, len(body))
 		for k, v := range body {
 			fwd[k] = v
 		}
-		respBody, statusCode, err = corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, client, responseModel)
+		if retry {
+			respBody, statusCode, _, err := corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, fwd, reqClient, responseModel)
+			return respBody, statusCode, err
+		}
+		return corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, reqClient, responseModel)
+	}
+	respBody, statusCode, err := sendOnce(provider)
+	if statusCode == http.StatusUnauthorized && strings.TrimSpace(provider.AuthKind) == llmpool.ProviderAuthTrae {
+		if refreshed, rotated := forceRefreshTraeProvider(ctx, provider); rotated {
+			provider = refreshed
+			respBody, statusCode, err = sendOnce(provider)
+		}
 	}
 	if err != nil {
 		if statusCode >= 400 && statusCode <= 599 {

@@ -241,14 +241,17 @@ func llmErrStatus(err error) int {
 	return 0
 }
 
+func isOAuthOrSSOAuthType(authType string) bool {
+	switch strings.ToLower(strings.TrimSpace(authType)) {
+	case "oauth", "oauth2", "sso":
+		return true
+	default:
+		return false
+	}
+}
+
 func applyRefreshedLLMAuth(dst, src corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
-	if key := strings.TrimSpace(src.Key); key != "" {
-		dst.Key = src.Key
-	}
-	if authType := strings.TrimSpace(src.AuthType); authType != "" {
-		dst.AuthType = src.AuthType
-	}
-	return dst
+	return dst.WithRefreshedAuth(src)
 }
 
 // LLMSelectionChanged reports a different model endpoint. A new access token
@@ -3139,8 +3142,23 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				if containAmbiguousDelivery && !gatewayRejectedLLMFailure(resp, err) {
 					break
 				}
-				backoff, kind := continuation.next(err, time.Now())
 				rotated := false
+				// Reactive OAuth/SSO 401 refresh: attempt one forced credential
+				// refresh before consulting continuation.next, which treats
+				// plain HTTP 401 as non-retryable for static API keys.
+				if !didAuthRefresh && (llm.IsTransientTokenValidationError(err) || (isOAuthOrSSOAuthType(cfg.AuthType) && llm.IsOAuthAuthRetryError(err))) {
+					didAuthRefresh = true
+					if refresher, ok := cb.(LLMAuthRefresh); ok {
+						if next, didRotate := refresher.RefreshLLMAuth(requestBaseCtx); didRotate {
+							cfg = applyRefreshedLLMAuth(cfg, next)
+							aggCFG = applyRefreshedLLMAuth(aggCFG, next)
+							rotated = true
+							cb.OnProgress(LLMRetryAuthRefreshStatus())
+						}
+					}
+				}
+				var backoff time.Duration
+				var kind llmContinueKind
 				// A 503 keep-going wait used to resend the model this turn
 				// started with. Read the saved selection once here, and once
 				// more when the retry is actually sent. The sleep itself does
@@ -3151,25 +3169,19 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				switchedSelection := false
 				var switchedFrom corelib.MaclawLLMConfig
 				haveSwitch := false
-				if kind == llmContinueStop {
-					before := cfg
-					if !adoptRefreshedLLMSelection(cb, &cfg, &aggCFG) {
-						break
-					}
-					rotated = true
-					switchedSelection = true
-					rememberLLMSwitch(before, cfg, &switchedFrom, &haveSwitch)
-				}
-				if !rotated && !didAuthRefresh && llm.IsTransientTokenValidationError(err) {
-					didAuthRefresh = true
-					if refresher, ok := cb.(LLMAuthRefresh); ok {
-						if next, didRotate := refresher.RefreshLLMAuth(requestCtx); didRotate {
-							cfg = applyRefreshedLLMAuth(cfg, next)
-							aggCFG = applyRefreshedLLMAuth(aggCFG, next)
-							rotated = true
-							cb.OnProgress(LLMRetryAuthRefreshStatus())
+				if !rotated {
+					backoff, kind = continuation.next(err, time.Now())
+					if kind == llmContinueStop {
+						before := cfg
+						if !adoptRefreshedLLMSelection(cb, &cfg, &aggCFG) {
+							break
 						}
+						rotated = true
+						switchedSelection = true
+						rememberLLMSwitch(before, cfg, &switchedFrom, &haveSwitch)
 					}
+				} else {
+					continuation.fast++
 				}
 				if !rotated && llm.ProviderFailoverEligible(err) {
 					if fo, ok := cb.(LLMProviderFailover); ok {
@@ -9028,6 +9040,9 @@ func streamFailureBelongsToOuterRetry(ctx context.Context, resp *llm.Response, e
 		return true
 	}
 	if ctx.Err() != nil || resp != nil || hubDenialForbidsRetry(err) {
+		return true
+	}
+	if llmErrStatus(err) == http.StatusUnauthorized || llm.IsOAuthAuthRetryError(err) {
 		return true
 	}
 	return shouldRetrySimpleLLMError(err)

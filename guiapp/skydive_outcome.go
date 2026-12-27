@@ -25,7 +25,8 @@ func skydiveOutcomeForReason(reason string) string {
 		return "blocked"
 	case skydiveReasonMicFailed, skydiveReasonWindowHung, skydiveReasonBackoff,
 		skydiveReasonChatBusy, skydiveReasonInputDenied, skydiveReasonRepeatFailed,
-		skydiveReasonConfirmPending, skydiveReasonNoEffect:
+		skydiveReasonConfirmPending, skydiveReasonNoEffect,
+		skydiveReasonObserveTimeout, skydiveReasonObserveBusy:
 		return "error"
 	case skydiveReasonPaused:
 		return "paused"

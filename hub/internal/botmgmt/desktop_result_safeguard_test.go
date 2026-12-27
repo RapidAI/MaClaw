@@ -164,6 +164,54 @@ func TestSayUnfetchedResultSkipsDelegatedWorkerRun(t *testing.T) {
 	}
 }
 
+// A mailbox wake (non-delegate run) on a bot that also holds an open worker
+// assignment hits WORKER_SAY when the safeguard tries to say its result.
+// The admit must still be settled instead of leaking forever in tasks_json.
+func TestSayUnfetchedResultSettlesOnWorkerSayAndQuietFinish(t *testing.T) {
+	old := desktopResultFetchWait
+	desktopResultFetchWait = 30 * time.Millisecond
+	defer func() { desktopResultFetchWait = old }()
+
+	settings := &memSettings{}
+	now := time.Now().UTC().Format(time.RFC3339)
+	seedRecord(t, settings, "t", record{
+		Bots: []Bot{
+			{ID: "bot_a", Name: "a", InstanceID: "i_a", OwnerUserID: "alice"},
+			{ID: "bot_b", Name: "b", InstanceID: "i_b", OwnerUserID: "alice"},
+		},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		CrossNotes: []BotCrossNote{{
+			ID: "note_del", Owner: "alice", From: "bot_a", Target: "bot_b", Kind: "delegate",
+			Text: "测一局", StartedAt: now, StartedBy: "hub", CreatedAt: now,
+		}},
+	})
+	svc := NewService(settings)
+	if svc.desktopAdmits == nil {
+		svc.desktopAdmits = map[string]*desktopAdmitState{}
+	}
+
+	admitFinished(svc, "alice", "bot_b", "run_wake")
+	svc.sayUnfetchedResultLater("t", "alice", "bot_b", "run_wake", Reply{SendToUser: "收到队友消息"})
+	waitForCondition(t, "worker wake admit settled on WORKER_SAY", func() bool {
+		svc.mu.Lock()
+		_, stillThere := svc.desktopAdmits[desktopAdmitKey("t", "alice", "bot_b", "run_wake")]
+		svc.mu.Unlock()
+		return !stillThere
+	})
+	if says := crossSayTexts(t, settings); len(says) != 0 {
+		t.Fatalf("worker wake leaked a say: %#v", says)
+	}
+
+	admitFinished(svc, "alice", "bot_a", "run_quiet")
+	svc.sayUnfetchedResultLater("t", "alice", "bot_a", "run_quiet", Reply{})
+	waitForCondition(t, "quiet finish admit settled", func() bool {
+		svc.mu.Lock()
+		_, stillThere := svc.desktopAdmits[desktopAdmitKey("t", "alice", "bot_a", "run_quiet")]
+		svc.mu.Unlock()
+		return !stillThere
+	})
+}
+
 // The control case: no transcript row carries the run, so the safeguard say
 // still fires and settles the admit.
 func TestSayUnfetchedResultStillSaysWhenTranscriptLacksTheRun(t *testing.T) {

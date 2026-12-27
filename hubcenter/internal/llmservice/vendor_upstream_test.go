@@ -246,3 +246,194 @@ func traeTestRequest(t *testing.T, cfg corelib.MaclawLLMConfig) *http.Request {
 	req.Header.Set("Authorization", "Bearer access-token")
 	return req
 }
+
+func TestForwardQoderForceRefreshesOn401(t *testing.T) {
+	prevRefresh := qoderRefreshFn
+	var refreshCalls int
+	qoderRefreshFn = func(ctx context.Context, edition qoder.Profile, refreshToken, machineID string) (qoder.Token, error) {
+		refreshCalls++
+		return qoder.Token{
+			AccessToken:  "qoder-access-new",
+			RefreshToken: "qoder-refresh-new",
+			ExpiresAt:    4102444800,
+			UserID:       "qoder-uid-new",
+		}, nil
+	}
+	defer func() { qoderRefreshFn = prevRefresh }()
+
+	var attempts int
+	var firstAuth, secondAuth string
+	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			firstAuth = req.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("Unauthorized")),
+				Request:    req,
+			}, nil
+		}
+		secondAuth = req.Header.Get("Authorization")
+		return jsonForwardResponse(req), nil
+	})}
+	provider := &llmpool.ProviderConfig{
+		ID:                "qoder-401",
+		Name:              qoder.NameCN,
+		APIURL:            qoder.CNProfile().ChatURL,
+		APIKey:            "qoder-access-old",
+		Protocol:          "openai",
+		AuthKind:          llmpool.ProviderAuthQoder,
+		QoderEdition:      "cn",
+		QoderUserID:       "qoder-uid-old",
+		QoderMachineID:    "qoder-machine-1",
+		QoderRefreshToken: "qoder-refresh-old",
+		QoderExpiresAt:    4102444800,
+		Models:            []string{"qwen3.5-plus"},
+	}
+	resp, handled, err := tryForwardQoder(context.Background(), client, provider, map[string]any{
+		"model": "qwen3.5-plus", "messages": []any{map[string]any{"role": "user", "content": "hello"}},
+	}, "qwen3.5-plus", "qwen3.5-plus", false)
+	if err != nil || !handled {
+		t.Fatalf("forward handled=%v err=%v", handled, err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("response = %#v, want 200", resp)
+	}
+	if refreshCalls != 1 || attempts != 2 {
+		t.Fatalf("refreshCalls=%d attempts=%d, want 1 and 2", refreshCalls, attempts)
+	}
+	if !strings.HasPrefix(secondAuth, "Bearer COSY.") || secondAuth == firstAuth {
+		t.Fatalf("second Authorization=%q (first=%q), want a newly signed COSY token", secondAuth, firstAuth)
+	}
+}
+
+func TestForwardTraeForceRefreshesOn401(t *testing.T) {
+	prevRefresh := traeRefreshFn
+	var refreshCalls int
+	traeRefreshFn = func(ctx context.Context, edition trae.Profile, refreshToken, machineID, deviceID string) (*trae.Token, error) {
+		refreshCalls++
+		return &trae.Token{
+			AccessToken:  "trae-access-new",
+			RefreshToken: "trae-refresh-new",
+			ExpiresAt:    4102444800,
+			UserID:       "trae-uid-new",
+			MachineID:    "machine-1",
+			DeviceID:     "device-1",
+		}, nil
+	}
+	defer func() { traeRefreshFn = prevRefresh }()
+
+	var attempts int
+	var secondHeaders http.Header
+	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("Unauthorized")),
+				Request:    req,
+			}, nil
+		}
+		secondHeaders = req.Header.Clone()
+		return jsonForwardResponse(req), nil
+	})}
+	profile := trae.CNProfile()
+	provider := &llmpool.ProviderConfig{
+		ID:               "trae-401",
+		Name:             profile.Name,
+		APIURL:           trae.CanonicalChatURL(profile, profile.ChatHost),
+		APIKey:           "trae-access-old",
+		Protocol:         "openai",
+		AuthKind:         llmpool.ProviderAuthTrae,
+		TraeEdition:      "cn",
+		TraeMachineID:    "machine-1",
+		TraeDeviceID:     "device-1",
+		TraeUserID:       "trae-uid-old",
+		TraeRefreshToken: "trae-refresh-old",
+		TraeExpiresAt:    4102444800,
+		Models:           []string{"glm-5.2"},
+	}
+	resp, handled, err := tryForwardTrae(context.Background(), client, provider, map[string]any{
+		"model": "glm-5.2", "messages": []any{map[string]any{"role": "user", "content": "hello"}},
+	}, "glm-5.2", "glm-5.2", false)
+	if err != nil || !handled {
+		t.Fatalf("forward handled=%v err=%v", handled, err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("response = %#v, want 200", resp)
+	}
+	if refreshCalls != 1 || attempts != 2 {
+		t.Fatalf("refreshCalls=%d attempts=%d, want 1 and 2", refreshCalls, attempts)
+	}
+	if secondHeaders.Get("Authorization") != "Cloud-IDE-JWT trae-access-new" {
+		t.Fatalf("second Authorization=%q, want Cloud-IDE-JWT trae-access-new", secondHeaders.Get("Authorization"))
+	}
+	if secondHeaders.Get("X-Uid") != "trae-uid-new" {
+		t.Fatalf("second X-Uid=%q, want trae-uid-new", secondHeaders.Get("X-Uid"))
+	}
+}
+
+func TestForwardLobsterAIForceRefreshesOn401(t *testing.T) {
+	prevRefresh := lobsterAIRefreshFn
+	var refreshCalls int
+	lobsterAIRefreshFn = func(ctx context.Context, refreshToken, uuid, firstKeyfrom, userID string) (*lobsterai.Token, error) {
+		refreshCalls++
+		return &lobsterai.Token{
+			AccessToken:  "lb-access-new",
+			RefreshToken: "lb-refresh-new",
+			ExpiresAt:    4102444800,
+			UserID:       "lb-uid-1",
+			UUID:         "uuid-1",
+			FirstKeyfrom: "1735689600000",
+		}, nil
+	}
+	defer func() { lobsterAIRefreshFn = prevRefresh }()
+
+	var attempts int
+	var firstAuth, secondAuth string
+	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			firstAuth = req.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("Unauthorized")),
+				Request:    req,
+			}, nil
+		}
+		secondAuth = req.Header.Get("Authorization")
+		return jsonForwardResponse(req), nil
+	})}
+	provider := &llmpool.ProviderConfig{
+		ID:                    "lb-401",
+		Name:                  lobsterai.Name,
+		APIURL:                lobsterai.APIBase,
+		APIKey:                "lb-access-old",
+		Protocol:              "openai",
+		AuthKind:              llmpool.ProviderAuthLobsterAI,
+		LobsterAIRefreshToken: "lb-refresh-old",
+		LobsterAIUserID:       "lb-uid-1",
+		LobsterAISessionUUID:  "uuid-1",
+		LobsterAIFirstKeyfrom: "1735689600000",
+		LobsterAIExpiresAt:    4102444800,
+		Models:                []string{"glm-5.3"},
+	}
+	resp, handled, err := tryForwardLobsterAI(context.Background(), client, provider, map[string]any{
+		"model": "glm-5.3", "messages": []any{map[string]any{"role": "user", "content": "hello"}},
+	}, "glm-5.3", "glm-5.3", false)
+	if err != nil || !handled {
+		t.Fatalf("forward handled=%v err=%v", handled, err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("response = %#v, want 200", resp)
+	}
+	if refreshCalls != 1 || attempts != 2 {
+		t.Fatalf("refreshCalls=%d attempts=%d, want 1 and 2", refreshCalls, attempts)
+	}
+	if secondAuth != "Bearer lb-access-new" || secondAuth == firstAuth {
+		t.Fatalf("second Authorization=%q (first=%q), want Bearer lb-access-new", secondAuth, firstAuth)
+	}
+}

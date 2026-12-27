@@ -91,27 +91,41 @@ export function SkydiveDiagnosticsPanel({ load = defaultLoad }: { load?: LoadDia
     const rows = [...entries].reverse();
     return (
         <section className="skydive-panel__diagnostics" data-testid="skydive-diagnostics-panel" aria-label="Skydive 诊断">
-            <h3 className="skydive-panel__diagnostics-title">诊断 <span data-testid="skydive-diagnostics-count">{entries.length}</span></h3>
-            {rows.length === 0 ? (
-                <p className="skydive-panel__diagnostics-empty">暂无诊断记录</p>
-            ) : (
-                <ul className="skydive-panel__diagnostics-list">
-                    {rows.map((e, i) => (
-                        <li key={`${e.ts ?? ''}-${i}`} data-testid="skydive-diagnostics-row">
-                            <span>{e.ts ?? ''}</span>{' '}
-                            <span>{e.phase ?? ''}</span>{' '}
-                            <span>{e.source ?? ''}</span>{' '}
-                            <span>{e.reason ?? ''}</span>{' '}
-                            <span>{e.tool ?? ''}</span>{' '}
-                            <span>{typeof e.model_ms === 'number' && e.model_ms > 0 ? `${e.model_ms}ms` : ''}</span>{' '}
-                            <span>{typeof e.diff_ratio === 'number' && e.diff_ratio > 0 ? `diff ${e.diff_ratio.toFixed(3)}` : ''}</span>{' '}
-                            <span>{entryHasResult(e) && typeof e.result_ok === 'boolean' ? (e.result_ok ? 'ok' : 'fail') : ''}</span>{' '}
-                            <span>{e.effect ?? ''}</span>{' '}
-                            <span>{e.endpoint_source ?? ''}</span>
-                        </li>
-                    ))}
-                </ul>
-            )}
+            <details className="skydive-panel__diagnostics-details">
+                <summary className="skydive-panel__diagnostics-summary">
+                    <span className="skydive-panel__diagnostics-title">诊断日志</span>
+                    <span className={'skydive-panel__diagnostics-count' + (entries.length > 0 ? ' is-active' : '')} data-testid="skydive-diagnostics-count">{entries.length}</span>
+                </summary>
+                <div className="skydive-panel__diagnostics-body">
+                    {rows.length === 0 ? (
+                        <p className="skydive-panel__diagnostics-empty">暂无诊断记录</p>
+                    ) : (
+                        <ul className="skydive-panel__diagnostics-list">
+                            {rows.map((e, i) => {
+                                const hasResult = entryHasResult(e) && typeof e.result_ok === 'boolean';
+                                return (
+                                    <li key={`${e.ts ?? ''}-${i}`} className="skydive-panel__diagnostics-row" data-testid="skydive-diagnostics-row">
+                                        {e.ts ? <span className="skydive-diag__ts">{e.ts}</span> : null}{' '}
+                                        {e.phase ? <span className="skydive-diag__phase">{e.phase}</span> : null}{' '}
+                                        {e.source ? <span className="skydive-diag__meta">{e.source}</span> : null}{' '}
+                                        {e.reason ? <span className="skydive-diag__meta">{e.reason}</span> : null}{' '}
+                                        {e.tool ? <span className="skydive-diag__tool">{e.tool}</span> : null}{' '}
+                                        {typeof e.model_ms === 'number' && e.model_ms > 0 ? <span className="skydive-diag__num">{`${e.model_ms}ms`}</span> : null}{' '}
+                                        {typeof e.diff_ratio === 'number' && e.diff_ratio > 0 ? <span className="skydive-diag__num">{`diff ${e.diff_ratio.toFixed(3)}`}</span> : null}{' '}
+                                        {hasResult ? (
+                                            <span className={'skydive-diag__status ' + (e.result_ok ? 'is-ok' : 'is-fail')}>
+                                                {e.result_ok ? 'ok' : 'fail'}
+                                            </span>
+                                        ) : null}{' '}
+                                        {e.effect ? <span className="skydive-diag__meta">{e.effect}</span> : null}{' '}
+                                        {e.endpoint_source ? <span className="skydive-diag__meta">{e.endpoint_source}</span> : null}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                </div>
+            </details>
         </section>
     );
 }

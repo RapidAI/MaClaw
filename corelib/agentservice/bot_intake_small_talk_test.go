@@ -217,3 +217,21 @@ func TestParseChatReplyAcceptsAlternateJSONKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBotIntakeToleratesNonObjectScheduleAndSurroundingBraces(t *testing.T) {
+	for _, raw := range []string{
+		`{"kind":"reply","run":0,"ack":"好的，下次我会过一段时间再复查状态。","told":"好的，下次我会过一段时间再复查状态。","pace":"reply","schedule":""}`,
+		`{"kind":"reply","run":0,"ack":"好的","told":"好的","pace":"reply","schedule":"none"}`,
+		`{"kind":"reply","run":0,"ack":"好的","told":"好的","pace":"reply","schedule":false}`,
+		`Notes: {not json} -> {"kind":"reply","run":0,"ack":"好的","told":"好的","pace":"reply"} trailing {ignored}`,
+		`Prose with "unbalanced quote before JSON {"kind":"reply","run":0,"ack":"好的","told":"好的","pace":"reply"}`,
+	} {
+		got, ok := parseBotIntake(raw)
+		if !ok {
+			t.Fatalf("parseBotIntake(%q) failed, want ok", raw)
+		}
+		if got.Kind != "reply" || got.Schedule != nil {
+			t.Fatalf("parseBotIntake(%q) = %+v, want kind=reply schedule=nil", raw, got)
+		}
+	}
+}

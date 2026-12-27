@@ -247,3 +247,79 @@ func TestForwardTokenBankWorkBuddyKeepsExplicitToolChoiceNone(t *testing.T) {
 		t.Fatalf("tool_choice = %s", body)
 	}
 }
+
+func TestForwardWorkBuddyForceRefreshesOn401(t *testing.T) {
+	prevRefresh := workBuddyRefreshFn
+	var refreshCalls int
+	workBuddyRefreshFn = func(ctx context.Context, profile workbuddy.Profile, cred workbuddy.AccountCredential, proxy workbuddy.ProxyFunc) (workbuddy.AccountCredential, error) {
+		refreshCalls++
+		cred.AccessToken = "access-new"
+		cred.RefreshToken = "refresh-new"
+		cred.Domain = "dept-new"
+		cred.ExpiresAt = 4102444800
+		return cred, nil
+	}
+	defer func() { workBuddyRefreshFn = prevRefresh }()
+
+	var attempts int
+	var secondHeaders http.Header
+	client := &http.Client{Transport: proxyRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("Unauthorized")),
+				Request:    req,
+			}, nil
+		}
+		secondHeaders = req.Header.Clone()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"refreshed-ok"}}]}`)),
+			Request:    req,
+		}, nil
+	})}
+	provider := &llmpool.ProviderConfig{
+		ID:                    "wb-force-401",
+		Name:                  workbuddy.NameChina,
+		APIURL:                workbuddy.ChinaProfile().ChatURL,
+		APIKey:                "access-old",
+		Protocol:              "openai",
+		AuthKind:              llmpool.ProviderAuthWorkBuddy,
+		WorkBuddyEdition:      workbuddy.EditionChina,
+		WorkBuddyUserID:       "user-1",
+		WorkBuddyEnterpriseID: "ent-1",
+		WorkBuddyDomain:       "dept-old",
+		WorkBuddyRefreshToken: "refresh-old",
+		WorkBuddyExpiresAt:    4102444800, // Not yet expired locally, but rejected with 401 by upstream.
+		Models:                []string{"glm-5.3"},
+		AgentType:             "Claude Code",
+	}
+	resp, err := forwardToProvider(context.Background(), client, provider, map[string]any{
+		"model":    "glm-5.3",
+		"messages": []any{map[string]any{"role": "user", "content": "hello"}},
+	}, "glm-5.3", "glm-5.3")
+	if err != nil {
+		t.Fatalf("forward: %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("response = %#v, want 200", resp)
+	}
+	if refreshCalls != 1 {
+		t.Fatalf("refreshCalls = %d, want 1", refreshCalls)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if secondHeaders.Get("Authorization") != "Bearer access-new" {
+		t.Fatalf("second Authorization = %q, want Bearer access-new", secondHeaders.Get("Authorization"))
+	}
+	if secondHeaders.Get("X-Refresh-Token") != "refresh-new" {
+		t.Fatalf("second X-Refresh-Token = %q, want refresh-new", secondHeaders.Get("X-Refresh-Token"))
+	}
+	if secondHeaders.Get("X-Domain") != "dept-new" {
+		t.Fatalf("second X-Domain = %q, want dept-new", secondHeaders.Get("X-Domain"))
+	}
+}

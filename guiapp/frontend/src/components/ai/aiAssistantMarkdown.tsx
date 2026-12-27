@@ -1825,9 +1825,10 @@ export function assistantMessageHasVisibleBody(msg: ChatMessage): boolean {
     const reasoningVisibleHere = codingTimelineLastThoughtIndex(msg.codingTimeline) < 0
         && reasoningCleanedForMessage(msg.id, msg.reasoning || "").trim();
     const visibleContent = omitGoalContinuationHeader((msg.content || "").trim());
+    const visibleResult = visibleContent ? "" : assistantToolCallTerminalAnswer(msg.resultText);
     const hasRenderableScreenshot = hasRenderableAssistantScreenshot(msg, visibleFields.length > 0);
     return !!(
-        contentAuditForMessage(msg.id, visibleContent)
+        contentAuditForMessage(msg.id, visibleContent || visibleResult)
         || reasoningVisibleHere
         || visibleFields.length
         || hasRenderableScreenshot
@@ -2025,6 +2026,7 @@ export function renderMessage(
             const showPeeledReasoning = !!visibleReply.reasoning.trim() && !timelineOwnsThought;
             if (
                 !visibleReply.content.trim()
+                && !assistantToolCallTerminalAnswer(msg.resultText)
                 && !!msg.codingTimeline?.length
                 && !showPeeledReasoning
                 && !msg.toolCalls?.length
@@ -2040,8 +2042,15 @@ export function renderMessage(
                 return null;
             }
             // A restored turn keeps resultStatus after the tool list is gone.
-            // That stored outcome is still the settled check.
-            const taskSettled = !taskRunning && (!!msg.toolCalls?.length || msg.resultStatus === "incomplete" || msg.resultStatus === "completed");
+            // A compacted turn clears content and stores its terminal answer in
+            // resultText (even for coding turns that had no toolCalls/resultStatus).
+            const taskSettled = !taskRunning && (
+                !!msg.toolCalls?.length
+                || msg.resultStatus === "incomplete"
+                || msg.resultStatus === "completed"
+                || !!msg.compactedToolTurn
+                || (!visibleReply.content.trim() && !!msg.resultText?.trim())
+            );
             // The trail owns the tool rows it lists. A mirrored round carries
             // the same call in both places, so the bubble must not paint it
             // twice: the ticker would repeat the row the trail already shows.

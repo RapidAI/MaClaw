@@ -97,3 +97,67 @@ func TestRouterDedupSurvivesRestart(t *testing.T) {
 		t.Fatal("new run must still be told")
 	}
 }
+
+func TestDelegateCycleRefusedAndSubDelegateInheritsParent(t *testing.T) {
+	settings := &memSettings{}
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	seedRecord(t, settings, "t", record{
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{
+			{ID: "bot_5", Name: "Bot 5", InstanceID: "inst_5", OwnerUserID: "alice"},
+			{ID: "bot_1", Name: "Bot 1", InstanceID: "inst_1", OwnerUserID: "alice"},
+			{ID: "bot_3", Name: "Bot 3", InstanceID: "inst_3", OwnerUserID: "alice"},
+		},
+		CrossNotes: []BotCrossNote{
+			{ID: "note_d1", Owner: "alice", From: "bot_5", Target: "bot_1", Kind: "delegate", Text: "发截图", StartedAt: now.Format(time.RFC3339), StartedBy: "hub", CreatedAt: now.Format(time.RFC3339)},
+		},
+	})
+	svc := NewService(settings)
+	svc.Now = func() time.Time { return now }
+	ctx := context.Background()
+
+	// Direct cycle: bot_1 delegating back to bot_5 must be refused.
+	if _, err := svc.PostBotCrossTalk(ctx, "t", "alice", "bot_1", BotCrossNote{Kind: "delegate", Target: "bot_5", Text: "帮我发截图"}); !errors.Is(err, ErrDelegateCycle) {
+		t.Fatalf("direct delegate cycle err = %v, want ErrDelegateCycle", err)
+	}
+
+	// Sub-delegate to a third bot succeeds and inherits ParentID from active assignment.
+	sub, err := svc.PostBotCrossTalk(ctx, "t", "alice", "bot_1", BotCrossNote{Kind: "delegate", Target: "bot_3", Text: "帮我发截图"})
+	if err != nil {
+		t.Fatalf("sub-delegate failed: %v", err)
+	}
+	if sub.ParentID != "note_d1" || sub.RootID != "note_d1" || sub.Hop != 1 {
+		t.Fatalf("sub-delegate causation = parent:%q root:%q hop:%d", sub.ParentID, sub.RootID, sub.Hop)
+	}
+
+	// Mark sub-delegate started so bot_3 is now an active worker of bot_1.
+	rec := storedRecord(t, settings, "t")
+	for i := range rec.CrossNotes {
+		if rec.CrossNotes[i].ID == sub.ID {
+			rec.CrossNotes[i].StartedAt = now.Format(time.RFC3339)
+			rec.CrossNotes[i].StartedBy = "hub"
+		}
+	}
+	seedRecord(t, settings, "t", rec)
+
+	// Transitive cycle: bot_3 delegating back to bot_1 OR bot_5 must be refused.
+	if _, err := svc.PostBotCrossTalk(ctx, "t", "alice", "bot_3", BotCrossNote{Kind: "delegate", Target: "bot_1", Text: "再转回 Bot 1"}); !errors.Is(err, ErrDelegateCycle) {
+		t.Fatalf("direct cycle bot_3->bot_1 err = %v, want ErrDelegateCycle", err)
+	}
+	if _, err := svc.PostBotCrossTalk(ctx, "t", "alice", "bot_3", BotCrossNote{Kind: "delegate", Target: "bot_5", Text: "再转回 Bot 5"}); !errors.Is(err, ErrDelegateCycle) {
+		t.Fatalf("transitive cycle bot_3->bot_5 err = %v, want ErrDelegateCycle", err)
+	}
+
+	// Concurrent open assignments: add a second open delegate bot_2 -> bot_1;
+	// bot_1 must still be refused from delegating back to the older delegator bot_5.
+	rec = storedRecord(t, settings, "t")
+	rec.Bots = append(rec.Bots, Bot{ID: "bot_2", Name: "Bot 2", InstanceID: "inst_2", OwnerUserID: "alice"})
+	rec.CrossNotes = append(rec.CrossNotes, BotCrossNote{
+		ID: "note_d2", Owner: "alice", From: "bot_2", Target: "bot_1", Kind: "delegate",
+		Text: "第二个任务", StartedAt: now.Add(time.Minute).Format(time.RFC3339), StartedBy: "hub", CreatedAt: now.Add(time.Minute).Format(time.RFC3339),
+	})
+	seedRecord(t, settings, "t", rec)
+	if _, err := svc.PostBotCrossTalk(ctx, "t", "alice", "bot_1", BotCrossNote{Kind: "delegate", Target: "bot_5", Text: "转回较早的上级"}); !errors.Is(err, ErrDelegateCycle) {
+		t.Fatalf("concurrent open assignment cycle bot_1->bot_5 err = %v, want ErrDelegateCycle", err)
+	}
+}

@@ -46,6 +46,7 @@ func desktopSeedEarlierPosts(request agentruntime.TurnRequest, scope agentruntim
 	}
 	lineage, err := desktopRecLineage(request, scope)
 	if err != nil || lineage == "" {
+		desktopPublishCarried.Delete(runID)
 		return
 	}
 	sk := desktopRecoveryScope(scope)

@@ -86,12 +86,38 @@ func (r *reaper) once(ctx context.Context, s *Service) {
 		if container == "" || tenantID == "" || userID == "" {
 			continue
 		}
-		// A redroid container is one bot's whole computer and has no
-		// supervisor: checkpoint its meter from the container state and move
-		// on — it is never reaped here.
+		// A redroid container is one bot's whole computer and has no Linux
+		// supervisor: checkpoint its meter from the container state, and when
+		// it has been idle past maxIdle (measured by hostIdle or, after a
+		// desktopd restart / for orphaned bots, container StartedAt), stop it
+		// so idle Android containers cannot accumulate and exhaust host RAM.
 		if kind == "redroid" {
-			if running, err := s.containerRunning(ctx, container); err == nil {
+			running, runErr := s.containerRunning(ctx, container)
+			if runErr == nil {
 				s.noteBotUsageForUser(tenantID, userID, running, nil)
+			}
+			if running && r.maxIdle > 0 && !s.userBusy(tenantID, userID) {
+				if idle, known := s.redroidIdleAge(ctx, container, tenantID, userID); known && idle >= r.maxIdle {
+					log.Printf("[desktopd] reaping idle redroid container=%s tenant=%s user=%s idle=%s", container, tenantID, userID, idle.Round(time.Second))
+					stopped := false
+					if stopErr := s.withUserContext(ctx, tenantID, userID, func() error {
+						if s.userBusy(tenantID, userID) {
+							return nil
+						}
+						if age, ok := s.hostIdle(tenantID, userID); ok && age < r.maxIdle {
+							return nil
+						}
+						if err := s.stopContainer(ctx, container); err != nil {
+							return err
+						}
+						stopped = true
+						return nil
+					}); stopErr != nil {
+						log.Printf("[desktopd] reaper redroid stop failed container=%s tenant=%s user=%s: %v", container, tenantID, userID, stopErr)
+					} else if stopped {
+						s.noteBotUsageForUser(tenantID, userID, false, nil)
+					}
+				}
 			}
 			continue
 		}
@@ -283,4 +309,27 @@ func statusLine(out string) string {
 		}
 	}
 	return ""
+}
+
+// redroidIdleAge returns how long a redroid container has been idle. It uses
+// the host's last-touch timestamp when available, and falls back to the
+// container's StartedAt timestamp (covering desktopd restarts and orphaned
+// containers from deleted bots that never receive another API call).
+func (s *Service) redroidIdleAge(ctx context.Context, container, tenantID, userID string) (time.Duration, bool) {
+	if age, ok := s.hostIdle(tenantID, userID); ok {
+		return age, true
+	}
+	out, err := s.docker(ctx, "inspect", "--format", "{{.State.StartedAt}}", container)
+	if err != nil {
+		return 0, false
+	}
+	started, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(out))
+	if err != nil || started.IsZero() {
+		return 0, false
+	}
+	age := s.now().Sub(started)
+	if age < 0 {
+		age = 0
+	}
+	return age, true
 }

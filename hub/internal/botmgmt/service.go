@@ -91,6 +91,9 @@ var (
 	ErrRateLimited = errors.New("too many reports from this MBot; wait a little")
 	// ErrHopLimit stops a chain of bot messages that went too deep.
 	ErrHopLimit = errors.New("this conversation between MBots is too long; tell the person instead")
+	// ErrDelegateCycle stops a worker from delegating back to a bot that is
+	// already waiting on it in an open delegation chain.
+	ErrDelegateCycle = errors.New("不能把任务转回正在等汇报的上级 MBot，请直接用 action=report 汇报结果或受阻原因")
 	// ErrAdminSecretMissing is ErrNotConfigured for the MaClawSrv admin secret.
 	// It is a separate sentinel so callers do not have to match on the message
 	// text to explain what is missing.

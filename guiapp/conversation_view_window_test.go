@@ -291,3 +291,28 @@ func TestConversationViewArchiveCountReadsStampedCountAndFallsBack(t *testing.T)
 		t.Fatalf("stamped tab count=%d", count)
 	}
 }
+
+func TestTabMessageDetailFallsBackToPreservedHotRowForCompactedTurn(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	tabID := "tab-hot-compacted"
+	full := map[string]interface{}{
+		"id":        "m-hot",
+		"role":      "assistant",
+		"content":   "完整回复正文",
+		"reasoning": "完整思考过程",
+	}
+	app.SaveProjectTabConversation(tabID, []interface{}{full})
+	// Frontend compacts the row while it is still inside the hot window.
+	compacted := map[string]interface{}{
+		"id":                "m-hot",
+		"role":              "assistant",
+		"content":           "",
+		"resultText":        "完整回复正文",
+		"compactedToolTurn": true,
+	}
+	app.SaveProjectTabConversation(tabID, []interface{}{compacted})
+	detail := app.LoadAIAssistantUIMessageDetail("tab:"+tabID, "m-hot")
+	if detail == nil || detail["content"] != "完整回复正文" || detail["reasoning"] != "完整思考过程" {
+		t.Fatalf("expected preserved hot full body, got %#v", detail)
+	}
+}

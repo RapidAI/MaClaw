@@ -96,7 +96,7 @@ function isMouseSpeed(value: unknown): value is SkydiveMouseSpeed {
 }
 const CONSENT_COPY = '开启后会使用麦克风；你说话或前台窗口变化时，Skydive 会读取当前前台画面和窗口文本并发送给你配置的模型服务，然后操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。';
 
-const PANEL_WIDTH = 316;
+const PANEL_WIDTH = 344;
 const TOAST_AUTO_DISMISS_MS = 8000;
 /** React state updates for the waveform are throttled so a faster device
  *  cannot flood the panel. The standard audio callback (4096 frames at
@@ -695,7 +695,12 @@ export function SkydiveRailButton() {
     const renderError = () => {
         if (!toast) return null;
         if (lastError && toast === lastError && !pressed && phase !== 'arming') return null;
-        return <div role="alert" className="skydive-panel__error">{toast}</div>;
+        const isSuccess = toast.startsWith('已');
+        return (
+            <div role={isSuccess ? 'status' : 'alert'} className={isSuccess ? 'skydive-panel__notice' : 'skydive-panel__error'}>
+                {toast}
+            </div>
+        );
     };
 
     return (
@@ -737,9 +742,12 @@ export function SkydiveRailButton() {
                         zIndex: Z.overlay,
                     }}
                 >
-                    <header className="skydive-panel__head">
-                        <span className="skydive-panel__mark" aria-hidden="true"><SkydiveMark size={20} /></span>
-                        <span className="skydive-panel__name">Skydive</span>
+                    <header className="skydive-panel__head skydive-panel__head--config">
+                        <span className="skydive-panel__mark" aria-hidden="true"><SkydiveMark size={18} /></span>
+                        <div className="skydive-panel__head-text">
+                            <span className="skydive-panel__name">Skydive</span>
+                            <span className="skydive-panel__sub">语音操控当前窗口</span>
+                        </div>
                         <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
                     </header>
                     {showConsentCard ? (
@@ -751,160 +759,197 @@ export function SkydiveRailButton() {
                             <p>{CONSENT_COPY}</p>
                             <div className="skydive-panel__actions skydive-panel__actions--split">
                                 <button type="button" className="skydive-panel__btn skydive-panel__btn--ghost" onClick={() => setPanelOpen(false)}>取消</button>
-                                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary" disabled={primaryBusy} onClick={grantConsentAndArm}>
+                                <button type="button" className="skydive-panel__btn skydive-panel__btn--cta" disabled={primaryBusy} onClick={grantConsentAndArm}>
                                     {primaryBusy ? '开启中…' : '同意并开启'}
                                 </button>
                             </div>
                         </div>
                     ) : (
                         <>
-                            <div className="skydive-panel__stage" data-state={phase}>
-                                {phase === 'arming' ? (
-                                    <div className="skydive-panel__loading">
-                                        <span className="skydive-panel__spinner" aria-hidden="true" />
-                                        {copy.desc}
+                            {phase === 'arming' ? (
+                                <div className="skydive-panel__arming" data-state={phase}>
+                                    <span className="skydive-panel__spinner" aria-hidden="true" />
+                                    <span>{copy.desc}</span>
+                                </div>
+                            ) : (
+                                <ul className="skydive-panel__caps" aria-label="功能说明">
+                                    <li><span className="skydive-panel__cap-icon" aria-hidden="true"><PanelMicIcon /></span>语音指令</li>
+                                    <li><span className="skydive-panel__cap-icon" aria-hidden="true"><PanelWindowIcon /></span>感知前台窗口</li>
+                                    <li><span className="skydive-panel__cap-icon" aria-hidden="true"><PanelShieldIcon /></span>不代填密码付款</li>
+                                </ul>
+                            )}
+
+                            <div className="skydive-panel__body">
+                                <section className="skydive-panel__group" aria-label="悬浮工作卡">
+                                    <div className="skydive-panel__group-head">
+                                        <span className="skydive-panel__group-title">悬浮工作卡</span>
                                     </div>
-                                ) : (
-                                    <div className="skydive-panel__hero">
-                                        <span className="skydive-panel__hero-mark" aria-hidden="true"><SkydiveMark size={34} /></span>
-                                        <p className="skydive-panel__hero-tagline">{copy.desc}</p>
+                                    <div className="skydive-panel__field" data-testid="skydive-work-position">
+                                        <div className="skydive-panel__pos-grid" role="radiogroup" aria-label="工作卡位置">
+                                            {WORK_POSITIONS.map(option => (
+                                                <button
+                                                    key={option.id}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={workPosition === option.id}
+                                                    className={'skydive-panel__pos-btn' + (workPosition === option.id ? ' is-active' : '')}
+                                                    onClick={() => setWorkPosition(option.id)}
+                                                >
+                                                    {option.label}
+                                                </button>
+                                            ))}
+                                        </div>
                                     </div>
-                                )}
-                            </div>
-                            <ul className="skydive-panel__features">
-                                <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelMicIcon /></span>说出指令即可，不用打字</li>
-                                <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelWindowIcon /></span>读取前台画面与窗口文本，交给你的模型服务</li>
-                                <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelShieldIcon /></span>密码和付款不会代填</li>
-                            </ul>
-                            <div className="skydive-panel__position" data-testid="skydive-work-position">
-                                <span className="skydive-panel__position-label">工作卡位置</span>
-                                <div className="skydive-panel__position-options" role="radiogroup" aria-label="工作卡位置">
-                                    {WORK_POSITIONS.map(option => (
+                                    <label className="skydive-panel__switch-row" data-testid="skydive-work-compact">
+                                        <span className="skydive-panel__switch-text">迷你条（波形、状态与实时回显）</span>
+                                        <input
+                                            type="checkbox"
+                                            className="skydive-panel__switch"
+                                            checked={workCompact}
+                                            onChange={event => setWorkCompact(event.target.checked)}
+                                        />
+                                    </label>
+                                </section>
+
+                                <section className="skydive-panel__group" aria-label="语音与收声">
+                                    <div className="skydive-panel__group-head">
+                                        <span className="skydive-panel__group-title">语音与收声</span>
+                                    </div>
+                                    <div className="skydive-panel__field" data-testid="skydive-capture-mode">
+                                        <div className="skydive-panel__segmented" role="radiogroup" aria-label="收声模式">
+                                            <button
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={captureMode === 'continuous'}
+                                                className={'skydive-panel__seg-btn' + (captureMode === 'continuous' ? ' is-active' : '')}
+                                                onClick={() => setCaptureMode('continuous')}
+                                            >
+                                                一直收声
+                                            </button>
+                                            <button
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={captureMode === 'ptt'}
+                                                className={'skydive-panel__seg-btn' + (captureMode === 'ptt' ? ' is-active' : '')}
+                                                onClick={() => setCaptureMode('ptt')}
+                                            >
+                                                按住说话 (右 Alt)
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="skydive-panel__calib" data-testid="skydive-voice-calibration">
+                                        <div className="skydive-panel__calib-row">
+                                            <div className="skydive-panel__calib-meta">
+                                                <span className="skydive-panel__calib-label">声音与声纹</span>
+                                                <span className={'skydive-panel__calib-badge' + (calibratingStage ? ' is-busy' : (voiceThreshold > 0 || voiceprintEnrolled ? ' is-ready' : ''))}>
+                                                    {calibratingStage ? '校准中' : (voiceThreshold > 0 || voiceprintEnrolled ? '已校准' : '未校准')}
+                                                </span>
+                                            </div>
+                                            <div className="skydive-panel__calib-actions">
+                                                <button
+                                                    type="button"
+                                                    className="skydive-panel__btn skydive-panel__btn--sm"
+                                                    disabled={!!calibratingStage}
+                                                    onClick={() => void handleCalibrateVoice()}
+                                                >
+                                                    {calibratingStage
+                                                        ? '校准中…'
+                                                        : (voiceThreshold > 0 || voiceprintEnrolled ? '重新校准' : '开始校准')}
+                                                </button>
+                                                {!calibratingStage && (voiceThreshold > 0 || voiceprintEnrolled) && (
+                                                    <button
+                                                        type="button"
+                                                        className="skydive-panel__btn skydive-panel__btn--sm skydive-panel__btn--ghost"
+                                                        onClick={handleClearCalibration}
+                                                    >
+                                                        清除
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {calibratingStage ? (
+                                            <p className="skydive-panel__calib-note is-active" aria-live="polite">
+                                                {calibratingStage === 'ambient'
+                                                    ? '正在采集环境底噪，请保持安静 1 秒…'
+                                                    : calibratingStage === 'speak'
+                                                        ? '请正常语速说：「打开计算器」…'
+                                                        : '正在提取本地声纹特征…'}
+                                            </p>
+                                        ) : (calibrationNote || voiceThreshold > 0 || voiceprintEnrolled) ? (
+                                            <p className="skydive-panel__calib-note">
+                                                {calibrationNote || `已启用：${voiceThreshold > 0 ? `近场门限 ${voiceThreshold.toFixed(3)}` : ''}${voiceThreshold > 0 && voiceprintEnrolled ? ' · ' : ''}${voiceprintEnrolled ? '本地声纹验证' : ''}`}
+                                            </p>
+                                        ) : null}
+                                    </div>
+                                </section>
+
+                                <section className="skydive-panel__group" data-testid="skydive-settings" aria-label="执行偏好">
+                                    <div className="skydive-panel__group-head">
+                                        <span className="skydive-panel__group-title">执行偏好</span>
                                         <button
-                                            key={option.id}
                                             type="button"
-                                            role="radio"
-                                            aria-checked={workPosition === option.id}
-                                            className={'skydive-panel__position-option' + (workPosition === option.id ? ' is-active' : '')}
-                                            onClick={() => setWorkPosition(option.id)}
+                                            className="skydive-panel__text-btn"
+                                            title="清除 Skydive 记住的操作习惯与上下文记忆"
+                                            disabled={primaryBusy}
+                                            onClick={resetSkydiveMemory}
                                         >
-                                            {option.label}
+                                            重置记忆
                                         </button>
-                                    ))}
-                                </div>
+                                    </div>
+                                    <div className="skydive-panel__grid-2">
+                                        <div className="skydive-panel__setting-col">
+                                            <label htmlFor="skydive-model-speed">模型速度</label>
+                                            <select
+                                                id="skydive-model-speed"
+                                                value={modelSpeed}
+                                                onChange={event => { const next = event.target.value as SkydiveModelSpeed; setModelSpeed(next); Promise.resolve().then(() => PatchConfigFields({ skydive_model_speed: next })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ }); }}
+                                            >
+                                                {MODEL_SPEEDS.map(option => (
+                                                    <option key={option.id} value={option.id}>{option.label}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div className="skydive-panel__setting-col">
+                                            <label htmlFor="skydive-mouse-speed">鼠标速度</label>
+                                            <select
+                                                id="skydive-mouse-speed"
+                                                value={mouseSpeed}
+                                                onChange={event => { const next = event.target.value as SkydiveMouseSpeed; setMouseSpeed(next); Promise.resolve().then(() => PatchConfigFields({ skydive_mouse_speed: next })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ }); }}
+                                            >
+                                                {MOUSE_SPEEDS.map(option => (
+                                                    <option key={option.id} value={option.id}>{option.label}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div className="skydive-panel__setting-col">
+                                        <label htmlFor="skydive-custom-instructions">自定义指令</label>
+                                        <textarea
+                                            id="skydive-custom-instructions"
+                                            rows={2}
+                                            value={customInstructions}
+                                            onChange={event => setCustomInstructions(event.target.value)}
+                                            onBlur={() => {
+                                                if (customInstructions !== customInstructionsCommitted) Promise.resolve().then(() => PatchConfigFields({ skydive_custom_instructions: customInstructions })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ });
+                                            }}
+                                            placeholder="例如：优先用菜单，不要用快捷键"
+                                        />
+                                    </div>
+                                </section>
                             </div>
-                            <label className="skydive-panel__compact" data-testid="skydive-work-compact">
-                                <input type="checkbox" checked={workCompact} onChange={event => setWorkCompact(event.target.checked)} />
-                                迷你条（波形、状态与实时回显）
-                            </label>
-                            <div className="skydive-panel__position" data-testid="skydive-capture-mode">
-                                <span className="skydive-panel__position-label">收声模式</span>
-                                <div className="skydive-panel__position-options" role="radiogroup" aria-label="收声模式">
-                                    <button
-                                        type="button"
-                                        role="radio"
-                                        aria-checked={captureMode === 'continuous'}
-                                        className={'skydive-panel__position-option' + (captureMode === 'continuous' ? ' is-active' : '')}
-                                        onClick={() => setCaptureMode('continuous')}
-                                    >
-                                        一直收声
-                                    </button>
-                                    <button
-                                        type="button"
-                                        role="radio"
-                                        aria-checked={captureMode === 'ptt'}
-                                        className={'skydive-panel__position-option' + (captureMode === 'ptt' ? ' is-active' : '')}
-                                        onClick={() => setCaptureMode('ptt')}
-                                    >
-                                        按住说话 (右 Alt)
-                                    </button>
-                                </div>
-                            </div>
-                            <div className="skydive-panel__settings" data-testid="skydive-voice-calibration">
-                                <div className="skydive-panel__actions skydive-panel__actions--split">
-                                    <button
-                                        type="button"
-                                        className="skydive-panel__btn"
-                                        disabled={!!calibratingStage}
-                                        onClick={() => void handleCalibrateVoice()}
-                                    >
-                                        {calibratingStage === 'ambient'
-                                            ? '保持安静 1 秒…'
-                                            : calibratingStage === 'speak'
-                                                ? '请说「打开计算器」…'
-                                                : calibratingStage === 'enrolling'
-                                                    ? '提取本地声纹…'
-                                                    : (voiceThreshold > 0 || voiceprintEnrolled ? '重新校准声音与声纹' : '声音与声纹校准')}
-                                    </button>
-                                    {(voiceThreshold > 0 || voiceprintEnrolled) && (
-                                        <button
-                                            type="button"
-                                            className="skydive-panel__btn skydive-panel__btn--ghost"
-                                            disabled={!!calibratingStage}
-                                            onClick={handleClearCalibration}
-                                        >
-                                            清除校准
-                                        </button>
-                                    )}
-                                </div>
-                                {(calibrationNote || voiceThreshold > 0 || voiceprintEnrolled) && (
-                                    <p className="skydive-panel__hint" style={{ marginTop: 4, textAlign: 'left' }}>
-                                        {calibrationNote || `已启用：${voiceThreshold > 0 ? `近场门限 ${voiceThreshold.toFixed(3)}` : ''}${voiceThreshold > 0 && voiceprintEnrolled ? ' · ' : ''}${voiceprintEnrolled ? '本地声纹验证' : ''}`}
-                                    </p>
-                                )}
-                            </div>
-                            <div className="skydive-panel__settings" data-testid="skydive-settings">
-                                <div className="skydive-panel__setting">
-                                    <label htmlFor="skydive-model-speed">模型速度</label>
-                                    <select
-                                        id="skydive-model-speed"
-                                        value={modelSpeed}
-                                        onChange={event => { const next = event.target.value as SkydiveModelSpeed; setModelSpeed(next); Promise.resolve().then(() => PatchConfigFields({ skydive_model_speed: next })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ }); }}
-                                    >
-                                        {MODEL_SPEEDS.map(option => (
-                                            <option key={option.id} value={option.id}>{option.label}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div className="skydive-panel__setting">
-                                    <label htmlFor="skydive-mouse-speed">鼠标速度</label>
-                                    <select
-                                        id="skydive-mouse-speed"
-                                        value={mouseSpeed}
-                                        onChange={event => { const next = event.target.value as SkydiveMouseSpeed; setMouseSpeed(next); Promise.resolve().then(() => PatchConfigFields({ skydive_mouse_speed: next })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ }); }}
-                                    >
-                                        {MOUSE_SPEEDS.map(option => (
-                                            <option key={option.id} value={option.id}>{option.label}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div className="skydive-panel__setting skydive-panel__setting--textarea">
-                                    <label htmlFor="skydive-custom-instructions">自定义指令</label>
-                                    <textarea
-                                        id="skydive-custom-instructions"
-                                        rows={2}
-                                        value={customInstructions}
-                                        onChange={event => setCustomInstructions(event.target.value)}
-                                        onBlur={() => {
-                                            if (customInstructions !== customInstructionsCommitted) Promise.resolve().then(() => PatchConfigFields({ skydive_custom_instructions: customInstructions })).then(applyPatchedConfig).catch(() => { /* keep the optimistic value; the next load reconciles */ });
-                                        }}
-                                        placeholder="例如：优先用菜单，不要用快捷键"
-                                    />
-                                </div>
-                                <button type="button" className="skydive-panel__btn" onClick={resetSkydiveMemory}>重置记忆</button>
-                            </div>
-                            <div className="skydive-panel__actions">
-                                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy || !!calibratingStage} onClick={() => void arm()}>
+
+                            <div className="skydive-panel__footer">
+                                <button type="button" className="skydive-panel__btn skydive-panel__btn--cta skydive-panel__btn--block" disabled={primaryBusy || !!calibratingStage} onClick={() => void arm()}>
                                     {primaryBusy ? (pending === 'disarm' ? '停止中…' : '开启中…') : '开启 Skydive'}
                                 </button>
+                                <p className="skydive-panel__foot">
+                                    <span className="skydive-panel__foot-icon" aria-hidden="true"><PanelLockIcon /></span>
+                                    画面与窗口文本只发给你配置的模型服务
+                                </p>
                             </div>
-                            <p className="skydive-panel__foot">
-                                <span className="skydive-panel__foot-icon" aria-hidden="true"><PanelLockIcon /></span>
-                                画面与窗口文本只发给你配置的模型服务
-                            </p>
+                            <SkydiveDiagnosticsPanel />
                         </>
                     )}
-                    <SkydiveDiagnosticsPanel />
                     {renderError()}
                     {phase !== 'arming' && lastError && (
                         <div role="alert" className="skydive-panel__error" data-testid="skydive-panel-last-error">

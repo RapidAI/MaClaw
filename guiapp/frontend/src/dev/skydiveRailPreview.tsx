@@ -79,13 +79,13 @@ function staticIdlePanel() {
                     <p className="skydive-panel__hero-tagline">说出指令，Skydive 替你操作当前窗口</p>
                 </div>
             </div>
-            <ul className="skydive-panel__features">
-                <li>说出指令即可，不用打字</li>
-                <li>读取前台画面与窗口文本，交给你的模型服务</li>
-                <li>密码和付款不会代填</li>
+            <ul className="skydive-panel__caps">
+                <li>语音指令</li>
+                <li>感知前台窗口</li>
+                <li>不代填密码付款</li>
             </ul>
             <div className="skydive-panel__actions">
-                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block">开启 Skydive</button>
+                <button type="button" className="skydive-panel__btn skydive-panel__btn--cta skydive-panel__btn--block">开启 Skydive</button>
             </div>
             <p className="skydive-panel__foot">画面与窗口文本只发给你配置的模型服务</p>
         </>

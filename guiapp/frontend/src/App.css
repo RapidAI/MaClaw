@@ -37720,20 +37720,21 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .skydive-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
+  gap: 8px;
+  padding: 12px 14px;
   border-radius: var(--radius-lg, 12px);
   border: 1px solid var(--theme-border);
   background: var(--theme-surface);
   color: var(--theme-text-primary);
-  box-shadow: var(--shadow-md, 0 1px 2px rgba(30, 58, 95, 0.05), 0 4px 12px -2px rgba(30, 58, 95, 0.10));
+  box-shadow: var(--shadow-lg, 0 4px 16px -2px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06));
   font: inherit;
   text-align: left;
   outline: none;
+  box-sizing: border-box;
   /* The card is viewport-clamped by the component; on very short windows the
-     body scrolls instead of spilling past the clamp. */
-  max-height: calc(100vh - 24px);
-  overflow-y: auto;
+     middle sections scroll while header and footer remain anchored. */
+  max-height: calc(100vh - 20px);
+  overflow: hidden;
 }
 .sidebar[data-ai-theme='light'] .skydive-panel {
   background: var(--theme-surface-muted);
@@ -37742,27 +37743,52 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
+}
+.skydive-panel__head--config {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--theme-border-subtle, var(--theme-border));
 }
 .skydive-panel__mark {
   display: inline-flex;
-  color: var(--theme-primary);
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--theme-primary-strong, var(--theme-primary));
+  background: color-mix(in srgb, var(--theme-primary) 9%, transparent);
+  flex: 0 0 auto;
+}
+.skydive-panel__head-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
 }
 .skydive-panel__name {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
+  line-height: 1.2;
   letter-spacing: 0.01em;
+}
+.skydive-panel__sub {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
 }
 .skydive-panel__chip {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 10px;
+  gap: 5px;
+  padding: 2px 9px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--theme-text-secondary);
   background: color-mix(in srgb, var(--theme-text-secondary) 10%, transparent);
+  flex: 0 0 auto;
 }
 .skydive-panel__chip[data-state='arming'] {
   color: var(--theme-primary-strong, var(--theme-primary));
@@ -37776,8 +37802,8 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .skydive-panel__chip[data-state='on']::before,
 .skydive-panel__chip[data-state='acting']::before {
   content: '';
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
@@ -37803,6 +37829,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border-radius: var(--radius-lg, 12px);
   border: 1px solid color-mix(in srgb, var(--theme-warning, #d99a2b) 32%, transparent);
   background: color-mix(in srgb, var(--theme-warning, #d99a2b) 8%, transparent);
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
 }
 .skydive-panel__consent-head {
   display: flex;
@@ -37817,13 +37846,360 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 .skydive-panel__consent p {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--theme-text-primary);
 }
-/* Hero stage: the panel's visual anchor. Listening/acting show the live
-   waveform; the idle card shows the mark + tagline on a primary-tinted
-   gradient so the panel never reads as a plain text box. */
+/* Compact capability strip in the idle panel: communicates core cues in one line. */
+.skydive-panel__caps {
+  margin: 0;
+  padding: 5px 8px;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--theme-primary) 4.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--theme-primary) 10%, transparent);
+  flex: 0 0 auto;
+}
+.skydive-panel__caps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--theme-text-secondary);
+  white-space: nowrap;
+}
+.skydive-panel__cap-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--theme-primary-strong, var(--theme-primary));
+  opacity: 0.85;
+}
+.skydive-panel__cap-icon svg {
+  width: 13px;
+  height: 13px;
+}
+.skydive-panel__arming {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--theme-primary) 22%, transparent);
+  background: color-mix(in srgb, var(--theme-primary) 6%, transparent);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--theme-text-primary);
+  flex: 0 0 auto;
+}
+/* Scrollable configuration body: keeps header and footer anchored on short viewports. */
+.skydive-panel__body {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 1px;
+  scrollbar-width: thin;
+}
+.skydive-panel__group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--theme-border-subtle, var(--theme-border));
+  background: color-mix(in srgb, var(--theme-text-primary) 2.5%, transparent);
+}
+.skydive-panel__group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.skydive-panel__group-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
+}
+.skydive-panel__text-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--theme-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+.skydive-panel__text-btn:hover:not(:disabled),
+.skydive-panel__text-btn:focus-visible {
+  color: var(--theme-text-primary);
+  background: color-mix(in srgb, var(--theme-primary) 8%, transparent);
+}
+.skydive-panel__text-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary) 48%, transparent);
+  outline-offset: -1px;
+}
+.skydive-panel__text-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.skydive-panel__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+/* 2x2 grid for work card position: eliminates awkward multi-line wrapping. */
+.skydive-panel__pos-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.skydive-panel__pos-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  border-radius: 7px;
+  border: 1px solid var(--theme-border);
+  background: var(--theme-surface);
+  color: var(--theme-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.skydive-panel__pos-btn:hover:not(.is-active) {
+  border-color: color-mix(in srgb, var(--theme-primary) 30%, var(--theme-border));
+  color: var(--theme-text-primary);
+}
+.skydive-panel__pos-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary) 48%, transparent);
+  outline-offset: -2px;
+}
+.skydive-panel__pos-btn.is-active {
+  border-color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
+  background: color-mix(in srgb, var(--theme-primary) 9%, var(--theme-surface));
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+/* Toggle switch row for mini-bar mode. */
+.skydive-panel__switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 11.5px;
+  color: var(--theme-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+.skydive-panel__switch-text {
+  line-height: 1.35;
+}
+.skydive-panel__switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  flex: 0 0 auto;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--theme-switch-track-off, #cbd5e1);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+.skydive-panel__switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--theme-switch-thumb, #ffffff);
+  box-shadow: var(--theme-switch-thumb-shadow, 0 1px 2px rgba(15, 23, 42, 0.25));
+  transition: transform var(--transition-fast);
+}
+.skydive-panel__switch:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary) 48%, transparent);
+  outline-offset: 2px;
+}
+.skydive-panel__switch:checked {
+  background: var(--theme-primary);
+}
+.skydive-panel__switch:checked::after {
+  transform: translateX(13px);
+  background: var(--theme-on-primary, #ffffff);
+}
+/* Segmented control for capture mode. */
+.skydive-panel__segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--theme-control-well, color-mix(in srgb, var(--theme-text-muted) 14%, var(--theme-surface)));
+}
+.skydive-panel__seg-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--theme-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.skydive-panel__seg-btn:hover:not(.is-active) {
+  color: var(--theme-text-primary);
+}
+.skydive-panel__seg-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary) 48%, transparent);
+  outline-offset: -2px;
+}
+.skydive-panel__seg-btn.is-active {
+  background: var(--theme-surface);
+  color: var(--theme-text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+/* Inline voice & voiceprint calibration row. */
+.skydive-panel__calib {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+}
+.skydive-panel__calib-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.skydive-panel__calib-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.skydive-panel__calib-label {
+  font-size: 11.5px;
+  color: var(--theme-text-primary);
+  white-space: nowrap;
+}
+.skydive-panel__calib-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
+  background: color-mix(in srgb, var(--theme-text-secondary) 10%, transparent);
+  white-space: nowrap;
+}
+.skydive-panel__calib-badge.is-ready {
+  color: var(--theme-success, #15803d);
+  background: var(--theme-success-bg, rgba(21, 128, 61, 0.1));
+}
+.skydive-panel__calib-badge.is-busy {
+  color: var(--theme-primary-strong, var(--theme-primary));
+  background: color-mix(in srgb, var(--theme-primary) 12%, transparent);
+}
+.skydive-panel__calib-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.skydive-panel__calib-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--theme-text-secondary);
+}
+.skydive-panel__calib-note.is-active {
+  color: var(--theme-primary-strong, var(--theme-primary));
+  font-weight: 500;
+}
+/* 2-column grid for model/mouse speed selects: wider first column for descriptive model speed labels. */
+.skydive-panel__grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.skydive-panel__setting-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.skydive-panel__setting-col label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--theme-text-secondary);
+}
+.skydive-panel__setting-col select,
+.skydive-panel__setting-col textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  border-radius: 7px;
+  border: 1px solid var(--theme-border);
+  background: var(--theme-surface);
+  color: var(--theme-text-primary);
+  box-sizing: border-box;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.skydive-panel__setting-col select option {
+  background: var(--theme-surface);
+  color: var(--theme-text-primary);
+}
+.skydive-panel__setting-col select:focus,
+.skydive-panel__setting-col textarea:focus {
+  outline: none;
+  border-color: var(--theme-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary) 14%, transparent);
+}
+.skydive-panel__setting-col textarea {
+  resize: vertical;
+  min-height: 44px;
+}
+/* Anchored footer with primary CTA and privacy note. */
+.skydive-panel__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  flex: 0 0 auto;
+}
+/* Hero stage: reused by SkydiveWorkWindow and rail previews. */
 .skydive-panel__stage {
   display: flex;
   flex-direction: column;
@@ -37947,8 +38323,9 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   color: var(--theme-text-secondary);
 }
 .skydive-panel__spinner {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
   border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--theme-primary) 25%, transparent);
   border-top-color: var(--theme-primary);
@@ -37958,62 +38335,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 @media (prefers-reduced-motion: reduce) {
   .skydive-panel__spinner { animation: none; }
 }
-/* Feature rows in the idle card: what it does, in three scannable lines. */
-.skydive-panel__features {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.skydive-panel__features li {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--theme-text-secondary);
-}
-.skydive-panel__feature-icon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  color: var(--theme-primary-strong, var(--theme-primary));
-  background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
-}
 .skydive-panel__actions {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
-}
-.skydive-panel__position {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 14px 0;
-}
-.skydive-panel__position-label {
-  font-size: 12px;
-  color: var(--theme-text-secondary, #6b7280);
-}
-.skydive-panel__position-options {
-  display: flex;
-  gap: 6px;
-}
-.skydive-panel__position-option {
-  flex: 1;
-  padding: 6px 4px;
-  font-size: 12px;
-  border-radius: 8px;
-  border: 1px solid var(--theme-border, #e5e7eb);
-  background: transparent;
-  cursor: pointer;
-  color: inherit;
 }
 .skydive-text-input {
   display: flex;
@@ -38044,53 +38369,6 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   font-size: 12px;
   color: var(--theme-text-secondary, #6b7280);
 }
-.skydive-panel__compact {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px 0;
-  font-size: 12px;
-  cursor: pointer;
-}
-.skydive-panel__settings {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 0;
-  font-size: 12px;
-}
-.skydive-panel__setting {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.skydive-panel__setting label {
-  flex: 0 0 auto;
-  color: var(--theme-text-secondary, #6b7280);
-}
-.skydive-panel__setting select,
-.skydive-panel__setting textarea {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 8px;
-  font-size: 12px;
-  border-radius: 8px;
-  border: 1px solid var(--theme-border, #e5e7eb);
-  background: transparent;
-  color: inherit;
-  box-sizing: border-box;
-}
-.skydive-panel__setting--textarea {
-  align-items: flex-start;
-}
-.skydive-panel__setting textarea {
-  resize: vertical;
-}
-.skydive-panel__position-option.is-active {
-  border-color: var(--theme-primary, #2563eb);
-  color: var(--theme-primary-strong, var(--theme-primary));
-  background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
-}
 .skydive-panel__actions--split .skydive-panel__btn {
   flex: 1;
 }
@@ -38100,23 +38378,32 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 7px 16px;
-  border-radius: 10px;
+  padding: 7px 14px;
+  border-radius: 9px;
   border: 1px solid var(--theme-border);
-  background: transparent;
+  background: var(--theme-surface);
   color: var(--theme-text-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast), filter var(--transition-fast);
 }
+.skydive-panel__btn--sm {
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .skydive-panel__btn--ghost {
+  background: transparent;
   color: var(--theme-text-secondary);
 }
 .skydive-panel__btn:hover:not(:disabled),
 .skydive-panel__btn:focus-visible {
-  background: color-mix(in srgb, var(--theme-primary) 8%, transparent);
+  background: color-mix(in srgb, var(--theme-primary) 8%, var(--theme-surface));
+  border-color: color-mix(in srgb, var(--theme-primary) 30%, var(--theme-border));
 }
 .skydive-panel__btn--ghost:hover:not(:disabled) {
   background: color-mix(in srgb, var(--theme-text-secondary) 8%, transparent);
@@ -38126,22 +38413,36 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   outline-offset: -2px;
 }
 .skydive-panel__btn:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: default;
 }
 .skydive-panel__btn--block {
   width: 100%;
   padding: 9px 16px;
 }
+/* High-contrast CTA class: intentionally avoids the substring "primary" so the
+   global pale-button sweep does not wash out the single main launch action. */
+.skydive-panel__btn--cta {
+  border-color: transparent;
+  background: linear-gradient(145deg, var(--theme-primary-strong, var(--theme-primary)) 0%, var(--theme-primary) 100%);
+  color: var(--theme-on-primary, #ffffff);
+  font-size: 13px;
+  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--theme-primary) 45%, transparent);
+}
+.skydive-panel__btn--cta:hover:not(:disabled),
+.skydive-panel__btn--cta:focus-visible {
+  border-color: transparent;
+  background: linear-gradient(145deg, var(--theme-primary-strong, var(--theme-primary)) 0%, var(--theme-primary) 100%);
+  color: var(--theme-on-primary, #ffffff);
+  filter: brightness(1.08);
+  box-shadow: 0 4px 12px -3px color-mix(in srgb, var(--theme-primary) 55%, transparent);
+}
 .skydive-panel__btn--primary {
   border-color: transparent;
   background: linear-gradient(145deg, var(--theme-primary-strong, var(--theme-primary)) 0%, var(--theme-primary) 100%);
-  color: #fff;
+  color: var(--theme-on-primary, #ffffff);
   box-shadow: 0 3px 8px -3px color-mix(in srgb, var(--theme-primary) 55%, transparent);
 }
-/* The generic hover wash above is (0,3,0) and would stomp the gradient at
-   (0,1,0) — the filled buttons re-declare their own background under every
-   interactive state instead of relying on source order. */
 .skydive-panel__btn--primary:hover:not(:disabled),
 .skydive-panel__btn--primary:focus-visible {
   background: linear-gradient(145deg, var(--theme-primary-strong, var(--theme-primary)) 0%, var(--theme-primary) 100%);
@@ -38161,26 +38462,166 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   margin: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--theme-text-secondary);
+  justify-content: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
 }
 .skydive-panel__foot-icon {
   flex: 0 0 auto;
   display: inline-flex;
-  opacity: 0.8;
+  opacity: 0.75;
+}
+/* Collapsible diagnostics drawer at the bottom of the panel. */
+.skydive-panel__diagnostics {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--theme-border-subtle, var(--theme-border));
+  padding-top: 6px;
+}
+.skydive-panel__diagnostics-details {
+  display: block;
+}
+.skydive-panel__diagnostics-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--theme-text-secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+.skydive-panel__diagnostics-summary::-webkit-details-marker {
+  display: none;
+}
+.skydive-panel__diagnostics-summary::before {
+  content: '▸';
+  font-size: 10px;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
+  transition: transform var(--transition-fast);
+}
+.skydive-panel__diagnostics-details[open] .skydive-panel__diagnostics-summary::before {
+  transform: rotate(90deg);
+}
+.skydive-panel__diagnostics-summary:hover {
+  background: color-mix(in srgb, var(--theme-primary) 6%, transparent);
+  color: var(--theme-text-primary);
+}
+.skydive-panel__diagnostics-summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary) 48%, transparent);
+  outline-offset: -1px;
+}
+.skydive-panel__diagnostics-title {
+  margin-right: auto;
+}
+.skydive-panel__diagnostics-count {
+  padding: 0 6px;
+  min-width: 18px;
+  text-align: center;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--theme-text-secondary);
+  background: color-mix(in srgb, var(--theme-text-secondary) 10%, transparent);
+}
+.skydive-panel__diagnostics-count.is-active {
+  color: var(--theme-primary-strong, var(--theme-primary));
+  background: color-mix(in srgb, var(--theme-primary) 12%, transparent);
+}
+.skydive-panel__diagnostics-body {
+  margin-top: 6px;
+}
+.skydive-panel__diagnostics-empty {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--theme-text-primary) 2.5%, transparent);
+  font-size: 11px;
+  color: var(--theme-text-muted, var(--theme-text-secondary));
+  text-align: center;
+}
+.skydive-panel__diagnostics-list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 132px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  border-radius: 7px;
+  border: 1px solid var(--theme-border-subtle, var(--theme-border));
+  background: var(--theme-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.skydive-panel__diagnostics-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--theme-text-secondary);
+  background: color-mix(in srgb, var(--theme-text-primary) 2.5%, transparent);
+}
+.skydive-diag__ts {
+  color: var(--theme-text-muted, var(--theme-text-secondary));
+}
+.skydive-diag__phase {
+  font-weight: 600;
+  color: var(--theme-text-primary);
+}
+.skydive-diag__tool {
+  color: var(--theme-primary-strong, var(--theme-primary));
+}
+.skydive-diag__num {
+  color: var(--theme-text-secondary);
+}
+.skydive-diag__status {
+  padding: 0 4px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.skydive-diag__status.is-ok {
+  color: var(--theme-success, #15803d);
+  background: var(--theme-success-bg, rgba(21, 128, 61, 0.1));
+}
+.skydive-diag__status.is-fail {
+  color: var(--theme-danger, #dc2626);
+  background: var(--theme-danger-bg, rgba(220, 38, 38, 0.08));
+}
+.skydive-panel__notice {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--theme-success, #15803d) 32%, transparent);
+  background: var(--theme-success-bg, rgba(21, 128, 61, 0.08));
+  color: var(--theme-success, #15803d);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+  flex: 0 0 auto;
 }
 .skydive-panel__error {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-lg, 12px);
+  padding: 7px 10px;
+  border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--theme-danger, #d64545) 35%, transparent);
   background: color-mix(in srgb, var(--theme-danger, #d64545) 8%, transparent);
   color: var(--theme-danger, #d64545);
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.45;
   word-break: break-word;
+  flex: 0 0 auto;
 }
 /* The Skydive work-card window (boot flag __MACLAW_SKYDIVE_WORK__): a
    frameless always-on-top window centered over the main window, reusing the

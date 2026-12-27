@@ -2001,6 +2001,12 @@ func (a *App) attachTraeAccount(cfg corelib.MaclawLLMConfig, p corelib.MaclawLLM
 	if strings.TrimSpace(stored.DeviceID) != "" {
 		cfg.TraeDeviceID = strings.TrimSpace(stored.DeviceID)
 	}
+	if strings.TrimSpace(stored.UserID) != "" {
+		cfg.TraeUserID = strings.TrimSpace(stored.UserID)
+	}
+	if strings.TrimSpace(stored.RefreshToken) != "" {
+		cfg.TraeRefreshToken = strings.TrimSpace(stored.RefreshToken)
+	}
 	return cfg
 }
 
@@ -2034,6 +2040,37 @@ func (a *App) attachWorkBuddyAccount(cfg corelib.MaclawLLMConfig, p corelib.Macl
 		cfg.WorkBuddyRefreshToken = strings.TrimSpace(stored.RefreshToken)
 	}
 	return cfg
+}
+
+func (a *App) reattachVendorAccountForConfig(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
+	if a == nil || (!workbuddy.Matches(cfg) && !trae.Matches(cfg.ProviderName, cfg.URL)) {
+		return cfg
+	}
+	data := a.GetMaclawLLMProviders()
+	id := strings.TrimSpace(cfg.ProviderID)
+	name := strings.TrimSpace(cfg.ProviderName)
+	attach := func(p corelib.MaclawLLMProvider) corelib.MaclawLLMConfig {
+		return a.attachTraeAccount(a.attachWorkBuddyAccount(cfg, p), p)
+	}
+	if id != "" {
+		for _, p := range data.Providers {
+			if maclawLLMProviderIDForRead(p) == id {
+				return attach(p)
+			}
+		}
+	}
+	if name != "" {
+		for _, p := range data.Providers {
+			if corelib.MaclawLLMProviderNameEqual(p.Name, name) {
+				return attach(p)
+			}
+		}
+	}
+	return attach(corelib.MaclawLLMProvider{
+		Name:     cfg.ProviderName,
+		URL:      cfg.URL,
+		AuthType: cfg.AuthType,
+	})
 }
 
 // legacyMaclawLLMCurrentProviderName resolves a name-only (pre-profile)
@@ -4793,6 +4830,123 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 					return err
 				}
 				a.kickCloudMiniMaxTokenSync()
+				return nil
+			}
+			saveVendorRefresh := func(accessToken, refreshToken string, expiresAt int64) error {
+				if strings.TrimSpace(accessToken) == "" {
+					return fmt.Errorf("token refresh failed: empty access_token")
+				}
+				p.Key = accessToken
+				p.OAuthAccessToken = accessToken
+				if strings.TrimSpace(refreshToken) != "" {
+					p.RefreshToken = refreshToken
+				}
+				if expiresAt > 0 {
+					p.TokenExpiresAt = expiresAt
+				}
+				data.Providers[i] = p
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				a.kickDesktopBotOAuthSync()
+				return nil
+			}
+			wbProfile, wbOK := workbuddy.ProfileByName(p.Name)
+			if !wbOK {
+				wbProfile, wbOK = workbuddy.ProfileByURL(p.URL)
+			}
+			if wbOK {
+				if force || oauth.NeedsRefresh(p) {
+					if strings.TrimSpace(p.RefreshToken) == "" {
+						if force && !oauth.NeedsRefresh(p) {
+							return nil
+						}
+						return fmt.Errorf("refresh_token is empty, please re-login (%s OAuth)", wbProfile.Name)
+					}
+					refreshed, err := workbuddy.Refresh(ctx, wbProfile, workbuddy.AccountCredential{
+						AccessToken:  p.Key,
+						RefreshToken: p.RefreshToken,
+						ExpiresAt:    p.TokenExpiresAt,
+					}, llmOrEnvProxy)
+					if err != nil {
+						return fmt.Errorf("token refresh failed: %w", err)
+					}
+					return saveVendorRefresh(refreshed.AccessToken, refreshed.RefreshToken, refreshed.ExpiresAt)
+				}
+				return nil
+			}
+			if cursorcode.IsProviderName(p.Name) {
+				if force || oauth.NeedsRefresh(p) {
+					if strings.TrimSpace(p.RefreshToken) == "" {
+						if force && !oauth.NeedsRefresh(p) {
+							return nil
+						}
+						return fmt.Errorf("refresh_token is empty, please re-login (%s OAuth)", cursorcode.Name)
+					}
+					refreshed, err := cursorcode.Refresh(ctx, p.RefreshToken)
+					if err != nil {
+						return fmt.Errorf("token refresh failed: %w", err)
+					}
+					return saveVendorRefresh(refreshed.AccessToken, refreshed.RefreshToken, refreshed.ExpiresAt)
+				}
+				return nil
+			}
+			if profile, ok := qoder.ProfileByName(p.Name); ok {
+				if force || oauth.NeedsRefresh(p) {
+					if strings.TrimSpace(p.RefreshToken) == "" {
+						if force && !oauth.NeedsRefresh(p) {
+							return nil
+						}
+						return fmt.Errorf("refresh_token is empty, please re-login (%s OAuth)", profile.Name)
+					}
+					refreshed, err := qoder.Refresh(ctx, profile, p.RefreshToken, qoder.MachineID())
+					if err != nil {
+						return fmt.Errorf("token refresh failed: %w", err)
+					}
+					return saveVendorRefresh(refreshed.AccessToken, refreshed.RefreshToken, refreshed.ExpiresAt)
+				}
+				return nil
+			}
+			traeProfile, traeOK := trae.ProfileByName(p.Name)
+			if !traeOK {
+				traeProfile, traeOK = trae.ProfileByChatHost(p.URL)
+			}
+			if traeOK {
+				if force || oauth.NeedsRefresh(p) {
+					if strings.TrimSpace(p.RefreshToken) == "" {
+						if force && !oauth.NeedsRefresh(p) {
+							return nil
+						}
+						return fmt.Errorf("refresh_token is empty, please re-login (%s OAuth)", traeProfile.Name)
+					}
+					refreshed, err := trae.Refresh(ctx, traeProfile, p.RefreshToken, "", "")
+					if err != nil {
+						return fmt.Errorf("token refresh failed: %w", err)
+					}
+					if refreshed == nil {
+						return fmt.Errorf("token refresh failed: empty response")
+					}
+					return saveVendorRefresh(refreshed.AccessToken, refreshed.RefreshToken, refreshed.ExpiresAt)
+				}
+				return nil
+			}
+			if lobsterai.Matches(p.Name, p.URL) {
+				if force || oauth.NeedsRefresh(p) {
+					if strings.TrimSpace(p.RefreshToken) == "" {
+						if force && !oauth.NeedsRefresh(p) {
+							return nil
+						}
+						return fmt.Errorf("refresh_token is empty, please re-login (%s OAuth)", lobsterai.Name)
+					}
+					refreshed, err := lobsterai.Refresh(ctx, p.RefreshToken, "", "", "")
+					if err != nil {
+						return fmt.Errorf("token refresh failed: %w", err)
+					}
+					if refreshed == nil {
+						return fmt.Errorf("token refresh failed: empty response")
+					}
+					return saveVendorRefresh(refreshed.AccessToken, refreshed.RefreshToken, refreshed.ExpiresAt)
+				}
 				return nil
 			}
 			if isXAIGrokOAuthProvider(p) && (force || oauth.NeedsRefresh(p)) {

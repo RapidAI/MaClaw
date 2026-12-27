@@ -492,15 +492,24 @@ func TestSkydiveIsSelfHUDWindow(t *testing.T) {
 	}
 }
 
-func TestSkydiveFinishUtterance_NoiseDoesNotRefreshFreshnessOrNoopStreak(t *testing.T) {
+func TestSkydiveFinishUtterance_NoiseDoesNotCorruptGoalOrInFlightState(t *testing.T) {
 	app := skydiveV6Arm(t)
 	oldAt := time.Now().Add(-5 * time.Minute)
 	skydiveRT.mu.Lock()
+	skydiveRT.goal = "打开记事本"
 	skydiveRT.utteranceAt = oldAt
 	skydiveRT.noopStreak = 3
+	skydiveRT.voiceRunning = true
+	skydiveRT.voiceActiveKey = "打开记事本"
 	skydiveRT.mu.Unlock()
+	t.Cleanup(func() {
+		skydiveRT.mu.Lock()
+		skydiveRT.voiceRunning = false
+		skydiveRT.voiceActiveKey = ""
+		skydiveRT.mu.Unlock()
+	})
 
-	for _, noise := range []string{"", "嗯。", "The."} {
+	for _, noise := range []string{"", "嗯。", "The.", "打开."} {
 		if err := app.SkydiveFinishUtterance(noise); err != nil {
 			t.Fatalf("SkydiveFinishUtterance(%q) err = %v", noise, err)
 		}
@@ -508,12 +517,31 @@ func TestSkydiveFinishUtterance_NoiseDoesNotRefreshFreshnessOrNoopStreak(t *test
 	skydiveRT.mu.Lock()
 	gotAt := skydiveRT.utteranceAt
 	gotStreak := skydiveRT.noopStreak
+	gotGoal := skydiveRT.goal
 	skydiveRT.mu.Unlock()
 	if !gotAt.Equal(oldAt) {
-		t.Fatalf("noise finish refreshed utteranceAt from %v to %v", oldAt, gotAt)
+		t.Fatalf("noise finish during voice refreshed utteranceAt from %v to %v", oldAt, gotAt)
 	}
 	if gotStreak != 3 {
-		t.Fatalf("noise finish reset noopStreak to %d, want 3", gotStreak)
+		t.Fatalf("noise finish during voice reset noopStreak to %d, want 3", gotStreak)
+	}
+	if gotGoal != "打开记事本" {
+		t.Fatalf("noise finish corrupted goal to %q, want %q", gotGoal, "打开记事本")
+	}
+
+	// Even when idle, noise finishes must never overwrite goal.
+	skydiveRT.mu.Lock()
+	skydiveRT.voiceRunning = false
+	skydiveRT.voiceActiveKey = ""
+	skydiveRT.mu.Unlock()
+	if err := app.SkydiveFinishUtterance("打开."); err != nil {
+		t.Fatalf("SkydiveFinishUtterance(idle bare verb) err = %v", err)
+	}
+	skydiveRT.mu.Lock()
+	gotGoal = skydiveRT.goal
+	skydiveRT.mu.Unlock()
+	if gotGoal != "打开记事本" {
+		t.Fatalf("idle noise finish corrupted goal to %q, want %q", gotGoal, "打开记事本")
 	}
 }
 
@@ -531,5 +559,36 @@ func TestSkydiveWorkCardDefaultTopRightCompact(t *testing.T) {
 	}
 	if x != 1920-w-16 || y != 16 {
 		t.Fatalf("top_right placement = (%d,%d), want (%d,%d)", x, y, 1920-w-16, 16)
+	}
+}
+
+func TestSkydivePromptHidesZoomWithoutImage(t *testing.T) {
+	noImgVoice := skydiveVoicePromptWithVision("打开计算器", false)
+	if strings.Contains(noImgVoice, "zoom ") {
+		t.Fatalf("voice prompt without image must not advertise zoom: %s", noImgVoice)
+	}
+	noImgWake := skydiveWakePromptWithVision(false)
+	if strings.Contains(noImgWake, "zoom ") {
+		t.Fatalf("wake prompt without image must not advertise zoom: %s", noImgWake)
+	}
+	withImgVoice := skydiveVoicePromptWithVision("打开计算器", true)
+	if !strings.Contains(withImgVoice, "zoom ") {
+		t.Fatalf("voice prompt with image should advertise zoom")
+	}
+}
+
+func TestSkydiveBareVerbFragmentsIgnoredAsNoise(t *testing.T) {
+	for _, frag := range []string{"打开.", "打开。", "关闭", "输入", "open"} {
+		if !skydivePartialTextIsNoise(skydivePartialTextKey(frag)) {
+			t.Errorf("bare verb fragment %q should be treated as noise", frag)
+		}
+	}
+	if skydivePartialTextIsNoise(skydivePartialTextKey("打开记事本。")) {
+		t.Error("complete command '打开记事本。' must not be treated as noise")
+	}
+	for _, alias := range []string{"记事本", "记事板", "记事版", "计事本"} {
+		if got := skydiveResolveAppAlias(alias); got != "notepad.exe" {
+			t.Errorf("skydiveResolveAppAlias(%q) = %q, want notepad.exe", alias, got)
+		}
 	}
 }

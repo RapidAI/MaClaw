@@ -1303,6 +1303,57 @@ type MaclawLLMConfig struct {
 // IsResponsesAPI reports whether this config targets the OpenAI Responses API.
 // This matches both "responses" (HTTP+SSE) and "responses-ws" (WebSocket) so
 // that non-streaming fallback paths work for WebSocket providers.
+// WithRefreshedAuth copies refreshed OAuth/SSO credentials and vendor account
+// headers from src onto c, leaving unspecified fields untouched.
+func (c MaclawLLMConfig) WithRefreshedAuth(src MaclawLLMConfig) MaclawLLMConfig {
+	if key := strings.TrimSpace(src.Key); key != "" {
+		c.Key = src.Key
+	}
+	if authType := strings.TrimSpace(src.AuthType); authType != "" {
+		c.AuthType = src.AuthType
+	}
+	if token := strings.TrimSpace(src.WorkBuddyRefreshToken); token != "" {
+		c.WorkBuddyRefreshToken = token
+	}
+	if domain := strings.TrimSpace(src.WorkBuddyDomain); domain != "" {
+		c.WorkBuddyDomain = domain
+	}
+	if userID := strings.TrimSpace(src.WorkBuddyUserID); userID != "" {
+		c.WorkBuddyUserID = userID
+	}
+	if enterpriseID := strings.TrimSpace(src.WorkBuddyEnterpriseID); enterpriseID != "" {
+		c.WorkBuddyEnterpriseID = enterpriseID
+	}
+	if machineID := strings.TrimSpace(src.TraeMachineID); machineID != "" {
+		c.TraeMachineID = machineID
+	}
+	if deviceID := strings.TrimSpace(src.TraeDeviceID); deviceID != "" {
+		c.TraeDeviceID = deviceID
+	}
+	if userID := strings.TrimSpace(src.TraeUserID); userID != "" {
+		c.TraeUserID = userID
+	}
+	if token := strings.TrimSpace(src.TraeRefreshToken); token != "" {
+		c.TraeRefreshToken = token
+	}
+	if machineID := strings.TrimSpace(src.QoderMachineID); machineID != "" {
+		c.QoderMachineID = machineID
+	}
+	if userID := strings.TrimSpace(src.QoderUserID); userID != "" {
+		c.QoderUserID = userID
+	}
+	if uuid := strings.TrimSpace(src.LobsterAISessionUUID); uuid != "" {
+		c.LobsterAISessionUUID = uuid
+	}
+	if keyfrom := strings.TrimSpace(src.LobsterAIFirstKeyfrom); keyfrom != "" {
+		c.LobsterAIFirstKeyfrom = keyfrom
+	}
+	if userID := strings.TrimSpace(src.LobsterAIUserID); userID != "" {
+		c.LobsterAIUserID = userID
+	}
+	return c
+}
+
 func (c MaclawLLMConfig) IsResponsesAPI() bool {
 	w := strings.ToLower(strings.TrimSpace(c.WireAPI))
 	return w == "responses" || w == "responses-ws"

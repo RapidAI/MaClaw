@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,7 +25,30 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 		return
 	}
 	text := strings.TrimSpace(reply.SendToUser)
+	note, hasFiles := unfetchedAttachmentNote(reply)
 	if text == "" {
+		// Nothing to say to the person, but if an admit entry is still sitting
+		// unfetched (e.g. a server-started mailbox wake or a run that ended
+		// without a result), settle it after the normal fetch window so it
+		// does not stay leaked in tasks_json forever.
+		if !hasFiles && s.desktopResultUnfetched(tenantID, userID, botID, runID) {
+			wait := desktopResultFetchWait
+			go func() {
+				timer := time.NewTimer(wait)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-s.done():
+					return
+				}
+				if !s.desktopResultUnfetched(tenantID, userID, botID, runID) {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = s.AckDesktopTask(ctx, tenantID, userID, botID, runID)
+			}()
+		}
 		return // nothing for the person: a quiet finish stays quiet
 	}
 	// Belt-and-suspenders for the readmit path (no xdel- client key): a run
@@ -41,7 +65,6 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 	// dropped them for good). The said text names what was not shown, and a
 	// result with attachments is not acked, so the GUI's pending pull still
 	// brings the files when it next runs.
-	note, hasFiles := unfetchedAttachmentNote(reply)
 	wait := desktopResultFetchWait
 	// Arming the timer is part of the chain's evidence: post_end plus this
 	// line, then exactly one of result_skip (fetched / already_in_transcript)
@@ -49,7 +72,13 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 	// means the process died or the goroutine never ran — not a quiet finish.
 	traceBot(botID, "result_watch", nil, "run", runID, "wait_ms", traceMS(wait))
 	go func() {
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-s.done():
+			return
+		}
 		if !s.desktopResultUnfetched(tenantID, userID, botID, runID) {
 			// The healthy path is worth one line too: an ack that arrives in
 			// time is the proof the delivery chain works, and its absence
@@ -84,8 +113,10 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 		}
 		_, err := s.sayWith(ctx, tenantID, userID, botID, "", said, "run-result:"+runID, files, "outcome")
 		traceBot(botID, "result_said", err, "run", runID, "reason", "not_fetched", "files", fmt.Sprintf("%d", len(files)))
-		if err == nil && (!hasFiles || stored) {
-			// Said once: a GUI that opens later must not show it again.
+		if (err == nil && (!hasFiles || stored)) || errors.Is(err, ErrWorkerSay) {
+			// Said once (or refused because this bot is currently an active
+			// worker reporting to its router): settle the admit so a GUI that
+			// opens later does not show it again and tasks_json does not leak.
 			_ = s.AckDesktopTask(ctx, tenantID, userID, botID, runID)
 		}
 	}()

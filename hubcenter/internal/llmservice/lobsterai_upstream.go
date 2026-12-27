@@ -71,14 +71,26 @@ func lobsterAICredentialNeedsRefresh(cred lobsterAICredential, now time.Time) bo
 	return cred.ExpiresAt-300 <= now.Unix()
 }
 
+var lobsterAIRefreshFn = lobsterai.Refresh
+
 func refreshLobsterAIProvider(ctx context.Context, provider *llmpool.ProviderConfig) *llmpool.ProviderConfig {
+	updated, _ := refreshLobsterAIProviderMaybeForce(ctx, provider, false)
+	return updated
+}
+
+func forceRefreshLobsterAIProvider(ctx context.Context, provider *llmpool.ProviderConfig) (*llmpool.ProviderConfig, bool) {
+	return refreshLobsterAIProviderMaybeForce(ctx, provider, true)
+}
+
+func refreshLobsterAIProviderMaybeForce(ctx context.Context, provider *llmpool.ProviderConfig, force bool) (*llmpool.ProviderConfig, bool) {
 	if provider == nil || strings.TrimSpace(provider.AuthKind) != llmpool.ProviderAuthLobsterAI {
-		return provider
+		return provider, false
 	}
 	cred := lobsterAICredentialOf(provider)
-	if !lobsterAICredentialNeedsRefresh(cred, time.Now()) {
-		return provider
+	if !force && !lobsterAICredentialNeedsRefresh(cred, time.Now()) {
+		return provider, false
 	}
+	prevKey := strings.TrimSpace(provider.APIKey)
 	guard := lobsterAIRefreshGuard(provider.ID)
 	guard.Lock()
 	defer guard.Unlock()
@@ -86,18 +98,29 @@ func refreshLobsterAIProvider(ctx context.Context, provider *llmpool.ProviderCon
 	if latest := loadLobsterAIProvider(ctx, provider.ID); latest != nil && latest.AuthKind == llmpool.ProviderAuthLobsterAI {
 		current = latest
 	}
-	cred = lobsterAICredentialOf(current)
-	if !lobsterAICredentialNeedsRefresh(cred, time.Now()) {
-		return current
+	if force && strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey {
+		return current, true
 	}
-	token, err := lobsterai.Refresh(ctx, cred.RefreshToken, cred.SessionUUID, cred.FirstKeyfrom, cred.UserID)
+	cred = lobsterAICredentialOf(current)
+	if !force && !lobsterAICredentialNeedsRefresh(cred, time.Now()) {
+		return current, strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey
+	}
+	if strings.TrimSpace(cred.RefreshToken) == "" {
+		return current, false
+	}
+	token, err := lobsterAIRefreshFn(ctx, cred.RefreshToken, cred.SessionUUID, cred.FirstKeyfrom, cred.UserID)
 	if err != nil {
-		log.Printf("[llm] lobsterai refresh provider=%s: %v", current.ID, err)
-		return current
+		log.Printf("[llm] lobsterai refresh provider=%s force=%t: %v", current.ID, force, err)
+		return current, false
+	}
+	if token == nil || strings.TrimSpace(token.AccessToken) == "" {
+		return current, false
 	}
 	next := *current
 	next.APIKey = token.AccessToken
-	next.LobsterAIRefreshToken = token.RefreshToken
+	if strings.TrimSpace(token.RefreshToken) != "" {
+		next.LobsterAIRefreshToken = token.RefreshToken
+	}
 	next.LobsterAIExpiresAt = token.ExpiresAt
 	if strings.TrimSpace(token.UUID) != "" {
 		next.LobsterAISessionUUID = token.UUID
@@ -118,7 +141,7 @@ func refreshLobsterAIProvider(ctx context.Context, provider *llmpool.ProviderCon
 	}); err != nil {
 		log.Printf("[llm] lobsterai persist provider=%s: %v", next.ID, err)
 	}
-	return &next
+	return &next, strings.TrimSpace(next.APIKey) != "" && strings.TrimSpace(next.APIKey) != prevKey
 }
 
 func lobsterAIRefreshGuard(id string) *sync.Mutex {
@@ -200,25 +223,30 @@ func tryForwardLobsterAI(ctx context.Context, client *http.Client, provider *llm
 	if _, ok := lobsterAIMaclawConfig(provider, upstreamModel); !ok {
 		return nil, false, nil
 	}
+	baseClient := client
 	provider = refreshLobsterAIProvider(ctx, provider)
-	cfg, ok := lobsterAIMaclawConfig(provider, upstreamModel)
-	if !ok {
-		return nil, false, nil
-	}
-	client = lobsterai.WrapClient(client)
-	var (
-		respBody   []byte
-		statusCode int
-		err        error
-	)
-	if retry {
-		respBody, statusCode, _, err = corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, body, client, responseModel)
-	} else {
+	sendOnce := func(p *llmpool.ProviderConfig) ([]byte, int, error) {
+		cfg, ok := lobsterAIMaclawConfig(p, upstreamModel)
+		if !ok {
+			return nil, 0, fmt.Errorf("lobsterai config unavailable")
+		}
+		reqClient := lobsterai.WrapClient(baseClient)
 		fwd := make(map[string]any, len(body))
 		for k, v := range body {
 			fwd[k] = v
 		}
-		respBody, statusCode, err = corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, client, responseModel)
+		if retry {
+			respBody, statusCode, _, err := corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, fwd, reqClient, responseModel)
+			return respBody, statusCode, err
+		}
+		return corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, reqClient, responseModel)
+	}
+	respBody, statusCode, err := sendOnce(provider)
+	if statusCode == http.StatusUnauthorized && strings.TrimSpace(provider.AuthKind) == llmpool.ProviderAuthLobsterAI {
+		if refreshed, rotated := forceRefreshLobsterAIProvider(ctx, provider); rotated {
+			provider = refreshed
+			respBody, statusCode, err = sendOnce(provider)
+		}
 	}
 	if err != nil {
 		if statusCode >= 400 && statusCode <= 599 {

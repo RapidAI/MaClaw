@@ -1102,12 +1102,16 @@ func (p *ProjectTabSessionPersist) loadConversationArchiveMessageDB(tabID, id st
 			baseKey := conversationStorageKeyFromID(id)
 			dupPrefix := baseKey + "#dup:"
 			dupUpper := baseKey + "#dup;"
+			// Prefer the archive bucket, falling back to the hot bucket when a
+			// compacted turn is still inside the hot window (SyncProjectTabConversation
+			// keeps the fuller stored row in place instead of overwriting it).
+			var foundBucket int
 			var storageKey string
-			rowErr := db.QueryRow(`SELECT message_id FROM tab_conversation_order
-				WHERE tab_id = ? AND bucket = ? AND (message_id = ? OR (message_id >= ? AND message_id < ?))
-				ORDER BY position ASC LIMIT 1`,
-				tabID, conversationBucketArchive, baseKey, dupPrefix, dupUpper,
-			).Scan(&storageKey)
+			rowErr := db.QueryRow(`SELECT bucket, message_id FROM tab_conversation_order
+				WHERE tab_id = ? AND bucket IN (?, ?) AND (message_id = ? OR (message_id >= ? AND message_id < ?))
+				ORDER BY CASE WHEN bucket = ? THEN 0 ELSE 1 END, position ASC LIMIT 1`,
+				tabID, conversationBucketArchive, conversationBucketHot, baseKey, dupPrefix, dupUpper, conversationBucketArchive,
+			).Scan(&foundBucket, &storageKey)
 			if errors.Is(rowErr, sql.ErrNoRows) {
 				return nil
 			}
@@ -1118,7 +1122,11 @@ func (p *ProjectTabSessionPersist) loadConversationArchiveMessageDB(tabID, id st
 			if loadErr != nil {
 				return fmt.Errorf("load conversation archive message %s/%s: %w", tabID, id, loadErr)
 			}
-			normalizedMsg = conversationViewMap(values[storageKey])
+			candidate := conversationViewMap(values[storageKey])
+			if foundBucket == conversationBucketHot && !storedValueFuller(candidate) {
+				return nil
+			}
+			normalizedMsg = candidate
 			return nil
 		}
 		err := db.QueryRow(`SELECT messages_json FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&legacyRaw)

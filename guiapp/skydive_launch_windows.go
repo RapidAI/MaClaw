@@ -33,6 +33,9 @@ func skydiveLaunchAppOS(app string) (string, error) {
 		// Static built-in URI schemes (e.g. "ms-clock:", "ms-settings:") open
 		// Windows UWP/MSIX system apps directly through ShellExecuteW.
 		if strings.HasSuffix(alias, ":") {
+			if !skydiveWindowsURISchemeRegistered(alias) {
+				return "", fmt.Errorf("application not installed: %s (%s)", query, alias)
+			}
 			if err := skydiveShellOpen(alias); err != nil {
 				return "", err
 			}
@@ -66,6 +69,19 @@ func skydiveLaunchAppOS(app string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("application not found: %s", query)
+}
+
+func skydiveWindowsURISchemeRegistered(uri string) bool {
+	scheme := strings.TrimSuffix(strings.TrimSpace(uri), ":")
+	if scheme == "" {
+		return false
+	}
+	k, err := registry.OpenKey(registry.CLASSES_ROOT, scheme, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	_ = k.Close()
+	return true
 }
 
 func skydiveExpandWinEnv(s string) string {

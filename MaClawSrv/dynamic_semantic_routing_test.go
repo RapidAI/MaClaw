@@ -197,6 +197,12 @@ func TestSrvIntentLLMConfigMarksOnlyHubClassify(t *testing.T) {
 	if alwaysOn.ThinkingMode != "enabled" || alwaysOn.HubManaged || alwaysOn.MaxOutputTokens != 8192 {
 		t.Fatalf("always-on thinking model = %+v", alwaysOn)
 	}
+	minimaxFlash := srvIntentLLMConfig(corelib.MaclawLLMConfig{
+		URL: "https://agent.minimax.cn/mavis/api/v1/llm", Model: "DeepSeek-Flash", Protocol: "anthropic",
+	})
+	if minimaxFlash.ThinkingMode != "disabled" || minimaxFlash.MaxOutputTokens != srvIntentReasoningMaxOutputTokens {
+		t.Fatalf("MiniMax DeepSeek-Flash must reserve reasoning headroom (%d), got %+v", srvIntentReasoningMaxOutputTokens, minimaxFlash)
+	}
 }
 
 func TestSrvEmbedderAttachSkipsAWarmModel(t *testing.T) {

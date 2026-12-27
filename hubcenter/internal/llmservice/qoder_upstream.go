@@ -162,14 +162,26 @@ func qoderCredentialNeedsRefresh(cred qoderCredential, now time.Time) bool {
 	return cred.ExpiresAt-300 <= now.Unix()
 }
 
+var qoderRefreshFn = qoder.Refresh
+
 func refreshQoderProvider(ctx context.Context, provider *llmpool.ProviderConfig) *llmpool.ProviderConfig {
+	updated, _ := refreshQoderProviderMaybeForce(ctx, provider, false)
+	return updated
+}
+
+func forceRefreshQoderProvider(ctx context.Context, provider *llmpool.ProviderConfig) (*llmpool.ProviderConfig, bool) {
+	return refreshQoderProviderMaybeForce(ctx, provider, true)
+}
+
+func refreshQoderProviderMaybeForce(ctx context.Context, provider *llmpool.ProviderConfig, force bool) (*llmpool.ProviderConfig, bool) {
 	if provider == nil || strings.TrimSpace(provider.AuthKind) != llmpool.ProviderAuthQoder {
-		return provider
+		return provider, false
 	}
 	cred := qoderCredentialOf(provider)
-	if !qoderCredentialNeedsRefresh(cred, time.Now()) {
-		return provider
+	if !force && !qoderCredentialNeedsRefresh(cred, time.Now()) {
+		return provider, false
 	}
+	prevKey := strings.TrimSpace(provider.APIKey)
 	guard := qoderRefreshGuard(provider.ID)
 	guard.Lock()
 	defer guard.Unlock()
@@ -177,22 +189,37 @@ func refreshQoderProvider(ctx context.Context, provider *llmpool.ProviderConfig)
 	if latest := loadQoderProvider(ctx, provider.ID); latest != nil && latest.AuthKind == llmpool.ProviderAuthQoder {
 		current = latest
 	}
+	if force && strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey {
+		return current, true
+	}
 	cred = qoderCredentialOf(current)
-	if !qoderCredentialNeedsRefresh(cred, time.Now()) {
-		return current
+	if !force && !qoderCredentialNeedsRefresh(cred, time.Now()) {
+		return current, strings.TrimSpace(current.APIKey) != "" && strings.TrimSpace(current.APIKey) != prevKey
+	}
+	if strings.TrimSpace(cred.RefreshToken) == "" {
+		return current, false
 	}
 	profile, ok := qoderProfile(current)
 	if !ok {
-		return current
+		return current, false
 	}
-	token, err := qoder.Refresh(ctx, profile, cred.RefreshToken, qoder.MachineID())
+	machineID := strings.TrimSpace(current.QoderMachineID)
+	if machineID == "" {
+		machineID = qoder.MachineID()
+	}
+	token, err := qoderRefreshFn(ctx, profile, cred.RefreshToken, machineID)
 	if err != nil {
-		log.Printf("[llm] qoder refresh provider=%s: %v", current.ID, err)
-		return current
+		log.Printf("[llm] qoder refresh provider=%s force=%t: %v", current.ID, force, err)
+		return current, false
+	}
+	if strings.TrimSpace(token.AccessToken) == "" {
+		return current, false
 	}
 	next := *current
 	next.APIKey = token.AccessToken
-	next.QoderRefreshToken = token.RefreshToken
+	if strings.TrimSpace(token.RefreshToken) != "" {
+		next.QoderRefreshToken = token.RefreshToken
+	}
 	next.QoderExpiresAt = token.ExpiresAt
 	if strings.TrimSpace(token.UserID) != "" {
 		next.QoderUserID = token.UserID
@@ -205,7 +232,7 @@ func refreshQoderProvider(ctx context.Context, provider *llmpool.ProviderConfig)
 	}); err != nil {
 		log.Printf("[llm] qoder persist provider=%s: %v", next.ID, err)
 	}
-	return &next
+	return &next, strings.TrimSpace(next.APIKey) != "" && strings.TrimSpace(next.APIKey) != prevKey
 }
 
 func qoderRefreshGuard(id string) *sync.Mutex {
@@ -307,25 +334,30 @@ func tryForwardQoder(ctx context.Context, client *http.Client, provider *llmpool
 	if _, ok := qoderMaclawConfig(provider, upstreamModel); !ok {
 		return nil, false, nil
 	}
+	baseClient := client
 	provider = refreshQoderProvider(ctx, provider)
-	cfg, ok := qoderMaclawConfig(provider, upstreamModel)
-	if !ok {
-		return nil, false, nil
-	}
-	client = qoderHTTPClient(client, cfg)
-	var (
-		respBody   []byte
-		statusCode int
-		err        error
-	)
-	if retry {
-		respBody, statusCode, _, err = corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, body, client, responseModel)
-	} else {
+	sendOnce := func(p *llmpool.ProviderConfig) ([]byte, int, error) {
+		cfg, ok := qoderMaclawConfig(p, upstreamModel)
+		if !ok {
+			return nil, 0, fmt.Errorf("qoder config unavailable")
+		}
+		reqClient := qoderHTTPClient(baseClient, cfg)
 		fwd := make(map[string]any, len(body))
 		for k, v := range body {
 			fwd[k] = v
 		}
-		respBody, statusCode, err = corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, client, responseModel)
+		if retry {
+			respBody, statusCode, _, err := corelib.ForwardOpenAICompatRequestWithRetry(ctx, cfg, fwd, reqClient, responseModel)
+			return respBody, statusCode, err
+		}
+		return corelib.ForwardOpenAICompatRequest(ctx, cfg, fwd, reqClient, responseModel)
+	}
+	respBody, statusCode, err := sendOnce(provider)
+	if statusCode == http.StatusUnauthorized && strings.TrimSpace(provider.AuthKind) == llmpool.ProviderAuthQoder {
+		if refreshed, rotated := forceRefreshQoderProvider(ctx, provider); rotated {
+			provider = refreshed
+			respBody, statusCode, err = sendOnce(provider)
+		}
 	}
 	if err != nil {
 		if statusCode >= 400 && statusCode <= 599 {

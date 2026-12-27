@@ -1240,4 +1240,31 @@ func TestProgressAndRepeatedBlockedReportsDoNotSpamWake(t *testing.T) {
 	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, done}, done, now) {
 		t.Fatal("terminal done report must still wake target")
 	}
+
+	// Blocked report without reply_to or on a new delegate from the same pair
+	// must also be suppressed inside blockedWakeCooldown.
+	bNoReply := BotCrossNote{ID: "note_b3", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "blocked"}
+	if !progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, bNoReply}, bNoReply, now) {
+		t.Fatal("repeated blocked report without reply_to inside cooldown must not wake target again")
+	}
+
+	// Repeated question (求助) from the same sender->target inside cooldown
+	// must not spam wakes either, while the first question still wakes.
+	q1 := BotCrossNote{ID: "note_q1", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "question", ReplyTo: d.ID}
+	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, q1}, q1, now) {
+		t.Fatal("first question report should still wake target")
+	}
+	q1Woken := q1
+	q1Woken.WokenAt = now.Add(-15 * time.Minute).UTC().Format(time.RFC3339)
+	q2 := BotCrossNote{ID: "note_q2", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "question"}
+	if !progressOrRepeatedBlockedWake([]BotCrossNote{d, q1Woken, q2}, q2, now) {
+		t.Fatal("repeated question report inside cooldown must not wake target again")
+	}
+
+	// Terminal failed report shares topic "blocked" in assignments.go; it must
+	// still wake even inside blockedWakeCooldown after a non-terminal block.
+	failed := BotCrossNote{ID: "note_fail", Kind: "report", From: "bot_1", Target: "bot_6", Topic: "blocked", State: "failed", ReplyTo: d.ID}
+	if progressOrRepeatedBlockedWake([]BotCrossNote{d, b1Woken, failed}, failed, now) {
+		t.Fatal("terminal failed report must still wake target")
+	}
 }

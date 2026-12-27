@@ -1425,6 +1425,8 @@ func PostDesktopNotifyHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", err.Error())
 			case errors.Is(err, botmgmt.ErrHopLimit):
 				writeError(w, http.StatusConflict, "HOP_LIMIT", err.Error())
+			case errors.Is(err, botmgmt.ErrDelegateCycle):
+				writeError(w, http.StatusConflict, "DELEGATE_CYCLE", err.Error())
 			default:
 				writeError(w, http.StatusBadGateway, "DOCKER_SERVICE_REQUEST_FAILED", "notify failed")
 			}
@@ -1967,6 +1969,8 @@ func writeAssignmentError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "NOT_PRIMARY", err.Error())
 	case errors.Is(err, botmgmt.ErrHopLimit):
 		writeError(w, http.StatusConflict, "HOP_LIMIT", err.Error())
+	case errors.Is(err, botmgmt.ErrDelegateCycle):
+		writeError(w, http.StatusConflict, "DELEGATE_CYCLE", err.Error())
 	default:
 		writeError(w, http.StatusBadGateway, "DOCKER_SERVICE_REQUEST_FAILED", "assignment request failed")
 	}

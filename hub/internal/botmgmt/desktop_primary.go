@@ -356,6 +356,16 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			out.Duplicate = true
 			return out, nil
 		}
+		if kind == "delegate" && delegateCreatesCycle(rec.CrossNotes, userID, fromBotID, target, s.now()) {
+			return BotCrossNote{}, ErrDelegateCycle
+		}
+		parentID := strings.TrimSpace(in.ParentID)
+		replyTo := strings.TrimSpace(in.ReplyTo)
+		if kind == "delegate" && parentID == "" && replyTo == "" {
+			if active := openWorkerAssignment(rec.CrossNotes, userID, fromBotID, s.now()); active != nil {
+				parentID = active.ID
+			}
+		}
 		note := BotCrossNote{
 			Key:       strings.TrimSpace(in.Key),
 			ID:        newCrossNoteID(),
@@ -369,7 +379,7 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			Files:     cleanMailFiles(in.Files),
 			CreatedAt: s.now().UTC().Format(time.RFC3339),
 		}
-		proto, err := assignmentProtocol(rec.CrossNotes, BotCrossNote{ParentID: in.ParentID, ReplyTo: in.ReplyTo})
+		proto, err := assignmentProtocol(rec.CrossNotes, BotCrossNote{ParentID: parentID, ReplyTo: replyTo})
 		if err != nil {
 			return BotCrossNote{}, err
 		}

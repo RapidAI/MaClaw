@@ -885,11 +885,12 @@ const blockedWakeCooldown = time.Hour
 // mailbox without starting redundant wake turns on the delegating bot:
 //   - "progress" reports are informational; waking on every round floods the
 //     target's task queue and produces repetitive status bubbles.
-//   - A repeated "blocked" report on the same assignment (reply_to) within
-//     blockedWakeCooldown after an earlier blocked report from the same bot
-//     already woke the target stays unread for the next turn without waking
-//     it again.
-// Terminal reports (done/failed/artifact/question/reply/info) still wake.
+//   - A repeated "blocked" or "question" report from the same sender to the
+//     same target within blockedWakeCooldown after an earlier same-topic
+//     report already woke the target stays unread for the next turn without
+//     waking it again (even when reply_to is empty or a fresh delegate was
+//     created during a shared desktop outage).
+// Terminal reports (done/failed/artifact/reply/info) still wake.
 func progressOrRepeatedBlockedWake(notes []BotCrossNote, n BotCrossNote, now time.Time) bool {
 	if n.Kind != "report" {
 		return false
@@ -898,18 +899,19 @@ func progressOrRepeatedBlockedWake(notes []BotCrossNote, n BotCrossNote, now tim
 	if topic == "progress" {
 		return true
 	}
-	if topic != "blocked" {
+	if topic != "blocked" && topic != "question" {
 		return false
 	}
-	replyTo := strings.TrimSpace(n.ReplyTo)
-	if replyTo == "" {
+	// Terminal failed reports share topic "blocked" in assignments.go; they
+	// must still wake the delegator so failure is never silently swallowed.
+	if assignmentReportState(n) == "failed" {
 		return false
 	}
 	for _, p := range notes {
 		if p.ID == n.ID || p.Kind != "report" || p.From != n.From || p.Target != n.Target {
 			continue
 		}
-		if strings.ToLower(strings.TrimSpace(p.Topic)) != "blocked" || strings.TrimSpace(p.ReplyTo) != replyTo {
+		if strings.ToLower(strings.TrimSpace(p.Topic)) != topic || assignmentReportState(p) == "failed" {
 			continue
 		}
 		if strings.TrimSpace(p.WokenAt) == "" {

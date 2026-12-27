@@ -376,13 +376,7 @@ func (h *IMMessageHandler) forceRefreshOAuthTokenCtx(ctx context.Context) error 
 }
 
 func applyLLMAuthKey(dst, src corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
-	if key := strings.TrimSpace(src.Key); key != "" {
-		dst.Key = src.Key
-	}
-	if authType := strings.TrimSpace(src.AuthType); authType != "" {
-		dst.AuthType = src.AuthType
-	}
-	return dst
+	return dst.WithRefreshedAuth(src)
 }
 
 func llmAuthKeyRotated(prev, next corelib.MaclawLLMConfig) bool {
@@ -414,6 +408,15 @@ func (h *IMMessageHandler) refreshLLMConfigAfterTokenErrorCtx(ctx context.Contex
 		return cfg
 	}
 	id := strings.TrimSpace(cfg.ProviderID)
+	// Fast path: if background keep-alive or a concurrent request already
+	// rotated the credential past the failed token, adopt it directly without
+	// spending a single-use refresh token a second time.
+	if key, authType, found := h.app.oauthAccessTokenForConfig(cfg); found &&
+		strings.TrimSpace(key) != "" &&
+		strings.TrimSpace(key) != strings.TrimSpace(cfg.Key) {
+		updated := applyRefreshedProviderKey(cfg, key, authType, found, corelib.MaclawLLMConfig{})
+		return h.app.reattachVendorAccountForConfig(updated)
+	}
 	var err error
 	if id != "" {
 		err = h.app.ensureOAuthTokenForProviderMaybeForce(ctx, id, true)
@@ -428,7 +431,8 @@ func (h *IMMessageHandler) refreshLLMConfigAfterTokenErrorCtx(ctx context.Contex
 	if id == "" {
 		fallback = h.getMaclawLLMConfig()
 	}
-	return applyRefreshedProviderKey(cfg, key, authType, found, fallback)
+	updated := applyRefreshedProviderKey(cfg, key, authType, found, fallback)
+	return h.app.reattachVendorAccountForConfig(updated)
 }
 
 // --- Interaction Infrastructure ---

@@ -27,6 +27,15 @@ const publishPanelMarkJS = `(() => {` + publishHelpersJS + `
   return String(n);
 })()`
 
+// Shared DOM helpers for detecting tag picker popovers and committed tag chips
+// inside a settings panel row. Keeping these in one place guarantees scanPanel,
+// panelFieldHasChips, pickPresetTagInField, and dismissPanelPopovers stay in sync.
+const (
+	publishTagPopoverSel   = `[class*=popover i],[class*=dropdown i],[role=listbox],[role=menu]`
+	publishPickerContainer = `[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]`
+	publishTagHintReJS     = `/请选择|暂无|至少|最多|请先|输入|回车|\b(?:select|enter|required|empty)\b|[0-9]+\/[0-9]+/i`
+)
+
 // publishPanelScanJS finds the newest visible panel that holds a publish
 // verb button and is not the editor; it marks it data-mc-panel, its
 // confirm button data-mc-confirm and its fields data-mc-field=<i>, and
@@ -147,8 +156,8 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
     const input = [...r.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable=true]')].find(__vis);
     const radios = [...r.querySelectorAll('input[type=radio],[role=radio]')];
     const select = r.querySelector('select');
-    const popSel = '[class*=popover i],[class*=dropdown i],[role=listbox],[role=menu]';
-    const hintRe = /请选择|暂无|至少|最多|请先|输入|回车|select|enter|required|empty|[0-9]+\/[0-9]+/i;
+    const popSel = '` + publishTagPopoverSel + `';
+    const hintRe = ` + publishTagHintReJS + `;
     let chips = [...r.querySelectorAll('[class*=tag i],[class*=chip i],[class*=selected i]')].filter(e => {
       if (!__vis(e) || e.closest(popSel)) return false;
       const t = labelText(e.innerText);
@@ -511,7 +520,11 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 				left = append(left, f.Label)
 				continue
 			}
-			v, _ := p.eval(`(() => { const r = document.querySelector('` + sel + `'); if (!r) return 'gone'; const s = r.querySelector('select'); if (s) { s.selectedIndex = ` + fmt.Sprint(i) + `; s.dispatchEvent(new Event('input', {bubbles: true})); s.dispatchEvent(new Event('change', {bubbles: true})); return s.options[s.selectedIndex].text; } const o = [...r.querySelectorAll('input[type=radio],[role=radio]')][` + fmt.Sprint(i) + `]; if (!o) return 'gone'; (o.closest('label') || o).click(); return (o.closest('label') || o.parentElement || o).innerText; })()`)
+			v, err := p.evalWithin(`(() => { const r = document.querySelector('`+sel+`'); if (!r) return 'gone'; const s = r.querySelector('select'); if (s) { s.selectedIndex = `+fmt.Sprint(i)+`; s.dispatchEvent(new Event('input', {bubbles: true})); s.dispatchEvent(new Event('change', {bubbles: true})); return s.options[s.selectedIndex]?.text || ''; } const o = [...r.querySelectorAll('input[type=radio],[role=radio]')][`+fmt.Sprint(i)+`]; if (!o) return 'gone'; (o.closest('label') || o).click(); return (o.closest('label') || o.parentElement || o).innerText; })()`, 3*time.Second)
+			if err != nil || v == "gone" {
+				left = append(left, f.Label+" (option disappeared)")
+				continue
+			}
 			did = append(did, f.Label+"="+clipRunes(v, 20))
 		default:
 			left = append(left, f.Label)
@@ -674,8 +687,8 @@ func (p *publishRun) panelFieldHasChips(fieldIdx int) bool {
   const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
   const labelText = t => z(t).replace(/^[*＊•·]+/, '');
   const ctlSel = 'input,textarea,select,button,[role=button],[contenteditable=true]';
-  const popSel = '[class*=popover i],[class*=dropdown i],[role=listbox],[role=menu]';
-  const hintRe = /请选择|暂无|至少|最多|请先|输入|回车|select|enter|required|empty|[0-9]+\/[0-9]+/i;
+  const popSel = '` + publishTagPopoverSel + `';
+  const hintRe = ` + publishTagHintReJS + `;
   const settingLabel = t => /^(文章)?(标签|话题|关键词|摘要|简介|封面|分类专栏|分类|栏目|类型|可见范围)|^((article|post)\s*)?(tags?|topics?|keywords?|summary|description|cover|category|type|visibility)(\b|:)/i.test(t);
   const r = document.querySelector('[data-mc-field="` + fmt.Sprint(fieldIdx) + `"]');
   if (!r) return '';
@@ -719,10 +732,13 @@ func (p *publishRun) waitTagCommittedInField(fieldIdx int, budget time.Duration)
 // 4 distinct visible options (preferring non-tab/non-category items first)
 // until the tag row holds a committed chip.
 func (p *publishRun) pickPresetTagInField(fieldIdx int) string {
-	// Ensure a tag picker popover or search input is open.
+	// Ensure a nested tag picker popover is open (never count the panel itself
+	// or an outer wrapper that happens to share a popover/dropdown class).
 	hasOpenPicker, _ := p.evalWithin(`(() => {`+publishHelpersJS+`
-  for (const pop of __all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]')) {
-    if (__vis(pop)) return '1';
+  const panel = document.querySelector('[data-mc-panel]');
+  for (const pop of __all('`+publishPickerContainer+`')) {
+    if (!__vis(pop) || (panel && (pop === panel || pop.contains(panel)))) continue;
+    return '1';
   }
   return '';
 })()`, 2*time.Second)
@@ -740,7 +756,8 @@ func (p *publishRun) pickPresetTagInField(fieldIdx int) string {
 		_, _ = p.evalWithin(`document.querySelectorAll('[data-mc-tag-tried]').forEach(e => e.removeAttribute('data-mc-tag-tried'))`, 2*time.Second)
 	}()
 	cleared, _ := p.evalWithin(`(() => {`+publishHelpersJS+`
-  const roots = [...__all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]')].filter(__vis);
+  const panel = document.querySelector('[data-mc-panel]');
+  const roots = [...__all('`+publishPickerContainer+`')].filter(pop => __vis(pop) && !(panel && (pop === panel || pop.contains(panel))));
   const row = document.querySelector('[data-mc-field="`+fmt.Sprint(fieldIdx)+`"]');
   if (row) roots.push(row);
   let cleared = 0;
@@ -770,13 +787,13 @@ func (p *publishRun) pickPresetTagInField(fieldIdx int) string {
   const panel = document.querySelector('[data-mc-panel]');
   const isNav = el => !!el.closest('[role=tablist],[role=tab],[class*=tab i],[class*=nav i],[class*=header i],[class*=left i],[class*=aside i],[class*=category i],[class*=cate i],[class*=sidebar i]');
   const pickFrom = (allowNav) => {
-    for (const pop of __all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i],[role=listbox],[role=menu]')) {
-      if (!__vis(pop) || (panel && pop.contains(panel))) continue;
+    for (const pop of __all('`+publishPickerContainer+`')) {
+      if (!__vis(pop) || (panel && (pop === panel || pop.contains(panel)))) continue;
       for (const el of pop.querySelectorAll('[role=option], li, span, a, button')) {
         if (!__vis(el) || el.disabled || el.children.length > 1 || el.hasAttribute('data-mc-tag-tried') || el.hasAttribute('data-mc-confirm')) continue;
         if (!allowNav && isNav(el)) continue;
         const t = z(el.innerText);
-        if (!t || t.length < 2 || t.length > 18 || skip.test(t) || /[0-9]+\/[0-9]+/.test(t) || /请|输入|回车|搜索|enter/i.test(t)) continue;
+        if (!t || t.length < 2 || t.length > 18 || skip.test(t) || /[0-9]+\/[0-9]+/.test(t) || /请|输入|回车|搜索|\benter\b/i.test(t)) continue;
         return el;
       }
     }
@@ -918,7 +935,7 @@ func (p *publishRun) dismissPanelPopovers() {
   if (!panel) return '';
   // Click any explicit close control inside a nested visible popover/dropdown
   // (never the modal's own header close, and never a chip/tag remove icon).
-  for (const pop of __all('[class*=popover i],[class*=dropdown i],[class*=tag-box i],[class*=mark_selection i]')) {
+  for (const pop of __all('`+publishPickerContainer+`')) {
     if (pop === panel || pop.contains(panel) || !__vis(pop)) continue;
     for (const closeBtn of pop.querySelectorAll('[class*=close i], button[aria-label*=close i], button[aria-label*=关闭]')) {
       if (!__vis(closeBtn) || closeBtn.closest('[class*=tag i],[class*=chip i],[class*=selected i]')) continue;
@@ -1029,7 +1046,7 @@ func (p *publishRun) panelCover() string {
 				time.Sleep(400 * time.Millisecond)
 			}
 		}
-		if v, _ := p.eval(panelCoverShownJS); v == "1" {
+		if v, _ := p.evalWithin(panelCoverShownJS, 3*time.Second); v == "1" {
 			p.rep.fact("cover_set", 1)
 			return "cover (first picture)"
 		}
@@ -1046,7 +1063,7 @@ const panelCoverConfirmJS = `(() => {
   const re = /^(确认上传|确认裁剪|完成裁剪|保存封面|裁剪并上传|确认使用|使用此图|confirm upload|apply crop|save cover)$/i;
   for (const sel of ['button, [role=button], a', 'span, div']) {
     for (const el of __all(sel)) {
-      if (!__vis(el) || el.disabled || el.hasAttribute('data-mc-confirm')) continue;
+      if (!__vis(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[data-mc-confirm]')) continue;
       if (el.children.length > 2) continue;
       const t = z(el.innerText || el.value);
       if (!t || t.length > 20 || !re.test(t)) continue;

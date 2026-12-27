@@ -1935,7 +1935,8 @@ func streamProviderToWriter(ctx context.Context, client *http.Client, provider *
 		}.MaclawLLMConfig()
 		cfg = corelib.BindOpenCodeSessionID(ctx, cfg)
 	}
-	client = proxyStreamingHTTPClient(client, cfg)
+	baseStreamClient := proxyStreamingHTTPClient(client, cfg)
+	client = baseStreamClient
 	var decorateWorkBuddy func(*http.Request)
 	client, provider, decorateWorkBuddy = prepareWorkBuddyStream(ctx, client, provider, upstreamModel)
 	var decorateQoder func(*http.Request)
@@ -1997,6 +1998,48 @@ func streamProviderToWriter(ctx context.Context, client *http.Client, provider *
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		var (
+			refreshed *llmpool.ProviderConfig
+			rotated   bool
+			prepare   func(context.Context, *http.Client, *llmpool.ProviderConfig, string) (*http.Client, *llmpool.ProviderConfig, func(*http.Request))
+		)
+		switch strings.TrimSpace(provider.AuthKind) {
+		case llmpool.ProviderAuthWorkBuddy:
+			refreshed, rotated = forceRefreshWorkBuddyProvider(ctx, provider)
+			prepare = prepareWorkBuddyStream
+		case llmpool.ProviderAuthQoder:
+			refreshed, rotated = forceRefreshQoderProvider(ctx, provider)
+			prepare = prepareQoderStream
+		case llmpool.ProviderAuthTrae:
+			refreshed, rotated = forceRefreshTraeProvider(ctx, provider)
+			prepare = prepareTraeStream
+		case llmpool.ProviderAuthLobsterAI:
+			refreshed, rotated = forceRefreshLobsterAIProvider(ctx, provider)
+			prepare = prepareLobsterAIStream
+		}
+		if rotated && refreshed != nil && prepare != nil {
+			retryReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+			if reqErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				_ = resp.Body.Close()
+				var retryDecorate func(*http.Request)
+				retryClient, retryProvider, retryDecorate := prepare(ctx, baseStreamClient, refreshed, upstreamModel)
+				provider = retryProvider
+				retryReq.Header = httpReq.Header.Clone()
+				if strings.TrimSpace(provider.APIKey) != "" {
+					retryReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(provider.APIKey))
+				}
+				if retryDecorate != nil {
+					retryDecorate(retryReq)
+				}
+				resp, err = retryClient.Do(retryReq)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	defer resp.Body.Close()
 	result := &providerStreamResult{statusCode: resp.StatusCode}

@@ -486,10 +486,12 @@ func DoSimpleLLMRequestContext(parent context.Context, cfg corelib.MaclawLLMConf
 
 // DoSimpleLLMRequestContextWithOptions is the control-plane counterpart of
 // DoSimpleLLMRequestContext. It preserves a supplied structured-output
-// contract on both Chat Completions and Responses API requests.
+// contract on Chat Completions, Responses API, Google, and Anthropic requests.
 func DoSimpleLLMRequestContextWithOptions(parent context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration, options SimpleLLMRequestOptions) (*LLMSimpleResponse, error) {
 	if options.ResponseFormat != nil && cfg.Protocol == "anthropic" {
-		return nil, fmt.Errorf("simple LLM structured-output contract is unsupported for Anthropic protocol")
+		if _, _, ok := anthropicStructuredOutputTool(options.ResponseFormat); !ok {
+			return nil, fmt.Errorf("simple LLM structured-output contract is unsupported for Anthropic protocol")
+		}
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -508,7 +510,7 @@ func DoSimpleLLMRequestContextWithOptions(parent context.Context, cfg corelib.Ma
 		if cfg.IsResponsesAPI() || cfg.IsResponsesWebSocket() {
 			resp, err = doSimpleResponsesRequest(ctx, cfg, messages, client, options)
 		} else if cfg.Protocol == "anthropic" {
-			resp, err = doSimpleAnthropicRequest(ctx, cfg, messages, client)
+			resp, err = doSimpleAnthropicRequestWithOptions(ctx, cfg, messages, client, options)
 		} else {
 			resp, err = doSimpleOpenAIRequest(ctx, cfg, messages, client, options)
 		}
@@ -553,10 +555,7 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 		if resp == nil || len(resp.Choices) == 0 {
 			return nil, fmt.Errorf("no response from model")
 		}
-		text := resp.Choices[0].Message.Content
-		if text == "" {
-			text = resp.Choices[0].Message.ReasoningContent
-		}
+		text := simpleResponseText(resp.Choices[0], options.ResponseFormat != nil)
 		if text == "" {
 			return nil, fmt.Errorf("no response from model")
 		}
@@ -581,10 +580,7 @@ func doSimpleGoogleRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 	if resp == nil || len(resp.Choices) == 0 {
 		return nil, fmt.Errorf("no response from model")
 	}
-	text := resp.Choices[0].Message.Content
-	if text == "" {
-		text = resp.Choices[0].Message.ReasoningContent
-	}
+	text := simpleResponseText(resp.Choices[0], options.ResponseFormat != nil)
 	if text == "" {
 		return nil, fmt.Errorf("no response from model")
 	}
@@ -671,10 +667,7 @@ func doSimpleOpenAIRequestOnce(ctx context.Context, cfg corelib.MaclawLLMConfig,
 	if len(parsed.Choices) == 0 {
 		return nil, fmt.Errorf("no response from model")
 	}
-	text := parsed.Choices[0].Message.Content
-	if text == "" {
-		text = parsed.Choices[0].Message.ReasoningContent
-	}
+	text := simpleResponseText(parsed.Choices[0], options.ResponseFormat != nil)
 	if text == "" {
 		return nil, fmt.Errorf("no response from model")
 	}
@@ -732,28 +725,106 @@ func doSimpleResponsesRequestOnce(ctx context.Context, cfg corelib.MaclawLLMConf
 	if parsed == nil || len(parsed.Choices) == 0 {
 		return nil, fmt.Errorf("no response from model")
 	}
-	text := parsed.Choices[0].Message.Content
-	if text == "" {
-		text = parsed.Choices[0].Message.ReasoningContent
-	}
+	text := simpleResponseText(parsed.Choices[0], options.ResponseFormat != nil)
 	if text == "" {
 		return nil, fmt.Errorf("no response from model")
 	}
 	return &LLMSimpleResponse{Content: StripThinkingTags(text)}, nil
 }
 
+// simpleResponseText extracts the visible answer from a simple LLM choice.
+// When a structured JSON schema was requested or max_tokens truncated the
+// response before visible text arrived, ReasoningContent is never substituted
+// for Content so truncated thinking prose is not misread as a valid answer.
+func simpleResponseText(choice llm.Choice, structured bool) string {
+	if choice.Message.Content != "" {
+		return choice.Message.Content
+	}
+	if !structured && choice.FinishReason != "length" {
+		return choice.Message.ReasoningContent
+	}
+	return ""
+}
+
 func doSimpleAnthropicRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client) (*LLMSimpleResponse, error) {
-	resp, err := llm.DoAnthropicRequest(ctx, cfg, messages, nil, client)
+	return doSimpleAnthropicRequestWithOptions(ctx, cfg, messages, client, SimpleLLMRequestOptions{})
+}
+
+func anthropicStructuredOutputTool(responseFormat interface{}) ([]map[string]interface{}, map[string]interface{}, bool) {
+	rf, ok := responseFormat.(map[string]interface{})
+	if !ok {
+		return nil, nil, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(rf["type"])), "json_schema") {
+		return nil, nil, false
+	}
+	js, ok := rf["json_schema"].(map[string]interface{})
+	if !ok {
+		return nil, nil, false
+	}
+	name := strings.TrimSpace(fmt.Sprint(js["name"]))
+	schema, ok := js["schema"].(map[string]interface{})
+	if name == "" || !ok || len(schema) == 0 {
+		return nil, nil, false
+	}
+	tool := map[string]interface{}{
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":        name,
+			"description": "Return the structured JSON response matching the required schema.",
+			"parameters":  schema,
+		},
+	}
+	toolChoice := map[string]interface{}{
+		"type": "tool",
+		"name": name,
+	}
+	return []map[string]interface{}{tool}, toolChoice, true
+}
+
+func anthropicThinkingConflictsWithForcedToolChoice(cfg corelib.MaclawLLMConfig) bool {
+	if corelib.IsAlwaysOnThinkingModel(cfg) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(cfg.ThinkingMode), "enabled")
+}
+
+func doSimpleAnthropicRequestWithOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, options SimpleLLMRequestOptions) (*LLMSimpleResponse, error) {
+	var (
+		tools      []map[string]interface{}
+		toolChoice interface{}
+	)
+	if options.ResponseFormat != nil {
+		var ok bool
+		tools, toolChoice, ok = anthropicStructuredOutputTool(options.ResponseFormat)
+		if !ok {
+			return nil, fmt.Errorf("simple LLM structured-output contract is unsupported for Anthropic protocol")
+		}
+		// Anthropic rejects forced tool_choice (type:"tool") when thinking is
+		// explicitly enabled or forced on. Keep the schema tool available with
+		// tool_choice:"auto" so the request succeeds without a wasted 400 RTT.
+		if anthropicThinkingConflictsWithForcedToolChoice(cfg) {
+			toolChoice = map[string]interface{}{"type": "auto"}
+		}
+	}
+	resp, err := llm.DoAnthropicRequestWithOptions(ctx, cfg, messages, tools, client, llm.AnthropicMessagesRequestOptions{
+		Stream:     false,
+		Tools:      tools,
+		ToolChoice: toolChoice,
+	})
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil || len(resp.Choices) == 0 {
 		return nil, fmt.Errorf("no response from model")
 	}
-	text := resp.Choices[0].Message.Content
-	if text == "" {
-		text = resp.Choices[0].Message.ReasoningContent
+	choice := resp.Choices[0]
+	if options.ResponseFormat != nil && len(choice.Message.ToolCalls) > 0 {
+		if args := strings.TrimSpace(choice.Message.ToolCalls[0].Function.Arguments); args != "" {
+			return &LLMSimpleResponse{Content: args}, nil
+		}
 	}
+	text := simpleResponseText(choice, options.ResponseFormat != nil)
 	if text == "" {
 		return nil, fmt.Errorf("no text response from model")
 	}

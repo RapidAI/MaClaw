@@ -35,6 +35,11 @@ var skydivePartialFillerWords = map[string]bool{
 	"ah": true, "eh": true, "hm": true, "hmm": true, "oh": true,
 	"yeah": true, "yes": true, "ok": true, "okay": true, "yep": true,
 	"yup": true, "right": true, "the": true,
+	// Bare action verbs without any object are truncated mid-sentence ASR
+	// fragments (e.g. "打开."); ignore them instead of triggering an escalate.
+	"打开": true, "关闭": true, "启动": true, "输入": true, "搜索": true,
+	"点击": true, "切换": true, "open": true, "close": true, "click": true,
+	"type": true,
 }
 
 // skydivePartialTextIsNoise reports a normalised key that must not run a
@@ -487,18 +492,18 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 			return nil
 		}
 	}
-	if text != "" && !isNoise {
+	if text != "" {
 		skydiveRT.utterance = text
-		// A4: a finalized instruction becomes the round's goal. Questions
-		// and partials never write it: a question is about the running task,
-		// and partial text is speculative. Local one-off commands (PR-6)
-		// skip this write at their own interception point.
-		if !localHit && skydiveQuestionIntent(text) == skydiveQuestionNone {
+		// A4: a finalized instruction becomes the round's goal. Questions,
+		// fillers/noise, and partials never write it: a question is about the
+		// running task, and partial/noise text is not a new goal. Local
+		// one-off commands (PR-6) skip this write at their own interception point.
+		if !isNoise && !localHit && skydiveQuestionIntent(text) == skydiveQuestionNone {
 			skydiveRT.goal = skydiveTruncateRunes(text, 200)
 		}
-		skydiveRT.utteranceAt = skydiveNowFn()
-		skydiveRT.noopStreak = 0
 	}
+	skydiveRT.utteranceAt = skydiveNowFn()
+	skydiveRT.noopStreak = 0
 	// Snapshot before the reset below: whether a pending wake already owns the
 	// next decision, and the sentence a partial already acted on.
 	hadPending := skydiveRT.pendingWake
@@ -538,6 +543,9 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		skydiveRT.pointerBaseSet = false
 		skydiveRT.noEffectStreak = 0
 		skydiveRT.lastNoEffect = false
+		if skydiveRT.reason == skydiveReasonDone {
+			skydiveRT.reason = ""
+		}
 	}
 	rerun := skydiveRT.pendingWake && !skydiveRT.partialWorker && !skydiveRT.wakeRunning &&
 		!skydiveBackoffBlockedLocked(now)
