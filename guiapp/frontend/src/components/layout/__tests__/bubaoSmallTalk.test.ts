@@ -73,17 +73,25 @@ describe('Bubao casual chat (small_talk)', () => {
         }
     });
 
-    it('gates ambiguous casual chat and light lookup candidates without swallowing heavy tasks', () => {
+    it('uses language-independent structural checks instead of keyword lists so multilingual turns reach the model', () => {
         expect(stewardSmallTalkCandidate('今天好累啊')).toBe(true);
         expect(stewardSmallTalkCandidate('中午吃什么好呢')).toBe(true);
         expect(stewardSmallTalkCandidate('你喜欢猫还是狗')).toBe(true);
-        expect(stewardSmallTalkCandidate('是查南京天气')).toBe(true);
-        expect(stewardSmallTalkCandidate('帮我查一下今天的天气')).toBe(true);
+        expect(stewardSmallTalkCandidate('こんにちは、調子どう？')).toBe(true);
+        expect(stewardSmallTalkCandidate('안녕하세요, 오늘 어때요?')).toBe(true);
+        expect(stewardSmallTalkCandidate('Bonjour, comment ça va ?')).toBe(true);
+        expect(stewardSmallTalkCandidate('Hola, ¿cómo estás?')).toBe(true);
+        expect(stewardSmallTalkCandidate('你觉得 python 和 golang 哪个更好？')).toBe(true);
+        expect(stewardSmallTalkCandidate('最近在学 rust，感觉有点难')).toBe(true);
+        expect(stewardSmallTalkCandidate('写一段致辞')).toBe(true);
+        expect(stewardSmallTalkCandidate('解决下c++中void的用法')).toBe(true);
+        expect(stewardSmallTalkCandidate('建个任务盯着这个')).toBe(true);
 
-        expect(stewardSmallTalkCandidate('写一段致辞')).toBe(false);
-        expect(stewardSmallTalkCandidate('解决下c++中void的用法')).toBe(false);
+        expect(stewardSmallTalkCandidate('')).toBe(false);
         expect(stewardSmallTalkCandidate('看看 https://example.com 说了啥')).toBe(false);
-        expect(stewardSmallTalkCandidate('建个任务盯着这个')).toBe(false);
+        expect(stewardSmallTalkCandidate('```ts\nconst x = 1;\n```')).toBe(false);
+        expect(stewardSmallTalkCandidate('帮我看下 D:\\work\\app.log')).toBe(false);
+        expect(stewardSmallTalkCandidate('a'.repeat(301))).toBe(false);
     });
 
     it('keeps greetings with attached files as create_task so files are never dropped', () => {

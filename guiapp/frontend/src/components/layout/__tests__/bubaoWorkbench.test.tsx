@@ -5732,6 +5732,55 @@ describe('布宝开机给的那张画像卡', () => {
             w.go = prevGo;
         }
     });
+
+    it('多语言短句在仅有 BubaoSubmitTurn 时仍先走后台 casual_chat，不被词表拦进建任务', async () => {
+        let turnHandler: ((raw: unknown) => void) | null = null;
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            if (args[0] === 'bubao:turn:event' && typeof args[1] === 'function') {
+                turnHandler = args[1] as (raw: unknown) => void;
+            }
+            return vi.fn();
+        });
+        const submitMock = vi.fn().mockResolvedValueOnce({
+            accepted: true,
+            turn_id: 'ml-chat-1',
+            phase: 'accepted',
+        });
+        const w = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = w.go;
+        w.go = {
+            main: {
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    BubaoSubmitTurn: submitMock,
+                },
+            },
+        };
+        try {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('こんにちは、調子どう？');
+            await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+            expect(submitMock.mock.calls[0][0]).toMatchObject({
+                kind: 'casual_chat',
+                force_chat: false,
+                text: 'こんにちは、調子どう？',
+            });
+            turnHandler!({
+                turn_id: 'ml-chat-1',
+                kind: 'casual_chat',
+                phase: 'completed',
+                handled: true,
+                reply: 'こんにちは！元気ですよ。何かお手伝いしましょうか？',
+            });
+            await waitFor(() => expect(screen.getByText('こんにちは！元気ですよ。何かお手伝いしましょうか？')).toBeTruthy());
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            expect(bubaoCreateRoutedTaskMock).not.toHaveBeenCalled();
+            expect(bubaoOpsTurnMock).not.toHaveBeenCalled();
+        } finally {
+            w.go = prevGo;
+        }
+    });
 });
 
 

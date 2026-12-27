@@ -1273,6 +1273,7 @@ export function BubaoWorkbench({
         ctx: {
             kind: "casual_chat" | "delete_targets" | "dispatch";
             replyId: number;
+            userBubbleId?: number;
             text: string;
             mergedTexts?: string[];
             plan: StewardPlan;
@@ -1321,16 +1322,71 @@ export function BubaoWorkbench({
         activeTurnsRef.current.delete(turnId);
         const continueDeferredPlanTurn = (target: typeof ctx) => {
             const runFinalPlan = () => {
-                updateBubaoChatMessage(target.replyId, target.plan.reply, {
-                    composing: false,
-                    thinking: false,
-                });
-                if (target.plan.needsConfirm) {
-                    presentConfirmGate(target.plan, target.files);
+                const finalizePlan = (finalPlan: StewardPlan) => {
+                    updateBubaoChatMessage(target.replyId, finalPlan.reply, {
+                        composing: false,
+                        thinking: false,
+                    });
+                    if (stewardRouteNeedsAnswer(finalPlan)) {
+                        const question = stewardRouteQuestionText(finalPlan, lang);
+                        if (question) appendBubaoChatMessage("assistant", question);
+                        pendingRouteRef.current = { plan: finalPlan, files: target.files };
+                        return;
+                    }
+                    if (finalPlan.needsConfirm) {
+                        presentConfirmGate(finalPlan, target.files);
+                        return;
+                    }
+                    void finish(finalPlan, target.files, target.userBubbleId);
+                };
+                if (stewardRouteIsEligible(target.plan)) {
+                    updateBubaoChatMessage(target.replyId, "", { composing: true, thinking: true });
+                    void analyzeTurn(target.plan, target.text, target.files)
+                        .then(finalizePlan)
+                        .catch(() => finalizePlan(target.plan));
                     return;
                 }
-                void finish(target.plan, target.files);
+                finalizePlan(target.plan);
             };
+            // 若轻通道判为非闲聊且原本命中跨任务调度门，再走后台 dispatch（关闭 smallTalkCandidate 防循环）。
+            if (target.kind === "casual_chat" && target.dispatchRows && target.dispatchRows.length > 0) {
+                const submitTurnFn = optionalBubaoAppBinding<(req: {
+                    kind: "dispatch";
+                    text: string;
+                    lang?: string;
+                    dispatch_rows?: ReturnType<typeof bubaoDispatchCandidates>["candidates"];
+                }) => Promise<{ accepted: boolean; turn_id?: string; phase?: string; reason?: string }>>("BubaoSubmitTurn");
+                const { candidates } = bubaoDispatchCandidates(target.plan.goal || target.text, target.dispatchRows);
+                if (submitTurnFn && candidates.length > 0) {
+                    updateBubaoChatMessage(target.replyId, "", { composing: true, thinking: true });
+                    void submitTurnFn({
+                        kind: "dispatch",
+                        text: (target.plan.goal || target.text || "").trim(),
+                        lang: lang || "",
+                        dispatch_rows: candidates,
+                    }).then((ack) => {
+                        if (ack && ack.accepted && ack.turn_id) {
+                            registerActiveTurn(ack.turn_id, {
+                                kind: "dispatch",
+                                replyId: target.replyId,
+                                userBubbleId: target.userBubbleId,
+                                text: target.text,
+                                plan: target.plan,
+                                files: target.files,
+                                initialComposing: target.initialComposing,
+                                thinkingReply: target.thinkingReply,
+                                smallTalkCandidate: false,
+                                intakeShadowPrev: target.intakeShadowPrev,
+                                intakeShadowTasks: target.intakeShadowTasks,
+                                dispatchRows: target.dispatchRows,
+                            });
+                            return;
+                        }
+                        continueDeferredPlanTurn({ ...target, kind: "dispatch", dispatchRows: undefined });
+                    }).catch(() => continueDeferredPlanTurn({ ...target, kind: "dispatch", dispatchRows: undefined }));
+                    return;
+                }
+            }
             const opsEligible = bubaoOpsBindingAvailable()
                 && target.files.length === 0
                 && (target.plan.kind === "config" || target.plan.kind === "create_task");
@@ -1375,7 +1431,7 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(ctx.replyId, finalReply, { composing: false, thinking: false });
                 return;
             }
-            if (ctx.intakeShadowTasks) {
+            if (ctx.intakeShadowTasks && !(ctx.dispatchRows && ctx.dispatchRows.length > 0)) {
                 recordBubaoIntakeShadow({
                     text: ctx.text,
                     prev: ctx.intakeShadowPrev || "",
@@ -4031,7 +4087,7 @@ export function BubaoWorkbench({
         // 潜在闲聊候选：与 dispatchCandidate 解耦。即便前端误判需要问一次跨任务调度，
         // 只要调度返回「不是调度回合」，仍会回落到闲聊模型判定，绝不直接滑进 create_task。
         const smallTalkCandidate = !smallTalkTurn
-            && !!casualChatFn
+            && (!!submitTurnFn || !!casualChatFn)
             && plan.kind === "create_task"
             && files.length === 0
             && !opts?.kind
@@ -4058,7 +4114,7 @@ export function BubaoWorkbench({
         // 同样从历史末尾摘掉那几条已并入 casualChatSubmitText 的用户气泡。
         const currentUserBubbleId = lastUserBubbleRef.current;
         const casualChatHistory = (() => {
-            if (!(smallTalkTurn || smallTalkCandidate) || !casualChatFn) return [];
+            if (!(smallTalkTurn || smallTalkCandidate) || !(submitTurnFn || casualChatFn)) return [];
             const next = getBubaoChatMessages()
                 .filter((msg) => (msg.role === "user" || msg.role === "assistant")
                     && msg.id !== currentUserBubbleId
@@ -4080,10 +4136,90 @@ export function BubaoWorkbench({
             composing: holdInitialReply ? true : initialComposing,
             thinking: holdInitialReply ? true : thinkingReply,
         });
+        // 像真正的 chatbot 一样：闲聊/轻问答候选永远先走后台轻通道，不先卡在跨任务调度调查里；
+        // 提交后立刻返回 turn_id 并解锁输入框，答案通过 bubao:turn:event 推回原气泡。
+        // 只有模型确认不是闲聊/轻问答时，才在事件回调里继续走 dispatch → bubaoOpsTurn → 正式任务。
+        if (smallTalkTurn || smallTalkCandidate) {
+            if (!voice && !preset && !fromQueue) {
+                setDraft("");
+                setAttached([]);
+            }
+            if (!fromQueue) resetHistoryBrowsing();
+            if (submitTurnFn) {
+                try {
+                    const ack = await submitTurnFn({
+                        kind: "casual_chat",
+                        text: casualChatSubmitText,
+                        lang: lang || "",
+                        force_chat: smallTalkTurn,
+                        history: casualChatHistory,
+                    });
+                    if (ack && ack.accepted && ack.turn_id) {
+                        registerActiveTurn(ack.turn_id, {
+                            kind: "casual_chat",
+                            replyId,
+                            userBubbleId: currentUserBubbleId,
+                            text: casualChatSubmitText,
+                            mergedTexts: casualChatMergedTexts,
+                            plan: casualChatFallbackPlan,
+                            files,
+                            smallTalkTurn,
+                            initialComposing,
+                            thinkingReply,
+                            intakeShadowPrev,
+                            intakeShadowTasks,
+                            dispatchRows: dispatchCandidate ? dispatchGate : undefined,
+                        });
+                        return;
+                    }
+                } catch {
+                    // 后台提交异常：回落下面的兼容路径。
+                }
+            }
+            void SetBubaoPetWorking(true);
+            workingRef.current = true;
+            setWorking(true);
+            let chatReply = "";
+            let chatHandled = smallTalkTurn;
+            if (casualChatFn) {
+                try {
+                    const res = await casualChatFn({
+                        text: casualChatSubmitText,
+                        lang: lang || "",
+                        force_chat: smallTalkTurn,
+                        history: casualChatHistory,
+                    });
+                    if (turn !== turnSeqRef.current) return;
+                    const trimmedReply = (res?.reply || "").trim();
+                    if (res && res.handled) {
+                        chatHandled = true;
+                        chatReply = trimmedReply;
+                    }
+                } catch {
+                    // 模型调用失败：smallTalkTurn 走本地兜底，smallTalkCandidate 退回正常调度/运维/建任务。
+                }
+            }
+            if (turn !== turnSeqRef.current) return;
+            if (chatHandled) {
+                recordBubaoIntakeShadow({
+                    text: casualChatSubmitText,
+                    prev: intakeShadowPrev,
+                    kind: "small_talk",
+                    plan: casualChatFallbackPlan,
+                    tasks: intakeShadowTasks,
+                });
+                const finalReply = chatReply || stewardSmallTalkFallbackReply(text, lang);
+                updateBubaoChatMessage(replyId, finalReply, { composing: false, thinking: false });
+                markIdle();
+                return;
+            }
+        }
         // 跨任务调度：优先交给 Go 侧常驻后台处理器（真双工，合并 Trigger + Plan 一次跑完）。
+        const effectivePlan = smallTalkCandidate ? casualChatFallbackPlan : plan;
+        const effectiveText = smallTalkCandidate ? casualChatSubmitText : (text ?? "");
         let dispatchOutcome: BubaoDispatchOutcome = { kind: "none" };
         if (dispatchCandidate && submitTurnFn) {
-            const { candidates } = bubaoDispatchCandidates(plan.goal || text, dispatchGate);
+            const { candidates } = bubaoDispatchCandidates(effectivePlan.goal || effectiveText, dispatchGate);
             if (candidates.length > 0) {
                 if (!voice && !preset && !fromQueue) {
                     setDraft("");
@@ -4093,7 +4229,7 @@ export function BubaoWorkbench({
                 try {
                     const ack = await submitTurnFn({
                         kind: "dispatch",
-                        text: (plan.goal || text || "").trim(),
+                        text: (effectivePlan.goal || effectiveText).trim(),
                         lang: lang || "",
                         dispatch_rows: candidates,
                     });
@@ -4101,12 +4237,13 @@ export function BubaoWorkbench({
                         registerActiveTurn(ack.turn_id, {
                             kind: "dispatch",
                             replyId,
-                            text: casualChatSubmitText,
-                            plan: casualChatFallbackPlan,
+                            userBubbleId: currentUserBubbleId,
+                            text: effectiveText,
+                            plan: effectivePlan,
                             files,
                             initialComposing,
                             thinkingReply,
-                            smallTalkCandidate,
+                            smallTalkCandidate: false,
                             casualChatHistory,
                             casualChatMergedTexts,
                             intakeShadowPrev,
@@ -4121,26 +4258,20 @@ export function BubaoWorkbench({
             }
         }
         if (dispatchCandidate) {
-            dispatchOutcome = await resolveDispatchTurn(replyId, plan, text, dispatchGate);
+            dispatchOutcome = await resolveDispatchTurn(replyId, effectivePlan, effectiveText, dispatchGate);
             if (dispatchOutcome.kind === "none" && !smallTalkCandidate) {
-                // 不是调度回合且不是闲聊候选：把宿主那句放回去，「在工作中」的指示也回到它
-                // 本来的样子（原来在等结果，现在不等了）。
+                // 不是调度回合且不是闲聊候选：把宿主那句放回去，「在工作中」的指示也回到它本来的样子。
                 updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
             }
         }
-        // 候选闲聊/轻问答在后台尚未给出结果前，先不写 shadow、也不抢跑 composeReply，
-        // 避免把「你好呀」「翻译一下 Hello world」误记成 create_task 或覆盖轻回答。
-        const deferToCasualChat = smallTalkCandidate && dispatchOutcome.kind === "none";
-        if (!deferToCasualChat) {
-            recordBubaoIntakeShadow({
-                text,
-                prev: intakeShadowPrev,
-                kind: dispatchOutcome.kind !== "none" ? "dispatch" : plan.kind,
-                plan,
-                tasks: intakeShadowTasks,
-            });
-        }
-        if (composableNow && !deferToCasualChat) {
+        recordBubaoIntakeShadow({
+            text: effectiveText,
+            prev: intakeShadowPrev,
+            kind: dispatchOutcome.kind !== "none" ? "dispatch" : effectivePlan.kind,
+            plan: effectivePlan,
+            tasks: intakeShadowTasks,
+        });
+        if (composableNow && !smallTalkCandidate) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
         } else if (statusTurn) {
@@ -4172,88 +4303,6 @@ export function BubaoWorkbench({
             markIdle();
             return;
         }
-        // 闲聊：明确闲聊直接走闲聊模型（无模型时用本地自然兜底，绝不建任务）；
-        // 潜在闲聊候选由后端模型判断，判为闲聊则直接回复并结束，否则恢复宿主句继续派活。
-        if (smallTalkTurn || smallTalkCandidate) {
-            // 优先交给 Go 侧常驻后台处理器（真双工）：提交立刻返回 turn_id，
-            // 前台立即解锁继续接待下一句，答案通过 bubao:turn:event 推回原气泡。
-            if (submitTurnFn) {
-                try {
-                    const ack = await submitTurnFn({
-                        kind: "casual_chat",
-                        text: casualChatSubmitText,
-                        lang: lang || "",
-                        force_chat: smallTalkTurn,
-                        history: casualChatHistory,
-                    });
-                    if (ack && ack.accepted && ack.turn_id) {
-                        registerActiveTurn(ack.turn_id, {
-                            kind: "casual_chat",
-                            replyId,
-                            text: casualChatSubmitText,
-                            mergedTexts: casualChatMergedTexts,
-                            plan: casualChatFallbackPlan,
-                            files,
-                            smallTalkTurn,
-                            initialComposing,
-                            thinkingReply,
-                            intakeShadowPrev: deferToCasualChat ? intakeShadowPrev : undefined,
-                            intakeShadowTasks: deferToCasualChat ? intakeShadowTasks : undefined,
-                        });
-                        return;
-                    }
-                } catch {
-                    // 后台提交异常：回落下面的兼容路径。
-                }
-            }
-            let chatReply = "";
-            let chatHandled = smallTalkTurn;
-            if (casualChatFn) {
-                try {
-                    const res = await casualChatFn({
-                        text: casualChatSubmitText,
-                        lang: lang || "",
-                        force_chat: smallTalkTurn,
-                        history: casualChatHistory,
-                    });
-                    if (turn !== turnSeqRef.current) return;
-                    const trimmedReply = (res?.reply || "").trim();
-                    if (res && res.handled) {
-                        chatHandled = true;
-                        chatReply = trimmedReply;
-                    }
-                } catch {
-                    // 模型调用失败：smallTalkTurn 走本地兜底，smallTalkCandidate 退回正常建任务。
-                }
-            }
-            if (turn !== turnSeqRef.current) return;
-            if (chatHandled) {
-                if (deferToCasualChat) {
-                    recordBubaoIntakeShadow({
-                        text: casualChatSubmitText,
-                        prev: intakeShadowPrev,
-                        kind: "small_talk",
-                        plan: casualChatFallbackPlan,
-                        tasks: intakeShadowTasks,
-                    });
-                }
-                const finalReply = chatReply || stewardSmallTalkFallbackReply(text, lang);
-                updateBubaoChatMessage(replyId, finalReply, { composing: false, thinking: false });
-                markIdle();
-                return;
-            }
-            if (deferToCasualChat) {
-                recordBubaoIntakeShadow({
-                    text: casualChatSubmitText,
-                    prev: intakeShadowPrev,
-                    kind: casualChatFallbackPlan.kind,
-                    plan: casualChatFallbackPlan,
-                    tasks: intakeShadowTasks,
-                });
-            }
-            // 不是闲聊：把宿主那句放回气泡，照常走后面的路由与建任务链路。
-            updateBubaoChatMessage(replyId, casualChatFallbackPlan.reply, { composing: initialComposing, thinking: thinkingReply });
-        }
         // 统一交给布宝自己的后台运维执行循环（零关键词匹配）：
         // 凡是本机任务管理（查找/筛选/停止/改名/重试/删除等）、排期、配置、
         // Skill、MCP、会话、记忆、知识库、异常台账，模型直接调用登记过的
@@ -4265,17 +4314,17 @@ export function BubaoWorkbench({
             && files.length === 0
             && (plan.kind === "config" || plan.kind === "create_task");
         if (opsEligible) {
-            if (plan.kind === "config") {
+            if (plan.kind === "config" || smallTalkCandidate) {
                 updateBubaoChatMessage(replyId, "", { composing: true, thinking: true });
             }
-            const ops = await bubaoOpsTurn(text ?? "", lang ?? "");
+            const ops = await bubaoOpsTurn(effectiveText, lang ?? "");
             if (turn !== turnSeqRef.current) return;
             if (ops && ops.handled && ops.status !== "not_handled") {
-                const opsReply = bubaoOpsDisplayReply(ops, plan.reply);
+                const opsReply = bubaoOpsDisplayReply(ops, effectivePlan.reply);
                 updateBubaoChatMessage(replyId, opsReply, { composing: false, thinking: false });
                 if (ops.status === "needs_confirm" && ops.pending_token) {
                     const gatePlan: StewardPlan = {
-                        ...plan,
+                        ...effectivePlan,
                         needsConfirm: true,
                         reply: opsReply,
                         confirmQuestion: opsReply,
@@ -4291,21 +4340,24 @@ export function BubaoWorkbench({
                 markIdle();
                 return;
             }
-            // 没接手/绑定失败：回退到原来的派活路径，并把宿主那句放回气泡。
-            if (plan.kind === "config") {
-                updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
+            // 没接手/绑定失败：若还要走 analyzeTurn 路由则继续保持 thinking，否则恢复宿主句。
+            if ((plan.kind === "config" || smallTalkCandidate) && !routeEligible) {
+                updateBubaoChatMessage(replyId, effectivePlan.reply, { composing: initialComposing, thinking: thinkingReply });
             }
+        } else if (smallTalkCandidate && !routeEligible) {
+            // 不是闲聊也没走 ops 且不需要路由：恢复宿主句，继续后面的建任务链路。
+            updateBubaoChatMessage(replyId, effectivePlan.reply, { composing: initialComposing, thinking: thinkingReply });
         }
         if (!routeEligible) {
-            if (plan.needsConfirm) {
-                pendingRef.current = plan;
+            if (effectivePlan.needsConfirm) {
+                pendingRef.current = effectivePlan;
                 pendingFilesRef.current = files;
-                setPending(plan);
+                setPending(effectivePlan);
                 setEffects([]);
                 return;
             }
             try {
-                await finish(plan, files);
+                await finish(effectivePlan, files, currentUserBubbleId);
             } finally {
                 markIdle();
             }
@@ -4316,7 +4368,7 @@ export function BubaoWorkbench({
             await waitForInspections(files);
             if (turn !== turnSeqRef.current) return;
             const finalFiles = filesWithDigests(files);
-            const finalPlan = await analyzeTurn(plan, text, finalFiles);
+            const finalPlan = await analyzeTurn(effectivePlan, effectiveText, finalFiles);
             logBubaoWorkbench("route", {
                 place: finalPlan.place,
                 mode: finalPlan.mode,
@@ -4327,9 +4379,9 @@ export function BubaoWorkbench({
             });
             if (turn !== turnSeqRef.current) return;
             if (stewardRouteNeedsAnswer(finalPlan)) {
-                // No model rewording for a question: clear composing with the
+                // No model rewording for a question: clear composing/thinking with the
                 // final host sentence, then add the question.
-                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
+                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false, thinking: false });
                 const question = stewardRouteQuestionText(finalPlan, lang);
                 if (question) appendBubaoChatMessage("assistant", question);
                 pendingRouteRef.current = { plan: finalPlan, files: finalFiles };
@@ -4346,13 +4398,13 @@ export function BubaoWorkbench({
                 logBubaoWorkbench("compose-skip", { kind: finalPlan.kind, has_facts: !!finalPlan.facts, routed: true });
             }
             if (composable) {
-                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true });
+                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true, thinking: false });
                 armVoiceDeadline(replyId, finalPlan.reply);
-                void composeReply(replyId, finalPlan, text);
+                void composeReply(replyId, finalPlan, effectiveText);
             } else if (!scoped) {
                 // A confirmation keeps the host wording; speak that, not a
                 // stale target-less draft.
-                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
+                updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false, thinking: false });
             }
             if (finalPlan.needsConfirm) {
                 // A pending confirmation keeps 布宝 working until the operator
@@ -4379,7 +4431,7 @@ export function BubaoWorkbench({
                         reply: stewardBreakdownReply(assignment, pieces, lang),
                         confirmQuestion: stewardBreakdownQuestion(assignment, pieces, lang),
                     };
-                    updateBubaoChatMessage(replyId, gatePlan.reply, { composing: false });
+                    updateBubaoChatMessage(replyId, gatePlan.reply, { composing: false, thinking: false });
                     keepWorking = true;
                     pendingRef.current = gatePlan;
                     pendingFilesRef.current = finalFiles;
@@ -4393,14 +4445,13 @@ export function BubaoWorkbench({
             if (finalPlan.kind === "create_task" && finalPlan.place === "local") {
                 const hint = stewardConnectorHint(
                     finalPlan.name,
-                    bubaoConnectorMatches(text, connectors),
+                    bubaoConnectorMatches(effectiveText, connectors),
                     lang,
                 );
                 if (hint) appendBubaoChatMessage("assistant", hint);
             }
             // 命令已理解并落屏反馈：后台异步执行，随后在 finally 里统一 markIdle() 解锁输入。
-            const capturedUserBubbleId = lastUserBubbleRef.current;
-            void finish(finalPlan, finalFiles, capturedUserBubbleId);
+            void finish(finalPlan, finalFiles, currentUserBubbleId);
         } finally {
             if (!keepWorking && turn === turnSeqRef.current) markIdle();
         }

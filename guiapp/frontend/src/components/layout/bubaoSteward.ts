@@ -4239,20 +4239,19 @@ export function isStewardSmallTalkUtterance(text: string): boolean {
     return false;
 }
 
-const ACTIONABLE_TASK_CUE_RE = /帮我(?:做|写|改|修|生成|整理|建|跑|发|下载|安装|配置|打开)|给我(?:做|写|生成|整理)|生成|创建|新建|制作|下载|安装|扫描|抓取|爬取|汇总|统计|对比|评估|解决|改写|重构|编译|部署|调试|放到|保存|写一段|写一份|写个|写篇|致辞|周报|日报|月报|PPT|PDF|Excel|文档|邮件|\bc\+\+\b|\bgolang\b|\bpython\b|\brust\b|\bjava\b|\b(?:create|build|write|fix|debug|analyze|generate|download|install|run|execute|deploy)\b/i;
-
-/** Returns true when a create_task turn is short enough to enter the
- * non-blocking background light-turn lane (casual chat, quick answers, or
- * simple single-step web lookups like weather) instead of immediately spawning
- * a heavyweight task card. */
+/** Returns true when a create_task turn is structurally eligible for the
+ * non-blocking background chatbot lane (no URL, code fence, or local file
+ * path, and within chat length).
+ *
+ * Intentionally avoids language-specific keyword lists: word lists break in
+ * multilingual and diverse environments. Whether the utterance is casual chat,
+ * a quick answer, or a formal task is decided by the multilingual backend model
+ * (BubaoCasualChat) and embedding-based intake head. */
 export function stewardSmallTalkCandidate(text: string): boolean {
     const trimmed = (text || '').trim();
     if (!trimmed) return false;
-    if (Array.from(trimmed).length > 120) return false;
-    if (NEW_TASK_PATTERN.test(trimmed)) return false;
+    if (Array.from(trimmed).length > 300) return false;
     if (/https?:\/\/|```|[A-Za-z]:\\|\/[\w.-]+\/[\w.-]+/.test(trimmed)) return false;
-    if (domainVerb(trimmed)) return false;
-    if (ACTIONABLE_TASK_CUE_RE.test(trimmed)) return false;
     return true;
 }
 
