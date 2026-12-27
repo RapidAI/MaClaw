@@ -1,6 +1,7 @@
 package desktopd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -160,11 +162,12 @@ var redroidGPUShared = &redroidGPUState{
 	seen:     map[string]struct{}{},
 }
 
-// redroidGPUCacheKey is the operator override this probe would read, plus
-// the platform. Filesystem hooks are not part of the key: tests that share
-// an override and a platform also share a result for the TTL, and a live
-// host probe has one platform. LookupEnv is read again on the next miss,
-// so an environment change is visible after redroidGPUCacheTTL.
+// redroidGPUCacheKey is the operator override this probe would read, the
+// platform, and the identity of the hooks that read the filesystem.
+// Closure code addresses are not that identity: two gpuProbe calls compile
+// to the same function body and would otherwise share a result while their
+// captured node maps differ. LookupEnv is read again on the next miss, so
+// an environment change is visible after redroidGPUCacheTTL.
 type redroidGPUCacheKey struct {
 	goos    string
 	modeSet bool
@@ -173,6 +176,10 @@ type redroidGPUCacheKey struct {
 	nodeSet bool
 	node    string
 	nodeSrc string
+	getenv  reflect.Value
+	readDir reflect.Value
+	stat    reflect.Value
+	open    reflect.Value
 }
 
 func redroidGPUProbeKey(p redroidGPUProbe) redroidGPUCacheKey {
@@ -186,6 +193,10 @@ func redroidGPUProbeKey(p redroidGPUProbe) redroidGPUCacheKey {
 		nodeSet: nodeSet,
 		node:    node,
 		nodeSrc: nodeSrc,
+		getenv:  funcIdentity(p.Getenv),
+		readDir: funcIdentity(p.ReadDir),
+		stat:    funcIdentity(p.Stat),
+		open:    funcIdentity(p.Open),
 	}
 }
 
@@ -242,7 +253,7 @@ func detectRedroidGPUCached(p redroidGPUProbe) (redroidGPUChoice, error) {
 }
 
 // redroidGPUSameProbe reports whether two probes are the same detection
-// surface. Function identity covers the injected filesystem; a matching
+// surface. Closure identity covers the injected filesystem; a matching
 // cache key already covers the override those functions returned.
 func redroidGPUSameProbe(a, b redroidGPUProbe) bool {
 	return a.GOOS == b.GOOS &&
@@ -256,11 +267,21 @@ func sameFunc(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
-	if va.Kind() != reflect.Func || vb.Kind() != reflect.Func {
-		return false
+	return funcIdentity(a) == funcIdentity(b)
+}
+
+// funcIdentity is the closure value, not its code address. reflect.Value.Pointer
+// returns the shared function body, so two gpuProbe closures compare equal
+// even when they close over different node maps. A nil func is zero.
+func funcIdentity(fn any) reflect.Value {
+	if fn == nil {
+		return reflect.Value{}
 	}
-	return va.Pointer() == vb.Pointer()
+	v := reflect.ValueOf(fn)
+	if v.Kind() != reflect.Func || v.IsNil() {
+		return reflect.Value{}
+	}
+	return v
 }
 
 // redroidGPUForgetCache drops cached probe results. Tests call it so a
@@ -287,8 +308,10 @@ func hostRedroidGPUProbe() redroidGPUProbe {
 
 // redroidGPUOpenNode confirms the process can open the node the way
 // redroid will. The descriptor is closed immediately; no ioctl or mmap.
+// On Linux the open refuses to follow a symlink that appeared between
+// Lstat and OpenFile.
 func redroidGPUOpenNode(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := redroidGPUOpenFile(path)
 	if err != nil {
 		return err
 	}
@@ -312,6 +335,9 @@ func detectRedroidGPU(p redroidGPUProbe) (redroidGPUChoice, error) {
 		mode, forced, modeSource = "", false, ""
 	}
 	if forced && mode == redroidGPUModeGuest {
+		// Guest does not open a render node. Returning before the scan
+		// keeps a forced software mode off a busy or missing /dev/dri,
+		// and the ignored node variable is not turned into a warning.
 		choice := redroidGPUChoice{Mode: redroidGPUModeGuest, Forced: true}
 		redroidGPUNoteChoice(choice, modeSource, "forced guest")
 		return choice, nil
@@ -326,8 +352,11 @@ func detectRedroidGPU(p redroidGPUProbe) (redroidGPUChoice, error) {
 			// Forced stays set so a later open can leave a host container
 			// that this force cannot back. StickyNode stays clear: the
 			// named node was not usable, so it is not a node change.
+			// The original error stays in the selection line. A permission,
+			// EBUSY, or missing-node failure otherwise collapses into one
+			// fixed phrase and the operator cannot tell them apart.
 			choice = redroidGPUChoice{Mode: redroidGPUModeGuest, Forced: true}
-			redroidGPUNoteChoice(choice, modeSource, "forced host has no usable node")
+			redroidGPUNoteChoice(choice, modeSource, "forced host has no usable node: "+err.Error())
 			return choice, nil
 		}
 		choice.Forced = true
@@ -342,8 +371,12 @@ func detectRedroidGPU(p redroidGPUProbe) (redroidGPUChoice, error) {
 	node, err := redroidGPURenderNode(p)
 	if err != nil {
 		redroidGPUNote("WARN " + err.Error() + "; falling back to guest")
+		// Keep the scan error on the selection line. The WARN above is
+		// deduped by the full string, and the selection line was a fixed
+		// phrase, so an EIO and a later different scan failure looked the
+		// same once the first warning had been seen.
 		choice := redroidGPUChoice{Mode: redroidGPUModeGuest}
-		redroidGPUNoteChoice(choice, "", "render node scan failed")
+		redroidGPUNoteChoice(choice, "", "render node scan failed: "+err.Error())
 		return choice, nil
 	}
 	if node == "" {
@@ -571,25 +604,33 @@ func redroidGPURenderNode(p redroidGPUProbe) (string, error) {
 		}
 		return "", fmt.Errorf("gpu render nodes: %w", err)
 	}
-	names := make([]string, 0, len(entries))
+	// Parse each name once. The old sort compared by calling
+	// redroidGPURenderNodeNumber, which parsed both sides again on every
+	// comparison. A directory with card*, controlD*, and renderD* entries
+	// only pays for the render nodes that will actually be opened.
+	nodes := make([]redroidGPURenderCandidate, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if !redroidGPURenderNodeName(name) {
+		n, ok := redroidGPURenderNodeIndex(name)
+		if !ok {
 			continue
 		}
-		names = append(names, name)
+		nodes = append(nodes, redroidGPURenderCandidate{name: name, n: n})
 	}
-	sort.Slice(names, func(i, j int) bool {
-		return redroidGPURenderNodeNumber(names[i]) < redroidGPURenderNodeNumber(names[j])
-	})
-	for _, name := range names {
-		path := redroidDRIDir + "/" + name
+	if len(nodes) > 1 {
+		sort.Slice(nodes, func(i, j int) bool {
+			return nodes[i].n < nodes[j].n
+		})
+	}
+	for _, node := range nodes {
+		path := redroidDRIDir + "/" + node.name
 		info, err := p.Stat(path)
 		if err != nil {
 			// A node the process cannot stat is not usable. The next
-			// higher render node may still be, so this is a fallback,
-			// not a reason to refuse every GPU.
-			if os.IsNotExist(err) || os.IsPermission(err) {
+			// higher render node may still be, so a missing, forbidden,
+			// or vanished node is a fallback, not a reason to refuse
+			// every GPU. A real I/O error still stops the scan.
+			if redroidGPUNodeUnavailable(err) {
 				continue
 			}
 			return "", fmt.Errorf("gpu render node %s: %w", path, err)
@@ -599,9 +640,11 @@ func redroidGPURenderNode(p redroidGPUProbe) (string, error) {
 		}
 		if err := p.Open(path); err != nil {
 			// Mode bits can say the node is a character device while
-			// this process is not in the render/video group. The next
-			// higher node may still be openable.
-			if os.IsNotExist(err) || os.IsPermission(err) {
+			// this process is not in the render/video group, or while
+			// another client already holds the node (EBUSY). The next
+			// higher node may still be openable. A real I/O or probe
+			// failure still stops the scan.
+			if redroidGPUNodeUnavailable(err) {
 				continue
 			}
 			return "", fmt.Errorf("gpu render node %s: %w", path, err)
@@ -611,20 +654,52 @@ func redroidGPURenderNode(p redroidGPUProbe) (string, error) {
 	return "", nil
 }
 
+// redroidGPUNodeUnavailable reports errors that mean this one render
+// node cannot be used, not that GPU probing itself failed. EBUSY is a
+// per-node hold. ENODEV and ENXIO mean this DRM minor has no device
+// behind it. ELOOP is what Linux open(O_NOFOLLOW) returns when the name
+// became a symlink between Lstat and open; that name is not a GPU, and
+// the next renderD* may still open. A real I/O error is not in this set.
+func redroidGPUNodeUnavailable(err error) bool {
+	return os.IsNotExist(err) || os.IsPermission(err) ||
+		errors.Is(err, syscall.EBUSY) ||
+		errors.Is(err, syscall.ENODEV) ||
+		errors.Is(err, syscall.ENXIO) ||
+		errors.Is(err, syscall.ELOOP)
+}
+
+// redroidGPURenderCandidate is one renderD* name whose suffix was already
+// parsed. The scan sorts these by n instead of parsing the name again.
+type redroidGPURenderCandidate struct {
+	name string
+	n    int
+}
+
+// redroidGPURenderNodeIndex accepts renderD128 and later and returns the
+// DRM minor. card* and controlD* are display nodes, not the render node
+// redroid opens.
+func redroidGPURenderNodeIndex(name string) (int, bool) {
+	const prefix = "renderD"
+	if !strings.HasPrefix(name, prefix) {
+		return 0, false
+	}
+	n, err := redroidGPURenderSuffix(name[len(prefix):])
+	if err != nil || n < 128 {
+		return 0, false
+	}
+	return n, true
+}
+
 // redroidGPURenderNodeName accepts renderD128 and later. card* and
 // controlD* are display nodes, not the render node redroid opens.
 func redroidGPURenderNodeName(name string) bool {
-	const prefix = "renderD"
-	if !strings.HasPrefix(name, prefix) {
-		return false
-	}
-	n, err := redroidGPURenderSuffix(name[len(prefix):])
-	return err == nil && n >= 128
+	_, ok := redroidGPURenderNodeIndex(name)
+	return ok
 }
 
 func redroidGPURenderNodeNumber(name string) int {
-	n, err := redroidGPURenderSuffix(strings.TrimPrefix(name, "renderD"))
-	if err != nil {
+	n, ok := redroidGPURenderNodeIndex(name)
+	if !ok {
 		return 0
 	}
 	return n
@@ -646,17 +721,19 @@ func redroidGPURenderSuffix(suffix string) (int, error) {
 	return n, nil
 }
 
-// redroidGPUUsableNode requires a character device. A regular file or a
-// directory with the renderD name is not a GPU node.
+// redroidGPUUsableNode requires a character device. On Linux, os.Stat/Lstat
+// report S_IFCHR as os.ModeDevice|os.ModeCharDevice, so a full equality
+// against os.ModeCharDevice alone rejects a real render node. A symlink,
+// block device (ModeDevice without ModeCharDevice), regular file,
+// directory, pipe, or socket is not a GPU node.
 func redroidGPUUsableNode(info fs.FileInfo) bool {
 	if info == nil || info.IsDir() {
 		return false
 	}
-	mode := info.Mode()
-	if mode&os.ModeSymlink != 0 || mode&os.ModeType != os.ModeCharDevice {
-		return false
-	}
-	return mode&os.ModeCharDevice != 0
+	// ModeType equality already rejects a symlink: os.ModeSymlink is one of
+	// those type bits, so a link that also carries device bits cannot match
+	// ModeDevice|ModeCharDevice. Lstat is what puts the symlink bit here.
+	return info.Mode()&os.ModeType == os.ModeDevice|os.ModeCharDevice
 }
 
 // redroidGPUDockerArgs is the docker run fragment for one GPU choice.
@@ -756,7 +833,10 @@ func redroidGPUArgsAlreadySet(args []string) bool {
 		if strings.HasPrefix(arg, "androidboot.redroid_gpu_node=") {
 			return true
 		}
-		if strings.HasPrefix(arg, "androidboot.redroid_gpu_mode=") && !strings.HasPrefix(arg, "androidboot.redroid_gpu_mode=guest") {
+		// Only an exact host mode counts as already applied. A prefix
+		// match would treat hostility, or host=extra, as a finished GPU
+		// spec and leave the argv pointing at guest.
+		if arg == "androidboot.redroid_gpu_mode="+redroidGPUModeHost {
 			return true
 		}
 	}

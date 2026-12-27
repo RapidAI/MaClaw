@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -89,9 +90,9 @@ func gpuProbe(goos string, env map[string]string, nodes map[string]fs.FileInfo, 
 
 func TestDetectRedroidGPUHostWhenRenderNodeExists(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/card0":     fakeGPUInfo{name: "card0", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/card0":      fakeGPUInfo{name: "card0", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -99,6 +100,85 @@ func TestDetectRedroidGPUHostWhenRenderNodeExists(t *testing.T) {
 	}
 	if got.Mode != redroidGPUModeHost || got.Node != "/dev/dri/renderD128" {
 		t.Fatalf("choice %+v, want host renderD128", got)
+	}
+}
+
+func TestDetectRedroidGPURequiresLinuxCharDeviceBits(t *testing.T) {
+	// A mock that only sets ModeCharDevice is not what Linux Lstat returns
+	// for S_IFCHR. Detection must ignore it and keep looking.
+	bare := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+	}
+	got, err := detectRedroidGPU(gpuProbe("linux", nil, bare, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != redroidGPUModeHost || got.Node != "/dev/dri/renderD129" {
+		t.Fatalf("choice %+v, want host renderD129 after skipping bare ModeCharDevice", got)
+	}
+
+	onlyBare := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice | 0o660},
+	}
+	got, err = detectRedroidGPU(gpuProbe("linux", nil, onlyBare, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != redroidGPUModeGuest || got.Node != "" {
+		t.Fatalf("choice %+v, want guest when the only node lacks ModeDevice", got)
+	}
+}
+
+func TestDetectRedroidGPUSkipsSymlinkEvenWithDeviceBits(t *testing.T) {
+	// Lstat reports a symlink as ModeSymlink, even when the name looks like
+	// a render node and the link target would be a character device. The
+	// probe must not follow it, and must not treat those extra device bits
+	// as a usable node.
+	nodes := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeSymlink | os.ModeDevice | os.ModeCharDevice | 0o777},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+	}
+	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != redroidGPUModeHost || got.Node != "/dev/dri/renderD129" {
+		t.Fatalf("choice %+v, want host renderD129 after skipping the symlink", got)
+	}
+}
+
+func TestDetectRedroidGPUSkipsNonCharacterNodes(t *testing.T) {
+	// Linux Lstat never reports a character device as ModeCharDevice alone.
+	// A usable mock carries ModeDevice|ModeCharDevice. The other type bits
+	// are what a block device, directory, pipe, or socket would report, and
+	// detection must skip each of them for the real render node.
+	real := fakeGPUInfo{name: "renderD136", mode: os.ModeDevice | os.ModeCharDevice | 0o660}
+	if got := real.Mode() & os.ModeType; got != os.ModeDevice|os.ModeCharDevice {
+		t.Fatalf("usable mock type bits = %v, want ModeDevice|ModeCharDevice", got)
+	}
+	cases := []struct {
+		name string
+		mode fs.FileMode
+		dir  bool
+	}{
+		{"block device", os.ModeDevice | 0o660, false},
+		{"directory", os.ModeDir | 0o755, true},
+		{"pipe", os.ModeNamedPipe | 0o660, false},
+		{"socket", os.ModeSocket | 0o660, false},
+	}
+	for _, tc := range cases {
+		nodes := map[string]fs.FileInfo{
+			"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: tc.mode, dir: tc.dir},
+			"/dev/dri/renderD136": real,
+		}
+		got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got.Mode != redroidGPUModeHost || got.Node != "/dev/dri/renderD136" {
+			t.Fatalf("%s choice %+v, want host renderD136", tc.name, got)
+		}
 	}
 }
 
@@ -116,7 +196,7 @@ func TestDetectRedroidGPUGuestWithoutNodeOnLinuxOrWindows(t *testing.T) {
 
 func TestDetectRedroidGPUIgnoresWindowsEvenIfNodeIsInjected(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("windows", nil, nodes, nil, nil))
 	if err != nil {
@@ -161,11 +241,46 @@ func TestDetectRedroidGPURejectsUnknownOverride(t *testing.T) {
 	}
 }
 
+func TestRedroidGPUUsableNodeAcceptsLinuxCharDevice(t *testing.T) {
+	// os.Lstat reports S_IFCHR as ModeDevice|ModeCharDevice. The mock must
+	// carry that pair itself; Mode() does not fill in a missing bit.
+	linuxChar := fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice | 0o660}
+	if got := linuxChar.Mode() & os.ModeType; got != os.ModeDevice|os.ModeCharDevice {
+		t.Fatalf("mock type bits = %v, want ModeDevice|ModeCharDevice", got)
+	}
+	if !redroidGPUUsableNode(linuxChar) {
+		t.Fatal("linux S_IFCHR (ModeDevice|ModeCharDevice) was rejected")
+	}
+	bare := fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice | 0o660}
+	if redroidGPUUsableNode(bare) {
+		t.Fatal("bare ModeCharDevice is not a Linux character device and was accepted")
+	}
+	rejected := []struct {
+		name string
+		info fs.FileInfo
+	}{
+		{"nil", nil},
+		{"symlink", fakeGPUInfo{name: "renderD128", mode: os.ModeSymlink | os.ModeDevice | os.ModeCharDevice | 0o777}},
+		{"symlink over device bits", fakeGPUInfo{name: "renderD128", mode: os.ModeSymlink | os.ModeDevice | os.ModeCharDevice}},
+		{"block", fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | 0o660}},
+		{"file", fakeGPUInfo{name: "renderD128", mode: 0o644}},
+		{"directory", fakeGPUInfo{name: "renderD128", mode: os.ModeDir | 0o755, dir: true}},
+		{"pipe", fakeGPUInfo{name: "renderD128", mode: os.ModeNamedPipe | 0o660}},
+		{"socket", fakeGPUInfo{name: "renderD128", mode: os.ModeSocket | 0o660}},
+		{"device and pipe", fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice | os.ModeNamedPipe}},
+	}
+	for _, tc := range rejected {
+		if redroidGPUUsableNode(tc.info) {
+			t.Fatalf("%s was accepted", tc.name)
+		}
+	}
+}
+
 func TestDetectRedroidGPUSkipsFileThatOnlyLooksLikeANode(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
 		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: 0o644},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
-		"/dev/dri/renderD12":  fakeGPUInfo{name: "renderD12", mode: os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD12":  fakeGPUInfo{name: "renderD12", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -190,8 +305,8 @@ func TestDetectRedroidGPUReadErrorIsNotGuest(t *testing.T) {
 
 func TestDetectRedroidGPUOnlyRenderD129(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/card1":      fakeGPUInfo{name: "card1", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/card1":      fakeGPUInfo{name: "card1", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -204,9 +319,9 @@ func TestDetectRedroidGPUOnlyRenderD129(t *testing.T) {
 
 func TestDetectRedroidGPUPicksLowestRenderNodeNumber(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD130": fakeGPUInfo{name: "renderD130", mode: os.ModeCharDevice},
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD130": fakeGPUInfo{name: "renderD130", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -219,9 +334,9 @@ func TestDetectRedroidGPUPicksLowestRenderNodeNumber(t *testing.T) {
 
 func TestDetectRedroidGPUGuestWhenNoRenderNodeRemains(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/card0":     fakeGPUInfo{name: "card0", mode: os.ModeCharDevice},
-		"/dev/dri/controlD64": fakeGPUInfo{name: "controlD64", mode: os.ModeCharDevice},
-		"/dev/dri/renderD12": fakeGPUInfo{name: "renderD12", mode: os.ModeCharDevice},
+		"/dev/dri/card0":      fakeGPUInfo{name: "card0", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/controlD64": fakeGPUInfo{name: "controlD64", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD12":  fakeGPUInfo{name: "renderD12", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -234,7 +349,7 @@ func TestDetectRedroidGPUGuestWhenNoRenderNodeRemains(t *testing.T) {
 
 func TestDetectRedroidGPUNonLinuxFallsBackToGuest(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	for _, goos := range []string{"windows", "darwin", "freebsd"} {
 		got, err := detectRedroidGPU(gpuProbe(goos, nil, nodes, nil, nil))
@@ -249,7 +364,7 @@ func TestDetectRedroidGPUNonLinuxFallsBackToGuest(t *testing.T) {
 
 func TestDetectRedroidGPUForcedGuestIgnoresNode(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	env := map[string]string{redroidGPUModeEnv: "guest", redroidGPUNodeEnv: "/dev/dri/renderD128"}
 	got, err := detectRedroidGPU(gpuProbe("linux", env, nodes, nil, nil))
@@ -263,8 +378,8 @@ func TestDetectRedroidGPUForcedGuestIgnoresNode(t *testing.T) {
 
 func TestDetectRedroidGPUForcedHostUsesCustomNode(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	env := map[string]string{redroidGPUModeEnv: "host", redroidGPUNodeEnv: "/dev/dri/renderD129"}
 	got, err := detectRedroidGPU(gpuProbe("linux", env, nodes, nil, nil))
@@ -278,7 +393,7 @@ func TestDetectRedroidGPUForcedHostUsesCustomNode(t *testing.T) {
 
 func TestDetectRedroidGPUForcedHostWithoutCustomNodeDetects(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	env := map[string]string{redroidGPUModeEnv: "host"}
 	got, err := detectRedroidGPU(gpuProbe("windows", env, nodes, nil, nil))
@@ -290,10 +405,92 @@ func TestDetectRedroidGPUForcedHostWithoutCustomNodeDetects(t *testing.T) {
 	}
 }
 
+func TestDetectRedroidGPUSkipsStatUnavailableNode(t *testing.T) {
+	nodes := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+	}
+	for _, statErr := range []error{
+		&os.PathError{Op: "lstat", Path: "/dev/dri/renderD128", Err: syscall.EBUSY},
+		&os.PathError{Op: "lstat", Path: "/dev/dri/renderD128", Err: syscall.ENODEV},
+		&os.PathError{Op: "lstat", Path: "/dev/dri/renderD128", Err: syscall.ENXIO},
+		&os.PathError{Op: "lstat", Path: "/dev/dri/renderD128", Err: syscall.ELOOP},
+	} {
+		probe := gpuProbe("linux", nil, nodes, nil, nil)
+		probe.Stat = func(path string) (fs.FileInfo, error) {
+			if path == "/dev/dri/renderD128" {
+				return nil, statErr
+			}
+			info, ok := nodes[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return info, nil
+		}
+		got, err := detectRedroidGPU(probe)
+		if err != nil {
+			t.Fatalf("stat %v: %v", statErr, err)
+		}
+		if got.Mode != redroidGPUModeHost || got.Node != "/dev/dri/renderD129" {
+			t.Fatalf("stat %v choice %+v, want renderD129", statErr, got)
+		}
+	}
+}
+
+func TestDetectRedroidGPUSkipsBusyNode(t *testing.T) {
+	nodes := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+	}
+	for _, openErr := range []error{syscall.EBUSY, syscall.ENODEV, syscall.ENXIO, syscall.ELOOP} {
+		probe := gpuProbe("linux", nil, nodes, nil, nil)
+		probe.Open = func(path string) error {
+			if path == "/dev/dri/renderD128" {
+				return &os.PathError{Op: "open", Path: path, Err: openErr}
+			}
+			return nil
+		}
+		got, err := detectRedroidGPU(probe)
+		if err != nil {
+			t.Fatalf("open %v: %v", openErr, err)
+		}
+		if got.Mode != redroidGPUModeHost || got.Node != "/dev/dri/renderD129" {
+			t.Fatalf("open %v choice %+v, want renderD129", openErr, got)
+		}
+	}
+}
+
+func TestDetectRedroidGPUOpenIOErrorStopsScan(t *testing.T) {
+	nodes := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+	}
+	probe := gpuProbe("linux", nil, nodes, nil, nil)
+	probe.Open = func(path string) error {
+		if path == "/dev/dri/renderD128" {
+			return &os.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		}
+		return nil
+	}
+
+	got, logs := captureRedroidGPULogs(t, func() (redroidGPUChoice, error) {
+		return detectRedroidGPU(probe)
+	})
+	if got.Mode != redroidGPUModeGuest || got.Node != "" {
+		t.Fatalf("choice %+v, want guest; an I/O error must stop the scan instead of using renderD129", got)
+	}
+	if !strings.Contains(logs, "renderD128") || !strings.Contains(logs, "input/output error") || !strings.Contains(logs, "falling back to guest") {
+		t.Fatalf("I/O scan log = %q", logs)
+	}
+	if strings.Count(logs, "selected guest; render node scan failed: ") != 1 || !strings.Contains(logs, "input/output error") {
+		t.Fatalf("selection log dropped the scan error:\n%s", logs)
+	}
+}
+
 func TestDetectRedroidGPUSkipsUnopenableNode(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{mode: os.ModeCharDevice | 0o660},
-		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD128": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
 	}
 	probe := gpuProbe("linux", nil, nodes, nil, nil)
 	probe.Open = func(path string) error {
@@ -314,29 +511,31 @@ func TestDetectRedroidGPUSkipsUnopenableNode(t *testing.T) {
 
 func TestDetectRedroidGPUForcedNodeMustBeOpenable(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{mode: os.ModeDevice | os.ModeCharDevice | 0o660},
 	}
-	probe := gpuProbe("linux", map[string]string{
-		redroidGPUModeEnv: redroidGPUModeHost,
-		redroidGPUNodeEnv: "/dev/dri/renderD129",
-	}, nodes, nil, nil)
-	probe.Open = func(string) error { return os.ErrPermission }
+	for _, openErr := range []error{os.ErrPermission, syscall.EBUSY, syscall.ENODEV, syscall.ENXIO, syscall.ELOOP} {
+		probe := gpuProbe("linux", map[string]string{
+			redroidGPUModeEnv: redroidGPUModeHost,
+			redroidGPUNodeEnv: "/dev/dri/renderD129",
+		}, nodes, nil, nil)
+		probe.Open = func(string) error { return openErr }
 
-	got, logs := captureRedroidGPULogs(t, func() (redroidGPUChoice, error) {
-		return detectRedroidGPU(probe)
-	})
-	if got.Mode != redroidGPUModeGuest || got.Node != "" {
-		t.Fatalf("choice %+v, want guest when the forced node cannot be opened", got)
-	}
-	if !strings.Contains(logs, "WARN") || !strings.Contains(logs, "falling back to guest") || !strings.Contains(logs, redroidGPUNodeEnv) {
-		t.Fatalf("unopenable forced node log = %q", logs)
+		got, logs := captureRedroidGPULogs(t, func() (redroidGPUChoice, error) {
+			return detectRedroidGPU(probe)
+		})
+		if got.Mode != redroidGPUModeGuest || got.Node != "" || !got.Forced {
+			t.Fatalf("open %v choice %+v, want forced guest when the named node cannot be opened", openErr, got)
+		}
+		if !strings.Contains(logs, "WARN") || !strings.Contains(logs, "falling back to guest") || !strings.Contains(logs, redroidGPUNodeEnv) || !strings.Contains(logs, openErr.Error()) {
+			t.Fatalf("open %v unopenable forced node log = %q", openErr, logs)
+		}
 	}
 }
 
 func TestDetectRedroidGPURejectsIllegalModeAndNode(t *testing.T) {
 	char := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/tmp/renderD128":     fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/tmp/renderD128":     fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	file := map[string]fs.FileInfo{
 		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: 0o644},
@@ -449,6 +648,26 @@ func TestApplyRedroidGPUArgsAssemblesDeviceAndKeepsExistingSpec(t *testing.T) {
 	if strings.Join(again, " ") != joined {
 		t.Fatalf("existing gpu spec was rewritten: %s", strings.Join(again, " "))
 	}
+	for _, lookalike := range []string{
+		"androidboot.redroid_gpu_mode=hostility",
+		"androidboot.redroid_gpu_mode=host=extra",
+	} {
+		planted := append([]string{}, base...)
+		for i, arg := range planted {
+			if arg == "androidboot.redroid_gpu_mode=guest" {
+				planted[i] = lookalike
+			}
+		}
+		fixed, err := applyRedroidGPUArgs(planted, resolved.Spec.Image, redroidGPUChoice{
+			Mode: redroidGPUModeHost, Node: "/dev/dri/renderD128",
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", lookalike, err)
+		}
+		if !strings.Contains(strings.Join(fixed, " "), "androidboot.redroid_gpu_mode=host ") || strings.Contains(strings.Join(fixed, " "), lookalike) {
+			t.Fatalf("%s was treated as an already-applied host spec: %s", lookalike, strings.Join(fixed, " "))
+		}
+	}
 
 	guest, err := applyRedroidGPUArgs(base, resolved.Spec.Image, redroidGPUChoice{Mode: redroidGPUModeGuest})
 	if err != nil {
@@ -469,7 +688,7 @@ func TestRunRedroidPassesDetectedGPUToDocker(t *testing.T) {
 	}
 	withBinderMount(t)
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	probe := gpuProbe("linux", nil, nodes, nil, nil)
 	var got []string
@@ -501,8 +720,8 @@ func TestRunRedroidPassesDetectedGPUToDocker(t *testing.T) {
 
 	// An integrated GPU that is not renderD128 must stay on the selected node.
 	igpu := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	forced := gpuProbe("linux", map[string]string{
 		redroidGPUModeEnv: redroidGPUModeHost,
@@ -554,12 +773,12 @@ func TestOpenRedroidRecreatesWhenHostGPUAppears(t *testing.T) {
 	}
 	withBinderMount(t)
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	probe := gpuProbe("linux", nil, nodes, nil, nil)
 	var dockerCalls []string
 	svc := &Service{
-		redroidGPU: &probe,
+		redroidGPU:      &probe,
 		fdroidHook:      func(int) {},
 		adbKeyboardHook: func(int) {},
 		browserHook:     func(int) {},
@@ -685,11 +904,11 @@ func TestOpenRedroidDoesNotRecreateOnGPUProbeFlicker(t *testing.T) {
 	inspect := "true|" + resolved.Spec.Image + "|" + string(resolved.Kind) + "|" +
 		string(resolved.Orient) + "|" + strconv.Itoa(resolved.ADBPort) + "|host|/dev/dri/renderD128"
 	probe := gpuProbe("linux", nil, map[string]fs.FileInfo{
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}, nil, nil)
 	var dockerCalls []string
 	svc := &Service{
-		redroidGPU: &probe,
+		redroidGPU:      &probe,
 		fdroidHook:      func(int) {},
 		adbKeyboardHook: func(int) {},
 		browserHook:     func(int) {},
@@ -720,7 +939,7 @@ func TestOpenRedroidDoesNotRecreateOnGPUProbeFlicker(t *testing.T) {
 		redroidGPUModeEnv: redroidGPUModeHost,
 		redroidGPUNodeEnv: "/dev/dri/renderD129",
 	}, map[string]fs.FileInfo{
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}, nil, nil)
 	svc.redroidGPU = &forced
 	svc.Run = func(_ context.Context, args ...string) (string, error) {
@@ -783,11 +1002,11 @@ func TestDetectRedroidGPUFallsBackByNumberAcrossVendors(t *testing.T) {
 	// DRM nodes must be ordered by minor number, and a missing or
 	// unreadable preferred node falls through to the next higher one.
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD136": fakeGPUInfo{name: "renderD136", mode: os.ModeCharDevice},
-		"/dev/dri/renderD130": fakeGPUInfo{name: "renderD130", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
-		"/dev/dri/renderD1000": fakeGPUInfo{name: "renderD1000", mode: os.ModeCharDevice},
-		"/dev/dri/card0":       fakeGPUInfo{name: "card0", mode: os.ModeCharDevice},
+		"/dev/dri/renderD136":  fakeGPUInfo{name: "renderD136", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD130":  fakeGPUInfo{name: "renderD130", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129":  fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD1000": fakeGPUInfo{name: "renderD1000", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/card0":       fakeGPUInfo{name: "card0", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -810,8 +1029,8 @@ func TestDetectRedroidGPUFallsBackByNumberAcrossVendors(t *testing.T) {
 
 func TestDetectRedroidGPUSkipsUnreadableNode(t *testing.T) {
 	probe := gpuProbe("linux", nil, map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}, nil, nil)
 	stat := probe.Stat
 	probe.Stat = func(path string) (fs.FileInfo, error) {
@@ -831,8 +1050,8 @@ func TestDetectRedroidGPUSkipsUnreadableNode(t *testing.T) {
 
 func TestDetectRedroidGPUEnvCaseAndIllegalValues(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD136": fakeGPUInfo{name: "renderD136", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD136": fakeGPUInfo{name: "renderD136", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", map[string]string{
 		redroidGPUModeEnv: " Host ",
@@ -871,8 +1090,8 @@ func TestDetectRedroidGPUEnvCaseAndIllegalValues(t *testing.T) {
 
 func TestDetectRedroidGPUAliasFallsBackWhenPrimaryUnset(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", map[string]string{
 		redroidGPUModeEnvAlias: "host",
@@ -899,8 +1118,8 @@ func TestDetectRedroidGPUAliasFallsBackWhenPrimaryUnset(t *testing.T) {
 
 func TestDetectRedroidGPUPrimaryBeatsAlias(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	// A set primary wins even when blank or illegal. Mode and node are
 	// independent, so a set primary mode does not hide an alias node.
@@ -946,7 +1165,7 @@ func TestDetectRedroidGPUPrimaryBeatsAlias(t *testing.T) {
 
 func TestDetectRedroidGPUAliasErrorNamesTheAlias(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, logs := captureRedroidGPULogs(t, func() (redroidGPUChoice, error) {
 		return detectRedroidGPU(gpuProbe("linux", map[string]string{
@@ -973,6 +1192,47 @@ func TestDetectRedroidGPUAliasErrorNamesTheAlias(t *testing.T) {
 	}
 }
 
+func TestDetectRedroidGPUForcedOpenErrorStaysInSelectionLog(t *testing.T) {
+	node := "/dev/dri/renderD129"
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"permission", os.ErrPermission},
+		{"busy", syscall.EBUSY},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := map[string]fs.FileInfo{
+				node: fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
+			}
+			probe := gpuProbe("linux", map[string]string{
+				redroidGPUModeEnv: "host",
+				redroidGPUNodeEnv: node,
+			}, nodes, nil, nil)
+			probe.Open = func(path string) error {
+				if path == node {
+					return tc.err
+				}
+				return os.ErrNotExist
+			}
+			got, logs := captureRedroidGPULogs(t, func() (redroidGPUChoice, error) {
+				return detectRedroidGPU(probe)
+			})
+			if got.Mode != redroidGPUModeGuest || got.Node != "" || !got.Forced || got.StickyNode {
+				t.Fatalf("choice %+v, want forced guest without a sticky node", got)
+			}
+			want := tc.err.Error()
+			if strings.Count(logs, "WARN") != 1 || !strings.Contains(logs, want) || !strings.Contains(logs, "falling back to guest") {
+				t.Fatalf("warn log = %q, want one line containing %q", logs, want)
+			}
+			if strings.Count(logs, "selected guest; forced host has no usable node: ") != 1 || !strings.Contains(logs, want) {
+				t.Fatalf("selection log dropped the open error:\n%s", logs)
+			}
+		})
+	}
+}
+
 func TestDetectRedroidGPUForcedHostWithoutNodeFallsBackToGuest(t *testing.T) {
 	cases := []struct {
 		name string
@@ -981,7 +1241,7 @@ func TestDetectRedroidGPUForcedHostWithoutNodeFallsBackToGuest(t *testing.T) {
 	}{
 		{"no node", map[string]string{redroidGPUModeEnv: "host"}, nil},
 		{"missing", map[string]string{redroidGPUModeEnv: "host", redroidGPUNodeEnv: "/dev/dri/renderD129"}, nil},
-		{"symlink", map[string]string{redroidGPUModeEnv: "host", redroidGPUNodeEnv: "/dev/dri/renderD129"}, fakeGPUInfo{name: "renderD129", mode: os.ModeSymlink | os.ModeCharDevice}},
+		{"symlink", map[string]string{redroidGPUModeEnv: "host", redroidGPUNodeEnv: "/dev/dri/renderD129"}, fakeGPUInfo{name: "renderD129", mode: os.ModeSymlink | os.ModeDevice | os.ModeCharDevice}},
 		{"not a device", map[string]string{redroidGPUModeEnv: "host", redroidGPUNodeEnv: "/dev/dri/renderD129"}, fakeGPUInfo{name: "renderD129", mode: 0o644}},
 	}
 	for _, tc := range cases {
@@ -1024,7 +1284,7 @@ func captureRedroidGPULogs(t *testing.T, fn func() (redroidGPUChoice, error)) (r
 
 func TestDetectRedroidGPULogsOncePerResult(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	redroidGPUForgetSeen()
 	redroidGPUForgetCache()
@@ -1094,7 +1354,7 @@ func TestDetectRedroidGPULogsOncePerResult(t *testing.T) {
 	if strings.Count(logs, "WARN") != 1 || strings.Count(logs, "falling back to guest") != 1 {
 		t.Fatalf("fallback warning logged more than once:\n%s", logs)
 	}
-	if strings.Count(logs, "selected guest; forced host has no usable node") != 1 {
+	if strings.Count(logs, "selected guest; forced host has no usable node: "+redroidGPUNodeEnv+"="+`"`+"/tmp/renderD128"+`"`+": host render node must be an absolute path under /dev/dri") != 1 {
 		t.Fatalf("fallback selection logged more than once:\n%s", logs)
 	}
 	if strings.Count(logs, "\n") > 2 {
@@ -1102,9 +1362,33 @@ func TestDetectRedroidGPULogsOncePerResult(t *testing.T) {
 	}
 }
 
+func TestDetectRedroidGPUDoesNotShareClosureCache(t *testing.T) {
+	host := map[string]fs.FileInfo{
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+	}
+	none := map[string]fs.FileInfo{}
+	redroidGPUForgetCache()
+	t.Cleanup(redroidGPUForgetCache)
+
+	first, err := detectRedroidGPU(gpuProbe("linux", nil, host, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := detectRedroidGPU(gpuProbe("linux", nil, none, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Mode != redroidGPUModeHost || first.Node != "/dev/dri/renderD128" {
+		t.Fatalf("first choice %+v, want host renderD128", first)
+	}
+	if second.Mode != redroidGPUModeGuest || second.Node != "" {
+		t.Fatalf("second choice %+v, want guest; a different closure must not reuse the first result", second)
+	}
+}
+
 func TestDetectRedroidGPUCachesResultUntilTTL(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	var reads atomic.Int32
 	probe := gpuProbe("linux", nil, nodes, nil, nil)
@@ -1153,7 +1437,7 @@ func TestDetectRedroidGPUCachesResultUntilTTL(t *testing.T) {
 
 func TestDetectRedroidGPUConcurrentProbeSharesOneScan(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	var reads atomic.Int32
 	started := make(chan struct{})
@@ -1223,10 +1507,10 @@ func TestDetectRedroidGPUIntelRenderD128(t *testing.T) {
 	// and must not be selected, and a later AMD-style node must not win
 	// while 128 is usable.
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/card0":      fakeGPUInfo{name: "card0", mode: os.ModeCharDevice},
-		"/dev/dri/controlD64": fakeGPUInfo{name: "controlD64", mode: os.ModeCharDevice},
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice | 0o660},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice | 0o660},
+		"/dev/dri/card0":      fakeGPUInfo{name: "card0", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/controlD64": fakeGPUInfo{name: "controlD64", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice | 0o660},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -1242,10 +1526,10 @@ func TestDetectRedroidGPUAMDRenderD129(t *testing.T) {
 	// absent, a symlink, not a character device, or not openable. The
 	// display nodes next to it are not a fallback.
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/card0":      fakeGPUInfo{name: "card0", mode: os.ModeCharDevice},
-		"/dev/dri/card1":      fakeGPUInfo{name: "card1", mode: os.ModeCharDevice},
+		"/dev/dri/card0":      fakeGPUInfo{name: "card0", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/card1":      fakeGPUInfo{name: "card1", mode: os.ModeDevice | os.ModeCharDevice},
 		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeSymlink | 0o777},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice | 0o660},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -1264,7 +1548,7 @@ func TestDetectRedroidGPUAMDRenderD129(t *testing.T) {
 		t.Fatalf("file renderD128 choice %+v, want AMD host renderD129", got)
 	}
 
-	nodes["/dev/dri/renderD128"] = fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice | 0o660}
+	nodes["/dev/dri/renderD128"] = fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice | 0o660}
 	probe := gpuProbe("linux", nil, nodes, nil, nil)
 	probe.Open = func(path string) error {
 		if path == "/dev/dri/renderD128" {
@@ -1286,11 +1570,11 @@ func TestDetectRedroidGPUSortsMultipleNodesByDRMNumber(t *testing.T) {
 	// renderD129. DRM minor order is the opposite, and a name below 128
 	// is not a render node at all.
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD1000": fakeGPUInfo{name: "renderD1000", mode: os.ModeCharDevice},
-		"/dev/dri/renderD99":   fakeGPUInfo{name: "renderD99", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129":  fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
-		"/dev/dri/renderD128":  fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD130":  fakeGPUInfo{name: "renderD130", mode: os.ModeCharDevice},
+		"/dev/dri/renderD1000": fakeGPUInfo{name: "renderD1000", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD99":   fakeGPUInfo{name: "renderD99", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129":  fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD128":  fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD130":  fakeGPUInfo{name: "renderD130", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	got, err := detectRedroidGPU(gpuProbe("linux", nil, nodes, nil, nil))
 	if err != nil {
@@ -1306,11 +1590,11 @@ func TestDetectRedroidGPUSortsMultipleNodesByDRMNumber(t *testing.T) {
 
 func TestDetectRedroidGPUScanSkipsUnsafeNodes(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128":     fakeGPUInfo{name: "renderD128", mode: os.ModeSymlink | 0o777},
-		"/dev/dri/../renderD129":  fakeGPUInfo{name: "../renderD129", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129/x":   fakeGPUInfo{name: "renderD129/x", mode: os.ModeCharDevice},
-		"/dev/dri/renderD130":     fakeGPUInfo{name: "renderD130", mode: 0o644},
-		"/dev/dri/renderD136":     fakeGPUInfo{name: "renderD136", mode: os.ModeCharDevice | 0o660},
+		"/dev/dri/renderD128":    fakeGPUInfo{name: "renderD128", mode: os.ModeSymlink | 0o777},
+		"/dev/dri/../renderD129": fakeGPUInfo{name: "../renderD129", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129/x":  fakeGPUInfo{name: "renderD129/x", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD130":    fakeGPUInfo{name: "renderD130", mode: 0o644},
+		"/dev/dri/renderD136":    fakeGPUInfo{name: "renderD136", mode: os.ModeDevice | os.ModeCharDevice | 0o660},
 	}
 	probe := gpuProbe("linux", nil, nodes, nil, nil)
 	baseStat := probe.Stat
@@ -1330,14 +1614,14 @@ func TestDetectRedroidGPUScanSkipsUnsafeNodes(t *testing.T) {
 }
 
 func TestDetectRedroidGPUForcedNodeRejectsTraversalSymlinkAndNonDevice(t *testing.T) {
-	char := fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice | 0o660}
+	char := fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice | 0o660}
 	cases := []struct {
-		name  string
-		node  string
-		info  fs.FileInfo
-		open  error
-		stat  error
-		want  string
+		name string
+		node string
+		info fs.FileInfo
+		open error
+		stat error
+		want string
 	}{
 		{"parent", "/dev/dri/../dri/renderD128", char, nil, nil, "falling back to guest"},
 		{"dot", "/dev/dri/./renderD128", char, nil, nil, "falling back to guest"},
@@ -1346,9 +1630,12 @@ func TestDetectRedroidGPUForcedNodeRejectsTraversalSymlinkAndNonDevice(t *testin
 		{"relative", "renderD128", char, nil, nil, "falling back to guest"},
 		{"leading zero", "/dev/dri/renderD0128", char, nil, nil, "falling back to guest"},
 		{"below 128", "/dev/dri/renderD127", char, nil, nil, "falling back to guest"},
-		{"symlink", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: os.ModeSymlink | os.ModeCharDevice}, nil, nil, "falling back to guest"},
+		{"symlink", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: os.ModeSymlink | os.ModeDevice | os.ModeCharDevice}, nil, nil, "falling back to guest"},
+		{"block", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | 0o660}, nil, nil, "falling back to guest"},
 		{"file", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: 0o644}, nil, nil, "falling back to guest"},
 		{"directory", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: os.ModeDir | 0o755, dir: true}, nil, nil, "falling back to guest"},
+		{"pipe", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: os.ModeNamedPipe | 0o660}, nil, nil, "falling back to guest"},
+		{"socket", "/dev/dri/renderD129", fakeGPUInfo{name: "renderD129", mode: os.ModeSocket | 0o660}, nil, nil, "falling back to guest"},
 		{"permission", "/dev/dri/renderD129", char, os.ErrPermission, nil, "falling back to guest"},
 		{"missing", "/dev/dri/renderD129", nil, nil, os.ErrNotExist, "falling back to guest"},
 	}
@@ -1378,8 +1665,8 @@ func TestDetectRedroidGPUForcedNodeRejectsTraversalSymlinkAndNonDevice(t *testin
 
 func TestDetectRedroidGPUPrimaryAndAliasAreIndependent(t *testing.T) {
 	nodes := map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}
 	// A set primary mode does not hide an unset primary node, so the node
 	// alias still names the AMD node. The reverse is also true: a set
@@ -1476,10 +1763,10 @@ func TestOpenRedroidDoesNotRecreateWhenProbeSwapsNodes(t *testing.T) {
 	}
 
 	intel := gpuProbe("linux", nil, map[string]fs.FileInfo{
-		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeCharDevice},
+		"/dev/dri/renderD128": fakeGPUInfo{name: "renderD128", mode: os.ModeDevice | os.ModeCharDevice},
 	}, nil, nil)
 	amd := gpuProbe("linux", nil, map[string]fs.FileInfo{
-		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeCharDevice},
+		"/dev/dri/renderD129": fakeGPUInfo{name: "renderD129", mode: os.ModeDevice | os.ModeCharDevice},
 	}, nil, nil)
 	none := gpuProbe("linux", nil, nil, os.ErrNotExist, nil)
 
