@@ -193,3 +193,16 @@ func TestAskUserPaymentSecretNameCannotBypassQuestionCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatAskUserForDisplayLangOmitsPlainTextReplyHintForSecretTypes(t *testing.T) {
+	for _, inputType := range []string{"secret", "secret_fill"} {
+		req := &AskUserRequest{
+			Question:  "请输入登录密码",
+			InputType: inputType,
+		}
+		got := FormatAskUserForDisplayLang(req, "zh-Hans")
+		if strings.Contains(got, "请直接输入您的回复") {
+			t.Fatalf("input_type=%q unexpectedly appended plain-text reply hint: %q", inputType, got)
+		}
+	}
+}

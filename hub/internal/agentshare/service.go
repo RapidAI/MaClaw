@@ -76,8 +76,15 @@ func (s *Service) nowMs() int64 {
 
 // CreateRequest creates a pending Agent Share request from consumerUserID to target contact (email or phone).
 func (s *Service) CreateRequest(ctx context.Context, tenantID, consumerUserID, contact, note string) (*Relation, error) {
+	return s.CreateRequestFromMachine(ctx, tenantID, consumerUserID, "", contact, note)
+}
+
+// CreateRequestFromMachine creates a pending Agent Share request tagged with the requesting instance's machine ID.
+// Same-account cross-instance sharing is allowed (e.g., Machine B consuming from Machine A of the same account).
+func (s *Service) CreateRequestFromMachine(ctx context.Context, tenantID, consumerUserID, consumerMachineID, contact, note string) (*Relation, error) {
 	contact = strings.TrimSpace(contact)
 	note = strings.TrimSpace(note)
+	consumerMachineID = strings.TrimSpace(consumerMachineID)
 	if consumerUserID == "" || contact == "" {
 		return nil, ErrInvalidInput
 	}
@@ -91,24 +98,29 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, consumerUserID, c
 	if err != nil || target == nil || strings.TrimSpace(target.UserID) == "" {
 		return nil, ErrUserNotFound
 	}
-	if strings.TrimSpace(target.UserID) == strings.TrimSpace(consumerUserID) {
+	sameAccount := strings.TrimSpace(target.UserID) == strings.TrimSpace(consumerUserID)
+	if sameAccount && consumerMachineID == "" {
+		// Legacy caller without machine identity cannot distinguish instances.
 		return nil, ErrSelfShare
 	}
 
-	// Idempotent check for existing non-revoked relation.
-	existing, err := s.store.FindLatestPair(ctx, tenantID, consumerUserID, target.UserID)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		switch existing.Status {
-		case StatusPending:
-			if s.notifier != nil {
-				s.notifier.NotifyRequest(ctx, existing)
+	// Idempotent check for existing non-revoked relation (for cross-account pairs).
+	var existing *Relation
+	if !sameAccount {
+		existing, err = s.store.FindLatestPair(ctx, tenantID, consumerUserID, target.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			switch existing.Status {
+			case StatusPending:
+				if s.notifier != nil {
+					s.notifier.NotifyRequest(ctx, existing)
+				}
+				return existing, nil
+			case StatusActive, StatusPaused:
+				return existing, ErrAlreadyExists
 			}
-			return existing, nil
-		case StatusActive, StatusPaused:
-			return existing, ErrAlreadyExists
 		}
 	}
 
@@ -161,18 +173,19 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, consumerUserID, c
 		return nil, err
 	}
 	rel := &Relation{
-		ID:              id,
-		TenantID:        tenantID,
-		ConsumerUserID:  consumerUserID,
-		ConsumerContact: consumerContact,
-		ConsumerName:    consumerName,
-		ProviderUserID:  target.UserID,
-		ProviderContact: providerContact,
-		ProviderName:    strings.TrimSpace(target.Name),
-		Note:            note,
-		Status:          StatusPending,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                id,
+		TenantID:          tenantID,
+		ConsumerUserID:    consumerUserID,
+		ConsumerContact:   consumerContact,
+		ConsumerName:      consumerName,
+		ConsumerMachineID: consumerMachineID,
+		ProviderUserID:    target.UserID,
+		ProviderContact:   providerContact,
+		ProviderName:      strings.TrimSpace(target.Name),
+		Note:              note,
+		Status:            StatusPending,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	if err := s.store.InsertRelation(ctx, rel); err != nil {
 		return nil, err
@@ -199,6 +212,12 @@ func (s *Service) RespondRequest(ctx context.Context, tenantID, providerUserID, 
 	}
 	if rel.ProviderUserID != providerUserID {
 		return nil, ErrForbidden
+	}
+	if action == "accept" && rel.ConsumerUserID == rel.ProviderUserID &&
+		rel.ConsumerMachineID != "" && strings.TrimSpace(providerMachineID) != "" &&
+		rel.ConsumerMachineID == strings.TrimSpace(providerMachineID) {
+		// Prevent the exact same GUI instance from accepting its own self-share request.
+		return nil, ErrSelfShare
 	}
 	if rel.Status != StatusPending && rel.Status != StatusIgnored {
 		return nil, ErrInvalidState
@@ -462,18 +481,20 @@ func (s *Service) pushStatusChanged(ctx context.Context, targetUserID, role stri
 		return
 	}
 	payload := map[string]any{
-		"role":             role,
-		"share_id":         rel.ID,
-		"status":           rel.Status,
-		"consumer_user_id": rel.ConsumerUserID,
-		"consumer_contact": rel.ConsumerContact,
-		"consumer_name":    rel.ConsumerName,
-		"provider_user_id": rel.ProviderUserID,
-		"provider_contact": rel.ProviderContact,
-		"provider_name":    rel.ProviderName,
-		"revoked_by":       rel.RevokedBy,
-		"models":           rel.Models,
-		"updated_at":       rel.UpdatedAt,
+		"role":                role,
+		"share_id":            rel.ID,
+		"status":              rel.Status,
+		"consumer_user_id":    rel.ConsumerUserID,
+		"consumer_contact":    rel.ConsumerContact,
+		"consumer_name":       rel.ConsumerName,
+		"consumer_machine_id": rel.ConsumerMachineID,
+		"provider_user_id":    rel.ProviderUserID,
+		"provider_contact":    rel.ProviderContact,
+		"provider_name":       rel.ProviderName,
+		"provider_machine_id": rel.ProviderMachineID,
+		"revoked_by":          rel.RevokedBy,
+		"models":              rel.Models,
+		"updated_at":          rel.UpdatedAt,
 	}
 	if plainToken != "" {
 		payload["token"] = plainToken
@@ -492,4 +513,299 @@ func PeerLabel(name, contact string) string {
 		return name
 	}
 	return contact
+}
+
+// GetRelation returns one relation by ID (including exposed models).
+func (s *Service) GetRelation(ctx context.Context, shareID string) (*Relation, error) {
+	return s.store.GetByID(ctx, shareID)
+}
+
+// UpdateRelationPeerInfo persists the provider identity resolved from a remote Hub during cross-Hub request creation.
+func (s *Service) UpdateRelationPeerInfo(ctx context.Context, shareID, providerUserID, providerName, providerContact string) error {
+	rel, err := s.store.GetByID(ctx, shareID)
+	if err != nil || rel == nil {
+		return err
+	}
+	if strings.TrimSpace(providerUserID) != "" {
+		rel.ProviderUserID = strings.TrimSpace(providerUserID)
+	}
+	if strings.TrimSpace(providerName) != "" {
+		rel.ProviderName = strings.TrimSpace(providerName)
+	}
+	if strings.TrimSpace(providerContact) != "" {
+		rel.ProviderContact = strings.TrimSpace(providerContact)
+	}
+	rel.UpdatedAt = s.nowMs()
+	return s.store.UpdateRelation(ctx, rel)
+}
+
+// DecryptRelationToken decrypts the stored Share Token ciphertext for authorized Hub-to-Hub sync.
+func (s *Service) DecryptRelationToken(rel *Relation) string {
+	if rel == nil || strings.TrimSpace(rel.TokenCiphertext) == "" {
+		return ""
+	}
+	tok, err := s.store.DecryptToken(rel.TokenCiphertext)
+	if err != nil {
+		return ""
+	}
+	return tok
+}
+
+// CreateFederatedRequestOut stores a pending outgoing cross-Hub request on the consumer's Hub.
+func (s *Service) CreateFederatedRequestOut(
+	ctx context.Context,
+	tenantID, consumerUserID, providerContact, note, consumerHubURL, providerHubURL, providerTenantID, federationSecret string,
+) (*Relation, error) {
+	providerContact = strings.TrimSpace(providerContact)
+	note = strings.TrimSpace(note)
+	if consumerUserID == "" || providerContact == "" || providerHubURL == "" || len(federationSecret) < 32 {
+		return nil, ErrInvalidInput
+	}
+	if len([]rune(note)) > 200 {
+		note = string([]rune(note)[:200])
+	}
+	consumer, _ := s.users.LookupByID(ctx, tenantID, consumerUserID)
+	consumerContact := consumerUserID
+	consumerName := ""
+	if consumer != nil {
+		if strings.TrimSpace(consumer.Contact) != "" {
+			consumerContact = strings.TrimSpace(consumer.Contact)
+		}
+		consumerName = strings.TrimSpace(consumer.Name)
+	}
+	id, err := generateID("as_")
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowMs()
+	rel := &Relation{
+		ID:               id,
+		TenantID:         tenantID,
+		ConsumerUserID:   consumerUserID,
+		ConsumerContact:  consumerContact,
+		ConsumerName:     consumerName,
+		ProviderUserID:   "remote:" + providerContact,
+		ProviderContact:  providerContact,
+		ProviderName:     providerContact,
+		Note:             note,
+		Status:           StatusPending,
+		ConsumerHubURL:   strings.TrimRight(strings.TrimSpace(consumerHubURL), "/"),
+		ProviderHubURL:   strings.TrimRight(strings.TrimSpace(providerHubURL), "/"),
+		ProviderTenantID: strings.TrimSpace(providerTenantID),
+		FederationSecret: federationSecret,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := s.store.InsertRelation(ctx, rel); err != nil {
+		return nil, err
+	}
+	return rel, nil
+}
+
+// ReceiveFederatedRequest stores an incoming cross-Hub request on the provider's Hub
+// and triggers the local bell/OS notification and WS push.
+func (s *Service) ReceiveFederatedRequest(ctx context.Context, in Relation) (*Relation, error) {
+	in.ID = strings.TrimSpace(in.ID)
+	in.ProviderUserID = strings.TrimSpace(in.ProviderUserID)
+	in.ConsumerHubURL = strings.TrimRight(strings.TrimSpace(in.ConsumerHubURL), "/")
+	in.ProviderHubURL = strings.TrimRight(strings.TrimSpace(in.ProviderHubURL), "/")
+	if in.ID == "" || in.ProviderUserID == "" || in.ConsumerHubURL == "" || len(in.FederationSecret) < 32 {
+		return nil, ErrInvalidInput
+	}
+	existing, err := s.store.GetByID(ctx, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowMs()
+	if existing != nil {
+		existing.Status = StatusPending
+		existing.Note = in.Note
+		existing.ConsumerContact = in.ConsumerContact
+		existing.ConsumerName = in.ConsumerName
+		existing.ConsumerHubURL = in.ConsumerHubURL
+		existing.ProviderHubURL = in.ProviderHubURL
+		existing.FederationSecret = in.FederationSecret
+		existing.UpdatedAt = now
+		existing.RespondedAt = 0
+		if err := s.store.UpdateRelation(ctx, existing); err != nil {
+			return nil, err
+		}
+		if s.notifier != nil {
+			s.notifier.NotifyRequest(ctx, existing)
+		}
+		s.pushStatusChanged(ctx, existing.ProviderUserID, "provider", existing, "")
+		return existing, nil
+	}
+	rel := &Relation{
+		ID:               in.ID,
+		TenantID:         in.TenantID,
+		ConsumerUserID:   in.ConsumerUserID,
+		ConsumerContact:  in.ConsumerContact,
+		ConsumerName:     in.ConsumerName,
+		ProviderUserID:   in.ProviderUserID,
+		ProviderContact:  in.ProviderContact,
+		ProviderName:     in.ProviderName,
+		Note:             in.Note,
+		Status:           StatusPending,
+		ConsumerHubURL:   in.ConsumerHubURL,
+		ProviderHubURL:   in.ProviderHubURL,
+		ProviderTenantID: in.TenantID,
+		FederationSecret: in.FederationSecret,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := s.store.InsertRelation(ctx, rel); err != nil {
+		return nil, err
+	}
+	if s.notifier != nil {
+		s.notifier.NotifyRequest(ctx, rel)
+	}
+	s.pushStatusChanged(ctx, rel.ProviderUserID, "provider", rel, "")
+	return rel, nil
+}
+
+// ApplyFederatedEvent updates a relation from a verified remote Hub event and fans out
+// local notifications + WS events to the affected user's online devices.
+func (s *Service) ApplyFederatedEvent(
+	ctx context.Context,
+	shareID, event, providerUserID, providerName, providerContact, plainToken string,
+	models []ExposedModel,
+) (*Relation, error) {
+	rel, err := s.store.GetByID(ctx, shareID)
+	if err != nil {
+		return nil, err
+	}
+	if rel == nil {
+		return nil, ErrNotFound
+	}
+	now := s.nowMs()
+	if strings.TrimSpace(providerUserID) != "" {
+		rel.ProviderUserID = strings.TrimSpace(providerUserID)
+	}
+	if strings.TrimSpace(providerName) != "" {
+		rel.ProviderName = strings.TrimSpace(providerName)
+	}
+	if strings.TrimSpace(providerContact) != "" {
+		rel.ProviderContact = strings.TrimSpace(providerContact)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(event)) {
+	case "accept":
+		rel.Status = StatusActive
+		rel.RespondedAt = now
+		if tok := strings.TrimSpace(plainToken); tok != "" {
+			ct, err := s.store.EncryptToken(tok)
+			if err != nil {
+				return nil, err
+			}
+			rel.TokenHash = HashToken(tok)
+			rel.TokenCiphertext = ct
+			if len(tok) >= 12 {
+				rel.TokenPrefix = tok[:12]
+			}
+		}
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		if s.notifier != nil {
+			s.notifier.NotifyResult(ctx, rel, "accept")
+		}
+		s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, plainToken)
+		return rel, nil
+
+	case "reject":
+		rel.Status = StatusRejected
+		rel.RespondedAt = now
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		if s.notifier != nil {
+			s.notifier.NotifyResult(ctx, rel, "reject")
+		}
+		s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, "")
+		return rel, nil
+
+	case "pause":
+		rel.Status = StatusPaused
+		rel.PausedAt = now
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, "")
+		return rel, nil
+
+	case "resume":
+		rel.Status = StatusActive
+		rel.PausedAt = 0
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, "")
+		return rel, nil
+
+	case "revoke", "revoke_by_provider":
+		prevStatus := rel.Status
+		rel.Status = StatusRevoked
+		rel.TokenHash = ""
+		rel.TokenCiphertext = ""
+		rel.TokenPrefix = ""
+		rel.RevokedAt = now
+		rel.RevokedBy = "provider"
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		_ = s.store.ReplaceExposedModels(ctx, rel.ID, nil)
+		if s.notifier != nil && (prevStatus == StatusActive || prevStatus == StatusPaused) {
+			s.notifier.NotifyRevoked(ctx, rel)
+		}
+		s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, "")
+		return rel, nil
+
+	case "revoke_by_consumer":
+		rel.Status = StatusRevoked
+		rel.TokenHash = ""
+		rel.TokenCiphertext = ""
+		rel.TokenPrefix = ""
+		rel.RevokedAt = now
+		rel.RevokedBy = "consumer"
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		_ = s.store.ReplaceExposedModels(ctx, rel.ID, nil)
+		if s.notifier != nil {
+			s.notifier.SettleRequest(ctx, rel)
+		}
+		s.pushStatusChanged(ctx, rel.ProviderUserID, "provider", rel, "")
+		return rel, nil
+
+	case "models_updated":
+		if err := s.store.ReplaceExposedModels(ctx, rel.ID, models); err != nil {
+			return nil, err
+		}
+		rel.UpdatedAt = now
+		if err := s.store.UpdateRelation(ctx, rel); err != nil {
+			return nil, err
+		}
+		updated, err := s.store.ListExposedModels(ctx, rel.ID)
+		if err != nil {
+			return nil, err
+		}
+		rel.Models = updated
+		if s.broadcast != nil {
+			s.broadcast.BroadcastToUser(ctx, rel.ConsumerUserID, "agent_share.models_updated", map[string]any{
+				"share_id": rel.ID,
+				"models":   updated,
+			})
+		}
+		return rel, nil
+
+	default:
+		return nil, ErrInvalidInput
+	}
 }

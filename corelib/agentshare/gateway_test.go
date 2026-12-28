@@ -253,3 +253,59 @@ func TestGatewayStreamingTextAndToolCalls(t *testing.T) {
 		t.Fatalf("expected both streamed text and tool_calls in SSE, got: %s", body)
 	}
 }
+
+func TestLocalStoreListGrantIDsAndDeleteCascade(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	for _, id := range []string{"as_a", "as_b"} {
+		if err := st.UpsertGrant(ctx, LocalGrant{
+			ShareID:        id,
+			ConsumerUserID: "u_" + id,
+			ConsumerLabel:  "User " + id,
+			Status:         GrantStatusActive,
+		}); err != nil {
+			t.Fatalf("UpsertGrant(%s): %v", id, err)
+		}
+		if err := st.ReplaceGrantModels(ctx, id, []ModelRule{{
+			LocalProviderID: "prov_1",
+			LocalModel:      "m1",
+			ExposedModelID:  "m1",
+			IsDefault:       true,
+			Enabled:         true,
+		}}); err != nil {
+			t.Fatalf("ReplaceGrantModels(%s): %v", id, err)
+		}
+	}
+
+	ids, err := st.ListGrantIDs(ctx)
+	if err != nil {
+		t.Fatalf("ListGrantIDs: %v", err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("expected 2 grant IDs, got %v", ids)
+	}
+
+	if err := st.DeleteGrant(ctx, "as_a"); err != nil {
+		t.Fatalf("DeleteGrant(as_a): %v", err)
+	}
+	rules, err := st.ListGrantModels(ctx, "as_a")
+	if err != nil {
+		t.Fatalf("ListGrantModels(as_a): %v", err)
+	}
+	if len(rules) != 0 {
+		t.Fatalf("expected cascaded deletion of as_a models, got %+v", rules)
+	}
+
+	ids, err = st.ListGrantIDs(ctx)
+	if err != nil {
+		t.Fatalf("ListGrantIDs after delete: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != "as_b" {
+		t.Fatalf("expected only [as_b], got %v", ids)
+	}
+}

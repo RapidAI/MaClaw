@@ -33,6 +33,7 @@ type Relation struct {
 	ConsumerUserID    string         `json:"consumer_user_id"`
 	ConsumerContact   string         `json:"consumer_contact"`
 	ConsumerName      string         `json:"consumer_name"`
+	ConsumerMachineID string         `json:"consumer_machine_id,omitempty"`
 	ProviderUserID    string         `json:"provider_user_id"`
 	ProviderContact   string         `json:"provider_contact"`
 	ProviderName      string         `json:"provider_name"`
@@ -49,6 +50,10 @@ type Relation struct {
 	PausedAt          int64          `json:"paused_at"`
 	RevokedAt         int64          `json:"revoked_at"`
 	RevokedBy         string         `json:"revoked_by,omitempty"`
+	ConsumerHubURL    string         `json:"consumer_hub_url,omitempty"`
+	ProviderHubURL    string         `json:"provider_hub_url,omitempty"`
+	ProviderTenantID  string         `json:"provider_tenant_id,omitempty"`
+	FederationSecret  string         `json:"-"` // never exposed to clients
 	Models            []ExposedModel `json:"models,omitempty"`
 }
 
@@ -105,7 +110,12 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			responded_at        INTEGER NOT NULL DEFAULT 0,
 			paused_at           INTEGER NOT NULL DEFAULT 0,
 			revoked_at          INTEGER NOT NULL DEFAULT 0,
-			revoked_by          TEXT NOT NULL DEFAULT ''
+			revoked_by          TEXT NOT NULL DEFAULT '',
+			consumer_hub_url    TEXT NOT NULL DEFAULT '',
+			provider_hub_url    TEXT NOT NULL DEFAULT '',
+			provider_tenant_id  TEXT NOT NULL DEFAULT '',
+			federation_secret   TEXT NOT NULL DEFAULT '',
+			consumer_machine_id TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_as_rel_provider_status
 			ON agent_share_relations(provider_user_id, status, updated_at DESC)`,
@@ -131,6 +141,16 @@ func (s *Store) InitSchema(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("agentshare init schema: %w", err)
 		}
+	}
+	// Idempotent column migrations for existing Hub databases.
+	for _, alter := range []string{
+		`ALTER TABLE agent_share_relations ADD COLUMN consumer_hub_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agent_share_relations ADD COLUMN provider_hub_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agent_share_relations ADD COLUMN provider_tenant_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agent_share_relations ADD COLUMN federation_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agent_share_relations ADD COLUMN consumer_machine_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = s.db.ExecContext(ctx, alter)
 	}
 	return nil
 }
@@ -208,7 +228,8 @@ const relationSelectCols = `
 	id, tenant_id, consumer_user_id, consumer_contact, consumer_name,
 	provider_user_id, provider_contact, provider_name, provider_machine_id,
 	note, status, token_hash, token_ciphertext, token_prefix,
-	created_at, updated_at, responded_at, paused_at, revoked_at, revoked_by`
+	created_at, updated_at, responded_at, paused_at, revoked_at, revoked_by,
+	consumer_hub_url, provider_hub_url, provider_tenant_id, federation_secret, consumer_machine_id`
 
 func scanRelation(row interface{ Scan(dest ...any) error }) (*Relation, error) {
 	var r Relation
@@ -217,6 +238,7 @@ func scanRelation(row interface{ Scan(dest ...any) error }) (*Relation, error) {
 		&r.ProviderUserID, &r.ProviderContact, &r.ProviderName, &r.ProviderMachineID,
 		&r.Note, &r.Status, &r.TokenHash, &r.TokenCiphertext, &r.TokenPrefix,
 		&r.CreatedAt, &r.UpdatedAt, &r.RespondedAt, &r.PausedAt, &r.RevokedAt, &r.RevokedBy,
+		&r.ConsumerHubURL, &r.ProviderHubURL, &r.ProviderTenantID, &r.FederationSecret, &r.ConsumerMachineID,
 	)
 	if err != nil {
 		return nil, err
@@ -230,12 +252,14 @@ func (s *Store) InsertRelation(ctx context.Context, rel *Relation) error {
 			id, tenant_id, consumer_user_id, consumer_contact, consumer_name,
 			provider_user_id, provider_contact, provider_name, provider_machine_id,
 			note, status, token_hash, token_ciphertext, token_prefix,
-			created_at, updated_at, responded_at, paused_at, revoked_at, revoked_by
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			created_at, updated_at, responded_at, paused_at, revoked_at, revoked_by,
+			consumer_hub_url, provider_hub_url, provider_tenant_id, federation_secret, consumer_machine_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rel.ID, rel.TenantID, rel.ConsumerUserID, rel.ConsumerContact, rel.ConsumerName,
 		rel.ProviderUserID, rel.ProviderContact, rel.ProviderName, rel.ProviderMachineID,
 		rel.Note, rel.Status, rel.TokenHash, rel.TokenCiphertext, rel.TokenPrefix,
 		rel.CreatedAt, rel.UpdatedAt, rel.RespondedAt, rel.PausedAt, rel.RevokedAt, rel.RevokedBy,
+		rel.ConsumerHubURL, rel.ProviderHubURL, rel.ProviderTenantID, rel.FederationSecret, rel.ConsumerMachineID,
 	)
 	return err
 }
@@ -246,12 +270,14 @@ func (s *Store) UpdateRelation(ctx context.Context, rel *Relation) error {
 			consumer_contact = ?, consumer_name = ?,
 			provider_contact = ?, provider_name = ?, provider_machine_id = ?,
 			note = ?, status = ?, token_hash = ?, token_ciphertext = ?, token_prefix = ?,
-			updated_at = ?, responded_at = ?, paused_at = ?, revoked_at = ?, revoked_by = ?
+			updated_at = ?, responded_at = ?, paused_at = ?, revoked_at = ?, revoked_by = ?,
+			consumer_hub_url = ?, provider_hub_url = ?, provider_tenant_id = ?, federation_secret = ?, consumer_machine_id = ?
 		WHERE id = ?`,
 		rel.ConsumerContact, rel.ConsumerName,
 		rel.ProviderContact, rel.ProviderName, rel.ProviderMachineID,
 		rel.Note, rel.Status, rel.TokenHash, rel.TokenCiphertext, rel.TokenPrefix,
 		rel.UpdatedAt, rel.RespondedAt, rel.PausedAt, rel.RevokedAt, rel.RevokedBy,
+		rel.ConsumerHubURL, rel.ProviderHubURL, rel.ProviderTenantID, rel.FederationSecret, rel.ConsumerMachineID,
 		rel.ID,
 	)
 	return err

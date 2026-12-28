@@ -197,6 +197,9 @@ func desktopFailClassRecord(scope agentruntime.Scope, action string, args map[st
 		return ""
 	}
 	if action == "navigate" && desktopErrorClass(out, err) == "" {
+		if err == nil {
+			desktopClearRunBlockerClasses(scope.RunID, "desktop_node_offline", "desktop_unavailable")
+		}
 		// A new page is a new place: a script or ref that failed on the
 		// editor says nothing about the published article page. run_ebb07460
 		// had two topic scripts fail on /edit, so the read-back script on
@@ -232,6 +235,9 @@ func desktopFailClassRecord(scope agentruntime.Scope, action string, args map[st
 		desktopNoteRunBlocker(scope.RunID, class)
 	}
 	if class == "" {
+		if err == nil {
+			desktopClearRunBlockerClasses(scope.RunID, "desktop_node_offline", "desktop_unavailable")
+		}
 		return ""
 	}
 	if desktopColdStart(err) {

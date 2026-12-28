@@ -176,3 +176,44 @@ func TestDesktopRunFailureSentenceOmitsDontWorryLeadBeforeAskUser(t *testing.T) 
 		}
 	}
 }
+
+func TestDesktopPublishAskDoesNotTrapGitHubAuthOrRelease(t *testing.T) {
+	nonArticle := []string{
+		"在当前云端桌面浏览器里重新发起 GitHub 授权流程：打开 github.com 登录并把仓库设为 public，然后发布 v1.0.0。",
+		"在 github.com 上发布 v1.0.0 release 并上传 APK",
+		"在 gitee.com 上发布 v1.2.0 发行版",
+		"在平台发送一条测试消息给队友",
+	}
+	for _, req := range nonArticle {
+		if desktopPublishAskRe.MatchString(req) {
+			t.Fatalf("code forge / non-article task wrongly matched desktopPublishAskRe: %q", req)
+		}
+	}
+	// Real article publishing mentioning a GitHub repo as source still matches.
+	if !desktopPublishAskRe.MatchString("解读这个 github.com/foo/bar 项目并发布到知乎专栏") {
+		t.Fatal("real article publishing task referencing GitHub source must still match")
+	}
+}
+
+func TestDesktopTransientOfflineBlockerClearedAfterSuccessfulStep(t *testing.T) {
+	run := "run-transient-offline-recovered"
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u", InstanceID: "i", RunID: run}
+	t.Cleanup(func() {
+		desktopClearRunFinishFacts(run)
+		desktopTrajRuns.Delete(desktopTrajRunKey(scope))
+	})
+	desktopNoteRunBlocker(run, "desktop_node_offline")
+	if got := desktopRunFactOf(run).classes; len(got) != 1 || got[0] != "desktop_node_offline" {
+		t.Fatalf("expected desktop_node_offline recorded, got %v", got)
+	}
+	// A later successful desktop step (including navigate early-return) proves the desktop came back online.
+	desktopFailClassRecord(scope, "navigate", map[string]any{"url": "https://github.com"}, "navigated", nil)
+	if got := desktopRunFactOf(run).classes; len(got) != 0 {
+		t.Fatalf("expected transient desktop_node_offline cleared after ok navigate, got %v", got)
+	}
+	desktopNoteRunBlocker(run, "desktop_unavailable")
+	desktopFailClassRecord(scope, "bash", map[string]any{"command": "git status"}, "ok", nil)
+	if got := desktopRunFactOf(run).classes; len(got) != 0 {
+		t.Fatalf("expected transient desktop_unavailable cleared after ok bash, got %v", got)
+	}
+}

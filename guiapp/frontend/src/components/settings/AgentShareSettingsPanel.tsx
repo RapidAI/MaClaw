@@ -5,6 +5,8 @@ import { localizeText } from '../../i18n';
 import { useDialog } from '../CustomDialog';
 import {
     deleteAgentShareGrant,
+    getAgentShareModelUsage,
+    getAgentShareUsageHistory,
     listAgentShareProviderItems,
     pauseAgentShareGrant,
     respondAgentShareRequest,
@@ -12,8 +14,10 @@ import {
     saveAgentShareGrantModels,
     type AgentShareModelRule,
     type AgentShareProviderItem,
+    type AgentShareUsageLedgerEntry,
     type AgentShareUsageSnapshot,
 } from '../../utils/agentShareApi';
+import './AgentShareSettingsPanel.css';
 
 interface LocalProviderOption {
     id: string;
@@ -43,22 +47,216 @@ function formatPeerLabel(name?: string, contact?: string): string {
     return n || c || '-';
 }
 
+function getPeerInitial(name?: string, contact?: string): string {
+    const raw = (name || contact || '?').trim();
+    return raw ? Array.from(raw)[0].toUpperCase() : '?';
+}
+
+function getQuotaLevel(used: number, limit: number): 'ok' | 'warn' | 'danger' {
+    if (!limit || limit <= 0) return 'ok';
+    const ratio = used / limit;
+    if (ratio >= 1) return 'danger';
+    if (ratio >= 0.8) return 'warn';
+    return 'ok';
+}
+
+function getQuotaPercent(used: number, limit: number): number {
+    if (!limit || limit <= 0) return 0;
+    return Math.min(100, Math.max(0, (used / limit) * 100));
+}
+
+function ShareIcon() {
+    return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+        </svg>
+    );
+}
+
+function RefreshIcon({ spinning }: { spinning?: boolean }) {
+    return (
+        <svg className={spinning ? 'as-spin' : undefined} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+            <path d="M21 3v5h-5" />
+        </svg>
+    );
+}
+
+function SearchIcon() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </svg>
+    );
+}
+
+function CloseIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+    );
+}
+
+function PlusIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+    );
+}
+
+function GripIcon() {
+    return (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="9" cy="6" r="1" fill="currentColor" />
+            <circle cx="15" cy="6" r="1" fill="currentColor" />
+            <circle cx="9" cy="12" r="1" fill="currentColor" />
+            <circle cx="15" cy="12" r="1" fill="currentColor" />
+            <circle cx="9" cy="18" r="1" fill="currentColor" />
+            <circle cx="15" cy="18" r="1" fill="currentColor" />
+        </svg>
+    );
+}
+
+function AlertIcon() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+    );
+}
+
+function InboxEmptyIcon() {
+    return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+            <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+        </svg>
+    );
+}
+
+function TrashIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6" />
+            <path d="M14 11v6" />
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+        </svg>
+    );
+}
+
+function InfoIcon() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="16" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12.01" y2="8" />
+        </svg>
+    );
+}
+
+function ChevronDownIcon({ open }: { open: boolean }) {
+    return (
+        <svg
+            className={`as-guide__chevron${open ? ' as-guide__chevron--open' : ''}`}
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+        >
+            <polyline points="6 9 12 15 18 9" />
+        </svg>
+    );
+}
+
 export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     const { showConfirm } = useDialog();
     const t = useCallback((en: string, zhHans: string, zhHant: string) => localizeText(lang, en, zhHans, zhHant), [lang]);
 
     const [filter, setFilter] = useState<StatusFilter>('all');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [guideOpen, setGuideOpen] = useState(false);
     const [items, setItems] = useState<AgentShareProviderItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [busyId, setBusyId] = useState<string | null>(null);
     const [localProviders, setLocalProviders] = useState<LocalProviderOption[]>([]);
     const [draftRulesByShare, setDraftRulesByShare] = useState<Record<string, AgentShareModelRule[]>>({});
+    const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
     const dirtyByShareRef = useRef<Record<string, boolean>>({});
+    const loadSeqRef = useRef(0);
     const [dragOver, setDragOver] = useState<{ shareId: string; index: number } | null>(null);
     const dragRef = useRef<{ shareId: string; fromIndex: number; startY: number; active: boolean } | null>(null);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
+    const [detailItem, setDetailItem] = useState<AgentShareProviderItem | null>(null);
+    const [detailUsage, setDetailUsage] = useState<AgentShareUsageSnapshot[]>([]);
+    const [detailHistory, setDetailHistory] = useState<AgentShareUsageLedgerEntry[]>([]);
+    const [detailLoading, setDetailLoading] = useState(false);
+
+    const activeDetailItem = useMemo(() => {
+        if (!detailItem) return null;
+        return items.find((i) => i.relation.id === detailItem.relation.id) ?? null;
+    }, [detailItem, items]);
+
+    useEffect(() => {
+        if (detailItem && !loading && !activeDetailItem) {
+            setDetailItem(null);
+        }
+    }, [detailItem, loading, activeDetailItem]);
+
+    useEffect(() => {
+        return () => {
+            dragCleanupRef.current?.();
+        };
+    }, []);
+
+    const openUsageDetail = useCallback(async (item: AgentShareProviderItem) => {
+        setDetailItem(item);
+        setDetailLoading(true);
+        try {
+            const [usage, history] = await Promise.all([
+                getAgentShareModelUsage(item.relation.id),
+                getAgentShareUsageHistory(item.relation.id, 100),
+            ]);
+            setDetailUsage(Array.isArray(usage) ? usage : []);
+            setDetailHistory(Array.isArray(history) ? history : []);
+        } catch (err: any) {
+            showToastMessage?.(err?.message || String(err), 4000);
+            setDetailUsage(item.usage || []);
+            setDetailHistory([]);
+        } finally {
+            setDetailLoading(false);
+        }
+    }, [showToastMessage]);
+
+    useEffect(() => {
+        if (!detailItem) return;
+        const onKey = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') setDetailItem(null);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [detailItem]);
 
     const loadAll = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         setLoading(true);
         setError('');
         try {
@@ -66,6 +264,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                 listAgentShareProviderItems('all'),
                 GetMaclawLLMProviders(),
             ]);
+            if (seq !== loadSeqRef.current) return;
             const provList: LocalProviderOption[] = ((llmData?.providers || []) as any[])
                 .filter((p) => !p?.is_agent_share && (p?.url || p?.is_hub_service))
                 .map((p) => {
@@ -86,6 +285,23 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             setLocalProviders(provList);
 
             const normalized = Array.isArray(shareItems) ? shareItems : [];
+            const liveIDs = new Set(normalized.map((item) => item.relation.id));
+            let dirtyChanged = false;
+            for (const sid of Object.keys(dirtyByShareRef.current)) {
+                if (!liveIDs.has(sid)) {
+                    delete dirtyByShareRef.current[sid];
+                    dirtyChanged = true;
+                }
+            }
+            if (dirtyChanged) {
+                setDirtyMap((prev) => {
+                    const next: Record<string, boolean> = {};
+                    for (const sid of Object.keys(prev)) {
+                        if (liveIDs.has(sid)) next[sid] = prev[sid];
+                    }
+                    return next;
+                });
+            }
             setItems(normalized);
             setDraftRulesByShare((prev) => {
                 const next: Record<string, AgentShareModelRule[]> = {};
@@ -96,9 +312,12 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                 return next;
             });
         } catch (err: any) {
+            if (seq !== loadSeqRef.current) return;
             setError(err?.message || String(err));
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) {
+                setLoading(false);
+            }
         }
     }, []);
 
@@ -115,26 +334,76 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
         };
     }, [loadAll]);
 
-    const pendingCount = useMemo(
-        () => items.filter((i) => i.relation.status === 'pending').length,
-        [items],
-    );
+    const stats = useMemo(() => {
+        let all = 0;
+        let pending = 0;
+        let active = 0;
+        let paused = 0;
+        let rejected = 0;
+        let ignored = 0;
+        let totalModels = 0;
+        let usedToday = 0;
+
+        for (const item of items) {
+            const st = item.relation.status;
+            if (st === 'revoked') continue;
+            all += 1;
+            if (st === 'pending') pending += 1;
+            else if (st === 'active') active += 1;
+            else if (st === 'paused') paused += 1;
+            else if (st === 'rejected') rejected += 1;
+            else if (st === 'ignored') ignored += 1;
+
+            if (st === 'active' || st === 'paused') {
+                totalModels += (item.rules || []).length;
+                for (const u of item.usage || []) {
+                    usedToday += u.used_daily_tokens || 0;
+                }
+            }
+        }
+
+        return { all, pending, accepted: active + paused, active, paused, rejected, ignored, totalModels, usedToday };
+    }, [items]);
 
     const filteredItems = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
         return items.filter((item) => {
             const st = item.relation.status;
-            if (filter === 'all') return st !== 'revoked';
-            if (filter === 'accepted') return st === 'active' || st === 'paused';
-            return st === filter;
+            if (filter === 'all' && st === 'revoked') return false;
+            if (filter === 'accepted' && st !== 'active' && st !== 'paused') return false;
+            if (filter !== 'all' && filter !== 'accepted' && st !== filter) return false;
+            if (!q) return true;
+            const rules = draftRulesByShare[item.relation.id] || item.rules || [];
+            const hay = [
+                item.relation.consumer_name,
+                item.relation.consumer_contact,
+                item.relation.note,
+                ...rules.map((r) => `${r.local_model} ${r.exposed_model_id}`),
+            ]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+            return hay.includes(q);
         });
-    }, [items, filter]);
+    }, [items, filter, searchQuery, draftRulesByShare]);
+
+    const markDirty = (shareId: string, dirty: boolean) => {
+        dirtyByShareRef.current[shareId] = dirty;
+        setDirtyMap((prev) => (prev[shareId] === dirty ? prev : { ...prev, [shareId]: dirty }));
+    };
 
     const updateShareRules = (shareId: string, updater: (prev: AgentShareModelRule[]) => AgentShareModelRule[]) => {
         setDraftRulesByShare((prev) => {
             const nextList = updater(prev[shareId] || []).map((r, idx) => ({ ...r, sort_order: idx }));
             return { ...prev, [shareId]: nextList };
         });
-        dirtyByShareRef.current[shareId] = true;
+        markDirty(shareId, true);
+    };
+
+    const handleResetDraft = (item: AgentShareProviderItem) => {
+        const sid = item.relation.id;
+        setDraftRulesByShare((prev) => ({ ...prev, [sid]: item.rules || [] }));
+        markDirty(sid, false);
     };
 
     const handleAddModelRule = (shareId: string) => {
@@ -177,7 +446,10 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             const cur = dragRef.current;
             if (!cur) return;
             if (!cur.active && Math.abs(ev.clientY - cur.startY) < 6) return;
-            cur.active = true;
+            if (!cur.active) {
+                cur.active = true;
+                document.body.classList.add('as-dragging');
+            }
             const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
             const row = el?.closest<HTMLElement>(`[data-agentshare-rule-share="${shareId}"]`);
             if (row) {
@@ -193,9 +465,12 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             window.removeEventListener('pointercancel', onCancel);
             window.removeEventListener('blur', onCancel);
             window.removeEventListener('keydown', onKey);
+            document.body.classList.remove('as-dragging');
             setDragOver(null);
             dragRef.current = null;
+            dragCleanupRef.current = null;
         };
+        dragCleanupRef.current = cleanup;
         const onUp = (ev: PointerEvent) => {
             const cur = dragRef.current;
             if (cur?.active) {
@@ -238,16 +513,37 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     };
 
     const handleSaveModels = async (shareId: string) => {
+        const rawRules = draftRulesByShare[shareId] || [];
+        for (let i = 0; i < rawRules.length; i += 1) {
+            const r = rawRules[i];
+            if (!String(r.local_provider_id || '').trim() || !String(r.local_model || '').trim()) {
+                showToastMessage?.(
+                    t(
+                        `Rule #${i + 1} is missing a local provider or model name.`,
+                        `第 #${i + 1} 条规则缺少本地服务商或本地模型名称`,
+                        `第 #${i + 1} 條規則缺少本地服務商或本地模型名稱`,
+                    ),
+                    4000,
+                );
+                return;
+            }
+        }
+        const normalizedRules = rawRules.map((r, idx) => ({
+            ...r,
+            share_id: shareId,
+            sort_order: idx,
+            local_model: r.local_model.trim(),
+            exposed_model_id: (r.exposed_model_id || r.local_model || '').trim(),
+        }));
+        if (normalizedRules.length > 0 && !normalizedRules.some((r) => r.is_default)) {
+            const firstEnabled = normalizedRules.findIndex((r) => r.enabled);
+            const promoteIdx = firstEnabled >= 0 ? firstEnabled : 0;
+            normalizedRules[promoteIdx] = { ...normalizedRules[promoteIdx], is_default: true };
+        }
         setBusyId(shareId);
         try {
-            const rules = (draftRulesByShare[shareId] || []).map((r, idx) => ({
-                ...r,
-                share_id: shareId,
-                sort_order: idx,
-                exposed_model_id: (r.exposed_model_id || r.local_model || '').trim(),
-            }));
-            await saveAgentShareGrantModels(shareId, rules);
-            dirtyByShareRef.current[shareId] = false;
+            await saveAgentShareGrantModels(shareId, normalizedRules);
+            markDirty(shareId, false);
             showToastMessage?.(t('Agent Share models saved.', '模型与配额配置已保存并同步给对端', '模型與配額配置已儲存並同步給對端'), 3000);
             await loadAll();
         } catch (err: any) {
@@ -289,6 +585,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
         setBusyId(item.relation.id);
         try {
             await deleteAgentShareGrant(item.relation.id);
+            markDirty(item.relation.id, false);
             showToastMessage?.(t('Agent Share deleted and peer notified.', '已删除分享并通知对端停用', '已刪除分享並通知對端停用'), 3000);
             await loadAll();
         } catch (err: any) {
@@ -299,81 +596,376 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     };
 
     const renderStatusBadge = (status: string) => {
-        const map: Record<string, { label: string; bg: string; color: string }> = {
-            pending: { label: t('Pending', '待处理', '待處理'), bg: 'rgba(245, 158, 11, 0.14)', color: '#d97706' },
-            active: { label: t('Active', '运行中', '運行中'), bg: 'rgba(16, 185, 129, 0.14)', color: '#059669' },
-            paused: { label: t('Paused', '已暂停', '已暫停'), bg: 'rgba(249, 115, 22, 0.14)', color: '#ea580c' },
-            rejected: { label: t('Rejected', '已拒绝', '已拒絕'), bg: 'rgba(239, 68, 68, 0.12)', color: '#dc2626' },
-            ignored: { label: t('Ignored', '已忽略', '已忽略'), bg: 'rgba(100, 116, 139, 0.14)', color: '#64748b' },
+        const map: Record<string, { label: string; cls: string }> = {
+            pending: { label: t('Pending', '待处理', '待處理'), cls: 'as-badge--pending' },
+            active: { label: t('Active', '运行中', '運行中'), cls: 'as-badge--active' },
+            paused: { label: t('Paused', '已暂停', '已暫停'), cls: 'as-badge--paused' },
+            rejected: { label: t('Rejected', '已拒绝', '已拒絕'), cls: 'as-badge--rejected' },
+            ignored: { label: t('Ignored', '已忽略', '已忽略'), cls: 'as-badge--ignored' },
         };
-        const cfg = map[status] || { label: status, bg: 'rgba(100, 116, 139, 0.14)', color: '#64748b' };
+        const cfg = map[status] || { label: status, cls: 'as-badge--ignored' };
         return (
-            <span style={{ fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 999, background: cfg.bg, color: cfg.color }}>
+            <span className={`as-badge ${cfg.cls}`}>
+                <span className="as-badge__dot" aria-hidden="true" />
                 {cfg.label}
             </span>
         );
     };
 
-    return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <div>
-                    <h3 style={{ margin: 0, fontSize: 16 }}>Agent Share</h3>
-                    <p style={{ margin: '4px 0 0', fontSize: 12, opacity: 0.72 }}>
-                        {t(
-                            'Manage incoming Agent Share requests, assign multiple local providers & models with independent 5h/day/month token limits, and order automatic failover. All traffic is forwarded as standard OpenAI protocol.',
-                            '管理其他用户发起的 Agent Share 请求；可为同一用户配置多个本地服务商的多个模型、独立设置 5 小时/天/月 Token 上限（0 表示无限），并设置默认与优先级顺序（上一个配额用尽或不可用时自动切换下一个）。对外统一转发为 OpenAI 协议。',
-                            '管理其他用戶發起的 Agent Share 請求；可為同一用戶配置多個本地服務商的多個模型、獨立設定 5 小時/天/月 Token 上限（0 表示無限），並設定預設與優先級順序（上一個配額用盡或不可用時自動切換下一個）。對外統一轉發為 OpenAI 協議。',
-                        )}
-                    </p>
+    const tabs: { id: StatusFilter; label: string; count: number; highlight?: boolean }[] = [
+        { id: 'all', label: t('All Requests', '全部请求', '全部請求'), count: stats.all },
+        { id: 'pending', label: t('Pending', '待处理', '待處理'), count: stats.pending, highlight: stats.pending > 0 },
+        { id: 'accepted', label: t('Accepted Shares', '已接受的分享', '已接受的分享'), count: stats.accepted },
+        { id: 'rejected', label: t('Rejected', '已拒绝', '已拒絕'), count: stats.rejected },
+        { id: 'ignored', label: t('Ignored', '已忽略', '已忽略'), count: stats.ignored },
+    ];
+
+    const hasActiveFilterOrSearch = filter !== 'all' || searchQuery.trim() !== '';
+
+    const emptyCopy = useMemo(() => {
+        if (searchQuery.trim()) {
+            return {
+                title: t('No matching records', '未找到匹配记录', '未找到符合的記錄'),
+                desc: t(
+                    `No Agent Share requests or grants match "${searchQuery.trim()}". Try clearing the search or switching filters.`,
+                    `没有找到包含「${searchQuery.trim()}」的 Agent Share 请求或分享记录，请尝试调整关键词或切换筛选条件。`,
+                    `沒有找到包含「${searchQuery.trim()}」的 Agent Share 請求或分享記錄，請嘗試調整關鍵字或切換篩選條件。`,
+                ),
+            };
+        }
+        if (filter === 'pending') {
+            return {
+                title: t('No pending requests', '暂无待处理请求', '暫無待處理請求'),
+                desc: t('New incoming Agent Share requests from other users will appear here for review.', '其他用户向你发起的新 Agent Share 申请将显示在这里，等待你接受或拒绝。', '其他用戶向你發起的新 Agent Share 申請將顯示在這裡，等待你接受或拒絕。'),
+            };
+        }
+        if (filter === 'accepted') {
+            return {
+                title: t('No active shares yet', '暂无已接受的分享', '暫無已接受的分享'),
+                desc: t('After accepting a request, you can assign multiple local models, set token limits, and manage failover order here.', '接受申请后，你可以在这里为对方分配本地服务商与模型、设置配额上限与切换优先级。', '接受申請後，你可以在這裡為對方分配本地服務商與模型、設定配額上限與切換優先級。'),
+            };
+        }
+        if (filter === 'rejected') {
+            return {
+                title: t('No rejected requests', '暂无已拒绝记录', '暫無已拒絕記錄'),
+                desc: t('Requests you have rejected are listed here for reference.', '你已拒绝的 Agent Share 申请会在此归档保留。', '你已拒絕的 Agent Share 申請會在此歸檔保留。'),
+            };
+        }
+        if (filter === 'ignored') {
+            return {
+                title: t('No ignored requests', '暂无已忽略记录', '暫無已忽略記錄'),
+                desc: t('Ignored requests stay here and can still be accepted or rejected later.', '被忽略的申请暂存于此，你仍可随时重新接受或拒绝。', '被忽略的申請暫存於此，你仍可隨時重新接受或拒絕。'),
+            };
+        }
+        return {
+            title: t('No Agent Share requests or grants yet', '暂无 Agent Share 请求或分享记录', '暫無 Agent Share 請求或分享記錄'),
+            desc: t(
+                'Agent Share lets MaClaw users safely share local LLM access without sharing API keys. Choose your role below to get started.',
+                'Agent Share 支持在 MaClaw 用户之间安全共享大模型能力，无需传递 API Key。请按你的使用场景参考下方步骤：',
+                'Agent Share 支援在 MaClaw 用戶之間安全共享大模型能力，無需傳遞 API Key。請按你的使用場景參考下方步驟：',
+            ),
+        };
+    }, [filter, searchQuery, t]);
+
+    const renderRolesGuide = () => (
+        <>
+            <div className="as-roles" aria-label={t('How to use Agent Share', 'Agent Share 使用方法', 'Agent Share 使用方法')}>
+                <div className="as-role-card">
+                    <div className="as-role-card__head">
+                        <h5 className="as-role-card__title">
+                            {t('Use someone else\'s model', '我想使用别人的模型', '我想使用別人的模型')}
+                        </h5>
+                        <span className="as-role-card__tag">{t('Consumer', '使用方', '使用方')}</span>
+                    </div>
+                    <ol className="as-role-card__list">
+                        <li>
+                            {t('Go to ', '前往 ', '前往 ')}
+                            <strong>{t('Settings → LLM Config', '设置 → 大模型配置', '設定 → 大模型配置')}</strong>
+                            {t(' (Provider Management).', '（服务商管理）。', '（服務商管理）。')}
+                        </li>
+                        <li>
+                            {t('Click ', '在服务商列表中点击 ', '在服務商列表中點擊 ')}
+                            <span className="as-inline-code">+ Agent Share</span>
+                            {t(' and enter the peer\'s email or phone number.', '，输入对方的邮箱或手机号发起申请。', '，輸入對方的電子郵件或手機號碼發起申請。')}
+                        </li>
+                        <li>
+                            {t(
+                                'Once approved, the shared models appear automatically as one provider with no API Key needed.',
+                                '对方接受并分配模型后，将自动出现在你的服务商列表中，无需填写 API Key 即可直接选用。',
+                                '對方接受並分配模型後，將自動出現在你的服務商列表中，無需填寫 API Key 即可直接選用。',
+                            )}
+                        </li>
+                    </ol>
                 </div>
-                <button type="button" className="btn-secondary" onClick={() => void loadAll()} disabled={loading}>
-                    {t('Refresh', '刷新', '重新整理')}
-                </button>
-            </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {([
-                    { id: 'all', label: t('All Requests', '全部请求', '全部請求') },
-                    { id: 'pending', label: `${t('Pending', '待处理', '待處理')}${pendingCount > 0 ? ` (${pendingCount})` : ''}` },
-                    { id: 'accepted', label: t('Accepted Shares', '已接受的分享', '已接受的分享') },
-                    { id: 'rejected', label: t('Rejected', '已拒绝', '已拒絕') },
-                    { id: 'ignored', label: t('Ignored', '已忽略', '已忽略') },
-                ] as { id: StatusFilter; label: string }[]).map((tab) => (
+                <div className="as-role-card">
+                    <div className="as-role-card__head">
+                        <h5 className="as-role-card__title">
+                            {t('Share my local models', '我想共享我的模型给别人', '我想共享我的模型給別人')}
+                        </h5>
+                        <span className="as-role-card__tag">{t('Provider', '提供方', '提供方')}</span>
+                    </div>
+                    <ol className="as-role-card__list">
+                        <li>
+                            {t(
+                                'Ask the peer to request access in LLM Config via ',
+                                '让对方在「大模型配置」中点击 ',
+                                '讓對方在「大模型配置」中點擊 ',
+                            )}
+                            <span className="as-inline-code">+ Agent Share</span>
+                            {t(
+                                '. It will appear here under Pending.',
+                                ' 发起申请，请求会出现在本页「待处理」。',
+                                ' 發起申請，請求會出現在本頁「待處理」。',
+                            )}
+                        </li>
+                        <li>
+                            {t('Click ', '点击 ', '點擊 ')}
+                            <strong>{t('Accept', '接受', '接受')}</strong>
+                            {t(
+                                ', then add one or more local providers/models and set 5h, daily, and monthly token limits (0 = unlimited).',
+                                '，然后添加一个或多个本地服务商与模型，并独立设置 5 小时 / 天 / 月 Token 上限（0 表示无限）。',
+                                '，然後新增一個或多個本地服務商與模型，並獨立設定 5 小時 / 天 / 月 Token 上限（0 表示無限）。',
+                            )}
+                        </li>
+                        <li>
+                            {t(
+                                'Drag rules to set priority order: if one model hits its quota or is unavailable, traffic fails over to the next automatically.',
+                                '拖拽调整模型顺序即可设定优先级：配额用尽或不可用时自动切换到下一个，支持随时暂停或删除。',
+                                '拖曳調整模型順序即可設定優先級：配額用盡或不可用時自動切換下一個，支援隨時暫停或刪除。',
+                            )}
+                        </li>
+                    </ol>
+                </div>
+            </div>
+            <p className="as-guide__note">
+                {t(
+                    'All Agent Share traffic is forwarded as standard OpenAI-compatible protocol. Your local API keys are never exposed to the peer.',
+                    '说明：所有共享流量均由本机统一按 OpenAI 兼容协议转发，你的本地 API Key 不会发送给对方。',
+                    '說明：所有共享流量均由本機統一按 OpenAI 相容協議轉發，你的本地 API Key 不會發送給對方。',
+                )}
+            </p>
+        </>
+    );
+
+    return (
+        <div className="as-panel">
+            {/* Header */}
+            <header className="as-header">
+                <div className="as-header__main">
+                    <div className="as-header__icon">
+                        <ShareIcon />
+                    </div>
+                    <div className="as-header__text">
+                        <div className="as-header__title-row">
+                            <h3 className="as-title">Agent Share</h3>
+                            <span className="as-protocol-pill">OpenAI Compatible</span>
+                        </div>
+                        <p className="as-subtitle">
+                            {t(
+                                'Securely share local LLM providers with other MaClaw users without exposing API keys, with per-user 5h/day/month token limits and automatic failover. To request access to someone else\'s model, go to LLM Config and click "+ Agent Share".',
+                                '向其他 MaClaw 用户安全共享本地大模型，无需暴露 API Key，支持按用户独立设置 5 小时 / 天 / 月 Token 配额与故障自动切换。本页用于管理他人发给你的申请与授权；若想使用他人的模型，请前往「大模型配置」点击「+ Agent Share」发起申请。',
+                                '向其他 MaClaw 用戶安全共享本地大模型，無需暴露 API Key，支援按用戶獨立設定 5 小時 / 天 / 月 Token 配額與故障自動切換。本頁用於管理他人發給你的申請與授權；若想使用他人的模型，請前往「大模型配置」點擊「+ Agent Share」發起申請。',
+                            )}
+                        </p>
+                    </div>
+                </div>
+                <div className="as-header__actions">
                     <button
-                        key={tab.id}
                         type="button"
-                        onClick={() => setFilter(tab.id)}
-                        style={{
-                            padding: '5px 12px',
-                            borderRadius: 6,
-                            fontSize: 12,
-                            cursor: 'pointer',
-                            border: '1px solid var(--theme-border, #e2e8f0)',
-                            background: filter === tab.id ? 'var(--theme-primary, #2563eb)' : 'transparent',
-                            color: filter === tab.id ? '#fff' : 'inherit',
-                            fontWeight: filter === tab.id ? 600 : 400,
-                        }}
+                        className="as-btn"
+                        onClick={() => void loadAll()}
+                        disabled={loading}
                     >
-                        {tab.label}
+                        <RefreshIcon spinning={loading} />
+                        {t('Refresh', '刷新', '重新整理')}
                     </button>
-                ))}
-            </div>
+                </div>
+            </header>
 
-            {error && (
-                <div style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(239, 68, 68, 0.1)', color: '#dc2626', fontSize: 12 }}>
-                    {error}
+            {/* Summary Metrics */}
+            <section className="as-summary" aria-label={t('Agent Share overview', 'Agent Share 概览', 'Agent Share 概覽')}>
+                <div className="as-stat">
+                    <span className="as-stat__label">{t('Pending Requests', '待处理请求', '待處理請求')}</span>
+                    <div className="as-stat__value-row">
+                        <span className={`as-stat__value${stats.pending > 0 ? ' as-stat__value--pending' : ''}`}>{stats.pending}</span>
+                        <span className="as-stat__hint">{t('awaiting review', '等待处理', '等待處理')}</span>
+                    </div>
+                </div>
+                <div className="as-stat">
+                    <span className="as-stat__label">{t('Active Shares', '运行中分享', '運行中分享')}</span>
+                    <div className="as-stat__value-row">
+                        <span className="as-stat__value">{stats.active}</span>
+                        <span className="as-stat__hint">
+                            {stats.paused > 0
+                                ? t(`${stats.paused} paused`, `${stats.paused} 已暂停`, `${stats.paused} 已暫停`)
+                                : t('peers connected', '已授权用户', '已授權用戶')}
+                        </span>
+                    </div>
+                </div>
+                <div className="as-stat">
+                    <span className="as-stat__label">{t('Shared Models', '已配置模型', '已配置模型')}</span>
+                    <div className="as-stat__value-row">
+                        <span className="as-stat__value">{stats.totalModels}</span>
+                        <span className="as-stat__hint">
+                            {t(`${localProviders.length} local providers`, `${localProviders.length} 个本地服务商`, `${localProviders.length} 個本地服務商`)}
+                        </span>
+                    </div>
+                </div>
+                <div className="as-stat">
+                    <span className="as-stat__label">{t('Used Today', '今日已用 Token', '今日已用 Token')}</span>
+                    <div className="as-stat__value-row">
+                        <span className="as-stat__value">{formatTokens(stats.usedToday)}</span>
+                        <span className="as-stat__hint">{t('across all shares', '全部活跃分享', '全部活躍分享')}</span>
+                    </div>
+                </div>
+            </section>
+
+            {/* Collapsible usage guide when records exist */}
+            {stats.all > 0 && (
+                <div className="as-guide">
+                    <button
+                        type="button"
+                        className="as-guide__toggle"
+                        aria-expanded={guideOpen}
+                        onClick={() => setGuideOpen((v) => !v)}
+                    >
+                        <span className="as-guide__toggle-left">
+                            <InfoIcon />
+                            <span>{t('How Agent Share works', '功能说明与使用方法', '功能說明與使用方法')}</span>
+                            <span className="as-guide__toggle-hint">
+                                {t('— Request in LLM Config → "+ Agent Share"', '— 使用方请在「大模型配置 → + Agent Share」添加', '— 使用方請在「大模型配置 → + Agent Share」新增')}
+                            </span>
+                        </span>
+                        <ChevronDownIcon open={guideOpen} />
+                    </button>
+                    {guideOpen && (
+                        <div className="as-guide__body">
+                            {renderRolesGuide()}
+                        </div>
+                    )}
                 </div>
             )}
 
+            {/* Filter & Search Toolbar */}
+            <div className="as-toolbar">
+                <div className="as-tabs" role="tablist" aria-label={t('Filter requests', '筛选请求', '篩選請求')}>
+                    {tabs.map((tab) => {
+                        const active = filter === tab.id;
+                        return (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                className={`as-tab${active ? ' as-tab--active' : ''}`}
+                                onClick={() => setFilter(tab.id)}
+                            >
+                                <span>{tab.label}</span>
+                                <span className={`as-tab__count${tab.highlight && !active ? ' as-tab__count--pending' : ''}`}>
+                                    {tab.count}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {stats.all > 0 && (
+                    <div className="as-search">
+                        <span className="as-search__icon"><SearchIcon /></span>
+                        <input
+                            type="text"
+                            className="as-search__input"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder={t('Search user, note, or model...', '搜索用户、备注或模型...', '搜尋用戶、備註或模型...')}
+                            aria-label={t('Search Agent Share records', '搜索 Agent Share 记录', '搜尋 Agent Share 記錄')}
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                className="as-search__clear"
+                                onClick={() => setSearchQuery('')}
+                                aria-label={t('Clear search', '清除搜索', '清除搜尋')}
+                            >
+                                <CloseIcon />
+                            </button>
+                        )}
+                    </div>
+                )}
+            </div>
+
+            {error && (
+                <div className="as-alert as-alert--error" role="alert">
+                    <span className="as-alert__icon"><AlertIcon /></span>
+                    <span>{error}</span>
+                </div>
+            )}
+
+            {!loading && localProviders.length === 0 && (
+                <div className="as-alert as-alert--warning">
+                    <span className="as-alert__icon"><AlertIcon /></span>
+                    <span>
+                        {t(
+                            'No local LLM providers are available to share yet. Configure at least one provider in LLM Settings before assigning models.',
+                            '当前暂无可用于分享的本地大模型服务商。请先在「大模型配置」中添加并启用至少一个服务商，然后再为对端分配模型。',
+                            '目前暫無可用於分享的本地大模型服務商。請先在「大模型配置」中新增並啟用至少一個服務商，然後再為對端分配模型。',
+                        )}
+                    </span>
+                </div>
+            )}
+
+            {/* Content */}
             {loading ? (
-                <div style={{ fontSize: 13, opacity: 0.7 }}>{t('Loading...', '加载中...', '載入中...')}</div>
+                <div className="as-skeleton-list" aria-busy="true" aria-label={t('Loading...', '加载中...', '載入中...')}>
+                    <div className="as-skeleton-card">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                            <div className="as-skeleton-line" style={{ width: 34, height: 34, borderRadius: '50%' }} />
+                            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                <div className="as-skeleton-line" style={{ width: '28%' }} />
+                                <div className="as-skeleton-line" style={{ width: '48%', height: 10 }} />
+                            </div>
+                        </div>
+                    </div>
+                    <div className="as-skeleton-card">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                            <div className="as-skeleton-line" style={{ width: 34, height: 34, borderRadius: '50%' }} />
+                            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                <div className="as-skeleton-line" style={{ width: '34%' }} />
+                                <div className="as-skeleton-line" style={{ width: '42%', height: 10 }} />
+                            </div>
+                        </div>
+                    </div>
+                </div>
             ) : filteredItems.length === 0 ? (
-                <div style={{ padding: 24, textAlign: 'center', borderRadius: 10, border: '1px dashed var(--theme-border, #cbd5e1)', fontSize: 13, opacity: 0.7 }}>
-                    {t('No Agent Share requests or grants found.', '暂无符合条件的 Agent Share 请求或分享记录', '暫無符合條件的 Agent Share 請求或分享記錄')}
+                <div className="as-empty">
+                    <div className="as-empty__icon">
+                        <InboxEmptyIcon />
+                    </div>
+                    <h4 className="as-empty__title">{emptyCopy.title}</h4>
+                    <p className="as-empty__desc">{emptyCopy.desc}</p>
+                    {hasActiveFilterOrSearch && (
+                        <div className="as-empty__actions">
+                            <button
+                                type="button"
+                                className="as-btn as-btn--sm"
+                                onClick={() => {
+                                    setFilter('all');
+                                    setSearchQuery('');
+                                }}
+                            >
+                                {t('Reset filters', '重置筛选条件', '重置篩選條件')}
+                            </button>
+                        </div>
+                    )}
+                    {!hasActiveFilterOrSearch && (
+                        <div style={{ width: '100%', maxWidth: 860, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--theme-border-subtle)' }}>
+                            {renderRolesGuide()}
+                        </div>
+                    )}
                 </div>
             ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div className="as-list">
                     {filteredItems.map((item) => {
                         const rel = item.relation;
                         const shareId = rel.id;
@@ -383,40 +975,75 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                         );
                         const isAccepted = rel.status === 'active' || rel.status === 'paused';
                         const isBusy = busyId === shareId;
+                        const isDirty = Boolean(dirtyMap[shareId]);
+                        const peerLabel = formatPeerLabel(rel.consumer_name, rel.consumer_contact);
 
                         return (
-                            <div
+                            <article
                                 key={shareId}
-                                style={{
-                                    border: '1px solid var(--theme-border, #e2e8f0)',
-                                    borderRadius: 10,
-                                    padding: 14,
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: 12,
-                                }}
+                                className={`as-card${isDirty ? ' as-card--dirty' : ''}`}
                             >
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                        <strong style={{ fontSize: 14 }}>{formatPeerLabel(rel.consumer_name, rel.consumer_contact)}</strong>
-                                        {renderStatusBadge(rel.status)}
-                                        {rel.note && (
-                                            <span style={{ fontSize: 12, opacity: 0.7 }}>
-                                                {t('Note:', '备注：', '備註：')} {rel.note}
-                                            </span>
-                                        )}
+                                <div className="as-card__header">
+                                    <div className="as-card__identity">
+                                        <div className="as-avatar" aria-hidden="true">
+                                            {getPeerInitial(rel.consumer_name, rel.consumer_contact)}
+                                        </div>
+                                        <div className="as-card__meta">
+                                            <div className="as-card__title-row">
+                                                <span className="as-card__peer">{peerLabel}</span>
+                                                {renderStatusBadge(rel.status)}
+                                                {isDirty && (
+                                                    <span className="as-badge as-badge--dirty">
+                                                        {t('Unsaved changes', '有未保存更改', '有未儲存變更')}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="as-card__sub">
+                                                {rel.created_at ? (
+                                                    <span>
+                                                        {t('Created', '创建于', '建立於')} {new Date(rel.created_at).toLocaleString()}
+                                                    </span>
+                                                ) : null}
+                                                {isAccepted && (
+                                                    <span>
+                                                        {t(`${rules.length} model(s)`, `${rules.length} 个模型`, `${rules.length} 個模型`)}
+                                                    </span>
+                                                )}
+                                                {rel.note && (
+                                                    <span>
+                                                        {t('Note:', '备注：', '備註：')}{rel.note}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
                                     </div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+
+                                    <div className="as-card__actions">
                                         {(rel.status === 'pending' || rel.status === 'ignored') && (
                                             <>
-                                                <button type="button" className="btn-primary" disabled={isBusy} onClick={() => void handleRespond(shareId, 'accept')}>
+                                                <button
+                                                    type="button"
+                                                    className="as-btn as-btn--primary as-btn--sm"
+                                                    disabled={isBusy}
+                                                    onClick={() => void handleRespond(shareId, 'accept')}
+                                                >
                                                     {t('Accept', '接受', '接受')}
                                                 </button>
-                                                <button type="button" className="btn-secondary" disabled={isBusy} onClick={() => void handleRespond(shareId, 'reject')}>
+                                                <button
+                                                    type="button"
+                                                    className="as-btn as-btn--danger as-btn--sm"
+                                                    disabled={isBusy}
+                                                    onClick={() => void handleRespond(shareId, 'reject')}
+                                                >
                                                     {t('Reject', '拒绝', '拒絕')}
                                                 </button>
                                                 {rel.status === 'pending' && (
-                                                    <button type="button" className="btn-secondary" disabled={isBusy} onClick={() => void handleRespond(shareId, 'ignore')}>
+                                                    <button
+                                                        type="button"
+                                                        className="as-btn as-btn--ghost as-btn--sm"
+                                                        disabled={isBusy}
+                                                        onClick={() => void handleRespond(shareId, 'ignore')}
+                                                    >
                                                         {t('Ignore', '忽略', '忽略')}
                                                     </button>
                                                 )}
@@ -426,7 +1053,15 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                             <>
                                                 <button
                                                     type="button"
-                                                    className="btn-secondary"
+                                                    className="as-btn as-btn--sm"
+                                                    disabled={isBusy}
+                                                    onClick={() => void openUsageDetail(item)}
+                                                >
+                                                    {t('View Usage', '用量详情', '用量詳情')}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="as-btn as-btn--sm"
                                                     disabled={isBusy}
                                                     onClick={() => void handleTogglePause(shareId, rel.status === 'paused')}
                                                 >
@@ -434,8 +1069,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className="btn-secondary"
-                                                    style={{ color: '#dc2626' }}
+                                                    className="as-btn as-btn--danger as-btn--sm"
                                                     disabled={isBusy}
                                                     onClick={() => void handleDelete(item)}
                                                 >
@@ -447,48 +1081,55 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                 </div>
 
                                 {isAccepted && (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8, borderTop: '1px solid var(--theme-border, #e2e8f0)' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                                            <span style={{ fontSize: 12, opacity: 0.78 }}>
+                                    <div className="as-rules-section">
+                                        <div className="as-rules-bar">
+                                            <span className="as-rules-bar__hint">
                                                 {t(
                                                     'Models below appear under one provider on the peer side. Ordered top-to-bottom: switches to the next only when the previous is out of quota or unavailable.',
-                                                    '以下多服务商/模型在对端统一显示为同一个服务商。按从上到下顺序优先使用，仅当上一个配额用尽或不可用时自动切换下一个。',
-                                                    '以下多服務商/模型在對端統一顯示為同一個服務商。按從上到下順序優先使用，僅當上一個配額用盡或不可用時自動切換下一個。',
+                                                    '以下模型在对端统一显示为同一个服务商。按从上到下优先级使用，仅当上一个配额用尽或不可用时自动切换下一个。',
+                                                    '以下模型在對端統一顯示為同一個服務商。按從上到下優先級使用，僅當上一個配額用盡或不可用時自動切換下一個。',
                                                 )}
                                             </span>
-                                            <button type="button" className="btn-secondary" onClick={() => handleAddModelRule(shareId)} disabled={localProviders.length === 0}>
-                                                + {t('Add Model', '添加模型', '新增模型')}
+                                            <button
+                                                type="button"
+                                                className="as-btn as-btn--sm"
+                                                onClick={() => handleAddModelRule(shareId)}
+                                                disabled={localProviders.length === 0}
+                                            >
+                                                <PlusIcon />
+                                                {t('Add Model', '添加模型', '新增模型')}
                                             </button>
                                         </div>
 
                                         {rules.length === 0 ? (
-                                            <div style={{ fontSize: 12, opacity: 0.7, padding: '8px 0' }}>
-                                                {t('No models configured yet. Click "+ Add Model" to share local providers.', '尚未配置任何模型，请点击「+ 添加模型」为该用户分配本地服务商与模型。', '尚未配置任何模型，請點擊「+ 新增模型」為該用戶分配本地服務商與模型。')}
+                                            <div className="as-rules-empty">
+                                                {t('No models configured yet. Click "Add Model" to share local providers.', '尚未配置任何模型，请点击右上角「添加模型」为该用户分配本地服务商与模型。', '尚未配置任何模型，請點擊右上角「新增模型」為該用戶分配本地服務商與模型。')}
                                             </div>
                                         ) : (
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                            <div className="as-rule-list">
                                                 {rules.map((rule, idx) => {
                                                     const prov = localProviders.find((p) => p.id === rule.local_provider_id);
                                                     const usage = usageByRule.get(rule.id);
                                                     const isDragTarget = dragOver?.shareId === shareId && dragOver?.index === idx;
+                                                    const used5h = usage?.used_5h_tokens || 0;
+                                                    const usedDay = usage?.used_daily_tokens || 0;
+                                                    const usedMonth = usage?.used_monthly_tokens || 0;
+                                                    const level5h = getQuotaLevel(used5h, rule.limit_5h_tokens);
+                                                    const levelDay = getQuotaLevel(usedDay, rule.limit_daily_tokens);
+                                                    const levelMonth = getQuotaLevel(usedMonth, rule.limit_monthly_tokens);
+
                                                     return (
                                                         <div
                                                             key={rule.id || idx}
                                                             data-agentshare-rule-share={shareId}
                                                             data-agentshare-rule-index={idx}
                                                             data-drag-over={isDragTarget ? 'true' : undefined}
-                                                            style={{
-                                                                padding: 10,
-                                                                borderRadius: 8,
-                                                                border: isDragTarget ? '1px solid var(--theme-primary, #2563eb)' : '1px solid var(--theme-border, #e2e8f0)',
-                                                                display: 'flex',
-                                                                flexDirection: 'column',
-                                                                gap: 8,
-                                                            }}
+                                                            className={`as-rule${!rule.enabled ? ' as-rule--disabled' : ''}${isDragTarget ? ' as-rule--drag-over' : ''}`}
                                                         >
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                                            <div className="as-rule__head">
                                                                 <button
                                                                     type="button"
+                                                                    className="as-drag-handle"
                                                                     title={t('Drag to reorder (or use Arrow Up/Down)', '拖拽调整顺序（支持键盘上下方向键）', '拖曳調整順序（支援鍵盤上下方向鍵）')}
                                                                     onPointerDown={(e) => beginRuleDrag(shareId, idx, e)}
                                                                     onKeyDown={(e) => {
@@ -500,155 +1141,200 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                                             moveRule(shareId, idx, idx + 1);
                                                                         }
                                                                     }}
-                                                                    style={{ cursor: 'grab', touchAction: 'none', padding: '2px 6px', borderRadius: 4, border: '1px solid var(--theme-border, #cbd5e1)', background: 'transparent', fontSize: 12 }}
                                                                 >
-                                                                    ⋮⋮ #{idx + 1}
+                                                                    <GripIcon />
+                                                                    <span>#{idx + 1}</span>
                                                                 </button>
 
                                                                 <button
                                                                     type="button"
+                                                                    className={`as-default-btn${rule.is_default ? ' as-default-btn--active' : ''}`}
                                                                     onClick={() => updateShareRules(shareId, (prev) => prev.map((r, i) => ({ ...r, is_default: i === idx })))}
-                                                                    style={{
-                                                                        padding: '2px 8px',
-                                                                        borderRadius: 999,
-                                                                        fontSize: 11,
-                                                                        cursor: 'pointer',
-                                                                        border: '1px solid var(--theme-border, #cbd5e1)',
-                                                                        background: rule.is_default ? 'var(--theme-primary, #2563eb)' : 'transparent',
-                                                                        color: rule.is_default ? '#fff' : 'inherit',
-                                                                    }}
                                                                 >
-                                                                    {rule.is_default ? t('Default', '默认', '預設') : t('Set Default', '设为默认', '設為預設')}
+                                                                    {rule.is_default ? t('Default', '默认模型', '預設模型') : t('Set Default', '设为默认', '設為預設')}
                                                                 </button>
 
-                                                                <select
-                                                                    value={rule.local_provider_id}
-                                                                    onChange={(e) => {
-                                                                        const nextProv = localProviders.find((p) => p.id === e.target.value);
-                                                                        updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
-                                                                            ...r,
-                                                                            local_provider_id: e.target.value,
-                                                                            local_model: nextProv?.model || '',
-                                                                            exposed_model_id: nextProv?.model || '',
-                                                                        }));
-                                                                    }}
-                                                                    style={{
-                                                                        padding: '4px 8px',
-                                                                        borderRadius: 6,
-                                                                        fontSize: 12,
-                                                                        minWidth: 140,
-                                                                        borderColor: !prov && rule.local_provider_id ? '#dc2626' : undefined,
-                                                                    }}
-                                                                >
-                                                                    {!prov && rule.local_provider_id && (
-                                                                        <option value={rule.local_provider_id}>
-                                                                            {rule.local_provider_id} ({t('Provider removed', '关联服务商已失效', '關聯服務商已失效')})
-                                                                        </option>
-                                                                    )}
-                                                                    {localProviders.map((p) => (
-                                                                        <option key={p.id} value={p.id}>{p.name}</option>
-                                                                    ))}
-                                                                </select>
-                                                                {!prov && rule.local_provider_id && (
-                                                                    <span style={{ fontSize: 11, color: '#dc2626', fontWeight: 600 }}>
-                                                                        {t('Provider unavailable', '关联的本地服务商已失效', '關聯的本地服務商已失效')}
+                                                                {usage?.quota_exhausted && (
+                                                                    <span className="as-badge as-badge--rejected">
+                                                                        {t('Quota Exhausted', '配额已满', '配額已滿')}
                                                                     </span>
                                                                 )}
 
-                                                                <input
-                                                                    type="text"
-                                                                    list={`as-models-${shareId}-${idx}`}
-                                                                    value={rule.local_model}
-                                                                    placeholder={t('Local model', '本地模型', '本地模型')}
-                                                                    onChange={(e) => {
-                                                                        const val = e.target.value;
-                                                                        updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
-                                                                            ...r,
-                                                                            local_model: val,
-                                                                            exposed_model_id: r.exposed_model_id === r.local_model || !r.exposed_model_id ? val : r.exposed_model_id,
-                                                                        }));
-                                                                    }}
-                                                                    style={{ padding: '4px 8px', borderRadius: 6, fontSize: 12, minWidth: 150 }}
-                                                                />
-                                                                <datalist id={`as-models-${shareId}-${idx}`}>
-                                                                    {(prov?.models || []).map((m) => <option key={m} value={m} />)}
-                                                                </datalist>
+                                                                <div className="as-rule__head-right">
+                                                                    <div className="as-toggle-label">
+                                                                        <input
+                                                                            id={`as-enabled-${shareId}-${idx}`}
+                                                                            type="checkbox"
+                                                                            checked={rule.enabled}
+                                                                            onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, enabled: e.target.checked }))}
+                                                                        />
+                                                                        <label htmlFor={`as-enabled-${shareId}-${idx}`}>
+                                                                            {t('Enabled', '启用', '啟用')}
+                                                                        </label>
+                                                                    </div>
 
-                                                                <input
-                                                                    type="text"
-                                                                    value={rule.exposed_model_id}
-                                                                    placeholder={t('Exposed model name', '对端显示模型名', '對端顯示模型名')}
-                                                                    onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, exposed_model_id: e.target.value }))}
-                                                                    style={{ padding: '4px 8px', borderRadius: 6, fontSize: 12, minWidth: 140 }}
-                                                                />
-
-                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                                                                    <input
-                                                                        type="checkbox"
-                                                                        checked={rule.enabled}
-                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, enabled: e.target.checked }))}
-                                                                    />
-                                                                    {t('Enabled', '启用', '啟用')}
-                                                                </label>
-
-                                                                <button
-                                                                    type="button"
-                                                                    className="btn-secondary"
-                                                                    style={{ marginLeft: 'auto', fontSize: 11, color: '#dc2626' }}
-                                                                    onClick={() => updateShareRules(shareId, (prev) => {
-                                                                        const next = prev.filter((_, i) => i !== idx);
-                                                                        if (next.length > 0 && !next.some((r) => r.is_default)) {
-                                                                            const firstEnabled = next.findIndex((r) => r.enabled);
-                                                                            const promoteIdx = firstEnabled >= 0 ? firstEnabled : 0;
-                                                                            next[promoteIdx] = { ...next[promoteIdx], is_default: true };
-                                                                        }
-                                                                        return next;
-                                                                    })}
-                                                                >
-                                                                    {t('Remove', '移除', '移除')}
-                                                                </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="as-btn as-btn--ghost as-btn--sm"
+                                                                        title={t('Remove model', '移除模型', '移除模型')}
+                                                                        aria-label={t('Remove', '移除', '移除')}
+                                                                        onClick={() => updateShareRules(shareId, (prev) => {
+                                                                            const next = prev.filter((_, i) => i !== idx);
+                                                                            if (next.length > 0 && !next.some((r) => r.is_default)) {
+                                                                                const firstEnabled = next.findIndex((r) => r.enabled);
+                                                                                const promoteIdx = firstEnabled >= 0 ? firstEnabled : 0;
+                                                                                next[promoteIdx] = { ...next[promoteIdx], is_default: true };
+                                                                            }
+                                                                            return next;
+                                                                        })}
+                                                                    >
+                                                                        <TrashIcon />
+                                                                        {t('Remove', '移除', '移除')}
+                                                                    </button>
+                                                                </div>
                                                             </div>
 
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
-                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                                                    <span>{t('5h Limit:', '5小时上限:', '5小時上限:')}</span>
-                                                                    <input
-                                                                        type="number"
-                                                                        min={0}
-                                                                        value={rule.limit_5h_tokens}
-                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, limit_5h_tokens: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
-                                                                        style={{ width: 96, padding: '3px 6px', borderRadius: 4, fontSize: 12 }}
-                                                                    />
-                                                                </label>
-                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                                                    <span>{t('Daily Limit:', '天上限:', '天上限:')}</span>
-                                                                    <input
-                                                                        type="number"
-                                                                        min={0}
-                                                                        value={rule.limit_daily_tokens}
-                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, limit_daily_tokens: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
-                                                                        style={{ width: 96, padding: '3px 6px', borderRadius: 4, fontSize: 12 }}
-                                                                    />
-                                                                </label>
-                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                                                    <span>{t('Monthly Limit:', '月上限:', '月上限:')}</span>
-                                                                    <input
-                                                                        type="number"
-                                                                        min={0}
-                                                                        value={rule.limit_monthly_tokens}
-                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, limit_monthly_tokens: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
-                                                                        style={{ width: 108, padding: '3px 6px', borderRadius: 4, fontSize: 12 }}
-                                                                    />
-                                                                </label>
-                                                                <span style={{ opacity: 0.65 }}>
-                                                                    ({t('0 = unlimited', '0 表示无限制', '0 表示無限制')})
-                                                                </span>
-                                                                {usage && (
-                                                                    <span style={{ marginLeft: 'auto', fontSize: 11, opacity: 0.85, color: usage.quota_exhausted ? '#dc2626' : 'inherit' }}>
-                                                                        {t('Used', '已用', '已用')}: 5h {formatTokens(usage.used_5h_tokens)} / {t('Day', '天', '天')} {formatTokens(usage.used_daily_tokens)} / {t('Month', '月', '月')} {formatTokens(usage.used_monthly_tokens)}
-                                                                        {usage.quota_exhausted ? ` (${t('Quota Exhausted', '配额已满', '配額已滿')})` : ''}
+                                                            <div className="as-rule__fields">
+                                                                <div className="as-field">
+                                                                    <span className="as-field__label">
+                                                                        <span>{t('Local Provider', '本地服务商', '本地服務商')}</span>
+                                                                        {!prov && rule.local_provider_id && (
+                                                                            <span className="as-field__error">{t('Unavailable', '已失效', '已失效')}</span>
+                                                                        )}
                                                                     </span>
-                                                                )}
+                                                                    <select
+                                                                        className={`as-field__control${!prov && rule.local_provider_id ? ' as-field__control--error' : ''}`}
+                                                                        value={rule.local_provider_id}
+                                                                        onChange={(e) => {
+                                                                            const nextProv = localProviders.find((p) => p.id === e.target.value);
+                                                                            updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
+                                                                                ...r,
+                                                                                local_provider_id: e.target.value,
+                                                                                local_model: nextProv?.model || '',
+                                                                                exposed_model_id: nextProv?.model || '',
+                                                                            }));
+                                                                        }}
+                                                                    >
+                                                                        {!prov && rule.local_provider_id && (
+                                                                            <option value={rule.local_provider_id}>
+                                                                                {rule.local_provider_id} ({t('Provider removed', '关联服务商已失效', '關聯服務商已失效')})
+                                                                            </option>
+                                                                        )}
+                                                                        {localProviders.map((p) => (
+                                                                            <option key={p.id} value={p.id}>{p.name}</option>
+                                                                        ))}
+                                                                    </select>
+                                                                </div>
+
+                                                                <div className="as-field">
+                                                                    <span className="as-field__label">{t('Local Model', '本地模型', '本地模型')}</span>
+                                                                    <input
+                                                                        type="text"
+                                                                        list={`as-models-${shareId}-${idx}`}
+                                                                        className="as-field__control as-field__control--mono"
+                                                                        value={rule.local_model}
+                                                                        placeholder={t('Local model', '例如 gpt-4o / qwen-max', '例如 gpt-4o / qwen-max')}
+                                                                        onChange={(e) => {
+                                                                            const val = e.target.value;
+                                                                            updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
+                                                                                ...r,
+                                                                                local_model: val,
+                                                                                exposed_model_id: r.exposed_model_id === r.local_model || !r.exposed_model_id ? val : r.exposed_model_id,
+                                                                            }));
+                                                                        }}
+                                                                    />
+                                                                    <datalist id={`as-models-${shareId}-${idx}`}>
+                                                                        {(prov?.models || []).map((m) => <option key={m} value={m} />)}
+                                                                    </datalist>
+                                                                </div>
+
+                                                                <div className="as-field">
+                                                                    <span className="as-field__label">{t('Exposed Model Name', '对端显示模型名', '對端顯示模型名')}</span>
+                                                                    <input
+                                                                        type="text"
+                                                                        className="as-field__control as-field__control--mono"
+                                                                        value={rule.exposed_model_id}
+                                                                        placeholder={t('Exposed model name', '默认与本地模型一致', '預設與本地模型一致')}
+                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, exposed_model_id: e.target.value }))}
+                                                                    />
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="as-quota-grid">
+                                                                <div className="as-quota-cell">
+                                                                    <div className="as-quota-cell__top">
+                                                                        <span className="as-quota-cell__title">{t('5h Limit', '5 小时上限', '5 小時上限')}</span>
+                                                                        <span className={`as-quota-cell__used${level5h !== 'ok' ? ` as-quota-cell__used--${level5h}` : ''}`}>
+                                                                            {formatTokens(used5h)} / {rule.limit_5h_tokens > 0 ? formatTokens(rule.limit_5h_tokens) : '∞'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <input
+                                                                        type="number"
+                                                                        min={0}
+                                                                        className="as-quota-input"
+                                                                        value={rule.limit_5h_tokens}
+                                                                        aria-label={t('5h token limit', '5 小时 Token 上限', '5 小時 Token 上限')}
+                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, limit_5h_tokens: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
+                                                                    />
+                                                                    {rule.limit_5h_tokens > 0 && (
+                                                                        <div className="as-quota-bar" aria-hidden="true">
+                                                                            <div
+                                                                                className={`as-quota-bar__fill as-quota-bar__fill--${level5h}`}
+                                                                                style={{ width: `${getQuotaPercent(used5h, rule.limit_5h_tokens)}%` }}
+                                                                            />
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+
+                                                                <div className="as-quota-cell">
+                                                                    <div className="as-quota-cell__top">
+                                                                        <span className="as-quota-cell__title">{t('Daily Limit', '天上限', '天上限')}</span>
+                                                                        <span className={`as-quota-cell__used${levelDay !== 'ok' ? ` as-quota-cell__used--${levelDay}` : ''}`}>
+                                                                            {formatTokens(usedDay)} / {rule.limit_daily_tokens > 0 ? formatTokens(rule.limit_daily_tokens) : '∞'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <input
+                                                                        type="number"
+                                                                        min={0}
+                                                                        className="as-quota-input"
+                                                                        value={rule.limit_daily_tokens}
+                                                                        aria-label={t('Daily token limit', '天 Token 上限', '天 Token 上限')}
+                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, limit_daily_tokens: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
+                                                                    />
+                                                                    {rule.limit_daily_tokens > 0 && (
+                                                                        <div className="as-quota-bar" aria-hidden="true">
+                                                                            <div
+                                                                                className={`as-quota-bar__fill as-quota-bar__fill--${levelDay}`}
+                                                                                style={{ width: `${getQuotaPercent(usedDay, rule.limit_daily_tokens)}%` }}
+                                                                            />
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+
+                                                                <div className="as-quota-cell">
+                                                                    <div className="as-quota-cell__top">
+                                                                        <span className="as-quota-cell__title">{t('Monthly Limit', '月上限', '月上限')}</span>
+                                                                        <span className={`as-quota-cell__used${levelMonth !== 'ok' ? ` as-quota-cell__used--${levelMonth}` : ''}`}>
+                                                                            {formatTokens(usedMonth)} / {rule.limit_monthly_tokens > 0 ? formatTokens(rule.limit_monthly_tokens) : '∞'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <input
+                                                                        type="number"
+                                                                        min={0}
+                                                                        className="as-quota-input"
+                                                                        value={rule.limit_monthly_tokens}
+                                                                        aria-label={t('Monthly token limit', '月 Token 上限', '月 Token 上限')}
+                                                                        onChange={(e) => updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : { ...r, limit_monthly_tokens: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
+                                                                    />
+                                                                    {rule.limit_monthly_tokens > 0 && (
+                                                                        <div className="as-quota-bar" aria-hidden="true">
+                                                                            <div
+                                                                                className={`as-quota-bar__fill as-quota-bar__fill--${levelMonth}`}
+                                                                                style={{ width: `${getQuotaPercent(usedMonth, rule.limit_monthly_tokens)}%` }}
+                                                                            />
+                                                                        </div>
+                                                                    )}
+                                                                </div>
                                                             </div>
                                                         </div>
                                                     );
@@ -656,21 +1342,190 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                             </div>
                                         )}
 
-                                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                                            <button
-                                                type="button"
-                                                className="btn-primary"
-                                                disabled={isBusy}
-                                                onClick={() => void handleSaveModels(shareId)}
-                                            >
-                                                {t('Save Models & Limits', '保存模型与配额', '儲存模型與配額')}
-                                            </button>
+                                        <div className="as-rules-footer">
+                                            <span className="as-rules-footer__hint">
+                                                {t('0 = unlimited tokens. Changes sync to the peer upon saving.', '0 表示无限制；保存后将自动同步配置给对端。', '0 表示無限制；儲存後將自動同步配置給對端。')}
+                                            </span>
+                                            <div className="as-rules-footer__actions">
+                                                {isDirty && (
+                                                    <button
+                                                        type="button"
+                                                        className="as-btn as-btn--sm"
+                                                        disabled={isBusy}
+                                                        onClick={() => handleResetDraft(item)}
+                                                    >
+                                                        {t('Discard', '还原', '還原')}
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    className="as-btn as-btn--primary as-btn--sm"
+                                                    disabled={isBusy}
+                                                    onClick={() => void handleSaveModels(shareId)}
+                                                >
+                                                    {t('Save Models & Limits', '保存模型与配额', '儲存模型與配額')}
+                                                </button>
+                                            </div>
                                         </div>
                                     </div>
                                 )}
-                            </div>
+                            </article>
                         );
                     })}
+                </div>
+            )}
+
+            {/* Usage Detail Modal */}
+            {activeDetailItem && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="as-detail-modal-title"
+                    className="as-modal-backdrop"
+                    onClick={() => setDetailItem(null)}
+                >
+                    <div className="as-modal" onClick={(e) => e.stopPropagation()}>
+                        <div className="as-modal__header">
+                            <div className="as-modal__title-group">
+                                <h4 id="as-detail-modal-title" className="as-modal__title">
+                                    {formatPeerLabel(activeDetailItem.relation.consumer_name, activeDetailItem.relation.consumer_contact)}
+                                </h4>
+                                {renderStatusBadge(activeDetailItem.relation.status)}
+                            </div>
+                            <div style={{ display: 'flex', gap: 8 }}>
+                                <button
+                                    type="button"
+                                    className="as-btn as-btn--sm"
+                                    disabled={detailLoading}
+                                    onClick={() => void openUsageDetail(activeDetailItem)}
+                                >
+                                    <RefreshIcon spinning={detailLoading} />
+                                    {t('Refresh', '刷新', '重新整理')}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="as-btn as-btn--sm"
+                                    onClick={() => setDetailItem(null)}
+                                >
+                                    {t('Close', '关闭', '關閉')}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="as-modal__body">
+                            <div className="as-modal__meta">
+                                <span>
+                                    {t('Created:', '创建于:', '建立於:')}{' '}
+                                    {activeDetailItem.relation.created_at ? new Date(activeDetailItem.relation.created_at).toLocaleString() : '-'}
+                                </span>
+                                {activeDetailItem.relation.note && (
+                                    <span>{t('Note:', '申请备注:', '申請備註:')} {activeDetailItem.relation.note}</span>
+                                )}
+                            </div>
+
+                            <section>
+                                <h5 className="as-section-title">{t('Model Usage & Quotas', '模型配额与使用量', '模型配額與使用量')}</h5>
+                                {detailUsage.length === 0 ? (
+                                    <div className="as-rules-empty">{t('No models configured.', '暂无已配置模型', '暫無已配置模型')}</div>
+                                ) : (
+                                    <div className="as-usage-cards">
+                                        {detailUsage.map((u) => {
+                                            const rows = [
+                                                { label: '5h', used: u.used_5h_tokens, limit: u.limit_5h_tokens },
+                                                { label: t('Day', '天', '天'), used: u.used_daily_tokens, limit: u.limit_daily_tokens },
+                                                { label: t('Month', '月', '月'), used: u.used_monthly_tokens, limit: u.limit_monthly_tokens },
+                                            ];
+                                            return (
+                                                <div key={u.model_rule_id} className="as-usage-card">
+                                                    <div className="as-usage-card__head">
+                                                        <span className="as-usage-card__model">{u.exposed_model_id}</span>
+                                                        {u.quota_exhausted && (
+                                                            <span className="as-badge as-badge--rejected">
+                                                                {t('Quota Exhausted', '配额已满', '配額已滿')}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="as-usage-rows">
+                                                        {rows.map((r) => {
+                                                            const level = getQuotaLevel(r.used, r.limit);
+                                                            return (
+                                                                <div key={r.label} className="as-usage-row">
+                                                                    <div className="as-usage-row__meta">
+                                                                        <span>{r.label}</span>
+                                                                        <span>
+                                                                            {formatTokens(r.used)} / {r.limit > 0 ? formatTokens(r.limit) : '∞'}
+                                                                        </span>
+                                                                    </div>
+                                                                    {r.limit > 0 && (
+                                                                        <div className="as-quota-bar" aria-hidden="true">
+                                                                            <div
+                                                                                className={`as-quota-bar__fill as-quota-bar__fill--${level}`}
+                                                                                style={{ width: `${getQuotaPercent(r.used, r.limit)}%` }}
+                                                                            />
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </section>
+
+                            <section>
+                                <h5 className="as-section-title">
+                                    {t('Recent Requests', '最近请求记录', '最近請求記錄')}
+                                    <span className="as-tab__count">{detailHistory.length}</span>
+                                </h5>
+                                {detailLoading ? (
+                                    <div className="as-skeleton-card">
+                                        <div className="as-skeleton-line" style={{ width: '100%' }} />
+                                        <div className="as-skeleton-line" style={{ width: '85%' }} />
+                                        <div className="as-skeleton-line" style={{ width: '92%' }} />
+                                    </div>
+                                ) : detailHistory.length === 0 ? (
+                                    <div className="as-rules-empty">{t('No requests recorded yet.', '暂无请求记录', '暫無請求記錄')}</div>
+                                ) : (
+                                    <div className="as-table-wrap">
+                                        <table className="as-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>{t('Time', '时间', '時間')}</th>
+                                                    <th>{t('Model', '模型', '模型')}</th>
+                                                    <th className="as-table__num">Prompt</th>
+                                                    <th className="as-table__num">Completion</th>
+                                                    <th className="as-table__num">Total</th>
+                                                    <th>{t('Status', '状态', '狀態')}</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {detailHistory.map((row) => (
+                                                    <tr key={row.id}>
+                                                        <td style={{ whiteSpace: 'nowrap' }}>
+                                                            {row.created_at ? new Date(row.created_at).toLocaleString() : '-'}
+                                                        </td>
+                                                        <td className="as-table__mono">{row.exposed_model_id}</td>
+                                                        <td className="as-table__num">{formatTokens(row.prompt_tokens)}</td>
+                                                        <td className="as-table__num">{formatTokens(row.completion_tokens)}</td>
+                                                        <td className="as-table__num" style={{ fontWeight: 600 }}>
+                                                            {formatTokens(row.total_tokens)}
+                                                            {row.estimated ? ` (${t('est', '估', '估')})` : ''}
+                                                        </td>
+                                                        <td className={row.status === 'ok' ? 'as-status-ok' : 'as-status-warn'}>
+                                                            {row.status}
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </section>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>

@@ -121,7 +121,7 @@ export function watchMayRevokeGrant(watchStartedAt: number, claimedAt: number): 
     return watchStartedAt >= claimedAt;
 }
 
-const TRAILING_SAY_TAKEOVER_RE = /(点「接管」|點「接管」|tap Take over|浏览器里完成登录|瀏覽器裡完成登錄)/i;
+const TRAILING_SAY_TAKEOVER_RE = /(点「接管」|點「接管」|点「人类接管」|點「人類接管」|tap Take over|Press Take control|浏览器里完成登录|瀏覽器裡完成登[入錄])/i;
 
 /**
  * Reports whether an out-of-band trailing say notification (delivered after a

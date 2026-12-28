@@ -96,6 +96,41 @@ func desktopNoteRunBlocker(runID, class string) {
 	f.classes = append(f.classes, class)
 }
 
+// desktopClearRunBlockerClasses removes transient blocker classes (such as
+// desktop_node_offline / desktop_unavailable) once a subsequent desktop step
+// succeeds, so an earlier recovered blip never mislabels a finished run as
+// offline and parks it into waiting/recheck (Bot 1, 2026-12-28 18:27).
+func desktopClearRunBlockerClasses(runID string, classes ...string) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" || len(classes) == 0 {
+		return
+	}
+	drop := make(map[string]struct{}, len(classes))
+	for _, c := range classes {
+		if c = strings.TrimSpace(c); c != "" {
+			drop[c] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return
+	}
+	desktopRunFactMu.Lock()
+	defer desktopRunFactMu.Unlock()
+	f := desktopRunFacts[runID]
+	if f == nil || len(f.classes) == 0 {
+		return
+	}
+	kept := f.classes[:0]
+	for _, c := range f.classes {
+		if _, rm := drop[c]; rm {
+			delete(f.hits, c)
+			continue
+		}
+		kept = append(kept, c)
+	}
+	f.classes = kept
+}
+
 // desktopNoteRunMachineTarget records the machine a run could not reach.
 //
 // The address is what the later check asks the person's own computer about.

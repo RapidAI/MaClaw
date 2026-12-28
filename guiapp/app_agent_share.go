@@ -40,6 +40,7 @@ type AgentShareRelationDTO struct {
 	ConsumerUserID    string                      `json:"consumer_user_id"`
 	ConsumerContact   string                      `json:"consumer_contact"`
 	ConsumerName      string                      `json:"consumer_name"`
+	ConsumerMachineID string                      `json:"consumer_machine_id,omitempty"`
 	ProviderUserID    string                      `json:"provider_user_id"`
 	ProviderContact   string                      `json:"provider_contact"`
 	ProviderName      string                      `json:"provider_name"`
@@ -255,8 +256,18 @@ func (a *App) SyncAgentShareConsumers() error {
 		return err
 	}
 	hubURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
+	localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
 	remoteByID := make(map[string]AgentShareRelationDTO, len(resp.Items))
 	for _, item := range resp.Items {
+		// Multi-instance isolation for same-account sharing:
+		// never treat this instance's own outgoing share as a consumed provider.
+		if localMachineID != "" && item.ProviderMachineID != "" && item.ProviderMachineID == localMachineID {
+			continue
+		}
+		if localMachineID != "" && item.ConsumerUserID != "" && item.ConsumerUserID == item.ProviderUserID &&
+			item.ConsumerMachineID != "" && item.ConsumerMachineID != localMachineID {
+			continue
+		}
 		remoteByID[item.ID] = item
 	}
 
@@ -286,6 +297,9 @@ func (a *App) SyncAgentShareConsumers() error {
 		kept = append(kept, updated)
 	}
 	for _, rel := range resp.Items {
+		if _, allowed := remoteByID[rel.ID]; !allowed {
+			continue
+		}
 		if seen[rel.ID] || rel.Status == "revoked" || rel.Status == "rejected" {
 			continue
 		}
@@ -325,8 +339,21 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 		return nil, err
 	}
 	ctx := context.Background()
+	filter := strings.ToLower(strings.TrimSpace(statusFilter))
+	isFullSync := filter == "" || filter == "all"
+	liveIDs := make(map[string]bool, len(resp.Items))
 	out := make([]AgentShareProviderItemDTO, 0, len(resp.Items))
 	for _, rel := range resp.Items {
+		if rel.Status == "revoked" {
+			// Ensure provider-side instance/models are cleared even if the WS revoke event was missed while offline.
+			_ = st.DeleteGrant(ctx, rel.ID)
+			continue
+		}
+		if rel.Status == "rejected" {
+			_ = st.DeleteGrant(ctx, rel.ID)
+		} else {
+			liveIDs[rel.ID] = true
+		}
 		if rel.Status == "active" || rel.Status == "paused" {
 			label := rel.ConsumerName
 			if label == "" {
@@ -351,6 +378,15 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 			Rules:    rules,
 			Usage:    usages,
 		})
+	}
+	if isFullSync {
+		if localIDs, lerr := st.ListGrantIDs(ctx); lerr == nil {
+			for _, id := range localIDs {
+				if !liveIDs[id] {
+					_ = st.DeleteGrant(ctx, id)
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -538,39 +574,72 @@ func (a *App) GetAgentShareModelUsage(shareID string) ([]agentshare.UsageSnapsho
 	return out, nil
 }
 
+// GetAgentShareUsageHistory returns recent request-level usage records for a shared peer instance.
+func (a *App) GetAgentShareUsageHistory(shareID string, limit int) ([]agentshare.UsageLedgerEntry, error) {
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return []agentshare.UsageLedgerEntry{}, nil
+	}
+	st, _, err := a.ensureAgentShareRuntime()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := st.ListShareUsageLedger(context.Background(), shareID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		return []agentshare.UsageLedgerEntry{}, nil
+	}
+	return entries, nil
+}
+
 // handleAgentShareStatusChanged processes real-time Hub WS agent_share.status_changed events.
 func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 	var ev struct {
-		Role            string                      `json:"role"`
-		ShareID         string                      `json:"share_id"`
-		Status          string                      `json:"status"`
-		ConsumerUserID  string                      `json:"consumer_user_id"`
-		ConsumerContact string                      `json:"consumer_contact"`
-		ConsumerName    string                      `json:"consumer_name"`
-		ProviderUserID  string                      `json:"provider_user_id"`
-		ProviderContact string                      `json:"provider_contact"`
-		ProviderName    string                      `json:"provider_name"`
-		Token           string                      `json:"token"`
-		Models          []AgentShareExposedModelDTO `json:"models"`
+		Role              string                      `json:"role"`
+		ShareID           string                      `json:"share_id"`
+		Status            string                      `json:"status"`
+		ConsumerUserID    string                      `json:"consumer_user_id"`
+		ConsumerContact   string                      `json:"consumer_contact"`
+		ConsumerName      string                      `json:"consumer_name"`
+		ConsumerMachineID string                      `json:"consumer_machine_id"`
+		ProviderUserID    string                      `json:"provider_user_id"`
+		ProviderContact   string                      `json:"provider_contact"`
+		ProviderName      string                      `json:"provider_name"`
+		ProviderMachineID string                      `json:"provider_machine_id"`
+		Token             string                      `json:"token"`
+		Models            []AgentShareExposedModelDTO `json:"models"`
 	}
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		log.Printf("[agent-share] handleAgentShareStatusChanged unmarshal: %v", err)
 		return
 	}
+	localMachineID := ""
+	if cfg, err := a.LoadConfig(); err == nil {
+		localMachineID = strings.TrimSpace(cfg.RemoteMachineID)
+	}
 	rel := AgentShareRelationDTO{
-		ID:              ev.ShareID,
-		Status:          ev.Status,
-		ConsumerUserID:  ev.ConsumerUserID,
-		ConsumerContact: ev.ConsumerContact,
-		ConsumerName:    ev.ConsumerName,
-		ProviderUserID:  ev.ProviderUserID,
-		ProviderContact: ev.ProviderContact,
-		ProviderName:    ev.ProviderName,
-		Token:           ev.Token,
-		Models:          ev.Models,
+		ID:                ev.ShareID,
+		Status:            ev.Status,
+		ConsumerUserID:    ev.ConsumerUserID,
+		ConsumerContact:   ev.ConsumerContact,
+		ConsumerName:      ev.ConsumerName,
+		ConsumerMachineID: ev.ConsumerMachineID,
+		ProviderUserID:    ev.ProviderUserID,
+		ProviderContact:   ev.ProviderContact,
+		ProviderName:      ev.ProviderName,
+		ProviderMachineID: ev.ProviderMachineID,
+		Token:             ev.Token,
+		Models:            ev.Models,
 	}
 	role := strings.ToLower(strings.TrimSpace(ev.Role))
 	if role == "provider" {
+		// Multi-instance isolation: only update local grant if unpinned or pinned to this machine.
+		if localMachineID != "" && ev.ProviderMachineID != "" && ev.ProviderMachineID != localMachineID {
+			a.emitEvent("agentshare:updated", ev)
+			return
+		}
 		if st, _, err := a.ensureAgentShareRuntime(); err == nil {
 			switch ev.Status {
 			case "revoked", "rejected":
@@ -589,6 +658,14 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 			}
 		}
 		a.emitEvent("agentshare:updated", ev)
+		return
+	}
+	// Consumer side: skip events meant for a different instance of the same account.
+	if localMachineID != "" && ev.ProviderMachineID != "" && ev.ProviderMachineID == localMachineID {
+		return
+	}
+	if localMachineID != "" && ev.ConsumerUserID != "" && ev.ConsumerUserID == ev.ProviderUserID &&
+		ev.ConsumerMachineID != "" && ev.ConsumerMachineID != localMachineID {
 		return
 	}
 	// Consumer side (or legacy event without explicit role): update local MaclawLLMProvider list.

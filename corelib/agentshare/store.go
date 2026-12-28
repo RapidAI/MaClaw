@@ -73,6 +73,21 @@ type UsageRecord struct {
 	CreatedAt        int64
 }
 
+// UsageLedgerEntry is a persisted request-level usage row exposed to the provider UI.
+type UsageLedgerEntry struct {
+	ID               int64  `json:"id"`
+	ShareID          string `json:"share_id"`
+	ModelRuleID      string `json:"model_rule_id"`
+	ExposedModelID   string `json:"exposed_model_id"`
+	RequestID        string `json:"request_id"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	Estimated        bool   `json:"estimated"`
+	Status           string `json:"status"`
+	CreatedAt        int64  `json:"created_at"`
+}
+
 // LocalStore persists provider-side Agent Share grants, model rules, and usage ledger in SQLite.
 type LocalStore struct {
 	db  *sql.DB
@@ -209,6 +224,29 @@ func (s *LocalStore) SetGrantStatus(ctx context.Context, shareID, status string)
 func (s *LocalStore) DeleteGrant(ctx context.Context, shareID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_share_local_grants WHERE share_id = ?`, shareID)
 	return err
+}
+
+// ListGrantIDs returns all local provider grant IDs stored in SQLite.
+func (s *LocalStore) ListGrantIDs(ctx context.Context) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT share_id FROM agent_share_local_grants`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
 }
 
 func (s *LocalStore) GetGrant(ctx context.Context, shareID string) (*LocalGrant, error) {
@@ -424,4 +462,42 @@ func (s *LocalStore) PruneOldUsage(ctx context.Context, retention time.Duration)
 	cutoff := s.currentTime().Add(-retention).UnixMilli()
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_share_usage_ledger WHERE created_at < ?`, cutoff)
 	return err
+}
+
+// ListShareUsageLedger returns the most recent request-level usage rows for one share.
+func (s *LocalStore) ListShareUsageLedger(ctx context.Context, shareID string, limit int) ([]UsageLedgerEntry, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 500 {
+		limit = 500
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, share_id, model_rule_id, exposed_model_id, request_id,
+		       prompt_tokens, completion_tokens, total_tokens, estimated, status, created_at
+		FROM agent_share_usage_ledger
+		WHERE share_id = ?
+		ORDER BY created_at DESC
+		LIMIT ?`, shareID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]UsageLedgerEntry, 0)
+	for rows.Next() {
+		var e UsageLedgerEntry
+		var est int
+		if err := rows.Scan(
+			&e.ID, &e.ShareID, &e.ModelRuleID, &e.ExposedModelID, &e.RequestID,
+			&e.PromptTokens, &e.CompletionTokens, &e.TotalTokens, &est, &e.Status, &e.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		e.Estimated = est != 0
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }

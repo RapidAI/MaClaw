@@ -388,7 +388,7 @@ func wrapPageScript(script, siteHost string) string {
     const host = siteHost(location.hostname);
     const want = siteHost(expectedHost);
     if (!host || host !== want) {
-      return JSON.stringify({ok: false, error: 'browser skill belongs to ' + want + ' and this page is ' + (host || 'unknown'), url: location.href, start_url: startedURL, title: document.title || '', clicked: [], typed: [], selected: [], flags: {}});
+      return JSON.stringify({ok: false, error: 'browser skill belongs to ' + want + ' and this page is ' + (host || 'unknown'), url: location.href, start_url: startedURL, title: norm(document.title || ''), clicked: [], typed: [], selected: [], flags: {}});
     }
   }
   const did = {clicked: [], typed: [], selected: []};
@@ -477,6 +477,7 @@ func wrapPageScript(script, siteHost string) string {
       const cookieish = idc.indexOf('cookie') >= 0 || label.indexOf('cookie') >= 0;
       if (/accept all cookies|accept cookies|接受.*cookie|同意.*cookie|允许.*cookie/.test(label) || (cookieish && /^(accept|agree|allow|ok|同意|接受|允许|知道了)$/.test(label))) {
         try { el.click(); } catch (e) {}
+        invalidateScriptRoots();
         return true;
       }
     }
@@ -671,6 +672,7 @@ func wrapPageScript(script, siteHost string) string {
     }
     if (/^enter$/i.test(name) && el && el.form && typeof el.form.requestSubmit === 'function') {
       el.form.requestSubmit();
+      invalidateScriptRoots();
       return name;
     }
     const view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
@@ -798,7 +800,7 @@ func wrapPageScript(script, siteHost string) string {
   } catch (e) {
     const flags = pageSignals();
     if (flags.login_wall || flags.mfa) focusEntry();
-    return JSON.stringify({ok: false, error: String(e && e.message || e).slice(0, 240), url: location.href, start_url: startedURL, title: document.title || '', clicked: did.clicked, typed: did.typed, selected: did.selected, cookie: false, flags: flags});
+    return JSON.stringify({ok: false, error: stripInvisible(String(e && e.message || e)).slice(0, 240), url: location.href, start_url: startedURL, title: norm(document.title || ''), clicked: did.clicked, typed: did.typed, selected: did.selected, cookie: false, flags: flags});
   } finally {
     unseal();
   }

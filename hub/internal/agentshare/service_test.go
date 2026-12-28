@@ -187,3 +187,36 @@ func TestAgentShareIgnoreAndReaccept(t *testing.T) {
 		t.Fatalf("expected accept notification, got %v", notif.results)
 	}
 }
+
+func TestAgentShareSameAccountMultiInstance(t *testing.T) {
+	ctx := context.Background()
+	svc, notif, _ := newTestService(t)
+
+	// Same account without machine ID is still rejected (legacy caller).
+	if _, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "", "alice@example.com", ""); !errors.Is(err, ErrSelfShare) {
+		t.Fatalf("expected ErrSelfShare without machineID, got %v", err)
+	}
+
+	// Machine B requests from its own account (to be served by Machine A).
+	rel, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "m-home", "alice@example.com", "家里用公司电脑的模型")
+	if err != nil {
+		t.Fatalf("CreateRequestFromMachine same-account: %v", err)
+	}
+	if rel.ConsumerMachineID != "m-home" || len(notif.requests) != 1 {
+		t.Fatalf("unexpected rel=%+v notif=%v", rel, notif.requests)
+	}
+
+	// The exact same instance (m-home) cannot accept its own request.
+	if _, err := svc.RespondRequest(ctx, "t1", "u-alice", "m-home", rel.ID, "accept"); !errors.Is(err, ErrSelfShare) {
+		t.Fatalf("expected ErrSelfShare when same machine accepts, got %v", err)
+	}
+
+	// Another instance (m-office) of the same account accepts and pins provider_machine_id.
+	accepted, err := svc.RespondRequest(ctx, "t1", "u-alice", "m-office", rel.ID, "accept")
+	if err != nil {
+		t.Fatalf("RespondRequest from m-office: %v", err)
+	}
+	if accepted.Status != StatusActive || accepted.ProviderMachineID != "m-office" || accepted.ConsumerMachineID != "m-home" {
+		t.Fatalf("unexpected accepted state: %+v", accepted)
+	}
+}

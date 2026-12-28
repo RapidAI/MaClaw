@@ -64,6 +64,20 @@ export interface AgentShareProviderItem {
     usage: AgentShareUsageSnapshot[];
 }
 
+export interface AgentShareUsageLedgerEntry {
+    id: number;
+    share_id: string;
+    model_rule_id: string;
+    exposed_model_id: string;
+    request_id: string;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated: boolean;
+    status: string;
+    created_at: number;
+}
+
 function callAppBinding<T>(name: string, ...args: unknown[]): Promise<T> {
     const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
     const fn = app?.[name];
@@ -111,4 +125,8 @@ export function deleteAgentShareGrant(shareID: string): Promise<void> {
 
 export function getAgentShareModelUsage(shareID: string): Promise<AgentShareUsageSnapshot[]> {
     return callAppBinding<AgentShareUsageSnapshot[]>('GetAgentShareModelUsage', shareID);
+}
+
+export function getAgentShareUsageHistory(shareID: string, limit = 50): Promise<AgentShareUsageLedgerEntry[]> {
+    return callAppBinding<AgentShareUsageLedgerEntry[]>('GetAgentShareUsageHistory', shareID, limit);
 }

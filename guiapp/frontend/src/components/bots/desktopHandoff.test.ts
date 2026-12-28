@@ -85,6 +85,9 @@ describe('desktop handoff', () => {
 
     it('detects out-of-band needs_user takeover notifications without false positives', () => {
         expect(trailingSayAsksTakeover('这一步需要你在当前桌面的浏览器里完成登录或验证。\n\n请在电脑上完成，或点「接管」继续。', 'needs_user')).toBe(true);
+        expect(trailingSayAsksTakeover('請在這個桌面的瀏覽器裡完成登入或驗證。', 'needs_user')).toBe(true);
+        expect(trailingSayAsksTakeover('這一步是支付。請先點「人類接管」，在這個桌面的瀏覽器裡核對訂單。', 'needs_user')).toBe(true);
+        expect(trailingSayAsksTakeover('Press Take control in the desktop panel, confirm it there.', 'needs_user')).toBe(true);
         expect(trailingSayAsksTakeover('Finish this on the computer, or tap Take over to continue.', 'needs_user')).toBe(true);
         expect(trailingSayAsksTakeover('请在电脑上完成，或点「接管」继续。', 'outcome')).toBe(false);
         expect(trailingSayAsksTakeover('v1.0.3 已经发上去了。', 'needs_user')).toBe(false);

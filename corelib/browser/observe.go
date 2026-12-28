@@ -33,16 +33,15 @@ const browserObserveScript = `(function () {
       try { return mainDocumentText().slice(0, 2000); } catch (e) { return ''; }
     }
     const parts = [];
-    function collect(root) {
-      if (!root) return;
-      try {
-        if (root.body) parts.push(String(root.body.innerText || root.body.textContent || ''));
-        else parts.push(String(root.innerText || root.textContent || ''));
-      } catch (e) {}
-      let all = [];
-      try { all = root.querySelectorAll('*'); } catch (e) { return; }
-      for (const el of all) {
-        if (el.shadowRoot) collect(el.shadowRoot);
+    function collect(doc) {
+      if (!doc) return;
+      const roots = queryRootsOf(doc);
+      for (let i = 0; i < roots.length; i++) {
+        const root = roots[i];
+        try {
+          if (root.body) parts.push(String(root.body.innerText || root.body.textContent || ''));
+          else parts.push(String(root.innerText || root.textContent || ''));
+        } catch (e) {}
       }
     }
     function walk(d) {
@@ -146,21 +145,13 @@ const browserObserveScript = `(function () {
     }
     return out;
   }
+  const __maclawIframesCache = new WeakMap();
   function queryIframes(root) {
-    const out = [];
-    function walk(node) {
-      if (!node) return;
-      let children = [];
-      try { children = node.children ? Array.from(node.children) : []; } catch (e) { return; }
-      for (const el of children) {
-        const tag = String(el.tagName || '').toLowerCase();
-        if (tag === 'iframe' || tag === 'frame') out.push(el);
-        if (el.shadowRoot) walk(el.shadowRoot);
-        walk(el);
-      }
-    }
-    walk(root.documentElement || root);
-    if (root.shadowRoot) walk(root.shadowRoot);
+    if (!root) return [];
+    const cached = __maclawIframesCache.get(root);
+    if (cached) return cached;
+    const out = queryAllDeep(root, 'iframe,frame');
+    __maclawIframesCache.set(root, out);
     return out;
   }
   function anySelector(sel) {

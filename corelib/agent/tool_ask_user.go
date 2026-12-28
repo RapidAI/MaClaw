@@ -451,7 +451,7 @@ func FormatAskUserForDisplayLang(req *AskUserRequest, lang string) string {
 				"请输入：选项字母或内容",
 				"請輸入：選項字母或內容"))
 		}
-	case "secret":
+	case "secret", "secret_fill":
 		// Secret inputs use a dedicated secure card so the credential is never
 		// written to chat history; do not tell the person to type it directly.
 	default:

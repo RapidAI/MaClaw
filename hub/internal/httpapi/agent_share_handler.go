@@ -232,7 +232,7 @@ func registerAgentShare(
 		agentShareBroadcaster{devices: deviceSvc},
 	)
 
-	h := &agentShareHTTPHandler{svc: svc, ident: identity}
+	h := &agentShareHTTPHandler{svc: svc, ident: identity, idSvc: identity}
 
 	// Control-plane endpoints (authenticated via botMachine: machine or viewer token).
 	mux.HandleFunc("POST /api/v1/agent-share/requests", h.handleCreateRequest)
@@ -245,6 +245,10 @@ func registerAgentShare(
 	mux.HandleFunc("DELETE /api/v1/agent-share/grants/{id}", h.handleDeleteGrant)
 	mux.HandleFunc("PUT /api/v1/agent-share/grants/{id}/models", h.handleSyncModels)
 
+	// Cross-Hub federation endpoints (authenticated by trusted origin + per-relation secret).
+	mux.HandleFunc("POST /api/v1/agent-share/federation/requests", h.handleFederationRequest)
+	mux.HandleFunc("POST /api/v1/agent-share/federation/events", h.handleFederationEvent)
+
 	// Data-plane OpenAI-compatible endpoints (authenticated via Bearer maclaw_as_xxx).
 	mux.HandleFunc("GET /api/v1/agent-share/v1/models", h.handleOpenAIModels)
 	mux.HandleFunc("POST /api/v1/agent-share/v1/chat/completions", h.handleOpenAIChatCompletions)
@@ -255,6 +259,7 @@ func registerAgentShare(
 type agentShareHTTPHandler struct {
 	svc   *agentshare.Service
 	ident botAuthenticator
+	idSvc *auth.IdentityService
 
 	streamsMu sync.Mutex
 	streams   map[string]map[uint64]context.CancelFunc
@@ -331,7 +336,12 @@ func (h *agentShareHTTPHandler) handleCreateRequest(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
 		return
 	}
-	rel, err := h.svc.CreateRequest(r.Context(), store.NormalizeTenantID(principal.TenantID), principal.UserID, in.Contact, in.Note)
+	tenantID := store.NormalizeTenantID(principal.TenantID)
+	rel, err := h.svc.CreateRequestFromMachine(r.Context(), tenantID, principal.UserID, principal.MachineID, in.Contact, in.Note)
+	if errors.Is(err, agentshare.ErrUserNotFound) {
+		// Not found locally: try resolving target user's home Hub via HubCenter federation.
+		rel, err = h.createFederatedRequest(r.Context(), tenantID, principal.UserID, in.Contact, in.Note)
+	}
 	if err != nil {
 		writeAgentShareError(w, err)
 		return
@@ -364,6 +374,7 @@ func (h *agentShareHTTPHandler) handleDeleteConsumed(w http.ResponseWriter, r *h
 		return
 	}
 	h.cancelShareStreams(shareID)
+	h.relayEventToProviderHub(r.Context(), rel, "revoke_by_consumer")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
 }
 
@@ -399,6 +410,13 @@ func (h *agentShareHTTPHandler) handleRespondRequest(w http.ResponseWriter, r *h
 		writeAgentShareError(w, err)
 		return
 	}
+	if action := strings.ToLower(strings.TrimSpace(in.Action)); action == "accept" || action == "reject" {
+		tok := ""
+		if action == "accept" {
+			tok = h.svc.DecryptRelationToken(rel)
+		}
+		h.relayEventToConsumerHub(r.Context(), rel, action, tok, rel.Models)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
 }
 
@@ -414,6 +432,7 @@ func (h *agentShareHTTPHandler) handlePauseGrant(w http.ResponseWriter, r *http.
 		return
 	}
 	h.cancelShareStreams(shareID)
+	h.relayEventToConsumerHub(r.Context(), rel, "pause", "", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
 }
 
@@ -428,6 +447,7 @@ func (h *agentShareHTTPHandler) handleResumeGrant(w http.ResponseWriter, r *http
 		writeAgentShareError(w, err)
 		return
 	}
+	h.relayEventToConsumerHub(r.Context(), rel, "resume", "", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
 }
 
@@ -443,6 +463,7 @@ func (h *agentShareHTTPHandler) handleDeleteGrant(w http.ResponseWriter, r *http
 		return
 	}
 	h.cancelShareStreams(shareID)
+	h.relayEventToConsumerHub(r.Context(), rel, "revoke", "", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
 }
 
@@ -464,6 +485,7 @@ func (h *agentShareHTTPHandler) handleSyncModels(w http.ResponseWriter, r *http.
 		writeAgentShareError(w, err)
 		return
 	}
+	h.relayEventToConsumerHub(r.Context(), rel, "models_updated", "", rel.Models)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relation": rel})
 }
 
@@ -514,6 +536,9 @@ func (h *agentShareHTTPHandler) handleOpenAIModels(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
+	if h.proxyOpenAIToProviderHub(w, r, rel, "/api/v1/agent-share/v1/models") {
+		return
+	}
 	type modelEntry struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
@@ -549,6 +574,9 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 	if !ok {
 		return
 	}
+	if h.proxyOpenAIToProviderHub(w, r, rel, "/api/v1/agent-share/v1/chat/completions") {
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "read_body_failed", "Failed to read request body")
@@ -565,16 +593,10 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 		ShareID: rel.ID,
 		Size:    int64(len(body)),
 	})
-	if err != nil && rel.ProviderMachineID != "" {
-		// Fallback to any online machine of the provider if the pinned one is offline.
-		stream, _, err = localRelay.OpenOn(streamCtx, key, "", localrelay.Request{
-			Op:      localrelay.OpAgentShareChat,
-			ShareID: rel.ID,
-			Size:    int64(len(body)),
-		})
-	}
 	if err != nil {
-		writeOpenAIError(w, http.StatusServiceUnavailable, "api_error", "agent_share_provider_offline", "对方 MaClaw 当前不在线，无法调用 Agent Share")
+		// Strict routing when ProviderMachineID is pinned (essential for multi-instance same-account sharing:
+		// never fall back to a different instance that might be the consumer itself or hold different models).
+		writeOpenAIError(w, http.StatusServiceUnavailable, "api_error", "agent_share_provider_offline", "对方指定的 MaClaw 实例当前不在线，无法调用 Agent Share")
 		return
 	}
 	defer stream.Close()

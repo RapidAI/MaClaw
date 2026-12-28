@@ -1456,9 +1456,22 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                                 onClick={async () => {
                                                     const sid = dlgProvider.agent_share_id || "";
                                                     if (!sid) return;
+                                                    const isPending = dlgProvider.agent_share_status === "pending";
                                                     const ok = await showConfirm(
-                                                        t("Remove this Agent Share provider?", "确定移除该 Agent Share 服务商吗？", "確定移除該 Agent Share 服務商嗎？"),
-                                                        t("Remove Agent Share", "移除 Agent Share", "移除 Agent Share"),
+                                                        isPending
+                                                            ? t(
+                                                                "Cancel this Agent Share request? The pending request will also be cleared on the peer's side.",
+                                                                "确定撤回该 Agent Share 申请吗？撤回后分享方的待处理请求也会同步清除。",
+                                                                "確定撤回該 Agent Share 申請嗎？撤回後分享方的待處理請求也會同步清除。",
+                                                            )
+                                                            : t(
+                                                                "Unbind and delete this Agent Share provider? The corresponding share instance will also be removed on the provider's side.",
+                                                                "确定解除绑定并删除该 Agent Share 服务商吗？删除后分享方对应的分享实例也会同步清除。",
+                                                                "確定解除綁定並刪除該 Agent Share 服務商嗎？刪除後分享方對應的分享實例也會同步清除。",
+                                                            ),
+                                                        isPending
+                                                            ? t("Cancel Agent Share Request", "撤回 Agent Share 申请", "撤回 Agent Share 申請")
+                                                            : t("Remove Agent Share", "删除 Agent Share", "刪除 Agent Share"),
                                                     );
                                                     if (!ok) return;
                                                     try {

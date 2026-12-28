@@ -881,14 +881,14 @@ func desktopPublishAskRegexp(siteWords []string) *regexp.Regexp {
 		joined := strings.Join(q, "|")
 		// Match both "发小红书" and "小红书发..." / "CSDN 发..." (e.g. bot_intake
 		// rewrites "发到小红书、CSDN、知乎" into "按平台适配后发布：小红书发精简版，CSDN 发长文").
-		site = "发(" + joined + ")|(" + joined + `)\s*(?:发布|发表|发[^现生觉出])`
+		site = "发(" + joined + ")|(" + joined + `)\s*(?:发布|发表|发[^现生觉出起送给回展挥明动])`
 	}
 	// A bare 发/贴/投 must aim at a named place: 「下单并发到默认收货地址」
 	// ships a parcel and 「投到大屏」 casts the screen — neither is a post
 	// (Bot 2's drink run, run_2166f510: read as a publish task, the research
 	// phase refused shop_pick and the run stalled into "接连几步都失败").
 	// 发布/发表 alone stay free — they are unambiguous post verbs.
-	return regexp.MustCompile(`(?i)(发布|发表)(到|在|至|[:：])[^。\n]{1,20}|(发布|发表|发|贴|投)(到|在|至)[^。\n]{0,12}(` + p + `)|在\s*([a-z][\w.\-]*|` + p + `)[^。\n]{0,20}?(发布|发表|发[^现生觉出])|` + site + `|(post|publish)\b[^.\n]{0,30}\b(to|on)\b`)
+	return regexp.MustCompile(`(?i)(发布|发表)(到|在|至|[:：])[^。\n]{1,20}|(发布|发表|发|贴|投)(到|在|至)[^。\n]{0,12}(` + p + `)|在\s*([a-z][\w.\-]*|` + p + `)[^。\n]{0,20}?(发布|发表|发[^现生觉出起送给回展挥明动])|` + site + `|(post|publish)\b[^.\n]{0,30}\b(to|on)\b`)
 }
 
 // desktopPublishAskMatcher is the publish-request test with negated clauses
@@ -907,6 +907,11 @@ var desktopPublishVerbRe = regexp.MustCompile(`(?i)发布|发表|\b(publish|post
 // a post rather than creating a new one.
 var desktopPublishStatusNounRe = regexp.MustCompile(`(?i)已发布|已发表|发布状态|发布结果|发布时间|发布记录|发布成功|发布失败`)
 
+var (
+	desktopCodeForgeTaskRe   = regexp.MustCompile(`(?i)\b(?:github|gitlab|gitee|bitbucket)\b|(?:github|gitlab|gitee|bitbucket)\.com`)
+	desktopArticlePlaceCueRe = regexp.MustCompile(`(?i)公众号|头条|专栏|博客|blog|小红书|知乎|csdn|掘金|简书|微博|medium|substack`)
+)
+
 // MatchString reports a publish request, ignoring negated clauses.
 func (m desktopPublishAskMatcher) MatchString(request string) bool {
 	// 别 inside a word (分别/特别/区别…) is not a negation: 「并分别发布到知乎、
@@ -914,6 +919,15 @@ func (m desktopPublishAskMatcher) MatchString(request string) bool {
 	request = desktopNotNegationWordRe.ReplaceAllString(request, "　")
 	hasNegation := desktopNegatedPublishRe.MatchString(request)
 	cleaned := desktopNegatedPublishRe.ReplaceAllString(request, " ")
+	// A GitHub/GitLab repo authorization or software release task ("在 github.com
+	// 发起授权并发布 v1.0.0") is never an article publish_plan task unless it also
+	// targets an article-publishing site/place. Misclassifying it traps the bot
+	// in publish_plan(research), which refuses action=finish (Bot 1, 2026-12-28).
+	if desktopCodeForgeTaskRe.MatchString(cleaned) &&
+		len(browser.ProfilesForRequest(cleaned)) == 0 &&
+		!desktopArticlePlaceCueRe.MatchString(cleaned) {
+		return false
+	}
 	if m.re.MatchString(cleaned) {
 		return true
 	}
