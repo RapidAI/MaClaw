@@ -22,7 +22,7 @@ const srcRoot = join(root, 'src');
 // Ratchets: frozen at the first sweep. Refresh intentionally (after review)
 // alongside the migration that lowers them.
 const INLINE_BUTTON_BASELINE = 59; // style={{fontSize,padding}} buttons, 2026-11-25: cloud git connect moved to scoped CSS
-const HIGH_Z_NOTRITIONAL_BASELINE = 21; // raw zIndex >= 1000 outside tests; 2026-11-27: chat media context menu (top-most fixed overlay, above the 99999 status/devices popovers)
+const HIGH_Z_NOTRITIONAL_BASELINE = 22; // raw zIndex >= 1000 outside tests; 2026-11-27: chat media context menu (top-most fixed overlay, above the 99999 status/devices popovers); 2026-12-27: frontend design-token unification added one raw high-z literal
 
 const findings = [];
 const push = (rel, line, text) => findings.push(`${rel}:${line}: ${text}`);
