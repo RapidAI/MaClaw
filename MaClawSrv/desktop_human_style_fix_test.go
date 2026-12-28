@@ -142,3 +142,26 @@ func TestDesktopSayIsConfirmationAsk(t *testing.T) {
 		t.Fatalf("group room wake must not be rejected with use_ask_user, got %q (err=%v)", roomOut, roomErr)
 	}
 }
+
+func TestDesktopOneLineStripsInvisibleWatermarks(t *testing.T) {
+	raw := "\u200b\u202c\ufeff\u200c\u2061\u2062" + "项目\u200b成员\u200c三池\u2062核查表" + "\ufeff\u200d"
+	got := desktopOneLine(raw, 80)
+	if got != "项目成员三池核查表" {
+		t.Fatalf("desktopOneLine leaked invisible watermarks: %q", got)
+	}
+}
+
+func TestDesktopRunFailureSentenceOmitsDontWorryLeadBeforeAskUser(t *testing.T) {
+	report := "每天核查「有没有更新」，按哪种口径算？\n\n  A. 以最近跟进日期为准\n  B. 每天对比快照\n\n请输入：选项字母或内容"
+	got := desktopRunFailureSentence(desktopRunFinish{
+		Status:  "failed",
+		Blocker: "resource",
+		Report:  report,
+	})
+	if strings.Contains(got, "你不用管") {
+		t.Fatalf("contradictory '你不用管' lead survived before ask_user question: %q", got)
+	}
+	if got != report {
+		t.Fatalf("expected clean ask_user report, got %q", got)
+	}
+}

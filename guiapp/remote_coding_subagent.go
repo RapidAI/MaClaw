@@ -2604,6 +2604,15 @@ type remoteCodingCallbacks struct {
 	waveEditSeqWatermark     uint64
 	wrapUpWaveGranted        bool
 	refusedByMutationStall   bool
+	exploreWrapUpWaveGranted bool
+	refusedByExplorationStall bool
+	waveFileReadsWatermark    int
+	waveUniqueFilesWatermark  int
+	waveSearchesWatermark     int
+	waveWebDocsWatermark      int
+	waveCommandsWatermark     int
+	waveCompactionsWatermark  int
+	lastMutationWaveIteration int
 	pendingExtensionGuidance string
 	// knownExisting records probed paths: true if a read/write proved the file
 	// exists, false if a lookup proved it is absent. A missing key means
@@ -2838,7 +2847,20 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 		c.wrapUpWaveGranted = true
 		c.pendingExtensionGuidance = codingSubAgentWrapUpDirectiveForLang(c.remoteResponseLanguage(), used)
 		extra = codingSubAgentWrapUpWaveIterations
+	} else if expStalled, expWrapUp, filesReadCount := c.remoteExplorationStalledWave(used); expStalled {
+		if !expWrapUp {
+			log.Printf("[remote-coding] wave refused: read-only exploration saturated after %d iterations (%d unique files) and the wrap-up wave was already spent (wave %d)", used, filesReadCount, c.iterationExtensions+1)
+			c.refusedByExplorationStall = true
+			return 0
+		}
+		log.Printf("[remote-coding] wave %d exploration saturated after %d iterations (%d unique files); granting one wrap-up wave with a synthesize-and-report directive", c.iterationExtensions+1, used, filesReadCount)
+		c.exploreWrapUpWaveGranted = true
+		c.pendingExtensionGuidance = codingSubAgentExploreWrapUpDirectiveForLang(c.remoteResponseLanguage(), used, filesReadCount)
+		extra = codingSubAgentWrapUpWaveIterations
 	} else {
+		if len(c.fileEdits) != c.waveEditWatermark || c.lastEditSeq != c.waveEditSeqWatermark {
+			c.lastMutationWaveIteration = used
+		}
 		c.noteRemoteWaveMutated()
 	}
 	c.iterationExtensions++
@@ -2881,6 +2903,60 @@ func (c *remoteCodingCallbacks) remoteMutationStalledWave() (stalled, wrapUp boo
 	return stalled, stalled && !c.wrapUpWaveGranted
 }
 
+// remoteExplorationStalledWave mirrors codingSubAgentCallbacks.explorationStalledWave
+// for remote non-mutation roles (explorer/reviewer/read-only inquiry/operational)
+// and nested remote children.
+func (c *remoteCodingCallbacks) remoteExplorationStalledWave(used int) (stalled, wrapUp bool, filesReadCount int) {
+	if c == nil || c.remoteExpectsMutation() {
+		return false, false, 0
+	}
+	mutated := len(c.fileEdits) != c.waveEditWatermark || c.lastEditSeq != c.waveEditSeqWatermark
+	filesReadCount = len(uniqueSortedSubAgentStrings(c.filesRead))
+	newFiles := filesReadCount - c.waveUniqueFilesWatermark
+	if newFiles < 0 {
+		newFiles = 0
+	}
+	if newWebDocs := uniqueCodingWebDocsCount(c.searchesRun) - c.waveWebDocsWatermark; newWebDocs > 0 {
+		newFiles += newWebDocs
+	}
+	readCalls := len(c.fileReads) - c.waveFileReadsWatermark
+	if readCalls < 0 {
+		readCalls = 0
+	}
+	searchCalls := len(c.searchesRun) - c.waveSearchesWatermark
+	if searchCalls < 0 {
+		searchCalls = 0
+	}
+	uniqueCmds := uniqueCodingCommandsCount(c.commandsRun)
+	newCmds := uniqueCmds - c.waveCommandsWatermark
+	if newCmds < 0 {
+		newCmds = 0
+	}
+	compactions := 0
+	if c.compactor != nil {
+		compactions = c.compactor.compactionCount
+	}
+	compactionsInWave := compactions - c.waveCompactionsWatermark
+	if compactionsInWave < 0 {
+		compactionsInWave = 0
+	}
+	idleIterations := used
+	if c.lastMutationWaveIteration > 0 && used >= c.lastMutationWaveIteration {
+		idleIterations = used - c.lastMutationWaveIteration
+	}
+	stalled, wrapUp = explorationWaveIsStalled(explorationWaveStats{
+		idleIterations:    idleIterations,
+		waveExtensions:    c.iterationExtensions,
+		mutated:           mutated,
+		readSearchCalls:   readCalls + searchCalls,
+		newUniqueFiles:    newFiles,
+		newUniqueCommands: newCmds,
+		compactionsInWave: compactionsInWave,
+		wrapUpGranted:     c.exploreWrapUpWaveGranted,
+	})
+	return stalled, wrapUp, filesReadCount
+}
+
 // noteRemoteWaveMutated advances the watermark after a wave that wrote
 // something, so the next boundary judges only the work done since this one.
 func (c *remoteCodingCallbacks) noteRemoteWaveMutated() {
@@ -2890,6 +2966,15 @@ func (c *remoteCodingCallbacks) noteRemoteWaveMutated() {
 	c.waveEditWatermark = len(c.fileEdits)
 	c.waveEditSeqWatermark = c.lastEditSeq
 	c.wrapUpWaveGranted = false
+	c.exploreWrapUpWaveGranted = false
+	c.waveFileReadsWatermark = len(c.fileReads)
+	c.waveUniqueFilesWatermark = len(uniqueSortedSubAgentStrings(c.filesRead))
+	c.waveSearchesWatermark = len(c.searchesRun)
+	c.waveWebDocsWatermark = uniqueCodingWebDocsCount(c.searchesRun)
+	c.waveCommandsWatermark = uniqueCodingCommandsCount(c.commandsRun)
+	if c.compactor != nil {
+		c.waveCompactionsWatermark = c.compactor.compactionCount
+	}
 }
 
 // IterationExtensionGuidance hands the loop the wrap-up directive right after
@@ -2904,12 +2989,20 @@ func (c *remoteCodingCallbacks) IterationExtensionGuidance() string {
 }
 
 // IterationRefusalReport supplies the one-shot tool-less closing prompt and
-// distinct error code when the remote mutation-stall gate refuses further waves.
+// distinct error code when the remote mutation-stall or exploration-stall gate
+// refuses further waves.
 func (c *remoteCodingCallbacks) IterationRefusalReport(used, _ int) (prompt, errText string) {
-	if c == nil || !c.refusedByMutationStall {
+	if c == nil {
 		return "", ""
 	}
-	return codingSubAgentStallReportPromptForLang(c.remoteResponseLanguage(), used), formatCodingMutationStalledError(used)
+	if c.refusedByMutationStall {
+		return codingSubAgentStallReportPromptForLang(c.remoteResponseLanguage(), used), formatCodingMutationStalledError(used)
+	}
+	if c.refusedByExplorationStall {
+		filesReadCount := len(uniqueSortedSubAgentStrings(c.filesRead))
+		return codingSubAgentExploreStallReportPromptForLang(c.remoteResponseLanguage(), used, filesReadCount), formatCodingExplorationStalledError(used)
+	}
+	return "", ""
 }
 
 func (c *remoteCodingCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {

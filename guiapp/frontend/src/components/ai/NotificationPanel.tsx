@@ -174,7 +174,7 @@ const NotificationItem: React.FC<NotificationItemProps> = React.memo(({
         : stripMarkdownPreview(text.content || "");
     const hasDistinctPreview = Boolean(contentPreview) && contentPreview !== titleText;
     const hasMoreToRead = titleText.length > 28 || hasDistinctPreview;
-    const needsDecision = Boolean(notification.groupInviteId) || Boolean(notification.botCollabInviteId) || Boolean(companionHostTransferToken(notification)) || isCompanionGroupDigestNotice(notification) || notification.source === "remote_control_invite" || notification.source === "remote_control_notice";
+    const needsDecision = Boolean(notification.groupInviteId) || Boolean(notification.botCollabInviteId) || Boolean(companionHostTransferToken(notification)) || isCompanionGroupDigestNotice(notification) || notification.source === "remote_control_invite" || notification.source === "remote_control_notice" || notification.source === "agent_share_request";
 
     return (
         <div

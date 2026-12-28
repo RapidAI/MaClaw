@@ -24,7 +24,7 @@ func resetPDFStyles(t *testing.T) {
 func TestBuiltinPDFStylesAreSixteenDistinctVoices(t *testing.T) {
 	resetPDFStyles(t)
 	styles := builtinStyles()
-	if len(styles) != 21 {
+	if len(styles) != 24 {
 		t.Fatalf("styles = %d", len(styles))
 	}
 	if ActiveStyle().ID != styles[0].ID || styles[0].ID != "gazette" {
@@ -53,11 +53,11 @@ func TestBuiltinPDFStylesAreSixteenDistinctVoices(t *testing.T) {
 			t.Fatalf("%s accent too pale", style.ID)
 		}
 	}
-	if len(seenMotif) != 10 {
-		t.Fatalf("motifs used = %d, want all 10", len(seenMotif))
+	if len(seenMotif) != 13 {
+		t.Fatalf("motifs used = %d, want all 13", len(seenMotif))
 	}
 	infos := ListStyleInfo()
-	if len(infos) != 21 || !infos[0].Active || infos[0].ID != "gazette" {
+	if len(infos) != 24 || !infos[0].Active || infos[0].ID != "gazette" {
 		t.Fatalf("list = %+v", infos[0])
 	}
 }
@@ -283,5 +283,52 @@ func TestEmbeddedFacesContainStyleGlyphs(t *testing.T) {
 				t.Fatalf("%s missing U+%04X", name, r)
 			}
 		}
+	}
+}
+
+func TestStyleVariantIsUniformAndDeterministic(t *testing.T) {
+	counts := make([]int, 4)
+	for i := 0; i < 400; i++ {
+		id := "custom-style-" + strings.Repeat("a", i%7) + string(rune('a'+(i%26))) + string(rune('0'+(i%10)))
+		v1 := styleVariant(id, 4)
+		v2 := styleVariant(id, 4)
+		if v1 != v2 || v1 < 0 || v1 >= 4 {
+			t.Fatalf("styleVariant(%q) unstable or out of range: %d / %d", id, v1, v2)
+		}
+		counts[v1]++
+	}
+	for v, c := range counts {
+		if c < 40 {
+			t.Fatalf("variant %d severely under-represented: %d/400 (%v)", v, c, counts)
+		}
+	}
+}
+
+func TestCustomFrameStyleGeneratesOrganicCover(t *testing.T) {
+	resetPDFStyles(t)
+	gen := New()
+	if !gen.HasFont() {
+		t.Skip("no embeddable font")
+	}
+	custom := CustomStyle{
+		ID: "cedar-frame", Label: "雪松案卷", Summary: "暖棕双框与有机底纹",
+		Keywords: []string{"雪松", "案卷"}, Motif: MotifFrame,
+		Colors: StyleColors{
+			Ink: "2B2623", Navy: "3F352E", Accent: "9A5238", Gold: "8F7232",
+			Meta: "59504A", Rule: "8F7232", Quote: "7A3E2A", Link: "3F352E", OnDark: "FAF6F0",
+		},
+	}
+	if err := SetCustomStyles([]CustomStyle{custom}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := gen.Generate(Spec{
+		Title: "雪松案卷", Subtitle: "有机背景测试", Brand: "MaClaw",
+		StyleID: "cedar-frame", Content: "## 一节\n\n正文。\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 2000 {
+		t.Fatalf("custom frame pdf too small: %d bytes", len(data))
 	}
 }

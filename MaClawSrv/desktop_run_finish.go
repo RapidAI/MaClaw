@@ -909,8 +909,31 @@ func desktopReportCoversOrderTable(hostTable, report string) bool {
 	return foundOrderID
 }
 
+func desktopReportAsksUser(report string) bool {
+	r := strings.TrimSpace(report)
+	if r == "" {
+		return false
+	}
+	return strings.Contains(r, "请输入：选项字母或内容") ||
+		strings.Contains(r, "請輸入：選項字母或內容") ||
+		strings.Contains(r, "请输入：确认 或 取消") ||
+		strings.Contains(r, "請輸入：確認 或 取消") ||
+		strings.Contains(r, "可多选；请输入") ||
+		strings.Contains(r, "可多選；請輸入") ||
+		strings.Contains(r, "请直接输入您的回复") ||
+		strings.Contains(r, "Type the option letter") ||
+		strings.Contains(r, "Type: confirm or cancel")
+}
+
 func desktopRunFailureSentence(f desktopRunFinish) string {
-	return desktopAppendFailureReport(desktopRunFailureLead(f), f.Report)
+	lead := desktopRunFailureLead(f)
+	// Never prepend a self-remediation lead ("我自己换个做法再试，你不用管。")
+	// in front of an interactive ask_user question that explicitly asks the
+	// person to pick an option or reply — those two sentences contradict each other.
+	if strings.Contains(lead, "你不用管") && desktopReportAsksUser(f.Report) {
+		return strings.TrimSpace(f.Report)
+	}
+	return desktopAppendFailureReport(lead, f.Report)
 }
 
 // desktopHandoffDetail is the cause the receipt names when the failure was

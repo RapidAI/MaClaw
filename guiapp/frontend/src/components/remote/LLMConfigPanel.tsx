@@ -32,6 +32,7 @@ import { ACPProviderDiscoveryPicker, LLMConfigACPFields } from "./LLMConfigACPFi
 import { hubCapabilityModelOptions } from "../../utils/capabilityModelLabel";
 import { isProviderShareExcluded, LLMConfigProviderShareHeading, TokenBankShareChipButton } from "./TokenBankShareChipButton";
 import { agentProviderSwitchConfirmCopy, agentProviderSwitchPlan, type AgentProviderSwitchPlan, type AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
+import { cancelOrRemoveAgentShareConsumer, requestAgentShare, syncAgentShareConsumers } from "../../utils/agentShareApi";
 
 interface Props {
     lang?: string;
@@ -415,6 +416,12 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         const handler = () => { void loadProviders(); };
         const cleanup = EventsOn("llm-profiles-changed", handler);
         return () => { if (typeof cleanup === 'function') cleanup(); else EventsOff("llm-profiles-changed"); };
+    }, [loadProviders]);
+
+    useEffect(() => {
+        const handler = () => { void loadProviders(); };
+        const cleanup = EventsOn("agentshare:updated", handler);
+        return () => { if (typeof cleanup === 'function') cleanup(); else EventsOff("agentshare:updated"); };
     }, [loadProviders]);
 
     const isNone = providerListReady && currentName === NONE_PROVIDER;
@@ -1277,8 +1284,16 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 {dlgProviders.map((p, i) => {
                                     if (isLocalImportProvider(p)) return null;
                                     const isHubProvider = hasHubEntitlement && p.name === HUB_SERVICE_PROVIDER_NAME;
+                                    const isAgentShare = Boolean(p.is_agent_share);
                                     const active = isHubProvider ? dlgHubSelected : dlgSelectedIdx === i;
-                                    const tag = isHubProvider && hubOfficial.kind !== "active" ? hubOfficial.label : undefined;
+                                    const agentShareTag = isAgentShare
+                                        ? (p.agent_share_status === "paused"
+                                            ? t("Paused", "已暂停", "已暫停")
+                                            : p.agent_share_status === "pending"
+                                                ? t("Pending", "等待接受", "等待接受")
+                                                : "Agent Share")
+                                        : undefined;
+                                    const tag = isHubProvider && hubOfficial.kind !== "active" ? hubOfficial.label : agentShareTag;
                                     const providerLabel = presetProviderDisplayName(lang, p.name);
                                     return (
                                         <span key={i} className="llm-config-provider-chip-slot">
@@ -1287,7 +1302,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             aria-label={tag ? `${providerLabel} ${tag}` : providerLabel}
                                             onClick={() => isHubProvider ? dlgSelectHubService() : dlgSelectProvider(i)}
                                         >
-                                            {p.connection_test_passed === true && <span className="llm-config-provider-chip__dot" aria-hidden="true" />}
+                                            {p.connection_test_passed === true && (!isAgentShare || p.agent_share_status === "active") && <span className="llm-config-provider-chip__dot" aria-hidden="true" />}
                                             {PROVIDER_LOGOS[p.name] ?? null}{providerLabel}
                                             {tag && <span className="llm-config-provider-chip__tag">{tag}</span>}
                                         </button>
@@ -1296,7 +1311,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             would publish a credential nobody has proven works. Machine-bound
                                             credentials (Qoder device tokens) are excluded from both share
                                             surfaces via isProviderShareExcluded. */}
-                                        {p.connection_test_passed === true && !isHubProvider && !isProviderShareExcluded(p) && (
+                                        {p.connection_test_passed === true && !isHubProvider && !isAgentShare && !isProviderShareExcluded(p) && (
                                             <TokenBankShareChipButton
                                                 lang={lang ?? "zh-Hans"}
                                                 providerName={p.name}
@@ -1329,6 +1344,34 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             setDlgTestResult(null);
                                         }}
                                     />
+                                )}
+                                {providerListReady && (
+                                    <button
+                                        type="button"
+                                        className="llm-config-provider-chip"
+                                        onClick={async () => {
+                                            const contact = await showPrompt(
+                                                t("Enter the peer's email or phone number to request Agent Share:", "输入对方的邮箱或手机号发起 Agent Share 申请：", "輸入對方的電子郵件或手機號碼發起 Agent Share 申請："),
+                                                t("Add Agent Share", "添加 Agent Share", "新增 Agent Share"),
+                                                { placeholder: t("email@example.com or phone", "邮箱或手机号", "電子郵件或手機號碼") },
+                                            );
+                                            if (!contact || !contact.trim()) return;
+                                            try {
+                                                await requestAgentShare(contact.trim(), "");
+                                                setDlgToast({ ok: true, title: t("Agent Share", "Agent Share", "Agent Share"), detail: t("Agent Share request sent. Waiting for peer approval.", "已发送 Agent Share 申请，等待对方接受", "已發送 Agent Share 申請，等待對方接受") });
+                                                const refreshed = await GetMaclawLLMProviders();
+                                                if (refreshed?.providers) {
+                                                    const nextProvs = refreshed.providers as unknown as LLMProvider[];
+                                                    setProviders(nextProvs);
+                                                    setDlgProviders(nextProvs);
+                                                }
+                                            } catch (err: any) {
+                                                setDlgToast({ ok: false, title: t("Agent Share", "Agent Share", "Agent Share"), detail: err?.message || String(err) });
+                                            }
+                                        }}
+                                    >
+                                        + Agent Share
+                                    </button>
                                 )}
                                 {providerListReady && (
                                     <button
@@ -1374,6 +1417,70 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                     probeModel={(model) => shareModelAccess.probeModel(dlgProvider, model)}
                                     onRequestVerification={onRequestIdentityVerification}
                                 />
+                                {dlgProvider.is_agent_share && (
+                                    <div
+                                        className={"llm-config-alert " + (dlgProvider.agent_share_status === "paused" ? "llm-config-alert--danger" : "llm-config-alert--info")}
+                                        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12 }}
+                                    >
+                                        <span>
+                                            {dlgProvider.agent_share_status === "paused"
+                                                ? t("This Agent Share has been paused by the peer.", "对方已暂停该 Agent Share 分享，当前不可调用。", "對方已暫停該 Agent Share 分享，目前不可呼叫。")
+                                                : dlgProvider.agent_share_status === "pending"
+                                                    ? t("Waiting for the peer to accept your Agent Share request.", "等待对方在通知中接受你的 Agent Share 申请。", "等待對方在通知中接受你的 Agent Share 申請。")
+                                                    : t("Connected via Agent Share (standard OpenAI protocol).", "已通过 Agent Share 连接（标准 OpenAI 协议转发）。", "已透過 Agent Share 連線（標準 OpenAI 協議轉發）。")}
+                                        </span>
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                            <button
+                                                type="button"
+                                                className="btn-secondary"
+                                                style={{ fontSize: 12, whiteSpace: "nowrap" }}
+                                                onClick={async () => {
+                                                    try {
+                                                        await syncAgentShareConsumers();
+                                                        const refreshed = await GetMaclawLLMProviders();
+                                                        const nextProvs = (refreshed?.providers || []) as unknown as LLMProvider[];
+                                                        setProviders(nextProvs);
+                                                        setDlgProviders(nextProvs);
+                                                        setDlgToast({ ok: true, title: t("Agent Share", "Agent Share", "Agent Share"), detail: t("Models and status synced.", "已刷新 Agent Share 状态与可用模型", "已重新整理 Agent Share 狀態與可用模型") });
+                                                    } catch (err: any) {
+                                                        setDlgToast({ ok: false, title: t("Agent Share", "Agent Share", "Agent Share"), detail: err?.message || String(err) });
+                                                    }
+                                                }}
+                                            >
+                                                {t("Refresh", "刷新模型", "重新整理模型")}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-secondary"
+                                                style={{ fontSize: 12, color: "#dc2626", whiteSpace: "nowrap" }}
+                                                onClick={async () => {
+                                                    const sid = dlgProvider.agent_share_id || "";
+                                                    if (!sid) return;
+                                                    const ok = await showConfirm(
+                                                        t("Remove this Agent Share provider?", "确定移除该 Agent Share 服务商吗？", "確定移除該 Agent Share 服務商嗎？"),
+                                                        t("Remove Agent Share", "移除 Agent Share", "移除 Agent Share"),
+                                                    );
+                                                    if (!ok) return;
+                                                    try {
+                                                        await cancelOrRemoveAgentShareConsumer(sid);
+                                                        const refreshed = await GetMaclawLLMProviders();
+                                                        const nextProvs = (refreshed?.providers || []) as unknown as LLMProvider[];
+                                                        setProviders(nextProvs);
+                                                        setDlgProviders(nextProvs);
+                                                        setDlgSelectedIdx(null);
+                                                        setDlgToast({ ok: true, title: t("Agent Share", "Agent Share", "Agent Share"), detail: t("Agent Share removed.", "已移除该 Agent Share 服务商", "已移除該 Agent Share 服務商") });
+                                                    } catch (err: any) {
+                                                        setDlgToast({ ok: false, title: t("Agent Share", "Agent Share", "Agent Share"), detail: err?.message || String(err) });
+                                                    }
+                                                }}
+                                            >
+                                                {dlgProvider.agent_share_status === "pending"
+                                                    ? t("Cancel Request", "撤回申请", "撤回申請")
+                                                    : t("Unbind", "解除绑定", "解除綁定")}
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
                                 {dlgProvider.import_source && (
                                     <p style={{ fontSize: "0.68rem", color: colors.textMuted, margin: "0 0 12px 0", lineHeight: 1.4 }}>
                                         {t(
@@ -1385,7 +1492,26 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
                                 {/* Compact two-column form: 连接配置 | 认证与模型. One column
                                     stays when only the model section renders (imported agent). */}
-                                {isACPProvider(dlgProvider) ? (
+                                {dlgProvider.is_agent_share ? (
+                                    <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: "0.82rem" }}>
+                                        <div>
+                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Peer:", "分享方:", "分享方:")}</span>
+                                            <strong>{dlgProvider.agent_share_peer_label || dlgProvider.name}</strong>
+                                        </div>
+                                        <div>
+                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Protocol:", "协议:", "協議:")}</span>
+                                            <span>OpenAI Chat Completions ({t("read-only relay", "只读中继", "唯讀中繼")})</span>
+                                        </div>
+                                        <div>
+                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Default model:", "默认模型:", "預設模型:")}</span>
+                                            <span>{dlgProvider.model || t("Not configured by peer yet", "对方尚未配置可用模型", "對方尚未配置可用模型")}</span>
+                                        </div>
+                                        <div>
+                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Available models:", "可用模型:", "可用模型:")}</span>
+                                            <span>{(dlgProvider.models || []).length > 0 ? (dlgProvider.models || []).join(", ") : "-"}</span>
+                                        </div>
+                                    </div>
+                                ) : isACPProvider(dlgProvider) ? (
                                     <LLMConfigACPFields
                                         provider={dlgProvider}
                                         t={t}

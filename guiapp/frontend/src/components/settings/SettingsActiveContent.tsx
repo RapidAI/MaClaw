@@ -20,6 +20,7 @@ import {
     HubServiceRedeemPanel,
     KnowledgeSettingsPanel,
     LLMCacheSettingsPanel,
+    AgentShareSettingsPanel,
     LLMConfigPanel,
     MemoryManagementPanel,
     MigrationSettingsPanel,
@@ -463,6 +464,11 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     autoOpenProviderDialogSeq={llmProviderDialogAutoOpenSeq}
                     cloudAgentAvailable={cloudAgentAvailable}
                 />
+            ));
+            break;
+        case 'agentShare':
+            body = wrapPanel('settings-content settings-panel', (
+                <AgentShareSettingsPanel lang={lang} showToastMessage={showToastMessage} />
             ));
             break;
         case 'llmCache':

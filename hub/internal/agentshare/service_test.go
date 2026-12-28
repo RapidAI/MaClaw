@@ -1,0 +1,189 @@
+package agentshare
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+type stubUsers struct {
+	byContact map[string]*UserInfo
+	byID      map[string]*UserInfo
+}
+
+func (u *stubUsers) LookupByContact(_ context.Context, _, contact string) (*UserInfo, error) {
+	if info, ok := u.byContact[contact]; ok {
+		return info, nil
+	}
+	return nil, ErrUserNotFound
+}
+
+func (u *stubUsers) LookupByID(_ context.Context, _, userID string) (*UserInfo, error) {
+	if info, ok := u.byID[userID]; ok {
+		return info, nil
+	}
+	return nil, ErrUserNotFound
+}
+
+type stubNotifier struct {
+	requests []string
+	settled  []string
+	results  []string
+	revoked  []string
+}
+
+func (n *stubNotifier) NotifyRequest(_ context.Context, rel *Relation) {
+	n.requests = append(n.requests, rel.ID)
+}
+func (n *stubNotifier) SettleRequest(_ context.Context, rel *Relation) {
+	n.settled = append(n.settled, rel.ID)
+}
+func (n *stubNotifier) NotifyResult(_ context.Context, rel *Relation, action string) {
+	n.results = append(n.results, rel.ID+":"+action)
+}
+func (n *stubNotifier) NotifyRevoked(_ context.Context, rel *Relation) {
+	n.revoked = append(n.revoked, rel.ID)
+}
+
+type stubBroadcast struct {
+	events []string
+}
+
+func (b *stubBroadcast) BroadcastToUser(_ context.Context, userID, msgType string, _ any) {
+	b.events = append(b.events, userID+":"+msgType)
+}
+
+func newTestService(t *testing.T) (*Service, *stubNotifier, *stubBroadcast) {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	st := NewStore(db, "test-secret-key")
+	if err := st.InitSchema(context.Background()); err != nil {
+		t.Fatalf("init schema: %v", err)
+	}
+	users := &stubUsers{
+		byContact: map[string]*UserInfo{
+			"alice@example.com": {UserID: "u-alice", Contact: "alice@example.com", Name: "Alice"},
+			"13800138000":       {UserID: "u-bob", Contact: "13800138000", Name: "Bob"},
+		},
+		byID: map[string]*UserInfo{
+			"u-alice": {UserID: "u-alice", Contact: "alice@example.com", Name: "Alice"},
+			"u-bob":   {UserID: "u-bob", Contact: "13800138000", Name: "Bob"},
+		},
+	}
+	notif := &stubNotifier{}
+	bc := &stubBroadcast{}
+	return NewService(st, users, notif, bc), notif, bc
+}
+
+func TestAgentShareFullLifecycle(t *testing.T) {
+	ctx := context.Background()
+	svc, notif, bc := newTestService(t)
+
+	// Self-share rejected.
+	if _, err := svc.CreateRequest(ctx, "t1", "u-alice", "alice@example.com", ""); !errors.Is(err, ErrSelfShare) {
+		t.Fatalf("expected ErrSelfShare, got %v", err)
+	}
+
+	// Alice requests Bob by phone number.
+	rel, err := svc.CreateRequest(ctx, "t1", "u-alice", "13800138000", "需要用一下大模型")
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	if rel.Status != StatusPending || len(notif.requests) != 1 {
+		t.Fatalf("unexpected pending state: status=%s requests=%d", rel.Status, len(notif.requests))
+	}
+
+	// Bob accepts.
+	rel, err = svc.RespondRequest(ctx, "t1", "u-bob", "m-bob-1", rel.ID, "accept")
+	if err != nil {
+		t.Fatalf("RespondRequest accept: %v", err)
+	}
+	if rel.Status != StatusActive || rel.TokenHash == "" || rel.TokenCiphertext == "" {
+		t.Fatalf("expected active relation with encrypted token")
+	}
+
+	// Alice reconciles consumed list and receives decrypted token.
+	consumed, err := svc.ListConsumerRelations(ctx, "t1", "u-alice")
+	if err != nil || len(consumed) != 1 || consumed[0].Token == "" {
+		t.Fatalf("expected 1 consumed share with token, got len=%d err=%v", len(consumed), err)
+	}
+	rawTok := consumed[0].Token
+
+	// Token authentication succeeds.
+	authRel, err := svc.AuthenticateShareToken(ctx, rawTok)
+	if err != nil || authRel.ID != rel.ID {
+		t.Fatalf("AuthenticateShareToken failed: %v", err)
+	}
+
+	// Bob syncs exposed models (multi-provider aggregated, with default & ordering).
+	_, err = svc.SyncExposedModels(ctx, "t1", "u-bob", "m-bob-1", rel.ID, []ExposedModel{
+		{ExposedModelID: "claude-sonnet", IsDefault: true, SortOrder: 0, Enabled: true, SupportsVision: true},
+		{ExposedModelID: "deepseek-v3", IsDefault: false, SortOrder: 1, Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("SyncExposedModels: %v", err)
+	}
+
+	// Bob pauses -> status becomes paused.
+	paused, err := svc.PauseGrant(ctx, "t1", "u-bob", rel.ID)
+	if err != nil || paused.Status != StatusPaused {
+		t.Fatalf("PauseGrant: status=%v err=%v", paused, err)
+	}
+
+	// Bob resumes -> status becomes active.
+	resumed, err := svc.ResumeGrant(ctx, "t1", "u-bob", "m-bob-1", rel.ID)
+	if err != nil || resumed.Status != StatusActive {
+		t.Fatalf("ResumeGrant: status=%v err=%v", resumed, err)
+	}
+
+	// Bob deletes -> token wiped, revoked notification sent, consumer list empty.
+	if _, err := svc.DeleteGrant(ctx, "t1", "u-bob", rel.ID); err != nil {
+		t.Fatalf("DeleteGrant: %v", err)
+	}
+	if len(notif.revoked) != 1 || notif.revoked[0] != rel.ID {
+		t.Fatalf("expected revoked notification, got %v", notif.revoked)
+	}
+	if _, err := svc.AuthenticateShareToken(ctx, rawTok); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected revoked token to fail auth, got %v", err)
+	}
+	consumed, _ = svc.ListConsumerRelations(ctx, "t1", "u-alice")
+	if len(consumed) != 0 {
+		t.Fatalf("expected 0 consumed shares after delete, got %d", len(consumed))
+	}
+	if len(bc.events) == 0 {
+		t.Fatalf("expected WS broadcast events")
+	}
+}
+
+func TestAgentShareIgnoreAndReaccept(t *testing.T) {
+	ctx := context.Background()
+	svc, notif, _ := newTestService(t)
+
+	rel, err := svc.CreateRequest(ctx, "t1", "u-alice", "13800138000", "")
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	// Bob ignores -> settled, no result notification to Alice.
+	rel, err = svc.RespondRequest(ctx, "t1", "u-bob", "", rel.ID, "ignore")
+	if err != nil || rel.Status != StatusIgnored {
+		t.Fatalf("RespondRequest ignore: %v", err)
+	}
+	if len(notif.results) != 0 {
+		t.Fatalf("ignore should not notify consumer, got %v", notif.results)
+	}
+	// Bob can later accept an ignored request from the Agent Share tab.
+	rel, err = svc.RespondRequest(ctx, "t1", "u-bob", "m-bob-1", rel.ID, "accept")
+	if err != nil || rel.Status != StatusActive {
+		t.Fatalf("RespondRequest accept from ignored: %v", err)
+	}
+	if len(notif.results) != 1 {
+		t.Fatalf("expected accept notification, got %v", notif.results)
+	}
+}

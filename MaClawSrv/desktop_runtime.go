@@ -3402,8 +3402,20 @@ func desktopPageLocation(raw string) string {
 	return parsed.String()
 }
 
+// stripInvisibleWatermarkRunes drops zero-width/bidi format runes injected by
+// enterprise web docs (DingTalk, Feishu, etc.) as invisible watermarks so tab
+// titles and probe summaries stay readable instead of truncating to garbage.
+func stripInvisibleWatermarkRunes(text string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 0x200B && r <= 0x200F) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2060 && r <= 0x206F) || r == 0xFEFF {
+			return -1
+		}
+		return r
+	}, text)
+}
+
 func desktopOneLine(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Join(strings.Fields(stripInvisibleWatermarkRunes(text)), " ")
 	runes := []rune(text)
 	if limit > 0 && len(runes) > limit {
 		return string(runes[:limit]) + "..."

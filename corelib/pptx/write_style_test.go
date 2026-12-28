@@ -761,7 +761,7 @@ func TestNewCatalogStylesMapAndRender(t *testing.T) {
 			t.Fatalf("hint %q -> %s, want %s", hint, got, want)
 		}
 	}
-	if len(styleCatalog) != 22 {
+	if len(styleCatalog) != 25 {
 		t.Fatalf("catalog = %d", len(styleCatalog))
 	}
 	ids := map[string]bool{}
@@ -773,8 +773,8 @@ func TestNewCatalogStylesMapAndRender(t *testing.T) {
 		ids[spec.id] = true
 		motifs[string(spec.motif)] = true
 	}
-	if len(motifs) != 17 {
-		t.Fatalf("motifs used = %d, want 17", len(motifs))
+	if len(motifs) != 20 {
+		t.Fatalf("motifs used = %d, want 20", len(motifs))
 	}
 }
 
@@ -906,4 +906,41 @@ func chartPartColors(t *testing.T, path string) string {
 		_ = data.Close()
 	}
 	return b.String()
+}
+
+func TestCustomStyleOrganicVariantsWriteCleanly(t *testing.T) {
+	t.Cleanup(func() { _ = SetCustomStyles(nil) })
+	seen := map[int]bool{}
+	ids := []string{
+		"sage-a", "ochre-b", "plum-c", "slate-d", "moss-e", "amber-f",
+		"indigo-g", "clay-h", "cedar-i", "linen-j", "mist-k", "pewter-l",
+	}
+	styles := make([]CustomStyle, 0, len(ids))
+	for _, id := range ids {
+		seen[deckVisualSeed(id)%4] = true
+		s := sampleCustomStyle()
+		s.ID = id
+		s.Motif = "report"
+		if id == "indigo-g" {
+			s.Motif = "aurora"
+			s.CoverDark = false // aurora cover is still dark navy
+		}
+		styles = append(styles, s)
+	}
+	if len(seen) < 4 {
+		t.Fatalf("expected all 4 variants represented, got %v", seen)
+	}
+	if err := SetCustomStyles(styles); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, s := range styles {
+		path := filepath.Join(dir, s.ID+".pptx")
+		if err := WriteFile(path, Outline{
+			Title: s.Label, Subtitle: s.Summary, Theme: s.ID,
+			Slides: []OutlineSlide{{Title: "要点", Layout: "cards", Bullets: []string{"一", "二", "三"}}},
+		}); err != nil {
+			t.Fatalf("%s: %v", s.ID, err)
+		}
+	}
 }

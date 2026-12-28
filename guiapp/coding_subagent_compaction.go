@@ -54,6 +54,15 @@ const (
 	subAgentCompactionMaxKeepTokens = 24_000
 	subAgentHandoffMaxKeepTokens    = 16_000
 
+	// Read-only exploration/review/verify tasks lose verbatim evidence on
+	// every compaction (no filesystem edits reflect completed work). On ~102K
+	// windows such as deepseek-v4-flash, slightly higher caps avoid thrashing
+	// compaction every ~45s while still leaving 26K+ output headroom.
+	subAgentReadOnlyMaxTriggerTokens        = 76_000
+	subAgentReadOnlyHandoffMaxTriggerTokens = 60_000
+	subAgentReadOnlyMaxKeepTokens           = 32_000
+	subAgentReadOnlyHandoffMaxKeepTokens    = 20_000
+
 	// subAgentCompactionHysteresisTokens guarantees headroom above the kept
 	// fixed base (system + user task prompt) + recent tail so a large coding
 	// task spec never thrashes compaction on every single tool call.
@@ -282,17 +291,32 @@ func (c *SubAgentCompactor) promptPressured() bool {
 	return c != nil && known && (c.forceCompact || c.lastPromptTokens >= window)
 }
 
+func (c *SubAgentCompactor) isReadOnlyTask() bool {
+	return c != nil && c.expectsMutationFn != nil && !c.expectsMutationFn()
+}
+
+func (c *SubAgentCompactor) triggerLimits() (ratio float64, maxCap int) {
+	ratio = subAgentCompactionTriggerRatio
+	maxCap = subAgentCompactionMaxTriggerTokens
+	readOnly := c.isReadOnlyTask()
+	if agent.HandoffMemoCoding() {
+		ratio = subAgentHandoffTriggerRatio
+		maxCap = subAgentHandoffMaxTriggerTokens
+		if readOnly {
+			maxCap = subAgentReadOnlyHandoffMaxTriggerTokens
+		}
+	} else if readOnly {
+		maxCap = subAgentReadOnlyMaxTriggerTokens
+	}
+	return ratio, maxCap
+}
+
 func (c *SubAgentCompactor) triggerThreshold() int {
 	window := c.triggerWindow()
 	if window <= 0 {
 		return 0
 	}
-	ratio := subAgentCompactionTriggerRatio
-	maxCap := subAgentCompactionMaxTriggerTokens
-	if agent.HandoffMemoCoding() {
-		ratio = subAgentHandoffTriggerRatio
-		maxCap = subAgentHandoffMaxTriggerTokens
-	}
+	ratio, maxCap := c.triggerLimits()
 	threshold := int(float64(window) * ratio)
 	if threshold > maxCap {
 		threshold = maxCap
@@ -308,9 +332,15 @@ func (c *SubAgentCompactor) keepTokenCap() int {
 	window := c.triggerWindow()
 	keepTokens := window * 3 / 10
 	maxKeep := subAgentCompactionMaxKeepTokens
+	readOnly := c.isReadOnlyTask()
 	if agent.HandoffMemoCoding() {
 		keepTokens = window * 15 / 100
 		maxKeep = subAgentHandoffMaxKeepTokens
+		if readOnly {
+			maxKeep = subAgentReadOnlyHandoffMaxKeepTokens
+		}
+	} else if readOnly {
+		maxKeep = subAgentReadOnlyMaxKeepTokens
 	}
 	if keepTokens > maxKeep {
 		keepTokens = maxKeep
@@ -331,12 +361,7 @@ func (c *SubAgentCompactor) effectiveTriggerThreshold(conversation []interface{}
 		return threshold
 	}
 	window := c.triggerWindow()
-	ratio := subAgentCompactionTriggerRatio
-	maxCap := subAgentCompactionMaxTriggerTokens
-	if agent.HandoffMemoCoding() {
-		ratio = subAgentHandoffTriggerRatio
-		maxCap = subAgentHandoffMaxTriggerTokens
-	}
+	ratio, maxCap := c.triggerLimits()
 	rawThreshold := int(float64(window) * ratio)
 	if rawThreshold <= maxCap {
 		return threshold
@@ -716,6 +741,19 @@ func (c *SubAgentCompactor) memoFromAnchors(taskContent string, middle []interfa
 			})
 		}
 	}
+	// For read-only tasks under handoff mode, feed failed read/search probes
+	// into DeadEnds and assistant findings into Progress so the memo preserves
+	// exploration evidence across compactions just like buildCompactionSummary.
+	if c.isReadOnlyTask() {
+		for _, ft := range collectCompactionFailedToolCalls("", middle, 6, 140) {
+			commands = append(commands, agent.HandoffCommand{
+				Tool:      "explore",
+				Command:   ft,
+				Succeeded: false,
+				Outcome:   "failed probe (do not repeat)",
+			})
+		}
+	}
 	memo := agent.FillHandoffMemo(agent.HandoffFill{
 		UserTexts: users,
 		Read:      callStringList(c.filesReadFn),
@@ -725,6 +763,17 @@ func (c *SubAgentCompactor) memoFromAnchors(taskContent string, middle []interfa
 		Prior:     prior,
 	})
 	agent.PreservePriorProgress(&memo, prior)
+	if c.isReadOnlyTask() {
+		notes := collectReadOnlyCompactionNotes("", middle, 6, 160)
+		if len(notes) > 0 {
+			var lines []string
+			if trimmed := strings.TrimSpace(memo.Progress); trimmed != "" {
+				lines = append(lines, strings.Split(trimmed, "\n")...)
+			}
+			lines = append(lines, notes...)
+			memo.Progress = strings.Join(tailUniqueStrings(lines, 8), "\n")
+		}
+	}
 	return memo
 }
 
@@ -856,8 +905,13 @@ func findSubAgentRecencyWindowStartFrom(conversation []interface{}, turnsToKeep,
 func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, taskContent string) string {
 	var b strings.Builder
 
+	expectsMutation := c.expectsMutationFn == nil || c.expectsMutationFn()
 	b.WriteString(subAgentCompactionMarker + " 之前的工具调用因 context 长度限制被压缩。以下是工作摘要。\n\n")
-	b.WriteString("另一个编码执行器已经开始处理此任务。文件系统反映了已完成的工作。请基于已完成的工作继续，避免重复已做过的事情。\n\n")
+	if expectsMutation {
+		b.WriteString("另一个编码执行器已经开始处理此任务。文件系统反映了已完成的工作。请基于已完成的工作继续，避免重复已做过的事情。\n\n")
+	} else {
+		b.WriteString("这是一个只读探查/复核任务，没有文件系统修改。此前收集的关键证据与进度摘要如下，请不要重复从头读取已检查过的文件。\n\n")
+	}
 
 	// File anchors. Read paths accumulate with any list already written
 	// into the task message by an earlier compaction.
@@ -949,6 +1003,29 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 		}
 	}
 
+	// For read-only exploration tasks, preserve prior assistant notes/findings
+	// and failed tool calls (e.g. non-existent paths, invalid regexes) across
+	// compactions so the explorer accumulates knowledge instead of forgetting
+	// everything and re-reading the same files after every compaction.
+	if !expectsMutation {
+		notes := collectReadOnlyCompactionNotes(taskContent, middleSection, 8, 220)
+		if len(notes) > 0 {
+			b.WriteString("## 此前已记录的探查结论与笔记\n")
+			for _, n := range notes {
+				b.WriteString(fmt.Sprintf("- %s\n", n))
+			}
+			b.WriteString("\n")
+		}
+		failedTools := collectCompactionFailedToolCalls(taskContent, middleSection, 8, 180)
+		if len(failedTools) > 0 {
+			b.WriteString("## 此前已失败的工具调用（勿重复探测）\n")
+			for _, ft := range failedTools {
+				b.WriteString(fmt.Sprintf("- %s\n", ft))
+			}
+			b.WriteString("\n")
+		}
+	}
+
 	// Middle section statistics
 	toolCallCount := 0
 	for _, msg := range middleSection {
@@ -958,14 +1035,124 @@ func (c *SubAgentCompactor) buildCompactionSummary(middleSection []interface{}, 
 			}
 		}
 	}
-	expectsMutation := c.expectsMutationFn == nil || c.expectsMutationFn()
-	if len(modified) == 0 && len(created) == 0 && len(readFiles) > 0 && expectsMutation {
+	if !expectsMutation {
+		if c.compactionCount >= 1 && len(readFiles) > 0 {
+			b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。注意：本只读探查已发生 %d 次上下文压缩，不要继续大范围重复读取「已读取文件」中的内容；请直接基于已有结论输出结构化报告，仅对确实缺失的关键证据做定向补充。\n", len(middleSection), toolCallCount, c.compactionCount+1))
+		} else if len(readFiles) > 0 {
+			b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。注意：请不要因上下文被压缩就从头重复读取「已读取文件」中的内容；如需核对具体片段请直接用 read_tool_result 读取检查点，完成后尽快输出结构化结论。\n", len(middleSection), toolCallCount))
+		} else {
+			b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。请基于已收集的证据继续并尽快收敛输出结论。\n", len(middleSection), toolCallCount))
+		}
+	} else if len(modified) == 0 && len(created) == 0 && len(readFiles) > 0 {
 		b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。注意：当前尚未修改任何文件，请不要因上下文被压缩就从头重复读取「已读取文件」中的内容；如需核对具体片段请直接用 read_tool_result 读取检查点或仅读待编辑目标行，若任务描述与仓库实际命名/环境有细微差异请按仓库现状做合理工程决策并立即落盘最小改动。\n", len(middleSection), toolCallCount))
 	} else {
 		b.WriteString(fmt.Sprintf("压缩了 %d 条对话条目（含 %d 次工具调用）。请继续当前任务。\n", len(middleSection), toolCallCount))
 	}
 
 	return b.String()
+}
+
+// collectReadOnlyCompactionNotes merges assistant notes already recorded in a
+// previous compaction summary with substantive assistant text from the newly
+// compacted middle section, keeping the most recent unique items bounded.
+func collectReadOnlyCompactionNotes(taskContent string, middleSection []interface{}, maxItems, maxRunes int) []string {
+	var all []string
+	all = append(all, filePathsFromSection(taskContent, "此前已记录的探查结论与笔记")...)
+	for _, msg := range middleSection {
+		if subAgentMsgRole(msg) != "assistant" {
+			continue
+		}
+		text := strings.TrimSpace(agent.StripThinkingTags(subAgentMsgText(msg)))
+		if text == "" {
+			continue
+		}
+		text = strings.Join(strings.Fields(text), " ")
+		if text == "" {
+			continue
+		}
+		all = append(all, truncateRunesForSubAgent(text, maxRunes))
+	}
+	return tailUniqueStrings(all, maxItems)
+}
+
+// collectCompactionFailedToolCalls extracts failed non-existent path / invalid
+// argument / search errors from tool results in the compacted middle section
+// so the model stops retrying identical dead paths after compaction.
+func collectCompactionFailedToolCalls(taskContent string, middleSection []interface{}, maxItems, maxRunes int) []string {
+	var all []string
+	all = append(all, filePathsFromSection(taskContent, "此前已失败的工具调用（勿重复探测）")...)
+	for _, msg := range middleSection {
+		if subAgentMsgRole(msg) != "tool" {
+			continue
+		}
+		text := strings.TrimSpace(subAgentMsgText(msg))
+		firstLine := strings.Join(strings.Fields(strings.SplitN(text, "\n", 2)[0]), " ")
+		if firstLine == "" || !looksLikeCompactionFailedToolResult(text, firstLine) {
+			continue
+		}
+		all = append(all, truncateRunesForSubAgent(firstLine, maxRunes))
+	}
+	return tailUniqueStrings(all, maxItems)
+}
+
+// looksLikeCompactionFailedToolResult checks the leading error text (not the
+// body of a large successful file read or grep output) so source files that
+// quote error strings are never misrecorded as failed tool calls.
+func looksLikeCompactionFailedToolResult(fullText, firstLine string) bool {
+	if firstLine == "" {
+		return false
+	}
+	lowerFirst := strings.ToLower(firstLine)
+	for _, prefix := range []string{
+		"file does not exist",
+		"search failed:",
+		"invalid regex:",
+		"no navigation matches for",
+		"error: tool call ",
+	} {
+		if strings.HasPrefix(lowerFirst, prefix) {
+			return true
+		}
+	}
+	// Only match substring OS errors on short error-only tool responses.
+	if len(fullText) > 600 {
+		return false
+	}
+	for _, marker := range []string{
+		"no such file or directory",
+		"cannot find the path specified",
+		"cannot find the file specified",
+		"路径不存在或无法访问",
+	} {
+		if strings.Contains(lowerFirst, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func tailUniqueStrings(items []string, maxItems int) []string {
+	if len(items) == 0 || maxItems <= 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	rev := make([]string, 0, maxItems)
+	for i := len(items) - 1; i >= 0 && len(rev) < maxItems; i-- {
+		s := strings.TrimSpace(items[i])
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		rev = append(rev, s)
+	}
+	// Restore chronological order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
 }
 
 // estimateConversationTokensForSubAgent shares the main loop's CJK-aware count

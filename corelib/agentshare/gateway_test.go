@@ -1,0 +1,255 @@
+package agentshare
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+)
+
+type stubInvoker struct {
+	fn func(ctx context.Context, cfg corelib.MaclawLLMConfig, req OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error)
+}
+
+func (s stubInvoker) Invoke(ctx context.Context, cfg corelib.MaclawLLMConfig, req OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+	return s.fn(ctx, cfg, req, cb)
+}
+
+func runRelayCall(t *testing.T, gw *Gateway, shareID string, reqBody OpenAIChatRequest) (RelayRespHeader, string) {
+	t.Helper()
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		t.Fatalf("marshal req: %v", err)
+	}
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- gw.HandleRelayStream(context.Background(), shareID, int64(len(raw)), c2)
+		_ = c2.Close()
+	}()
+
+	if _, err := c1.Write(raw); err != nil {
+		t.Fatalf("write req: %v", err)
+	}
+	br := bufio.NewReader(c1)
+	hdrLine, err := br.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read hdr: %v", err)
+	}
+	var hdr RelayRespHeader
+	if err := json.Unmarshal(hdrLine, &hdr); err != nil {
+		t.Fatalf("unmarshal hdr: %v (line=%q)", err, string(hdrLine))
+	}
+	bodyBytes, _ := io.ReadAll(br)
+	if err := <-errCh; err != nil {
+		t.Fatalf("HandleRelayStream err: %v", err)
+	}
+	return hdr, string(bodyBytes)
+}
+
+func TestGatewayWaterfallFailoverOnQuotaAndUpstreamError(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	if err := st.UpsertGrant(ctx, LocalGrant{
+		ShareID:        "as_1",
+		ConsumerUserID: "u-alice",
+		ConsumerLabel:  "Alice",
+		Status:         GrantStatusActive,
+	}); err != nil {
+		t.Fatalf("UpsertGrant: %v", err)
+	}
+
+	// Configure 3 providers/models in priority order:
+	//   #1 (default): prov-a / claude-sonnet (5h limit = 500 tokens)
+	//   #2: prov-b / gpt-5 (will fail upstream once)
+	//   #3: prov-c / deepseek-v3 (unlimited)
+	if err := st.ReplaceGrantModels(ctx, "as_1", []ModelRule{
+		{ID: "r1", ShareID: "as_1", LocalProviderID: "prov-a", LocalModel: "claude-sonnet-4", ExposedModelID: "claude-sonnet", IsDefault: true, Limit5hTokens: 500, Enabled: true},
+		{ID: "r2", ShareID: "as_1", LocalProviderID: "prov-b", LocalModel: "gpt-5", ExposedModelID: "gpt-5", Limit5hTokens: 0, Enabled: true},
+		{ID: "r3", ShareID: "as_1", LocalProviderID: "prov-c", LocalModel: "deepseek-v3", ExposedModelID: "deepseek-v3", Limit5hTokens: 0, Enabled: true},
+	}); err != nil {
+		t.Fatalf("ReplaceGrantModels: %v", err)
+	}
+
+	gw := NewGateway(st, func(localProviderID string) (corelib.MaclawLLMConfig, bool) {
+		switch localProviderID {
+		case "prov-a":
+			return corelib.MaclawLLMConfig{URL: "https://a.test", Protocol: "anthropic"}, true
+		case "prov-b":
+			return corelib.MaclawLLMConfig{URL: "https://b.test", Protocol: "openai"}, true
+		case "prov-c":
+			return corelib.MaclawLLMConfig{URL: "https://c.test", Protocol: "openai"}, true
+		default:
+			return corelib.MaclawLLMConfig{}, false
+		}
+	})
+
+	var calledModels []string
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, cfg corelib.MaclawLLMConfig, _ OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+		calledModels = append(calledModels, cfg.Model)
+		if cfg.Model == "gpt-5" {
+			return nil, errors.New("HTTP 503 upstream down")
+		}
+		if cb != nil && cb.OnContentDelta != nil {
+			_ = cb.OnContentDelta("hello from " + cfg.Model)
+		}
+		return &InvokeResult{
+			Content:          "hello from " + cfg.Model,
+			PromptTokens:     300,
+			CompletionTokens: 250,
+			TotalTokens:      550, // exceeds r1's 500 5h limit after first call!
+		}, nil
+	}}
+
+	// Call 1: uses default rule r1 (claude-sonnet-4).
+	hdr1, body1 := runRelayCall(t, gw, "as_1", OpenAIChatRequest{
+		Model:    "claude-sonnet",
+		Messages: []any{map[string]any{"role": "user", "content": "hi"}},
+		Stream:   true,
+	})
+	if hdr1.Status != http.StatusOK || hdr1.ResolvedModel != "claude-sonnet" {
+		t.Fatalf("call 1 unexpected header: %+v", hdr1)
+	}
+	if !strings.Contains(body1, "hello from claude-sonnet-4") || !strings.Contains(body1, "data: [DONE]") {
+		t.Fatalf("call 1 unexpected SSE body: %s", body1)
+	}
+
+	// Call 2: r1 is now over its 500-token 5h limit -> automatically skips r1,
+	// tries r2 (gpt-5 -> upstream 503 error before first token) -> automatically falls over to r3 (deepseek-v3)!
+	calledModels = nil
+	hdr2, body2 := runRelayCall(t, gw, "as_1", OpenAIChatRequest{
+		Model:    "claude-sonnet",
+		Messages: []any{map[string]any{"role": "user", "content": "hi again"}},
+		Stream:   false,
+	})
+	if hdr2.Status != http.StatusOK || hdr2.ResolvedModel != "deepseek-v3" {
+		t.Fatalf("call 2 expected failover to deepseek-v3, got header=%+v body=%s", hdr2, body2)
+	}
+	if len(calledModels) != 2 || calledModels[0] != "gpt-5" || calledModels[1] != "deepseek-v3" {
+		t.Fatalf("expected failover order [gpt-5, deepseek-v3], got %v", calledModels)
+	}
+	if !strings.Contains(body2, "hello from deepseek-v3") {
+		t.Fatalf("call 2 unexpected JSON body: %s", body2)
+	}
+
+	// Verify usage ledger: r1 has 550, r2 has 0, r3 has 550.
+	rules, _ := st.ListGrantModels(ctx, "as_1")
+	u1, _ := st.GetRuleUsage(ctx, rules[0], 0)
+	u2, _ := st.GetRuleUsage(ctx, rules[1], 0)
+	u3, _ := st.GetRuleUsage(ctx, rules[2], 0)
+	if u1.Used5hTokens != 550 || u2.Used5hTokens != 0 || u3.Used5hTokens != 550 {
+		t.Fatalf("unexpected usage attribution: r1=%d r2=%d r3=%d", u1.Used5hTokens, u2.Used5hTokens, u3.Used5hTokens)
+	}
+
+	// Pause grant -> returns 403 agent_share_paused immediately.
+	_ = st.SetGrantStatus(ctx, "as_1", GrantStatusPaused)
+	hdr3, body3 := runRelayCall(t, gw, "as_1", OpenAIChatRequest{
+		Model:    "claude-sonnet",
+		Messages: []any{map[string]any{"role": "user", "content": "blocked"}},
+	})
+	if hdr3.Status != http.StatusForbidden || !strings.Contains(body3, "agent_share_paused") {
+		t.Fatalf("expected 403 paused, got hdr=%+v body=%s", hdr3, body3)
+	}
+}
+
+func TestGatewayQuotaWindowsAndZeroUnlimited(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.Local)
+	st.now = func() time.Time { return base }
+
+	rule := ModelRule{
+		ID:                 "r_win",
+		ShareID:            "as_win",
+		ExposedModelID:     "m1",
+		Limit5hTokens:      1000,
+		LimitDailyTokens:   2000,
+		LimitMonthlyTokens: 0, // unlimited
+		Enabled:            true,
+	}
+	// Record 800 tokens 6 hours ago (outside 5h window, inside today).
+	_ = st.RecordUsage(context.Background(), UsageRecord{
+		ShareID:        "as_win",
+		ModelRuleID:    "r_win",
+		ExposedModelID: "m1",
+		RequestID:      "req-old",
+		TotalTokens:    800,
+		Status:         "ok",
+		CreatedAt:      base.Add(-6 * time.Hour).UnixMilli(),
+	})
+	// Record 500 tokens 1 hour ago (inside 5h window and today).
+	_ = st.RecordUsage(context.Background(), UsageRecord{
+		ShareID:        "as_win",
+		ModelRuleID:    "r_win",
+		ExposedModelID: "m1",
+		RequestID:      "req-new",
+		TotalTokens:    500,
+		Status:         "ok",
+		CreatedAt:      base.Add(-1 * time.Hour).UnixMilli(),
+	})
+	snap, err := st.GetRuleUsage(context.Background(), rule, 0)
+	if err != nil {
+		t.Fatalf("GetRuleUsage: %v", err)
+	}
+	if snap.Used5hTokens != 500 || snap.UsedDailyTokens != 1300 || snap.QuotaExhausted {
+		t.Fatalf("unexpected usage snapshot: %+v", snap)
+	}
+}
+
+func TestGatewayStreamingTextAndToolCalls(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.UpsertGrant(ctx, LocalGrant{ShareID: "as_tc", ConsumerUserID: "u-a", ConsumerLabel: "A", Status: GrantStatusActive})
+	_ = st.ReplaceGrantModels(ctx, "as_tc", []ModelRule{
+		{ID: "r_tc", ShareID: "as_tc", LocalProviderID: "p1", LocalModel: "claude-sonnet-4", ExposedModelID: "claude-sonnet", IsDefault: true, Enabled: true},
+	})
+	gw := NewGateway(st, func(string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://p1.test", Protocol: "anthropic"}, true
+	})
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, _ corelib.MaclawLLMConfig, _ OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+		_ = cb.OnContentDelta("Checking weather...")
+		return &InvokeResult{
+			Content: "Checking weather...",
+			ToolCalls: []llm.ToolCall{
+				{ID: "call_1", Type: "function", Function: llm.ToolCallFunction{Name: "get_weather", Arguments: `{"city":"Beijing"}`}},
+			},
+			FinishReason: "tool_calls",
+			TotalTokens:  120,
+		}, nil
+	}}
+	hdr, body := runRelayCall(t, gw, "as_tc", OpenAIChatRequest{
+		Model:    "claude-sonnet",
+		Messages: []any{map[string]any{"role": "user", "content": "weather?"}},
+		Stream:   true,
+	})
+	if hdr.Status != http.StatusOK {
+		t.Fatalf("unexpected status: %+v", hdr)
+	}
+	if !strings.Contains(body, "Checking weather...") || !strings.Contains(body, "get_weather") {
+		t.Fatalf("expected both streamed text and tool_calls in SSE, got: %s", body)
+	}
+}

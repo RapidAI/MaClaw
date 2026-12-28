@@ -1124,6 +1124,12 @@ type MaclawLLMProvider struct {
 	ConnectionTestPassed bool `json:"connection_test_passed,omitempty"`
 	IsCustom             bool `json:"is_custom,omitempty"`
 	IsHubService         bool `json:"is_hub_service,omitempty"`
+	// Agent Share fields (peer-shared LLM provider routed over Hub OpenAI relay).
+	IsAgentShare         bool   `json:"is_agent_share,omitempty"`
+	AgentShareID         string `json:"agent_share_id,omitempty"`
+	AgentSharePeerUserID string `json:"agent_share_peer_user_id,omitempty"`
+	AgentSharePeerLabel  string `json:"agent_share_peer_label,omitempty"`
+	AgentShareStatus     string `json:"agent_share_status,omitempty"` // "pending" | "active" | "paused"
 	// VisionModels records the provider model IDs whose image-input capability
 	// has been confirmed. SupportsVision remains the compatibility projection
 	// for Model, so older configuration files keep their existing behaviour.

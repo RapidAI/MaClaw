@@ -11,11 +11,14 @@ import (
 
 const desktopCrossNoteCap = 50
 
-// BotListItem is one bot on GET /api/v1/bots. Primary is computed for the
-// response. It is not a field of Bot, so save cannot write it back onto the row.
+// BotListItem is one bot on GET /api/v1/bots. Primary and the resolved LLM
+// provider are computed for the response. They are not fields of Bot, so save
+// cannot write them back onto the row.
 type BotListItem struct {
 	Bot
-	Primary bool `json:"primary,omitempty"`
+	Primary             bool   `json:"primary,omitempty"`
+	LLMProvider         string `json:"llm_provider,omitempty"`
+	LLMProviderOfficial bool   `json:"llm_provider_official,omitempty"`
 }
 
 // BotCrossNote is one message between bots of the same account. It is not a run.
@@ -161,9 +164,15 @@ func (s *Service) ListBotsForUser(ctx context.Context, tenantID, userID string) 
 	}
 	bots := botsOwnedBy(rec.Bots, userID)
 	primary := primaryBotID(rec, userID)
+	providerName, providerOfficial := resolvedBotLLMProvider(rec, userID)
 	out := make([]BotListItem, 0, len(bots))
 	for _, bot := range bots {
-		out = append(out, BotListItem{Bot: withDesktopModeView(bot), Primary: primary != "" && bot.ID == primary})
+		out = append(out, BotListItem{
+			Bot:                 withDesktopModeView(bot),
+			Primary:             primary != "" && bot.ID == primary,
+			LLMProvider:         providerName,
+			LLMProviderOfficial: providerOfficial,
+		})
 	}
 	return out, nil
 }

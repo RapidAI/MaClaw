@@ -893,6 +893,7 @@ func (c *RemoteHubClient) connectLocked() error {
 	log.Printf("[onboarding] RemoteHubClient.connectLocked send_hello=%s total=%s", time.Since(helloStart), time.Since(start))
 	if c.app != nil {
 		go c.app.pullRepoMaintDeliveries()
+		go func() { _ = c.app.SyncAgentShareConsumers() }()
 	}
 	return nil
 }
@@ -978,6 +979,7 @@ func (c *RemoteHubClient) connectAuthOnlyLocked() error {
 	log.Printf("[asyncHubConnect] auth completed in %s", time.Since(start))
 	if c.app != nil {
 		go c.app.pullRepoMaintDeliveries()
+		go func() { _ = c.app.SyncAgentShareConsumers() }()
 	}
 	return nil
 }
@@ -2160,6 +2162,10 @@ func (c *RemoteHubClient) readLoop() {
 			c.handleNicknameAssigned(msg)
 		case hubInboundMessageNotificationPush:
 			go c.app.handleNotificationPush(msg.Payload)
+		case hubInboundMessageAgentShareStatusChanged:
+			go c.app.handleAgentShareStatusChanged(msg.Payload)
+		case hubInboundMessageAgentShareModelsUpdated:
+			go c.app.handleAgentShareModelsUpdated(msg.Payload)
 		case hubInboundMessageRemoteControlExec:
 			go c.handleRemoteControlExec(msg)
 		case hubInboundMessageRemoteControlStream:

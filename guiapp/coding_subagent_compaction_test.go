@@ -76,6 +76,100 @@ func TestSubAgentCompactionPreservesOlderFailedCommandsAndWarnsZeroMutation(t *t
 	if strings.Contains(roSummary, "当前尚未修改任何文件") {
 		t.Fatalf("read-only compaction should not emit edit warning:\n%s", roSummary)
 	}
+	if strings.Contains(roSummary, "文件系统反映了已完成的工作") {
+		t.Fatalf("read-only compaction must not claim filesystem reflects completed work:\n%s", roSummary)
+	}
+}
+
+func TestReadOnlyCompactionPreservesNotesAndFailedToolCalls(t *testing.T) {
+	compactor := NewSubAgentCompactor(8000,
+		func() []string { return nil },
+		func() []string { return nil },
+		func() []string { return []string{"sdk/CMakeLists.txt", "sdk/include/qmstamp/export.h"} },
+		nil,
+	)
+	compactor.expectsMutationFn = func() bool { return false }
+
+	middle1 := []interface{}{
+		map[string]interface{}{"role": "assistant", "content": "已确认 sdk/CMakeLists.txt 未设置 macOS RPATH。"},
+		map[string]interface{}{"role": "tool", "content": "file does not exist or cannot be accessed: GetFileAttributesEx E:\\repo\\sdk\\src\\engine\\qmrt_engine.cpp: The system cannot find the path specified."},
+		// Large successful file read quoting an error string must not be treated as a failed tool call.
+		map[string]interface{}{"role": "tool", "content": "package demo\n// handles: file does not exist\n" + strings.Repeat("func ok() {}\n", 80)},
+	}
+	first := compactor.buildCompactionSummary(middle1, "复核 SDK 导出/安装与跨平台缺口")
+	if strings.Contains(first, "package demo") {
+		t.Fatalf("successful file read quoting error text must not be listed as failed tool call:\n%s", first)
+	}
+	if !strings.Contains(first, "此前已记录的探查结论与笔记") || !strings.Contains(first, "未设置 macOS RPATH") {
+		t.Fatalf("expected assistant note preserved:\n%s", first)
+	}
+	if !strings.Contains(first, "此前已失败的工具调用（勿重复探测）") || !strings.Contains(first, "qmrt_engine.cpp") {
+		t.Fatalf("expected failed tool call preserved:\n%s", first)
+	}
+	if !strings.Contains(first, "不要因上下文被压缩就从头重复读取") {
+		t.Fatalf("expected anti-reread guidance for read-only compaction:\n%s", first)
+	}
+
+	// Second compaction accumulates prior notes and failures and escalates synthesis guidance.
+	compactor.compactionCount = 1
+	merged := replaceSubAgentCompactionBlock("复核 SDK 导出/安装与跨平台缺口", first)
+	middle2 := []interface{}{
+		map[string]interface{}{"role": "assistant", "content": "已核实 Windows 导出宏 QMSTAMP_API 完整。"},
+		map[string]interface{}{"role": "tool", "content": "search failed: 路径不存在或无法访问: GetFileAttributesEx E:\\repo\\include\\stamp_types.h"},
+	}
+	second := compactor.buildCompactionSummary(middle2, merged)
+	if !strings.Contains(second, "未设置 macOS RPATH") || !strings.Contains(second, "QMSTAMP_API") {
+		t.Fatalf("expected notes accumulated across compactions:\n%s", second)
+	}
+	if !strings.Contains(second, "qmrt_engine.cpp") || !strings.Contains(second, "stamp_types.h") {
+		t.Fatalf("expected failed tool calls accumulated across compactions:\n%s", second)
+	}
+	if !strings.Contains(second, "已发生 2 次上下文压缩") || !strings.Contains(second, "不要继续大范围重复读取") {
+		t.Fatalf("expected escalated synthesis directive on repeat compaction:\n%s", second)
+	}
+}
+
+func TestReadOnlyCompactionThresholdsAndHandoffMemo(t *testing.T) {
+	// 102.4K window (deepseek-v4-flash): read-only tasks get more headroom
+	// before each compaction while keeping 26K+ output headroom.
+	ro102k := NewSubAgentCompactor(102_400, nil, nil, nil, nil)
+	ro102k.expectsMutationFn = func() bool { return false }
+
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	if got := ro102k.triggerThreshold(); got != subAgentReadOnlyMaxTriggerTokens {
+		t.Fatalf("read-only 102K flag-off triggerThreshold = %d, want %d", got, subAgentReadOnlyMaxTriggerTokens)
+	}
+	if got := ro102k.keepTokenCap(); got != 30_720 {
+		t.Fatalf("read-only 102K flag-off keepTokenCap = %d, want 30720", got)
+	}
+
+	ro640k := NewSubAgentCompactor(640_000, nil, nil, nil, nil)
+	ro640k.expectsMutationFn = func() bool { return false }
+	if got := ro640k.keepTokenCap(); got != subAgentReadOnlyMaxKeepTokens {
+		t.Fatalf("read-only 640K flag-off keepTokenCap = %d, want %d", got, subAgentReadOnlyMaxKeepTokens)
+	}
+	t.Setenv("MACLAW_HANDOFF_MEMO", "all")
+	if got := ro640k.triggerThreshold(); got != subAgentReadOnlyHandoffMaxTriggerTokens {
+		t.Fatalf("read-only 640K handoff triggerThreshold = %d, want %d", got, subAgentReadOnlyHandoffMaxTriggerTokens)
+	}
+	if got := ro640k.keepTokenCap(); got != subAgentReadOnlyHandoffMaxKeepTokens {
+		t.Fatalf("read-only 640K handoff keepTokenCap = %d, want %d", got, subAgentReadOnlyHandoffMaxKeepTokens)
+	}
+
+	// Read-only handoff memo preserves assistant findings in Progress and
+	// failed read/search probes in DeadEnds.
+	middle := []interface{}{
+		map[string]interface{}{"role": "assistant", "content": "已确认 CMakeLists.txt 缺少 install(EXPORT) 目标。"},
+		map[string]interface{}{"role": "tool", "content": "file does not exist or cannot be accessed: E:\\repo\\sdk\\src\\engine\\qmrt_engine.cpp"},
+	}
+	memo := ro102k.memoFromAnchors("复核 SDK 导出与安装", middle)
+	rendered := memo.Render()
+	if !strings.Contains(rendered, "install(EXPORT)") {
+		t.Fatalf("expected read-only handoff memo progress to keep assistant note:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "qmrt_engine.cpp") {
+		t.Fatalf("expected read-only handoff memo dead_ends to keep failed probe:\n%s", rendered)
+	}
 }
 
 func TestSubAgentCompactionSplitsOversizedTurn(t *testing.T) {

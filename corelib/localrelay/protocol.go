@@ -68,6 +68,9 @@ const (
 	// OpACP approves the local ACP host, answers once, and then carries the
 	// ACP NDJSON stream to the host on this computer.
 	OpACP = "acp"
+	// OpAgentShareChat relays an OpenAI Chat Completions request to the
+	// provider's local Agent Share gateway and streams back the OpenAI response.
+	OpAgentShareChat = "agent_share_chat"
 )
 
 // Error codes in Response.Code. The bot tool turns them into plain sentences.
@@ -181,6 +184,8 @@ type Request struct {
 	// ACPTarget names the local ACP target for OpCheckACP / OpACP. Empty
 	// means the built-in default target (maclaw).
 	ACPTarget string `json:"acp_target,omitempty"`
+	// ShareID identifies the Agent Share relation for OpAgentShareChat.
+	ShareID string `json:"share_id,omitempty"`
 }
 
 // Entry is one row of a folder listing.

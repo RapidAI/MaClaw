@@ -298,6 +298,36 @@ var styleCatalog = []styleSpec{
 		accent: "B45309", gold: "9A8F80", white: "FFFFFF", mute: "6B7280",
 		slate: "3F4652", card: "FDFCF9", onDark: "F5F3EE", onDarkMute: "A8ACB3",
 	},
+	{
+		id: "ocean", label: "潮汐蓝调", summary: "层叠渐变波浪与海雾蓝，适合海洋、品牌与愿景。",
+		labelEn: "Ocean Wave", labelHant: "潮汐藍調",
+		summaryEn: "Layered gradient waves, sea-glass teal, sand gold.", summaryHant: "層疊漸變波浪與海霧藍，適合海洋、品牌與願景。",
+		aliases: []string{"ocean", "wave", "潮汐", "波浪", "潮汐蓝调"}, motif: motifWave,
+		keywords: []string{"潮汐", "海洋", "文旅", "出海", "品牌愿景", "波浪", "ocean"},
+		paper:    "F5FAFB", ink: "122A36", navy: "0E4054", navy2: "1B6E84",
+		accent: "2396A8", gold: "C99A5B", white: "FFFFFF", mute: "58737E",
+		slate: "294857", card: "FFFFFF", onDark: "EEF8FA", onDarkMute: "B7DDE6",
+	},
+	{
+		id: "atelier", label: "拱廊美学", summary: "暖白画布与圆拱展示窗，适合策展、设计与提案。",
+		labelEn: "Atelier Arch", labelHant: "拱廊美學",
+		summaryEn: "Alabaster field, gallery arch window, espresso & brass.", summaryHant: "暖白畫布與圓拱展示窗，適合策展、設計與提案。",
+		aliases: []string{"atelier", "gallery", "拱廊", "画廊", "拱廊美学"}, motif: motifArch,
+		keywords: []string{"策展", "画廊", "美学", "建筑", "室内设计", "精品", "atelier"},
+		paper:    "F9F6F1", ink: "2C2420", navy: "44322B", navy2: "695146",
+		accent: "B05A3F", gold: "B89352", white: "FFFDF9", mute: "756860",
+		slate: "4A3C35", card: "FFFDF9", onDark: "FAF4EE", onDarkMute: "DDD0C5",
+	},
+	{
+		id: "botanic", label: "森屿自然", summary: "鼠尾草绿有机色块与暖米底，适合生态与 ESG。",
+		labelEn: "Sage Botanic", labelHant: "森嶼自然",
+		summaryEn: "Organic sage silhouettes, warm cream, terracotta marks.", summaryHant: "鼠尾草綠有機色塊與暖米底，適合生態與 ESG。",
+		aliases: []string{"botanic", "forest", "森屿", "植物", "森屿自然"}, motif: motifBotanic,
+		keywords: []string{"生态", "植物", "森林", "公益", "环保", "生活方式", "botanic"},
+		paper:    "F6F5EE", ink: "263026", navy: "2D4A38", navy2: "4E7358",
+		accent: "B5654D", gold: "B8964C", white: "FCFBF7", mute: "616B5E",
+		slate: "3C493D", card: "FDFCF7", onDark: "F3F6EF", onDarkMute: "C9D8C5",
+	},
 }
 
 var (
@@ -1489,6 +1519,12 @@ func buildCards(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box conten
 		buildPeakCards(slide, theme, box, texts)
 	case motifOrbit:
 		buildOrbitCards(slide, theme, box, texts)
+	case motifWave:
+		buildWaveCards(slide, theme, box, texts)
+	case motifArch:
+		buildArchCards(slide, theme, box, texts)
+	case motifBotanic:
+		buildBotanicCards(slide, theme, box, texts)
 	default:
 		buildFilledCards(slide, theme, box, texts)
 	}

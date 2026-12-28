@@ -170,6 +170,10 @@ type Agent struct {
 	// auditing (who, what, where, result). Nil disables the hook. Secrets
 	// (passwords, private keys, MCP args, text bodies) are never included.
 	Audit func(AuditEvent)
+	// AgentShare handles OpAgentShareChat streams for peer LLM sharing.
+	// The handler owns reading req.Size bytes of OpenAI request JSON and
+	// writing the JSON header line + OpenAI response stream.
+	AgentShare func(ctx context.Context, req Request, stream net.Conn) error
 
 	mu     sync.Mutex
 	grants map[string]time.Time
@@ -624,6 +628,14 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 		return a.mcp(ctx, stream, s, req)
 	case OpCheckACP, OpACP:
 		return a.acp(ctx, stream, s, req)
+	case OpAgentShareChat:
+		if a.AgentShare == nil {
+			return &Err{Code: CodeDisabled, Message: "agent share is not available on this computer"}
+		}
+		if err := WriteLine(stream, Response{OK: true}); err != nil {
+			return err
+		}
+		return a.AgentShare(ctx, req, stream)
 	}
 	return &Err{Code: CodeInvalid, Message: "unknown request " + req.Op}
 }

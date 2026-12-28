@@ -1433,6 +1433,23 @@ type codingSubAgentCallbacks struct {
 	// refusedByMutationStall marks that ExtendIterationBudget refused a refill
 	// because the wrap-up wave was already spent with zero workspace mutations.
 	refusedByMutationStall bool
+	// Exploration-stall gate state for non-mutation tasks (explore/review/
+	// verify/inquiry/operational) and nested children (nestDepth > 0). Prevents
+	// unbounded read/search waves when compaction amnesia or saturation causes
+	// the model to re-read the same files without making new progress.
+	exploreWrapUpWaveGranted    bool
+	refusedByExplorationStall   bool
+	exploreWrapUpStartIteration int
+	exploreWrapUpMidNudgeSent   bool
+	waveReadCalls               int
+	waveFilesReadWatermark      int
+	seenReadFiles               map[string]struct{}
+	waveSeenReadsWatermark      int
+	waveSearchesWatermark       int
+	waveWebDocsWatermark        int
+	waveCommandsWatermark       int
+	waveCompactionsWatermark    int
+	lastMutationWaveIteration   int
 	// wrapUpWaveStartIteration records the loop iteration where the active
 	// wrap-up wave began so a mid-wrap-up countdown reminder can fire before
 	// the short wrap-up budget runs out on read-only calls.
@@ -2213,7 +2230,29 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 		// The wrap-up wave only needs room to make one minimal change or to
 		// write the final report, not another full run.
 		extra = codingSubAgentWrapUpWaveIterations
+	} else if expStalled, expWrapUp, filesReadCount := c.explorationStalledWave(used); expStalled {
+		if !expWrapUp {
+			log.Printf("[coding-subagent] wave refused: read-only exploration saturated after %d iterations (%d unique files) and the wrap-up wave was already spent (wave %d)", used, filesReadCount, c.iterationExtensions+1)
+			c.mu.Lock()
+			c.refusedByExplorationStall = true
+			c.mu.Unlock()
+			return 0
+		}
+		log.Printf("[coding-subagent] wave %d exploration saturated after %d iterations (%d unique files); granting one wrap-up wave with a synthesize-and-report directive", c.iterationExtensions+1, used, filesReadCount)
+		lang := c.codingResponseLanguage()
+		c.mu.Lock()
+		c.exploreWrapUpWaveGranted = true
+		c.exploreWrapUpStartIteration = used
+		c.exploreWrapUpMidNudgeSent = false
+		c.pendingExtensionGuidance = codingSubAgentExploreWrapUpDirectiveForLang(lang, used, filesReadCount)
+		c.mu.Unlock()
+		extra = codingSubAgentWrapUpWaveIterations
 	} else {
+		c.mu.Lock()
+		if c.mutationEventCount != c.waveMutationWatermark {
+			c.lastMutationWaveIteration = used
+		}
+		c.mu.Unlock()
 		c.noteWaveMutated()
 	}
 	c.iterationExtensions++
@@ -2360,6 +2399,11 @@ func (c *codingSubAgentCallbacks) noteWaveFileRead(path string) {
 		c.readCountsInWave = make(map[string]int)
 	}
 	c.readCountsInWave[display]++
+	if c.seenReadFiles == nil {
+		c.seenReadFiles = make(map[string]struct{})
+	}
+	c.seenReadFiles[display] = struct{}{}
+	c.waveReadCalls++
 	c.mu.Unlock()
 }
 
@@ -2375,10 +2419,34 @@ func (c *codingSubAgentCallbacks) resetMidWaveNudgeLocked() {
 // root implement task has spent too many consecutive iterations reading without
 // modifying any file (or is burning through its wrap-up wave on read-only calls).
 func (c *codingSubAgentCallbacks) pendingMidWaveExplorationNudge() string {
-	if c == nil || c.subagent == nil || c.subagent.nestDepth > 0 || c.subagent.horizonPosture {
+	if c == nil || c.subagent == nil || c.subagent.horizonPosture {
 		return ""
 	}
-	if !c.expectsMutation() {
+	// Countdown reminder for an active exploration wrap-up wave (covers
+	// read-only tasks and nested children as well as root tasks).
+	c.mu.Lock()
+	expWrapUp := c.exploreWrapUpWaveGranted && !c.refusedByExplorationStall && !c.exploreWrapUpMidNudgeSent
+	expStart := c.exploreWrapUpStartIteration
+	expLastIter := c.lastLoopIteration
+	c.mu.Unlock()
+	if expWrapUp &&
+		expLastIter-expStart >= codingSubAgentWrapUpCountdownMinElapsed &&
+		codingSubAgentWrapUpWaveIterations-(expLastIter-expStart) > 0 &&
+		codingSubAgentWrapUpWaveIterations-(expLastIter-expStart) <= codingSubAgentWrapUpCountdownRemaining {
+		lang := c.codingResponseLanguage()
+		c.mu.Lock()
+		if c.exploreWrapUpWaveGranted && !c.refusedByExplorationStall && !c.exploreWrapUpMidNudgeSent {
+			remaining := codingSubAgentWrapUpWaveIterations - (c.lastLoopIteration - c.exploreWrapUpStartIteration)
+			if remaining > 0 && remaining <= codingSubAgentWrapUpCountdownRemaining {
+				c.exploreWrapUpMidNudgeSent = true
+				c.mu.Unlock()
+				log.Printf("[coding-subagent] exploration wrap-up countdown nudge injected (remaining=%d)", remaining)
+				return codingSubAgentExploreWrapUpCountdownNudgeForLang(lang, remaining)
+			}
+		}
+		c.mu.Unlock()
+	}
+	if c.subagent.nestDepth > 0 || !c.expectsMutation() {
 		return ""
 	}
 	c.mu.Lock()
@@ -2515,18 +2583,172 @@ func (c *codingSubAgentCallbacks) mutationIdleIterationsLocked(used int) int {
 	return used
 }
 
+// codingExplorationStalledErrorPrefix marks a read-only / exploration loop
+// stopped by the exploration-saturation gate so the finish formatter and
+// workflow step status distinguish it from an ordinary iteration exhaustion.
+const codingExplorationStalledErrorPrefix = "exploration stalled"
+
+const (
+	// codingSubAgentExploreChurnCalls is the minimum read/search tool count in
+	// a single wave before low-novelty / compaction-amnesia saturation checks
+	// fire on non-mutation or nested coding waves.
+	codingSubAgentExploreChurnCalls = 24
+	// codingSubAgentExploreLowNoveltyFiles is the maximum number of newly
+	// discovered unique files in a high-churn read/search wave that still
+	// counts as saturated exploration.
+	codingSubAgentExploreLowNoveltyFiles = 2
+	// codingSubAgentExploreHardCapIterations bounds how many total iterations
+	// a pure read/search exploration sequence may spend before entering its
+	// one-shot wrap-up wave (even if each wave touches a few stray new files).
+	codingSubAgentExploreHardCapIterations = 256
+)
+
+type explorationWaveStats struct {
+	// idleIterations is the count of consecutive read-only iterations since
+	// the last observed workspace mutation (or total iterations if the task
+	// has never mutated).
+	idleIterations    int
+	waveExtensions    int
+	mutated           bool
+	readSearchCalls   int
+	newUniqueFiles    int
+	newUniqueCommands int
+	compactionsInWave int
+	wrapUpGranted     bool
+}
+
+// explorationWaveIsStalled decides whether a non-mutation or nested coding
+// wave has saturated read-only exploration and should enter the wrap-up wave
+// (first trigger) or refuse further waves (after the wrap-up wave is spent).
+func explorationWaveIsStalled(s explorationWaveStats) (stalled, wrapUp bool) {
+	if s.mutated {
+		return false, false
+	}
+	if s.wrapUpGranted {
+		return true, false
+	}
+	if s.readSearchCalls <= 0 {
+		return false, false
+	}
+	if s.newUniqueCommands > 0 {
+		return false, false
+	}
+	if s.newUniqueFiles == 0 {
+		return true, true
+	}
+	if s.readSearchCalls >= codingSubAgentExploreChurnCalls &&
+		s.newUniqueFiles <= codingSubAgentExploreLowNoveltyFiles &&
+		(s.compactionsInWave > 0 || s.waveExtensions >= 1) {
+		return true, true
+	}
+	if s.idleIterations >= codingSubAgentExploreHardCapIterations {
+		return true, true
+	}
+	return false, false
+}
+
+func uniqueCodingCommandsCount(commands []CodingSubAgentCommandResult) int {
+	if len(commands) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, len(commands))
+	for _, cmd := range commands {
+		key := strings.TrimSpace(cmd.WorkingDir) + "\x00" + strings.TrimSpace(cmd.Command)
+		seen[key] = struct{}{}
+	}
+	return len(seen)
+}
+
+func uniqueCodingWebDocsCount(searches []CodingSubAgentSearchResult) int {
+	if len(searches) == 0 {
+		return 0
+	}
+	var seen map[string]struct{}
+	for _, s := range searches {
+		if !s.Succeeded || !strings.EqualFold(strings.TrimSpace(s.Tool), "web_fetch") {
+			continue
+		}
+		target := strings.TrimSpace(s.FetchResolvedURL)
+		if target == "" {
+			target = strings.TrimSpace(s.Query)
+		}
+		if target == "" {
+			target = strings.TrimSpace(s.Path)
+		}
+		if target == "" {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		seen[target] = struct{}{}
+	}
+	return len(seen)
+}
+
+func formatCodingExplorationStalledError(usedIterations int) string {
+	if usedIterations > 0 {
+		return fmt.Sprintf("%s: read-only exploration saturated after %d iterations", codingExplorationStalledErrorPrefix, usedIterations)
+	}
+	return codingExplorationStalledErrorPrefix + ": read-only exploration saturated"
+}
+
+func codingSubAgentExploreWrapUpDirectiveForLang(lang string, usedIterations, filesReadCount int) string {
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] %d iterations of read-only exploration have already run (%d unique files inspected) with diminishing or zero new findings. Only %d wrap-up iterations remain before the exploration stall guard pauses this task. Stop issuing read_file/ripgrep/Glob/list_directory calls immediately and output your complete, structured findings/report based on the evidence already gathered.",
+			"[系统] 已连续执行 %d 次只读探查迭代（已查看 %d 个独立文件），最近一轮几乎没有新发现。在探索停滞保护暂停任务前仅剩 %d 次收尾迭代。请立即停止继续调用 read_file/ripgrep/Glob/list_directory 重复读取，直接基于已收集的证据输出完整、结构化的复核结论/报告。",
+			"[系統] 已連續執行 %d 次唯讀探查迭代（已檢視 %d 個獨立檔案），最近一輪幾乎沒有新發現。在探索停滯保護暫停任務前僅剩 %d 次收尾迭代。請立即停止繼續呼叫 read_file/ripgrep/Glob/list_directory 重複讀取，直接基於已收集的證據輸出完整、結構化的覆核結論/報告。",
+		),
+		usedIterations,
+		filesReadCount,
+		codingSubAgentWrapUpWaveIterations,
+	)
+}
+
+func codingSubAgentExploreWrapUpCountdownNudgeForLang(lang string, remaining int) string {
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] Only %d wrap-up iterations remain. Do not issue more read or search calls — output your complete final report/findings now.",
+			"[系统] 收尾阶段仅剩 %d 次迭代。不要再发起新的读取或搜索调用，请立即输出完整的最终复核结论/报告。",
+			"[系統] 收尾階段僅剩 %d 次迭代。不要再發起新的讀取或搜尋呼叫，請立即輸出完整的最終覆核結論/報告。",
+		),
+		remaining,
+	)
+}
+
+func codingSubAgentExploreStallReportPromptForLang(lang string, usedIterations, filesReadCount int) string {
+	return fmt.Sprintf(
+		unfinishedSlotText(
+			lang,
+			"[System] Read-only exploration saturated after %d iterations (%d unique files inspected), so the exploration stall guard paused automatic continuation. No tool calls are accepted in this single final text reply. Output your complete, structured findings/report based on all evidence gathered so far, including any verified gaps, risks, and open questions.",
+			"[系统] 只读探查在 %d 次迭代（已查看 %d 个独立文件）后已饱和，探索停滞保护已暂停自动续轮。仅本条最终汇总回复不调用工具。请立即基于已收集的所有证据，输出完整、结构化的复核结论/报告（包括已核实的事实、缺口/风险与待确认事项）。",
+			"[系統] 唯讀探查在 %d 次迭代（已檢視 %d 個獨立檔案）後已飽和，探索停滯保護已暫停自動續輪。僅本條最終彙總回覆不呼叫工具。請立即基於已收集的所有證據，輸出完整、結構化的覆核結論/報告（包括已核實的事實、缺口/風險與待確認事項）。",
+		),
+		usedIterations,
+		filesReadCount,
+	)
+}
+
 func (c *codingSubAgentCallbacks) IterationRefusalReport(used, _ int) (prompt, errText string) {
 	if c == nil {
 		return "", ""
 	}
 	c.mu.Lock()
-	refused := c.refusedByMutationStall
+	refusedMutation := c.refusedByMutationStall
+	refusedExplore := c.refusedByExplorationStall
 	idle := c.mutationIdleIterationsLocked(used)
+	filesReadCount := len(c.filesRead)
 	c.mu.Unlock()
-	if !refused {
-		return "", ""
+	if refusedMutation {
+		return codingSubAgentStallReportPromptForLang(c.codingResponseLanguage(), idle), formatCodingMutationStalledError(idle)
 	}
-	return codingSubAgentStallReportPromptForLang(c.codingResponseLanguage(), idle), formatCodingMutationStalledError(idle)
+	if refusedExplore {
+		return codingSubAgentExploreStallReportPromptForLang(c.codingResponseLanguage(), used, filesReadCount), formatCodingExplorationStalledError(used)
+	}
+	return "", ""
 }
 
 // codingTaskGateExpectsMutation reports whether the task contract expects
@@ -2742,6 +2964,76 @@ func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
 	return stalled, wrapUp
 }
 
+// explorationStalledWave checks non-mutation tasks and nested children for
+// saturated read-only exploration (zero new files, compaction-amnesia churn,
+// or hitting the read-only total iteration backstop). Root implement tasks are
+// already guarded by mutationStalledWave.
+func (c *codingSubAgentCallbacks) explorationStalledWave(used int) (stalled, wrapUp bool, filesReadCount int) {
+	if c == nil {
+		return false, false, 0
+	}
+	c.mu.Lock()
+	isNested := c.subagent != nil && c.subagent.nestDepth > 0
+	expectsMut := c.expectsMutation()
+	if !isNested && expectsMut {
+		c.mu.Unlock()
+		return false, false, 0
+	}
+	mutated := c.mutationEventCount != c.waveMutationWatermark
+	filesReadCount = len(c.filesRead)
+	if len(c.seenReadFiles) > filesReadCount {
+		filesReadCount = len(c.seenReadFiles)
+	}
+	newFiles := len(c.filesRead) - c.waveFilesReadWatermark
+	if newFiles < 0 {
+		newFiles = 0
+	}
+	if newSeen := len(c.seenReadFiles) - c.waveSeenReadsWatermark; newSeen > newFiles {
+		newFiles = newSeen
+	}
+	if newWebDocs := uniqueCodingWebDocsCount(c.searchesRun) - c.waveWebDocsWatermark; newWebDocs > 0 {
+		newFiles += newWebDocs
+	}
+	searchCalls := len(c.searchesRun) - c.waveSearchesWatermark
+	if searchCalls < 0 {
+		searchCalls = 0
+	}
+	readSearchCalls := c.waveReadCalls + searchCalls
+	uniqueCmds := uniqueCodingCommandsCount(c.commandsRun)
+	newCmds := uniqueCmds - c.waveCommandsWatermark
+	if newCmds < 0 {
+		newCmds = 0
+	}
+	compactions := 0
+	if c.compactor != nil {
+		compactions = c.compactor.compactionCount
+	}
+	compactionsInWave := compactions - c.waveCompactionsWatermark
+	if compactionsInWave < 0 {
+		compactionsInWave = 0
+	}
+	idleIterations := used
+	if c.lastMutationWaveIteration > 0 && used >= c.lastMutationWaveIteration {
+		idleIterations = used - c.lastMutationWaveIteration
+	}
+	if loopIdle := c.mutationIdleIterationsLocked(used); loopIdle < idleIterations {
+		idleIterations = loopIdle
+	}
+	stats := explorationWaveStats{
+		idleIterations:    idleIterations,
+		waveExtensions:    c.iterationExtensions,
+		mutated:           mutated,
+		readSearchCalls:   readSearchCalls,
+		newUniqueFiles:    newFiles,
+		newUniqueCommands: newCmds,
+		compactionsInWave: compactionsInWave,
+		wrapUpGranted:     c.exploreWrapUpWaveGranted,
+	}
+	c.mu.Unlock()
+	stalled, wrapUp = explorationWaveIsStalled(stats)
+	return stalled, wrapUp, filesReadCount
+}
+
 // noteWaveMutated advances the watermark after a wave that wrote something,
 // so the next boundary judges only the work done since this one.
 func (c *codingSubAgentCallbacks) noteWaveMutated() {
@@ -2753,6 +3045,18 @@ func (c *codingSubAgentCallbacks) noteWaveMutated() {
 	c.waveMutationWatermark = c.mutationEventCount
 	c.wrapUpWaveGranted = false
 	c.wrapUpWaveStartIteration = 0
+	c.exploreWrapUpWaveGranted = false
+	c.exploreWrapUpStartIteration = 0
+	c.exploreWrapUpMidNudgeSent = false
+	c.waveReadCalls = 0
+	c.waveFilesReadWatermark = len(c.filesRead)
+	c.waveSeenReadsWatermark = len(c.seenReadFiles)
+	c.waveSearchesWatermark = len(c.searchesRun)
+	c.waveWebDocsWatermark = uniqueCodingWebDocsCount(c.searchesRun)
+	c.waveCommandsWatermark = uniqueCodingCommandsCount(c.commandsRun)
+	if c.compactor != nil {
+		c.waveCompactionsWatermark = c.compactor.compactionCount
+	}
 	c.resetMidWaveNudgeLocked()
 	c.bashRanInWave = false
 	c.hasWaveGitBaseline = false

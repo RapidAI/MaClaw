@@ -291,6 +291,32 @@ func serviceProviderView(settings llmSettings, id string) PrincipalLLMRoleView {
 	return PrincipalLLMRoleView{Name: name}
 }
 
+// resolvedBotLLMProvider returns the provider name configured for this owner's
+// bots' foreground role (their own foreground choice when custom and not
+// inheriting, otherwise the service's effective foreground provider).
+// Credentials are never returned.
+func resolvedBotLLMProvider(rec record, userID string) (name string, official bool) {
+	choice := ownerBotLLMOf(rec, userID)
+	if choice.Mode == corelib.MaclawGoLLMModeCustom && choice.Foreground != nil {
+		if choice.Foreground.Official {
+			return "", true
+		}
+		if n := strings.TrimSpace(choice.Foreground.Name); n != "" {
+			return n, false
+		}
+	}
+	effective := effectiveServiceRoles(rec.LLM)
+	if effective != nil {
+		if effective.Foreground.Official {
+			return "", true
+		}
+		if n := strings.TrimSpace(effective.Foreground.Name); n != "" {
+			return n, false
+		}
+	}
+	return "", false
+}
+
 func firstConcreteRole(choice ownerBotLLM) *ownerLLMOverride {
 	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder} {
 		if role == nil || role.Official || strings.TrimSpace(role.Name) == "" {

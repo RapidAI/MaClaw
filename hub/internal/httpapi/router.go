@@ -2005,6 +2005,7 @@ func NewRouterWithReadDB(
 		// who is offline still receives them on the next connect.
 		ConfigureCompanionGroupInviteNotifier(identity, notifSvc)
 		ConfigureBotCollabNotifier(identity, notifSvc)
+		registerAgentShare(mux, hubDB, identity, deviceSvc, notifSvc)
 		rc := registerRemoteControl(mux, hubDB, identity, deviceSvc, notifSvc, botSvc)
 		if cloudSvc := cloudagent.New(hubDB, system); cloudSvc != nil {
 			// Same security directory bot management uses. cloudagent does not call botmgmt.

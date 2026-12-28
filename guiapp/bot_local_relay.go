@@ -452,6 +452,8 @@ func (a *App) startLocalRelay() {
 		Credential: resolveLocalRelayCredential,
 		// One audit record per relay request, shown in the settings dialog.
 		Audit: recordLocalRelayAudit,
+		// Agent Share forwards peer OpenAI requests to local providers with quota & failover.
+		AgentShare: a.handleLocalRelayAgentShare,
 	}
 	agent := localRelayState.agent
 	localRelayState.mu.Unlock()

@@ -106,6 +106,14 @@ const SourceBotCollabResult = "bot_collab_result"
 // their collaboration threads. SourceID is "<note id>:<recipient user id>".
 const SourceBotCollabMessage = "bot_collab_message"
 
+// Agent Share notices are raised by the Agent Share module, not by an admin.
+// SourceAgentShareRequest is the accept / reject / ignore request sent to the provider.
+// SourceAgentShareResult tells the requester about accept or reject.
+// SourceAgentShareRevoked tells the requester that the provider deleted/disabled the share.
+const SourceAgentShareRequest = "agent_share_request"
+const SourceAgentShareResult = "agent_share_result"
+const SourceAgentShareRevoked = "agent_share_revoked"
+
 // Notification is the core domain model for an admin notification.
 type Notification struct {
 	ID           string       `json:"id"`

@@ -26,6 +26,12 @@ export interface LLMProvider {
 	connection_test_passed?: boolean;
     /** Platform-hosted MaClaw Official service. Never shared into Token Bank. */
     is_hub_service?: boolean;
+    /** Peer-shared Agent Share provider routed over Hub OpenAI relay. */
+    is_agent_share?: boolean;
+    agent_share_id?: string;
+    agent_share_peer_user_id?: string;
+    agent_share_peer_label?: string;
+    agent_share_status?: string; // "pending" | "active" | "paused"
     auth_type?: string;
     refresh_token?: string;
     token_expires_at?: number;

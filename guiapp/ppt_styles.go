@@ -486,7 +486,7 @@ func decodeGeneratedPPTStyle(body string) (pptx.CustomStyle, error) {
 	}
 	if err := pptx.ValidateCustomStyle(style); err != nil {
 		if strings.Contains(err.Error(), "ppt_style_motif_invalid") {
-			return pptx.CustomStyle{}, fmt.Errorf("版式名称无效，必须是 report、split、ink、dashboard、poster、sketch、board、craft、defense、consulting、official、lesson、finance、aurora、edge、peak、orbit 之一")
+			return pptx.CustomStyle{}, fmt.Errorf("版式名称无效，必须是 report、split、ink、dashboard、poster、sketch、board、craft、defense、consulting、official、lesson、finance、aurora、edge、peak、orbit、wave、arch、botanic 之一")
 		}
 		return pptx.CustomStyle{}, fmt.Errorf("这套配色不完整：%s", err.Error())
 	}
@@ -500,16 +500,38 @@ func pptStyleLanguagePrompt(base, lang string) string {
 	return agent.AppendResponseLanguageRules(base, lang)
 }
 
-const pptStyleSystemPrompt = `你是演示文稿配色设计师。根据用户需求设计一套可复用的 PPT 风格。只输出一个 JSON 对象，不要解释。
+const pptStyleSystemPrompt = `你是资深演示文稿与品牌视觉设计师。根据用户需求设计一套自然、灵动、有层次感且可复用的 PPT 风格，避免生硬机械的 AI 渐变与千篇一律的直线方框。只输出一个 JSON 对象，不要解释。
 字段：
-id：英文小写和短横线，2-32 字符，不要用 clean、magazine、eink、dashboard、retro、sketch、whiteboard、handmade、research、mckinsey、official、course、finance、aurora、marketing、medical、boardroom、emerald、summit、violet、nova、graphite，也不要用它们的旧别名 business、consulting、academic、warm、launch、tech、education、minimal、modern
-label：不超过 8 个字符
-summary：不超过 28 个字，说明适合什么场合、主色是什么
+id：英文小写和短横线，2-32 字符，不要用 clean、magazine、eink、dashboard、retro、sketch、whiteboard、handmade、research、mckinsey、official、course、finance、aurora、marketing、medical、boardroom、emerald、summit、violet、nova、graphite、ocean、atelier、botanic，也不要用它们的旧别名 business、consulting、academic、warm、launch、tech、education、minimal、modern
+label：不超过 8 个字符，自然有质感
+summary：不超过 28 个字，说明适合什么场合、主色调与图形气质
 keywords：2 到 6 个关键词，用户以后做这类 PPT 时用来自动选中这套风格
-motif：版式，必须是 report、split、ink、dashboard、poster、sketch、board、craft、defense、consulting、official、lesson、finance、aurora、edge、peak、orbit 之一。report 是左色条和证据卡，split 是对半撞色，ink 是米纸大标题，dashboard 是指标卡，poster 是色块与描边卡，sketch 是细线开放要点，board 是便签，craft 是暖纸便签，defense 是学术蓝加红色结论，consulting 是浅底细线，official 是红金正式，lesson 是课头色带，finance 是深蓝竖版标题区加金线数据墙，aurora 是深色辉光封面加浅色内容页，edge 是深色渐变侧栏加圆环金标，peak 是斜切飘带加V形箭头，orbit 是层叠圆环和卫星点
+motif：版式（根据主题气质多样化选择，不要总选 report），必须是 report、split、ink、dashboard、poster、sketch、board、craft、defense、consulting、official、lesson、finance、aurora、edge、peak、orbit、wave、arch、botanic 之一。
+- report：圆角渐变侧条、大幅柔和渐变弧带、同心圆环与证据卡
+- split：大圆角曲线对半撞色分栏
+- ink：温润米纸大标题、圆角渐变右侧书脊与同心弧
+- dashboard：悬浮圆角顶栏、六边形徽章、弧形仪表装饰与指标卡
+- poster：柔和层叠山丘、发光太阳光晕、胶囊云朵与圆角描边卡
+- sketch：圆角 L 形角标、圆角手绘框与虚点连线
+- board：白板马克笔下划线与错落彩色便签
+- craft：暖纸手账、胶带圆角便签与温和色块
+- defense：平滑曲线学术蓝顶带、同心圆环与重点红标
+- consulting：浅底大字留白、柔和弧线与克制矩阵
+- official：大圆角红金双框、曲线红底面板与金标
+- lesson：平滑曲线渐变课头、同心圆环与步骤卡
+- finance：曲线深蓝标题面板、金线弧光与数据墙
+- aurora：多层极光光晕、交叠渐变弧形光带与星点
+- edge：深色曲线侧栏、幽灵圆环与金标
+- peak：圆角渐变主带、双层动感扫掠弧带与V形箭头
+- orbit：四层同心星环、渐变轨道弧与卫星圆点
+- wave：层叠渐变波浪与海雾蓝圆环
+- arch：圆拱画廊展示窗与黄铜细框
+- botanic：有机植物色块、同心圆环与暖米底
 cover_dark：封面主区域是否用深色底
 colors：6 位十六进制，不要带 #。必须包含 paper、ink、navy、navy2、accent、gold、white、mute、slate、card、on_dark、on_dark_mute
-navy 是结构色，accent 是强调色，paper 是内容页底色，ink 是正文色，on_dark 是深色区域上的标题色。文字和背景对比要够。`
+配色审美要求：
+- 优先采用自然、有呼吸感的人文/纸媒/建筑/植物色系（如暖砂、陶土、苔藓绿、雾蓝、松烟、琥珀、靛青、葡萄灰、杏白、焦糖），避免刺眼的纯黑 #000000、生硬冷白 #FFFFFF 或廉价霓虹色。
+- paper 可使用柔和微暖/微冷的纸面底色（如 F8F6F1、F4F7F6、FAF7F4）；card 略亮于 paper 形成轻盈层次；ink/slate/mute 对比度充足且带色温倾向；on_dark 是深色区域上的柔和浅色字。`
 
 func (a *App) completePPTStyleJSON(request string) (string, error) {
 	cfg, maxTokens := prepareDocumentStyleModel(a.withGlobalThinkingMode(a.GetMaclawLLMConfig()))

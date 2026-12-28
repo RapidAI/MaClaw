@@ -5,6 +5,7 @@ import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import type { AdminNotification } from "./useNotifications";
 import { companionHostTransferToken, companionShareToken, isCompanionGroupDigestNotice } from "./AssistantTitleBarNotifications.companionShare";
 import { localizeText } from "../../i18n";
+import { respondAgentShareRequest } from "../../utils/agentShareApi";
 import { pickNotificationText } from "../../i18n/notificationLocale";
 import { tailText } from "../../i18n/mnTail"
 import { listBotCollabBots, respondBotCollabInvite, type BotCollabBotOption } from "./BotCollabInvites";
@@ -168,6 +169,31 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
   const titleText = (text.title || "").trim();
   const bodyText = (text.content || "").trim();
   const hasDistinctBody = Boolean(bodyText) && bodyText !== titleText;
+
+  const [agentShareBusy, setAgentShareBusy] = useState(false);
+  const [agentShareDecided, setAgentShareDecided] = useState<string>("");
+  const [agentShareError, setAgentShareError] = useState<string>("");
+  useEffect(() => {
+    setAgentShareBusy(false);
+    setAgentShareDecided("");
+    setAgentShareError("");
+  }, [notification.id]);
+  const agentShareId = notification.source === "agent_share_request" && notification.source_id
+    ? notification.source_id.split(":")[0]
+    : "";
+  const handleAgentShareDecision = async (action: "accept" | "reject" | "ignore") => {
+    if (!agentShareId || agentShareBusy) return;
+    setAgentShareBusy(true);
+    setAgentShareError("");
+    try {
+      await respondAgentShareRequest(agentShareId, action);
+      setAgentShareDecided(action);
+    } catch (err: any) {
+      setAgentShareError(err?.message || String(err));
+    } finally {
+      setAgentShareBusy(false);
+    }
+  };
 
   return (
     <div
@@ -487,6 +513,26 @@ export const NotificationDetail: React.FC<NotificationDetailProps> = React.memo(
         ) : null}
         {remoteControlError?.trim() ? (
           <p className="ndet-invite-error" data-testid="notification-remote-error" role="alert">{remoteControlError.trim()}</p>
+        ) : null}
+        {agentShareId ? (
+          agentShareDecided ? (
+            <p className="ndet-invite-decided" data-testid="notification-agentshare-decided" role="status">
+              {agentShareDecided === "accept"
+                ? localizeText(lang, "Accepted — configure models in Settings → Agent Share", "已接受，请前往「设置 → Agent Share」配置本地服务商与模型", "已接受，請前往「設定 → Agent Share」配置本地服務商與模型")
+                : agentShareDecided === "reject"
+                  ? localizeText(lang, "Rejected", "已拒绝", "已拒絕")
+                  : localizeText(lang, "Ignored", "已忽略", "已忽略")}
+            </p>
+          ) : (
+            <div className="ndet-invite-actions">
+              <button type="button" className="ndet-invite-accept" data-testid="notification-agentshare-accept" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("accept"); }}>{localizeText(lang, "Accept", "接受", "接受")}</button>
+              <button type="button" className="ndet-invite-decline" data-testid="notification-agentshare-reject" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("reject"); }}>{localizeText(lang, "Reject", "拒绝", "拒絕")}</button>
+              <button type="button" className="ndet-invite-ignore" data-testid="notification-agentshare-ignore" disabled={agentShareBusy} onClick={() => { void handleAgentShareDecision("ignore"); }}>{localizeText(lang, "Ignore", "忽略", "忽略")}</button>
+            </div>
+          )
+        ) : null}
+        {agentShareError.trim() ? (
+          <p className="ndet-invite-error" data-testid="notification-agentshare-error" role="alert">{agentShareError.trim()}</p>
         ) : null}
       </div>
     </div>

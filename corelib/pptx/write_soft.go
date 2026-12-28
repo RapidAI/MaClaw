@@ -324,3 +324,190 @@ func softLinkDots(slide *ppt.Slide, x, y, w int64, color ppt.Color) {
 	}
 }
 
+// blockArcFill fills a thick curved arc band (AutoShapeBlockArc) with a solid
+// color. thicknessPct is in 0..50000 (OOXML adj3: fraction of short radius).
+func blockArcFill(slide *ppt.Slide, x, y, w, h int64, startDeg, endDeg float64, thicknessPct int, fill ppt.Color) *ppt.AutoShape {
+	if slide == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	if thicknessPct < 1000 {
+		thicknessPct = 1000
+	}
+	if thicknessPct > 48000 {
+		thicknessPct = 48000
+	}
+	sh := slide.CreateAutoShape()
+	sh.SetAutoShapeType(ppt.AutoShapeBlockArc)
+	sh.SetAdjustValue("adj1", int(math.Round(startDeg*60000)))
+	sh.SetAdjustValue("adj2", int(math.Round(endDeg*60000)))
+	sh.SetAdjustValue("adj3", thicknessPct)
+	sh.SetSolidFill(fill)
+	sh.SetBorder(ppt.NewBorder())
+	sh.SetOffsetX(x)
+	sh.SetOffsetY(y)
+	sh.SetWidth(w)
+	sh.SetHeight(h)
+	return sh
+}
+
+// gradBlockArc fills a thick curved arc band with a two-stop linear gradient,
+// ideal for flowing aurora ribbons, dynamic peak swooshes, and cover arcs.
+func gradBlockArc(slide *ppt.Slide, x, y, w, h int64, startDeg, endDeg float64, thicknessPct int, c1, c2 ppt.Color, angle int) *ppt.AutoShape {
+	if slide == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	if thicknessPct < 1000 {
+		thicknessPct = 1000
+	}
+	if thicknessPct > 48000 {
+		thicknessPct = 48000
+	}
+	sh := slide.CreateAutoShape()
+	sh.SetAutoShapeType(ppt.AutoShapeBlockArc)
+	sh.SetAdjustValue("adj1", int(math.Round(startDeg*60000)))
+	sh.SetAdjustValue("adj2", int(math.Round(endDeg*60000)))
+	sh.SetAdjustValue("adj3", thicknessPct)
+	sh.SetFill(ppt.NewFill().SetGradientLinear(c1, c2, angle))
+	sh.SetBorder(ppt.NewBorder())
+	sh.SetOffsetX(x)
+	sh.SetOffsetY(y)
+	sh.SetWidth(w)
+	sh.SetHeight(h)
+	return sh
+}
+
+// concentricRings draws n nested hollow rings centered at (cx, cy), fading
+// outward toward bg for subtle architectural depth.
+func concentricRings(slide *ppt.Slide, cx, cy, d0, step int64, n int, color, bg ppt.Color) {
+	if slide == nil || n <= 0 || d0 <= 0 {
+		return
+	}
+	for i := 0; i < n; i++ {
+		d := d0 + int64(i)*step
+		t := 0.25 + 0.55*float64(i)/float64(max(1, n))
+		ring(slide, cx-d/2, cy-d/2, d, blend(color, bg, t))
+	}
+}
+
+// softPillCluster draws staggered horizontal rounded pills for modern
+// editorial and presentation textures.
+func softPillCluster(slide *ppt.Slide, x, y, h, gap int64, lengths []float64, primary, secondary ppt.Color) {
+	if slide == nil || len(lengths) == 0 {
+		return
+	}
+	for i, l := range lengths {
+		if l <= 0 {
+			continue
+		}
+		c := primary
+		if i%2 == 1 {
+			c = secondary
+		}
+		pill(slide, x, y+int64(i)*(h+gap), emuIn(l), h, c)
+	}
+}
+
+// softWaveBandHeader draws a layered flowing curved header across the top of
+// a slide using large softly curved off-canvas ellipses. Renders identically
+// in PowerPoint and the built-in GoPPT rasterizer with zero sharp cuts.
+func softWaveBandHeader(slide *ppt.Slide, bandHIn float64, c1, c2, accent, paper ppt.Color) {
+	if slide == nil {
+		return
+	}
+	// Back translucent-effect soft sweep
+	oval(slide, emuIn(-2.2), emuIn(bandHIn-5.4), emuIn(17.8), emuIn(6.0), blend(accent, paper, 0.72))
+	// Primary sweeping gradient curved ellipse
+	sh := slide.CreateAutoShape()
+	sh.SetAutoShapeType(ppt.AutoShapeEllipse)
+	sh.SetFill(ppt.NewFill().SetGradientLinear(c1, c2, 20))
+	sh.SetBorder(ppt.NewBorder())
+	sh.SetOffsetX(emuIn(-3.0))
+	sh.SetOffsetY(emuIn(bandHIn - 6.6))
+	sh.SetWidth(emuIn(19.4))
+	sh.SetHeight(emuIn(6.85))
+}
+
+// softHillBand draws overlapping rolling hills anchored along the bottom of a
+// slide using wide softly curved ellipses — playful for Retro/Lesson/Craft.
+func softHillBand(slide *ppt.Slide, yBaseIn float64, cBack, cMid, cFront ppt.Color) {
+	if slide == nil {
+		return
+	}
+	oval(slide, emuIn(-2.0), emuIn(yBaseIn-0.55), emuIn(9.8), emuIn(3.2), cBack)
+	oval(slide, emuIn(5.4), emuIn(yBaseIn-0.75), emuIn(10.5), emuIn(3.6), cMid)
+	oval(slide, emuIn(-1.2), emuIn(yBaseIn+0.05), emuIn(16.0), emuIn(3.2), cFront)
+}
+
+// hexBadge draws a filled hexagon badge (native in GoPPT renderer).
+func hexBadge(slide *ppt.Slide, x, y, d int64, color ppt.Color) *ppt.AutoShape {
+	return shapeRect(slide, x, y, d, d, ppt.AutoShapeHexagon, color)
+}
+
+// softCornerBrackets draws rounded pill-capped L-corner brackets instead of
+// sharp 90-degree rectangular corner marks.
+func softCornerBrackets(slide *ppt.Slide, color ppt.Color) {
+	const inset, arm, t = 0.36, 0.40, 0.022
+	pill(slide, emuIn(inset), emuIn(inset), emuIn(arm), emuIn(t), color)
+	pill(slide, emuIn(inset), emuIn(inset), emuIn(t), emuIn(arm), color)
+	pill(slide, emuIn(13.333-inset-arm), emuIn(inset), emuIn(arm), emuIn(t), color)
+	pill(slide, emuIn(13.333-inset-t), emuIn(inset), emuIn(t), emuIn(arm), color)
+	pill(slide, emuIn(inset), emuIn(7.5-inset-t), emuIn(arm), emuIn(t), color)
+	pill(slide, emuIn(inset), emuIn(7.5-inset-arm), emuIn(t), emuIn(arm), color)
+	pill(slide, emuIn(13.333-inset-arm), emuIn(7.5-inset-t), emuIn(arm), emuIn(t), color)
+	pill(slide, emuIn(13.333-inset-t), emuIn(7.5-inset-arm), emuIn(t), emuIn(arm), color)
+}
+
+// deckVisualSeed derives a deterministic non-negative integer seed from a
+// style ID so each custom generated PPT style receives distinct placement.
+func deckVisualSeed(id string) int {
+	var sum uint32
+	for i := 0; i < len(id); i++ {
+		sum = sum*31 + uint32(id[i]) + uint32(i)
+	}
+	return int(sum & 0x7fffffff)
+}
+
+// paintCustomPPTOrganicAccent layers subtle, natural, asymmetric graphic
+// flourishes onto custom (non-builtin) PPT covers so generated templates look
+// richly composed and human-designed rather than rigidly mechanical.
+// All placements stay clear of cards and the bottom-right page mark.
+func paintCustomPPTOrganicAccent(slide *ppt.Slide, theme deckTheme) {
+	if slide == nil || theme.id == "" || builtinStyleTaken(theme.id) {
+		return
+	}
+	if theme.motif == motifDashboard {
+		return
+	}
+	variant := deckVisualSeed(theme.id) % 4
+	base := theme.paper
+	if theme.coverDark || theme.motif == motifAurora {
+		base = theme.navy
+	}
+	tintA := blend(theme.accent, base, 0.78)
+	tintG := blend(theme.gold, base, 0.80)
+	tintN := blend(theme.navy2, base, 0.84)
+
+	switch variant {
+	case 0:
+		// Sweeping dual curved ribbons tucked along the top-right edge + quiet bottom dot echo.
+		gradBlockArc(slide, emuIn(9.8), emuIn(-2.2), emuIn(5.0), emuIn(5.0), 105, 225, 9000, tintA, tintG, 35)
+		gradBlockArc(slide, emuIn(10.7), emuIn(-1.4), emuIn(3.4), emuIn(3.4), 115, 235, 8000, tintN, tintA, 120)
+		softDotRow(slide, emuIn(8.8), emuIn(7.08), emuIn(0.06), emuIn(0.12), 5, tintG)
+	case 1:
+		// Soft concentric rings in the quiet bottom-center-left margin, clear of the page number.
+		concentricRings(slide, emuIn(6.65), emuIn(7.35), emuIn(0.75), emuIn(0.45), 2, theme.accent, base)
+		oval(slide, emuIn(5.78), emuIn(7.04), emuIn(0.12), emuIn(0.12), blend(theme.gold, base, 0.35))
+		softPillCluster(slide, emuIn(2.35), emuIn(7.04), emuIn(0.045), emuIn(0.06), []float64{0.95, 0.52}, tintA, tintG)
+	case 2:
+		// Gentle low-profile curved hill wash hugging the center-bottom margin below cards.
+		oval(slide, emuIn(4.6), emuIn(6.95), emuIn(5.6), emuIn(1.5), tintN)
+		oval(slide, emuIn(6.4), emuIn(7.08), emuIn(4.2), emuIn(1.3), tintA)
+		softDotRow(slide, emuIn(3.3), emuIn(7.10), emuIn(0.06), emuIn(0.12), 4, tintG)
+	default:
+		// Delicate editorial arc swoosh in the upper-right + small corner mark clear of page number.
+		gradBlockArc(slide, emuIn(10.4), emuIn(-1.6), emuIn(4.2), emuIn(4.2), 95, 205, 9500, tintG, tintA, 135)
+		softWedge(slide, emuIn(9.8), emuIn(6.88), emuIn(0.95), emuIn(0.95), 180, 270, tintN)
+		hexBadge(slide, emuIn(10.55), emuIn(6.98), emuIn(0.16), blend(theme.gold, base, 0.42))
+	}
+}
+

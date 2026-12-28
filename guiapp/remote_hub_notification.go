@@ -52,7 +52,7 @@ func (a *App) handleNotificationPush(payload json.RawMessage) {
 		// shows the same bell; a hidden window still needs the system notice.
 		// The group join digest rides it too: it is a share notice in merged
 		// form, with the same "open the bell" action.
-		if isCompanionShareNotification(push.Notification.Source) || isCompanionHostTransferNotification(push.Notification.Source) || isCompanionGroupDigestNotification(push.Notification.Source) {
+		if isCompanionShareNotification(push.Notification.Source) || isCompanionHostTransferNotification(push.Notification.Source) || isCompanionGroupDigestNotification(push.Notification.Source) || push.Notification.Source == "agent_share_request" || push.Notification.Source == "agent_share_revoked" {
 			go a.announceCompanionShareNotification(push.Notification.ID, push.Notification.Title, push.Notification.Content)
 		}
 		// Urgent notifications get an additional toast event.

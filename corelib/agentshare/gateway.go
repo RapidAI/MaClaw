@@ -1,0 +1,694 @@
+package agentshare
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+)
+
+const (
+	defaultCooldownDuration = 45 * time.Second
+	defaultReserveTokens    = 256
+)
+
+// ProviderResolver resolves a local MaclawLLMProvider ID into a runnable MaclawLLMConfig.
+// Implementations MUST return (_, false) for AgentShare providers (preventing circular re-sharing)
+// and for deleted/disabled/unconfigured providers.
+type ProviderResolver func(localProviderID string) (corelib.MaclawLLMConfig, bool)
+
+// OpenAIChatRequest is the normalized OpenAI Chat Completions request accepted by the gateway.
+type OpenAIChatRequest struct {
+	Model               string          `json:"model"`
+	Messages            []any           `json:"messages"`
+	Tools               []any           `json:"tools,omitempty"`
+	ToolChoice          any             `json:"tool_choice,omitempty"`
+	Stream              bool            `json:"stream,omitempty"`
+	Temperature         *float64        `json:"temperature,omitempty"`
+	TopP                *float64        `json:"top_p,omitempty"`
+	MaxTokens           int             `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
+	Stop                any             `json:"stop,omitempty"`
+	ResponseFormat      json.RawMessage `json:"response_format,omitempty"`
+}
+
+// StreamCallbacks receives normalized incremental output from any upstream LLM protocol.
+type StreamCallbacks struct {
+	OnContentDelta   func(delta string) error
+	OnReasoningDelta func(delta string) error
+	OnToolCall       func(index int, id, name, argsDelta string) error
+}
+
+// InvokeResult holds the final result and token usage from an upstream invocation.
+type InvokeResult struct {
+	Content          string
+	ReasoningContent string
+	ToolCalls        []llm.ToolCall
+	FinishReason     string
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+}
+
+// UpstreamInvoker executes one normalized chat request against any MaclawLLMConfig protocol
+// (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini, OAuth, etc.).
+type UpstreamInvoker interface {
+	Invoke(ctx context.Context, cfg corelib.MaclawLLMConfig, req OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error)
+}
+
+// RelayRespHeader is the JSON header line written to the yamux stream before the HTTP body.
+type RelayRespHeader struct {
+	Status        int    `json:"status"`
+	ContentType   string `json:"content_type"`
+	ResolvedModel string `json:"resolved_model,omitempty"`
+}
+
+// Gateway runs on the provider's MaClaw GUI and handles relayed OpenAI requests:
+//   - grant & pause verification
+//   - ordered waterfall failover (default first, then sort_order; switches only on quota exhaustion or unavailability)
+//   - 5h / daily / monthly per-rule token quota enforcement
+//   - universal protocol translation to standard OpenAI Chat Completions (stream & non-stream)
+type Gateway struct {
+	Store    *LocalStore
+	Resolve  ProviderResolver
+	Invoker  UpstreamInvoker
+	Cooldown time.Duration
+	Now      func() time.Time
+
+	mu        sync.Mutex
+	reserved  map[string]int64     // model_rule_id -> in-flight reserved tokens
+	cooldowns map[string]time.Time // model_rule_id -> cooldown until
+}
+
+// NewGateway constructs a local Agent Share gateway with the default corelib/llm invoker.
+func NewGateway(store *LocalStore, resolve ProviderResolver) *Gateway {
+	return &Gateway{
+		Store:     store,
+		Resolve:   resolve,
+		Invoker:   defaultLLMInvoker{},
+		Cooldown:  defaultCooldownDuration,
+		Now:       time.Now,
+		reserved:  map[string]int64{},
+		cooldowns: map[string]time.Time{},
+	}
+}
+
+func (g *Gateway) now() time.Time {
+	if g != nil && g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+func (g *Gateway) isInCooldown(ruleID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	until, ok := g.cooldowns[ruleID]
+	if !ok {
+		return false
+	}
+	if g.now().After(until) {
+		delete(g.cooldowns, ruleID)
+		return false
+	}
+	return true
+}
+
+func (g *Gateway) markCooldown(ruleID string) {
+	cd := g.Cooldown
+	if cd <= 0 {
+		cd = defaultCooldownDuration
+	}
+	g.mu.Lock()
+	g.cooldowns[ruleID] = g.now().Add(cd)
+	g.mu.Unlock()
+}
+
+// ClearShareCooldowns clears transient failure cooldowns for every rule belonging to shareID
+// (called when the provider saves updated models or resumes a paused share).
+func (g *Gateway) ClearShareCooldowns(ctx context.Context, shareID string) {
+	if g == nil || g.Store == nil {
+		return
+	}
+	rules, err := g.Store.ListGrantModels(ctx, shareID)
+	if err != nil {
+		return
+	}
+	g.mu.Lock()
+	for _, r := range rules {
+		delete(g.cooldowns, r.ID)
+	}
+	g.mu.Unlock()
+}
+
+// BuildCandidateChain constructs the waterfall failover order:
+//   - If requestedModel is "" or "auto": default rule first, then remaining enabled rules by sort_order ASC.
+//   - Otherwise: enabled rules matching exposed_model_id == requestedModel first (default first, then sort_order ASC),
+//     followed by remaining enabled rules (default first, then sort_order ASC).
+func BuildCandidateChain(rules []ModelRule, requestedModel string) []ModelRule {
+	requestedModel = strings.TrimSpace(requestedModel)
+	ordered := make([]ModelRule, 0, len(rules))
+	// Put default rule first, then others in sort_order ASC.
+	for _, r := range rules {
+		if r.Enabled && r.IsDefault {
+			ordered = append(ordered, r)
+		}
+	}
+	for _, r := range rules {
+		if r.Enabled && !r.IsDefault {
+			ordered = append(ordered, r)
+		}
+	}
+	if requestedModel == "" || strings.EqualFold(requestedModel, "auto") {
+		return ordered
+	}
+	matched := make([]ModelRule, 0, len(ordered))
+	rest := make([]ModelRule, 0, len(ordered))
+	for _, r := range ordered {
+		if strings.EqualFold(strings.TrimSpace(r.ExposedModelID), requestedModel) {
+			matched = append(matched, r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	return append(matched, rest...)
+}
+
+func (g *Gateway) tryReserveQuota(ctx context.Context, rule ModelRule) (UsageSnapshot, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	curReserved := g.reserved[rule.ID]
+	snap, err := g.Store.GetRuleUsage(ctx, rule, curReserved)
+	if err != nil {
+		return UsageSnapshot{}, false, err
+	}
+	if snap.QuotaExhausted {
+		return snap, false, nil
+	}
+	g.reserved[rule.ID] = curReserved + defaultReserveTokens
+	return snap, true, nil
+}
+
+func (g *Gateway) releaseQuota(ruleID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cur := g.reserved[ruleID]; cur > defaultReserveTokens {
+		g.reserved[ruleID] = cur - defaultReserveTokens
+	} else {
+		delete(g.reserved, ruleID)
+	}
+}
+
+// HandleRelayStream reads reqSize bytes of OpenAI JSON from stream, executes waterfall failover +
+// protocol translation, and writes the JSON header line + OpenAI response stream.
+func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize int64, stream net.Conn) error {
+	if g == nil || g.Store == nil {
+		return writeRelayError(stream, http.StatusServiceUnavailable, "api_error", "agent_share_unavailable", "Agent Share 本地服务未就绪")
+	}
+	if reqSize <= 0 || reqSize > 16<<20 {
+		return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_request_size", "请求体大小超出限制")
+	}
+	rawBody := make([]byte, reqSize)
+	if _, err := io.ReadFull(stream, rawBody); err != nil {
+		return err
+	}
+
+	var req OpenAIChatRequest
+	if err := json.Unmarshal(rawBody, &req); err != nil {
+		return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_json", "无效的 OpenAI 请求 JSON")
+	}
+
+	grant, err := g.Store.GetGrant(ctx, shareID)
+	if err != nil || grant == nil {
+		return writeRelayError(stream, http.StatusUnauthorized, "authentication_error", "agent_share_revoked", "该 Agent Share 已被对方停用")
+	}
+	if grant.Status == GrantStatusPaused {
+		return writeRelayError(stream, http.StatusForbidden, "permission_error", "agent_share_paused", "该 Agent Share 已被对方暂停")
+	}
+	if grant.Status != GrantStatusActive {
+		return writeRelayError(stream, http.StatusForbidden, "permission_error", "agent_share_inactive", "Agent Share 当前不可用")
+	}
+
+	rules, err := g.Store.ListGrantModels(ctx, shareID)
+	if err != nil {
+		return writeRelayError(stream, http.StatusInternalServerError, "api_error", "store_error", "读取本地模型配置失败")
+	}
+	candidates := BuildCandidateChain(rules, req.Model)
+	if len(candidates) == 0 {
+		return writeRelayError(stream, http.StatusNotFound, "invalid_request_error", "agent_share_model_not_found", "对方暂未配置可用模型")
+	}
+
+	reqID := newRelayRequestID()
+	created := g.now().Unix()
+	var exhaustedWindows []string
+	var lastErr error
+
+	for _, rule := range candidates {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if g.isInCooldown(rule.ID) {
+			lastErr = errors.New("provider temporarily unavailable (cooldown)")
+			continue
+		}
+		cfg, ok := g.Resolve(rule.LocalProviderID)
+		if !ok {
+			lastErr = errors.New("local provider unavailable")
+			continue
+		}
+		cfg.Model = rule.LocalModel
+		if req.MaxCompletionTokens > 0 {
+			cfg.MaxOutputTokens = req.MaxCompletionTokens
+		} else if req.MaxTokens > 0 {
+			cfg.MaxOutputTokens = req.MaxTokens
+		}
+
+		snap, allowed, qerr := g.tryReserveQuota(ctx, rule)
+		if qerr != nil {
+			lastErr = qerr
+			continue
+		}
+		if !allowed {
+			exhaustedWindows = append(exhaustedWindows, snap.ExhaustedWindow)
+			continue
+		}
+
+		invoker := g.Invoker
+		if invoker == nil {
+			invoker = defaultLLMInvoker{}
+		}
+
+		if req.Stream {
+			started, res, ierr := g.executeStreamingCandidate(ctx, stream, invoker, cfg, req, rule, reqID, created)
+			g.releaseQuota(rule.ID)
+			if ierr != nil {
+				if !started {
+					g.markCooldown(rule.ID)
+					lastErr = ierr
+					continue
+				}
+				// Already sent first token: record partial usage and finish stream cleanly.
+				g.recordUsage(ctx, shareID, rule, reqID, req, res, "aborted")
+				return nil
+			}
+			g.recordUsage(ctx, shareID, rule, reqID, req, res, "ok")
+			return nil
+		}
+
+		// Non-streaming invocation.
+		res, ierr := invoker.Invoke(ctx, cfg, req, nil)
+		g.releaseQuota(rule.ID)
+		if ierr != nil {
+			g.markCooldown(rule.ID)
+			lastErr = ierr
+			continue
+		}
+		g.recordUsage(ctx, shareID, rule, reqID, req, res, "ok")
+		return writeOpenAINonStreamResponse(stream, reqID, created, rule.ExposedModelID, res)
+	}
+
+	if len(exhaustedWindows) > 0 && lastErr == nil {
+		win := exhaustedWindows[0]
+		return writeRelayError(stream, http.StatusTooManyRequests, "rate_limit_error", "agent_share_quota_exceeded",
+			fmt.Sprintf("已达到对方设置的 %s Token 上限，请稍后再试", quotaWindowLabel(win)))
+	}
+	if len(exhaustedWindows) > 0 && lastErr != nil {
+		return writeRelayError(stream, http.StatusTooManyRequests, "rate_limit_error", "agent_share_quota_exceeded",
+			"所有可用服务商/模型均已配额用尽或暂时不可用，请稍后再试")
+	}
+	return writeRelayError(stream, http.StatusBadGateway, "api_error", "agent_share_upstream_error",
+		"对方上游模型服务暂时不可用，请稍后再试")
+}
+
+func (g *Gateway) executeStreamingCandidate(
+	ctx context.Context,
+	stream net.Conn,
+	invoker UpstreamInvoker,
+	cfg corelib.MaclawLLMConfig,
+	req OpenAIChatRequest,
+	rule ModelRule,
+	reqID string,
+	created int64,
+) (bool, *InvokeResult, error) {
+	headerWritten := false
+	ensureHeader := func() error {
+		if headerWritten {
+			return nil
+		}
+		headerWritten = true
+		return writeRelayHeader(stream, RelayRespHeader{
+			Status:        http.StatusOK,
+			ContentType:   "text/event-stream; charset=utf-8",
+			ResolvedModel: rule.ExposedModelID,
+		})
+	}
+
+	var streamedText strings.Builder
+	emittedContent := false
+	emittedReasoning := false
+	emittedToolCalls := false
+	cb := &StreamCallbacks{
+		OnContentDelta: func(delta string) error {
+			if delta == "" {
+				return nil
+			}
+			if err := ensureHeader(); err != nil {
+				return err
+			}
+			emittedContent = true
+			streamedText.WriteString(delta)
+			return writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"content": delta}, nil, nil)
+		},
+		OnReasoningDelta: func(delta string) error {
+			if delta == "" {
+				return nil
+			}
+			if err := ensureHeader(); err != nil {
+				return err
+			}
+			emittedReasoning = true
+			streamedText.WriteString(delta)
+			return writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"reasoning_content": delta}, nil, nil)
+		},
+		OnToolCall: func(index int, id, name, argsDelta string) error {
+			if err := ensureHeader(); err != nil {
+				return err
+			}
+			emittedToolCalls = true
+			tc := map[string]any{
+				"index": index,
+				"type":  "function",
+				"function": map[string]any{
+					"name":      name,
+					"arguments": argsDelta,
+				},
+			}
+			if id != "" {
+				tc["id"] = id
+			}
+			return writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"tool_calls": []any{tc}}, nil, nil)
+		},
+	}
+
+	res, err := invoker.Invoke(ctx, cfg, req, cb)
+	if err != nil {
+		if res == nil {
+			res = &InvokeResult{Content: streamedText.String()}
+		}
+		return headerWritten, res, err
+	}
+	if err := ensureHeader(); err != nil {
+		return headerWritten, res, err
+	}
+	// Emit any reasoning, content, or tool calls that the upstream returned in the final
+	// response without streaming deltas (e.g., text streamed + tool_calls returned at end).
+	if res != nil {
+		if !emittedReasoning && res.ReasoningContent != "" {
+			_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"reasoning_content": res.ReasoningContent}, nil, nil)
+		}
+		if !emittedContent && res.Content != "" {
+			_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"content": res.Content}, nil, nil)
+		}
+		if !emittedToolCalls && len(res.ToolCalls) > 0 {
+			for i, tc := range res.ToolCalls {
+				_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{
+					"tool_calls": []any{map[string]any{
+						"index": i,
+						"id":    tc.ID,
+						"type":  "function",
+						"function": map[string]any{
+							"name":      tc.Function.Name,
+							"arguments": tc.Function.Arguments,
+						},
+					}},
+				}, nil, nil)
+			}
+		}
+	}
+
+	finishReason := "stop"
+	if res != nil && strings.TrimSpace(res.FinishReason) != "" {
+		finishReason = strings.TrimSpace(res.FinishReason)
+	} else if res != nil && len(res.ToolCalls) > 0 {
+		finishReason = "tool_calls"
+	}
+	var usageMap map[string]any
+	if res != nil && (res.TotalTokens > 0 || res.PromptTokens > 0 || res.CompletionTokens > 0) {
+		total := res.TotalTokens
+		if total == 0 {
+			total = res.PromptTokens + res.CompletionTokens
+		}
+		usageMap = map[string]any{
+			"prompt_tokens":     res.PromptTokens,
+			"completion_tokens": res.CompletionTokens,
+			"total_tokens":      total,
+		}
+	}
+	_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{}, &finishReason, usageMap)
+	_, _ = io.WriteString(stream, "data: [DONE]\n\n")
+	return true, res, nil
+}
+
+func (g *Gateway) recordUsage(ctx context.Context, shareID string, rule ModelRule, reqID string, req OpenAIChatRequest, res *InvokeResult, status string) {
+	if g.Store == nil {
+		return
+	}
+	var promptTok, compTok, totalTok int64
+	estimated := false
+	if res != nil {
+		promptTok = res.PromptTokens
+		compTok = res.CompletionTokens
+		totalTok = res.TotalTokens
+		if totalTok == 0 {
+			totalTok = promptTok + compTok
+		}
+	}
+	if totalTok == 0 {
+		// Conservative fallback estimate when upstream omits usage (rune-aware for CJK text).
+		estimated = true
+		if raw, err := json.Marshal(req.Messages); err == nil {
+			promptTok = int64(utf8.RuneCount(raw)/2) + 1
+		}
+		if res != nil {
+			compTok = int64(utf8.RuneCountInString(res.Content+res.ReasoningContent)/2) + 1
+		}
+		totalTok = promptTok + compTok
+	}
+	_ = g.Store.RecordUsage(ctx, UsageRecord{
+		ShareID:          shareID,
+		ModelRuleID:      rule.ID,
+		ExposedModelID:   rule.ExposedModelID,
+		RequestID:        reqID,
+		PromptTokens:     promptTok,
+		CompletionTokens: compTok,
+		TotalTokens:      totalTok,
+		Estimated:        estimated,
+		Status:           status,
+		CreatedAt:        g.now().UnixMilli(),
+	})
+}
+
+func writeRelayHeader(w io.Writer, hdr RelayRespHeader) error {
+	raw, err := json.Marshal(hdr)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(raw, '\n'))
+	return err
+}
+
+func writeRelayError(w io.Writer, status int, errType, code, msg string) error {
+	if err := writeRelayHeader(w, RelayRespHeader{
+		Status:      status,
+		ContentType: "application/json",
+	}); err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]any{
+			"message": msg,
+			"type":    errType,
+			"code":    code,
+		},
+	})
+}
+
+func writeOpenAISSEChunk(w io.Writer, id string, created int64, model string, delta map[string]any, finishReason *string, usage map[string]any) error {
+	choice := map[string]any{
+		"index":         0,
+		"delta":         delta,
+		"finish_reason": finishReason,
+	}
+	chunk := map[string]any{
+		"id":      id,
+		"object":  "chat.completion.chunk",
+		"created": created,
+		"model":   model,
+		"choices": []any{choice},
+	}
+	if usage != nil {
+		chunk["usage"] = usage
+	}
+	raw, err := json.Marshal(chunk)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\n", raw)
+	return err
+}
+
+func writeOpenAINonStreamResponse(w io.Writer, id string, created int64, model string, res *InvokeResult) error {
+	if err := writeRelayHeader(w, RelayRespHeader{
+		Status:        http.StatusOK,
+		ContentType:   "application/json",
+		ResolvedModel: model,
+	}); err != nil {
+		return err
+	}
+	msg := map[string]any{
+		"role":    "assistant",
+		"content": "",
+	}
+	finishReason := "stop"
+	var promptTok, compTok, totalTok int64
+	if res != nil {
+		msg["content"] = res.Content
+		if res.ReasoningContent != "" {
+			msg["reasoning_content"] = res.ReasoningContent
+		}
+		if len(res.ToolCalls) > 0 {
+			msg["tool_calls"] = res.ToolCalls
+			finishReason = "tool_calls"
+		}
+		if strings.TrimSpace(res.FinishReason) != "" {
+			finishReason = strings.TrimSpace(res.FinishReason)
+		}
+		promptTok = res.PromptTokens
+		compTok = res.CompletionTokens
+		totalTok = res.TotalTokens
+		if totalTok == 0 {
+			totalTok = promptTok + compTok
+		}
+	}
+	payload := map[string]any{
+		"id":      id,
+		"object":  "chat.completion",
+		"created": created,
+		"model":   model,
+		"choices": []any{
+			map[string]any{
+				"index":         0,
+				"message":       msg,
+				"finish_reason": finishReason,
+			},
+		},
+		"usage": map[string]any{
+			"prompt_tokens":     promptTok,
+			"completion_tokens": compTok,
+			"total_tokens":      totalTok,
+		},
+	}
+	return json.NewEncoder(w).Encode(payload)
+}
+
+func quotaWindowLabel(win string) string {
+	switch win {
+	case "5h":
+		return "5小时"
+	case "daily":
+		return "每日"
+	case "monthly":
+		return "每月"
+	default:
+		return ""
+	}
+}
+
+func newRelayRequestID() string {
+	buf := make([]byte, 12)
+	_, _ = io.ReadFull(rand.Reader, buf)
+	return "chatcmpl-as-" + hex.EncodeToString(buf)
+}
+
+// defaultLLMInvoker bridges any corelib.MaclawLLMConfig protocol (OpenAI Chat, OpenAI Responses,
+// Anthropic Messages, Google Gemini, OAuth, etc.) via corelib/llm into normalized OpenAI output.
+type defaultLLMInvoker struct{}
+
+func (defaultLLMInvoker) Invoke(ctx context.Context, cfg corelib.MaclawLLMConfig, req OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+	timeout := 5 * time.Minute
+	if cfg.TimeoutSec > 0 {
+		t := time.Duration(cfg.TimeoutSec) * time.Second
+		if t < 10*time.Second {
+			t = 10 * time.Second
+		} else if t > 10*time.Minute {
+			t = 10 * time.Minute
+		}
+		timeout = t
+	}
+	httpClient := &http.Client{Timeout: timeout}
+	var tools []map[string]any
+	for _, t := range req.Tools {
+		if m, ok := t.(map[string]any); ok {
+			tools = append(tools, m)
+		}
+	}
+
+	var onDelta func(string)
+	var onReasoning func(string)
+	if cb != nil {
+		if cb.OnContentDelta != nil {
+			onDelta = func(d string) { _ = cb.OnContentDelta(d) }
+		}
+		if cb.OnReasoningDelta != nil {
+			onReasoning = func(d string) { _ = cb.OnReasoningDelta(d) }
+		}
+	}
+
+	var (
+		resp *llm.Response
+		err  error
+	)
+	proto := strings.ToLower(strings.TrimSpace(cfg.Protocol))
+	wire := strings.ToLower(strings.TrimSpace(cfg.WireAPI))
+	switch {
+	case proto == "anthropic":
+		resp, err = llm.DoAnthropicRequestStreamWithReasoning(ctx, cfg, req.Messages, tools, httpClient, onDelta, onReasoning)
+	case proto == "google" || proto == "gemini":
+		resp, err = llm.DoGoogleRequestStreamWithReasoning(ctx, cfg, req.Messages, tools, httpClient, onDelta, onReasoning)
+	case wire == "responses":
+		resp, err = llm.DoResponsesAPIRequestStream(ctx, cfg, req.Messages, tools, httpClient, onDelta, onReasoning)
+	default:
+		resp, err = llm.DoOpenAIRequestStreamWithReasoning(ctx, cfg, req.Messages, tools, httpClient, onDelta, onReasoning)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || len(resp.Choices) == 0 {
+		return &InvokeResult{}, nil
+	}
+	ch := resp.Choices[0]
+	out := &InvokeResult{
+		Content:          ch.Message.Content,
+		ReasoningContent: ch.Message.ReasoningContent,
+		ToolCalls:        ch.Message.ToolCalls,
+		FinishReason:     ch.FinishReason,
+	}
+	if resp.Usage != nil {
+		out.PromptTokens = int64(resp.Usage.InputTokens)
+		out.CompletionTokens = int64(resp.Usage.OutputTokens)
+		out.TotalTokens = int64(resp.Usage.TotalTokens)
+	}
+	return out, nil
+}

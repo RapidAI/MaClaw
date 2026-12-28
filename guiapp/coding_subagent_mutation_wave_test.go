@@ -801,3 +801,255 @@ func TestCodingSubAgentHooksAppendsMidWaveNudgeAfterCompaction(t *testing.T) {
 		t.Fatalf("original trailing user message was mutated: %#v", origLast)
 	}
 }
+
+// Regression for the 2026-12-28 incident: a nested explorer task (T1, kind=explore,
+// role=explorer, wave=64) ran 107 waves (6,885 iterations, 12,148 read/search
+// calls, 207 compactions) over 4+ hours because mutationStalledWave exempted
+// non-mutation tasks and nested children.
+func TestNestedExplorerZeroNoveltyWaveEntersWrapUpThenRefuses(t *testing.T) {
+	dir := t.TempDir()
+	cmakePath := filepath.Join(dir, "sdk", "CMakeLists.txt")
+	exportPath := filepath.Join(dir, "sdk", "include", "qmstamp", "export.h")
+	if err := os.MkdirAll(filepath.Dir(exportPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cmakePath, []byte("project(sdk)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exportPath, []byte("#pragma once\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{
+			projectPath: dir,
+			nestDepth:   1,
+			role:        codingRoleExplorer,
+		},
+		task: &TaskItem{Index: 1, Title: "复核 SDK 导出/安装与跨平台缺口", Kind: v2.TaskKindExplore},
+	}
+
+	// Wave 0 discovers real new files -> continues with a normal explorer wave.
+	cb.noteWaveFileRead(cmakePath)
+	cb.trackReadFile(cmakePath)
+	cb.noteWaveFileRead(exportPath)
+	cb.trackReadFile(exportPath)
+	wave := codingSpawnRoleMaxIterations(codingRoleExplorer)
+	if extra := cb.ExtendIterationBudget(64, 40); extra != wave {
+		t.Fatalf("productive wave 0 extension = %d, want %d", extra, wave)
+	}
+	if got := cb.IterationExtensionGuidance(); got != "" {
+		t.Fatalf("productive wave 0 must not carry wrap-up directive, got %q", got)
+	}
+
+	// Wave 1 re-reads already-seen files with zero new files -> enters wrap-up wave.
+	for i := 0; i < 10; i++ {
+		cb.noteWaveFileRead(cmakePath)
+	}
+	if extra := cb.ExtendIterationBudget(128, 80); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("zero-novelty wave 1 extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+	}
+	directive := cb.IterationExtensionGuidance()
+	if directive == "" {
+		t.Fatalf("exploration wrap-up wave must carry a synthesize-and-report directive")
+	}
+	if cb.IterationExtensionGuidance() != "" {
+		t.Fatalf("exploration wrap-up directive must be one-shot")
+	}
+
+	// Countdown reminder fires inside the exploration wrap-up wave when <= 3 rounds remain.
+	cb.TurnIterationCeiling(133)
+	countdown := cb.pendingMidWaveExplorationNudge()
+	if countdown == "" || !strings.Contains(countdown, "3") {
+		t.Fatalf("expected exploration wrap-up countdown at 3 remaining, got %q", countdown)
+	}
+	if again := cb.pendingMidWaveExplorationNudge(); again != "" {
+		t.Fatalf("exploration wrap-up countdown must be one-shot, got %q", again)
+	}
+
+	// Model ignores wrap-up directive and keeps reading -> refused with closing report.
+	cb.noteWaveFileRead(exportPath)
+	if again := cb.ExtendIterationBudget(136, 88); again != 0 {
+		t.Fatalf("post-wrap-up exploration extension = %d, want 0", again)
+	}
+	prompt, errText := cb.IterationRefusalReport(136, 88)
+	if prompt == "" {
+		t.Fatalf("refused exploration wave must return a closing report prompt")
+	}
+	if !codingLoopExplorationStalled(errText) {
+		t.Fatalf("refused exploration errText = %q, want exploration stalled prefix", errText)
+	}
+	if codingLoopMutationStalled(errText) || codingLoopIterationExhausted(errText) {
+		t.Fatalf("exploration stalled error %q must be distinct from mutation/exhaustion errors", errText)
+	}
+	if note := codingExplorationStalledParagraph(errText); note == "" || !strings.Contains(note, "136") {
+		t.Fatalf("unexpected exploration stall paragraph: %q", note)
+	}
+}
+
+func TestExplorationStallCatchesCompactionAmnesiaAndHardCap(t *testing.T) {
+	t.Run("compaction amnesia low-novelty churn", func(t *testing.T) {
+		dir := t.TempDir()
+		cmakePath := filepath.Join(dir, "CMakeLists.txt")
+		if err := os.WriteFile(cmakePath, []byte("project(sdk)\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		compactor := &SubAgentCompactor{compactionCount: 1}
+		cb := &codingSubAgentCallbacks{
+			subagent:  &CodingSubAgent{projectPath: dir, nestDepth: 1, role: codingRoleExplorer},
+			task:      &TaskItem{Index: 1, Title: "audit", Kind: v2.TaskKindExplore},
+			compactor: compactor,
+		}
+		// 30 reads/searches in wave 0 with 1 compaction and only 1 new file.
+		cb.trackReadFile(cmakePath)
+		for i := 0; i < 30; i++ {
+			cb.noteWaveFileRead(cmakePath)
+		}
+		if extra := cb.ExtendIterationBudget(64, 50); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("compaction-amnesia wave extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+	})
+
+	t.Run("total iteration backstop on trickle discovery", func(t *testing.T) {
+		dir := t.TempDir()
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: dir, nestDepth: 1, role: codingRoleExplorer},
+			task:     &TaskItem{Index: 1, Title: "audit", Kind: v2.TaskKindExplore},
+		}
+		// Even if 5 new files were read in this wave, hitting the 256-iteration
+		// read-only backstop enters the wrap-up wave instead of exploring forever.
+		for i := 0; i < 5; i++ {
+			f := filepath.Join(dir, "file_"+string(rune('a'+i))+".cpp")
+			if err := os.WriteFile(f, []byte("int x;\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cb.noteWaveFileRead(f)
+			cb.trackReadFile(f)
+		}
+		if extra := cb.ExtendIterationBudget(codingSubAgentExploreHardCapIterations, 300); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("hard-cap wave extension = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+	})
+
+	t.Run("verify task running new commands is not stalled", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir()},
+			task:     &TaskItem{Index: 2, Title: "verify build", Kind: v2.TaskKindVerify},
+		}
+		cb.noteWaveFileRead("CMakeLists.txt")
+		cb.commandsRun = append(cb.commandsRun, CodingSubAgentCommandResult{
+			Command:    "ctest --output-on-failure",
+			WorkingDir: ".",
+			Succeeded:  true,
+		})
+		if extra := cb.ExtendIterationBudget(300, 120); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("verify wave with new command = %d, want normal wave %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+	})
+
+	t.Run("windowed or redirected reads count as new files", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir(), nestDepth: 1, role: codingRoleExplorer},
+			task:     &TaskItem{Index: 1, Title: "audit indexed files", Kind: v2.TaskKindExplore},
+		}
+		// Simulate line-windowed reads of indexed files where trackReadFile is
+		// intentionally skipped so edit snapshots are not populated.
+		cb.noteWaveFileRead("sdk/src/a.cpp")
+		cb.noteWaveFileRead("sdk/src/b.cpp")
+		want := codingSpawnRoleMaxIterations(codingRoleExplorer)
+		if extra := cb.ExtendIterationBudget(64, 20); extra != want {
+			t.Fatalf("wave with new windowed reads = %d, want normal wave %d", extra, want)
+		}
+		// Re-reading the same windowed files with zero new files triggers wrap-up.
+		cb.noteWaveFileRead("sdk/src/a.cpp")
+		if extra := cb.ExtendIterationBudget(128, 30); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("wave re-reading same windowed files = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+	})
+
+	t.Run("web_fetch of new URLs is not stalled", func(t *testing.T) {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir()},
+			task:     &TaskItem{Index: 1, Title: "research docs", Kind: v2.TaskKindExplore},
+		}
+		cb.searchesRun = append(cb.searchesRun, CodingSubAgentSearchResult{
+			Tool:             "web_fetch",
+			FetchResolvedURL: "https://example.com/spec",
+			Succeeded:        true,
+		})
+		if extra := cb.ExtendIterationBudget(64, 10); extra != codingSubAgentPerTaskMaxIterations {
+			t.Fatalf("wave fetching new URL = %d, want normal wave %d", extra, codingSubAgentPerTaskMaxIterations)
+		}
+		// Re-fetching the exact same URL with no new files/URLs enters wrap-up.
+		cb.searchesRun = append(cb.searchesRun, CodingSubAgentSearchResult{
+			Tool:             "web_fetch",
+			FetchResolvedURL: "https://example.com/spec",
+			Succeeded:        true,
+		})
+		if extra := cb.ExtendIterationBudget(128, 20); extra != codingSubAgentWrapUpWaveIterations {
+			t.Fatalf("wave re-fetching same URL = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+		}
+	})
+
+	t.Run("nested worker mutating workspace is not stalled", func(t *testing.T) {
+		dir := t.TempDir()
+		srcPath := filepath.Join(dir, "sdk", "src", "qmstamp_reg.cpp")
+		if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(srcPath, []byte("// ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: dir, nestDepth: 1, role: codingRoleWorker},
+			task:     &TaskItem{Index: 3, Title: "fix sdk", Kind: v2.TaskKindImplement},
+		}
+		cb.noteWaveFileRead(srcPath)
+		cb.trackFile(srcPath)
+		want := codingSpawnRoleMaxIterations(codingRoleWorker)
+		if extra := cb.ExtendIterationBudget(300, 120); extra != want {
+			t.Fatalf("mutating nested worker wave = %d, want %d", extra, want)
+		}
+		// Subsequent wave past 256 total iterations that discovers 5 new files
+		// must measure idle iterations since the last mutation (64 < 256), not
+		// trip the read-only hard cap.
+		for i := 0; i < 5; i++ {
+			f := filepath.Join(dir, "next_"+string(rune('a'+i))+".cpp")
+			if err := os.WriteFile(f, []byte("int y;\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cb.noteWaveFileRead(f)
+			cb.trackReadFile(f)
+		}
+		if extra := cb.ExtendIterationBudget(364, 150); extra != want {
+			t.Fatalf("post-mutation nested worker wave with new reads = %d, want %d", extra, want)
+		}
+	})
+}
+
+func TestRemoteExplorerZeroNoveltyWaveEntersWrapUpThenRefuses(t *testing.T) {
+	cb := &remoteCodingCallbacks{
+		agent: &RemoteCodingSubAgent{role: codingRoleExplorer, nestDepth: 1},
+	}
+	// Wave 0 discovers a new remote file -> continues normally.
+	cb.trackRemoteFileRead("sdk/CMakeLists.txt")
+	if extra := cb.ExtendIterationBudget(64, 20); extra != cb.GetMaxIterations() {
+		t.Fatalf("remote productive wave 0 = %d, want %d", extra, cb.GetMaxIterations())
+	}
+	// Wave 1 re-reads the same file with zero new files -> wrap-up wave.
+	cb.trackRemoteFileRead("sdk/CMakeLists.txt")
+	if extra := cb.ExtendIterationBudget(128, 40); extra != codingSubAgentWrapUpWaveIterations {
+		t.Fatalf("remote zero-novelty wave 1 = %d, want wrap-up %d", extra, codingSubAgentWrapUpWaveIterations)
+	}
+	if cb.IterationExtensionGuidance() == "" {
+		t.Fatalf("remote exploration wrap-up must carry directive")
+	}
+	// Wave 2 after wrap-up without finishing -> refused with closing report.
+	cb.trackRemoteFileRead("sdk/CMakeLists.txt")
+	if again := cb.ExtendIterationBudget(136, 48); again != 0 {
+		t.Fatalf("remote post-wrap-up exploration = %d, want 0", again)
+	}
+	prompt, errText := cb.IterationRefusalReport(136, 48)
+	if prompt == "" || !codingLoopExplorationStalled(errText) {
+		t.Fatalf("remote exploration refusal report = (%q, %q), want non-empty prompt and exploration stalled error", prompt, errText)
+	}
+}

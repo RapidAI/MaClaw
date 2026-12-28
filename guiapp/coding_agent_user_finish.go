@@ -171,6 +171,13 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 			}
 			return note
 		}
+		if codingLoopExplorationStalled(result.Error) {
+			note := codingExplorationStalledParagraph(result.Error)
+			if summary != "" && !codingAgentSummaryIsIterationFallback(summary) && !codingAgentSummaryLooksSuccessful(summary) {
+				return summary + "\n\n" + note
+			}
+			return note
+		}
 		if codingLoopIterationExhausted(result.Error) {
 			limit := codingIterationLimitParagraph()
 			if summary != "" && !codingAgentSummaryIsIterationFallback(summary) && !codingAgentSummaryLooksSuccessful(summary) {
@@ -738,6 +745,47 @@ func codingLoopMutationStalled(errText string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(errText)), codingMutationStalledErrorPrefix)
 }
 
+func codingLoopExplorationStalled(errText string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(errText)), codingExplorationStalledErrorPrefix)
+}
+
+func codingExplorationStalledIterations(errText string) int {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	const marker = "saturated after "
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return 0
+	}
+	rest := lower[idx+len(marker):]
+	n := 0
+	for i := 0; i < len(rest); i++ {
+		ch := rest[i]
+		if ch < '0' || ch > '9' {
+			break
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}
+
+func codingExplorationStalledParagraph(errText string) string {
+	if n := codingExplorationStalledIterations(errText); n > 0 {
+		return fmt.Sprintf(
+			codingExecText(
+				"Stopped after %d read-only exploration iterations without new progress; automatic continuation was paused by the exploration stall guard. Review the findings above or narrow the scope before continuing.",
+				"只读探查在共执行 %d 次迭代后未产生新进展，自动续轮已被探索停滞保护暂停。请查看上方已收集结论，或缩小范围后再继续。",
+				"唯讀探查在共執行 %d 次迭代後未產生新進展，自動續輪已被探索停滯保護暫停。請查看上方已收集結論，或縮小範圍後再繼續。",
+			),
+			n,
+		)
+	}
+	return codingExecText(
+		"Stopped because read-only exploration saturated; automatic continuation was paused by the exploration stall guard. Review the findings above or narrow the scope before continuing.",
+		"只读探查已饱和且未产生新进展，自动续轮已被探索停滞保护暂停。请查看上方已收集结论，或缩小范围后再继续。",
+		"唯讀探查已飽和且未產生新進展，自動續輪已被探索停滯保護暫停。請查看上方已收集結論，或縮小範圍後再繼續。",
+	)
+}
+
 func codingMutationStalledIterations(errText string) int {
 	lower := strings.ToLower(strings.TrimSpace(errText))
 	const marker = "no workspace mutation in "
@@ -1258,7 +1306,7 @@ func remoteCodingStickyStep(result *RemoteCodingSubAgentResult) (stepStatus, sum
 		stepStatus = mcpStatusNeedsConfirmation
 		summary = mcpApprovalWaitErrorText
 	}
-	if stepStatus == codingStepFailed && (codingLoopIterationExhausted(result.Error) || codingLoopMutationStalled(result.Error)) {
+	if stepStatus == codingStepFailed && (codingLoopIterationExhausted(result.Error) || codingLoopMutationStalled(result.Error) || codingLoopExplorationStalled(result.Error)) {
 		stepStatus = codingStepPaused
 		summary = stickyCodingCarrySummary(result.Summary, result.Error)
 	}
@@ -1315,7 +1363,7 @@ func remoteCodingResultIsCancel(result *RemoteCodingSubAgentResult) bool {
 // interrupted; a prior-step skip would count them done. An iteration cap
 // leaves them for the next round. A real failure still records the skip.
 func remoteCodingDependentsAfterStop(status, errText string) string {
-	if remoteCodingHostSuccess(status) || remoteCodingResultIsUserCancel(status) || codingLoopIterationExhausted(errText) || codingLoopMutationStalled(errText) {
+	if remoteCodingHostSuccess(status) || remoteCodingResultIsUserCancel(status) || codingLoopIterationExhausted(errText) || codingLoopMutationStalled(errText) || codingLoopExplorationStalled(errText) {
 		return ""
 	}
 	// A crash/expired-attempt interrupt leaves the tail pending, exactly like

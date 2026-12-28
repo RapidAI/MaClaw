@@ -774,7 +774,7 @@ func pdfStyleClientError(err error) error {
 	}
 	switch {
 	case strings.Contains(err.Error(), "pdf_style_motif_invalid"):
-		return fmt.Errorf("版式必须是顶栏、立柱、双框、色带、粗线、侧栏、铭牌、基线、悬带、折角之一")
+		return fmt.Errorf("版式必须是顶栏、立柱、双框、色带、粗线、侧栏、铭牌、基线、悬带、折角、地平线、植物、拱廊之一")
 	case strings.Contains(err.Error(), "pdf_style_id_invalid"), strings.Contains(err.Error(), "pdf_style_id_taken"):
 		return fmt.Errorf("风格编号不可用")
 	case strings.Contains(err.Error(), "pdf_style_label_invalid"):
@@ -797,15 +797,30 @@ func pdfStyleLanguagePrompt(base, lang string) string {
 	return agent.AppendResponseLanguageRules(base, lang)
 }
 
-const pdfStyleSystemPrompt = `你是正式文档的版式设计师。根据用户需求设计一套可复用的 PDF 风格。只输出一个 JSON 对象，不要解释。
+const pdfStyleSystemPrompt = `你是资深书籍与品牌画册的版式设计师。根据用户需求设计一套自然、有层次、富有手工温度且可复用的 PDF 风格，避免生硬、模板化的 AI 味。只输出一个 JSON 对象，不要解释。
 字段：
-id：英文小写和短横线，2-32 字符，不要用 gazette、brief、dossier、atlas、ledger、official、academic、weekly、medical、legal、tech、course、finance、plan、minutes、manual、swiss、steel、violet、ember、summit
-label：不超过 8 个字符
-summary：不超过 28 个字，说明这套版式适合什么文书、主色是什么
+id：英文小写和短横线，2-32 字符，不要用 gazette、brief、dossier、atlas、ledger、official、academic、weekly、medical、legal、tech、course、finance、plan、minutes、manual、swiss、steel、violet、ember、summit、dawn、sage、gallery
+label：不超过 8 个字符，自然克制、有画面感
+summary：不超过 28 个字，说明适合什么文书、气质与主色调
 keywords：2 到 6 个关键词，每个至少 2 个字
-motif：版式，必须是 masthead、rail、frame、band、ledger、sidebar、plate、baseline、ribbon、apex 之一。masthead 是整页顶栏加朱红粗线，rail 是左侧色柱，frame 是金线双框和居中标题，band 是顶部细带加短色标，ledger 是粗线压题、标题更紧，sidebar 是左侧窄色柱加分节标题，plate 是顶部色板加四角饰线，baseline 是瑞士基线网格加方形标，ribbon 是悬带折角加金收边，apex 是层叠山峰加金色标记
+motif：版式（根据内容气质灵活选择，不要总选 masthead），必须是 masthead、rail、frame、band、ledger、sidebar、plate、baseline、ribbon、apex、horizon、botanic、arch 之一。
+- masthead：三层流畅 S 波浪顶栏配同心圆弧与底部呼应波浪
+- rail：双层曲线扫掠侧栏配弧光装饰与有机色块
+- frame：大圆角双线框配有机光晕与对称波浪饰线
+- band：非对称双波浪色带配弧形飘带与圆角胶囊簇
+- ledger：双波浪重线压题配圆角浅底网格卡片
+- sidebar：曲线书脊窄侧栏配同心弧与圆点韵律
+- plate：悬浮圆角铭牌配圆角 L 形角标
+- baseline：现代同心弧配柔和波浪基线网格
+- ribbon：多层流动 S 波浪悬带配弧形卷尾
+- apex：高斯平滑层叠远山配日晕同心弧与底部山影
+- horizon：晨光同心半弧与层叠地平线波浪
+- botanic：水彩感有机植物色块与流动曲边
+- arch：圆拱画廊框景与黄铜细弧
 colors：6 位十六进制，不要带 #。必须包含 ink、navy、accent、gold、meta、rule、quote、link、on_dark
-页面底色保持白色。ink、navy、meta、quote、link 必须在白底上清楚，不要用浅灰。accent 和 rule 要饱和。on_dark 是深色顶栏上的浅色字。`
+配色审美要求：
+- 像自然纸媒与设计师手调的矿物/植物/建筑色系（如陶土、鼠尾草绿、靛蓝、赭石、松烟、琥珀、梅子灰、海雾蓝、胡桃棕），避免廉价电光蓝、霓虹青、纯黑 #000000 或刺眼荧光色。
+- 页面底色为白纸，ink、navy、meta、quote、link 必须在白底上清晰易读（深色有温度），accent 与 gold 保持适中饱和度并相互和谐，on_dark 是深色波浪/侧栏上的柔和浅色字。`
 
 // prepareDocumentStyleModel keeps a short JSON answer from being eaten by
 // chain-of-thought. Models that cannot skip the trace use their cheapest

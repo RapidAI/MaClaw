@@ -1,6 +1,6 @@
 import { localizeText } from '../i18n';
 
-export type SettingsTabId = 'general' | 'proxy' | 'ui' | 'pet' | 'programmingTools' | 'latex' | 'searchEngine' | 'redeem' | 'skills' | 'mcp' | 'llm' | 'llmCache' | 'pptStyles' | 'pdfStyles' | 'embedding' | 'memory' | 'userData' | 'knowledge' | 'misData' | 'virtualEmployee' | 'im' | 'email' | 'github' | 'cloudAgent' | 'tokenBank' | 'security' | 'migration' | 'system' | 'bubao' | 'hardware' | 'assetManagement';
+export type SettingsTabId = 'general' | 'proxy' | 'ui' | 'pet' | 'programmingTools' | 'latex' | 'searchEngine' | 'redeem' | 'skills' | 'mcp' | 'llm' | 'agentShare' | 'llmCache' | 'pptStyles' | 'pdfStyles' | 'embedding' | 'memory' | 'userData' | 'knowledge' | 'misData' | 'virtualEmployee' | 'im' | 'email' | 'github' | 'cloudAgent' | 'tokenBank' | 'security' | 'migration' | 'system' | 'bubao' | 'hardware' | 'assetManagement';
 
 /**
  * Tabs that actually render a settings body panel (rail + SettingsActiveContent).
@@ -17,6 +17,7 @@ export const SETTINGS_CONTENT_TAB_IDS = [
     'pdfStyles',
     'searchEngine',
     'llm',
+    'agentShare',
     'llmCache',
     'embedding',
     'memory',
@@ -95,6 +96,7 @@ const settingsTabGroupById: Partial<Record<SettingsTabId, SettingsTabGroupId>> =
     pdfStyles: 'essentials',
     searchEngine: 'ai',
     llm: 'ai',
+    agentShare: 'ai',
     llmCache: 'ai',
     embedding: 'ai',
     memory: 'data',
@@ -139,6 +141,7 @@ const settingsTabIcons: Record<SettingsTabId, string> = {
     skills: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2" width="10" height="12" rx="1.5"/><path d="M6 5h4M6 7.5h4M6 10h2"/></svg>',
     mcp: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="6" height="4" rx="1"/><rect x="5" y="10" width="6" height="4" rx="1"/><path d="M8 6v4"/><path d="M4 8h8"/></svg>',
     llm: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx="2"/><circle cx="6" cy="7" r="1"/><circle cx="10" cy="7" r="1"/><path d="M6 10.5c.5.6 1.2 1 2 1s1.5-.4 2-1"/></svg>',
+    agentShare: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="8" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.8 7.1l4.4-2.2M5.8 8.9l4.4 2.2"/></svg>',
     llmCache: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v4c0 1.1 2.2 2 5 2s5-.9 5-2V4"/><path d="M3 8v4c0 1.1 2.2 2 5 2s5-.9 5-2V8"/></svg>',
     pptStyles: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M2 6h12"/><circle cx="4.5" cy="4.5" r="0.6" fill="currentColor" stroke="none"/><path d="M5 9.5h6"/></svg>',
     pdfStyles: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 1.5h5l3 3V14.5H4z"/><path d="M9 1.5V4.5h3"/><path d="M6 8h4M6 10.5h4"/><path d="M4 6.2h8" stroke-width="2"/></svg>',
@@ -224,6 +227,12 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
             label: textForLang(lang, 'LLM Config', '大模型配置', '大模型配置'),
             desc: textForLang(lang, 'Configure LLM for MaClaw agent', '配置 MaClaw 代理使用的大模型', '配置 MaClaw 代理使用的大模型'),
             icon: settingsTabIcons.llm,
+        },
+        {
+            id: 'agentShare' as const,
+            label: textForLang(lang, 'Agent Share', 'Agent Share', 'Agent Share'),
+            desc: textForLang(lang, 'Peer LLM sharing requests, multi-model allocation, and token limits', '对端大模型分享请求、多服务商模型分配与 Token 上限', '對端大模型分享請求、多服務商模型分配與 Token 上限'),
+            icon: settingsTabIcons.agentShare,
         },
         {
             id: 'llmCache' as const,

@@ -11,15 +11,18 @@ import (
 
 const browserObserveScript = `(function () {
   const __maclawProbe = false;
+  function stripInvisible(input) {
+    return String(input || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g, '');
+  }
   function shortText(input, limit) {
-    const s = String(input || '').replace(/\s+/g, ' ').trim();
+    const s = stripInvisible(input).replace(/\s+/g, ' ').trim();
     return s.length > limit ? s.slice(0, limit) : s;
   }
   let __maclawMainText = null;
   function mainDocumentText() {
     if (__maclawMainText != null) return __maclawMainText;
     try {
-      __maclawMainText = String((document.body && (document.body.innerText || document.body.textContent)) || '').replace(/\s+/g, ' ').trim();
+      __maclawMainText = stripInvisible((document.body && (document.body.innerText || document.body.textContent)) || '').replace(/\s+/g, ' ').trim();
     } catch (e) {
       __maclawMainText = '';
     }
@@ -50,7 +53,7 @@ const browserObserveScript = `(function () {
       }
     }
     walk(document);
-    return String(parts.join(' ')).replace(/\s+/g, ' ').trim();
+    return stripInvisible(parts.join(' ')).replace(/\s+/g, ' ').trim();
   }
   // Keep a long leading prefix. Append a payable line or a ship-to line that
   // sits past it. Marker order matches payableMarkers. Payable markers stay on
@@ -97,8 +100,13 @@ const browserObserveScript = `(function () {
   function nthIndex(el) {
     const parent = el && el.parentElement;
     if (!parent) return 1;
-    const siblings = Array.from(parent.children).filter((child) => child.tagName === el.tagName);
-    return Math.max(1, siblings.indexOf(el) + 1);
+    const tag = el.tagName;
+    let idx = 1;
+    for (let sib = parent.firstElementChild; sib; sib = sib.nextElementSibling) {
+      if (sib === el) return idx;
+      if (sib.tagName === tag) idx++;
+    }
+    return idx;
   }
   function attrSel(name, value) {
     const v = String(value)
@@ -109,18 +117,33 @@ const browserObserveScript = `(function () {
       .replace(/\f/g, '\\c ');
     return '[' + name + '="' + v + '"]';
   }
-  function queryAllDeep(root, selector) {
-    const out = [];
+  const __maclawRootsCache = new WeakMap();
+  function queryRootsOf(root) {
+    if (!root || !root.querySelectorAll) return [];
+    const cached = __maclawRootsCache.get(root);
+    if (cached) return cached;
+    const roots = [root];
     function walk(node) {
-      if (!node || !node.querySelectorAll) return;
-      try { out.push.apply(out, node.querySelectorAll(selector)); } catch (e) {}
       let all = [];
       try { all = node.querySelectorAll('*'); } catch (e) { return; }
-      for (const el of all) {
-        if (el.shadowRoot) walk(el.shadowRoot);
+      for (let i = 0; i < all.length; i++) {
+        const sr = all[i].shadowRoot;
+        if (sr) {
+          roots.push(sr);
+          walk(sr);
+        }
       }
     }
     walk(root);
+    __maclawRootsCache.set(root, roots);
+    return roots;
+  }
+  function queryAllDeep(root, selector) {
+    const out = [];
+    const roots = queryRootsOf(root);
+    for (let i = 0; i < roots.length; i++) {
+      try { out.push.apply(out, roots[i].querySelectorAll(selector)); } catch (e) {}
+    }
     return out;
   }
   function queryIframes(root) {
@@ -169,7 +192,13 @@ const browserObserveScript = `(function () {
   }
   function isUnique(sel, doc) {
     try {
-      return queryAllDeep(doc || document, sel).length === 1;
+      const roots = queryRootsOf(doc || document);
+      let count = 0;
+      for (let i = 0; i < roots.length; i++) {
+        count += roots[i].querySelectorAll(sel).length;
+        if (count > 1) return false;
+      }
+      return count === 1;
     } catch (e) {
       return false;
     }
@@ -273,15 +302,77 @@ const browserObserveScript = `(function () {
     if (style && (style.display === 'none' || style.visibility === 'hidden')) return true;
     return false;
   }
+  function isGridRole(role) {
+    return role === 'gridcell' || role === 'cell' || role === 'row' || role === 'columnheader' || role === 'rowheader';
+  }
+  function isPrimaryControl(el, rawRole) {
+    const tag = String((el && el.tagName) || '').toLowerCase();
+    if (tag === 'a' || tag === 'button' || tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'option' || tag === 'summary') return true;
+    if (el && el.getAttribute && el.getAttribute('contenteditable') === 'true') return true;
+    return rawRole === 'button' || rawRole === 'link' || rawRole === 'tab' || rawRole === 'menuitem' || rawRole === 'textbox' || rawRole === 'combobox' || rawRole === 'checkbox' || rawRole === 'radio' || rawRole === 'searchbox' || rawRole === 'switch' || rawRole === 'option';
+  }
   function collectFromRoot(root, frameId, refs, seen, idxHolder) {
     const selector = 'a,button,input,textarea,select,option,[role],summary,[onclick],[contenteditable="true"],[tabindex]';
-    const candidates = queryAllDeep(root, selector);
-    candidates.forEach((el) => {
-      if (!el || seen.has(el)) return;
+    const rawCandidates = queryAllDeep(root, selector);
+    const heavy = rawCandidates.length > 300;
+    const heavyMaxRefs = 320;
+    const heavyMaxCells = 60;
+    let boxW = 0;
+    let boxH = 0;
+    try {
+      const docEl = root.documentElement || (root.ownerDocument && root.ownerDocument.documentElement);
+      if (docEl) { boxW = docEl.clientWidth || 0; boxH = docEl.clientHeight || 0; }
+    } catch (e) {}
+    if (!(boxW > 0)) boxW = innerWidth || 0;
+    if (!(boxH > 0)) boxH = innerHeight || 0;
+
+    // On heavy SPA/spreadsheet pages (DingTalk, Feishu, etc. with thousands of
+    // [role]/[tabindex] nodes), prioritize visible in-viewport primary controls
+    // first, cap repetitive grid cells (counted only when visible), and avoid
+    // innerText layout reflows.
+    const inViewPrimary = [];
+    const inViewOther = [];
+    const offViewPrimary = [];
+    const offViewOther = [];
+    const baseLen = refs.length;
+    for (let i = 0; i < rawCandidates.length; i++) {
+      const el = rawCandidates[i];
+      if (!el || seen.has(el)) continue;
       seen.add(el);
-      if (isHidden(el)) return;
+      if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') continue;
+      const isOpt = !!(el.matches && el.matches('option'));
       const rect = el.getBoundingClientRect();
-      if ((rect.width <= 0 || rect.height <= 0) && !(el.matches && el.matches('option'))) return;
+      if ((rect.width <= 0 || rect.height <= 0) && !isOpt) continue;
+      const inViewport = rect.bottom > 0 && rect.right > 0 && rect.top < boxH && rect.left < boxW;
+      if (heavy) {
+        const rawRole = String((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+        const primary = isPrimaryControl(el, rawRole);
+        if (!primary && (rawRole === 'presentation' || rawRole === 'none')) continue;
+        const isCell = isGridRole(rawRole);
+        if (isCell && !inViewport) continue;
+        const entry = { el: el, rect: rect, inViewport: inViewport, isCell: isCell };
+        if (inViewport) {
+          if (primary) inViewPrimary.push(entry);
+          else inViewOther.push(entry);
+        } else if (primary) {
+          if (offViewPrimary.length < heavyMaxRefs) offViewPrimary.push(entry);
+        } else if (offViewOther.length < heavyMaxRefs) {
+          offViewOther.push(entry);
+        }
+      } else {
+        inViewPrimary.push({ el: el, rect: rect, inViewport: inViewport, isCell: false });
+      }
+    }
+    const ordered = heavy ? inViewPrimary.concat(inViewOther, offViewPrimary, offViewOther) : inViewPrimary;
+    let cellCount = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      if (heavy && refs.length - baseLen >= heavyMaxRefs) break;
+      const item = ordered[i];
+      if (heavy && item.isCell && cellCount >= heavyMaxCells) continue;
+      const el = item.el;
+      const rect = item.rect;
+      if (isHidden(el)) continue;
+      if (heavy && item.isCell) cellCount++;
       const disabled = isDisabled(el);
       const inputType = String((el.getAttribute && (el.getAttribute('type') || el.type)) || '').toLowerCase();
       let role = (el.getAttribute && el.getAttribute('role')) || '';
@@ -293,7 +384,8 @@ const browserObserveScript = `(function () {
         else if (el.tagName === 'A') role = 'link';
         else role = el.tagName.toLowerCase();
       }
-      const text = shortText(el.innerText || el.textContent || '', 120);
+      const rawText = heavy ? (el.textContent || '') : (el.innerText || el.textContent || '');
+      const text = shortText(rawText, 120);
       const name = shortText(el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('name') || text, 120);
       let value = '';
       if (inputType !== 'password') {
@@ -305,16 +397,7 @@ const browserObserveScript = `(function () {
         }
       }
       const candidates = selectorCandidatesFor(el);
-      const selector = candidates.length > 0 ? candidates[0] : '';
-      let boxW = 0;
-      let boxH = 0;
-      try {
-        const docEl = root.documentElement || (root.ownerDocument && root.ownerDocument.documentElement);
-        if (docEl) { boxW = docEl.clientWidth || 0; boxH = docEl.clientHeight || 0; }
-      } catch (e) {}
-      if (!(boxW > 0)) boxW = innerWidth || 0;
-      if (!(boxH > 0)) boxH = innerHeight || 0;
-      const inViewport = rect.bottom > 0 && rect.right > 0 && rect.top < boxH && rect.left < boxW;
+      const sel = candidates.length > 0 ? candidates[0] : '';
       refs.push({
         ref: '@e' + idxHolder.n++,
         frame_id: frameId,
@@ -325,22 +408,23 @@ const browserObserveScript = `(function () {
         text: text,
         checked: !!el.checked,
         value: value,
-        selector: selector,
+        selector: sel,
         selector_candidates: candidates,
         stable_key: [el.tagName.toLowerCase(), el.id || '', el.getAttribute('name') || '', role || '', name || text || '', String(nthIndex(el))].join('|'),
         bounding_box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
         stability_score: el.id ? 1 : (el.getAttribute('name') ? 0.92 : ((el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-qa')) ? 0.9 : 0.72)),
         disabled: disabled,
         visible: true,
-        in_viewport: inViewport
+        in_viewport: item.inViewport
       });
-    });
+    }
   }
   const refs = [];
   const seen = new Set();
   const idxHolder = { n: 1 };
   collectFromRoot(document, 'main', refs, seen, idxHolder);
-  const frames = [{ frame_id: 'main', url: location.href, name: '', title: document.title }];
+  const cleanTitle = shortText(document.title || '', 200);
+  const frames = [{ frame_id: 'main', url: location.href, name: '', title: cleanTitle }];
   function collectFrames(doc, parentId) {
     queryIframes(doc).forEach((frame, i) => {
       const frameId = frame.name || frame.id || (parentId === 'main' ? ('iframe-' + i) : (parentId + '-' + i));
@@ -359,7 +443,7 @@ const browserObserveScript = `(function () {
   const excerptSource = __maclawProbe ? mainDocumentText() : fullText;
   return JSON.stringify({
     url: location.href,
-    title: document.title,
+    title: cleanTitle,
     ready_state: document.readyState,
     frame_tree: frames,
     page_text_excerpt: excerptSourceForModel(excerptSource, excerptLimit),

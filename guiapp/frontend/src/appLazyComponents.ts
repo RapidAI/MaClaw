@@ -25,6 +25,7 @@ export const AssetManagementPanel = lazy(() => import('./components/settings/Ass
 export const MigrationSettingsPanel = lazy(() => import('./components/settings/MigrationSettingsPanel').then((module) => ({ default: module.MigrationSettingsPanel })));
 export const ProxySettingsPanel = lazy(() => import('./components/settings/ProxySettingsPanel').then((module) => ({ default: module.ProxySettingsPanel })));
 export const LLMCacheSettingsPanel = lazy(() => import('./components/settings/LLMCacheSettingsPanel').then((module) => ({ default: module.LLMCacheSettingsPanel })));
+export const AgentShareSettingsPanel = lazy(() => import('./components/settings/AgentShareSettingsPanel').then((module) => ({ default: module.AgentShareSettingsPanel })));
 export const VirtualEmployeeSettingsPanel = lazy(() => import('./components/settings/VirtualEmployeeSettingsPanel').then((module) => ({ default: module.VirtualEmployeeSettingsPanel })));
 export const TutorialPage = lazy(() => import('./components/pages/TutorialPage').then((module) => ({ default: module.TutorialPage })));
 export const ApiStorePage = lazy(() => import('./components/pages/ApiStorePage').then((module) => ({ default: module.ApiStorePage })));

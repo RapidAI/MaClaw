@@ -21,6 +21,9 @@ const (
 	MotifBaseline = "baseline"
 	MotifRibbon   = "ribbon"
 	MotifApex     = "apex"
+	MotifHorizon  = "horizon"
+	MotifBotanic  = "botanic"
+	MotifArch     = "arch"
 )
 
 // Style is one PDF visual system: a layout motif plus the colors that system paints.
@@ -276,6 +279,33 @@ func builtinStyles() []Style {
 			Motif:       MotifApex, Builtin: true,
 			Colors: StyleColors{Ink: "1C2237", Navy: "1C2A4A", Accent: "2F5DB3", Gold: "A16207", Meta: "4A5570", Rule: "1C2A4A", Quote: "2E4170", Link: "2F5DB3", OnDark: "F0F4FF"},
 		},
+		{
+			ID: "dawn", Label: "晨曦画报", LabelEn: "Dawn Horizon", LabelHant: "晨曦畫報",
+			Summary:     "柔暖晨光弧线与层叠地平线，适合愿景发布与人文报告。",
+			SummaryEn:   "Warm sunrise arcs and layered horizon for vision decks and stories.",
+			SummaryHant: "柔暖晨光弧線與層疊地平線，適合願景發布與人文報告。",
+			Keywords:    []string{"愿景", "晨曦", "画报", "人文", "展望"},
+			Motif:       MotifHorizon, Builtin: true,
+			Colors: StyleColors{Ink: "2B2420", Navy: "4A332D", Accent: "B5543A", Gold: "8F6A2E", Meta: "5E5049", Rule: "B5543A", Quote: "7A3E2D", Link: "9E4530", OnDark: "FAF4EE"},
+		},
+		{
+			ID: "sage", Label: "森屿手札", LabelEn: "Sage Botanic", LabelHant: "森嶼手札",
+			Summary:     "鼠尾草绿有机色块与流动曲边，适合自然、ESG与品牌手记。",
+			SummaryEn:   "Organic sage washes and flowing curves for nature, ESG, and journals.",
+			SummaryHant: "鼠尾草綠有機色塊與流動曲邊，適合自然、ESG與品牌手記。",
+			Keywords:    []string{"自然", "生态", "环保", "手札", "植物"},
+			Motif:       MotifBotanic, Builtin: true,
+			Colors: StyleColors{Ink: "262E28", Navy: "2F4A3B", Accent: "527962", Gold: "8C6F38", Meta: "4F5C52", Rule: "3E634D", Quote: "2F4A3B", Link: "355E47", OnDark: "F3F6F1"},
+		},
+		{
+			ID: "gallery", Label: "拱廊策展", LabelEn: "Gallery Arch", LabelHant: "拱廊策展",
+			Summary:     "圆拱画廊框景与黄铜细弧，适合策展、画册与精品提案。",
+			SummaryEn:   "Rounded gallery arch frame and brass curves for curatorial brochures.",
+			SummaryHant: "圓拱畫廊框景與黃銅細弧，適合策展、畫冊與精品提案。",
+			Keywords:    []string{"策展", "画册", "艺术", "展览", "精品"},
+			Motif:       MotifArch, Builtin: true,
+			Colors: StyleColors{Ink: "2B2328", Navy: "463242", Accent: "8F4E5A", Gold: "8A6B32", Meta: "5B4F56", Rule: "463242", Quote: "6E3A44", Link: "463242", OnDark: "FAF5F3"},
+		},
 	}
 }
 
@@ -527,6 +557,12 @@ func normalizeMotif(raw string) (string, error) {
 		return MotifRibbon, nil
 	case MotifApex, "折角", "山峰":
 		return MotifApex, nil
+	case MotifHorizon, "地平线", "晨光":
+		return MotifHorizon, nil
+	case MotifBotanic, "植物", "自然", "森屿":
+		return MotifBotanic, nil
+	case MotifArch, "拱门", "画廊", "拱廊":
+		return MotifArch, nil
 	default:
 		return "", fmt.Errorf("pdf_style_motif_invalid")
 	}
@@ -786,6 +822,45 @@ func (s Style) headingLook(prefix string) (size, color, align string) {
 			return "15pt", accent, ""
 		default:
 			return "18pt", navy, ""
+		}
+	case MotifHorizon:
+		switch prefix {
+		case "##### ":
+			return "8.5pt", gold, ""
+		case "#### ":
+			return "9.5pt", accent, ""
+		case "### ":
+			return "11.5pt", navy, ""
+		case "## ":
+			return "14.5pt", accent, ""
+		default:
+			return "18pt", navy, ""
+		}
+	case MotifBotanic:
+		switch prefix {
+		case "##### ":
+			return "8.5pt", gold, ""
+		case "#### ":
+			return "9.5pt", accent, ""
+		case "### ":
+			return "11.5pt", navy, ""
+		case "## ":
+			return "14.5pt", navy, ""
+		default:
+			return "17.5pt", ink, ""
+		}
+	case MotifArch:
+		switch prefix {
+		case "##### ":
+			return "8.5pt", gold, "center"
+		case "#### ":
+			return "9.5pt", accent, "center"
+		case "### ":
+			return "11.5pt", navy, ""
+		case "## ":
+			return "14.5pt", navy, "center"
+		default:
+			return "18pt", navy, "center"
 		}
 	default:
 		switch prefix {

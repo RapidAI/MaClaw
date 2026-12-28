@@ -321,3 +321,140 @@ func TestDelegatedRunEndReportsToPrimaryMailbox(t *testing.T) {
 		t.Fatalf("report = %#v", n)
 	}
 }
+
+func TestListBotsForUserIncludesResolvedLLMProvider(t *testing.T) {
+	ctx := context.Background()
+	writeRec := func(t *testing.T, rec record) *Service {
+		t.Helper()
+		rec.BaseURL = "http://example.invalid"
+		rec.AccessToken = "tok"
+		rec.AdminSecret = "adm"
+		rec.Principals = []ownerPrincipal{{HubUserID: "alice", TenantID: "t", UserID: "u_alice"}}
+		rec.Grants = []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}}
+		rec.Bots = []Bot{{ID: "bot_1", Name: "一号", OwnerUserID: "alice", InstanceID: "inst_1", CreatedAt: "2026-01-01T00:00:00Z"}}
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings := &memSettings{}
+		if err := settings.Set(ctx, storageKey("tenant-a"), string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		return NewService(settings)
+	}
+
+	t.Run("default official service", func(t *testing.T) {
+		svc := writeRec(t, record{})
+		items, err := svc.ListBotsForUser(ctx, "tenant-a", "alice")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%#v err=%v", items, err)
+		}
+		if !items[0].LLMProviderOfficial || items[0].LLMProvider != "" {
+			t.Fatalf("got provider=%q official=%v, want official=true", items[0].LLMProvider, items[0].LLMProviderOfficial)
+		}
+	})
+
+	t.Run("default tenant provider", func(t *testing.T) {
+		svc := writeRec(t, record{
+			LLM: llmSettings{
+				Current:   "p1",
+				Providers: []llmProvider{{ID: "p1", Name: "DeepSeek", Key: "sk-test", Model: "deepseek-chat"}},
+			},
+		})
+		items, err := svc.ListBotsForUser(ctx, "tenant-a", "alice")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%#v err=%v", items, err)
+		}
+		if items[0].LLMProvider != "DeepSeek" || items[0].LLMProviderOfficial {
+			t.Fatalf("got provider=%q official=%v, want DeepSeek", items[0].LLMProvider, items[0].LLMProviderOfficial)
+		}
+	})
+
+	t.Run("owner custom provider overrides tenant default", func(t *testing.T) {
+		svc := writeRec(t, record{
+			LLM: llmSettings{
+				Current:   "p1",
+				Providers: []llmProvider{{ID: "p1", Name: "DeepSeek", Key: "sk-test", Model: "deepseek-chat"}},
+			},
+			OwnerBotLLMs: map[string]*ownerBotLLM{
+				"alice": {
+					Mode:       "custom",
+					Foreground: &ownerLLMOverride{Name: "我的OpenAI", Key: "sk-own", Model: "gpt-4o"},
+				},
+			},
+		})
+		items, err := svc.ListBotsForUser(ctx, "tenant-a", "alice")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%#v err=%v", items, err)
+		}
+		if items[0].LLMProvider != "我的OpenAI" || items[0].LLMProviderOfficial {
+			t.Fatalf("got provider=%q official=%v, want 我的OpenAI", items[0].LLMProvider, items[0].LLMProviderOfficial)
+		}
+	})
+
+	t.Run("custom foreground inherit falls back to service default not background", func(t *testing.T) {
+		svc := writeRec(t, record{
+			LLM: llmSettings{
+				Current:   "p1",
+				Providers: []llmProvider{{ID: "p1", Name: "DeepSeek", Key: "sk-test", Model: "deepseek-chat"}},
+			},
+			OwnerBotLLMs: map[string]*ownerBotLLM{
+				"alice": {
+					Mode:       "custom",
+					Background: &ownerLLMOverride{Name: "MyBG", Key: "sk-bg", Model: "gpt-4o-mini"},
+				},
+			},
+		})
+		items, err := svc.ListBotsForUser(ctx, "tenant-a", "alice")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%#v err=%v", items, err)
+		}
+		if items[0].LLMProvider != "DeepSeek" || items[0].LLMProviderOfficial {
+			t.Fatalf("got provider=%q official=%v, want DeepSeek", items[0].LLMProvider, items[0].LLMProviderOfficial)
+		}
+	})
+
+	t.Run("tenant pinned foreground role wins over current", func(t *testing.T) {
+		svc := writeRec(t, record{
+			LLM: llmSettings{
+				Current: "p1",
+				Providers: []llmProvider{
+					{ID: "p1", Name: "DeepSeek", Key: "sk-1", Model: "deepseek-chat"},
+					{ID: "p2", Name: "Qwen", Key: "sk-2", Model: "qwen-max"},
+				},
+				Roles: LLMRoles{
+					Foreground: LLMRoleAssignment{Mode: "pin", Provider: "p2"},
+				},
+			},
+		})
+		items, err := svc.ListBotsForUser(ctx, "tenant-a", "alice")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%#v err=%v", items, err)
+		}
+		if items[0].LLMProvider != "Qwen" || items[0].LLMProviderOfficial {
+			t.Fatalf("got provider=%q official=%v, want Qwen", items[0].LLMProvider, items[0].LLMProviderOfficial)
+		}
+	})
+
+	t.Run("owner custom official foreground overrides tenant provider", func(t *testing.T) {
+		svc := writeRec(t, record{
+			LLM: llmSettings{
+				Current:   "p1",
+				Providers: []llmProvider{{ID: "p1", Name: "DeepSeek", Key: "sk-test", Model: "deepseek-chat"}},
+			},
+			OwnerBotLLMs: map[string]*ownerBotLLM{
+				"alice": {
+					Mode:       "custom",
+					Foreground: &ownerLLMOverride{Official: true, Model: "hub-default"},
+				},
+			},
+		})
+		items, err := svc.ListBotsForUser(ctx, "tenant-a", "alice")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%#v err=%v", items, err)
+		}
+		if !items[0].LLMProviderOfficial || items[0].LLMProvider != "" {
+			t.Fatalf("got provider=%q official=%v, want official=true", items[0].LLMProvider, items[0].LLMProviderOfficial)
+		}
+	})
+}

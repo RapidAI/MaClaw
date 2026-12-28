@@ -31,6 +31,8 @@ const (
 	hubInboundMessageMobileDigitalEmployeeTask hubInboundMessageType = "mobile.digital_employee_task"
 	hubInboundMessageAck                       hubInboundMessageType = "ack"
 	hubInboundMessageGitHubRepoMaint           hubInboundMessageType = "github.repo_maint"
+	hubInboundMessageAgentShareStatusChanged   hubInboundMessageType = "agent_share.status_changed"
+	hubInboundMessageAgentShareModelsUpdated   hubInboundMessageType = "agent_share.models_updated"
 	hubInboundMessageVEEvent                   hubInboundMessageType = "ve_event" // sentinel for all ve:* events
 )
 
@@ -85,6 +87,10 @@ func normalizeHubInboundMessageType(messageType string) hubInboundMessageType {
 		return hubInboundMessageAck
 	case hubInboundMessageGitHubRepoMaint:
 		return hubInboundMessageGitHubRepoMaint
+	case hubInboundMessageAgentShareStatusChanged:
+		return hubInboundMessageAgentShareStatusChanged
+	case hubInboundMessageAgentShareModelsUpdated:
+		return hubInboundMessageAgentShareModelsUpdated
 	default:
 		return hubInboundMessageUnknown
 	}

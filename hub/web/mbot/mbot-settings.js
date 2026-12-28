@@ -155,6 +155,8 @@
     if (bot.primary) tags.push("主机器人");
     var kind = app.mbotTypeLabel(bot);
     if (kind) tags.push(kind);
+    var provider = bot.llm_provider_official ? "官方服务" : (typeof bot.llm_provider === "string" ? bot.llm_provider.trim() : "");
+    if (provider) tags.push("服务商：" + provider);
     if (bot.id) tags.push(bot.id);
     meta.textContent = tags.join(" · ");
     var actions = document.createElement("div");
