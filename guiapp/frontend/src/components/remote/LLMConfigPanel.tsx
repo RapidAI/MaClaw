@@ -33,7 +33,7 @@ import { hubCapabilityModelOptions } from "../../utils/capabilityModelLabel";
 import { isProviderShareExcluded, LLMConfigProviderShareHeading, TokenBankShareChipButton } from "./TokenBankShareChipButton";
 import { agentProviderSwitchConfirmCopy, agentProviderSwitchPlan, type AgentProviderSwitchPlan, type AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
 import { cancelOrRemoveAgentShareConsumer, requestAgentShare, syncAgentShareConsumers } from "../../utils/agentShareApi";
-import { AgentShareRefreshButton } from "./AgentShareRefreshButton";
+import { AgentShareRefreshButton, mergeAgentShareProviders } from "./AgentShareRefreshButton";
 
 interface Props {
     lang?: string;
@@ -93,6 +93,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
     const [dlgToast, setDlgToast] = useState<LLMConfigToastData | null>(null);
     const [dlgDirty, setDlgDirty] = useState(false);
     const [agentShareSyncing, setAgentShareSyncing] = useState(false);
+    const agentShareSyncingRef = useRef(false);
     const dlgDirtyRef = useRef(false);
     dlgDirtyRef.current = dlgDirty;
     const [dlgTested, setDlgTested] = useState(false);
@@ -417,15 +418,12 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
     }, [loadProviders]);
 
     const mergeAgentShareIntoDialog = useCallback((nextProvs: LLMProvider[]) => {
-        setDlgProviders((prev) => {
-            if (!dlgDirtyRef.current) return nextProvs.map((p) => ({ ...p }));
-            const nonShare = prev.filter((p) => !p.is_agent_share);
-            const shareOnly = nextProvs.filter((p) => Boolean(p.is_agent_share)).map((p) => ({ ...p }));
-            return [...nonShare, ...shareOnly];
-        });
+        setDlgProviders((prev) => mergeAgentShareProviders(prev, nextProvs, dlgDirtyRef.current));
     }, []);
 
     const syncAgentShareInDialog = useCallback(async (manual: boolean) => {
+        if (agentShareSyncingRef.current) return;
+        agentShareSyncingRef.current = true;
         if (manual) setAgentShareSyncing(true);
         try {
             await syncAgentShareConsumers();
@@ -439,21 +437,28 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         } catch (err: any) {
             if (manual) setDlgToast({ ok: false, title: "Agent Share", detail: err?.message || String(err) });
         } finally {
+            agentShareSyncingRef.current = false;
             if (manual) setAgentShareSyncing(false);
         }
     }, [mergeAgentShareIntoDialog, t]);
 
     useEffect(() => {
+        let timer: number | null = null;
         const handler = () => {
-            void loadProviders();
-            if (!dlgOpenRef.current) return;
-            void GetMaclawLLMProviders().then((refreshed) => {
-                if (refreshed?.providers) mergeAgentShareIntoDialog(refreshed.providers as unknown as LLMProvider[]);
-            }).catch(() => {});
+            if (timer !== null) window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+                timer = null;
+                void loadProviders();
+                if (!dlgOpenRef.current) return;
+                void GetMaclawLLMProviders().then((refreshed) => {
+                    if (refreshed?.providers) mergeAgentShareIntoDialog(refreshed.providers as unknown as LLMProvider[]);
+                }).catch(() => {});
+            }, 80);
         };
         const clean1 = EventsOn("llm-profiles-changed", handler);
         const clean2 = EventsOn("agentshare:updated", handler);
         return () => {
+            if (timer !== null) window.clearTimeout(timer);
             if (typeof clean1 === 'function') clean1(); else EventsOff("llm-profiles-changed");
             if (typeof clean2 === 'function') clean2(); else EventsOff("agentshare:updated");
         };
@@ -1303,11 +1308,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             {t("Connection verified", "已验证连接", "已驗證連接")}
                                         </span>
                                     )}
-                                    <AgentShareRefreshButton
-                                        lang={lang}
-                                        syncing={agentShareSyncing}
-                                        onClick={() => void syncAgentShareInDialog(true)}
-                                    />
+                                    <AgentShareRefreshButton lang={lang} syncing={agentShareSyncing} onClick={() => void syncAgentShareInDialog(true)} />
                                 </div>
                             </div>
                             <div className="llm-config-provider-grid">

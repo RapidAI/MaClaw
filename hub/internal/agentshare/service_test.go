@@ -239,3 +239,53 @@ func TestAgentShareSameAccountMultiInstance(t *testing.T) {
 		t.Fatalf("expected pending reuse for m-laptop, got rel=%+v err=%v", rel2Again, err)
 	}
 }
+
+func TestAgentShareTokenCacheInvalidation(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestService(t)
+
+	rel, err := svc.CreateRequest(ctx, "t1", "u-alice", "13800138000", "")
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	if _, err := svc.RespondRequest(ctx, "t1", "u-bob", "m-bob-1", rel.ID, "accept"); err != nil {
+		t.Fatalf("RespondRequest: %v", err)
+	}
+	consumed, err := svc.ListConsumerRelations(ctx, "t1", "u-alice")
+	if err != nil || len(consumed) != 1 {
+		t.Fatalf("ListConsumerRelations: len=%d err=%v", len(consumed), err)
+	}
+	tok := consumed[0].Token
+
+	// Populate cache via Lite auth.
+	got, err := svc.AuthenticateShareTokenLite(ctx, tok)
+	if err != nil || got.Status != StatusActive {
+		t.Fatalf("expected active from lite auth, got %+v err=%v", got, err)
+	}
+
+	// Pause must immediately invalidate cache.
+	if _, err := svc.PauseGrant(ctx, "t1", "u-bob", rel.ID); err != nil {
+		t.Fatalf("PauseGrant: %v", err)
+	}
+	got, err = svc.AuthenticateShareTokenLite(ctx, tok)
+	if err != nil || got.Status != StatusPaused {
+		t.Fatalf("expected paused immediately after PauseGrant, got %+v err=%v", got, err)
+	}
+
+	// Resume must immediately invalidate cache.
+	if _, err := svc.ResumeGrant(ctx, "t1", "u-bob", "m-bob-1", rel.ID); err != nil {
+		t.Fatalf("ResumeGrant: %v", err)
+	}
+	got, err = svc.AuthenticateShareTokenLite(ctx, tok)
+	if err != nil || got.Status != StatusActive {
+		t.Fatalf("expected active immediately after ResumeGrant, got %+v err=%v", got, err)
+	}
+
+	// Delete must immediately invalidate cache and reject token.
+	if _, err := svc.DeleteGrant(ctx, "t1", "u-bob", rel.ID); err != nil {
+		t.Fatalf("DeleteGrant: %v", err)
+	}
+	if _, err := svc.AuthenticateShareTokenLite(ctx, tok); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound immediately after DeleteGrant, got %v", err)
+	}
+}

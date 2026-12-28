@@ -309,3 +309,165 @@ func TestLocalStoreListGrantIDsAndDeleteCascade(t *testing.T) {
 		t.Fatalf("expected only [as_b], got %v", ids)
 	}
 }
+
+func TestGatewaySSECoalescingPreservesOrderAndReducesFrames(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.UpsertGrant(ctx, LocalGrant{ShareID: "as_coal", ConsumerUserID: "u-a", ConsumerLabel: "A", Status: GrantStatusActive})
+	_ = st.ReplaceGrantModels(ctx, "as_coal", []ModelRule{
+		{ID: "r_coal", ShareID: "as_coal", LocalProviderID: "p1", LocalModel: "m1", ExposedModelID: "m1", IsDefault: true, Enabled: true},
+	})
+	gw := NewGateway(st, func(string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://p1.test", Protocol: "openai"}, true
+	})
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, _ corelib.MaclawLLMConfig, _ OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+		// Emit 3 reasoning deltas followed by 10 rapid small content deltas.
+		for _, r := range []string{"step1 ", "step2 ", "step3"} {
+			if err := cb.OnReasoningDelta(r); err != nil {
+				return nil, err
+			}
+		}
+		for _, tok := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+			if err := cb.OnContentDelta(tok); err != nil {
+				return nil, err
+			}
+		}
+		return &InvokeResult{
+			ReasoningContent: "step1 step2 step3",
+			Content:          "abcdefghij",
+			FinishReason:     "stop",
+			TotalTokens:      42,
+		}, nil
+	}}
+
+	hdr, body := runRelayCall(t, gw, "as_coal", OpenAIChatRequest{
+		Model:    "m1",
+		Messages: []any{map[string]any{"role": "user", "content": "hi"}},
+		Stream:   true,
+	})
+	if hdr.Status != http.StatusOK {
+		t.Fatalf("unexpected status: %+v", hdr)
+	}
+
+	var gotReasoning, gotContent strings.Builder
+	dataChunks := 0
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
+			continue
+		}
+		dataChunks++
+		var chunk openAISSEChunk
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &chunk); err != nil {
+			t.Fatalf("unmarshal chunk: %v (%s)", err, line)
+		}
+		if len(chunk.Choices) > 0 {
+			gotReasoning.WriteString(chunk.Choices[0].Delta.ReasoningContent)
+			gotContent.WriteString(chunk.Choices[0].Delta.Content)
+		}
+	}
+	if gotReasoning.String() != "step1 step2 step3" {
+		t.Fatalf("reasoning mismatch: got %q", gotReasoning.String())
+	}
+	if gotContent.String() != "abcdefghij" {
+		t.Fatalf("content mismatch: got %q", gotContent.String())
+	}
+	// 13 deltas + 1 finish chunk would be 14 uncoalesced; coalescing must collapse rapid deltas.
+	if dataChunks >= 10 {
+		t.Fatalf("expected coalesced SSE frames (<10), got %d", dataChunks)
+	}
+}
+
+func TestLocalStoreGetShareRulesUsageBatch(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.Local)
+	st.now = func() time.Time { return base }
+	ctx := context.Background()
+
+	_ = st.EnsureGrant(ctx, LocalGrant{ShareID: "as_batch", ConsumerUserID: "u1", ConsumerLabel: "U1", Status: GrantStatusActive})
+	// Calling EnsureGrant again with identical fields is a no-op.
+	if err := st.EnsureGrant(ctx, LocalGrant{ShareID: "as_batch", ConsumerUserID: "u1", ConsumerLabel: "U1", Status: GrantStatusActive}); err != nil {
+		t.Fatalf("EnsureGrant idempotent: %v", err)
+	}
+
+	rules := []ModelRule{
+		{ID: "r1", ShareID: "as_batch", LocalProviderID: "p1", LocalModel: "m1", ExposedModelID: "m1", Limit5hTokens: 500, Enabled: true},
+		{ID: "r2", ShareID: "as_batch", LocalProviderID: "p2", LocalModel: "m2", ExposedModelID: "m2", LimitDailyTokens: 1000, Enabled: true},
+	}
+	_ = st.ReplaceGrantModels(ctx, "as_batch", rules)
+	_ = st.RecordUsage(ctx, UsageRecord{ShareID: "as_batch", ModelRuleID: "r1", ExposedModelID: "m1", RequestID: "q1", TotalTokens: 600, Status: "ok", CreatedAt: base.Add(-1 * time.Hour).UnixMilli()})
+	_ = st.RecordUsage(ctx, UsageRecord{ShareID: "as_batch", ModelRuleID: "r2", ExposedModelID: "m2", RequestID: "q2", TotalTokens: 300, Status: "ok", CreatedAt: base.Add(-6 * time.Hour).UnixMilli()})
+
+	snaps, err := st.GetShareRulesUsage(ctx, "as_batch", rules)
+	if err != nil {
+		t.Fatalf("GetShareRulesUsage: %v", err)
+	}
+	if len(snaps) != 2 {
+		t.Fatalf("expected 2 snaps, got %d", len(snaps))
+	}
+	if snaps[0].Used5hTokens != 600 || !snaps[0].QuotaExhausted || snaps[0].ExhaustedWindow != "5h" {
+		t.Fatalf("unexpected snap[0]: %+v", snaps[0])
+	}
+	if snaps[1].Used5hTokens != 0 || snaps[1].UsedDailyTokens != 300 || snaps[1].QuotaExhausted {
+		t.Fatalf("unexpected snap[1]: %+v", snaps[1])
+	}
+}
+
+func TestGatewayCancelsUpstreamOnClientDisconnect(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.UpsertGrant(ctx, LocalGrant{ShareID: "as_cancel", ConsumerUserID: "u-a", ConsumerLabel: "A", Status: GrantStatusActive})
+	_ = st.ReplaceGrantModels(ctx, "as_cancel", []ModelRule{
+		{ID: "r_cancel", ShareID: "as_cancel", LocalProviderID: "p1", LocalModel: "m1", ExposedModelID: "m1", IsDefault: true, Enabled: true},
+	})
+	gw := NewGateway(st, func(string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://p1.test", Protocol: "openai"}, true
+	})
+
+	upstreamStarted := make(chan struct{})
+	upstreamCancelled := make(chan struct{})
+	gw.Invoker = stubInvoker{fn: func(ictx context.Context, _ corelib.MaclawLLMConfig, _ OpenAIChatRequest, _ *StreamCallbacks) (*InvokeResult, error) {
+		close(upstreamStarted)
+		<-ictx.Done()
+		close(upstreamCancelled)
+		return nil, ictx.Err()
+	}}
+
+	raw, _ := json.Marshal(OpenAIChatRequest{
+		Model:    "m1",
+		Messages: []any{map[string]any{"role": "user", "content": "slow"}},
+		Stream:   true,
+	})
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- gw.HandleRelayStream(context.Background(), "as_cancel", int64(len(raw)), c2)
+	}()
+
+	if _, err := c1.Write(raw); err != nil {
+		t.Fatalf("write req: %v", err)
+	}
+	<-upstreamStarted
+	// Simulate client / Hub closing the stream mid-flight.
+	_ = c1.Close()
+
+	select {
+	case <-upstreamCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected upstream context to cancel promptly on client disconnect")
+	}
+	<-done
+}

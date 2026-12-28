@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,6 +48,13 @@ type EventBroadcaster interface {
 	BroadcastToUser(ctx context.Context, userID string, msgType string, payload any)
 }
 
+const tokenCacheTTL = 30 * time.Second
+
+type cachedTokenEntry struct {
+	rel       *Relation
+	expiresAt time.Time
+}
+
 // Service implements Agent Share control-plane logic on Hub.
 type Service struct {
 	store     *Store
@@ -54,17 +62,35 @@ type Service struct {
 	notifier  Notifier
 	broadcast EventBroadcaster
 	now       func() time.Time
+
+	tokenCacheMu     sync.RWMutex
+	tokenCacheByHash map[string]cachedTokenEntry
+	tokenHashByShare map[string]string
 }
 
 // NewService constructs a Hub Agent Share service.
 func NewService(store *Store, users UserLookup, notifier Notifier, broadcast EventBroadcaster) *Service {
 	return &Service{
-		store:     store,
-		users:     users,
-		notifier:  notifier,
-		broadcast: broadcast,
-		now:       time.Now,
+		store:            store,
+		users:            users,
+		notifier:         notifier,
+		broadcast:        broadcast,
+		now:              time.Now,
+		tokenCacheByHash: make(map[string]cachedTokenEntry),
+		tokenHashByShare: make(map[string]string),
 	}
+}
+
+func (s *Service) invalidateShareTokenCache(shareID string) {
+	if s == nil || shareID == "" {
+		return
+	}
+	s.tokenCacheMu.Lock()
+	if h, ok := s.tokenHashByShare[shareID]; ok {
+		delete(s.tokenCacheByHash, h)
+		delete(s.tokenHashByShare, shareID)
+	}
+	s.tokenCacheMu.Unlock()
 }
 
 func (s *Service) nowMs() int64 {
@@ -158,8 +184,10 @@ func (s *Service) CreateRequestFromMachine(ctx context.Context, tenantID, consum
 		existing.Note = note
 		existing.ConsumerContact = consumerContact
 		existing.ConsumerName = consumerName
+		existing.ConsumerMachineID = consumerMachineID
 		existing.ProviderContact = providerContact
 		existing.ProviderName = strings.TrimSpace(target.Name)
+		existing.ProviderMachineID = ""
 		existing.UpdatedAt = now
 		existing.RespondedAt = 0
 		if err := s.store.UpdateRelation(ctx, existing); err != nil {
@@ -264,6 +292,7 @@ func (s *Service) RespondRequest(ctx context.Context, tenantID, providerUserID, 
 	if err := s.store.UpdateRelation(ctx, rel); err != nil {
 		return nil, err
 	}
+	s.invalidateShareTokenCache(rel.ID)
 	if s.notifier != nil {
 		s.notifier.SettleRequest(ctx, rel)
 		if action == "accept" || action == "reject" {
@@ -299,6 +328,7 @@ func (s *Service) PauseGrant(ctx context.Context, tenantID, providerUserID, shar
 	if err := s.store.UpdateRelation(ctx, rel); err != nil {
 		return nil, err
 	}
+	s.invalidateShareTokenCache(rel.ID)
 	s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, "")
 	s.pushStatusChanged(ctx, rel.ProviderUserID, "provider", rel, "")
 	return rel, nil
@@ -329,6 +359,7 @@ func (s *Service) ResumeGrant(ctx context.Context, tenantID, providerUserID, pro
 	if err := s.store.UpdateRelation(ctx, rel); err != nil {
 		return nil, err
 	}
+	s.invalidateShareTokenCache(rel.ID)
 	s.pushStatusChanged(ctx, rel.ConsumerUserID, "consumer", rel, "")
 	s.pushStatusChanged(ctx, rel.ProviderUserID, "provider", rel, "")
 	return rel, nil
@@ -359,6 +390,7 @@ func (s *Service) DeleteGrant(ctx context.Context, tenantID, providerUserID, sha
 	if err := s.store.UpdateRelation(ctx, rel); err != nil {
 		return nil, err
 	}
+	s.invalidateShareTokenCache(rel.ID)
 	_ = s.store.ReplaceExposedModels(ctx, rel.ID, nil)
 	if s.notifier != nil {
 		s.notifier.SettleRequest(ctx, rel)
@@ -394,6 +426,7 @@ func (s *Service) DeleteConsumed(ctx context.Context, tenantID, consumerUserID, 
 	if err := s.store.UpdateRelation(ctx, rel); err != nil {
 		return nil, err
 	}
+	s.invalidateShareTokenCache(rel.ID)
 	_ = s.store.ReplaceExposedModels(ctx, rel.ID, nil)
 	if s.notifier != nil {
 		s.notifier.SettleRequest(ctx, rel)
@@ -428,6 +461,7 @@ func (s *Service) SyncExposedModels(ctx context.Context, tenantID, providerUserI
 	if err := s.store.UpdateRelation(ctx, rel); err != nil {
 		return nil, err
 	}
+	s.invalidateShareTokenCache(rel.ID)
 	updatedModels, err := s.store.ListExposedModels(ctx, shareID)
 	if err != nil {
 		return nil, err
@@ -464,7 +498,7 @@ func (s *Service) ListConsumerRelations(ctx context.Context, tenantID, consumerU
 	return rels, nil
 }
 
-// AuthenticateShareToken resolves a bearer token for OpenAI relay endpoints.
+// AuthenticateShareToken resolves a bearer token (including exposed models) for OpenAI endpoints.
 func (s *Service) AuthenticateShareToken(ctx context.Context, rawToken string) (*Relation, error) {
 	rawToken = strings.TrimSpace(rawToken)
 	if rawToken == "" {
@@ -477,6 +511,69 @@ func (s *Service) AuthenticateShareToken(ctx context.Context, rawToken string) (
 	if rel == nil {
 		return nil, ErrNotFound
 	}
+	return rel, nil
+}
+
+// AuthenticateShareTokenLite resolves a bearer token for hot chat/completions forwarding without
+// loading exposed models, backed by a short-lived in-memory cache invalidated on any grant mutation.
+func (s *Service) AuthenticateShareTokenLite(ctx context.Context, rawToken string) (*Relation, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if rawToken == "" {
+		return nil, ErrNotFound
+	}
+	tokenHash := HashToken(rawToken)
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+
+	s.tokenCacheMu.RLock()
+	entry, ok := s.tokenCacheByHash[tokenHash]
+	s.tokenCacheMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) && entry.rel != nil {
+		cp := *entry.rel
+		return &cp, nil
+	}
+
+	rel, err := s.store.GetByTokenHashLite(ctx, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	if rel == nil {
+		return nil, ErrNotFound
+	}
+
+	s.tokenCacheMu.Lock()
+	if s.tokenCacheByHash == nil {
+		s.tokenCacheByHash = make(map[string]cachedTokenEntry)
+		s.tokenHashByShare = make(map[string]string)
+	}
+	const maxTokenCacheEntries = 4096
+	if len(s.tokenCacheByHash) >= maxTokenCacheEntries {
+		for h, e := range s.tokenCacheByHash {
+			if !now.Before(e.expiresAt) {
+				delete(s.tokenCacheByHash, h)
+				if e.rel != nil && s.tokenHashByShare[e.rel.ID] == h {
+					delete(s.tokenHashByShare, e.rel.ID)
+				}
+			}
+		}
+		if len(s.tokenCacheByHash) >= maxTokenCacheEntries {
+			s.tokenCacheByHash = make(map[string]cachedTokenEntry)
+			s.tokenHashByShare = make(map[string]string)
+		}
+	}
+	if oldHash, exists := s.tokenHashByShare[rel.ID]; exists && oldHash != tokenHash {
+		delete(s.tokenCacheByHash, oldHash)
+	}
+	cachedCopy := *rel
+	s.tokenCacheByHash[tokenHash] = cachedTokenEntry{
+		rel:       &cachedCopy,
+		expiresAt: now.Add(tokenCacheTTL),
+	}
+	s.tokenHashByShare[rel.ID] = tokenHash
+	s.tokenCacheMu.Unlock()
+
 	return rel, nil
 }
 
@@ -682,6 +779,7 @@ func (s *Service) ApplyFederatedEvent(
 	if rel == nil {
 		return nil, ErrNotFound
 	}
+	defer s.invalidateShareTokenCache(rel.ID)
 	now := s.nowMs()
 	if strings.TrimSpace(providerUserID) != "" {
 		rel.ProviderUserID = strings.TrimSpace(providerUserID)

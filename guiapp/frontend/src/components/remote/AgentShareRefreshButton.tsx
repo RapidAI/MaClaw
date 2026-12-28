@@ -1,4 +1,12 @@
 import { localizeText } from '../../i18n';
+import type { LLMProvider } from './LLMConfigPanelShared';
+
+export function mergeAgentShareProviders(prev: LLMProvider[], nextProvs: LLMProvider[], dirty: boolean): LLMProvider[] {
+    if (!dirty) return nextProvs.map((p) => ({ ...p }));
+    const nonShare = prev.filter((p) => !p.is_agent_share);
+    const shareOnly = nextProvs.filter((p) => Boolean(p.is_agent_share)).map((p) => ({ ...p }));
+    return [...nonShare, ...shareOnly];
+}
 
 interface AgentShareRefreshButtonProps {
     lang?: string;

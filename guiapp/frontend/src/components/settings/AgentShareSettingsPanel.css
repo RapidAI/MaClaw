@@ -924,9 +924,16 @@ body.as-dragging {
     opacity: 0.68;
 }
 
+.as-rule--dragging {
+    opacity: 0.52;
+    border-style: dashed;
+    border-color: var(--as-accent-border);
+}
+
 .as-rule--drag-over {
     border-color: var(--as-accent);
     background: var(--as-accent-soft);
+    box-shadow: 0 0 0 2px var(--as-accent-soft);
 }
 
 .as-rule__head {
@@ -934,6 +941,44 @@ body.as-dragging {
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+}
+
+.as-order-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.as-panel .as-order-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    min-height: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 6px;
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface);
+    color: var(--theme-text-secondary);
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+
+.as-panel .as-order-btn:hover:not(:disabled) {
+    background: var(--as-accent-soft);
+    border-color: var(--as-accent-border);
+    color: var(--as-accent-ink);
+}
+
+.as-panel .as-order-btn:focus-visible {
+    outline: 2px solid var(--as-accent);
+    outline-offset: 1px;
+}
+
+.as-panel .as-order-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
 }
 
 .as-panel .as-drag-handle {
@@ -1056,6 +1101,36 @@ body.as-dragging {
     font-size: 11px;
     font-weight: 600;
     color: var(--as-danger);
+}
+
+.as-field__label-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.as-panel .as-field__action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-height: 18px;
+    padding: 0 4px;
+    border: none;
+    background: transparent;
+    color: var(--as-accent-ink);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+.as-panel .as-field__action-btn:hover:not(:disabled) {
+    background: var(--as-accent-soft);
+}
+
+.as-panel .as-field__action-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 /* Quota grid */

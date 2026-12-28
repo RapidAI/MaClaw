@@ -11,10 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -70,6 +72,63 @@ var agentShareRuntime struct {
 	store   *agentshare.LocalStore
 	gateway *agentshare.Gateway
 	dbPath  string
+}
+
+type agentShareSyncCall struct {
+	done chan struct{}
+	err  error
+}
+
+var agentShareSyncState struct {
+	mu      sync.Mutex
+	curCall *agentShareSyncCall
+
+	lastConsumerWSUnixNano atomic.Int64
+	hasActiveGrantsCached  atomic.Int32 // -1 unknown, 0 false, 1 true
+}
+
+func init() {
+	agentShareSyncState.hasActiveGrantsCached.Store(-1)
+}
+
+func invalidateActiveAgentShareGrantsCache() {
+	agentShareSyncState.hasActiveGrantsCached.Store(-1)
+}
+
+// hasActiveAgentShareGrants reports whether this machine has at least one active
+// Agent Share provider grant so localrelay stays connected even when bot local access
+// and MCP host are disabled. Avoids creating agent_share.db on machines that never used Agent Share.
+func (a *App) hasActiveAgentShareGrants() bool {
+	if cached := agentShareSyncState.hasActiveGrantsCached.Load(); cached >= 0 {
+		return cached == 1
+	}
+	cfgPath, err := a.getConfigPath()
+	if err != nil {
+		return false
+	}
+	dbPath := filepath.Join(filepath.Dir(cfgPath), "agent_share.db")
+	agentShareRuntime.mu.Lock()
+	st := agentShareRuntime.store
+	sameDB := st != nil && agentShareRuntime.dbPath == dbPath
+	agentShareRuntime.mu.Unlock()
+	if !sameDB {
+		if _, statErr := os.Stat(dbPath); statErr != nil {
+			agentShareSyncState.hasActiveGrantsCached.Store(0)
+			return false
+		}
+		var openErr error
+		st, _, openErr = a.ensureAgentShareRuntime()
+		if openErr != nil || st == nil {
+			return false
+		}
+	}
+	active := st.HasActiveGrants(context.Background())
+	if active {
+		agentShareSyncState.hasActiveGrantsCached.Store(1)
+	} else {
+		agentShareSyncState.hasActiveGrantsCached.Store(0)
+	}
+	return active
 }
 
 func (a *App) ensureAgentShareRuntime() (*agentshare.LocalStore, *agentshare.Gateway, error) {
@@ -225,6 +284,7 @@ func (a *App) RequestAgentShare(contact, note string) (AgentShareRelationDTO, er
 		return AgentShareRelationDTO{}, err
 	}
 	_ = a.upsertConsumerAgentShareProvider(resp.Relation)
+	a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare", "share_id": resp.Relation.ID})
 	a.emitEvent("agentshare:updated", resp.Relation)
 	return resp.Relation, nil
 }
@@ -238,12 +298,45 @@ func (a *App) CancelOrRemoveAgentShareConsumer(shareID string) error {
 	err := a.agentShareHubRequest(context.Background(), http.MethodDelete, "/api/v1/agent-share/consumed/"+url.PathEscape(shareID), nil, nil)
 	// Always remove locally even if Hub already revoked it.
 	_ = a.removeConsumerAgentShareProvider(shareID)
+	a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare", "share_id": shareID})
 	a.emitEvent("agentshare:updated", map[string]any{"share_id": shareID, "status": "revoked"})
 	return err
 }
 
 // SyncAgentShareConsumers reconciles local AgentShare MaclawLLMProviders against Hub's authoritative list.
+// Concurrent calls share a single in-flight Hub HTTP request (singleflight) to avoid sync storms.
 func (a *App) SyncAgentShareConsumers() error {
+	agentShareSyncState.mu.Lock()
+	if call := agentShareSyncState.curCall; call != nil {
+		agentShareSyncState.mu.Unlock()
+		<-call.done
+		return call.err
+	}
+	call := &agentShareSyncCall{done: make(chan struct{})}
+	agentShareSyncState.curCall = call
+	agentShareSyncState.mu.Unlock()
+
+	call.err = a.syncAgentShareConsumersOnce()
+
+	agentShareSyncState.mu.Lock()
+	agentShareSyncState.curCall = nil
+	close(call.done)
+	agentShareSyncState.mu.Unlock()
+	return call.err
+}
+
+// syncAgentShareConsumersAfterNotification reconciles after a bell notification only when
+// a real-time WS agent_share.status_changed event has not already synced state within the last 2s.
+func (a *App) syncAgentShareConsumersAfterNotification() error {
+	if last := agentShareSyncState.lastConsumerWSUnixNano.Load(); last > 0 {
+		if time.Since(time.Unix(0, last)) < 2*time.Second {
+			return nil
+		}
+	}
+	return a.SyncAgentShareConsumers()
+}
+
+func (a *App) syncAgentShareConsumersOnce() error {
 	var resp struct {
 		OK    bool                    `json:"ok"`
 		Items []AgentShareRelationDTO `json:"items"`
@@ -252,25 +345,21 @@ func (a *App) SyncAgentShareConsumers() error {
 		log.Printf("[agent-share] SyncAgentShareConsumers hub request failed: %v", err)
 		return err
 	}
-	log.Printf("[agent-share] SyncAgentShareConsumers fetched %d items from hub", len(resp.Items))
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return err
 	}
 	hubURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
 	localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
-	log.Printf("[agent-share] SyncAgentShareConsumers: local_machine=%s remote_count=%d", localMachineID, len(resp.Items))
 	remoteByID := make(map[string]AgentShareRelationDTO, len(resp.Items))
 	for _, item := range resp.Items {
 		// Multi-instance isolation for same-account sharing:
 		// never treat this instance's own outgoing share as a consumed provider.
 		if localMachineID != "" && item.ProviderMachineID != "" && item.ProviderMachineID == localMachineID {
-			log.Printf("[agent-share] SyncAgentShareConsumers: skip id=%s status=%s reason=own_provider provider_machine=%s consumer_machine=%s", item.ID, item.Status, item.ProviderMachineID, item.ConsumerMachineID)
 			continue
 		}
 		if localMachineID != "" && item.ConsumerUserID != "" && item.ConsumerUserID == item.ProviderUserID &&
 			item.ConsumerMachineID != "" && item.ConsumerMachineID != localMachineID {
-			log.Printf("[agent-share] SyncAgentShareConsumers: skip id=%s status=%s reason=other_consumer provider_machine=%s consumer_machine=%s", item.ID, item.Status, item.ProviderMachineID, item.ConsumerMachineID)
 			continue
 		}
 		remoteByID[item.ID] = item
@@ -280,6 +369,9 @@ func (a *App) SyncAgentShareConsumers() error {
 	savedKept := 0
 	savedRemoved := 0
 	err = a.PatchConfig(func(c *corelib.AppConfig) {
+		changed = false
+		savedKept = 0
+		savedRemoved = 0
 		kept := make([]corelib.MaclawLLMProvider, 0, len(c.MaclawLLMProviders)+len(resp.Items))
 		seen := make(map[string]bool)
 		removedIDs := make(map[string]bool)
@@ -292,7 +384,6 @@ func (a *App) SyncAgentShareConsumers() error {
 			}
 			rel, exists := remoteByID[p.AgentShareID]
 			if !exists || rel.Status == "revoked" || rel.Status == "rejected" {
-				log.Printf("[agent-share] SyncAgentShareConsumers: remove local id=%s exists=%v remote_status=%s", p.AgentShareID, exists, rel.Status)
 				changed = true
 				removedIDs[p.ID] = true
 				removedNames[p.Name] = true
@@ -328,7 +419,6 @@ func (a *App) SyncAgentShareConsumers() error {
 		return err
 	}
 	if !changed {
-		log.Printf("[agent-share] SyncAgentShareConsumers: no change (remote_allowed=%d)", len(remoteByID))
 		return nil
 	}
 	log.Printf("[agent-share] SyncAgentShareConsumers: saved kept=%d removed=%d", savedKept, savedRemoved)
@@ -376,7 +466,7 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 			if label == "" {
 				label = rel.ConsumerContact
 			}
-			_ = st.UpsertGrant(ctx, agentshare.LocalGrant{
+			_ = st.EnsureGrant(ctx, agentshare.LocalGrant{
 				ShareID:        rel.ID,
 				ConsumerUserID: rel.ConsumerUserID,
 				ConsumerLabel:  label,
@@ -384,12 +474,7 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 			})
 		}
 		rules, _ := st.ListGrantModels(ctx, rel.ID)
-		usages := make([]agentshare.UsageSnapshot, 0, len(rules))
-		for _, r := range rules {
-			if snap, uerr := st.GetRuleUsage(ctx, r, 0); uerr == nil {
-				usages = append(usages, snap)
-			}
-		}
+		usages, _ := st.GetShareRulesUsage(ctx, rel.ID, rules)
 		out = append(out, AgentShareProviderItemDTO{
 			Relation: rel,
 			Rules:    rules,
@@ -404,6 +489,7 @@ func (a *App) ListAgentShareProviderItems(statusFilter string) ([]AgentShareProv
 				}
 			}
 		}
+		invalidateActiveAgentShareGrantsCache()
 	}
 	return out, nil
 }
@@ -433,6 +519,7 @@ func (a *App) RespondAgentShareRequest(shareID, action string) error {
 				ConsumerLabel:  label,
 				Status:         agentshare.GrantStatusActive,
 			})
+			invalidateActiveAgentShareGrantsCache()
 		}
 		a.startLocalRelay()
 		nudgeLocalRelay()
@@ -458,6 +545,7 @@ func (a *App) SaveAgentShareGrantModels(shareID string, rules []agentshare.Model
 			ShareID: shareID,
 			Status:  agentshare.GrantStatusActive,
 		})
+		invalidateActiveAgentShareGrantsCache()
 	}
 	if err := st.ReplaceGrantModels(ctx, shareID, rules); err != nil {
 		return err
@@ -533,6 +621,7 @@ func (a *App) PauseAgentShareGrant(shareID string) error {
 	}
 	if st, _, err := a.ensureAgentShareRuntime(); err == nil {
 		_ = st.SetGrantStatus(context.Background(), shareID, agentshare.GrantStatusPaused)
+		invalidateActiveAgentShareGrantsCache()
 	}
 	a.emitEvent("agentshare:updated", map[string]any{"share_id": shareID, "status": "paused"})
 	return nil
@@ -547,6 +636,7 @@ func (a *App) ResumeAgentShareGrant(shareID string) error {
 	if st, gw, err := a.ensureAgentShareRuntime(); err == nil {
 		ctx := context.Background()
 		_ = st.SetGrantStatus(ctx, shareID, agentshare.GrantStatusActive)
+		invalidateActiveAgentShareGrantsCache()
 		if gw != nil {
 			gw.ClearShareCooldowns(ctx, shareID)
 		}
@@ -566,6 +656,7 @@ func (a *App) DeleteAgentShareGrant(shareID string) error {
 	}
 	if st, _, err := a.ensureAgentShareRuntime(); err == nil {
 		_ = st.DeleteGrant(context.Background(), shareID)
+		invalidateActiveAgentShareGrantsCache()
 	}
 	a.emitEvent("agentshare:updated", map[string]any{"share_id": shareID, "status": "revoked"})
 	return nil
@@ -582,13 +673,7 @@ func (a *App) GetAgentShareModelUsage(shareID string) ([]agentshare.UsageSnapsho
 	if err != nil {
 		return nil, err
 	}
-	out := make([]agentshare.UsageSnapshot, 0, len(rules))
-	for _, r := range rules {
-		if snap, uerr := st.GetRuleUsage(ctx, r, 0); uerr == nil {
-			out = append(out, snap)
-		}
-	}
-	return out, nil
+	return st.GetShareRulesUsage(ctx, shareID, rules)
 }
 
 // GetAgentShareUsageHistory returns recent request-level usage records for a shared peer instance.
@@ -663,17 +748,19 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 			switch ev.Status {
 			case "revoked", "rejected":
 				_ = st.DeleteGrant(context.Background(), ev.ShareID)
+				invalidateActiveAgentShareGrantsCache()
 			case "active", "paused":
 				label := ev.ConsumerName
 				if label == "" {
 					label = ev.ConsumerContact
 				}
-				_ = st.UpsertGrant(context.Background(), agentshare.LocalGrant{
+				_ = st.EnsureGrant(context.Background(), agentshare.LocalGrant{
 					ShareID:        ev.ShareID,
 					ConsumerUserID: ev.ConsumerUserID,
 					ConsumerLabel:  label,
 					Status:         ev.Status,
 				})
+				invalidateActiveAgentShareGrantsCache()
 			}
 		}
 		a.emitEvent("agentshare:updated", ev)
@@ -691,9 +778,11 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 	switch ev.Status {
 	case "revoked", "rejected":
 		_ = a.removeConsumerAgentShareProvider(ev.ShareID)
+		agentShareSyncState.lastConsumerWSUnixNano.Store(time.Now().UnixNano())
 		a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare", "share_id": ev.ShareID})
 	case "active", "paused":
 		_ = a.upsertConsumerAgentShareProvider(rel)
+		agentShareSyncState.lastConsumerWSUnixNano.Store(time.Now().UnixNano())
 		a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare", "share_id": ev.ShareID})
 	}
 	a.emitEvent("agentshare:updated", ev)
@@ -710,6 +799,7 @@ func (a *App) handleAgentShareModelsUpdated(payload json.RawMessage) {
 	}
 	changed := false
 	_ = a.PatchConfig(func(cfg *corelib.AppConfig) {
+		changed = false
 		for i := range cfg.MaclawLLMProviders {
 			p := &cfg.MaclawLLMProviders[i]
 			if !p.IsAgentShare || p.AgentShareID != ev.ShareID {
@@ -761,15 +851,42 @@ func (a *App) upsertConsumerAgentShareProvider(rel AgentShareRelationDTO) error 
 }
 
 // preserveAgentShareProviders ensures a stale SaveMaclawLLMProviders snapshot
-// cannot accidentally drop Agent Share entries that were added by WS/sync.
+// cannot accidentally drop Agent Share entries or wipe their managed relay tokens.
 func preserveAgentShareProviders(incoming, existing []corelib.MaclawLLMProvider) []corelib.MaclawLLMProvider {
-	seen := make(map[string]bool)
-	for _, p := range incoming {
-		if p.IsAgentShare && strings.TrimSpace(p.AgentShareID) != "" {
-			seen[strings.TrimSpace(p.AgentShareID)] = true
+	existingByShare := make(map[string]corelib.MaclawLLMProvider)
+	for _, p := range existing {
+		sid := strings.TrimSpace(p.AgentShareID)
+		if p.IsAgentShare && sid != "" {
+			existingByShare[sid] = p
 		}
 	}
-	out := incoming
+	seen := make(map[string]bool)
+	out := make([]corelib.MaclawLLMProvider, len(incoming))
+	copy(out, incoming)
+	for i := range out {
+		sid := strings.TrimSpace(out[i].AgentShareID)
+		if !out[i].IsAgentShare || sid == "" {
+			continue
+		}
+		seen[sid] = true
+		if prev, ok := existingByShare[sid]; ok {
+			if strings.TrimSpace(out[i].Key) == "" && strings.TrimSpace(prev.Key) != "" {
+				out[i].Key = prev.Key
+			}
+			if strings.TrimSpace(out[i].URL) == "" && strings.TrimSpace(prev.URL) != "" {
+				out[i].URL = prev.URL
+			}
+			if strings.TrimSpace(out[i].AgentShareStatus) == "" && strings.TrimSpace(prev.AgentShareStatus) != "" {
+				out[i].AgentShareStatus = prev.AgentShareStatus
+			}
+			if strings.TrimSpace(out[i].AgentSharePeerLabel) == "" && strings.TrimSpace(prev.AgentSharePeerLabel) != "" {
+				out[i].AgentSharePeerLabel = prev.AgentSharePeerLabel
+			}
+			if strings.TrimSpace(out[i].AgentSharePeerUserID) == "" && strings.TrimSpace(prev.AgentSharePeerUserID) != "" {
+				out[i].AgentSharePeerUserID = prev.AgentSharePeerUserID
+			}
+		}
+	}
 	for _, p := range existing {
 		sid := strings.TrimSpace(p.AgentShareID)
 		if !p.IsAgentShare || sid == "" || seen[sid] {

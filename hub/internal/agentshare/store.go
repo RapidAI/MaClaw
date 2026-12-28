@@ -301,6 +301,21 @@ func (s *Store) GetByID(ctx context.Context, id string) (*Relation, error) {
 }
 
 func (s *Store) GetByTokenHash(ctx context.Context, tokenHash string) (*Relation, error) {
+	rel, err := s.GetByTokenHashLite(ctx, tokenHash)
+	if err != nil || rel == nil {
+		return rel, err
+	}
+	models, err := s.ListExposedModels(ctx, rel.ID)
+	if err != nil {
+		return nil, err
+	}
+	rel.Models = models
+	return rel, nil
+}
+
+// GetByTokenHashLite fetches the relation row by token hash without loading exposed models.
+// Used on the hot chat/completions relay path where only routing and grant status are needed.
+func (s *Store) GetByTokenHashLite(ctx context.Context, tokenHash string) (*Relation, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+relationSelectCols+` FROM agent_share_relations WHERE token_hash = ?`, tokenHash)
 	rel, err := scanRelation(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -309,11 +324,6 @@ func (s *Store) GetByTokenHash(ctx context.Context, tokenHash string) (*Relation
 	if err != nil {
 		return nil, err
 	}
-	models, err := s.ListExposedModels(ctx, rel.ID)
-	if err != nil {
-		return nil, err
-	}
-	rel.Models = models
 	return rel, nil
 }
 
@@ -421,14 +431,60 @@ func (s *Store) queryRelations(ctx context.Context, query string, args ...any) (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]string, len(out))
+	for i, rel := range out {
+		ids[i] = rel.ID
+	}
+	modelsByShare, err := s.listExposedModelsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for _, rel := range out {
-		models, err := s.ListExposedModels(ctx, rel.ID)
-		if err != nil {
-			return nil, err
-		}
-		rel.Models = models
+		rel.Models = modelsByShare[rel.ID]
 	}
 	return out, nil
+}
+
+func (s *Store) listExposedModelsBatch(ctx context.Context, shareIDs []string) (map[string][]ExposedModel, error) {
+	if len(shareIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(shareIDs))
+	args := make([]any, len(shareIDs))
+	for i, id := range shareIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT share_id, exposed_model_id, display_name, is_default, sort_order,
+		       supports_vision, context_length, enabled, updated_at
+		FROM agent_share_exposed_models
+		WHERE share_id IN (`+strings.Join(placeholders, ",")+`)
+		ORDER BY share_id ASC, is_default DESC, sort_order ASC, exposed_model_id ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	grouped := make(map[string][]ExposedModel, len(shareIDs))
+	for rows.Next() {
+		var m ExposedModel
+		var isDef, vis, en int
+		if err := rows.Scan(
+			&m.ShareID, &m.ExposedModelID, &m.DisplayName, &isDef, &m.SortOrder,
+			&vis, &m.ContextLength, &en, &m.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		m.IsDefault = isDef != 0
+		m.SupportsVision = vis != 0
+		m.Enabled = en != 0
+		grouped[m.ShareID] = append(grouped[m.ShareID], m)
+	}
+	return grouped, rows.Err()
 }
 
 func (s *Store) ReplaceExposedModels(ctx context.Context, shareID string, models []ExposedModel) error {

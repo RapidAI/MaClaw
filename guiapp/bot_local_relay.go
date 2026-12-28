@@ -504,14 +504,17 @@ func nudgeLocalRelay() {
 }
 
 // localRelayWanted keeps the outbound link up when the person allows files
-// or network, or when the MCP service is on. The bot's task calls ride this
-// link, so MCP does not require the file/network switches or an open port.
+// or network, when the MCP service is on, or when this machine has active
+// Agent Share provider grants.
 func (a *App) localRelayWanted() bool {
 	s := loadLocalRelaySettings()
 	if s.FilesEnabled || s.NetworkEnabled {
 		return true
 	}
-	return mcpHostEnabledForRelay(a)
+	if mcpHostEnabledForRelay(a) {
+		return true
+	}
+	return a.hasActiveAgentShareGrants()
 }
 
 func (a *App) localRelayLoop(ctx context.Context, agent *localrelay.Agent) {

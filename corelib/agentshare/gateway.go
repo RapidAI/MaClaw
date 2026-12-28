@@ -1,6 +1,7 @@
 package agentshare
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,9 +21,22 @@ import (
 )
 
 const (
-	defaultCooldownDuration = 45 * time.Second
-	defaultReserveTokens    = 256
+	defaultCooldownDuration  = 45 * time.Second
+	defaultReserveTokens     = 256
+	defaultSSECoalesceWindow = 25 * time.Millisecond
+	defaultSSECoalesceBytes  = 256
 )
+
+var sharedUpstreamTransport = &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	ForceAttemptHTTP2:     true,
+	MaxIdleConns:          64,
+	MaxIdleConnsPerHost:   16,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   15 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
 
 // ProviderResolver resolves a local MaclawLLMProvider ID into a runnable MaclawLLMConfig.
 // Implementations MUST return (_, false) for AgentShare providers (preventing circular re-sharing)
@@ -187,6 +201,13 @@ func BuildCandidateChain(rules []ModelRule, requestedModel string) []ModelRule {
 }
 
 func (g *Gateway) tryReserveQuota(ctx context.Context, rule ModelRule) (UsageSnapshot, bool, error) {
+	// Fast path: when all three quota limits are 0 (unlimited), skip SQLite aggregation completely.
+	if rule.Limit5hTokens <= 0 && rule.LimitDailyTokens <= 0 && rule.LimitMonthlyTokens <= 0 {
+		return UsageSnapshot{
+			ModelRuleID:    rule.ID,
+			ExposedModelID: rule.ExposedModelID,
+		}, true, nil
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	curReserved := g.reserved[rule.ID]
@@ -201,13 +222,16 @@ func (g *Gateway) tryReserveQuota(ctx context.Context, rule ModelRule) (UsageSna
 	return snap, true, nil
 }
 
-func (g *Gateway) releaseQuota(ruleID string) {
+func (g *Gateway) releaseQuota(rule ModelRule) {
+	if rule.Limit5hTokens <= 0 && rule.LimitDailyTokens <= 0 && rule.LimitMonthlyTokens <= 0 {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if cur := g.reserved[ruleID]; cur > defaultReserveTokens {
-		g.reserved[ruleID] = cur - defaultReserveTokens
+	if cur := g.reserved[rule.ID]; cur > defaultReserveTokens {
+		g.reserved[rule.ID] = cur - defaultReserveTokens
 	} else {
-		delete(g.reserved, ruleID)
+		delete(g.reserved, rule.ID)
 	}
 }
 
@@ -255,19 +279,49 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 	var exhaustedWindows []string
 	var lastErr error
 
+	// Derive a per-request context and cancel upstream LLM immediately if the peer/Hub
+	// closes the yamux stream (e.g. user clicked Stop, HTTP timeout, or grant paused/revoked).
+	// After rawBody is fully read, the peer sends no further bytes on this stream until EOF/close.
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	watcherDone := make(chan struct{})
+	defer func() {
+		reqCancel()
+		// Wake the read watcher immediately on normal return so no goroutine lingers
+		// even if the caller delays closing stream.
+		_ = stream.SetReadDeadline(time.Now())
+		<-watcherDone
+	}()
+	go func() {
+		defer close(watcherDone)
+		var b [1]byte
+		_, _ = stream.Read(b[:])
+		reqCancel()
+	}()
+
+	type resolvedEntry struct {
+		cfg corelib.MaclawLLMConfig
+		ok  bool
+	}
+	resolvedCache := make(map[string]resolvedEntry, len(candidates))
+
 	for _, rule := range candidates {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if reqCtx.Err() != nil {
+			return reqCtx.Err()
 		}
 		if g.isInCooldown(rule.ID) {
 			lastErr = errors.New("provider temporarily unavailable (cooldown)")
 			continue
 		}
-		cfg, ok := g.Resolve(rule.LocalProviderID)
-		if !ok {
+		entry, cached := resolvedCache[rule.LocalProviderID]
+		if !cached {
+			entry.cfg, entry.ok = g.Resolve(rule.LocalProviderID)
+			resolvedCache[rule.LocalProviderID] = entry
+		}
+		if !entry.ok {
 			lastErr = errors.New("local provider unavailable")
 			continue
 		}
+		cfg := entry.cfg
 		cfg.Model = rule.LocalModel
 		if req.MaxCompletionTokens > 0 {
 			cfg.MaxOutputTokens = req.MaxCompletionTokens
@@ -275,7 +329,7 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 			cfg.MaxOutputTokens = req.MaxTokens
 		}
 
-		snap, allowed, qerr := g.tryReserveQuota(ctx, rule)
+		snap, allowed, qerr := g.tryReserveQuota(reqCtx, rule)
 		if qerr != nil {
 			lastErr = qerr
 			continue
@@ -291,31 +345,37 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 		}
 
 		if req.Stream {
-			started, res, ierr := g.executeStreamingCandidate(ctx, stream, invoker, cfg, req, rule, reqID, created)
-			g.releaseQuota(rule.ID)
+			started, res, ierr := g.executeStreamingCandidate(reqCtx, reqCancel, stream, invoker, cfg, req, rule, reqID, created)
+			g.releaseQuota(rule)
 			if ierr != nil {
 				if !started {
+					if reqCtx.Err() != nil {
+						return reqCtx.Err()
+					}
 					g.markCooldown(rule.ID)
 					lastErr = ierr
 					continue
 				}
 				// Already sent first token: record partial usage and finish stream cleanly.
-				g.recordUsage(ctx, shareID, rule, reqID, req, res, "aborted")
+				g.recordUsage(context.Background(), shareID, rule, reqID, rawBody, res, "aborted")
 				return nil
 			}
-			g.recordUsage(ctx, shareID, rule, reqID, req, res, "ok")
+			g.recordUsage(context.Background(), shareID, rule, reqID, rawBody, res, "ok")
 			return nil
 		}
 
 		// Non-streaming invocation.
-		res, ierr := invoker.Invoke(ctx, cfg, req, nil)
-		g.releaseQuota(rule.ID)
+		res, ierr := invoker.Invoke(reqCtx, cfg, req, nil)
+		g.releaseQuota(rule)
 		if ierr != nil {
+			if reqCtx.Err() != nil {
+				return reqCtx.Err()
+			}
 			g.markCooldown(rule.ID)
 			lastErr = ierr
 			continue
 		}
-		g.recordUsage(ctx, shareID, rule, reqID, req, res, "ok")
+		g.recordUsage(context.Background(), shareID, rule, reqID, rawBody, res, "ok")
 		return writeOpenAINonStreamResponse(stream, reqID, created, rule.ExposedModelID, res)
 	}
 
@@ -332,8 +392,190 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 		"对方上游模型服务暂时不可用，请稍后再试")
 }
 
+type sseDeltaKind uint8
+
+const (
+	sseDeltaNone sseDeltaKind = iota
+	sseDeltaContent
+	sseDeltaReasoning
+)
+
+// sseCoalescer batches rapid consecutive content/reasoning deltas into single OpenAI SSE
+// frames to cut JSON framing overhead and yamux/WebSocket frame count by ~60-75%.
+// All writes to w (including header, coalesced deltas, tool calls, and trailers) are
+// serialized under mu to prevent races between the flush timer and invoker callbacks.
+// The very first delta is flushed immediately (0ms added TTFT).
+type sseCoalescer struct {
+	mu         sync.Mutex
+	w          io.Writer
+	reqID      string
+	created    int64
+	model      string
+	window     time.Duration
+	maxBytes   int
+	onWriteErr func()
+
+	headerWritten bool
+	firstSent     bool
+	closed        bool
+	kind          sseDeltaKind
+	buf           strings.Builder
+	encodeBuf     bytes.Buffer
+	lastFlush     time.Time
+	timer         *time.Timer
+	writeErr      error
+}
+
+func newSSECoalescer(w io.Writer, reqID string, created int64, model string, onWriteErr func()) *sseCoalescer {
+	return &sseCoalescer{
+		w:          w,
+		reqID:      reqID,
+		created:    created,
+		model:      model,
+		window:     defaultSSECoalesceWindow,
+		maxBytes:   defaultSSECoalesceBytes,
+		onWriteErr: onWriteErr,
+	}
+}
+
+func (c *sseCoalescer) ensureHeaderLocked() error {
+	if c.headerWritten {
+		return nil
+	}
+	c.headerWritten = true
+	if err := writeRelayHeader(c.w, RelayRespHeader{
+		Status:        http.StatusOK,
+		ContentType:   "text/event-stream; charset=utf-8",
+		ResolvedModel: c.model,
+	}); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	return nil
+}
+
+func (c *sseCoalescer) setWriteErrLocked(err error) {
+	if c.writeErr == nil && err != nil {
+		c.writeErr = err
+		if c.onWriteErr != nil {
+			c.onWriteErr()
+		}
+	}
+}
+
+func (c *sseCoalescer) headerSent() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.headerWritten
+}
+
+func (c *sseCoalescer) pushDelta(kind sseDeltaKind, delta string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	if c.closed {
+		return nil
+	}
+	// Switching delta type (e.g. reasoning -> content): flush pending immediately to preserve order.
+	if c.kind != sseDeltaNone && c.kind != kind {
+		if err := c.flushLocked(); err != nil {
+			return err
+		}
+	}
+	c.kind = kind
+	c.buf.WriteString(delta)
+
+	// Flush immediately on the very first token (zero TTFT penalty), or when buffer/window threshold is reached.
+	if !c.firstSent || c.buf.Len() >= c.maxBytes || (!c.lastFlush.IsZero() && time.Since(c.lastFlush) >= c.window) {
+		return c.flushLocked()
+	}
+	if c.timer == nil {
+		c.timer = time.AfterFunc(c.window, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.timer = nil
+			if !c.closed && c.writeErr == nil && c.buf.Len() > 0 {
+				_ = c.flushLocked()
+			}
+		})
+	}
+	return nil
+}
+
+func (c *sseCoalescer) writeDirectChunk(delta openAISSEDelta, finishReason *string, usage *openAIUsage) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.flushLocked(); err != nil {
+		return err
+	}
+	if err := c.ensureHeaderLocked(); err != nil {
+		return err
+	}
+	if err := writeOpenAISSEChunkBuf(c.w, &c.encodeBuf, c.reqID, c.created, c.model, delta, finishReason, usage); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	return nil
+}
+
+func (c *sseCoalescer) writeDone() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	if _, err := io.WriteString(c.w, "data: [DONE]\n\n"); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	return nil
+}
+
+func (c *sseCoalescer) close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := c.flushLocked()
+	c.closed = true
+	return err
+}
+
+func (c *sseCoalescer) flushLocked() error {
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	if c.buf.Len() == 0 {
+		return nil
+	}
+	if err := c.ensureHeaderLocked(); err != nil {
+		return err
+	}
+	var delta openAISSEDelta
+	switch c.kind {
+	case sseDeltaContent:
+		delta.Content = c.buf.String()
+	case sseDeltaReasoning:
+		delta.ReasoningContent = c.buf.String()
+	}
+	c.buf.Reset()
+	c.kind = sseDeltaNone
+	c.firstSent = true
+	c.lastFlush = time.Now()
+	if err := writeOpenAISSEChunkBuf(c.w, &c.encodeBuf, c.reqID, c.created, c.model, delta, nil, nil); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	return nil
+}
+
 func (g *Gateway) executeStreamingCandidate(
 	ctx context.Context,
+	cancelUpstream context.CancelFunc,
 	stream net.Conn,
 	invoker UpstreamInvoker,
 	cfg corelib.MaclawLLMConfig,
@@ -342,18 +584,8 @@ func (g *Gateway) executeStreamingCandidate(
 	reqID string,
 	created int64,
 ) (bool, *InvokeResult, error) {
-	headerWritten := false
-	ensureHeader := func() error {
-		if headerWritten {
-			return nil
-		}
-		headerWritten = true
-		return writeRelayHeader(stream, RelayRespHeader{
-			Status:        http.StatusOK,
-			ContentType:   "text/event-stream; charset=utf-8",
-			ResolvedModel: rule.ExposedModelID,
-		})
-	}
+	coalescer := newSSECoalescer(stream, reqID, created, rule.ExposedModelID, cancelUpstream)
+	defer func() { _ = coalescer.close() }()
 
 	var streamedText strings.Builder
 	emittedContent := false
@@ -364,77 +596,64 @@ func (g *Gateway) executeStreamingCandidate(
 			if delta == "" {
 				return nil
 			}
-			if err := ensureHeader(); err != nil {
-				return err
-			}
 			emittedContent = true
 			streamedText.WriteString(delta)
-			return writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"content": delta}, nil, nil)
+			return coalescer.pushDelta(sseDeltaContent, delta)
 		},
 		OnReasoningDelta: func(delta string) error {
 			if delta == "" {
 				return nil
 			}
-			if err := ensureHeader(); err != nil {
-				return err
-			}
 			emittedReasoning = true
 			streamedText.WriteString(delta)
-			return writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"reasoning_content": delta}, nil, nil)
+			return coalescer.pushDelta(sseDeltaReasoning, delta)
 		},
 		OnToolCall: func(index int, id, name, argsDelta string) error {
-			if err := ensureHeader(); err != nil {
-				return err
-			}
 			emittedToolCalls = true
-			tc := map[string]any{
-				"index": index,
-				"type":  "function",
-				"function": map[string]any{
-					"name":      name,
-					"arguments": argsDelta,
+			tc := openAISSEToolCall{
+				Index: index,
+				ID:    id,
+				Type:  "function",
+				Function: openAISSEToolCallFunc{
+					Name:      name,
+					Arguments: argsDelta,
 				},
 			}
-			if id != "" {
-				tc["id"] = id
-			}
-			return writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"tool_calls": []any{tc}}, nil, nil)
+			return coalescer.writeDirectChunk(openAISSEDelta{ToolCalls: []openAISSEToolCall{tc}}, nil, nil)
 		},
 	}
 
 	res, err := invoker.Invoke(ctx, cfg, req, cb)
+	_ = coalescer.close()
 	if err != nil {
 		if res == nil {
 			res = &InvokeResult{Content: streamedText.String()}
 		}
-		return headerWritten, res, err
-	}
-	if err := ensureHeader(); err != nil {
-		return headerWritten, res, err
+		return coalescer.headerSent(), res, err
 	}
 	// Emit any reasoning, content, or tool calls that the upstream returned in the final
 	// response without streaming deltas (e.g., text streamed + tool_calls returned at end).
 	if res != nil {
 		if !emittedReasoning && res.ReasoningContent != "" {
-			_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"reasoning_content": res.ReasoningContent}, nil, nil)
+			_ = coalescer.writeDirectChunk(openAISSEDelta{ReasoningContent: res.ReasoningContent}, nil, nil)
 		}
 		if !emittedContent && res.Content != "" {
-			_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{"content": res.Content}, nil, nil)
+			_ = coalescer.writeDirectChunk(openAISSEDelta{Content: res.Content}, nil, nil)
 		}
 		if !emittedToolCalls && len(res.ToolCalls) > 0 {
+			tcs := make([]openAISSEToolCall, len(res.ToolCalls))
 			for i, tc := range res.ToolCalls {
-				_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{
-					"tool_calls": []any{map[string]any{
-						"index": i,
-						"id":    tc.ID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      tc.Function.Name,
-							"arguments": tc.Function.Arguments,
-						},
-					}},
-				}, nil, nil)
+				tcs[i] = openAISSEToolCall{
+					Index: i,
+					ID:    tc.ID,
+					Type:  "function",
+					Function: openAISSEToolCallFunc{
+						Name:      tc.Function.Name,
+						Arguments: tc.Function.Arguments,
+					},
+				}
 			}
+			_ = coalescer.writeDirectChunk(openAISSEDelta{ToolCalls: tcs}, nil, nil)
 		}
 	}
 
@@ -444,24 +663,24 @@ func (g *Gateway) executeStreamingCandidate(
 	} else if res != nil && len(res.ToolCalls) > 0 {
 		finishReason = "tool_calls"
 	}
-	var usageMap map[string]any
+	var usage *openAIUsage
 	if res != nil && (res.TotalTokens > 0 || res.PromptTokens > 0 || res.CompletionTokens > 0) {
 		total := res.TotalTokens
 		if total == 0 {
 			total = res.PromptTokens + res.CompletionTokens
 		}
-		usageMap = map[string]any{
-			"prompt_tokens":     res.PromptTokens,
-			"completion_tokens": res.CompletionTokens,
-			"total_tokens":      total,
+		usage = &openAIUsage{
+			PromptTokens:     res.PromptTokens,
+			CompletionTokens: res.CompletionTokens,
+			TotalTokens:      total,
 		}
 	}
-	_ = writeOpenAISSEChunk(stream, reqID, created, rule.ExposedModelID, map[string]any{}, &finishReason, usageMap)
-	_, _ = io.WriteString(stream, "data: [DONE]\n\n")
+	_ = coalescer.writeDirectChunk(openAISSEDelta{}, &finishReason, usage)
+	_ = coalescer.writeDone()
 	return true, res, nil
 }
 
-func (g *Gateway) recordUsage(ctx context.Context, shareID string, rule ModelRule, reqID string, req OpenAIChatRequest, res *InvokeResult, status string) {
+func (g *Gateway) recordUsage(ctx context.Context, shareID string, rule ModelRule, reqID string, rawBody []byte, res *InvokeResult, status string) {
 	if g.Store == nil {
 		return
 	}
@@ -477,12 +696,13 @@ func (g *Gateway) recordUsage(ctx context.Context, shareID string, rule ModelRul
 	}
 	if totalTok == 0 {
 		// Conservative fallback estimate when upstream omits usage (rune-aware for CJK text).
+		// Reuse rawBody directly instead of re-marshaling req.Messages.
 		estimated = true
-		if raw, err := json.Marshal(req.Messages); err == nil {
-			promptTok = int64(utf8.RuneCount(raw)/2) + 1
+		if len(rawBody) > 0 {
+			promptTok = int64(utf8.RuneCount(rawBody)/2) + 1
 		}
 		if res != nil {
-			compTok = int64(utf8.RuneCountInString(res.Content+res.ReasoningContent)/2) + 1
+			compTok = int64(utf8.RuneCountInString(res.Content)+utf8.RuneCountInString(res.ReasoningContent))/2 + 1
 		}
 		totalTok = promptTok + compTok
 	}
@@ -525,28 +745,91 @@ func writeRelayError(w io.Writer, status int, errType, code, msg string) error {
 	})
 }
 
-func writeOpenAISSEChunk(w io.Writer, id string, created int64, model string, delta map[string]any, finishReason *string, usage map[string]any) error {
-	choice := map[string]any{
-		"index":         0,
-		"delta":         delta,
-		"finish_reason": finishReason,
-	}
-	chunk := map[string]any{
-		"id":      id,
-		"object":  "chat.completion.chunk",
-		"created": created,
-		"model":   model,
-		"choices": []any{choice},
-	}
-	if usage != nil {
-		chunk["usage"] = usage
+type openAISSEToolCallFunc struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments"`
+}
+
+type openAISSEToolCall struct {
+	Index    int                   `json:"index"`
+	ID       string                `json:"id,omitempty"`
+	Type     string                `json:"type"`
+	Function openAISSEToolCallFunc `json:"function"`
+}
+
+type openAISSEDelta struct {
+	Content          string              `json:"content,omitempty"`
+	ReasoningContent string              `json:"reasoning_content,omitempty"`
+	ToolCalls        []openAISSEToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAISSEChoice struct {
+	Index        int            `json:"index"`
+	Delta        openAISSEDelta `json:"delta"`
+	FinishReason *string        `json:"finish_reason"`
+}
+
+type openAIUsage struct {
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+}
+
+type openAISSEChunk struct {
+	ID      string            `json:"id"`
+	Object  string            `json:"object"`
+	Created int64             `json:"created"`
+	Model   string            `json:"model"`
+	Choices []openAISSEChoice `json:"choices"`
+	Usage   *openAIUsage      `json:"usage,omitempty"`
+}
+
+func writeOpenAISSEChunkBuf(w io.Writer, buf *bytes.Buffer, id string, created int64, model string, delta openAISSEDelta, finishReason *string, usage *openAIUsage) error {
+	chunk := openAISSEChunk{
+		ID:      id,
+		Object:  "chat.completion.chunk",
+		Created: created,
+		Model:   model,
+		Choices: []openAISSEChoice{{
+			Index:        0,
+			Delta:        delta,
+			FinishReason: finishReason,
+		}},
+		Usage: usage,
 	}
 	raw, err := json.Marshal(chunk)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "data: %s\n\n", raw)
+	buf.Reset()
+	buf.Grow(len(raw) + 8)
+	buf.WriteString("data: ")
+	buf.Write(raw)
+	buf.WriteString("\n\n")
+	_, err = w.Write(buf.Bytes())
 	return err
+}
+
+type openAINonStreamMessage struct {
+	Role             string         `json:"role"`
+	Content          string         `json:"content"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	ToolCalls        []llm.ToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAINonStreamChoice struct {
+	Index        int                    `json:"index"`
+	Message      openAINonStreamMessage `json:"message"`
+	FinishReason string                 `json:"finish_reason"`
+}
+
+type openAINonStreamResponse struct {
+	ID      string                  `json:"id"`
+	Object  string                  `json:"object"`
+	Created int64                   `json:"created"`
+	Model   string                  `json:"model"`
+	Choices []openAINonStreamChoice `json:"choices"`
+	Usage   openAIUsage             `json:"usage"`
 }
 
 func writeOpenAINonStreamResponse(w io.Writer, id string, created int64, model string, res *InvokeResult) error {
@@ -557,19 +840,14 @@ func writeOpenAINonStreamResponse(w io.Writer, id string, created int64, model s
 	}); err != nil {
 		return err
 	}
-	msg := map[string]any{
-		"role":    "assistant",
-		"content": "",
-	}
+	msg := openAINonStreamMessage{Role: "assistant"}
 	finishReason := "stop"
 	var promptTok, compTok, totalTok int64
 	if res != nil {
-		msg["content"] = res.Content
-		if res.ReasoningContent != "" {
-			msg["reasoning_content"] = res.ReasoningContent
-		}
+		msg.Content = res.Content
+		msg.ReasoningContent = res.ReasoningContent
 		if len(res.ToolCalls) > 0 {
-			msg["tool_calls"] = res.ToolCalls
+			msg.ToolCalls = res.ToolCalls
 			finishReason = "tool_calls"
 		}
 		if strings.TrimSpace(res.FinishReason) != "" {
@@ -582,22 +860,20 @@ func writeOpenAINonStreamResponse(w io.Writer, id string, created int64, model s
 			totalTok = promptTok + compTok
 		}
 	}
-	payload := map[string]any{
-		"id":      id,
-		"object":  "chat.completion",
-		"created": created,
-		"model":   model,
-		"choices": []any{
-			map[string]any{
-				"index":         0,
-				"message":       msg,
-				"finish_reason": finishReason,
-			},
-		},
-		"usage": map[string]any{
-			"prompt_tokens":     promptTok,
-			"completion_tokens": compTok,
-			"total_tokens":      totalTok,
+	payload := openAINonStreamResponse{
+		ID:      id,
+		Object:  "chat.completion",
+		Created: created,
+		Model:   model,
+		Choices: []openAINonStreamChoice{{
+			Index:        0,
+			Message:      msg,
+			FinishReason: finishReason,
+		}},
+		Usage: openAIUsage{
+			PromptTokens:     promptTok,
+			CompletionTokens: compTok,
+			TotalTokens:      totalTok,
 		},
 	}
 	return json.NewEncoder(w).Encode(payload)
@@ -637,7 +913,10 @@ func (defaultLLMInvoker) Invoke(ctx context.Context, cfg corelib.MaclawLLMConfig
 		}
 		timeout = t
 	}
-	httpClient := &http.Client{Timeout: timeout}
+	httpClient := &http.Client{
+		Timeout:   timeout,
+		Transport: sharedUpstreamTransport,
+	}
 	var tools []map[string]any
 	for _, t := range req.Tools {
 		if m, ok := t.(map[string]any); ok {

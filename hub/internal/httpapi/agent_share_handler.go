@@ -509,13 +509,33 @@ func extractAgentShareBearerToken(r *http.Request) string {
 	return ""
 }
 
-func (h *agentShareHTTPHandler) authenticateOpenAI(w http.ResponseWriter, r *http.Request) (*agentshare.Relation, bool) {
+var (
+	agentShareBufReaderPool = sync.Pool{
+		New: func() any { return bufio.NewReaderSize(nil, 32<<10) },
+	}
+	agentShareCopyBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 16<<10)
+			return &b
+		},
+	}
+)
+
+func (h *agentShareHTTPHandler) authenticateOpenAI(w http.ResponseWriter, r *http.Request, includeModels bool) (*agentshare.Relation, bool) {
 	raw := extractAgentShareBearerToken(r)
 	if raw == "" {
 		writeOpenAIError(w, http.StatusUnauthorized, "authentication_error", "missing_api_key", "Missing Agent Share bearer token")
 		return nil, false
 	}
-	rel, err := h.svc.AuthenticateShareToken(r.Context(), raw)
+	var (
+		rel *agentshare.Relation
+		err error
+	)
+	if includeModels {
+		rel, err = h.svc.AuthenticateShareToken(r.Context(), raw)
+	} else {
+		rel, err = h.svc.AuthenticateShareTokenLite(r.Context(), raw)
+	}
 	if err != nil || rel == nil || rel.Status == agentshare.StatusRevoked {
 		writeOpenAIError(w, http.StatusUnauthorized, "authentication_error", "agent_share_revoked", "该 Agent Share 已被对方停用")
 		return nil, false
@@ -532,7 +552,7 @@ func (h *agentShareHTTPHandler) authenticateOpenAI(w http.ResponseWriter, r *htt
 }
 
 func (h *agentShareHTTPHandler) handleOpenAIModels(w http.ResponseWriter, r *http.Request) {
-	rel, ok := h.authenticateOpenAI(w, r)
+	rel, ok := h.authenticateOpenAI(w, r, true)
 	if !ok {
 		return
 	}
@@ -570,16 +590,25 @@ type agentShareRelayRespHeader struct {
 }
 
 func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
-	rel, ok := h.authenticateOpenAI(w, r)
+	rel, ok := h.authenticateOpenAI(w, r, false)
 	if !ok {
 		return
 	}
 	if h.proxyOpenAIToProviderHub(w, r, rel, "/api/v1/agent-share/v1/chat/completions") {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	const maxRelayBodyBytes = 16 << 20
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRelayBodyBytes+1))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "read_body_failed", "Failed to read request body")
+		return
+	}
+	if len(body) == 0 {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "empty_body", "Request body is empty")
+		return
+	}
+	if len(body) > maxRelayBodyBytes {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "请求体超过 16MB 限制")
 		return
 	}
 	streamCtx, streamCancel := context.WithCancel(r.Context())
@@ -617,7 +646,13 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 		return
 	}
 
-	br := bufio.NewReaderSize(stream, 32<<10)
+	br := agentShareBufReaderPool.Get().(*bufio.Reader)
+	br.Reset(stream)
+	defer func() {
+		br.Reset(nil)
+		agentShareBufReaderPool.Put(br)
+	}()
+
 	hdrLine, isPrefix, err := br.ReadLine()
 	if err != nil || isPrefix || len(hdrLine) > 16<<10 {
 		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_relay_read_failed", "读取对方响应头失败")
@@ -638,14 +673,22 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 		w.Header().Set("X-AgentShare-Resolved-Model", hdr.ResolvedModel)
 	}
 	w.Header().Set("Content-Type", hdr.ContentType)
-	if strings.Contains(strings.ToLower(hdr.ContentType), "text/event-stream") {
+	isSSE := strings.Contains(strings.ToLower(hdr.ContentType), "text/event-stream")
+	if isSSE {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 	}
 	w.WriteHeader(hdr.Status)
 
+	bufPtr := agentShareCopyBufPool.Get().(*[]byte)
+	defer agentShareCopyBufPool.Put(bufPtr)
+	buf := *bufPtr
+
+	if !isSSE {
+		_, _ = io.CopyBuffer(w, br, buf)
+		return
+	}
 	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 8<<10)
 	for {
 		n, rerr := br.Read(buf)
 		if n > 0 {

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GetMaclawLLMProviders } from '../../../wailsjs/go/main/App';
+import { FetchCodeGenModels, FetchProviderModels, GetMaclawLLMProviders } from '../../../wailsjs/go/main/App';
 import { EventsOff, EventsOn } from '../../../wailsjs/runtime';
 import { localizeText } from '../../i18n';
 import { useDialog } from '../CustomDialog';
+import { providerNameForModelFetch } from '../remote/providerLogos';
 import {
     deleteAgentShareGrant,
     getAgentShareModelUsage,
@@ -24,6 +25,12 @@ interface LocalProviderOption {
     name: string;
     model: string;
     models: string[];
+    url: string;
+    key: string;
+    protocol: string;
+    authType: string;
+    agentType: string;
+    isHubService: boolean;
 }
 
 interface Props {
@@ -122,6 +129,22 @@ function GripIcon() {
             <circle cx="15" cy="12" r="1" fill="currentColor" />
             <circle cx="9" cy="18" r="1" fill="currentColor" />
             <circle cx="15" cy="18" r="1" fill="currentColor" />
+        </svg>
+    );
+}
+
+function ArrowUpIcon() {
+    return (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="18 15 12 9 6 15" />
+        </svg>
+    );
+}
+
+function ArrowDownIcon() {
+    return (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9" />
         </svg>
     );
 }
@@ -236,10 +259,17 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     const [error, setError] = useState('');
     const [busyId, setBusyId] = useState<string | null>(null);
     const [localProviders, setLocalProviders] = useState<LocalProviderOption[]>([]);
+    const [fetchedModelsByProv, setFetchedModelsByProv] = useState<Record<string, string[]>>({});
+    const [fetchingProvMap, setFetchingProvMap] = useState<Record<string, boolean>>({});
+    const [customModelInputMap, setCustomModelInputMap] = useState<Record<string, boolean>>({});
+    const fetchedProvRef = useRef<Set<string>>(new Set());
     const [draftRulesByShare, setDraftRulesByShare] = useState<Record<string, AgentShareModelRule[]>>({});
     const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
     const dirtyByShareRef = useRef<Record<string, boolean>>({});
     const loadSeqRef = useRef(0);
+    const detailSeqRef = useRef(0);
+    const eventReloadTimerRef = useRef<number | null>(null);
+    const [dragSource, setDragSource] = useState<{ shareId: string; fromIndex: number } | null>(null);
     const [dragOver, setDragOver] = useState<{ shareId: string; index: number } | null>(null);
     const dragRef = useRef<{ shareId: string; fromIndex: number; startY: number; active: boolean } | null>(null);
     const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -266,6 +296,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     }, []);
 
     const openUsageDetail = useCallback(async (item: AgentShareProviderItem) => {
+        const seq = ++detailSeqRef.current;
         setDetailItem(item);
         setDetailLoading(true);
         try {
@@ -273,14 +304,18 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                 getAgentShareModelUsage(item.relation.id),
                 getAgentShareUsageHistory(item.relation.id, 100),
             ]);
+            if (seq !== detailSeqRef.current) return;
             setDetailUsage(Array.isArray(usage) ? usage : []);
             setDetailHistory(Array.isArray(history) ? history : []);
         } catch (err: any) {
+            if (seq !== detailSeqRef.current) return;
             showToastMessage?.(err?.message || String(err), 4000);
             setDetailUsage(item.usage || []);
             setDetailHistory([]);
         } finally {
-            setDetailLoading(false);
+            if (seq === detailSeqRef.current) {
+                setDetailLoading(false);
+            }
         }
     }, [showToastMessage]);
 
@@ -294,6 +329,10 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     }, [detailItem]);
 
     const loadAll = useCallback(async () => {
+        if (eventReloadTimerRef.current !== null) {
+            window.clearTimeout(eventReloadTimerRef.current);
+            eventReloadTimerRef.current = null;
+        }
         const seq = ++loadSeqRef.current;
         setLoading(true);
         setError('');
@@ -317,6 +356,12 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                         name: String(p.name || p.id || ''),
                         model: String(p.model || models[0] || ''),
                         models,
+                        url: String(p.url || ''),
+                        key: String(p.key || ''),
+                        protocol: String(p.protocol || 'openai'),
+                        authType: String(p.auth_type || ''),
+                        agentType: String(p.agent_type || ''),
+                        isHubService: Boolean(p.is_hub_service),
                     };
                 })
                 .filter((p) => p.id !== '');
@@ -364,9 +409,21 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     }, [loadAll]);
 
     useEffect(() => {
-        const handler = () => { void loadAll(); };
+        const handler = () => {
+            if (eventReloadTimerRef.current !== null) {
+                window.clearTimeout(eventReloadTimerRef.current);
+            }
+            eventReloadTimerRef.current = window.setTimeout(() => {
+                eventReloadTimerRef.current = null;
+                void loadAll();
+            }, 150);
+        };
         const cleanup = EventsOn('agentshare:updated', handler);
         return () => {
+            if (eventReloadTimerRef.current !== null) {
+                window.clearTimeout(eventReloadTimerRef.current);
+                eventReloadTimerRef.current = null;
+            }
             if (typeof cleanup === 'function') cleanup();
             else EventsOff('agentshare:updated');
         };
@@ -444,8 +501,71 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
         markDirty(sid, false);
     };
 
+    const fetchModelsForProvider = useCallback(async (prov: LocalProviderOption, force = false) => {
+        if (!prov || !prov.id) return;
+        if (!force && fetchedProvRef.current.has(prov.id)) return;
+        const isCodeGen = prov.name.toLowerCase() === 'codegen' || prov.authType === 'sso';
+        const isManagedAuth = prov.authType === 'oauth' || prov.authType === 'sso' || prov.isHubService;
+        if (!isCodeGen && !prov.url) return;
+        if (!isCodeGen && !isManagedAuth && !prov.key) return;
+
+        fetchedProvRef.current.add(prov.id);
+        setFetchingProvMap((prev) => ({ ...prev, [prov.id]: true }));
+        try {
+            const list = isCodeGen
+                ? await FetchCodeGenModels()
+                : await FetchProviderModels(
+                    prov.url,
+                    prov.key,
+                    prov.protocol || 'openai',
+                    prov.agentType || '',
+                    providerNameForModelFetch(prov.name) || undefined,
+                );
+            const ids = Array.from(
+                new Set(
+                    (list || [])
+                        .map((m) => String(m?.id || m?.name || '').trim())
+                        .filter(Boolean),
+                ),
+            );
+            if (ids.length > 0) {
+                setFetchedModelsByProv((prev) => ({ ...prev, [prov.id]: ids }));
+            } else if (force) {
+                showToastMessage?.(t('No models returned by this provider.', '该服务商未返回可用模型列表', '該服務商未返回可用模型列表'), 3000);
+            }
+        } catch (err: any) {
+            if (force) {
+                fetchedProvRef.current.delete(prov.id);
+                showToastMessage?.(err?.message || String(err), 4000);
+            }
+        } finally {
+            setFetchingProvMap((prev) => ({ ...prev, [prov.id]: false }));
+        }
+    }, [showToastMessage, t]);
+
+    // Automatically fetch full model lists for providers currently referenced in draft rules.
+    useEffect(() => {
+        if (localProviders.length === 0) return;
+        const usedIds = new Set<string>();
+        for (const rules of Object.values(draftRulesByShare)) {
+            for (const r of rules) {
+                if (r.local_provider_id) usedIds.add(r.local_provider_id);
+            }
+        }
+        for (const pid of usedIds) {
+            if (fetchedProvRef.current.has(pid)) continue;
+            const prov = localProviders.find((p) => p.id === pid);
+            if (prov) {
+                void fetchModelsForProvider(prov, false);
+            }
+        }
+    }, [localProviders, draftRulesByShare, fetchModelsForProvider]);
+
     const handleAddModelRule = (shareId: string) => {
         const firstProv = localProviders[0];
+        if (firstProv) {
+            void fetchModelsForProvider(firstProv, false);
+        }
         updateShareRules(shareId, (prev) => [
             ...prev,
             {
@@ -486,6 +606,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             if (!cur.active && Math.abs(ev.clientY - cur.startY) < 6) return;
             if (!cur.active) {
                 cur.active = true;
+                setDragSource({ shareId, fromIndex: index });
                 document.body.classList.add('as-dragging');
             }
             const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
@@ -493,7 +614,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             if (row) {
                 const targetIdx = Number(row.dataset.agentshareRuleIndex);
                 if (!Number.isNaN(targetIdx)) {
-                    setDragOver({ shareId, index: targetIdx });
+                    setDragOver(targetIdx !== cur.fromIndex ? { shareId, index: targetIdx } : null);
                 }
             }
         };
@@ -504,6 +625,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             window.removeEventListener('blur', onCancel);
             window.removeEventListener('keydown', onKey);
             document.body.classList.remove('as-dragging');
+            setDragSource(null);
             setDragOver(null);
             dragRef.current = null;
             dragCleanupRef.current = null;
@@ -1178,6 +1300,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                 {rules.map((rule, idx) => {
                                                     const prov = localProviders.find((p) => p.id === rule.local_provider_id);
                                                     const usage = usageByRule.get(rule.id);
+                                                    const isDragSource = dragSource?.shareId === shareId && dragSource?.fromIndex === idx;
                                                     const isDragTarget = dragOver?.shareId === shareId && dragOver?.index === idx;
                                                     const used5h = usage?.used_5h_tokens || 0;
                                                     const usedDay = usage?.used_daily_tokens || 0;
@@ -1192,27 +1315,53 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                             data-agentshare-rule-share={shareId}
                                                             data-agentshare-rule-index={idx}
                                                             data-drag-over={isDragTarget ? 'true' : undefined}
-                                                            className={`as-rule${!rule.enabled ? ' as-rule--disabled' : ''}${isDragTarget ? ' as-rule--drag-over' : ''}`}
+                                                            className={`as-rule${!rule.enabled ? ' as-rule--disabled' : ''}${isDragSource ? ' as-rule--dragging' : ''}${isDragTarget ? ' as-rule--drag-over' : ''}`}
                                                         >
                                                             <div className="as-rule__head">
-                                                                <button
-                                                                    type="button"
-                                                                    className="as-drag-handle"
-                                                                    title={t('Drag to reorder (or use Arrow Up/Down)', '拖拽调整顺序（支持键盘上下方向键）', '拖曳調整順序（支援鍵盤上下方向鍵）')}
-                                                                    onPointerDown={(e) => beginRuleDrag(shareId, idx, e)}
-                                                                    onKeyDown={(e) => {
-                                                                        if (e.key === 'ArrowUp' && idx > 0) {
-                                                                            e.preventDefault();
-                                                                            moveRule(shareId, idx, idx - 1);
-                                                                        } else if (e.key === 'ArrowDown' && idx < rules.length - 1) {
-                                                                            e.preventDefault();
-                                                                            moveRule(shareId, idx, idx + 1);
-                                                                        }
-                                                                    }}
-                                                                >
-                                                                    <GripIcon />
-                                                                    <span>#{idx + 1}</span>
-                                                                </button>
+                                                                <div className="as-order-controls">
+                                                                    <button
+                                                                        type="button"
+                                                                        className="as-drag-handle"
+                                                                        title={t('Drag to reorder (or use Arrow Up/Down)', '拖拽调整顺序（支持键盘上下方向键）', '拖曳調整順序（支援鍵盤上下方向鍵）')}
+                                                                        onPointerDown={(e) => beginRuleDrag(shareId, idx, e)}
+                                                                        onKeyDown={(e) => {
+                                                                            if (e.key === 'ArrowUp' && idx > 0) {
+                                                                                e.preventDefault();
+                                                                                moveRule(shareId, idx, idx - 1);
+                                                                            } else if (e.key === 'ArrowDown' && idx < rules.length - 1) {
+                                                                                e.preventDefault();
+                                                                                moveRule(shareId, idx, idx + 1);
+                                                                            }
+                                                                        }}
+                                                                    >
+                                                                        <GripIcon />
+                                                                        <span>#{idx + 1}</span>
+                                                                    </button>
+                                                                    {rules.length > 1 && (
+                                                                        <>
+                                                                            <button
+                                                                                type="button"
+                                                                                className="as-order-btn"
+                                                                                disabled={idx === 0}
+                                                                                onClick={() => moveRule(shareId, idx, idx - 1)}
+                                                                                title={t('Move up', '上移一位', '上移一位')}
+                                                                                aria-label={t('Move up', '上移一位', '上移一位')}
+                                                                            >
+                                                                                <ArrowUpIcon />
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                className="as-order-btn"
+                                                                                disabled={idx === rules.length - 1}
+                                                                                onClick={() => moveRule(shareId, idx, idx + 1)}
+                                                                                title={t('Move down', '下移一位', '下移一位')}
+                                                                                aria-label={t('Move down', '下移一位', '下移一位')}
+                                                                            >
+                                                                                <ArrowDownIcon />
+                                                                            </button>
+                                                                        </>
+                                                                    )}
+                                                                </div>
 
                                                                 <button
                                                                     type="button"
@@ -1275,11 +1424,18 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                                         value={rule.local_provider_id}
                                                                         onChange={(e) => {
                                                                             const nextProv = localProviders.find((p) => p.id === e.target.value);
+                                                                            if (nextProv) {
+                                                                                void fetchModelsForProvider(nextProv, false);
+                                                                            }
+                                                                            const nextModels = nextProv
+                                                                                ? Array.from(new Set([...(fetchedModelsByProv[nextProv.id] || []), ...nextProv.models]))
+                                                                                : [];
+                                                                            const defaultModel = nextProv?.model || nextModels[0] || '';
                                                                             updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
                                                                                 ...r,
                                                                                 local_provider_id: e.target.value,
-                                                                                local_model: nextProv?.model || '',
-                                                                                exposed_model_id: nextProv?.model || '',
+                                                                                local_model: defaultModel,
+                                                                                exposed_model_id: defaultModel,
                                                                             }));
                                                                         }}
                                                                     >
@@ -1294,27 +1450,83 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                                     </select>
                                                                 </div>
 
-                                                                <div className="as-field">
-                                                                    <span className="as-field__label">{t('Local Model', '本地模型', '本地模型')}</span>
-                                                                    <input
-                                                                        type="text"
-                                                                        list={`as-models-${shareId}-${idx}`}
-                                                                        className="as-field__control as-field__control--mono"
-                                                                        value={rule.local_model}
-                                                                        placeholder={t('Local model', '例如 gpt-4o / qwen-max', '例如 gpt-4o / qwen-max')}
-                                                                        onChange={(e) => {
-                                                                            const val = e.target.value;
-                                                                            updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
-                                                                                ...r,
-                                                                                local_model: val,
-                                                                                exposed_model_id: r.exposed_model_id === r.local_model || !r.exposed_model_id ? val : r.exposed_model_id,
-                                                                            }));
-                                                                        }}
-                                                                    />
-                                                                    <datalist id={`as-models-${shareId}-${idx}`}>
-                                                                        {(prov?.models || []).map((m) => <option key={m} value={m} />)}
-                                                                    </datalist>
-                                                                </div>
+                                                                {(() => {
+                                                                    const ruleKey = `${shareId}:${rule.id || idx}`;
+                                                                    const mergedModels = Array.from(
+                                                                        new Set([
+                                                                            ...(prov ? (fetchedModelsByProv[prov.id] || []) : []),
+                                                                            ...(prov?.models || []),
+                                                                        ].filter(Boolean)),
+                                                                    );
+                                                                    const isFetchingModels = Boolean(prov && fetchingProvMap[prov.id]);
+                                                                    const isCustom = Boolean(customModelInputMap[ruleKey]) || mergedModels.length === 0;
+                                                                    const currentModel = rule.local_model || '';
+                                                                    const selectModels = currentModel && !mergedModels.includes(currentModel)
+                                                                        ? [currentModel, ...mergedModels]
+                                                                        : mergedModels;
+                                                                    const applyModel = (val: string) => {
+                                                                        updateShareRules(shareId, (prev) => prev.map((r, i) => i !== idx ? r : {
+                                                                            ...r,
+                                                                            local_model: val,
+                                                                            exposed_model_id: r.exposed_model_id === r.local_model || !r.exposed_model_id ? val : r.exposed_model_id,
+                                                                        }));
+                                                                    };
+                                                                    return (
+                                                                        <div className="as-field">
+                                                                            <span className="as-field__label">
+                                                                                <span>{t('Local Model', '本地模型', '本地模型')}</span>
+                                                                                <span className="as-field__label-actions">
+                                                                                    {prov && (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            className="as-field__action-btn"
+                                                                                            disabled={isFetchingModels}
+                                                                                            onClick={() => void fetchModelsForProvider(prov, true)}
+                                                                                            title={t('Refresh provider models', '重新获取该服务商的全部模型', '重新取得該服務商的全部模型')}
+                                                                                        >
+                                                                                            {isFetchingModels
+                                                                                                ? t('Loading...', '获取中...', '取得中...')
+                                                                                                : t('Fetch', '刷新列表', '重新整理列表')}
+                                                                                        </button>
+                                                                                    )}
+                                                                                    {mergedModels.length > 0 && (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            className="as-field__action-btn"
+                                                                                            onClick={() => setCustomModelInputMap((prev) => ({ ...prev, [ruleKey]: !prev[ruleKey] }))}
+                                                                                        >
+                                                                                            {isCustom
+                                                                                                ? t('Select', '从列表选', '從列表選')
+                                                                                                : t('Custom', '手动输入', '手動輸入')}
+                                                                                        </button>
+                                                                                    )}
+                                                                                </span>
+                                                                            </span>
+                                                                            {isCustom ? (
+                                                                                <input
+                                                                                    type="text"
+                                                                                    className="as-field__control as-field__control--mono"
+                                                                                    value={currentModel}
+                                                                                    placeholder={t('Local model', '例如 gpt-4o / qwen-max', '例如 gpt-4o / qwen-max')}
+                                                                                    onChange={(e) => applyModel(e.target.value)}
+                                                                                />
+                                                                            ) : (
+                                                                                <select
+                                                                                    className="as-field__control as-field__control--mono"
+                                                                                    value={currentModel}
+                                                                                    onChange={(e) => applyModel(e.target.value)}
+                                                                                >
+                                                                                    {!currentModel && (
+                                                                                        <option value="">{t('Select a model...', '请选择模型...', '請選擇模型...')}</option>
+                                                                                    )}
+                                                                                    {selectModels.map((m) => (
+                                                                                        <option key={m} value={m}>{m}</option>
+                                                                                    ))}
+                                                                                </select>
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                })()}
 
                                                                 <div className="as-field">
                                                                     <span className="as-field__label">{t('Exposed Model Name', '对端显示模型名', '對端顯示模型名')}</span>

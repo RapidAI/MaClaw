@@ -115,10 +115,20 @@ func (h *agentShareHTTPHandler) relayEventToConsumerHub(ctx context.Context, rel
 		Models:          models,
 	}
 	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		if _, err := agentShareFederationPost(bgCtx, endpoint, payload); err != nil {
-			log.Printf("[agent-share-fed] relay event=%s share=%s to=%s failed: %v", event, rel.ID, endpoint, err)
+		backoffs := []time.Duration{0, time.Second, 3 * time.Second}
+		for attempt, wait := range backoffs {
+			if wait > 0 {
+				time.Sleep(wait)
+			}
+			bgCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			_, err := agentShareFederationPost(bgCtx, endpoint, payload)
+			cancel()
+			if err == nil {
+				return
+			}
+			if attempt == len(backoffs)-1 {
+				log.Printf("[agent-share-fed] relay event=%s share=%s to=%s failed after %d attempts: %v", event, rel.ID, endpoint, len(backoffs), err)
+			}
 		}
 	}()
 }
@@ -139,10 +149,20 @@ func (h *agentShareHTTPHandler) relayEventToProviderHub(ctx context.Context, rel
 		Event:     event,
 	}
 	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		if _, err := agentShareFederationPost(bgCtx, endpoint, payload); err != nil {
-			log.Printf("[agent-share-fed] relay event=%s share=%s to=%s failed: %v", event, rel.ID, endpoint, err)
+		backoffs := []time.Duration{0, time.Second, 3 * time.Second}
+		for attempt, wait := range backoffs {
+			if wait > 0 {
+				time.Sleep(wait)
+			}
+			bgCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			_, err := agentShareFederationPost(bgCtx, endpoint, payload)
+			cancel()
+			if err == nil {
+				return
+			}
+			if attempt == len(backoffs)-1 {
+				log.Printf("[agent-share-fed] relay event=%s share=%s to=%s failed after %d attempts: %v", event, rel.ID, endpoint, len(backoffs), err)
+			}
 		}
 	}()
 }
@@ -352,6 +372,8 @@ func (h *agentShareHTTPHandler) proxyOpenAIToProviderHub(w http.ResponseWriter, 
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
+	// Disable intermediary gzip buffering so SSE chunks stream through without added latency.
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := agentShareProxyClient.Do(req)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_peer_hub_unreachable", "无法连接对方 Hub 转发 Agent Share 请求")
@@ -365,13 +387,22 @@ func (h *agentShareHTTPHandler) proxyOpenAIToProviderHub(w http.ResponseWriter, 
 	if rm := resp.Header.Get("X-AgentShare-Resolved-Model"); rm != "" {
 		w.Header().Set("X-AgentShare-Resolved-Model", rm)
 	}
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	if isSSE {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 	}
 	w.WriteHeader(resp.StatusCode)
+
+	bufPtr := agentShareCopyBufPool.Get().(*[]byte)
+	defer agentShareCopyBufPool.Put(bufPtr)
+	buf := *bufPtr
+
+	if !isSSE {
+		_, _ = io.CopyBuffer(w, resp.Body, buf)
+		return true
+	}
 	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 8<<10)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {

@@ -213,6 +213,25 @@ func (s *LocalStore) UpsertGrant(ctx context.Context, g LocalGrant) error {
 	return err
 }
 
+// EnsureGrant upserts g only when the local row does not exist or its fields changed,
+// avoiding redundant SQLite write transactions during read-only UI refreshes.
+func (s *LocalStore) EnsureGrant(ctx context.Context, g LocalGrant) error {
+	if g.Status == "" {
+		g.Status = GrantStatusActive
+	}
+	cur, err := s.GetGrant(ctx, g.ShareID)
+	if err != nil {
+		return err
+	}
+	if cur != nil &&
+		cur.ConsumerUserID == g.ConsumerUserID &&
+		cur.ConsumerLabel == g.ConsumerLabel &&
+		cur.Status == g.Status {
+		return nil
+	}
+	return s.UpsertGrant(ctx, g)
+}
+
 func (s *LocalStore) SetGrantStatus(ctx context.Context, shareID, status string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE agent_share_local_grants SET status = ?, updated_at = ? WHERE share_id = ?`,
@@ -445,6 +464,77 @@ func (s *LocalStore) GetRuleUsage(ctx context.Context, rule ModelRule, reserved 
 		snap.ExhaustedWindow = "monthly"
 	}
 	return snap, nil
+}
+
+// GetShareRulesUsage aggregates 5h rolling, natural-day, and natural-month token sums
+// for all rules of shareID in a single SQL query (avoiding per-rule N+1 queries).
+func (s *LocalStore) GetShareRulesUsage(ctx context.Context, shareID string, rules []ModelRule) ([]UsageSnapshot, error) {
+	if len(rules) == 0 {
+		return []UsageSnapshot{}, nil
+	}
+	now := s.currentTime()
+	since5h := now.Add(-5 * time.Hour).UnixMilli()
+	loc := now.Location()
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).UnixMilli()
+	startOfMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc).UnixMilli()
+	minSince := minInt64(since5h, minInt64(startOfDay, startOfMonth))
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			model_rule_id,
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0)
+		FROM agent_share_usage_ledger
+		WHERE share_id = ? AND created_at >= ?
+		GROUP BY model_rule_id`,
+		since5h, startOfDay, startOfMonth, shareID, minSince,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type agg struct{ u5h, uDay, uMonth int64 }
+	byRule := make(map[string]agg, len(rules))
+	for rows.Next() {
+		var ruleID string
+		var a agg
+		if err := rows.Scan(&ruleID, &a.u5h, &a.uDay, &a.uMonth); err != nil {
+			return nil, err
+		}
+		byRule[ruleID] = a
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]UsageSnapshot, 0, len(rules))
+	for _, rule := range rules {
+		a := byRule[rule.ID]
+		snap := UsageSnapshot{
+			ModelRuleID:        rule.ID,
+			ExposedModelID:     rule.ExposedModelID,
+			Used5hTokens:       a.u5h,
+			UsedDailyTokens:    a.uDay,
+			UsedMonthlyTokens:  a.uMonth,
+			Limit5hTokens:      rule.Limit5hTokens,
+			LimitDailyTokens:   rule.LimitDailyTokens,
+			LimitMonthlyTokens: rule.LimitMonthlyTokens,
+		}
+		if rule.Limit5hTokens > 0 && a.u5h >= rule.Limit5hTokens {
+			snap.QuotaExhausted = true
+			snap.ExhaustedWindow = "5h"
+		} else if rule.LimitDailyTokens > 0 && a.uDay >= rule.LimitDailyTokens {
+			snap.QuotaExhausted = true
+			snap.ExhaustedWindow = "daily"
+		} else if rule.LimitMonthlyTokens > 0 && a.uMonth >= rule.LimitMonthlyTokens {
+			snap.QuotaExhausted = true
+			snap.ExhaustedWindow = "monthly"
+		}
+		out = append(out, snap)
+	}
+	return out, nil
 }
 
 func minInt64(a, b int64) int64 {

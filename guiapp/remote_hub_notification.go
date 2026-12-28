@@ -57,7 +57,7 @@ func (a *App) handleNotificationPush(payload json.RawMessage) {
 		}
 		if push.Notification.Source == "agent_share_result" || push.Notification.Source == "agent_share_revoked" {
 			go func() {
-				if err := a.SyncAgentShareConsumers(); err != nil {
+				if err := a.syncAgentShareConsumersAfterNotification(); err != nil {
 					log.Printf("[agent-share] sync after %s notification failed: %v", push.Notification.Source, err)
 				}
 			}()
