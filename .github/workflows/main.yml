@@ -892,7 +892,7 @@ jobs:
         include:
           - os: windows-latest
             goos: windows
-          - os: macos-latest
+          - os: macos-26
             goos: darwin
           - os: ubuntu-24.04
             goos: linux
@@ -1244,7 +1244,7 @@ jobs:
   # macOS: GUI universal binary + PKG + TUI/tool (darwin)
   # ============================================================
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-26
     env:
       # The 3-brand matrix runs tsc+vite concurrently; a shared macos runner
       # OOM'd tsc mid-type-check (V8.7.0.12945, 2026-12-13 and V8.7.0.12950,
@@ -2506,7 +2506,7 @@ jobs:
           # (macos-14 legs sat cancelled with no runner ever allocated).
           # macos-latest is arm64, and the amd64 target was already built
           # via GOARCH cross-compile on that arm64 image.
-          - os: macos-latest
+          - os: macos-26
             platform: darwin/amd64
             executable: ClawMate Maker.app/Contents/MacOS/ClawMateMaker
             output_name: ClawMateMaker-darwin-amd64
@@ -2519,7 +2519,7 @@ jobs:
             sidecar_arch: x86_64
             venv_python: bin/python
             release_name: ClawMateMaker-darwin-amd64.zip
-          - os: macos-latest
+          - os: macos-26
             platform: darwin/arm64
             executable: ClawMate Maker.app/Contents/MacOS/ClawMateMaker
             output_name: ClawMateMaker-darwin-arm64
