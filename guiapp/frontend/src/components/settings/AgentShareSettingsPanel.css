@@ -1319,6 +1319,183 @@ body.as-dragging {
     gap: 8px;
 }
 
+.as-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.as-section-head .as-section-title {
+    margin: 0;
+}
+
+.as-section-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.as-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--theme-border-subtle);
+    font-size: 12px;
+    color: var(--theme-text-secondary);
+}
+
+.as-pagination__info {
+    font-variant-numeric: tabular-nums;
+}
+
+.as-pagination__controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* Period usage stats */
+.as-period-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--theme-surface-muted);
+    border: 1px solid var(--theme-border-subtle);
+}
+
+.as-panel .as-period-tab {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--theme-text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.as-panel .as-period-tab:hover:not(.as-period-tab--active) {
+    color: var(--theme-text-primary);
+}
+
+.as-panel .as-period-tab--active {
+    background: var(--theme-surface);
+    color: var(--as-accent-ink);
+    border-color: var(--theme-border);
+    font-weight: 600;
+}
+
+.as-period-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.as-period-summary__item {
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: var(--theme-surface-muted);
+    border: 1px solid var(--theme-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.as-period-summary__label {
+    font-size: 11px;
+    color: var(--theme-text-secondary);
+}
+
+.as-period-summary__value {
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--theme-text-primary);
+}
+
+.as-period-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--theme-border);
+    background: var(--theme-surface);
+}
+
+.as-period-row {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr) 74px 72px;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.as-period-row__label {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--theme-text-secondary);
+    white-space: nowrap;
+}
+
+.as-period-row__bar {
+    height: 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--theme-surface-muted);
+    overflow: hidden;
+}
+
+.as-period-row__fill {
+    height: 100%;
+    border-radius: inherit;
+    background: var(--as-accent);
+    transition: width 220ms ease;
+}
+
+.as-period-row__req {
+    text-align: right;
+    font-size: 11.5px;
+    color: var(--theme-text-muted);
+    white-space: nowrap;
+}
+
+.as-period-row__tokens {
+    text-align: right;
+    font-weight: 600;
+    color: var(--theme-text-primary);
+    white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+    .as-period-summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .as-period-row {
+        grid-template-columns: 78px minmax(0, 1fr) 64px;
+    }
+    .as-period-row__req {
+        display: none;
+    }
+}
+
 .as-usage-cards {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

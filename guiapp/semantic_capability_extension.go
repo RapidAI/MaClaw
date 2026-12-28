@@ -239,6 +239,57 @@ func shellPublicURLFetchRejectReason(name, argsJSON string) string {
 	return publicURLFetchByWebFetchReason
 }
 
+func craftToolTaskArg(argsJSON string) string {
+	var args map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &args) != nil || args == nil {
+		return ""
+	}
+	task, _ := args["task"].(string)
+	return task
+}
+
+// craftToolTaskHasFetchSignal reports whether a craft_tool task description
+// expresses HTTP/network fetching intent (as opposed to offline uses of a URL
+// such as generating a QR code or embedding a hyperlink in a local document).
+func craftToolTaskHasFetchSignal(task string) bool {
+	lower := strings.ToLower(task)
+	for _, signal := range []string{
+		"requests", "urllib", "httpx", "aiohttp", "http.client", "fetch",
+		"curl", "wget", "scrape", "crawl", "http get", "get request", ".get(", "download",
+		"请求", "抓取", "爬取", "拉取", "获取", "下载", "访问", "调用接口", "天气接口", "公开接口",
+	} {
+		if strings.Contains(lower, signal) {
+			return true
+		}
+	}
+	return false
+}
+
+// craftToolPublicURLFetchRejectReason refuses a discovery-turn craft_tool call
+// whose task fetches a public HTTP(S) URL before web_fetch has been granted.
+// Once web_fetch is already granted (for instance when web_fetch failed on an
+// anti-bot page or a custom API), craft_tool stays open as the fallback.
+// Private/loopback URLs and offline URL uses (QR codes, HTML links) stay on craft_tool.
+func craftToolPublicURLFetchRejectReason(name, argsJSON string, webFetchGranted bool, loader string) string {
+	if strings.TrimSpace(name) != "craft_tool" || webFetchGranted {
+		return ""
+	}
+	task := craftToolTaskArg(argsJSON)
+	urls := publicHTTPURLs(task)
+	if len(urls) == 0 || !craftToolTaskHasFetchSignal(task) {
+		return ""
+	}
+	call := webFetchURLCallMessage(urls)
+	switch strings.TrimSpace(loader) {
+	case legacyDiscoverToolName:
+		return "公开地址由内置工具 web_fetch 读取，不要先用 craft_tool 写脚本抓取。请先调用 discover_tool，need 写 web_fetch；加载后" + call
+	case "":
+		return "公开地址由内置工具 web_fetch 读取，不要先用 craft_tool 写脚本抓取。" + call
+	default:
+		return "公开地址由内置工具 web_fetch 读取，不要先用 craft_tool 写脚本抓取。请先调用 tools_search，needs 里写 web_fetch（如还需搜索或生成文档可一并写 web_search、generate_pdf）；加载后" + call
+	}
+}
+
 // shellWorkspaceFileEditRejectReason refuses a shell command that writes a
 // workspace file. On Windows that command is cmd.exe, so a python -c quote
 // or a redirection never becomes a reliable edit. write_file is the editor:

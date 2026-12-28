@@ -556,14 +556,13 @@ func (h *agentShareHTTPHandler) handleOpenAIModels(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	if h.proxyOpenAIToProviderHub(w, r, rel, "/api/v1/agent-share/v1/models") {
-		return
-	}
 	type modelEntry struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
+		ID              string `json:"id"`
+		Object          string `json:"object"`
+		Created         int64  `json:"created"`
+		OwnedBy         string `json:"owned_by"`
+		ContextLength   int    `json:"context_length,omitempty"`
+		MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
 	}
 	data := make([]modelEntry, 0, len(rel.Models))
 	for _, m := range rel.Models {
@@ -571,10 +570,12 @@ func (h *agentShareHTTPHandler) handleOpenAIModels(w http.ResponseWriter, r *htt
 			continue
 		}
 		data = append(data, modelEntry{
-			ID:      m.ExposedModelID,
-			Object:  "model",
-			Created: m.UpdatedAt / 1000,
-			OwnedBy: "agent-share",
+			ID:              m.ExposedModelID,
+			Object:          "model",
+			Created:         m.UpdatedAt / 1000,
+			OwnedBy:         "agent-share",
+			ContextLength:   m.ContextLength,
+			MaxOutputTokens: m.MaxOutputTokens,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -592,9 +593,6 @@ type agentShareRelayRespHeader struct {
 func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
 	rel, ok := h.authenticateOpenAI(w, r, false)
 	if !ok {
-		return
-	}
-	if h.proxyOpenAIToProviderHub(w, r, rel, "/api/v1/agent-share/v1/chat/completions") {
 		return
 	}
 	const maxRelayBodyBytes = 16 << 20

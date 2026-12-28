@@ -3,6 +3,7 @@ package guiapp
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,18 +24,20 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentshare"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
+	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
 
 // AgentShareExposedModelDTO mirrors Hub's agent_share_exposed_models row.
 type AgentShareExposedModelDTO struct {
-	ShareID        string `json:"share_id,omitempty"`
-	ExposedModelID string `json:"exposed_model_id"`
-	DisplayName    string `json:"display_name,omitempty"`
-	IsDefault      bool   `json:"is_default"`
-	SortOrder      int    `json:"sort_order"`
-	SupportsVision bool   `json:"supports_vision"`
-	ContextLength  int    `json:"context_length"`
-	Enabled        bool   `json:"enabled"`
+	ShareID         string `json:"share_id,omitempty"`
+	ExposedModelID  string `json:"exposed_model_id"`
+	DisplayName     string `json:"display_name,omitempty"`
+	IsDefault       bool   `json:"is_default"`
+	SortOrder       int    `json:"sort_order"`
+	SupportsVision  bool   `json:"supports_vision"`
+	ContextLength   int    `json:"context_length"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+	Enabled         bool   `json:"enabled"`
 }
 
 // AgentShareRelationDTO mirrors Hub's agent_share_relations row.
@@ -47,6 +51,7 @@ type AgentShareRelationDTO struct {
 	ProviderContact   string                      `json:"provider_contact"`
 	ProviderName      string                      `json:"provider_name"`
 	ProviderMachineID string                      `json:"provider_machine_id"`
+	ProviderHubURL    string                      `json:"provider_hub_url,omitempty"`
 	Note              string                      `json:"note"`
 	Status            string                      `json:"status"`
 	Token             string                      `json:"token,omitempty"`
@@ -559,47 +564,55 @@ func (a *App) SaveAgentShareGrantModels(shareID string, rules []agentshare.Model
 	}
 
 	// Project deduplicated exposed model catalog (preserving default & priority order) to Hub.
-	cfg, _ := a.LoadConfig()
-	validProv := map[string]bool{}
-	visionByProv := map[string]bool{}
-	ctxByProv := map[string]int{}
-	for _, p := range cfg.MaclawLLMProviders {
+	// Use GetMaclawLLMProviders() so built-in preset providers have their default ContextLength backfilled.
+	provByKey := map[string]corelib.MaclawLLMProvider{}
+	for _, p := range a.GetMaclawLLMProviders().Providers {
 		if p.IsAgentShare {
 			continue
 		}
-		validProv[p.ID] = true
-		visionByProv[p.ID] = p.SupportsVision
-		ctxByProv[p.ID] = p.ContextLength
+		if id := strings.TrimSpace(p.ID); id != "" {
+			provByKey[id] = p
+		}
+		if name := strings.TrimSpace(p.Name); name != "" {
+			provByKey[name] = p
+		}
 	}
 	exposed := make([]AgentShareExposedModelDTO, 0, len(saved))
 	indexByKey := map[string]int{}
 	for i, r := range saved {
-		if !r.Enabled || !validProv[r.LocalProviderID] || strings.TrimSpace(r.ExposedModelID) == "" {
+		prov, ok := provByKey[r.LocalProviderID]
+		if !r.Enabled || !ok || strings.TrimSpace(r.ExposedModelID) == "" {
 			continue
 		}
+		supportsVision := corelib.ProviderSupportsVisionForModel(prov, r.LocalModel)
+		ctxLen, maxOut := prov.EffectiveLimitsForModel(r.LocalModel)
 		key := strings.ToLower(strings.TrimSpace(r.ExposedModelID))
 		if idx, exists := indexByKey[key]; exists {
 			if r.IsDefault {
 				exposed[idx].IsDefault = true
 			}
-			if visionByProv[r.LocalProviderID] {
+			if supportsVision {
 				exposed[idx].SupportsVision = true
 			}
-			if ctxByProv[r.LocalProviderID] > exposed[idx].ContextLength {
-				exposed[idx].ContextLength = ctxByProv[r.LocalProviderID]
+			if ctxLen > exposed[idx].ContextLength {
+				exposed[idx].ContextLength = ctxLen
+			}
+			if maxOut > exposed[idx].MaxOutputTokens {
+				exposed[idx].MaxOutputTokens = maxOut
 			}
 			continue
 		}
 		indexByKey[key] = len(exposed)
 		exposed = append(exposed, AgentShareExposedModelDTO{
-			ShareID:        shareID,
-			ExposedModelID: r.ExposedModelID,
-			DisplayName:    r.ExposedModelID,
-			IsDefault:      r.IsDefault,
-			SortOrder:      i,
-			SupportsVision: visionByProv[r.LocalProviderID],
-			ContextLength:  ctxByProv[r.LocalProviderID],
-			Enabled:        true,
+			ShareID:         shareID,
+			ExposedModelID:  r.ExposedModelID,
+			DisplayName:     r.ExposedModelID,
+			IsDefault:       r.IsDefault,
+			SortOrder:       i,
+			SupportsVision:  supportsVision,
+			ContextLength:   ctxLen,
+			MaxOutputTokens: maxOut,
+			Enabled:         true,
 		})
 	}
 	if err := a.agentShareHubRequest(ctx, http.MethodPut, "/api/v1/agent-share/grants/"+url.PathEscape(shareID)+"/models", map[string]any{
@@ -676,6 +689,162 @@ func (a *App) GetAgentShareModelUsage(shareID string) ([]agentshare.UsageSnapsho
 	return st.GetShareRulesUsage(ctx, shareID, rules)
 }
 
+// AgentShareUsageHistoryPageDTO holds one page of usage ledger entries.
+type AgentShareUsageHistoryPageDTO struct {
+	Items    []agentshare.UsageLedgerEntry `json:"items"`
+	Total    int                           `json:"total"`
+	Page     int                           `json:"page"`
+	PageSize int                           `json:"page_size"`
+}
+
+// GetAgentShareUsageHistoryPage returns a paginated slice of request-level usage records (default 50 per page).
+func (a *App) GetAgentShareUsageHistoryPage(shareID string, page, pageSize int) (AgentShareUsageHistoryPageDTO, error) {
+	shareID = strings.TrimSpace(shareID)
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	} else if pageSize > 200 {
+		pageSize = 200
+	}
+	if shareID == "" {
+		return AgentShareUsageHistoryPageDTO{Items: []agentshare.UsageLedgerEntry{}, Page: page, PageSize: pageSize}, nil
+	}
+	st, _, err := a.ensureAgentShareRuntime()
+	if err != nil {
+		return AgentShareUsageHistoryPageDTO{}, err
+	}
+	items, total, err := st.ListShareUsageLedgerPage(context.Background(), shareID, page, pageSize)
+	if err != nil {
+		return AgentShareUsageHistoryPageDTO{}, err
+	}
+	if items == nil {
+		items = []agentshare.UsageLedgerEntry{}
+	}
+	return AgentShareUsageHistoryPageDTO{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+// ClearAgentShareUsageHistory deletes all recorded request-level usage rows for shareID.
+func (a *App) ClearAgentShareUsageHistory(shareID string) (int64, error) {
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return 0, errors.New("share_id is required")
+	}
+	st, _, err := a.ensureAgentShareRuntime()
+	if err != nil {
+		return 0, err
+	}
+	deleted, err := st.ClearShareUsageLedger(context.Background(), shareID)
+	if err != nil {
+		return 0, err
+	}
+	a.emitEvent("agentshare:updated", map[string]any{"share_id": shareID, "usage_cleared": true})
+	return deleted, nil
+}
+
+// ExportAgentShareUsageHistoryCSV opens a save dialog and exports all usage ledger rows for shareID as UTF-8 CSV.
+// Returns the saved file path, or "" if the user cancels the dialog.
+func (a *App) ExportAgentShareUsageHistoryCSV(shareID string) (string, error) {
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return "", errors.New("share_id is required")
+	}
+	st, _, err := a.ensureAgentShareRuntime()
+	if err != nil {
+		return "", err
+	}
+	entries, err := st.ListAllShareUsageLedger(context.Background(), shareID)
+	if err != nil {
+		return "", err
+	}
+	defaultName := fmt.Sprintf("agent-share-usage-%s-%s.csv", shareID, time.Now().Format("20060102-150405"))
+	dest, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Export Agent Share Usage History",
+		DefaultFilename: defaultName,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "CSV Files (*.csv)", Pattern: "*.csv"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(dest) == "" {
+		return "", nil
+	}
+	var buf bytes.Buffer
+	// Write UTF-8 BOM so Excel on Windows renders Chinese headers cleanly.
+	buf.Write([]byte{0xEF, 0xBB, 0xBF})
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"Time", "Request ID", "Model", "Prompt Tokens", "Completion Tokens", "Total Tokens", "Estimated", "Status"})
+	for _, row := range entries {
+		ts := ""
+		if row.CreatedAt > 0 {
+			ts = time.UnixMilli(row.CreatedAt).Format("2006-01-02 15:04:05")
+		}
+		est := "false"
+		if row.Estimated {
+			est = "true"
+		}
+		_ = w.Write([]string{
+			ts,
+			csvSafeCell(row.RequestID),
+			csvSafeCell(row.ExposedModelID),
+			strconv.FormatInt(row.PromptTokens, 10),
+			strconv.FormatInt(row.CompletionTokens, 10),
+			strconv.FormatInt(row.TotalTokens, 10),
+			est,
+			csvSafeCell(row.Status),
+		})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dest, buf.Bytes(), 0o644); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// csvSafeCell prevents spreadsheet formula injection when CSV files are opened in Excel.
+func csvSafeCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	default:
+		return s
+	}
+}
+
+// GetAgentShareUsageByPeriod returns aggregated usage buckets for day, week, month, or year.
+func (a *App) GetAgentShareUsageByPeriod(shareID, granularity string, limit int) ([]agentshare.UsagePeriodBucket, error) {
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return []agentshare.UsagePeriodBucket{}, nil
+	}
+	st, _, err := a.ensureAgentShareRuntime()
+	if err != nil {
+		return nil, err
+	}
+	buckets, err := st.GetShareUsageByPeriod(context.Background(), shareID, granularity, limit)
+	if err != nil {
+		return nil, err
+	}
+	if buckets == nil {
+		return []agentshare.UsagePeriodBucket{}, nil
+	}
+	return buckets, nil
+}
+
 // GetAgentShareUsageHistory returns recent request-level usage records for a shared peer instance.
 func (a *App) GetAgentShareUsageHistory(shareID string, limit int) ([]agentshare.UsageLedgerEntry, error) {
 	shareID = strings.TrimSpace(shareID)
@@ -710,6 +879,7 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 		ProviderContact   string                      `json:"provider_contact"`
 		ProviderName      string                      `json:"provider_name"`
 		ProviderMachineID string                      `json:"provider_machine_id"`
+		ProviderHubURL    string                      `json:"provider_hub_url"`
 		Token             string                      `json:"token"`
 		Models            []AgentShareExposedModelDTO `json:"models"`
 	}
@@ -734,6 +904,7 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 		ProviderContact:   ev.ProviderContact,
 		ProviderName:      ev.ProviderName,
 		ProviderMachineID: ev.ProviderMachineID,
+		ProviderHubURL:    ev.ProviderHubURL,
 		Token:             ev.Token,
 		Models:            ev.Models,
 	}
@@ -885,6 +1056,15 @@ func preserveAgentShareProviders(incoming, existing []corelib.MaclawLLMProvider)
 			if strings.TrimSpace(out[i].AgentSharePeerUserID) == "" && strings.TrimSpace(prev.AgentSharePeerUserID) != "" {
 				out[i].AgentSharePeerUserID = prev.AgentSharePeerUserID
 			}
+			if out[i].ContextLength <= 0 && prev.ContextLength > 0 {
+				out[i].ContextLength = prev.ContextLength
+			}
+			if out[i].MaxOutputTokens <= 0 && prev.MaxOutputTokens > 0 {
+				out[i].MaxOutputTokens = prev.MaxOutputTokens
+			}
+			if len(out[i].ModelLimits) == 0 && len(prev.ModelLimits) > 0 {
+				out[i].ModelLimits = append([]corelib.ModelTokenLimits(nil), prev.ModelLimits...)
+			}
 		}
 	}
 	for _, p := range existing {
@@ -919,6 +1099,23 @@ func (a *App) removeConsumerAgentShareProvider(shareID string) error {
 	})
 }
 
+// resolveAgentShareRelayBaseURL picks the direct ProviderHubURL for cross-Hub shares
+// (cutting out the extra Consumer-Hub proxy hop and bandwidth), falling back to the
+// local consumer hubURL for same-Hub shares or legacy payloads.
+func resolveAgentShareRelayBaseURL(providerHubURL, consumerHubURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(providerHubURL), "/")
+	if base != "" {
+		if u, err := url.Parse(base); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			return base + "/api/v1/agent-share/v1"
+		}
+	}
+	fallback := strings.TrimRight(strings.TrimSpace(consumerHubURL), "/")
+	if fallback == "" {
+		return ""
+	}
+	return fallback + "/api/v1/agent-share/v1"
+}
+
 func buildAgentShareProvider(rel AgentShareRelationDTO, hubURL string) corelib.MaclawLLMProvider {
 	peerLabel := strings.TrimSpace(rel.ProviderName)
 	if peerLabel == "" {
@@ -930,7 +1127,7 @@ func buildAgentShareProvider(rel AgentShareRelationDTO, hubURL string) corelib.M
 	p := corelib.MaclawLLMProvider{
 		ID:                   "agentshare:" + rel.ID,
 		Name:                 "AgentShare - " + peerLabel,
-		URL:                  hubURL + "/api/v1/agent-share/v1",
+		URL:                  resolveAgentShareRelayBaseURL(rel.ProviderHubURL, hubURL),
 		Key:                  rel.Token,
 		Protocol:             "openai",
 		WireAPI:              "chat",
@@ -951,8 +1148,8 @@ func mergeAgentShareProvider(existing corelib.MaclawLLMProvider, rel AgentShareR
 	existing.AgentShareStatus = rel.Status
 	existing.Protocol = "openai"
 	existing.WireAPI = "chat"
-	if hubURL != "" {
-		existing.URL = hubURL + "/api/v1/agent-share/v1"
+	if targetURL := resolveAgentShareRelayBaseURL(rel.ProviderHubURL, hubURL); targetURL != "" {
+		existing.URL = targetURL
 	}
 	if strings.TrimSpace(rel.Token) != "" {
 		existing.Key = strings.TrimSpace(rel.Token)
@@ -975,22 +1172,43 @@ func applyExposedModelsToProvider(p *corelib.MaclawLLMProvider, models []AgentSh
 	}
 	names := make([]string, 0, len(models))
 	vision := make([]string, 0)
+	limits := make([]corelib.ModelTokenLimits, 0, len(models))
+	limitsByModel := make(map[string]corelib.ModelTokenLimits, len(models))
 	defaultModel := ""
+	firstCtx := 0
+	firstMaxOut := 0
 	for _, m := range models {
-		if !m.Enabled || strings.TrimSpace(m.ExposedModelID) == "" {
+		id := strings.TrimSpace(m.ExposedModelID)
+		if !m.Enabled || id == "" {
 			continue
 		}
-		names = append(names, m.ExposedModelID)
+		names = append(names, id)
 		if m.SupportsVision {
-			vision = append(vision, m.ExposedModelID)
+			vision = append(vision, id)
 		}
 		if m.IsDefault && defaultModel == "" {
-			defaultModel = m.ExposedModelID
+			defaultModel = id
+		}
+		if m.ContextLength > 0 && firstCtx == 0 {
+			firstCtx = m.ContextLength
+		}
+		if m.MaxOutputTokens > 0 && firstMaxOut == 0 {
+			firstMaxOut = m.MaxOutputTokens
+		}
+		if m.ContextLength > 0 || m.MaxOutputTokens > 0 {
+			lim := corelib.ModelTokenLimits{
+				Model:           id,
+				ContextLength:   m.ContextLength,
+				MaxOutputTokens: m.MaxOutputTokens,
+			}
+			limits = append(limits, lim)
+			limitsByModel[strings.ToLower(id)] = lim
 		}
 	}
 	p.Models = names
 	p.VisionModels = vision
 	p.SupportsVision = len(vision) > 0
+	p.ModelLimits = limits
 	if defaultModel != "" {
 		p.Model = defaultModel
 	} else if len(names) > 0 {
@@ -1007,6 +1225,21 @@ func applyExposedModelsToProvider(p *corelib.MaclawLLMProvider, models []AgentSh
 		}
 	} else {
 		p.Model = ""
+	}
+	// Sync provider-level ContextLength / MaxOutputTokens from the active/default model
+	// (falling back to the first model carrying a non-zero limit).
+	if sel, ok := limitsByModel[strings.ToLower(strings.TrimSpace(p.Model))]; ok {
+		p.ContextLength = sel.ContextLength
+		p.MaxOutputTokens = sel.MaxOutputTokens
+		if p.ContextLength == 0 {
+			p.ContextLength = firstCtx
+		}
+		if p.MaxOutputTokens == 0 {
+			p.MaxOutputTokens = firstMaxOut
+		}
+	} else {
+		p.ContextLength = firstCtx
+		p.MaxOutputTokens = firstMaxOut
 	}
 }
 

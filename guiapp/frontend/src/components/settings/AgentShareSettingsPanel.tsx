@@ -5,9 +5,12 @@ import { localizeText } from '../../i18n';
 import { useDialog } from '../CustomDialog';
 import { providerNameForModelFetch } from '../remote/providerLogos';
 import {
+    clearAgentShareUsageHistory,
     deleteAgentShareGrant,
+    exportAgentShareUsageHistoryCSV,
     getAgentShareModelUsage,
-    getAgentShareUsageHistory,
+    getAgentShareUsageByPeriod,
+    getAgentShareUsageHistoryPage,
     listAgentShareProviderItems,
     pauseAgentShareGrant,
     respondAgentShareRequest,
@@ -15,7 +18,9 @@ import {
     saveAgentShareGrantModels,
     type AgentShareModelRule,
     type AgentShareProviderItem,
+    type AgentShareUsageGranularity,
     type AgentShareUsageLedgerEntry,
+    type AgentShareUsagePeriodBucket,
     type AgentShareUsageSnapshot,
 } from '../../utils/agentShareApi';
 import './AgentShareSettingsPanel.css';
@@ -39,6 +44,37 @@ interface Props {
 }
 
 type StatusFilter = 'all' | 'pending' | 'accepted' | 'rejected' | 'ignored';
+
+const PROVIDER_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+const providerModelsCache = new Map<string, { models: string[]; fetchedAt: number }>();
+
+function providerModelsCacheKey(prov: Pick<LocalProviderOption, 'id' | 'url' | 'protocol'>): string {
+    return `${prov.id}|${prov.url}|${prov.protocol}`;
+}
+
+function getCachedProviderModels(cacheKey: string): string[] | null {
+    const hit = providerModelsCache.get(cacheKey);
+    if (!hit) return null;
+    if (Date.now() - hit.fetchedAt > PROVIDER_MODELS_CACHE_TTL_MS) {
+        providerModelsCache.delete(cacheKey);
+        return null;
+    }
+    return hit.models;
+}
+
+function getInitialCachedProviderModelsMap(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    const now = Date.now();
+    for (const [key, entry] of providerModelsCache.entries()) {
+        if (now - entry.fetchedAt <= PROVIDER_MODELS_CACHE_TTL_MS) {
+            const pid = key.split('|')[0];
+            if (pid) out[pid] = entry.models;
+        } else {
+            providerModelsCache.delete(key);
+        }
+    }
+    return out;
+}
 
 function formatTokens(n: number): string {
     if (!n || n <= 0) return '0';
@@ -180,6 +216,16 @@ function TrashIcon() {
     );
 }
 
+function DownloadIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+    );
+}
+
 function InfoIcon() {
     return (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -259,24 +305,38 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     const [error, setError] = useState('');
     const [busyId, setBusyId] = useState<string | null>(null);
     const [localProviders, setLocalProviders] = useState<LocalProviderOption[]>([]);
-    const [fetchedModelsByProv, setFetchedModelsByProv] = useState<Record<string, string[]>>({});
+    const [fetchedModelsByProv, setFetchedModelsByProv] = useState<Record<string, string[]>>(() => getInitialCachedProviderModelsMap());
     const [fetchingProvMap, setFetchingProvMap] = useState<Record<string, boolean>>({});
     const [customModelInputMap, setCustomModelInputMap] = useState<Record<string, boolean>>({});
-    const fetchedProvRef = useRef<Set<string>>(new Set());
+    const inFlightProvRef = useRef<Set<string>>(new Set());
+    const mountedRef = useRef(true);
+    const localProvidersById = useMemo(
+        () => new Map(localProviders.map((p) => [p.id, p])),
+        [localProviders],
+    );
     const [draftRulesByShare, setDraftRulesByShare] = useState<Record<string, AgentShareModelRule[]>>({});
     const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
     const dirtyByShareRef = useRef<Record<string, boolean>>({});
     const loadSeqRef = useRef(0);
     const detailSeqRef = useRef(0);
+    const periodSeqRef = useRef(0);
     const eventReloadTimerRef = useRef<number | null>(null);
     const [dragSource, setDragSource] = useState<{ shareId: string; fromIndex: number } | null>(null);
     const [dragOver, setDragOver] = useState<{ shareId: string; index: number } | null>(null);
     const dragRef = useRef<{ shareId: string; fromIndex: number; startY: number; active: boolean } | null>(null);
     const dragCleanupRef = useRef<(() => void) | null>(null);
+    const DETAIL_PAGE_SIZE = 50;
     const [detailItem, setDetailItem] = useState<AgentShareProviderItem | null>(null);
     const [detailUsage, setDetailUsage] = useState<AgentShareUsageSnapshot[]>([]);
     const [detailHistory, setDetailHistory] = useState<AgentShareUsageLedgerEntry[]>([]);
+    const [detailPage, setDetailPage] = useState(1);
+    const [detailTotal, setDetailTotal] = useState(0);
     const [detailLoading, setDetailLoading] = useState(false);
+    const [detailExporting, setDetailExporting] = useState(false);
+    const [detailClearing, setDetailClearing] = useState(false);
+    const [detailPeriod, setDetailPeriod] = useState<AgentShareUsageGranularity>('day');
+    const [detailPeriodBuckets, setDetailPeriodBuckets] = useState<AgentShareUsagePeriodBucket[]>([]);
+    const [detailPeriodLoading, setDetailPeriodLoading] = useState(false);
 
     const activeDetailItem = useMemo(() => {
         if (!detailItem) return null;
@@ -290,34 +350,105 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
     }, [detailItem, loading, activeDetailItem]);
 
     useEffect(() => {
+        mountedRef.current = true;
         return () => {
+            mountedRef.current = false;
             dragCleanupRef.current?.();
         };
     }, []);
 
-    const openUsageDetail = useCallback(async (item: AgentShareProviderItem) => {
-        const seq = ++detailSeqRef.current;
-        setDetailItem(item);
-        setDetailLoading(true);
+    const loadUsagePeriodStats = useCallback(async (shareId: string, granularity: AgentShareUsageGranularity) => {
+        const seq = ++periodSeqRef.current;
+        setDetailPeriod(granularity);
+        setDetailPeriodLoading(true);
         try {
-            const [usage, history] = await Promise.all([
+            const buckets = await getAgentShareUsageByPeriod(shareId, granularity, 0);
+            if (seq !== periodSeqRef.current) return;
+            setDetailPeriodBuckets(Array.isArray(buckets) ? buckets : []);
+        } catch {
+            if (seq !== periodSeqRef.current) return;
+            setDetailPeriodBuckets([]);
+        } finally {
+            if (seq === periodSeqRef.current) {
+                setDetailPeriodLoading(false);
+            }
+        }
+    }, []);
+
+    const openUsageDetail = useCallback(async (item: AgentShareProviderItem, page = 1) => {
+        const seq = ++detailSeqRef.current;
+        const targetPage = Math.max(1, page);
+        setDetailItem(item);
+        setDetailPage(targetPage);
+        setDetailLoading(true);
+        void loadUsagePeriodStats(item.relation.id, detailPeriod);
+        try {
+            const [usage, pageData] = await Promise.all([
                 getAgentShareModelUsage(item.relation.id),
-                getAgentShareUsageHistory(item.relation.id, 100),
+                getAgentShareUsageHistoryPage(item.relation.id, targetPage, DETAIL_PAGE_SIZE),
             ]);
             if (seq !== detailSeqRef.current) return;
             setDetailUsage(Array.isArray(usage) ? usage : []);
-            setDetailHistory(Array.isArray(history) ? history : []);
+            setDetailHistory(Array.isArray(pageData?.items) ? pageData.items : []);
+            setDetailTotal(typeof pageData?.total === 'number' ? pageData.total : 0);
+            setDetailPage(typeof pageData?.page === 'number' && pageData.page > 0 ? pageData.page : targetPage);
         } catch (err: any) {
             if (seq !== detailSeqRef.current) return;
             showToastMessage?.(err?.message || String(err), 4000);
             setDetailUsage(item.usage || []);
             setDetailHistory([]);
+            setDetailTotal(0);
         } finally {
             if (seq === detailSeqRef.current) {
                 setDetailLoading(false);
             }
         }
-    }, [showToastMessage]);
+    }, [detailPeriod, loadUsagePeriodStats, showToastMessage]);
+
+    const handleExportDetailUsage = useCallback(async (item: AgentShareProviderItem) => {
+        if (detailExporting) return;
+        setDetailExporting(true);
+        try {
+            const savedPath = await exportAgentShareUsageHistoryCSV(item.relation.id);
+            if (savedPath) {
+                showToastMessage?.(
+                    t(`Exported usage history to ${savedPath}`, `用量记录已导出至：${savedPath}`, `用量記錄已匯出至：${savedPath}`),
+                    4000,
+                );
+            }
+        } catch (err: any) {
+            showToastMessage?.(err?.message || String(err), 4000);
+        } finally {
+            setDetailExporting(false);
+        }
+    }, [detailExporting, showToastMessage, t]);
+
+    const handleClearDetailUsage = useCallback(async (item: AgentShareProviderItem) => {
+        if (detailClearing) return;
+        const peer = formatPeerLabel(item.relation.consumer_name, item.relation.consumer_contact);
+        const ok = await showConfirm(
+            t(
+                `Clear all usage history records for ${peer}? This also resets their 5h/daily/monthly used token counters and cannot be undone.`,
+                `确定清除「${peer}」的全部用量记录吗？清除后该用户的 5 小时/天/月已用 Token 统计也会同步归零，且不可恢复。`,
+                `確定清除「${peer}」的全部用量記錄嗎？清除後該用戶的 5 小時/天/月已用 Token 統計也會同步歸零，且無法復原。`,
+            ),
+            t('Clear Usage History', '清除用量记录', '清除用量記錄'),
+        );
+        if (!ok) return;
+        setDetailClearing(true);
+        try {
+            const deleted = await clearAgentShareUsageHistory(item.relation.id);
+            showToastMessage?.(
+                t(`Cleared ${deleted} usage record(s).`, `已清除 ${deleted} 条用量记录`, `已清除 ${deleted} 條用量記錄`),
+                3000,
+            );
+            await openUsageDetail(item, 1);
+        } catch (err: any) {
+            showToastMessage?.(err?.message || String(err), 4000);
+        } finally {
+            setDetailClearing(false);
+        }
+    }, [detailClearing, openUsageDetail, showConfirm, showToastMessage, t]);
 
     useEffect(() => {
         if (!detailItem) return;
@@ -503,13 +634,21 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
 
     const fetchModelsForProvider = useCallback(async (prov: LocalProviderOption, force = false) => {
         if (!prov || !prov.id) return;
-        if (!force && fetchedProvRef.current.has(prov.id)) return;
+        const cacheKey = providerModelsCacheKey(prov);
+        if (inFlightProvRef.current.has(prov.id)) return;
+        if (!force) {
+            const cached = getCachedProviderModels(cacheKey);
+            if (cached) {
+                setFetchedModelsByProv((prev) => (prev[prov.id] === cached ? prev : { ...prev, [prov.id]: cached }));
+                return;
+            }
+        }
         const isCodeGen = prov.name.toLowerCase() === 'codegen' || prov.authType === 'sso';
         const isManagedAuth = prov.authType === 'oauth' || prov.authType === 'sso' || prov.isHubService;
         if (!isCodeGen && !prov.url) return;
         if (!isCodeGen && !isManagedAuth && !prov.key) return;
 
-        fetchedProvRef.current.add(prov.id);
+        inFlightProvRef.current.add(prov.id);
         setFetchingProvMap((prev) => ({ ...prev, [prov.id]: true }));
         try {
             const list = isCodeGen
@@ -521,6 +660,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                     prov.agentType || '',
                     providerNameForModelFetch(prov.name) || undefined,
                 );
+            if (!mountedRef.current) return;
             const ids = Array.from(
                 new Set(
                     (list || [])
@@ -529,23 +669,35 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                 ),
             );
             if (ids.length > 0) {
+                providerModelsCache.set(cacheKey, { models: ids, fetchedAt: Date.now() });
                 setFetchedModelsByProv((prev) => ({ ...prev, [prov.id]: ids }));
-            } else if (force) {
-                showToastMessage?.(t('No models returned by this provider.', '该服务商未返回可用模型列表', '該服務商未返回可用模型列表'), 3000);
+            } else {
+                // Cache empty auto-fetch briefly so switching tabs doesn't hammer unresponsive endpoints.
+                if (!force) {
+                    providerModelsCache.set(cacheKey, { models: [], fetchedAt: Date.now() });
+                } else {
+                    showToastMessage?.(t('No models returned by this provider.', '该服务商未返回可用模型列表', '該服務商未返回可用模型列表'), 3000);
+                }
             }
         } catch (err: any) {
+            if (!mountedRef.current) return;
             if (force) {
-                fetchedProvRef.current.delete(prov.id);
+                providerModelsCache.delete(cacheKey);
                 showToastMessage?.(err?.message || String(err), 4000);
+            } else {
+                providerModelsCache.set(cacheKey, { models: [], fetchedAt: Date.now() });
             }
         } finally {
-            setFetchingProvMap((prev) => ({ ...prev, [prov.id]: false }));
+            inFlightProvRef.current.delete(prov.id);
+            if (mountedRef.current) {
+                setFetchingProvMap((prev) => ({ ...prev, [prov.id]: false }));
+            }
         }
     }, [showToastMessage, t]);
 
     // Automatically fetch full model lists for providers currently referenced in draft rules.
     useEffect(() => {
-        if (localProviders.length === 0) return;
+        if (localProvidersById.size === 0) return;
         const usedIds = new Set<string>();
         for (const rules of Object.values(draftRulesByShare)) {
             for (const r of rules) {
@@ -553,13 +705,11 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
             }
         }
         for (const pid of usedIds) {
-            if (fetchedProvRef.current.has(pid)) continue;
-            const prov = localProviders.find((p) => p.id === pid);
-            if (prov) {
-                void fetchModelsForProvider(prov, false);
-            }
+            const prov = localProvidersById.get(pid);
+            if (!prov || inFlightProvRef.current.has(pid) || getCachedProviderModels(providerModelsCacheKey(prov)) !== null) continue;
+            void fetchModelsForProvider(prov, false);
         }
-    }, [localProviders, draftRulesByShare, fetchModelsForProvider]);
+    }, [localProvidersById, draftRulesByShare, fetchModelsForProvider]);
 
     const handleAddModelRule = (shareId: string) => {
         const firstProv = localProviders[0];
@@ -1298,7 +1448,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                         ) : (
                                             <div className="as-rule-list">
                                                 {rules.map((rule, idx) => {
-                                                    const prov = localProviders.find((p) => p.id === rule.local_provider_id);
+                                                    const prov = localProvidersById.get(rule.local_provider_id);
                                                     const usage = usageByRule.get(rule.id);
                                                     const isDragSource = dragSource?.shareId === shareId && dragSource?.fromIndex === idx;
                                                     const isDragTarget = dragOver?.shareId === shareId && dragOver?.index === idx;
@@ -1423,7 +1573,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                                         className={`as-field__control${!prov && rule.local_provider_id ? ' as-field__control--error' : ''}`}
                                                                         value={rule.local_provider_id}
                                                                         onChange={(e) => {
-                                                                            const nextProv = localProviders.find((p) => p.id === e.target.value);
+                                                                            const nextProv = localProvidersById.get(e.target.value);
                                                                             if (nextProv) {
                                                                                 void fetchModelsForProvider(nextProv, false);
                                                                             }
@@ -1677,7 +1827,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                     type="button"
                                     className="as-btn as-btn--sm"
                                     disabled={detailLoading}
-                                    onClick={() => void openUsageDetail(activeDetailItem)}
+                                    onClick={() => void openUsageDetail(activeDetailItem, detailPage)}
                                 >
                                     <RefreshIcon spinning={detailLoading} />
                                     {t('Refresh', '刷新', '重新整理')}
@@ -1756,10 +1906,116 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                             </section>
 
                             <section>
-                                <h5 className="as-section-title">
-                                    {t('Recent Requests', '最近请求记录', '最近請求記錄')}
-                                    <span className="as-tab__count">{detailHistory.length}</span>
-                                </h5>
+                                <div className="as-section-head">
+                                    <h5 className="as-section-title">
+                                        {t('Usage Statistics', '周期使用量统计', '週期使用量統計')}
+                                    </h5>
+                                    <div className="as-period-tabs" role="tablist" aria-label={t('Usage period', '统计周期', '統計週期')}>
+                                        {([
+                                            { id: 'day', label: t('Day', '按日', '按日') },
+                                            { id: 'week', label: t('Week', '按周', '按週') },
+                                            { id: 'month', label: t('Month', '按月', '按月') },
+                                            { id: 'year', label: t('Year', '按年', '按年') },
+                                        ] as { id: AgentShareUsageGranularity; label: string }[]).map((pt) => (
+                                            <button
+                                                key={pt.id}
+                                                type="button"
+                                                role="tab"
+                                                aria-selected={detailPeriod === pt.id}
+                                                className={`as-period-tab${detailPeriod === pt.id ? ' as-period-tab--active' : ''}`}
+                                                onClick={() => void loadUsagePeriodStats(activeDetailItem.relation.id, pt.id)}
+                                            >
+                                                {pt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                {detailPeriodLoading ? (
+                                    <div className="as-skeleton-card">
+                                        <div className="as-skeleton-line" style={{ width: '100%' }} />
+                                        <div className="as-skeleton-line" style={{ width: '76%' }} />
+                                    </div>
+                                ) : detailPeriodBuckets.length === 0 ? (
+                                    <div className="as-rules-empty">{t('No usage data in this period.', '该周期内暂无使用量数据', '該週期內暫無使用量數據')}</div>
+                                ) : (() => {
+                                    const sumReq = detailPeriodBuckets.reduce((acc, b) => acc + b.requests, 0);
+                                    const sumPrompt = detailPeriodBuckets.reduce((acc, b) => acc + b.prompt_tokens, 0);
+                                    const sumComp = detailPeriodBuckets.reduce((acc, b) => acc + b.completion_tokens, 0);
+                                    const sumTotal = detailPeriodBuckets.reduce((acc, b) => acc + b.total_tokens, 0);
+                                    const maxTokens = Math.max(1, ...detailPeriodBuckets.map((b) => b.total_tokens));
+                                    return (
+                                        <>
+                                            <div className="as-period-summary">
+                                                <div className="as-period-summary__item">
+                                                    <span className="as-period-summary__label">{t('Requests', '总请求数', '總請求數')}</span>
+                                                    <span className="as-period-summary__value">{sumReq}</span>
+                                                </div>
+                                                <div className="as-period-summary__item">
+                                                    <span className="as-period-summary__label">{t('Prompt Tokens', '输入 Token', '輸入 Token')}</span>
+                                                    <span className="as-period-summary__value">{formatTokens(sumPrompt)}</span>
+                                                </div>
+                                                <div className="as-period-summary__item">
+                                                    <span className="as-period-summary__label">{t('Completion Tokens', '输出 Token', '輸出 Token')}</span>
+                                                    <span className="as-period-summary__value">{formatTokens(sumComp)}</span>
+                                                </div>
+                                                <div className="as-period-summary__item">
+                                                    <span className="as-period-summary__label">{t('Total Tokens', '总 Token', '總 Token')}</span>
+                                                    <span className="as-period-summary__value">{formatTokens(sumTotal)}</span>
+                                                </div>
+                                            </div>
+                                            <div className="as-period-list">
+                                                {detailPeriodBuckets.map((b) => (
+                                                    <div key={b.bucket} className="as-period-row">
+                                                        <span className="as-period-row__label">{b.bucket}</span>
+                                                        <div className="as-period-row__bar" aria-hidden="true">
+                                                            <div
+                                                                className="as-period-row__fill"
+                                                                style={{ width: `${Math.max(2, (b.total_tokens / maxTokens) * 100)}%` }}
+                                                            />
+                                                        </div>
+                                                        <span className="as-period-row__req">
+                                                            {t(`${b.requests} req`, `${b.requests} 次`, `${b.requests} 次`)}
+                                                        </span>
+                                                        <span className="as-period-row__tokens">{formatTokens(b.total_tokens)}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </>
+                                    );
+                                })()}
+                            </section>
+
+                            <section>
+                                <div className="as-section-head">
+                                    <h5 className="as-section-title">
+                                        {t('Recent Requests', '最近请求记录', '最近請求記錄')}
+                                        <span className="as-tab__count">{detailTotal}</span>
+                                    </h5>
+                                    <div className="as-section-actions">
+                                        <button
+                                            type="button"
+                                            className="as-btn as-btn--sm"
+                                            disabled={detailLoading || detailExporting || detailTotal === 0}
+                                            onClick={() => void handleExportDetailUsage(activeDetailItem)}
+                                        >
+                                            <DownloadIcon />
+                                            {detailExporting
+                                                ? t('Exporting...', '导出中...', '匯出中...')
+                                                : t('Export CSV', '导出 CSV', '匯出 CSV')}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="as-btn as-btn--ghost-danger as-btn--sm"
+                                            disabled={detailLoading || detailClearing || detailTotal === 0}
+                                            onClick={() => void handleClearDetailUsage(activeDetailItem)}
+                                        >
+                                            <TrashIcon />
+                                            {detailClearing
+                                                ? t('Clearing...', '清除中...', '清除中...')
+                                                : t('Clear', '清除记录', '清除記錄')}
+                                        </button>
+                                    </div>
+                                </div>
                                 {detailLoading ? (
                                     <div className="as-skeleton-card">
                                         <div className="as-skeleton-line" style={{ width: '100%' }} />
@@ -1769,39 +2025,93 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                 ) : detailHistory.length === 0 ? (
                                     <div className="as-rules-empty">{t('No requests recorded yet.', '暂无请求记录', '暫無請求記錄')}</div>
                                 ) : (
-                                    <div className="as-table-wrap">
-                                        <table className="as-table">
-                                            <thead>
-                                                <tr>
-                                                    <th>{t('Time', '时间', '時間')}</th>
-                                                    <th>{t('Model', '模型', '模型')}</th>
-                                                    <th className="as-table__num">Prompt</th>
-                                                    <th className="as-table__num">Completion</th>
-                                                    <th className="as-table__num">Total</th>
-                                                    <th>{t('Status', '状态', '狀態')}</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {detailHistory.map((row) => (
-                                                    <tr key={row.id}>
-                                                        <td style={{ whiteSpace: 'nowrap' }}>
-                                                            {row.created_at ? new Date(row.created_at).toLocaleString() : '-'}
-                                                        </td>
-                                                        <td className="as-table__mono">{row.exposed_model_id}</td>
-                                                        <td className="as-table__num">{formatTokens(row.prompt_tokens)}</td>
-                                                        <td className="as-table__num">{formatTokens(row.completion_tokens)}</td>
-                                                        <td className="as-table__num" style={{ fontWeight: 600 }}>
-                                                            {formatTokens(row.total_tokens)}
-                                                            {row.estimated ? ` (${t('est', '估', '估')})` : ''}
-                                                        </td>
-                                                        <td className={row.status === 'ok' ? 'as-status-ok' : 'as-status-warn'}>
-                                                            {row.status}
-                                                        </td>
+                                    <>
+                                        <div className="as-table-wrap">
+                                            <table className="as-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>{t('Time', '时间', '時間')}</th>
+                                                        <th>{t('Model', '模型', '模型')}</th>
+                                                        <th className="as-table__num">Prompt</th>
+                                                        <th className="as-table__num">Completion</th>
+                                                        <th className="as-table__num">Total</th>
+                                                        <th>{t('Status', '状态', '狀態')}</th>
                                                     </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
-                                    </div>
+                                                </thead>
+                                                <tbody>
+                                                    {detailHistory.map((row) => (
+                                                        <tr key={row.id}>
+                                                            <td style={{ whiteSpace: 'nowrap' }}>
+                                                                {row.created_at ? new Date(row.created_at).toLocaleString() : '-'}
+                                                            </td>
+                                                            <td className="as-table__mono">{row.exposed_model_id}</td>
+                                                            <td className="as-table__num">{formatTokens(row.prompt_tokens)}</td>
+                                                            <td className="as-table__num">{formatTokens(row.completion_tokens)}</td>
+                                                            <td className="as-table__num" style={{ fontWeight: 600 }}>
+                                                                {formatTokens(row.total_tokens)}
+                                                                {row.estimated ? ` (${t('est', '估', '估')})` : ''}
+                                                            </td>
+                                                            <td className={row.status === 'ok' ? 'as-status-ok' : 'as-status-warn'}>
+                                                                {row.status}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        {(() => {
+                                            const totalPages = Math.max(1, Math.ceil(detailTotal / DETAIL_PAGE_SIZE));
+                                            const startIdx = (detailPage - 1) * DETAIL_PAGE_SIZE + 1;
+                                            const endIdx = Math.min(detailTotal, detailPage * DETAIL_PAGE_SIZE);
+                                            return (
+                                                <div className="as-pagination">
+                                                    <span className="as-pagination__info">
+                                                        {t(
+                                                            `Showing ${startIdx}-${endIdx} of ${detailTotal} · Page ${detailPage} / ${totalPages}`,
+                                                            `第 ${startIdx}-${endIdx} 条，共 ${detailTotal} 条 · 第 ${detailPage} / ${totalPages} 页`,
+                                                            `第 ${startIdx}-${endIdx} 條，共 ${detailTotal} 條 · 第 ${detailPage} / ${totalPages} 頁`,
+                                                        )}
+                                                    </span>
+                                                    {totalPages > 1 && (
+                                                        <div className="as-pagination__controls">
+                                                            <button
+                                                                type="button"
+                                                                className="as-btn as-btn--sm"
+                                                                disabled={detailLoading || detailPage <= 1}
+                                                                onClick={() => void openUsageDetail(activeDetailItem, 1)}
+                                                            >
+                                                                {t('First', '首页', '首頁')}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="as-btn as-btn--sm"
+                                                                disabled={detailLoading || detailPage <= 1}
+                                                                onClick={() => void openUsageDetail(activeDetailItem, detailPage - 1)}
+                                                            >
+                                                                {t('Prev', '上一页', '上一頁')}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="as-btn as-btn--sm"
+                                                                disabled={detailLoading || detailPage >= totalPages}
+                                                                onClick={() => void openUsageDetail(activeDetailItem, detailPage + 1)}
+                                                            >
+                                                                {t('Next', '下一页', '下一頁')}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="as-btn as-btn--sm"
+                                                                disabled={detailLoading || detailPage >= totalPages}
+                                                                onClick={() => void openUsageDetail(activeDetailItem, totalPages)}
+                                                            >
+                                                                {t('Last', '末页', '末頁')}
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
+                                    </>
                                 )}
                             </section>
                         </div>

@@ -59,15 +59,16 @@ type Relation struct {
 
 // ExposedModel is one row in agent_share_exposed_models.
 type ExposedModel struct {
-	ShareID        string `json:"share_id,omitempty"`
-	ExposedModelID string `json:"exposed_model_id"`
-	DisplayName    string `json:"display_name,omitempty"`
-	IsDefault      bool   `json:"is_default"`
-	SortOrder      int    `json:"sort_order"`
-	SupportsVision bool   `json:"supports_vision"`
-	ContextLength  int    `json:"context_length"`
-	Enabled        bool   `json:"enabled"`
-	UpdatedAt      int64  `json:"updated_at,omitempty"`
+	ShareID         string `json:"share_id,omitempty"`
+	ExposedModelID  string `json:"exposed_model_id"`
+	DisplayName     string `json:"display_name,omitempty"`
+	IsDefault       bool   `json:"is_default"`
+	SortOrder       int    `json:"sort_order"`
+	SupportsVision  bool   `json:"supports_vision"`
+	ContextLength   int    `json:"context_length"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+	Enabled         bool   `json:"enabled"`
+	UpdatedAt       int64  `json:"updated_at,omitempty"`
 }
 
 // Store persists Agent Share relations and exposed model catalogs in SQLite.
@@ -131,6 +132,7 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			sort_order          INTEGER NOT NULL DEFAULT 0,
 			supports_vision     INTEGER NOT NULL DEFAULT 0,
 			context_length      INTEGER NOT NULL DEFAULT 0,
+			max_output_tokens   INTEGER NOT NULL DEFAULT 0,
 			enabled             INTEGER NOT NULL DEFAULT 1,
 			updated_at          INTEGER NOT NULL,
 			PRIMARY KEY (share_id, exposed_model_id),
@@ -149,6 +151,7 @@ func (s *Store) InitSchema(ctx context.Context) error {
 		`ALTER TABLE agent_share_relations ADD COLUMN provider_tenant_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE agent_share_relations ADD COLUMN federation_secret TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE agent_share_relations ADD COLUMN consumer_machine_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agent_share_exposed_models ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT 0`,
 	} {
 		_, _ = s.db.ExecContext(ctx, alter)
 	}
@@ -460,7 +463,7 @@ func (s *Store) listExposedModelsBatch(ctx context.Context, shareIDs []string) (
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT share_id, exposed_model_id, display_name, is_default, sort_order,
-		       supports_vision, context_length, enabled, updated_at
+		       supports_vision, context_length, max_output_tokens, enabled, updated_at
 		FROM agent_share_exposed_models
 		WHERE share_id IN (`+strings.Join(placeholders, ",")+`)
 		ORDER BY share_id ASC, is_default DESC, sort_order ASC, exposed_model_id ASC`, args...)
@@ -475,7 +478,7 @@ func (s *Store) listExposedModelsBatch(ctx context.Context, shareIDs []string) (
 		var isDef, vis, en int
 		if err := rows.Scan(
 			&m.ShareID, &m.ExposedModelID, &m.DisplayName, &isDef, &m.SortOrder,
-			&vis, &m.ContextLength, &en, &m.UpdatedAt,
+			&vis, &m.ContextLength, &m.MaxOutputTokens, &en, &m.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -527,9 +530,9 @@ func (s *Store) ReplaceExposedModels(ctx context.Context, shareID string, models
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO agent_share_exposed_models (
 				share_id, exposed_model_id, display_name, is_default, sort_order,
-				supports_vision, context_length, enabled, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			shareID, id, strings.TrimSpace(m.DisplayName), isDef, sortOrder, vis, m.ContextLength, en, now,
+				supports_vision, context_length, max_output_tokens, enabled, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			shareID, id, strings.TrimSpace(m.DisplayName), isDef, sortOrder, vis, m.ContextLength, m.MaxOutputTokens, en, now,
 		); err != nil {
 			return err
 		}
@@ -540,7 +543,7 @@ func (s *Store) ReplaceExposedModels(ctx context.Context, shareID string, models
 func (s *Store) ListExposedModels(ctx context.Context, shareID string) ([]ExposedModel, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT share_id, exposed_model_id, display_name, is_default, sort_order,
-		       supports_vision, context_length, enabled, updated_at
+		       supports_vision, context_length, max_output_tokens, enabled, updated_at
 		FROM agent_share_exposed_models
 		WHERE share_id = ?
 		ORDER BY is_default DESC, sort_order ASC, exposed_model_id ASC`, shareID)
@@ -555,7 +558,7 @@ func (s *Store) ListExposedModels(ctx context.Context, shareID string) ([]Expose
 		var isDef, vis, en int
 		if err := rows.Scan(
 			&m.ShareID, &m.ExposedModelID, &m.DisplayName, &isDef, &m.SortOrder,
-			&vis, &m.ContextLength, &en, &m.UpdatedAt,
+			&vis, &m.ContextLength, &m.MaxOutputTokens, &en, &m.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -8,6 +8,7 @@ export interface AgentShareExposedModel {
     sort_order: number;
     supports_vision: boolean;
     context_length: number;
+    max_output_tokens?: number;
     enabled: boolean;
 }
 
@@ -127,6 +128,39 @@ export function getAgentShareModelUsage(shareID: string): Promise<AgentShareUsag
     return callAppBinding<AgentShareUsageSnapshot[]>('GetAgentShareModelUsage', shareID);
 }
 
+export interface AgentShareUsageHistoryPage {
+    items: AgentShareUsageLedgerEntry[];
+    total: number;
+    page: number;
+    page_size: number;
+}
+
 export function getAgentShareUsageHistory(shareID: string, limit = 50): Promise<AgentShareUsageLedgerEntry[]> {
     return callAppBinding<AgentShareUsageLedgerEntry[]>('GetAgentShareUsageHistory', shareID, limit);
+}
+
+export function getAgentShareUsageHistoryPage(shareID: string, page = 1, pageSize = 50): Promise<AgentShareUsageHistoryPage> {
+    return callAppBinding<AgentShareUsageHistoryPage>('GetAgentShareUsageHistoryPage', shareID, page, pageSize);
+}
+
+export function clearAgentShareUsageHistory(shareID: string): Promise<number> {
+    return callAppBinding<number>('ClearAgentShareUsageHistory', shareID);
+}
+
+export interface AgentShareUsagePeriodBucket {
+    bucket: string;
+    requests: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+}
+
+export type AgentShareUsageGranularity = 'day' | 'week' | 'month' | 'year';
+
+export function getAgentShareUsageByPeriod(shareID: string, granularity: AgentShareUsageGranularity, limit = 0): Promise<AgentShareUsagePeriodBucket[]> {
+    return callAppBinding<AgentShareUsagePeriodBucket[]>('GetAgentShareUsageByPeriod', shareID, granularity, limit);
+}
+
+export function exportAgentShareUsageHistoryCSV(shareID: string): Promise<string> {
+    return callAppBinding<string>('ExportAgentShareUsageHistoryCSV', shareID);
 }

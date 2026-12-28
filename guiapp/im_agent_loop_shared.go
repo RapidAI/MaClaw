@@ -3426,6 +3426,12 @@ func (c *sharedAgentLoopCallbacks) IsToolCallAllowed(name, argsJSON string) (boo
 		}
 		return false, reason
 	}
+	if c != nil && semanticSurfaceIsModelDiscovery(c.semanticSurface) && !c.discoveryUnmatchedObligation {
+		webFetchGranted := c.semanticGrantNamed("web_fetch") || c.toolOnCurrentRequestSurface("web_fetch")
+		if reason := craftToolPublicURLFetchRejectReason(resolved, argsJSON, webFetchGranted, c.fileWriteDiscoveryLoader()); reason != "" {
+			return false, reason
+		}
+	}
 	// A command that writes file bytes is fs.write.local, not the shell.
 	// The shell grant stays for git, a compiler, and local commands. On
 	// Windows that shell is cmd.exe, so python -c and a redirection are

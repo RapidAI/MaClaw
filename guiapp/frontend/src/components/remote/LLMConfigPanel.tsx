@@ -1564,8 +1564,26 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             <span>{dlgProvider.model || t("Not configured by peer yet", "对方尚未配置可用模型", "對方尚未配置可用模型")}</span>
                                         </div>
                                         <div>
+                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Context Window:", "上下文窗口:", "上下文視窗:")}</span>
+                                            <span>{dlgProvider.context_length && dlgProvider.context_length > 0 ? dlgProvider.context_length.toLocaleString() : t("System default", "系统默认", "系統預設")}</span>
+                                        </div>
+                                        <div>
+                                            <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Max Output:", "最大输出长度:", "最大輸出長度:")}</span>
+                                            <span>{dlgProvider.max_output_tokens && dlgProvider.max_output_tokens > 0 ? dlgProvider.max_output_tokens.toLocaleString() : t("System default", "系统默认", "系統預設")}</span>
+                                        </div>
+                                        <div>
                                             <span style={{ color: colors.textMuted, marginRight: 8 }}>{t("Available models:", "可用模型:", "可用模型:")}</span>
-                                            <span>{(dlgProvider.models || []).length > 0 ? (dlgProvider.models || []).join(", ") : "-"}</span>
+                                            <span>
+                                                {(dlgProvider.models || []).length > 0
+                                                    ? (dlgProvider.models || []).map((m) => {
+                                                        const lim = (dlgProvider.model_limits || []).find((x) => x.model?.toLowerCase() === m.toLowerCase());
+                                                        const parts: string[] = [];
+                                                        if (lim?.context_length && lim.context_length > 0) parts.push(`ctx ${lim.context_length.toLocaleString()}`);
+                                                        if (lim?.max_output_tokens && lim.max_output_tokens > 0) parts.push(`out ${lim.max_output_tokens.toLocaleString()}`);
+                                                        return parts.length > 0 ? `${m} (${parts.join(", ")})` : m;
+                                                    }).join(", ")
+                                                    : "-"}
+                                            </span>
                                         </div>
                                     </div>
                                 ) : isACPProvider(dlgProvider) ? (

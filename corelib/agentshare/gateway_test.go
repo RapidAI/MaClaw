@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -307,6 +308,129 @@ func TestLocalStoreListGrantIDsAndDeleteCascade(t *testing.T) {
 	}
 	if len(ids) != 1 || ids[0] != "as_b" {
 		t.Fatalf("expected only [as_b], got %v", ids)
+	}
+}
+
+func TestLocalStoreUsageLedgerPageAndClear(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	baseMs := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC).UnixMilli()
+	for i := 0; i < 120; i++ {
+		if err := st.RecordUsage(ctx, UsageRecord{
+			ShareID:          "as_page",
+			ModelRuleID:      "r1",
+			ExposedModelID:   "gpt-4o",
+			RequestID:        fmt.Sprintf("req_%03d", i),
+			PromptTokens:     10,
+			CompletionTokens: 20,
+			TotalTokens:      30,
+			Status:           "ok",
+			CreatedAt:        baseMs + int64(i*1000),
+		}); err != nil {
+			t.Fatalf("RecordUsage(%d): %v", i, err)
+		}
+	}
+
+	p1, total, err := st.ListShareUsageLedgerPage(ctx, "as_page", 1, 50)
+	if err != nil || total != 120 || len(p1) != 50 {
+		t.Fatalf("page 1: len=%d total=%d err=%v", len(p1), total, err)
+	}
+	if p1[0].RequestID != "req_119" || p1[49].RequestID != "req_070" {
+		t.Fatalf("unexpected page 1 order: first=%s last=%s", p1[0].RequestID, p1[49].RequestID)
+	}
+
+	p3, total3, err := st.ListShareUsageLedgerPage(ctx, "as_page", 3, 50)
+	if err != nil || total3 != 120 || len(p3) != 20 {
+		t.Fatalf("page 3: len=%d total=%d err=%v", len(p3), total3, err)
+	}
+	if p3[0].RequestID != "req_019" || p3[19].RequestID != "req_000" {
+		t.Fatalf("unexpected page 3 order: first=%s last=%s", p3[0].RequestID, p3[19].RequestID)
+	}
+
+	all, err := st.ListAllShareUsageLedger(ctx, "as_page")
+	if err != nil || len(all) != 120 {
+		t.Fatalf("ListAllShareUsageLedger: len=%d err=%v", len(all), err)
+	}
+
+	deleted, err := st.ClearShareUsageLedger(ctx, "as_page")
+	if err != nil || deleted != 120 {
+		t.Fatalf("ClearShareUsageLedger: deleted=%d err=%v", deleted, err)
+	}
+	after, totalAfter, err := st.ListShareUsageLedgerPage(ctx, "as_page", 1, 50)
+	if err != nil || totalAfter != 0 || len(after) != 0 {
+		t.Fatalf("after clear: len=%d total=%d err=%v", len(after), totalAfter, err)
+	}
+}
+
+func TestLocalStoreUsageByPeriod(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	samples := []struct {
+		ts     time.Time
+		prompt int64
+		comp   int64
+	}{
+		{time.Date(2025, 11, 10, 10, 0, 0, 0, time.Local), 100, 50},
+		{time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local), 200, 100},
+		{time.Date(2026, 12, 28, 9, 0, 0, 0, time.Local), 300, 150},
+		{time.Date(2026, 12, 28, 15, 0, 0, 0, time.Local), 400, 200},
+	}
+	for i, s := range samples {
+		if err := st.RecordUsage(ctx, UsageRecord{
+			ShareID:          "as_period",
+			ModelRuleID:      "r1",
+			ExposedModelID:   "m1",
+			RequestID:        fmt.Sprintf("p_%d", i),
+			PromptTokens:     s.prompt,
+			CompletionTokens: s.comp,
+			TotalTokens:      s.prompt + s.comp,
+			Status:           "ok",
+			CreatedAt:        s.ts.UnixMilli(),
+		}); err != nil {
+			t.Fatalf("RecordUsage(%d): %v", i, err)
+		}
+	}
+
+	days, err := st.GetShareUsageByPeriod(ctx, "as_period", "day", 30)
+	if err != nil || len(days) != 3 {
+		t.Fatalf("day buckets: %+v err=%v", days, err)
+	}
+	if days[0].Bucket != "2026-12-28" || days[0].Requests != 2 || days[0].TotalTokens != 1050 {
+		t.Fatalf("unexpected newest day bucket: %+v", days[0])
+	}
+
+	weeks, err := st.GetShareUsageByPeriod(ctx, "as_period", "week", 12)
+	if err != nil || len(weeks) < 2 {
+		t.Fatalf("week buckets: %+v err=%v", weeks, err)
+	}
+
+	months, err := st.GetShareUsageByPeriod(ctx, "as_period", "month", 12)
+	if err != nil || len(months) != 2 {
+		t.Fatalf("month buckets: %+v err=%v", months, err)
+	}
+	if months[0].Bucket != "2026-12" || months[0].Requests != 3 || months[0].TotalTokens != 1350 {
+		t.Fatalf("unexpected newest month bucket: %+v", months[0])
+	}
+
+	years, err := st.GetShareUsageByPeriod(ctx, "as_period", "year", 5)
+	if err != nil || len(years) != 2 {
+		t.Fatalf("year buckets: %+v err=%v", years, err)
+	}
+	if years[0].Bucket != "2026" || years[0].Requests != 3 || years[0].TotalTokens != 1350 {
+		t.Fatalf("unexpected newest year bucket: %+v", years[0])
+	}
+	if years[1].Bucket != "2025" || years[1].Requests != 1 || years[1].TotalTokens != 150 {
+		t.Fatalf("unexpected 2025 year bucket: %+v", years[1])
 	}
 }
 

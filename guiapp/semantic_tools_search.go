@@ -3090,25 +3090,37 @@ func liftExpiredToolsSearchHolds(conversation []interface{}, listed map[string]b
 	// closer, but its "不要直接调用这些名字" is the same stale prohibition
 	// once generate_pdf is on the wire list.
 	lastHold := -1
+	lastUser := -1
+	hasToolsSearch := false
 	lastDenial := map[string]int{}
 	for i, item := range conversation {
+		if messageRole(item) == "user" {
+			lastUser = i
+			continue
+		}
 		content, ok := toolResultContent(item)
 		if !ok {
 			continue
 		}
-		if holdContent, hold := directoryHoldToolContent(item); hold && directoryHoldPage(holdContent) {
-			lastHold = i
+		if strings.Contains(content, "tools_search results for ") {
+			hasToolsSearch = true
+			if directoryHoldPage(content) {
+				lastHold = i
+			}
 		}
 		if name, ok := rejectedCallName(content); ok {
 			lastDenial[name] = i
 		}
 	}
-	if lastHold < 0 && len(lastDenial) == 0 {
+	if lastHold < 0 && !hasToolsSearch && len(lastDenial) == 0 {
 		return nil, false
 	}
 	// A rejection names the tool that did not run. That call is not a
 	// completed use. Every other assistant call in the conversation is.
-	used := namesUsed(conversation)
+	var used map[string]bool
+	if len(lastDenial) > 0 {
+		used = namesUsed(conversation)
+	}
 	// Only the latest hold page may order a call. Earlier pages lose a
 	// prohibition that the wire list has already lifted.
 	var out []interface{}
@@ -3117,13 +3129,26 @@ func liftExpiredToolsSearchHolds(conversation []interface{}, listed map[string]b
 		content, isTool := toolResultContent(item)
 		var next string
 		var ok bool
-		if isTool && strings.Contains(content, "tools_search results for ") && directoryHoldPage(content) {
-			// Calls after this page, plus the assistant message that produced it.
-			// web_search is usually in that message, before the result exists.
-			// A planned denial in that batch means the call did not run.
-			after := namesCalledSince(conversation, i)
-			issuing := issuingAssistantToolNames(conversation, i)
-			next, ok = rewriteExpiredToolsSearchHold(content, listed, after, issuing, i == lastHold)
+		if isTool && strings.Contains(content, "tools_search results for ") {
+			current := content
+			if directoryHoldPage(current) {
+				// Calls after this page, plus the assistant message that produced it.
+				// web_search is usually in that message, before the result exists.
+				// A planned denial in that batch means the call did not run.
+				after := namesCalledSince(conversation, i)
+				issuing := issuingAssistantToolNames(conversation, i)
+				if heldNext, heldOK := rewriteExpiredToolsSearchHold(current, listed, after, issuing, i == lastHold); heldOK {
+					current = heldNext
+					ok = true
+				}
+			}
+			if staleNext, staleOK := rewriteStaleToolsSearchSurfaceClaims(current, listed, lastUser > i); staleOK {
+				current = staleNext
+				ok = true
+			}
+			if ok {
+				next = current
+			}
 		}
 		if !ok && isTool {
 			if _, denial := plannedDenialToolName(content); denial {
@@ -3778,6 +3803,215 @@ func rewriteExpiredToolsSearchHold(page string, listed, after, issuing map[strin
 		return page, false
 	}
 	return page, true
+}
+
+func messageRole(item interface{}) string {
+	switch m := item.(type) {
+	case map[string]interface{}:
+		role, _ := m["role"].(string)
+		return role
+	case map[string]string:
+		return m["role"]
+	default:
+		return ""
+	}
+}
+
+// rewriteStaleToolsSearchSurfaceClaims rewrites claims in a prior tools_search
+// page that a tool is currently on the wire tool surface ("[已在当前工具面]",
+// "工具 X 已授权并加入当前工具面...", "立即调用已在当前工具面的名字：X。不要再查询这些名字。")
+// when that tool is no longer in listed (for example, on a subsequent turn
+// whose fresh model-discovery surface only exposes the base discovery tools).
+// When priorTurn is true (a user message appears after this page), stale
+// directive lines never re-order tools from the previous turn.
+func rewriteStaleToolsSearchSurfaceClaims(page string, listed map[string]bool, priorTurn bool) (string, bool) {
+	if page == "" || len(listed) == 0 {
+		return page, false
+	}
+	if !strings.Contains(page, "当前工具面") && !(priorTurn && strings.Contains(page, "不要再查询这些名字")) {
+		return page, false
+	}
+	lines := strings.Split(page, "\n")
+	changed := false
+	for i, line := range lines {
+		if next, ok := rewriteStaleGrantAckLine(line, listed); ok {
+			lines[i] = next
+			changed = true
+			continue
+		}
+		if next, ok := rewriteStaleDirectoryOnSurfaceRow(line, listed); ok {
+			lines[i] = next
+			changed = true
+			continue
+		}
+		if next, ok := rewriteStaleListedDirectiveLine(line, listed, priorTurn); ok {
+			lines[i] = next
+			changed = true
+			continue
+		}
+		if next, ok := rewriteStaleDecisionOnSurfaceLine(line, listed); ok {
+			lines[i] = next
+			changed = true
+			continue
+		}
+	}
+	if !changed {
+		return page, false
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+func rewriteStaleGrantAckLine(line string, listed map[string]bool) (string, bool) {
+	const prefix = "工具 "
+	if !strings.HasPrefix(line, prefix) {
+		return line, false
+	}
+	rest := line[len(prefix):]
+	sp := strings.IndexByte(rest, ' ')
+	if sp <= 0 {
+		return line, false
+	}
+	name := strings.TrimSpace(rest[:sp])
+	tail := rest[sp+1:]
+	if !strings.HasPrefix(tail, "已授权并加入当前工具面") &&
+		!strings.HasPrefix(tail, "已由主机授权并加入当前工具面") &&
+		!strings.HasPrefix(tail, "已在当前工具面") {
+		return line, false
+	}
+	if name == "" || listed[name] {
+		return line, false
+	}
+	return "工具 " + name + " 当前不在本次请求的函数列表里；需要时请调用 tools_search 并将 " + name + " 放入 needs。", true
+}
+
+func rewriteStaleDirectoryOnSurfaceRow(line string, listed map[string]bool) (string, bool) {
+	if !strings.HasPrefix(line, "- ") {
+		return line, false
+	}
+	var suffix string
+	switch {
+	case strings.HasSuffix(line, " [已在当前工具面]"):
+		suffix = " [已在当前工具面]"
+	case strings.HasSuffix(line, " [已在当前工具面，本轮已调用]"):
+		suffix = " [已在当前工具面，本轮已调用]"
+	default:
+		return line, false
+	}
+	rest := line[len("- "):]
+	nameEnd := strings.Index(rest, " — ")
+	if nameEnd < 0 {
+		nameEnd = strings.IndexByte(rest, ' ')
+	}
+	if nameEnd <= 0 {
+		return line, false
+	}
+	name := strings.TrimSpace(rest[:nameEnd])
+	if name == "" || listed[name] {
+		return line, false
+	}
+	return strings.TrimSuffix(line, suffix) + " [当前不在本次请求的工具面，需要时请调用 tools_search 重新加载]", true
+}
+
+func splitToolsSearchNameList(raw string) []string {
+	raw = strings.ReplaceAll(raw, "、", ",")
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if name := strings.TrimSpace(p); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func rewriteStaleListedDirectiveLine(line string, listed map[string]bool, priorTurn bool) (string, bool) {
+	if !strings.HasPrefix(line, semanticToolsSearchListedDirectivePrefix) {
+		if priorTurn && strings.HasSuffix(line, "不要再查询这些名字。") {
+			return "（上一轮工具面已结束；本轮未列出的工具需要重新调用 tools_search 并将所需工具名放入 needs。）", true
+		}
+		return line, false
+	}
+	rest := line[len(semanticToolsSearchListedDirectivePrefix):]
+	endPrimary := strings.Index(rest, "。")
+	if endPrimary < 0 {
+		return line, false
+	}
+	primaryNames := splitToolsSearchNameList(rest[:endPrimary])
+	if len(primaryNames) == 0 {
+		return line, false
+	}
+	afterPrimary := rest[endPrimary+len("。"):]
+	var otherNames []string
+	const alsoPrefix = "同时已在当前工具面："
+	if strings.HasPrefix(afterPrimary, alsoPrefix) {
+		alsoRest := afterPrimary[len(alsoPrefix):]
+		if endAlso := strings.Index(alsoRest, "。"); endAlso >= 0 {
+			otherNames = splitToolsSearchNameList(alsoRest[:endAlso])
+		}
+	}
+	hasStale := false
+	var keptPrimary, keptOthers []string
+	for _, name := range primaryNames {
+		if listed[name] {
+			keptPrimary = append(keptPrimary, name)
+		} else {
+			hasStale = true
+		}
+	}
+	for _, name := range otherNames {
+		if listed[name] {
+			keptOthers = append(keptOthers, name)
+		} else {
+			hasStale = true
+		}
+	}
+	if !hasStale {
+		return line, false
+	}
+	if priorTurn || (len(keptPrimary) == 0 && len(keptOthers) == 0) {
+		return "（该页记录的工具当前不在本次请求的函数列表里；需要时请重新调用 tools_search 并将所需工具名放入 needs。）", true
+	}
+	if len(keptPrimary) == 0 {
+		return semanticToolsSearchListedDirectivePrefix + strings.Join(keptOthers, ", ") + "。不要再查询这些名字。", true
+	}
+	out := semanticToolsSearchListedDirectivePrefix + strings.Join(keptPrimary, ", ") + "。"
+	if len(keptOthers) > 0 {
+		out += alsoPrefix + strings.Join(keptOthers, ", ") + "。"
+	}
+	return out + "不要再查询这些名字。", true
+}
+
+func rewriteStaleDecisionOnSurfaceLine(line string, listed map[string]bool) (string, bool) {
+	const prefix = "本轮决定：已在当前工具面："
+	if !strings.HasPrefix(line, prefix) {
+		return line, false
+	}
+	rest := line[len(prefix):]
+	end := strings.Index(rest, "。")
+	if end < 0 {
+		return line, false
+	}
+	names := splitToolsSearchNameList(rest[:end])
+	if len(names) == 0 {
+		return line, false
+	}
+	hasStale := false
+	var kept []string
+	for _, name := range names {
+		if listed[name] {
+			kept = append(kept, name)
+		} else {
+			hasStale = true
+		}
+	}
+	if !hasStale {
+		return line, false
+	}
+	tail := rest[end+len("。"):]
+	if len(kept) == 0 {
+		return "本轮决定：该页记录的工具当前不在本次请求的函数列表里；需要时请重新调用 tools_search。" + tail, true
+	}
+	return prefix + strings.Join(kept, "、") + "。" + tail, true
 }
 
 func decisionCallNames(page string) []string {

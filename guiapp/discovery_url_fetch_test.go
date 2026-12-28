@@ -307,3 +307,45 @@ func TestDiscoveryMissResolvesPageReaderSynonymToWebFetch(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoveryCraftToolPublicURLRedirectsToWebFetch(t *testing.T) {
+	const text = "重庆天气，生成pdf"
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, text, discovery)
+	cb.userText = text
+	cb.contentRetrievalMemoryDone = true
+	cb.contentRetrievalKnowledgeDone = true
+
+	// Before web_fetch is granted, craft_tool fetching a public URL must be redirected to tools_search + web_fetch.
+	const fetchTask = `{"task":"使用 Python requests 库请求 https://wttr.in/Chongqing?format=j1 获取重庆天气数据"}`
+	if allowed, reason := cb.IsToolCallAllowed("craft_tool", fetchTask); allowed || !strings.Contains(reason, "web_fetch") || !strings.Contains(reason, "tools_search") || !strings.Contains(reason, "https://wttr.in/Chongqing?format=j1") {
+		t.Fatalf("craft_tool public URL before web_fetch allowed=%v reason=%q", allowed, reason)
+	}
+
+	// Private/loopback URLs, offline URL uses (QR code / HTML link), and local tasks stay open on craft_tool.
+	if allowed, reason := cb.IsToolCallAllowed("craft_tool", `{"task":"请求 http://127.0.0.1:8080/health 检查本机服务"}`); !allowed || reason != "" {
+		t.Fatalf("craft_tool loopback URL rejected: allowed=%v reason=%q", allowed, reason)
+	}
+	if allowed, reason := cb.IsToolCallAllowed("craft_tool", `{"task":"用 Python qrcode 库为 https://example.com 生成二维码 PNG"}`); !allowed || reason != "" {
+		t.Fatalf("craft_tool offline QR code with URL rejected: allowed=%v reason=%q", allowed, reason)
+	}
+	if allowed, reason := cb.IsToolCallAllowed("craft_tool", `{"task":"把本地数据整理成表格"}`); !allowed || reason != "" {
+		t.Fatalf("craft_tool local task rejected: allowed=%v reason=%q", allowed, reason)
+	}
+
+	// Open catalog-miss fallback stays open on craft_tool.
+	cb.discoveryUnmatchedObligation = true
+	if allowed, reason := cb.IsToolCallAllowed("craft_tool", fetchTask); !allowed || reason != "" {
+		t.Fatalf("craft_tool during open catalog miss rejected: allowed=%v reason=%q", allowed, reason)
+	}
+	cb.discoveryUnmatchedObligation = false
+
+	// Once web_fetch has been granted, craft_tool remains available as a fallback.
+	page := semanticToolsSearchRun(cb, `{"query":"重庆天气","needs":["web_fetch"]}`)
+	if !cb.semanticGrantNamed("web_fetch") {
+		t.Fatalf("web_fetch not granted:\n%s", page)
+	}
+	if allowed, reason := cb.IsToolCallAllowed("craft_tool", fetchTask); !allowed || reason != "" {
+		t.Fatalf("craft_tool after web_fetch grant rejected: allowed=%v reason=%q", allowed, reason)
+	}
+}

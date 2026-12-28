@@ -186,6 +186,7 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,
 	}
 	var payload desktopRecheckPayload
 	_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
+	desktopHydrateRecheckOwner(ctx, svc, c, &payload)
 	kind := strings.TrimSpace(payload.ConditionKind)
 	if kind == "" {
 		// Older machine waits carried no condition_kind.
@@ -197,6 +198,42 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,
 		return nil
 	}
 	return handler(ctx, svc, c, payload)
+}
+
+// desktopHydrateRecheckOwner ensures desktopUserByInstance is populated for
+// the commitment's instance before a condition recheck runs. After a maclawsrv
+// restart the in-memory map is cold; without hydrating from the persisted
+// instance metadata, desktop_offline and desktop_busy probes fall back to the
+// service principal ("no docker service is assigned to this user") and falsely
+// give up even while the bot's container is online (Bot 1, 2026-12-28 20:33).
+func desktopHydrateRecheckOwner(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload *desktopRecheckPayload) {
+	if svc == nil || payload == nil {
+		return
+	}
+	instanceID := strings.TrimSpace(payload.InstanceID)
+	if instanceID == "" {
+		instanceID = strings.TrimSpace(c.BotID)
+	}
+	if instanceID == "" {
+		return
+	}
+	if _, ok := desktopAccountForInstance(instanceID); ok {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	inst, err := svc.GetInstance(ctx, agentservice.Principal{
+		TenantID: strings.TrimSpace(c.TenantID),
+		UserID:   strings.TrimSpace(c.UserID),
+	}, instanceID)
+	if err != nil || inst == nil {
+		return
+	}
+	if strings.TrimSpace(payload.InstanceID) == "" {
+		payload.InstanceID = strings.TrimSpace(inst.ID)
+	}
+	rememberDesktopOwner(inst.ID, inst.Metadata, c.UserID, c.TenantID)
 }
 
 func desktopHandleMachineRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload desktopRecheckPayload) error {

@@ -1958,14 +1958,16 @@ func (a *App) materializeMaclawLLMProviderWithThinking(p corelib.MaclawLLMProvid
 		log.Printf("[LLM] materialize provider oauth missing credential: wire_api=%s credential_present=%t raw_oauth_present=%t auth=%s",
 			wireAPI, p.Key != "", p.OAuthAccessToken != "", p.AuthType)
 	}
+	resolvedModel := corelib.MigrateZhipuCodingModel(p.Name, p.Model)
+	ctxLen, maxOut := p.EffectiveLimitsForModel(resolvedModel)
 	cfg := corelib.ApplyGlobalThinkingLevel(corelib.MaclawLLMConfig{
 		URL:             p.URL,
 		Key:             key,
-		Model:           corelib.MigrateZhipuCodingModel(p.Name, p.Model),
+		Model:           resolvedModel,
 		Protocol:        p.Protocol,
-		ContextLength:   p.ContextLength,
+		ContextLength:   ctxLen,
 		TimeoutSec:      normalizeLLMTimeoutSec(p.TimeoutSec),
-		MaxOutputTokens: p.MaxOutputTokens,
+		MaxOutputTokens: maxOut,
 		SupportsVision:  p.SupportsVision,
 		AgentType:       p.AgentType,
 		WireAPI:         wireAPI,
@@ -2510,6 +2512,7 @@ func (a *App) materializeEffectiveMaclawLLMProfile(profile string, cfg corelib.A
 func (a *App) materializeMaclawLLMSelection(profile string, provider corelib.MaclawLLMProvider, model string) corelib.MaclawLLMConfig {
 	resolved := a.materializeMaclawLLMProvider(provider)
 	resolved.Model = model
+	resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(model)
 	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 	resolved.Profile = profile
 	resolved.RouteSource = "base"
@@ -2519,6 +2522,7 @@ func (a *App) materializeMaclawLLMSelection(profile string, provider corelib.Mac
 func (a *App) materializeMaclawLLMSelectionWithThinking(profile string, provider corelib.MaclawLLMProvider, model, thinkingMode string) corelib.MaclawLLMConfig {
 	resolved := a.materializeMaclawLLMProviderWithThinking(provider, thinkingMode)
 	resolved.Model = model
+	resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(model)
 	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 	resolved.Profile = profile
 	resolved.RouteSource = "base"
@@ -3629,6 +3633,7 @@ func (a *App) probeUntestedAssignedProfileModels(profiles corelib.MaclawLLMProfi
 		}
 		resolved := a.materializeMaclawLLMProvider(provider)
 		resolved.Model = item.model
+		resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(item.model)
 		result, err := a.TestMaclawLLM(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("%s model %q failed its assignment test: %w", item.profile, item.model, err)
@@ -3905,6 +3910,7 @@ func (a *App) TestMaclawLLMProfile(profile, providerID, model string) (MaclawLLM
 	// diagnostic must be usable before the user clicks Save.
 	resolved := a.materializeMaclawLLMProvider(provider)
 	resolved.Model = model
+	resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(model)
 	resolved.Profile = profile
 	resolved.RouteSource = "base"
 	var status MaclawLLMStatus
@@ -3919,6 +3925,7 @@ func (a *App) TestMaclawLLMProfile(profile, providerID, model string) (MaclawLLM
 			provider = refreshedProvider
 			resolved = a.materializeMaclawLLMProvider(provider)
 			resolved.Model = model
+			resolved.ContextLength, resolved.MaxOutputTokens = provider.EffectiveLimitsForModel(model)
 			resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 			resolved.Profile = profile
 			resolved.RouteSource = "base"

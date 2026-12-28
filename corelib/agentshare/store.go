@@ -556,21 +556,68 @@ func (s *LocalStore) PruneOldUsage(ctx context.Context, retention time.Duration)
 
 // ListShareUsageLedger returns the most recent request-level usage rows for one share.
 func (s *LocalStore) ListShareUsageLedger(ctx context.Context, shareID string, limit int) ([]UsageLedgerEntry, error) {
+	items, _, err := s.ListShareUsageLedgerPage(ctx, shareID, 1, limit)
+	return items, err
+}
+
+// ListShareUsageLedgerPage returns one page of request-level usage rows (newest first)
+// together with the total row count for shareID.
+func (s *LocalStore) ListShareUsageLedgerPage(ctx context.Context, shareID string, page, pageSize int) ([]UsageLedgerEntry, int, error) {
+	if s == nil || s.db == nil {
+		return nil, 0, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	} else if pageSize > 500 {
+		pageSize = 500
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_share_usage_ledger WHERE share_id = ?`, shareID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	offset := (page - 1) * pageSize
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, share_id, model_rule_id, exposed_model_id, request_id,
+		       prompt_tokens, completion_tokens, total_tokens, estimated, status, created_at
+		FROM agent_share_usage_ledger
+		WHERE share_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT ? OFFSET ?`, shareID, pageSize, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]UsageLedgerEntry, 0)
+	for rows.Next() {
+		var e UsageLedgerEntry
+		var est int
+		if err := rows.Scan(
+			&e.ID, &e.ShareID, &e.ModelRuleID, &e.ExposedModelID, &e.RequestID,
+			&e.PromptTokens, &e.CompletionTokens, &e.TotalTokens, &est, &e.Status, &e.CreatedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		e.Estimated = est != 0
+		out = append(out, e)
+	}
+	return out, total, rows.Err()
+}
+
+// ListAllShareUsageLedger returns all request-level usage rows for one share (newest first) for export.
+func (s *LocalStore) ListAllShareUsageLedger(ctx context.Context, shareID string) ([]UsageLedgerEntry, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
-	}
-	if limit <= 0 {
-		limit = 50
-	} else if limit > 500 {
-		limit = 500
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, share_id, model_rule_id, exposed_model_id, request_id,
 		       prompt_tokens, completion_tokens, total_tokens, estimated, status, created_at
 		FROM agent_share_usage_ledger
 		WHERE share_id = ?
-		ORDER BY created_at DESC
-		LIMIT ?`, shareID, limit)
+		ORDER BY created_at DESC, id DESC`, shareID)
 	if err != nil {
 		return nil, err
 	}
@@ -588,6 +635,82 @@ func (s *LocalStore) ListShareUsageLedger(ctx context.Context, shareID string, l
 		}
 		e.Estimated = est != 0
 		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ClearShareUsageLedger removes all usage ledger records for one share.
+func (s *LocalStore) ClearShareUsageLedger(ctx context.Context, shareID string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM agent_share_usage_ledger WHERE share_id = ?`, shareID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// UsagePeriodBucket aggregates request-level token usage for one day/week/month/year bucket.
+type UsagePeriodBucket struct {
+	Bucket           string `json:"bucket"`
+	Requests         int64  `json:"requests"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+}
+
+// GetShareUsageByPeriod aggregates usage ledger rows for shareID by day, week, month, or year.
+// Results are returned newest-first, capped to limit buckets (defaults vary by granularity).
+func (s *LocalStore) GetShareUsageByPeriod(ctx context.Context, shareID, granularity string, limit int) ([]UsagePeriodBucket, error) {
+	if s == nil || s.db == nil {
+		return []UsagePeriodBucket{}, nil
+	}
+	var bucketExpr string
+	defaultLimit := 30
+	switch strings.ToLower(strings.TrimSpace(granularity)) {
+	case "week":
+		bucketExpr = `strftime('%Y-W%W', created_at / 1000, 'unixepoch', 'localtime')`
+		defaultLimit = 12
+	case "month":
+		bucketExpr = `strftime('%Y-%m', created_at / 1000, 'unixepoch', 'localtime')`
+		defaultLimit = 12
+	case "year":
+		bucketExpr = `strftime('%Y', created_at / 1000, 'unixepoch', 'localtime')`
+		defaultLimit = 5
+	default:
+		bucketExpr = `strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime')`
+		defaultLimit = 30
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	} else if limit > 366 {
+		limit = 366
+	}
+	query := `
+		SELECT ` + bucketExpr + ` AS bucket,
+		       COUNT(*) AS requests,
+		       COALESCE(SUM(prompt_tokens), 0),
+		       COALESCE(SUM(completion_tokens), 0),
+		       COALESCE(SUM(total_tokens), 0)
+		FROM agent_share_usage_ledger
+		WHERE share_id = ?
+		GROUP BY bucket
+		ORDER BY bucket DESC
+		LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, shareID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]UsagePeriodBucket, 0)
+	for rows.Next() {
+		var b UsagePeriodBucket
+		if err := rows.Scan(&b.Bucket, &b.Requests, &b.PromptTokens, &b.CompletionTokens, &b.TotalTokens); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
 	}
 	return out, rows.Err()
 }

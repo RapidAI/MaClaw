@@ -21,6 +21,7 @@ export interface LLMProvider {
     acp_cwd?: string; // local ACP working directory when protocol === "acp"
     context_length?: number; // max context tokens (0 = default 128k)
     max_output_tokens?: number; // max output tokens per request (0 = system default 8192/16384)
+    model_limits?: Array<{ model: string; context_length?: number; max_output_tokens?: number }>;
     is_custom?: boolean;
 	/** Set after this provider's current configuration passes Test & Save. */
 	connection_test_passed?: boolean;

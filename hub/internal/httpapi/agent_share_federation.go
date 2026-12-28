@@ -26,15 +26,6 @@ var agentShareFederationClient = func() *http.Client {
 	return client
 }()
 
-var agentShareProxyClient = func() *http.Client {
-	client := remote.NewHubHTTPClient()
-	client.Timeout = 10 * time.Minute
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return client
-}()
-
 type agentShareFedRequest struct {
 	ShareID          string                    `json:"share_id"`
 	OriginHub        string                    `json:"origin_hub"`
@@ -335,86 +326,4 @@ func (h *agentShareHTTPHandler) handleFederationEvent(w http.ResponseWriter, r *
 		h.cancelShareStreams(existing.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": rel.Status})
-}
-
-// proxyOpenAIToProviderHub forwards OpenAI /v1/* calls from the consumer's Hub to the
-// provider's Hub, streaming SSE chunks back without buffering or holding provider keys.
-func (h *agentShareHTTPHandler) proxyOpenAIToProviderHub(w http.ResponseWriter, r *http.Request, rel *agentshare.Relation, path string) bool {
-	if rel == nil || strings.TrimSpace(rel.ProviderHubURL) == "" {
-		return false
-	}
-	origin := companionLocalOrigin()
-	if origin != "" && agentShareSameOrigin(rel.ProviderHubURL, origin) {
-		return false
-	}
-	targetURL := strings.TrimRight(rel.ProviderHubURL, "/") + path
-	if err := companionFederationEndpoint(targetURL); err != nil {
-		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_invalid_peer_hub", "对方 Hub 地址无效")
-		return true
-	}
-	proxyCtx, proxyCancel := context.WithCancel(r.Context())
-	defer proxyCancel()
-	unregister := h.registerStream(rel.ID, proxyCancel)
-	defer unregister()
-
-	var bodyReader io.Reader
-	if r.Body != nil {
-		bodyReader = io.LimitReader(r.Body, 16<<20)
-	}
-	req, err := http.NewRequestWithContext(proxyCtx, r.Method, targetURL, bodyReader)
-	if err != nil {
-		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_proxy_error", "构建跨 Hub 转发请求失败")
-		return true
-	}
-	if authz := r.Header.Get("Authorization"); authz != "" {
-		req.Header.Set("Authorization", authz)
-	}
-	if ct := r.Header.Get("Content-Type"); ct != "" {
-		req.Header.Set("Content-Type", ct)
-	}
-	// Disable intermediary gzip buffering so SSE chunks stream through without added latency.
-	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := agentShareProxyClient.Do(req)
-	if err != nil {
-		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_peer_hub_unreachable", "无法连接对方 Hub 转发 Agent Share 请求")
-		return true
-	}
-	defer resp.Body.Close()
-
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	if rm := resp.Header.Get("X-AgentShare-Resolved-Model"); rm != "" {
-		w.Header().Set("X-AgentShare-Resolved-Model", rm)
-	}
-	isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
-	if isSSE {
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-	}
-	w.WriteHeader(resp.StatusCode)
-
-	bufPtr := agentShareCopyBufPool.Get().(*[]byte)
-	defer agentShareCopyBufPool.Put(bufPtr)
-	buf := *bufPtr
-
-	if !isSSE {
-		_, _ = io.CopyBuffer(w, resp.Body, buf)
-		return true
-	}
-	flusher, canFlush := w.(http.Flusher)
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return true
-			}
-			if canFlush {
-				flusher.Flush()
-			}
-		}
-		if rerr != nil {
-			return true
-		}
-	}
 }

@@ -2306,3 +2306,129 @@ func TestSemanticToolsSearchCutPageListsEveryHiddenName(t *testing.T) {
 		}
 	}
 }
+
+func TestLiftExpiredToolsSearchRewritesStaleOnSurfaceClaimsAcrossTurns(t *testing.T) {
+	const page = "tools_search results for \"北京天气 网页抓取 生成 PDF\":\n" +
+		"scope_id=semantic-scope:test catalog_digest=catalog:sha256:test decision_id=decision:test\n" +
+		"本轮决定：已计划但本请求尚未列出：generate_pdf（本响应的其它调用结束后出现在下一请求）；send_file（generate_pdf 出现在下一请求后再调用；send_file 要等它自己出现在列表）。不要直接调用这些名字，不要请愿，不要告诉用户工具缺失。\n" +
+		"工具 web_fetch 已授权并加入当前工具面（下一请求的函数列表里可见）。下一请求按它的 schema 填写本次任务需要的参数后调用 web_fetch，不要照搬 tools_search 的参数。\n" +
+		"- generate_pdf — Render Markdown into a PDF and publish an Artif… [已列入本轮计划。本响应的其它工具调用结束后，下一请求会出现。不要直接调用，也不要请愿。]\n" +
+		"- web_fetch — Fetch one approved HTTP URL and extract page te… [已在当前工具面]\n" +
+		"立即调用已在当前工具面的名字：web_fetch。不要再查询这些名字。\n"
+	stored := map[string]interface{}{"role": "tool", "tool_call_id": "call-search-1", "content": page}
+	conv := []interface{}{
+		map[string]interface{}{
+			"role":       "assistant",
+			"tool_calls": []llm.ToolCall{{Function: llm.ToolCallFunction{Name: "tools_search"}}},
+		},
+		stored,
+		map[string]interface{}{
+			"role":       "assistant",
+			"tool_calls": []llm.ToolCall{{Function: llm.ToolCallFunction{Name: "web_fetch"}}},
+		},
+		map[string]interface{}{"role": "tool", "content": "Fetched web evidence."},
+		map[string]interface{}{
+			"role":       "assistant",
+			"tool_calls": []llm.ToolCall{{Function: llm.ToolCallFunction{Name: "generate_pdf"}}},
+		},
+		map[string]interface{}{"role": "tool", "content": "PDF artifact published."},
+		map[string]interface{}{
+			"role":       "assistant",
+			"tool_calls": []llm.ToolCall{{Function: llm.ToolCallFunction{Name: "send_file"}}},
+		},
+		map[string]interface{}{"role": "tool", "content": "Delivery committed."},
+		map[string]interface{}{"role": "user", "content": "重庆天气，生成pdf"},
+	}
+	wire := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "tools_search"}},
+		{"type": "function", "function": map[string]interface{}{"name": "search_and_install_skill"}},
+		{"type": "function", "function": map[string]interface{}{"name": "craft_tool"}},
+		{"type": "function", "function": map[string]interface{}{"name": "memory_recall"}},
+		{"type": "function", "function": map[string]interface{}{"name": "knowledge_search"}},
+	}
+	got := (&sharedAgentLoopCallbacks{}).LiftExpiredDirectoryHolds(conv, wire)
+	if got == nil {
+		t.Fatal("stale on-surface claims from Turn 1 must be rewritten on Turn 2")
+	}
+	if stored["content"] != page {
+		t.Fatal("stored Turn 1 tools_search result must not be mutated")
+	}
+	content, _ := got[1].(map[string]interface{})["content"].(string)
+	for _, stale := range []string{
+		"[已在当前工具面]",
+		"已授权并加入当前工具面",
+		"立即调用已在当前工具面的名字：web_fetch",
+		"不要再查询这些名字",
+	} {
+		if strings.Contains(content, stale) {
+			t.Fatalf("stale Turn 1 claim %q survived into Turn 2:\n%s", stale, content)
+		}
+	}
+	if !strings.Contains(content, "当前不在本次请求的函数列表里") || !strings.Contains(content, "tools_search") {
+		t.Fatalf("rewritten Turn 1 page did not direct model to reload via tools_search:\n%s", content)
+	}
+}
+
+func TestLiftExpiredToolsSearchRewritesStaleOnSurfaceClaimsWithoutHold(t *testing.T) {
+	const page = "tools_search results for \"查询天气\":\n" +
+		"scope_id=semantic-scope:test catalog_digest=catalog:sha256:test\n" +
+		"本轮决定：已在当前工具面：web_fetch。\n" +
+		"工具 web_fetch 已授权并加入当前工具面（下一请求的函数列表里可见）。下一请求按它的 schema 填写本次任务需要的参数后调用 web_fetch，不要照搬 tools_search 的参数。\n" +
+		"- web_fetch — Fetch one approved HTTP URL [已在当前工具面]\n" +
+		"立即调用已在当前工具面的名字：web_fetch。不要再查询这些名字。\n"
+	conv := []interface{}{
+		map[string]interface{}{"role": "tool", "content": page},
+		map[string]interface{}{"role": "user", "content": "重庆天气"},
+	}
+	// When web_fetch IS on the wire list, nothing is stale and nothing is rewritten.
+	wireWithWebFetch := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "tools_search"}},
+		{"type": "function", "function": map[string]interface{}{"name": "web_fetch"}},
+	}
+	if got := (&sharedAgentLoopCallbacks{}).LiftExpiredDirectoryHolds(conv, wireWithWebFetch); got != nil {
+		t.Fatalf("live on-surface claims must not be rewritten when web_fetch is listed:\n%#v", got)
+	}
+	// When web_fetch is NOT on the wire list, all stale claims must be rewritten.
+	wireWithoutWebFetch := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "tools_search"}},
+		{"type": "function", "function": map[string]interface{}{"name": "craft_tool"}},
+	}
+	got := (&sharedAgentLoopCallbacks{}).LiftExpiredDirectoryHolds(conv, wireWithoutWebFetch)
+	if got == nil {
+		t.Fatal("stale on-surface claims without a hold must still be rewritten")
+	}
+	content, _ := got[0].(map[string]interface{})["content"].(string)
+	for _, stale := range []string{
+		"[已在当前工具面]",
+		"已授权并加入当前工具面",
+		"本轮决定：已在当前工具面：web_fetch",
+		"立即调用已在当前工具面的名字：web_fetch",
+		"不要再查询这些名字",
+	} {
+		if strings.Contains(content, stale) {
+			t.Fatalf("stale claim %q survived:\n%s", stale, content)
+		}
+	}
+
+	// Prior-turn mixed directive ("web_fetch" stale + "memory_recall" still on base wire)
+	// must not re-order memory_recall on the new turn.
+	const mixedPage = "tools_search results for \"查询天气\":\n" +
+		"- web_fetch — Fetch one approved HTTP URL [已在当前工具面]\n" +
+		"立即调用已在当前工具面的名字：web_fetch。同时已在当前工具面：memory_recall。不要再查询这些名字。\n"
+	mixedConv := []interface{}{
+		map[string]interface{}{"role": "tool", "content": mixedPage},
+		map[string]interface{}{"role": "user", "content": "重庆天气"},
+	}
+	wireWithMemory := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "tools_search"}},
+		{"type": "function", "function": map[string]interface{}{"name": "memory_recall"}},
+	}
+	mixedGot := (&sharedAgentLoopCallbacks{}).LiftExpiredDirectoryHolds(mixedConv, wireWithMemory)
+	if mixedGot == nil {
+		t.Fatal("mixed prior-turn directive must be rewritten")
+	}
+	mixedContent, _ := mixedGot[0].(map[string]interface{})["content"].(string)
+	if strings.Contains(mixedContent, "立即调用已在当前工具面的名字") || strings.Contains(mixedContent, "不要再查询这些名字") {
+		t.Fatalf("prior-turn mixed directive re-ordered a base tool:\n%s", mixedContent)
+	}
+}

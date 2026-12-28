@@ -122,13 +122,23 @@ func TestAgentShareFullLifecycle(t *testing.T) {
 		t.Fatalf("AuthenticateShareToken failed: %v", err)
 	}
 
-	// Bob syncs exposed models (multi-provider aggregated, with default & ordering).
-	_, err = svc.SyncExposedModels(ctx, "t1", "u-bob", "m-bob-1", rel.ID, []ExposedModel{
-		{ExposedModelID: "claude-sonnet", IsDefault: true, SortOrder: 0, Enabled: true, SupportsVision: true},
-		{ExposedModelID: "deepseek-v3", IsDefault: false, SortOrder: 1, Enabled: true},
+	// Bob syncs exposed models (multi-provider aggregated, with default, ordering, context & max output limits).
+	synced, err := svc.SyncExposedModels(ctx, "t1", "u-bob", "m-bob-1", rel.ID, []ExposedModel{
+		{ExposedModelID: "claude-sonnet", IsDefault: true, SortOrder: 0, Enabled: true, SupportsVision: true, ContextLength: 200000, MaxOutputTokens: 16384},
+		{ExposedModelID: "deepseek-v3", IsDefault: false, SortOrder: 1, Enabled: true, ContextLength: 128000, MaxOutputTokens: 8192},
 	})
 	if err != nil {
 		t.Fatalf("SyncExposedModels: %v", err)
+	}
+	if len(synced.Models) != 2 || synced.Models[0].ContextLength != 200000 || synced.Models[0].MaxOutputTokens != 16384 || synced.Models[1].ContextLength != 128000 || synced.Models[1].MaxOutputTokens != 8192 {
+		t.Fatalf("expected context_length and max_output_tokens persisted, got %+v", synced.Models)
+	}
+	consumedWithModels, err := svc.ListConsumerRelations(ctx, "t1", "u-alice")
+	if err != nil || len(consumedWithModels) != 1 || len(consumedWithModels[0].Models) != 2 {
+		t.Fatalf("ListConsumerRelations with models: err=%v items=%+v", err, consumedWithModels)
+	}
+	if consumedWithModels[0].Models[0].ContextLength != 200000 || consumedWithModels[0].Models[0].MaxOutputTokens != 16384 {
+		t.Fatalf("consumer batch query lost limits: %+v", consumedWithModels[0].Models[0])
 	}
 
 	// Bob pauses -> status becomes paused.

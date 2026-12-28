@@ -593,6 +593,7 @@ func (s *Service) pushStatusChanged(ctx context.Context, targetUserID, role stri
 		"provider_contact":    rel.ProviderContact,
 		"provider_name":       rel.ProviderName,
 		"provider_machine_id": rel.ProviderMachineID,
+		"provider_hub_url":    rel.ProviderHubURL,
 		"revoked_by":          rel.RevokedBy,
 		"models":              rel.Models,
 		"updated_at":          rel.UpdatedAt,

@@ -1095,20 +1095,29 @@ type ModelVision struct {
 	DetectedAt string `json:"detected_at,omitempty"`
 }
 
+// ModelTokenLimits records per-model context window and max output token limits
+// when one provider (such as an Agent Share aggregate) exposes heterogeneous models.
+type ModelTokenLimits struct {
+	Model           string `json:"model"`
+	ContextLength   int    `json:"context_length,omitempty"`
+	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
+}
+
 // MaclawLLMProvider 描述一个 MaClaw LLM 提供商配置。
 type MaclawLLMProvider struct {
 	// ID is a stable opaque provider identifier. Name remains a user-editable
 	// label kept for legacy APIs and display.
-	ID              string   `json:"id,omitempty"`
-	Name            string   `json:"name"`
-	URL             string   `json:"url"`
-	Key             string   `json:"key"`
-	Model           string   `json:"model"`
-	Protocol        string   `json:"protocol,omitempty"`
-	ContextLength   int      `json:"context_length,omitempty"`
-	TimeoutSec      int      `json:"timeout_sec,omitempty"`
-	MaxOutputTokens int      `json:"max_output_tokens,omitempty"` // per-request output token limit; 0 = use system default
-	Models          []string `json:"models,omitempty"`            // provider-specific model IDs, when discovered from the service
+	ID              string             `json:"id,omitempty"`
+	Name            string             `json:"name"`
+	URL             string             `json:"url"`
+	Key             string             `json:"key"`
+	Model           string             `json:"model"`
+	Protocol        string             `json:"protocol,omitempty"`
+	ContextLength   int                `json:"context_length,omitempty"`
+	TimeoutSec      int                `json:"timeout_sec,omitempty"`
+	MaxOutputTokens int                `json:"max_output_tokens,omitempty"` // per-request output token limit; 0 = use system default
+	Models          []string           `json:"models,omitempty"`            // provider-specific model IDs, when discovered from the service
+	ModelLimits     []ModelTokenLimits `json:"model_limits,omitempty"`      // optional per-model context/output limits (e.g. Agent Share)
 	// ImportSource marks a provider created by scanning another local agent.
 	// Values: "codex", "claude_code", "opencode". The settings UI treats these
 	// as model-select-only (URL/key/protocol stay hidden).
@@ -1187,6 +1196,30 @@ func (p MaclawLLMProvider) CodexSubscriptionOAuthToken() string {
 		return ""
 	}
 	return strings.TrimSpace(p.OAuthAccessToken)
+}
+
+// EffectiveLimitsForModel returns the context window and max output token limits
+// for model on this provider, preferring per-model limits when present and falling
+// back to the provider-level ContextLength / MaxOutputTokens.
+func (p MaclawLLMProvider) EffectiveLimitsForModel(model string) (contextLength, maxOutputTokens int) {
+	contextLength = p.ContextLength
+	maxOutputTokens = p.MaxOutputTokens
+	target := strings.TrimSpace(model)
+	if target == "" || len(p.ModelLimits) == 0 {
+		return contextLength, maxOutputTokens
+	}
+	for _, ml := range p.ModelLimits {
+		if strings.EqualFold(strings.TrimSpace(ml.Model), target) {
+			if ml.ContextLength > 0 {
+				contextLength = ml.ContextLength
+			}
+			if ml.MaxOutputTokens > 0 {
+				maxOutputTokens = ml.MaxOutputTokens
+			}
+			return contextLength, maxOutputTokens
+		}
+	}
+	return contextLength, maxOutputTokens
 }
 
 // MaclawLLMConfig 是 MaClaw 桌面 Agent 的 LLM 配置。
