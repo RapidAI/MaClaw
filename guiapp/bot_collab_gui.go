@@ -1,15 +1,21 @@
 package guiapp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // BotCollabInvite is one pending 友好用户 collaboration invitation shown in
@@ -44,25 +50,49 @@ type BotCollabThread struct {
 	Direction      string `json:"direction"`
 	Contact        string `json:"contact"`
 	Title          string `json:"title"`
+	Color          string `json:"color,omitempty"`
+	Shape          string `json:"shape,omitempty"`
 	LastMessage    string `json:"last_message,omitempty"`
 	LastActivityAt string `json:"last_activity_at,omitempty"`
+}
+
+// BotCollabFile is one file attachment on a collaboration message.
+type BotCollabFile struct {
+	Name   string `json:"name"`
+	MIME   string `json:"mime,omitempty"`
+	Size   int    `json:"size"`
+	SHA256 string `json:"sha256,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+}
+
+// BotCollabThreadStatus reports whether the guest bot is queued or executing
+// the latest collaboration command.
+type BotCollabThreadStatus struct {
+	State         string `json:"state"` // idle | queued | running
+	ActiveRunID   string `json:"active_run_id,omitempty"`
+	PendingNoteID string `json:"pending_note_id,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
 }
 
 // BotCollabMessage is one clean line of a collaboration thread. Role is
 // relative to the signed-in viewer: user is their side, assistant the other
 // person's side.
 type BotCollabMessage struct {
-	ID      string `json:"id"`
-	Seq     int    `json:"seq"`
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	At      string `json:"at"`
+	ID        string          `json:"id"`
+	NoteID    string          `json:"note_id,omitempty"`
+	Seq       int             `json:"seq"`
+	Role      string          `json:"role"`
+	Content   string          `json:"content"`
+	At        string          `json:"at"`
+	Files     []BotCollabFile `json:"files,omitempty"`
+	Artifacts []string        `json:"artifacts,omitempty"`
 }
 
 // BotCollabThreadPage is one incremental read of a collaboration thread.
 type BotCollabThreadPage struct {
-	Entries []BotCollabMessage `json:"entries"`
-	Next    int                `json:"next"`
+	Entries []BotCollabMessage     `json:"entries"`
+	Next    int                    `json:"next"`
+	Status  *BotCollabThreadStatus `json:"status,omitempty"`
 }
 
 // BotCollabFriendBot is one shared MBot attached to a friendly-user entry.
@@ -71,6 +101,8 @@ type BotCollabFriendBot struct {
 	Name     string `json:"name"`
 	Alias    string `json:"alias,omitempty"`
 	PseudoID string `json:"pseudo_id,omitempty"`
+	Color    string `json:"color,omitempty"`
+	Shape    string `json:"shape,omitempty"`
 }
 
 // BotCollabFriendEntry is one friendly-user collaboration entry shown in
@@ -253,6 +285,87 @@ func (a *App) ListBotCollabMessages(inviteID, botID string, after int) (BotColla
 // direction is outgoing (I invited: the guest bot receives it) or incoming
 // (I was invited: my shared bot answers back).
 func (a *App) SendBotCollabMessage(inviteID, botID, direction, text, clientMessageID string) error {
+	return a.SendBotCollabMessageWithFiles(inviteID, botID, direction, text, clientMessageID, nil)
+}
+
+// BotCollabUploadFile is one base64-encoded file attachment sent from the
+// frontend (file picker, drag-drop, or clipboard paste).
+type BotCollabUploadFile struct {
+	Name string `json:"name"`
+	MIME string `json:"mime,omitempty"`
+	Data string `json:"data"`
+}
+
+// SendBotCollabMessageWithAttachments posts one message with optional
+// base64-encoded file attachments (up to 3 files, 8MB each) into a
+// collaboration thread.
+func (a *App) SendBotCollabMessageWithAttachments(inviteID, botID, direction, text, clientMessageID string, files []BotCollabUploadFile) error {
+	wireFiles := make([]BotCollabUploadFile, 0, len(files))
+	for _, f := range files {
+		if len(wireFiles) >= 3 {
+			break
+		}
+		name := filepath.Base(strings.ReplaceAll(strings.TrimSpace(f.Name), "\\", "/"))
+		data := strings.TrimSpace(f.Data)
+		if name == "" || name == "." || name == ".." || data == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(data)
+		if err != nil || len(raw) == 0 || len(raw) > (8<<20) {
+			return fmt.Errorf("附件无效或超过 8MB 上限：%s", name)
+		}
+		mt := strings.TrimSpace(f.MIME)
+		if mt == "" {
+			mt = mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+		}
+		if mt == "" {
+			mt = http.DetectContentType(raw)
+		}
+		wireFiles = append(wireFiles, BotCollabUploadFile{Name: name, MIME: mt, Data: data})
+	}
+	return a.sendBotCollabMessage(inviteID, botID, direction, text, clientMessageID, wireFiles)
+}
+
+// SendBotCollabMessageWithFiles posts one message with optional local file
+// attachments (up to 3 files, 8MB each) into a collaboration thread.
+func (a *App) SendBotCollabMessageWithFiles(inviteID, botID, direction, text, clientMessageID string, filePaths []string) error {
+	var wireFiles []BotCollabUploadFile
+	for _, fp := range filePaths {
+		if len(wireFiles) >= 3 {
+			break
+		}
+		fp = strings.TrimSpace(fp)
+		if fp == "" {
+			continue
+		}
+		if blocked, reason := bubaoIsSensitiveArtifactPath(fp); blocked {
+			return errors.New(reason)
+		}
+		info, serr := os.Stat(fp)
+		if serr != nil || info.IsDir() {
+			return fmt.Errorf("无法读取附件：%s", filepath.Base(fp))
+		}
+		if info.Size() == 0 || info.Size() > (8<<20) {
+			return fmt.Errorf("附件大小需在 1B 到 8MB 之间：%s", filepath.Base(fp))
+		}
+		raw, rerr := os.ReadFile(fp)
+		if rerr != nil {
+			return fmt.Errorf("读取附件失败：%s", filepath.Base(fp))
+		}
+		mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(fp)))
+		if mt == "" {
+			mt = http.DetectContentType(raw)
+		}
+		wireFiles = append(wireFiles, BotCollabUploadFile{
+			Name: filepath.Base(fp),
+			MIME: mt,
+			Data: base64.StdEncoding.EncodeToString(raw),
+		})
+	}
+	return a.sendBotCollabMessage(inviteID, botID, direction, text, clientMessageID, wireFiles)
+}
+
+func (a *App) sendBotCollabMessage(inviteID, botID, direction, text, clientMessageID string, wireFiles []BotCollabUploadFile) error {
 	inviteID = strings.TrimSpace(inviteID)
 	botID = strings.TrimSpace(botID)
 	direction = strings.ToLower(strings.TrimSpace(direction))
@@ -264,7 +377,7 @@ func (a *App) SendBotCollabMessage(inviteID, botID, direction, text, clientMessa
 	if direction != "outgoing" && direction != "incoming" {
 		return errors.New("无效的协作会话")
 	}
-	if text == "" {
+	if text == "" && len(wireFiles) == 0 {
 		return errors.New("协作消息不能为空")
 	}
 	hub, viewer, err := a.fileCompanionHubLogin()
@@ -272,6 +385,9 @@ func (a *App) SendBotCollabMessage(inviteID, botID, direction, text, clientMessa
 		return err
 	}
 	fields := map[string]any{"text": text, "client_message_id": clientMessageID}
+	if len(wireFiles) > 0 {
+		fields["files"] = wireFiles
+	}
 	if direction == "incoming" {
 		fields["from_bot_id"] = botID
 		fields["bot_id"] = ""
@@ -285,6 +401,105 @@ func (a *App) SendBotCollabMessage(inviteID, botID, direction, text, clientMessa
 		return botCollabCallError(err)
 	}
 	return nil
+}
+
+// DownloadBotCollabFile downloads one file attachment from a collaboration
+// message into the user's Downloads/MaClawCollab folder and returns the local
+// file path.
+func (a *App) DownloadBotCollabFile(inviteID, botID, noteID, fileName string) (string, error) {
+	inviteID = strings.TrimSpace(inviteID)
+	botID = strings.TrimSpace(botID)
+	noteID = strings.TrimSpace(noteID)
+	fileName = strings.TrimSpace(fileName)
+	if !botCollabInviteIDMatch.MatchString(inviteID) || !botCollabValidBotID(botID) || noteID == "" || fileName == "" {
+		return "", errors.New("无效的协作文件请求")
+	}
+	hub, viewer, err := a.fileCompanionHubLogin()
+	if err != nil {
+		return "", err
+	}
+	endpoint := hub + "/api/v1/bot-collab/invites/" + url.PathEscape(inviteID) +
+		"/messages/" + url.PathEscape(noteID) + "/files/" + url.PathEscape(fileName) +
+		"?bot_id=" + url.QueryEscape(botID)
+	body, err := a.fileCompanionHubJSON(http.MethodGet, endpoint, viewer, nil)
+	if err != nil {
+		return "", botCollabCallError(err)
+	}
+	var resp struct {
+		Name string `json:"name"`
+		Data string `json:"data"`
+		URL  string `json:"url"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return "", errors.New("下载协作文件失败")
+	}
+	var raw []byte
+	if dataStr := strings.TrimSpace(resp.Data); dataStr != "" {
+		raw, err = base64.StdEncoding.DecodeString(dataStr)
+		if err != nil {
+			return "", errors.New("解析协作文件失败")
+		}
+	} else if fileURL := strings.TrimSpace(resp.URL); fileURL != "" {
+		target := fileURL
+		if strings.HasPrefix(fileURL, "/") && !strings.HasPrefix(fileURL, "//") {
+			target = strings.TrimRight(hub, "/") + fileURL
+		}
+		parsedTarget, perr := url.Parse(target)
+		parsedHub, herr := url.Parse(hub)
+		if perr != nil || herr != nil || (parsedTarget.Scheme != "http" && parsedTarget.Scheme != "https") || !strings.EqualFold(parsedTarget.Host, parsedHub.Host) {
+			return "", errors.New("协作文件下载地址无效")
+		}
+		req, rerr := http.NewRequest(http.MethodGet, target, nil)
+		if rerr != nil {
+			return "", errors.New("下载协作文件失败")
+		}
+		client := &http.Client{Timeout: 60 * time.Second}
+		hresp, derr := client.Do(req)
+		if derr != nil || hresp == nil {
+			return "", errors.New("下载协作文件失败")
+		}
+		defer hresp.Body.Close()
+		if hresp.StatusCode < 200 || hresp.StatusCode >= 300 {
+			return "", fmt.Errorf("下载协作文件失败（HTTP %d）", hresp.StatusCode)
+		}
+		const maxDownload = 64 << 20
+		raw, err = io.ReadAll(io.LimitReader(hresp.Body, maxDownload+1))
+		if err != nil || len(raw) == 0 || len(raw) > maxDownload {
+			return "", errors.New("下载协作文件失败或文件过大")
+		}
+	} else {
+		return "", errors.New("下载协作文件失败")
+	}
+	safeName := filepath.Base(strings.ReplaceAll(firstNonEmptyBotCollab(resp.Name, fileName), "\\", "/"))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		safeName = "collab-file"
+	}
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, "Downloads", "MaClawCollab")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dst := uniqueCollabDownloadPath(dir, safeName)
+	if err := os.WriteFile(dst, raw, 0o600); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func uniqueCollabDownloadPath(dir, name string) string {
+	candidate := filepath.Join(dir, name)
+	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+		return candidate
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i <= 100; i++ {
+		next := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(next); errors.Is(err, os.ErrNotExist) {
+			return next
+		}
+	}
+	return candidate
 }
 
 // MarkBotCollabThreadRead tells the Hub the signed-in user has read one
@@ -398,6 +613,8 @@ func parseBotCollabFriends(body []byte) ([]BotCollabFriendEntry, error) {
 				Name     string `json:"name"`
 				Alias    string `json:"alias"`
 				PseudoID string `json:"pseudo_id"`
+				Color    string `json:"color"`
+				Shape    string `json:"shape"`
 			} `json:"bots"`
 		} `json:"entries"`
 		Invites []struct {
@@ -445,6 +662,8 @@ func parseBotCollabFriends(body []byte) ([]BotCollabFriendEntry, error) {
 				Name:     firstNonEmptyBotCollab(b.Name, bid),
 				Alias:    strings.TrimSpace(b.Alias),
 				PseudoID: strings.TrimSpace(b.PseudoID),
+				Color:    strings.TrimSpace(b.Color),
+				Shape:    strings.TrimSpace(b.Shape),
 			})
 		}
 		shared := sharedByInvite[inviteID]
@@ -505,6 +724,8 @@ func parseBotCollabThreads(body []byte) ([]BotCollabThread, error) {
 				Alias    string `json:"alias"`
 				PseudoID string `json:"pseudo_id"`
 				Contact  string `json:"contact"`
+				Color    string `json:"color"`
+				Shape    string `json:"shape"`
 			} `json:"bots"`
 		} `json:"entries"`
 		RecentMessages []struct {
@@ -565,7 +786,10 @@ func parseBotCollabThreads(body []byte) ([]BotCollabThread, error) {
 			seen[id] = true
 			thread := BotCollabThread{
 				ID: id, InviteID: inviteID, BotID: botID, Direction: direction,
-				Contact: contact, Title: title, LastActivityAt: entryActivity,
+				Contact: contact, Title: title,
+				Color:          strings.TrimSpace(bot.Color),
+				Shape:          strings.TrimSpace(bot.Shape),
+				LastActivityAt: entryActivity,
 			}
 			if msg, ok := latest[id]; ok {
 				thread.LastMessage = msg.preview
@@ -590,23 +814,32 @@ func parseBotCollabThreads(body []byte) ([]BotCollabThread, error) {
 func parseBotCollabMessages(body []byte) (BotCollabThreadPage, error) {
 	var payload struct {
 		Entries []struct {
-			ID         string `json:"id"`
-			At         string `json:"at"`
-			CreatedSeq int    `json:"created_seq"`
-			Seq        int    `json:"seq"`
-			Role       string `json:"role"`
-			Content    string `json:"content"`
+			ID         string          `json:"id"`
+			NoteID     string          `json:"note_id"`
+			At         string          `json:"at"`
+			CreatedSeq int             `json:"created_seq"`
+			Seq        int             `json:"seq"`
+			Role       string          `json:"role"`
+			Content    string          `json:"content"`
+			Files      []BotCollabFile `json:"files"`
 			Data       struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
+				Role      string          `json:"role"`
+				Content   string          `json:"content"`
+				Files     []BotCollabFile `json:"files"`
+				Artifacts []string        `json:"artifacts"`
 			} `json:"data"`
 		} `json:"entries"`
-		Next int `json:"next"`
+		Next   int                    `json:"next"`
+		Status *BotCollabThreadStatus `json:"status"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
 		return BotCollabThreadPage{Entries: []BotCollabMessage{}}, errors.New("读取协作消息失败")
 	}
-	page := BotCollabThreadPage{Entries: make([]BotCollabMessage, 0, len(payload.Entries)), Next: payload.Next}
+	page := BotCollabThreadPage{
+		Entries: make([]BotCollabMessage, 0, len(payload.Entries)),
+		Next:    payload.Next,
+		Status:  payload.Status,
+	}
 	for i, entry := range payload.Entries {
 		seq := entry.CreatedSeq
 		if seq <= 0 {
@@ -620,9 +853,19 @@ func parseBotCollabMessages(body []byte) (BotCollabThreadPage, error) {
 		if content == "" {
 			content = entry.Content
 		}
+		files := entry.Data.Files
+		if len(files) == 0 {
+			files = entry.Files
+		}
 		page.Entries = append(page.Entries, BotCollabMessage{
-			ID:  firstNonEmptyBotCollab(entry.ID, fmt.Sprintf("collab-msg-%d", seq)),
-			Seq: seq, Role: role, Content: content, At: entry.At,
+			ID:        firstNonEmptyBotCollab(entry.ID, fmt.Sprintf("collab-msg-%d", seq)),
+			NoteID:    strings.TrimSpace(entry.NoteID),
+			Seq:       seq,
+			Role:      role,
+			Content:   content,
+			At:        entry.At,
+			Files:     files,
+			Artifacts: entry.Data.Artifacts,
 		})
 		if seq > page.Next {
 			page.Next = seq

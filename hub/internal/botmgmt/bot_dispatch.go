@@ -544,13 +544,16 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		// A teammate wake (xwake-) and a run that already started stay put.
 		jobKey := strings.TrimSpace(job.key)
 		isRoomWake := strings.HasPrefix(jobKey, "xroom-")
-		if err != nil && strings.TrimSpace(adm.RunID) == "" && (isRoomWake || strings.HasPrefix(jobKey, "xcollab-")) {
+		isCollabWake := strings.HasPrefix(jobKey, "xcollab-")
+		if err != nil && strings.TrimSpace(adm.RunID) == "" && (isRoomWake || isCollabWake) {
 			if s.roomWakeAdmitAgain(job) {
 				s.undoDispatchMark(tenantID, userID, job)
 				return false, true
 			}
 			if isRoomWake {
 				s.noteRoomWakeCouldNotStart(tenantID, userID, job)
+			} else if isCollabWake {
+				s.noteCollabWakeCouldNotStart(tenantID, userID, job)
 			}
 		}
 		return err == nil, false
@@ -1077,6 +1080,14 @@ func botTeamMetadata(rec *record, userID string) string {
 	for _, b := range rec.LocalBots {
 		if b.Owner == userID {
 			lines = append(lines, strings.Join([]string{clean(b.ID), clean(b.Name), "false", "local", "device", clean(b.Device)}, "\t"))
+		}
+	}
+	for _, inv := range rec.Collabs {
+		if inv == nil || inv.Status != CollabAccepted || inv.FromUserID != userID {
+			continue
+		}
+		for _, g := range collabGuestBots(*rec, inv) {
+			lines = append(lines, strings.Join([]string{clean(g.BotID), clean(g.Alias), "false", "collab", "guest", "collab"}, "\t"))
 		}
 	}
 	return strings.Join(lines, "\n")

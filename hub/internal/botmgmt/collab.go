@@ -2,7 +2,11 @@ package botmgmt
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -22,7 +26,7 @@ const (
 	CollabIgnored  = "ignored"
 
 	collabMaxPerUser = 80
-	collabTextMax    = 2000
+	collabTextMax    = 16000
 )
 
 // ErrCollabIsolation refuses a cross-bot message that would take collaboration
@@ -43,7 +47,9 @@ type CollabInvite struct {
 }
 
 // CollabBot is one guest bot as seen from an accepted invitation. Alias is
-// the name shown in the inviter's bot list: 原bot名#被邀请方用户id.
+// the name shown in the inviter's bot list: 原bot名#被邀请方用户id. Color and
+// Shape carry the owner's configured badge look so the collaborator sees the
+// same character icon as the owner.
 type CollabBot struct {
 	BotID       string `json:"bot_id"`
 	Name        string `json:"name"`
@@ -52,6 +58,8 @@ type CollabBot struct {
 	InviteID    string `json:"invite_id"`
 	OwnerUserID string `json:"owner_user_id"`
 	Contact     string `json:"contact"`
+	Color       string `json:"color,omitempty"`
+	Shape       string `json:"shape,omitempty"`
 }
 
 // CollabEntry is one invitation row from either side's point of view.
@@ -87,11 +95,18 @@ type CollabNotice struct {
 	CreatedAt string `json:"created_at"`
 }
 
-func collabBotName(rec record, botID string) string {
+func collabBotRecord(rec record, botID string) (Bot, bool) {
 	for _, b := range rec.Bots {
 		if b.ID == botID {
-			return firstNonEmptyString(strings.TrimSpace(b.Name), b.ID)
+			return b, true
 		}
+	}
+	return Bot{}, false
+}
+
+func collabBotName(rec record, botID string) string {
+	if b, ok := collabBotRecord(rec, botID); ok {
+		return firstNonEmptyString(strings.TrimSpace(b.Name), b.ID)
 	}
 	return ""
 }
@@ -100,10 +115,11 @@ func collabBotName(rec record, botID string) string {
 func collabGuestBots(rec record, inv *CollabInvite) []CollabBot {
 	out := make([]CollabBot, 0, len(inv.SharedBotIDs))
 	for _, id := range inv.SharedBotIDs {
-		name := collabBotName(rec, id)
-		if name == "" {
+		b, ok := collabBotRecord(rec, id)
+		if !ok {
 			continue
 		}
+		name := firstNonEmptyString(strings.TrimSpace(b.Name), b.ID)
 		alias := name + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
 		out = append(out, CollabBot{
 			BotID:       id,
@@ -113,6 +129,8 @@ func collabGuestBots(rec record, inv *CollabInvite) []CollabBot {
 			InviteID:    inv.ID,
 			OwnerUserID: inv.ToUserID,
 			Contact:     inv.ToContact,
+			Color:       strings.TrimSpace(b.Color),
+			Shape:       strings.TrimSpace(b.Shape),
 		})
 	}
 	return out
@@ -334,12 +352,23 @@ func resolveCollabReplyForGuest(rec record, inviteeID, guestBotID, collabID, rep
 	return nil, "", false, nil
 }
 
+// collabNoteMeta carries optional structured fields (attachments, delegation
+// metadata) when storing a collaboration note.
+type collabNoteMeta struct {
+	files     []BotMailFile
+	artifacts []string
+	order     string
+	state     string
+	parentID  string
+	rootID    string
+}
+
 // appendCollabNoteLocked stores one collaboration message in rec. senderUserID
 // is the side that sent it (the inviter or the invitee); the other side's
 // mailbox receives the note. It returns the note, whether it is new (false
 // for a retry carrying the same client id or key) and the user whose bot
 // should be woken.
-func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBotID, targetBotID, fromLabel, text, clientID, key, replyTo string, now time.Time) (BotCrossNote, bool, string) {
+func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBotID, targetBotID, fromLabel, text, clientID, key, replyTo string, now time.Time, meta collabNoteMeta) (BotCrossNote, bool, string) {
 	ownerID, wakeUser := inv.ToUserID, inv.ToUserID
 	if senderUserID == inv.ToUserID {
 		ownerID, wakeUser = inv.FromUserID, inv.FromUserID
@@ -396,6 +425,12 @@ func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBo
 		rec.CollabSeqs = map[string]int{}
 	}
 	rec.CollabSeqs[seqKey] = seq
+	var arts []string
+	for _, a := range meta.artifacts {
+		if a = strings.TrimSpace(a); a != "" && len(arts) < 12 {
+			arts = append(arts, a)
+		}
+	}
 	note := BotCrossNote{
 		ID:        newCrossNoteID(),
 		Owner:     ownerID,
@@ -404,6 +439,12 @@ func appendCollabNoteLocked(rec *record, inv *CollabInvite, senderUserID, fromBo
 		Kind:      "report",
 		Topic:     "collab",
 		Text:      collabNoteBody(firstNonEmptyString(fromLabel, senderUserID), text),
+		Order:     strings.TrimSpace(meta.order),
+		State:     strings.TrimSpace(meta.state),
+		ParentID:  strings.TrimSpace(meta.parentID),
+		RootID:    strings.TrimSpace(meta.rootID),
+		Files:     cleanMailFiles(meta.files),
+		Artifacts: arts,
 		CollabID:  inv.ID,
 		ClientID:  clientID,
 		CollabSeq: seq,
@@ -436,7 +477,14 @@ func collabCrossTalkLocked(rec *record, now time.Time, userID, fromBotID string,
 				return BotCrossNote{}, false, "", true, ErrInvalidInput
 			}
 			fromLabel := collabBotName(*rec, fromBotID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
-			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, target, fromLabel, text, in.ClientID, in.Key, in.ReplyTo, now)
+			meta := collabNoteMeta{
+				files:     in.Files,
+				artifacts: in.Artifacts,
+				state:     in.State,
+				parentID:  in.ParentID,
+				rootID:    in.RootID,
+			}
+			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, target, fromLabel, text, in.ClientID, in.Key, in.ReplyTo, now, meta)
 			return note, changed, wake, true, nil
 		}
 		if err != nil || explicit || strictShared {
@@ -450,14 +498,24 @@ func collabCrossTalkLocked(rec *record, now time.Time, userID, fromBotID string,
 				return BotCrossNote{}, false, "", true, ErrCollabIsolation
 			}
 			text := strings.TrimSpace(in.Text)
+			order := ""
 			if kind == "delegate" {
 				text = firstNonEmptyString(strings.TrimSpace(in.Order), text)
+				order = text
 			}
 			if text == "" {
 				return BotCrossNote{}, false, "", true, ErrInvalidInput
 			}
 			fromLabel := firstNonEmptyString(inv.FromContact, userID)
-			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, guestID, fromLabel, text, in.ClientID, in.Key, in.ReplyTo, now)
+			meta := collabNoteMeta{
+				files:     in.Files,
+				artifacts: in.Artifacts,
+				order:     order,
+				state:     in.State,
+				parentID:  in.ParentID,
+				rootID:    in.RootID,
+			}
+			note, changed, wake := appendCollabNoteLocked(rec, inv, userID, fromBotID, guestID, fromLabel, text, in.ClientID, in.Key, in.ReplyTo, now, meta)
 			return note, changed, wake, true, nil
 		}
 	}
@@ -575,14 +633,17 @@ func (s *Service) ListCollabs(ctx context.Context, tenantID, userID string) (Col
 			}
 			if inv.Status == CollabAccepted {
 				for _, id := range inv.SharedBotIDs {
-					name := collabBotName(rec, id)
-					if name == "" {
+					b, ok := collabBotRecord(rec, id)
+					if !ok {
 						continue
 					}
+					name := firstNonEmptyString(strings.TrimSpace(b.Name), b.ID)
 					entry.Bots = append(entry.Bots, CollabBot{
 						BotID: id, Name: name, Alias: name,
 						PseudoID: collabPseudoID(inv.ID, id), InviteID: inv.ID,
 						OwnerUserID: inv.ToUserID, Contact: inv.ToContact,
+						Color: strings.TrimSpace(b.Color),
+						Shape: strings.TrimSpace(b.Shape),
 					})
 				}
 			}
@@ -855,6 +916,12 @@ func (s *Service) RespondCollabInvite(ctx context.Context, tenantID, userID, inv
 	if userID == "" || inviteID == "" {
 		return CollabInvite{}, ErrInvalidInput
 	}
+	refreshInviter := ""
+	defer func() {
+		if refreshInviter != "" {
+			s.refreshBotTeamMetadataNow(tenantID, refreshInviter)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.loadForUser(ctx, tenantID, userID)
@@ -892,6 +959,7 @@ func (s *Service) RespondCollabInvite(ctx context.Context, tenantID, userID, inv
 		}
 		inv.SharedBotIDs = shared
 		inv.Status = CollabAccepted
+		refreshInviter = strings.TrimSpace(inv.FromUserID)
 	case "reject", CollabRejected:
 		if inv.Status != CollabPending {
 			return *inv, nil
@@ -922,6 +990,12 @@ func (s *Service) DeleteCollabInvite(ctx context.Context, tenantID, userID, invi
 		return ErrSettingsUnavailable
 	}
 	userID, inviteID = strings.TrimSpace(userID), strings.TrimSpace(inviteID)
+	refreshInviter := ""
+	defer func() {
+		if refreshInviter != "" {
+			s.refreshBotTeamMetadataNow(tenantID, refreshInviter)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.loadForUser(ctx, tenantID, userID)
@@ -948,6 +1022,9 @@ func (s *Service) DeleteCollabInvite(ctx context.Context, tenantID, userID, invi
 	rec.Collabs = out
 	if victim != nil && victim.FromUserID != "" {
 		sweepDeadRoomMembers(&rec, victim.FromUserID)
+		if victim.Status == CollabAccepted {
+			refreshInviter = strings.TrimSpace(victim.FromUserID)
+		}
 	}
 	dropCollabScopedState(&rec, inviteID)
 	return s.save(ctx, tenantID, rec)
@@ -1150,6 +1227,13 @@ func (s *Service) GetCollabInvite(ctx context.Context, tenantID, inviteID string
 // answers back to one of the inviter's bots. Every note is stamped with the
 // collaboration id so it cannot be relayed outside.
 func (s *Service) SendCollabMessage(ctx context.Context, tenantID, userID, inviteID, fromBotID, toBotID, text, clientMessageID string) (BotCrossNote, error) {
+	return s.SendCollabMessageWithFiles(ctx, tenantID, userID, inviteID, fromBotID, toBotID, text, clientMessageID, nil)
+}
+
+// SendCollabMessageWithFiles carries one collaboration message along with
+// optional attached mail files. Files are delivered best-effort onto the
+// receiving bot's materials folder when woken.
+func (s *Service) SendCollabMessageWithFiles(ctx context.Context, tenantID, userID, inviteID, fromBotID, toBotID, text, clientMessageID string, files []BotMailFile) (BotCrossNote, error) {
 	if s == nil {
 		return BotCrossNote{}, ErrSettingsUnavailable
 	}
@@ -1162,6 +1246,10 @@ func (s *Service) SendCollabMessage(ctx context.Context, tenantID, userID, invit
 	clientMessageID = strings.TrimSpace(clientMessageID)
 	if r := []rune(clientMessageID); len(r) > 160 {
 		clientMessageID = string(r[:160])
+	}
+	cleanedFiles := cleanMailFiles(files)
+	if text == "" && len(cleanedFiles) > 0 {
+		text = "请查收附件。"
 	}
 	if userID == "" || inviteID == "" || text == "" {
 		return BotCrossNote{}, ErrInvalidInput
@@ -1220,7 +1308,7 @@ func (s *Service) SendCollabMessage(ctx context.Context, tenantID, userID, invit
 	}
 	// A retried send with the same client message id returns the stored note
 	// instead of adding a second bubble.
-	note, changed, wake := appendCollabNoteLocked(&rec, inv, userID, senderBot, targetBot, fromLabel, text, clientMessageID, "", "", s.now())
+	note, changed, wake := appendCollabNoteLocked(&rec, inv, userID, senderBot, targetBot, fromLabel, text, clientMessageID, "", "", s.now(), collabNoteMeta{files: cleanedFiles})
 	if changed {
 		if err := s.save(ctx, tenantID, rec); err != nil {
 			s.mu.Unlock()
@@ -1238,12 +1326,24 @@ func (s *Service) SendCollabMessage(ctx context.Context, tenantID, userID, invit
 // the MBot web thread. The stored mailbox note carries prompt framing; the web
 // thread shows only the words the person or bot wrote.
 type CollabThreadMessage struct {
-	ID      string `json:"id"`
-	Role    string `json:"role"` // user | assistant, relative to the viewer
-	Content string `json:"content"`
-	From    string `json:"from"`
-	At      string `json:"at"`
-	Seq     int    `json:"seq"`
+	ID        string        `json:"id"`
+	NoteID    string        `json:"note_id,omitempty"`
+	Role      string        `json:"role"` // user | assistant, relative to the viewer
+	Content   string        `json:"content"`
+	From      string        `json:"from"`
+	At        string        `json:"at"`
+	Seq       int           `json:"seq"`
+	Files     []BotMailFile `json:"files,omitempty"`
+	Artifacts []string      `json:"artifacts,omitempty"`
+}
+
+// CollabThreadStatus reports whether the guest bot is currently queued or
+// executing the latest collaboration command.
+type CollabThreadStatus struct {
+	State         string `json:"state"` // idle | queued | running
+	ActiveRunID   string `json:"active_run_id,omitempty"`
+	PendingNoteID string `json:"pending_note_id,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
 }
 
 // CollabDisplayText strips the mailbox prompt framing from a stored
@@ -1321,15 +1421,380 @@ func (s *Service) ListCollabMessages(ctx context.Context, tenantID, userID, invi
 			seq = len(out) + 1
 		}
 		out = append(out, CollabThreadMessage{
-			ID:      firstNonEmptyString(strings.TrimSpace(n.ClientID), n.ID),
-			Role:    role,
-			Content: CollabDisplayText(n.Text),
-			From:    n.From,
-			At:      n.CreatedAt,
-			Seq:     seq,
+			ID:        firstNonEmptyString(strings.TrimSpace(n.ClientID), n.ID),
+			NoteID:    n.ID,
+			Role:      role,
+			Content:   CollabDisplayText(n.Text),
+			From:      n.From,
+			At:        n.CreatedAt,
+			Seq:       seq,
+			Files:     n.Files,
+			Artifacts: n.Artifacts,
 		})
 	}
 	return out, nil
+}
+
+// GetCollabThreadStatus reports whether the guest bot in this accepted
+// collaboration thread is currently queued or running the latest command.
+func (s *Service) GetCollabThreadStatus(ctx context.Context, tenantID, userID, inviteID, botID string) (CollabThreadStatus, error) {
+	idle := CollabThreadStatus{State: "idle"}
+	if s == nil {
+		return idle, ErrSettingsUnavailable
+	}
+	userID, inviteID, botID = strings.TrimSpace(userID), strings.TrimSpace(inviteID), strings.TrimSpace(botID)
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	s.mu.Unlock()
+	if err != nil {
+		return idle, err
+	}
+	inv := findCollabInvite(rec, inviteID)
+	if inv == nil || inv.Status != CollabAccepted || (inv.FromUserID != userID && inv.ToUserID != userID) {
+		return idle, ErrNotFound
+	}
+	if botID == "" && len(inv.SharedBotIDs) > 0 {
+		botID = inv.SharedBotIDs[0]
+	}
+	if botID == "" || !collabHasBot(inv, botID) {
+		return idle, ErrNoSuchBot
+	}
+	now := s.now()
+	var latest *BotCrossNote
+	for i := len(rec.CrossNotes) - 1; i >= 0; i-- {
+		n := &rec.CrossNotes[i]
+		if n.CollabID != inv.ID || n.Topic != "collab" {
+			continue
+		}
+		if (n.FromUser == inv.FromUserID && n.Target == botID) || n.From == botID {
+			latest = n
+			break
+		}
+	}
+	if latest == nil || latest.FromUser != inv.FromUserID || latest.Target != botID {
+		return idle, nil
+	}
+	if created, perr := time.Parse(time.RFC3339, latest.CreatedAt); perr == nil && now.Sub(created) > dispatchMaxAge {
+		return idle, nil
+	}
+	if strings.TrimSpace(latest.WakeRunID) != "" || strings.TrimSpace(latest.WokenAt) != "" {
+		return CollabThreadStatus{
+			State:         "running",
+			ActiveRunID:   strings.TrimSpace(latest.WakeRunID),
+			PendingNoteID: latest.ID,
+			UpdatedAt:     firstNonEmptyString(latest.WokenAt, latest.CreatedAt),
+		}, nil
+	}
+	return CollabThreadStatus{
+		State:         "queued",
+		PendingNoteID: latest.ID,
+		UpdatedAt:     latest.CreatedAt,
+	}, nil
+}
+
+// CanSendCollabMessage validates that userID may post a collaboration message
+// in inviteID between fromBotID and toBotID before callers persist any
+// uploaded attachment bytes to disk.
+func (s *Service) CanSendCollabMessage(ctx context.Context, tenantID, userID, inviteID, fromBotID, toBotID string) error {
+	if s == nil {
+		return ErrSettingsUnavailable
+	}
+	userID, inviteID = strings.TrimSpace(userID), strings.TrimSpace(inviteID)
+	fromBotID, toBotID = strings.TrimSpace(fromBotID), strings.TrimSpace(toBotID)
+	if userID == "" || inviteID == "" {
+		return ErrInvalidInput
+	}
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	inv := findCollabInvite(rec, inviteID)
+	if inv == nil || inv.Status != CollabAccepted || (inv.FromUserID != userID && inv.ToUserID != userID) {
+		return ErrNotFound
+	}
+	if inv.FromUserID == userID {
+		if fromBotID == "" {
+			fromBotID = primaryBotID(rec, userID)
+		}
+		if fromBotID != "" && !botOwned(rec.Bots, userID, fromBotID) {
+			return ErrNoSuchBot
+		}
+		targetBot := toBotID
+		if targetBot == "" && len(inv.SharedBotIDs) > 0 {
+			targetBot = inv.SharedBotIDs[0]
+		}
+		if !collabHasBot(inv, targetBot) {
+			return ErrNoSuchBot
+		}
+		return nil
+	}
+	if !collabHasBot(inv, fromBotID) {
+		return ErrNoSuchBot
+	}
+	targetBot := toBotID
+	if targetBot == "" {
+		targetBot = primaryBotID(rec, inv.FromUserID)
+	}
+	if targetBot == "" || !botOwned(rec.Bots, inv.FromUserID, targetBot) {
+		return ErrNoSuchBot
+	}
+	return nil
+}
+
+// ReadCollabMailFile returns a file attached to a message in an accepted
+// collaboration thread, strictly scoped to that collaboration boundary.
+func (s *Service) ReadCollabMailFile(ctx context.Context, tenantID, userID, inviteID, botID, noteID, name string) (BotMailFile, []byte, error) {
+	f, data, _, err := s.ReadCollabMailFileWithOwner(ctx, tenantID, userID, inviteID, botID, noteID, name)
+	return f, data, err
+}
+
+// ReadCollabMailFileWithOwner returns a file attached to a collaboration
+// message along with the user ID that sent the message (used to resolve Ref
+// files stored under the sender's owner namespace).
+func (s *Service) ReadCollabMailFileWithOwner(ctx context.Context, tenantID, userID, inviteID, botID, noteID, name string) (BotMailFile, []byte, string, error) {
+	if s == nil {
+		return BotMailFile{}, nil, "", ErrSettingsUnavailable
+	}
+	userID, inviteID, botID = strings.TrimSpace(userID), strings.TrimSpace(inviteID), strings.TrimSpace(botID)
+	noteID, name = strings.TrimSpace(noteID), strings.TrimSpace(name)
+	if userID == "" || inviteID == "" || noteID == "" || name == "" {
+		return BotMailFile{}, nil, "", ErrInvalidInput
+	}
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	s.mu.Unlock()
+	if err != nil {
+		return BotMailFile{}, nil, "", err
+	}
+	inv := findCollabInvite(rec, inviteID)
+	if inv == nil || inv.Status != CollabAccepted || (inv.FromUserID != userID && inv.ToUserID != userID) {
+		return BotMailFile{}, nil, "", ErrNotFound
+	}
+	if botID == "" && len(inv.SharedBotIDs) > 0 {
+		botID = inv.SharedBotIDs[0]
+	}
+	if botID == "" || !collabHasBot(inv, botID) {
+		return BotMailFile{}, nil, "", ErrNoSuchBot
+	}
+	for _, n := range rec.CrossNotes {
+		if n.CollabID != inv.ID || n.Topic != "collab" {
+			continue
+		}
+		if n.ID != noteID && n.ClientID != noteID {
+			continue
+		}
+		if n.From != botID && n.Target != botID {
+			continue
+		}
+		for _, f := range n.Files {
+			if f.Name != name && f.SHA != name {
+				continue
+			}
+			if f.Ref != "" {
+				owner := strings.TrimSpace(n.FromUser)
+				if owner == "" {
+					owner = userID
+				}
+				return f, nil, owner, nil
+			}
+			sha := mailFileSHA(f.SHA)
+			if sha == "" {
+				return BotMailFile{}, nil, "", ErrNotFound
+			}
+			data, rerr := os.ReadFile(filepath.Join(s.mailFileDir(tenantID), sha))
+			if rerr != nil {
+				return BotMailFile{}, nil, "", ErrNotFound
+			}
+			return f, data, strings.TrimSpace(n.FromUser), nil
+		}
+	}
+	return BotMailFile{}, nil, "", ErrNotFound
+}
+
+const collabWakeUnstartedLine = "这次没能启动协作机器人回答，请稍后再试一次。"
+
+// noteCollabWakeCouldNotStart posts a single fallback failure line back into
+// the collaboration thread when an xcollab- wake exhausted its admit retries
+// without producing a run, so the collaborator is never left waiting forever.
+func (s *Service) noteCollabWakeCouldNotStart(tenantID, userID string, job dispatchJob) {
+	if s == nil || len(job.noteIDs) == 0 || strings.TrimSpace(job.botID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		s.mu.Unlock()
+		return
+	}
+	var src *BotCrossNote
+	for _, id := range job.noteIDs {
+		if n := findCrossNote(rec.CrossNotes, id); n != nil && n.CollabID != "" && n.Topic == "collab" {
+			src = n
+			break
+		}
+	}
+	if src == nil {
+		s.mu.Unlock()
+		return
+	}
+	inv := findCollabInvite(rec, src.CollabID)
+	if inv == nil || inv.Status != CollabAccepted || inv.ToUserID != userID || !collabHasBot(inv, job.botID) {
+		s.mu.Unlock()
+		return
+	}
+	targetBot := strings.TrimSpace(src.From)
+	if targetBot == "" || !botOwned(rec.Bots, inv.FromUserID, targetBot) {
+		targetBot = primaryBotID(rec, inv.FromUserID)
+	}
+	if targetBot == "" {
+		s.mu.Unlock()
+		return
+	}
+	fromLabel := collabBotName(rec, job.botID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+	_, changed, _ := appendCollabNoteLocked(&rec, inv, userID, job.botID, targetBot, fromLabel, collabWakeUnstartedLine, "", "collab-unstarted-"+src.ID, src.ID, s.now(), collabNoteMeta{state: "failed"})
+	if changed {
+		_ = s.save(ctx, tenantID, rec)
+	}
+	s.mu.Unlock()
+}
+
+// reportCollabWakeRunEnd ensures a finished xcollab- wake always produces a
+// visible answer in the collaboration thread: if the guest bot already called
+// notify_main to reply, it does nothing; otherwise it posts the run's final
+// reply text (and any generated ReplyFiles) back into the collaboration.
+func (s *Service) reportCollabWakeRunEnd(tenantID, userID, botID, runID, status string, reply Reply, runErr error) {
+	if s == nil || strings.TrimSpace(runID) == "" || strings.TrimSpace(botID) == "" {
+		return
+	}
+	if runErr == nil && desktopTaskOutcome(reply.TaskOutcome) == "running" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	userID = strings.TrimSpace(userID)
+	runID = strings.TrimSpace(runID)
+
+	// Prepare any ReplyFiles off s.mu so disk I/O (including pruneMailFiles)
+	// never stalls other tenants waiting on the service mutex.
+	state := "completed"
+	text := strings.TrimSpace(firstNonEmptyString(reply.SendToUser, reply.Text))
+	if runErr != nil || status == "failed" || status == "error" {
+		if isDesktopInfraUnreadableFailure(text, runErr) {
+			return
+		}
+		state = "failed"
+		text = "失败：" + firstNonEmptyString(text, fmt.Sprint(runErr))
+	} else if reply.Handoff || strings.TrimSpace(reply.AskUserQuestion) != "" || strings.TrimSpace(reply.AttentionReason) != "" {
+		state = "waiting_human"
+		text = firstNonEmptyString(strings.TrimSpace(reply.AskUserQuestion), strings.TrimSpace(reply.AttentionReason), text, "需要确认后继续处理。")
+	}
+
+	hasPendingCollab := func(rec record) (*BotCrossNote, *CollabInvite, string) {
+		var src *BotCrossNote
+		for i := len(rec.CrossNotes) - 1; i >= 0; i-- {
+			n := &rec.CrossNotes[i]
+			if n.Owner == userID && n.Target == botID && n.Topic == "collab" && n.CollabID != "" && strings.TrimSpace(n.WakeRunID) == runID {
+				src = n
+				break
+			}
+		}
+		if src == nil {
+			return nil, nil, ""
+		}
+		inv := findCollabInvite(rec, src.CollabID)
+		if inv == nil || inv.Status != CollabAccepted || inv.ToUserID != userID || !collabHasBot(inv, botID) {
+			return nil, nil, ""
+		}
+		for _, n := range rec.CrossNotes {
+			if n.CollabID != inv.ID || n.Topic != "collab" || n.From != botID {
+				continue
+			}
+			if n.ReplyTo == src.ID || n.CreatedAt > src.CreatedAt {
+				return nil, nil, ""
+			}
+		}
+		targetBot := strings.TrimSpace(src.From)
+		if targetBot == "" || !botOwned(rec.Bots, inv.FromUserID, targetBot) {
+			targetBot = primaryBotID(rec, inv.FromUserID)
+		}
+		if targetBot == "" {
+			return nil, nil, ""
+		}
+		return src, inv, targetBot
+	}
+
+	// Quick pre-check before touching disk for ReplyFiles.
+	s.mu.Lock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		s.mu.Unlock()
+		return
+	}
+	src, _, _ := hasPendingCollab(rec)
+	s.mu.Unlock()
+	if src == nil {
+		return
+	}
+
+	var mailFiles []BotMailFile
+	var arts []string
+	for _, rf := range reply.Files {
+		name := strings.TrimSpace(rf.Name)
+		if name != "" && len(arts) < 10 {
+			arts = append(arts, name)
+		}
+		if len(mailFiles) >= mailFilesPerNote || strings.TrimSpace(rf.Data) == "" {
+			continue
+		}
+		if raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(rf.Data)); derr == nil && len(raw) > 0 && len(raw) <= mailFileMax {
+			if stored, serr := s.StoreBotMailFile(tenantID, name, rf.MIME, raw); serr == nil {
+				mailFiles = append(mailFiles, stored)
+			}
+		}
+	}
+	if text == "" {
+		if len(mailFiles) > 0 {
+			text = "已完成，附上了结果文件。"
+		} else {
+			text = "任务已完成。"
+		}
+	}
+
+	// Re-load and re-check under s.mu in case notify_main replied while files were being saved.
+	s.mu.Lock()
+	rec, err = s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		s.mu.Unlock()
+		return
+	}
+	src, inv, targetBot := hasPendingCollab(rec)
+	if src == nil {
+		s.mu.Unlock()
+		return
+	}
+	shouldWake := strings.TrimSpace(src.Order) != ""
+	srcID := src.ID
+	fromLabel := collabBotName(rec, botID) + "#" + firstNonEmptyString(inv.ToContact, inv.ToUserID)
+	_, changed, wake := appendCollabNoteLocked(&rec, inv, userID, botID, targetBot, fromLabel, text, "", "collab-run-"+runID, srcID, s.now(), collabNoteMeta{
+		files:     mailFiles,
+		artifacts: arts,
+		state:     state,
+	})
+	if changed {
+		if err := s.save(ctx, tenantID, rec); err != nil {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.mu.Unlock()
+	if changed && wake != "" && shouldWake {
+		// If this was a bot-to-bot delegated task, wake the inviter's bot to receive the result.
+		s.kickDispatch(tenantID, wake)
+	}
 }
 
 func collabHasBot(inv *CollabInvite, botID string) bool {

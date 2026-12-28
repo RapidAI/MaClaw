@@ -283,9 +283,8 @@ import {
 } from './collab/botCollabChat';
 import {
     BotCollabThreadChat,
-    collabAvatarColor,
+    collabBotLook,
     collabDirectionLabel,
-    collabInitialsOf,
 } from './collab/BotCollabChatDialog';
 import { applyBotProcessLines, applyBotStatusLine, applyRunScopedText, desktopBotProcessLinesOf, placeChatSays, saidForChat, shownDesktopBotActivity, type BotProcessBucket } from './collab/botCollab';
 import { useSaidUnread } from './collab/useSaidUnread';
@@ -12201,13 +12200,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                                         setSelectedCollabId(thread.id);
                                                     }}
                                                 >
-                                                    <span
-                                                        className="desktop-bot-workspace__collab-avatar"
-                                                        aria-hidden="true"
-                                                        style={{ background: collabAvatarColor(thread.id) }}
-                                                    >
-                                                        {collabInitialsOf(displayTitle)}
-                                                    </span>
+                                                    <BotAvatar
+                                                        className="desktop-bot-workspace__avatar"
+                                                        color={collabBotLook(thread).color}
+                                                        shape={collabBotLook(thread).shape}
+                                                    />
                                                     <span className="desktop-bot-workspace__who">
                                                         <span className="desktop-bot-workspace__titleline">
                                                             <strong>{displayTitle}</strong>
@@ -12291,13 +12288,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     <div className="desktop-bot-collab-pane" data-testid="desktop-bot-collab-pane">
                         <header className="desktop-bot-chat__header desktop-bot-collab-pane__header" data-testid="desktop-bot-collab-header">
                             <div className="desktop-bot-chat__identity-btn desktop-bot-collab-pane__identity-card">
-                                <span
-                                    className="desktop-bot-workspace__collab-avatar desktop-bot-chat__avatar desktop-bot-collab-pane__avatar"
-                                    aria-hidden="true"
-                                    style={{ background: collabAvatarColor(selectedCollab.id) }}
-                                >
-                                    {collabInitialsOf(collabDisplayTitle(selectedCollab))}
-                                </span>
+                                <BotAvatar
+                                    className="desktop-bot-workspace__avatar desktop-bot-chat__avatar"
+                                    color={collabBotLook(selectedCollab).color}
+                                    shape={collabBotLook(selectedCollab).shape}
+                                />
                                 <span className="desktop-bot-chat__identity">
                                     <strong>{collabDisplayTitle(selectedCollab)}</strong>
                                     <span className="desktop-bot-chat__status desktop-bot-collab-pane__meta" data-testid="desktop-bot-collab-meta">

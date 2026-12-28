@@ -24,4 +24,14 @@ func TestObserveScriptCachesShadowRootsAndCapsHeavyPages(t *testing.T) {
 			}
 		}
 	}
+
+	wrapped := wrapPageScript("return document.title;", "")
+	if strings.Contains(wrapped, "cloneNode(true)") {
+		t.Fatal("wrapPageScript must not deep-clone document.body on heavy SPA pages")
+	}
+	for _, needle := range []string{"createTreeWalker", "scriptRoots", "invalidateScriptRoots", "stripInvisible", "\\u200B-\\u200F"} {
+		if !strings.Contains(wrapped, needle) {
+			t.Fatalf("wrapPageScript missing %q", needle)
+		}
+	}
 }

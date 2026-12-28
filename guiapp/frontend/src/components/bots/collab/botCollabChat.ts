@@ -9,27 +9,56 @@ export type BotCollabThread = {
     direction: "outgoing" | "incoming";
     contact: string;
     title: string;
+    color?: string;
+    shape?: string;
     lastMessage: string;
     lastActivityAt: string;
 };
 
+export type BotCollabFile = {
+    name: string;
+    mime?: string;
+    size: number;
+    sha256?: string;
+    ref?: string;
+};
+
+export type BotCollabUploadFile = {
+    name: string;
+    mime?: string;
+    data: string;
+};
+
+export type BotCollabThreadStatus = {
+    state: "idle" | "queued" | "running";
+    activeRunId?: string;
+    pendingNoteId?: string;
+    updatedAt?: string;
+};
+
 export type BotCollabMessage = {
     id: string;
+    noteId?: string;
     seq: number;
     role: string;
     content: string;
     at: string;
+    files?: BotCollabFile[];
+    artifacts?: string[];
 };
 
 export type BotCollabThreadPage = {
     entries: BotCollabMessage[];
     next: number;
+    status?: BotCollabThreadStatus;
 };
 
 export type BotCollabChatApi = {
     threads: () => Promise<BotCollabThread[]>;
     messages: (inviteId: string, botId: string, after: number) => Promise<BotCollabThreadPage>;
     send: (inviteId: string, botId: string, direction: "outgoing" | "incoming", text: string, clientMessageId: string) => Promise<void>;
+    sendWithFiles?: (inviteId: string, botId: string, direction: "outgoing" | "incoming", text: string, clientMessageId: string, files: BotCollabUploadFile[]) => Promise<void>;
+    downloadFile?: (inviteId: string, botId: string, noteId: string, fileName: string) => Promise<string>;
     /** Tells the Hub the viewer has read one thread up to seenAt. */
     markRead?: (inviteId: string, botId: string, seenAt: string) => Promise<void>;
 };
@@ -69,6 +98,8 @@ function readThread(raw: unknown): BotCollabThread | null {
         direction,
         contact: textOf(row.contact ?? row.Contact),
         title: textOf(row.title ?? row.Title) || botId,
+        color: textOf(row.color ?? row.Color) || undefined,
+        shape: textOf(row.shape ?? row.Shape) || undefined,
         lastMessage: textOf(row.last_message ?? row.LastMessage),
         lastActivityAt: textOf(row.last_activity_at ?? row.LastActivityAt),
     };
@@ -87,17 +118,56 @@ export function readBotCollabThreads(raw: unknown): BotCollabThread[] {
     return out;
 }
 
+function readFiles(raw: unknown): BotCollabFile[] | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const out: BotCollabFile[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const row = item as Record<string, unknown>;
+        const name = textOf(row.name ?? row.Name);
+        if (!name) continue;
+        out.push({
+            name,
+            mime: textOf(row.mime ?? row.MIME) || undefined,
+            size: Number(row.size ?? row.Size ?? 0) || 0,
+            sha256: textOf(row.sha256 ?? row.SHA256 ?? row.SHA) || undefined,
+            ref: textOf(row.ref ?? row.Ref) || undefined,
+        });
+    }
+    return out.length > 0 ? out : undefined;
+}
+
+function readStatus(raw: unknown): BotCollabThreadStatus | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const row = raw as Record<string, unknown>;
+    const stateRaw = textOf(row.state ?? row.State).toLowerCase();
+    const state: BotCollabThreadStatus["state"] = stateRaw === "running" ? "running" : stateRaw === "queued" ? "queued" : "idle";
+    return {
+        state,
+        activeRunId: textOf(row.active_run_id ?? row.ActiveRunID) || undefined,
+        pendingNoteId: textOf(row.pending_note_id ?? row.PendingNoteID) || undefined,
+        updatedAt: textOf(row.updated_at ?? row.UpdatedAt) || undefined,
+    };
+}
+
 function readMessage(raw: unknown, fallbackSeq: number): BotCollabMessage | null {
     if (!raw || typeof raw !== "object") return null;
     const row = raw as Record<string, unknown>;
     const seq = Number(row.seq ?? row.Seq ?? 0) || fallbackSeq;
     const id = textOf(row.id ?? row.ID) || `collab-msg-${seq}`;
+    const noteId = textOf(row.note_id ?? row.NoteID) || undefined;
+    const files = readFiles(row.files ?? row.Files);
+    const artifactsRaw = row.artifacts ?? row.Artifacts;
+    const artifacts = Array.isArray(artifactsRaw) ? artifactsRaw.map(v => textOf(v)).filter(Boolean) : undefined;
     return {
         id,
+        noteId,
         seq,
         role: textOf(row.role ?? row.Role) === "user" ? "user" : "assistant",
         content: typeof (row.content ?? row.Content) === "string" ? String(row.content ?? row.Content) : "",
         at: textOf(row.at ?? row.At),
+        files,
+        artifacts: artifacts && artifacts.length > 0 ? artifacts : undefined,
     };
 }
 
@@ -112,7 +182,8 @@ export function readBotCollabPage(raw: unknown, after: number): BotCollabThreadP
         entries.push(message);
         if (message.seq > next) next = message.seq;
     });
-    return { entries, next };
+    const status = readStatus(record.status ?? record.Status);
+    return status ? { entries, next, status } : { entries, next };
 }
 
 export const defaultBotCollabChatApi: BotCollabChatApi = {
@@ -130,6 +201,29 @@ export const defaultBotCollabChatApi: BotCollabChatApi = {
         const fn = appBinding("SendBotCollabMessage");
         if (!fn) throw new Error("协作会话尚未就绪");
         await fn(inviteId, botId, direction, text, clientMessageId);
+    },
+    sendWithFiles: async (inviteId, botId, direction, text, clientMessageId, files) => {
+        if (!files || files.length === 0) {
+            const fn = appBinding("SendBotCollabMessage");
+            if (!fn) throw new Error("协作会话尚未就绪");
+            await fn(inviteId, botId, direction, text, clientMessageId);
+            return;
+        }
+        const fn = appBinding("SendBotCollabMessageWithAttachments");
+        if (!fn) throw new Error("当前版本暂不支持协作附件发送");
+        await fn(inviteId, botId, direction, text, clientMessageId, files);
+    },
+    downloadFile: async (inviteId, botId, noteId, fileName) => {
+        const fn = appBinding("DownloadBotCollabFile");
+        if (!fn) throw new Error("当前版本暂不支持下载协作文件");
+        const savedPath = String(await fn(inviteId, botId, noteId, fileName) || "");
+        if (savedPath) {
+            const opener = appBinding("OpenFileOrShowInFolder");
+            if (opener) {
+                try { await opener(savedPath); } catch { /* return path anyway */ }
+            }
+        }
+        return savedPath;
     },
     markRead: async (inviteId, botId, seenAt) => {
         const fn = appBinding("MarkBotCollabThreadRead");

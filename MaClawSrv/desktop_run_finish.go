@@ -926,16 +926,25 @@ func desktopReportAsksUser(report string) bool {
 		strings.Contains(r, "可多选；请输入") ||
 		strings.Contains(r, "可多選；請輸入") ||
 		strings.Contains(r, "请直接输入您的回复") ||
+		strings.Contains(r, "請直接輸入您的回覆") ||
+		strings.Contains(r, "请在电脑上完成，或点「接管」继续") ||
+		strings.Contains(r, "請在電腦上完成，或點「接管」繼續") ||
+		strings.Contains(r, "请通过下方安全卡片输入") ||
 		strings.Contains(r, "Type the option letter") ||
-		strings.Contains(r, "Type: confirm or cancel")
+		strings.Contains(r, "Type: confirm or cancel") ||
+		strings.Contains(r, "Type your reply directly") ||
+		strings.Contains(r, "Multiple choice: type the option letters") ||
+		strings.Contains(r, "Finish this on the computer, or tap Take over")
 }
 
 func desktopRunFailureSentence(f desktopRunFinish) string {
 	lead := desktopRunFailureLead(f)
-	// Never prepend a self-remediation lead ("我自己换个做法再试，你不用管。")
-	// in front of an interactive ask_user question that explicitly asks the
-	// person to pick an option or reply — those two sentences contradict each other.
-	if strings.Contains(lead, "你不用管") && desktopReportAsksUser(f.Report) {
+	// When the report is already an explicit interactive ask_user prompt and
+	// the blocker is only generic/resource (not a safety-critical payment or
+	// login/computer handoff), do not prepend a robotic or contradictory lead
+	// ("我自己换个做法再试，你不用管。" / "要么换个做法，要么你接手这一步。")
+	// ahead of the person's question.
+	if (f.Blocker == "" || f.Blocker == "resource" || strings.Contains(lead, "你不用管")) && desktopReportAsksUser(f.Report) {
 		return strings.TrimSpace(f.Report)
 	}
 	return desktopAppendFailureReport(lead, f.Report)

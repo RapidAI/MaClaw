@@ -1282,8 +1282,13 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	locked := true
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
 	rec, err := s.loadForUser(ctx, tenantID, userID)
 	if err != nil {
 		return
@@ -1296,6 +1301,9 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 		}
 	}
 	if delegate == "" {
+		locked = false
+		s.mu.Unlock()
+		s.reportCollabWakeRunEnd(tenantID, userID, botID, runID, status, reply, runErr)
 		return
 	}
 	if runErr == nil && desktopTaskOutcome(reply.TaskOutcome) == "running" {

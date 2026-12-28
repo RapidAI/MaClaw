@@ -4,6 +4,8 @@ import { useModalFocusTrap } from '../../../hooks/useModalFocusTrap';
 import { isChineseLang, intlLocale } from '../../../i18n/langSelect';
 import { tailText } from '../../../i18n/mnTail';
 import { startVisibleInterval } from '../../../utils/visibleInterval';
+import { BotAvatar } from '../BotAvatar';
+import { defaultAppearance, hubAppearance } from '../botAppearance';
 import {
     answeredSinceLast, applyMention, ATTENTION_LABEL, attentionOf, botName, defaultCollabApi, MENTION_ALL_ID, mentionCandidates, mentionQuery,
     type Attention, type BotRef, type CollabApi, type Room, type SaidItem,
@@ -63,6 +65,14 @@ function initialsOf(name: string): string {
     return /[\u4e00-\u9fff]/.test(chars[0]) ? chars.slice(-2).join('') : chars.slice(0, 2).join('').toUpperCase();
 }
 function MemberAvatar({ bot, size = 26 }: { bot: BotRef; size?: number }) {
+    if (bot.id !== 'human') {
+        const look = hubAppearance({ color: bot.color, shape: bot.shape }) || defaultAppearance(bot.title || bot.id);
+        return (
+            <span aria-hidden="true" className="bot-rooms__avatar" style={{ width: size, height: size, background: 'transparent' }}>
+                <BotAvatar color={look.color} shape={look.shape} />
+            </span>
+        );
+    }
     return (
         // Decorative: the neighbouring name already identifies the speaker.
         <span aria-hidden="true" className="bot-rooms__avatar" style={{ width: size, height: size, background: avatarColor(bot.id), fontSize: Math.round(size * 0.38) }}>
@@ -122,7 +132,13 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
                 const rows: BotRef[] = [];
                 for (const thread of threads || []) {
                     if (thread.direction !== 'outgoing' || !thread.botId) continue;
-                    rows.push({ id: thread.botId, title: thread.title || thread.botId, guest: true });
+                    rows.push({
+                        id: thread.botId,
+                        title: thread.title || thread.botId,
+                        guest: true,
+                        color: thread.color,
+                        shape: thread.shape,
+                    });
                 }
                 setGuestBots(rows);
             } catch { /* guest bots are optional */ }

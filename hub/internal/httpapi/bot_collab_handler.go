@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -224,6 +226,44 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 		}
 
 		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(tail, "messages/"):
+			// GET /api/v1/bot-collab/invites/{id}/messages/{noteID}/files/{name}?bot_id=
+			sub := strings.TrimPrefix(tail, "messages/")
+			noteID, restFile, hasFiles := strings.Cut(sub, "/files/")
+			if !hasFiles || strings.TrimSpace(noteID) == "" || strings.TrimSpace(restFile) == "" {
+				writeError(w, http.StatusNotFound, "COLLAB_ROUTE_NOT_FOUND", "unknown collaboration file route")
+				return
+			}
+			fileName, uerr := url.PathUnescape(restFile)
+			if uerr != nil || strings.TrimSpace(fileName) == "" {
+				fileName = restFile
+			}
+			botID := strings.TrimSpace(r.URL.Query().Get("bot_id"))
+			f, data, fileOwner, err := svc.ReadCollabMailFileWithOwner(r.Context(), tenantID, userID, inviteID, botID, noteID, fileName)
+			if err != nil {
+				writeBotCollabError(w, r, principal, err)
+				return
+			}
+			if f.Ref != "" {
+				if fileOwner == "" {
+					fileOwner = userID
+				}
+				tenant, owner := botFileOwner(tenantID, fileOwner)
+				m, ferr := botFiles.Get(tenant, owner, f.Ref)
+				if ferr != nil {
+					writeBotFileError(w, ferr, 0)
+					return
+				}
+				writeJSON(w, http.StatusOK, botFileInfo(m))
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"name":   f.Name,
+				"mime":   f.MIME,
+				"size":   f.Size,
+				"sha256": f.SHA,
+				"data":   base64.StdEncoding.EncodeToString(data),
+			})
 		case r.Method == http.MethodGet && tail == "messages":
 			botID := strings.TrimSpace(r.URL.Query().Get("bot_id"))
 			msgs, err := svc.ListCollabMessages(r.Context(), tenantID, userID, inviteID, botID)
@@ -231,6 +271,7 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 				writeBotCollabError(w, r, principal, err)
 				return
 			}
+			status, _ := svc.GetCollabThreadStatus(r.Context(), tenantID, userID, inviteID, botID)
 			after, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("after")))
 			entries := make([]map[string]any, 0, len(msgs))
 			next := after
@@ -239,16 +280,32 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 					continue
 				}
 				next = m.Seq
-				entries = append(entries, map[string]any{
+				msgData := map[string]any{"role": m.Role, "content": m.Content}
+				if len(m.Files) > 0 {
+					msgData["files"] = m.Files
+				}
+				if len(m.Artifacts) > 0 {
+					msgData["artifacts"] = m.Artifacts
+				}
+				entry := map[string]any{
 					"id":          m.ID,
+					"note_id":     m.NoteID,
 					"bot_id":      botID,
 					"at":          m.At,
 					"created_seq": m.Seq,
 					"kind":        "message",
-					"data":        map[string]any{"role": m.Role, "content": m.Content},
-				})
+					"data":        msgData,
+				}
+				if len(m.Files) > 0 {
+					entry["files"] = m.Files
+				}
+				entries = append(entries, entry)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "next": next})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"entries": entries,
+				"next":    next,
+				"status":  status,
+			})
 		case r.Method == http.MethodPost && tail == "respond":
 			var in struct {
 				Action string   `json:"action"`
@@ -286,8 +343,13 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 				Text            string `json:"text"`
 				Content         string `json:"content"`
 				ClientMessageID string `json:"client_message_id"`
+				Files           []struct {
+					Name string `json:"name"`
+					MIME string `json:"mime"`
+					Data string `json:"data"`
+				} `json:"files"`
 			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 34<<20)).Decode(&in); err != nil {
 				writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration message")
 				return
 			}
@@ -295,7 +357,37 @@ func BotCollabHandler(svc *botmgmt.Service, ident botAuthenticator, idSvc *auth.
 			if strings.TrimSpace(text) == "" {
 				text = in.Content
 			}
-			note, err := svc.SendCollabMessage(r.Context(), tenantID, userID, inviteID, in.FromBotID, in.BotID, text, in.ClientMessageID)
+			// Authorize the caller and bots BEFORE persisting any uploaded
+			// attachment bytes to disk, so unauthorized callers cannot leave
+			// orphan files behind.
+			if len(in.Files) > 0 {
+				if err := svc.CanSendCollabMessage(r.Context(), tenantID, userID, inviteID, in.FromBotID, in.BotID); err != nil {
+					writeBotCollabError(w, r, principal, err)
+					return
+				}
+			}
+			var mailFiles []botmgmt.BotMailFile
+			for _, f := range in.Files {
+				if len(mailFiles) >= 3 {
+					break
+				}
+				name := strings.TrimSpace(f.Name)
+				if name == "" || strings.TrimSpace(f.Data) == "" {
+					continue
+				}
+				raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(f.Data))
+				if derr != nil || len(raw) == 0 {
+					writeError(w, http.StatusBadRequest, "INVALID_BOT_COLLAB", "invalid collaboration file attachment")
+					return
+				}
+				stored, serr := svc.StoreBotMailFile(tenantID, name, f.MIME, raw)
+				if serr != nil {
+					writeBotCollabError(w, r, principal, serr)
+					return
+				}
+				mailFiles = append(mailFiles, stored)
+			}
+			note, err := svc.SendCollabMessageWithFiles(r.Context(), tenantID, userID, inviteID, in.FromBotID, in.BotID, text, in.ClientMessageID, mailFiles)
 			if err != nil {
 				writeBotCollabError(w, r, principal, err)
 				return

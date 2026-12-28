@@ -145,27 +145,37 @@ type Assignment struct {
 func assignmentsOf(notes []BotCrossNote, userID string) []Assignment {
 	out := []Assignment{}
 	for _, d := range notes {
-		if d.Owner != userID || d.Kind != "delegate" {
+		isOwnDelegate := d.Owner == userID && d.Kind == "delegate"
+		isCollabDelegate := d.CollabID != "" && d.FromUser == userID && strings.TrimSpace(d.Order) != ""
+		if !isOwnDelegate && !isCollabDelegate {
 			continue
 		}
-		a := Assignment{ID: d.ID, OwnerBot: d.From, TargetBot: d.Target, Task: firstNonEmptyString(d.Order, d.Text), RunID: d.RunID,
+		a := Assignment{ID: d.ID, OwnerBot: d.From, TargetBot: d.Target, Task: firstNonEmptyString(d.Order, d.Text), RunID: firstNonEmptyString(d.RunID, d.WakeRunID),
 			ParentID: d.ParentID, RootID: firstNonEmptyString(d.RootID, d.ID), CreatedAt: d.CreatedAt, Reviewer: d.Reviewer}
 		switch {
 		case d.HeldAt != "":
 			a.State = "held"
-		case d.RunID != "" || d.StartedAt != "":
+		case d.RunID != "" || d.WakeRunID != "" || d.StartedAt != "" || (isCollabDelegate && d.WokenAt != ""):
 			a.State = "running"
 		default:
 			a.State = "queued"
 		}
 		for _, n := range notes {
-			if n.Owner != userID || n.ReplyTo != d.ID && n.ParentID != d.ID {
+			if isCollabDelegate {
+				if n.CollabID != d.CollabID || (n.ReplyTo != d.ID && n.ParentID != d.ID) {
+					continue
+				}
+			} else if n.Owner != userID || n.ReplyTo != d.ID && n.ParentID != d.ID {
 				continue
 			}
 			if n.Kind != "report" && n.Kind != "result" {
 				continue
 			}
-			a.LastReport = n.Text
+			if isCollabDelegate && n.Topic == "collab" {
+				a.LastReport = CollabDisplayText(n.Text)
+			} else {
+				a.LastReport = n.Text
+			}
 			a.Artifacts = append(a.Artifacts, n.Artifacts...)
 			for _, f := range n.Files {
 				// Large notify_main attachments live in the bot file store
@@ -179,6 +189,15 @@ func assignmentsOf(notes []BotCrossNote, userID string) []Assignment {
 				}
 			}
 			st := assignmentReportState(n)
+			if st == "" && isCollabDelegate && n.Topic == "collab" {
+				if strings.HasPrefix(CollabDisplayText(n.Text), "失败") || strings.HasPrefix(CollabDisplayText(n.Text), "这次没能") {
+					st = "failed"
+				} else if n.ExpectsReply {
+					st = "waiting_human"
+				} else {
+					st = "completed"
+				}
+			}
 			if n.ExpectsReply {
 				a.OpenQuestion = n.ID
 				for _, m := range notes {
@@ -225,7 +244,7 @@ func (s *Service) ListAssignments(ctx context.Context, tenantID, userID string) 
 	out := make([]Assignment, 0, len(all))
 	for _, a := range all {
 		// The task's bot id is gone. The display name of a new bot is not that id.
-		if id := strings.TrimSpace(a.TargetBot); id != "" && !participantOwned(rec, userID, id) {
+		if id := strings.TrimSpace(a.TargetBot); id != "" && !collabParticipant(rec, userID, id) {
 			continue
 		}
 		out = append(out, a)

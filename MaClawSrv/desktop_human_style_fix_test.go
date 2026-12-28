@@ -152,16 +152,27 @@ func TestDesktopOneLineStripsInvisibleWatermarks(t *testing.T) {
 }
 
 func TestDesktopRunFailureSentenceOmitsDontWorryLeadBeforeAskUser(t *testing.T) {
-	report := "每天核查「有没有更新」，按哪种口径算？\n\n  A. 以最近跟进日期为准\n  B. 每天对比快照\n\n请输入：选项字母或内容"
-	got := desktopRunFailureSentence(desktopRunFinish{
-		Status:  "failed",
-		Blocker: "resource",
-		Report:  report,
-	})
-	if strings.Contains(got, "你不用管") {
-		t.Fatalf("contradictory '你不用管' lead survived before ask_user question: %q", got)
+	reports := []string{
+		"每天核查「有没有更新」，按哪种口径算？\n\n  A. 以最近跟进日期为准\n  B. 每天对比快照\n\n请输入：选项字母或内容",
+		"Which option should we use?\n\n  A. Option 1\n  B. Option 2\n\nType the option letter or its text",
+		"請提供更多資訊。\n\n請直接輸入您的回覆",
+		"尚未保存【京东】的支付密码，请通过下方安全卡片输入：",
+		"这一步需要你在当前桌面的浏览器里完成登录或验证。\n\n请在电脑上完成，或点「接管」继续。",
 	}
-	if got != report {
-		t.Fatalf("expected clean ask_user report, got %q", got)
+	for _, report := range reports {
+		for _, remediated := range []bool{false, true} {
+			got := desktopRunFailureSentence(desktopRunFinish{
+				Status:     "failed",
+				Blocker:    "resource",
+				Remediated: remediated,
+				Report:     report,
+			})
+			if strings.Contains(got, "你不用管") || strings.Contains(got, "要么换个做法") {
+				t.Fatalf("contradictory resource lead survived (remediated=%v): %q", remediated, got)
+			}
+			if got != report {
+				t.Fatalf("expected clean ask_user report (remediated=%v), got %q", remediated, got)
+			}
+		}
 	}
 }

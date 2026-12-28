@@ -397,8 +397,11 @@ func wrapPageScript(script, siteHost string) string {
     if (!text || list.length >= 12) return;
     list.push(text);
   }
+  function stripInvisible(s) {
+    return String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g, '');
+  }
   function norm(s) {
-    return String(s || '').replace(/\s+/g, ' ').trim();
+    return stripInvisible(s).replace(/\s+/g, ' ').trim();
   }
   function visible(el) {
     if (!el || !el.getBoundingClientRect) return false;
@@ -426,15 +429,38 @@ func wrapPageScript(script, siteHost string) string {
   }
   function pageText() {
     const parts = [];
+    let budget = 4800;
     function read(body) {
-      if (!body || !body.cloneNode) return;
-      const root = body.cloneNode(true);
-      try { root.querySelectorAll('script,style,noscript').forEach(el => el.remove()); } catch (e) {}
-      parts.push(String(root.textContent || root.innerText || ''));
+      if (!body || budget <= 0) return;
+      const doc = body.ownerDocument || document;
+      if (doc && typeof doc.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+        try {
+          const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT, null);
+          let node = null;
+          while (budget > 0 && (node = walker.nextNode())) {
+            const p = node.parentNode;
+            const pt = p && p.tagName ? String(p.tagName).toUpperCase() : '';
+            if (pt === 'SCRIPT' || pt === 'STYLE' || pt === 'NOSCRIPT') continue;
+            const chunk = norm(node.nodeValue);
+            if (!chunk) continue;
+            parts.push(chunk);
+            budget -= chunk.length + 1;
+          }
+          return;
+        } catch (e) {}
+      }
+      const fallback = norm(body.innerText || body.textContent || '');
+      if (fallback) {
+        parts.push(fallback.slice(0, budget));
+        budget -= fallback.length;
+      }
     }
     try { read(document.body); } catch (e) {}
-    for (const frame of queryAll('iframe,frame')) {
-      try { read(frame.contentDocument && frame.contentDocument.body); } catch (e) {}
+    if (budget > 0) {
+      for (const frame of queryAll('iframe,frame')) {
+        if (budget <= 0) break;
+        try { read(frame.contentDocument && frame.contentDocument.body); } catch (e) {}
+      }
     }
     return norm(parts.join(' ')).slice(0, 4000).toLowerCase();
   }
@@ -475,15 +501,26 @@ func wrapPageScript(script, siteHost string) string {
     if (!el) return '';
     return norm(el.innerText || el.textContent || (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('name'))) || '');
   }
-  function queryAll(selector) {
-    const out = [];
+  let __scriptRootsCache = null;
+  let __scriptRootsCacheAt = 0;
+  function invalidateScriptRoots() {
+    __scriptRootsCache = null;
+    __scriptRootsCacheAt = 0;
+  }
+  function scriptRoots() {
+    const now = Date.now();
+    if (__scriptRootsCache && now - __scriptRootsCacheAt < 500) {
+      return __scriptRootsCache;
+    }
+    const roots = [];
     const seen = typeof WeakSet === 'function' ? new WeakSet() : null;
     function walk(node, frames) {
       if (!node || !node.querySelectorAll) return;
-      try { out.push.apply(out, Array.from(node.querySelectorAll(selector))); } catch (e) {}
+      roots.push(node);
       let all = [];
       try { all = node.querySelectorAll('*'); } catch (e) { return; }
-      for (const el of all) {
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
         const tag = String(el.tagName || '').toLowerCase();
         if (tag === 'iframe' || tag === 'frame') frames.push(el);
         if (el.shadowRoot) walk(el.shadowRoot, frames);
@@ -494,11 +531,21 @@ func wrapPageScript(script, siteHost string) string {
       if (seen) seen.add(doc);
       const frames = [];
       walk(doc, frames);
-      for (const frame of frames) {
-        try { if (frame.contentDocument) scan(frame.contentDocument); } catch (e) {}
+      for (let i = 0; i < frames.length; i++) {
+        try { if (frames[i].contentDocument) scan(frames[i].contentDocument); } catch (e) {}
       }
     }
     scan(document);
+    __scriptRootsCache = roots;
+    __scriptRootsCacheAt = now;
+    return roots;
+  }
+  function queryAll(selector) {
+    const out = [];
+    const roots = scriptRoots();
+    for (let i = 0; i < roots.length; i++) {
+      try { out.push.apply(out, Array.from(roots[i].querySelectorAll(selector))); } catch (e) {}
+    }
     return out;
   }
   function looksLikeSelector(raw) {
@@ -545,6 +592,7 @@ func wrapPageScript(script, siteHost string) string {
       try { el = one(target); }
       catch (e) { throw new Error(String(e && e.message || e)); }
       if (el) return el;
+      invalidateScriptRoots();
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (hiddenOnly) throw new Error('only hidden matches for ' + target + ' (open the menu, popover or panel that shows it first, e.g. click its button)');
@@ -578,6 +626,7 @@ func wrapPageScript(script, siteHost string) string {
       if (view.requestAnimationFrame) view.requestAnimationFrame(finish);
       setTimeout(finish, 32);
     });
+    invalidateScriptRoots();
     return labelOf(el) || norm(target);
   }
   async function type(target, text) {
@@ -587,6 +636,7 @@ func wrapPageScript(script, siteHost string) string {
     if (secret(el)) throw new Error('refusing a password or card field. Use submit_secret for a password or code. Do not put the secret in the script.');
     setValue(el, value);
     note(did.typed, target);
+    invalidateScriptRoots();
     return norm(target);
   }
   async function select(target, label) {
@@ -608,6 +658,7 @@ func wrapPageScript(script, siteHost string) string {
     box.dispatchEvent(new Event('input', {bubbles: true}));
     box.dispatchEvent(new Event('change', {bubbles: true}));
     note(did.selected, norm(label));
+    invalidateScriptRoots();
     return norm(label);
   }
   async function press(key) {
@@ -626,6 +677,7 @@ func wrapPageScript(script, siteHost string) string {
     const init = {key: name, bubbles: true, cancelable: true};
     el.dispatchEvent(new view.KeyboardEvent('keydown', init));
     el.dispatchEvent(new view.KeyboardEvent('keyup', init));
+    invalidateScriptRoots();
     return name;
   }
   async function scroll(dy) {
@@ -742,7 +794,7 @@ func wrapPageScript(script, siteHost string) string {
     ]);
     const flags = pageSignals();
     if (flags.login_wall || flags.mfa) focusEntry();
-    return JSON.stringify({ok: true, value: value == null ? '' : String(value).slice(0, 240), url: location.href, start_url: startedURL, title: document.title || '', clicked: did.clicked, typed: did.typed, selected: did.selected, cookie: cookiesAccepted, flags: flags});
+    return JSON.stringify({ok: true, value: value == null ? '' : stripInvisible(String(value)).slice(0, 240), url: location.href, start_url: startedURL, title: norm(document.title || ''), clicked: did.clicked, typed: did.typed, selected: did.selected, cookie: cookiesAccepted, flags: flags});
   } catch (e) {
     const flags = pageSignals();
     if (flags.login_wall || flags.mfa) focusEntry();

@@ -4,14 +4,20 @@ import { useModalFocusTrap } from '../../../hooks/useModalFocusTrap';
 import { isChineseLang, intlLocale } from '../../../i18n/langSelect';
 import { tailText } from '../../../i18n/mnTail';
 import { startVisibleInterval } from '../../../utils/visibleInterval';
+import { BotAvatar } from '../BotAvatar';
+import { defaultAppearance, hubAppearance, type BotAppearance } from '../botAppearance';
 import {
+    collabDisplayTitle,
     defaultBotCollabChatApi,
     newBotCollabClientMessageId,
     type BotCollabChatApi,
     type BotCollabChatOpenDetail,
+    type BotCollabFile,
     type BotCollabMessage,
     type BotCollabThread,
     type BotCollabThreadPage,
+    type BotCollabThreadStatus,
+    type BotCollabUploadFile,
 } from './botCollabChat';
 
 const THREAD_POLL_MS = 15000;
@@ -32,6 +38,40 @@ const IconChat = ({ size = 18 }: { size?: number }) => (
 const IconSend = () => (
     <Icon><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></Icon>
 );
+const IconPaperclip = () => (
+    <Icon><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></Icon>
+);
+const IconFile = () => (
+    <Icon size={13}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></Icon>
+);
+
+export function collabBotLook(thread: Pick<BotCollabThread, 'botId' | 'title' | 'contact' | 'color' | 'shape'>): BotAppearance {
+    return hubAppearance({ color: thread.color, shape: thread.shape })
+        || defaultAppearance(collabDisplayTitle(thread) || thread.botId);
+}
+
+const COLLAB_MAX_FILES = 3;
+const COLLAB_MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+function fileToBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const raw = typeof reader.result === 'string' ? reader.result : '';
+            const idx = raw.indexOf(',');
+            resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+        };
+        reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`));
+        reader.readAsDataURL(file);
+    });
+}
+
+function formatFileSize(bytes: number): string {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 const IconClose = () => (
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
         <path d="M3.2 3.2 10.8 10.8M10.8 3.2 3.2 10.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -197,7 +237,11 @@ export function BotCollabChatDialog({
                                     <li key={thread.id} className="bot-rooms__item">
                                         <button type="button" className="bot-rooms__open" data-testid={`bot-collab-thread-${thread.id}`} onClick={() => setOpenId(thread.id)}>
                                             <span className="bot-rooms__stack" aria-hidden="true">
-                                                <span className="bot-rooms__stack-chip" style={{ background: collabAvatarColor(thread.id) }}>{collabInitialsOf(thread.title)}</span>
+                                                <BotAvatar
+                                                    color={collabBotLook(thread).color}
+                                                    shape={collabBotLook(thread).shape}
+                                                    className="bot-rooms__avatar"
+                                                />
                                             </span>
                                             <span className="bot-rooms__meta">
                                                 <strong className="bot-rooms__name">{thread.title}</strong>
@@ -224,13 +268,16 @@ export function BotCollabChatDialog({
 
 export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pollMs = 4000, lang = 'zh-Hans', className = '', onMessageSent }: { thread: BotCollabThread; api?: BotCollabChatApi; pollMs?: number; lang?: string; className?: string; onMessageSent?: (thread: BotCollabThread, text: string) => void }) {
     const [items, setItems] = useState<BotCollabMessage[]>([]);
+    const [status, setStatus] = useState<BotCollabThreadStatus | null>(null);
     const [draft, setDraft] = useState('');
+    const [pendingFiles, setPendingFiles] = useState<File[]>([]);
     const [sending, setSending] = useState(false);
     const [loading, setLoading] = useState(true);
     const [notice, setNotice] = useState('');
     const [loadError, setLoadError] = useState('');
     const loadedRef = useRef(false);
     const inputRef = useRef<HTMLTextAreaElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
     const logRef = useRef<HTMLDivElement>(null);
     const stickRef = useRef(true);
     const aliveRef = useRef(true);
@@ -241,6 +288,7 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
     const sendingRef = useRef(false);
     const latestAtRef = useRef('');
     const markedAtRef = useRef('');
+    const botLook = collabBotLook(thread);
 
     const rememberLatest = (entries: BotCollabMessage[]) => {
         for (const message of entries) {
@@ -263,6 +311,9 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
 
     const applyPage = (page: BotCollabThreadPage, full: boolean) => {
         rememberLatest(page.entries);
+        if (page.status) {
+            setStatus(page.status);
+        }
         if (full) {
             const ids = new Set<string>();
             for (const message of page.entries) ids.add(message.id);
@@ -335,7 +386,7 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
         if (!stickRef.current) return;
         const el = logRef.current;
         if (el) el.scrollTop = el.scrollHeight;
-    }, [items]);
+    }, [items, status?.state]);
 
     const autoGrow = () => {
         const el = inputRef.current;
@@ -344,31 +395,92 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
         el.style.height = Math.min(el.scrollHeight, 120) + 'px';
     };
 
+    const addFiles = (incoming: FileList | File[] | null) => {
+        if (!incoming || incoming.length === 0) return;
+        const arr = Array.from(incoming);
+        const accepted: File[] = [];
+        let warning = '';
+        for (const file of arr) {
+            if (file.size <= 0 || file.size > COLLAB_MAX_FILE_BYTES) {
+                warning = tailText(lang, `File must be 1B–8MB: ${file.name}`, `附件大小需在 1B 到 8MB 之间：${file.name}`);
+                continue;
+            }
+            accepted.push(file);
+        }
+        if (accepted.length > 0) {
+            setPendingFiles((prev) => {
+                const combined = [...prev, ...accepted];
+                if (combined.length > COLLAB_MAX_FILES && !warning) {
+                    warning = tailText(lang, `Up to ${COLLAB_MAX_FILES} files per message`, `单条消息最多添加 ${COLLAB_MAX_FILES} 个附件`);
+                }
+                return combined.slice(0, COLLAB_MAX_FILES);
+            });
+        }
+        setNotice(warning);
+    };
+
+    const removePendingFile = (index: number) => {
+        setPendingFiles((prev) => prev.filter((_, i) => i !== index));
+    };
+
+    const openFile = async (msg: BotCollabMessage, file: BotCollabFile) => {
+        if (!api.downloadFile) return;
+        const noteId = msg.noteId || msg.id;
+        try {
+            setNotice('');
+            await api.downloadFile(thread.inviteId, thread.botId, noteId, file.name);
+        } catch (e) {
+            setNotice(e instanceof Error && e.message ? e.message : tailText(lang, 'Could not download file', '下载附件失败'));
+        }
+    };
+
     const send = async () => {
         const text = draft.trim();
-        if (!text || sendingRef.current) return;
+        const filesToSend = pendingFiles.slice(0, COLLAB_MAX_FILES);
+        if ((!text && filesToSend.length === 0) || sendingRef.current) return;
         sendingRef.current = true;
         setSending(true);
         setNotice('');
         const sentDraft = draft;
         const clientMessageId = newBotCollabClientMessageId();
         try {
-            await api.send(thread.inviteId, thread.botId, thread.direction, text, clientMessageId);
+            if (filesToSend.length > 0 && api.sendWithFiles) {
+                const uploads: BotCollabUploadFile[] = [];
+                for (const file of filesToSend) {
+                    uploads.push({
+                        name: file.name,
+                        mime: file.type || undefined,
+                        data: await fileToBase64(file),
+                    });
+                }
+                await api.sendWithFiles(thread.inviteId, thread.botId, thread.direction, text, clientMessageId, uploads);
+            } else {
+                await api.send(thread.inviteId, thread.botId, thread.direction, text, clientMessageId);
+            }
             // Only clear the text that was sent: anything typed while the send
             // was in flight is the next message and must survive.
             setDraft((prev) => (prev === sentDraft ? '' : prev));
+            setPendingFiles([]);
             if (inputRef.current && inputRef.current.value === sentDraft) inputRef.current.style.height = '';
+            const optimisticFiles: BotCollabFile[] | undefined = filesToSend.length > 0
+                ? filesToSend.map((f) => ({ name: f.name, mime: f.type || undefined, size: f.size }))
+                : undefined;
+            const displayText = text || tailText(lang, 'Sent attachment(s).', '请查收附件。');
             const optimistic: BotCollabMessage = {
                 id: clientMessageId,
                 seq: nextSeqRef.current + 1,
                 role: 'user',
-                content: text,
+                content: displayText,
                 at: new Date().toISOString(),
+                files: optimisticFiles,
             };
             seenRef.current.add(clientMessageId);
             stickRef.current = true;
             setItems((prev) => [...prev, optimistic]);
-            onMessageSent?.(thread, text);
+            if (thread.direction === 'outgoing') {
+                setStatus({ state: 'queued', updatedAt: new Date().toISOString() });
+            }
+            onMessageSent?.(thread, displayText);
             void refresh(true);
         } catch (e) {
             setNotice(e instanceof Error && e.message ? e.message : tailText(lang, 'Could not send', '发送失败'));
@@ -402,17 +514,56 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                     const time = clockText(it.at, lang);
                     return (
                         <div key={it.id} className={`bot-room-chat__msg${me ? ' is-me' : ''}`} data-testid={`bot-collab-chat-msg-${it.id}`}>
-                            <BotCollabMemberAvatar id={me ? 'human' : thread.id} name={name} />
+                            {me ? (
+                                <BotCollabMemberAvatar id="human" name={name} />
+                            ) : (
+                                <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
+                            )}
                             <div className="bot-room-chat__bubble">
                                 <span className="bot-room-chat__meta">
                                     <strong>{name}</strong>
                                     {time ? <time>{time}</time> : null}
                                 </span>
                                 <span className="bot-room-chat__text">{it.content}</span>
+                                {it.files && it.files.length > 0 ? (
+                                    <div className="bot-collab-chat__files" data-testid={`bot-collab-chat-files-${it.id}`}>
+                                        {it.files.map((file, idx) => (
+                                            api.downloadFile ? (
+                                                <button
+                                                    key={`${file.name}-${idx}`}
+                                                    type="button"
+                                                    className="bot-collab-chat__file-chip"
+                                                    onClick={() => { void openFile(it, file); }}
+                                                    title={tailText(lang, `Download and open ${file.name}`, `下载并打开 ${file.name}`)}
+                                                >
+                                                    <IconFile />
+                                                    <span>{file.name}</span>
+                                                    {file.size > 0 ? <small>{formatFileSize(file.size)}</small> : null}
+                                                </button>
+                                            ) : (
+                                                <span key={`${file.name}-${idx}`} className="bot-collab-chat__file-chip">
+                                                    <IconFile />
+                                                    <span>{file.name}</span>
+                                                    {file.size > 0 ? <small>{formatFileSize(file.size)}</small> : null}
+                                                </span>
+                                            )
+                                        ))}
+                                    </div>
+                                ) : null}
                             </div>
                         </div>
                     );
                 })}
+                {status && (status.state === 'queued' || status.state === 'running') ? (
+                    <div className="bot-collab-chat__working" data-testid="bot-collab-chat-working" role="status" aria-live="polite">
+                        <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
+                        <span>
+                            {status.state === 'running'
+                                ? tailText(lang, `${otherName} is running your command…`, `${otherName} 正在执行指令…`)
+                                : tailText(lang, `Queued for ${otherName}…`, `已发送，等待 ${otherName} 接单…`)}
+                        </span>
+                    </div>
+                ) : null}
             </div>
             <p className="bot-room-chat__answered" data-testid="bot-collab-chat-hint">
                 {tailText(
@@ -421,9 +572,70 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                     '协作消息只在本次协作内传递，不会转发给未被邀请的 MBot。',
                 )}
             </p>
-            <div className="bot-room-chat__form">
-                <textarea ref={inputRef} data-testid="bot-collab-chat-input" rows={2} maxLength={2000} value={draft}
-                    placeholder={tailText(lang, 'Write a collaboration message…', '输入协作消息…')}
+            {pendingFiles.length > 0 ? (
+                <div className="bot-collab-chat__pending-files" data-testid="bot-collab-chat-pending-files">
+                    {pendingFiles.map((file, idx) => (
+                        <span key={`${file.name}-${idx}`} className="bot-collab-chat__pending-chip">
+                            <IconFile />
+                            <span>{file.name}</span>
+                            <button
+                                type="button"
+                                className="bot-collab-chat__pending-remove"
+                                aria-label={tailText(lang, `Remove ${file.name}`, `移除 ${file.name}`)}
+                                onClick={() => removePendingFile(idx)}
+                            >
+                                ×
+                            </button>
+                        </span>
+                    ))}
+                </div>
+            ) : null}
+            <div
+                className="bot-room-chat__form"
+                onDragOver={(e) => { if (api.sendWithFiles && e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
+                onDrop={(e) => {
+                    if (!api.sendWithFiles) return;
+                    if (e.dataTransfer?.files?.length) {
+                        e.preventDefault();
+                        addFiles(e.dataTransfer.files);
+                    }
+                }}
+                onPaste={(e) => {
+                    if (!api.sendWithFiles) return;
+                    if (e.clipboardData?.files?.length) {
+                        e.preventDefault();
+                        addFiles(e.clipboardData.files);
+                    }
+                }}
+            >
+                {api.sendWithFiles ? (
+                    <>
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            multiple
+                            hidden
+                            data-testid="bot-collab-chat-file-input"
+                            onChange={(e) => {
+                                addFiles(e.target.files);
+                                e.target.value = '';
+                            }}
+                        />
+                        <button
+                            type="button"
+                            className="btn-secondary bot-collab-chat__attach"
+                            data-testid="bot-collab-chat-attach"
+                            disabled={sending || pendingFiles.length >= COLLAB_MAX_FILES}
+                            title={tailText(lang, 'Attach files (up to 3, 8MB each)', '添加附件（最多 3 个，单个不超过 8MB）')}
+                            aria-label={tailText(lang, 'Attach files', '添加附件')}
+                            onClick={() => fileInputRef.current?.click()}
+                        >
+                            <IconPaperclip />
+                        </button>
+                    </>
+                ) : null}
+                <textarea ref={inputRef} data-testid="bot-collab-chat-input" rows={2} maxLength={16000} value={draft}
+                    placeholder={tailText(lang, 'Write a collaboration command or message…', '输入协作指令或消息…')}
                     onChange={(e) => { setDraft(e.target.value); autoGrow(); }}
                     onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -431,7 +643,7 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                             void send();
                         }
                     }} />
-                <button type="button" className="btn-primary bot-room-chat__send" data-testid="bot-collab-chat-send" disabled={sending || !draft.trim()} onClick={() => { void send(); }}>
+                <button type="button" className="btn-primary bot-room-chat__send" data-testid="bot-collab-chat-send" disabled={sending || (!draft.trim() && pendingFiles.length === 0)} onClick={() => { void send(); }}>
                     <IconSend />{tailText(lang, 'Send', '发送')}
                 </button>
             </div>

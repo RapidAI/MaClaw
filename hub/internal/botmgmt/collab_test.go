@@ -866,3 +866,151 @@ func TestCollabWakeRetriesTransientAdmitFailure(t *testing.T) {
 		t.Fatalf("second attempt should succeed: started=%v busy=%v", started, busy)
 	}
 }
+
+func TestCollabTeamMetadataIncludesAcceptedGuestBotsAndAppearance(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	color, shape := "#7c3aed", "cloud"
+	if _, err := svc.SetBotAppearanceForUser(ctx, "tenant-a", "bob", "bot_b1", &color, &shape); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	overview, err := svc.ListCollabs(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Entries) != 1 || len(overview.Entries[0].Bots) != 1 {
+		t.Fatalf("unexpected overview entries: %+v", overview.Entries)
+	}
+	gb := overview.Entries[0].Bots[0]
+	if gb.Color != "#7c3aed" || gb.Shape != "cloud" {
+		t.Fatalf("expected owner appearance #7c3aed/cloud on CollabBot, got %q/%q", gb.Color, gb.Shape)
+	}
+	svc.mu.Lock()
+	rec, err := svc.loadForUser(ctx, "tenant-a", "alice")
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := botTeamMetadata(&rec, "alice")
+	if !strings.Contains(team, "bot_b1\tBobBot#bob@example.com\tfalse\tcollab\tguest\tcollab") {
+		t.Fatalf("expected guest bot in alice's hub_bot_team metadata, got:\n%s", team)
+	}
+}
+
+func TestCollabWakeRunEndFallbackAndFilesAndStatus(t *testing.T) {
+	svc := collabFixture(t)
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := svc.StoreBotMailFile("tenant-a", "brief.txt", "text/plain", []byte("hello collab"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.SendCollabMessageWithFiles(ctx, "tenant-a", "alice", inv.ID, "bot_a1", "bot_b1", "帮我看一下这份资料", "c-file-1", []BotMailFile{stored})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.GetCollabThreadStatus(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || st.State != "queued" {
+		t.Fatalf("expected queued status before wake, got %+v err=%v", st, err)
+	}
+	svc.dispatchAdmit = func(context.Context, string, string, string, string, string, string) (BotAdmission, error) {
+		return BotAdmission{RunID: "run-collab-42"}, nil
+	}
+	job, ok := svc.pickDispatchJob("tenant-a", "bob", nil)
+	if !ok || job.key != "xcollab-"+note.ID {
+		t.Fatalf("expected collab wake job, got ok=%v job=%+v", ok, job)
+	}
+	if started, _ := svc.runDispatchJob("tenant-a", "bob", job); !started {
+		t.Fatal("expected collab wake job to start")
+	}
+	st, err = svc.GetCollabThreadStatus(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || st.State != "running" || st.ActiveRunID != "run-collab-42" {
+		t.Fatalf("expected running status with run-collab-42, got %+v err=%v", st, err)
+	}
+	// Guest bot finishes without calling notify_main: fallback must post reply + file.
+	svc.ReportDelegateRunEnd("tenant-a", "bob", "bot_b1", "run-collab-42", "succeeded", Reply{
+		Text: "已整理完成，请看附件摘要。",
+		Files: []ReplyFile{{
+			Name: "summary.txt",
+			MIME: "text/plain",
+			Data: "c3VtbWFyeSBib2R5", // "summary body"
+		}},
+	}, nil)
+	st, err = svc.GetCollabThreadStatus(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || st.State != "idle" {
+		t.Fatalf("expected idle status after fallback reply, got %+v err=%v", st, err)
+	}
+	msgs, err := svc.ListCollabMessages(ctx, "tenant-a", "alice", inv.ID, "bot_b1")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("expected 2 collab messages, got %d err=%v", len(msgs), err)
+	}
+	if len(msgs[0].Files) != 1 || msgs[0].Files[0].Name != "brief.txt" {
+		t.Fatalf("expected uploaded file on first message, got %+v", msgs[0].Files)
+	}
+	if msgs[1].Role != "assistant" || msgs[1].Content != "已整理完成，请看附件摘要。" || len(msgs[1].Files) != 1 || msgs[1].Files[0].Name != "summary.txt" {
+		t.Fatalf("unexpected fallback reply message: %+v", msgs[1])
+	}
+	f, raw, err := svc.ReadCollabMailFile(ctx, "tenant-a", "alice", inv.ID, "bot_b1", msgs[1].NoteID, "summary.txt")
+	if err != nil || f.Name != "summary.txt" || string(raw) != "summary body" {
+		t.Fatalf("ReadCollabMailFile failed: f=%+v raw=%q err=%v", f, string(raw), err)
+	}
+	if _, _, err := svc.ReadCollabMailFile(ctx, "tenant-a", "charlie", inv.ID, "bot_b1", msgs[1].NoteID, "summary.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected outsider charlie to be refused, got err=%v", err)
+	}
+}
+
+func TestCollabDelegateAppearsInAssignments(t *testing.T) {
+	svc := collabFixture(t)
+	ctx := context.Background()
+	inv, err := svc.CreateCollabInvite(ctx, "tenant-a", "alice", "alice@example.com", "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RespondCollabInvite(ctx, "tenant-a", "bob", inv.ID, "accept", []string{"bot_b1"}); err != nil {
+		t.Fatal(err)
+	}
+	del, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_a1", BotCrossNote{
+		Kind:   "delegate",
+		Target: "BobBot#bob@example.com",
+		Order:  "统计本周营收数据",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListAssignments(ctx, "tenant-a", "alice")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("expected 1 collab assignment, got %+v err=%v", list, err)
+	}
+	if list[0].ID != del.ID || list[0].TargetBot != "bot_b1" || list[0].State != "queued" || list[0].Task != "统计本周营收数据" {
+		t.Fatalf("unexpected queued assignment: %+v", list[0])
+	}
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "bob", "inst_b1", BotCrossNote{
+		Target:  "bot_a1",
+		Topic:   "reply",
+		Text:    "本周营收 120 万。",
+		ReplyTo: del.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = svc.ListAssignments(ctx, "tenant-a", "alice")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("expected 1 completed collab assignment, got %+v err=%v", list, err)
+	}
+	if list[0].State != "completed" || list[0].LastReport != "本周营收 120 万。" {
+		t.Fatalf("expected completed assignment with clean report, got %+v", list[0])
+	}
+}

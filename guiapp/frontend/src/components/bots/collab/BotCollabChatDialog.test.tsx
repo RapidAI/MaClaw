@@ -161,6 +161,40 @@ describe('BotCollabChatDialog', () => {
         expect(await screen.findByText("还没有消息，发一条消息开始协作。")).toBeTruthy();
         expect(messages.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
+
+    it('renders owner BotAvatar, live working status, and downloadable file chips', async () => {
+        const downloadFile = vi.fn(async () => 'C:/Downloads/MaClawCollab/report.pdf');
+        const styled: BotCollabThread = { ...outgoing, color: '#7c3aed', shape: 'cloud' };
+        const api: BotCollabChatApi = {
+            threads: vi.fn(async () => [styled]),
+            messages: vi.fn(async () => ({
+                entries: [
+                    {
+                        id: 'c1',
+                        noteId: 'note_1',
+                        seq: 1,
+                        role: 'assistant',
+                        content: '报告已生成',
+                        at: '2026-12-28T10:00:00Z',
+                        files: [{ name: 'report.pdf', size: 2048 }],
+                    },
+                ],
+                next: 1,
+                status: { state: 'running' as const, activeRunId: 'run-1' },
+            })),
+            send: vi.fn(async () => undefined),
+            downloadFile,
+        };
+        const { container } = render(<BotCollabChatDialog api={api} initialTarget={{ pseudoId: styled.id }} pollMs={60000} onClose={() => {}} lang="zh" />);
+        expect(await screen.findByText('报告已生成')).toBeTruthy();
+        const avatar = container.querySelector('.bot-avatar[data-shape="cloud"][data-color="#7c3aed"]');
+        expect(avatar).toBeTruthy();
+        expect(screen.getByTestId('bot-collab-chat-working')).toBeTruthy();
+        const fileBtn = screen.getByText('report.pdf').closest('button');
+        expect(fileBtn).toBeTruthy();
+        fireEvent.click(fileBtn!);
+        await waitFor(() => expect(downloadFile).toHaveBeenCalledWith('inv1', 'bot_b', 'note_1', 'report.pdf'));
+    });
 });
 
 describe('groupBotCollabThreads', () => {
