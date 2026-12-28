@@ -104,23 +104,27 @@ func (s *Service) CreateRequestFromMachine(ctx context.Context, tenantID, consum
 		return nil, ErrSelfShare
 	}
 
-	// Idempotent check for existing non-revoked relation (for cross-account pairs).
+	// Idempotent check for existing non-revoked relation:
+	// - cross-account: one active/pending relation per (consumer, provider)
+	// - same-account multi-instance: one active/pending relation per consumer machine instance
 	var existing *Relation
-	if !sameAccount {
+	if sameAccount {
+		existing, err = s.store.FindLatestPairByConsumerMachine(ctx, tenantID, consumerUserID, target.UserID, consumerMachineID)
+	} else {
 		existing, err = s.store.FindLatestPair(ctx, tenantID, consumerUserID, target.UserID)
-		if err != nil {
-			return nil, err
-		}
-		if existing != nil {
-			switch existing.Status {
-			case StatusPending:
-				if s.notifier != nil {
-					s.notifier.NotifyRequest(ctx, existing)
-				}
-				return existing, nil
-			case StatusActive, StatusPaused:
-				return existing, ErrAlreadyExists
+	}
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		switch existing.Status {
+		case StatusPending:
+			if s.notifier != nil {
+				s.notifier.NotifyRequest(ctx, existing)
 			}
+			return existing, nil
+		case StatusActive, StatusPaused:
+			return existing, ErrAlreadyExists
 		}
 	}
 

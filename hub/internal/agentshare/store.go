@@ -341,6 +341,31 @@ func (s *Store) FindLatestPair(ctx context.Context, tenantID, consumerUserID, pr
 	return rel, nil
 }
 
+// FindLatestPairByConsumerMachine returns the most recent non-revoked relation for a
+// same-account pair scoped to a specific requesting consumer machine instance.
+func (s *Store) FindLatestPairByConsumerMachine(ctx context.Context, tenantID, consumerUserID, providerUserID, consumerMachineID string) (*Relation, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT `+relationSelectCols+`
+		FROM agent_share_relations
+		WHERE tenant_id = ? AND consumer_user_id = ? AND provider_user_id = ? AND consumer_machine_id = ? AND status != ?
+		ORDER BY updated_at DESC LIMIT 1`,
+		tenantID, consumerUserID, providerUserID, consumerMachineID, StatusRevoked,
+	)
+	rel, err := scanRelation(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	models, err := s.ListExposedModels(ctx, rel.ID)
+	if err != nil {
+		return nil, err
+	}
+	rel.Models = models
+	return rel, nil
+}
+
 // CountRecentRequests counts how many requests a consumer created since sinceMs.
 func (s *Store) CountRecentRequests(ctx context.Context, tenantID, consumerUserID string, sinceMs int64) (int, error) {
 	var n int

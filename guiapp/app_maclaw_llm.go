@@ -1613,6 +1613,10 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 	// frontend saves with an empty Key (UI never shows a key field for OAuth),
 	// preserve the existing secrets so a model/settings save cannot wipe login.
 	providers = preserveManagedAuthSecrets(providers, cfg.MaclawLLMProviders)
+	// Agent Share entries are managed by Hub sync / WS events and unbind calls,
+	// never removed via provider-settings saves; preserve any entries missing
+	// from a stale frontend snapshot so saving another provider cannot wipe them.
+	providers = preserveAgentShareProviders(providers, cfg.MaclawLLMProviders)
 	hubStatusVerified := false
 	if current == hubServiceProviderName {
 		hasHubProvider := false

@@ -249,23 +249,28 @@ func (a *App) SyncAgentShareConsumers() error {
 		Items []AgentShareRelationDTO `json:"items"`
 	}
 	if err := a.agentShareHubRequest(context.Background(), http.MethodGet, "/api/v1/agent-share/consumed", nil, &resp); err != nil {
+		log.Printf("[agent-share] SyncAgentShareConsumers hub request failed: %v", err)
 		return err
 	}
+	log.Printf("[agent-share] SyncAgentShareConsumers fetched %d items from hub", len(resp.Items))
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return err
 	}
 	hubURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
 	localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
+	log.Printf("[agent-share] SyncAgentShareConsumers: local_machine=%s remote_count=%d", localMachineID, len(resp.Items))
 	remoteByID := make(map[string]AgentShareRelationDTO, len(resp.Items))
 	for _, item := range resp.Items {
 		// Multi-instance isolation for same-account sharing:
 		// never treat this instance's own outgoing share as a consumed provider.
 		if localMachineID != "" && item.ProviderMachineID != "" && item.ProviderMachineID == localMachineID {
+			log.Printf("[agent-share] SyncAgentShareConsumers: skip id=%s status=%s reason=own_provider provider_machine=%s consumer_machine=%s", item.ID, item.Status, item.ProviderMachineID, item.ConsumerMachineID)
 			continue
 		}
 		if localMachineID != "" && item.ConsumerUserID != "" && item.ConsumerUserID == item.ProviderUserID &&
 			item.ConsumerMachineID != "" && item.ConsumerMachineID != localMachineID {
+			log.Printf("[agent-share] SyncAgentShareConsumers: skip id=%s status=%s reason=other_consumer provider_machine=%s consumer_machine=%s", item.ID, item.Status, item.ProviderMachineID, item.ConsumerMachineID)
 			continue
 		}
 		remoteByID[item.ID] = item
@@ -284,6 +289,7 @@ func (a *App) SyncAgentShareConsumers() error {
 		}
 		rel, exists := remoteByID[p.AgentShareID]
 		if !exists || rel.Status == "revoked" || rel.Status == "rejected" {
+			log.Printf("[agent-share] SyncAgentShareConsumers: remove local id=%s exists=%v remote_status=%s", p.AgentShareID, exists, rel.Status)
 			changed = true
 			removedIDs[p.ID] = true
 			removedNames[p.Name] = true
@@ -308,8 +314,10 @@ func (a *App) SyncAgentShareConsumers() error {
 	}
 
 	if !changed {
+		log.Printf("[agent-share] SyncAgentShareConsumers: no change (remote_allowed=%d)", len(remoteByID))
 		return nil
 	}
+	log.Printf("[agent-share] SyncAgentShareConsumers: saving kept=%d removed=%d", len(kept), len(removedIDs))
 	cfg.MaclawLLMProviders = kept
 	cleanupDeletedProviderRefs(&cfg, removedIDs, removedNames)
 	if err := a.SaveConfig(cfg); err != nil {
@@ -734,9 +742,39 @@ func (a *App) upsertConsumerAgentShareProvider(rel AgentShareRelationDTO) error 
 		isOwnProvider := localMachineID != "" && rel.ProviderMachineID != "" && rel.ProviderMachineID == localMachineID
 		if !isOwnProvider {
 			cfg.MaclawLLMProviders = append(cfg.MaclawLLMProviders, buildAgentShareProvider(rel, hubURL))
+			log.Printf("[agent-share] upsertConsumerAgentShareProvider: appended id=%s status=%s total_providers=%d", rel.ID, rel.Status, len(cfg.MaclawLLMProviders))
+		} else {
+			log.Printf("[agent-share] upsertConsumerAgentShareProvider: skipped own provider id=%s local_machine=%s", rel.ID, localMachineID)
+		}
+	} else {
+		log.Printf("[agent-share] upsertConsumerAgentShareProvider: updated id=%s status=%s", rel.ID, rel.Status)
+	}
+	if err := a.SaveConfig(cfg); err != nil {
+		log.Printf("[agent-share] upsertConsumerAgentShareProvider: SaveConfig error: %v", err)
+		return err
+	}
+	return nil
+}
+
+// preserveAgentShareProviders ensures a stale SaveMaclawLLMProviders snapshot
+// cannot accidentally drop Agent Share entries that were added by WS/sync.
+func preserveAgentShareProviders(incoming, existing []corelib.MaclawLLMProvider) []corelib.MaclawLLMProvider {
+	seen := make(map[string]bool)
+	for _, p := range incoming {
+		if p.IsAgentShare && strings.TrimSpace(p.AgentShareID) != "" {
+			seen[strings.TrimSpace(p.AgentShareID)] = true
 		}
 	}
-	return a.SaveConfig(cfg)
+	out := incoming
+	for _, p := range existing {
+		sid := strings.TrimSpace(p.AgentShareID)
+		if !p.IsAgentShare || sid == "" || seen[sid] {
+			continue
+		}
+		out = append(out, p)
+		seen[sid] = true
+	}
+	return out
 }
 
 func (a *App) removeConsumerAgentShareProvider(shareID string) error {

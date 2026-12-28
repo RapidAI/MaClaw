@@ -219,4 +219,23 @@ func TestAgentShareSameAccountMultiInstance(t *testing.T) {
 	if accepted.Status != StatusActive || accepted.ProviderMachineID != "m-office" || accepted.ConsumerMachineID != "m-home" {
 		t.Fatalf("unexpected accepted state: %+v", accepted)
 	}
+
+	// Repeating the request from the same consumer machine (m-home) must NOT create a duplicate.
+	if dup, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "m-home", "alice@example.com", "again"); !errors.Is(err, ErrAlreadyExists) || dup == nil || dup.ID != rel.ID {
+		t.Fatalf("expected ErrAlreadyExists for same machine m-home, got dup=%+v err=%v", dup, err)
+	}
+
+	// A different consumer machine (m-laptop) of the same account can still request its own share.
+	rel2, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "m-laptop", "alice@example.com", "laptop")
+	if err != nil {
+		t.Fatalf("CreateRequestFromMachine from m-laptop: %v", err)
+	}
+	if rel2.ID == rel.ID || rel2.ConsumerMachineID != "m-laptop" {
+		t.Fatalf("expected distinct relation for m-laptop, got %+v", rel2)
+	}
+	// Repeating a pending request from m-laptop reuses the existing pending relation.
+	rel2Again, err := svc.CreateRequestFromMachine(ctx, "t1", "u-alice", "m-laptop", "alice@example.com", "laptop retry")
+	if err != nil || rel2Again.ID != rel2.ID {
+		t.Fatalf("expected pending reuse for m-laptop, got rel=%+v err=%v", rel2Again, err)
+	}
 }
