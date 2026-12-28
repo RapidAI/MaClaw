@@ -1,0 +1,58 @@
+name: Retry release on queue cancel
+
+# Self-healing for GitHub-hosted runner scarcity: when a Release Build run
+# completes with jobs that never got a runner (queued, then cancelled with an
+# empty step list), re-run the failed jobs once. Real compile/test failures
+# have steps and are left for the operator / converge loop. This lives in a
+# separate workflow_run listener because rerun-failed-jobs only accepts a
+# completed run — a retry job inside the same run would deadlock waiting for
+# the run to finish while it itself is still running.
+on:
+  workflow_run:
+    workflows: ["Release Build"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-queue-cancelled:
+    # One automatic retry per run: run_attempt == 1 bounds the loop when the
+    # runner pool stays down.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run jobs that never started (no runner allocated)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          never_started=0
+          page=1
+          while :; do
+            resp=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100&page=$page")
+            batch=$(printf '%s' "$resp" | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          jobs = d.get('jobs', [])
+          print(len(jobs))
+          print(sum(1 for j in jobs if j.get('conclusion') in ('failure', 'cancelled') and not j.get('steps')))
+          ")
+            read -r batch_count batch_never_started <<< "$batch"
+            never_started=$((never_started + batch_never_started))
+            if [ "$batch_count" -lt 100 ]; then break; fi
+            page=$((page + 1))
+          done
+          echo "jobs that never started (no runner allocated): $never_started"
+          if [ "$never_started" -eq 0 ]; then
+            echo "All failed jobs actually ran; leaving for operator / converge loop."
+            exit 0
+          fi
+          curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
