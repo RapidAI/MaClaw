@@ -100,6 +100,7 @@ func refuseDesktopDanger(ctx context.Context, scope agentruntime.Scope, action s
 		desktopNoteAskOrTakeover(scope.RunID)
 	}
 	if result.Run {
+		desktopbot.ForgetDangerAsk(desktopDangerAskKeys(scope)...)
 		return nil
 	}
 	return fmt.Errorf("%s", result.Error)
@@ -210,12 +211,18 @@ func resolveDesktopDangerAnswer(ctx context.Context, scope agentruntime.Scope, r
 	question, reply, _ := desktopbot.ExtractTurnAnswer(rawText)
 	if yes, ok := classifyDesktopDangerAnswer(ctx, scope, pending, question, reply); ok {
 		desktopbot.AnswerDanger(prefix, yes, now)
+		desktopbot.ForgetDangerAsk(desktopDangerAskKeys(scope)...)
 	}
 }
 
 // desktopDangerAnswerTurn resolves any pending danger holds for this instance
 // using semantic classification of the user's reply (with offline fallback).
 func desktopDangerAnswerTurn(ctx context.Context, request agentruntime.TurnRequest, scope agentruntime.Scope) {
-	content, _ := desktopTurnMessage(request)
+	content, meta := desktopTurnMessage(request)
+	if strings.TrimSpace(content) == "服务刚重启，这项任务接着做。" {
+		if orig := strings.TrimSpace(meta["bot_task"]); orig != "" {
+			content = orig
+		}
+	}
 	resolveDesktopDangerAnswer(ctx, scope, content)
 }

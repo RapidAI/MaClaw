@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, filesFromTransfer, materialLimitBytes, materialsBlock, splitMaterials, uploadMaterial, withMaterials } from './desktopBotMaterials';
-import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
+import { DesktopBotMaterialChips, DesktopBotMaterialStrip, resetSentMaterialPreviewCacheForTests } from './DesktopBotMaterialStrip';
 
 const iconLookups = vi.hoisted(() => [] as string[]);
 
@@ -114,6 +114,19 @@ describe('filesFromTransfer', () => {
         expect(got).toEqual([file]);
         expect(filesFromTransfer({ files: { length: 0 }, items: [] })).toEqual([]);
     });
+    it('does not duplicate a clipboard image when items and files have different lastModified timestamps', () => {
+        const fromItem = new File(['png-bytes'], 'image.png', { type: 'image/png', lastModified: 1700000000001 });
+        const fromFiles = new File(['png-bytes'], 'image.png', { type: 'image/png', lastModified: 1700000000015 });
+        const got = filesFromTransfer({
+            items: [{ kind: 'file', getAsFile: () => fromItem }],
+            files: [fromFiles],
+        });
+        expect(got).toEqual([fromItem]);
+    });
+    it('falls back to files when items has no files', () => {
+        const file = new File(['png-bytes'], 'image.png', { type: 'image/png' });
+        expect(filesFromTransfer({ items: [{ kind: 'string', getAsFile: () => null }], files: [file] })).toEqual([file]);
+    });
 });
 
 describe('materials block', () => {
@@ -134,6 +147,7 @@ describe('materials block', () => {
 describe('DesktopBotMaterialStrip', () => {
     afterEach(() => {
         iconLookups.length = 0;
+        resetSentMaterialPreviewCacheForTests();
         cleanup();
     });
     it('shows progress, errors and done files, and attaches picked files', async () => {
@@ -214,5 +228,71 @@ describe('DesktopBotMaterialStrip', () => {
         render(<DesktopBotMaterialStrip lang="zh" onAttach={vi.fn()} onRemove={vi.fn()} items={[]} />);
         expect(screen.queryByRole('list', { name: '已附加文件' })).toBeNull();
         expect(screen.getByTestId('desktop-bot-attach')).toBeTruthy();
+    });
+    it('renders clickable image thumbnails in the pending strip and falls back on error', async () => {
+        const onPreview = vi.fn();
+        render(<DesktopBotMaterialStrip lang="zh" onAttach={vi.fn()} onRemove={vi.fn()} onPreview={onPreview} items={[
+            { id: '1', name: 'image.png', size: 120, sent: 120, status: 'done', path: '~/素材/x/image.png', previewUrl: 'blob:test-image' },
+        ]} />);
+        const thumb = screen.getByTestId('desktop-bot-material-thumb') as HTMLButtonElement;
+        expect(thumb.querySelector('img')?.getAttribute('src')).toBe('blob:test-image');
+        fireEvent.click(thumb);
+        expect(onPreview).toHaveBeenCalledWith('blob:test-image', thumb);
+        fireEvent.error(thumb.querySelector('img')!);
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-material-thumb')).toBeNull());
+    });
+    it('renders clickable image thumbnails in sent messages from local cache or remote loader', async () => {
+        const onPreview = vi.fn();
+        const loadRemotePreview = vi.fn(async (_botId: string, path: string) =>
+            path.endsWith('remote.png') ? 'data:image/png;base64,BBBB' : '',
+        );
+        render(
+            <DesktopBotMaterialChips
+                botId="bot_1"
+                lang="zh"
+                paths={['~/素材/x/local.png', '~/素材/x/remote.png', '~/素材/x/doc.pdf']}
+                previewByPath={{ '~/素材/x/local.png': 'blob:local-img' }}
+                loadRemotePreview={loadRemotePreview}
+                onPreview={onPreview}
+            />,
+        );
+        await waitFor(() => expect(screen.getAllByTestId('desktop-bot-material-sent-thumb')).toHaveLength(2));
+        const thumbs = screen.getAllByTestId('desktop-bot-material-sent-thumb') as HTMLButtonElement[];
+        expect(thumbs[0].querySelector('img')?.getAttribute('src')).toBe('blob:local-img');
+        expect(thumbs[1].querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,BBBB');
+        expect(loadRemotePreview).toHaveBeenCalledTimes(1);
+        expect(loadRemotePreview).toHaveBeenCalledWith('bot_1', '~/素材/x/remote.png');
+        fireEvent.click(thumbs[0]);
+        expect(onPreview).toHaveBeenCalledWith('blob:local-img', thumbs[0]);
+        expect(screen.getByTestId('desktop-bot-message-materials').textContent).toContain('doc.pdf');
+    });
+    it('deduplicates concurrent remote preview fetches and caches misses', async () => {
+        const loadRemotePreview = vi.fn(async (_botId: string, path: string) =>
+            path.endsWith('shared.png') ? 'data:image/png;base64,CCCC' : '',
+        );
+        const { unmount } = render(
+            <>
+                <DesktopBotMaterialChips userId="u1" botId="bot_1" paths={['~/素材/x/shared.png']} loadRemotePreview={loadRemotePreview} />
+                <DesktopBotMaterialChips userId="u1" botId="bot_1" paths={['~/素材/x/shared.png']} loadRemotePreview={loadRemotePreview} />
+                <DesktopBotMaterialChips userId="u1" botId="bot_1" paths={['~/素材/x/missing.png']} loadRemotePreview={loadRemotePreview} />
+            </>,
+        );
+        await waitFor(() => expect(screen.getAllByTestId('desktop-bot-material-sent-thumb')).toHaveLength(2));
+        expect(loadRemotePreview).toHaveBeenCalledTimes(2);
+        unmount();
+
+        // Remounting for the same user should hit both the success cache and miss cache.
+        render(
+            <>
+                <DesktopBotMaterialChips userId="u1" botId="bot_1" paths={['~/素材/x/shared.png']} loadRemotePreview={loadRemotePreview} />
+                <DesktopBotMaterialChips userId="u1" botId="bot_1" paths={['~/素材/x/missing.png']} loadRemotePreview={loadRemotePreview} />
+            </>,
+        );
+        expect(screen.getAllByTestId('desktop-bot-material-sent-thumb')).toHaveLength(1);
+        expect(loadRemotePreview).toHaveBeenCalledTimes(2);
+
+        // A different user must not reuse the previous user's cache entry.
+        render(<DesktopBotMaterialChips userId="u2" botId="bot_1" paths={['~/素材/x/shared.png']} loadRemotePreview={loadRemotePreview} />);
+        await waitFor(() => expect(loadRemotePreview).toHaveBeenCalledTimes(3));
     });
 });

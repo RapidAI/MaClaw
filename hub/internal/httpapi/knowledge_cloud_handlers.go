@@ -61,7 +61,7 @@ func PostKnowledgeCloudImportPackage(svc *botmgmt.Service, identity botAuthentic
 		}
 		out, err := svc.ImportKnowledgePackage(r.Context(), principal.TenantID, principal.UserID, r.Header.Get("Idempotency-Key"), json.RawMessage(raw))
 		if err != nil {
-			writeKnowledgeCloudError(w, err)
+			writeKnowledgeImportError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, out)

@@ -98,6 +98,8 @@ func desktopErrorClass(out string, err error) string {
 		// intent after the second time instead of counting it as a method
 		// that might still work.
 		return "bad_args"
+	case desktopIsNodeOfflineError(err.Error()):
+		return "desktop_node_offline"
 	case strings.Contains(msg, "no docker service is assigned") || strings.Contains(msg, "desktop service was not recorded") ||
 		desktopSupervisorWarmRe.MatchString(msg):
 		return "desktop_unavailable"

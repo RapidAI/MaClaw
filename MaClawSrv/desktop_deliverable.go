@@ -30,8 +30,34 @@ func noteDesktopRequest(slot *desktopShotSlot, request string) {
 }
 
 // desktopPictureAsked reports a request that wants an image of the result.
+// Internal worker delegations, hub notices, and deferred/negated mentions of
+// screenshots ("需要开桌面/截图的活都推到明天") do not ask for a screenshot
+// in the current turn.
 func desktopPictureAsked(request string) bool {
-	return desktopShotAskedRe.MatchString(request)
+	req := strings.TrimSpace(request)
+	if req == "" {
+		return false
+	}
+	if strings.Contains(req, "（你是这件事的执行者：不要用 action=say") ||
+		strings.HasPrefix(req, "转发主人通知：") ||
+		strings.HasPrefix(req, "主人在群聊里说了话") ||
+		strings.HasPrefix(req, "你的 Hub 信箱里有其他 MBot 发来的新消息") {
+		return false
+	}
+	if !desktopShotAskedRe.MatchString(req) {
+		return false
+	}
+	// If the prompt explicitly defers or forbids desktop/screenshot work
+	// (e.g. server shutdown notice), do not treat the mention as a screenshot
+	// request for this turn.
+	if strings.Contains(req, "推到明天") || strings.Contains(req, "推迟") ||
+		strings.Contains(req, "不用截图") || strings.Contains(req, "不要截图") ||
+		strings.Contains(req, "别截图") || strings.Contains(req, "暂不截图") ||
+		strings.Contains(req, "不要截屏") || strings.Contains(req, "不用截屏") ||
+		(strings.Contains(req, "关机") && (strings.Contains(req, "不要") || strings.Contains(req, "推到") || strings.Contains(req, "暂不"))) {
+		return false
+	}
+	return true
 }
 
 // desktopSlotHasPicture reports a screenshot or a delivered image file.

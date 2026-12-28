@@ -24,12 +24,33 @@ import (
 
 const desktopScheduleTimerWakeupReason = "schedule_timer"
 
-// desktopScheduleWakeupLateness is how long after its slot an occurrence may
-// still be admitted. Scanner jitter, claim batching and one admission retry
-// must fit inside it; anything later is a missed reminder slot and is
-// skipped, matching the reminder semantics the manager clock applied to
-// desktop-bot rows (never catch up missed slots).
+// desktopScheduleWakeupLateness is how long after its slot a reminder
+// occurrence may still be admitted. Scanner jitter, claim batching and one
+// admission retry must fit inside it; anything later is a missed reminder slot
+// and is skipped, matching the reminder semantics the manager clock applied to
+// desktop-bot rows (never catch up missed reminder slots).
 const desktopScheduleWakeupLateness = 5 * time.Minute
+
+// desktopScheduleProcessCatchUpWindow is the maximum catch-up window for a
+// process-type scheduled task whose slot was missed during downtime.
+const desktopScheduleProcessCatchUpWindow = 4 * time.Hour
+
+func desktopScheduleWakeupLatenessForTask(task *scheduler.ScheduledTask) time.Duration {
+	if task == nil || !strings.EqualFold(strings.TrimSpace(task.TaskType), scheduler.TaskTypeProcess) {
+		return desktopScheduleWakeupLateness
+	}
+	if task.IntervalMinutes > 0 {
+		half := time.Duration(task.IntervalMinutes) * time.Minute / 2
+		if half < desktopScheduleWakeupLateness {
+			return desktopScheduleWakeupLateness
+		}
+		if half > desktopScheduleProcessCatchUpWindow {
+			return desktopScheduleProcessCatchUpWindow
+		}
+		return half
+	}
+	return desktopScheduleProcessCatchUpWindow
+}
 
 // desktopScheduleWakeupClockEnabled gates the migration. Default on: the
 // durable clock is the intended production behavior. Setting
@@ -176,6 +197,18 @@ func handleDesktopScheduleTimerWakeup(ctx context.Context, svc *agentservice.Ser
 		ensureDesktopScheduleWakeup(svc, *task)
 		return nil
 	}
+	// While a previous occurrence is explicitly waiting on the human's answer
+	// or manual review (e.g. an A/B confirmation card), do not fire another
+	// timer occurrence on top of it: re-firing spams duplicate confirmation
+	// prompts every interval and can overwrite waiting/user_input with
+	// timer_waiting, breaking the human's later reply routing. Chain the next
+	// slot so the schedule resumes naturally once the wait is answered.
+	if c.Status == agentservice.CommitmentStatusWaiting &&
+		(c.WaitReason == agentservice.CommitmentWaitUserInput || c.WaitReason == agentservice.CommitmentWaitManualReview) {
+		log.Printf("[desktop-schedule] skip occurrence task=%s due=%s: waiting on %s", task.ID, due.Format(time.RFC3339), c.WaitReason)
+		ensureDesktopScheduleWakeup(svc, *task)
+		return nil
+	}
 	// The wakeup must still be a slot of the current spec. An edit that moved
 	// the schedule leaves rows whose due no longer matches; firing them would
 	// run the old timetable.
@@ -188,11 +221,12 @@ func handleDesktopScheduleTimerWakeup(ctx context.Context, svc *agentservice.Ser
 	if task.LastRunAt != nil && due.Before((*task.LastRunAt).UTC()) {
 		return nil
 	}
-	// Missed reminder slots are skipped, not caught up. The lateness window
-	// covers scanner jitter and the first admission retry. Like the overlap
-	// skip above, the series' next future slot is still planned here: skipping
-	// is a per-occurrence decision, never the end of the timetable.
-	if time.Since(due) > desktopScheduleWakeupLateness {
+	// Missed reminder slots are skipped, not caught up. Process-type rows get
+	// a bounded catch-up window so a brief restart does not drop a daily job.
+	// Like the overlap skip above, the series' next future slot is still
+	// planned here: skipping is a per-occurrence decision, never the end of
+	// the timetable.
+	if time.Since(due) > desktopScheduleWakeupLatenessForTask(task) {
 		log.Printf("[desktop-schedule] skip missed occurrence task=%s due=%s", task.ID, due.Format(time.RFC3339))
 		ensureDesktopScheduleWakeup(svc, *task)
 		return nil

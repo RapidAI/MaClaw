@@ -12,6 +12,16 @@ export function reportFrontendIssue(tag: string, detail: string, extra: Record<s
     }
 }
 
+export function formatErrorStackFrames(stack: unknown, maxFrames = 6, maxChars = 400): string {
+    const lines = String(stack || '')
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean);
+    const atLines = lines.filter(line => line.startsWith('at '));
+    const chosen = atLines.length > 0 ? atLines : lines;
+    return chosen.slice(0, maxFrames).join(' | ').slice(0, maxChars);
+}
+
 let installed = false;
 
 // installFrontendIssueReporting forwards uncaught errors and rejections once.
@@ -24,7 +34,7 @@ export function installFrontendIssueReporting() {
         if (!budget()) return;
         const err = event.error as Error | undefined;
         reportFrontendIssue('window-error', `${err?.name || 'Error'}: ${err?.message || event.message || ''}`, {
-            source: String(event.filename || '').split('/').pop(), line: event.lineno, stack: String(err?.stack || '').split('\n').slice(0, 4).join(' | ').slice(0, 240),
+            source: String(event.filename || '').split('/').pop(), line: event.lineno, stack: formatErrorStackFrames(err?.stack),
         });
     });
     window.addEventListener('unhandledrejection', event => {

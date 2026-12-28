@@ -30581,6 +30581,12 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
 .wtip-section { margin-bottom: 8px; }
 .wtip-footer { display: flex; justify-content: flex-end; gap: 8px; }
 
+/* ── Onboarding Wizard dark theme ──
+ * The OnboardingWizard uses createPortal(... , document.body) and renders
+ * outside #App, so it cannot inherit dark-theme CSS variables from
+ * #App[data-ai-theme='dark']. Duplicate the variables on its own
+ * data-ai-theme attribute. Keep in sync with the #App dark theme block.
+ */
 [data-ai-theme='dark'] {
     --theme-primary: #a8a8a8;
     --theme-primary-strong: #c6c6c6;

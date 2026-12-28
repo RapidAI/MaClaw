@@ -123,13 +123,49 @@ func (s *Service) UpdateUserConfig(ctx context.Context, p Principal, next coreli
 	if err := saveUserConfigToFile(s.userConfigPath(p.TenantID, p.UserID), cfg); err != nil {
 		return nil, err
 	}
-	if err := s.refreshUserInstanceReadinessCache(p.TenantID, p.UserID, ValidateAppConfig(cfg.AppConfig), cfg.UpdatedAt); err != nil {
+	readiness := ValidateAppConfig(cfg.AppConfig)
+	if err := s.refreshUserInstanceReadinessCache(p.TenantID, p.UserID, readiness, cfg.UpdatedAt); err != nil {
 		return nil, err
 	}
 	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "config.updated", ResourceType: "user_config", ResourceID: p.UserID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID})
+	if readiness.Valid && llmCredentialConfigChanged(current.AppConfig, merged) {
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.ResumeLLMCredentialCommitmentsForUser(rctx, p.TenantID, p.UserID)
+		cancel()
+	}
 	cfg.AppConfig = effectiveLLMFlatConfig(cfg.AppConfig)
 	cfg.AppConfig = SanitizeAppConfig(cfg.AppConfig)
 	return &cfg, nil
+}
+
+// llmCredentialConfigChanged reports whether an UpdateUserConfig write
+// modified any LLM endpoint, model, provider selection, API key, or OAuth
+// token. Unrelated setting updates (such as ACP or UI preferences) must not
+// wake commitments parked on an expired LLM credential.
+func llmCredentialConfigChanged(prev, next corelib.AppConfig) bool {
+	if strings.TrimSpace(prev.MaclawLLMUrl) != strings.TrimSpace(next.MaclawLLMUrl) ||
+		strings.TrimSpace(prev.MaclawLLMKey) != strings.TrimSpace(next.MaclawLLMKey) ||
+		strings.TrimSpace(prev.MaclawLLMModel) != strings.TrimSpace(next.MaclawLLMModel) ||
+		strings.TrimSpace(prev.MaclawLLMProtocol) != strings.TrimSpace(next.MaclawLLMProtocol) ||
+		strings.TrimSpace(prev.MaclawLLMCurrentProvider) != strings.TrimSpace(next.MaclawLLMCurrentProvider) {
+		return true
+	}
+	if len(prev.MaclawLLMProviders) != len(next.MaclawLLMProviders) {
+		return true
+	}
+	for i := range prev.MaclawLLMProviders {
+		a, b := prev.MaclawLLMProviders[i], next.MaclawLLMProviders[i]
+		if strings.TrimSpace(a.Name) != strings.TrimSpace(b.Name) ||
+			strings.TrimSpace(a.URL) != strings.TrimSpace(b.URL) ||
+			strings.TrimSpace(a.Key) != strings.TrimSpace(b.Key) ||
+			strings.TrimSpace(a.Model) != strings.TrimSpace(b.Model) ||
+			strings.TrimSpace(a.Protocol) != strings.TrimSpace(b.Protocol) ||
+			strings.TrimSpace(a.OAuthAccessToken) != strings.TrimSpace(b.OAuthAccessToken) ||
+			strings.TrimSpace(a.RefreshToken) != strings.TrimSpace(b.RefreshToken) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetACPClientConfig turns the external ACP client on or off for one user

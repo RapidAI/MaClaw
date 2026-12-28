@@ -2212,6 +2212,68 @@ func (s *SQLiteStore) CountCommitmentEvents(ctx context.Context, commitmentID, t
 	return int(n), nil
 }
 
+// CountCommitmentEventsSince counts events of typ for commitmentID recorded at
+// or after since. Recurring schedule commitments live across days, so bounding
+// per-occurrence retry checks to a rolling window prevents yesterday's outage
+// from permanently exhausting today's recovery budget.
+func (s *SQLiteStore) CountCommitmentEventsSince(ctx context.Context, commitmentID, typ string, since time.Time) (int, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type=? AND created_at>=?`, strings.TrimSpace(commitmentID), strings.TrimSpace(typ), since.UTC().Unix()).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// ListWaitingRecheckCommitmentsForUser returns commitments for (tenantID, userID)
+// currently parked in waiting+recheck.
+func (s *SQLiteStore) ListWaitingRecheckCommitmentsForUser(ctx context.Context, tenantID, userID string, limit int) ([]Commitment, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE tenant_id=? AND user_id=? AND status=? AND wait_reason=? ORDER BY updated_at DESC LIMIT ?`, strings.TrimSpace(tenantID), strings.TrimSpace(userID), CommitmentStatusWaiting, CommitmentWaitRecheck, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Commitment
+	for rows.Next() {
+		c, err := scanCommitment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// HasPendingConditionRecheckWakeup reports whether commitmentID has a pending
+// blocker_recheck wakeup whose payload names conditionKind.
+func (s *SQLiteStore) HasPendingConditionRecheckWakeup(ctx context.Context, commitmentID, conditionKind string) (bool, error) {
+	conditionKind = strings.TrimSpace(conditionKind)
+	if conditionKind == "" {
+		return false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM wakeups WHERE commitment_id=? AND reason=? AND status='pending'`, strings.TrimSpace(commitmentID), CommitmentBlockerRecheckReason)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		var p struct {
+			ConditionKind string `json:"condition_kind"`
+		}
+		if err := json.Unmarshal([]byte(raw), &p); err == nil && strings.TrimSpace(p.ConditionKind) == conditionKind {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 func (s *SQLiteStore) ListCommitmentsForUser(ctx context.Context, tenantID, userID string, limit int) ([]Commitment, error) {
 	if limit <= 0 {
 		limit = 100

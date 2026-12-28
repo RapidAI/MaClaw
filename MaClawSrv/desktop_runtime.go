@@ -530,7 +530,12 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	desktopHandBackOnDoneTurn(ctx, request, scope)
 	// The person's 确认 / 拒绝 (button or typed) answers this bot's held command.
 	desktopDangerAnswerTurn(ctx, request, scope)
-	if turnMsg, _ := desktopTurnMessage(request); turnMsg != "" {
+	if turnMsg, meta := desktopTurnMessage(request); turnMsg != "" {
+		if strings.TrimSpace(turnMsg) == "服务刚重启，这项任务接着做。" {
+			if orig := strings.TrimSpace(meta["bot_task"]); orig != "" {
+				turnMsg = orig
+			}
+		}
 		ctx = withDesktopTurnText(ctx, turnMsg)
 	}
 	// A supplement queued for the next iteration means the person changed the

@@ -821,3 +821,115 @@ func TestKnowledgeCloudHoldSurvivesAnUnknownLocalList(t *testing.T) {
 		t.Fatalf("an unknown local list dropped the withdrawals: %#v", state.Holds)
 	}
 }
+
+type recordingKnowledgeCloudAPI struct {
+	fakeKnowledgeCloud
+	rawBodies [][]byte
+}
+
+func (r *recordingKnowledgeCloudAPI) ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (string, error) {
+	r.mu.Lock()
+	r.rawBodies = append(r.rawBodies, append([]byte(nil), pkg...))
+	r.mu.Unlock()
+	return r.serveImport(idempotencyKey, pkg), nil
+}
+
+// Retrying the same batch must send the exact same package_id, created_at,
+// serialized JSON bytes, and Idempotency-Key so MaClawSrv replays the job
+// instead of returning 409 "job idempotency key conflicts with a different request".
+func TestKnowledgeCloudSyncPushOneBatchIsDeterministicAcrossRetries(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	source := saveSyncTitle(t, store, "m_self", "Retry Note", "same body every retry")
+	api := &recordingKnowledgeCloudAPI{}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	cycle := &knowledgeCloudSyncCycle{
+		API:       api,
+		Store:     store,
+		MachineID: "m_self",
+		State:     &state,
+		Budget:    syncTestBudget(),
+	}
+	if _, err := cycle.pushOneBatch(context.Background(), []knowledge.Source{source}); err != nil {
+		t.Fatalf("first pushOneBatch: %v", err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := cycle.pushOneBatch(context.Background(), []knowledge.Source{source}); err != nil {
+		t.Fatalf("second pushOneBatch: %v", err)
+	}
+	if len(api.idemKeys) != 2 || len(api.rawBodies) != 2 {
+		t.Fatalf("expected 2 imports, got keys=%d bodies=%d", len(api.idemKeys), len(api.rawBodies))
+	}
+	if api.idemKeys[0] != api.idemKeys[1] {
+		t.Fatalf("idempotency keys differed across retries: %q vs %q", api.idemKeys[0], api.idemKeys[1])
+	}
+	if !strings.HasPrefix(api.idemKeys[0], "kcx2_") {
+		t.Fatalf("expected kcx2_ key prefix to bypass poisoned legacy kcx_ jobs, got %q", api.idemKeys[0])
+	}
+	if string(api.rawBodies[0]) != string(api.rawBodies[1]) {
+		t.Fatalf("serialized package differed across retries:\nfirst:  %s\nsecond: %s", api.rawBodies[0], api.rawBodies[1])
+	}
+	var pkg struct {
+		Manifest struct {
+			PackageID string `json:"package_id"`
+			CreatedAt string `json:"created_at"`
+		} `json:"manifest"`
+	}
+	if err := json.Unmarshal(api.rawBodies[0], &pkg); err != nil {
+		t.Fatalf("unmarshal package: %v", err)
+	}
+	wantPkgID := knowledgeCloudIdempotencyKey("m_self", []knowledge.Source{source})
+	if pkg.Manifest.PackageID != wantPkgID {
+		t.Fatalf("manifest.package_id = %q, want %q", pkg.Manifest.PackageID, wantPkgID)
+	}
+}
+
+type failNthImportKnowledgeCloudAPI struct {
+	fakeKnowledgeCloud
+	failAt int
+	calls  int
+}
+
+func (f *failNthImportKnowledgeCloudAPI) ImportPackage(ctx context.Context, idempotencyKey string, pkg []byte) (string, error) {
+	f.mu.Lock()
+	f.calls++
+	call := f.calls
+	f.mu.Unlock()
+	if call == f.failAt {
+		return "", fmt.Errorf("simulated failure on batch %d", call)
+	}
+	return f.serveImport(idempotencyKey, pkg), nil
+}
+
+// When batch 1 succeeds and batch 2 fails, batch 1's cloud IDs must still be
+// recorded in the mapping book instead of being dropped on early return.
+func TestKnowledgeCloudSyncRecordsMappingsWhenLaterBatchFails(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	s1 := saveSyncTitle(t, store, "m_self", "Note One", "body one")
+	s2 := saveSyncTitle(t, store, "m_self", "Note Two", "body two")
+	api := &failNthImportKnowledgeCloudAPI{failAt: 2}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	budget := syncTestBudget()
+	budget.MaxSourcesPerBatch = 1
+	budget.MaxBatchesPerCycle = 2
+	result, err := runSyncCycle(store, "m_self", &state, api, budget)
+	if err != nil {
+		t.Fatalf("runSyncCycle: %v", err)
+	}
+	if result.Pushed != 1 {
+		t.Fatalf("pushed = %d, want 1", result.Pushed)
+	}
+	if len(state.Mappings) != 1 {
+		t.Fatalf("mappings = %#v, want 1 recorded mapping for the succeeded batch", state.Mappings)
+	}
+	if _, ok := state.Mappings[s1.ID]; !ok {
+		if _, ok2 := state.Mappings[s2.ID]; !ok2 {
+			t.Fatalf("expected either %s or %s to be mapped, got %#v", s1.ID, s2.ID, state.Mappings)
+		}
+	}
+	if state.PendingPush != 1 {
+		t.Fatalf("pending_push = %d, want 1", state.PendingPush)
+	}
+	if len(result.Warnings) == 0 || !strings.Contains(result.Warnings[0], "第 2 批推送失败") {
+		t.Fatalf("expected batch 2 failure warning, got %v", result.Warnings)
+	}
+}

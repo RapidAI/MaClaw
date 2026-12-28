@@ -38,6 +38,19 @@ export interface MaterialItem {
     status: MaterialStatus;
     path?: string;
     error?: string;
+    previewUrl?: string;
+}
+
+const MATERIAL_IMAGE_EXTENSIONS = new Set([
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif',
+]);
+
+export function isMaterialImage(nameOrPath: string, mime?: string): boolean {
+    if (mime && mime.trim().toLowerCase().startsWith('image/')) return true;
+    const base = (nameOrPath || '').split(/[\\/]/).pop()?.trim() || '';
+    const dot = base.lastIndexOf('.');
+    if (dot < 0) return false;
+    return MATERIAL_IMAGE_EXTENSIONS.has(base.slice(dot).toLowerCase());
 }
 
 export interface MaterialChunkReply {
@@ -178,15 +191,16 @@ interface TransferFileSource {
 }
 
 // filesFromTransfer reads a paste or drop. Items of kind file come first,
-// because a Windows screenshot is often absent from the FileList, then the
-// FileList. The same file on both sides is kept once.
+// because a Windows screenshot is often absent from the FileList; when items
+// already carry files, skip the FileList so synthetic clipboard files (whose
+// lastModified differs across items/files) are never added twice.
 export function filesFromTransfer(data: TransferFileSource | null | undefined): File[] {
     if (!data) return [];
     const seen = new Set<string>();
     const out: File[] = [];
     const push = (file: File | null | undefined) => {
         if (!file) return;
-        const key = `${file.name}\0${file.size}\0${file.lastModified}`;
+        const key = `${file.name}\0${file.size}\0${file.type || ''}`;
         if (seen.has(key)) return;
         seen.add(key);
         out.push(file);
@@ -198,6 +212,7 @@ export function filesFromTransfer(data: TransferFileSource | null | undefined): 
             if (item && item.kind === 'file' && item.getAsFile) push(item.getAsFile());
         }
     }
+    if (out.length > 0) return out;
     const files = data.files;
     if (files) {
         for (let i = 0; i < files.length; i++) push(files[i]);

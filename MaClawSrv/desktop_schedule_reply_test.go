@@ -450,3 +450,188 @@ func TestDesktopStripSilentTokenToleratesFormatting(t *testing.T) {
 		t.Fatalf("expected real news kept, got out=%q silent=%v", out, silent)
 	}
 }
+
+func TestDesktopScheduleSilencesWatchdogStopWithoutDeliverables(t *testing.T) {
+	dir := t.TempDir()
+	oldLedger := desktopLedgerDir
+	desktopLedgerDir = func() string { return dir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+
+	oldCompose := desktopScheduleReplyCompose
+	oldModel := desktopScheduleReplyModelConfig
+	t.Cleanup(func() {
+		desktopScheduleReplyCompose = oldCompose
+		desktopScheduleReplyModelConfig = oldModel
+	})
+	called := false
+	desktopScheduleReplyModelConfig = func(context.Context, *agentservice.Service, agentruntime.Scope, *agentservice.Run) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "http://model.test", Model: "m"}, true
+	}
+	desktopScheduleReplyCompose = func(context.Context, corelib.MaclawLLMConfig, *http.Client, agent.DesktopReplyInput) (string, error) {
+		called = true
+		return "should not be called", nil
+	}
+
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u", InstanceID: "i", RunID: "run_sched_wd_offline"}
+	t.Cleanup(func() { desktopWatchdogEnd(scope.RunID) })
+	for i := 0; i < watchdogErrStop; i++ {
+		desktopWatchdogBefore(scope, "open_screen", map[string]any{"i": i})
+		desktopWatchdogAfter(scope, errors.New("这台内网电脑暂时连不上"))
+	}
+	reply, ok := desktopWatchdogVerdict(scope.RunID)
+	if !ok {
+		t.Fatal("expected watchdog verdict after consecutive offline errors")
+	}
+	if strings.Contains(reply, "当前页面") || !strings.Contains(reply, "这台内网电脑暂时连不上") {
+		t.Fatalf("interactive watchdog reply should name offline desktop, not current page: %q", reply)
+	}
+
+	run := &agentservice.Run{
+		ID:             scope.RunID,
+		Status:         agentservice.RunStatusPaused,
+		WaitingForUser: true,
+		Metadata:       map[string]string{"bot_origin": "schedule", "control_input": "true", agentservice.TaskOutcomeKey: agentservice.TaskOutcomeBlocked},
+	}
+	msg := &agentservice.Message{
+		Content:  reply,
+		Metadata: map[string]string{"send_to_user": reply, "send_to_user_kind": "report", agentservice.TaskOutcomeKey: agentservice.TaskOutcomeBlocked},
+	}
+	receipt := desktopEnsureReceipt(scope, run, msg, nil, false, false)
+	if receipt == nil || receipt.Metadata["watchdog_schedule_silent"] != "1" {
+		t.Fatalf("expected watchdog_schedule_silent=1, got %+v", receipt)
+	}
+	desktopScheduleReplyRewrite(context.Background(), &agentservice.Service{}, scope, run, receipt)
+	if called {
+		t.Fatal("generic watchdog stop on schedule must not invoke rewrite model")
+	}
+	if receipt.Content != "" || receipt.Metadata["send_to_user"] != "" || receipt.Metadata["send_to_user_kind"] != "" {
+		t.Fatalf("expected silenced schedule receipt, got content=%q meta=%#v", receipt.Content, receipt.Metadata)
+	}
+	if run.WaitingForUser || run.Status == agentservice.RunStatusPaused {
+		t.Fatalf("silenced schedule run must not stay paused/waiting: status=%s waiting=%v", run.Status, run.WaitingForUser)
+	}
+	if receipt.Metadata[agentservice.TaskOutcomeKey] != "" {
+		t.Fatalf("silenced schedule receipt must clear user-waiting task_outcome, got %q", receipt.Metadata[agentservice.TaskOutcomeKey])
+	}
+}
+
+func TestDesktopScheduleKeepsActionableLLMAuthWatchdogError(t *testing.T) {
+	dir := t.TempDir()
+	oldLedger := desktopLedgerDir
+	desktopLedgerDir = func() string { return dir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u", InstanceID: "i", RunID: "run_sched_wd_llm_auth"}
+	t.Cleanup(func() { desktopWatchdogEnd(scope.RunID) })
+	for i := 0; i < watchdogErrStop; i++ {
+		desktopWatchdogBefore(scope, "open_screen", map[string]any{"i": i})
+		desktopWatchdogAfter(scope, errors.New("LLM call failed: 模型服务 认证失败，API Key 无效或已过期 (HTTP 401)"))
+	}
+	reply, ok := desktopWatchdogVerdict(scope.RunID)
+	if !ok || !strings.Contains(reply, "认证失败") {
+		t.Fatalf("expected actionable auth failure in watchdog reply, got ok=%v reply=%q", ok, reply)
+	}
+	run := &agentservice.Run{
+		ID:       scope.RunID,
+		Status:   agentservice.RunStatusPaused,
+		Metadata: map[string]string{"bot_origin": "schedule", "control_input": "true"},
+	}
+	msg := &agentservice.Message{
+		Content:  reply,
+		Metadata: map[string]string{"send_to_user": reply, "send_to_user_kind": "report"},
+	}
+	receipt := desktopEnsureReceipt(scope, run, msg, nil, false, false)
+	if receipt.Metadata["watchdog_schedule_silent"] == "1" {
+		t.Fatalf("actionable LLM auth failure on schedule must not be silenced: %+v", receipt)
+	}
+}
+
+func TestDesktopWatchdogReplyDoesNotLeakRawShortToolError(t *testing.T) {
+	got := desktopWatchdogReplyWithError("errors", "boom")
+	if strings.Contains(got, "boom") {
+		t.Fatalf("raw short tool error should not leak into user-facing watchdog reply: %q", got)
+	}
+}
+
+func TestDesktopScheduleSilencesBareGenericWatchdogDraft(t *testing.T) {
+	oldCompose := desktopScheduleReplyCompose
+	oldModel := desktopScheduleReplyModelConfig
+	t.Cleanup(func() {
+		desktopScheduleReplyCompose = oldCompose
+		desktopScheduleReplyModelConfig = oldModel
+	})
+	called := false
+	desktopScheduleReplyModelConfig = func(context.Context, *agentservice.Service, agentruntime.Scope, *agentservice.Run) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "http://model.test", Model: "m"}, true
+	}
+	desktopScheduleReplyCompose = func(context.Context, corelib.MaclawLLMConfig, *http.Client, agent.DesktopReplyInput) (string, error) {
+		called = true
+		return "should not be called", nil
+	}
+
+	for _, why := range []string{"errors", "loop", "stalled", "refused"} {
+		draft := desktopWatchdogReply(why)
+		run := &agentservice.Run{ID: "run_sched_generic_" + why, Metadata: map[string]string{"bot_origin": "schedule", "control_input": "true"}}
+		msg := &agentservice.Message{
+			Content:  draft,
+			Metadata: map[string]string{"send_to_user": draft, "send_to_user_kind": "report"},
+		}
+		desktopScheduleReplyRewrite(context.Background(), &agentservice.Service{}, agentruntime.Scope{}, run, msg)
+		if called {
+			t.Fatalf("why=%s: bare watchdog reply should be silenced without calling rewrite model", why)
+		}
+		if msg.Content != "" || msg.Metadata["send_to_user"] != "" {
+			t.Fatalf("why=%s: expected silenced message, got content=%q meta=%#v", why, msg.Content, msg.Metadata)
+		}
+	}
+}
+
+func TestDesktopScheduleKeepsWatchdogStopWithDeliverables(t *testing.T) {
+	dir := t.TempDir()
+	oldLedger := desktopLedgerDir
+	desktopLedgerDir = func() string { return dir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+
+	oldCompose := desktopScheduleReplyCompose
+	oldModel := desktopScheduleReplyModelConfig
+	t.Cleanup(func() {
+		desktopScheduleReplyCompose = oldCompose
+		desktopScheduleReplyModelConfig = oldModel
+	})
+	desktopScheduleReplyModelConfig = func(context.Context, *agentservice.Service, agentruntime.Scope, *agentservice.Run) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "http://model.test", Model: "m"}, true
+	}
+	desktopScheduleReplyCompose = func(context.Context, corelib.MaclawLLMConfig, *http.Client, agent.DesktopReplyInput) (string, error) {
+		return "论文摘要文件已经写好了，但发布步骤没成功。", nil
+	}
+
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u", InstanceID: "i", RunID: "run_sched_wd_delivered"}
+	t.Cleanup(func() { desktopWatchdogEnd(scope.RunID) })
+	desktopWatchdogBefore(scope, "file_write", map[string]any{"action": "file_write", "path": "/home/desktop/summary.md", "content": "x"})
+	desktopWatchdogResult(scope, "file_write", map[string]any{"action": "file_write", "path": "/home/desktop/summary.md", "content": "x"}, "wrote", nil)
+	for i := 0; i < watchdogErrStop; i++ {
+		desktopWatchdogBefore(scope, "click", map[string]any{"i": i})
+		desktopWatchdogAfter(scope, errors.New("boom"))
+	}
+	reply, ok := desktopWatchdogVerdict(scope.RunID)
+	if !ok {
+		t.Fatal("expected watchdog verdict")
+	}
+	run := &agentservice.Run{
+		ID:       scope.RunID,
+		Status:   agentservice.RunStatusPaused,
+		Metadata: map[string]string{"bot_origin": "schedule", "control_input": "true"},
+	}
+	msg := &agentservice.Message{
+		Content:  reply,
+		Metadata: map[string]string{"send_to_user": reply, "send_to_user_kind": "report"},
+	}
+	receipt := desktopEnsureReceipt(scope, run, msg, nil, false, false)
+	if receipt.Metadata["watchdog_schedule_silent"] == "1" {
+		t.Fatalf("run with deliverables must not be marked silent: %+v", receipt)
+	}
+	desktopScheduleReplyRewrite(context.Background(), &agentservice.Service{}, scope, run, receipt)
+	if receipt.Content != "论文摘要文件已经写好了，但发布步骤没成功。" {
+		t.Fatalf("expected rewritten concrete summary, got %q", receipt.Content)
+	}
+}

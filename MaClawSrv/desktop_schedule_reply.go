@@ -174,6 +174,15 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	if !desktopRunIsScheduleOrigin(run) {
 		return
 	}
+	// A scheduled round that hit a watchdog stop with no concrete deliverable
+	// (for example, the remote desktop was offline) must not push generic
+	// "这一步连续几次没走通…麻烦看下当前页面" boilerplate into the user's chat:
+	// the user is not looking at any page and has no actionable context.
+	if msg.Metadata != nil && strings.TrimSpace(msg.Metadata["watchdog_schedule_silent"]) == "1" {
+		desktopScheduleReplyLog(run, "silenced watchdog stop on schedule")
+		desktopSilenceScheduleRun(run, msg)
+		return
+	}
 	// The model's own call is the only sign that the person already got a
 	// message: the host stamps its receipt on the same field afterwards.
 	modelSpoke := desktopModelSpoke(run.ID)
@@ -191,9 +200,14 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		desktopScheduleReplyLog(run, "no draft")
 		return
 	}
+	if desktopIsGenericWatchdogReply(draft) {
+		desktopScheduleReplyLog(run, "silenced generic watchdog reply on schedule")
+		desktopSilenceScheduleRun(run, msg)
+		return
+	}
 	if stripped, silent := desktopStripSilentToken(draft); silent {
 		desktopScheduleReplyLog(run, "silent token")
-		desktopSilenceScheduleMessage(msg)
+		desktopSilenceScheduleRun(run, msg)
 		return
 	} else if stripped != draft {
 		draft = stripped
@@ -210,7 +224,7 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	previous := desktopScheduleLastRoundForRun(ctx, svc, scope, run)
 	if previous != "" && desktopScheduleSameVisibleRound(previous, draft) {
 		desktopScheduleReplyLog(run, "the same as the previous round")
-		desktopSilenceScheduleMessage(msg)
+		desktopSilenceScheduleRun(run, msg)
 		return
 	}
 	// The host's own completion word ("做成了。") is not part of what the
@@ -224,7 +238,7 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	// not be asked to write the sentence again.
 	draft = desktopbot.StripCommandText(draft)
 	if draft == "" {
-		desktopSilenceScheduleMessage(msg)
+		desktopSilenceScheduleRun(run, msg)
 		desktopScheduleReplyLog(run, "draft was only a command")
 		return
 	}
@@ -271,7 +285,7 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 	}
 	if stripped, silent := desktopStripSilentToken(text); silent {
 		desktopScheduleReplyLog(run, "rewrite decided silent (no new update)")
-		desktopSilenceScheduleMessage(msg)
+		desktopSilenceScheduleRun(run, msg)
 		return
 	} else if stripped != text {
 		text = stripped
@@ -294,6 +308,55 @@ func desktopScheduleReplyRewrite(ctx context.Context, svc *agentservice.Service,
 		msg.Metadata["send_to_user_kind"] = "report"
 	}
 	desktopScheduleReplyLog(run, "rewritten")
+}
+
+// desktopIsGenericWatchdogReply reports whether text is one of the bare
+// generic watchdog stop or context-free failure fallback sentences (with no
+// concrete files, links, or job details attached). On a scheduled round, those
+// sentences give the user no actionable context and should stay silent.
+func desktopIsGenericWatchdogReply(text string) bool {
+	cleaned := strings.TrimSpace(desktopScheduleCleanPersonText(text))
+	if cleaned == "" {
+		cleaned = strings.TrimSpace(text)
+	}
+	if cleaned == "" {
+		return false
+	}
+	for _, why := range []string{"loop", "errors", "refused", "stalled", ""} {
+		if cleaned == strings.TrimSpace(desktopWatchdogReply(why)) {
+			return true
+		}
+	}
+	switch cleaned {
+	case desktopWatchdogNodeOfflineReply,
+		"这件我没做成，中途出了问题，我停在当前页面，没有重复提交任何东西。你说一声我再试一次。",
+		"这件我没做成，中途出了问题。你说一声我再试一次。":
+		return true
+	}
+	return false
+}
+
+// desktopSilenceScheduleRun silences the message and clears any user-waiting
+// state on the run so PersistRunReceipt does not leave a silent scheduled run
+// paused and waiting for user input on a message the user never saw.
+func desktopSilenceScheduleRun(run *agentservice.Run, msg *agentservice.Message) {
+	desktopSilenceScheduleMessage(msg)
+	if msg != nil && msg.Metadata != nil {
+		if oc := strings.TrimSpace(msg.Metadata[agentservice.TaskOutcomeKey]); agentservice.TaskOutcomeNeedsUser(oc) {
+			delete(msg.Metadata, agentservice.TaskOutcomeKey)
+		}
+	}
+	if run != nil {
+		run.WaitingForUser = false
+		if run.Status == agentservice.RunStatusPaused {
+			run.Status = agentservice.RunStatusSucceeded
+		}
+		if run.Metadata != nil {
+			if oc := strings.TrimSpace(run.Metadata[agentservice.TaskOutcomeKey]); agentservice.TaskOutcomeNeedsUser(oc) {
+				delete(run.Metadata, agentservice.TaskOutcomeKey)
+			}
+		}
+	}
 }
 
 // desktopSilenceScheduleMessage clears every user-visible field of a scheduled

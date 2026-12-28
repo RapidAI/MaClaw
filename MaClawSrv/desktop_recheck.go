@@ -172,8 +172,10 @@ type desktopConditionRecheckHandler func(context.Context, *agentservice.Service,
 // condition kinds. A new wait that can clear by itself joins here instead
 // of adding another branch that half the paths forget.
 var desktopConditionRecheckHandlers = map[string]desktopConditionRecheckHandler{
-	agentservice.CommitmentConditionMachine:     desktopHandleMachineRecheck,
-	agentservice.CommitmentConditionDesktopBusy: desktopHandleDesktopBusyRecheck,
+	agentservice.CommitmentConditionMachine:        desktopHandleMachineRecheck,
+	agentservice.CommitmentConditionDesktopBusy:    desktopHandleDesktopBusyRecheck,
+	agentservice.CommitmentConditionDesktopOffline: desktopHandleDesktopOfflineRecheck,
+	agentservice.CommitmentConditionLLMCredential:  desktopHandleLLMCredentialRecheck,
 }
 
 func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, wakeup agentservice.Wakeup) error {
@@ -277,6 +279,104 @@ func desktopBusyConditionCleared(ctx context.Context, c agentservice.Commitment,
 	return true
 }
 
+// desktopOfflineConditionCleared reports whether the bot's remote desktop is
+// reachable again. Resolves the isolated desktop account binding first so
+// Hub/supervisor reconnect probes use the bot's real desktop owner account
+// rather than the service principal. Swappable in tests.
+var desktopOfflineConditionCleared = func(ctx context.Context, c agentservice.Commitment, payload desktopRecheckPayload) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rctx, cancel := context.WithTimeout(ctx, desktopRecheckProbeBudget)
+	defer cancel()
+	tenantID := strings.TrimSpace(c.TenantID)
+	userID := strings.TrimSpace(c.UserID)
+	instanceID := strings.TrimSpace(payload.InstanceID)
+	if account, ok := desktopAccountForInstance(instanceID); ok {
+		userID = account.UserID
+		if strings.TrimSpace(account.TenantID) != "" {
+			tenantID = account.TenantID
+		}
+	}
+	scope := agentruntime.Scope{
+		TenantID:   tenantID,
+		UserID:     userID,
+		InstanceID: instanceID,
+		SessionID:  c.SessionID,
+	}
+	return strings.TrimSpace(desktopOutageReconnect(rctx, scope)) == ""
+}
+
+// desktopHandleDesktopOfflineRecheck checks whether an unreachable remote
+// desktop has come back online. Once reachable, it continues the duty without
+// waiting for a human message.
+func desktopHandleDesktopOfflineRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload desktopRecheckPayload) error {
+	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitRecheck {
+		return nil
+	}
+	if desktopOfflineConditionCleared(ctx, c, payload) {
+		log.Printf("[desktop-recheck] remote desktop is back online commitment=%s", c.ID)
+		return svc.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "远程桌面已经重新连上了，接着做刚才未完成的任务。")
+	}
+	attempt, planned, err := svc.ScheduleDesktopOfflineCheck(ctx, c.ID, payload.Blocker, payload.InstanceID)
+	if err != nil {
+		log.Printf("[desktop-recheck] desktop offline schedule commitment=%s failed: %v", c.ID, err)
+		return err
+	}
+	if !planned {
+		log.Printf("[desktop-recheck] desktop offline giving up commitment=%s", c.ID)
+		return svc.FallbackCommitmentToPerson(ctx, c.ID, agentservice.CommitmentDesktopOfflineFallbackAsk)
+	}
+	log.Printf("[desktop-recheck] remote desktop still offline commitment=%s attempt=%d", c.ID, attempt)
+	return nil
+}
+
+// desktopLLMCredentialConditionCleared reports whether the user's LLM config
+// has been updated since the commitment parked (e.g., GUI re-login or API key
+// sync). Swappable in tests.
+var desktopLLMCredentialConditionCleared = func(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload desktopRecheckPayload) bool {
+	if svc == nil {
+		return false
+	}
+	cfg, err := svc.GetRawUserConfig(ctx, agentservice.Principal{TenantID: c.TenantID, UserID: c.UserID})
+	if err != nil || cfg == nil {
+		return false
+	}
+	if !agentservice.ValidateAppConfig(cfg.AppConfig).Valid {
+		return false
+	}
+	parkedUnix, err := strconv.ParseInt(strings.TrimSpace(payload.ParkedAt), 10, 64)
+	if err != nil || parkedUnix <= 0 {
+		return false
+	}
+	return cfg.UpdatedAt.UTC().Unix() > parkedUnix
+}
+
+// desktopHandleLLMCredentialRecheck checks whether the user's LLM credentials
+// have recovered since the duty parked. GUI updates also trigger immediate
+// resumption via UpdateUserConfig -> ResumeLLMCredentialCommitmentsForUser;
+// this periodic check acts as a durable safety net.
+func desktopHandleLLMCredentialRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload desktopRecheckPayload) error {
+	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitRecheck {
+		return nil
+	}
+	if desktopLLMCredentialConditionCleared(ctx, svc, c, payload) {
+		log.Printf("[desktop-recheck] llm credential recovered commitment=%s", c.ID)
+		return svc.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "模型服务凭证已恢复，接着做刚才中断的任务。")
+	}
+	attempt, planned, err := svc.ScheduleLLMCredentialCheck(ctx, c.ID, payload.Blocker, payload.InstanceID)
+	if err != nil {
+		log.Printf("[desktop-recheck] llm credential schedule commitment=%s failed: %v", c.ID, err)
+		return err
+	}
+	if !planned {
+		log.Printf("[desktop-recheck] llm credential giving up commitment=%s", c.ID)
+		return svc.FallbackCommitmentToPerson(ctx, c.ID, agentservice.CommitmentLLMCredentialFallbackAsk)
+	}
+	log.Printf("[desktop-recheck] llm credential still unavailable commitment=%s attempt=%d", c.ID, attempt)
+	return nil
+}
+
 // desktopRecheckProbeBudget is how long one machine check may take.
 //
 // It is shorter than the wakeup handler's own budget on purpose: the probe
@@ -295,6 +395,7 @@ type desktopRecheckPayload struct {
 	UserID        string `json:"user_id"`
 	SessionID     string `json:"session_id"`
 	Target        string `json:"target"`
+	ParkedAt      string `json:"parked_at"`
 }
 
 // desktopMachineConditionCleared asks whether the machine the duty needs is

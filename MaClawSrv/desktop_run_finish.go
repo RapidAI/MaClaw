@@ -179,6 +179,8 @@ func desktopBlockerKind(class string) (kind string, self bool) {
 		return "payment_canceled", false
 	case "publish_needs_confirmation", "consent_dialog":
 		return "permission", false
+	case "desktop_node_offline":
+		return "desktop_offline", false
 	case "desktop_unavailable":
 		return "computer", false
 	case desktopMachineConditionClass:
@@ -204,6 +206,8 @@ func desktopBlockerWords(kind string) string {
 		return "支付授权"
 	case "permission":
 		return "需要你确认"
+	case "desktop_offline":
+		return "这台远程桌面暂时连不上"
 	case "computer":
 		return "这台 Bot 的电脑不可用"
 	case "person_machine":
@@ -232,6 +236,8 @@ func desktopUnblockFor(kind string, self bool, ask string) string {
 		return "你补充这一步缺少的信息"
 	case "account":
 		return "你指定要用的账号"
+	case "desktop_offline":
+		return "等这台远程桌面重新上线，我会自己复查并接着做"
 	case "computer":
 		return "把这个 MBot 换到有桌面服务的节点，或改用云端电脑"
 	case "person_machine":
@@ -807,14 +813,24 @@ func (f desktopRunFinish) Sentence() string {
 func desktopRunFinishSentence(f desktopRunFinish) string {
 	if f.Status == "success" {
 		s := "做成了。"
+		hasPaymentSuccess := false
 		for _, line := range f.Results {
 			if strings.TrimSpace(line) == "支付结果：成功" {
 				s = "购物成功。"
+				hasPaymentSuccess = true
 				break
 			}
 		}
 		if len(f.Results) > 0 {
-			s += "\n" + strings.Join(f.Results, "\n")
+			joined := strings.Join(f.Results, "\n")
+			// Never prepend a contradictory "做成了。" in front of a reply that
+			// explicitly states the action did not succeed, is rate-limited, or
+			// is still blocked (e.g. "现在没改成：GitHub 接口配额用完了").
+			if !hasPaymentSuccess && desktopOutcomeSaysNotDone.MatchString(joined) {
+				s = joined
+			} else {
+				s += "\n" + joined
+			}
 		}
 		switch f.Next {
 		case "improve":

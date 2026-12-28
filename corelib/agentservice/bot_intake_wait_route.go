@@ -707,6 +707,12 @@ func (s *Service) routeWaitingReplyWithOptions(ctx context.Context, commitments 
 	answered := make([]answeredCandidate, 0, len(candidates))
 	for _, c := range candidates {
 		question := waitQuestionFor(c)
+		// When a classifier is available and the waiting commitment has no
+		// explicit question (e.g. a blocked/failed run parked without ask_user),
+		// do not hijack unrelated free-text messages as an "answer".
+		if question == "" && classify != nil {
+			continue
+		}
 		if _, ok := desktopbot.DetectPendingAnswer(content, question); !ok {
 			continue
 		}

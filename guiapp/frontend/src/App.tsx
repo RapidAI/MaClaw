@@ -262,6 +262,7 @@ import type { RemoteCenterHubOption, SidebarHubCredits, SidebarLLMProviderSummar
 import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard } from './appLazyComponents';
 import { bindDesktopBotResultStore } from './components/bots/desktopBotResultStore';
 import { BotsPageErrorBoundary } from './components/bots/BotsPageErrorBoundary';
+import { AIAssistantErrorBoundary } from './components/ai/AIAssistantErrorBoundary';
 import { desktopBotAccountId } from './components/bots/desktopBots';
 import { meetingRecordCommand, meetingRecordFailMessage, meetingRecordTaskTitle } from './components/pages/utilitiesMeetingRecord';
 import { type ExpertDefinition } from './components/ai/expertTypes';
@@ -6767,6 +6768,7 @@ ${instruction}`;
                         </div>
                     }>
                     <div className="ai-main-panel-shell">
+                    <AIAssistantErrorBoundary lang={lang}>
                     <AIAssistantPanel
                             onClose={handleAssistantCloseToSettings}
                             startOnWorkbenchHome
@@ -6852,6 +6854,7 @@ ${instruction}`;
                             window={assistantPanelWindow}
                             sidebarToggles={assistantSidebarToggles}
                     />
+                    </AIAssistantErrorBoundary>
                     <BubaoWorkbenchHost
                         lang={lang}
                         defaultOpen={bubaoCoverDefaultOpen}

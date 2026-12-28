@@ -329,10 +329,22 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	s.syncCommitmentOpenQuestion(db, lease, run)
 	s.parkMachineConditionCommitment(db, lease, run)
 	s.retireUnaskedInternalWakeWait(db, lease)
-	if scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"]); scheduleTaskID != "" && run.Status == RunStatusSucceeded {
+	scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"])
+	if scheduleTaskID == "" {
+		scheduleTaskID = ScheduleTaskIDFromCommitmentID(lease.CommitmentID)
+	}
+	if scheduleTaskID != "" && run.Status == RunStatusSucceeded {
 		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
 			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
 		}
+	}
+	if run.Status == RunStatusSucceeded && strings.TrimSpace(run.TenantID) != "" && strings.TrimSpace(run.UserID) != "" {
+		// Any succeeded run for this user proves their LLM credentials are
+		// currently working (e.g. Hub-side OAuth refresh or upstream recovery),
+		// so wake any sibling commitments still parked on llm_credential.
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.ResumeLLMCredentialCommitmentsForUser(rctx, run.TenantID, run.UserID)
+		cancel()
 	}
 	if run.Status == RunStatusInterrupted || run.Status == RunStatusPaused || run.Status == RunStatusFailed {
 		s.saveCommitmentTerminalCheckpoint(db, lease, run)
@@ -348,7 +360,7 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	}
 	if c, err := db.GetCommitment(context.Background(), lease.CommitmentID); err == nil {
 		s.ensureManualReviewRecovery(context.Background(), db, c, time.Minute)
-		s.ensureWaitingCommitmentReminder(context.Background(), db, c, 30*time.Minute)
+		s.ensureWaitingCommitmentReminder(context.Background(), db, c, commitmentReminderInterval(c))
 	}
 	// A missed supplement may have reopened the commitment and installed a due
 	// recovery wakeup inside the finish transaction. Scan promptly instead of
@@ -437,6 +449,34 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 		s.parkDesktopBusyCommitment(ctx, db, lease, c, blocker)
 		return
 	}
+	// A run that failed because the LLM API key or OAuth access token was
+	// invalid/expired waits for credential recovery (either pushed from the
+	// GUI via UpdateUserConfig or refreshed by Hub) and auto-resumes.
+	if isLLMCredentialFailureRun(run, askedQuestion) {
+		c, err := db.GetCommitment(ctx, lease.CommitmentID)
+		if err != nil {
+			return
+		}
+		if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitManualReview && c.WaitReason != CommitmentWaitUserInput) {
+			return
+		}
+		s.parkLLMCredentialCommitment(ctx, db, lease, c, blocker)
+		return
+	}
+	// A run that stopped because the bot's remote desktop machine was
+	// temporarily unreachable ("这台内网电脑暂时连不上" / node_offline) waits
+	// for the desktop to come back online and auto-resumes.
+	if blocker == "desktop_offline" || isDesktopNodeOfflineRun(run, askedQuestion) {
+		c, err := db.GetCommitment(ctx, lease.CommitmentID)
+		if err != nil {
+			return
+		}
+		if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
+			return
+		}
+		s.parkDesktopOfflineCommitment(ctx, db, lease, c, blocker)
+		return
+	}
 	if blocker == "" || !commitmentMachineBlockers[blocker] {
 		return
 	}
@@ -499,10 +539,15 @@ func (s *Service) queueConditionWaitNotice(ctx context.Context, db *SQLiteStore,
 		return
 	}
 	body := "这项任务在等一个会自己恢复的条件，我会自己复查，条件解除就接着做。"
-	if kind == CommitmentConditionDesktopBusy {
+	switch kind {
+	case CommitmentConditionDesktopBusy:
 		body = "桌面正被你使用，我先等它空出来，会自动继续；你用完了直接告诉我也可以。"
-	} else if kind == CommitmentConditionMachine {
+	case CommitmentConditionMachine:
 		body = "这一步在等那台机器回来，我会自己复查，机器回来就接着做。"
+	case CommitmentConditionDesktopOffline:
+		body = "远程桌面暂时连不上，我会定期复查，桌面恢复在线后自动接着做。"
+	case CommitmentConditionLLMCredential:
+		body = "模型服务凭证暂时失效，凭证恢复或你在客户端重新登录后会自动接着做。"
 	}
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	payload := `{"instance_id":` + quoteJSON(instanceID) + `,"commitment_id":` + quoteJSON(c.ID) + `,"session_id":` + quoteJSON(c.SessionID) + `,"bot_id":` + quoteJSON(c.BotID) + `,"condition_kind":` + quoteJSON(kind) + `}`
@@ -609,13 +654,23 @@ func commitmentMachineRecheckDelay(attempt int) time.Duration {
 // using the bot's desktop. The condition clears when they finish; the duty
 // checks itself and continues without a typed reply.
 const (
-	CommitmentConditionMachine       = "machine"
-	CommitmentConditionDesktopBusy   = "desktop_busy"
-	CommitmentDesktopBusyMaxAttempts = 6
+	CommitmentConditionMachine         = "machine"
+	CommitmentConditionDesktopBusy     = "desktop_busy"
+	CommitmentConditionDesktopOffline  = "desktop_offline"
+	CommitmentConditionLLMCredential   = "llm_credential"
+	CommitmentDesktopBusyMaxAttempts   = 6
+	CommitmentDesktopOfflineMaxAttempts = 12
+	CommitmentLLMCredentialMaxAttempts = 12
 
-	commitmentEventDesktopBusyCheck  = "desktop_busy_check_scheduled"
-	commitmentDesktopBusyFirstDelay  = time.Minute
-	CommitmentDesktopBusyFallbackAsk = "桌面上你的事做完了吗？用完了桌面就跟我说一声，或者点下面的选项，我就接着做。"
+	commitmentEventDesktopBusyCheck     = "desktop_busy_check_scheduled"
+	commitmentEventDesktopOfflineCheck  = "desktop_offline_check_scheduled"
+	commitmentEventLLMCredentialCheck   = "llm_credential_check_scheduled"
+	commitmentDesktopBusyFirstDelay     = time.Minute
+	commitmentDesktopOfflineFirstDelay  = 2 * time.Minute
+	commitmentLLMCredentialFirstDelay   = 3 * time.Minute
+	CommitmentDesktopBusyFallbackAsk    = "桌面上你的事做完了吗？用完了桌面就跟我说一声，或者点下面的选项，我就接着做。"
+	CommitmentDesktopOfflineFallbackAsk = "远程桌面一直没连上。等桌面恢复在线后跟我说一声，我就接着做。"
+	CommitmentLLMCredentialFallbackAsk  = "模型服务凭证一直未恢复，请在客户端重新登录或更新 API Key 后告诉我，我就接着做。"
 )
 
 // commitmentDesktopBusyWords are the host's own sentences for a desktop the
@@ -720,6 +775,242 @@ func commitmentDesktopBusyRecheckDelay(attempt int) time.Duration {
 	default:
 		return 20 * time.Minute
 	}
+}
+
+func isDesktopNodeOfflineText(text string) bool {
+	if strings.Contains(text, "这台内网电脑暂时连不上") {
+		return true
+	}
+	low := strings.ToLower(text)
+	return strings.Contains(low, "node_offline") || strings.Contains(low, "desktop_node_offline")
+}
+
+func isDesktopNodeOfflineRun(run *Run, askedQuestion string) bool {
+	if run == nil {
+		return false
+	}
+	if isDesktopNodeOfflineText(askedQuestion) || isDesktopNodeOfflineText(run.Error) {
+		return true
+	}
+	if DesktopStopCause != nil {
+		if code, ok := DesktopStopCause(run.ID); ok && strings.TrimSpace(code) == "desktop_offline" {
+			return true
+		}
+	}
+	return false
+}
+
+func isLLMCredentialFailureText(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	if strings.Contains(s, "模型服务 认证失败") || strings.Contains(s, "API Key 无效或已过期") {
+		return true
+	}
+	low := strings.ToLower(s)
+	for _, needle := range []string{
+		"invalid access token",
+		"invalid_api_key",
+		"invalid api key",
+		"incorrect api key",
+		"token has expired",
+		"access token expired",
+		"expired access token",
+		"oauth2 access token could not be validated",
+		"http 401",
+		"status 401",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLLMCredentialFailureRun(run *Run, askedQuestion string) bool {
+	if run == nil {
+		return false
+	}
+	if run.Status != RunStatusFailed && run.Status != RunStatusPaused {
+		return false
+	}
+	return isLLMCredentialFailureText(run.Error) || isLLMCredentialFailureText(askedQuestion)
+}
+
+func (s *Service) parkDesktopOfflineCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string) {
+	question := "远程桌面暂时连不上，我会自己复查，桌面恢复在线后自动接着做。"
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionDesktopOffline, question, CommitmentDesktopOfflineFallbackAsk, "desktop_offline_wait_started",
+		func() (int, bool, error) {
+			return s.ScheduleDesktopOfflineCheck(ctx, c.ID, blocker, instanceID)
+		})
+}
+
+// ScheduleDesktopOfflineCheck plans the next self-check for an unreachable
+// remote desktop. Uses a 24-hour rolling attempt count so recurring schedules
+// get a fresh recovery budget each day.
+func (s *Service) ScheduleDesktopOfflineCheck(ctx context.Context, commitmentID, blocker, instanceID string) (int, bool, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return 0, false, fmt.Errorf("commitment store is unavailable")
+	}
+	commitmentID = strings.TrimSpace(commitmentID)
+	now := time.Now().UTC()
+	prior, err := db.CountCommitmentEventsSince(ctx, commitmentID, commitmentEventDesktopOfflineCheck, now.Add(-24*time.Hour))
+	if err != nil {
+		return 0, false, err
+	}
+	attempt := prior + 1
+	if attempt > CommitmentDesktopOfflineMaxAttempts {
+		return attempt, false, nil
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return attempt, false, err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return attempt, false, nil
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"condition_kind": CommitmentConditionDesktopOffline,
+		"blocker":        strings.TrimSpace(blocker),
+		"attempt":        strconv.Itoa(attempt),
+		"instance_id":    strings.TrimSpace(instanceID),
+		"tenant_id":      c.TenantID,
+		"user_id":        c.UserID,
+		"session_id":     c.SessionID,
+	})
+	fireKey := commitmentID + ":desktop-offline-recheck:" + strconv.Itoa(c.ExecutionEpoch) + ":" + strconv.Itoa(attempt)
+	delay := commitmentDesktopOfflineFirstDelay
+	if prior > 0 {
+		delay = commitmentDesktopOfflineRecheckDelay(attempt)
+	}
+	if _, created, err := db.EnsureWakeup(ctx, commitmentID, fireKey, CommitmentBlockerRecheckReason, string(payload), now.Add(delay)); err != nil {
+		return attempt, false, err
+	} else if !created {
+		return attempt, true, nil
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, commitmentEventDesktopOfflineCheck, "maclawsrv", `{"attempt":`+strconv.Itoa(attempt)+`}`)
+	return attempt, true, nil
+}
+
+func commitmentDesktopOfflineRecheckDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 2:
+		return 3 * time.Minute
+	case attempt <= 4:
+		return 5 * time.Minute
+	case attempt <= 7:
+		return 10 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
+}
+
+func (s *Service) parkLLMCredentialCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string) {
+	question := "模型服务凭证暂时失效，凭证恢复或客户端重新登录后会自动接着做。"
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionLLMCredential, question, CommitmentLLMCredentialFallbackAsk, "llm_credential_wait_started",
+		func() (int, bool, error) {
+			return s.ScheduleLLMCredentialCheck(ctx, c.ID, blocker, instanceID)
+		})
+}
+
+// ScheduleLLMCredentialCheck plans the next self-check for an expired/invalid
+// LLM credential. GUI config updates also wake parked commitments immediately
+// via ResumeLLMCredentialCommitmentsForUser.
+func (s *Service) ScheduleLLMCredentialCheck(ctx context.Context, commitmentID, blocker, instanceID string) (int, bool, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return 0, false, fmt.Errorf("commitment store is unavailable")
+	}
+	commitmentID = strings.TrimSpace(commitmentID)
+	now := time.Now().UTC()
+	prior, err := db.CountCommitmentEventsSince(ctx, commitmentID, commitmentEventLLMCredentialCheck, now.Add(-24*time.Hour))
+	if err != nil {
+		return 0, false, err
+	}
+	attempt := prior + 1
+	if attempt > CommitmentLLMCredentialMaxAttempts {
+		return attempt, false, nil
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return attempt, false, err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return attempt, false, nil
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"condition_kind": CommitmentConditionLLMCredential,
+		"blocker":        strings.TrimSpace(blocker),
+		"attempt":        strconv.Itoa(attempt),
+		"instance_id":    strings.TrimSpace(instanceID),
+		"tenant_id":      c.TenantID,
+		"user_id":        c.UserID,
+		"session_id":     c.SessionID,
+		"parked_at":      strconv.FormatInt(now.Unix(), 10),
+	})
+	fireKey := commitmentID + ":llm-credential-recheck:" + strconv.Itoa(c.ExecutionEpoch) + ":" + strconv.Itoa(attempt)
+	delay := commitmentLLMCredentialFirstDelay
+	if prior > 0 {
+		delay = commitmentLLMCredentialRecheckDelay(attempt)
+	}
+	if _, created, err := db.EnsureWakeup(ctx, commitmentID, fireKey, CommitmentBlockerRecheckReason, string(payload), now.Add(delay)); err != nil {
+		return attempt, false, err
+	} else if !created {
+		return attempt, true, nil
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, commitmentEventLLMCredentialCheck, "maclawsrv", `{"attempt":`+strconv.Itoa(attempt)+`}`)
+	return attempt, true, nil
+}
+
+func commitmentLLMCredentialRecheckDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 2:
+		return 5 * time.Minute
+	case attempt <= 5:
+		return 10 * time.Minute
+	case attempt <= 8:
+		return 20 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
+// ResumeLLMCredentialCommitmentsForUser immediately resumes any commitments
+// belonging to (tenantID, userID) that are parked waiting for LLM credential
+// recovery. Called when the GUI or operator updates the user's LLM config.
+func (s *Service) ResumeLLMCredentialCommitmentsForUser(ctx context.Context, tenantID, userID string) int {
+	if s == nil {
+		return 0
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	waiting, err := db.ListWaitingRecheckCommitmentsForUser(ctx, tenantID, userID, 50)
+	if err != nil || len(waiting) == 0 {
+		return 0
+	}
+	resumed := 0
+	for _, c := range waiting {
+		okWake, err := db.HasPendingConditionRecheckWakeup(ctx, c.ID, CommitmentConditionLLMCredential)
+		if err != nil || !okWake {
+			continue
+		}
+		if err := s.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "模型服务凭证已更新恢复，接着做刚才中断的任务。"); err != nil {
+			log.Printf("[commitment] resume llm_credential commitment=%s failed: %v", c.ID, err)
+			continue
+		}
+		log.Printf("[commitment] resumed llm_credential commitment=%s", c.ID)
+		resumed++
+	}
+	return resumed
 }
 
 // ResumeCommitmentAfterConditionCleared continues a duty whose machine
@@ -2154,9 +2445,26 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 			return
 		}
 	}
+	// A worker bot handling an internal cross-bot delegation (xdel-) reports
+	// back to its router bot via action=report; unless it explicitly asked the
+	// human a question, it must not also push a duplicate "final" notification
+	// directly to the human.
+	sess, hasSess := commitmentSession(context.Background(), db, c.TenantID, c.UserID, c.SessionID)
+	if hasSess && hubDelegateSessionKey(sessionClientKey(sess)) && sessionIsUnaskedHubDispatch(sess) {
+		return
+	}
 	body, keep := commitmentNotificationBody(commitmentNotificationText(s.store, c, run))
 	if !keep {
 		return
+	}
+	// An internal Hub mailbox wake (xwake-) whose only reply is "没有新消息" /
+	// "信箱里没有新消息" carries zero new information for the human and must
+	// stay silent instead of nagging them seconds after an open question.
+	if hasSess && hubInternalWakeSessionKey(sessionClientKey(sess)) && sessionIsUnaskedHubDispatch(sess) {
+		trimmed := strings.TrimSpace(body)
+		if strings.HasPrefix(trimmed, "没有新消息") || strings.HasPrefix(trimmed, "信箱里没有新消息") || strings.HasPrefix(trimmed, "暂无新消息") || strings.HasPrefix(trimmed, "没有新增") {
+			return
+		}
 	}
 	payload := `{"run_id":` + quoteJSON(run.ID) + `,"assistant_message_id":` + quoteJSON(run.AssistantMessageID) + `,"instance_id":` + quoteJSON(run.InstanceID) + `,"task_outcome":` + quoteJSON(run.Metadata[TaskOutcomeKey]) + `}`
 	n := NotificationOutbox{
@@ -2446,6 +2754,9 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
 		meta["commitment_current_spec"] = spec
 	}
+	if scheduleTaskID := ScheduleTaskIDFromCommitmentID(c.ID); scheduleTaskID != "" {
+		meta["schedule_task"] = scheduleTaskID
+	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
 	content := restartNoticeContinue
 	if manualReview {
@@ -2520,6 +2831,9 @@ func (s *Service) resumeCommitmentWithNoteSource(ctx context.Context, db *SQLite
 	}
 	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
 		meta["commitment_current_spec"] = spec
+	}
+	if scheduleTaskID := ScheduleTaskIDFromCommitmentID(c.ID); scheduleTaskID != "" {
+		meta["schedule_task"] = scheduleTaskID
 	}
 	if source = strings.TrimSpace(source); source != "" && source != "user" {
 		meta["commitment_answer_source"] = source
@@ -2845,6 +3159,10 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
 		return nil
 	}
+	if s.commitmentIsUnaskedHubDispatchWithDB(ctx, db, c) {
+		_ = db.CancelCommitment(ctx, c.ID, "internal_wake_blocked", "unasked hub dispatch skipped reminder")
+		return nil
+	}
 	now := time.Now().UTC()
 	waitingSince := c.UpdatedAt
 	if waitingSince.IsZero() {
@@ -2879,6 +3197,18 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		s.processDueCommitmentNotifications(db)
 		return nil
 	}
+	var reminderOptions []string
+	var hasPendingAsk bool
+	{
+		proj := commitmentProjection(c)
+		if sessionAsk := pendingAskOfCommitmentSession(ctx, db, &proj); sessionAsk != nil {
+			hasPendingAsk = true
+		}
+		attachCommitmentPendingAsk(ctx, db, &proj)
+		if proj.PendingAsk != nil {
+			reminderOptions = proj.PendingAsk.Options
+		}
+	}
 	body := strings.TrimSpace(c.OpenQuestion)
 	if body == "" && c.WaitReason == CommitmentWaitManualReview {
 		if blocker := strings.TrimSpace(c.Blocker); blocker != "" {
@@ -2886,6 +3216,15 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		} else {
 			body = "这项任务需要人工确认后才能安全继续。请回复是否继续，或明确说取消。"
 		}
+	}
+	if body == "" && c.WaitReason == CommitmentWaitUserInput && !hasPendingAsk {
+		// No explicit OpenQuestion and no pending ask card: the bot already
+		// delivered a failure/status report rather than asking the person a
+		// question. Do not re-send that wall of text as a "reminder".
+		next := now.Add(commitmentReminderInterval(c))
+		fireKey := c.ID + ":user-input-reminder:" + strconv.FormatInt(next.Unix(), 10)
+		_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, next)
+		return nil
 	}
 	if body == "" && strings.TrimSpace(c.SessionID) != "" {
 		if msgs, err := s.store.ListMessages(c.SessionID); err == nil {
@@ -2902,15 +3241,16 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		}
 	}
 	if body == "" {
-		body = "这项任务还在等你的输入。回复后我会继续。"
-	}
-	var reminderOptions []string
-	{
-		proj := commitmentProjection(c)
-		attachCommitmentPendingAsk(ctx, db, &proj)
-		if proj.PendingAsk != nil {
-			reminderOptions = proj.PendingAsk.Options
+		title := strings.TrimSpace(commitmentWaitTitle(c))
+		if title == "" || strings.HasPrefix(title, "这一轮是例行检查") || strings.HasPrefix(title, "主人在群聊里说了话") || strings.HasPrefix(title, "你的 Hub 信箱里") || strings.HasPrefix(title, "转发主人通知") {
+			// Never push a zero-information "这项任务还在等你的输入" reminder
+			// when neither the question nor a human-readable task title exists.
+			next := now.Add(commitmentReminderInterval(c))
+			fireKey := c.ID + ":user-input-reminder:" + strconv.FormatInt(next.Unix(), 10)
+			_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, next)
+			return nil
 		}
+		body = "之前那件「" + title + "」还在等你的回复，有空回一句我就接着做。"
 	}
 	if len(reminderOptions) > 0 {
 		labels := make([]string, 0, len(reminderOptions))
@@ -3199,11 +3539,27 @@ func (s *Service) recoverCommitmentsMissingForwardPath(ctx context.Context, db *
 				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitManualReview:
-			if s.ensureManualReviewRecovery(ctx, db, c, 0) || s.ensureWaitingCommitmentReminder(ctx, db, c, 0) {
+			waitingSince := c.UpdatedAt
+			if waitingSince.IsZero() {
+				waitingSince = c.CreatedAt
+			}
+			remDelay := waitingSince.Add(commitmentReminderInterval(c)).Sub(now)
+			if remDelay < 0 {
+				remDelay = 0
+			}
+			if s.ensureManualReviewRecovery(ctx, db, c, 0) || s.ensureWaitingCommitmentReminder(ctx, db, c, remDelay) {
 				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput:
-			if s.ensureWaitingCommitmentReminder(ctx, db, c, 0) {
+			waitingSince := c.UpdatedAt
+			if waitingSince.IsZero() {
+				waitingSince = c.CreatedAt
+			}
+			remDelay := waitingSince.Add(commitmentReminderInterval(c)).Sub(now)
+			if remDelay < 0 {
+				remDelay = 0
+			}
+			if s.ensureWaitingCommitmentReminder(ctx, db, c, remDelay) {
 				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitExternalJob:
@@ -3248,11 +3604,11 @@ func (s *Service) RecoverCommitmentsAtStartup(ctx context.Context) int {
 				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitManualReview:
-			if s.ensureManualReviewRecovery(ctx, db, c, 0) || s.ensureWaitingCommitmentReminder(ctx, db, c, 30*time.Minute) {
+			if s.ensureManualReviewRecovery(ctx, db, c, 0) || s.ensureWaitingCommitmentReminder(ctx, db, c, commitmentReminderInterval(c)) {
 				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput:
-			if s.ensureWaitingCommitmentReminder(ctx, db, c, 30*time.Minute) {
+			if s.ensureWaitingCommitmentReminder(ctx, db, c, commitmentReminderInterval(c)) {
 				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitExternalJob:

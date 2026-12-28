@@ -92,13 +92,14 @@ describe('one ack bubble per command', () => {
         expect(again).toBe(messages);
         expect(messages.filter(item => item.ack).map(item => item.content)).toEqual([model]);
     });
-    it('replaces a placeholder in place when the model line arrives later', () => {
+    it('never posts a mechanical placeholder bubble and lands only the model line when it arrives', () => {
         const pending = 'm-late';
         let messages = landFirstAck(turn(pending, 'desktop-bot-late'), [pending, 'desktop-bot-late'], neutral, 'zh-Hans', () => 'ack-p');
+        expect(messages.filter(item => item.ack)).toHaveLength(0);
         messages = landFirstAck(messages, [pending, 'desktop-bot-late'], model, 'zh-Hans', () => 'ack-m');
         const acks = messages.filter(item => item.ack);
         expect(acks).toHaveLength(1);
-        expect(acks[0].id).toBe('ack-p');
+        expect(acks[0].id).toBe('ack-m');
         expect(acks[0].content).toBe(model);
         expect(acks[0].understood).toBe(true);
     });
@@ -155,15 +156,12 @@ describe('one ack bubble per command', () => {
         expect(ack?.ackFor).not.toBe(pending);
         expect(ack?.understood).toBe(true);
     });
-    it('does not mark a placeholder as understood', () => {
+    it('drops a mechanical placeholder instead of showing it as a chat bubble', () => {
         const pending = 'm-stock';
         const next = landFirstAck(turn(pending, 'desktop-bot-stock'), [pending, 'desktop-bot-stock'], neutral, 'zh-Hans', () => 'ack-stock');
-        const ack = next.find(item => item.ack);
-        expect(ack?.content).toBe(neutral);
-        expect(ack?.understood).toBe(false);
-        expect(desktopBotIsPlaceholderAck(ack?.content || '', 'zh-Hans')).toBe(true);
+        expect(next.find(item => item.ack)).toBeUndefined();
     });
-    it('does not let one command’s placeholder swallow the next command', () => {
+    it('does not let a dropped placeholder block the next command’s real ack', () => {
         const first = turn('m-1', 'desktop-bot-1');
         const landed = landFirstAck(first, ['u-m-1', 'm-1', 'desktop-bot-1'], neutral, 'zh-Hans', () => 'ack-1');
         const secondUser: DesktopBotMessage = { id: 'u-m-2', role: 'user', content: '再做另一个' };
@@ -171,20 +169,18 @@ describe('one ack bubble per command', () => {
         const both = [...landed, secondUser, secondPending];
         const next = landFirstAck(both, ['u-m-2', 'm-2', 'desktop-bot-2'], model, 'zh-Hans', () => 'ack-2');
         const acks = next.filter(item => item.ack);
-        expect(acks).toHaveLength(2);
-        expect(acks[0].content).toBe(neutral);
-        expect(acks[0].ackFor).toBe('u-m-1');
-        expect(acks[1].content).toBe(model);
-        expect(acks[1].ackFor).toBe('u-m-2');
-        expect(acks[1].id).not.toBe(acks[0].id);
+        expect(acks).toHaveLength(1);
+        expect(acks[0].content).toBe(model);
+        expect(acks[0].ackFor).toBe('u-m-2');
+        expect(acks[0].id).toBe('ack-2');
     });
-    it('marks client-side local acks and clears localAck when the server intake replaces them', () => {
+    it('keeps a real local ack sentence without overwriting it when server intake arrives later', () => {
         const base = turn('m-local', 'desktop-bot-local');
         const local = landFirstAck(base, ['u-m-local', 'm-local', 'desktop-bot-local'], '我去帮你查一下。', 'zh-Hans', () => 'ack-local', undefined, true);
         expect(local.find(item => item.ack)?.localAck).toBe(true);
         const server = landFirstAck(local, ['u-m-local', 'm-local', 'desktop-bot-local'], model, 'zh-Hans', () => 'ack-srv');
         expect(server.find(item => item.ack)?.localAck).toBeUndefined();
-        expect(server.find(item => item.ack)?.content).toBe(model);
+        expect(server.find(item => item.ack)?.content).toBe('我去帮你查一下。');
     });
 });
 

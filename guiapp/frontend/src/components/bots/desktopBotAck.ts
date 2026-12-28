@@ -396,6 +396,10 @@ export function landFirstAck<T extends FirstAckMessage>(
     if (!text || keys.length === 0) return messages;
     const keySet = new Set(keys);
     const incomingPlaceholder = desktopBotIsPlaceholderAck(text, lang);
+    // Never emit a mechanical stock placeholder ("好，我先做着。", "收到，正在看。")
+    // as a chat bubble — the status row already shows the bot is working, and
+    // posting a stock line only to overwrite it 1-2s later feels robotic.
+    if (incomingPlaceholder) return messages;
     const assistantAnchorAt = messages.findIndex(
         item => item.role === 'assistant' && !item.ack && (keySet.has(item.id) || (!!item.requestId && keySet.has(item.requestId))),
     );
@@ -425,15 +429,32 @@ export function landFirstAck<T extends FirstAckMessage>(
     if (ackAt >= 0) {
         const current = messages[ackAt];
         const currentPlaceholder = desktopBotIsPlaceholderAck(String(current.content || ''), lang);
-        const canReplace = currentPlaceholder || (current.localAck === true && localAck !== true);
-        if (!canReplace || incomingPlaceholder) return messages;
+        // Never overwrite a real, non-placeholder sentence that is already
+        // visible to the user (avoids jarring flash-and-replace). If a server
+        // intake arrives after a real local ack, keep the shown wording and
+        // simply clear localAck so sync treats it as settled.
+        if (!currentPlaceholder) {
+            if (current.localAck === true && localAck !== true && !incomingPlaceholder) {
+                const next = messages.slice();
+                next[ackAt] = {
+                    ...current,
+                    localAck: undefined,
+                    understood: true,
+                    ackFor: current.ackFor || ackFor,
+                    ...(options && options.length ? { options } : {}),
+                };
+                return next;
+            }
+            return messages;
+        }
+        if (incomingPlaceholder) return messages;
         const next = messages.slice();
         next[ackAt] = {
             ...current,
             content: text,
             ack: true,
             localAck: localAck === true ? true : undefined,
-            understood: (currentPlaceholder || current.localAck === true) ? !incomingPlaceholder : current.understood === true,
+            understood: true,
             ackFor: current.ackFor || ackFor,
             ...(options && options.length ? { options } : {}),
         };

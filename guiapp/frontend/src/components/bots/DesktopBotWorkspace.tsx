@@ -3,7 +3,7 @@ import { DesktopBotOptionChips } from './DesktopBotOptionChips';
 import { DesktopBotInquiryCard, askUserAllowsMultiple } from './DesktopBotInquiryCard';
 import { DesktopBotOnboardingCard } from './DesktopBotOnboardingCard';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
-import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, formatMaterialSize, materialLimitBytes, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
+import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, formatMaterialSize, isMaterialImage, materialLimitBytes, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
 import { createPortal } from 'react-dom';
 import { Z } from '../ui/zIndex';
 import { useDialog } from '../CustomDialog';
@@ -4927,6 +4927,33 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     // Files waiting to go with the next message, per bot. Each uploads to the
     // bot's ~/素材/<bot>/ folder as soon as it is attached.
     const [materialsByBot, setMaterialsByBot] = useState<Record<string, MaterialItem[]>>({});
+    const [materialPreviewByBot, setMaterialPreviewByBot] = useState<Record<string, Record<string, string>>>({});
+    const materialObjectUrlsRef = useRef<Set<string>>(new Set());
+    const revokeMaterialObjectUrl = useCallback((url: string | undefined) => {
+        if (!url || !materialObjectUrlsRef.current.has(url)) return;
+        materialObjectUrlsRef.current.delete(url);
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(url);
+        }
+    }, []);
+    useEffect(() => {
+        setMaterialPreviewByBot({});
+    }, [userId]);
+    useEffect(() => () => {
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            for (const url of materialObjectUrlsRef.current) URL.revokeObjectURL(url);
+        }
+        materialObjectUrlsRef.current.clear();
+    }, []);
+    const loadRemoteMaterialPreview = useCallback(async (botId: string, filePath: string): Promise<string> => {
+        const saved = await FetchDesktopBotContainerFile(botId, filePath);
+        if (!saved) return '';
+        const shot = await ReadDesktopBotShot(saved) as { mime?: string; MIME?: string; data?: string; Data?: string } | undefined;
+        const mime = String(shot?.mime || shot?.MIME || '').trim().toLowerCase();
+        const data = String(shot?.data || shot?.Data || '').replace(/\s+/g, '');
+        if (!mime.startsWith('image/') || !data) return '';
+        return `data:${mime};base64,${data}`;
+    }, []);
     // The team's material upload limit. The Hub stores it; a Hub that predates
     // the setting (or a failed read) keeps the 200 MB fallback the Hub itself
     // enforces. Mirrored in a ref so the attach callback reads the latest value.
@@ -4970,7 +4997,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         const maxBytes = allowOversize ? MATERIAL_HARD_MAX_BYTES : materialMaxBytesRef.current;
         for (const file of files) {
             const id = materialUploadId();
-            const item: MaterialItem = { id, name: file.name || 'file', size: file.size, sent: 0, status: 'uploading' };
+            let previewUrl: string | undefined;
+            if (isMaterialImage(file.name || '', file.type) && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                try {
+                    previewUrl = URL.createObjectURL(file);
+                    materialObjectUrlsRef.current.add(previewUrl);
+                } catch {
+                    previewUrl = undefined;
+                }
+            }
+            const item: MaterialItem = { id, name: file.name || 'file', size: file.size, sent: 0, status: 'uploading', previewUrl };
             setMaterialsByBot(current => ({ ...current, [botId]: [...(current[botId] || []), item] }));
             void uploadMaterial(
                 file,
@@ -10953,7 +10989,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             if (userIdRef.current !== ownerId) return;
             const noteId = messageID();
             const wrote = !!line && !desktopBotIsPlaceholderAck(line, langNow);
-            commit(botId, [...transcriptForBot(ownerId, botId), { id: noteId, role: 'assistant', content: wrote ? line : (receipt?.stage === 'queued' ? desktopBotFoldFallback(optionCtx.kind, langNow, option) : (line || desktopBotNeutralAck(optionCtx))), ack: true, supplementId: supplementId || undefined, supplementRunId: runId || undefined }]);
+            const finalLine = wrote ? line : (receipt?.stage === 'queued' ? desktopBotFoldFallback(optionCtx.kind, langNow, option) : '');
+            if (finalLine) {
+                commit(botId, [...transcriptForBot(ownerId, botId), { id: noteId, role: 'assistant', content: finalLine, ack: true, supplementId: supplementId || undefined, supplementRunId: runId || undefined }]);
+            }
         } catch {
             commit(botId, [...transcriptForBot(ownerId, botId), { id: messageID(), role: 'assistant', content: localizeText(langNow, "Couldn't pass that on. Type it and I'll adjust.", '没能转给正在做的任务，你直接打一句，我按你说的改。'), ack: true }]);
         }
@@ -12160,7 +12199,17 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 <div className={`desktop-bot-chat__entry desktop-bot-chat__entry--${message.role}`} data-message-role={message.role}>
                                     <div className={`desktop-bot-chat__bubble desktop-bot-chat__bubble--${message.role}${message.failed ? ' is-failed' : ''}${structured ? '' : ' is-plain'}`}>
                                         {structured ? <BotMessageBody text={body} /> : body}
-                                        {sentMaterials.paths.length ? <DesktopBotMaterialChips paths={sentMaterials.paths} /> : null}
+                                        {sentMaterials.paths.length ? (
+                                            <DesktopBotMaterialChips
+                                                paths={sentMaterials.paths}
+                                                userId={userId}
+                                                botId={selected.id}
+                                                lang={lang}
+                                                previewByPath={materialPreviewByBot[selected.id]}
+                                                loadRemotePreview={loadRemoteMaterialPreview}
+                                                onPreview={openShot}
+                                            />
+                                        ) : null}
                                         {message.role === 'assistant' && message.noticeBots && message.noticeBots.length > 0 ? (
                                             <span className="desktop-bot-chat__notice-bots" data-testid="desktop-bot-notice-bots">
                                                 {message.noticeBots.map(bot => (
@@ -12407,8 +12456,19 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 if (secretOpenRef.current) return;
                                 const pending = materialsByBot[selected.id] || [];
                                 if (pending.some(item => item.status === 'uploading' || item.status === 'error')) return;
-                                const paths = pending.filter(item => item.status === 'done' && item.path).map(item => item.path as string);
+                                const doneItems = pending.filter(item => item.status === 'done' && item.path);
+                                const paths = doneItems.map(item => item.path as string);
                                 if (paths.length === 0) { void send(); return; }
+                                const previewEntries = doneItems.filter(item => item.previewUrl);
+                                if (previewEntries.length > 0) {
+                                    setMaterialPreviewByBot(current => {
+                                        const nextForBot = { ...(current[selected.id] || {}) };
+                                        for (const entry of previewEntries) {
+                                            if (entry.path && entry.previewUrl) nextForBot[entry.path] = entry.previewUrl;
+                                        }
+                                        return { ...current, [selected.id]: nextForBot };
+                                    });
+                                }
                                 const draft = commandByBotRef.current[selected.id] || '';
                                 const content = withMaterials(draft, paths, lang);
                                 writeCommand(selected.id, '');
@@ -12441,8 +12501,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     onAttach={files => attachMaterials(selected.id, files)}
                                     onRemove={id => {
                                         materialStop.current.add(id);
+                                        const target = (materialsByBot[selected.id] || []).find(item => item.id === id);
+                                        revokeMaterialObjectUrl(target?.previewUrl);
                                         patchMaterial(selected.id, id, null);
                                     }}
+                                    onPreview={openShot}
                                 />
                             )}
                             onFiles={selectedNoComputer ? undefined : files => attachMaterials(selected.id, files)}

@@ -161,13 +161,35 @@ func (s *SQLiteStore) upsertScheduleCommitmentOnce(ctx context.Context, in Sched
 		specVersion++
 	}
 	status, wait = existing.Status, existing.WaitReason
+	health := CommitmentHealthHealthy
 	blocker = existing.Blocker
 	activeRun := existing.ActiveRunID
+	nextWake := wakeAt
+	wakeReason := CommitmentWaitTimer
 	if !(existing.Status == CommitmentStatusInProgress || existing.Status == CommitmentStatusVerifying) {
 		activeRun = ""
 		if existing.WaitReason == CommitmentWaitUserPause && existing.Status == CommitmentStatusWaiting {
 			// Editing the schedule does not silently revoke a user's explicit hold.
 			status, wait = CommitmentStatusWaiting, CommitmentWaitUserPause
+		} else if !in.Paused && existing.Status == CommitmentStatusWaiting && isScheduleOccurrenceActiveWait(existing.WaitReason) {
+			// A passive projection sync (triggered whenever any other timer
+			// fires or edits) must not wipe out an occurrence that is actively
+			// waiting for condition recheck, external job, worker recovery,
+			// manual review, or user input. The occurrence's own recovery or
+			// the next successful run returns the series to waiting+timer.
+			status, wait = existing.Status, existing.WaitReason
+			if strings.TrimSpace(existing.ExecutionHealth) != "" {
+				health = existing.ExecutionHealth
+			}
+			if strings.TrimSpace(existing.NextAction) != "" {
+				nextAction = existing.NextAction
+			}
+			if !existing.NextWakeAt.IsZero() {
+				nextWake = unixOrZero(existing.NextWakeAt)
+			}
+			if strings.TrimSpace(existing.WakeReason) != "" {
+				wakeReason = existing.WakeReason
+			}
 		} else {
 			status = CommitmentStatusWaiting
 			if in.Paused {
@@ -179,7 +201,7 @@ func (s *SQLiteStore) upsertScheduleCommitmentOnce(ctx context.Context, in Sched
 			}
 		}
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET title=?,original_request=?,current_spec=?,spec_version=?,status=?,wait_reason=?,execution_health=?,close_reason='',next_action=?,blocker=?,active_run_id=?,next_wake_at=?,wake_reason=?,completed_at=0,closed_at=0,updated_at=? WHERE id=?`, title, request, currentSpec, specVersion, status, wait, CommitmentHealthHealthy, nextAction, blocker, activeRun, wakeAt, CommitmentWaitTimer, now.Unix(), commitmentID)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET title=?,original_request=?,current_spec=?,spec_version=?,status=?,wait_reason=?,execution_health=?,close_reason='',next_action=?,blocker=?,active_run_id=?,next_wake_at=?,wake_reason=?,completed_at=0,closed_at=0,updated_at=? WHERE id=?`, title, request, currentSpec, specVersion, status, wait, health, nextAction, blocker, activeRun, nextWake, wakeReason, now.Unix(), commitmentID)
 	if err != nil {
 		return Commitment{}, err
 	}
@@ -196,6 +218,19 @@ func (s *SQLiteStore) upsertScheduleCommitmentOnce(ctx context.Context, in Sched
 		return Commitment{}, err
 	}
 	return s.GetCommitment(ctx, commitmentID)
+}
+
+func isScheduleOccurrenceActiveWait(waitReason string) bool {
+	switch strings.TrimSpace(waitReason) {
+	case CommitmentWaitRecheck,
+		CommitmentWaitExternalJob,
+		CommitmentWaitManualReview,
+		CommitmentWaitWorkerOffline,
+		CommitmentWaitUserInput:
+		return true
+	default:
+		return false
+	}
 }
 
 func scanCommitmentInto(row *sql.Row, out *Commitment) error {

@@ -176,3 +176,19 @@ func TestKnowledgeCloudRouteNotProvisionedIsAPrecondition(t *testing.T) {
 		t.Fatalf("error code: %#v", out)
 	}
 }
+
+func TestKnowledgeCloudImportRoutePreservesUpstream4xx(t *testing.T) {
+	settings, _, token, _, _ := knowledgeCloudHandlerFixture(t, http.StatusConflict)
+	h := PostKnowledgeCloudImportPackage(botmgmt.NewService(settings), knowledgeCloudAuth{
+		tenant: "tenant_default", user: "alice", token: token,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/knowledge/cloud/import/package", strings.NewReader(
+		`{"manifest":{"format":"maclaw.knowledge.package"},"sources":[{"id":"s1","machine_id":"m_1"}]}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Idempotency-Key", "kcx2_conflict")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body = %s", rec.Code, rec.Body.String())
+	}
+}

@@ -117,6 +117,8 @@ func desktopPersonBlockerCleared(runID string) bool {
 // over, not only that something went wrong.
 func desktopPersonBlockerDetail(class, kind, runID string) string {
 	switch kind {
+	case "desktop_offline":
+		return "这台远程桌面暂时连不上，反复出现"
 	case "computer":
 		if detail := desktopComputerBlockerDetail(desktopRunLastErr(runID)); detail != "" {
 			return detail + "，反复出现"
@@ -138,6 +140,8 @@ func desktopPersonBlockerQuestion(kind string) string {
 	switch kind {
 	case "login":
 		return "同一个卡点反复出现，我自己试过也过不去，需要你接手。请点「人类接管」，在这个桌面的浏览器里完成登录或验证；做完点「交还给 MBot」，我从这一页接着做。"
+	case "desktop_offline":
+		return "这台远程桌面暂时连不上，我先停下来并定期复查，桌面恢复在线后会自动接着做。"
 	case "computer":
 		return "这台 Bot 的电脑反复连不上桌面服务，我换过做法还是不行，需要你接手。请点「人类接管」自己在这台电脑上把这一步做完；这台电脑实在起不来，就把它换到有桌面服务的节点，或改用云端电脑。"
 	}

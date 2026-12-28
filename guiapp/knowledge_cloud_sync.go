@@ -16,6 +16,7 @@ package guiapp
 // pushed.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -315,7 +316,7 @@ func (k knowledgeCloudHubAPI) call(ctx context.Context, method, path, idempotenc
 	}
 	var reader io.Reader
 	if body != nil {
-		reader = strings.NewReader(string(body))
+		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, hub+path, reader)
 	if err != nil {
@@ -617,7 +618,9 @@ func (c *knowledgeCloudSyncCycle) pushPending(ctx context.Context, pending []kno
 		job, err := c.pushOneBatch(ctx, batch)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("第 %d 批推送失败：%v", sentBatches+1, err))
-			return pushed, warnings, nil
+			// Stop pushing further batches, but still record mappings for any
+			// earlier batch that already succeeded so the book does not lose them.
+			break
 		}
 		sentBatches++
 		pushed += len(batch)
@@ -682,11 +685,16 @@ func (c *knowledgeCloudSyncCycle) pushOneBatch(ctx context.Context, batch []know
 			return knowledgeCloudJobStatus{}, fmt.Errorf("知识包超出预算：%s", warning)
 		}
 	}
+	// Stabilize manifest fields derived from wall-clock time so retries of the
+	// same batch produce the exact same package_id, package digest, and JSON
+	// bytes that MaClawSrv hashes for job idempotency.
+	pkg.Manifest.PackageID = knowledgeCloudIdempotencyKey(c.MachineID, batch)
+	pkg.Manifest.CreatedAt = knowledgeCloudBatchCreatedAt(batch)
 	raw, err := json.Marshal(pkg)
 	if err != nil {
 		return knowledgeCloudJobStatus{}, err
 	}
-	key := knowledgeCloudIdempotencyKey(c.MachineID, batch)
+	key := knowledgeCloudPackageIdempotencyKey(c.MachineID, raw)
 	jobID, err := c.API.ImportPackage(ctx, key, raw)
 	if err != nil {
 		return knowledgeCloudJobStatus{}, err
@@ -1233,6 +1241,37 @@ func knowledgeCloudIdempotencyKey(machineID string, batch []knowledge.Source) st
 		digest.Write([]byte("\n" + source.ID + "@" + source.ContentHash))
 	}
 	return "kcx_" + hex.EncodeToString(digest.Sum(nil))[:32]
+}
+
+// knowledgeCloudBatchCreatedAt returns a deterministic manifest timestamp for a
+// batch instead of wall-clock time.Now(), keeping package digests identical
+// across retries.
+func knowledgeCloudBatchCreatedAt(batch []knowledge.Source) string {
+	var latest time.Time
+	for _, source := range batch {
+		candidate := source.UpdatedAt
+		if candidate.IsZero() {
+			candidate = source.CreatedAt
+		}
+		if candidate.After(latest) {
+			latest = candidate
+		}
+	}
+	if latest.IsZero() {
+		return ""
+	}
+	return latest.UTC().Format(time.RFC3339)
+}
+
+// knowledgeCloudPackageIdempotencyKey hashes the stabilized package payload so
+// two different payloads can never collide under the same Idempotency-Key. The
+// kcx2_ prefix also avoids colliding with older kcx_ jobs poisoned by random
+// package_id/created_at values before stabilization.
+func knowledgeCloudPackageIdempotencyKey(machineID string, raw []byte) string {
+	digest := sha256.New()
+	digest.Write([]byte("kcx2\n" + machineID + "\n"))
+	digest.Write(raw)
+	return "kcx2_" + hex.EncodeToString(digest.Sum(nil))[:32]
 }
 
 // --- App wiring: loop, triggers, bindings ---

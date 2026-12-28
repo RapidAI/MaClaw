@@ -514,7 +514,7 @@ func desktopWatchdogReplyFor(w *watchdogRun) string {
 			return sent
 		}
 	}
-	text := desktopWatchdogReply(w.stop)
+	text := desktopWatchdogReplyWithError(w.stop, w.lastErr)
 	if w.stop != "wall" && w.stop != "steps" && w.stop != "stalled" {
 		// A run that broke on failures or refusals still delivered
 		// something before it broke. The short sentence alone reads
@@ -589,15 +589,114 @@ func desktopDeliveredArtifacts(runID string, wrote []string, lang string) string
 	return b.String()
 }
 
+// desktopIsNodeOfflineError reports that err indicates the remote desktop
+// machine itself is temporarily unreachable, so there is no page for the user
+// to inspect.
+func desktopIsNodeOfflineError(errText string) bool {
+	if strings.Contains(errText, "这台内网电脑暂时连不上") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(errText), "node_offline")
+}
+
+// desktopWatchdogNodeOfflineReply is the watchdog stop reply when the remote
+// desktop itself is unreachable (interactive runs only; scheduled runs are
+// silenced).
+const desktopWatchdogNodeOfflineReply = "这台内网电脑暂时连不上，我先停下来了（没有重复提交），等连上后再继续。"
+
+// desktopIsActionableLLMError reports that errText is a classified LLM/provider
+// failure (auth, quota, rate limit) that the operator actually needs to know
+// about, as opposed to a transient tool/UI error like "boom" or "not found".
+func desktopIsActionableLLMError(errText string) bool {
+	if strings.Contains(errText, "LLM call failed:") {
+		return true
+	}
+	_, ok := llmreason.ClassifyText(errText)
+	return ok
+}
+
+// desktopWatchdogReplyWithError prefers a concrete infrastructure cause (like
+// an unreachable desktop node or a classified LLM/provider failure) over the
+// generic watchdog stop prompt. Raw short tool errors (e.g. "boom") keep the
+// standard watchdog wording instead of leaking raw error tokens.
+func desktopWatchdogReplyWithError(why, lastErr string) string {
+	if (why == "errors" || why == "refused") && strings.TrimSpace(lastErr) != "" {
+		if desktopIsNodeOfflineError(lastErr) {
+			return desktopWatchdogNodeOfflineReply
+		}
+		if desktopIsActionableLLMError(lastErr) {
+			if reason := desktopbot.FailReceiptWhy(lastErr); reason != "" {
+				return "这件我没做成：" + reason + "，我先停下来了（没有重复提交）。"
+			}
+		}
+	}
+	return desktopWatchdogReply(why)
+}
+
+// desktopWatchdogSilentForSchedule reports whether this run was stopped by the
+// watchdog without producing any concrete deliverable, actionable LLM/auth
+// failure, or human-takeover requirement. On a scheduled round, sending the
+// generic watchdog boilerplate to chat is pure noise because the user is not
+// looking at any page and has no actionable context.
+func desktopWatchdogSilentForSchedule(runID string) bool {
+	if strings.TrimSpace(runID) == "" {
+		return false
+	}
+	if code, _ := desktopReasonCodeOf(runID); code == desktopReasonTakeoverPending || code == desktopReasonPersonBusy || code == desktopReasonLoginWall {
+		return false
+	}
+	watchdogMu.Lock()
+	w, ok := watchdogRuns[runID]
+	if !ok || w == nil || w.stop == "" {
+		watchdogMu.Unlock()
+		return false
+	}
+	stop := w.stop
+	lastErr := w.lastErr
+	scopeRunID := w.scope.RunID
+	wrote := append([]string(nil), w.wrote...)
+	watchdogMu.Unlock()
+	if desktopDeliveredArtifacts(scopeRunID, wrote, "") != "" {
+		return false
+	}
+	if desktopIsActionableLLMError(lastErr) {
+		return false
+	}
+	switch stop {
+	case "errors", "refused", "loop", "stalled":
+		return true
+	}
+	return false
+}
+
+// desktopMarkWatchdogScheduleSilent stamps the receipt when a scheduled run
+// ended in a bare watchdog stop with no deliverables, so the schedule reply
+// pipeline silences it instead of pushing boilerplate to the user's chat.
+func desktopMarkWatchdogScheduleSilent(run *agentservice.Run, msg *agentservice.Message, confirmed string) {
+	if run == nil || msg == nil || strings.TrimSpace(confirmed) != "" {
+		return
+	}
+	if !desktopRunIsScheduleOrigin(run) {
+		return
+	}
+	if !desktopWatchdogSilentForSchedule(run.ID) {
+		return
+	}
+	if msg.Metadata == nil {
+		msg.Metadata = map[string]string{}
+	}
+	msg.Metadata["watchdog_schedule_silent"] = "1"
+}
+
 // desktopWatchdogReply is the bot's own short result for a run it stops.
 func desktopWatchdogReply(why string) string {
 	switch why {
 	case "loop":
-		return "这一步卡住了没推进下去，我先停在当前页面（没有重复提交），麻烦看一眼或换种方式告诉我。"
+		return "这一步卡住了没推进下去，我先停下来了（没有重复提交），需要我换种方式处理的话告诉我一声。"
 	case "errors", "refused":
-		return "这一步连续几次没走通，我先停下来了（没有重复提交），麻烦看下当前页面告诉我怎么继续。"
+		return "这一步连续几次没走通，我先停下来了（没有重复提交），需要我换种方式继续的话告诉我一声。"
 	case "stalled":
-		return "等了一会儿画面没有变化，我先暂停在这儿，需要继续时叫我一声。"
+		return "等了一会儿没有新进展，我先暂停在这儿，需要继续时叫我一声。"
 	case "user":
 		return "已经帮你停下了，后面没有再操作或重复提交。"
 	}
@@ -731,7 +830,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	// even when the turn broke, so it must never be replaced by a failure
 	// sentence (the person would be told the task failed after it was out).
 	confirmed := desktopFailedRunConfirmed(run, key)
-	failed := runErr != nil && run.Status != agentservice.RunStatusCancelled
+	failed := runErr != nil && run.Status != agentservice.RunStatusCancelled && run.Status != agentservice.RunStatusInterrupted
 	if msg != nil && strings.TrimSpace(msg.Content) != "" {
 		if msg.Metadata["publish_state"] == "submitted_unconfirmed" {
 			// The run finished; its post is not confirmed (not a success).
@@ -767,6 +866,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 		desktopApplyDeliveryGuards(run.ID, msg)
 		desktopSyncVisible(msg)
 		desktopFoldLongReportToFile(msg)
+		desktopMarkWatchdogScheduleSilent(run, msg, confirmed)
 		status = string(run.Status)
 		if outcome != "" {
 			status += " outcome=" + outcome
@@ -777,7 +877,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 		desktopLedgerAdd(key, desktopLedgerEntry{Kind: "run_end", Run: run.ID, Detail: status})
 		return msg
 	}
-	if handoff || run.Status == agentservice.RunStatusCancelled {
+	if handoff || run.Status == agentservice.RunStatusCancelled || run.Status == agentservice.RunStatusInterrupted {
 		desktopLedgerAdd(key, desktopLedgerEntry{Kind: "run_end", Run: run.ID, Detail: status + " no_receipt_needed"})
 		return msg
 	}
@@ -819,12 +919,12 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 			}
 			if why := desktopbot.FailReceiptWhy(errText); why != "" {
 				text = "这件我没做成：" + why + "。我停在当前页面，没有重复提交任何东西。你说一声我再试一次。"
-				if noDesktop {
+				if noDesktop || desktopIsNodeOfflineError(errText) {
 					text = "这件我没做成：" + why + "。你说一声我再试一次。"
 				}
 			} else {
 				text = "这件我没做成，中途出了问题，我停在当前页面，没有重复提交任何东西。你说一声我再试一次。"
-				if noDesktop {
+				if noDesktop || desktopIsNodeOfflineError(errText) {
 					text = "这件我没做成，中途出了问题。你说一声我再试一次。"
 				}
 			}
@@ -880,6 +980,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	desktopApplyDeliveryGuards(run.ID, msg)
 	desktopSyncVisible(msg)
 	desktopFoldLongReportToFile(msg)
+	desktopMarkWatchdogScheduleSilent(run, msg, confirmed)
 	desktopLedgerAdd(key, desktopLedgerEntry{Kind: "run_end", Run: run.ID, Detail: status + " receipt_by_srv"})
 	log.Printf("[watchdog] run=%s ended without a reply; srv receipt sent (status=%s)", run.ID, status)
 	return msg
@@ -2114,7 +2215,7 @@ func desktopLedgerRunPost(entries []desktopLedgerEntry, runID string) (desktopLe
 }
 
 // desktopOutcomeSaysNotDone: the reply already tells the person it is not done.
-var desktopOutcomeSaysNotDone = regexp.MustCompile(`没做成|没做完|未完成|没有完成|还没完成|还不能确认已经完成|没发出|未发布|没有发布|没发布|未提交|没有提交|未确认|还差|未执行|没有执行|没执行|没能完成|没有启动|没启动`)
+var desktopOutcomeSaysNotDone = regexp.MustCompile(`没做成|没做完|未完成|没有完成|还没完成|还不能确认已经完成|没发出|未发布|没有发布|没发布|未提交|没有提交|未确认|还差|未执行|没有执行|没执行|没能完成|没有启动|没启动|没改成|改不了|没改成功|没成功|还没改上去|没能更新|没更新|未更新|没补上|没跑成|没能推进|做不了|无法完成|被卡住|卡住了|被限流|配额用完`)
 
 // desktopApplyOutcome marks a reply whose task is not done (blocked,
 // partial, not_submitted, unconfirmed, awaiting_user) and, unless the reply
@@ -2162,8 +2263,20 @@ func desktopOutcomeNotice(outcome, why, content string) string {
 		return ""
 	}
 	// Do not prepend vague "这件还没完全做成" noise on top of a concrete
-	// confirmed publish result or an explicit human-action/takeover prompt.
-	if outcome == "partial" && (strings.Contains(content, "已确认发布") || strings.Contains(content, "已发布") || strings.Contains(content, "桌面已经交给你") || strings.Contains(content, "桌面控制权已经交给你") || strings.Contains(content, "就差你确认") || strings.Contains(content, "请先点「人类接管」") || strings.Contains(content, "需要登录或验证")) {
+	// confirmed publish result, a completed QA/test report, or an explicit
+	// human-action/takeover prompt.
+	if outcome == "partial" && (strings.Contains(content, "已确认发布") || strings.Contains(content, "已发布") || strings.Contains(content, "桌面已经交给你") || strings.Contains(content, "桌面控制权已经交给你") || strings.Contains(content, "就差你确认") || strings.Contains(content, "请先点「人类接管」") || strings.Contains(content, "需要登录或验证") ||
+		strings.Contains(content, "装好了也跑通了") || strings.Contains(content, "跑通了") || strings.Contains(content, "测完了") || strings.Contains(content, "测试完成") || strings.Contains(content, "实测通过")) {
+		return ""
+	}
+	// Do not prepend "后台任务还在跑" on top of a reply that already reports
+	// the deliverable shipped/published, already states in natural words that
+	// the work is running in the background, or is an interactive A/B question.
+	if outcome == "running" && (strings.Contains(content, "已经发上去了") || strings.Contains(content, "已发布") || strings.Contains(content, "已确认发布") || strings.Contains(content, "已经上线") || strings.Contains(content, "已上线") ||
+		strings.Contains(content, "正在后台") || strings.Contains(content, "后台打包") || strings.Contains(content, "后台构建") || strings.Contains(content, "后台运行") || strings.Contains(content, "后台训练") ||
+		strings.Contains(content, "正在重新打包") || strings.Contains(content, "正在打包") || strings.Contains(content, "正在构建") || strings.Contains(content, "正在编译") ||
+		strings.Contains(content, "好了我告诉你") || strings.Contains(content, "好了告诉你") || strings.Contains(content, "跑完告诉你") ||
+		strings.Contains(content, "请输入：")) {
 		return ""
 	}
 	line := map[string]string{
