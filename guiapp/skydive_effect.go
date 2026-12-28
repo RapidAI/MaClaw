@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"log"
+	"math/bits"
 	"os"
 	"strconv"
 	"strings"
@@ -26,7 +27,22 @@ const (
 	skydiveEffectFrameBudget         = 150 * time.Millisecond
 	skydiveEffectTotalBudget         = 300 * time.Millisecond
 	skydiveEffectDisarmStreak        = 2
+	// S1: distributed-change floor for computer_scroll (64x36 grid) and
+	// directional cooldown when a scroll hits a boundary on an unchanged frame.
+	skydiveScrollMinChangedCols = 8
+	skydiveScrollMinChangedRows = 6
+	skydiveScrollBlockTTL       = 4 * time.Second
+	// S4a: max luminance threshold for detecting an all-black protected surface.
+	skydiveProtectedBlackMaxLuma = 2
 )
+
+func skydiveScrollGuardEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_SCROLL_GUARD"))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
 
 const (
 	skydiveEffectChanged   = "changed"
@@ -185,6 +201,12 @@ func skydiveEffectVerdictForCall(before, after skydiveFrame, call skydiveToolCal
 		return skydiveEffectChanged
 	}
 	if skydiveGridMeanAbsDiff(before.pixels, after.pixels, before.mask, after.mask) >= skydiveEffectThreshold() {
+		if call.Tool == "computer_scroll" && skydiveScrollGuardEnabled() {
+			_, cols, rows := skydiveGridSpread(before.pixels, after.pixels, before.mask, after.mask)
+			if cols < skydiveScrollMinChangedCols || rows < skydiveScrollMinChangedRows {
+				return skydiveEffectUnchanged
+			}
+		}
 		return skydiveEffectChanged
 	}
 	if skydiveEffectROIEnabled() && call.Tool != "" && before.meta.Width > 0 && before.meta.Height > 0 {
@@ -257,6 +279,16 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 		skydiveRT.mu.Unlock()
 		return
 	}
+	if call.Tool == "computer_scroll" && skydiveScrollGuardEnabled() {
+		// S1: directional cooldown owns scroll boundary blocking (for both
+		// identical and varied delta_y) so it returns skydiveReasonScrollBlocked
+		// instead of being shadowed by noEffectSigs, clears automatically when
+		// the screen changes, and does not burn noEffectStreak to disarm.
+		skydiveRT.lastNoEffect = true
+		skydiveRT.mu.Unlock()
+		log.Printf("[skydive] effect tool=%s verdict=%s scroll_boundary=true local=%t", call.Tool, verdict, call.Local)
+		return
+	}
 	if skydiveRT.noEffectSigs == nil {
 		skydiveRT.noEffectSigs = map[string]int{}
 	}
@@ -269,4 +301,183 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 	if streak >= skydiveEffectDisarmStreak {
 		skydiveDisarmControl(skydiveReasonNoEffect)
 	}
+}
+
+// skydiveGridSpread counts changed non-masked cells and distinct changed
+// columns/rows across the 64x36 luminance grid. Requiring distributed spread
+// for computer_scroll filters out local spinners, videos, or blinking carets.
+func skydiveGridSpread(prev, next, prevMask, nextMask []byte) (changed, cols, rows int) {
+	if len(prev) != skydiveDiffGridW*skydiveDiffGridH || len(next) != len(prev) {
+		return 0, 0, 0
+	}
+	var colBits, rowBits uint64
+	for i := range prev {
+		if skydiveMaskedAt(prevMask, i) || skydiveMaskedAt(nextMask, i) {
+			continue
+		}
+		diff := int(next[i]) - int(prev[i])
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < skydiveDiffLumTolerance {
+			continue
+		}
+		changed++
+		colBits |= 1 << uint(i%skydiveDiffGridW)
+		rowBits |= 1 << uint(i/skydiveDiffGridW)
+	}
+	return changed, bits.OnesCount64(colBits), bits.OnesCount64(rowBits)
+}
+
+// skydiveScrollDirection normalizes a computer_scroll call into one of
+// "up", "down", "left", "right" (or "" when no direction can be inferred).
+func skydiveScrollDirection(args map[string]interface{}) string {
+	if len(args) == 0 {
+		return ""
+	}
+	if raw, ok := args["direction"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "up", "down", "left", "right":
+			return strings.ToLower(strings.TrimSpace(raw))
+		}
+	}
+	dx, okX := skydivePointInt(args["delta_x"])
+	if !okX {
+		dx, _ = skydivePointInt(args["dx"])
+	}
+	dy, okY := skydivePointInt(args["delta_y"])
+	if !okY {
+		dy, _ = skydivePointInt(args["dy"])
+	}
+	if dx == 0 && dy == 0 {
+		return ""
+	}
+	absX := dx
+	if absX < 0 {
+		absX = -absX
+	}
+	absY := dy
+	if absY < 0 {
+		absY = -absY
+	}
+	if absX > absY {
+		if dx > 0 {
+			return "right"
+		}
+		return "left"
+	}
+	if dy > 0 {
+		return "down"
+	}
+	return "up"
+}
+
+// skydiveFrameScrollChanged reports whether two frames show a distributed
+// page change (or crop geometry change) that invalidates a scroll boundary.
+func skydiveFrameScrollChanged(prev, next skydiveFrame) bool {
+	if len(prev.pixels) == 0 || len(next.pixels) == 0 || prev.mask == nil || next.mask == nil {
+		return true
+	}
+	if prev.meta.OriginX != next.meta.OriginX || prev.meta.OriginY != next.meta.OriginY ||
+		prev.meta.Width != next.meta.Width || prev.meta.Height != next.meta.Height {
+		return true
+	}
+	if skydiveGridMeanAbsDiff(prev.pixels, next.pixels, prev.mask, next.mask) < skydiveEffectThreshold() {
+		return false
+	}
+	_, cols, rows := skydiveGridSpread(prev.pixels, next.pixels, prev.mask, next.mask)
+	return cols >= skydiveScrollMinChangedCols && rows >= skydiveScrollMinChangedRows
+}
+
+// skydiveScrollDirectionBlocked checks the S1 directional cooldown against
+// the freshly captured pre-dispatch frame. Any screen change, window switch,
+// opposite direction, or expiry clears the cooldown and allows dispatch.
+func skydiveScrollDirectionBlocked(beat *skydiveBeat, call skydiveToolCall, current skydiveFrame) (string, bool) {
+	if !skydiveScrollGuardEnabled() || call.Tool != "computer_scroll" || call.Local {
+		return "", false
+	}
+	dir := skydiveScrollDirection(call.Args)
+	if dir == "" {
+		return "", false
+	}
+	curRoot := current.foregroundRoot
+	if curRoot == 0 && beat != nil {
+		curRoot = beat.foregroundRoot
+	}
+	now := skydiveNowFn()
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if skydiveRT.scrollBlockedDir == "" {
+		return "", false
+	}
+	if !now.Before(skydiveRT.scrollBlockedUntil) ||
+		skydiveRT.scrollBlockedDir != dir ||
+		(skydiveRT.scrollBlockedRoot != 0 && curRoot != 0 && skydiveRT.scrollBlockedRoot != curRoot) ||
+		(len(current.pixels) > 0 && skydiveFrameScrollChanged(skydiveRT.scrollBlockedFrame, current)) {
+		skydiveRT.scrollBlockedDir = ""
+		skydiveRT.scrollBlockedRoot = 0
+		skydiveRT.scrollBlockedFrame = skydiveFrame{}
+		skydiveRT.scrollBlockedUntil = time.Time{}
+		return "", false
+	}
+	return dir, true
+}
+
+// skydiveRecordScrollBlock updates the S1 directional cooldown after a
+// computer_scroll effect verdict. Stale beats are ignored.
+func skydiveRecordScrollBlock(beat *skydiveBeat, call skydiveToolCall, verdict string, after skydiveFrame) {
+	if !skydiveScrollGuardEnabled() || call.Tool != "computer_scroll" || call.Local {
+		return
+	}
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if beat != nil && beat.bound() && (!skydiveRT.armed || beat.epoch != skydiveRT.epoch) {
+		return
+	}
+	if verdict == skydiveEffectChanged {
+		skydiveRT.scrollBlockedDir = ""
+		skydiveRT.scrollBlockedRoot = 0
+		skydiveRT.scrollBlockedFrame = skydiveFrame{}
+		skydiveRT.scrollBlockedUntil = time.Time{}
+		return
+	}
+	if verdict != skydiveEffectUnchanged {
+		return
+	}
+	dir := skydiveScrollDirection(call.Args)
+	if dir == "" {
+		return
+	}
+	root := after.foregroundRoot
+	if root == 0 && beat != nil {
+		root = beat.foregroundRoot
+	}
+	skydiveRT.scrollBlockedDir = dir
+	skydiveRT.scrollBlockedRoot = root
+	skydiveRT.scrollBlockedFrame = after
+	skydiveRT.scrollBlockedUntil = skydiveNowFn().Add(skydiveScrollBlockTTL)
+}
+
+// skydiveFrameAllBlack reports whether every unmasked cell of a captured
+// luminance grid is pitch-black (max luminance <= 2), indicating a DRM or
+// protected surface whose BitBlt capture returned black pixels.
+func skydiveFrameAllBlack(pixels, mask []byte) bool {
+	if len(pixels) == 0 {
+		return false
+	}
+	var counted int
+	var maxLuma byte
+	for i, px := range pixels {
+		if skydiveMaskedAt(mask, i) {
+			continue
+		}
+		counted++
+		if px > maxLuma {
+			maxLuma = px
+			if maxLuma > skydiveProtectedBlackMaxLuma {
+				return false
+			}
+		}
+	}
+	return counted > 0
 }

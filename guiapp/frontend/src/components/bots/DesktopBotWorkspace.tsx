@@ -12503,8 +12503,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                                                 void navigator.clipboard?.writeText(authReq.code);
                                                                 const btn = e.currentTarget;
                                                                 const orig = lang.startsWith('zh') ? '复制' : 'Copy';
+                                                                const prevTimer = Number(btn.dataset.copyTimer || 0);
+                                                                if (prevTimer) window.clearTimeout(prevTimer);
                                                                 btn.textContent = lang.startsWith('zh') ? '已复制' : 'Copied';
-                                                                window.setTimeout(() => { btn.textContent = orig; }, 1500);
+                                                                const timer = window.setTimeout(() => {
+                                                                    if (btn.isConnected) {
+                                                                        btn.textContent = orig;
+                                                                        delete btn.dataset.copyTimer;
+                                                                    }
+                                                                }, 1500);
+                                                                btn.dataset.copyTimer = String(timer);
                                                             }}
                                                         >
                                                             {lang.startsWith('zh') ? '复制' : 'Copy'}

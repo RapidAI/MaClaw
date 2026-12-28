@@ -382,14 +382,14 @@ type App struct {
 	// 的读者与写的人之间没有 happens-before，race detector 会报出数据竞争
 	// （写方：initEarlyClassifier；读方：newIMMessageHandler 构造 IM 处理器时
 	// 抄的那一份）。这把锁给并发读者一条安全的读路，语义不变。
-	classifierMu           sync.Mutex
-	embeddingActivated     atomic.Bool  // ensures activateEmbedderAsync runs at most once
-	intentEmbeddingActive  atomic.Bool  // ensures UIC-only embedding activation runs at most once
-	frontendDOMReady       atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
-	frontendHTMLReady      atomic.Bool  // set when index.html boot-ping arrives
+	classifierMu             sync.Mutex
+	embeddingActivated       atomic.Bool  // ensures activateEmbedderAsync runs at most once
+	intentEmbeddingActive    atomic.Bool  // ensures UIC-only embedding activation runs at most once
+	frontendDOMReady         atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
+	frontendHTMLReady        atomic.Bool  // set when index.html boot-ping arrives
 	frontendReactReady       atomic.Bool  // set when main.tsx boot-ping arrives
 	startupAutoResumeStarted atomic.Bool  // ensures restart auto-resume sweep runs once
-	hubVersionToastPending atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
+	hubVersionToastPending   atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
 	// pendingForegroundRounds buffers foreground-round-started events emitted
 	// before main.tsx subscribes (startup auto-continuations race the boot
 	// ping); replayed in markFrontendReactReady, same pattern as the toast.

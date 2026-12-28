@@ -11,6 +11,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // The managed shell must enforce timeout_seconds on the whole process tree.
@@ -237,5 +238,32 @@ func TestTrustedShellOutputBufferKeepsAPrefixAndReportsTruncation(t *testing.T) 
 	}
 	if got, truncated := cut.snapshot(); got != "你" || !truncated {
 		t.Fatalf("split rune snapshot = %q truncated=%v, want 你/true", got, truncated)
+	}
+}
+
+func TestDecodeTrustedShellOutputBytesGBK(t *testing.T) {
+	const want = "'ls' 不是内部或外部命令，也不是可运行的程序"
+	gbkBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(want))
+	if err != nil {
+		t.Fatalf("encode GBK: %v", err)
+	}
+	if got := decodeTrustedShellOutputBytes(gbkBytes, false, true); got != want {
+		t.Fatalf("windows GBK decode = %q, want %q", got, want)
+	}
+	if got := decodeTrustedShellOutputBytes([]byte(want), false, true); got != want {
+		t.Fatalf("valid UTF-8 passthrough = %q, want %q", got, want)
+	}
+	// Truncated UTF-8 CJK must still decode as UTF-8 instead of falling back to GBK.
+	utf8Raw := []byte("你好")
+	if got := decodeTrustedShellOutputBytes(utf8Raw[:5], true, true); got != "你" {
+		t.Fatalf("truncated UTF-8 = %q, want 你", got)
+	}
+	// Truncated GBK CJK on Windows must drop the split trailing byte and keep valid text.
+	gbkCJK, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("你好"))
+	if err != nil {
+		t.Fatalf("encode GBK CJK: %v", err)
+	}
+	if got := decodeTrustedShellOutputBytes(gbkCJK[:3], true, true); got != "你" {
+		t.Fatalf("truncated GBK = %q, want 你", got)
 	}
 }

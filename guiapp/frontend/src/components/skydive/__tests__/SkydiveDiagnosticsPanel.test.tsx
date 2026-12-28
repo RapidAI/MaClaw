@@ -65,4 +65,26 @@ describe('SkydiveDiagnosticsPanel', () => {
         render(<SkydiveDiagnosticsPanel />);
         await waitFor(() => expect(screen.getByText('暂无诊断记录')).toBeTruthy());
     });
+
+    it('renders the doctor readiness summary bar when present', async () => {
+        mockState.SkydiveDiagnostics.mockResolvedValue({
+            capacity: 64,
+            count: 0,
+            entries: [],
+            doctor: {
+                ok: false,
+                summary: { ok: 1, warn: 1, fail: 0 },
+                checks: [
+                    { id: 'model_service', status: 'ok', message: '模型服务已就绪' },
+                    { id: 'uipi_foreground', status: 'warn', message: '当前前台窗口权限高于本进程', fix: '切换到普通权限窗口' },
+                ],
+            },
+        });
+        render(<SkydiveDiagnosticsPanel />);
+        await waitFor(() => expect(screen.getByTestId('skydive-doctor-bar')).toBeTruthy());
+        const items = screen.getAllByTestId('skydive-doctor-item');
+        expect(items).toHaveLength(2);
+        expect(items[0].textContent).toContain('模型服务已就绪');
+        expect(items[1].textContent).toContain('切换到普通权限窗口');
+    });
 });

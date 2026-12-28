@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
 func TestDesktopRunFinishSentenceOmitsContradictorySuccessPrefix(t *testing.T) {
@@ -40,6 +44,7 @@ func TestDesktopPictureAskedSkipsWorkerAndDeferredNotices(t *testing.T) {
 		"转发主人通知：远程桌面服务器已经恢复，之前推迟的截图可以继续做。",
 		"服务器要关机了，需要截图的活都推到明天早上再做。",
 		"不用截图，直接文字告诉我结果。",
+		"这一轮是例行检查，看看有没有新进度，需要截图的话再说。",
 	}
 	for _, req := range shouldSkip {
 		if desktopPictureAsked(req) {
@@ -82,5 +87,58 @@ func TestDesktopOutcomeNoticeOmitsRedundantRunningPrefix(t *testing.T) {
 	}
 	if got := desktopOutcomeNotice("partial", "", "装好了也跑通了：竖屏一路正常，有两个横屏问题。"); got != "" {
 		t.Fatalf("expected no contradictory partial prefix on QA report, got %q", got)
+	}
+}
+
+func TestDesktopSayIsConfirmationAsk(t *testing.T) {
+	shouldFlag := []string{
+		"本地写好的 docs/SIGNING.md 还没推到 GitHub，就差一次推送确认。这一步要你点一下同意，我才好推上去——同意的话我就推了？",
+		"這一步要你點一下同意，確認嗎？",
+		"Please confirm before I push this commit.",
+		"这一步需要你确认是否现在推送到主分支？",
+	}
+	for _, text := range shouldFlag {
+		if !desktopSayIsConfirmationAsk(text) {
+			t.Fatalf("expected confirmation ask to be flagged: %q", text)
+		}
+	}
+
+	shouldAllow := []string{
+		"release 包已经打好，正在交给 Bot 5 复测。",
+		"另外 GitHub 仓库还没建，授权也没完成，推上去之前需要你在 GitHub 的设备授权页面上用验证码 2AD9-F059 确认授权，确认好了跟我说一声。",
+		"不需要你点一下确认，已经按之前约定直接推上去了。",
+		"你刚确认过了，正在推送中。",
+	}
+	for _, text := range shouldAllow {
+		if desktopSayIsConfirmationAsk(text) {
+			t.Fatalf("unexpected confirmation ask flag for %q", text)
+		}
+	}
+
+	// End-to-end check on desktopSay: DM confirmation ask is refused with use_ask_user,
+	// while a room wake turn is not refused by the DM-only ask_user guard.
+	out, err := desktopSay(context.Background(), agentruntime.TurnRequest{}, map[string]any{
+		"message": "这一步要你点一下同意，同意的话我就推了？",
+	})
+	if err != nil {
+		t.Fatalf("desktopSay returned unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "NOT SENT use_ask_user") {
+		t.Fatalf("expected NOT SENT use_ask_user for DM confirmation ask, got %q", out)
+	}
+
+	// Group room wake must not be rejected with use_ask_user (ask_user is DM-only).
+	roomReq := agentruntime.TurnRequest{
+		Input: agentservice.ExecuteRequest{
+			Message: agentservice.Message{
+				Metadata: map[string]string{"bot_room": "1", "bot_room_id": "room_abc"},
+			},
+		},
+	}
+	roomOut, roomErr := desktopSay(context.Background(), roomReq, map[string]any{
+		"message": "这一步要你点一下同意，同意的话我就推了？",
+	})
+	if strings.Contains(roomOut, "use_ask_user") {
+		t.Fatalf("group room wake must not be rejected with use_ask_user, got %q (err=%v)", roomOut, roomErr)
 	}
 }

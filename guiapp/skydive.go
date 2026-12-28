@@ -114,6 +114,8 @@ const (
 	skydiveReasonUIPIBlocked           = "uipi_blocked"
 	skydiveReasonObserveTimeout        = "observe_timeout"
 	skydiveReasonObserveBusy           = "observe_busy"
+	skydiveReasonScrollBlocked         = "scroll_blocked"
+	skydiveReasonProtectedFrame        = "protected_black_frame"
 )
 
 var errSkydiveSecurityWindow = errors.New("skydive: security window")
@@ -281,7 +283,15 @@ type skydiveRuntime struct {
 	lastLocalScrollDX int
 	lastLocalScrollDY int
 	lastLocalScrollAt time.Time
-	app               *App
+	// S1: directional scroll cooldown on an unchanged screen so hitting a
+	// scroll boundary does not disarm the session or burn redundant wheels.
+	scrollBlockedDir   string
+	scrollBlockedRoot  uintptr
+	scrollBlockedFrame skydiveFrame
+	scrollBlockedUntil time.Time
+	// S4a: rate-limits the protected black-frame toast to once per arm epoch.
+	protectedFrameNotified bool
+	app                    *App
 	cancel            context.CancelFunc
 	actorCancel       context.CancelFunc
 	actorCtx          context.Context

@@ -712,7 +712,7 @@ func installedSkillInstructionResult(skill *corelib.NLSkillEntry) skillInstallEx
 }
 
 func skillInitialExecutionInstructionNote(name, dir string) string {
-	return fmt.Sprintf("Skill %s is installed at %s and is this task's procedure. Follow ## Skill 使用文档 with bash, read_file, write_file, or edit_file. Read the sibling files the document names. Do not call discover_tool, search_and_install_skill, generate_pdf, or manage_skill.", name, dir)
+	return fmt.Sprintf("Skill %s is installed at %s and is this task's procedure. Follow ## Skill 使用文档 with bash, read_file, or write_file. Read the sibling files the document names. Do not call discover_tool, search_and_install_skill, generate_pdf, office, or manage_skill.", name, dir)
 }
 
 // installedSkillMissingCredentials reports an env requirement the GUI runner

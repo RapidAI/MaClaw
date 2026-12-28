@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	startupAutoResumeDelay     = 1500 * time.Millisecond
-	startupAutoResumeReqSeq    atomic.Uint64
+	startupAutoResumeDelay      = 1500 * time.Millisecond
+	startupAutoResumeReqSeq     atomic.Uint64
 	startupAutoResumeDispatchFn func(a *App, handler *IMMessageHandler, msg IMUserMessage)
 )
 

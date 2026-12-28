@@ -144,6 +144,27 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 	return a.ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx, provider, providerIdx, syncConfig, force, oauth.TokenRefreshMargin)
 }
 
+type failedOAuthAccessTokenCtxKey struct{}
+
+func withFailedOAuthAccessToken(ctx context.Context, token string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, failedOAuthAccessTokenCtxKey{}, token)
+}
+
+func failedOAuthAccessTokenFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(failedOAuthAccessTokenCtxKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
 func (a *App) ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx context.Context, provider corelib.MaclawLLMProvider, providerIdx int, syncConfig, force bool, margin time.Duration) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -163,6 +184,23 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForceMargin(ctx context.Context, 
 		old = completeStoredOAuthCredential(old, provider)
 		if old == nil {
 			return nil, nil
+		}
+
+		if force {
+			if failed := failedOAuthAccessTokenFromContext(ctx); failed != "" {
+				current := strings.TrimSpace(old.AccessToken)
+				if storeID == "github-copilot" && strings.TrimSpace(old.RawAccessToken) != "" {
+					current = strings.TrimSpace(old.RawAccessToken)
+				} else if storeID == "openai" && provider.IsCodexSubscriptionOAuthProvider() && strings.TrimSpace(old.RawAccessToken) != "" {
+					current = strings.TrimSpace(old.RawAccessToken)
+				}
+				if current != "" && current != failed {
+					// Another goroutine already rotated the credential while we
+					// waited on Modify's lock; do not spend a single-use refresh
+					// token a second time.
+					return old, nil
+				}
+			}
 		}
 
 		if !force && !old.IsExpiringWithin(margin) {

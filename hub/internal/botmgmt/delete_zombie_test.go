@@ -330,3 +330,11 @@ func TestInstanceDeleteWaitsForTheServer(t *testing.T) {
 		t.Fatal("a schedule delete must not wait for the instance delete timeout")
 	}
 }
+
+func TestBotIntakeWaitsPastDesktopIntakeBudget(t *testing.T) {
+	svc := NewService(&memSettings{})
+	got := svc.httpClientFor(record{}, "/api/v1/instances/inst_alice/bot-intake", http.MethodPost).Timeout
+	if got < desktopIntakeBudget+5*time.Second || got < 25*time.Second {
+		t.Fatalf("bot-intake timeout = %s, want >= max(%s, 25s)", got, desktopIntakeBudget+5*time.Second)
+	}
+}

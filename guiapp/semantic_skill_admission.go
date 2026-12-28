@@ -1043,7 +1043,7 @@ func (c *sharedAgentLoopCallbacks) adoptedProcedureReason() string {
 	if name == "" {
 		name = "已安装的 Skill"
 	}
-	return name + " 已安装，是这一轮的流程。按使用文档用 bash、read_file、write_file、edit_file、list_directory 完成，不要改用 generate_pdf、office、craft_tool 或 search_and_install_skill。"
+	return name + " 已安装，是这一轮的流程。按使用文档用 bash、read_file、write_file 完成，不要改用 generate_pdf、office、craft_tool 或 search_and_install_skill。"
 }
 
 func (c *sharedAgentLoopCallbacks) ensureAdoptedProcedureDocs() {
@@ -1453,7 +1453,7 @@ func (c *sharedAgentLoopCallbacks) skillObligationReason() string {
 		return ""
 	}
 	if c.skillAdmissionIsGuided() {
-		return "这个 Skill 要按使用文档用 bash、read_file、write_file、edit_file、list_directory 完成，不要改用 generate_pdf、office、craft_tool 或 web_search。"
+		return "这个 Skill 要按使用文档用 bash、read_file、write_file 完成，不要改用 generate_pdf、office、craft_tool 或 web_search。"
 	}
 	if c.skillRemoteSearchOffered && len(c.admittedSkillBindings) == 0 {
 		return "本机没有匹配的完整 Skill。请先调用 search_and_install_skill，query 用当前任务原文。不要先用 generate_pdf、office、bash 或 web_search 把任务做完。"

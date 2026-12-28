@@ -8,6 +8,9 @@ const DEVICE_URL_RE = /(?:https?:\/\/)?([a-z0-9.-]+\.[a-z]{2,}\/(?:login|oauth)\
 const USER_CODE_QUERY_RE = /[?&]user_code=([A-Z0-9]{4}-[A-Z0-9]{4})/i;
 const DEVICE_CODE_INLINE_RE = /(?:验证码|授权码|code|user_code)[\s：:为是「『"']*([A-Z0-9]{4}-[A-Z0-9]{4})/i;
 
+const AUTH_DONE_RE = /(授权已经恢复|授权已完成|已完成授权|授权成功|authorization\s+(?:succeeded|completed|restored))/i;
+const AUTH_STILL_NEEDED_RE = /(重新授权|再次授权|还没|未完成|需要你|请.*授权|re-?authorize|still\s+need)/i;
+
 /**
  * Extracts a prominent device-authorization call-to-action (e.g. GitHub device
  * flow URL + 8-char user code) from an assistant message so the UI can render
@@ -16,6 +19,9 @@ const DEVICE_CODE_INLINE_RE = /(?:验证码|授权码|code|user_code)[\s：:为�
 export function extractDesktopBotAuthRequest(content?: string | null): DesktopBotAuthRequest | null {
     const text = String(content || '').trim();
     if (!text) return null;
+    if (AUTH_DONE_RE.test(text) && !AUTH_STILL_NEEDED_RE.test(text)) {
+        return null;
+    }
 
     const urlMatch = text.match(DEVICE_URL_RE);
     if (urlMatch) {
@@ -27,7 +33,7 @@ export function extractDesktopBotAuthRequest(content?: string | null): DesktopBo
         return { service, url, code };
     }
 
-    if (/github/i.test(text) && /(设备授权|确认授权|授权页面|device)/i.test(text) && !/(授权已经恢复|授权已完成|已完成授权|授权成功)/i.test(text)) {
+    if (/github/i.test(text) && /(设备授权|确认授权|授权页面|device)/i.test(text)) {
         const code = (text.match(DEVICE_CODE_INLINE_RE)?.[1] || '').toUpperCase();
         if (code) {
             return {

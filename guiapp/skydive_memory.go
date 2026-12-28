@@ -196,6 +196,11 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.lastNoEffect = false
 	skydiveRT.lastOutcome = ""
 	skydiveRT.watchItems = nil
+	skydiveRT.scrollBlockedDir = ""
+	skydiveRT.scrollBlockedRoot = 0
+	skydiveRT.scrollBlockedFrame = skydiveFrame{}
+	skydiveRT.scrollBlockedUntil = time.Time{}
+	skydiveRT.protectedFrameNotified = false
 }
 
 // skydiveRecordBeatOutcome stores one dispatched action in the bounded
@@ -511,6 +516,7 @@ func (a *App) SkydiveDiagnostics() map[string]any {
 		"count":        len(out),
 		"last_outcome": lastOutcome,
 		"entries":      out,
+		"doctor":       skydiveDoctorForDiagnostics(a),
 	}
 	// B3's recent-frame thumbnail reuses the bounded frame ring; expose its
 	// latest metadata here (source, time, changed rect/ratio; never pixels) so

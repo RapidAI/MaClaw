@@ -85,7 +85,7 @@ func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed i
 		if firstOK {
 			return 1, true, false
 		}
-		return 0, false, reason == skydiveReasonUIPIBlocked
+		return 0, false, reason == skydiveReasonUIPIBlocked || reason == skydiveReasonScrollBlocked
 	}
 	if beat != nil {
 		beat.batch = true
@@ -110,7 +110,7 @@ func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed i
 		}
 		if _, ok, reason := skydiveCommitAction(beat, call); !ok {
 			if i == 0 {
-				return 0, false, reason == skydiveReasonUIPIBlocked
+				return 0, false, reason == skydiveReasonUIPIBlocked || reason == skydiveReasonScrollBlocked
 			}
 			break
 		}

@@ -31,7 +31,7 @@ func buildNoToolActionPromptForSkillMode(preferSkill, agentGuided bool, skillNam
 	skillName = strings.TrimSpace(skillName)
 	runID = strings.TrimSpace(runID)
 	if agentGuided && skillName != "" {
-		return fmt.Sprintf("[Execution requirement]\n%q is an installed agent-guided workflow. Follow ## Skill 使用文档 with bash, read_file, write_file, or edit_file. Do not call discover_tool, search_and_install_skill, generate_pdf, or manage_skill.\n[/Execution requirement]", skillName)
+		return fmt.Sprintf("[Execution requirement]\n%q is an installed agent-guided workflow. Follow ## Skill 使用文档 with bash, read_file, or write_file. Do not call discover_tool, search_and_install_skill, generate_pdf, office, or manage_skill.\n[/Execution requirement]", skillName)
 	}
 	if runID != "" {
 		return "[Execution requirement]\nThis task requires real execution. Do not stop at explanation or planning. " + buildSkillProgressGuidance(skillName, runID) + "\n[/Execution requirement]"
@@ -79,7 +79,7 @@ func buildNoToolStallRecoverPromptForSkillMode(consecutive int, preferSkill, age
 	skillName = strings.TrimSpace(skillName)
 	runID = strings.TrimSpace(runID)
 	if agentGuided && skillName != "" {
-		return fmt.Sprintf("[Recover]\nNo host tool was called for %d consecutive rounds. Follow ## Skill 使用文档 for %q with bash/read_file/write_file/edit_file. Do not discover_tool or generate_pdf.\n[/Recover]", consecutive, skillName)
+		return fmt.Sprintf("[Recover]\nNo host tool was called for %d consecutive rounds. Follow ## Skill 使用文档 for %q with bash/read_file/write_file. Do not call discover_tool, generate_pdf, or office.\n[/Recover]", consecutive, skillName)
 	}
 	if runID != "" {
 		return fmt.Sprintf("[Recover]\nNo real tool was called for %d consecutive rounds. Do not continue with explanation only. %s\n[/Recover]", consecutive, buildSkillProgressGuidance(skillName, runID))

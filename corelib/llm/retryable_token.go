@@ -114,6 +114,20 @@ func IsOAuthAuthRetryError(err error) bool {
 		}
 		return false
 	}
+	var sc interface{ HTTPStatusCode() int }
+	if errors.As(err, &sc) && sc != nil {
+		text := err.Error()
+		if tokenValidationLooksLikeRefreshFailure(text) {
+			return false
+		}
+		if sc.HTTPStatusCode() == http.StatusUnauthorized {
+			return !isNonAuth401Body(text)
+		}
+		if sc.HTTPStatusCode() == http.StatusForbidden {
+			return oauthForbiddenLooksLikeExpiredToken(text)
+		}
+		return false
+	}
 	text := err.Error()
 	if tokenValidationLooksLikeRefreshFailure(text) {
 		return false

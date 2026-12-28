@@ -28,7 +28,55 @@ import (
 const (
 	skydiveZoomMaxEdge      = 1024
 	skydiveZoomMinRemaining = 3 * time.Second
+	skydiveZoomMinDim       = 32
 )
+
+// skydiveZoomRectFromCenter converts a semantic center zoom request
+// (center_x, center_y, size=small|medium|large) into a vision-space crop
+// rectangle. Out-of-bounds centers or unknown sizes are rejected.
+func skydiveZoomRectFromCenter(cx, cy int, size string, visionW, visionH int) (skydiveRect, bool) {
+	if visionW <= 0 || visionH <= 0 || cx < 0 || cy < 0 || cx >= visionW || cy >= visionH {
+		return skydiveRect{}, false
+	}
+	var div int
+	switch strings.ToLower(strings.TrimSpace(size)) {
+	case "", "medium":
+		div = 3
+	case "small":
+		div = 6
+	case "large":
+		div = 2
+	default:
+		return skydiveRect{}, false
+	}
+	w := visionW / div
+	if w < skydiveZoomMinDim {
+		w = skydiveZoomMinDim
+	}
+	if w > visionW {
+		w = visionW
+	}
+	h := visionH / div
+	if h < skydiveZoomMinDim {
+		h = skydiveZoomMinDim
+	}
+	if h > visionH {
+		h = visionH
+	}
+	x := cx - w/2
+	if x < 0 {
+		x = 0
+	} else if x+w > visionW {
+		x = visionW - w
+	}
+	y := cy - h/2
+	if y < 0 {
+		y = 0
+	} else if y+h > visionH {
+		y = visionH - h
+	}
+	return skydiveClampZoomRect(x, y, w, h, visionW, visionH)
+}
 
 func skydiveZoomEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_ZOOM")), "off")
@@ -328,13 +376,35 @@ func skydiveResolveZoom(beat *skydiveBeat, ctx context.Context, a *App, source, 
 			return []skydiveToolCall{{Tool: "none"}}, true, nil
 		}
 	}
-	x, okX := skydivePointInt(calls[0].Args["x"])
-	y, okY := skydivePointInt(calls[0].Args["y"])
-	w, okW := skydivePointInt(calls[0].Args["width"])
-	h, okH := skydivePointInt(calls[0].Args["height"])
-	if !okX || !okY || !okW || !okH {
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "invalid_bounds", ZoomUsed: true})
-		return []skydiveToolCall{{Tool: "none"}}, true, nil
+	var x, y, w, h int
+	_, hasCX := calls[0].Args["center_x"]
+	_, hasCY := calls[0].Args["center_y"]
+	if hasCX || hasCY {
+		_, hasW := calls[0].Args["width"]
+		_, hasH := calls[0].Args["height"]
+		if hasW || hasH {
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "invalid_bounds", ZoomUsed: true})
+			return []skydiveToolCall{{Tool: "none"}}, true, nil
+		}
+		cx, okCX := skydivePointInt(calls[0].Args["center_x"])
+		cy, okCY := skydivePointInt(calls[0].Args["center_y"])
+		sizeStr, _ := calls[0].Args["size"].(string)
+		rect, okCenter := skydiveZoomRectFromCenter(cx, cy, sizeStr, visionW, visionH)
+		if !okCX || !okCY || !okCenter {
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "invalid_bounds", ZoomUsed: true})
+			return []skydiveToolCall{{Tool: "none"}}, true, nil
+		}
+		x, y, w, h = rect.X, rect.Y, rect.W, rect.H
+	} else {
+		var okX, okY, okW, okH bool
+		x, okX = skydivePointInt(calls[0].Args["x"])
+		y, okY = skydivePointInt(calls[0].Args["y"])
+		w, okW = skydivePointInt(calls[0].Args["width"])
+		h, okH = skydivePointInt(calls[0].Args["height"])
+		if !okX || !okY || !okW || !okH {
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "zoom", Source: source, Reason: "invalid_bounds", ZoomUsed: true})
+			return []skydiveToolCall{{Tool: "none"}}, true, nil
+		}
 	}
 	srcB64 := skydiveZoomSourceImage(image, visionW, visionH)
 	cropB64, cropRect, outW, outH, ok := skydiveZoomCropImage(srcB64, visionW, visionH, x, y, w, h)

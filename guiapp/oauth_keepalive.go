@@ -81,10 +81,10 @@ var oauthKeepAliveState = struct {
 
 var oauthKeepAliveStarted sync.Once
 
-// oauthKeepAliveRefreshFn is the test seam for the per-provider refresh call.
-var oauthKeepAliveRefreshFn = func(a *App, ctx context.Context, provider corelib.MaclawLLMProvider, idx int, margin time.Duration) error {
-	return a.ensureOAuthTokenViaStoreWithMargin(ctx, provider, idx, margin)
-}
+// oauthKeepAliveRefreshFn is the optional test seam for the per-provider
+// refresh call. Nil uses a.ensureOAuthTokenViaStoreWithMargin directly
+// (avoiding a package-init cycle across App methods).
+var oauthKeepAliveRefreshFn func(a *App, ctx context.Context, provider corelib.MaclawLLMProvider, idx int, margin time.Duration) error
 
 // startOAuthTokenKeepAlive starts the unified desktop background keep-alive
 // daemon for all logged-in OAuth/SSO LLM providers.
@@ -92,6 +92,7 @@ func (a *App) startOAuthTokenKeepAlive() {
 	if a == nil || testing.Testing() {
 		return
 	}
+	setSimpleLLMAuthRefresher(a.refreshLLMConfigAfterAuthErrorCtx)
 	oauthKeepAliveStarted.Do(func() {
 		go func() {
 			var done <-chan struct{}
@@ -215,7 +216,12 @@ func (a *App) refreshExpiringOAuthProvidersOnce(parentCtx context.Context) {
 			continue
 		}
 		reqCtx, cancel := context.WithTimeout(parentCtx, oauthKeepAliveRefreshTimeout)
-		err := oauthKeepAliveRefreshFn(a, reqCtx, target.provider, target.idx, target.margin)
+		var err error
+		if oauthKeepAliveRefreshFn != nil {
+			err = oauthKeepAliveRefreshFn(a, reqCtx, target.provider, target.idx, target.margin)
+		} else {
+			err = a.ensureOAuthTokenViaStoreWithMargin(reqCtx, target.provider, target.idx, target.margin)
+		}
 		cancel()
 		oauthKeepAliveRecordResult(storeID, target.provider.Name, fp, err, time.Now())
 	}
@@ -321,6 +327,30 @@ func isPermanentOAuthRefreshError(err error) bool {
 		}
 	}
 	return false
+}
+
+func resetOAuthKeepAliveTransientFailures() {
+	oauthKeepAliveState.mu.Lock()
+	defer oauthKeepAliveState.mu.Unlock()
+	for storeID, st := range oauthKeepAliveState.failures {
+		if !st.permanent {
+			delete(oauthKeepAliveState.failures, storeID)
+		}
+	}
+}
+
+// triggerOAuthKeepAliveOnReconnect clears transient (network/DNS) backoff
+// accumulated while offline and schedules an immediate keep-alive sweep so
+// OAuth tokens that expired during the offline window renew right away.
+func (a *App) triggerOAuthKeepAliveOnReconnect() {
+	if a == nil {
+		return
+	}
+	resetOAuthKeepAliveTransientFailures()
+	if testing.Testing() {
+		return
+	}
+	go a.refreshExpiringOAuthProvidersOnce(a.ctx)
 }
 
 func resetOAuthKeepAliveForTest() {

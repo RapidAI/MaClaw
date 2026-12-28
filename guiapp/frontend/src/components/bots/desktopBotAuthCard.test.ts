@@ -23,4 +23,20 @@ describe('extractDesktopBotAuthRequest', () => {
     it('returns null for ordinary messages without device authorization', () => {
         expect(extractDesktopBotAuthRequest('新版已经装到这条消息里了（钻石迷情-v4.apk）。')).toBeNull();
     });
+
+    it('returns null when authorization is already completed even if URL is echoed', () => {
+        expect(
+            extractDesktopBotAuthRequest('GitHub 授权已完成（github.com/login/device?user_code=2AD9-F059），现在继续推送代码。'),
+        ).toBeNull();
+    });
+
+    it('still shows auth card when re-authorization is explicitly required', () => {
+        expect(
+            extractDesktopBotAuthRequest('之前的授权已经恢复失败，需要重新授权 github.com/login/device?user_code=ABCD-1234。'),
+        ).toEqual({
+            service: 'GitHub',
+            url: 'https://github.com/login/device?user_code=ABCD-1234',
+            code: 'ABCD-1234',
+        });
+    });
 });

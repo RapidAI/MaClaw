@@ -701,7 +701,9 @@ func pythonDashCWritesFile(body string) bool {
 }
 
 // shellRedirectsToFile reports an unquoted redirection that creates or
-// appends a file. 2>&1 keeps the compiler's output on the console.
+// appends a file. 2>&1 keeps the compiler's output on the console, and
+// null-device sinks (nul, /dev/null, $null) discard output without writing a
+// workspace file.
 func shellRedirectsToFile(command string) bool {
 	var quote rune
 	for i := 0; i < len(command); i++ {
@@ -734,9 +736,65 @@ func shellRedirectsToFile(command string) bool {
 				continue
 			}
 		}
+		if end, ok := shellNullRedirectionTargetEnd(command, next); ok {
+			i = end - 1
+			continue
+		}
 		return true
 	}
 	return false
+}
+
+// shellNullRedirectionTargetEnd reports whether the redirection target
+// starting at pos is a null sink (Windows nul / nul:, POSIX /dev/null, or
+// PowerShell $null) and returns the index right after that token.
+func shellNullRedirectionTargetEnd(command string, pos int) (int, bool) {
+	j := pos
+	for j < len(command) && (command[j] == ' ' || command[j] == '\t') {
+		j++
+	}
+	if j >= len(command) {
+		return 0, false
+	}
+	start := j
+	var targetQuote byte
+	if command[j] == '\'' || command[j] == '"' {
+		targetQuote = command[j]
+		j++
+		start = j
+		for j < len(command) && command[j] != targetQuote {
+			j++
+		}
+		if j >= len(command) {
+			return 0, false
+		}
+		token := command[start:j]
+		if isShellNullSink(token) {
+			return j + 1, true
+		}
+		return 0, false
+	}
+	for j < len(command) {
+		switch command[j] {
+		case ' ', '\t', '\r', '\n', ';', '&', '|', ')', '<', '>':
+			goto done
+		}
+		j++
+	}
+done:
+	if isShellNullSink(command[start:j]) {
+		return j, true
+	}
+	return 0, false
+}
+
+func isShellNullSink(token string) bool {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "nul", "nul:", "/dev/null", "$null":
+		return true
+	default:
+		return false
+	}
 }
 
 // discoveryPictureCreationUtterance is a request to create a picture. The

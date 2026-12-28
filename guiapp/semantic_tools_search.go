@@ -68,7 +68,7 @@ var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"web_search", "Search the public web.", "information.search.web"},
 	{"web_fetch", "Fetch the content of one web page.", tool.CapabilityInformationFetchWeb},
 	{"generate_pdf", "Render current facts as a PDF and deliver it, including public or local images written as Markdown.", "document.generate.file"},
-	{"office", "Write a spreadsheet (.xlsx) or presentation (.pptx) into the workspace.", tool.CapabilityDocumentWriteOffice},
+	{"office", "Write a basic Word document (.docx: headings/paragraphs/bullets only), spreadsheet (.xlsx), or presentation (.pptx) into the workspace.", tool.CapabilityDocumentWriteOffice},
 	{"bash", "Run one local command in the bound workspace.", tool.CapabilityShellExecuteLocal},
 	{"delegate_task", "Delegate one self-contained subtask to the coding agent.", tool.CapabilityAgentDelegateSubtask},
 	{"send_file", "Deliver the produced file to the current channel.", "artifact.deliver.current_channel"},
@@ -268,9 +268,6 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	if err != nil {
 		return "[system rejected] tools_search_arguments_invalid"
 	}
-	if query == "" && !explicitIdentity && !hostBoundPartial && strings.TrimSpace(pageToken) == "" {
-		return "[system rejected] tools_search_query_required"
-	}
 	if cb != nil && cb.semanticSurface != nil && scopeID != "" {
 		expectedScope := semanticSurfaceScopeID(cb.semanticSurface)
 		expectedDigest := strings.TrimSpace(cb.semanticSurface.plan.CatalogDigest)
@@ -294,6 +291,9 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		// directory.  Treating it as empty would silently broaden the
 		// task-scoped surface and makes a caller's invalid request look valid.
 		return "[system rejected] tools_search_needs_invalid"
+	}
+	if query == "" && len(needs) == 0 && !explicitIdentity && !hostBoundPartial && strings.TrimSpace(pageToken) == "" {
+		return "[system rejected] tools_search_query_required"
 	}
 	semanticToolsSearchMaybeExpandScope(cb, query)
 	// Keep the unfiltered directory. A needs filter may hide mailbox_send,

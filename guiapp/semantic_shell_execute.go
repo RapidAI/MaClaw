@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 const (
@@ -59,12 +61,16 @@ func semanticTrustedShellDefinition() map[string]interface{} {
 func semanticTrustedShellInvocationSchema() map[string]interface{} {
 	defaultSeconds := int(semanticTrustedShellDefaultTimeout / time.Second)
 	maxSeconds := int(semanticTrustedShellMaxTimeout / time.Second)
+	commandDesc := "Shell command line to run in the bound workspace via bash."
+	if runtime.GOOS == "windows" {
+		commandDesc = "Shell command line to run in the bound workspace via Windows cmd.exe (use dir instead of ls, and && or & instead of ; to chain commands)."
+	}
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
 			"command": map[string]interface{}{
 				"type":        "string",
-				"description": "Shell command line to run in the bound workspace (cmd.exe on Windows, bash on macOS/Linux).",
+				"description": commandDesc,
 			},
 			"timeout_seconds": map[string]interface{}{
 				"type": "integer",
@@ -264,12 +270,64 @@ func (b *semanticTrustedShellOutputBuffer) Write(p []byte) (int, error) {
 func (b *semanticTrustedShellOutputBuffer) snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := b.buf.String()
-	if b.truncated {
-		// A byte limit can split a multi-byte rune (common in CJK output).
-		out = strings.ToValidUTF8(out, "")
-	}
+	raw := b.buf.Bytes()
+	out := decodeTrustedShellOutputBytes(raw, b.truncated, runtime.GOOS == "windows")
 	return out, b.truncated
+}
+
+// decodeTrustedShellOutputBytes preserves valid UTF-8 output (e.g. Python with
+// PYTHONUTF8=1) and falls back to GB18030/GBK decoding on Windows when cmd.exe
+// or native console tools emit codepage-936 bytes instead of UTF-8.
+func decodeTrustedShellOutputBytes(raw []byte, truncated bool, windowsConsole bool) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if utf8.Valid(raw) {
+		return string(raw)
+	}
+	// A byte limit can split a trailing multi-byte UTF-8 rune; trim at most 3
+	// trailing incomplete bytes before deciding whether the stream is UTF-8 or
+	// a Windows legacy codepage.
+	if truncated {
+		if trimmed, ok := trimIncompleteTrailingUTF8(raw); ok {
+			return string(trimmed)
+		}
+	}
+	if windowsConsole {
+		if decoded, ok := decodeGB18030Bytes(raw, truncated); ok {
+			return decoded
+		}
+	}
+	return strings.ToValidUTF8(string(raw), "")
+}
+
+func trimIncompleteTrailingUTF8(raw []byte) ([]byte, bool) {
+	n := len(raw)
+	for drop := 1; drop <= 3 && drop < n; drop++ {
+		if utf8.Valid(raw[:n-drop]) {
+			return raw[:n-drop], true
+		}
+	}
+	return nil, false
+}
+
+func decodeGB18030Bytes(raw []byte, truncated bool) (string, bool) {
+	if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
+		s := string(decoded)
+		if !truncated || !strings.HasSuffix(s, "\uFFFD") {
+			return s, true
+		}
+		// GB18030.NewDecoder replaces an incomplete trailing multi-byte
+		// sequence with U+FFFD instead of returning an error.
+		for drop := 1; drop <= 3 && drop < len(raw); drop++ {
+			trimmed, tErr := simplifiedchinese.GB18030.NewDecoder().Bytes(raw[:len(raw)-drop])
+			if tErr == nil && utf8.Valid(trimmed) && !strings.HasSuffix(string(trimmed), "\uFFFD") {
+				return string(trimmed), true
+			}
+		}
+		return s, true
+	}
+	return "", false
 }
 
 func semanticTrustedShellOutput(stdout, stderr *semanticTrustedShellOutputBuffer) string {

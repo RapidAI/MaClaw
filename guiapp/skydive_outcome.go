@@ -21,7 +21,8 @@ func skydiveOutcomeForReason(reason string) string {
 		return "cancelled"
 	case skydiveReasonLeaseLost, skydiveReasonSecurityWindow, skydiveReasonWhitelist,
 		skydiveReasonDestructive, skydiveReasonTakeover, skydiveReasonWindowChanged,
-		skydiveReasonWindowGeometryChanged, skydiveReasonPointerMoved, skydiveReasonUIPIBlocked:
+		skydiveReasonWindowGeometryChanged, skydiveReasonPointerMoved, skydiveReasonUIPIBlocked,
+		skydiveReasonScrollBlocked, skydiveReasonProtectedFrame:
 		return "blocked"
 	case skydiveReasonMicFailed, skydiveReasonWindowHung, skydiveReasonBackoff,
 		skydiveReasonChatBusy, skydiveReasonInputDenied, skydiveReasonRepeatFailed,

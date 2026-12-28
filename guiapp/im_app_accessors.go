@@ -11,7 +11,6 @@ package guiapp
 
 import (
 	"context"
-	"log"
 	"os"
 	"strings"
 
@@ -407,32 +406,8 @@ func (h *IMMessageHandler) refreshLLMConfigAfterTokenErrorCtx(ctx context.Contex
 	if h == nil || h.app == nil {
 		return cfg
 	}
-	id := strings.TrimSpace(cfg.ProviderID)
-	// Fast path: if background keep-alive or a concurrent request already
-	// rotated the credential past the failed token, adopt it directly without
-	// spending a single-use refresh token a second time.
-	if key, authType, found := h.app.oauthAccessTokenForConfig(cfg); found &&
-		strings.TrimSpace(key) != "" &&
-		strings.TrimSpace(key) != strings.TrimSpace(cfg.Key) {
-		updated := applyRefreshedProviderKey(cfg, key, authType, found, corelib.MaclawLLMConfig{})
-		return h.app.reattachVendorAccountForConfig(updated)
-	}
-	var err error
-	if id != "" {
-		err = h.app.ensureOAuthTokenForProviderMaybeForce(ctx, id, true)
-	} else {
-		err = h.app.forceRefreshOAuthTokenCtx(ctx)
-	}
-	if err != nil {
-		log.Printf("[LLM] OAuth force refresh after token-validation error: %v", err)
-	}
-	key, authType, found := h.app.oauthAccessTokenForConfig(cfg)
-	fallback := corelib.MaclawLLMConfig{}
-	if id == "" {
-		fallback = h.getMaclawLLMConfig()
-	}
-	updated := applyRefreshedProviderKey(cfg, key, authType, found, fallback)
-	return h.app.reattachVendorAccountForConfig(updated)
+	updated, _ := h.app.refreshLLMConfigAfterAuthErrorCtx(ctx, cfg)
+	return updated
 }
 
 // --- Interaction Infrastructure ---

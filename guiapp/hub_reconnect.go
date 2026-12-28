@@ -58,6 +58,7 @@ func (c *RemoteHubClient) onHubReconnected() {
 		c.app.emitEvent("ai-assistant-init-progress", "ready")
 		go c.app.syncIMGatewaysFromConfig()
 	}
+	c.app.triggerOAuthKeepAliveOnReconnect()
 	c.app.emitHubConnectionState()
 }
 

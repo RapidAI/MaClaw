@@ -4633,6 +4633,83 @@ func (a *App) forceRefreshOAuthTokenCtx(ctx context.Context) error {
 	return nil
 }
 
+// refreshLLMConfigAfterAuthErrorCtx performs a single reactive OAuth/SSO
+// credential refresh for cfg after an upstream 401/token-validation failure.
+//
+// Fast path: if background keep-alive or a concurrent request already rotated
+// the stored access token past cfg.Key, it adopts the newer credential directly
+// without spending a single-use refresh token a second time.
+func (a *App) refreshLLMConfigAfterAuthErrorCtx(ctx context.Context, cfg corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+	if a == nil {
+		return cfg, false
+	}
+	prev := cfg
+	id := strings.TrimSpace(cfg.ProviderID)
+	resolvedID := id
+	if resolvedID == "" {
+		resolvedID = a.resolveProviderIDForAuthRefresh(cfg)
+	}
+	lookupCfg := cfg
+	if strings.TrimSpace(lookupCfg.ProviderID) == "" && resolvedID != "" {
+		lookupCfg.ProviderID = resolvedID
+	}
+	if key, authType, found := a.oauthAccessTokenForConfig(lookupCfg); found &&
+		strings.TrimSpace(key) != "" &&
+		strings.TrimSpace(key) != strings.TrimSpace(cfg.Key) {
+		updated := applyRefreshedProviderKey(cfg, key, authType, found, corelib.MaclawLLMConfig{})
+		updated = a.reattachVendorAccountForConfig(updated)
+		return updated, llmAuthKeyRotated(prev, updated)
+	}
+	refreshCtx := withFailedOAuthAccessToken(ctx, cfg.Key)
+	var err error
+	if resolvedID != "" {
+		err = a.ensureOAuthTokenForProviderMaybeForce(refreshCtx, resolvedID, true)
+	} else {
+		err = a.forceRefreshOAuthTokenCtx(refreshCtx)
+	}
+	if err != nil {
+		log.Printf("[LLM] OAuth force refresh after token-validation error: %v", err)
+	}
+	key, authType, found := a.oauthAccessTokenForConfig(lookupCfg)
+	fallback := corelib.MaclawLLMConfig{}
+	if id == "" && resolvedID == "" {
+		fallback = a.GetMaclawLLMConfig()
+	}
+	updated := applyRefreshedProviderKey(cfg, key, authType, found, fallback)
+	updated = a.reattachVendorAccountForConfig(updated)
+	return updated, llmAuthKeyRotated(prev, updated)
+}
+
+func (a *App) resolveProviderIDForAuthRefresh(cfg corelib.MaclawLLMConfig) string {
+	if a == nil {
+		return ""
+	}
+	data := a.GetMaclawLLMProviders()
+	name := strings.TrimSpace(cfg.ProviderName)
+	if name != "" {
+		for _, p := range data.Providers {
+			if corelib.MaclawLLMProviderNameEqual(p.Name, name) {
+				return maclawLLMProviderIDForRead(p)
+			}
+		}
+	}
+	if wbProfile, ok := workbuddy.ProfileByURL(cfg.URL); ok {
+		for _, p := range data.Providers {
+			if corelib.MaclawLLMProviderNameEqual(p.Name, wbProfile.Name) {
+				return maclawLLMProviderIDForRead(p)
+			}
+		}
+	}
+	if traeProfile, ok := trae.ProfileByChatHost(cfg.URL); ok {
+		for _, p := range data.Providers {
+			if corelib.MaclawLLMProviderNameEqual(p.Name, traeProfile.Name) {
+				return maclawLLMProviderIDForRead(p)
+			}
+		}
+	}
+	return ""
+}
+
 func (a *App) oauthRuntimeKey(p corelib.MaclawLLMProvider) string {
 	if !normalizeMaclawLLMAuthTypeKind(p.AuthType).IsOAuth() {
 		return strings.TrimSpace(p.Key)
@@ -5922,23 +5999,33 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 	}
 
 	if workbuddy.Matches(llmCfg) {
-		return pingWorkBuddy(llmCfg, authenticationFailuresAreOffline)
+		return a.pingWithOAuth401Retry(llmCfg, func(cfg corelib.MaclawLLMConfig) (MaclawLLMStatus, bool) {
+			return pingWorkBuddyAttempt(cfg, authenticationFailuresAreOffline)
+		})
 	}
 
 	if profile, ok := trae.ProfileByName(llmCfg.ProviderName); ok {
-		return pingTrae(profile, llmCfg, authenticationFailuresAreOffline)
+		return a.pingWithOAuth401Retry(llmCfg, func(cfg corelib.MaclawLLMConfig) (MaclawLLMStatus, bool) {
+			return pingTraeAttempt(profile, cfg, authenticationFailuresAreOffline)
+		})
 	}
 	if profile, ok := trae.ProfileByChatHost(llmCfg.URL); ok {
-		return pingTrae(profile, llmCfg, authenticationFailuresAreOffline)
+		return a.pingWithOAuth401Retry(llmCfg, func(cfg corelib.MaclawLLMConfig) (MaclawLLMStatus, bool) {
+			return pingTraeAttempt(profile, cfg, authenticationFailuresAreOffline)
+		})
 	}
 	if devecocode.Matches(llmCfg.ProviderName, baseURL) {
-		return pingDevEcoCode(llmCfg, authenticationFailuresAreOffline)
+		return a.pingWithOAuth401Retry(llmCfg, func(cfg corelib.MaclawLLMConfig) (MaclawLLMStatus, bool) {
+			return pingDevEcoCodeAttempt(cfg, authenticationFailuresAreOffline)
+		})
 	}
 	if googleaiultra.Matches(llmCfg.ProviderName, llmCfg.Protocol, baseURL) {
 		return a.pingGeminiUltra(llmCfg)
 	}
 	if lobsterai.IsProviderName(llmCfg.ProviderName) || lobsterai.IsAPIBase(llmCfg.URL) {
-		return pingLobsterAI(llmCfg, authenticationFailuresAreOffline)
+		return a.pingWithOAuth401Retry(llmCfg, func(cfg corelib.MaclawLLMConfig) (MaclawLLMStatus, bool) {
+			return pingLobsterAIAttempt(cfg, authenticationFailuresAreOffline)
+		})
 	}
 	if cursorcode.Matches(llmCfg.ProviderName, baseURL) {
 		return MaclawLLMStatus{Online: false, Configured: true, Error: llm.CursorChatUnsupportedMessage}
@@ -5983,101 +6070,136 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 	return MaclawLLMStatus{Online: false, Configured: true, Error: err2.Error()}
 }
 
+func (a *App) pingWithOAuth401Retry(cfg corelib.MaclawLLMConfig, probe func(corelib.MaclawLLMConfig) (MaclawLLMStatus, bool)) MaclawLLMStatus {
+	status, authErr := probe(cfg)
+	if !authErr || a == nil || !isOAuthOrSSOLlmConfig(cfg) {
+		return status
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	refreshed, rotated := a.refreshLLMConfigAfterAuthErrorCtx(ctx, cfg)
+	if !rotated {
+		return status
+	}
+	status, _ = probe(refreshed)
+	return status
+}
+
 // pingTrae probes the realm catalog endpoint: the chat host has no OpenAI
 // /models route, so the SOLO catalog answers "online" the way pingWorkBuddy
 // reads the WorkBuddy /v3/config.
 func pingTrae(profile trae.Profile, cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) MaclawLLMStatus {
+	status, _ := pingTraeAttempt(profile, cfg, authenticationFailuresAreOffline)
+	return status
+}
+
+func pingTraeAttempt(profile trae.Profile, cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) (MaclawLLMStatus, bool) {
 	if strings.TrimSpace(cfg.Key) == "" {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, false
 		}
-		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}
+		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	models, err := trae.ProbeModels(ctx, profile, cfg.Key, cfg.TraeMachineID, cfg.TraeDeviceID)
 	if err == nil && len(models) > 0 {
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, false
 	}
 	if err == nil {
 		err = fmt.Errorf("%s 模型目录为空", profile.Name)
 	}
 	if isMaclawLLMAuthenticationError(err) {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, true
 		}
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, true
 	}
-	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}
+	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}, false
 }
 
 // pingDevEcoCode probes the account model catalog; auth failures stay
 // "online" under the same convention pingLobsterAI uses.
 func pingDevEcoCode(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) MaclawLLMStatus {
+	status, _ := pingDevEcoCodeAttempt(cfg, authenticationFailuresAreOffline)
+	return status
+}
+
+func pingDevEcoCodeAttempt(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) (MaclawLLMStatus, bool) {
 	if strings.TrimSpace(cfg.Key) == "" {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, false
 		}
-		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}
+		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	models, err := devecocode.ListModels(ctx, cfg.Key)
 	if err == nil && len(models) > 0 {
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, false
 	}
 	if err == nil {
 		err = fmt.Errorf("%s 模型目录为空", devecocode.Name)
 	}
 	if isMaclawLLMAuthenticationError(err) {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, true
 		}
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, true
 	}
-	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}
+	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}, false
 }
 
 // pingLobsterAI probes the remote model catalog; auth failures stay "online"
 // under the same convention pingWorkBuddy uses.
 func pingLobsterAI(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) MaclawLLMStatus {
+	status, _ := pingLobsterAIAttempt(cfg, authenticationFailuresAreOffline)
+	return status
+}
+
+func pingLobsterAIAttempt(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) (MaclawLLMStatus, bool) {
 	if strings.TrimSpace(cfg.Key) == "" {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, false
 		}
-		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}
+		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	models, err := lobsterai.ListModels(ctx, cfg.Key)
 	if err == nil && len(models) > 0 {
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, false
 	}
 	if err == nil {
 		err = fmt.Errorf("%s 模型目录为空", lobsterai.Name)
 	}
 	if isMaclawLLMAuthenticationError(err) {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, true
 		}
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, true
 	}
-	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}
+	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}, false
 }
 
 func pingWorkBuddy(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) MaclawLLMStatus {
+	status, _ := pingWorkBuddyAttempt(cfg, authenticationFailuresAreOffline)
+	return status
+}
+
+func pingWorkBuddyAttempt(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) (MaclawLLMStatus, bool) {
 	profile, ok := workbuddy.ProfileByName(cfg.ProviderName)
 	if !ok {
 		profile, ok = workbuddy.ProfileByURL(cfg.URL)
 	}
 	if !ok {
-		return MaclawLLMStatus{Online: false, Configured: true, Error: "unknown WorkBuddy provider"}
+		return MaclawLLMStatus{Online: false, Configured: true, Error: "unknown WorkBuddy provider"}, false
 	}
 	if strings.TrimSpace(cfg.Key) == "" {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, false
 		}
-		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}
+		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -6089,15 +6211,15 @@ func pingWorkBuddy(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline
 		Domain:       cfg.WorkBuddyDomain,
 	}, llmOrEnvProxy)
 	if err == nil {
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, false
 	}
 	if isWorkBuddyAuthError(err) {
 		if authenticationFailuresAreOffline {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}, true
 		}
-		return MaclawLLMStatus{Online: true, Configured: true}
+		return MaclawLLMStatus{Online: true, Configured: true}, true
 	}
-	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}
+	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}, false
 }
 
 func isWorkBuddyAuthError(err error) bool {
@@ -8629,8 +8751,10 @@ func (a *App) workBuddyModelCatalog(profile workbuddy.Profile, apiKey string) []
 		return specs
 	}
 	cred := workbuddy.AccountCredential{AccessToken: apiKey}
+	hasStoredAccount := false
 	if a != nil && a.credentialStore != nil {
 		if stored, err := a.credentialStore.Read(profile.StoreID); err == nil && stored != nil {
+			hasStoredAccount = true
 			cred.UserID = strings.TrimSpace(stored.UserID)
 			cred.EnterpriseID = strings.TrimSpace(stored.EnterpriseID)
 			cred.Domain = strings.TrimSpace(stored.Domain)
@@ -8654,6 +8778,39 @@ func (a *App) workBuddyModelCatalog(profile workbuddy.Profile, apiKey string) []
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	upstream, err := workbuddy.FetchModels(ctx, profile, cred, llmOrEnvProxy)
+	if err != nil && isWorkBuddyAuthError(err) && a != nil && (hasStoredAccount || strings.TrimSpace(cred.RefreshToken) != "") {
+		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		refreshedCfg, rotated := a.refreshLLMConfigAfterAuthErrorCtx(refreshCtx, corelib.MaclawLLMConfig{
+			ProviderName:          profile.Name,
+			URL:                   profile.ChatURL,
+			Key:                   cred.AccessToken,
+			AuthType:              "oauth",
+			WorkBuddyRefreshToken: cred.RefreshToken,
+			WorkBuddyUserID:       cred.UserID,
+			WorkBuddyEnterpriseID: cred.EnterpriseID,
+			WorkBuddyDomain:       cred.Domain,
+		})
+		refreshCancel()
+		if rotated {
+			cred.AccessToken = strings.TrimSpace(refreshedCfg.Key)
+			if strings.TrimSpace(refreshedCfg.WorkBuddyRefreshToken) != "" {
+				cred.RefreshToken = strings.TrimSpace(refreshedCfg.WorkBuddyRefreshToken)
+			}
+			if strings.TrimSpace(refreshedCfg.WorkBuddyUserID) != "" {
+				cred.UserID = strings.TrimSpace(refreshedCfg.WorkBuddyUserID)
+			}
+			if strings.TrimSpace(refreshedCfg.WorkBuddyEnterpriseID) != "" {
+				cred.EnterpriseID = strings.TrimSpace(refreshedCfg.WorkBuddyEnterpriseID)
+			}
+			if strings.TrimSpace(refreshedCfg.WorkBuddyDomain) != "" {
+				cred.Domain = strings.TrimSpace(refreshedCfg.WorkBuddyDomain)
+			}
+			cacheKey = profile.ID + "\n" + cred.AccessToken
+			retryCtx, retryCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			upstream, err = workbuddy.FetchModels(retryCtx, profile, cred, llmOrEnvProxy)
+			retryCancel()
+		}
+	}
 	if err != nil {
 		log.Printf("[FetchProviderModels] workbuddy live catalog failed provider=%s: %v", profile.Name, err)
 		return specs

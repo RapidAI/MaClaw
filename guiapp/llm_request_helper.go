@@ -243,8 +243,28 @@ func doSimpleLLMRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messag
 	return doSimpleLLMRequestWithOptions(ctx, cfg, messages, client, timeout, simpleLLMRequestOptions{})
 }
 
-func doSimpleLLMRequestWithOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration, opts simpleLLMRequestOptions) (*llmSimpleResponse, error) {
-	ctx = llm.WithRequestTraceIfMissing(ctx, "simple_llm")
+var (
+	simpleLLMAuthRefresherMu sync.RWMutex
+	simpleLLMAuthRefresher   func(ctx context.Context, cfg corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool)
+)
+
+func setSimpleLLMAuthRefresher(fn func(ctx context.Context, cfg corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool)) {
+	simpleLLMAuthRefresherMu.Lock()
+	simpleLLMAuthRefresher = fn
+	simpleLLMAuthRefresherMu.Unlock()
+}
+
+func refreshSimpleLLMAuth(ctx context.Context, cfg corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
+	simpleLLMAuthRefresherMu.RLock()
+	fn := simpleLLMAuthRefresher
+	simpleLLMAuthRefresherMu.RUnlock()
+	if fn == nil {
+		return cfg, false
+	}
+	return fn(ctx, cfg)
+}
+
+func doSimpleLLMRequestOnce(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration, opts simpleLLMRequestOptions) (*llmSimpleResponse, error) {
 	if cfg.IsResponsesWebSocket() {
 		// WS is a long-lived message stream: there is no "finish reading the
 		// body" point, so detached continuation does not apply. The legacy
@@ -255,6 +275,23 @@ func doSimpleLLMRequestWithOptions(ctx context.Context, cfg corelib.MaclawLLMCon
 		return doSimpleLLMRequestWithOptionsLegacy(ctx, cfg, messages, client, timeout, opts)
 	}
 	return doSimpleLLMRequestDetachable(ctx, cfg, messages, client, timeout, opts)
+}
+
+func doSimpleLLMRequestWithOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration, opts simpleLLMRequestOptions) (*llmSimpleResponse, error) {
+	ctx = llm.WithRequestTraceIfMissing(ctx, "simple_llm")
+	resp, err := doSimpleLLMRequestOnce(ctx, cfg, messages, client, timeout, opts)
+	if err == nil || ctx.Err() != nil {
+		return resp, err
+	}
+	if llm.IsTransientTokenValidationError(err) || (isOAuthOrSSOLlmConfig(cfg) && llm.IsOAuthAuthRetryError(err)) {
+		refreshCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		refreshed, rotated := refreshSimpleLLMAuth(refreshCtx, cfg)
+		cancel()
+		if rotated {
+			return doSimpleLLMRequestOnce(ctx, refreshed, messages, client, timeout, opts)
+		}
+	}
+	return resp, err
 }
 
 // doSimpleLLMRequestWithOptionsLegacy keeps the pre-P0-3 to-point-of-budget

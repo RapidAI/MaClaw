@@ -70,6 +70,12 @@ func TestSemanticToolsSearchFindsExactNames(t *testing.T) {
 	if got := semanticToolsSearchRun(cb, `{"query":"  "}`); !strings.Contains(got, "tools_search_query_required") {
 		t.Fatalf("empty query: %s", got)
 	}
+	if got := semanticToolsSearchRun(cb, `{"needs":[]}`); !strings.Contains(got, "tools_search_query_required") {
+		t.Fatalf("empty needs without query: %s", got)
+	}
+	if got := semanticToolsSearchRun(cb, `{"needs":["web_search"]}`); strings.Contains(got, "tools_search_query_required") || !strings.Contains(got, "web_search") {
+		t.Fatalf("needs-only search should succeed without query: %s", got)
+	}
 }
 
 // The execution entries must answer tools_search directly, without a grant

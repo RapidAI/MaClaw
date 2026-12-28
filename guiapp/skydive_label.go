@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -33,7 +34,29 @@ const (
 	skydiveLabelHeight = 40
 	// How long a label stays up after the click preview.
 	skydiveLabelHold = 2600 * time.Millisecond
+	// S3: adaptive hold bounds for read-only guidance labels.
+	skydiveGuidanceLabelHoldMin     = 3000 * time.Millisecond
+	skydiveGuidanceLabelHoldMax     = 12000 * time.Millisecond
+	skydiveGuidanceLabelHoldPerRune = 150 * time.Millisecond
 )
+
+// skydiveLabelHoldFor returns how long a pointer label stays visible.
+// Click previews keep the fixed short 2.6s hold so they do not linger over
+// subsequent interactions; read-only guidance labels scale linearly with
+// rune length so longer explanations remain readable.
+func skydiveLabelHoldFor(text string, guidance bool) time.Duration {
+	if !guidance {
+		return skydiveLabelHold
+	}
+	d := skydiveGuidanceLabelHoldMin + time.Duration(utf8.RuneCountInString(strings.TrimSpace(text)))*skydiveGuidanceLabelHoldPerRune
+	if d < skydiveGuidanceLabelHoldMin {
+		return skydiveGuidanceLabelHoldMin
+	}
+	if d > skydiveGuidanceLabelHoldMax {
+		return skydiveGuidanceLabelHoldMax
+	}
+	return d
+}
 
 var (
 	skydiveLabelMu       sync.Mutex
@@ -110,14 +133,30 @@ func skydiveClickLabelText(markName string) string {
 // blank pill. Dispatched asynchronously so WebView2 creation or UI-thread
 // contention can never stall computer_click.
 func skydiveShowPointerLabel(x, y int, text string) {
+	skydiveShowPointerLabelWithHold(x, y, text, skydiveLabelHoldFor(text, false))
+}
+
+// skydiveShowGuidanceLabel displays a read-only guidance label with a
+// length-adaptive TTL and returns the chosen hold duration so the paired
+// guide circle can match its auto-hide timer.
+func skydiveShowGuidanceLabel(x, y int, text string) time.Duration {
+	hold := skydiveLabelHoldFor(text, true)
+	skydiveShowPointerLabelWithHold(x, y, text, hold)
+	return hold
+}
+
+func skydiveShowPointerLabelWithHold(x, y int, text string, hold time.Duration) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
+	if hold <= 0 {
+		hold = skydiveLabelHold
+	}
 	app := skydiveCurrentApp()
 	gen := skydiveLabelGen.Add(1)
 	skydiveEnqueueLabelOp(func() {
-		skydiveShowPointerLabelSync(app, gen, x, y, text)
+		skydiveShowPointerLabelSyncWithHold(app, gen, x, y, text, hold)
 	})
 }
 
@@ -140,6 +179,10 @@ func skydiveEnsureLabelPolished(win *application.WebviewWindow) {
 }
 
 func skydiveShowPointerLabelSync(app *App, gen uint64, x, y int, text string) {
+	skydiveShowPointerLabelSyncWithHold(app, gen, x, y, text, skydiveLabelHold)
+}
+
+func skydiveShowPointerLabelSyncWithHold(app *App, gen uint64, x, y int, text string, hold time.Duration) {
 	if skydiveLabelGen.Load() != gen {
 		return
 	}
@@ -188,7 +231,10 @@ func skydiveShowPointerLabelSync(app *App, gen uint64, x, y int, text string) {
 	if skydiveLabelTimer != nil {
 		skydiveLabelTimer.Stop()
 	}
-	skydiveLabelTimer = time.AfterFunc(skydiveLabelHold, skydiveHidePointerLabel)
+	if hold <= 0 {
+		hold = skydiveLabelHold
+	}
+	skydiveLabelTimer = time.AfterFunc(hold, skydiveHidePointerLabel)
 	skydiveLabelMu.Unlock()
 	if app != nil {
 		app.emitEvent("skydive:pointer-label", map[string]any{"text": text})

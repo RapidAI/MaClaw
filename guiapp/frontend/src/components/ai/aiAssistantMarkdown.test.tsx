@@ -2507,10 +2507,38 @@ describe("renderMessage user attachment chips", () => {
         expect(bubble.style.maxWidth).toBe("76%");
         expect(bubble.contains(shot)).toBe(false);
         const stack = screen.getByTestId("assistant-chat-document-previews-with-pdf");
-        expect(stack.style.width).toBe("160px");
+        expect(stack.style.display).toBe("flex");
+        expect(stack.style.flexWrap).toBe("wrap");
+        expect(stack.style.justifyContent).toBe("flex-end");
+        expect(stack.style.width).toBe("");
+        expect(stack.style.maxWidth).toBe("100%");
         expect(stack.style.overflow).toBe("hidden");
         expect(stack.style.minWidth).toBe("0px");
         expect(attachmentOpeningPreviewMock).toHaveBeenCalledWith("D:\\docs\\ZJ-3528.pdf");
+    });
+
+    it("lays out multiple attached document previews in a wrapping row instead of one per line", async () => {
+        render(<div>{renderMessage({
+            id: "with-multi-pdf",
+            role: "user",
+            content: "整理试卷",
+            attachments: [
+                { filePath: "D:\\docs\\exam-1.pdf", fileName: "exam-1.pdf", extension: ".pdf", isImage: false },
+                { filePath: "D:\\docs\\exam-2.pdf", fileName: "exam-2.pdf", extension: ".pdf", isImage: false },
+                { filePath: "D:\\docs\\exam-3.pdf", fileName: "exam-3.pdf", extension: ".pdf", isImage: false },
+            ],
+            timestamp: Date.now(),
+        }, vi.fn(), lightTheme, false, "Saved file", "zh", false)}</div>);
+
+        const shots = await screen.findAllByTestId("attachment-document-shot");
+        expect(shots).toHaveLength(3);
+        const grid = screen.getByTestId("assistant-chat-document-previews-with-multi-pdf");
+        expect(grid.style.display).toBe("flex");
+        expect(grid.style.flexDirection).not.toBe("column");
+        expect(grid.style.flexWrap).toBe("wrap");
+        expect(grid.style.justifyContent).toBe("flex-end");
+        expect(grid.style.width).toBe("");
+        expect(grid.style.maxWidth).toBe("100%");
     });
 });
 

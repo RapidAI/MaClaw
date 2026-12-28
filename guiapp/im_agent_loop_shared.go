@@ -4592,6 +4592,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 	if blocked, message := c.discoveryPetitionBlocked(name); blocked {
 		return false, message
 	}
+	if blocked, message := c.skillSubstituteBlocked(name); blocked {
+		return false, message
+	}
 	if _, ok := semanticCallbackClassification(c); ok && !c.semanticTurnAdmits(name) {
 		if c.semanticSurface == nil || !semanticSurfaceHasGrant(c.semanticSurface, name) {
 			// A bound specified-target delivery rewrites producer/consumer
@@ -7753,8 +7756,16 @@ func (c *sharedAgentLoopCallbacks) admitStrictManagedSearchNeeds(names []string)
 	}
 	sort.Strings(sorted)
 	var notes, notLoaded []string
+	toldSkillSubstitute := false
 	admitted, held := false, false
 	for _, name := range sorted {
+		if blocked, reason := c.skillSubstituteBlocked(name); blocked {
+			if !toldSkillSubstitute && strings.TrimSpace(reason) != "" {
+				notes = append(notes, strings.TrimSpace(reason))
+				toldSkillSubstitute = true
+			}
+			continue
+		}
 		if c.discoverySearchNeedCallable(name) {
 			admitted = true
 			continue
@@ -7811,6 +7822,7 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 	sole := len(cleaned) == 1
 	var notes []string
 	toldDesktopDoor := false
+	toldSkillSubstitute := false
 	// failed counts a petition that left the name neither callable nor
 	// granted, and whose capability is still absent from the plan. A
 	// desktop-door refusal or an exclusive-family skip is not a petition.
@@ -7849,6 +7861,14 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 				toldDesktopDoor = true
 			}
 			log.Printf("[semantic-routing] discovery tools_search did not load %q: %s", name, discoveryComputerUseRefusalNote(c))
+			continue
+		}
+		if blocked, reason := c.skillSubstituteBlocked(name); blocked {
+			if !toldSkillSubstitute && strings.TrimSpace(reason) != "" {
+				notes = append(notes, strings.TrimSpace(reason))
+				toldSkillSubstitute = true
+			}
+			log.Printf("[semantic-routing] discovery tools_search did not load %q: blocked by active skill procedure", name)
 			continue
 		}
 		// ssh, browser, delete, microphone, and desktop control each open a

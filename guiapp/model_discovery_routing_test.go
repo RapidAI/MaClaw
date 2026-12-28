@@ -1097,6 +1097,61 @@ func TestDiscoveryAdoptedInstructionSkillSettlesAndClosesCraftTool(t *testing.T)
 	}
 }
 
+func TestAdoptedInstructionSkillBlocksOfficePetitionAndToolsSearch(t *testing.T) {
+	const ask = "将试卷中的知识点整理成复习资料，生成word文档"
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, ask, discovery)
+	cb.userText = ask
+	if err := cb.handler.registry.Register(RegisteredTool{Name: "search_and_install_skill", Status: RegToolAvailable}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# docx\n\nDOCX-PROCEDURE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cb.handler.skillSearchInstallHandler = func(map[string]interface{}, tool.ProgressCallback) searchAndInstallSkillResult {
+		return searchAndInstallSkillResult{
+			Text:          skillInitialExecutionInstructionNote("docx", dir),
+			Success:       true,
+			ProcedureDir:  dir,
+			ProcedureName: "docx",
+		}
+	}
+	skill := cb.ExecuteTool("search_and_install_skill", `{"query":"将试卷中的知识点整理成复习资料，生成word文档"}`)
+	if strings.Contains(skill, "edit_file") || !strings.Contains(skill, "office") {
+		t.Fatalf("instruction note should omit edit_file and forbid office: %s", skill)
+	}
+	// Petitioning office directly after adopting docx must be refused without
+	// adding office to the active tool surface or plan.
+	if granted, msg := cb.PetitionToolCall("office"); granted || !strings.Contains(msg, "docx") || strings.Contains(msg, "edit_file") || strings.Contains(msg, "list_directory") {
+		t.Fatalf("PetitionToolCall(office) = (%v, %q)", granted, msg)
+	}
+	if cb.semanticGrantNamed("office") {
+		t.Fatalf("office was granted despite adopted docx procedure")
+	}
+	// tools_search with needs-only (omitting query) must succeed, keep bash/
+	// read_file/write_file usable, refuse office without loading it, and not
+	// open a catalog miss.
+	page := cb.runSemanticToolsSearch(`{"needs":["bash","read_file","write_file","office"]}`)
+	if strings.Contains(page, "tools_search_query_required") {
+		t.Fatalf("needs-only tools_search should not require query: %s", page)
+	}
+	if cb.semanticGrantNamed("office") {
+		t.Fatalf("tools_search loaded office despite adopted docx procedure:\n%s", page)
+	}
+	if !strings.Contains(page, "不要改用 generate_pdf、office") {
+		t.Fatalf("tools_search page missing procedure refusal for office:\n%s", page)
+	}
+	if cb.discoveryUnmatchedObligation {
+		t.Fatalf("blocked office need opened a bogus catalog miss")
+	}
+	// Asking for office alone must also not open a bogus catalog miss.
+	alone := cb.runSemanticToolsSearch(`{"needs":["office"]}`)
+	if cb.semanticGrantNamed("office") || cb.discoveryUnmatchedObligation {
+		t.Fatalf("alone office search granted=%v miss=%v:\n%s", cb.semanticGrantNamed("office"), cb.discoveryUnmatchedObligation, alone)
+	}
+}
+
 func TestEnsureAdoptedProcedureDocsRetriesWhenTheDocumentWasEmpty(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "SKILL.md")

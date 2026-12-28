@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	"image/png"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 )
@@ -28,20 +29,31 @@ func skydiveCircleExStyle() uint32 {
 }
 
 var (
-	skydiveLandingMu    sync.Mutex
-	skydiveLandingSet   bool
-	skydiveLandingX     int
-	skydiveLandingY     int
-	skydiveCirclePlaced bool
+	skydiveLandingMu        sync.Mutex
+	skydiveLandingSet       bool
+	skydiveLandingX         int
+	skydiveLandingY         int
+	skydiveCirclePlaced     bool
+	skydiveGuideCircleGen   uint64
+	skydiveGuideCircleTimer *time.Timer
 )
 
 // skydivePlaceCircle moves the on-screen circle to the point that is about
 // to be clicked. The circle is not the click.
 var skydivePlaceCircle = func(x, y int) {}
 
+func skydiveStopGuideCircleTimerLocked() {
+	skydiveGuideCircleGen++
+	if skydiveGuideCircleTimer != nil {
+		skydiveGuideCircleTimer.Stop()
+		skydiveGuideCircleTimer = nil
+	}
+}
+
 func skydivePreviewClick(x, y int) {
 	skydiveMarkActionTime()
 	skydiveLandingMu.Lock()
+	skydiveStopGuideCircleTimerLocked()
 	skydiveLandingSet = true
 	skydiveLandingX = x
 	skydiveLandingY = y
@@ -49,6 +61,43 @@ func skydivePreviewClick(x, y int) {
 	skydiveLandingMu.Unlock()
 	if skydivePlaceCircle != nil {
 		skydivePlaceCircle(x, y)
+	}
+	if skydiveShowCircle != nil {
+		skydiveShowCircle()
+	}
+}
+
+// skydiveShowGuideCircle places the topmost circle for a read-only
+// skydive_point guidance cue. Unlike skydivePreviewClick it does NOT touch
+// skydiveRT.actionAt, does NOT set skydiveLandingSet (so no red ring is
+// burned into the next refresh screenshot), and auto-hides after hold.
+func skydiveShowGuideCircle(px, py int, hold time.Duration) {
+	if hold <= 0 {
+		hold = skydiveLabelHold
+	}
+	skydiveLandingMu.Lock()
+	skydiveStopGuideCircleTimerLocked()
+	gen := skydiveGuideCircleGen
+	hideFn := skydiveHideCircle
+	skydiveLandingX = px
+	skydiveLandingY = py
+	skydiveCirclePlaced = true
+	skydiveGuideCircleTimer = time.AfterFunc(hold, func() {
+		skydiveLandingMu.Lock()
+		if skydiveGuideCircleGen != gen {
+			skydiveLandingMu.Unlock()
+			return
+		}
+		skydiveGuideCircleTimer = nil
+		skydiveCirclePlaced = false
+		skydiveLandingMu.Unlock()
+		if hideFn != nil {
+			hideFn()
+		}
+	})
+	skydiveLandingMu.Unlock()
+	if skydivePlaceCircle != nil {
+		skydivePlaceCircle(px, py)
 	}
 	if skydiveShowCircle != nil {
 		skydiveShowCircle()
@@ -85,6 +134,7 @@ func skydiveCircleIsPlaced() bool {
 
 func skydiveClearLanding() {
 	skydiveLandingMu.Lock()
+	skydiveStopGuideCircleTimerLocked()
 	skydiveLandingSet = false
 	skydiveCirclePlaced = false
 	skydiveLandingMu.Unlock()
@@ -98,6 +148,7 @@ func skydiveConsumeLanding() {
 
 func skydiveForgetPlacedCircle() {
 	skydiveLandingMu.Lock()
+	skydiveStopGuideCircleTimerLocked()
 	skydiveCirclePlaced = false
 	skydiveLandingMu.Unlock()
 }

@@ -127,6 +127,16 @@ func TestIsOAuthAuthRetryError(t *testing.T) {
 			err:  &HTTPStatusError{StatusCode: http.StatusInternalServerError, Body: []byte("internal error")},
 			want: false,
 		},
+		{
+			name: "structured status code 401 without HTTP 401 text",
+			err:  statusCodeOnlyError{status: http.StatusUnauthorized, msg: "upstream rejected credentials"},
+			want: true,
+		},
+		{
+			name: "structured status code 401 with ModelError is not retryable",
+			err:  statusCodeOnlyError{status: http.StatusUnauthorized, msg: `{"type":"ModelError","message":"gone"}`},
+			want: false,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,3 +146,11 @@ func TestIsOAuthAuthRetryError(t *testing.T) {
 		})
 	}
 }
+
+type statusCodeOnlyError struct {
+	status int
+	msg    string
+}
+
+func (e statusCodeOnlyError) Error() string       { return e.msg }
+func (e statusCodeOnlyError) HTTPStatusCode() int { return e.status }

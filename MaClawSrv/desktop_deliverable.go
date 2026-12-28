@@ -41,7 +41,8 @@ func desktopPictureAsked(request string) bool {
 	if strings.Contains(req, "（你是这件事的执行者：不要用 action=say") ||
 		strings.HasPrefix(req, "转发主人通知：") ||
 		strings.HasPrefix(req, "主人在群聊里说了话") ||
-		strings.HasPrefix(req, "你的 Hub 信箱里有其他 MBot 发来的新消息") {
+		strings.HasPrefix(req, "你的 Hub 信箱里有其他 MBot 发来的新消息") ||
+		strings.HasPrefix(req, "这一轮是例行检查") {
 		return false
 	}
 	if !desktopShotAskedRe.MatchString(req) {

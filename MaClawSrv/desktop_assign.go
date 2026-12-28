@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,27 @@ func canonicalSayRoom(room string) string {
 	return strings.Trim(strings.TrimSpace(room), "。．.，,；;、\"'「」[]")
 }
 
+var (
+	desktopSayConfirmAskRe = regexp.MustCompile(`(?i)要你点一下|点一下[「「"']?(?:同意|确认|批准)|點一下[「「"']?(?:同意|確認|批准)|同意的话我就|确认的话我就|同意吗[？?]|确认吗[？?]|同意嗎[？?]|確認嗎[？?]|现在推吗[？?]|可以推吗[？?]|现在改吗[？?]|要不要现在|需要你确认|需要你同意|请确认是否|是否同意|是否确认|\bplease\s+confirm\b|\bclick\s+(?:approve|confirm)\b`)
+	desktopSayExternalAuthRe = regexp.MustCompile(`(?i)设备授权|确认授权|授权页面|/login/device|/oauth/device|浏览器里完成|桌面.*完成登录`)
+	desktopSayPastDoneRe = regexp.MustCompile(`不需要你|不用你|无需你|已经确认|已确认|已经同意|已同意|刚确认|刚同意`)
+)
+
+func desktopSayIsConfirmationAsk(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" || desktopSayExternalAuthRe.MatchString(t) {
+		return false
+	}
+	if !desktopSayConfirmAskRe.MatchString(t) {
+		return false
+	}
+	// Do not false-positive on past-tense/negated statements that are not asking a question.
+	if desktopSayPastDoneRe.MatchString(t) && !strings.ContainsAny(t, "?？") {
+		return false
+	}
+	return true
+}
+
 func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[string]any) (string, error) {
 	if !desktopSayOn() {
 		return "", fmt.Errorf("say is turned off on this server")
@@ -162,6 +184,13 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 	text := strings.TrimSpace(firstNonEmptyString(desktopArg(args, "message"), desktopArg(args, "text")))
 	if text == "" {
 		return "", fmt.Errorf("say needs message")
+	}
+	// Asking the person for confirmation/approval via desktop action=say leaves
+	// the run spinning and shows no clickable confirm buttons (often folded into
+	// a live-process chip). Force the model to call ask_user instead (DM only;
+	// group rooms do not support ask_user buttons).
+	if canonicalSayRoom(desktopArg(args, "room")) == "" && !desktopRoomWake(request) && desktopSayIsConfirmationAsk(text) {
+		return "NOT SENT use_ask_user: do not ask the person for confirmation or approval via desktop action=say (it does not pause the run or show confirm buttons). Call ask_user with clear options instead so the person gets clickable confirm buttons.", nil
 	}
 	claimed := desktopArg(args, "kind")
 	kind := desktopMessageKind(claimed, false, claimed == desktopMsgNeedsUser)

@@ -25,11 +25,14 @@ func skydiveDSLEnabled() bool {
 type skydiveActionPayload struct {
 	Tool   string                 `json:"tool"`
 	Ref    string                 `json:"ref"`
-	X      int                    `json:"x"`
-	Y      int                    `json:"y"`
-	Width  int                    `json:"width"`
-	Height int                    `json:"height"`
-	Text   string                 `json:"text"`
+	X       int                    `json:"x"`
+	Y       int                    `json:"y"`
+	Width   int                    `json:"width"`
+	Height  int                    `json:"height"`
+	CenterX int                    `json:"center_x"`
+	CenterY int                    `json:"center_y"`
+	Size    string                 `json:"size"`
+	Text    string                 `json:"text"`
 	Key    string                 `json:"key"`
 	Keys   string                 `json:"keys"`
 	Window string                 `json:"window"`
@@ -87,7 +90,7 @@ func skydiveParseFiniteInt(v interface{}, allowString bool) (int, bool) {
 }
 
 var skydiveNumericArgKeys = []string{
-	"x", "y", "width", "height", "delta_x", "delta_y",
+	"x", "y", "width", "height", "center_x", "center_y", "delta_x", "delta_y",
 	"from_x", "from_y", "to_x", "to_y", "x1", "y1", "x2", "y2",
 }
 
@@ -110,6 +113,7 @@ func skydiveDecodeActionPayloadMap(m map[string]interface{}) (skydiveActionPaylo
 	p.Title = skydiveArgString(m, "title")
 	p.Say = skydiveArgString(m, "say")
 	p.Reason = skydiveArgString(m, "reason")
+	p.Size = skydiveArgString(m, "size")
 	if b, ok := skydiveCheckBool(m["done"]); ok {
 		p.Done = b
 	}
@@ -140,6 +144,20 @@ func skydiveDecodeActionPayloadMap(m map[string]interface{}) (skydiveActionPaylo
 			return skydiveActionPayload{}, false
 		}
 		p.Height = n
+	}
+	if v, ok := m["center_x"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.CenterX = n
+	}
+	if v, ok := m["center_y"]; ok && v != nil {
+		n, ok := skydiveParseFiniteInt(v, repair)
+		if !ok {
+			return skydiveActionPayload{}, false
+		}
+		p.CenterY = n
 	}
 	if v, ok := m["delta_x"]; ok && v != nil {
 		n, ok := skydiveParseFiniteInt(v, repair)
@@ -198,6 +216,40 @@ func skydiveDecodeActionPayloadMap(m map[string]interface{}) (skydiveActionPaylo
 			if _, exists := p.Args["y"]; !exists {
 				p.Args["y"] = p.Y
 			}
+		}
+	}
+	if _, hasCX := m["center_x"]; hasCX && m["center_x"] != nil {
+		if p.Args == nil {
+			p.Args = map[string]interface{}{}
+		}
+		if _, exists := p.Args["center_x"]; !exists {
+			p.Args["center_x"] = p.CenterX
+		}
+	}
+	if _, hasCY := m["center_y"]; hasCY && m["center_y"] != nil {
+		if p.Args == nil {
+			p.Args = map[string]interface{}{}
+		}
+		if _, exists := p.Args["center_y"]; !exists {
+			p.Args["center_y"] = p.CenterY
+		}
+	}
+	if p.Size != "" {
+		if p.Args == nil {
+			p.Args = map[string]interface{}{}
+		}
+		if _, exists := p.Args["size"]; !exists {
+			p.Args["size"] = p.Size
+		}
+	}
+	// S2: reject mutually exclusive rect and center zoom forms in JSON.
+	if strings.EqualFold(strings.TrimSpace(p.Tool), "zoom") && p.Args != nil {
+		_, hasCX := p.Args["center_x"]
+		_, hasCY := p.Args["center_y"]
+		_, hasW := p.Args["width"]
+		_, hasH := p.Args["height"]
+		if (hasCX || hasCY) && (hasW || hasH || p.Width != 0 || p.Height != 0) {
+			return skydiveActionPayload{}, false
 		}
 	}
 	if strings.TrimSpace(p.Tool) == "" && !p.Done {
@@ -580,7 +632,7 @@ func skydiveLeadingProseDSLCandidates(text string) []skydiveProseDSLCandidate {
 	verbs := []string{
 		"computer_focus ", "computer_open ", "computer_launch ", "computer_click ",
 		"computer_type ", "computer_key ", "computer_scroll ", "computer_drag ",
-		"say ", "focus ", "open ", "launch ", "click ", "type ", "key ", "scroll ", "drag ", "select ", "zoom ",
+		"say ", "focus ", "open ", "launch ", "click ", "type ", "key ", "scroll ", "drag ", "select ", "zoom ", "zoom_at ", "point ",
 	}
 	lower := strings.ToLower(firstLine)
 	bestIdx := -1
@@ -754,6 +806,36 @@ func skydiveParseRowDSL(raw string) ([]skydiveToolCall, int) {
 			call := skydiveToolCall{Tool: "zoom", Args: map[string]interface{}{
 				"x": nums[0], "y": nums[1], "width": nums[2], "height": nums[3],
 			}}
+			flushSay(&call)
+			out = append(out, call)
+		case "zoom_at":
+			parts := strings.Fields(strings.NewReplacer(",", " ", "(", " ", ")", " ").Replace(rest))
+			if len(parts) < 2 || len(parts) > 3 {
+				return nil, lineNo
+			}
+			cx, okX := skydiveDSLInt(parts[0])
+			cy, okY := skydiveDSLInt(parts[1])
+			if !okX || !okY {
+				return nil, lineNo
+			}
+			size := "medium"
+			if len(parts) == 3 {
+				s := strings.ToLower(strings.TrimSpace(parts[2]))
+				if s != "small" && s != "medium" && s != "large" {
+					return nil, lineNo
+				}
+				size = s
+			}
+			call := skydiveToolCall{Tool: "zoom", Args: map[string]interface{}{
+				"center_x": cx, "center_y": cy, "size": size,
+			}}
+			flushSay(&call)
+			out = append(out, call)
+		case "point":
+			call, ok := skydiveDSLPoint(rest)
+			if !ok {
+				return nil, lineNo
+			}
 			flushSay(&call)
 			out = append(out, call)
 		case "say":
@@ -973,6 +1055,62 @@ func skydiveDSLClick(rest string) (skydiveToolCall, bool) {
 		return skydiveToolCall{}, false
 	}
 	return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": x, "y": y}}, true
+}
+
+// skydiveDSLPoint parses `point X Y ["label"]` (or unquoted trailing label)
+// into a read-only skydive_point guidance call.
+func skydiveDSLPoint(rest string) (skydiveToolCall, bool) {
+	s := strings.TrimSpace(rest)
+	if s == "" {
+		return skydiveToolCall{}, false
+	}
+	// Extract the first two coordinate tokens, preserving any trailing label
+	// text (quoted or unquoted).
+	s = strings.TrimLeft(s, "(")
+	var coords [2]int
+	for i := 0; i < 2; i++ {
+		s = strings.TrimLeft(s, " \t,")
+		if s == "" {
+			return skydiveToolCall{}, false
+		}
+		end := strings.IndexAny(s, " \t,)")
+		var tok string
+		if end < 0 {
+			tok = s
+			s = ""
+		} else {
+			tok = s[:end]
+			s = s[end:]
+			if strings.HasPrefix(s, ")") {
+				s = s[1:]
+			}
+		}
+		tok = strings.TrimPrefix(strings.TrimPrefix(tok, "x="), "X=")
+		tok = strings.TrimPrefix(strings.TrimPrefix(tok, "y="), "Y=")
+		n, ok := skydiveDSLInt(tok)
+		if !ok {
+			return skydiveToolCall{}, false
+		}
+		coords[i] = n
+	}
+	labelRaw := strings.TrimSpace(strings.TrimLeft(s, ","))
+	label := ""
+	if labelRaw != "" {
+		if unq, ok := skydiveDSLQuoted(labelRaw); ok {
+			label = unq
+		} else {
+			label = labelRaw
+		}
+	}
+	args := map[string]interface{}{"x": coords[0], "y": coords[1]}
+	if label != "" {
+		args["text"] = label
+	}
+	call := skydiveToolCall{Tool: "skydive_point", Args: args}
+	if label != "" {
+		call.Say = skydiveParseSay(label)
+	}
+	return call, true
 }
 
 func skydiveDSLScroll(rest string) (skydiveToolCall, bool) {

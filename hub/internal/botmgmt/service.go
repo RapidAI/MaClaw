@@ -1756,6 +1756,9 @@ func (s *Service) httpClientFor(rec record, path, method string) *http.Client {
 		if timeout < 25*time.Second {
 			timeout = 25 * time.Second
 		}
+		if base.Timeout > timeout {
+			timeout = base.Timeout
+		}
 		return &http.Client{Timeout: timeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}
 	if !strings.Contains(path, "/messages") {

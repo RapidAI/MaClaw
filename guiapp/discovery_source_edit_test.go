@@ -89,6 +89,8 @@ func TestShellAuthorsWorkspaceFile(t *testing.T) {
 		`sed --in-place 's/a/b/' main.go`,
 		`perl -pi -e 's/a/b/' main.go`,
 		`perl -i.bak -pe 's/a/b/' main.go`,
+		`where pdftotext 2>nul > out.txt`,
+		`echo hi > nul_file.txt`,
 	}
 	for _, command := range authors {
 		if !shellAuthorsWorkspaceFile(command) {
@@ -115,6 +117,13 @@ func TestShellAuthorsWorkspaceFile(t *testing.T) {
 		`perl -pe 'print'`,
 		`sed -n 's/a/b/' main.go`,
 		`sed -e 's/a/b/' main.go`,
+		`where pdftotext 2>nul`,
+		`where pdftotext 2>nul && python -c "print(1)"`,
+		`dir >nul 2>&1`,
+		`dir > NUL:`,
+		`ls 2>/dev/null`,
+		`cmd 2> /dev/null && echo ok`,
+		`Get-Item foo 2>$null`,
 	}
 	for _, command := range local {
 		if shellAuthorsWorkspaceFile(command) {
