@@ -142,6 +142,7 @@ func WriteImportedIfMatched(path string, outline Outline) (bool, error) {
 // ValidateImportedSlotMap checks a model slot map against the digest.
 func ValidateImportedSlotMap(slots ImportedSlotMap, digest ImportDigest) error {
 	if len(slots.Slides) == 0 {
+		log.Printf("[ppt-import] slot validate: no slides")
 		return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
 	}
 	seen := map[int]bool{}
@@ -149,6 +150,7 @@ func ValidateImportedSlotMap(slots ImportedSlotMap, digest ImportDigest) error {
 	filled := false
 	for _, slide := range slots.Slides {
 		if slide.Index < 0 || slide.Index >= len(digest.Slides) || seen[slide.Index] {
+			log.Printf("[ppt-import] slot validate: invalid or duplicate slide index=%d total=%d", slide.Index, len(digest.Slides))
 			return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
 		}
 		seen[slide.Index] = true
@@ -234,6 +236,7 @@ func ValidateImportedSlotMap(slots ImportedSlotMap, digest ImportDigest) error {
 		}
 	}
 	if cover > 1 || toc > 1 || closing > 1 || content < 1 || !filled {
+		log.Printf("[ppt-import] slot validate: cover=%d toc=%d closing=%d content=%d filled=%t", cover, toc, closing, content, filled)
 		return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
 	}
 	return nil
@@ -241,7 +244,7 @@ func ValidateImportedSlotMap(slots ImportedSlotMap, digest ImportDigest) error {
 
 func knownFillSlot(slot string) bool {
 	switch slot {
-	case "title", "subtitle", "date", "toc_item", "section_title", "section_index", "body", "kicker":
+	case "title", "subtitle", "date", "toc_item", "section_title", "section_index", "body", "kicker", "speaker", "dept":
 		return true
 	default:
 		return false

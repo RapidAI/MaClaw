@@ -12053,6 +12053,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                         onPointerCancel={cancelRowDrag}
                         onLostPointerCapture={cancelRowDrag}
                     >
+                        {shownBots.length > 0 ? (
+                            <li
+                                className="desktop-bot-workspace__section-header"
+                                role="presentation"
+                                data-testid="desktop-bot-section-mine"
+                            >
+                                <span className="desktop-bot-workspace__section-label">
+                                    {localizeText(lang, 'My Bots', '我的 Bot', '我的 Bot')}
+                                </span>
+                                <span className="desktop-bot-workspace__section-count" aria-hidden="true">
+                                    {shownBots.length}
+                                </span>
+                                <span className="desktop-bot-workspace__section-line" aria-hidden="true" />
+                            </li>
+                        ) : null}
                         {shownBots.map(bot => {
                             const description = botDescriptionOf(bot, text);
                             const rowPhase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id));
@@ -12128,6 +12143,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 </li>
                             );
                         })}
+                        {collabGroups.length > 0 ? (
+                            <li
+                                className={'desktop-bot-workspace__section-header is-collab' + (shownBots.length > 0 ? ' has-divider' : '')}
+                                role="presentation"
+                                data-testid="desktop-bot-section-collab"
+                            >
+                                <span className="desktop-bot-workspace__section-label">
+                                    {localizeText(lang, 'Collaboration Bots', '协作 Bot', '協作 Bot')}
+                                </span>
+                                <span className="desktop-bot-workspace__section-count" aria-hidden="true">
+                                    {collabThreads.length}
+                                </span>
+                                <span className="desktop-bot-workspace__section-line" aria-hidden="true" />
+                            </li>
+                        ) : null}
                         {collabGroups.map(group => {
                             const groupLabel = group.contact || localizeText(lang, 'Collaboration', '协作用户', '協作使用者');
                             const hasMore = group.threads.length > BOT_COLLAB_GROUP_PREVIEW_LIMIT;
@@ -12260,9 +12290,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 {selectedCollab ? (
                     <div className="desktop-bot-collab-pane" data-testid="desktop-bot-collab-pane">
                         <header className="desktop-bot-chat__header desktop-bot-collab-pane__header" data-testid="desktop-bot-collab-header">
-                            <div className="desktop-bot-collab-pane__identity">
+                            <div className="desktop-bot-chat__identity-btn desktop-bot-collab-pane__identity-card">
                                 <span
-                                    className="desktop-bot-workspace__collab-avatar desktop-bot-collab-pane__avatar"
+                                    className="desktop-bot-workspace__collab-avatar desktop-bot-chat__avatar desktop-bot-collab-pane__avatar"
                                     aria-hidden="true"
                                     style={{ background: collabAvatarColor(selectedCollab.id) }}
                                 >
@@ -12270,8 +12300,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                 </span>
                                 <span className="desktop-bot-chat__identity">
                                     <strong>{collabDisplayTitle(selectedCollab)}</strong>
-                                    <span className="desktop-bot-collab-pane__meta">
-                                        {[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang)].filter(Boolean).join(' · ')}
+                                    <span className="desktop-bot-chat__status desktop-bot-collab-pane__meta" data-testid="desktop-bot-collab-meta">
+                                        <i aria-hidden="true" />
+                                        <span className="desktop-bot-collab-pane__meta-text" title={[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang)].filter(Boolean).join(' · ')}>
+                                            {[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang)].filter(Boolean).join(' · ')}
+                                        </span>
                                     </span>
                                 </span>
                             </div>

@@ -680,8 +680,13 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		} else if fact.heals > 0 {
 			fin.Remediated = true
 		}
-		if desktopImprovementReady(kind, self, continued) {
+		hasUserAsk := strings.TrimSpace(ask) != "" ||
+			(msg.Metadata != nil && strings.TrimSpace(msg.Metadata["ask_user_question"]) != "") ||
+			desktopReportAsksUser(fin.Report)
+		if !hasUserAsk && desktopImprovementReady(kind, self, continued) {
 			fin.Next = "improve"
+		} else if hasUserAsk {
+			fin.Next = "ask_user"
 		}
 		// A blocker only a person can clear, that this run hit again or that
 		// the bot already tried and failed to clear, is handed over instead

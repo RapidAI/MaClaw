@@ -59,6 +59,22 @@
     background: var(--theme-surface-muted);
 }
 
+.ppt-style-missing {
+    background: linear-gradient(
+        90deg,
+        var(--theme-surface-muted) 25%,
+        var(--theme-surface-hover, var(--theme-surface-muted)) 50%,
+        var(--theme-surface-muted) 75%
+    );
+    background-size: 200% 100%;
+    animation: ppt-style-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes ppt-style-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
 .ppt-style-meta {
     display: flex;
     flex-direction: column;

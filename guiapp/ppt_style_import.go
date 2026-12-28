@@ -16,35 +16,38 @@ import (
 )
 
 const pptStyleImportCap = 24
+const pptImportPromptTextRunes = 120
 
 // completePPTImportModel is the model call ImportPPTStyle uses. Tests replace it.
 var completePPTImportModel = func(a *App, digest string) (string, error) {
 	return a.completePPTImportJSON(digest)
 }
 
-const pptImportSystemPrompt = `你阅读一份 PPT 的结构摘要，把它标成以后可以填字的模板。摘要里的 shapes 是文字形状，pictures 是图片，tables 是表格，charts 是图表。只输出一个 JSON 对象，不要解释。
+const pptImportSystemPrompt = `你阅读一份 PPT 的结构摘要，把它标成以后可以填字的模板。摘要里的 shapes 是文字形状（x/y/w/h 为相对页面 0-100 百分比，font_pt 为字号 pt），pictures 是图片（class 含 hero/logo/qr/icon/other，area_pct 为面积占比百分比），tables 是表格，charts 是图表。只输出一个紧凑 JSON 对象，不要解释或 markdown。
+
+输出速度与体积要求：
+- texts / tables / charts / pictures 数组里**只输出 fill 为 true 的项**，不要输出 fill 为 false 的项，也不要输出 sample 字段。
+- 没有可填项的数组直接省略。
+
 字段：
 label：2 到 16 个字，这套模板的名字
 summary：不超过 80 个字，说明这套模板适合什么场合
 keywords：2 到 8 个词，每个 2 到 16 个字
-slots.slides：要留下的源页，按摘要里的 index
+slots.slides：要留下的源页，按摘要里的 index（挑最具代表性的封面、目录、章节过渡、正文内容、结尾页；重复或无用页可省略）
 每一页：
 index：摘要里的页序号
 role：只能是 cover、toc、section、content、closing、fixed。封面、目录、结尾各至多一页。至少一页 content
 clone：cover、toc、closing、fixed 写 once；section 写 per_section；content 写 per_content
 background：这一页摘要里已经出现的背景媒体文件名；没有就省略
-texts：只引用带文字、且 stock_placeholder 不是 true 的形状。shape 从 0 起，paragraph 是该形状里的段序号。图片不能出现在 texts 里
-fill 为 false 的段一个字都不改
-fill 为 true 时，slot 只能是 title、subtitle、date、toc_item、section_title、section_index、body、kicker
-同一段里既有固定字又有要填的字时，必须写 template，用 {title} {subtitle} {speaker} {dept} {date} {body} {kicker} {section_title} {section_index} {toc_item} 留下要换的位置，固定字原样保留
-整份至少有一处 fill 为 true（文字、表格、图表、图片都算）
-内容页有好几段示例正文时，每一段都标 slot=body，template 留空。目录序号和条目写在同一段时，序号留在 template 里，例如 01.{toc_item}。
-表格、图表、图片槽位（没有就省略这三个数组）：
-tables：[{"table": 序号, "fill": true/false}]。序号从 0 起，用摘要里 table 的 index；摘要有 tables 时，样例数据会被替换的表格标 fill=true，表格不是文字形状，不要把表格单元格写进 texts
-charts：[{"chart": 序号, "fill": true/false}]。序号从 0 起，用摘要里 chart 的 index；摘要有 charts 时，样例数据会被替换的图表标 fill=true
-pictures：[{"picture": 序号, "fill": true/false}]。序号从 0 起，用摘要里 picture 的 index；只把用来放内容配图的照片位标 fill=true，logo、二维码、装饰图片标 fill=false 或不写
-填好的页面会根据大纲生成新的文字、表格、图表和配图：标记 fill=true 的表格/图表/图片位没有对应内容时会从成稿页移除，所以不要把版式装饰标成 fill=true
-不要输出配色，不要重画页面。`
+texts：只引用带文字、且不在 stock_placeholder 中的形状。shape 用摘要里的 index，paragraph 是该形状里的段序号。图片和表格单元格不能出现在 texts 里
+  - fill 为 true 时，slot 只能是 title、subtitle、date、toc_item、section_title、section_index、body、kicker、speaker、dept
+  - 结合 font_pt 和 y 坐标判断：大字号顶部/居中是 title，紧随其后中等字号是 subtitle，小字号标题上方标签是 kicker，页脚小字号版权/公司名/页码保持不变（不写进 texts）
+  - 同一段里既有固定字又有要填的字时，必须写 template，用 {title} {subtitle} {speaker} {dept} {date} {body} {kicker} {section_title} {section_index} {toc_item} 留下要换的位置，固定字原样保留
+  - 内容页有好几段示例正文时，每一段都标 slot=body，template 留空。目录序号和条目写在同一段时，序号留在 template 里，例如 01.{toc_item}。
+tables：[{"table": 序号, "fill": true}]。序号用摘要里 table 的 index；样例数据会被替换的表格标 fill=true
+charts：[{"chart": 序号, "fill": true}]。序号用摘要里 chart 的 index；样例数据会被替换的图表标 fill=true
+pictures：[{"picture": 序号, "fill": true}]。序号用摘要里 picture 的 index；只把 class=hero 或明显大面积内容配图（area_pct 较大）的照片位标 fill=true；logo、qr、icon、角标、装饰图不要写进 pictures（标 fill=true 在无新配图时会被移除！）
+整份至少有一处 fill 为 true（文字、表格、图表、图片都算）。不要输出配色，不要重画页面。`
 
 // SelectPPTStyleImportFile opens a pptx picker. Cancel and dialog errors are an empty string.
 func (a *App) SelectPPTStyleImportFile() string {
@@ -65,8 +68,11 @@ func (a *App) SelectPPTStyleImportFile() string {
 
 // ImportPPTStyle copies one pptx into the style gallery and asks the configured
 // model for a slot map. The user only picks the file. Naming and the later
-// fill plan are saved when the model succeeds.
+// fill plan are saved when the model succeeds. Cover preview rendering is left
+// to the caller/frontend (PPTStylePreview) so the import returns immediately
+// once the template is safely stored.
 func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
+	started := time.Now()
 	path = strings.TrimSpace(path)
 	if !strings.EqualFold(filepath.Ext(path), ".pptx") {
 		logPPTImportFail("ext")
@@ -84,37 +90,60 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 		logPPTImportFail("limit")
 		return PPTStyleCard{}, fmt.Errorf("导入模板已经有 %d 份，先删掉一份再导入", pptStyleImportCap)
 	}
+	a.emitPPTImportProgress("parsing")
+	parseStart := time.Now()
 	digest, err := pptx.BuildImportDigest(path)
 	if err != nil {
 		logPPTImportFail(importFailCategory(err))
 		return PPTStyleCard{}, err
 	}
-	rawDigest, err := json.Marshal(digest)
+	modelDigest := buildPPTImportModelDigest(digest)
+	rawDigest, err := json.Marshal(modelDigest)
 	if err != nil {
 		logPPTImportFail("open")
 		return PPTStyleCard{}, fmt.Errorf("这份 PPT 打不开（可能已加密或已损坏）")
 	}
+	parseMS := time.Since(parseStart).Milliseconds()
+
+	a.emitPPTImportProgress("analyzing")
+	llmStart := time.Now()
 	raw, err := completePPTImportModel(a, string(rawDigest))
 	if err != nil {
 		logPPTImportFail("model")
 		return PPTStyleCard{}, err
 	}
+	llmMS := time.Since(llmStart).Milliseconds()
+
 	label, summary, keywords, slots, err := parsePPTImportReply(raw)
 	if err != nil {
 		logPPTImportFail("model")
 		return PPTStyleCard{}, err
 	}
+	slots = normalizePPTImportSlots(slots, digest)
 	if err := pptx.ValidateImportedSlotMap(slots, digest); err != nil {
 		logPPTImportFail("slots")
 		return PPTStyleCard{}, err
+	}
+	label = strings.TrimSpace(label)
+	summary = strings.TrimSpace(summary)
+	if label == "" {
+		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		label = clipPPTImportRunes(strings.TrimSpace(stem), 16)
+	}
+	if len([]rune(label)) > 16 {
+		label = clipPPTImportRunes(label, 16)
+	}
+	if len([]rune(summary)) > 80 {
+		summary = clipPPTImportRunes(summary, 80)
 	}
 	keywords, err = cleanImportKeywords(keywords, label)
 	if err != nil {
 		logPPTImportFail("validate")
 		return PPTStyleCard{}, err
 	}
-	label = strings.TrimSpace(label)
-	summary = strings.TrimSpace(summary)
+
+	a.emitPPTImportProgress("saving")
+	saveStart := time.Now()
 	file, err := readPPTStyleFile(a.pptStylePath())
 	if err != nil {
 		logPPTImportFail("open")
@@ -136,16 +165,10 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 		logPPTImportFail(importFailCategory(err))
 		return PPTStyleCard{}, err
 	}
+	saveMS := time.Since(saveStart).Milliseconds()
 	card := PPTStyleCard{
 		ID: saved.ID, Label: saved.Label, Summary: saved.Summary,
 		Keywords: saved.Keywords, Builtin: false, CoverDark: saved.CoverDark,
-	}
-	coverOK := false
-	if url, prevErr := a.ensurePPTStylePreview(saved.ID, lang); prevErr != nil {
-		card.Summary = strings.TrimSpace(card.Summary + "（预览暂不可用）")
-	} else {
-		card.PreviewURL = url
-		coverOK = true
 	}
 	contentPages := 0
 	for _, slide := range slots.Slides {
@@ -153,8 +176,210 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 			contentPages++
 		}
 	}
-	log.Printf("[ppt-import] ok id=%s pages=%d bytes=%d content_pages=%d cover=%t", saved.ID, len(digest.Slides), info.Size(), contentPages, coverOK)
+	log.Printf("[ppt-import] ok id=%s pages=%d bytes=%d digest_bytes=%d content_pages=%d parse_ms=%d llm_ms=%d save_ms=%d total_ms=%d",
+		saved.ID, len(digest.Slides), info.Size(), len(rawDigest), contentPages, parseMS, llmMS, saveMS, time.Since(started).Milliseconds())
 	return card, nil
+}
+
+func (a *App) emitPPTImportProgress(stage string) {
+	if a == nil || a.ctx == nil {
+		return
+	}
+	a.emitEvent("ppt-import:progress", map[string]string{"stage": stage})
+}
+
+func clipPPTImportRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max]))
+}
+
+// buildPPTImportModelDigest produces a leaner copy of the digest for the LLM:
+// stock placeholder shapes (which the model may not reference) are omitted
+// while keeping each remaining shape's original Index intact, and long sample
+// paragraphs are clipped to pptImportPromptTextRunes to cut latency and tokens.
+func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
+	out := pptx.ImportDigest{
+		SlideWidthEMU:  digest.SlideWidthEMU,
+		SlideHeightEMU: digest.SlideHeightEMU,
+		Slides:         make([]pptx.ImportDigestSlide, 0, len(digest.Slides)),
+	}
+	for _, slide := range digest.Slides {
+		view := pptx.ImportDigestSlide{
+			Index:      slide.Index,
+			Background: slide.Background,
+			Pictures:   slide.Pictures,
+			Tables:     slide.Tables,
+			Charts:     slide.Charts,
+			Shapes:     make([]pptx.ImportDigestShape, 0, len(slide.Shapes)),
+		}
+		for _, shape := range slide.Shapes {
+			if shape.StockPlaceholder {
+				continue
+			}
+			clipped := make([]string, len(shape.Paragraphs))
+			hasText := false
+			for i, p := range shape.Paragraphs {
+				trimmed := strings.TrimSpace(p)
+				if trimmed != "" {
+					hasText = true
+				}
+				clipped[i] = clipPPTImportRunes(p, pptImportPromptTextRunes)
+			}
+			if !hasText {
+				continue
+			}
+			shape.Paragraphs = clipped
+			view.Shapes = append(view.Shapes, shape)
+		}
+		out.Slides = append(out.Slides, view)
+	}
+	return out
+}
+
+// normalizePPTImportSlots repairs minor, unambiguous model slips before strict
+// ValidateImportedSlotMap runs so valid templates aren't rejected over formatting.
+func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDigest) pptx.ImportedSlotMap {
+	if len(slots.Slides) == 0 {
+		return slots
+	}
+	seenSlide := make(map[int]bool, len(slots.Slides))
+	out := pptx.ImportedSlotMap{Slides: make([]pptx.ImportedSlideSlot, 0, len(slots.Slides))}
+	for _, slide := range slots.Slides {
+		if slide.Index < 0 || slide.Index >= len(digest.Slides) || seenSlide[slide.Index] {
+			out.Slides = append(out.Slides, slide)
+			continue
+		}
+		seenSlide[slide.Index] = true
+		slide.Role = strings.ToLower(strings.TrimSpace(slide.Role))
+		if clone := canonicalImportClone(slide.Role); clone != "" {
+			slide.Clone = clone
+		}
+		view := digest.Slides[slide.Index]
+		if slide.Background != "" && !digestSlideHasMedia(view, slide.Background) {
+			slide.Background = ""
+		}
+		texts := make([]pptx.ImportedTextSlot, 0, len(slide.Texts))
+		seenText := map[[2]int]bool{}
+		for _, t := range slide.Texts {
+			if !t.Fill {
+				continue
+			}
+			if t.Shape < 0 || t.Shape >= len(view.Shapes) {
+				continue
+			}
+			sh := view.Shapes[t.Shape]
+			if sh.StockPlaceholder || t.Paragraph < 0 || t.Paragraph >= len(sh.Paragraphs) {
+				continue
+			}
+			key := [2]int{t.Shape, t.Paragraph}
+			if seenText[key] {
+				continue
+			}
+			seenText[key] = true
+			t.Slot = canonicalImportTextSlot(t.Slot)
+			t.Template = strings.TrimSpace(t.Template)
+			t.Sample = ""
+			texts = append(texts, t)
+		}
+		slide.Texts = texts
+
+		tables := make([]pptx.ImportedTableSlot, 0, len(slide.Tables))
+		seenTable := map[int]bool{}
+		for _, tb := range slide.Tables {
+			if !tb.Fill || tb.Table < 0 || tb.Table >= len(view.Tables) || seenTable[tb.Table] {
+				continue
+			}
+			seenTable[tb.Table] = true
+			tb.Sample = ""
+			tables = append(tables, tb)
+		}
+		slide.Tables = tables
+
+		charts := make([]pptx.ImportedChartSlot, 0, len(slide.Charts))
+		seenChart := map[int]bool{}
+		for _, ch := range slide.Charts {
+			if !ch.Fill || ch.Chart < 0 || ch.Chart >= len(view.Charts) || seenChart[ch.Chart] {
+				continue
+			}
+			seenChart[ch.Chart] = true
+			ch.Sample = ""
+			charts = append(charts, ch)
+		}
+		slide.Charts = charts
+
+		pics := make([]pptx.ImportedPictureSlot, 0, len(slide.Pictures))
+		seenPic := map[int]bool{}
+		for _, p := range slide.Pictures {
+			if !p.Fill || p.Picture < 0 || p.Picture >= len(view.Pictures) || seenPic[p.Picture] {
+				continue
+			}
+			// Guardrail: never let the model accidentally turn a logo/QR/icon into
+			// a replaceable photo slot (which gets deleted when no image is supplied).
+			cls := view.Pictures[p.Picture].Class
+			if cls == "logo" || cls == "qr" || cls == "icon" {
+				continue
+			}
+			seenPic[p.Picture] = true
+			p.Sample = ""
+			pics = append(pics, p)
+		}
+		slide.Pictures = pics
+		out.Slides = append(out.Slides, slide)
+	}
+	return out
+}
+
+func canonicalImportClone(role string) string {
+	switch role {
+	case "cover", "toc", "closing", "fixed":
+		return "once"
+	case "section":
+		return "per_section"
+	case "content":
+		return "per_content"
+	default:
+		return ""
+	}
+}
+
+func canonicalImportTextSlot(slot string) string {
+	switch strings.ToLower(strings.TrimSpace(slot)) {
+	case "heading", "main_title":
+		return "title"
+	case "subheading", "sub_title":
+		return "subtitle"
+	case "author", "presenter":
+		return "speaker"
+	case "department", "org", "company":
+		return "dept"
+	case "chapter_title", "part_title":
+		return "section_title"
+	case "chapter_index", "part_index", "section_num":
+		return "section_index"
+	case "content", "bullet", "bullets", "text":
+		return "body"
+	case "tag", "label", "eyebrow":
+		return "kicker"
+	case "agenda_item", "toc":
+		return "toc_item"
+	default:
+		return strings.ToLower(strings.TrimSpace(slot))
+	}
+}
+
+func digestSlideHasMedia(slide pptx.ImportDigestSlide, name string) bool {
+	if slide.Background == name {
+		return true
+	}
+	for _, pic := range slide.Pictures {
+		if pic.Media == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) pptStyleImportFull() (bool, error) {

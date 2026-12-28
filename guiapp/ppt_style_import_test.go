@@ -213,6 +213,83 @@ func TestPPTImportPromptSplitsSampleBodyParagraphs(t *testing.T) {
 	if !strings.Contains(pptImportSystemPrompt, "01.{toc_item}") {
 		t.Fatal("import prompt does not keep the toc number in the template")
 	}
+	if !strings.Contains(pptImportSystemPrompt, "只输出 fill 为 true 的项") {
+		t.Fatal("import prompt does not request compact fill-only output")
+	}
+}
+
+func TestBuildPPTImportModelDigestTrimsAndKeepsIndices(t *testing.T) {
+	long := strings.Repeat("长", pptImportPromptTextRunes+40)
+	digest := pptx.ImportDigest{
+		SlideWidthEMU:  12192000,
+		SlideHeightEMU: 6858000,
+		Slides: []pptx.ImportDigestSlide{{
+			Index: 0,
+			Shapes: []pptx.ImportDigestShape{
+				{Index: 0, StockPlaceholder: true, Paragraphs: []string{"单击此处编辑"}},
+				{Index: 1, Paragraphs: []string{long}, FontPt: 24, X: 10, Y: 20, W: 80, H: 15},
+			},
+		}},
+	}
+	model := buildPPTImportModelDigest(digest)
+	if len(model.Slides) != 1 || len(model.Slides[0].Shapes) != 1 {
+		t.Fatalf("model shapes = %+v", model.Slides)
+	}
+	got := model.Slides[0].Shapes[0]
+	if got.Index != 1 || got.FontPt != 24 || got.X != 10 {
+		t.Fatalf("shape metadata lost: %+v", got)
+	}
+	if len([]rune(got.Paragraphs[0])) != pptImportPromptTextRunes {
+		t.Fatalf("paragraph runes = %d, want %d", len([]rune(got.Paragraphs[0])), pptImportPromptTextRunes)
+	}
+}
+
+func TestNormalizePPTImportSlotsRepairsAndGuards(t *testing.T) {
+	digest := pptx.ImportDigest{
+		Slides: []pptx.ImportDigestSlide{{
+			Index: 0,
+			Shapes: []pptx.ImportDigestShape{
+				{Index: 0, Paragraphs: []string{"主标题"}},
+				{Index: 1, Paragraphs: []string{"正文段落"}},
+			},
+			Pictures: []pptx.ImportDigestPicture{
+				{Index: 0, Media: "logo.png", Class: "logo"},
+				{Index: 1, Media: "hero.jpg", Class: "hero"},
+			},
+		}},
+	}
+	raw := pptx.ImportedSlotMap{
+		Slides: []pptx.ImportedSlideSlot{{
+			Index:      0,
+			Role:       "content",
+			Clone:      "once", // wrong clone, should repair to per_content
+			Background: "missing.png",
+			Texts: []pptx.ImportedTextSlot{
+				{Shape: 0, Paragraph: 0, Fill: true, Slot: "heading", Sample: "should clear"},
+				{Shape: 0, Paragraph: 0, Fill: true, Slot: "title"}, // duplicate (shape, paragraph) must drop
+				{Shape: 1, Paragraph: 0, Fill: true, Slot: "content"},
+				{Shape: 1, Paragraph: 0, Fill: false, Slot: "body"},
+			},
+			Pictures: []pptx.ImportedPictureSlot{
+				{Picture: 0, Fill: true}, // logo must be dropped
+				{Picture: 1, Fill: true}, // hero kept
+			},
+		}},
+	}
+	got := normalizePPTImportSlots(raw, digest)
+	if err := pptx.ValidateImportedSlotMap(got, digest); err != nil {
+		t.Fatalf("normalized slots failed validation: %v", err)
+	}
+	slide := got.Slides[0]
+	if slide.Clone != "per_content" || slide.Background != "" {
+		t.Fatalf("slide = %+v", slide)
+	}
+	if len(slide.Texts) != 2 || slide.Texts[0].Slot != "title" || slide.Texts[0].Sample != "" || slide.Texts[1].Slot != "body" {
+		t.Fatalf("texts = %+v", slide.Texts)
+	}
+	if len(slide.Pictures) != 1 || slide.Pictures[0].Picture != 1 {
+		t.Fatalf("pictures = %+v", slide.Pictures)
+	}
 }
 
 func assertNoImportLeft(t *testing.T, app *App) {

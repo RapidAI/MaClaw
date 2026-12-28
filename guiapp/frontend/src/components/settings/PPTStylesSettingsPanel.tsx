@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { EventsOn } from '../../../wailsjs/runtime';
 import { localizedStyleLabel, localizedStyleSummary } from '../ai/pptStyleChoice';
 import { localizeText } from '../../i18n';
 import './PPTStylesSettingsPanel.css';
@@ -36,12 +37,51 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
     const [request, setRequest] = useState('');
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState<'generate' | 'import' | ''>('');
+    const [importStage, setImportStage] = useState<string>('');
     const [error, setError] = useState('');
     const refreshTicket = useRef(0);
     const loadedOnce = useRef(false);
     const previewLang = useRef(lang);
     const stylesRef = useRef<PPTStyleCard[]>([]);
+    const mountedRef = useRef(true);
+    const importOffRef = useRef<(() => void) | null>(null);
     stylesRef.current = styles;
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            if (importOffRef.current) {
+                importOffRef.current();
+                importOffRef.current = null;
+            }
+        };
+    }, []);
+
+    const importStageText = (stage: string) => {
+        switch (stage) {
+            case 'parsing':
+                return t('Parsing slides…', '正在解析 PPT 结构…', '正在解析 PPT 結構…');
+            case 'analyzing':
+                return t('Analyzing layout slots…', '正在识别版式槽位…', '正在識別版式槽位…');
+            case 'saving':
+                return t('Saving template…', '正在保存模板…', '正在儲存模板…');
+            default:
+                return t('Importing…', '正在导入…', '正在匯入…');
+        }
+    };
+
+    const loadSinglePreview = (id: string, targetLang: string) => {
+        const bridge = pptStyleBridge();
+        if (!bridge?.PPTStylePreview) return;
+        const ticket = refreshTicket.current;
+        void bridge.PPTStylePreview(id, targetLang).then((url) => {
+            if (ticket !== refreshTicket.current || !url) return;
+            setStyles((prev) => prev.map((item) => item.id === id ? { ...item, preview_url: url } : item));
+        }).catch(() => {
+            // The card stays visible without a cover.
+        });
+    };
 
     const refresh = async () => {
         const bridge = pptStyleBridge();
@@ -132,21 +172,53 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
     const importDeck = async () => {
         const bridge = pptStyleBridge();
         if (!bridge?.SelectPPTStyleImportFile || !bridge.ImportPPTStyle || busy) return;
-        setBusy('import');
         setError('');
+        let picked = '';
         try {
-            const picked = await bridge.SelectPPTStyleImportFile();
-            if (!picked) return;
+            picked = await bridge.SelectPPTStyleImportFile();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err || ''));
+            return;
+        }
+        if (!picked) return;
+        setBusy('import');
+        setImportStage('parsing');
+        let off: (() => void) | undefined;
+        try {
+            if (typeof EventsOn === 'function') {
+                off = EventsOn('ppt-import:progress', (payload: { stage?: string } | undefined) => {
+                    if (mountedRef.current && payload?.stage) setImportStage(payload.stage);
+                });
+                importOffRef.current = off || null;
+            }
+        } catch {
+            // Progress events are best-effort.
+        }
+        try {
             const created = await bridge.ImportPPTStyle(picked, lang);
+            if (!mountedRef.current) return;
             setStyles((prev) => {
                 const rest = prev.filter((item) => item.id !== created.id);
                 return [...rest, created];
             });
-            await refresh();
+            if (!created.preview_url) {
+                if (bridge.PPTStylePreview) {
+                    loadSinglePreview(created.id, lang);
+                } else {
+                    void refresh();
+                }
+            }
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err || ''));
+            if (mountedRef.current) {
+                setError(err instanceof Error ? err.message : String(err || ''));
+            }
         } finally {
-            setBusy('');
+            if (typeof off === 'function') off();
+            if (importOffRef.current === off) importOffRef.current = null;
+            if (mountedRef.current) {
+                setImportStage('');
+                setBusy('');
+            }
         }
     };
 
@@ -234,7 +306,7 @@ export function PPTStylesSettingsPanel({ lang }: { lang: string }) {
                     </button>
                     {pptStyleBridge()?.SelectPPTStyleImportFile && pptStyleBridge()?.ImportPPTStyle ? (
                         <button type="button" className="btn-secondary" data-testid="ppt-style-import" disabled={busy !== ''} onClick={() => { void importDeck(); }}>
-                            {busy === 'import' ? t('Importing…', '正在导入…', '正在匯入…') : t('Import from PPT', '从 PPT 导入', '從 PPT 匯入')}
+                            {busy === 'import' ? importStageText(importStage) : t('Import from PPT', '从 PPT 导入', '從 PPT 匯入')}
                         </button>
                     ) : null}
                 </div>

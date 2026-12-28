@@ -9878,12 +9878,76 @@ button.desktop-bot-feed__file { cursor: pointer; }
     -webkit-line-clamp: 2;
 }
 
+/* 左侧列表一级分区标签（我的 Bot / 协作 Bot） */
+.desktop-bot-workspace__section-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px 2px;
+    min-width: 0;
+    user-select: none;
+}
+
+.desktop-bot-workspace__section-header.has-divider {
+    margin-top: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--theme-border, rgba(16, 24, 40, 0.14));
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__section-header.has-divider {
+    border-top-color: var(--theme-border, rgba(255, 255, 255, 0.16));
+}
+
+.desktop-bot-workspace__section-label {
+    flex: 0 0 auto;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: var(--theme-text-secondary, #475467);
+    white-space: nowrap;
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__section-label {
+    color: var(--theme-text-secondary, #cbd5e1);
+}
+
+.desktop-bot-workspace__section-count {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    color: var(--theme-text-secondary, #475467);
+    background: var(--theme-surface-muted, #eef2f6);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__section-count {
+    color: var(--theme-text-secondary, #cbd5e1);
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.desktop-bot-workspace__section-line {
+    flex: 1 1 8px;
+    height: 1px;
+    background: var(--theme-border-subtle, rgba(16, 24, 40, 0.08));
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__section-line {
+    background: rgba(255, 255, 255, 0.1);
+}
+
 /* 左侧列表中的协作用户分组分隔线与协作 Bot 条目 */
 .desktop-bot-workspace__collab-divider {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 6px 4px;
+    padding: 6px 6px 2px;
     min-width: 0;
     user-select: none;
 }
@@ -9891,22 +9955,26 @@ button.desktop-bot-feed__file { cursor: pointer; }
 .desktop-bot-workspace__collab-divider-line {
     flex: 1 1 12px;
     height: 1px;
-    background: var(--theme-border-subtle, var(--theme-border, rgba(16, 24, 40, 0.1)));
+    background: var(--theme-border-subtle, var(--theme-border, rgba(16, 24, 40, 0.08)));
 }
 
 [data-ai-theme='dark'] .desktop-bot-workspace__collab-divider-line {
-    background: var(--theme-border-subtle, rgba(255, 255, 255, 0.12));
+    background: var(--theme-border-subtle, rgba(255, 255, 255, 0.1));
 }
 
 .desktop-bot-workspace__collab-divider-name {
     flex: 0 1 auto;
-    max-width: 72%;
+    max-width: 78%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 11px;
-    font-weight: 500;
-    color: var(--theme-text-secondary, #667085);
+    font-weight: 600;
+    color: var(--theme-text-secondary, #475467);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__collab-divider-name {
+    color: var(--theme-text-secondary, #94a3b8);
 }
 
 .desktop-bot-workspace__open--collab {
@@ -9992,8 +10060,9 @@ button.desktop-bot-feed__file { cursor: pointer; }
     outline-offset: 1px;
 }
 
-/* 右侧内联协作会话面板 */
+/* 右侧内联协作会话面板：与自有 Bot 聊天区共用悬浮胶囊头部、开放画布与底部输入卡片语言 */
 .desktop-bot-collab-pane {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
@@ -10003,29 +10072,28 @@ button.desktop-bot-feed__file { cursor: pointer; }
 }
 
 .desktop-bot-collab-pane__header {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    padding: 12px 18px;
-    border-bottom: 1px solid var(--theme-border-subtle, var(--theme-border, rgba(16, 24, 40, 0.08)));
+    padding: 0;
+    border-bottom: 0;
 }
 
-.desktop-bot-collab-pane__identity {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
+.desktop-bot-collab-pane__identity-card {
+    cursor: default;
+    padding-right: 16px;
 }
 
 .desktop-bot-collab-pane__avatar {
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
     font-size: 13px;
 }
 
 .desktop-bot-collab-pane__meta {
-    font-size: 12px;
-    color: var(--theme-text-secondary, #667085);
+    min-width: 0;
+}
+
+.desktop-bot-collab-pane__meta-text {
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -10036,8 +10104,8 @@ button.desktop-bot-feed__file { cursor: pointer; }
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding: 14px 18px 16px;
-    gap: 10px;
+    padding: 0 0 18px;
+    gap: 0;
 }
 
 .desktop-bot-collab-chat .bot-room-chat__log {
@@ -10045,6 +10113,52 @@ button.desktop-bot-feed__file { cursor: pointer; }
     min-height: 0;
     max-height: none;
     overflow-y: auto;
+    padding: 68px var(--desktop-bot-gutter, 8%) 16px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.desktop-bot-collab-chat .bot-room-chat__log-empty {
+    font-size: 14px;
+    color: var(--theme-text-muted, #667085);
+}
+
+.desktop-bot-collab-chat .bot-room-chat__answered {
+    margin: 4px var(--desktop-bot-gutter, 8%) 0;
+    padding: 0 4px;
+    font-size: 12px;
+    color: var(--theme-text-muted, #667085);
+}
+
+.desktop-bot-collab-chat .bot-room-chat__form {
+    margin: 8px var(--desktop-bot-gutter, 8%) 0;
+    padding: 12px 12px 10px;
+    border: 1px solid var(--theme-border, #e6e6e8);
+    border-radius: var(--radius-xl, 16px);
+    background: var(--theme-surface, #fff);
+    box-shadow: var(--shadow-md);
+    transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.desktop-bot-collab-chat .bot-room-chat__form:focus-within {
+    border-color: color-mix(in srgb, var(--theme-primary) 55%, var(--theme-border));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary) 14%, transparent), var(--shadow-md);
+}
+
+.desktop-bot-collab-chat .bot-room-chat__form textarea {
+    padding: 8px 0;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.desktop-bot-collab-chat .bot-room-chat__send {
+    min-height: 34px;
+    border-radius: var(--radius-md, 10px);
+}
+
+.desktop-bot-collab-chat .custom-dialog__notice {
+    margin: 6px var(--desktop-bot-gutter, 8%) 0;
 }
 
 

@@ -66,21 +66,33 @@ type ImportDigestSlide struct {
 
 // ImportDigestShape is one shape that contains text, numbered only among
 // those shapes, in document order (including shapes inside a group).
+// X/Y/W/H are relative to slide dimensions (0-100); FontPt is the largest
+// explicit font size in points when present.
 type ImportDigestShape struct {
 	Index            int      `json:"index"`
 	Placeholder      string   `json:"placeholder,omitempty"`
 	StockPlaceholder bool     `json:"stock_placeholder,omitempty"`
+	X                int      `json:"x,omitempty"`
+	Y                int      `json:"y,omitempty"`
+	W                int      `json:"w,omitempty"`
+	H                int      `json:"h,omitempty"`
+	FontPt           int      `json:"font_pt,omitempty"`
 	Paragraphs       []string `json:"paragraphs"`
 }
 
 // ImportDigestPicture is a picture on the slide. Class is a size heuristic
-// (logo, qr, other), not a pixel measurement. Name is the shape name when the
-// source file carries one.
+// (logo, qr, icon, hero, other), not a pixel measurement. Name is the shape
+// name when the source file carries one. X/Y/W/H are 0-100% of slide size.
 type ImportDigestPicture struct {
-	Index int    `json:"index"`
-	Media string `json:"media"`
-	Class string `json:"class"`
-	Name  string `json:"name,omitempty"`
+	Index   int    `json:"index"`
+	Media   string `json:"media"`
+	Class   string `json:"class"`
+	Name    string `json:"name,omitempty"`
+	X       int    `json:"x,omitempty"`
+	Y       int    `json:"y,omitempty"`
+	W       int    `json:"w,omitempty"`
+	H       int    `json:"h,omitempty"`
+	AreaPct int    `json:"area_pct,omitempty"`
 }
 
 // ImportDigestTable is one native table (p:graphicFrame/a:tbl). Sample is the
@@ -146,7 +158,10 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 				Index:            len(view.Shapes),
 				Placeholder:      shapePlaceholder(shape),
 				StockPlaceholder: shapeIsStock(shape),
+				FontPt:           shapeMaxFontPt(shape),
 			}
+			x, y, w, h := elementBoundsPct(shape, pkg.width, pkg.height)
+			item.X, item.Y, item.W, item.H = x, y, w, h
 			for _, p := range shapeParagraphs(shape) {
 				item.Paragraphs = append(item.Paragraphs, clipRunes(paragraphText(p), importDigestTextRunes))
 			}
@@ -161,11 +176,27 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 				continue
 			}
 			cx, cy := pictureExtent(pic)
+			x, y, w, h := elementBoundsPct(pic, pkg.width, pkg.height)
+			areaPct := 0
+			if cx > 0 && cy > 0 && pkg.width > 0 && pkg.height > 0 {
+				ratio := (float64(cx) / float64(pkg.width)) * (float64(cy) / float64(pkg.height)) * 100
+				areaPct = int(ratio + 0.5)
+				if areaPct < 1 {
+					areaPct = 1
+				} else if areaPct > 100 {
+					areaPct = 100
+				}
+			}
 			view.Pictures = append(view.Pictures, ImportDigestPicture{
-				Index: len(view.Pictures),
-				Media: media,
-				Class: pictureClass(cx, cy, pkg.width, pkg.height),
-				Name:  pictureName(pic),
+				Index:   len(view.Pictures),
+				Media:   media,
+				Class:   pictureClass(cx, cy, pkg.width, pkg.height),
+				Name:    pictureName(pic),
+				X:       x,
+				Y:       y,
+				W:       w,
+				H:       h,
+				AreaPct: areaPct,
 			})
 			replaceable = true
 		}
@@ -300,6 +331,65 @@ func pictureExtent(pic *xElem) (int64, int64) {
 	return 0, 0
 }
 
+func elementBoundsPct(el *xElem, slideCX, slideCY int64) (x, y, w, h int) {
+	if el == nil || slideCX <= 0 || slideCY <= 0 {
+		return 0, 0, 0, 0
+	}
+	var xfrm *xElem
+	for _, spPr := range el.children {
+		if spPr.local == "spPr" {
+			xfrm = childByLocal(spPr, "xfrm")
+			break
+		}
+	}
+	if xfrm == nil {
+		return 0, 0, 0, 0
+	}
+	if off := childByLocal(xfrm, "off"); off != nil {
+		x = clampPct(parseEMU(off.attr("x")), slideCX)
+		y = clampPct(parseEMU(off.attr("y")), slideCY)
+	}
+	if ext := childByLocal(xfrm, "ext"); ext != nil {
+		w = clampPct(parseEMU(ext.attr("cx")), slideCX)
+		h = clampPct(parseEMU(ext.attr("cy")), slideCY)
+	}
+	return x, y, w, h
+}
+
+func clampPct(val, total int64) int {
+	if total <= 0 {
+		return 0
+	}
+	pct := int((val * 100) / total)
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+func shapeMaxFontPt(sp *xElem) int {
+	if sp == nil {
+		return 0
+	}
+	maxHundredths := 0
+	for _, tag := range []string{"rPr", "defRPr", "endParaRPr"} {
+		for _, el := range sp.findAll(tag) {
+			if raw := strings.TrimSpace(el.attr("sz")); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n > maxHundredths && n <= 40000 {
+					maxHundredths = n
+				}
+			}
+		}
+	}
+	if maxHundredths <= 0 {
+		return 0
+	}
+	return (maxHundredths + 50) / 100
+}
+
 func pictureClass(cx, cy, slideCX, slideCY int64) string {
 	if cx <= 0 || cy <= 0 {
 		return "other"
@@ -320,6 +410,15 @@ func pictureClass(cx, cy, slideCX, slideCY int64) string {
 	}
 	if float64(cx)/float64(cy) > 2.2 {
 		return "logo"
+	}
+	if slideCX > 0 && slideCY > 0 {
+		areaRatio := (float64(cx) / float64(slideCX)) * (float64(cy) / float64(slideCY))
+		if areaRatio >= 0.15 {
+			return "hero"
+		}
+		if areaRatio <= 0.015 {
+			return "icon"
+		}
 	}
 	return "other"
 }

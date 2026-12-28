@@ -9178,3 +9178,61 @@ describe('HTML gateway error formatting', () => {
         expect(desktopBotBubbleBody('<html><body>boom</body></html>', true, '', 'zh-Hans')).toBe('服务暂时不可用，请稍后重试。');
     });
 });
+
+describe('MBot sidebar sections and collab pane', () => {
+    it('separates own bots from collab bots with clear labels, peer contact ID, and pill identity header', async () => {
+        const win = window as unknown as { go?: { main?: { App?: Record<string, unknown> } } };
+        const prevGo = win.go;
+        win.go = {
+            ...(prevGo || {}),
+            main: {
+                ...(prevGo?.main || {}),
+                App: {
+                    ...(prevGo?.main?.App || {}),
+                    ListBotCollabThreads: vi.fn(async () => ([
+                        {
+                            id: 'thread_1',
+                            invite_id: 'inv_1',
+                            bot_id: 'bot_peer_1',
+                            direction: 'outgoing',
+                            contact: 'znsoft@163.com',
+                            title: 'Bot 1#znsoft@163.com',
+                            last_message: '',
+                            last_activity_at: '2026-12-28T09:00:00Z',
+                        },
+                    ])),
+                    ListBotCollabMessages: vi.fn(async () => ({ entries: [], next: 0 })),
+                },
+            },
+        };
+        listBots.mockResolvedValue([
+            { id: 'bot_own_1', title: '自有助手', description: '日常任务', instance_id: 'inst', created_at: '2026-01-01T00:00:00Z' },
+        ]);
+        try {
+            renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+            const mineSection = await screen.findByTestId('desktop-bot-section-mine');
+            expect(mineSection.textContent).toContain('我的 Bot');
+            expect(mineSection.textContent).toContain('1');
+
+            const collabSection = await screen.findByTestId('desktop-bot-section-collab');
+            expect(collabSection.textContent).toContain('协作 Bot');
+            expect(collabSection.textContent).toContain('1');
+            expect(collabSection.className).toContain('has-divider');
+
+            const groupDivider = screen.getByTestId('desktop-bot-collab-group-znsoft@163.com');
+            expect(groupDivider.textContent).toContain('znsoft@163.com');
+
+            const collabRowBtn = screen.getByTestId('desktop-bot-collab-thread_1').querySelector('button');
+            expect(collabRowBtn).not.toBeNull();
+            fireEvent.click(collabRowBtn!);
+            const pane = await screen.findByTestId('desktop-bot-collab-pane');
+            expect(pane.querySelector('.desktop-bot-collab-pane__identity-card')).not.toBeNull();
+            const meta = screen.getByTestId('desktop-bot-collab-meta');
+            expect(meta.textContent).toContain('znsoft@163.com · 我邀请的');
+            const metaText = meta.querySelector('.desktop-bot-collab-pane__meta-text');
+            expect(metaText?.getAttribute('title')).toBe('znsoft@163.com · 我邀请的');
+        } finally {
+            win.go = prevGo;
+        }
+    });
+});
