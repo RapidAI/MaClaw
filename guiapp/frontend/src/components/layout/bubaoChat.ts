@@ -76,6 +76,14 @@ export interface BubaoChatReport {
     patrolMode?: string;
     /** 巡场报告的可确认建议（confirm_dispatch 才有，P1-4）。 */
     patrolSuggestions?: StewardPatrolSuggestion[];
+    /** 改进循环摘要（improved / unimprovable）。 */
+    summary?: string;
+    /** 改进循环的差距说明（improving / unimprovable）。 */
+    gap?: string;
+    /** 改进循环下一步命令（improving）。 */
+    nextStep?: string;
+    /** 已重试/改进的次数。 */
+    attempts?: number;
 }
 
 export interface BubaoChatMessage {

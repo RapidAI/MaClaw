@@ -387,7 +387,8 @@ type App struct {
 	intentEmbeddingActive  atomic.Bool  // ensures UIC-only embedding activation runs at most once
 	frontendDOMReady       atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
 	frontendHTMLReady      atomic.Bool  // set when index.html boot-ping arrives
-	frontendReactReady     atomic.Bool  // set when main.tsx boot-ping arrives
+	frontendReactReady       atomic.Bool  // set when main.tsx boot-ping arrives
+	startupAutoResumeStarted atomic.Bool  // ensures restart auto-resume sweep runs once
 	hubVersionToastPending atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
 	// pendingForegroundRounds buffers foreground-round-started events emitted
 	// before main.tsx subscribes (startup auto-continuations race the boot
@@ -3828,6 +3829,7 @@ func (a *App) markFrontendReactReady() {
 	}
 	a.flushHubVersionToast()
 	a.replayPendingForegroundRounds()
+	a.scheduleStartupAutoResume()
 	go a.applyPendingCloudWorkspaceShare()
 	// Warm the hidden Skydive work-card window once the main UI is up: an
 	// on-demand first arm otherwise pays Wails window creation (main-thread

@@ -21,6 +21,20 @@ export interface BotFeedMeta {
     stored?: string[];
 }
 
+export interface BotFeedRoomEntry {
+    speaker: string;
+    text: string;
+}
+
+export interface BotFeedRoomData {
+    roomName: string;
+    said: string;
+    recent: BotFeedRoomEntry[];
+    coListeners: string[];
+    serverWoken: boolean;
+    crossUser: boolean;
+}
+
 export interface BotFeedLineData {
     from: string;
     to: string;
@@ -33,6 +47,9 @@ export interface BotFeedLineData {
     noteId?: string;
     // Names Hub stored; undefined means unknown (an older message), try it.
     stored?: string[];
+    // Structured view for group-room prompts so raw bilingual LLM instructions
+    // and internal room ids stay out of the human-facing UI.
+    room?: BotFeedRoomData;
 }
 
 const SUMMARY_MAX = 60;
@@ -170,8 +187,93 @@ function splitFiles(body: string): { text: string; files: string[] } {
     return { text: body.replace(m[0], ''), files: m[1].split('、').map(s => s.trim()).filter(Boolean) };
 }
 
+const WOKEN_MARKER = '（MaClaw 没开时服务器已把这条交给我处理）';
+const ROOM_HEAD_RE = /^\[群聊\s*\/\s*room\s+\S+(?:\s*「([^」]+)」)?\]\s*用户说(?:\s*\/\s*the\s+person\s+said)?[:：]\s*/i;
+const ROOM_RECENT_RE = /^最近对话(?:\s*\/\s*recent)?[:：]\s*$/i;
+const ROOM_HEARING_RE = /^同时听到的还有(?:\s*\/\s*also\s+hearing\s+this)?[:：]\s*(.*)$/i;
+const ROOM_REPLY_RE = /^回复用\s+action\s*=\s*say\s+room=/i;
+const ROOM_CROSS_RE = /^[（(]安全规则：这是跨用户协作群聊消息/;
+// Match `speaker: text` (ASCII colon requires following whitespace so URLs like
+// `https://...` and times like `12:30` are not mistaken for speaker names) or
+// fullwidth `speaker：text`.
+const ROOM_SPEAKER_RE = /^([^:：\n]{1,40})(?::\s+|：\s*)(.*)$/;
+
+function displayEndpoint(name: string): string {
+    const trimmed = (name || '').trim();
+    if (/^human$/i.test(trimmed)) return '用户';
+    return trimmed;
+}
+
+// Parse the bilingual group-room prompt Hub sends to bots into clean pieces
+// for the person reading 协作动态. Returns null for ordinary messages.
+export function parseBotFeedRoom(text: string, serverWokenHint = false): BotFeedRoomData | null {
+    const raw = (text || '').replace(/\r\n/g, '\n').trim();
+    const head = raw.match(ROOM_HEAD_RE);
+    if (!head) return null;
+    const roomName = (head[1] || '群聊').trim() || '群聊';
+    const rest = raw.slice(head[0].length);
+    const lines = rest.split('\n');
+
+    const saidLines: string[] = [];
+    const recent: BotFeedRoomEntry[] = [];
+    let coListeners: string[] = [];
+    let serverWoken = serverWokenHint || raw.includes(WOKEN_MARKER);
+    let crossUser = false;
+    let section: 'said' | 'recent' | 'footer' = 'said';
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) {
+            if (section === 'said' && saidLines.length > 0 && saidLines[saidLines.length - 1] !== '') {
+                saidLines.push('');
+            }
+            continue;
+        }
+        if (trimmed === WOKEN_MARKER) {
+            serverWoken = true;
+            section = 'footer';
+            continue;
+        }
+        if (ROOM_CROSS_RE.test(trimmed)) {
+            crossUser = true;
+            section = 'footer';
+            continue;
+        }
+        if (ROOM_REPLY_RE.test(trimmed)) {
+            section = 'footer';
+            continue;
+        }
+        const hearing = trimmed.match(ROOM_HEARING_RE);
+        if (hearing) {
+            const listPart = hearing[1].split(/[。]/)[0].trim();
+            coListeners = Array.from(new Set(listPart.split(/[,，、]/).map(s => s.trim()).filter(Boolean)));
+            section = 'footer';
+            continue;
+        }
+        if (ROOM_RECENT_RE.test(trimmed)) {
+            section = 'recent';
+            continue;
+        }
+        if (section === 'said') {
+            saidLines.push(trimmed);
+        } else if (section === 'recent') {
+            const sp = trimmed.match(ROOM_SPEAKER_RE);
+            if (sp) {
+                recent.push({ speaker: displayEndpoint(sp[1]), text: sp[2].trim() });
+            } else if (recent.length > 0) {
+                recent[recent.length - 1].text += `\n${trimmed}`;
+            } else {
+                recent.push({ speaker: '', text: trimmed });
+            }
+        }
+    }
+
+    const said = saidLines.join('\n').trim();
+    return { roomName, said, recent, coListeners, serverWoken, crossUser };
+}
+
 function stripWoken(body: string): string {
-    return body.replace(/\n（MaClaw 没开时服务器已把这条交给我处理）/, '');
+    return body.replace(new RegExp(`\\r?\\n?${WOKEN_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g'), '');
 }
 
 // botFeedLineOf reads a stored chat message. It returns null for anything
@@ -181,28 +283,55 @@ export function botFeedLineOf(content: string, self: string, opts: { feed?: BotF
     if (!raw) return null;
     const me = (self || '').trim() || '我';
     const extra = opts.fileNames || [];
-    const done = (from: string, to: string, kind: BotFeedKind, body: string, files: string[] = []): BotFeedLineData => {
+    const done = (from: string, to: string, kind: BotFeedKind, body: string, files: string[] = [], serverWoken = false): BotFeedLineData => {
         let k: BotFeedKind = opts.failed ? '出错' : kind;
-        const summary = botFeedSummary(body) || k;
-        if (!opts.failed && summary === '请审核') k = '待审核';
-        if (!opts.failed && summary === '退回修改') k = '退回修改';
-        if (!opts.failed && summary === '审核通过') k = '完成';
+        const room = parseBotFeedRoom(body, serverWoken);
+        const displayFrom = displayEndpoint(from);
+        const displayTo = displayEndpoint(to);
+        const summarySource = room
+            ? `[${room.roomName}] ${room.said || '（无正文）'}`
+            : body;
+        const summary = botFeedSummary(summarySource) || k;
+        if (!opts.failed && !room && summary === '请审核') k = '待审核';
+        if (!opts.failed && !room && summary === '退回修改') k = '退回修改';
+        if (!opts.failed && !room && summary === '审核通过') k = '完成';
         const all = [...files, ...extra];
         const noteId = all.length ? botFeedNoteId(opts.feed, opts.requestId) : undefined;
         const detail = (opts.detail || '').trim();
         const full = detail && !raw.includes(detail) ? `${raw}\n\n详细任务：\n${detail}` : raw;
-        return { from, to, kind: k, summary, full, files: all, alert: k === '求助' || k === '受阻' || k === '出错', noteId, stored: noteId ? opts.feed?.stored : undefined };
+        return {
+            from: displayFrom,
+            to: displayTo,
+            kind: k,
+            summary,
+            full,
+            files: all,
+            alert: k === '求助' || k === '受阻' || k === '出错',
+            noteId,
+            stored: noteId ? opts.feed?.stored : undefined,
+            ...(room ? { room } : {}),
+        };
     };
     if (opts.feed?.from) {
         const word = opts.feed.word || '说';
         const head = `${opts.feed.from} ${word}：`;
         const body = raw.startsWith(head) ? raw.slice(head.length) : raw;
+        const hasWoken = body.includes(WOKEN_MARKER);
         const parts = splitFiles(stripWoken(body));
-        return done(opts.feed.from, opts.feed.to || me, WORD_KIND[word] || '消息', parts.text, parts.files);
+        return done(opts.feed.from, opts.feed.to || me, WORD_KIND[word] || '消息', parts.text, parts.files, hasWoken);
     }
     // 主 Bot is the pre-MBot brand; old persisted notices still carry it.
     let m = raw.match(/^(主 MBot|主 Bot) (交代|说)：([\s\S]*)$/);
     if (m) return done(m[1], me, m[2] === '交代' ? '交代任务' : '消息', m[3]);
+    // Legacy/feedless group-room note (only folded when it actually parses as a room prompt).
+    m = raw.match(/^(human|用户)\s+说：([\s\S]*)$/);
+    if (m) {
+        const hasWoken = m[2].includes(WOKEN_MARKER);
+        const parts = splitFiles(stripWoken(m[2]));
+        if (parseBotFeedRoom(parts.text, hasWoken)) {
+            return done(m[1], me, '消息', parts.text, parts.files, hasWoken);
+        }
+    }
     // A run Hub started on the server. The notice carries the delegated
     // task, so the row says WHAT is being worked on. An older notice (or
     // one written before the task travelled along) carries only the fixed
@@ -362,6 +491,48 @@ function BotFeedFile({ line, name, onOpenFile }: { line: BotFeedLineData; name: 
     );
 }
 
+function BotFeedRoomBody({ room }: { room: BotFeedRoomData }) {
+    const metaParts: string[] = [];
+    if (room.coListeners.length) metaParts.push(`同时收到：${room.coListeners.join('、')}`);
+    if (room.crossUser) metaParts.push('跨用户协作');
+    if (room.serverWoken) metaParts.push('离线时由服务器代为转交');
+    return (
+        <div className="desktop-bot-feed__room" data-testid="desktop-bot-feed-room">
+            {room.said ? (
+                <div className="desktop-bot-feed__room-said">
+                    {botMessageIsStructured(room.said) ? <BotMessageBody text={room.said} /> : room.said}
+                </div>
+            ) : null}
+            {room.recent.length > 0 ? (
+                <div className="desktop-bot-feed__room-section">
+                    <div className="desktop-bot-feed__room-label">最近对话</div>
+                    <div className="desktop-bot-feed__room-list">
+                        {room.recent.map((entry, idx) => (
+                            <div key={idx} className={'desktop-bot-feed__room-row' + (entry.speaker ? '' : ' is-no-speaker')}>
+                                {entry.speaker ? <span className="desktop-bot-feed__room-speaker">{entry.speaker}</span> : null}
+                                <span className="desktop-bot-feed__room-text">{entry.text}</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
+            {metaParts.length > 0 ? (
+                <div className="desktop-bot-feed__room-meta">{metaParts.join(' · ')}</div>
+            ) : null}
+        </div>
+    );
+}
+
+function BotFeedFullBody({ line }: { line: BotFeedLineData }) {
+    return (
+        <div className="desktop-bot-feed__full" data-testid="desktop-bot-feed-full">
+            {line.room
+                ? <BotFeedRoomBody room={line.room} />
+                : (botMessageIsStructured(line.full) ? <BotMessageBody text={line.full} /> : line.full)}
+        </div>
+    );
+}
+
 export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     return (
         <details className={'desktop-bot-feed' + (line.alert ? ' is-alert' : '')} data-testid="desktop-bot-feed" data-kind={line.kind}>
@@ -372,7 +543,7 @@ export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpe
                 <span className="desktop-bot-feed__summary" data-testid="desktop-bot-feed-summary">{line.summary}</span>
                 {line.files.map(name => <BotFeedFile key={name} line={line} name={name} onOpenFile={onOpenFile} />)}
             </summary>
-            <div className="desktop-bot-feed__full" data-testid="desktop-bot-feed-full">{botMessageIsStructured(line.full) ? <BotMessageBody text={line.full} /> : line.full}</div>
+            <BotFeedFullBody line={line} />
         </details>
     );
 }
@@ -449,7 +620,7 @@ export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; 
                             {single.files.map(name => <BotFeedFile key={name} line={single} name={name} onOpenFile={onOpenFile} />)}
                         </div>
                     ) : null}
-                    <div className="desktop-bot-feed__full" data-testid="desktop-bot-feed-full">{botMessageIsStructured(single.full) ? <BotMessageBody text={single.full} /> : single.full}</div>
+                    <BotFeedFullBody line={single} />
                 </div>
             ) : (
                 <div className="desktop-bot-feed-group__items" data-testid="desktop-bot-feed-group-items">

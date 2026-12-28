@@ -1148,7 +1148,37 @@ func (a *App) resumeVisibleGoalAfterRestart(sessionKey string) {
 	if !a.goalContinuation.takeRestartCandidate(hit.id, hit.goal.GoalID) {
 		return
 	}
-	a.goalContinuation.resumePersistedGoal(hit.id, hit.goal.GoalID)
+	_ = a.goalContinuation.resumePersistedGoal(hit.id, hit.goal.GoalID)
+}
+
+// restartCandidatePairs returns a sorted snapshot of (userID, goalID) pairs
+// that were active on disk when this process started. Callers claim each pair
+// through takeRestartCandidate so a visible bar read and the startup sweep
+// never resume the same goal twice.
+func (e *GoalContinuationEngine) restartCandidatePairs() [][2]string {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.restartCandidates) == 0 {
+		return nil
+	}
+	out := make([][2]string, 0, len(e.restartCandidates))
+	for userID, goalID := range e.restartCandidates {
+		userID = strings.TrimSpace(userID)
+		goalID = strings.TrimSpace(goalID)
+		if userID == "" || goalID == "" {
+			continue
+		}
+		out = append(out, [2]string{userID, goalID})
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && (out[j][0] < out[j-1][0] || (out[j][0] == out[j-1][0] && out[j][1] < out[j-1][1])); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
 }
 
 // takeRestartCandidate accepts the disk row captured when this process
@@ -1177,18 +1207,19 @@ func (e *GoalContinuationEngine) takeRestartCandidate(userID, goalID string) boo
 // continue button, so the bar does not keep saying the agent is working.
 // A waiting ask_user question owns the next message across restarts too: the
 // user's answer turn schedules the next continuation when it ends.
-func (e *GoalContinuationEngine) resumePersistedGoal(userID, goalID string) {
+// Returns true when the continuation was scheduled or handed off.
+func (e *GoalContinuationEngine) resumePersistedGoal(userID, goalID string) bool {
 	if e == nil || e.store == nil {
-		return
+		return false
 	}
 	userID = strings.TrimSpace(userID)
 	goalID = strings.TrimSpace(goalID)
 	if userID == "" || goalID == "" || e.continuationAlreadyQueued(userID) {
-		return
+		return false
 	}
 	g := e.store.Get(userID)
 	if g == nil || g.GoalID != goalID || !g.ShouldContinue() {
-		return
+		return false
 	}
 	if handler := e.continuationHandler(); handler != nil {
 		// Do not arm the coding route here. The bar read is on the UI call.
@@ -1197,21 +1228,22 @@ func (e *GoalContinuationEngine) resumePersistedGoal(userID, goalID string) {
 		// stops saying the agent is working and no model turn is spent.
 		if _, blocked := handler.pauseGoalForUnarmedRemote(userID); blocked {
 			log.Printf("[goal-continuation] restart left goal paused; remote coding session is down user=%s goal_id=%s", userID, goalID)
-			return
+			return false
 		}
 		if handler.freshPendingAskUserAny(userID) {
 			log.Printf("[goal-continuation] restart waits for the pending ask_user user=%s goal_id=%s", userID, goalID)
-			return
+			return false
 		}
 		// Same rule as /goal resume. The bar can paint while a coding turn
 		// still holds the session, and that wait is capped at 60s.
 		// The live turn schedules this goal when it ends.
 		log.Printf("[goal-continuation] resuming goal after restart user=%s goal_id=%s", userID, goalID)
 		handler.scheduleGoalContinuationUnlessLive(userID, goalID)
-		return
+		return true
 	}
 	log.Printf("[goal-continuation] resuming goal after restart user=%s goal_id=%s", userID, goalID)
 	e.scheduleDelayed(userID, goalID)
+	return true
 }
 
 // continuationAlreadyQueued reports that this session already has a timer.

@@ -149,6 +149,7 @@ import {
     WakeDesktopBot,
 } from '../../../wailsjs/go/main/App';
 import { DESKTOP_BOT_LATE_ACK_BUDGET_MS, bindAckCommand, desktopBotAck, desktopBotFoldFallback, desktopBotWithFoldHead, desktopBotIsPlaceholderAck, desktopBotLine, desktopBotNeutralAck, desktopBotStoppingLine, desktopBotUnderstandingLabel, desktopBotVariedFallback, firstAckCommandKeys, landFirstAck, releaseSettledAckCommands, type DesktopBotAckContext, type DesktopBotStatusPayload } from './desktopBotAck';
+import { extractDesktopBotAuthRequest } from './desktopBotAuthCard';
 import { splitMaterials as splitAckMaterials } from './desktopBotMaterials';
 import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopContinueSession';
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
@@ -273,6 +274,19 @@ import { useBotCollab } from './collab/useBotCollab';
 import { BotCollabStatus } from './collab/BotCollabStatus';
 import { BotSaidInline, DesktopBotProcessChip, saidFileIsImage } from './collab/BotSaidInline';
 import { BotRoomsDialog } from './collab/BotRoomsDialog';
+import {
+    BOT_COLLAB_GROUP_PREVIEW_LIMIT,
+    collabDisplayTitle,
+    defaultBotCollabChatApi,
+    groupBotCollabThreads,
+    type BotCollabThread,
+} from './collab/botCollabChat';
+import {
+    BotCollabThreadChat,
+    collabAvatarColor,
+    collabDirectionLabel,
+    collabInitialsOf,
+} from './collab/BotCollabChatDialog';
 import { applyBotProcessLines, applyBotStatusLine, applyRunScopedText, desktopBotProcessLinesOf, placeChatSays, saidForChat, shownDesktopBotActivity, type BotProcessBucket } from './collab/botCollab';
 import { useSaidUnread } from './collab/useSaidUnread';
 import { useOptionalToast } from '../Toast';
@@ -4507,6 +4521,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const hiddenBotIds = useRef<Set<string>>(new Set());
     const renamedBots = useRef<Map<string, { title: string; description: string }>>(new Map());
     const [selectedId, setSelectedId] = useState('');
+    const [collabThreads, setCollabThreads] = useState<BotCollabThread[]>([]);
+    const [selectedCollabId, setSelectedCollabId] = useState('');
+    const [expandedCollabGroups, setExpandedCollabGroups] = useState<Record<string, boolean>>({});
+    const collabGroups = useMemo(() => groupBotCollabThreads(collabThreads), [collabThreads]);
+    const selectedCollab = collabThreads.find(thread => thread.id === selectedCollabId) || null;
     // 全局唯一的行操作菜单 id：开新的必关旧的，与触发方式（鼠标/键盘）无关。
     const [rowMenuId, setRowMenuId] = useState<string | null>(null);
     const userIdRef = useRef(userId);
@@ -5176,7 +5195,34 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     // Sizes already asked for, including files that were missing. Kept off
     // state so a dash does not render the panel again.
     const knownPathSizes = useRef<Record<string, number>>({});
-    const selected = bots.find(bot => bot.id === selectedId) || null;
+    const selected = selectedCollab ? null : (bots.find(bot => bot.id === selectedId) || null);
+    useEffect(() => {
+        let live = true;
+        let inFlight = false;
+        setCollabThreads([]);
+        setSelectedCollabId('');
+        setExpandedCollabGroups({});
+        const loadCollab = async () => {
+            if (inFlight) return;
+            inFlight = true;
+            try {
+                const list = await defaultBotCollabChatApi.threads();
+                if (!live) return;
+                setCollabThreads(list);
+                setSelectedCollabId(current => (current && !list.some(item => item.id === current) ? '' : current));
+            } catch {
+                // Keep the last list on transient errors so the sidebar never flickers.
+            } finally {
+                inFlight = false;
+            }
+        };
+        void loadCollab();
+        const stop = startVisibleInterval(() => { void loadCollab(); }, 15000);
+        return () => {
+            live = false;
+            stop();
+        };
+    }, [userId]);
     const messages = (selected && messagesByBot[selected.id]) || NO_BOT_MESSAGES;
     // Read once per render, and only while it can show: the greeting and its
     // card live entirely in the empty-transcript state.
@@ -8487,6 +8533,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     };
 
     const selectBot = (bot: DesktopBot) => {
+        setSelectedCollabId('');
         setSelectedId(bot.id);
         setScreenPick('mine');
         setScreenPickTouched(false);
@@ -11971,7 +12018,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     </div>
                 </header>
                 {listNotice ? <p className="desktop-bot-workspace__empty" data-testid="desktop-bot-list-error" role="status">{listNotice}</p> : null}
-                {bots.length === 0 && !listFailed ? (
+                {bots.length === 0 && collabGroups.length === 0 && !listFailed ? (
                     <p className="desktop-bot-workspace__empty" data-testid="desktop-bot-empty">{text.empty}</p>
                 ) : (
                     <ul
@@ -11988,10 +12035,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                             const modeLabel = desktopModeLabelOf(bot, text);
                             // 聊天回复的未读 + 主动说话的未读（承诺提醒走的是后者）。
                             const unreadCount = (unreadByBot[bot.id] || 0) + (saidUnreadState.counts[bot.id] || 0);
+                            const isSelected = !selectedCollab && selectedId === bot.id;
                             return (
                                 <li
                                     key={bot.id}
-                                    className={'desktop-bot-workspace__row' + (selectedId === bot.id ? ' is-selected' : '') + (draggingBotId === bot.id ? ' is-dragging' : '') + (rowPhase ? ' is-busy' : '')}
+                                    className={'desktop-bot-workspace__row' + (isSelected ? ' is-selected' : '') + (draggingBotId === bot.id ? ' is-dragging' : '') + (rowPhase ? ' is-busy' : '')}
                                     data-testid={`desktop-bot-${bot.id}`}
                                     data-bot-row=""
                                 >
@@ -12016,7 +12064,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                     >
                                         <GripIcon />
                                     </button>
-                                    <button type="button" className="desktop-bot-workspace__open" aria-pressed={selectedId === bot.id} onClick={() => selectBot(bot)}>
+                                    <button type="button" className="desktop-bot-workspace__open" aria-pressed={isSelected} onClick={() => selectBot(bot)}>
                                         <BotAvatar className="desktop-bot-workspace__avatar" color={lookOf(bot).color} shape={lookOf(bot).shape} />
                                         <span className="desktop-bot-workspace__who">
                                             <span className="desktop-bot-workspace__titleline">
@@ -12054,6 +12102,92 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         onDelete={handleRowDelete}
                                     />
                                 </li>
+                            );
+                        })}
+                        {collabGroups.map(group => {
+                            const groupLabel = group.contact || localizeText(lang, 'Collaboration', '协作用户', '協作使用者');
+                            const hasMore = group.threads.length > BOT_COLLAB_GROUP_PREVIEW_LIMIT;
+                            const isExpanded = !!expandedCollabGroups[group.key];
+                            let visibleThreads = hasMore && !isExpanded
+                                ? group.threads.slice(0, BOT_COLLAB_GROUP_PREVIEW_LIMIT)
+                                : group.threads;
+                            if (hasMore && !isExpanded && selectedCollab && !visibleThreads.some(t => t.id === selectedCollab.id)) {
+                                const activeInGroup = group.threads.find(t => t.id === selectedCollab.id);
+                                if (activeInGroup) visibleThreads = [...visibleThreads, activeInGroup];
+                            }
+                            const hiddenCount = group.threads.length - visibleThreads.length;
+                            return (
+                                <Fragment key={`collab-group-${group.key || 'unknown'}`}>
+                                    <li
+                                        className="desktop-bot-workspace__collab-divider"
+                                        role="presentation"
+                                        data-testid={`desktop-bot-collab-group-${group.key || 'unknown'}`}
+                                    >
+                                        <span className="desktop-bot-workspace__collab-divider-line" aria-hidden="true" />
+                                        <span className="desktop-bot-workspace__collab-divider-name" title={groupLabel}>{groupLabel}</span>
+                                        <span className="desktop-bot-workspace__collab-divider-line" aria-hidden="true" />
+                                    </li>
+                                    {visibleThreads.map(thread => {
+                                        const isSelected = selectedCollab?.id === thread.id;
+                                        const dirLabel = collabDirectionLabel(thread.direction, lang);
+                                        const displayTitle = collabDisplayTitle(thread);
+                                        const subtitle = thread.lastMessage || dirLabel;
+                                        return (
+                                            <li
+                                                key={thread.id}
+                                                className={'desktop-bot-workspace__row desktop-bot-workspace__row--collab' + (isSelected ? ' is-selected' : '')}
+                                                data-testid={`desktop-bot-collab-${thread.id}`}
+                                            >
+                                                <button
+                                                    type="button"
+                                                    className="desktop-bot-workspace__open desktop-bot-workspace__open--collab"
+                                                    aria-pressed={isSelected}
+                                                    onClick={() => {
+                                                        setRowMenuId(null);
+                                                        setSelectedCollabId(thread.id);
+                                                    }}
+                                                >
+                                                    <span
+                                                        className="desktop-bot-workspace__collab-avatar"
+                                                        aria-hidden="true"
+                                                        style={{ background: collabAvatarColor(thread.id) }}
+                                                    >
+                                                        {collabInitialsOf(displayTitle)}
+                                                    </span>
+                                                    <span className="desktop-bot-workspace__who">
+                                                        <span className="desktop-bot-workspace__titleline">
+                                                            <strong>{displayTitle}</strong>
+                                                            <em className={'desktop-bot-workspace__collab-dir' + (thread.direction === 'incoming' ? ' is-incoming' : '')}>
+                                                                {dirLabel}
+                                                            </em>
+                                                        </span>
+                                                        <span>{subtitle}</span>
+                                                    </span>
+                                                </button>
+                                            </li>
+                                        );
+                                    })}
+                                    {hasMore && (isExpanded || hiddenCount > 0) ? (
+                                        <li className="desktop-bot-workspace__collab-toggle-row">
+                                            <button
+                                                type="button"
+                                                className="desktop-bot-workspace__collab-toggle"
+                                                data-testid={`desktop-bot-collab-toggle-${group.key || 'unknown'}`}
+                                                aria-expanded={isExpanded}
+                                                onClick={() => {
+                                                    setExpandedCollabGroups(prev => ({
+                                                        ...prev,
+                                                        [group.key]: !prev[group.key],
+                                                    }));
+                                                }}
+                                            >
+                                                {isExpanded
+                                                    ? localizeText(lang, 'Collapse', '收起', '收合')
+                                                    : localizeText(lang, `Show more (${hiddenCount})`, `展开更多（还有 ${hiddenCount} 个）`, `展開更多（還有 ${hiddenCount} 個）`)}
+                                            </button>
+                                        </li>
+                                    ) : null}
+                                </Fragment>
                             );
                         })}
                     </ul>
@@ -12098,8 +12232,42 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                 onDoubleClick={() => persistListWidth(LIST_WIDTH_DEFAULT)}
                 onKeyDown={onListResizeKeyDown}
             />
-            <section ref={chatRef} className="desktop-bot-chat" data-testid="desktop-bot-chat" aria-label={selected ? selected.title : text.pick}>
-                {selected ? (
+            <section ref={chatRef} className="desktop-bot-chat" data-testid="desktop-bot-chat" aria-label={selectedCollab ? collabDisplayTitle(selectedCollab) : (selected ? selected.title : text.pick)}>
+                {selectedCollab ? (
+                    <div className="desktop-bot-collab-pane" data-testid="desktop-bot-collab-pane">
+                        <header className="desktop-bot-chat__header desktop-bot-collab-pane__header" data-testid="desktop-bot-collab-header">
+                            <div className="desktop-bot-collab-pane__identity">
+                                <span
+                                    className="desktop-bot-workspace__collab-avatar desktop-bot-collab-pane__avatar"
+                                    aria-hidden="true"
+                                    style={{ background: collabAvatarColor(selectedCollab.id) }}
+                                >
+                                    {collabInitialsOf(collabDisplayTitle(selectedCollab))}
+                                </span>
+                                <span className="desktop-bot-chat__identity">
+                                    <strong>{collabDisplayTitle(selectedCollab)}</strong>
+                                    <span className="desktop-bot-collab-pane__meta">
+                                        {[selectedCollab.contact, collabDirectionLabel(selectedCollab.direction, lang)].filter(Boolean).join(' · ')}
+                                    </span>
+                                </span>
+                            </div>
+                        </header>
+                        <BotCollabThreadChat
+                            key={selectedCollab.id}
+                            thread={selectedCollab}
+                            lang={lang}
+                            className="desktop-bot-collab-chat"
+                            onMessageSent={(sentThread, sentText) => {
+                                const nowIso = new Date().toISOString();
+                                setCollabThreads(prev => prev.map(item => (
+                                    item.id === sentThread.id
+                                        ? { ...item, lastMessage: sentText, lastActivityAt: nowIso }
+                                        : item
+                                )));
+                            }}
+                        />
+                    </div>
+                ) : selected ? (
                     <>
                         <header ref={identityRef} className={'desktop-bot-chat__header' + (identityDragging ? ' is-dragging' : '')} data-testid="desktop-bot-identity">
                             <button
@@ -12313,6 +12481,48 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                             )}
                                         </div>
                                     ) : null}
+                                    {message.role === 'assistant' && !message.pending ? (() => {
+                                        const authReq = extractDesktopBotAuthRequest(message.content);
+                                        if (!authReq) return null;
+                                        return (
+                                            <div className="desktop-bot-auth-card" data-testid="desktop-bot-auth-card">
+                                                <div className="desktop-bot-auth-card__head">
+                                                    <span className="desktop-bot-auth-card__badge" aria-hidden="true">!</span>
+                                                    <span className="desktop-bot-auth-card__title">
+                                                        {lang.startsWith('zh') ? `需要 ${authReq.service} 授权` : `${authReq.service} authorization required`}
+                                                    </span>
+                                                </div>
+                                                {authReq.code ? (
+                                                    <div className="desktop-bot-auth-card__code-row">
+                                                        <span className="desktop-bot-auth-card__code-label">{lang.startsWith('zh') ? '验证码' : 'Code'}</span>
+                                                        <code className="desktop-bot-auth-card__code">{authReq.code}</code>
+                                                        <button
+                                                            type="button"
+                                                            className="desktop-bot-auth-card__copy"
+                                                            onClick={e => {
+                                                                void navigator.clipboard?.writeText(authReq.code);
+                                                                const btn = e.currentTarget;
+                                                                const orig = lang.startsWith('zh') ? '复制' : 'Copy';
+                                                                btn.textContent = lang.startsWith('zh') ? '已复制' : 'Copied';
+                                                                window.setTimeout(() => { btn.textContent = orig; }, 1500);
+                                                            }}
+                                                        >
+                                                            {lang.startsWith('zh') ? '复制' : 'Copy'}
+                                                        </button>
+                                                    </div>
+                                                ) : null}
+                                                <div className="desktop-bot-auth-card__actions">
+                                                    <button
+                                                        type="button"
+                                                        className="desktop-bot-auth-card__primary"
+                                                        onClick={() => BrowserOpenURL(authReq.url)}
+                                                    >
+                                                        {lang.startsWith('zh') ? `前往 ${authReq.service} 授权 →` : `Authorize ${authReq.service} →`}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })() : null}
                                     {message.askUser?.options && message.askUser.options.length > 0 && !message.askResolved && !message.userControl ? (
                                         <DesktopBotInquiryCard
                                             question={message.askUser.question}

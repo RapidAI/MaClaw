@@ -39,20 +39,20 @@ const IconClose = () => (
 );
 
 const AVATAR_COLORS = ['#4f7cf0', '#8b5cf6', '#0ea5e9', '#10b981', '#f59e0b', '#ef5350', '#ec4899', '#14b8a6'];
-function avatarColor(id: string): string {
+export function collabAvatarColor(id: string): string {
     let h = 0;
     for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
     return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
-function initialsOf(name: string): string {
+export function collabInitialsOf(name: string): string {
     const chars = Array.from((name || '').trim());
     if (!chars.length) return '?';
     return /[\u4e00-\u9fff]/.test(chars[0]) ? chars.slice(-2).join('') : chars.slice(0, 2).join('').toUpperCase();
 }
-function MemberAvatar({ id, name, size = 26 }: { id: string; name: string; size?: number }) {
+export function BotCollabMemberAvatar({ id, name, size = 26, className = 'bot-rooms__avatar' }: { id: string; name: string; size?: number; className?: string }) {
     return (
-        <span aria-hidden="true" className="bot-rooms__avatar" style={{ width: size, height: size, background: avatarColor(id), fontSize: Math.round(size * 0.38) }}>
-            {initialsOf(name)}
+        <span aria-hidden="true" className={className} style={{ width: size, height: size, background: collabAvatarColor(id), fontSize: Math.round(size * 0.38) }}>
+            {collabInitialsOf(name)}
         </span>
     );
 }
@@ -80,7 +80,7 @@ function clockText(iso: unknown, lang: string): string {
     return `${formatter.format(d)} ${hh}:${mm}`;
 }
 
-function directionLabel(direction: BotCollabThread['direction'], lang: string): string {
+export function collabDirectionLabel(direction: BotCollabThread['direction'], lang: string): string {
     return direction === 'outgoing'
         ? tailText(lang, 'Invited by me', '我邀请的')
         : tailText(lang, 'Invited me', '邀请我的');
@@ -152,7 +152,7 @@ export function BotCollabChatDialog({
     const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: handleEscape });
     const title = open ? open.title : tailText(lang, 'Collaboration chats', '协作会话');
     const subtitle = open
-        ? [open.contact, directionLabel(open.direction, lang)].filter(Boolean).join(' · ')
+        ? [open.contact, collabDirectionLabel(open.direction, lang)].filter(Boolean).join(' · ')
         : threads.length
             ? tailText(lang, `${threads.length} collaboration chat${threads.length > 1 ? 's' : ''}`, `${threads.length} 个协作会话`)
             : '';
@@ -174,7 +174,7 @@ export function BotCollabChatDialog({
                 </div>
                 <div className="modal-body custom-dialog__body">
                     {open ? (
-                        <ThreadChat key={open.id} thread={open} api={api} pollMs={pollMs} lang={lang} />
+                        <BotCollabThreadChat key={open.id} thread={open} api={api} pollMs={pollMs} lang={lang} />
                     ) : loading && threads.length === 0 ? (
                         <p className="bot-room-chat__log-empty">{tailText(lang, 'Loading collaboration chats…', '正在读取协作会话…')}</p>
                     ) : threads.length === 0 ? (
@@ -192,12 +192,12 @@ export function BotCollabChatDialog({
                     ) : (
                         <ul className="bot-rooms__list">
                             {threads.map((thread) => {
-                                const detail = [thread.contact, directionLabel(thread.direction, lang)].filter(Boolean).join(' · ');
+                                const detail = [thread.contact, collabDirectionLabel(thread.direction, lang)].filter(Boolean).join(' · ');
                                 return (
                                     <li key={thread.id} className="bot-rooms__item">
                                         <button type="button" className="bot-rooms__open" data-testid={`bot-collab-thread-${thread.id}`} onClick={() => setOpenId(thread.id)}>
                                             <span className="bot-rooms__stack" aria-hidden="true">
-                                                <span className="bot-rooms__stack-chip" style={{ background: avatarColor(thread.id) }}>{initialsOf(thread.title)}</span>
+                                                <span className="bot-rooms__stack-chip" style={{ background: collabAvatarColor(thread.id) }}>{collabInitialsOf(thread.title)}</span>
                                             </span>
                                             <span className="bot-rooms__meta">
                                                 <strong className="bot-rooms__name">{thread.title}</strong>
@@ -222,7 +222,7 @@ export function BotCollabChatDialog({
     );
 }
 
-function ThreadChat({ thread, api, pollMs, lang }: { thread: BotCollabThread; api: BotCollabChatApi; pollMs: number; lang: string }) {
+export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pollMs = 4000, lang = 'zh-Hans', className = '', onMessageSent }: { thread: BotCollabThread; api?: BotCollabChatApi; pollMs?: number; lang?: string; className?: string; onMessageSent?: (thread: BotCollabThread, text: string) => void }) {
     const [items, setItems] = useState<BotCollabMessage[]>([]);
     const [draft, setDraft] = useState('');
     const [sending, setSending] = useState(false);
@@ -368,6 +368,7 @@ function ThreadChat({ thread, api, pollMs, lang }: { thread: BotCollabThread; ap
             seenRef.current.add(clientMessageId);
             stickRef.current = true;
             setItems((prev) => [...prev, optimistic]);
+            onMessageSent?.(thread, text);
             void refresh(true);
         } catch (e) {
             setNotice(e instanceof Error && e.message ? e.message : tailText(lang, 'Could not send', '发送失败'));
@@ -382,7 +383,7 @@ function ThreadChat({ thread, api, pollMs, lang }: { thread: BotCollabThread; ap
         : (thread.contact || tailText(lang, 'The other side', '对方'));
 
     return (
-        <div className="bot-room-chat" data-testid="bot-collab-chat">
+        <div className={`bot-room-chat${className ? ` ${className}` : ''}`} data-testid="bot-collab-chat">
             <div className="bot-room-chat__log" data-testid="bot-collab-chat-log" ref={logRef}
                 onScroll={(e) => {
                     const el = e.currentTarget;
@@ -401,7 +402,7 @@ function ThreadChat({ thread, api, pollMs, lang }: { thread: BotCollabThread; ap
                     const time = clockText(it.at, lang);
                     return (
                         <div key={it.id} className={`bot-room-chat__msg${me ? ' is-me' : ''}`} data-testid={`bot-collab-chat-msg-${it.id}`}>
-                            <MemberAvatar id={me ? 'human' : thread.id} name={name} />
+                            <BotCollabMemberAvatar id={me ? 'human' : thread.id} name={name} />
                             <div className="bot-room-chat__bubble">
                                 <span className="bot-room-chat__meta">
                                     <strong>{name}</strong>

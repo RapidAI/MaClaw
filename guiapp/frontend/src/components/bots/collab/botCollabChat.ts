@@ -146,3 +146,41 @@ export function openBotCollabChat(detail: BotCollabChatOpenDetail = {}): void {
     if (typeof window === "undefined") return;
     window.dispatchEvent(new CustomEvent<BotCollabChatOpenDetail>(BOT_COLLAB_CHAT_OPEN_EVENT, { detail }));
 }
+
+export const BOT_COLLAB_GROUP_PREVIEW_LIMIT = 5;
+
+export type BotCollabThreadGroup = {
+    key: string;
+    contact: string;
+    threads: BotCollabThread[];
+};
+
+/** Strips a redundant trailing "#<contact>" suffix when already grouped under that contact. */
+export function collabDisplayTitle(thread: Pick<BotCollabThread, "title" | "contact">): string {
+    const title = thread.title.trim();
+    const contact = thread.contact.trim();
+    if (!title || !contact) return title;
+    const suffix = `#${contact}`;
+    if (title.length > suffix.length && title.toLowerCase().endsWith(suffix.toLowerCase())) {
+        return title.slice(0, -suffix.length).trim() || title;
+    }
+    return title;
+}
+
+/** Groups collaboration threads by peer username while preserving order. */
+export function groupBotCollabThreads(threads: BotCollabThread[]): BotCollabThreadGroup[] {
+    const groups: BotCollabThreadGroup[] = [];
+    const byKey = new Map<string, BotCollabThreadGroup>();
+    for (const thread of threads) {
+        const contact = thread.contact.trim();
+        const key = contact.toLowerCase();
+        let group = byKey.get(key);
+        if (!group) {
+            group = { key, contact, threads: [] };
+            byKey.set(key, group);
+            groups.push(group);
+        }
+        group.threads.push(thread);
+    }
+    return groups;
+}

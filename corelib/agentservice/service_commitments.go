@@ -2446,12 +2446,14 @@ func (s *Service) queueCommitmentRunNotification(db *SQLiteStore, lease WorkerLe
 		}
 	}
 	// A worker bot handling an internal cross-bot delegation (xdel-) reports
-	// back to its router bot via action=report; unless it explicitly asked the
-	// human a question, it must not also push a duplicate "final" notification
-	// directly to the human.
+	// back to its router bot via action=report, and a group-chat room wake
+	// (xroom-) speaks directly in the room via action=say; terminal completions
+	// and unasked waits must never push redundant DM notifications.
 	sess, hasSess := commitmentSession(context.Background(), db, c.TenantID, c.UserID, c.SessionID)
-	if hasSess && hubDelegateSessionKey(sessionClientKey(sess)) && sessionIsUnaskedHubDispatch(sess) {
-		return
+	if hasSess && (hubDelegateSessionKey(sessionClientKey(sess)) || hubRoomSessionKey(sessionClientKey(sess))) {
+		if kind == "final" || sessionIsUnaskedHubDispatch(sess) {
+			return
+		}
 	}
 	body, keep := commitmentNotificationBody(commitmentNotificationText(s.store, c, run))
 	if !keep {

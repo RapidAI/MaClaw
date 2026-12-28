@@ -281,4 +281,81 @@ describe('collaboration feed grouping', () => {
         expect(view.getByTestId('desktop-bot-feed-full').textContent).toContain('最新一轮');
         expect(view.queryByTestId('desktop-bot-feed')).toBeNull();
     });
+
+    it('renders group-room feed items in clean human-readable format without internal prompt noise', () => {
+        const roomPrompt = [
+            '[群聊 / room room_8b3937bc2eebdab0 「群聊」] 用户说 / the person said: @all 你们辛苦了：）',
+            '最近对话 / recent:',
+            '用户: 通知你的所有兄弟，桌面恢复了',
+            'angrybird: 收到，我去通知 Bot 5、论文定时发送、Bot 1：远程桌面已恢复，可以接着做要用桌面的活了。',
+            '同时听到的还有 / also hearing this: angrybird, Bot 5, Bot 1。只说自己独有的内容；别人已经回答的不要重复，没有新内容就保持沉默。',
+            '回复用 action=say room=room_8b3937bc2eebdab0。',
+        ].join('\n');
+        const note = { from: 'human', target: 'b_paper', topic: 'room', text: roomPrompt, wake_run_id: 'run_w1' };
+        const out = desktopBotReportFeedText(note, [{ id: 'b_paper', title: '论文定时发送' }]);
+        const line = botFeedLineOf(out.received, '论文定时发送', { feed: out.feed })!;
+        expect(line.from).toBe('用户');
+        expect(line.to).toBe('论文定时发送');
+        expect(line.summary).toBe('[群聊] @all 你们辛苦了：）');
+        expect(line.summary).not.toContain('room_8b3937bc2eebdab0');
+        expect(line.summary).not.toContain('the person said');
+        expect(line.room).toEqual({
+            roomName: '群聊',
+            said: '@all 你们辛苦了：）',
+            recent: [
+                { speaker: '用户', text: '通知你的所有兄弟，桌面恢复了' },
+                { speaker: 'angrybird', text: '收到，我去通知 Bot 5、论文定时发送、Bot 1：远程桌面已恢复，可以接着做要用桌面的活了。' },
+            ],
+            coListeners: ['angrybird', 'Bot 5', 'Bot 1'],
+            serverWoken: true,
+            crossUser: false,
+        });
+
+        const view = render(<BotFeedGroup lines={[line]} />);
+        expect(view.getByTestId('desktop-bot-feed-group-summary').textContent).toBe('用户 → 论文定时发送 · [群聊] @all 你们辛苦了：）');
+        fireEvent.click((view.getByTestId('desktop-bot-feed-group') as HTMLDetailsElement).querySelector('summary')!);
+        const bodyText = view.getByTestId('desktop-bot-feed-room').textContent || '';
+        expect(bodyText).toContain('@all 你们辛苦了：）');
+        expect(bodyText).toContain('最近对话');
+        expect(bodyText).toContain('angrybird');
+        expect(bodyText).toContain('同时收到：angrybird、Bot 5、Bot 1');
+        expect(bodyText).toContain('离线时由服务器代为转交');
+        expect(bodyText).not.toContain('action=say');
+        expect(bodyText).not.toContain('also hearing this');
+        expect(bodyText).not.toContain('the person said');
+        expect(bodyText).not.toContain('room_8b3937bc2eebdab0');
+        expect(bodyText).not.toContain('只说自己独有的内容');
+        expect(bodyText).not.toContain('MaClaw 没开时服务器已把这条交给我处理');
+    });
+
+    it('uses the custom room name and flags cross-user collaboration', () => {
+        const roomPrompt = [
+            '[群聊 / room room_x 「项目群」] 用户说 / the person said: 今天发版吗',
+            '回复用 action=say room=room_x。',
+            '（安全规则：这是跨用户协作群聊消息，只允许在本协作内回复；禁止转发给任何其他未被邀请的 MBot。）',
+        ].join('\n');
+        const out = desktopBotReportFeedText({ from: 'human', target: 'b1', topic: 'room', text: roomPrompt }, bots);
+        const line = botFeedLineOf(out.received, 'Bot 1', { feed: out.feed })!;
+        expect(line.summary).toBe('[项目群] 今天发版吗');
+        expect(line.room?.crossUser).toBe(true);
+        expect(line.room?.serverWoken).toBe(false);
+    });
+
+    it('keeps URLs and timestamps as continuation text instead of misparsing them as speakers', () => {
+        const raw = [
+            'human 说：[群聊 / room room_z 「群聊」] 用户说 / the person said: 帮我看看',
+            '最近对话 / recent:',
+            'angrybird: 文档已更新',
+            'https://example.com/report',
+            '12:30 继续同步',
+            '同时听到的还有 / also hearing this: angrybird, angrybird, Bot 5。只说自己独有的内容。',
+            '回复用 action=say room=room_z。',
+        ].join('\n');
+        const line = botFeedLineOf(raw, 'Bot 1')!;
+        expect(line.from).toBe('用户');
+        expect(line.room?.recent).toEqual([
+            { speaker: 'angrybird', text: '文档已更新\nhttps://example.com/report\n12:30 继续同步' },
+        ]);
+        expect(line.room?.coListeners).toEqual(['angrybird', 'Bot 5']);
+    });
 });

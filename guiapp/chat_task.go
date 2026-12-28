@@ -148,6 +148,10 @@ type chatTaskRegistry struct {
 	// tasksLoaded is set only after a complete read. An unread registry must
 	// not persist, because an empty list would delete every stored row.
 	tasksLoaded bool
+	// autoResumeIDs holds task IDs that were queued or running on disk when
+	// this process loaded the store and had no pending user question. Startup
+	// recovery drains and resumes them once the handler is ready.
+	autoResumeIDs []string
 }
 
 type chatTaskDisk struct {
@@ -1428,14 +1432,19 @@ func (r *chatTaskRegistry) loadSQLiteTasks() {
 
 func (r *chatTaskRegistry) installChatTaskSnapshots(snaps []AIAssistantChatTask, markImported bool) {
 	changed := false
+	var autoResume []string
 	r.mu.Lock()
 	for _, snap := range snaps {
 		rec := recordFromSnapshot(snap)
+		origStatus := rec.Status
 		if !rec.Status.terminal() {
 			rec.Status = chatTaskInterrupted
 			rec.Recovered = true
 			if next := resumeTaskNextStep(rec); next != "" {
 				rec.NextStep = next
+			}
+			if (origStatus == chatTaskQueued || origStatus == chatTaskRunning) && strings.TrimSpace(rec.Question) == "" {
+				autoResume = append(autoResume, rec.ID)
 			}
 			changed = true
 		}
@@ -1452,6 +1461,9 @@ func (r *chatTaskRegistry) installChatTaskSnapshots(snaps []AIAssistantChatTask,
 		rec.cancelCh = make(chan struct{})
 		r.tasks[rec.ID] = rec
 	}
+	if len(autoResume) > 0 {
+		r.autoResumeIDs = append(r.autoResumeIDs, autoResume...)
+	}
 	r.mu.Unlock()
 	if !changed && !markImported {
 		return
@@ -1461,6 +1473,49 @@ func (r *chatTaskRegistry) installChatTaskSnapshots(snaps []AIAssistantChatTask,
 			log.Printf("[chat-task] legacy import mark: %v", err)
 		}
 	}
+}
+
+// takeAutoResumeIDs atomically drains task IDs that were queued or running
+// (without a pending question) when the store was loaded.
+func (r *chatTaskRegistry) takeAutoResumeIDs() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.autoResumeIDs) == 0 {
+		return nil
+	}
+	ids := r.autoResumeIDs
+	r.autoResumeIDs = nil
+	return ids
+}
+
+// AutoResumeInterrupted resumes background chat tasks that were still queued
+// or running (with no pending user question) when the previous process stopped.
+// Calling it more than once is a no-op for already-drained IDs.
+func (r *chatTaskRegistry) AutoResumeInterrupted() int {
+	if r == nil {
+		return 0
+	}
+	ids := r.takeAutoResumeIDs()
+	resumed := 0
+	for _, id := range ids {
+		r.mu.Lock()
+		task := r.tasks[id]
+		eligible := task != nil && task.Status == chatTaskInterrupted && strings.TrimSpace(task.Question) == ""
+		r.mu.Unlock()
+		if !eligible {
+			continue
+		}
+		if _, err := r.Resume(id, ""); err != nil {
+			log.Printf("[auto-resume] chat task %s failed to resume: %v", id, err)
+			continue
+		}
+		log.Printf("[auto-resume] resumed interrupted chat task %s", id)
+		resumed++
+	}
+	return resumed
 }
 
 func (r *chatTaskRegistry) activeCount(sessionKey string) int {

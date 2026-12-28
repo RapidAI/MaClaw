@@ -9,7 +9,6 @@ import { AssistantTitleBarNotifications } from '../ai/AssistantTitleBarNotificat
 import type { Theme } from '../ai/aiAssistantPanelTheme';
 import { BugReportButton } from '../ai/BugReportButton';
 import { openDesktopBotRoomsFromHeader, useDesktopBotRoomsVisible } from '../bots/desktopBotHeaderBridge';
-import { openBotCollabChat } from '../bots/collab/botCollabChat';
 import { BotRailIcon } from './SidebarNavIcons';
 import { localizeText } from '../../i18n';
 
@@ -180,14 +179,6 @@ export const MainTopHeader = memo(({
                             data-testid="bot-rooms-open"
                             onClick={openDesktopBotRoomsFromHeader}
                         >{localizeText(lang, 'Group chat', '群聊', '群聊')}</button>
-                    ) : null}
-                    {navTab === 'bots' ? (
-                        <button
-                            type="button"
-                            className="btn-secondary mth-bot-rooms-btn"
-                            data-testid="bot-collab-chat-open"
-                            onClick={() => openBotCollabChat()}
-                        >{localizeText(lang, 'Collaboration', '协作会话', '協作會話')}</button>
                     ) : null}
                     <BugReportButton lang={lang} />
                 </div>

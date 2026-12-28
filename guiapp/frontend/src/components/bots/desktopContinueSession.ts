@@ -24,9 +24,21 @@ export function continueSessionForSend(botId: string, forced?: DesktopContinueFo
     return desktopThreadOf(bot, forced?.session);
 }
 
+function isInternalRoutedTitle(name: string): boolean {
+    return (
+        name.startsWith('你的 Hub 信箱里有其他 MBot 发来的新消息') ||
+        name.startsWith('主人在群聊里说了话') ||
+        name.startsWith('这一轮是例行检查') ||
+        name.startsWith('转发主人通知') ||
+        name.startsWith('这一轮是后台任务的完成汇报') ||
+        name.startsWith('New messages from teammate MBots')
+    );
+}
+
 // routedLine is the visible line for the server's routing decision.
 export function routedLine(lang: string, title?: string): string {
-    const name = String(title || '').trim();
+    const raw = String(title || '').trim();
+    const name = raw && !isInternalRoutedTitle(raw) ? raw : '';
     if (String(lang || '').startsWith('zh')) return name ? `接着「${name}」这件事` : '接着之前的任务';
     return name ? `Continuing “${name}”` : 'Continuing an earlier task';
 }

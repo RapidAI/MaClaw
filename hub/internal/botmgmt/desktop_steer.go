@@ -28,7 +28,7 @@ import (
 // late one it makes when the first did not come back. A late answer that
 // arrives after this deadline is a decision nobody reads, so the wait is
 // wider than the sum of both passes.
-var desktopIntakeBudget = 18 * time.Second
+var desktopIntakeBudget = 22 * time.Second
 
 // desktopStoppedAck and desktopPausedAck answer a stop or a pause that
 // found nothing running. The model's own ack is used when it wrote one;

@@ -58,6 +58,17 @@ func hubDelegateSessionKey(key string) bool {
 	return strings.HasPrefix(key[i+1:], "xdel-")
 }
 
+// hubRoomSessionKey reports whether client_session_key belongs to a
+// group-chat room wake turn ("<bot>#xroom-...").
+func hubRoomSessionKey(key string) bool {
+	key = strings.TrimSpace(key)
+	i := strings.Index(key, "#")
+	if i <= 0 {
+		return false
+	}
+	return strings.HasPrefix(key[i+1:], "xroom-")
+}
+
 // withParentSessionHistory prepends a bounded recent slice of the parent
 // (main) conversation to a thread's history for this turn only. The parent
 // messages are not written into the thread, so ListMessages of the thread

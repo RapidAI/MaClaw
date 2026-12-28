@@ -38,8 +38,14 @@ func (c *coreAgentCallbacks) executeRepo(args map[string]interface{}) string {
 		return "Error: this bot's desktop is the person's cloud desktop, and that account is not bound"
 	}
 	phase := ""
+	userText := c.userText
 	if c.messageMetadata != nil {
 		phase = c.messageMetadata["bot_phase"]
+		if strings.TrimSpace(userText) == restartNoticeContinue {
+			if orig := strings.TrimSpace(c.messageMetadata["bot_task"]); orig != "" {
+				userText = orig
+			}
+		}
 	}
 	text, err := DesktopRepo(c.parentContext(), RepoCall{
 		TenantID:   tenant,
@@ -49,7 +55,7 @@ func (c *coreAgentCallbacks) executeRepo(args map[string]interface{}) string {
 		SessionID:  strings.TrimSpace(c.session.ID),
 		InstanceID: strings.TrimSpace(c.instance.ID),
 		Phase:      phase,
-		UserText:   c.userText,
+		UserText:   userText,
 		Args:       args,
 	})
 	if err != nil {

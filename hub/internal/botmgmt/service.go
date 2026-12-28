@@ -1749,6 +1749,15 @@ func (s *Service) httpClientFor(rec record, path, method string) *http.Client {
 	if method == http.MethodDelete && instancePathOnly(path) {
 		return &http.Client{Timeout: instanceDeleteTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}
+	if method == http.MethodPost && strings.Contains(path, "/bot-intake") {
+		// Let fetchDesktopIntake's context deadline (desktopIntakeBudget)
+		// govern the call instead of cutting it off early at the 15s default.
+		timeout := desktopIntakeBudget + 5*time.Second
+		if timeout < 25*time.Second {
+			timeout = 25 * time.Second
+		}
+		return &http.Client{Timeout: timeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
+	}
 	if !strings.Contains(path, "/messages") {
 		return base
 	}

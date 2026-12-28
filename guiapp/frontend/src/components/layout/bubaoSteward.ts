@@ -814,8 +814,9 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
         const head = quoted
             ? localizeText(lang, `${quoted} is not there yet.`, `${quoted}这一版还没达标。`, `${quoted}這一版還沒達標。`)
             : localizeText(lang, "This task is not there yet.", "这项任务这一版还没达标。", "這項任務這一版還沒達標。");
-        const detail = gap
-            ? localizeText(lang, `It falls short: ${gap}.`, `还差点意思：${gap}。`, `還差點意思：${gap}。`)
+        const gapClean = gap.replace(/[。.!！]+$/u, "");
+        const detail = gapClean
+            ? localizeText(lang, `It falls short: ${gapClean}.`, `还差点意思：${gapClean}。`, `還差點意思：${gapClean}。`)
             : localizeText(lang, "It falls short of the requirement.", "这一版还没达到要求。", "這一版還沒達到要求。");
         const retry = localizeText(
             lang,

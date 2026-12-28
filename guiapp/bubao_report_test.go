@@ -379,3 +379,34 @@ func TestBubaoReportClipRunesMarksTheCut(t *testing.T) {
 		t.Fatalf("clip = %q", got)
 	}
 }
+
+func TestBubaoReportAttachmentsOnlyListsCurrentRoundFiles(t *testing.T) {
+	items := []ProjectConversationHistoryItem{
+		{Role: "user", Content: "查个北京天气，生成pdf"},
+		{Role: "assistant", LocalFilePaths: []string{"D:/out/北京天气查询报告.pdf"}},
+		{Role: "user", Content: "改用 wttr.in 重新查询并重做报告"},
+		{Role: "assistant", LocalFilePaths: []string{"D:/out/北京实时天气与预报报告.pdf"}},
+	}
+	got, total := bubaoReportAttachments(items, false)
+	if total != 1 || len(got) != 1 {
+		t.Fatalf("attachments = %#v (total=%d), want only the current round file", got, total)
+	}
+	if got[0]["name"] != "北京实时天气与预报报告.pdf" {
+		t.Fatalf("name = %v, want 北京实时天气与预报报告.pdf", got[0]["name"])
+	}
+}
+
+func TestBubaoReportNeedsConclusion(t *testing.T) {
+	if bubaoReportNeedsConclusion(bubaoReasonImproving, map[string]any{"gap": "缺少实时数据"}) {
+		t.Fatalf("improving with gap should skip duplicate conclusion")
+	}
+	if bubaoReportNeedsConclusion(bubaoReasonImproving, map[string]any{"next_step": "改用 wttr.in"}) {
+		t.Fatalf("improving with next_step should skip duplicate conclusion")
+	}
+	if !bubaoReportNeedsConclusion(bubaoReasonImproving, nil) {
+		t.Fatalf("improving without gap/next_step should still generate conclusion")
+	}
+	if !bubaoReportNeedsConclusion(bubaoReasonImproved, map[string]any{"summary": "改用 wttr.in"}) {
+		t.Fatalf("improved should still generate conclusion")
+	}
+}

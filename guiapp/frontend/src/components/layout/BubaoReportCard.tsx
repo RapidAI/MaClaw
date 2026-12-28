@@ -33,7 +33,11 @@ export const BubaoReportCard = memo(function BubaoReportCard({
     permissionMode?: string;
 }) {
     const status = stewardReportStatusSentence(report, lang);
-    const conclusion = (report.conclusion || "").trim();
+    // For an improving report whose header already renders gap / nextStep,
+    // hide the model conclusion so the card does not repeat the same summary.
+    const hideDuplicateImprovingConclusion =
+        report.reason === "improving" && Boolean((report.gap || "").trim() || (report.nextStep || "").trim());
+    const conclusion = hideDuplicateImprovingConclusion ? "" : (report.conclusion || "").trim();
     const body = (report.body || report.text || "").trim();
     const attachments = report.attachments || EMPTY_ATTACHMENTS;
     const patrolSuggestions = report.patrolSuggestions || EMPTY_SUGGESTIONS;

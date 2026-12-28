@@ -2215,7 +2215,7 @@ func desktopLedgerRunPost(entries []desktopLedgerEntry, runID string) (desktopLe
 }
 
 // desktopOutcomeSaysNotDone: the reply already tells the person it is not done.
-var desktopOutcomeSaysNotDone = regexp.MustCompile(`没做成|没做完|未完成|没有完成|还没完成|还不能确认已经完成|没发出|未发布|没有发布|没发布|未提交|没有提交|未确认|还差|未执行|没有执行|没执行|没能完成|没有启动|没启动|没改成|改不了|没改成功|没成功|还没改上去|没能更新|没更新|未更新|没补上|没跑成|没能推进|做不了|无法完成|被卡住|卡住了|被限流|配额用完`)
+var desktopOutcomeSaysNotDone = regexp.MustCompile(`没做成|没做完|未完成|没有完成|还没完成|还不能确认已经完成|没发出|未发布|没有发布|没发布|未提交|没有提交|未确认|还差|未执行|没有执行|没执行|没能完成|没有启动|没启动|没改成|改不了|没改成功|没成功|还没改上去|没能更新|没更新|未更新|没补上|没跑成|没能推进|做不了|无法完成|配额用完|还没落盘|被卡住的就一件`)
 
 // desktopApplyOutcome marks a reply whose task is not done (blocked,
 // partial, not_submitted, unconfirmed, awaiting_user) and, unless the reply

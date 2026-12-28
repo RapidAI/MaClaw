@@ -198,7 +198,7 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 	var out []map[string]any
 	seen := map[string]bool{}
 	total := 0
-	for _, item := range items {
+	for _, item := range bubaoReportRoundItems(items) {
 		// Only the task's own turns deliver files. A user turn carries the
 		// file the user handed in — the user already knows that one, and
 		// this list is what the task produced.
@@ -243,6 +243,42 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 	return out, total
 }
 
+// bubaoReportRoundItems returns the messages belonging to the latest
+// assistant round (starting at the last user turn that precedes the last
+// assistant turn). Earlier rounds already have their own report cards, so
+// their deliverables are not re-listed on a retry round.
+func bubaoReportRoundItems(items []ProjectConversationHistoryItem) []ProjectConversationHistoryItem {
+	lastAssistant := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		if strings.ToLower(strings.TrimSpace(items[i].Role)) == "assistant" {
+			lastAssistant = i
+			break
+		}
+	}
+	if lastAssistant < 0 {
+		return nil
+	}
+	start := 0
+	for i := lastAssistant - 1; i >= 0; i-- {
+		if strings.ToLower(strings.TrimSpace(items[i].Role)) == "user" {
+			start = i
+			break
+		}
+	}
+	return items[start:]
+}
+
+// bubaoReportNeedsConclusion reports whether the report should ask the model
+// for a conclusion paragraph. An improving report whose status sentence already
+// renders gap or next_step skips the call to avoid repeating the same text.
+func bubaoReportNeedsConclusion(reason string, extra map[string]any) bool {
+	if reason == bubaoReasonImproving &&
+		(bubaoReportExtraText(extra, "gap") != "" || bubaoReportExtraText(extra, "next_step") != "") {
+		return false
+	}
+	return true
+}
+
 // emitBubaoTaskReport sends the rich report: the conclusion, the complete
 // answer and the delivered files.
 //
@@ -277,9 +313,12 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string, extra map[str
 		a.bubaoLineRecordTaskMaterials(view.ProjectPath, attachments)
 		goal := bubaoWatchGoalFor(path)
 		lang := bubaoReportLanguage(goal+"\n"+body, a.bubaoReportAppLanguage())
-		ctx, cancel := context.WithTimeout(context.Background(), bubaoReportTimeout)
-		defer cancel()
-		conclusion := a.bubaoReportConclusion(ctx, lang, name, goal, body, reason, extra)
+		conclusion := ""
+		if bubaoReportNeedsConclusion(reason, extra) {
+			ctx, cancel := context.WithTimeout(context.Background(), bubaoReportTimeout)
+			conclusion = a.bubaoReportConclusion(ctx, lang, name, goal, body, reason, extra)
+			cancel()
+		}
 		a.emitEvent(EventBubaoTaskStatus, bubaoReportPayload(view, reason, name, path, body, conclusion, attachments, attachmentsTotal, extra))
 	}()
 }

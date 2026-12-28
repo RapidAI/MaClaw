@@ -6118,6 +6118,61 @@ button.desktop-bot-feed__file { cursor: pointer; }
     padding: 4px 6px 0 33px;
 }
 .desktop-bot-feed-group__single .desktop-bot-feed__full { margin: 2px 8px 4px 33px; }
+/* 群聊协作动态展开后的结构化视图：消息正文、最近对话（左说话人右正文）、底部元信息。 */
+.desktop-bot-feed__room {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.desktop-bot-feed__room-said {
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--theme-text-primary, #24364e);
+}
+.desktop-bot-feed__room-section {
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle, #e2e9f3) 85%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.desktop-bot-feed__room-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--theme-text-muted, #5b6b80);
+    letter-spacing: 0.02em;
+}
+.desktop-bot-feed__room-list {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 4px;
+    align-items: baseline;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.desktop-bot-feed__room-row {
+    display: contents;
+}
+.desktop-bot-feed__room-row.is-no-speaker .desktop-bot-feed__room-text {
+    grid-column: 1 / -1;
+}
+.desktop-bot-feed__room-speaker {
+    font-weight: 600;
+    color: var(--theme-text-primary, #24364e);
+    white-space: nowrap;
+}
+.desktop-bot-feed__room-text {
+    color: var(--theme-text-secondary, #46586f);
+    word-break: break-word;
+}
+.desktop-bot-feed__room-meta {
+    padding-top: 6px;
+    border-top: 1px dashed color-mix(in srgb, var(--theme-border-subtle, #e2e9f3) 90%, transparent);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--theme-text-muted, #5b6b80);
+}
 @media (prefers-reduced-motion: reduce) {
     .desktop-bot-feed__row { transition: none; }
     .desktop-bot-feed__chevron { transition: none; }
@@ -9823,3 +9878,274 @@ button.desktop-bot-feed__file { cursor: pointer; }
     -webkit-line-clamp: 2;
 }
 
+/* 左侧列表中的协作用户分组分隔线与协作 Bot 条目 */
+.desktop-bot-workspace__collab-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 6px 4px;
+    min-width: 0;
+    user-select: none;
+}
+
+.desktop-bot-workspace__collab-divider-line {
+    flex: 1 1 12px;
+    height: 1px;
+    background: var(--theme-border-subtle, var(--theme-border, rgba(16, 24, 40, 0.1)));
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__collab-divider-line {
+    background: var(--theme-border-subtle, rgba(255, 255, 255, 0.12));
+}
+
+.desktop-bot-workspace__collab-divider-name {
+    flex: 0 1 auto;
+    max-width: 72%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--theme-text-secondary, #667085);
+}
+
+.desktop-bot-workspace__open--collab {
+    padding-left: 14px;
+    padding-right: 10px;
+}
+
+.desktop-bot-workspace__collab-avatar {
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    user-select: none;
+}
+
+.desktop-bot-workspace__collab-dir {
+    flex: 0 0 auto;
+    font-style: normal;
+    font-size: 10px;
+    line-height: 1.2;
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--mc-accent, var(--theme-primary, #2f6fbc));
+    background: color-mix(in srgb, var(--mc-accent, var(--theme-primary, #2f6fbc)) 10%, transparent);
+    white-space: nowrap;
+}
+
+.desktop-bot-workspace__collab-dir.is-incoming {
+    color: #047857;
+    background: rgba(16, 185, 129, 0.12);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__collab-dir.is-incoming {
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.18);
+}
+
+.desktop-bot-workspace__collab-toggle-row {
+    display: flex;
+    justify-content: center;
+    padding: 2px 6px 4px;
+}
+
+.desktop-bot-workspace__collab-toggle {
+    width: 100%;
+    padding: 5px 10px;
+    border: 1px dashed var(--theme-border, rgba(16, 24, 40, 0.14));
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--theme-text-secondary, #667085);
+    font-size: 12px;
+    line-height: 1.3;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.desktop-bot-workspace__collab-toggle:hover {
+    background: color-mix(in srgb, var(--theme-surface, #fff) 72%, var(--theme-surface-muted, #eef2f6));
+    color: var(--theme-text, #101828);
+    border-color: var(--theme-border-strong, rgba(16, 24, 40, 0.24));
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__collab-toggle {
+    border-color: rgba(255, 255, 255, 0.16);
+    color: var(--theme-text-secondary, #98a2b3);
+}
+
+[data-ai-theme='dark'] .desktop-bot-workspace__collab-toggle:hover {
+    background: var(--theme-surface-muted, #1f2228);
+    color: var(--theme-text, #f2f4f7);
+    border-color: rgba(255, 255, 255, 0.28);
+}
+
+.desktop-bot-workspace__collab-toggle:focus-visible {
+    outline: 2px solid var(--mc-accent, var(--theme-primary, #2f6fbc));
+    outline-offset: 1px;
+}
+
+/* 右侧内联协作会话面板 */
+.desktop-bot-collab-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+.desktop-bot-collab-pane__header {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--theme-border-subtle, var(--theme-border, rgba(16, 24, 40, 0.08)));
+}
+
+.desktop-bot-collab-pane__identity {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.desktop-bot-collab-pane__avatar {
+    width: 36px;
+    height: 36px;
+    font-size: 13px;
+}
+
+.desktop-bot-collab-pane__meta {
+    font-size: 12px;
+    color: var(--theme-text-secondary, #667085);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.desktop-bot-collab-chat {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 18px 16px;
+    gap: 10px;
+}
+
+.desktop-bot-collab-chat .bot-room-chat__log {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+}
+
+
+/* High-visibility inline authorization card for GitHub/GitLab/OAuth device flows. */
+.desktop-bot-auth-card {
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1.5px solid color-mix(in srgb, var(--theme-warning, #d97706) 55%, transparent);
+    background: color-mix(in srgb, var(--theme-warning, #d97706) 9%, var(--theme-surface, #ffffff));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.desktop-bot-auth-card__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.desktop-bot-auth-card__badge {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: var(--theme-warning, #d97706);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.desktop-bot-auth-card__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--theme-text-primary, #1f2937);
+}
+
+.desktop-bot-auth-card__code-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.desktop-bot-auth-card__code-label {
+    font-size: 12px;
+    color: var(--theme-text-secondary, #546479);
+}
+
+.desktop-bot-auth-card__code {
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--theme-surface, #ffffff);
+    border: 1px solid color-mix(in srgb, var(--theme-warning, #d97706) 40%, transparent);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--theme-text-primary, #111827);
+    user-select: all;
+}
+
+.desktop-bot-auth-card__copy {
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d9e1ec) 90%, transparent);
+    border-radius: 8px;
+    background: var(--theme-surface, #ffffff);
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--theme-text-secondary, #475569);
+    cursor: pointer;
+}
+
+.desktop-bot-auth-card__copy:hover {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 8%, var(--theme-surface, #ffffff));
+}
+
+.desktop-bot-auth-card__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.desktop-bot-auth-card__primary {
+    border: none;
+    border-radius: 8px;
+    background: var(--theme-warning, #d97706);
+    color: #ffffff;
+    padding: 7px 14px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: filter 0.12s ease;
+}
+
+.desktop-bot-auth-card__primary:hover {
+    filter: brightness(0.94);
+}

@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { BotCollabChatDialog } from './BotCollabChatDialog';
-import type { BotCollabChatApi, BotCollabMessage, BotCollabThread } from './botCollabChat';
+import {
+    BOT_COLLAB_GROUP_PREVIEW_LIMIT,
+    collabDisplayTitle,
+    groupBotCollabThreads,
+    type BotCollabChatApi,
+    type BotCollabMessage,
+    type BotCollabThread,
+} from './botCollabChat';
 
 const outgoing: BotCollabThread = {
     id: 'collab:inv1:bot_b',
@@ -153,5 +160,37 @@ describe('BotCollabChatDialog', () => {
         await waitFor(() => expect(screen.queryByTestId("bot-collab-chat-load-error")).toBeNull());
         expect(await screen.findByText("还没有消息，发一条消息开始协作。")).toBeTruthy();
         expect(messages.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+});
+
+describe('groupBotCollabThreads', () => {
+    it('groups collaboration threads by contact case-insensitively and preserves order', () => {
+        const make = (id: string, contact: string): BotCollabThread => ({
+            id,
+            inviteId: `inv-${id}`,
+            botId: `bot-${id}`,
+            direction: 'outgoing',
+            contact,
+            title: `Bot ${id}`,
+            lastMessage: '',
+            lastActivityAt: '',
+        });
+        const groups = groupBotCollabThreads([
+            make('1', 'Alice@example.com'),
+            make('2', 'bob@example.com'),
+            make('3', 'alice@example.com'),
+        ]);
+        expect(BOT_COLLAB_GROUP_PREVIEW_LIMIT).toBe(5);
+        expect(groups).toHaveLength(2);
+        expect(groups[0].contact).toBe('Alice@example.com');
+        expect(groups[0].threads.map((t) => t.id)).toEqual(['1', '3']);
+        expect(groups[1].contact).toBe('bob@example.com');
+        expect(groups[1].threads.map((t) => t.id)).toEqual(['2']);
+    });
+
+    it('strips redundant trailing #contact suffix from display title only when matched', () => {
+        expect(collabDisplayTitle({ title: '检索助手#Bob@example.com', contact: 'bob@example.com' })).toBe('检索助手');
+        expect(collabDisplayTitle({ title: '我的助手 · 与 alice@example.com 协作', contact: 'alice@example.com' })).toBe('我的助手 · 与 alice@example.com 协作');
+        expect(collabDisplayTitle({ title: '#bob@example.com', contact: 'bob@example.com' })).toBe('#bob@example.com');
     });
 });
