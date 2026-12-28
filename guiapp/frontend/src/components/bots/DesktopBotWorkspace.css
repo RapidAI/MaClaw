@@ -10214,13 +10214,6 @@ button.desktop-bot-feed__file { cursor: pointer; }
     color: var(--theme-text-muted, #667085);
 }
 
-.desktop-bot-collab-chat .bot-room-chat__answered {
-    margin: 4px var(--desktop-bot-gutter, 8%) 0;
-    padding: 0 4px;
-    font-size: 12px;
-    color: var(--theme-text-muted, #667085);
-}
-
 .desktop-bot-collab-chat .bot-room-chat__form {
     margin: 8px var(--desktop-bot-gutter, 8%) 0;
     padding: 12px 12px 10px;

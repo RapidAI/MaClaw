@@ -33,6 +33,7 @@ import { hubCapabilityModelOptions } from "../../utils/capabilityModelLabel";
 import { isProviderShareExcluded, LLMConfigProviderShareHeading, TokenBankShareChipButton } from "./TokenBankShareChipButton";
 import { agentProviderSwitchConfirmCopy, agentProviderSwitchPlan, type AgentProviderSwitchPlan, type AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
 import { cancelOrRemoveAgentShareConsumer, requestAgentShare, syncAgentShareConsumers } from "../../utils/agentShareApi";
+import { AgentShareRefreshButton } from "./AgentShareRefreshButton";
 
 interface Props {
     lang?: string;
@@ -91,6 +92,9 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
     const [dlgAdvancedOpen, setDlgAdvancedOpen] = useState(false);
     const [dlgToast, setDlgToast] = useState<LLMConfigToastData | null>(null);
     const [dlgDirty, setDlgDirty] = useState(false);
+    const [agentShareSyncing, setAgentShareSyncing] = useState(false);
+    const dlgDirtyRef = useRef(false);
+    dlgDirtyRef.current = dlgDirty;
     const [dlgTested, setDlgTested] = useState(false);
     const [oauthBusy, setOauthBusy] = useState(false);
     const [oauthHint, setOauthHint] = useState("");
@@ -412,17 +416,48 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         return () => { if (typeof cleanup === 'function') cleanup(); else EventsOff("hub-llm-service-changed"); };
     }, [loadProviders]);
 
-    useEffect(() => {
-        const handler = () => { void loadProviders(); };
-        const cleanup = EventsOn("llm-profiles-changed", handler);
-        return () => { if (typeof cleanup === 'function') cleanup(); else EventsOff("llm-profiles-changed"); };
-    }, [loadProviders]);
+    const mergeAgentShareIntoDialog = useCallback((nextProvs: LLMProvider[]) => {
+        setDlgProviders((prev) => {
+            if (!dlgDirtyRef.current) return nextProvs.map((p) => ({ ...p }));
+            const nonShare = prev.filter((p) => !p.is_agent_share);
+            const shareOnly = nextProvs.filter((p) => Boolean(p.is_agent_share)).map((p) => ({ ...p }));
+            return [...nonShare, ...shareOnly];
+        });
+    }, []);
+
+    const syncAgentShareInDialog = useCallback(async (manual: boolean) => {
+        if (manual) setAgentShareSyncing(true);
+        try {
+            await syncAgentShareConsumers();
+            const refreshed = await GetMaclawLLMProviders();
+            if (refreshed?.providers) {
+                const nextProvs = refreshed.providers as unknown as LLMProvider[];
+                setProviders(nextProvs);
+                if (dlgOpenRef.current) mergeAgentShareIntoDialog(nextProvs);
+            }
+            if (manual) setDlgToast({ ok: true, title: "Agent Share", detail: t("Providers and Agent Share status synced.", "已刷新服务商列表与 Agent Share 状态", "已重新整理服務商列表與 Agent Share 狀態") });
+        } catch (err: any) {
+            if (manual) setDlgToast({ ok: false, title: "Agent Share", detail: err?.message || String(err) });
+        } finally {
+            if (manual) setAgentShareSyncing(false);
+        }
+    }, [mergeAgentShareIntoDialog, t]);
 
     useEffect(() => {
-        const handler = () => { void loadProviders(); };
-        const cleanup = EventsOn("agentshare:updated", handler);
-        return () => { if (typeof cleanup === 'function') cleanup(); else EventsOff("agentshare:updated"); };
-    }, [loadProviders]);
+        const handler = () => {
+            void loadProviders();
+            if (!dlgOpenRef.current) return;
+            void GetMaclawLLMProviders().then((refreshed) => {
+                if (refreshed?.providers) mergeAgentShareIntoDialog(refreshed.providers as unknown as LLMProvider[]);
+            }).catch(() => {});
+        };
+        const clean1 = EventsOn("llm-profiles-changed", handler);
+        const clean2 = EventsOn("agentshare:updated", handler);
+        return () => {
+            if (typeof clean1 === 'function') clean1(); else EventsOff("llm-profiles-changed");
+            if (typeof clean2 === 'function') clean2(); else EventsOff("agentshare:updated");
+        };
+    }, [loadProviders, mergeAgentShareIntoDialog]);
 
     const isNone = providerListReady && currentName === NONE_PROVIDER;
     const canConfigureProviders = providerListReady;
@@ -475,7 +510,8 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         setDlgHubModel("");
         setDlgAdvancedOpen(false);
         setDlgOpen(true);
-    }, [providers, currentName, hasHubEntitlement, providerListReady]);
+        void syncAgentShareInDialog(false);
+    }, [providers, currentName, hasHubEntitlement, providerListReady, syncAgentShareInDialog]);
 
     const handleProfilesSaved = useCallback(() => {
         void loadProviders();
@@ -1260,12 +1296,19 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                         <div className="llm-config-provider-section">
                             <div className="llm-config-provider-section__head">
                                 <label style={labelStyle}>{t("Select Provider", "选择服务商")}</label>
-                                {dlgHasVerifiedProvider && (
-                                    <span className="llm-config-provider-legend">
-                                        <span className="llm-config-provider-chip__dot" aria-hidden="true" />
-                                        {t("Connection verified", "已验证连接", "已驗證連接")}
-                                    </span>
-                                )}
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                                    {dlgHasVerifiedProvider && (
+                                        <span className="llm-config-provider-legend">
+                                            <span className="llm-config-provider-chip__dot" aria-hidden="true" />
+                                            {t("Connection verified", "已验证连接", "已驗證連接")}
+                                        </span>
+                                    )}
+                                    <AgentShareRefreshButton
+                                        lang={lang}
+                                        syncing={agentShareSyncing}
+                                        onClick={() => void syncAgentShareInDialog(true)}
+                                    />
+                                </div>
                             </div>
                             <div className="llm-config-provider-grid">
                                 {hasHubEntitlement && !hasHubProviderInDialog && (

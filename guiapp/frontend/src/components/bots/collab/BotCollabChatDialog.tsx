@@ -565,13 +565,6 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                     </span>
                 </div>
             ) : null}
-            <p className="bot-room-chat__answered" data-testid="bot-collab-chat-hint">
-                {tailText(
-                    lang,
-                    'Collaboration messages stay inside this collaboration and are never forwarded to uninvited MBots.',
-                    '协作消息只在本次协作内传递，不会转发给未被邀请的 MBot。',
-                )}
-            </p>
             {pendingFiles.length > 0 ? (
                 <div className="bot-collab-chat__pending-files" data-testid="bot-collab-chat-pending-files">
                     {pendingFiles.map((file, idx) => (

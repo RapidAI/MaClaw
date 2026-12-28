@@ -619,6 +619,8 @@ func (a *App) handleAgentShareStatusChanged(payload json.RawMessage) {
 	if cfg, err := a.LoadConfig(); err == nil {
 		localMachineID = strings.TrimSpace(cfg.RemoteMachineID)
 	}
+	log.Printf("[agent-share] status_changed: share_id=%s role=%s status=%s local_machine=%s provider_machine=%s consumer_machine=%s",
+		ev.ShareID, ev.Role, ev.Status, localMachineID, ev.ProviderMachineID, ev.ConsumerMachineID)
 	rel := AgentShareRelationDTO{
 		ID:                ev.ShareID,
 		Status:            ev.Status,
@@ -727,8 +729,10 @@ func (a *App) upsertConsumerAgentShareProvider(rel AgentShareRelationDTO) error 
 		}
 	}
 	if !found {
-		// Only add as consumer provider if we don't own it as provider (when called from WS event).
-		if rel.ProviderUserID != "" && rel.ConsumerUserID != "" && rel.ProviderUserID != rel.ConsumerUserID {
+		// Only skip when this instance itself is the provider (multi-instance isolation).
+		localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
+		isOwnProvider := localMachineID != "" && rel.ProviderMachineID != "" && rel.ProviderMachineID == localMachineID
+		if !isOwnProvider {
 			cfg.MaclawLLMProviders = append(cfg.MaclawLLMProviders, buildAgentShareProvider(rel, hubURL))
 		}
 	}
