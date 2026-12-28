@@ -483,7 +483,7 @@ func RedroidRunArgs(r RedroidResolved, bind string) ([]string, error) {
 		"androidboot.redroid_height="+strconv.Itoa(r.BootHeight),
 		"androidboot.redroid_dpi="+strconv.Itoa(r.Profile.DPI),
 		"androidboot.redroid_fps=30",
-		"androidboot.redroid_gpu_mode=" + redroidGPUModeLabel(r.GPUMode),
+		"androidboot.redroid_gpu_mode="+redroidGPUModeLabel(r.GPUMode),
 		// redroid exposes this device as the front camera. A QR scan frame
 		// written there is what an Android app's camera scanner reads.
 		"androidboot.redroid_virtual_camera=1",
@@ -700,6 +700,37 @@ func RedroidSetProxyADBArgs(hostPort int, hostport string) [][]string {
 	return [][]string{
 		RedroidADBArgs(hostPort, "shell", "settings", "put", "global", "http_proxy", proxy),
 		RedroidADBArgs(hostPort, "shell", "settings", "put", "global", "global_http_proxy_exclusion_list", RedroidProxyNoProxy),
+	}
+}
+
+// RedroidCachedAppsFreezerSetting is the global settings key that keeps
+// ActivityManager from freezing cached apps. "disabled" is the permanent
+// off switch; "enabled" is the image default.
+const RedroidCachedAppsFreezerSetting = "cached_apps_freezer"
+
+// RedroidCachedAppsFreezerDisabled is the value that turns the freezer off.
+const RedroidCachedAppsFreezerDisabled = "disabled"
+
+// RedroidUseFreezerSetting is the activity_manager device_config flag that
+// must also be false. The global setting alone does not stop a later
+// device-config refresh from turning the freezer back on.
+const RedroidUseFreezerSetting = "use_freezer"
+
+// RedroidDisableCachedAppsFreezerADBArgs turns the cached-apps freezer off
+// on one already-booted redroid. Both writes are idempotent puts, so a
+// second open of a container that already has them is a no-op on the device.
+//
+// The pair exists because every redroid on this host bind-mounts the same
+// binderfs. Cached-app freezer tracks binder peers by PID; those PIDs are
+// not unique across container PID namespaces, so one container can freeze
+// a system service that belongs to another. Disabling the freezer removes
+// that cross-container freeze. Callers run this only after
+// sys.boot_completed is set: settings and device_config are not up before
+// that, and a failure here must not fail the open.
+func RedroidDisableCachedAppsFreezerADBArgs(hostPort int) [][]string {
+	return [][]string{
+		RedroidADBArgs(hostPort, "shell", "settings", "put", "global", RedroidCachedAppsFreezerSetting, RedroidCachedAppsFreezerDisabled),
+		RedroidADBArgs(hostPort, "shell", "device_config", "put", "activity_manager", RedroidUseFreezerSetting, "false"),
 	}
 }
 

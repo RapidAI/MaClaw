@@ -31,6 +31,30 @@ import (
 // boot_completed is still coming up.
 const redroidBootWait = desktop.RedroidFirstBootWait
 
+// redroidFreezerWriteTimeout is the budget for the two freezer puts that
+// follow boot_completed. settings and device_config answer in well under a
+// second once the system server is up; a hung adb must not eat the rest of
+// the open budget, and must not be left running into the next command.
+const redroidFreezerWriteTimeout = 15 * time.Second
+
+// redroidFreezerTries is how many times one open retries a freezer put that
+// has not landed yet. A row that already succeeded is not written again:
+// settings and device_config publish at different times, and rewriting a
+// landed row on every miss can put the image default back if that service
+// is mid-refresh. A later open retries the rows that are still missing.
+const redroidFreezerTries = 3
+
+// redroidFreezerRetryGap is the pause between those tries. It is short on
+// purpose: the open is already past boot_completed, so this is only waiting
+// for the settings service to publish, not for Android to finish booting.
+const redroidFreezerRetryGap = time.Second
+
+// redroidFreezerWriteCancel is how a test ends the 15s write budget without
+// ending the open. Production leaves it nil: context.WithTimeout is the
+// deadline. The hook receives that write context's cancel before the puts
+// of that budget start, so a stub can cancel from inside the hung put.
+var redroidFreezerWriteCancel func(context.CancelFunc)
+
 // redroidADBConnectTries is how many times adb connect is retried while
 // adbd is still coming up. Connect is idempotent.
 const redroidADBConnectTries = 30
@@ -486,7 +510,109 @@ func (s *Service) waitRedroidBoot(ctx context.Context, resolved desktop.RedroidR
 			return fmt.Errorf("%w: redroid orientation: %w", ErrDocker, err)
 		}
 	}
+	// Freezer disable is best-effort. A settings service that is not up yet
+	// must not fail an open that already reached boot_completed; the next
+	// open writes only the rows that are still missing.
+	s.applyRedroidFreezerDisable(bootCtx, resolved)
 	return nil
+}
+
+// applyRedroidFreezerDisable turns the cached-apps freezer off after
+// sys.boot_completed. Every open runs it, including a reused container and
+// the isolation path that shares this wait. A container that was created
+// before this fix still converges without a recreate. A failure is logged
+// and swallowed. Each attempt has its own deadline so one hung adb cannot
+// hold the open. A row that already landed is not written again; only a
+// missing row is retried, and only a few times, before the next open tries
+// that row again.
+func (s *Service) applyRedroidFreezerDisable(ctx context.Context, resolved desktop.RedroidResolved) {
+	if s == nil || resolved.ADBPort <= 0 {
+		return
+	}
+	serial := desktop.RedroidADBSerial(resolved.ADBPort)
+	pending := desktop.RedroidDisableCachedAppsFreezerADBArgs(resolved.ADBPort)
+	var last error
+	for attempt := 1; attempt <= redroidFreezerTries && len(pending) > 0; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			log.Printf("[desktopd] redroid freezer %s: skipped, boot wait already over: %v", serial, ctx.Err())
+			return
+		}
+		var failed [][]string
+		failed, last = s.applyRedroidFreezerOnce(ctx, serial, pending)
+		pending = failed
+		if len(pending) == 0 {
+			if attempt > 1 {
+				log.Printf("[desktopd] redroid freezer %s: disabled on attempt %d", serial, attempt)
+			}
+			return
+		}
+		log.Printf("[desktopd] redroid freezer %s: attempt %d/%d left %d row(s): %v", serial, attempt, redroidFreezerTries, len(pending), last)
+		// A write budget that ended is not the boot wait ending. The rows
+		// that never started still have the remaining tries; only a parent
+		// that is already over stops the open here.
+		if attempt == redroidFreezerTries || (ctx != nil && ctx.Err() != nil) {
+			break
+		}
+		timer := time.NewTimer(redroidFreezerRetryGap)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			log.Printf("[desktopd] redroid freezer %s: skipped, boot wait already over: %v", serial, ctx.Err())
+			return
+		}
+	}
+	log.Printf("[desktopd] redroid freezer %s: left for the next open: %v", serial, last)
+}
+
+// applyRedroidFreezerOnce runs the still-pending freezer puts under one
+// short deadline. A row that succeeds is dropped from the returned list so
+// the next try does not write it again. A row that fails, and every row not
+// yet started when the deadline ends, stays pending: stopping the list early
+// must not drop device_config after settings landed, and must not drop
+// settings after device_config landed. A parent deadline that is already
+// over is not turned into a fresh 15s timeout. WithTimeout on an expired
+// parent stays expired, but hostCommand still calls RunHost, so the check
+// happens here before either adb starts. A put that itself hits the write
+// deadline stays pending too: the next try is a new 15s budget, not a
+// continuation of the hung adb.
+func (s *Service) applyRedroidFreezerOnce(ctx context.Context, serial string, cmds [][]string) ([][]string, error) {
+	if len(cmds) == 0 {
+		return nil, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return cmds, ctx.Err()
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, redroidFreezerWriteTimeout)
+	defer cancel()
+	var pending [][]string
+	var errs []error
+	if redroidFreezerWriteCancel != nil {
+		redroidFreezerWriteCancel(cancel)
+	}
+	for i, cmd := range cmds {
+		if err := writeCtx.Err(); err != nil {
+			errs = append(errs, err)
+			pending = append(pending, cmds[i:]...)
+			break
+		}
+		// hostCommandInterruptible kills a hung adb when this 15s budget
+		// ends. hostCommand only cancels the context, and adb shell on
+		// Windows keeps running after that, which is the lock the next put
+		// and the next open would wait behind.
+		if _, err := s.hostCommandInterruptible(writeCtx, cmd...); err != nil {
+			errs = append(errs, err)
+			pending = append(pending, cmd)
+			if writeCtx.Err() != nil {
+				pending = append(pending, cmds[i+1:]...)
+				break
+			}
+		}
+	}
+	if len(errs) == 0 {
+		return nil, nil
+	}
+	return pending, fmt.Errorf("%w: redroid freezer %s: %w", ErrDocker, serial, errors.Join(errs...))
 }
 
 // redroidProxyHostPort strips the configured desktop proxy URL down to the
@@ -1602,18 +1728,32 @@ func runHostUntilContext(ctx context.Context, run func(context.Context, ...strin
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	done := make(chan struct{})
-	var text string
-	var err error
+	type hostResult struct {
+		text string
+		err  error
+	}
+	done := make(chan hostResult, 1)
 	go func() {
-		defer close(done)
-		text, err = run(ctx, args...)
+		text, err := run(ctx, args...)
+		done <- hostResult{text: text, err: err}
 	}()
 	select {
-	case <-done:
-		return text, err
+	case result := <-done:
+		return result.text, result.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		// A stub that already finished wins. The freezer puts share this
+		// path: a settings row that landed in the same instant the 15s
+		// budget ended must not be retried as a failure. The result channel
+		// is buffered, so a send that happened before this case is taken
+		// is still here. A stub that is still running is abandoned.
+		// Production does not use this path; defaultRunBinaryInterruptible
+		// kills the process.
+		select {
+		case result := <-done:
+			return result.text, result.err
+		default:
+			return "", ctx.Err()
+		}
 	}
 }
 

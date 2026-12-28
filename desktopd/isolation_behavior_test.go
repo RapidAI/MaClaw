@@ -2109,6 +2109,16 @@ func TestIsolationOpenLocksVethBeforeADB(t *testing.T) {
 	if !strings.Contains(host, "--network "+IsolationBridgeRedroid) || strings.Contains(host, "--cap-drop") {
 		t.Fatalf("redroid run args:\n%s", host)
 	}
+	// Isolation does not call connectRedroidADB. The freezer puts still have
+	// to land, and only after boot_completed: that wait is the one path both
+	// opens share. A put that ran earlier would race a system server that
+	// has not published settings yet, and the next refresh would freeze again.
+	bootAt := strings.Index(host, "boot_completed")
+	freezerAt := strings.Index(host, "settings put global cached_apps_freezer disabled")
+	deviceAt := strings.Index(host, "device_config put activity_manager use_freezer false")
+	if bootAt < 0 || freezerAt < bootAt || deviceAt < freezerAt {
+		t.Fatalf("isolation open did not disable the freezer after boot_completed:\n%s", host)
+	}
 }
 
 func TestIsolationOpenLockFailureSkipsADB(t *testing.T) {

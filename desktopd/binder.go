@@ -59,6 +59,14 @@ func hostBinderFS() bool {
 // path an Android container binds. It is idempotent: a host that already has
 // one keeps it, and a host whose kernel has no binderfs is told so instead
 // of getting a container that can never boot.
+//
+// Every container bind-mounts this one host instance. A second
+// "mount -t binder" is a separate binderfs (kernel binderfs.txt: devices in
+// a new instance are independent), but Docker cannot swap a container's
+// bind without recreate. redroidRecreateReason does not include the binder
+// path, and a recreate stops a running phone. Per-container binderfs stays
+// deferred until a maintenance window can rebuild each container with its
+// data volume kept. The cached-apps freezer disable is the live mitigation.
 func (s *Service) ensureBinderFS(ctx context.Context) (string, error) {
 	if hostBinderFS() {
 		return binderFSPath, nil

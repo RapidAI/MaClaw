@@ -295,6 +295,32 @@ func TestRedroidSetOrientationADBArgs(t *testing.T) {
 	}
 }
 
+func TestRedroidDisableCachedAppsFreezerADBArgs(t *testing.T) {
+	cmds := RedroidDisableCachedAppsFreezerADBArgs(23456)
+	if len(cmds) != 2 {
+		t.Fatalf("want 2 cmds, got %d", len(cmds))
+	}
+	joined := make([]string, len(cmds))
+	for i, c := range cmds {
+		joined[i] = strings.Join(c, " ")
+		if !strings.HasPrefix(joined[i], "adb -s 127.0.0.1:23456 shell ") {
+			t.Fatalf("cmd %d missing serial: %q", i, joined[i])
+		}
+	}
+	if joined[0] != "adb -s 127.0.0.1:23456 shell settings put global cached_apps_freezer disabled" {
+		t.Fatalf("settings cmd %q", joined[0])
+	}
+	if joined[1] != "adb -s 127.0.0.1:23456 shell device_config put activity_manager use_freezer false" {
+		t.Fatalf("device_config cmd %q", joined[1])
+	}
+	// A second call is the same argv. The writes are puts, so re-running
+	// them on an already-configured container is idempotent.
+	again := RedroidDisableCachedAppsFreezerADBArgs(23456)
+	if strings.Join(again[0], " ") != joined[0] || strings.Join(again[1], " ") != joined[1] {
+		t.Fatal("freezer argv is not stable across calls")
+	}
+}
+
 func TestRedroidADBArgsPrefixSerial(t *testing.T) {
 	got := RedroidADBArgs(22222, "shell", "wm", "size")
 	if len(got) != 6 || got[0] != "adb" || got[1] != "-s" || got[2] != "127.0.0.1:22222" {

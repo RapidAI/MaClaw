@@ -3,12 +3,14 @@ package desktopd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
@@ -91,6 +93,12 @@ func TestRedroidSessionStartsIsolatedContainerAndConnectsADB(t *testing.T) {
 	host := strings.Join(hostCalls, "\n")
 	if !strings.Contains(host, "adb connect "+serial) || !strings.Contains(host, "adb -s "+serial+" wait-for-device") || !strings.Contains(host, "wm size 1200x1920") {
 		t.Fatalf("adb was not connected:\n%s", host)
+	}
+	if !strings.Contains(host, "settings put global cached_apps_freezer disabled") || !strings.Contains(host, "device_config put activity_manager use_freezer false") {
+		t.Fatalf("freezer was not disabled after boot:\n%s", host)
+	}
+	if strings.Index(host, "boot_completed") > strings.Index(host, "cached_apps_freezer") {
+		t.Fatalf("freezer write ran before boot_completed:\n%s", host)
 	}
 }
 
@@ -333,5 +341,273 @@ func TestRedroidRunAllowsADBPortsThatStartWith20(t *testing.T) {
 		if redroidDockerTouchedLinux(strings.Join(args, " ")) {
 			t.Fatalf("adb port %d looked like a Linux desktop port", port)
 		}
+	}
+}
+
+func TestApplyRedroidFreezerDisableAfterBoot(t *testing.T) {
+	resolved := desktop.RedroidResolved{ADBPort: 23456, Kind: desktop.RedroidDevicePhone, Orient: desktop.RedroidPortrait}
+	serial := desktop.RedroidADBSerial(resolved.ADBPort)
+
+	t.Run("writes both rows once", func(t *testing.T) {
+		var hostCalls []string
+		svc := &Service{RunHost: func(_ context.Context, args ...string) (string, error) {
+			hostCalls = append(hostCalls, strings.Join(args, " "))
+			return "", nil
+		}}
+		svc.applyRedroidFreezerDisable(context.Background(), resolved)
+		if len(hostCalls) != 2 {
+			t.Fatalf("calls = %d, want 2:\n%s", len(hostCalls), strings.Join(hostCalls, "\n"))
+		}
+		if hostCalls[0] != "adb -s "+serial+" shell settings put global cached_apps_freezer disabled" {
+			t.Fatalf("settings %q", hostCalls[0])
+		}
+		if hostCalls[1] != "adb -s "+serial+" shell device_config put activity_manager use_freezer false" {
+			t.Fatalf("device_config %q", hostCalls[1])
+		}
+	})
+
+	t.Run("settings down retries then succeeds", func(t *testing.T) {
+		var hostCalls []string
+		svc := &Service{RunHost: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			hostCalls = append(hostCalls, line)
+			if strings.Contains(line, "settings put") && strings.Count(strings.Join(hostCalls, "\n"), "settings put") == 1 {
+				return "", errors.New("Can't find service: settings")
+			}
+			return "", nil
+		}}
+		start := time.Now()
+		svc.applyRedroidFreezerDisable(context.Background(), resolved)
+		if time.Since(start) < redroidFreezerRetryGap {
+			t.Fatal("retry returned without waiting")
+		}
+		settings, device := 0, 0
+		for _, line := range hostCalls {
+			switch {
+			case strings.Contains(line, "settings put global cached_apps_freezer disabled"):
+				settings++
+			case strings.Contains(line, "device_config put activity_manager use_freezer false"):
+				device++
+			default:
+				t.Fatalf("unexpected host call %q", line)
+			}
+		}
+		if settings != 2 || device != 1 {
+			t.Fatalf("settings=%d device_config=%d, want the failed settings row retried and the landed device_config row left alone:\n%s", settings, device, strings.Join(hostCalls, "\n"))
+		}
+	})
+
+	t.Run("landed settings is not rewritten when device_config retries", func(t *testing.T) {
+		var hostCalls []string
+		svc := &Service{RunHost: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			hostCalls = append(hostCalls, line)
+			if strings.Contains(line, "device_config put") && strings.Count(strings.Join(hostCalls, "\n"), "device_config put") == 1 {
+				return "", errors.New("Can't find service: device_config")
+			}
+			return "", nil
+		}}
+		svc.applyRedroidFreezerDisable(context.Background(), resolved)
+		settings, device := 0, 0
+		for _, line := range hostCalls {
+			switch {
+			case strings.Contains(line, "settings put global cached_apps_freezer disabled"):
+				settings++
+			case strings.Contains(line, "device_config put activity_manager use_freezer false"):
+				device++
+			default:
+				t.Fatalf("unexpected host call %q", line)
+			}
+		}
+		if settings != 1 || device != 2 {
+			t.Fatalf("settings=%d device_config=%d, want the landed settings row left alone:\n%s", settings, device, strings.Join(hostCalls, "\n"))
+		}
+	})
+
+	t.Run("exhausted retries do not return an error", func(t *testing.T) {
+		var calls int
+		svc := &Service{RunHost: func(_ context.Context, args ...string) (string, error) {
+			calls++
+			return "", errors.New("Can't find service: settings")
+		}}
+		svc.applyRedroidFreezerDisable(context.Background(), resolved)
+		if calls != redroidFreezerTries*2 {
+			t.Fatalf("calls = %d, want %d (both rows, every attempt)", calls, redroidFreezerTries*2)
+		}
+	})
+
+	t.Run("cancelled boot wait does not run adb", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		svc := &Service{RunHost: func(context.Context, ...string) (string, error) {
+			t.Fatal("adb ran after the boot wait was already over")
+			return "", nil
+		}}
+		svc.applyRedroidFreezerDisable(ctx, resolved)
+	})
+
+	t.Run("boot deadline already past does not run adb", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		svc := &Service{RunHost: func(context.Context, ...string) (string, error) {
+			t.Fatal("adb ran after the boot wait deadline")
+			return "", nil
+		}}
+		start := time.Now()
+		svc.applyRedroidFreezerDisable(ctx, resolved)
+		if time.Since(start) >= redroidFreezerWriteTimeout {
+			t.Fatal("an expired boot wait was turned into a fresh freezer write timeout")
+		}
+	})
+
+	t.Run("write deadline retries the unstarted row on a fresh budget", func(t *testing.T) {
+		var cancelWrite context.CancelFunc
+		prev := redroidFreezerWriteCancel
+		redroidFreezerWriteCancel = func(cancel context.CancelFunc) {
+			cancelWrite = cancel
+		}
+		t.Cleanup(func() { redroidFreezerWriteCancel = prev })
+		var hostCalls []string
+		svc := &Service{RunHost: func(callCtx context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			hostCalls = append(hostCalls, line)
+			if strings.Contains(line, "settings put") && strings.Count(strings.Join(hostCalls, "\n"), "settings put") == 1 {
+				// The first put stands in for a hung adb. Ending this write
+				// budget must not end the open: the unstarted row still has
+				// the remaining tries, each with its own 15s budget.
+				if cancelWrite != nil {
+					cancelWrite()
+				}
+				return "", context.DeadlineExceeded
+			}
+			if callCtx != nil && callCtx.Err() != nil {
+				t.Fatalf("later put inherited a spent write budget: %s", line)
+			}
+			return "", nil
+		}}
+		start := time.Now()
+		svc.applyRedroidFreezerDisable(context.Background(), resolved)
+		if time.Since(start) < redroidFreezerRetryGap {
+			t.Fatal("unstarted row was not given a later try")
+		}
+		settings, device := 0, 0
+		for _, line := range hostCalls {
+			switch {
+			case strings.Contains(line, "settings put global cached_apps_freezer disabled"):
+				settings++
+			case strings.Contains(line, "device_config put activity_manager use_freezer false"):
+				device++
+			default:
+				t.Fatalf("unexpected host call %q", line)
+			}
+		}
+		if settings != 2 || device != 1 {
+			t.Fatalf("settings=%d device_config=%d, want the hung settings row retried and the unstarted device_config row written once:\n%s", settings, device, strings.Join(hostCalls, "\n"))
+		}
+	})
+
+	t.Run("write deadline keeps a row that landed in the same instant", func(t *testing.T) {
+		var cancelWrite context.CancelFunc
+		prev := redroidFreezerWriteCancel
+		redroidFreezerWriteCancel = func(cancel context.CancelFunc) {
+			cancelWrite = cancel
+		}
+		t.Cleanup(func() { redroidFreezerWriteCancel = prev })
+		var hostCalls []string
+		svc := &Service{RunHost: func(callCtx context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			hostCalls = append(hostCalls, line)
+			if strings.Contains(line, "settings put") && strings.Count(strings.Join(hostCalls, "\n"), "settings put") == 1 {
+				// The put landed, then the budget ended. Returning nil
+				// after the cancel must still count as success, or the
+				// next try rewrites a row that is already disabled.
+				if cancelWrite != nil {
+					cancelWrite()
+				}
+				return "", nil
+			}
+			if callCtx != nil && callCtx.Err() != nil {
+				t.Fatalf("later put inherited a spent write budget: %s", line)
+			}
+			return "", nil
+		}}
+		svc.applyRedroidFreezerDisable(context.Background(), resolved)
+		settings, device := 0, 0
+		for _, line := range hostCalls {
+			switch {
+			case strings.Contains(line, "settings put global cached_apps_freezer disabled"):
+				settings++
+			case strings.Contains(line, "device_config put activity_manager use_freezer false"):
+				device++
+			default:
+				t.Fatalf("unexpected host call %q", line)
+			}
+		}
+		if settings != 1 || device != 1 {
+			t.Fatalf("settings=%d device_config=%d, want the landed settings row kept and the unstarted device_config row retried once:\n%s", settings, device, strings.Join(hostCalls, "\n"))
+		}
+	})
+}
+
+// A container created before the freezer puts existed must converge on the
+// next open. Recreating it to change a setting would stop a running phone,
+// and the shared binderfs bind is not a recreate reason either: swapping
+// that mount is what a per-container binderfs would require, and that stays
+// deferred. Reuse still writes both freezer rows, after boot_completed, and
+// never removes the container.
+func TestReusedRedroidWritesFreezerWithoutRecreate(t *testing.T) {
+	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
+		TenantID:    "tenant",
+		DesktopUser: desktop.BotDesktopUser("alice", "bot_1"),
+		DesktopType: desktop.BotDesktopTypeAndroidPhone,
+		Orientation: string(desktop.RedroidPortrait),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := "true|" + resolved.Spec.Image + "|" + string(resolved.Kind) + "|" + string(resolved.Orient) + "|" + strconv.Itoa(resolved.ADBPort)
+	var dockerCalls []string
+	var hostCalls []string
+	svc := &Service{
+		redroidGPU: redroidGPUGuestProbe(),
+		Run: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			dockerCalls = append(dockerCalls, line)
+			if args[0] == "inspect" {
+				return inspect, nil
+			}
+			return "", nil
+		},
+		RunHost: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			hostCalls = append(hostCalls, line)
+			if len(args) >= 2 && args[0] == "adb" && args[1] == "connect" {
+				return "connected to " + args[2], nil
+			}
+			return "", nil
+		},
+		fdroidHook:      func(int) {},
+		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
+	}
+	spec := Spec{TenantID: "tenant", UserID: "alice", BotID: "bot_1", DesktopType: desktop.BotDesktopTypeAndroidPhone}
+	if _, err := svc.openRedroidUnlocked(context.Background(), spec, resolved); err != nil {
+		t.Fatal(err)
+	}
+	dockerJoined := strings.Join(dockerCalls, "\n")
+	for _, forbidden := range []string{"\nrm ", " rm ", "\nrun ", " run ", "\nstart ", " start "} {
+		if strings.Contains("\n"+dockerJoined, forbidden) {
+			t.Fatalf("reused redroid was recreated or started:\n%s", dockerJoined)
+		}
+	}
+	if strings.Contains(dockerJoined, "binderfs") || strings.Contains(dockerJoined, "mount") {
+		t.Fatalf("reused redroid touched the shared binderfs bind:\n%s", dockerJoined)
+	}
+	host := strings.Join(hostCalls, "\n")
+	bootAt := strings.Index(host, "boot_completed")
+	freezerAt := strings.Index(host, "settings put global cached_apps_freezer disabled")
+	deviceAt := strings.Index(host, "device_config put activity_manager use_freezer false")
+	if bootAt < 0 || freezerAt < bootAt || deviceAt < freezerAt {
+		t.Fatalf("reused redroid did not disable the freezer after boot_completed:\n%s", host)
 	}
 }
