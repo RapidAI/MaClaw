@@ -10390,7 +10390,20 @@ func subAgentSummaryLooksLikeWindowsGlobSyntaxError(summary string) bool {
 }
 
 func subAgentReadOnlySearchCompoundCommand(command string) bool {
-	segments := shellCommandSegments(command)
+	if subAgentReadOnlySearchSegments(shellCommandSegments(command), false) {
+		return true
+	}
+	// PowerShell foreach loops around read-only search commands use `{ ... }`
+	// blocks and `$var` banners (e.g. `foreach ($d in @('a','b')) { "=== $d:"; rg ... }`).
+	// Reject subexpressions (`$(...)`) and backtick escapes so arbitrary commands
+	// cannot hide inside a foreach header or banner literal.
+	if strings.Contains(command, "$(") || strings.ContainsRune(command, '`') || strings.Contains(command, "||") {
+		return false
+	}
+	return subAgentReadOnlySearchSegments(splitPowerShellInspectSegments(command), true)
+}
+
+func subAgentReadOnlySearchSegments(segments [][]string, allowPowerShellForeach bool) bool {
 	if len(segments) == 0 {
 		return false
 	}
@@ -10400,7 +10413,8 @@ func subAgentReadOnlySearchCompoundCommand(command string) bool {
 		if len(segment) == 0 {
 			continue
 		}
-		if len(segment) == 1 && subAgentDiagnosticEchoSeparator(segment) {
+		if len(segment) == 1 && (subAgentDiagnosticEchoSeparator(segment) ||
+			(allowPowerShellForeach && isPowerShellInspectBannerLiteral(segment[0]))) {
 			continue
 		}
 		if !subAgentUnixInspectProbeArgsOK(segment[1:]) {
@@ -10408,7 +10422,7 @@ func subAgentReadOnlySearchCompoundCommand(command string) bool {
 		}
 		cmd := strings.ToLower(commandNameBase(segment[0]))
 		switch cmd {
-		case "rg", "rg.exe", "ripgrep", "grep", "grep.exe", "select-string", "sls":
+		case "rg", "rg.exe", "ripgrep", "grep", "grep.exe", "select-string", "sls", "findstr", "findstr.exe":
 			hasSearch = true
 		case "git", "git.exe":
 			if len(segment) < 2 || normalizeShellExecutableToken(segment[1]) != "grep" {
@@ -10421,6 +10435,7 @@ func subAgentReadOnlySearchCompoundCommand(command string) bool {
 			}
 			continue
 		case "cd", "pushd", "popd", "set-location", "sl",
+			"get-location", "gl", "split-path", "resolve-path", "rvpa",
 			"select-object", "select", "out-string", "format-table", "ft",
 			"format-list", "fl", "sort-object", "measure-object", "measure",
 			"head", "tail", "wc", "cut", "uniq", "tr", "more",
@@ -10429,7 +10444,13 @@ func subAgentReadOnlySearchCompoundCommand(command string) bool {
 			"file", "file.exe", "pwd", "pwd.exe", "test-path":
 			continue
 		case "echo", "printf", "write-output":
-			if !subAgentDiagnosticEchoSeparator(segment[1:]) {
+			if !subAgentDiagnosticEchoSeparator(segment[1:]) &&
+				!(allowPowerShellForeach && isPowerShellInspectBannerArgs(segment[1:])) {
+				return false
+			}
+			continue
+		case "foreach":
+			if !allowPowerShellForeach || !isPowerShellInspectForeachHeader(segment) {
 				return false
 			}
 			continue

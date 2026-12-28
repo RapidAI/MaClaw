@@ -428,14 +428,22 @@ func subAgentPowerShellInspectOnlyCommand(command string) bool {
 		}
 		cmd := strings.ToLower(commandNameBase(segment[0]))
 		switch cmd {
-		case "get-childitem", "gci", "get-item", "gi", "get-content", "gc", "test-path":
+		case "get-childitem", "gci", "get-item", "gi", "get-content", "gc",
+			"test-path", "resolve-path", "rvpa", "get-filehash":
 			sawInspect = true
 		case "sort":
 			if !subAgentSortArgsAreReadOnly(segment[1:]) {
 				return false
 			}
 			continue
+		case "write-output", "echo":
+			if !isPowerShellInspectBannerArgs(segment[1:]) &&
+				!subAgentDiagnosticEchoSeparator(segment[1:]) {
+				return false
+			}
+			continue
 		case "cd", "pushd", "popd", "set-location", "sl",
+			"get-location", "gl", "pwd", "split-path",
 			"select-object", "select", "out-string", "format-table", "ft",
 			"format-list", "fl", "sort-object", "measure-object", "measure":
 			continue
@@ -525,6 +533,14 @@ func isPowerShellInspectBannerLiteral(token string) bool {
 		return false
 	}
 	return strings.Contains(text, "===") || strings.Contains(text, "---") || strings.Contains(text, "***")
+}
+
+func isPowerShellInspectBannerArgs(args []string) bool {
+	joined := strings.Join(args, " ")
+	if strings.ContainsAny(joined, "();{}|&") {
+		return false
+	}
+	return isPowerShellInspectBannerLiteral(joined)
 }
 
 func subAgentSortArgsAreReadOnly(args []string) bool {

@@ -324,6 +324,21 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 				Succeeded: false,
 				Summary:   "[stderr] PowerShell exception: 变量引用无效。':' 后面的变量名称字符无效。\ncommand exited with code 1",
 			},
+			{
+				Command:   `cd E:\repo; foreach ($f in @('CMakeLists.txt','sdk/CMakeLists.txt')) { "=== $f:"; Select-String -Path $f -Pattern "install\(" }`,
+				Succeeded: false,
+				Summary:   "[stderr] PowerShell exception: 变量引用无效。':' 后面的变量名称字符无效。\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; foreach ($d in @('src','sdk')) { "=== $d:"; rg -n "QMSTAMP_EXPORT" $d | Select-Object -First 20 }`,
+				Succeeded: false,
+				Summary:   "=== src:\n=== sdk:\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; Write-Output "=== root install rules:"; findstr /N /C:"install(" CMakeLists.txt`,
+				Succeeded: false,
+				Summary:   "=== root install rules:\ncommand exited with code 1",
+			},
 		}
 		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
 		if status != TaskExecPassed || errMsg != "" {
@@ -334,8 +349,11 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 	t.Run("keeps mutating or chained PowerShell foreach/inspect failures hard", func(t *testing.T) {
 		for _, cmd := range []string{
 			`cd E:\repo; foreach ($d in @('a','b')) { Remove-Item -Recurse $d }`,
+			`cd E:\repo; foreach ($d in @('a','b')) { rg -n "foo" $d; Remove-Item -Recurse $d }`,
 			`Get-ChildItem src && go test ./...`,
 			`foreach ($d in $(Remove-Item foo)) { Get-ChildItem $d }`,
+			`foreach ($d in $(Remove-Item foo)) { rg -n "foo" $d }`,
+			`Write-Output "=== ok" (Remove-Item foo); Get-ChildItem src`,
 			`Get-ChildItem src | Select-Object Name > out.txt`,
 		} {
 			cmds := []CodingSubAgentCommandResult{{
@@ -346,6 +364,23 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 			status, _ := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
 			if status != TaskExecFailed {
 				t.Fatalf("cmd=%q got status=%q, want failed", cmd, status)
+			}
+		}
+		// Regex/IO errors (exit 2) inside foreach rg or Select-String must remain hard.
+		for _, tc := range []CodingSubAgentCommandResult{
+			{
+				Command:   `cd E:\repo; foreach ($d in @('src','sdk')) { "=== $d:"; rg -n "[" $d }`,
+				Succeeded: false,
+				Summary:   "regex parse error\ncommand exited with code 2",
+			},
+			{
+				Command:   `cd E:\repo; Select-String -Path CMakeLists.txt -Pattern "["`,
+				Succeeded: false,
+				Summary:   "parsing \"[\" - Unterminated [] set.\ncommand exited with code 2",
+			},
+		} {
+			if status, _ := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", []CodingSubAgentCommandResult{tc}); status != TaskExecFailed {
+				t.Fatalf("cmd=%q exit 2 got status=%q, want failed", tc.Command, status)
 			}
 		}
 	})
