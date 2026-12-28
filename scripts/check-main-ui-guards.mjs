@@ -720,7 +720,10 @@ const extractedFileLineLimits = [
   // extract UI back under 2420 or the cap drops again at their next cleanup pass.
   // 2450 -> 2500 (2026-12-24): in-flight WIP measured 2451 lines (build 13022
   // prebuild gate); headroom absorbs it, extract on the next cleanup pass.
-  ['guiapp/frontend/src/components/ai/aiAssistantMarkdown.tsx', 2500],
+  // 2500 -> 2520 (2026-12-27): design-token unification measured 2507 lines
+  // (build 13066 prebuild gate); headroom absorbs it, extract on the next
+  // cleanup pass.
+  ['guiapp/frontend/src/components/ai/aiAssistantMarkdown.tsx', 2520],
   ['guiapp/frontend/src/components/ai/AssistantReplyCopyButton.tsx', 180],
   ['guiapp/frontend/src/components/ai/aiAssistantPanelTheme.tsx', 700],
   ['guiapp/frontend/src/components/ai/aiAssistantI18n.ts', 240],

@@ -555,6 +555,7 @@ export function BubaoWorkbench({
     const activeTurnsRef = useRef<Map<string, {
         kind: "casual_chat" | "delete_targets" | "dispatch";
         replyId: number;
+        userBubbleId?: number;
         text: string;
         /** 候选闲聊被连续补充说明合并时，保留每条原始用户文案，供下一次合并精准从 history 末尾去重。 */
         mergedTexts?: string[];
