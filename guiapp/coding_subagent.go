@@ -9527,9 +9527,16 @@ func compactCommandResult(result string) string {
 	if utf8.RuneCountInString(result) <= maxRunes {
 		return result
 	}
-	// Prefer head+tail when an instrumented EXIT marker is present so quality
-	// gates keep exit codes and late diagnostics instead of only SSH prelude.
-	if _, ok := remoteCodingParseExitMarker(result); ok {
+	// Prefer head+tail when an exit marker or stderr section is present so
+	// quality gates keep exit codes and late diagnostics instead of only prelude.
+	keepTail := strings.Contains(result, "[stderr]")
+	if !keepTail {
+		_, keepTail = remoteCodingParseExitMarker(result)
+	}
+	if !keepTail {
+		_, keepTail = subAgentSummaryExitCode(result)
+	}
+	if keepTail {
 		// Keep enough head for context and enough tail for EXIT + last output.
 		head, tail := 280, 680
 		if head+tail > maxRunes {
@@ -10145,7 +10152,9 @@ func dropInspectOnlyInventoryFailures(commands []CodingSubAgentCommandResult) []
 }
 
 func subAgentInspectOnlyInventoryCommand(command string) bool {
-	return subAgentUnixInspectOnlyCommand(command) || subAgentWindowsPythonInspectOnlyCommand(command)
+	return subAgentUnixInspectOnlyCommand(command) ||
+		subAgentWindowsPythonInspectOnlyCommand(command) ||
+		subAgentPowerShellInspectOnlyCommand(command)
 }
 
 // countSubAgentInspectionProbeEvidence counts shell probes that prove the agent
@@ -10286,6 +10295,15 @@ func subAgentCommandIsSoftInspectionProbeFailure(cmd CodingSubAgentCommandResult
 		return true
 	}
 
+	// On Windows PowerShell, native `rg` receives unexpanded Unix globs such as
+	// `src/*.cpp` or `_t2*` literally and exits 2 with Win32 os error 123.
+	// Treat only that specific glob-syntax failure on a read-only search
+	// compound as soft; regex errors, missing-dir I/O errors, permission denied,
+	// and mixed build/test compounds remain hard.
+	if subAgentWindowsSearchGlobSyntaxFailure(cmd.Command, cmd.Summary) {
+		return true
+	}
+
 	// (1) Explicit path existence probes with a missing-path message.
 	if subAgentPathExistenceProbeCommand(cmd.Command) && subAgentSummaryHasMissingPathMarker(summary) {
 		return true
@@ -10348,6 +10366,30 @@ func subAgentReadOnlySearchNoMatchFailure(command, summary string) bool {
 	if !subAgentSummaryLooksLikeSearchNoMatch(summary) {
 		return false
 	}
+	return subAgentReadOnlySearchCompoundCommand(command)
+}
+
+func subAgentWindowsSearchGlobSyntaxFailure(command, summary string) bool {
+	if !strings.ContainsAny(command, "*?") {
+		return false
+	}
+	if !subAgentSummaryLooksLikeWindowsGlobSyntaxError(summary) {
+		return false
+	}
+	return subAgentReadOnlySearchCompoundCommand(command)
+}
+
+func subAgentSummaryLooksLikeWindowsGlobSyntaxError(summary string) bool {
+	lower := strings.ToLower(strings.Join(strings.Fields(summary), " "))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "os error 123") ||
+		strings.Contains(lower, "the filename, directory name, or volume label syntax is incorrect") ||
+		strings.Contains(summary, "文件名、目录名或卷标语法不正确")
+}
+
+func subAgentReadOnlySearchCompoundCommand(command string) bool {
 	segments := shellCommandSegments(command)
 	if len(segments) == 0 {
 		return false
@@ -10358,16 +10400,38 @@ func subAgentReadOnlySearchNoMatchFailure(command, summary string) bool {
 		if len(segment) == 0 {
 			continue
 		}
-		cmd := commandNameBase(segment[0])
+		if len(segment) == 1 && subAgentDiagnosticEchoSeparator(segment) {
+			continue
+		}
+		if !subAgentUnixInspectProbeArgsOK(segment[1:]) {
+			return false
+		}
+		cmd := strings.ToLower(commandNameBase(segment[0]))
 		switch cmd {
-		case "rg", "ripgrep", "grep":
+		case "rg", "rg.exe", "ripgrep", "grep", "grep.exe", "select-string", "sls":
 			hasSearch = true
-		case "git":
+		case "git", "git.exe":
 			if len(segment) < 2 || normalizeShellExecutableToken(segment[1]) != "grep" {
 				return false
 			}
 			hasSearch = true
-		case "cd", "pushd", "popd":
+		case "sort":
+			if !subAgentSortArgsAreReadOnly(segment[1:]) {
+				return false
+			}
+			continue
+		case "cd", "pushd", "popd", "set-location", "sl",
+			"select-object", "select", "out-string", "format-table", "ft",
+			"format-list", "fl", "sort-object", "measure-object", "measure",
+			"head", "tail", "wc", "cut", "uniq", "tr", "more",
+			"get-childitem", "gci", "get-item", "gi", "get-content", "gc",
+			"ls", "ls.exe", "dir", "dir.exe", "cat", "type", "stat", "stat.exe",
+			"file", "file.exe", "pwd", "pwd.exe", "test-path":
+			continue
+		case "echo", "printf", "write-output":
+			if !subAgentDiagnosticEchoSeparator(segment[1:]) {
+				return false
+			}
 			continue
 		default:
 			return false
@@ -13053,31 +13117,62 @@ func subAgentCommandCLIUsageSegmentTarget(segment []string) (exe, subcmd string)
 
 // subAgentCommandGuaranteedSucceededSegments returns the command segments that
 // are guaranteed to have exited 0 when the overall command succeeded.
-//   - Any `||`, `|`, or `|&` makes per-segment success ambiguous (return nil).
+//   - Any `||` or `|&` makes per-segment success ambiguous (return nil).
+//   - A `|` pipeline makes upstream exit codes ambiguous EXCEPT when every
+//     downstream segment is a PowerShell read-only display cmdlet
+//     (Select-Object/Out-String/Format-Table/Format-List/Measure-Object), which
+//     preserves the upstream native command's `$LASTEXITCODE`.
 //   - Across `;`, only the final semicolon-delimited statement determines the
 //     exit code (e.g. `cd repo; .\app.exe bench` guarantees `app.exe bench`
-//     succeeded, whereas `.\app.exe bench; echo ok` does NOT).
+//     succeeded, whereas `.\app.exe bench; echo ok` does NOT).  A trailing
+//     PowerShell bare `$LASTEXITCODE` reporting literal (e.g. `"exit=$LASTEXITCODE"`)
+//     does not reset `$LASTEXITCODE` and is peeled off before inspecting the
+//     preceding statement.
 //   - Within that final statement, every `&&`-chained segment exited 0.
 func subAgentCommandGuaranteedSucceededSegments(command string) [][]string {
 	fields := shellCommandFields(command)
 	if len(fields) == 0 {
 		return nil
 	}
-	lastStmtStart := 0
+	// Split into semicolon-delimited top-level statements and peel trailing
+	// PowerShell `$LASTEXITCODE` reporting literals.
+	var stmts [][]string
+	start := 0
 	for i, field := range fields {
 		switch normalizeShellCommandToken(field) {
-		case "||", "|", "|&":
+		case "||", "|&":
 			return nil
 		case ";":
-			lastStmtStart = i + 1
+			stmts = append(stmts, fields[start:i])
+			start = i + 1
 		}
 	}
-	if lastStmtStart >= len(fields) {
+	stmts = append(stmts, fields[start:])
+	for len(stmts) > 1 && subAgentSegmentIsPowerShellExitCodeLiteral(stmts[len(stmts)-1]) {
+		stmts = stmts[:len(stmts)-1]
+	}
+	lastFields := stmts[len(stmts)-1]
+	if len(lastFields) == 0 {
 		return nil
+	}
+	// If the statement contains `|`, allow it only when every downstream pipe
+	// stage is a PowerShell display-only cmdlet (preserving `$LASTEXITCODE`).
+	pipeIdx := -1
+	for i, field := range lastFields {
+		if normalizeShellCommandToken(field) == "|" {
+			pipeIdx = i
+			break
+		}
+	}
+	if pipeIdx >= 0 {
+		if !subAgentFieldsArePowerShellDisplayPipeTail(lastFields[pipeIdx+1:]) {
+			return nil
+		}
+		lastFields = lastFields[:pipeIdx]
 	}
 	segments := make([][]string, 0, 1)
 	var current []string
-	for _, field := range fields[lastStmtStart:] {
+	for _, field := range lastFields {
 		token := normalizeShellCommandToken(field)
 		if token == "" {
 			continue
@@ -13095,6 +13190,64 @@ func subAgentCommandGuaranteedSucceededSegments(command string) [][]string {
 		segments = append(segments, current)
 	}
 	return segments
+}
+
+func subAgentSegmentIsPowerShellExitCodeLiteral(segment []string) bool {
+	if len(segment) != 1 {
+		return false
+	}
+	tok := strings.ToLower(strings.TrimSpace(strings.Trim(segment[0], `"'`)))
+	return tok == "$lastexitcode" ||
+		tok == "exit=$lastexitcode" ||
+		tok == "exit_code=$lastexitcode" ||
+		tok == "rc=$lastexitcode"
+}
+
+func subAgentSegmentIsPowerShellDisplayCmdlet(segment []string) bool {
+	if len(segment) == 0 {
+		return false
+	}
+	stripped := stripVerificationCommandPrefixes(segment)
+	if len(stripped) == 0 {
+		return false
+	}
+	if !subAgentUnixInspectProbeArgsOK(stripped[1:]) {
+		return false
+	}
+	switch strings.ToLower(commandNameBase(stripped[0])) {
+	case "select-object", "out-string", "format-table", "format-list", "measure-object":
+		return true
+	default:
+		return false
+	}
+}
+
+func subAgentFieldsArePowerShellDisplayPipeTail(fields []string) bool {
+	if len(fields) == 0 {
+		return false
+	}
+	var current []string
+	check := func(seg []string) bool {
+		return subAgentSegmentIsPowerShellDisplayCmdlet(seg)
+	}
+	for _, field := range fields {
+		tok := normalizeShellCommandToken(field)
+		if tok == "" {
+			continue
+		}
+		if tok == "|" {
+			if !check(current) {
+				return false
+			}
+			current = nil
+			continue
+		}
+		if tok == "||" || tok == "|&" || tok == "&&" || tok == ";" {
+			return false
+		}
+		current = append(current, tok)
+	}
+	return check(current)
 }
 
 func subAgentCommandCLIUsageSuccessTargetKeys(cmd CodingSubAgentCommandResult) []string {
@@ -13130,6 +13283,10 @@ func subAgentCommandCLIUsageFailureTargetKey(cmd CodingSubAgentCommandResult) st
 		return ""
 	}
 	lastIdx := len(segments) - 1
+	for lastIdx > 0 && (subAgentSegmentIsPowerShellExitCodeLiteral(segments[lastIdx]) ||
+		subAgentSegmentIsPowerShellDisplayCmdlet(segments[lastIdx])) {
+		lastIdx--
+	}
 	if lastIdx > 0 && !subAgentPriorSegmentsAreShellWrappers(segments, lastIdx) {
 		return ""
 	}
@@ -13203,6 +13360,12 @@ func subAgentCommandFailureLooksLikeCLIUsageError(cmd CodingSubAgentCommandResul
 		"too many arguments",
 		"not enough arguments",
 		"a parameter cannot be found that matches parameter name",
+		"error msb1001",
+		"error msb1003",
+		"error msb1006",
+		"error msb1008",
+		"error msb1016",
+		"msbuild -help",
 		"未知参数",
 		"未知选项",
 		"未知标志",
@@ -13237,11 +13400,12 @@ func subAgentCommandFailureCanBeResolvedByLaterVerification(cmd CodingSubAgentCo
 	if isSubAgentVerificationCommand(cmd.Command) {
 		return subAgentSummaryLooksLikeCommandNotFound(cmd.Summary)
 	}
-	// Unix ls/file/stat inventory is not the product check. A later cmake/go
-	// pass must win over PowerShell rejecting those tools.
+	// Unix ls/file/stat and PowerShell Get-ChildItem inventory is not the
+	// product check. A later cmake/go pass must win over shell syntax/tool errors.
 	return subAgentDiagnosticProbeCommand(command) ||
 		subAgentUnixInspectOnlyCommand(cmd.Command) ||
 		subAgentWindowsPythonInspectOnlyCommand(cmd.Command) ||
+		subAgentPowerShellInspectOnlyCommand(cmd.Command) ||
 		commandContainsSubAgentVerificationSegment(command)
 }
 

@@ -286,6 +286,96 @@ func TestApplyUnresolvedCommandFailureWhenGateOff(t *testing.T) {
 			t.Fatalf("got status=%q errMsg=%q, want failed for OS EINVAL runtime error", status, errMsg)
 		}
 	})
+
+	t.Run("ignores PowerShell read-only rg no-match, unexpanded glob os error 123, and foreach Get-ChildItem syntax failures", func(t *testing.T) {
+		cmds := []CodingSubAgentCommandResult{
+			{
+				Command:   `cd E:\repo; rg -n "find_package\(qmrt" --glob "!build*" . | Select-Object -First 40`,
+				Succeeded: false,
+				Summary:   "command exited with code 1 (no stdout/stderr captured)",
+			},
+			{
+				Command:   `cd E:\repo; rg -n "GNUInstallDirs" sdk/CMakeLists.txt | Select-Object -First 20; "---"; rg -n "QMSTAMP_STATIC_DEFINE" sdk cmake | Select-Object -First 20`,
+				Succeeded: false,
+				Summary:   "sdk/CMakeLists.txt:53:include(GNUInstallDirs)\n---\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; Get-ChildItem cmake | Select-Object Name; "--- configs:"; Get-ChildItem configs | Select-Object Name,Length; "--- grep QMRT_STATIC_DEFINE:"; rg -n "QMRT_STATIC_DEFINE" . | Select-Object -First 20`,
+				Succeeded: false,
+				Summary:   "--- configs:\ninference.json\n--- grep QMRT_STATIC_DEFINE:\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; "=== root install rules:"; rg -n "^install\(" CMakeLists.txt; "=== static probe CMakeLists:"; Get-Content _t2stat_src/CMakeLists.txt`,
+				Succeeded: false,
+				Summary:   "=== root install rules:\n=== static probe CMakeLists:\ncmake_minimum_required(VERSION 3.18)\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; rg -n "inference.json" src/*.cpp src/**/*.cpp | Select-Object -First 30`,
+				Succeeded: false,
+				Summary:   "[stderr] rg: src/*.cpp: 文件名、目录名或卷标语法不正确。 (os error 123)\ncommand exited with code 2",
+			},
+			{
+				Command:   `cd E:\repo; rg -l "qmrt_DATA_DIR" . 2>&1 | Select-Object -First 20; "=== in _t2 dirs:"; rg -l "qmrt_DATA_DIR" _t2* 2>&1 | Select-Object -First 20`,
+				Succeeded: false,
+				Summary:   "Last error: rg: _t2*: IO error for operation on _t2*: 文件名、目录名或卷标语法不正确。 (os error 123)\ncommand exited with code 2",
+			},
+			{
+				Command:   `cd E:\repo; foreach ($d in @('_t2final','_t2cons3')) { "=== $d:"; Get-ChildItem $d -Recurse -Depth 1 | Select-Object -First 25 FullName | Out-String -Width 160 }`,
+				Succeeded: false,
+				Summary:   "[stderr] PowerShell exception: 变量引用无效。':' 后面的变量名称字符无效。\ncommand exited with code 1",
+			},
+		}
+		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+		if status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("got status=%q errMsg=%q, want passed with empty err", status, errMsg)
+		}
+	})
+
+	t.Run("keeps mutating or chained PowerShell foreach/inspect failures hard", func(t *testing.T) {
+		for _, cmd := range []string{
+			`cd E:\repo; foreach ($d in @('a','b')) { Remove-Item -Recurse $d }`,
+			`Get-ChildItem src && go test ./...`,
+			`foreach ($d in $(Remove-Item foo)) { Get-ChildItem $d }`,
+			`Get-ChildItem src | Select-Object Name > out.txt`,
+		} {
+			cmds := []CodingSubAgentCommandResult{{
+				Command:   cmd,
+				Succeeded: false,
+				Summary:   "command failed\ncommand exited with code 1",
+			}}
+			status, _ := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+			if status != TaskExecFailed {
+				t.Fatalf("cmd=%q got status=%q, want failed", cmd, status)
+			}
+		}
+	})
+
+	t.Run("resolves MSBuild CLI switch error on PowerShell Select-Object + LASTEXITCODE retry", func(t *testing.T) {
+		cmds := []CodingSubAgentCommandResult{
+			{
+				Command:   `cd E:\repo; cmake --build _t2data_verify/build --config Release --target install -- -v:q 2>&1 | Select-Object -Last 15; "exit=$LASTEXITCODE"`,
+				Succeeded: false,
+				Summary:   "MSBUILD : error MSB1016: 请指定详细程度。\n开关:-v:\n若要显示开关的语法，请键入“MSBuild -help”\nexit=1\ncommand exited with code 1",
+			},
+			{
+				Command:   `cd E:\repo; cmake --build _t2data_verify/build --config Release --target install 2>&1 | Select-Object -Last 12; "exit=$LASTEXITCODE"`,
+				Succeeded: true,
+				Summary:   "-- Installing: E:/repo/_t2data_verify/install/lib/cmake/qmrt/qmrtConfigVersion.cmake\nexit=0\ncommand exited with code 0",
+			},
+		}
+		status, errMsg := applyUnresolvedCommandFailureWhenGateOff(TaskExecPassed, "", cmds)
+		if status != TaskExecPassed || errMsg != "" {
+			t.Fatalf("got status=%q errMsg=%q, want passed with empty err", status, errMsg)
+		}
+	})
+
+	t.Run("compactCommandResult preserves local exit code and stderr tail on long output", func(t *testing.T) {
+		longOut := strings.Repeat("sdk/CMakeLists.txt:10:include(GNUInstallDirs)\n", 40) + "---\ncommand exited with code 1"
+		got := compactCommandResult(longOut)
+		if !strings.Contains(got, "command exited with code 1") {
+			t.Fatalf("compactCommandResult dropped local exit code tail: %q", got)
+		}
+	})
 }
 
 func TestCodingFailedStepSummaryUsesErrorOverSuccessChecklistNote(t *testing.T) {

@@ -393,3 +393,146 @@ func pythonInspectListsCwd(script string) bool {
 	}
 	return false
 }
+
+// subAgentPowerShellInspectOnlyCommand reports pure read-only PowerShell
+// directory/file inventory commands (Get-ChildItem / Get-Item / Get-Content /
+// Test-Path, optionally inside a foreach loop or piped to Select-Object /
+// Out-String / Format-Table). Any output redirection, subexpression execution,
+// or non-inventory command returns false.
+func subAgentPowerShellInspectOnlyCommand(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return false
+	}
+	// Reject PowerShell subexpression/scriptblock execution (`$(...)`) and
+	// backtick command escapes so arbitrary commands cannot hide inside a
+	// foreach header or quoted banner.
+	if strings.Contains(command, "$(") || strings.ContainsRune(command, '`') {
+		return false
+	}
+	segments := splitPowerShellInspectSegments(command)
+	if len(segments) == 0 {
+		return false
+	}
+	sawInspect := false
+	for _, segment := range segments {
+		segment = stripVerificationCommandPrefixes(segment)
+		if len(segment) == 0 {
+			continue
+		}
+		if len(segment) == 1 && isPowerShellInspectBannerLiteral(segment[0]) {
+			continue
+		}
+		if !subAgentUnixInspectProbeArgsOK(segment[1:]) {
+			return false
+		}
+		cmd := strings.ToLower(commandNameBase(segment[0]))
+		switch cmd {
+		case "get-childitem", "gci", "get-item", "gi", "get-content", "gc", "test-path":
+			sawInspect = true
+		case "sort":
+			if !subAgentSortArgsAreReadOnly(segment[1:]) {
+				return false
+			}
+			continue
+		case "cd", "pushd", "popd", "set-location", "sl",
+			"select-object", "select", "out-string", "format-table", "ft",
+			"format-list", "fl", "sort-object", "measure-object", "measure":
+			continue
+		case "foreach":
+			if !isPowerShellInspectForeachHeader(segment) {
+				return false
+			}
+			continue
+		default:
+			return false
+		}
+	}
+	return sawInspect
+}
+
+func splitPowerShellInspectSegments(command string) [][]string {
+	var segments [][]string
+	var current []string
+	var tok strings.Builder
+	var quote byte
+	flushTok := func() {
+		if s := strings.TrimSpace(tok.String()); s != "" {
+			current = append(current, s)
+		}
+		tok.Reset()
+	}
+	flushSeg := func() {
+		flushTok()
+		if len(current) > 0 {
+			segments = append(segments, current)
+			current = nil
+		}
+	}
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+				flushTok()
+				continue
+			}
+			tok.WriteByte(ch)
+			continue
+		}
+		switch ch {
+		case '\'', '"':
+			flushTok()
+			quote = ch
+		case ' ', '\t', '\r', '\n':
+			flushTok()
+		case ';', '{', '}', '|':
+			flushSeg()
+		case '&':
+			if tok.Len() > 0 && strings.Contains(tok.String(), ">") {
+				tok.WriteByte(ch)
+				continue
+			}
+			flushSeg()
+		default:
+			tok.WriteByte(ch)
+		}
+	}
+	flushSeg()
+	return segments
+}
+
+func isPowerShellInspectForeachHeader(segment []string) bool {
+	if len(segment) < 4 {
+		return false
+	}
+	if strings.ToLower(segment[0]) != "foreach" {
+		return false
+	}
+	joined := strings.TrimSpace(strings.Join(segment[1:], " "))
+	if !strings.HasPrefix(joined, "(") || !strings.HasSuffix(joined, ")") {
+		return false
+	}
+	if strings.Contains(joined, "$(") {
+		return false
+	}
+	return strings.Contains(strings.ToLower(joined), " in ")
+}
+
+func isPowerShellInspectBannerLiteral(token string) bool {
+	text := strings.TrimSpace(strings.Trim(token, `"'`))
+	if text == "" || strings.Contains(text, "$(") {
+		return false
+	}
+	return strings.Contains(text, "===") || strings.Contains(text, "---") || strings.Contains(text, "***")
+}
+
+func subAgentSortArgsAreReadOnly(args []string) bool {
+	for _, arg := range args {
+		tok := strings.ToLower(strings.TrimSpace(normalizeShellCommandToken(arg)))
+		if tok == "-o" || tok == "--output" || strings.HasPrefix(tok, "--output=") {
+			return false
+		}
+	}
+	return true
+}
