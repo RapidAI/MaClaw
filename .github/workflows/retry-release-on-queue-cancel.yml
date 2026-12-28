@@ -37,12 +37,13 @@ jobs:
           while :; do
             resp=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100&page=$page")
+            # One line, two fields: read(1) takes the first line only, so
+            # printing the count on a second line would silently drop it.
             batch=$(printf '%s' "$resp" | python3 -c "
           import json, sys
           d = json.load(sys.stdin)
           jobs = d.get('jobs', [])
-          print(len(jobs))
-          print(sum(1 for j in jobs if j.get('conclusion') in ('failure', 'cancelled') and not j.get('steps')))
+          print(len(jobs), sum(1 for j in jobs if j.get('conclusion') in ('failure', 'cancelled') and not j.get('steps')))
           ")
             read -r batch_count batch_never_started <<< "$batch"
             never_started=$((never_started + batch_never_started))
@@ -54,5 +55,8 @@ jobs:
             echo "All failed jobs actually ran; leaving for operator / converge loop."
             exit 0
           fi
-          curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+          # --fail so an HTTP error fails this job loudly instead of
+          # masquerading as a successful retry.
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" \
+            -o /dev/null -w "rerun-failed-jobs HTTP %{http_code}\n"
