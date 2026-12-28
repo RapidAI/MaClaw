@@ -646,7 +646,9 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	notice := run
 	notice.InstanceID = cp.InstanceID
 	notice.SessionID = cp.SessionID
-	s.writeRestartNotice(p, notice, cp.Attempts, restartNoticeContinue)
+	if !isScheduledRestartRun(run) {
+		s.writeRestartNotice(p, notice, cp.Attempts, restartNoticeContinue)
+	}
 	meta := map[string]string{"restart_resume": "1", "restart_from": run.ID}
 	// A timer firing is its own recovery task. Dropping bot_origin here made
 	// the continuation look like the long-lived chat, so the 90-minute span
@@ -725,7 +727,9 @@ func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst In
 	// carries on. Before this point the line is only a session receipt: a
 	// promise the person must not read as a fact, because an admission
 	// that fails leaves the stop line as the only true sentence.
-	s.offerRestartNotice(notice, cp.Attempts, restartNoticeContinue)
+	if !isScheduledRestartRun(run) {
+		s.offerRestartNotice(notice, cp.Attempts, restartNoticeContinue)
+	}
 	return true
 }
 
@@ -1260,6 +1264,18 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	s.endInterruptedWithNotice(p, run, text, true)
 }
 
+// isScheduledRestartRun reports whether run was triggered by a recurring
+// scheduled timer rather than an interactive user request. A routine scheduled
+// check interrupted by a server restart must not spam "服务刚重启，这项任务…"
+// into the user's chat; the series simply continues or waits for its next tick.
+func isScheduledRestartRun(run Run) bool {
+	if run.Metadata == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(run.Metadata["bot_origin"]), "schedule") ||
+		strings.TrimSpace(run.Metadata["schedule_task"]) != ""
+}
+
 func (s *Service) endInterruptedWithNotice(p Principal, run Run, text string, notify bool) {
 	outcome := TaskOutcomeBlocked
 	evidence := runRestartStoppedError
@@ -1281,6 +1297,9 @@ func (s *Service) endInterruptedWithNotice(p Principal, run Run, text string, no
 		// cannot continue. Saying "没法接着做" here is what made a task
 		// that was still alive read as dead.
 		text = restartNoticeKeptGoing
+	}
+	if notify && isScheduledRestartRun(run) && (text == restartNoticeStopped || text == restartNoticeKeptGoing) {
+		notify = false
 	}
 	attempt := restartAttemptOf(run)
 	msgID := ""
@@ -1342,6 +1361,13 @@ func (s *Service) endInterruptedWithNotice(p Principal, run Run, text string, no
 	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
 		if lease, err := db.LatestLeaseForRun(context.Background(), run.ID); err == nil {
 			if err := db.ProjectRecoveredRunOutcomeWithVerification(context.Background(), lease.CommitmentID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, recoveredVerification); err == nil {
+				scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"])
+				if scheduleTaskID == "" {
+					scheduleTaskID = ScheduleTaskIDFromCommitmentID(lease.CommitmentID)
+				}
+				if scheduleTaskID != "" && outcome != TaskOutcomeDone {
+					_ = db.ReopenScheduleCommitmentAfterRestart(context.Background(), lease.CommitmentID, lease.ExecutionEpoch)
+				}
 				s.queueCommitmentRunNotification(db, lease, &run)
 			}
 		}

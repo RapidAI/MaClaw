@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,10 +50,16 @@ func openAISDKChatRaw(ctx context.Context, cfg corelib.MaclawLLMConfig, body []b
 	// client's redirect policy intact for ordinary callers, while the adapter
 	// itself only prevents transport-level body replay after it replaces the
 	// exact JSON payload.
-	rawClient := openAISDKClientWithRawBody(client, body, nil)
+	// Skip gzip if body is <1KiB or not an Agent Share endpoint.
+	wireBody, gzipped := maybeCompressAgentShareBody(BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent())), body)
+	rawClient := openAISDKClientWithRawBody(client, wireBody, nil)
 	cfg = bindOpenCodeSessionFromJSONBody(ctx, cfg, body)
 	cfg.URL = corelib.OpenCodeUpstreamBaseFor(cfg.URL, openAIBodyModel(body), cfg.Key)
-	openaiClient := openai.NewClient(openAISDKOptions(cfg, rawClient)...)
+	opts := openAISDKOptions(cfg, rawClient)
+	if gzipped {
+		opts = append(opts, option.WithHeader("Content-Encoding", "gzip"))
+	}
+	openaiClient := openai.NewClient(opts...)
 	var err error
 	_, err = openaiClient.Chat.Completions.New(
 		ctx,
@@ -106,6 +113,31 @@ func openAISDKChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body 
 	return resp, status, raw, err
 }
 
+var agentShareReqGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func maybeCompressAgentShareBody(endpoint string, body []byte) ([]byte, bool) {
+	if len(body) < 1024 || !strings.Contains(endpoint, "/api/v1/agent-share/") {
+		return body, false
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(body) / 3)
+	gz := agentShareReqGzipPool.Get().(*gzip.Writer)
+	gz.Reset(&buf)
+	_, werr := gz.Write(body)
+	cerr := gz.Close()
+	gz.Reset(io.Discard)
+	agentShareReqGzipPool.Put(gz)
+	if werr != nil || cerr != nil || buf.Len() >= len(body) {
+		return body, false
+	}
+	return buf.Bytes(), true
+}
+
 func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body []byte, client *http.Client, onToken TokenCallback, onReasoning TokenCallback) (*Response, int, []byte, error) {
 	client = WrapAssistantHTTPClient(HTTPClientForRequestContext(ctx, client), cfg)
 	cfg = bindOpenCodeSessionFromJSONBody(ctx, cfg, body)
@@ -123,11 +155,15 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	defer cancelRoute()
 	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
 	defer cancelReq()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
+	wireBody, gzipped := maybeCompressAgentShareBody(endpoint, body)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(wireBody))
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("User-Agent", cfg.UserAgent())
 	req.Header.Set("Cache-Control", "no-cache")

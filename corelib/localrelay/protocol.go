@@ -186,6 +186,8 @@ type Request struct {
 	ACPTarget string `json:"acp_target,omitempty"`
 	// ShareID identifies the Agent Share relation for OpAgentShareChat.
 	ShareID string `json:"share_id,omitempty"`
+	// Encoding optionally specifies payload compression for OpAgentShareChat (e.g. "gzip").
+	Encoding string `json:"encoding,omitempty"`
 }
 
 // Entry is one row of a folder listing.

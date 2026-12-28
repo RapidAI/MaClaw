@@ -280,3 +280,31 @@ func (s *SQLiteStore) reopenScheduleCommitmentAfterRunOnce(ctx context.Context, 
 	}
 	return tx.Commit()
 }
+
+// ReopenScheduleCommitmentAfterRestart returns a recurring schedule commitment
+// that fell into manual_review due to a service restart back to timer waiting,
+// so future scheduled ticks keep firing without blocking on manual confirmation.
+func (s *SQLiteStore) ReopenScheduleCommitmentAfterRestart(ctx context.Context, commitmentID string, epoch int) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.reopenScheduleCommitmentAfterRestartOnce(ctx, commitmentID, epoch)
+	})
+}
+
+func (s *SQLiteStore) reopenScheduleCommitmentAfterRestartOnce(ctx context.Context, commitmentID string, epoch int) error {
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,active_run_id='',blocker='',open_question='',wake_reason=?,next_action='waiting for the next scheduled timer',updated_at=? WHERE id=? AND execution_epoch=? AND status=? AND wait_reason=?`, CommitmentStatusWaiting, CommitmentWaitTimer, CommitmentHealthHealthy, CommitmentWaitTimer, now.Unix(), commitmentID, epoch, CommitmentStatusWaiting, CommitmentWaitManualReview)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "timer_waiting", "scheduler", `{"reason":"restart_interrupted_occurrence"}`, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

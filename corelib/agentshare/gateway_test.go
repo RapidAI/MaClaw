@@ -2,6 +2,8 @@ package agentshare
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -594,4 +596,139 @@ func TestGatewayCancelsUpstreamOnClientDisconnect(t *testing.T) {
 		t.Fatal("expected upstream context to cancel promptly on client disconnect")
 	}
 	<-done
+}
+
+func TestGatewayGzipRequestBodyDecoding(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.UpsertGrant(ctx, LocalGrant{ShareID: "as_gz", ConsumerUserID: "u-a", ConsumerLabel: "A", Status: GrantStatusActive})
+	_ = st.ReplaceGrantModels(ctx, "as_gz", []ModelRule{
+		{ID: "r_gz", ShareID: "as_gz", LocalProviderID: "p1", LocalModel: "m1", ExposedModelID: "m1", IsDefault: true, Enabled: true},
+	})
+	gw := NewGateway(st, func(string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://p1.test", Protocol: "openai"}, true
+	})
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, _ corelib.MaclawLLMConfig, req OpenAIChatRequest, _ *StreamCallbacks) (*InvokeResult, error) {
+		return &InvokeResult{
+			Content:     "decoded:" + req.Model,
+			TotalTokens: 15,
+		}, nil
+	}}
+
+	raw, _ := json.Marshal(OpenAIChatRequest{
+		Model:    "m1",
+		Messages: []any{map[string]any{"role": "user", "content": strings.Repeat("hello world ", 200)}},
+		Stream:   false,
+	})
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write(raw)
+	_ = gzw.Close()
+	if gzBuf.Len() >= len(raw)/2 {
+		t.Fatalf("expected strong gzip compression: raw=%d gz=%d", len(raw), gzBuf.Len())
+	}
+
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- gw.HandleRelayStreamWithEncoding(context.Background(), "as_gz", int64(gzBuf.Len()), "gzip", c2)
+		_ = c2.Close()
+	}()
+	if _, err := c1.Write(gzBuf.Bytes()); err != nil {
+		t.Fatalf("write gz req: %v", err)
+	}
+	br := bufio.NewReader(c1)
+	hdrLine, err := br.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read hdr: %v", err)
+	}
+	var hdr RelayRespHeader
+	if err := json.Unmarshal(hdrLine, &hdr); err != nil || hdr.Status != http.StatusOK {
+		t.Fatalf("unexpected hdr=%+v err=%v", hdr, err)
+	}
+	bodyBytes, _ := io.ReadAll(br)
+	if err := <-errCh; err != nil {
+		t.Fatalf("HandleRelayStreamWithEncoding err: %v", err)
+	}
+	if !strings.Contains(string(bodyBytes), "decoded:m1") {
+		t.Fatalf("unexpected body: %s", string(bodyBytes))
+	}
+}
+
+func TestGatewaySSEKeepAlivePreventsProxyTimeout(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.UpsertGrant(ctx, LocalGrant{ShareID: "as_ka", ConsumerUserID: "u-a", ConsumerLabel: "A", Status: GrantStatusActive})
+	_ = st.ReplaceGrantModels(ctx, "as_ka", []ModelRule{
+		{ID: "r_ka", ShareID: "as_ka", LocalProviderID: "p1", LocalModel: "m1", ExposedModelID: "m1", IsDefault: true, Enabled: true},
+	})
+	gw := NewGateway(st, func(string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://p1.test", Protocol: "openai"}, true
+	})
+	gw.SSEKeepAliveInterval = 20 * time.Millisecond
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, _ corelib.MaclawLLMConfig, _ OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+		time.Sleep(65 * time.Millisecond)
+		_ = cb.OnContentDelta("after long thinking")
+		return &InvokeResult{Content: "after long thinking", TotalTokens: 20}, nil
+	}}
+
+	hdr, body := runRelayCall(t, gw, "as_ka", OpenAIChatRequest{
+		Model:    "m1",
+		Messages: []any{map[string]any{"role": "user", "content": "think"}},
+		Stream:   true,
+	})
+	if hdr.Status != http.StatusOK {
+		t.Fatalf("unexpected hdr: %+v", hdr)
+	}
+	if !strings.Contains(body, ": keep-alive\n\n") || !strings.Contains(body, "after long thinking") || !strings.Contains(body, "data: [DONE]") {
+		t.Fatalf("expected keep-alive comment and final content, got: %s", body)
+	}
+}
+
+func TestGatewayFailoverAfterKeepAliveBeforeFirstToken(t *testing.T) {
+	st, err := OpenLocalStore(":memory:")
+	if err != nil {
+		t.Fatalf("OpenLocalStore: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.UpsertGrant(ctx, LocalGrant{ShareID: "as_kafail", ConsumerUserID: "u-a", ConsumerLabel: "A", Status: GrantStatusActive})
+	_ = st.ReplaceGrantModels(ctx, "as_kafail", []ModelRule{
+		{ID: "r1", ShareID: "as_kafail", LocalProviderID: "p1", LocalModel: "slow-fail", ExposedModelID: "slow-fail", IsDefault: true, Enabled: true},
+		{ID: "r2", ShareID: "as_kafail", LocalProviderID: "p2", LocalModel: "fallback-ok", ExposedModelID: "fallback-ok", Enabled: true},
+	})
+	gw := NewGateway(st, func(id string) (corelib.MaclawLLMConfig, bool) {
+		return corelib.MaclawLLMConfig{URL: "https://" + id + ".test", Protocol: "openai"}, true
+	})
+	gw.SSEKeepAliveInterval = 20 * time.Millisecond
+	gw.Invoker = stubInvoker{fn: func(_ context.Context, cfg corelib.MaclawLLMConfig, _ OpenAIChatRequest, cb *StreamCallbacks) (*InvokeResult, error) {
+		if cfg.Model == "slow-fail" {
+			time.Sleep(55 * time.Millisecond)
+			return nil, errors.New("upstream 503 after keep-alive")
+		}
+		_ = cb.OnContentDelta("from fallback")
+		return &InvokeResult{Content: "from fallback", TotalTokens: 12}, nil
+	}}
+
+	hdr, body := runRelayCall(t, gw, "as_kafail", OpenAIChatRequest{
+		Model:    "slow-fail",
+		Messages: []any{map[string]any{"role": "user", "content": "hi"}},
+		Stream:   true,
+	})
+	if hdr.Status != http.StatusOK {
+		t.Fatalf("expected 200 SSE header, got %+v", hdr)
+	}
+	if !strings.Contains(body, ": keep-alive\n\n") || !strings.Contains(body, "from fallback") || !strings.Contains(body, "data: [DONE]") {
+		t.Fatalf("expected seamless failover after keep-alive, got body: %s", body)
+	}
 }

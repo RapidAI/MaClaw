@@ -211,7 +211,7 @@ func (a *App) handleLocalRelayAgentShare(ctx context.Context, req localrelay.Req
 	if err != nil {
 		return err
 	}
-	return gw.HandleRelayStream(ctx, req.ShareID, req.Size, stream)
+	return gw.HandleRelayStreamWithEncoding(ctx, req.ShareID, req.Size, req.Encoding, stream)
 }
 
 func (a *App) agentShareHubRequest(ctx context.Context, method, path string, body any, out any) error {

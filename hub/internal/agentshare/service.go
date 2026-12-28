@@ -51,8 +51,9 @@ type EventBroadcaster interface {
 const tokenCacheTTL = 30 * time.Second
 
 type cachedTokenEntry struct {
-	rel       *Relation
-	expiresAt time.Time
+	rel          *Relation
+	modelsLoaded bool
+	expiresAt    time.Time
 }
 
 // Service implements Agent Share control-plane logic on Hub.
@@ -498,19 +499,35 @@ func (s *Service) ListConsumerRelations(ctx context.Context, tenantID, consumerU
 	return rels, nil
 }
 
-// AuthenticateShareToken resolves a bearer token (including exposed models) for OpenAI endpoints.
+// AuthenticateShareToken resolves a bearer token (including exposed models) for OpenAI endpoints,
+// reusing the short-lived in-memory cache when models are already populated.
 func (s *Service) AuthenticateShareToken(ctx context.Context, rawToken string) (*Relation, error) {
 	rawToken = strings.TrimSpace(rawToken)
 	if rawToken == "" {
 		return nil, ErrNotFound
 	}
-	rel, err := s.store.GetByTokenHash(ctx, HashToken(rawToken))
+	tokenHash := HashToken(rawToken)
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	s.tokenCacheMu.RLock()
+	entry, ok := s.tokenCacheByHash[tokenHash]
+	s.tokenCacheMu.RUnlock()
+	if ok && entry.modelsLoaded && now.Before(entry.expiresAt) && entry.rel != nil {
+		cp := *entry.rel
+		cp.Models = append([]ExposedModel(nil), entry.rel.Models...)
+		return &cp, nil
+	}
+
+	rel, err := s.store.GetByTokenHash(ctx, tokenHash)
 	if err != nil {
 		return nil, err
 	}
 	if rel == nil {
 		return nil, ErrNotFound
 	}
+	s.putTokenCache(tokenHash, rel, true, now)
 	return rel, nil
 }
 
@@ -543,7 +560,13 @@ func (s *Service) AuthenticateShareTokenLite(ctx context.Context, rawToken strin
 		return nil, ErrNotFound
 	}
 
+	s.putTokenCache(tokenHash, rel, false, now)
+	return rel, nil
+}
+
+func (s *Service) putTokenCache(tokenHash string, rel *Relation, modelsLoaded bool, now time.Time) {
 	s.tokenCacheMu.Lock()
+	defer s.tokenCacheMu.Unlock()
 	if s.tokenCacheByHash == nil {
 		s.tokenCacheByHash = make(map[string]cachedTokenEntry)
 		s.tokenHashByShare = make(map[string]string)
@@ -567,14 +590,15 @@ func (s *Service) AuthenticateShareTokenLite(ctx context.Context, rawToken strin
 		delete(s.tokenCacheByHash, oldHash)
 	}
 	cachedCopy := *rel
+	if modelsLoaded {
+		cachedCopy.Models = append([]ExposedModel(nil), rel.Models...)
+	}
 	s.tokenCacheByHash[tokenHash] = cachedTokenEntry{
-		rel:       &cachedCopy,
-		expiresAt: now.Add(tokenCacheTTL),
+		rel:          &cachedCopy,
+		modelsLoaded: modelsLoaded,
+		expiresAt:    now.Add(tokenCacheTTL),
 	}
 	s.tokenHashByShare[rel.ID] = tokenHash
-	s.tokenCacheMu.Unlock()
-
-	return rel, nil
 }
 
 func (s *Service) pushStatusChanged(ctx context.Context, targetUserID, role string, rel *Relation, plainToken string) {

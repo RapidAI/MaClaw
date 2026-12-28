@@ -341,3 +341,63 @@ func TestSucceededSiblingRunResumesParkedLLMCredentialCommitment(t *testing.T) {
 		t.Fatal("expected sibling succeeded run to auto-resume parked llm_credential commitment")
 	}
 }
+
+func TestScheduledRunInterruptedByRestartStaysSilentAndReturnsToTimerWait(t *testing.T) {
+	svc, store, p, instID, sessID := newScheduleRecoveryTestService(t)
+	ctx := context.Background()
+
+	taskID := "task-verify-online-update"
+	c, err := store.UpsertScheduleCommitment(ctx, ScheduleCommitmentProjectionInput{
+		TaskID:     taskID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		BotID:      "bot-1",
+		SessionID:  sessID,
+		Title:      "verify-online-update",
+		Request:    "例行检查在线更新",
+		NextWakeAt: time.Now().UTC().Add(30 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := Run{
+		ID:         "run-sched-restart",
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: instID,
+		SessionID:  sessID,
+		Status:     RunStatusInterrupted,
+		Error:      runInterruptedError,
+		Metadata: map[string]string{
+			"bot_origin":    "schedule",
+			"schedule_task": taskID,
+		},
+	}
+	if err := store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginExecution(ctx, c.ID, run.ID, "maclawsrv", "worker-1", 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.endInterrupted(p, run, restartNoticeStopped)
+
+	msgs, err := store.ListMessages(sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Role == MessageRoleAssistant {
+			t.Fatalf("scheduled restart interruption must not spam user chat, got: %q", m.Content)
+		}
+	}
+
+	after, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != CommitmentStatusWaiting || after.WaitReason != CommitmentWaitTimer {
+		t.Fatalf("expected recurring schedule to return to waiting/timer after restart, got status=%s wait=%s", after.Status, after.WaitReason)
+	}
+}

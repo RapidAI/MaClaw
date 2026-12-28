@@ -337,6 +337,10 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
 			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
 		}
+	} else if scheduleTaskID != "" && run.Status == RunStatusFailed && strings.TrimSpace(run.Error) == runRestartStoppedError {
+		if err := db.ReopenScheduleCommitmentAfterRestart(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
+			log.Printf("[commitment] reopen schedule commitment=%s task=%s after restart failed: %v", lease.CommitmentID, scheduleTaskID, err)
+		}
 	}
 	if run.Status == RunStatusSucceeded && strings.TrimSpace(run.TenantID) != "" && strings.TrimSpace(run.UserID) != "" {
 		// Any succeeded run for this user proves their LLM credentials are

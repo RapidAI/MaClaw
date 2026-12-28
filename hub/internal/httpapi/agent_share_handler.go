@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -519,7 +521,31 @@ var (
 			return &b
 		},
 	}
+	agentShareGzipWriterPool = sync.Pool{
+		New: func() any {
+			w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+			return w
+		},
+	}
 )
+
+func compressRelayBodyIfWorthwhile(body []byte) ([]byte, string) {
+	if len(body) < 1024 {
+		return body, ""
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(body) / 3)
+	gz := agentShareGzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(&buf)
+	_, werr := gz.Write(body)
+	cerr := gz.Close()
+	gz.Reset(io.Discard)
+	agentShareGzipWriterPool.Put(gz)
+	if werr != nil || cerr != nil || buf.Len() >= len(body) {
+		return body, ""
+	}
+	return buf.Bytes(), "gzip"
+}
 
 func (h *agentShareHTTPHandler) authenticateOpenAI(w http.ResponseWriter, r *http.Request, includeModels bool) (*agentshare.Relation, bool) {
 	raw := extractAgentShareBearerToken(r)
@@ -609,6 +635,17 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "请求体超过 16MB 限制")
 		return
 	}
+	// If the consumer already sent a gzip-compressed JSON body, pass the compressed bytes
+	// straight through to the provider tunnel with zero decompress/recompress CPU on Hub.
+	// Otherwise compress bodies >= 1 KiB with gzip.BestSpeed to cut tunnel uplink traffic ~75-85%.
+	wireBody := body
+	wireEncoding := ""
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+		wireEncoding = "gzip"
+	} else {
+		wireBody, wireEncoding = compressRelayBodyIfWorthwhile(body)
+	}
+
 	streamCtx, streamCancel := context.WithCancel(r.Context())
 	defer streamCancel()
 	unregisterStream := h.registerStream(rel.ID, streamCancel)
@@ -616,9 +653,10 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 
 	key := localRelayKey(rel.TenantID, rel.ProviderUserID)
 	stream, _, err := localRelay.OpenOn(streamCtx, key, rel.ProviderMachineID, localrelay.Request{
-		Op:      localrelay.OpAgentShareChat,
-		ShareID: rel.ID,
-		Size:    int64(len(body)),
+		Op:       localrelay.OpAgentShareChat,
+		ShareID:  rel.ID,
+		Size:     int64(len(wireBody)),
+		Encoding: wireEncoding,
 	})
 	if err != nil {
 		// Strict routing when ProviderMachineID is pinned (essential for multi-instance same-account sharing:
@@ -639,7 +677,7 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 		}
 	}()
 
-	if _, err := stream.Write(body); err != nil {
+	if _, err := stream.Write(wireBody); err != nil {
 		writeOpenAIError(w, http.StatusBadGateway, "api_error", "agent_share_relay_write_failed", "转发请求到对方失败")
 		return
 	}
@@ -675,6 +713,7 @@ func (h *agentShareHTTPHandler) handleOpenAIChatCompletions(w http.ResponseWrite
 	if isSSE {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
 	}
 	w.WriteHeader(hdr.Status)
 

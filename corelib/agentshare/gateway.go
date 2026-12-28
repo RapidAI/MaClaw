@@ -2,6 +2,7 @@ package agentshare
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -25,6 +26,8 @@ const (
 	defaultReserveTokens     = 256
 	defaultSSECoalesceWindow = 25 * time.Millisecond
 	defaultSSECoalesceBytes  = 256
+	defaultSSEKeepAlive      = 15 * time.Second
+	maxDecodedRequestBytes   = 16 << 20
 )
 
 var sharedUpstreamTransport = &http.Transport{
@@ -95,11 +98,12 @@ type RelayRespHeader struct {
 //   - 5h / daily / monthly per-rule token quota enforcement
 //   - universal protocol translation to standard OpenAI Chat Completions (stream & non-stream)
 type Gateway struct {
-	Store    *LocalStore
-	Resolve  ProviderResolver
-	Invoker  UpstreamInvoker
-	Cooldown time.Duration
-	Now      func() time.Time
+	Store                *LocalStore
+	Resolve              ProviderResolver
+	Invoker              UpstreamInvoker
+	Cooldown             time.Duration
+	SSEKeepAliveInterval time.Duration
+	Now                  func() time.Time
 
 	mu        sync.Mutex
 	reserved  map[string]int64     // model_rule_id -> in-flight reserved tokens
@@ -238,15 +242,37 @@ func (g *Gateway) releaseQuota(rule ModelRule) {
 // HandleRelayStream reads reqSize bytes of OpenAI JSON from stream, executes waterfall failover +
 // protocol translation, and writes the JSON header line + OpenAI response stream.
 func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize int64, stream net.Conn) error {
+	return g.HandleRelayStreamWithEncoding(ctx, shareID, reqSize, "", stream)
+}
+
+// HandleRelayStreamWithEncoding reads reqSize bytes (optionally gzip-compressed when encoding=="gzip")
+// from stream, executes waterfall failover + protocol translation, and writes the OpenAI response stream.
+func (g *Gateway) HandleRelayStreamWithEncoding(ctx context.Context, shareID string, reqSize int64, encoding string, stream net.Conn) error {
 	if g == nil || g.Store == nil {
 		return writeRelayError(stream, http.StatusServiceUnavailable, "api_error", "agent_share_unavailable", "Agent Share 本地服务未就绪")
 	}
-	if reqSize <= 0 || reqSize > 16<<20 {
+	if reqSize <= 0 || reqSize > maxDecodedRequestBytes {
 		return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_request_size", "请求体大小超出限制")
 	}
-	rawBody := make([]byte, reqSize)
-	if _, err := io.ReadFull(stream, rawBody); err != nil {
+	wireBody := make([]byte, reqSize)
+	if _, err := io.ReadFull(stream, wireBody); err != nil {
 		return err
+	}
+	rawBody := wireBody
+	if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+		gz, err := gzip.NewReader(bytes.NewReader(wireBody))
+		if err != nil {
+			return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_gzip", "无效的 gzip 压缩请求体")
+		}
+		decoded, rerr := io.ReadAll(io.LimitReader(gz, maxDecodedRequestBytes+1))
+		_ = gz.Close()
+		if rerr != nil {
+			return writeRelayError(stream, http.StatusBadRequest, "invalid_request_error", "invalid_gzip", "解压请求体失败")
+		}
+		if len(decoded) > maxDecodedRequestBytes {
+			return writeRelayError(stream, http.StatusRequestEntityTooLarge, "invalid_request_error", "invalid_request_size", "解压后的请求体大小超出限制")
+		}
+		rawBody = decoded
 	}
 
 	var req OpenAIChatRequest
@@ -303,6 +329,7 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 		ok  bool
 	}
 	resolvedCache := make(map[string]resolvedEntry, len(candidates))
+	streamHeaderWritten := false
 
 	for _, rule := range candidates {
 		if reqCtx.Err() != nil {
@@ -345,10 +372,10 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 		}
 
 		if req.Stream {
-			started, res, ierr := g.executeStreamingCandidate(reqCtx, reqCancel, stream, invoker, cfg, req, rule, reqID, created)
+			outputStarted, res, ierr := g.executeStreamingCandidate(reqCtx, reqCancel, stream, invoker, cfg, req, rule, reqID, created, &streamHeaderWritten)
 			g.releaseQuota(rule)
 			if ierr != nil {
-				if !started {
+				if !outputStarted {
 					if reqCtx.Err() != nil {
 						return reqCtx.Err()
 					}
@@ -379,17 +406,28 @@ func (g *Gateway) HandleRelayStream(ctx context.Context, shareID string, reqSize
 		return writeOpenAINonStreamResponse(stream, reqID, created, rule.ExposedModelID, res)
 	}
 
+	var errType, errCode, errMsg string
 	if len(exhaustedWindows) > 0 && lastErr == nil {
 		win := exhaustedWindows[0]
-		return writeRelayError(stream, http.StatusTooManyRequests, "rate_limit_error", "agent_share_quota_exceeded",
-			fmt.Sprintf("已达到对方设置的 %s Token 上限，请稍后再试", quotaWindowLabel(win)))
+		errType, errCode = "rate_limit_error", "agent_share_quota_exceeded"
+		errMsg = fmt.Sprintf("已达到对方设置的 %s Token 上限，请稍后再试", quotaWindowLabel(win))
+		if !streamHeaderWritten {
+			return writeRelayError(stream, http.StatusTooManyRequests, errType, errCode, errMsg)
+		}
+	} else if len(exhaustedWindows) > 0 && lastErr != nil {
+		errType, errCode = "rate_limit_error", "agent_share_quota_exceeded"
+		errMsg = "所有可用服务商/模型均已配额用尽或暂时不可用，请稍后再试"
+		if !streamHeaderWritten {
+			return writeRelayError(stream, http.StatusTooManyRequests, errType, errCode, errMsg)
+		}
+	} else {
+		errType, errCode = "api_error", "agent_share_upstream_error"
+		errMsg = "对方上游模型服务暂时不可用，请稍后再试"
+		if !streamHeaderWritten {
+			return writeRelayError(stream, http.StatusBadGateway, errType, errCode, errMsg)
+		}
 	}
-	if len(exhaustedWindows) > 0 && lastErr != nil {
-		return writeRelayError(stream, http.StatusTooManyRequests, "rate_limit_error", "agent_share_quota_exceeded",
-			"所有可用服务商/模型均已配额用尽或暂时不可用，请稍后再试")
-	}
-	return writeRelayError(stream, http.StatusBadGateway, "api_error", "agent_share_upstream_error",
-		"对方上游模型服务暂时不可用，请稍后再试")
+	return writeOpenAISSEError(stream, errType, errCode, errMsg)
 }
 
 type sseDeltaKind uint8
@@ -406,43 +444,47 @@ const (
 // serialized under mu to prevent races between the flush timer and invoker callbacks.
 // The very first delta is flushed immediately (0ms added TTFT).
 type sseCoalescer struct {
-	mu         sync.Mutex
-	w          io.Writer
-	reqID      string
-	created    int64
-	model      string
-	window     time.Duration
-	maxBytes   int
-	onWriteErr func()
+	mu            sync.Mutex
+	w             io.Writer
+	reqID         string
+	created       int64
+	model         string
+	window        time.Duration
+	maxBytes      int
+	onWriteErr    func()
+	headerWritten *bool
 
-	headerWritten bool
-	firstSent     bool
-	closed        bool
-	kind          sseDeltaKind
-	buf           strings.Builder
-	encodeBuf     bytes.Buffer
-	lastFlush     time.Time
-	timer         *time.Timer
-	writeErr      error
+	outputSent bool
+	firstSent  bool
+	closed     bool
+	kind       sseDeltaKind
+	buf        strings.Builder
+	encodeBuf  bytes.Buffer
+	lastFlush  time.Time
+	timer      *time.Timer
+	writeErr   error
 }
 
-func newSSECoalescer(w io.Writer, reqID string, created int64, model string, onWriteErr func()) *sseCoalescer {
+func newSSECoalescer(w io.Writer, reqID string, created int64, model string, headerWritten *bool, onWriteErr func()) *sseCoalescer {
 	return &sseCoalescer{
-		w:          w,
-		reqID:      reqID,
-		created:    created,
-		model:      model,
-		window:     defaultSSECoalesceWindow,
-		maxBytes:   defaultSSECoalesceBytes,
-		onWriteErr: onWriteErr,
+		w:             w,
+		reqID:         reqID,
+		created:       created,
+		model:         model,
+		window:        defaultSSECoalesceWindow,
+		maxBytes:      defaultSSECoalesceBytes,
+		onWriteErr:    onWriteErr,
+		headerWritten: headerWritten,
 	}
 }
 
 func (c *sseCoalescer) ensureHeaderLocked() error {
-	if c.headerWritten {
+	if c.headerWritten != nil && *c.headerWritten {
 		return nil
 	}
-	c.headerWritten = true
+	if c.headerWritten != nil {
+		*c.headerWritten = true
+	}
 	if err := writeRelayHeader(c.w, RelayRespHeader{
 		Status:        http.StatusOK,
 		ContentType:   "text/event-stream; charset=utf-8",
@@ -463,10 +505,10 @@ func (c *sseCoalescer) setWriteErrLocked(err error) {
 	}
 }
 
-func (c *sseCoalescer) headerSent() bool {
+func (c *sseCoalescer) outputEmitted() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.headerWritten
+	return c.outputSent
 }
 
 func (c *sseCoalescer) pushDelta(kind sseDeltaKind, delta string) error {
@@ -517,6 +559,28 @@ func (c *sseCoalescer) writeDirectChunk(delta openAISSEDelta, finishReason *stri
 		c.setWriteErrLocked(err)
 		return err
 	}
+	c.outputSent = true
+	c.lastFlush = time.Now()
+	return nil
+}
+
+func (c *sseCoalescer) writeKeepAlive(minIdle time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.writeErr != nil {
+		return c.writeErr
+	}
+	if !c.lastFlush.IsZero() && time.Since(c.lastFlush) < minIdle {
+		return nil
+	}
+	if err := c.ensureHeaderLocked(); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(c.w, ": keep-alive\n\n"); err != nil {
+		c.setWriteErrLocked(err)
+		return err
+	}
+	c.lastFlush = time.Now()
 	return nil
 }
 
@@ -570,6 +634,7 @@ func (c *sseCoalescer) flushLocked() error {
 		c.setWriteErrLocked(err)
 		return err
 	}
+	c.outputSent = true
 	return nil
 }
 
@@ -583,9 +648,45 @@ func (g *Gateway) executeStreamingCandidate(
 	rule ModelRule,
 	reqID string,
 	created int64,
+	headerWritten *bool,
 ) (bool, *InvokeResult, error) {
-	coalescer := newSSECoalescer(stream, reqID, created, rule.ExposedModelID, cancelUpstream)
+	coalescer := newSSECoalescer(stream, reqID, created, rule.ExposedModelID, headerWritten, cancelUpstream)
 	defer func() { _ = coalescer.close() }()
+
+	// Periodic SSE comment heartbeat prevents 60s reverse-proxy (Nginx/Cloudflare) 504 timeouts
+	// when reasoning models think for >60s before emitting the first token or pause mid-stream.
+	keepAliveInterval := g.SSEKeepAliveInterval
+	if keepAliveInterval <= 0 {
+		keepAliveInterval = defaultSSEKeepAlive
+	}
+	kaStop := make(chan struct{})
+	kaDone := make(chan struct{})
+	go func() {
+		defer close(kaDone)
+		ticker := time.NewTicker(keepAliveInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-kaStop:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := coalescer.writeKeepAlive(keepAliveInterval); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	stopKeepAlive := func() {
+		select {
+		case <-kaStop:
+		default:
+			close(kaStop)
+		}
+		<-kaDone
+	}
+	defer stopKeepAlive()
 
 	var streamedText strings.Builder
 	emittedContent := false
@@ -624,12 +725,13 @@ func (g *Gateway) executeStreamingCandidate(
 	}
 
 	res, err := invoker.Invoke(ctx, cfg, req, cb)
+	stopKeepAlive()
 	_ = coalescer.close()
 	if err != nil {
 		if res == nil {
 			res = &InvokeResult{Content: streamedText.String()}
 		}
-		return coalescer.headerSent(), res, err
+		return coalescer.outputEmitted(), res, err
 	}
 	// Emit any reasoning, content, or tool calls that the upstream returned in the final
 	// response without streaming deltas (e.g., text streamed + tool_calls returned at end).
@@ -726,6 +828,21 @@ func writeRelayHeader(w io.Writer, hdr RelayRespHeader) error {
 		return err
 	}
 	_, err = w.Write(append(raw, '\n'))
+	return err
+}
+
+func writeOpenAISSEError(w io.Writer, errType, code, msg string) error {
+	raw, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"message": msg,
+			"type":    errType,
+			"code":    code,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", raw)
 	return err
 }
 
