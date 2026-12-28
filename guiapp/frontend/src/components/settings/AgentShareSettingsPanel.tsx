@@ -170,9 +170,9 @@ function InfoIcon() {
 function ChevronDownIcon({ open }: { open: boolean }) {
     return (
         <svg
-            className={`as-guide__chevron${open ? ' as-guide__chevron--open' : ''}`}
-            width="14"
-            height="14"
+            style={{ transform: open ? 'rotate(180deg)' : undefined, transition: 'transform 150ms ease' }}
+            width="13"
+            height="13"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -182,6 +182,44 @@ function ChevronDownIcon({ open }: { open: boolean }) {
             aria-hidden="true"
         >
             <polyline points="6 9 12 15 18 9" />
+        </svg>
+    );
+}
+
+function ClockStatIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <polyline points="12 7 12 12 15 14" />
+        </svg>
+    );
+}
+
+function UsersStatIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+    );
+}
+
+function LayersStatIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polygon points="12 2 2 7 12 12 22 7 12 2" />
+            <polyline points="2 17 12 22 22 17" />
+            <polyline points="2 12 12 17 22 12" />
+        </svg>
+    );
+}
+
+function ActivityStatIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
         </svg>
     );
 }
@@ -763,14 +801,26 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                         </div>
                         <p className="as-subtitle">
                             {t(
-                                'Securely share local LLM providers with other MaClaw users without exposing API keys, with per-user 5h/day/month token limits and automatic failover. To request access to someone else\'s model, go to LLM Config and click "+ Agent Share".',
-                                '向其他 MaClaw 用户安全共享本地大模型，无需暴露 API Key，支持按用户独立设置 5 小时 / 天 / 月 Token 配额与故障自动切换。本页用于管理他人发给你的申请与授权；若想使用他人的模型，请前往「大模型配置」点击「+ Agent Share」发起申请。',
-                                '向其他 MaClaw 用戶安全共享本地大模型，無需暴露 API Key，支援按用戶獨立設定 5 小時 / 天 / 月 Token 配額與故障自動切換。本頁用於管理他人發給你的申請與授權；若想使用他人的模型，請前往「大模型配置」點擊「+ Agent Share」發起申請。',
+                                'Share local LLM providers without exposing API keys, with per-user token limits and automatic failover.',
+                                '无需暴露 API Key，向其他用户安全共享本地大模型，支持独立 Token 配额与故障自动切换。',
+                                '無需暴露 API Key，向其他用戶安全共享本地大模型，支援獨立 Token 配額與故障自動切換。',
                             )}
                         </p>
                     </div>
                 </div>
                 <div className="as-header__actions">
+                    {stats.all > 0 && (
+                        <button
+                            type="button"
+                            className={`as-btn${guideOpen ? ' as-btn--active-guide' : ''}`}
+                            aria-expanded={guideOpen}
+                            onClick={() => setGuideOpen((v) => !v)}
+                        >
+                            <InfoIcon />
+                            {t('Guide', '使用指南', '使用指南')}
+                            <ChevronDownIcon open={guideOpen} />
+                        </button>
+                    )}
                     <button
                         type="button"
                         className="as-btn"
@@ -785,15 +835,21 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
 
             {/* Summary Metrics */}
             <section className="as-summary" aria-label={t('Agent Share overview', 'Agent Share 概览', 'Agent Share 概覽')}>
-                <div className="as-stat">
-                    <span className="as-stat__label">{t('Pending Requests', '待处理请求', '待處理請求')}</span>
+                <div className={`as-stat${stats.pending > 0 ? ' as-stat--pending' : ''}`}>
+                    <div className="as-stat__top">
+                        <span className="as-stat__label">{t('Pending Requests', '待处理请求', '待處理請求')}</span>
+                        <span className="as-stat__icon"><ClockStatIcon /></span>
+                    </div>
                     <div className="as-stat__value-row">
-                        <span className={`as-stat__value${stats.pending > 0 ? ' as-stat__value--pending' : ''}`}>{stats.pending}</span>
+                        <span className="as-stat__value">{stats.pending}</span>
                         <span className="as-stat__hint">{t('awaiting review', '等待处理', '等待處理')}</span>
                     </div>
                 </div>
-                <div className="as-stat">
-                    <span className="as-stat__label">{t('Active Shares', '运行中分享', '運行中分享')}</span>
+                <div className={`as-stat${stats.active > 0 ? ' as-stat--active' : ''}`}>
+                    <div className="as-stat__top">
+                        <span className="as-stat__label">{t('Active Shares', '运行中分享', '運行中分享')}</span>
+                        <span className="as-stat__icon"><UsersStatIcon /></span>
+                    </div>
                     <div className="as-stat__value-row">
                         <span className="as-stat__value">{stats.active}</span>
                         <span className="as-stat__hint">
@@ -804,7 +860,10 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                     </div>
                 </div>
                 <div className="as-stat">
-                    <span className="as-stat__label">{t('Shared Models', '已配置模型', '已配置模型')}</span>
+                    <div className="as-stat__top">
+                        <span className="as-stat__label">{t('Shared Models', '已配置模型', '已配置模型')}</span>
+                        <span className="as-stat__icon"><LayersStatIcon /></span>
+                    </div>
                     <div className="as-stat__value-row">
                         <span className="as-stat__value">{stats.totalModels}</span>
                         <span className="as-stat__hint">
@@ -813,7 +872,10 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                     </div>
                 </div>
                 <div className="as-stat">
-                    <span className="as-stat__label">{t('Used Today', '今日已用 Token', '今日已用 Token')}</span>
+                    <div className="as-stat__top">
+                        <span className="as-stat__label">{t('Used Today', '今日已用 Token', '今日已用 Token')}</span>
+                        <span className="as-stat__icon"><ActivityStatIcon /></span>
+                    </div>
                     <div className="as-stat__value-row">
                         <span className="as-stat__value">{formatTokens(stats.usedToday)}</span>
                         <span className="as-stat__hint">{t('across all shares', '全部活跃分享', '全部活躍分享')}</span>
@@ -821,29 +883,23 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                 </div>
             </section>
 
-            {/* Collapsible usage guide when records exist */}
-            {stats.all > 0 && (
+            {/* Expandable usage guide drawer when toggled */}
+            {stats.all > 0 && guideOpen && (
                 <div className="as-guide">
-                    <button
-                        type="button"
-                        className="as-guide__toggle"
-                        aria-expanded={guideOpen}
-                        onClick={() => setGuideOpen((v) => !v)}
-                    >
-                        <span className="as-guide__toggle-left">
+                    <div className="as-guide__header">
+                        <span className="as-guide__title">
                             <InfoIcon />
-                            <span>{t('How Agent Share works', '功能说明与使用方法', '功能說明與使用方法')}</span>
-                            <span className="as-guide__toggle-hint">
-                                {t('— Request in LLM Config → "+ Agent Share"', '— 使用方请在「大模型配置 → + Agent Share」添加', '— 使用方請在「大模型配置 → + Agent Share」新增')}
-                            </span>
+                            {t('How Agent Share works', '功能说明与使用方法', '功能說明與使用方法')}
                         </span>
-                        <ChevronDownIcon open={guideOpen} />
-                    </button>
-                    {guideOpen && (
-                        <div className="as-guide__body">
-                            {renderRolesGuide()}
-                        </div>
-                    )}
+                        <button
+                            type="button"
+                            className="as-btn as-btn--ghost as-btn--sm"
+                            onClick={() => setGuideOpen(false)}
+                        >
+                            {t('Hide', '收起', '收起')}
+                        </button>
+                    </div>
+                    {renderRolesGuide()}
                 </div>
             )}
 
@@ -959,7 +1015,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                         </div>
                     )}
                     {!hasActiveFilterOrSearch && (
-                        <div style={{ width: '100%', maxWidth: 860, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--theme-border-subtle)' }}>
+                        <div className="as-empty__guide">
                             {renderRolesGuide()}
                         </div>
                     )}
@@ -1069,10 +1125,11 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className="as-btn as-btn--danger as-btn--sm"
+                                                    className="as-btn as-btn--ghost-danger as-btn--sm"
                                                     disabled={isBusy}
                                                     onClick={() => void handleDelete(item)}
                                                 >
+                                                    <TrashIcon />
                                                     {t('Delete', '删除', '刪除')}
                                                 </button>
                                             </>
@@ -1103,7 +1160,18 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
 
                                         {rules.length === 0 ? (
                                             <div className="as-rules-empty">
-                                                {t('No models configured yet. Click "Add Model" to share local providers.', '尚未配置任何模型，请点击右上角「添加模型」为该用户分配本地服务商与模型。', '尚未配置任何模型，請點擊右上角「新增模型」為該用戶分配本地服務商與模型。')}
+                                                <span>
+                                                    {t('No models configured yet. Add local providers to start sharing.', '尚未配置任何模型，添加一个或多个本地服务商即可开始共享。', '尚未配置任何模型，新增一個或多個本地服務商即可開始共享。')}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    className="as-btn as-btn--soft as-btn--sm"
+                                                    onClick={() => handleAddModelRule(shareId)}
+                                                    disabled={localProviders.length === 0}
+                                                >
+                                                    <PlusIcon />
+                                                    {t('Add First Model', '添加第一个模型', '新增第一個模型')}
+                                                </button>
                                             </div>
                                         ) : (
                                             <div className="as-rule-list">
@@ -1359,7 +1427,7 @@ export function AgentShareSettingsPanel({ lang, showToastMessage }: Props) {
                                                 )}
                                                 <button
                                                     type="button"
-                                                    className="as-btn as-btn--primary as-btn--sm"
+                                                    className={`as-btn as-btn--sm${isDirty ? ' as-btn--primary' : ' as-btn--soft'}`}
                                                     disabled={isBusy}
                                                     onClick={() => void handleSaveModels(shareId)}
                                                 >

@@ -277,52 +277,61 @@ func (a *App) SyncAgentShareConsumers() error {
 	}
 
 	changed := false
-	kept := make([]corelib.MaclawLLMProvider, 0, len(cfg.MaclawLLMProviders)+len(resp.Items))
-	seen := make(map[string]bool)
-	removedIDs := make(map[string]bool)
-	removedNames := make(map[string]bool)
+	savedKept := 0
+	savedRemoved := 0
+	err = a.PatchConfig(func(c *corelib.AppConfig) {
+		kept := make([]corelib.MaclawLLMProvider, 0, len(c.MaclawLLMProviders)+len(resp.Items))
+		seen := make(map[string]bool)
+		removedIDs := make(map[string]bool)
+		removedNames := make(map[string]bool)
 
-	for _, p := range cfg.MaclawLLMProviders {
-		if !p.IsAgentShare {
-			kept = append(kept, p)
-			continue
+		for _, p := range c.MaclawLLMProviders {
+			if !p.IsAgentShare {
+				kept = append(kept, p)
+				continue
+			}
+			rel, exists := remoteByID[p.AgentShareID]
+			if !exists || rel.Status == "revoked" || rel.Status == "rejected" {
+				log.Printf("[agent-share] SyncAgentShareConsumers: remove local id=%s exists=%v remote_status=%s", p.AgentShareID, exists, rel.Status)
+				changed = true
+				removedIDs[p.ID] = true
+				removedNames[p.Name] = true
+				continue
+			}
+			seen[rel.ID] = true
+			updated := mergeAgentShareProvider(p, rel, hubURL, true)
+			if !reflect.DeepEqual(updated, p) {
+				changed = true
+			}
+			kept = append(kept, updated)
 		}
-		rel, exists := remoteByID[p.AgentShareID]
-		if !exists || rel.Status == "revoked" || rel.Status == "rejected" {
-			log.Printf("[agent-share] SyncAgentShareConsumers: remove local id=%s exists=%v remote_status=%s", p.AgentShareID, exists, rel.Status)
+		for _, rel := range resp.Items {
+			if _, allowed := remoteByID[rel.ID]; !allowed {
+				continue
+			}
+			if seen[rel.ID] || rel.Status == "revoked" || rel.Status == "rejected" {
+				continue
+			}
+			kept = append(kept, buildAgentShareProvider(rel, hubURL))
 			changed = true
-			removedIDs[p.ID] = true
-			removedNames[p.Name] = true
-			continue
 		}
-		seen[rel.ID] = true
-		updated := mergeAgentShareProvider(p, rel, hubURL, true)
-		if !reflect.DeepEqual(updated, p) {
-			changed = true
-		}
-		kept = append(kept, updated)
-	}
-	for _, rel := range resp.Items {
-		if _, allowed := remoteByID[rel.ID]; !allowed {
-			continue
-		}
-		if seen[rel.ID] || rel.Status == "revoked" || rel.Status == "rejected" {
-			continue
-		}
-		kept = append(kept, buildAgentShareProvider(rel, hubURL))
-		changed = true
-	}
 
+		if !changed {
+			return
+		}
+		c.MaclawLLMProviders = kept
+		cleanupDeletedProviderRefs(c, removedIDs, removedNames)
+		savedKept = len(kept)
+		savedRemoved = len(removedIDs)
+	})
+	if err != nil {
+		return err
+	}
 	if !changed {
 		log.Printf("[agent-share] SyncAgentShareConsumers: no change (remote_allowed=%d)", len(remoteByID))
 		return nil
 	}
-	log.Printf("[agent-share] SyncAgentShareConsumers: saving kept=%d removed=%d", len(kept), len(removedIDs))
-	cfg.MaclawLLMProviders = kept
-	cleanupDeletedProviderRefs(&cfg, removedIDs, removedNames)
-	if err := a.SaveConfig(cfg); err != nil {
-		return err
-	}
+	log.Printf("[agent-share] SyncAgentShareConsumers: saved kept=%d removed=%d", savedKept, savedRemoved)
 	a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare"})
 	a.emitEvent("agentshare:updated", map[string]any{"synced": true})
 	return nil
@@ -699,21 +708,18 @@ func (a *App) handleAgentShareModelsUpdated(payload json.RawMessage) {
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return
 	}
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return
-	}
 	changed := false
-	for i := range cfg.MaclawLLMProviders {
-		p := &cfg.MaclawLLMProviders[i]
-		if !p.IsAgentShare || p.AgentShareID != ev.ShareID {
-			continue
+	_ = a.PatchConfig(func(cfg *corelib.AppConfig) {
+		for i := range cfg.MaclawLLMProviders {
+			p := &cfg.MaclawLLMProviders[i]
+			if !p.IsAgentShare || p.AgentShareID != ev.ShareID {
+				continue
+			}
+			applyExposedModelsToProvider(p, ev.Models)
+			changed = true
 		}
-		applyExposedModelsToProvider(p, ev.Models)
-		changed = true
-	}
+	})
 	if changed {
-		_ = a.SaveConfig(cfg)
 		a.emitEvent("llm-profiles-changed", map[string]any{"source": "agentshare", "share_id": ev.ShareID})
 		a.emitEvent("agentshare:updated", ev)
 	}
@@ -723,34 +729,32 @@ func (a *App) upsertConsumerAgentShareProvider(rel AgentShareRelationDTO) error 
 	if strings.TrimSpace(rel.ID) == "" {
 		return nil
 	}
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return err
-	}
-	hubURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
-	found := false
-	for i := range cfg.MaclawLLMProviders {
-		if cfg.MaclawLLMProviders[i].IsAgentShare && cfg.MaclawLLMProviders[i].AgentShareID == rel.ID {
-			cfg.MaclawLLMProviders[i] = mergeAgentShareProvider(cfg.MaclawLLMProviders[i], rel, hubURL, rel.Models != nil)
-			found = true
-			break
+	err := a.PatchConfig(func(cfg *corelib.AppConfig) {
+		hubURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteHubURL), "/")
+		found := false
+		for i := range cfg.MaclawLLMProviders {
+			if cfg.MaclawLLMProviders[i].IsAgentShare && cfg.MaclawLLMProviders[i].AgentShareID == rel.ID {
+				cfg.MaclawLLMProviders[i] = mergeAgentShareProvider(cfg.MaclawLLMProviders[i], rel, hubURL, rel.Models != nil)
+				found = true
+				break
+			}
 		}
-	}
-	if !found {
-		// Only skip when this instance itself is the provider (multi-instance isolation).
-		localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
-		isOwnProvider := localMachineID != "" && rel.ProviderMachineID != "" && rel.ProviderMachineID == localMachineID
-		if !isOwnProvider {
-			cfg.MaclawLLMProviders = append(cfg.MaclawLLMProviders, buildAgentShareProvider(rel, hubURL))
-			log.Printf("[agent-share] upsertConsumerAgentShareProvider: appended id=%s status=%s total_providers=%d", rel.ID, rel.Status, len(cfg.MaclawLLMProviders))
+		if !found {
+			// Only skip when this instance itself is the provider (multi-instance isolation).
+			localMachineID := strings.TrimSpace(cfg.RemoteMachineID)
+			isOwnProvider := localMachineID != "" && rel.ProviderMachineID != "" && rel.ProviderMachineID == localMachineID
+			if !isOwnProvider {
+				cfg.MaclawLLMProviders = append(cfg.MaclawLLMProviders, buildAgentShareProvider(rel, hubURL))
+				log.Printf("[agent-share] upsertConsumerAgentShareProvider: appended id=%s status=%s total_providers=%d", rel.ID, rel.Status, len(cfg.MaclawLLMProviders))
+			} else {
+				log.Printf("[agent-share] upsertConsumerAgentShareProvider: skipped own provider id=%s local_machine=%s", rel.ID, localMachineID)
+			}
 		} else {
-			log.Printf("[agent-share] upsertConsumerAgentShareProvider: skipped own provider id=%s local_machine=%s", rel.ID, localMachineID)
+			log.Printf("[agent-share] upsertConsumerAgentShareProvider: updated id=%s status=%s", rel.ID, rel.Status)
 		}
-	} else {
-		log.Printf("[agent-share] upsertConsumerAgentShareProvider: updated id=%s status=%s", rel.ID, rel.Status)
-	}
-	if err := a.SaveConfig(cfg); err != nil {
-		log.Printf("[agent-share] upsertConsumerAgentShareProvider: SaveConfig error: %v", err)
+	})
+	if err != nil {
+		log.Printf("[agent-share] upsertConsumerAgentShareProvider: PatchConfig error: %v", err)
 		return err
 	}
 	return nil
@@ -778,27 +782,24 @@ func preserveAgentShareProviders(incoming, existing []corelib.MaclawLLMProvider)
 }
 
 func (a *App) removeConsumerAgentShareProvider(shareID string) error {
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return err
-	}
-	kept := make([]corelib.MaclawLLMProvider, 0, len(cfg.MaclawLLMProviders))
-	removedIDs := map[string]bool{}
-	removedNames := map[string]bool{}
-	for _, p := range cfg.MaclawLLMProviders {
-		if p.IsAgentShare && p.AgentShareID == shareID {
-			removedIDs[p.ID] = true
-			removedNames[p.Name] = true
-			continue
+	return a.PatchConfig(func(cfg *corelib.AppConfig) {
+		kept := make([]corelib.MaclawLLMProvider, 0, len(cfg.MaclawLLMProviders))
+		removedIDs := map[string]bool{}
+		removedNames := map[string]bool{}
+		for _, p := range cfg.MaclawLLMProviders {
+			if p.IsAgentShare && p.AgentShareID == shareID {
+				removedIDs[p.ID] = true
+				removedNames[p.Name] = true
+				continue
+			}
+			kept = append(kept, p)
 		}
-		kept = append(kept, p)
-	}
-	if len(removedIDs) == 0 && len(removedNames) == 0 {
-		return nil
-	}
-	cfg.MaclawLLMProviders = kept
-	cleanupDeletedProviderRefs(&cfg, removedIDs, removedNames)
-	return a.SaveConfig(cfg)
+		if len(removedIDs) == 0 && len(removedNames) == 0 {
+			return
+		}
+		cfg.MaclawLLMProviders = kept
+		cleanupDeletedProviderRefs(cfg, removedIDs, removedNames)
+	})
 }
 
 func buildAgentShareProvider(rel AgentShareRelationDTO, hubURL string) corelib.MaclawLLMProvider {
