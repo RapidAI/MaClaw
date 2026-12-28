@@ -1,7 +1,7 @@
 manifest_version: 1
 name: hello
-version: "1.0.0"
-description: "Echo a string"
+version: "1.1.0"
+description: "Echo a string and greet via /hello"
 type: go_module
 author: "example"
 tags: ["demo"]
@@ -9,6 +9,17 @@ platforms: ["windows", "darwin", "linux"]
 sdk_api: v1
 settings:
   greeting: "hello"
+settings_schema:
+  - key: greeting
+    type: string
+    title: "Greeting"
+    description: "Greeting word used by /hello"
+    default: "hello"
+  - key: prefix
+    type: string
+    title: "Echo Prefix"
+    description: "Optional prefix prepended by echo tool"
+    default: ""
 go_module:
   module: example.com/hello
   entry: .

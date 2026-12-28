@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -453,27 +452,12 @@ func compileEnv(root string) []string {
 func CompileEnvForTest(root string) []string { return compileEnv(root) }
 
 func writeBuildRecord(root string, rec BuildRecord) error {
-	blob, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(root, "build-record.json"), blob, 0o644)
+	return writeBuildRecordSQLite(root, rec)
 }
 
-// ReadBuildRecord loads build-record.json. A missing file is a zero record.
+// ReadBuildRecord loads the build record from SQLite. A missing DB returns a zero record.
 func ReadBuildRecord(root string) (BuildRecord, error) {
-	blob, err := os.ReadFile(filepath.Join(root, "build-record.json"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return BuildRecord{}, nil
-		}
-		return BuildRecord{}, err
-	}
-	var rec BuildRecord
-	if err := json.Unmarshal(blob, &rec); err != nil {
-		return BuildRecord{}, err
-	}
-	return rec, nil
+	return readBuildRecordSQLite(root)
 }
 
 // CopySourceTree copies the files that enter a plugin build.
@@ -768,29 +752,14 @@ func WriteGitignore(root string) error {
 	return os.WriteFile(filepath.Join(root, ".gitignore"), []byte(body), 0o644)
 }
 
-// ReadModuleState loads state.json.
+// ReadModuleState loads the plugin module state from SQLite.
 func ReadModuleState(root string) (ModuleState, error) {
-	blob, err := os.ReadFile(filepath.Join(root, "state.json"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return ModuleState{}, nil
-		}
-		return ModuleState{}, err
-	}
-	var st ModuleState
-	if err := json.Unmarshal(blob, &st); err != nil {
-		return ModuleState{}, err
-	}
-	return st, nil
+	return readModuleStateSQLite(root)
 }
 
-// WriteModuleState stores state.json atomically.
+// WriteModuleState stores the plugin module state atomically in SQLite.
 func WriteModuleState(root string, st ModuleState) error {
-	blob, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(root, "state.json"), blob, 0o644)
+	return writeModuleStateSQLite(root, st)
 }
 
 // writeFileAtomic writes a temporary sibling and renames it over path.

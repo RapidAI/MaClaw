@@ -35,7 +35,23 @@ func (h *IMMessageHandler) runAgentLoop(ctx *LoopContext, userID, systemPrompt s
 	// advertise steering acceptance.
 	defer h.beginAgentLoopRuntime(ctx, userID, userText, platform)()
 	h.noteDesktopPetTurnStart(userID, ctx)
-	defer func() { h.noteDesktopPetTurnEnd(userID, ctx, result) }()
+	turnID := ""
+	if ctx != nil {
+		turnID = ctx.ID
+	}
+	turnWS := projectPathFromUserID(userID)
+	if len(history) == 0 {
+		emitPluginLifecycleEvent("session_start", "start", userID, turnID, turnWS, "")
+	}
+	emitPluginLifecycleEvent("turn_start", "start", userID, turnID, turnWS, "")
+	defer func() {
+		outcome := "ok"
+		if result != nil && strings.TrimSpace(result.Error) != "" {
+			outcome = "error"
+		}
+		emitPluginLifecycleEvent("turn_end", "end", userID, turnID, turnWS, outcome)
+		h.noteDesktopPetTurnEnd(userID, ctx, result)
+	}()
 	// After the loop body, including a panic recover in the shared or legacy
 	// path. A finished desktop attempt must not leave the operated-window rim
 	// up once this turn has returned the completion report.

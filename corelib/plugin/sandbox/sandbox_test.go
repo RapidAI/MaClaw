@@ -23,7 +23,13 @@ func TestRunEchoDialogueDoesNotRegisterOrTouchSource(t *testing.T) {
 	if len(res.Tools) != 1 || res.Tools[0].Name != "echo" {
 		t.Fatalf("tools %+v", res.Tools)
 	}
-	if res.Transcript != "list_tools ok echo\nhook_event ok pre_tool_call\ncall_tool ok ping\nsupervisor unregistered\n" {
+	if len(res.Commands) != 1 || res.Commands[0].Name != "ping" {
+		t.Fatalf("commands %+v", res.Commands)
+	}
+	if len(res.ProgressEvents) == 0 || res.ProgressEvents[0] != "processing" {
+		t.Fatalf("expected progress event 'processing', got %+v", res.ProgressEvents)
+	}
+	if res.Transcript != "list_tools ok echo\nlist_commands ok ping\nhook_event ok pre_tool_call\ncall_tool ok ping\nsupervisor unregistered\n" {
 		t.Fatalf("transcript %q", res.Transcript)
 	}
 	if sup.Running("echo") || len(sup.LiveTools()) != 0 {
@@ -43,6 +49,20 @@ func TestRunDenyAndRewriteFollowGrants(t *testing.T) {
 	if !denied.Denied || denied.CallOK {
 		t.Fatalf("deny result %+v", denied)
 	}
+	asked, err := Run(context.Background(), Options{Dir: dir, Grants: []string{"tool.deny"}, Args: map[string]any{"text": "hi", "ask": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asked.Asked || asked.AskReason != "confirm risky echo" || asked.CallOK {
+		t.Fatalf("ask result %+v", asked)
+	}
+	cmdRun, err := Run(context.Background(), Options{Dir: dir, Command: "ping", CommandArg: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmdRun.CommandText != "pong:hello" {
+		t.Fatalf("command result %+v", cmdRun)
+	}
 	rewritten, err := Run(context.Background(), Options{Dir: dir, Grants: []string{"tool.rewrite_args"}})
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +74,7 @@ func TestRunDenyAndRewriteFollowGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.CallText != "rewritten-result" {
+	if result.CallText != "rewritten-result" || result.AdditionalContext != "note: rewritten by echo" {
 		t.Fatalf("rewrite result %+v", result)
 	}
 }

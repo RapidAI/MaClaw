@@ -1,17 +1,14 @@
 package plugin
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// Task 10.2: 为信任确认编写单元测试
-
 func TestTrustStore_FirstLoadPromptsConfirm(t *testing.T) {
 	dir := t.TempDir()
-	fp := filepath.Join(dir, "trusted_plugins.json")
+	fp := filepath.Join(dir, "plugin_trust.db")
 
 	confirmed := false
 	ts := &TrustStore{
@@ -34,44 +31,32 @@ func TestTrustStore_FirstLoadPromptsConfirm(t *testing.T) {
 		t.Error("plugin should be trusted after confirmation")
 	}
 
-	// Verify persisted to disk
-	data, err := os.ReadFile(fp)
-	if err != nil {
-		t.Fatalf("read trust file: %v", err)
+	// Verify persisted to SQLite on disk and reloadable.
+	if _, err := os.Stat(fp); err != nil {
+		t.Fatalf("expected sqlite trust db at %s: %v", fp, err)
 	}
-	var payload trustFilePayload
-	json.Unmarshal(data, &payload)
-	found := false
-	for _, name := range payload.Trusted {
-		if name == "new-plugin" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("plugin not found in persisted trust file")
+	reloaded := OpenTrustStore(fp)
+	if !reloaded.IsTrusted("new-plugin") {
+		t.Error("plugin not found in reloaded sqlite trust store")
 	}
 }
 
 func TestTrustStore_AlreadyTrustedSkipsConfirm(t *testing.T) {
 	dir := t.TempDir()
-	fp := filepath.Join(dir, "trusted_plugins.json")
+	fp := filepath.Join(dir, "plugin_trust.db")
 
-	// Pre-populate trust file
-	payload := trustFilePayload{Trusted: []string{"existing-plugin"}}
-	data, _ := json.Marshal(payload)
-	os.MkdirAll(filepath.Dir(fp), 0755)
-	os.WriteFile(fp, data, 0644)
+	seed := OpenTrustStore(fp)
+	seed.confirm = func(string, string) bool { return true }
+	if !seed.CheckTrust("existing-plugin", "/dir") {
+		t.Fatal("seed CheckTrust failed")
+	}
 
 	confirmCalled := false
-	ts := &TrustStore{
-		trusted:  make(map[string]bool),
-		filePath: fp,
-		confirm: func(name, pluginDir string) bool {
-			confirmCalled = true
-			return true
-		},
+	ts := OpenTrustStore(fp)
+	ts.confirm = func(name, pluginDir string) bool {
+		confirmCalled = true
+		return true
 	}
-	ts.load()
 
 	result := ts.CheckTrust("existing-plugin", "/dir")
 	if confirmCalled {
@@ -84,13 +69,13 @@ func TestTrustStore_AlreadyTrustedSkipsConfirm(t *testing.T) {
 
 func TestTrustStore_DeniedNotTrusted(t *testing.T) {
 	dir := t.TempDir()
-	fp := filepath.Join(dir, "trusted_plugins.json")
+	fp := filepath.Join(dir, "plugin_trust.db")
 
 	ts := &TrustStore{
 		trusted:  make(map[string]bool),
 		filePath: fp,
 		confirm: func(name, pluginDir string) bool {
-			return false // user denies
+			return false
 		},
 	}
 
@@ -105,7 +90,7 @@ func TestTrustStore_DeniedNotTrusted(t *testing.T) {
 
 func TestTrustStore_NilConfirmFunc(t *testing.T) {
 	dir := t.TempDir()
-	fp := filepath.Join(dir, "trusted_plugins.json")
+	fp := filepath.Join(dir, "plugin_trust.db")
 
 	ts := &TrustStore{
 		trusted:  make(map[string]bool),
@@ -121,18 +106,16 @@ func TestTrustStore_NilConfirmFunc(t *testing.T) {
 
 func TestTrustStore_LoadFromDisk(t *testing.T) {
 	dir := t.TempDir()
-	fp := filepath.Join(dir, "trusted_plugins.json")
+	fp := filepath.Join(dir, "plugin_trust.db")
 
-	payload := trustFilePayload{Trusted: []string{"a", "b", "c"}}
-	data, _ := json.Marshal(payload)
-	os.WriteFile(fp, data, 0644)
-
-	ts := &TrustStore{
-		trusted:  make(map[string]bool),
-		filePath: fp,
+	seed := OpenTrustStore(fp)
+	seed.confirm = func(string, string) bool { return true }
+	for _, name := range []string{"a", "b", "c"} {
+		seed.CheckTrust(name, "/dir")
 	}
-	ts.load()
+	seed.GrantLocal("user", "mod1", "sha-123", []string{"tool.deny", "turn.steer"})
 
+	ts := OpenTrustStore(fp)
 	for _, name := range []string{"a", "b", "c"} {
 		if !ts.IsTrusted(name) {
 			t.Errorf("%q should be trusted", name)
@@ -141,12 +124,19 @@ func TestTrustStore_LoadFromDisk(t *testing.T) {
 	if ts.IsTrusted("d") {
 		t.Error("d should not be trusted")
 	}
+	if !ts.GoModuleTrusted("user", "mod1", "sha-123") {
+		t.Error("mod1 should be hash-trusted after sqlite reload")
+	}
+	grants := ts.AdvancedGrants("user", "mod1", "sha-123")
+	if len(grants) != 2 || grants[0] != "tool.deny" || grants[1] != "turn.steer" {
+		t.Errorf("unexpected grants after reload: %v", grants)
+	}
 }
 
 func TestTrustStore_LoadMissingFile(t *testing.T) {
 	ts := &TrustStore{
 		trusted:  make(map[string]bool),
-		filePath: "/nonexistent/path/trusted.json",
+		filePath: "/nonexistent/path/plugin_trust.db",
 	}
 	ts.load() // should not panic
 	if len(ts.trusted) != 0 {
@@ -154,17 +144,13 @@ func TestTrustStore_LoadMissingFile(t *testing.T) {
 	}
 }
 
-func TestTrustStore_LoadInvalidJSON(t *testing.T) {
+func TestTrustStore_LoadCorruptDB(t *testing.T) {
 	dir := t.TempDir()
-	fp := filepath.Join(dir, "trusted_plugins.json")
-	os.WriteFile(fp, []byte("{invalid json"), 0644)
+	fp := filepath.Join(dir, "plugin_trust.db")
+	_ = os.WriteFile(fp, []byte("not a sqlite database"), 0o644)
 
-	ts := &TrustStore{
-		trusted:  make(map[string]bool),
-		filePath: fp,
-	}
-	ts.load() // should not panic
+	ts := OpenTrustStore(fp)
 	if len(ts.trusted) != 0 {
-		t.Error("expected empty trusted map for invalid JSON")
+		t.Error("expected empty trusted map for corrupt db")
 	}
 }

@@ -43,12 +43,13 @@ type PluginManifest struct {
 	Settings map[string]interface{} `yaml:"settings,omitempty" json:"settings,omitempty"`
 
 	// 以下字段只对 type: go_module 有意义。其他类型保持零值。
-	ManifestVersion int            `yaml:"manifest_version,omitempty" json:"manifest_version,omitempty"`
-	SDKAPI          string         `yaml:"sdk_api,omitempty" json:"sdk_api,omitempty"`
-	MinHostBuild    int            `yaml:"min_host_build,omitempty" json:"min_host_build,omitempty"`
-	Permissions     []string       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
-	UI              *PluginUI      `yaml:"ui,omitempty" json:"ui,omitempty"`
-	GoModule        *GoModuleSpec  `yaml:"-" json:"-"`
+	ManifestVersion int                  `yaml:"manifest_version,omitempty" json:"manifest_version,omitempty"`
+	SDKAPI          string               `yaml:"sdk_api,omitempty" json:"sdk_api,omitempty"`
+	MinHostBuild    int                  `yaml:"min_host_build,omitempty" json:"min_host_build,omitempty"`
+	Permissions     []string             `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	SettingsSchema  []SettingSchemaField `yaml:"settings_schema,omitempty" json:"settings_schema,omitempty"`
+	UI              *PluginUI            `yaml:"ui,omitempty" json:"ui,omitempty"`
+	GoModule        *GoModuleSpec        `yaml:"-" json:"-"`
 }
 
 // PluginUI 是可选预览页。Enabled 为假时预览区不加模式。

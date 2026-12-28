@@ -5556,6 +5556,22 @@ export function OpenGoPluginUserDir() {
   return window['go']['main']['App']['OpenGoPluginUserDir']();
 }
 
+export function GetGoPluginSettings(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetGoPluginSettings'](arg1, arg2, arg3);
+}
+
+export function SaveGoPluginSettings(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SaveGoPluginSettings'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function ListGoPluginCommands() {
+  return window['go']['main']['App']['ListGoPluginCommands']();
+}
+
+export function TestGoPluginDir(arg1) {
+  return window['go']['main']['App']['TestGoPluginDir'](arg1);
+}
+
 export function SelectVCSClientExecutable(arg1, arg2) {
   return window['go']['main']['App']['SelectVCSClientExecutable'](arg1, arg2);
 }

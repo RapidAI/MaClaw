@@ -1,7 +1,7 @@
-// Package plugin is the sidecar SDK. Plugin mains import only the standard
-// library and this package. The host embeds these sources and replaces the
-// module at compile time. This file is stored as .gosrc so the MaClaw module
-// does not compile it.
+// Package plugin is the MaClaw sidecar SDK. Plugin mains import only the Go
+// standard library and this package. The host embeds these sources and replaces
+// the module at compile time. This file is stored as .gosrc so the MaClaw module
+// does not compile it directly.
 package plugin
 
 import (
@@ -15,10 +15,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
-// Tool is one callable the host publishes after list_tools.
+// Tool is one model-callable tool published after list_tools.
 type Tool struct {
 	Name        string
 	Description string
@@ -27,35 +30,93 @@ type Tool struct {
 	Call        func(ctx context.Context, args map[string]any) (string, error)
 }
 
-// Hook is an observer. Observe errors are logged. They do not change the host result.
+// Command is one human slash command published after list_commands.
+// Commands execute directly without spending an LLM turn.
+type Command struct {
+	Name        string
+	Description string
+	InputHint   string
+	Run         func(ctx context.Context, inv CommandInvocation) (string, error)
+}
+
+// CommandInvocation describes one user slash-command invocation.
+type CommandInvocation struct {
+	Name      string
+	RawInput  string
+	SessionID string
+	Workspace string
+}
+
+// Hook is an observer callback. Observer errors are logged and never mutate host outcomes.
 type Hook struct {
 	Event   string
 	Observe func(ctx context.Context, ev Event) error
 }
 
-// Grants holds advanced callbacks. A nil func means the host must not call it.
-// Shipping the field does not grant the permission.
+// Decision is the result of a tool.deny / pre-execute hook.
+type Decision struct {
+	Action string // "allow", "deny", or "ask"
+	Reason string
+}
+
+// Allow lets the host tool execute normally.
+func Allow() Decision { return Decision{Action: "allow"} }
+
+// Deny blocks the host tool before execution with an optional reason.
+func Deny(reason string) Decision { return Decision{Action: "deny", Reason: reason} }
+
+// Ask requests explicit user confirmation from the host before execution.
+func Ask(reason string) Decision { return Decision{Action: "ask", Reason: reason} }
+
+// RewriteResultOutput is returned by Grants.RewriteResult.
+type RewriteResultOutput struct {
+	Text              string
+	AdditionalContext string
+}
+
+// SteerDecision is returned by Grants.TurnStopping (requires turn.steer permission).
+type SteerDecision struct {
+	Steer   bool
+	Message string
+}
+
+// Grants holds callbacks for named advanced permissions.
+// Shipping a callback does not grant the permission; the host enforces grants.
 type Grants struct {
-	Deny           func(ctx context.Context, ev Event) (bool, error)
+	Decide         func(ctx context.Context, ev Event, args map[string]any) (Decision, error)
 	RewriteArgs    func(ctx context.Context, ev Event, args map[string]any) (map[string]any, error)
-	RewriteResult  func(ctx context.Context, ev Event, text string) (string, error)
+	RewriteResult  func(ctx context.Context, ev Event, text string) (RewriteResultOutput, error)
 	PromptAppend   func(ctx context.Context) (string, error)
 	SessionContext func(ctx context.Context) (string, error)
+	TurnStopping   func(ctx context.Context, ev Event, assistantText string) (SteerDecision, error)
 }
 
-// Event is an observer or grant payload. Observers do not receive argument text.
+// Event is an observer or lifecycle hook payload.
+// Observers never receive argument text or result bodies.
 type Event struct {
-	Name    string
-	Phase   string
-	Tool    string
-	Outcome string
+	Name      string
+	Phase     string
+	Tool      string
+	Outcome   string
+	SessionID string
+	TurnID    string
+	Workspace string
 }
 
-// Config is the process config the plugin main passes to Serve.
+// SessionInfo is read-only metadata returned by Host.SessionInfo.
+type SessionInfo struct {
+	SessionID  string
+	Workspace  string
+	ProjectDir string
+}
+
+// Config holds hydrated runtime configuration and optional UI server settings.
 type Config struct {
-	DataDir  string
-	Settings map[string]string
-	UI       *UIConfig
+	DataDir         string
+	Settings        map[string]string
+	UI              *UIConfig
+	OnConfigChanged func(settings map[string]string)
+	OnShutdown      func()
 }
 
 // UIConfig asks the SDK to listen on 127.0.0.1:0 and emit ui_ready.
@@ -65,26 +126,361 @@ type UIConfig struct {
 	Handler http.Handler
 }
 
+// Plugin is the complete plugin definition passed to Serve.
+type Plugin struct {
+	Config   Config
+	Tools    []Tool
+	Commands []Command
+	Hooks    []Hook
+	Grants   Grants
+}
+
+// LoadConfig reads MACLAW_PLUGIN_DATA and MACLAW_PLUGIN_SETTING_* from the process environment.
+func LoadConfig() Config {
+	cfg := Config{
+		DataDir:  strings.TrimSpace(os.Getenv("MACLAW_PLUGIN_DATA")),
+		Settings: map[string]string{},
+	}
+	const prefix = "MACLAW_PLUGIN_SETTING_"
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		rest := kv[len(prefix):]
+		if idx := strings.IndexByte(rest, '='); idx > 0 {
+			cfg.Settings[rest[:idx]] = rest[idx+1:]
+		}
+	}
+	return cfg
+}
+
+type contextKey int
+
+const (
+	ctxKeyHost contextKey = iota + 1
+	ctxKeyCallID
+	ctxKeyRuntime
+	ctxKeySessionID
+	ctxKeyWorkspace
+)
+
+// Runtime provides thread-safe access to live settings and host services.
+type Runtime struct {
+	mu       sync.RWMutex
+	dataDir  string
+	settings map[string]string
+	host     *Host
+}
+
+// DataDir returns the plugin's persistent data directory.
+func (r *Runtime) DataDir() string {
+	if r == nil {
+		return ""
+	}
+	return r.dataDir
+}
+
+// Setting returns one live setting value (updated automatically on config_changed).
+func (r *Runtime) Setting(key string) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.settings[key]
+}
+
+// Settings returns a copy of all live settings.
+func (r *Runtime) Settings() map[string]string {
+	if r == nil {
+		return map[string]string{}
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(r.settings))
+	for k, v := range r.settings {
+		out[k] = v
+	}
+	return out
+}
+
+// Host returns the bidirectional host service client.
+func (r *Runtime) Host() *Host {
+	if r == nil {
+		return nil
+	}
+	return r.host
+}
+
+func (r *Runtime) replaceSettings(next map[string]string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	cp := make(map[string]string, len(next))
+	for k, v := range next {
+		cp[k] = v
+	}
+	r.settings = cp
+	r.mu.Unlock()
+}
+
+// RuntimeFrom extracts the live *Runtime from a handler context.
+func RuntimeFrom(ctx context.Context) *Runtime {
+	if ctx == nil {
+		return nil
+	}
+	rt, _ := ctx.Value(ctxKeyRuntime).(*Runtime)
+	return rt
+}
+
+// HostFrom extracts the bidirectional *Host client from a handler context.
+func HostFrom(ctx context.Context) *Host {
+	if ctx == nil {
+		return nil
+	}
+	h, _ := ctx.Value(ctxKeyHost).(*Host)
+	return h
+}
+
+// SessionIDFrom returns the active session ID for the current tool or command invocation.
+func SessionIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	s, _ := ctx.Value(ctxKeySessionID).(string)
+	return s
+}
+
+// WorkspaceFrom returns the active workspace directory for the current invocation.
+func WorkspaceFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	s, _ := ctx.Value(ctxKeyWorkspace).(string)
+	return s
+}
+
+// ReportProgress emits a live tool_progress notification for the current call_tool context.
+func ReportProgress(ctx context.Context, text string, percent int) {
+	if ctx == nil {
+		return
+	}
+	callID, _ := ctx.Value(ctxKeyCallID).(string)
+	if callID == "" {
+		return
+	}
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	writeWire(wire{
+		Method:  "tool_progress",
+		CallID:  callID,
+		Text:    text,
+		Percent: percent,
+	})
+}
+
+// Host provides gated reverse RPC calls into host services (KV, notifications, session info, context injection).
+type Host struct {
+	mu        sync.Mutex
+	pending   map[string]chan wire
+	done      chan struct{}
+	closeOnce sync.Once
+	seq       atomic.Uint64
+}
+
+func newHost() *Host {
+	return &Host{
+		pending: map[string]chan wire{},
+		done:    make(chan struct{}),
+	}
+}
+
+func (h *Host) close() {
+	if h == nil {
+		return
+	}
+	h.closeOnce.Do(func() {
+		close(h.done)
+		h.mu.Lock()
+		h.pending = map[string]chan wire{}
+		h.mu.Unlock()
+	})
+}
+
+func (h *Host) resolve(msg wire) bool {
+	if h == nil || msg.ID == "" {
+		return false
+	}
+	h.mu.Lock()
+	ch := h.pending[msg.ID]
+	if ch != nil {
+		delete(h.pending, msg.ID)
+	}
+	h.mu.Unlock()
+	if ch == nil {
+		return false
+	}
+	ch <- msg
+	return true
+}
+
+func (h *Host) call(ctx context.Context, req wire) (wire, error) {
+	if h == nil {
+		return wire{}, errors.New("host client unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	id := fmt.Sprintf("hc-%d", h.seq.Add(1))
+	req.ID = id
+	req.Method = "host_call"
+
+	ch := make(chan wire, 1)
+	h.mu.Lock()
+	select {
+	case <-h.done:
+		h.mu.Unlock()
+		return wire{}, errors.New("host connection closed")
+	default:
+	}
+	h.pending[id] = ch
+	h.mu.Unlock()
+
+	writeWire(req)
+
+	select {
+	case resp := <-ch:
+		if !resp.OK {
+			if resp.Error == "" {
+				return resp, errors.New("host_call failed")
+			}
+			return resp, errors.New(resp.Error)
+		}
+		return resp, nil
+	case <-h.done:
+		h.mu.Lock()
+		delete(h.pending, id)
+		h.mu.Unlock()
+		return wire{}, errors.New("host connection closed")
+	case <-ctx.Done():
+		h.mu.Lock()
+		delete(h.pending, id)
+		h.mu.Unlock()
+		return wire{}, ctx.Err()
+	}
+}
+
+// KVGet reads a persisted value from this plugin's SQLite KV store.
+func (h *Host) KVGet(ctx context.Context, key string) (string, bool, error) {
+	resp, err := h.call(ctx, wire{Action: "kv.get", Key: key})
+	if err != nil {
+		return "", false, err
+	}
+	return resp.Text, resp.Found, nil
+}
+
+// KVSet persists a value in this plugin's SQLite KV store.
+func (h *Host) KVSet(ctx context.Context, key, value string) error {
+	_, err := h.call(ctx, wire{Action: "kv.set", Key: key, Text: value})
+	return err
+}
+
+// KVDelete removes a key from this plugin's SQLite KV store.
+func (h *Host) KVDelete(ctx context.Context, key string) error {
+	_, err := h.call(ctx, wire{Action: "kv.delete", Key: key})
+	return err
+}
+
+// KVList lists keys matching prefix in this plugin's SQLite KV store.
+func (h *Host) KVList(ctx context.Context, prefix string, limit int) ([]string, error) {
+	resp, err := h.call(ctx, wire{Action: "kv.list", Prefix: prefix, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Items, nil
+}
+
+// Notify displays a non-blocking host notification. Level may be info, success, warning, or error.
+func (h *Host) Notify(ctx context.Context, level, title, text string) error {
+	_, err := h.call(ctx, wire{Action: "notify", Level: level, Title: title, Text: text})
+	return err
+}
+
+// SessionInfo returns read-only metadata for the active or requested session.
+func (h *Host) SessionInfo(ctx context.Context, sessionID string) (SessionInfo, error) {
+	resp, err := h.call(ctx, wire{Action: "session.info", SessionID: sessionID})
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	info := SessionInfo{}
+	if resp.Data != nil {
+		info.SessionID, _ = resp.Data["session_id"].(string)
+		info.Workspace, _ = resp.Data["workspace"].(string)
+		info.ProjectDir, _ = resp.Data["project_dir"].(string)
+	}
+	return info, nil
+}
+
+// InjectContext queues model-visible context for the next turn of sessionID.
+// Requires the session.context advanced permission.
+func (h *Host) InjectContext(ctx context.Context, sessionID, text string) error {
+	_, err := h.call(ctx, wire{Action: "inject_context", SessionID: sessionID, Text: text})
+	return err
+}
+
 type wire struct {
-	ID     string         `json:"id"`
-	Method string         `json:"method,omitempty"`
-	OK     bool           `json:"ok,omitempty"`
-	Error  string         `json:"error,omitempty"`
-	Name   string         `json:"name,omitempty"`
-	Args   map[string]any `json:"args,omitempty"`
-	Event  *wireEvent     `json:"event,omitempty"`
-	Text   string         `json:"text,omitempty"`
-	Tools  []wireTool     `json:"tools,omitempty"`
-	Status string         `json:"status,omitempty"`
-	Deny   *bool          `json:"deny,omitempty"`
-	Port   int            `json:"port,omitempty"`
+	ID                string            `json:"id"`
+	Method            string            `json:"method,omitempty"`
+	Action            string            `json:"action,omitempty"`
+	OK                bool              `json:"ok,omitempty"`
+	Error             string            `json:"error,omitempty"`
+	Name              string            `json:"name,omitempty"`
+	CallID            string            `json:"call_id,omitempty"`
+	SessionID         string            `json:"session_id,omitempty"`
+	TurnID            string            `json:"turn_id,omitempty"`
+	Workspace         string            `json:"workspace,omitempty"`
+	Args              map[string]any    `json:"args,omitempty"`
+	Event             *wireEvent        `json:"event,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	AdditionalContext string            `json:"additional_context,omitempty"`
+	Title             string            `json:"title,omitempty"`
+	Level             string            `json:"level,omitempty"`
+	Key               string            `json:"key,omitempty"`
+	Prefix            string            `json:"prefix,omitempty"`
+	Limit             int               `json:"limit,omitempty"`
+	Found             bool              `json:"found,omitempty"`
+	Items             []string          `json:"items,omitempty"`
+	Data              map[string]any    `json:"data,omitempty"`
+	Settings          map[string]string `json:"settings,omitempty"`
+	Tools             []wireTool        `json:"tools,omitempty"`
+	Commands          []wireCommand     `json:"commands,omitempty"`
+	Status            string            `json:"status,omitempty"`
+	Decision          string            `json:"decision,omitempty"`
+	Reason            string            `json:"reason,omitempty"`
+	Deny              *bool             `json:"deny,omitempty"`
+	Steer             bool              `json:"steer,omitempty"`
+	Percent           int               `json:"percent,omitempty"`
+	Port              int               `json:"port,omitempty"`
 }
 
 type wireEvent struct {
-	Name    string `json:"name"`
-	Phase   string `json:"phase"`
-	Tool    string `json:"tool"`
-	Outcome string `json:"outcome,omitempty"`
+	Name      string `json:"name"`
+	Phase     string `json:"phase"`
+	Tool      string `json:"tool,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	TurnID    string `json:"turn_id,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 type wireTool struct {
@@ -94,20 +490,91 @@ type wireTool struct {
 	Required    []string       `json:"required,omitempty"`
 }
 
+type wireCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"input_hint,omitempty"`
+}
+
 var stdoutMu sync.Mutex
 
-// Serve reads NDJSON requests until shutdown or stdin EOF.
-// call_tool runs on its own goroutine so health can be answered during a call.
-func Serve(cfg Config, tools []Tool, hooks []Hook, grants Grants) {
-	if cfg.UI != nil && cfg.UI.Enabled {
-		if err := listenUI(cfg.UI.Handler); err != nil {
+// Serve runs the plugin NDJSON stdio loop until shutdown or stdin EOF.
+// All request handlers run concurrently so health checks and reverse host RPCs
+// never stall behind long-running tools or hooks.
+func Serve(p Plugin) {
+	hydrated := LoadConfig()
+	if p.Config.DataDir == "" {
+		p.Config.DataDir = hydrated.DataDir
+	}
+	mergedSettings := hydrated.Settings
+	if mergedSettings == nil {
+		mergedSettings = map[string]string{}
+	}
+	for k, v := range p.Config.Settings {
+		mergedSettings[k] = v
+	}
+	p.Config.Settings = mergedSettings
+
+	host := newHost()
+	rt := &Runtime{
+		dataDir:  p.Config.DataDir,
+		settings: mergedSettings,
+		host:     host,
+	}
+
+	if p.Config.UI != nil && p.Config.UI.Enabled {
+		if err := listenUI(p.Config.UI.Handler); err != nil {
 			fmt.Fprintf(os.Stderr, "ui: %v\n", err)
 		}
 	}
-	byName := map[string]Tool{}
-	for _, t := range tools {
-		byName[t.Name] = t
+
+	toolByName := make(map[string]Tool, len(p.Tools))
+	for _, t := range p.Tools {
+		toolByName[t.Name] = t
 	}
+	cmdByName := make(map[string]Command, len(p.Commands))
+	for _, c := range p.Commands {
+		cmdByName[strings.ToLower(strings.TrimSpace(c.Name))] = c
+	}
+
+	var cancelMu sync.Mutex
+	inFlight := map[string]context.CancelFunc{}
+	registerCancel := func(id string, cancel context.CancelFunc) {
+		cancelMu.Lock()
+		inFlight[id] = cancel
+		cancelMu.Unlock()
+	}
+	removeCancel := func(id string) {
+		cancelMu.Lock()
+		delete(inFlight, id)
+		cancelMu.Unlock()
+	}
+	cancelByID := func(id string) {
+		cancelMu.Lock()
+		fn := inFlight[id]
+		cancelMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	cancelAll := func() {
+		cancelMu.Lock()
+		fns := make([]context.CancelFunc, 0, len(inFlight))
+		for _, fn := range inFlight {
+			fns = append(fns, fn)
+		}
+		inFlight = map[string]context.CancelFunc{}
+		cancelMu.Unlock()
+		for _, fn := range fns {
+			fn()
+		}
+	}
+
+	defer func() {
+		cancelAll()
+		host.close()
+	}()
+
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -121,15 +588,30 @@ func Serve(cfg Config, tools []Tool, hooks []Hook, grants Grants) {
 			fmt.Fprintf(os.Stderr, "stdin json: %v\n", err)
 			os.Exit(1)
 		}
-		if msg.Method == "call_tool" {
-			go handleCall(msg, byName)
+		// Reverse RPC response from host (Method == "").
+		if msg.Method == "" {
+			host.resolve(msg)
 			continue
 		}
 		if msg.Method == "shutdown" {
+			cancelAll()
+			host.close()
+			if p.Config.OnShutdown != nil {
+				p.Config.OnShutdown()
+			}
 			writeWire(wire{ID: msg.ID, OK: true})
 			os.Exit(0)
 		}
-		handleSync(msg, tools, hooks, grants)
+		if msg.Method == "cancel_call" {
+			cancelByID(msg.CallID)
+			writeWire(wire{ID: msg.ID, OK: true})
+			continue
+		}
+		if msg.Method == "call_tool" {
+			go handleCall(msg, rt, toolByName, registerCancel, removeCancel)
+			continue
+		}
+		go handleRequest(msg, rt, p, cmdByName, registerCancel, removeCancel)
 	}
 	if err := sc.Err(); err != nil {
 		fmt.Fprintf(os.Stderr, "stdin: %v\n", err)
@@ -137,68 +619,175 @@ func Serve(cfg Config, tools []Tool, hooks []Hook, grants Grants) {
 	}
 }
 
-func handleSync(msg wire, tools []Tool, hooks []Hook, grants Grants) {
+func baseContext(rt *Runtime, sessionID, workspace string) context.Context {
+	ctx := context.Background()
+	ctx = context.WithValue(ctx, ctxKeyRuntime, rt)
+	ctx = context.WithValue(ctx, ctxKeyHost, rt.Host())
+	if sessionID != "" {
+		ctx = context.WithValue(ctx, ctxKeySessionID, sessionID)
+	}
+	if workspace != "" {
+		ctx = context.WithValue(ctx, ctxKeyWorkspace, workspace)
+	}
+	return ctx
+}
+
+func handleCall(
+	msg wire,
+	rt *Runtime,
+	byName map[string]Tool,
+	registerCancel func(string, context.CancelFunc),
+	removeCancel func(string),
+) {
+	t, ok := byName[msg.Name]
+	if !ok || t.Call == nil {
+		writeWire(wire{ID: msg.ID, OK: false, Error: "unknown tool"})
+		return
+	}
+	ctx, cancel := context.WithCancel(baseContext(rt, msg.SessionID, msg.Workspace))
+	ctx = context.WithValue(ctx, ctxKeyCallID, msg.ID)
+	registerCancel(msg.ID, cancel)
+	defer func() {
+		removeCancel(msg.ID)
+		cancel()
+	}()
+	text, err := t.Call(ctx, msg.Args)
+	if err != nil {
+		writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+		return
+	}
+	writeWire(wire{ID: msg.ID, OK: true, Text: text})
+}
+
+func handleRequest(
+	msg wire,
+	rt *Runtime,
+	p Plugin,
+	cmdByName map[string]Command,
+	registerCancel func(string, context.CancelFunc),
+	removeCancel func(string),
+) {
+	ctx := baseContext(rt, msg.SessionID, msg.Workspace)
 	switch msg.Method {
 	case "list_tools":
-		out := make([]wireTool, 0, len(tools))
-		for _, t := range tools {
+		out := make([]wireTool, 0, len(p.Tools))
+		for _, t := range p.Tools {
 			out = append(out, wireTool{
 				Name: t.Name, Description: t.Description,
 				InputSchema: t.InputSchema, Required: t.Required,
 			})
 		}
-		writeWire(wire{ID: msg.ID, OK: true, Tools: out})
+		cmds := make([]wireCommand, 0, len(p.Commands))
+		for _, c := range p.Commands {
+			cmds = append(cmds, wireCommand{
+				Name: c.Name, Description: c.Description, InputHint: c.InputHint,
+			})
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Tools: out, Commands: cmds})
+	case "list_commands":
+		out := make([]wireCommand, 0, len(p.Commands))
+		for _, c := range p.Commands {
+			out = append(out, wireCommand{
+				Name: c.Name, Description: c.Description, InputHint: c.InputHint,
+			})
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Commands: out})
+	case "run_command":
+		c, ok := cmdByName[strings.ToLower(strings.TrimSpace(msg.Name))]
+		if !ok || c.Run == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "unknown command"})
+			return
+		}
+		cmdCtx, cancel := context.WithCancel(ctx)
+		registerCancel(msg.ID, cancel)
+		defer func() {
+			removeCancel(msg.ID)
+			cancel()
+		}()
+		text, err := c.Run(cmdCtx, CommandInvocation{
+			Name:      c.Name,
+			RawInput:  msg.Text,
+			SessionID: msg.SessionID,
+			Workspace: msg.Workspace,
+		})
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Text: text})
+	case "config_changed":
+		rt.replaceSettings(msg.Settings)
+		if p.Config.OnConfigChanged != nil {
+			p.Config.OnConfigChanged(rt.Settings())
+		}
+		writeWire(wire{ID: msg.ID, OK: true})
 	case "health":
 		writeWire(wire{ID: msg.ID, OK: true, Status: "healthy"})
 	case "hook_event":
 		ev := eventFrom(msg.Event)
-		for _, h := range hooks {
+		for _, h := range p.Hooks {
 			if h.Event == ev.Name && h.Observe != nil {
-				if err := h.Observe(context.Background(), ev); err != nil {
+				if err := h.Observe(ctx, ev); err != nil {
 					fmt.Fprintf(os.Stderr, "observe %s: %v\n", h.Event, err)
 				}
 			}
 		}
 		writeWire(wire{ID: msg.ID, OK: true})
 	case "hook_decide":
-		if grants.Deny == nil {
+		if p.Grants.Decide == nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
 			return
 		}
-		deny, err := grants.Deny(context.Background(), eventFrom(msg.Event))
+		dec, err := p.Grants.Decide(ctx, eventFrom(msg.Event), msg.Args)
 		if err != nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
 			return
 		}
-		writeWire(wire{ID: msg.ID, OK: true, Deny: &deny})
+		action := strings.ToLower(strings.TrimSpace(dec.Action))
+		if action == "" {
+			action = "allow"
+		}
+		denyVal := action == "deny"
+		writeWire(wire{ID: msg.ID, OK: true, Decision: action, Reason: dec.Reason, Deny: &denyVal})
 	case "hook_rewrite_args":
-		if grants.RewriteArgs == nil {
+		if p.Grants.RewriteArgs == nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
 			return
 		}
-		args, err := grants.RewriteArgs(context.Background(), eventFrom(msg.Event), msg.Args)
+		args, err := p.Grants.RewriteArgs(ctx, eventFrom(msg.Event), msg.Args)
 		if err != nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
 			return
 		}
 		writeWire(wire{ID: msg.ID, OK: true, Args: args})
 	case "hook_rewrite_result":
-		if grants.RewriteResult == nil {
+		if p.Grants.RewriteResult == nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
 			return
 		}
-		text, err := grants.RewriteResult(context.Background(), eventFrom(msg.Event), msg.Text)
+		out, err := p.Grants.RewriteResult(ctx, eventFrom(msg.Event), msg.Text)
 		if err != nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
 			return
 		}
-		writeWire(wire{ID: msg.ID, OK: true, Text: text})
-	case "prompt_append":
-		if grants.PromptAppend == nil {
+		writeWire(wire{ID: msg.ID, OK: true, Text: out.Text, AdditionalContext: out.AdditionalContext})
+	case "hook_turn_stopping":
+		if p.Grants.TurnStopping == nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
 			return
 		}
-		text, err := grants.PromptAppend(context.Background())
+		dec, err := p.Grants.TurnStopping(ctx, eventFrom(msg.Event), msg.Text)
+		if err != nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
+			return
+		}
+		writeWire(wire{ID: msg.ID, OK: true, Steer: dec.Steer, Text: dec.Message})
+	case "prompt_append":
+		if p.Grants.PromptAppend == nil {
+			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
+			return
+		}
+		text, err := p.Grants.PromptAppend(ctx)
 		if err != nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
 			return
@@ -209,11 +798,11 @@ func handleSync(msg wire, tools []Tool, hooks []Hook, grants Grants) {
 		}
 		writeWire(wire{ID: msg.ID, OK: true, Text: text})
 	case "session_context":
-		if grants.SessionContext == nil {
+		if p.Grants.SessionContext == nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: "not granted"})
 			return
 		}
-		text, err := grants.SessionContext(context.Background())
+		text, err := p.Grants.SessionContext(ctx)
 		if err != nil {
 			writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
 			return
@@ -228,25 +817,19 @@ func handleSync(msg wire, tools []Tool, hooks []Hook, grants Grants) {
 	}
 }
 
-func handleCall(msg wire, byName map[string]Tool) {
-	t, ok := byName[msg.Name]
-	if !ok || t.Call == nil {
-		writeWire(wire{ID: msg.ID, OK: false, Error: "unknown tool"})
-		return
-	}
-	text, err := t.Call(context.Background(), msg.Args)
-	if err != nil {
-		writeWire(wire{ID: msg.ID, OK: false, Error: clipErr(err)})
-		return
-	}
-	writeWire(wire{ID: msg.ID, OK: true, Text: text})
-}
-
 func eventFrom(ev *wireEvent) Event {
 	if ev == nil {
 		return Event{}
 	}
-	return Event{Name: ev.Name, Phase: ev.Phase, Tool: ev.Tool, Outcome: ev.Outcome}
+	return Event{
+		Name:      ev.Name,
+		Phase:     ev.Phase,
+		Tool:      ev.Tool,
+		Outcome:   ev.Outcome,
+		SessionID: ev.SessionID,
+		TurnID:    ev.TurnID,
+		Workspace: ev.Workspace,
+	}
 }
 
 func listenUI(h http.Handler) error {

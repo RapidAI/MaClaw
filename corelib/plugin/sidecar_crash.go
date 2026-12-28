@@ -96,7 +96,9 @@ func (s *GoModuleSupervisor) onProcessExit(lp *LivePlugin) {
 	if port >= 1 && port <= 65535 {
 		s.dropUIPreview(lp.Name, scope)
 	}
-	_, _ = s.ensure(context.Background(), root, scope, false, false)
+	if _, err := s.ensure(context.Background(), root, scope, false, false); err != nil {
+		s.notifyLifecycle(lp.Name)
+	}
 }
 
 func stopped(lp *LivePlugin) bool {
@@ -119,6 +121,7 @@ func (s *GoModuleSupervisor) holdCrashed(root, name, scope string) {
 	_ = WriteModuleState(root, st)
 	log.Printf("WARN: go_module %q stayed unhealthy after %d crashes in %s", name, crashRestartLimit, crashRestartWindow)
 	s.dropUIPreview(name, scope)
+	s.notifyLifecycle(name)
 }
 
 // takeCrashRestartLocked records one automatic restart.

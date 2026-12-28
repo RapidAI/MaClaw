@@ -2781,6 +2781,14 @@ export function OpenGoPluginDir(arg1:string,arg2:string,arg3:string):Promise<voi
 
 export function OpenGoPluginUserDir():Promise<void>;
 
+export function GetGoPluginSettings(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
+
+export function SaveGoPluginSettings(arg1:string,arg2:string,arg3:string,arg4:Record<string, any>,arg5:number):Promise<Record<string, any>>;
+
+export function ListGoPluginCommands():Promise<Array<Record<string, any>>>;
+
+export function TestGoPluginDir(arg1:string):Promise<Record<string, any>>;
+
 export function SelectVCSClientExecutable(arg1:string,arg2:string):Promise<string>;
 
 export function SelectVEAllowedDirectory():Promise<string>;

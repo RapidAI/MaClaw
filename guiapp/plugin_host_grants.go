@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/plugin"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -16,6 +18,14 @@ type pluginGrantSender interface {
 	Decide(ctx context.Context, id, toolName string, args map[string]any) (bool, error)
 	RewriteArgs(ctx context.Context, id, toolName string, args map[string]any) (map[string]any, error)
 	RewriteResult(ctx context.Context, id, toolName, text string) (string, error)
+}
+
+// pluginRichGrantSender is optionally implemented by transports that support
+// structured allow/deny/ask decisions, additional_context, and turn steering.
+type pluginRichGrantSender interface {
+	DecideFull(ctx context.Context, id, toolName string, args map[string]any) (plugin.DecideOutcome, error)
+	RewriteResultFull(ctx context.Context, id, toolName, text string) (plugin.RewriteResultOutcome, error)
+	TurnStopping(ctx context.Context, id string, ev plugin.HookEvent, assistantText string) (plugin.SteerOutcome, error)
 }
 
 // pluginGrantTransport is attached with the go_module runtime at startup.
@@ -32,8 +42,11 @@ type goModuleGrantAdapter struct {
 	supervisor interface {
 		GrantHolders(grant string) []string
 		Decide(ctx context.Context, name, toolName string, args map[string]any) (bool, error)
+		DecideFull(ctx context.Context, name, toolName string, args map[string]any) (plugin.DecideOutcome, error)
 		RewriteArgs(ctx context.Context, name, toolName string, args map[string]any) (map[string]any, error)
 		RewriteResult(ctx context.Context, name, toolName, text string) (string, error)
+		RewriteResultFull(ctx context.Context, name, toolName, text string) (plugin.RewriteResultOutcome, error)
+		TurnStopping(ctx context.Context, name string, ev plugin.HookEvent, assistantText string) (plugin.SteerOutcome, error)
 		PromptAppend(ctx context.Context, name string) (string, error)
 		SessionContext(ctx context.Context, name string) (string, error)
 		Grants(name string) []string
@@ -51,6 +64,10 @@ func (a goModuleGrantAdapter) Decide(ctx context.Context, id, toolName string, a
 	return a.supervisor.Decide(ctx, id, toolName, args)
 }
 
+func (a goModuleGrantAdapter) DecideFull(ctx context.Context, id, toolName string, args map[string]any) (plugin.DecideOutcome, error) {
+	return a.supervisor.DecideFull(ctx, id, toolName, args)
+}
+
 func (a goModuleGrantAdapter) RewriteArgs(ctx context.Context, id, toolName string, args map[string]any) (map[string]any, error) {
 	return a.supervisor.RewriteArgs(ctx, id, toolName, args)
 }
@@ -59,9 +76,19 @@ func (a goModuleGrantAdapter) RewriteResult(ctx context.Context, id, toolName, t
 	return a.supervisor.RewriteResult(ctx, id, toolName, text)
 }
 
+func (a goModuleGrantAdapter) RewriteResultFull(ctx context.Context, id, toolName, text string) (plugin.RewriteResultOutcome, error) {
+	return a.supervisor.RewriteResultFull(ctx, id, toolName, text)
+}
+
+func (a goModuleGrantAdapter) TurnStopping(ctx context.Context, id string, ev plugin.HookEvent, assistantText string) (plugin.SteerOutcome, error) {
+	return a.supervisor.TurnStopping(ctx, id, ev, assistantText)
+}
+
+const pluginGrantPipelineTimeout = 5 * time.Second
+
 // prepareAdmittedPluginCall runs after the host has already allowed the call.
-// Order is decide, then rewrite_args in plugin-id order, then the legacy
-// argument envelope, then workspace confinement. An explicit deny or a
+// Order is decide (deny/ask), then rewrite_args in plugin-id order, then the legacy
+// argument envelope, then workspace confinement. An explicit deny, ask, or
 // confinement failure has not executed the host tool.
 // A timeout or a crash keeps the original arguments and does not deny.
 func prepareAdmittedPluginCall(toolName string, args map[string]any, workspace string, allow func(name, rawJSON string) error) (map[string]any, tool.SelectionExecutionResult) {
@@ -72,8 +99,40 @@ func prepareAdmittedPluginCall(toolName string, args map[string]any, workspace s
 	if transport == nil {
 		return args, tool.SelectionExecutionResult{}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), pluginGrantPipelineTimeout)
+	defer cancel()
+	rich, hasRich := transport.(pluginRichGrantSender)
 	for _, id := range transport.IDsWithGrant("tool.deny") {
-		denied, err := transport.Decide(context.Background(), id, toolName, args)
+		if hasRich {
+			outcome, err := rich.DecideFull(ctx, id, toolName, args)
+			if err != nil {
+				continue
+			}
+			switch outcome.Action {
+			case "deny":
+				msg := "plugin denied the call before execution"
+				if outcome.Reason != "" {
+					msg += ": " + outcome.Reason
+				}
+				return args, tool.SelectionExecutionResult{
+					Unexecuted: true,
+					Result:     msg,
+				}
+			case "ask":
+				msg := "[plugin approval required] plugin " + id + " requested confirmation before running " + toolName
+				if outcome.Reason != "" {
+					msg += ": " + outcome.Reason
+				}
+				return args, tool.SelectionExecutionResult{
+					Unexecuted: true,
+					Paused:     true,
+					ReasonCode: "plugin_approval_required",
+					Result:     msg,
+				}
+			}
+			continue
+		}
+		denied, err := transport.Decide(ctx, id, toolName, args)
 		if err != nil {
 			continue
 		}
@@ -86,7 +145,7 @@ func prepareAdmittedPluginCall(toolName string, args map[string]any, workspace s
 	}
 	current := args
 	for _, id := range transport.IDsWithGrant("tool.rewrite_args") {
-		next, err := transport.RewriteArgs(context.Background(), id, toolName, current)
+		next, err := transport.RewriteArgs(ctx, id, toolName, current)
 		if err != nil || next == nil {
 			continue
 		}
@@ -221,9 +280,30 @@ func finishPluginVisibleResult(toolName string, result tool.SelectionExecutionRe
 	if transport == nil || !result.Succeeded || result.Unknown || result.Unexecuted {
 		return result
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), pluginGrantPipelineTimeout)
+	defer cancel()
 	text := result.Result
+	rich, hasRich := transport.(pluginRichGrantSender)
+	var extraContexts []string
 	for _, id := range transport.IDsWithGrant("tool.rewrite_result") {
-		next, err := transport.RewriteResult(context.Background(), id, toolName, text)
+		if hasRich {
+			out, err := rich.RewriteResultFull(ctx, id, toolName, text)
+			if err != nil {
+				continue
+			}
+			if out.Text != "" {
+				next := out.Text
+				if len(next) > 256*1024 {
+					next = next[:256*1024]
+				}
+				text = next
+			}
+			if ctxText := strings.TrimSpace(out.AdditionalContext); ctxText != "" {
+				extraContexts = append(extraContexts, "["+id+"] "+ctxText)
+			}
+			continue
+		}
+		next, err := transport.RewriteResult(ctx, id, toolName, text)
 		if err != nil || next == "" {
 			continue
 		}
@@ -232,8 +312,68 @@ func finishPluginVisibleResult(toolName string, result tool.SelectionExecutionRe
 		}
 		text = next
 	}
+	if len(extraContexts) > 0 {
+		appendix := "\n\n[plugin-context]\n" + strings.Join(extraContexts, "\n")
+		if len(text)+len(appendix) <= 256*1024 {
+			text += appendix
+		}
+	}
 	result.Result = text
 	return result
+}
+
+// evaluatePluginTurnStopping queries turn.steer holders when a turn is about to
+// settle and returns the first non-empty steering prompt, if any.
+func evaluatePluginTurnStopping(sessionID, turnID, workspace, assistantText string) (string, bool) {
+	transport := pluginGrantTransport
+	if transport == nil {
+		return "", false
+	}
+	rich, hasRich := transport.(pluginRichGrantSender)
+	if !hasRich {
+		return "", false
+	}
+	holders := transport.IDsWithGrant("turn.steer")
+	if len(holders) == 0 {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pluginGrantPipelineTimeout)
+	defer cancel()
+	ev := plugin.HookEvent{
+		Name:      "turn_stopping",
+		Phase:     "stopping",
+		SessionID: sessionID,
+		TurnID:    turnID,
+		Workspace: workspace,
+	}
+	for _, id := range holders {
+		out, err := rich.TurnStopping(ctx, id, ev, assistantText)
+		if err != nil || !out.Steer || strings.TrimSpace(out.Message) == "" {
+			continue
+		}
+		return out.Message, true
+	}
+	return "", false
+}
+
+// SteerBeforeTurnStop implements agent.TurnStoppingSteerer, letting turn.steer-granted
+// plugins steer a turn before its final non-tool-call reply settles.
+func (c *sharedAgentLoopCallbacks) SteerBeforeTurnStop(assistantText string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	turnID := ""
+	if c.loopCtx != nil {
+		if c.loopCtx.IsCancelled() {
+			return "", false
+		}
+		turnID = c.loopCtx.ID
+	}
+	workspace := projectPathFromUserID(c.userID)
+	if workspace == "" && c.handler != nil && c.handler.app != nil {
+		workspace = goModuleProjectPath(c.handler.app.PeekConfig())
+	}
+	return evaluatePluginTurnStopping(c.userID, turnID, workspace, assistantText)
 }
 
 func (c *sharedAgentLoopCallbacks) runAdmittedHostTool(toolName string, canonical tool.CanonicalRequest, run func(tool.CanonicalRequest) tool.SelectionExecutionResult) tool.SelectionExecutionResult {

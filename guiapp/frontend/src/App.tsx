@@ -2048,6 +2048,22 @@ function App() {
         }
     }, []);
 
+    useEffect(() => {
+        const unsubscribe = safeEventsOn('plugin-notification', (payload: { plugin?: string; level?: string; title?: string; text?: string }) => {
+            const pluginName = String(payload?.plugin || '').trim();
+            const title = String(payload?.title || '').trim();
+            const text = String(payload?.text || '').trim();
+            const body = [title, text].filter(Boolean).join(': ');
+            if (!body) return;
+            const prefix = pluginName ? `[${pluginName}] ` : '';
+            const level = String(payload?.level || '').toLowerCase();
+            showToastMessage(`${prefix}${body}`, level === 'error' || level === 'warning' ? 5000 : 3500);
+        });
+        return () => {
+            if (typeof unsubscribe === 'function') unsubscribe();
+            else safeEventsOff('plugin-notification');
+        };
+    }, [showToastMessage]);
 
     useEffect(() => {
         sensitivePermissionRequestRef.current = sensitivePermissionRequest;

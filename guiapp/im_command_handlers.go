@@ -147,6 +147,11 @@ func (h *IMMessageHandler) handleImmediateIMCommandWithLoop(msg IMUserMessage, t
 	if commandKind == imCommandCancel {
 		return h.cancelCurrentTaskForUser(msg.UserID, responseLang), true
 	}
+	if commandKind == imCommandUnknown {
+		if resp, handled := h.tryDispatchPluginSlashCommand(msg, trimmed, providedLoopCtx); handled {
+			return resp, true
+		}
+	}
 
 	return nil, false
 }
@@ -216,6 +221,7 @@ func (h *IMMessageHandler) resetIMSessionForUser(userID, responseLang string) *I
 		h.app.goalContinuation.CancelPending(userID)
 		h.getGoalStore().Clear(userID)
 	}
+	emitPluginLifecycleEvent("session_end", "end", userID, "", projectPathFromUserID(userID), "reset")
 	return &IMAgentResponse{Text: localizedIMConversationResetMessage(responseLang), ClearUI: true}
 }
 

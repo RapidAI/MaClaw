@@ -203,7 +203,7 @@ func TestEnsureUntrustedDoesNotCompile(t *testing.T) {
 }
 
 func TestGrantLocalBindsHashAndChannel(t *testing.T) {
-	fp := filepath.Join(t.TempDir(), "trusted_plugins.json")
+	fp := filepath.Join(t.TempDir(), "plugin_trust.db")
 	ts := &TrustStore{trusted: map[string]bool{"hello": true}, filePath: fp}
 	ts.GrantLocal("project", "hello", "hash-a", []string{"tool.deny"})
 	if ts.GoModuleTrusted("project", "hello", "hash-b") {
@@ -212,20 +212,19 @@ func TestGrantLocalBindsHashAndChannel(t *testing.T) {
 	if !ts.GoModuleTrusted("project", "hello", "hash-a") {
 		t.Fatal("matching hash must be trusted")
 	}
-	blob, err := os.ReadFile(fp)
-	if err != nil {
-		t.Fatal(err)
+	reloaded := OpenTrustStore(fp)
+	rec, ok := reloaded.Record("project", "hello", "hash-a")
+	if !ok || rec.Channel != "local" {
+		t.Fatalf("reloaded local record %+v ok=%v", rec, ok)
 	}
-	if !bytes.Contains(blob, []byte(`"channel": "local"`)) {
-		t.Fatalf("payload %s", blob)
-	}
-	if bytes.Contains(blob, []byte(`"channel": "catalog"`)) {
+	if _, ok := reloaded.NamedRecord("user", "paid"); ok {
 		t.Fatal("local grant wrote catalog")
 	}
 	ts.GrantCatalog("user", "paid", "hash-c", []string{"prompt.append"})
-	blob, _ = os.ReadFile(fp)
-	if !bytes.Contains(blob, []byte(`"channel": "catalog"`)) {
-		t.Fatalf("catalog grant missing: %s", blob)
+	reloaded2 := OpenTrustStore(fp)
+	catRec, ok := reloaded2.Record("user", "paid", "hash-c")
+	if !ok || catRec.Channel != "catalog" {
+		t.Fatalf("catalog grant missing: %+v ok=%v", catRec, ok)
 	}
 }
 

@@ -7,7 +7,7 @@ import { useVoiceTextSubmit } from "./useVoiceTextSubmit";
 import { cloneWorkflowUIState, useWorkflowState, type WorkflowUIState } from "./useWorkflowState";
 import { changedPreviewFilePath, cloneCodePreviewState, initialState as initialCodePreviewState, previewFocusAfterTabChange, useCodePreviewState, willDismissPreviewAfterClosingAll, willDismissPreviewAfterClosingFile, type CodePreviewUIState } from "./useCodePreviewState";
 import { CloudAgentFilesButton, useCloudAgentPreview } from "./useCloudAgentPreview";
-import { useRunningPluginPreviews } from "../plugins/pluginPreview";
+import { PLUGIN_DRAFT_PROMPT_EVENT, useRunningPluginPreviews } from "../plugins/pluginPreview";
 import { RepoWikiButton, RepoWikiSettingsDialog, useRepoWiki } from "./useRepoWiki";
 import { useBufferQueue } from "./useBufferQueue";
 import type { AttachmentInfo } from "./useBufferQueue";
@@ -6277,6 +6277,25 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 inputRef.current.selectionEnd = text.length;
             }
         });
+    }, [updateInputValue, inputRef]);
+    useEffect(() => {
+        const onPluginDraft = (event: Event) => {
+            const detail = (event as CustomEvent<{ text?: string }>)?.detail;
+            const text = typeof detail?.text === "string" ? detail.text : "";
+            if (!text.trim()) return;
+            updateInputValue(text);
+            requestAnimationFrame(() => {
+                if (inputRef.current) {
+                    inputRef.current.focus();
+                    inputRef.current.style.height = "auto";
+                    inputRef.current.style.height = inputRef.current.scrollHeight + "px";
+                    inputRef.current.selectionStart = text.length;
+                    inputRef.current.selectionEnd = text.length;
+                }
+            });
+        };
+        window.addEventListener(PLUGIN_DRAFT_PROMPT_EVENT, onPluginDraft);
+        return () => window.removeEventListener(PLUGIN_DRAFT_PROMPT_EVENT, onPluginDraft);
     }, [updateInputValue, inputRef]);
     const selectedFileName = selectedFilePath ? selectedFilePath.split(/[/\\]/).pop() || selectedFilePath : "";
     const pinnedNewsRef = useRef<ChatMessage[]>(EMPTY_CHAT_MESSAGES);

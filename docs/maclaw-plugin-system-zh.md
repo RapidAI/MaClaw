@@ -1,4 +1,4 @@
-﻿
+
 # MaClaw 插件系统文档
 
 ## 简介
@@ -200,17 +200,28 @@ mcp:
 `go_module` 和 `native` 是两条 Go 路径。
 
 - `native` 仍是编译期的 `EntryPointProvider`。它在发版时编进宿主，不是安装步骤。
-- `go_module` 才是安装时 sidecar。桌面拿到源码目录、git 或 zip 之后，在这台电脑上离线编译出 `bin/plugin.exe`（非 Windows 是 `bin/plugin`）。宿主用标准输入输出上的 NDJSON 跟这个进程说话。不用 Go 的 `plugin.Open`，也不重新链接 `MaClaw.exe`。HubCenter、浏览器、maclawsrv 和云端节点都不编译插件。
+- `go_module` 才是安装时 sidecar。桌面拿到源码目录、git 或 zip 之后，在这台电脑上离线编译出 `bin/plugin.exe`（非 Windows 是 `bin/plugin`）。宿主用标准输入输出上的**双向 NDJSON 协议**跟这个进程通信（支持按 `id` 复用、实时进度 `tool_progress`、协作取消 `cancel_call`、配置热推 `config_changed` 与权限门控的反向宿主 RPC `host_call`）。不用 Go 的 `plugin.Open`，也不重新链接 `MaClaw.exe`。HubCenter、浏览器、maclawsrv 和云端节点都不编译插件。
 
-参考样例在 `examples/plugins/hello`。它是独立模块 `example.com/hello`，主模块不 import 它。`plugin.yaml` 的类型是 `go_module`，`go_module.module` 与 `go.mod` 的 module 行相同，入口是当前目录。它只登记一个工具 `echo`，把参数 `text` 原样返回。它不声明高级权限，也不带 `ui`，所以 `echo` 不依赖页面。
+参考样例在 `examples/plugins/hello`。它是独立模块 `example.com/hello`，主模块不 import 它。`plugin.yaml` 的类型是 `go_module`，`go_module.module` 与 `go.mod` 的 module 行相同，入口是当前目录。它通过 `plugin.Serve(plugin.Plugin{...})` 注册工具 `echo`、人类斜杠命令 `/hello` 以及 `settings_schema` 配置表单。桌面助手点名这个工具时，`semanticNamedPluginNeeds` 发出能力需求 `x:plugin:hello:echo`，模型看到的函数名是 `plugin__hello__echo`。
 
-桌面助手点名这个工具时，`semanticNamedPluginNeeds` 发出能力需求 `x:plugin:hello:echo`。模型看到的函数名是 `plugin__hello__echo`。只说安装名 `hello` 不会把该插件的每个工具都钉上。
+### 核心能力（对标 DeepSeek Harness）
 
-没有高级授权时，hook 只在准入已经成功之后观察：收得到事件名，收不到参数正文，也不能改结果。`coding.tools` 才让编程回合选用该插件的工具，并且不把 hook 接到编程代理自己的工具执行上。本机安装时，信任对话框列出声明的每一项权限，这台电脑上的人接受风险后才写入授权。目录上架则由管理员把勾选的高级名字冻结成 `approved_permissions`；目录安装用的是这份冻结集，不能再用本机对话框绕过。
+1. **SQLite 关系存储**：信任记录（`plugin_trust.db`）、插件运行状态、构建记录、运行时配置覆盖与插件隔离 KV 全部落盘至 SQLite（`<plugin_root>/data/plugin.db`），不使用 JSON 持久化。
+2. **声明式配置表单与热更新**：在 `plugin.yaml` 中声明 `settings_schema`（支持 `string`/`number`/`boolean`/`select` 及 `secret: true` 掩码）。修改运行时配置写入 SQLite，不改动 `plugin.yaml` 也不破坏 `source_sha256`，保存后直接通过 `config_changed` 热推送到运行中插件，无需重新编译。
+3. **人类斜杠命令（`Commands`）**：插件可注册 `/<cmd>`（或 `/<plugin>:<cmd>`）命令，免消耗 LLM 回合直接执行；宿主内置命令始终优先，不可被插件覆盖。
+4. **双向宿主服务（`plugin.HostFrom(ctx)`）**：
+   - `KVGet` / `KVSet` / `KVDelete` / `KVList`：按插件隔离的 SQLite 键值存储（单值 ≤64 KiB，总计 ≤4 MiB）。
+   - `Notify`：非阻塞桌面通知。
+   - `SessionInfo`：读取只读会话与工作区元数据。
+   - `InjectContext`：需持有 `session.context` 高级权限，向下一轮会话注入模型可见上下文。
+5. **增强的生命周期与拦截管线**：
+   - 观察者 hook（基础权限，不含参数原文）：`pre_tool_call`、`post_tool_call`、`tool_result`、`turn_start`、`turn_end`、`session_start`、`session_end`。
+   - 高级授权：`prompt.append`、`tool.deny`（可检查工具参数并返回 `Allow` / `Deny` / `Ask`）、`tool.rewrite_args`（宿主复验契约与工作区路径禁闭）、`tool.rewrite_result`（支持附加 `AdditionalContext`）、`session.context`、`coding.tools`、`turn.steer`。
+   - 本机安装时信任对话框列出每一项权限；目录上架则由管理员冻结为 `approved_permissions`。
 
 ### 预览区界面
 
-带 `ui.enabled: true` 的插件，在受信任、已启用且正在运行时，可以在助手预览区已有的右缘标签里打开一页。地址只由宿主拼成 `http://127.0.0.1:<port>/`，页面和宿主页面隔离，不开系统窗口，也不加在聊天顶栏。`hello` 没有 `ui`，因此不会多出这个标签。以后可以另加一个很小的带界面样例，不改 `echo`。
+带 `ui.enabled: true` 的插件，在受信任、已启用且正在运行时，可以在助手预览区已有的右缘标签里打开一页。地址只由宿主拼成 `http://127.0.0.1:<port>/`，页面和宿主页面隔离，不开系统窗口，也不加在聊天顶栏。宿主会通过 `postMessage({ type: "maclaw:theme", theme: "dark"|"light" })` 同步主题，并接受同源受控消息 `{ type: "maclaw:copy"|"maclaw:draft", text }`。
 
 ### 没有 Go 时
 

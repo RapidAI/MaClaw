@@ -30,19 +30,20 @@ func nextProtoID(prefix string) string {
 // Hooks is the manifest subscription list. Observer events go only to a
 // healthy plugin that named that event.
 type LivePlugin struct {
-	Name  string
-	Root  string
-	Tools []ToolInfo
-	Hooks []string
+	Name     string
+	Root     string
+	Tools    []ToolInfo
+	Commands []CommandInfo
+	Hooks    []string
 	// UIPort is written by the protocol read loop and read by LiveProcess.
 	// Both sides use the supervisor mutex.
 	UIPort      int
 	toolTimeout time.Duration
 	Grants      []string
-	Session *Session
-	cmd     *exec.Cmd
-	kill    func()
-	done    chan struct{}
+	Session     *Session
+	cmd         *exec.Cmd
+	kill        func()
+	done        chan struct{}
 	// exited closes after cmd.Wait returns so a caller replacing or removing
 	// the tree can wait for the executable lock to be released.
 	exited chan struct{}
@@ -53,6 +54,9 @@ type LivePlugin struct {
 	published chan struct{}
 	// stopReason is written under s.mu before done is closed.
 	stopReason string
+
+	progressMu sync.Mutex
+	progress   map[string]func(text string, percent int)
 }
 
 // GoModuleSupervisor starts go_module sidecars. It never calls plugin.Bootstrap.
@@ -79,6 +83,7 @@ type GoModuleSupervisor struct {
 	// uiPortNotify reloads the preview. A positive port is a loopback mount.
 	// Port 0 means the page is gone. It is not called with s.mu held.
 	uiPortNotify func(name, scope string, port int)
+	hostServices HostServiceCallbacks
 }
 
 // NewGoModuleSupervisor builds a supervisor. trust may be nil for hash-only decisions.
@@ -194,6 +199,7 @@ func (s *GoModuleSupervisor) Stop(name string) {
 	}
 	if lp != nil {
 		s.dropUIPreview(lp.Name, lp.scope)
+		s.notifyLifecycle(lp.Name)
 	}
 }
 
@@ -223,6 +229,7 @@ func (s *GoModuleSupervisor) StopScoped(name, scope string) {
 		lp.kill()
 	}
 	s.dropUIPreview(lp.Name, lp.scope)
+	s.notifyLifecycle(lp.Name)
 	s.waitExited(lp, 3*time.Second)
 }
 
@@ -329,6 +336,7 @@ func (s *GoModuleSupervisor) retireUnhealthy(lp *LivePlugin, reason string) {
 		return
 	}
 	s.dropUIPreview(lp.Name, lp.scope)
+	s.notifyLifecycle(lp.Name)
 }
 
 // dropUIPreview tells the host to reload and drop the mounted page.
@@ -391,6 +399,7 @@ func (s *GoModuleSupervisor) StopScope(scope string) []*LivePlugin {
 		}
 		// The exit watcher sees suppress and does not drop the page.
 		s.dropUIPreview(lp.Name, lp.scope)
+		s.notifyLifecycle(lp.Name)
 	}
 	return stopped
 }
@@ -479,6 +488,7 @@ func (s *GoModuleSupervisor) StopAll() {
 		if lp.kill != nil {
 			lp.kill()
 		}
+		s.notifyLifecycle(lp.Name)
 	}
 }
 
@@ -628,6 +638,7 @@ func (s *GoModuleSupervisor) ensure(ctx context.Context, root, scope string, for
 	// ui_ready is handled before list_tools returns, so the port is already
 	// stored and this process was not live yet. Deliver it after publish.
 	s.deliverUIPort(lp, port)
+	s.notifyLifecycle(man.Name)
 	return EnsureResult{Status: StatusRunning, Tools: lp.Tools, Action: action}, nil
 }
 
@@ -685,7 +696,8 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
-	env := runtimeEnvWithData(man, dataDir)
+	effectiveSettings, _ := ResolveEffectiveSettings(root, man)
+	env := runtimeEnvWithSettings(man, dataDir, effectiveSettings)
 	if s.spawn != nil {
 		cmd, stdin, stdout, err = s.spawn(ctx, bin, dataDir, env)
 	} else {
@@ -734,6 +746,7 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		cmd:         cmd,
 		exited:      make(chan struct{}),
 		toolTimeout: CallToolTimeout(timeoutSec),
+		progress:    map[string]func(text string, percent int){},
 	}
 	if cmd == nil || cmd.Process == nil {
 		// A test seam may not start a real process; nothing will ever wait on it.
@@ -775,6 +788,17 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		// A refused ui_ready is a protocol error. The tool process keeps running.
 		plog.protocol(reason)
 	})
+	lp.Session.SetHostCallHandler(func(_ context.Context, req ProtocolMessage) ProtocolMessage {
+		return s.handleHostCall(lp, req)
+	})
+	lp.Session.SetProgressHandler(func(callID, text string, percent int) {
+		lp.progressMu.Lock()
+		cb := lp.progress[callID]
+		lp.progressMu.Unlock()
+		if cb != nil {
+			cb(text, percent)
+		}
+	})
 	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := lp.Session.Request(listCtx, ProtocolMessage{ID: "list-1", Method: "list_tools"})
@@ -787,6 +811,7 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		return nil, err
 	}
 	lp.Tools = resp.Tools
+	lp.Commands = resp.Commands
 	pid := 0
 	if cmd != nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
@@ -831,6 +856,12 @@ func (s *GoModuleSupervisor) healthLoop(lp *LivePlugin) {
 // CallTool sends call_tool. A parsed ok:false is returned as a finished message, not an error,
 // so the caller can record plugin_tool_error instead of an unknown in-flight call.
 func (s *GoModuleSupervisor) CallTool(ctx context.Context, name, tool string, args map[string]any) (ProtocolMessage, error) {
+	return s.CallToolWithOptions(ctx, name, tool, args, CallToolOptions{})
+}
+
+// CallToolWithOptions sends call_tool with optional session metadata, live progress callback,
+// and cooperative cancel_call on caller cancellation.
+func (s *GoModuleSupervisor) CallToolWithOptions(ctx context.Context, name, tool string, args map[string]any, opt CallToolOptions) (ProtocolMessage, error) {
 	s.mu.Lock()
 	lp := s.live[name]
 	s.mu.Unlock()
@@ -838,6 +869,22 @@ func (s *GoModuleSupervisor) CallTool(ctx context.Context, name, tool string, ar
 		return ProtocolMessage{}, fmt.Errorf("plugin %s is not running", name)
 	}
 	id := nextProtoID("call")
+	if opt.OnProgress != nil {
+		lp.progressMu.Lock()
+		if lp.progress == nil {
+			lp.progress = map[string]func(text string, percent int){}
+		}
+		lp.progress[id] = opt.OnProgress
+		lp.progressMu.Unlock()
+		defer func() {
+			lp.progressMu.Lock()
+			delete(lp.progress, id)
+			lp.progressMu.Unlock()
+		}()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	callCtx := ctx
 	var cancel context.CancelFunc
 	if lp.toolTimeout > 0 {
@@ -845,13 +892,29 @@ func (s *GoModuleSupervisor) CallTool(ctx context.Context, name, tool string, ar
 		defer cancel()
 	}
 	started := time.Now()
-	resp, err := lp.Session.Request(callCtx, ProtocolMessage{ID: id, Method: "call_tool", Name: tool, Args: args})
+	resp, err := lp.Session.Request(callCtx, ProtocolMessage{
+		ID:        id,
+		Method:    "call_tool",
+		Name:      tool,
+		Args:      args,
+		SessionID: opt.SessionID,
+		Workspace: opt.Workspace,
+	})
 	status := "ok"
 	if err != nil {
 		status = "error"
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) {
+			status = "canceled"
+			// Cooperative cancel keeps the sidecar healthy and running.
+			cancelCtx, cancelDone := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_, _ = lp.Session.Request(cancelCtx, ProtocolMessage{ID: nextProtoID("cancel"), Method: "cancel_call", CallID: id})
+			cancelDone()
+		} else if errors.Is(err, context.DeadlineExceeded) {
 			status = "timeout"
-			// A call timeout kills the process. It does not count as a crash.
+			cancelCtx, cancelDone := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			_, _ = lp.Session.Request(cancelCtx, ProtocolMessage{ID: nextProtoID("cancel"), Method: "cancel_call", CallID: id})
+			cancelDone()
+			// A call timeout retires the hung sidecar. It does not count as a crash.
 			s.retireUnhealthy(lp, callTimedOutError)
 		}
 	} else if !resp.OK {
@@ -921,10 +984,14 @@ func clipToolError(s string) string {
 }
 
 func runtimeEnv(man *PluginManifest) []string {
-	return runtimeEnvWithData(man, "")
+	return runtimeEnvWithSettings(man, "", nil)
 }
 
 func runtimeEnvWithData(man *PluginManifest, dataDir string) []string {
+	return runtimeEnvWithSettings(man, dataDir, nil)
+}
+
+func runtimeEnvWithSettings(man *PluginManifest, dataDir string, effective map[string]string) []string {
 	env := []string{"GOMAXPROCS=1"}
 	if dataDir != "" {
 		env = append(env, "MACLAW_PLUGIN_DATA="+dataDir)
@@ -939,15 +1006,34 @@ func runtimeEnvWithData(man *PluginManifest, dataDir string) []string {
 			}
 		}
 	}
+	merged := map[string]string{}
 	if man != nil {
+		for _, f := range man.SettingsSchema {
+			if safeSettingEnvKey(f.Key) && f.Default != "" {
+				merged[f.Key] = f.Default
+			}
+		}
 		for k, v := range man.Settings {
 			if !safeSettingEnvKey(k) {
 				continue
 			}
-			if text, ok := v.(string); ok && !strings.ContainsRune(text, '\x00') {
-				env = append(env, "MACLAW_PLUGIN_SETTING_"+k+"="+text)
+			if text, ok := stringifySettingValue(v); ok && !strings.ContainsRune(text, '\x00') {
+				merged[k] = text
 			}
 		}
+	}
+	for k, v := range effective {
+		if safeSettingEnvKey(k) && !strings.ContainsRune(v, '\x00') {
+			merged[k] = v
+		}
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		env = append(env, "MACLAW_PLUGIN_SETTING_"+k+"="+merged[k])
 	}
 	return env
 }
@@ -1128,13 +1214,11 @@ func (s *GoModuleSupervisor) grantedRequest(ctx context.Context, name, grant str
 // Decide asks one tool.deny holder. A missing grant does not send hook_decide.
 // An ok:false, malformed, timed-out, or crashed response does not deny.
 func (s *GoModuleSupervisor) Decide(ctx context.Context, name, toolName string, args map[string]any) (bool, error) {
-	resp, ok, err := s.grantedRequest(ctx, name, "tool.deny", ProtocolMessage{
-		Method: "hook_decide", Name: toolName, Args: args,
-	})
-	if !ok || err != nil || !resp.OK {
+	out, err := s.DecideFull(ctx, name, toolName, args)
+	if err != nil {
 		return false, err
 	}
-	return resp.Deny != nil && *resp.Deny, nil
+	return out.Action == "deny", nil
 }
 
 // RewriteArgs asks one tool.rewrite_args holder. A missing grant returns no args.
@@ -1152,13 +1236,11 @@ func (s *GoModuleSupervisor) RewriteArgs(ctx context.Context, name, toolName str
 // RewriteResult asks one tool.rewrite_result holder. The text is capped.
 // An ok:false response keeps the original result text.
 func (s *GoModuleSupervisor) RewriteResult(ctx context.Context, name, toolName, text string) (string, error) {
-	resp, ok, err := s.grantedRequest(ctx, name, "tool.rewrite_result", ProtocolMessage{
-		Method: "hook_rewrite_result", Name: toolName, Text: text,
-	})
-	if !ok || err != nil || !resp.OK {
+	out, err := s.RewriteResultFull(ctx, name, toolName, text)
+	if err != nil {
 		return "", err
 	}
-	return clipToolText(resp.Text), nil
+	return out.Text, nil
 }
 
 // PromptAppend asks one prompt.append holder. Oversize or ok:false is skipped.

@@ -41,7 +41,39 @@ export function pluginPreviewURL(port: number): string {
     return `http://127.0.0.1:${port}/`;
 }
 
+export function pluginPreviewOrigin(port: number): string {
+    return `http://127.0.0.1:${port}`;
+}
+
 export const OPEN_PLUGIN_PREVIEW_EVENT = 'maclaw:open-plugin-preview';
+export const PLUGIN_DRAFT_PROMPT_EVENT = 'maclaw:plugin-draft-prompt';
+
+export type PluginBridgeAction =
+    | { type: 'maclaw:copy'; text: string }
+    | { type: 'maclaw:draft'; text: string };
+
+const MAX_PLUGIN_BRIDGE_TEXT = 64 * 1024;
+
+// parsePluginBridgeMessage validates a postMessage event from a loopback plugin iframe.
+// Sandboxed iframes without allow-same-origin report origin "null"; callers MUST also
+// verify event.source === iframe.contentWindow. Any other origin is rejected.
+export function parsePluginBridgeMessage(
+    origin: string,
+    port: number,
+    data: unknown,
+): PluginBridgeAction | null {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (origin !== pluginPreviewOrigin(port) && origin !== 'null') return null;
+    if (!data || typeof data !== 'object') return null;
+    const rec = data as Record<string, unknown>;
+    const type = rec.type;
+    const text = typeof rec.text === 'string' ? rec.text : '';
+    if (!text || text.length > MAX_PLUGIN_BRIDGE_TEXT) return null;
+    if (type === 'maclaw:copy' || type === 'maclaw:draft') {
+        return { type, text };
+    }
+    return null;
+}
 
 // useRunningPluginPreviews reads the installed list. No installs means no
 // preview pages, so the preview mode stays absent.

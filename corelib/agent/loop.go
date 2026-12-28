@@ -938,9 +938,17 @@ type LLMFinalizationGuard interface {
 	TryFinalizeLLMResponse() bool
 }
 
+// TurnStoppingSteerer is an optional host callback queried right before a
+// normal non-tool-call reply settles (for example, turn.steer-granted plugins).
+// Returning a non-empty prompt injects a host user message and continues the loop.
+type TurnStoppingSteerer interface {
+	SteerBeforeTurnStop(assistantText string) (string, bool)
+}
+
 const (
 	maxFreeReplansPerLoop = 64
 	maxLLMRetries         = 5
+	maxPluginTurnSteers   = 2
 )
 
 // Tests shorten these. Production delays are 2s, 4s, 8s, 16s, and 32s.
@@ -2215,6 +2223,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 	skillObligationNudges := 0
 	contentRetrievalStopNudges := 0
 	routedWorkStopNudges := 0
+	pluginTurnSteers := 0
 	// routedWorkKept is the assistant report written after a tool had already
 	// run, captured the first time a routed-work reminder refuses to finish.
 	// A later reminder often draws only an acknowledgement. The hard exit
@@ -4563,6 +4572,20 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 						desktopFinishForced = true
 						gate.ArmDesktopFinishStep()
 						disposeSurface(ToolSurfaceResponseSettled)
+						continue
+					}
+				}
+			}
+			if iteration+1 < maxIter && pluginTurnSteers < maxPluginTurnSteers && !hostStopCauseStops(cb) {
+				if steerer, ok := cb.(TurnStoppingSteerer); ok && steerer != nil {
+					if steerMsg, ok := steerer.SteerBeforeTurnStop(finalText); ok && strings.TrimSpace(steerMsg) != "" {
+						pluginTurnSteers++
+						disposeSurface(ToolSurfaceResponseSettled)
+						conversation = append(conversation, map[string]interface{}{
+							"role":    "user",
+							"content": steerMsg,
+						})
+						historyDelta = append(historyDelta, HostUserEntry(steerMsg))
 						continue
 					}
 				}

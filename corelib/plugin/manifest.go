@@ -32,14 +32,15 @@ var typeConfigKeys = map[string]bool{
 // It captures all known top-level fields. Type-specific config sections
 // (mcp, local_mcp, nlskill) are extracted separately from the raw map.
 type rawManifest struct {
-	Name        string                 `yaml:"name"`
-	Version     string                 `yaml:"version,omitempty"`
-	Description string                 `yaml:"description,omitempty"`
-	Type        PluginType             `yaml:"type"`
-	Author      string                 `yaml:"author,omitempty"`
-	Tags        []string               `yaml:"tags,omitempty"`
-	Platforms   []string               `yaml:"platforms,omitempty"`
+	Name            string                 `yaml:"name"`
+	Version         string                 `yaml:"version,omitempty"`
+	Description     string                 `yaml:"description,omitempty"`
+	Type            PluginType             `yaml:"type"`
+	Author          string                 `yaml:"author,omitempty"`
+	Tags            []string               `yaml:"tags,omitempty"`
+	Platforms       []string               `yaml:"platforms,omitempty"`
 	Settings        map[string]interface{} `yaml:"settings,omitempty"`
+	SettingsSchema  []SettingSchemaField   `yaml:"settings_schema,omitempty"`
 	ManifestVersion int                    `yaml:"manifest_version,omitempty"`
 	SDKAPI          string                 `yaml:"sdk_api,omitempty"`
 	MinHostBuild    int                    `yaml:"min_host_build,omitempty"`
@@ -101,6 +102,7 @@ func ParseManifestBytes(data []byte) (*PluginManifest, error) {
 		Tags:            rm.Tags,
 		Platforms:       rm.Platforms,
 		Settings:        rm.Settings,
+		SettingsSchema:  rm.SettingsSchema,
 		RawTypeConfig:   rawTypeConfig,
 		ManifestVersion: rm.ManifestVersion,
 		SDKAPI:          rm.SDKAPI,
@@ -118,17 +120,23 @@ func ParseManifestBytes(data []byte) (*PluginManifest, error) {
 
 // Advanced permission names. Basic capabilities are not listed here.
 var advancedPermissionNames = map[string]bool{
-	"prompt.append":      true,
-	"tool.deny":          true,
-	"tool.rewrite_args":  true,
+	"prompt.append":       true,
+	"tool.deny":           true,
+	"tool.rewrite_args":   true,
 	"tool.rewrite_result": true,
-	"session.context":    true,
-	"coding.tools":       true,
+	"session.context":     true,
+	"coding.tools":        true,
+	"turn.steer":          true,
 }
 
 var observerHookNames = map[string]bool{
 	"pre_tool_call":  true,
 	"post_tool_call": true,
+	"tool_result":    true,
+	"turn_start":     true,
+	"turn_end":       true,
+	"session_start":  true,
+	"session_end":    true,
 }
 
 func fillGoModule(m *PluginManifest, raw any) error {
@@ -138,6 +146,11 @@ func fillGoModule(m *PluginManifest, raw any) error {
 	for _, name := range m.Permissions {
 		if !advancedPermissionNames[name] {
 			return fmt.Errorf("plugin manifest: unknown permission %q", name)
+		}
+	}
+	if len(m.SettingsSchema) > 0 {
+		if err := validateSettingsSchema(m.SettingsSchema); err != nil {
+			return err
 		}
 	}
 	spec := &GoModuleSpec{Entry: ".", ToolTimeoutSec: 30}
@@ -197,14 +210,15 @@ func validateModuleEntry(entry string) error {
 func FormatManifestFile(m *PluginManifest) ([]byte, error) {
 	// Marshal the known fields first.
 	rm := rawManifest{
-		Name:        m.Name,
-		Version:     m.Version,
-		Description: m.Description,
-		Type:        m.Type,
-		Author:      m.Author,
-		Tags:        m.Tags,
-		Platforms:   m.Platforms,
+		Name:            m.Name,
+		Version:         m.Version,
+		Description:     m.Description,
+		Type:            m.Type,
+		Author:          m.Author,
+		Tags:            m.Tags,
+		Platforms:       m.Platforms,
 		Settings:        m.Settings,
+		SettingsSchema:  m.SettingsSchema,
 		ManifestVersion: m.ManifestVersion,
 		SDKAPI:          m.SDKAPI,
 		MinHostBuild:    m.MinHostBuild,

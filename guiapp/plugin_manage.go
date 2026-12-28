@@ -2,12 +2,14 @@ package guiapp
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/plugin"
+	"github.com/RapidAI/CodeClaw/corelib/plugin/sandbox"
 )
 
 // GoPluginInstallRequest is a person-chosen directory, git URL, or zip.
@@ -32,30 +34,43 @@ type GoPluginInstallResult struct {
 	Error         string   `json:"error,omitempty"`
 }
 
+// GoPluginTestResult is the sandboxed plugintest verification outcome for Creator Mode.
+type GoPluginTestResult struct {
+	OK         bool                 `json:"ok"`
+	Tools      []plugin.ToolInfo    `json:"tools,omitempty"`
+	Commands   []plugin.CommandInfo `json:"commands,omitempty"`
+	CallText   string               `json:"call_text,omitempty"`
+	Transcript string               `json:"transcript,omitempty"`
+	Error      string               `json:"error,omitempty"`
+}
+
 // GoPluginInfo is one row on the plugins page.
 type GoPluginInfo struct {
-	Name           string   `json:"name"`
-	Version        string   `json:"version"`
-	Description    string   `json:"description"`
-	Scope          string   `json:"scope"`
-	Root           string   `json:"root"`
-	Status         string   `json:"status"`
-	LastError      string   `json:"last_error,omitempty"`
-	ToolCount      int      `json:"tool_count"`
-	Module         string   `json:"module"`
-	Entry          string   `json:"entry"`
-	SDKAPI         string   `json:"sdk_api"`
-	SourceSHA256   string   `json:"source_sha256"`
-	PID            int      `json:"pid"`
-	CompileMS      int64    `json:"compile_ms"`
-	Hooks          []string `json:"hooks"`
-	AdvancedGrants []string `json:"advanced_grants"`
-	Permissions    []string `json:"permissions"`
-	Channel        string   `json:"channel"`
-	UIEnabled      bool     `json:"ui_enabled"`
-	UITitle        string   `json:"ui_title"`
-	UIPort         int      `json:"ui_port,omitempty"`
-	Shadowed       bool     `json:"shadowed"`
+	Name           string               `json:"name"`
+	Version        string               `json:"version"`
+	Description    string               `json:"description"`
+	Scope          string               `json:"scope"`
+	Root           string               `json:"root"`
+	Status         string               `json:"status"`
+	LastError      string               `json:"last_error,omitempty"`
+	ToolCount      int                  `json:"tool_count"`
+	Tools          []plugin.ToolInfo    `json:"tools,omitempty"`
+	Commands       []plugin.CommandInfo `json:"commands,omitempty"`
+	HasSettings    bool                 `json:"has_settings"`
+	Module         string               `json:"module"`
+	Entry          string               `json:"entry"`
+	SDKAPI         string               `json:"sdk_api"`
+	SourceSHA256   string               `json:"source_sha256"`
+	PID            int                  `json:"pid"`
+	CompileMS      int64                `json:"compile_ms"`
+	Hooks          []string             `json:"hooks"`
+	AdvancedGrants []string             `json:"advanced_grants"`
+	Permissions    []string             `json:"permissions"`
+	Channel        string               `json:"channel"`
+	UIEnabled      bool                 `json:"ui_enabled"`
+	UITitle        string               `json:"ui_title"`
+	UIPort         int                  `json:"ui_port,omitempty"`
+	Shadowed       bool                 `json:"shadowed"`
 }
 
 // GoPluginCatalogRow is a visible HubCenter row. PR7 fills this from the
@@ -181,6 +196,8 @@ func (a *App) ListGoPlugins(projectDir string) ([]GoPluginInfo, error) {
 		if pid, tools, uiPort, ok := sup.LiveProcess(row.Name); ok {
 			info.PID = pid
 			info.ToolCount = tools
+			info.Tools = sup.Tools(row.Name)
+			info.Commands = sup.Commands(row.Name)
 			info.Status = plugin.StatusRunning
 			if info.UIEnabled && uiPort >= 1 && uiPort <= 65535 {
 				info.UIPort = uiPort
@@ -189,6 +206,64 @@ func (a *App) ListGoPlugins(projectDir string) ([]GoPluginInfo, error) {
 			info.Status = plugin.StatusUnhealthy
 		}
 		out = append(out, info)
+	}
+	return out, nil
+}
+
+// GetGoPluginSettings returns the redacted schema-driven configuration form for one plugin.
+func (a *App) GetGoPluginSettings(name, scope, projectDir string) (plugin.SettingsDescriptor, error) {
+	root, err := a.goPluginRoot(name, scope, projectDir)
+	if err != nil {
+		return plugin.SettingsDescriptor{}, err
+	}
+	man, err := plugin.ParseManifestFile(filepath.Join(root, "plugin.yaml"))
+	if err != nil {
+		return plugin.SettingsDescriptor{}, err
+	}
+	return plugin.DescribeSettings(root, scope, man)
+}
+
+// SaveGoPluginSettings validates and persists runtime settings in SQLite without
+// modifying plugin.yaml or source_sha256, then hot-pushes config_changed to a running sidecar.
+func (a *App) SaveGoPluginSettings(name, scope, projectDir string, updates map[string]plugin.SettingUpdate, expectedRevision int64) (plugin.SettingsDescriptor, error) {
+	root, err := a.goPluginRoot(name, scope, projectDir)
+	if err != nil {
+		return plugin.SettingsDescriptor{}, err
+	}
+	man, err := plugin.ParseManifestFile(filepath.Join(root, "plugin.yaml"))
+	if err != nil {
+		return plugin.SettingsDescriptor{}, err
+	}
+	_, effective, err := plugin.UpdatePluginSettings(root, man, updates, expectedRevision)
+	if err != nil {
+		return plugin.SettingsDescriptor{}, err
+	}
+	status := plugin.StatusDisabled
+	if sup := a.pluginSupervisor(); sup != nil && sup.Running(man.Name) {
+		if pushErr := sup.PushConfigChanged(context.Background(), man.Name, effective); pushErr != nil {
+			log.Printf("[plugin] config_changed plugin=%s: %v", man.Name, pushErr)
+		}
+		status = plugin.StatusRunning
+	} else if st, rerr := plugin.ReadModuleState(root); rerr == nil && st.Status != "" {
+		status = st.Status
+	}
+	a.emitGoPluginState(man.Name, scope, status)
+	return plugin.DescribeSettings(root, scope, man)
+}
+
+// TestGoPluginDir runs plugintest in an isolated temporary sandbox without installing
+// or registering the plugin in the running MaClaw supervisor.
+func (a *App) TestGoPluginDir(dir string) (GoPluginTestResult, error) {
+	res, err := sandbox.Run(context.Background(), sandbox.Options{Dir: dir})
+	out := GoPluginTestResult{
+		OK:         err == nil && res.CallOK,
+		Tools:      res.Tools,
+		Commands:   res.Commands,
+		CallText:   res.CallText,
+		Transcript: res.Transcript,
+	}
+	if err != nil {
+		out.Error = err.Error()
 	}
 	return out, nil
 }
@@ -462,6 +537,7 @@ func goPluginInfoFrom(row plugin.InstalledPlugin) GoPluginInfo {
 		Channel:        row.Channel,
 		UIEnabled:      row.UIEnabled,
 		UITitle:        row.UITitle,
+		HasSettings:    row.HasSettings,
 		Shadowed:       row.Shadowed,
 	}
 }

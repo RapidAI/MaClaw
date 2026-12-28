@@ -11,6 +11,9 @@ const installCatalog = vi.hoisted(() => vi.fn());
 const confirmCatalog = vi.hoisted(() => vi.fn());
 const showConfirm = vi.hoisted(() => vi.fn());
 const enablePlugin = vi.hoisted(() => vi.fn());
+const getSettings = vi.hoisted(() => vi.fn());
+const saveSettings = vi.hoisted(() => vi.fn());
+const testPluginDir = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
     ListGoPlugins: (...args: unknown[]) => listPlugins(...args),
@@ -29,6 +32,9 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     OpenGoPluginUserDir: vi.fn().mockResolvedValue(undefined),
     SelectGoPluginZip: vi.fn().mockResolvedValue(''),
     SelectProjectDir: vi.fn().mockResolvedValue(''),
+    GetGoPluginSettings: (...args: unknown[]) => getSettings(...args),
+    SaveGoPluginSettings: (...args: unknown[]) => saveSettings(...args),
+    TestGoPluginDir: (...args: unknown[]) => testPluginDir(...args),
 }));
 
 vi.mock('../../../wailsjs/runtime', () => ({
@@ -60,6 +66,9 @@ beforeEach(() => {
     showConfirm.mockResolvedValue(false);
     enablePlugin.mockReset();
     enablePlugin.mockResolvedValue({});
+    getSettings.mockReset();
+    saveSettings.mockReset();
+    testPluginDir.mockReset();
 });
 
 describe('PluginManagementPanel', () => {
@@ -263,5 +272,57 @@ describe('PluginManagementPanel', () => {
         expect(lists).toHaveLength(reads);
         expect(screen.getByTestId('plugins-row-from-b')).toBeTruthy();
         expect(screen.queryByTestId('plugins-row-from-a')).toBeNull();
+    });
+
+    it('opens schema-driven settings modal, preserves existing secret, and hot-saves', async () => {
+        listPlugins.mockResolvedValue([
+            {
+                name: 'hello',
+                scope: 'user',
+                status: 'running',
+                tool_count: 1,
+                has_settings: true,
+                commands: [{ name: 'hello', description: 'Greet' }],
+            },
+        ]);
+        getSettings.mockResolvedValue({
+            plugin_name: 'hello',
+            scope: 'user',
+            revision: 3,
+            fields: [
+                { key: 'greeting', type: 'string', title: 'Greeting', value: 'hi', has_value: true, secret: false, required: false, overridden: false },
+                { key: 'api_key', type: 'string', title: 'API Key', value: '', has_value: true, secret: true, required: false, overridden: true },
+            ],
+        });
+        saveSettings.mockResolvedValue({ plugin_name: 'hello', scope: 'user', revision: 4, fields: [] });
+
+        render(<PluginManagementPanel />);
+        expect(await screen.findByText('命令 1')).toBeTruthy();
+        fireEvent.click(screen.getByTestId('plugins-settings-hello'));
+        expect(await screen.findByTestId('plugins-settings-dialog')).toBeTruthy();
+
+        fireEvent.change(screen.getByTestId('plugins-setting-greeting'), { target: { value: 'hola' } });
+        fireEvent.click(screen.getByTestId('plugins-settings-save'));
+
+        await waitFor(() => expect(saveSettings).toHaveBeenCalledWith(
+            'hello',
+            'user',
+            '',
+            {
+                greeting: { value: 'hola' },
+                api_key: { value: '', preserve: true },
+            },
+            3,
+        ));
+    });
+
+    it('runs sandbox verification inside the install dialog before installing', async () => {
+        testPluginDir.mockResolvedValue({ ok: true, transcript: 'list_tools ok echo\ncall_tool ok ping\n' });
+        render(<PluginManagementPanel />);
+        fireEvent.click(await screen.findByTestId('plugins-install'));
+        fireEvent.change(screen.getByTestId('plugins-source-path'), { target: { value: '/tmp/my-plugin' } });
+        fireEvent.click(screen.getByTestId('plugins-sandbox-test'));
+        await waitFor(() => expect(testPluginDir).toHaveBeenCalledWith('/tmp/my-plugin'));
+        expect(await screen.findByTestId('plugins-sandbox-result')).toBeTruthy();
     });
 });

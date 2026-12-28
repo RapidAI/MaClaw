@@ -14,7 +14,7 @@ import type { CodePreviewUIState } from "./useCodePreviewState";
 import type { CodeFile } from "./useCodePreviewState";
 import type { WorkflowUIState } from "./useWorkflowState";
 import { chromeText } from "../../i18n/chromeText";
-import { OPEN_PLUGIN_PREVIEW_EVENT, pluginPreviewURL, type PluginPreviewPage } from "../plugins/pluginPreview";
+import { OPEN_PLUGIN_PREVIEW_EVENT, PLUGIN_DRAFT_PROMPT_EVENT, parsePluginBridgeMessage, pluginPreviewURL, type PluginPreviewPage } from "../plugins/pluginPreview";
 
 
 export type CodingPlanPreviewApproval = {
@@ -778,7 +778,7 @@ function AssistantPreviewPaneImpl({
                     </div>
                 ) : null}
                 {effectiveMode === "plugin" && visiblePluginPages.length > 0 ? (
-                    <PluginPreviewBody pages={visiblePluginPages} activeName={pluginName} onSelect={setPluginName} />
+                    <PluginPreviewBody pages={visiblePluginPages} activeName={pluginName} onSelect={setPluginName} themeMode={markdownPreviewIsDark(theme.bg, theme.isDark) ? "dark" : "light"} />
                 ) : effectiveMode === "browser" && browserStage ? (
                     <AgentBrowserStage
                         state={browserStage}
@@ -924,12 +924,53 @@ function PluginPreviewBody({
     pages,
     activeName,
     onSelect,
+    themeMode,
 }: {
     pages: PluginPreviewPage[];
     activeName: string;
     onSelect: (name: string) => void;
+    themeMode?: "dark" | "light";
 }) {
     const page = pages.find(item => item.name === activeName) || pages[0];
+    const frameRef = useRef<HTMLIFrameElement | null>(null);
+    const mode = themeMode || "light";
+
+    const sendTheme = useCallback(() => {
+        const win = frameRef.current?.contentWindow;
+        if (!win || !page) return;
+        try {
+            // Sandboxed iframes without allow-same-origin have an opaque ("null") origin,
+            // so targeting the exact loopback origin silently drops theme sync messages.
+            win.postMessage({ type: "maclaw:theme", theme: mode }, "*");
+        } catch {
+            // ignore cross-origin race before iframe navigation settles
+        }
+    }, [mode, page]);
+
+    useEffect(() => {
+        sendTheme();
+    }, [sendTheme]);
+
+    useEffect(() => {
+        if (!page) return;
+        const onMessage = (event: MessageEvent) => {
+            if (event.source !== frameRef.current?.contentWindow) return;
+            const action = parsePluginBridgeMessage(event.origin, page.port, event.data);
+            if (!action) return;
+            if (action.type === "maclaw:copy") {
+                void navigator.clipboard?.writeText?.(action.text);
+                return;
+            }
+            if (action.type === "maclaw:draft") {
+                window.dispatchEvent(new CustomEvent(PLUGIN_DRAFT_PROMPT_EVENT, {
+                    detail: { plugin: page.name, text: action.text },
+                }));
+            }
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+    }, [page]);
+
     return (
         <div data-testid="plugin-preview" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
             <div data-testid="plugin-preview-titles" style={{ display: "flex", gap: 6, padding: "6px 8px", flexShrink: 0 }}>
@@ -945,12 +986,14 @@ function PluginPreviewBody({
                 ))}
             </div>
             <iframe
+                ref={frameRef}
                 key={`${page.name}:${page.pid ?? 0}:${page.port}`}
                 title={page.title}
                 data-testid="plugin-preview-frame"
                 src={pluginPreviewURL(page.port)}
                 sandbox="allow-scripts allow-forms"
                 referrerPolicy="no-referrer"
+                onLoad={sendTheme}
                 style={{ flex: 1, width: "100%", border: 0 }}
             />
         </div>

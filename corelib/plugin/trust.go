@@ -1,10 +1,11 @@
 package plugin
 
 import (
-	"encoding/json"
+	"database/sql"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,16 +13,15 @@ import (
 )
 
 // TrustConfirmFunc is a callback that asks the user whether to trust a
-// project-level plugin.  It receives the plugin name and its directory.
+// project-level plugin. It receives the plugin name and its directory.
 type TrustConfirmFunc func(pluginName, pluginDir string) bool
 
-// TrustStore manages the set of trusted project-level plugins.
-// Trusted names are persisted to ~/.maclaw/data/trusted_plugins.json.
+// TrustStore manages trusted plugins in SQLite (normalized relational tables).
 type TrustStore struct {
 	mu       sync.Mutex
 	trusted  map[string]bool // plugin name → trusted (non-go_module)
 	records  []TrustRecord
-	filePath string // ~/.maclaw/data/trusted_plugins.json
+	filePath string
 	confirm  TrustConfirmFunc
 }
 
@@ -36,32 +36,40 @@ type TrustRecord struct {
 	GrantedAt      string   `json:"granted_at"`
 }
 
-// trustFilePayload is the JSON structure stored on disk.
-// Trusted is the legacy name list. Records are the go_module grants.
-type trustFilePayload struct {
-	Trusted []string      `json:"trusted,omitempty"`
-	Records []TrustRecord `json:"records,omitempty"`
+func normalizeTrustDBPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return filepath.Join(corelib.MaclawDataDir(), trustDBFileName)
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".json") {
+		return strings.TrimSuffix(path, filepath.Ext(path)) + ".db"
+	}
+	return path
 }
 
-// OpenTrustFile loads a trust file at path. Tests pass a temp file so the
-// user profile store stays untouched. A missing file starts empty.
-func OpenTrustFile(path string) *TrustStore {
+// OpenTrustStore loads a SQLite trust database at dbPath.
+func OpenTrustStore(dbPath string) *TrustStore {
 	ts := &TrustStore{
 		trusted:  make(map[string]bool),
-		filePath: path,
+		filePath: normalizeTrustDBPath(dbPath),
 	}
 	ts.load()
 	return ts
 }
 
-// NewTrustStore creates a TrustStore with the given confirmation callback and
-// loads any previously trusted plugins from ~/.maclaw/data/trusted_plugins.json.
-func NewTrustStore(confirm TrustConfirmFunc) *TrustStore {
-	fp := filepath.Join(corelib.MaclawDataDir(), "trusted_plugins.json")
+// OpenTrustFile loads a SQLite trust store mapped from path.
+// Kept as an alias so existing callers passing a temp file path work seamlessly.
+func OpenTrustFile(path string) *TrustStore {
+	return OpenTrustStore(path)
+}
 
+// NewTrustStore creates a TrustStore with the given confirmation callback and
+// loads any previously trusted plugins from ~/.maclaw/data/plugin_trust.db.
+func NewTrustStore(confirm TrustConfirmFunc) *TrustStore {
+	dbPath := filepath.Join(corelib.MaclawDataDir(), trustDBFileName)
 	ts := &TrustStore{
 		trusted:  make(map[string]bool),
-		filePath: fp,
+		filePath: dbPath,
 		confirm:  confirm,
 	}
 	ts.load()
@@ -75,9 +83,9 @@ func (ts *TrustStore) IsTrusted(name string) bool {
 	return ts.trusted[name]
 }
 
-// CheckTrust returns true if the plugin is already trusted.  Otherwise it
+// CheckTrust returns true if the plugin is already trusted. Otherwise it
 // invokes the confirm callback; if the user confirms, the plugin is added to
-// the trusted set and persisted to disk.
+// the trusted set and persisted to SQLite.
 func (ts *TrustStore) CheckTrust(name, dir string) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -88,27 +96,86 @@ func (ts *TrustStore) CheckTrust(name, dir string) bool {
 
 	if ts.confirm != nil && ts.confirm(name, dir) {
 		ts.trusted[name] = true
-		ts.save()
+		ts.saveLegacyTrust(name)
 		return true
 	}
 	return false
 }
 
-// load reads the JSON trust file into the trusted map.
-// If the file does not exist or cannot be parsed, the map stays empty.
-func (ts *TrustStore) load() {
-	data, err := os.ReadFile(ts.filePath)
+func (ts *TrustStore) withDB(create bool, fn func(db *sql.DB) error) error {
+	dbPath := normalizeTrustDBPath(ts.filePath)
+	if !create {
+		if _, err := os.Stat(dbPath); err != nil {
+			return err
+		}
+	}
+	db, err := openSQLiteDB(dbPath, create)
 	if err != nil {
-		return // file missing or unreadable — not an error
+		return err
 	}
-	var payload trustFilePayload
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return
+	defer db.Close()
+	if create {
+		if err := ensureTrustSchema(db); err != nil {
+			return err
+		}
 	}
-	for _, name := range payload.Trusted {
-		ts.trusted[name] = true
-	}
-	ts.records = append([]TrustRecord(nil), payload.Records...)
+	return fn(db)
+}
+
+// load reads trust records from SQLite into memory.
+func (ts *TrustStore) load() {
+	_ = ts.withDB(false, func(db *sql.DB) error {
+		rows, err := db.Query(`SELECT name FROM plugin_legacy_trust`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err == nil && name != "" {
+				ts.trusted[name] = true
+			}
+		}
+		rows.Close()
+
+		recRows, err := db.Query(`
+			SELECT scope, name, source_sha256, channel, granted_at
+			FROM plugin_trust_records
+			ORDER BY scope ASC, name ASC
+		`)
+		if err != nil {
+			return err
+		}
+		var recs []TrustRecord
+		for recRows.Next() {
+			var rec TrustRecord
+			if err := recRows.Scan(&rec.Scope, &rec.Name, &rec.SourceSHA256, &rec.Channel, &rec.GrantedAt); err != nil {
+				recRows.Close()
+				return err
+			}
+			recs = append(recs, rec)
+		}
+		recRows.Close()
+
+		for i := range recs {
+			gRows, err := db.Query(`
+				SELECT grant_name FROM plugin_trust_grants
+				WHERE scope = ? AND name = ?
+				ORDER BY ord ASC, grant_name ASC
+			`, recs[i].Scope, recs[i].Name)
+			if err != nil {
+				return err
+			}
+			for gRows.Next() {
+				var g string
+				if err := gRows.Scan(&g); err == nil && g != "" {
+					recs[i].AdvancedGrants = append(recs[i].AdvancedGrants, g)
+				}
+			}
+			gRows.Close()
+		}
+		ts.records = recs
+		return nil
+	})
 }
 
 // GoModuleTrusted reports whether scope+name is trusted for this exact source hash.
@@ -204,7 +271,7 @@ func (ts *TrustStore) ForgetGoModule(scope, name string) {
 		kept = append(kept, rec)
 	}
 	ts.records = kept
-	ts.save()
+	ts.deleteRecord(scope, name)
 }
 
 func (ts *TrustStore) putRecord(rec TrustRecord) {
@@ -221,27 +288,71 @@ func (ts *TrustStore) putRecord(rec TrustRecord) {
 	if !replaced {
 		ts.records = append(ts.records, rec)
 	}
-	ts.save()
+	ts.saveRecord(rec)
 }
 
-// save writes the trusted map to the JSON file, creating parent directories
-// if needed.
-func (ts *TrustStore) save() {
-	names := make([]string, 0, len(ts.trusted))
-	for name := range ts.trusted {
-		names = append(names, name)
-	}
-	payload := trustFilePayload{Trusted: names, Records: ts.records}
-	data, err := json.MarshalIndent(payload, "", "  ")
+func (ts *TrustStore) saveLegacyTrust(name string) {
+	err := ts.withDB(true, func(db *sql.DB) error {
+		now := time.Now().UTC().Format(time.RFC3339)
+		_, err := db.Exec(`
+			INSERT INTO plugin_legacy_trust (name, trusted_at) VALUES (?, ?)
+			ON CONFLICT(name) DO UPDATE SET trusted_at = excluded.trusted_at
+		`, name, now)
+		return err
+	})
 	if err != nil {
-		log.Printf("WARN: trust store: marshal failed: %v", err)
-		return
+		log.Printf("WARN: trust store: sqlite save legacy trust failed: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(ts.filePath), 0o755); err != nil {
-		log.Printf("WARN: trust store: create dir failed: %v", err)
-		return
+}
+
+func (ts *TrustStore) saveRecord(rec TrustRecord) {
+	err := ts.withDB(true, func(db *sql.DB) error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		if _, err := tx.Exec(`
+			INSERT INTO plugin_trust_records (scope, name, source_sha256, channel, granted_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(scope, name) DO UPDATE SET
+				source_sha256 = excluded.source_sha256,
+				channel = excluded.channel,
+				granted_at = excluded.granted_at
+		`, rec.Scope, rec.Name, rec.SourceSHA256, rec.Channel, rec.GrantedAt); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM plugin_trust_grants WHERE scope = ? AND name = ?`, rec.Scope, rec.Name); err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		for idx, g := range rec.AdvancedGrants {
+			g = strings.TrimSpace(g)
+			if g == "" || seen[g] {
+				continue
+			}
+			seen[g] = true
+			if _, err := tx.Exec(`
+				INSERT INTO plugin_trust_grants (scope, name, grant_name, ord)
+				VALUES (?, ?, ?, ?)
+			`, rec.Scope, rec.Name, g, idx); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		log.Printf("WARN: trust store: sqlite save record failed: %v", err)
 	}
-	if err := writeFileAtomic(ts.filePath, data, 0o644); err != nil {
-		log.Printf("WARN: trust store: write failed: %v", err)
+}
+
+func (ts *TrustStore) deleteRecord(scope, name string) {
+	err := ts.withDB(false, func(db *sql.DB) error {
+		_, err := db.Exec(`DELETE FROM plugin_trust_records WHERE scope = ? AND name = ?`, scope, name)
+		return err
+	})
+	if err != nil && !os.IsNotExist(err) {
+		log.Printf("WARN: trust store: sqlite delete record failed: %v", err)
 	}
 }

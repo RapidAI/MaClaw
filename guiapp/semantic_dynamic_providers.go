@@ -575,6 +575,25 @@ func (c *sharedAgentLoopCallbacks) executeSemanticDynamicProviderWithContext(exe
 		}
 	}
 	c.emitSemanticSelectionProgress(selection, argsJSON)
+	if kind == "plugin" {
+		ws := projectPathFromUserID(c.userID)
+		if ws == "" && c.handler != nil && c.handler.app != nil {
+			ws = goModuleProjectPath(c.handler.app.PeekConfig())
+		}
+		var onProg func(text string, percent int)
+		if c.onProgress != nil {
+			onProg = func(text string, _ int) {
+				if trimmed := strings.TrimSpace(text); trimmed != "" {
+					c.onProgress(trimmed)
+				}
+			}
+		}
+		ctx = withPluginCallMeta(ctx, pluginCallMeta{
+			SessionID:  c.userID,
+			Workspace:  ws,
+			OnProgress: onProg,
+		})
+	}
 	result := catalog.ExecuteSelectionWithEffects(ctx, c.semanticSurface.scope, principal, guiSemanticMCPBridge{handler: c.handler}, guiSemanticSkillBridge{handler: c.handler}, coordinator, selection, argsJSON)
 	return result, true
 }

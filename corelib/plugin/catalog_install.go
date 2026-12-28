@@ -9,8 +9,8 @@ import (
 
 // PrepareCatalogInstall unpacks a signed catalog zip and stops before compile.
 // The trust record stays empty until ConfirmCatalogTrust. The frozen approved
-// array is stored in state.json, which source_sha256 does not cover.
-// A declared advanced name outside that array removes the staged tree.
+// permissions are stored in data/plugin.db, which source_sha256 does not cover.
+// A declared advanced name outside that list removes the staged tree.
 func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw string, stopExisting ...func(name, scope string)) (PreparedInstall, error) {
 	approved, err := ParseApprovedPermissions(approvedRaw)
 	if err != nil {
@@ -64,22 +64,14 @@ func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw st
 	if len(stopExisting) > 0 && stopExisting[0] != nil {
 		stopExisting[0](man.Name, scope)
 	}
-	// Host records are not source. A packaged build-record.json is outside
-	// source_sha256 and could otherwise pair with a shipped binary to skip
-	// compilation; the installer writes both files itself.
+	// Host records are not source. Strip any packaged legacy JSON or SQLite DB
+	// so an archive cannot forge approved_permissions or skip compilation.
 	for _, name := range []string{"build-record.json", "state.json"} {
 		if err := os.Remove(filepath.Join(stage, name)); err != nil && !os.IsNotExist(err) {
 			return PreparedInstall{}, err
 		}
 	}
-	if err := WriteModuleState(stage, ModuleState{
-		Enabled:             false,
-		Status:              StatusUntrusted,
-		InstallChannel:      "catalog",
-		ApprovedPermissions: append([]string(nil), approved...),
-	}); err != nil {
-		return PreparedInstall{}, err
-	}
+	removeStagedPluginDB(stage)
 	hash, err := SourceSHA256(stage)
 	if err != nil {
 		return PreparedInstall{}, err
@@ -102,7 +94,7 @@ func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw st
 	}
 	cleanup = false
 	if backup != "" {
-		// An upgrade keeps the plugin's own data directory, as a local install does.
+		// An upgrade keeps the plugin's own data directory (runtime settings & KV).
 		if dirExists(filepath.Join(backup, "data")) {
 			destData := filepath.Join(dest, "data")
 			if err := os.RemoveAll(destData); err != nil {
@@ -115,7 +107,22 @@ func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw st
 				cleanup = true
 				return PreparedInstall{}, err
 			}
+			_ = clearBuildRecordSQLite(dest)
 		}
+	}
+	if err := WriteModuleState(dest, ModuleState{
+		Enabled:             false,
+		Status:              StatusUntrusted,
+		InstallChannel:      "catalog",
+		ApprovedPermissions: append([]string(nil), approved...),
+	}); err != nil {
+		if backup != "" {
+			restoreCatalogBackup(dest, stage, backup)
+			cleanup = true
+		}
+		return PreparedInstall{}, err
+	}
+	if backup != "" {
 		_ = os.RemoveAll(backup)
 	}
 	return PreparedInstall{

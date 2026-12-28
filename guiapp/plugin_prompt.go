@@ -20,6 +20,7 @@ var pluginPromptAsk func(id, kind string) (string, error)
 var pluginPromptHolders func(grant string) []string
 
 type pluginPromptTurn struct {
+	mu           sync.Mutex
 	session      string
 	appends      []string
 	askedSession map[string]bool
@@ -71,6 +72,14 @@ func resetPluginPromptGrantsForTest() {
 	pluginPromptMu.Unlock()
 }
 
+// invalidatePluginPromptGrants drops cached prompt.append / session.context
+// payloads when a plugin starts, stops, rebuilds, or changes settings.
+func invalidatePluginPromptGrants() {
+	pluginPromptMu.Lock()
+	pluginPromptTurns = map[string]*pluginPromptTurn{}
+	pluginPromptMu.Unlock()
+}
+
 // appendPluginPromptGrants adds accepted plugin sections after the host fences.
 // A prompt that already contains the marker is returned unchanged and does not
 // ask again. A rebuilt prompt replays the accepted bytes and does not ask again.
@@ -84,12 +93,18 @@ func appendPluginPromptGrantsWith(prompt, turnKey string, holders func(string) [
 		return prompt
 	}
 	st := pluginPromptState(turnKey)
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	var extra strings.Builder
 	if st.session != "" {
 		extra.WriteString(st.session)
 	}
 	for _, section := range st.appends {
 		extra.WriteString(section)
+	}
+	if injected := consumePluginInjectedContext(turnKey); injected != "" {
+		st.session += injected
+		extra.WriteString(injected)
 	}
 	if ask != nil && holders != nil {
 		for _, id := range holders("session.context") {

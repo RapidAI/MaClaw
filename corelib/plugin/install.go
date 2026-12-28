@@ -64,6 +64,7 @@ type InstalledPlugin struct {
 	Channel        string   `json:"channel"`
 	UIEnabled      bool     `json:"ui_enabled"`
 	UITitle        string   `json:"ui_title"`
+	HasSettings    bool     `json:"has_settings"`
 	Shadowed       bool     `json:"shadowed"`
 	Enabled        bool     `json:"enabled"`
 }
@@ -208,6 +209,7 @@ func PrepareLocalInstall(ctx context.Context, req LocalInstallRequest, trust *Tr
 		rollback()
 		return PreparedInstall{}, err
 	}
+	removeStagedPluginDB(dest)
 	if backup != "" && dirExists(filepath.Join(backup, "data")) {
 		destData := filepath.Join(dest, "data")
 		if err := os.RemoveAll(destData); err != nil {
@@ -218,6 +220,7 @@ func PrepareLocalInstall(ctx context.Context, req LocalInstallRequest, trust *Tr
 			rollback()
 			return PreparedInstall{}, err
 		}
+		_ = clearBuildRecordSQLite(dest)
 	}
 	if scope == string(ScopeProject) {
 		if err := WriteGitignore(dest); err != nil {
@@ -406,6 +409,7 @@ func scanOneRoot(root, scope string, trust *TrustStore) []InstalledPlugin {
 			view.Hooks = append([]string(nil), man.GoModule.Hooks...)
 		}
 		view.SDKAPI = man.SDKAPI
+		view.HasSettings = len(man.SettingsSchema) > 0 || len(man.Settings) > 0
 		if man.UI != nil && man.UI.Enabled {
 			view.UIEnabled = true
 			view.UITitle = man.UI.Title

@@ -14,12 +14,16 @@ import (
 
 const maxProtocolLine = 1 << 20
 
-// HookEvent is the observer payload. It carries no argument text and no result body.
+// HookEvent is the observer / lifecycle payload.
+// Observer hook_event messages carry no argument text and no result body.
 type HookEvent struct {
-	Name    string `json:"name"`
-	Phase   string `json:"phase"`
-	Tool    string `json:"tool"`
-	Outcome string `json:"outcome,omitempty"`
+	Name      string `json:"name"`
+	Phase     string `json:"phase"`
+	Tool      string `json:"tool,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	TurnID    string `json:"turn_id,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // ToolInfo is one list_tools entry.
@@ -30,30 +34,76 @@ type ToolInfo struct {
 	Required    []string       `json:"required,omitempty"`
 }
 
-// ProtocolMessage is one NDJSON object, used for both requests and responses.
+// CommandInfo is one human slash command returned by list_commands.
+type CommandInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"input_hint,omitempty"`
+}
+
+// DecideOutcome is the structured result of a tool.deny / pre-execute hook.
+// Action is "allow", "deny", or "ask".
+type DecideOutcome struct {
+	Action string // "allow", "deny", "ask"
+	Reason string
+}
+
+// RewriteResultOutcome is the structured result of a tool.rewrite_result hook.
+type RewriteResultOutcome struct {
+	Text              string
+	AdditionalContext string
+}
+
+// SteerOutcome is the structured result of a turn.steer (turn_stopping) hook.
+type SteerOutcome struct {
+	Steer   bool
+	Message string
+}
+
+// ProtocolMessage is one NDJSON frame on the bidirectional stdio pipe.
 type ProtocolMessage struct {
-	ID     string         `json:"id"`
-	Method string         `json:"method,omitempty"`
-	OK     bool           `json:"ok,omitempty"`
-	Error  string         `json:"error,omitempty"`
-	Name   string         `json:"name,omitempty"`
-	Args   map[string]any `json:"args,omitempty"`
-	Event  *HookEvent     `json:"event,omitempty"`
-	Text   string         `json:"text,omitempty"`
-	Tools  []ToolInfo     `json:"tools,omitempty"`
-	Status string         `json:"status,omitempty"`
-	Deny   *bool          `json:"deny,omitempty"`
-	Cancel bool           `json:"cancel,omitempty"`
-	Result any            `json:"result,omitempty"`
-	Port   int            `json:"port,omitempty"`
-	URL    string         `json:"url,omitempty"`
-	Addr   string         `json:"addr,omitempty"`
+	ID                string            `json:"id"`
+	Method            string            `json:"method,omitempty"`
+	Action            string            `json:"action,omitempty"`
+	OK                bool              `json:"ok,omitempty"`
+	Error             string            `json:"error,omitempty"`
+	Name              string            `json:"name,omitempty"`
+	CallID            string            `json:"call_id,omitempty"`
+	SessionID         string            `json:"session_id,omitempty"`
+	TurnID            string            `json:"turn_id,omitempty"`
+	Workspace         string            `json:"workspace,omitempty"`
+	Args              map[string]any    `json:"args,omitempty"`
+	Event             *HookEvent        `json:"event,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	AdditionalContext string            `json:"additional_context,omitempty"`
+	Title             string            `json:"title,omitempty"`
+	Level             string            `json:"level,omitempty"`
+	Key               string            `json:"key,omitempty"`
+	Prefix            string            `json:"prefix,omitempty"`
+	Limit             int               `json:"limit,omitempty"`
+	Found             bool              `json:"found,omitempty"`
+	Items             []string          `json:"items,omitempty"`
+	Data              map[string]any    `json:"data,omitempty"`
+	Settings          map[string]string `json:"settings,omitempty"`
+	Tools             []ToolInfo        `json:"tools,omitempty"`
+	Commands          []CommandInfo     `json:"commands,omitempty"`
+	Status            string            `json:"status,omitempty"`
+	Decision          string            `json:"decision,omitempty"` // allow, deny, ask
+	Reason            string            `json:"reason,omitempty"`
+	Deny              *bool             `json:"deny,omitempty"`
+	Steer             bool              `json:"steer,omitempty"`
+	Cancel            bool              `json:"cancel,omitempty"`
+	Result            any               `json:"result,omitempty"`
+	Percent           int               `json:"percent,omitempty"`
+	Port              int               `json:"port,omitempty"`
+	URL               string            `json:"url,omitempty"`
+	Addr              string            `json:"addr,omitempty"`
 }
 
 // ObserverMutated reports mutation fields on a hook_event response.
 // Those fields are discarded. The call is not a rejection of the host tool.
 func ObserverMutated(msg ProtocolMessage) bool {
-	return msg.Deny != nil || msg.Args != nil || msg.Text != "" || msg.Cancel || msg.Result != nil
+	return msg.Deny != nil || msg.Decision != "" || msg.Args != nil || msg.Text != "" || msg.AdditionalContext != "" || msg.Cancel || msg.Result != nil || msg.Steer
 }
 
 // UIReadyAccepted reports whether a sidecar-initiated ui_ready may be mounted.
@@ -71,8 +121,6 @@ func UIReadyAccepted(msg ProtocolMessage) bool {
 	return true
 }
 
-// uiReadyRefuseReason is the protocol-error text for a ui_ready that must
-// not be mounted. It does not echo the URL or address.
 func uiReadyRefuseReason(msg ProtocolMessage) string {
 	if msg.URL != "" || msg.Addr != "" {
 		return "ui_ready refused: url or addr"
@@ -82,8 +130,6 @@ func uiReadyRefuseReason(msg ProtocolMessage) string {
 
 const uiReadyRefusedMalformed = "ui_ready refused: malformed"
 
-// protocolMethod reads only the method field. A ui_ready whose other fields
-// do not fit ProtocolMessage still has to be refused without killing the process.
 func protocolMethod(line []byte) string {
 	var probe struct {
 		Method string `json:"method"`
@@ -94,17 +140,25 @@ func protocolMethod(line []byte) string {
 	return probe.Method
 }
 
-// Session multiplexes one stdio connection by message id.
+// HostCallHandler handles one sidecar-initiated host_call RPC.
+type HostCallHandler func(ctx context.Context, req ProtocolMessage) ProtocolMessage
+
+// ProgressHandler receives live tool_progress notifications from a sidecar.
+type ProgressHandler func(callID, text string, percent int)
+
+// Session multiplexes one bidirectional stdio connection by message id.
 type Session struct {
 	w io.Writer
 
-	mu        sync.Mutex
-	pending   map[string]chan ProtocolMessage
-	abandoned map[string]struct{}
-	closed    chan struct{}
-	onKill    func(reason string)
-	onUI      func(port int)
-	onNote    func(reason string)
+	mu         sync.Mutex
+	pending    map[string]chan ProtocolMessage
+	abandoned  map[string]struct{}
+	closed     chan struct{}
+	onKill     func(reason string)
+	onUI       func(port int)
+	onNote     func(reason string)
+	onHostCall HostCallHandler
+	onProgress ProgressHandler
 
 	// writeSem serializes stdin writes without making a blocked writer hide
 	// the caller's context deadline.
@@ -112,10 +166,6 @@ type Session struct {
 }
 
 // NewSession starts reading r until EOF or a fatal protocol error.
-// The optional onNote records a non-fatal protocol error and must not stop
-// the session or call Request. Only the first callback is used. A refused
-// ui_ready, including one that does not decode, uses it and keeps reading.
-// The same reason is recorded once per session.
 func NewSession(r io.Reader, w io.Writer, onKill func(string), onUI func(int), onNote ...func(string)) *Session {
 	var note func(string)
 	if len(onNote) > 0 {
@@ -133,6 +183,26 @@ func NewSession(r io.Reader, w io.Writer, onKill func(string), onUI func(int), o
 	}
 	go s.readLoop(r)
 	return s
+}
+
+// SetHostCallHandler installs the handler for reverse sidecar->host RPCs.
+func (s *Session) SetHostCallHandler(fn HostCallHandler) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onHostCall = fn
+	s.mu.Unlock()
+}
+
+// SetProgressHandler installs the callback for tool_progress notifications.
+func (s *Session) SetProgressHandler(fn ProgressHandler) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onProgress = fn
+	s.mu.Unlock()
 }
 
 func (s *Session) readLoop(r io.Reader) {
@@ -158,7 +228,8 @@ func (s *Session) readLoop(r io.Reader) {
 			s.kill("stdout JSON decode: " + err.Error())
 			return
 		}
-		if msg.Method == "ui_ready" {
+		switch msg.Method {
+		case "ui_ready":
 			if UIReadyAccepted(msg) {
 				if s.onUI != nil {
 					s.onUI(msg.Port)
@@ -166,6 +237,21 @@ func (s *Session) readLoop(r io.Reader) {
 			} else {
 				s.noteOnce(noted, uiReadyRefuseReason(msg))
 			}
+			continue
+		case "tool_progress":
+			s.mu.Lock()
+			cb := s.onProgress
+			s.mu.Unlock()
+			if cb != nil {
+				go cb(msg.CallID, msg.Text, msg.Percent)
+			}
+			continue
+		case "host_call":
+			if msg.ID == "" {
+				s.noteOnce(noted, "host_call missing id")
+				continue
+			}
+			go s.dispatchHostCall(msg)
 			continue
 		}
 		s.mu.Lock()
@@ -200,8 +286,38 @@ func (s *Session) readLoop(r io.Reader) {
 	s.kill("")
 }
 
-// noteOnce records one non-fatal protocol error. noted is owned by readLoop.
-// Repeating the same refusal must not stall that loop on another log write.
+func (s *Session) dispatchHostCall(req ProtocolMessage) {
+	s.mu.Lock()
+	handler := s.onHostCall
+	s.mu.Unlock()
+
+	var resp ProtocolMessage
+	if handler == nil {
+		resp = ProtocolMessage{ID: req.ID, OK: false, Error: "host_call unavailable"}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		stopWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-s.closed:
+				cancel()
+			case <-stopWatch:
+			}
+		}()
+		resp = handler(ctx, req)
+		close(stopWatch)
+		cancel()
+		resp.ID = req.ID
+		resp.Method = ""
+	}
+	if s.Closed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.writePayload(ctx, resp)
+}
+
 func (s *Session) noteOnce(noted map[string]struct{}, reason string) {
 	if s.onNote == nil || reason == "" {
 		return
@@ -243,6 +359,41 @@ func (s *Session) Closed() bool {
 	}
 }
 
+func (s *Session) writePayload(ctx context.Context, msg ProtocolMessage) error {
+	blob, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	payload := append(blob, '\n')
+	select {
+	case s.writeSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.closed:
+		return fmt.Errorf("session closed")
+	}
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := s.w.Write(payload)
+		<-s.writeSem
+		writeDone <- err
+	}()
+	select {
+	case werr := <-writeDone:
+		return werr
+	case <-ctx.Done():
+		select {
+		case werr := <-writeDone:
+			return werr
+		default:
+			s.kill("stdin write timed out")
+			return ctx.Err()
+		}
+	case <-s.closed:
+		return fmt.Errorf("session closed")
+	}
+}
+
 // Request writes one message and waits for the matching id.
 func (s *Session) Request(ctx context.Context, msg ProtocolMessage) (ProtocolMessage, error) {
 	if msg.ID == "" {
@@ -263,61 +414,12 @@ func (s *Session) Request(ctx context.Context, msg ProtocolMessage) (ProtocolMes
 	}
 	s.pending[msg.ID] = ch
 	s.mu.Unlock()
-	blob, err := json.Marshal(msg)
-	if err != nil {
+
+	if err := s.writePayload(ctx, msg); err != nil {
 		s.mu.Lock()
 		delete(s.pending, msg.ID)
 		s.mu.Unlock()
 		return ProtocolMessage{}, err
-	}
-	payload := append(blob, '\n')
-	// Acquire the writer slot within the caller's budget. A sidecar that
-	// stops draining stdin must not block before the timeout select below.
-	select {
-	case s.writeSem <- struct{}{}:
-	case <-ctx.Done():
-		s.mu.Lock()
-		delete(s.pending, msg.ID)
-		s.mu.Unlock()
-		return ProtocolMessage{}, ctx.Err()
-	case <-s.closed:
-		s.mu.Lock()
-		delete(s.pending, msg.ID)
-		s.mu.Unlock()
-		return ProtocolMessage{}, fmt.Errorf("session closed")
-	}
-	writeDone := make(chan error, 1)
-	go func() {
-		_, err := s.w.Write(payload)
-		<-s.writeSem
-		writeDone <- err
-	}()
-	var werr error
-	select {
-	case werr = <-writeDone:
-	case <-ctx.Done():
-		select {
-		case werr = <-writeDone:
-		default:
-			// The child is not draining its stdin pipe. Closing the session
-			// (and thereby stopping the process) releases the blocked writer.
-			s.mu.Lock()
-			delete(s.pending, msg.ID)
-			s.mu.Unlock()
-			s.kill("stdin write timed out")
-			return ProtocolMessage{}, ctx.Err()
-		}
-	case <-s.closed:
-		s.mu.Lock()
-		delete(s.pending, msg.ID)
-		s.mu.Unlock()
-		return ProtocolMessage{}, fmt.Errorf("session closed")
-	}
-	if werr != nil {
-		s.mu.Lock()
-		delete(s.pending, msg.ID)
-		s.mu.Unlock()
-		return ProtocolMessage{}, werr
 	}
 	select {
 	case <-ctx.Done():
@@ -330,6 +432,13 @@ func (s *Session) Request(ctx context.Context, msg ProtocolMessage) (ProtocolMes
 		s.mu.Unlock()
 		return ProtocolMessage{}, ctx.Err()
 	case <-s.closed:
+		select {
+		case resp, ok := <-ch:
+			if ok {
+				return resp, nil
+			}
+		default:
+		}
 		return ProtocolMessage{}, fmt.Errorf("session closed")
 	case resp, ok := <-ch:
 		if !ok {
