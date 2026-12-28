@@ -386,7 +386,7 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
         if (!stickRef.current) return;
         const el = logRef.current;
         if (el) el.scrollTop = el.scrollHeight;
-    }, [items, status?.state]);
+    }, [items]);
 
     const autoGrow = () => {
         const el = inputRef.current;
@@ -491,7 +491,7 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
     };
 
     const otherName = thread.direction === 'outgoing'
-        ? thread.title
+        ? collabDisplayTitle(thread)
         : (thread.contact || tailText(lang, 'The other side', '对方'));
 
     return (
@@ -554,17 +554,17 @@ export function BotCollabThreadChat({ thread, api = defaultBotCollabChatApi, pol
                         </div>
                     );
                 })}
-                {status && (status.state === 'queued' || status.state === 'running') ? (
-                    <div className="bot-collab-chat__working" data-testid="bot-collab-chat-working" role="status" aria-live="polite">
-                        <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
-                        <span>
-                            {status.state === 'running'
-                                ? tailText(lang, `${otherName} is running your command…`, `${otherName} 正在执行指令…`)
-                                : tailText(lang, `Queued for ${otherName}…`, `已发送，等待 ${otherName} 接单…`)}
-                        </span>
-                    </div>
-                ) : null}
             </div>
+            {status && (status.state === 'queued' || status.state === 'running') ? (
+                <div className="bot-collab-chat__working" data-testid="bot-collab-chat-working" role="status" aria-live="polite">
+                    <BotAvatar color={botLook.color} shape={botLook.shape} className="bot-rooms__avatar" />
+                    <span>
+                        {status.state === 'running'
+                            ? tailText(lang, `${otherName} is running your command…`, `${otherName} 正在执行指令…`)
+                            : tailText(lang, `Queued for ${otherName}…`, `已发送，等待 ${otherName} 接单…`)}
+                    </span>
+                </div>
+            ) : null}
             <p className="bot-room-chat__answered" data-testid="bot-collab-chat-hint">
                 {tailText(
                     lang,

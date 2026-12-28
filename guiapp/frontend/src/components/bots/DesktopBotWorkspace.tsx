@@ -4523,6 +4523,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     const [selectedId, setSelectedId] = useState('');
     const [collabThreads, setCollabThreads] = useState<BotCollabThread[]>([]);
     const [selectedCollabId, setSelectedCollabId] = useState('');
+    const [collabPanelOpen, setCollabPanelOpen] = useState(false);
     const [expandedCollabGroups, setExpandedCollabGroups] = useState<Record<string, boolean>>({});
     const collabGroups = useMemo(() => groupBotCollabThreads(collabThreads), [collabThreads]);
     const selectedCollab = collabThreads.find(thread => thread.id === selectedCollabId) || null;
@@ -12286,8 +12287,31 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             <section ref={chatRef} className="desktop-bot-chat" data-testid="desktop-bot-chat" aria-label={selectedCollab ? collabDisplayTitle(selectedCollab) : (selected ? selected.title : text.pick)}>
                 {selectedCollab ? (
                     <div className="desktop-bot-collab-pane" data-testid="desktop-bot-collab-pane">
-                        <header className="desktop-bot-chat__header desktop-bot-collab-pane__header" data-testid="desktop-bot-collab-header">
-                            <div className="desktop-bot-chat__identity-btn desktop-bot-collab-pane__identity-card">
+                        <header
+                            ref={identityRef}
+                            className={'desktop-bot-chat__header desktop-bot-collab-pane__header' + (identityDragging ? ' is-dragging' : '')}
+                            data-testid="desktop-bot-collab-header"
+                        >
+                            <button
+                                type="button"
+                                className={'desktop-bot-chat__identity-btn desktop-bot-collab-pane__identity-card' + (collabPanelOpen ? ' is-open' : '')}
+                                data-testid="desktop-bot-collab-open-details"
+                                aria-pressed={collabPanelOpen}
+                                aria-expanded={collabPanelOpen}
+                                title={text.moveIdentity}
+                                onPointerDown={onIdentityPointerDown}
+                                onPointerMove={onIdentityPointerMove}
+                                onPointerUp={finishIdentityDrag}
+                                onPointerCancel={finishIdentityDrag}
+                                onLostPointerCapture={finishIdentityDrag}
+                                onClick={() => {
+                                    if (identitySuppressClick.current) {
+                                        identitySuppressClick.current = false;
+                                        return;
+                                    }
+                                    setCollabPanelOpen(open => !open);
+                                }}
+                            >
                                 <BotAvatar
                                     className="desktop-bot-workspace__avatar desktop-bot-chat__avatar"
                                     color={collabBotLook(selectedCollab).color}
@@ -12302,7 +12326,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         </span>
                                     </span>
                                 </span>
-                            </div>
+                                <svg className="desktop-bot-chat__chevron" viewBox="0 0 16 16" aria-hidden="true" data-testid="desktop-bot-collab-chevron">
+                                    <path d="M6 3.5 11 8l-5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                                </svg>
+                            </button>
                         </header>
                         <BotCollabThreadChat
                             key={selectedCollab.id}
@@ -12823,7 +12850,86 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                     <p className="desktop-bot-chat__pick" data-testid="desktop-bot-pick">{text.pick}</p>
                 )}
             </section>
-            {selected && showDesktop ? (
+            {selectedCollab && collabPanelOpen ? (() => {
+                const collabTitle = collabDisplayTitle(selectedCollab);
+                const dirLabel = collabDirectionLabel(selectedCollab.direction, lang);
+                const relatedAssignments = (collab.assignments || []).filter(item => item.target_bot === selectedCollab.botId);
+                return (
+                    <aside className="desktop-bot-panel desktop-bot-collab-detail" data-testid="desktop-bot-collab-panel" aria-label={collabTitle}>
+                        <div className="desktop-bot-panel__toolbar">
+                            <button
+                                type="button"
+                                className="desktop-bot-panel__close"
+                                data-testid="desktop-bot-collab-panel-close"
+                                aria-label={text.hideDesktop}
+                                onClick={() => setCollabPanelOpen(false)}
+                            >
+                                ×
+                            </button>
+                        </div>
+                        <div className="desktop-bot-panel__who">
+                            <BotAvatar
+                                className="desktop-bot-panel__avatar"
+                                color={collabBotLook(selectedCollab).color}
+                                shape={collabBotLook(selectedCollab).shape}
+                            />
+                            <h2>{collabTitle}</h2>
+                            <p className="desktop-bot-panel__description">
+                                {selectedCollab.direction === 'outgoing'
+                                    ? localizeText(lang, 'Collaborative guest bot · Uses the owner’s model and runtime settings', '协作机器人 · 使用主人配置的模型与运行环境', '協作機器人 · 使用主人設定的模型與執行環境')
+                                    : localizeText(lang, 'Shared collaboration bot · Replies stay inside this collaboration', '已共享的协作机器人 · 回复仅在当前协作内传递', '已共用的協作機器人 · 回覆僅在當前協作內傳遞')}
+                            </p>
+                        </div>
+                        <div className="desktop-bot-panel__details" data-testid="desktop-bot-collab-details">
+                            <dl className="desktop-bot-collab-detail__list">
+                                <div className="desktop-bot-collab-detail__row">
+                                    <dt>{localizeText(lang, 'Collaborator', '协作对象', '協作對象')}</dt>
+                                    <dd>{selectedCollab.contact || '—'}</dd>
+                                </div>
+                                <div className="desktop-bot-collab-detail__row">
+                                    <dt>{localizeText(lang, 'Relationship', '协作方向', '協作方向')}</dt>
+                                    <dd>{dirLabel}</dd>
+                                </div>
+                                <div className="desktop-bot-collab-detail__row">
+                                    <dt>{localizeText(lang, 'Configuration', '配置归属', '設定歸屬')}</dt>
+                                    <dd>{localizeText(lang, 'Managed by owner (read-only)', '由主人管理（协作方仅可发指令与看结果）', '由主人管理（協作方僅可發指令與看結果）')}</dd>
+                                </div>
+                                <div className="desktop-bot-collab-detail__row">
+                                    <dt>{localizeText(lang, 'Bot ID', 'Bot ID', 'Bot ID')}</dt>
+                                    <dd><code>{selectedCollab.botId}</code></dd>
+                                </div>
+                                <div className="desktop-bot-collab-detail__row">
+                                    <dt>{localizeText(lang, 'Invite ID', '协作 ID', '協作 ID')}</dt>
+                                    <dd><code>{selectedCollab.inviteId}</code></dd>
+                                </div>
+                                {selectedCollab.lastActivityAt ? (
+                                    <div className="desktop-bot-collab-detail__row">
+                                        <dt>{localizeText(lang, 'Last activity', '最近动态', '最近動態')}</dt>
+                                        <dd>{selectedCollab.lastActivityAt.replace('T', ' ').slice(0, 19)}</dd>
+                                    </div>
+                                ) : null}
+                            </dl>
+                            <div className="desktop-bot-collab-detail__section">
+                                <h3>{localizeText(lang, 'Delegated tasks', '协作任务', '協作任務')}</h3>
+                                {relatedAssignments.length === 0 ? (
+                                    <p className="desktop-bot-collab-detail__empty">
+                                        {localizeText(lang, 'No delegated tasks yet.', '暂无委派任务记录。', '暫無委派任務紀錄。')}
+                                    </p>
+                                ) : (
+                                    <ul className="desktop-bot-collab-detail__tasks">
+                                        {relatedAssignments.slice(0, 12).map(task => (
+                                            <li key={task.id} className="desktop-bot-collab-detail__task">
+                                                <strong>{task.task}</strong>
+                                                <span>{task.state}{task.last_report ? ` · ${task.last_report.slice(0, 80)}` : ''}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
+                        </div>
+                    </aside>
+                );
+            })() : selected && showDesktop ? (
                 <aside className="desktop-bot-panel" data-testid="desktop-bot-panel" aria-label={selected.title}>
                     <div className="desktop-bot-panel__toolbar">
                         <button type="button" className="desktop-bot-panel__close" data-testid="desktop-bot-stage-close" aria-label={text.hideDesktop} onClick={() => collapseStage(selected.id)}>×</button>

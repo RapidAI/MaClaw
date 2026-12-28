@@ -35,7 +35,6 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 .ve-history-dialog-list{display:grid;gap:8px}
 
 /* Digital assets: keep library selection and access decisions in one calm work area. */
-#tab-digital-assets{max-width:1240px}
 #tab-digital-assets .digital-assets-workspace{display:grid;grid-template-columns:minmax(250px,.72fr) minmax(0,1.8fr);gap:16px;align-items:start}
 #tab-digital-assets #digitalAssetsList{display:grid;gap:8px;max-height:calc(100vh - 226px);overflow:auto;padding-right:3px}
 #tab-digital-assets .digital-assets-library-card{width:100%;display:grid;gap:6px;padding:13px 14px;text-align:left;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--text);box-shadow:none}
@@ -214,7 +213,6 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 #tab-security #secCapabilitySelect,#tab-security #secCapabilityVersion{height:38px!important;border-radius:8px;font-size:13px}
 #tab-security #secGroupMembers,#tab-security #secAuditPanel{padding:14px 16px!important;border-radius:10px;border-color:var(--sec-line);box-shadow:none}
 #tab-security #secContextMenu{border-radius:10px!important;box-shadow:0 14px 36px rgba(15,23,42,.15)!important}
-#tab-approvalroles{max-width:1180px}
 #tab-approvalroles .head{align-items:center}
 #tab-approvalroles .head .actions{gap:8px}
 #tab-approvalroles .head .actions button{height:34px;min-height:34px;border-radius:8px;font-size:12px;padding:0 12px}
@@ -314,7 +312,6 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 .mp-card-btn-danger:hover{border-color:rgba(220,38,38,.4);background:rgba(220,38,38,.04)}
 
 /* Tenant overview: keep the operational data available, but let the assistant own the page. */
-#tab-overview{max-width:1240px}
 #tab-overview .head{margin-bottom:14px}
 .overview-workspace{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,.85fr);gap:16px;align-items:start}
 .overview-assistant-column{min-width:0}
@@ -1471,11 +1468,11 @@ body.admin-sidebar-collapsed .admin-side-expand-btn{display:inline-flex}
   border-radius:10px;
 }
 
-/* Fix 5 hero metrics sitting in 4-col grid -> clean 5-col KPI strip */
+/* Center hero KPI strip with .top/.panel and let visible cards fill full width */
 .metrics{
-  grid-template-columns:repeat(5,minmax(0,1fr));
+  grid-template-columns:repeat(auto-fit,minmax(200px,1fr));
   gap:10px;
-  margin:0;
+  margin:0 auto 12px;
 }
 .metric{
   padding:12px 14px;
@@ -1617,9 +1614,6 @@ button,.btn-primary,.btn-secondary,.btn-ghost,.btn-danger{
   line-height:1.55;
 }
 
-@media (max-width:1280px){
-  .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
-}
 @media (max-width:960px){
   .app{grid-template-columns:1fr!important}
   .top{position:static}
