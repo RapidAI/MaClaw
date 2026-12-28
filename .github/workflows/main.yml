@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       BRAND:
-        description: 'Brand to build: empty = all (maclaw + tigerclaw + metastaff), "maclaw" = maclaw only, "qianxin" = tigerclaw only, "metastaff" = metastaff only'
+        description: 'Brand to build: empty = all (maclaw + tigerclaw), "maclaw" = maclaw only, "qianxin" = tigerclaw only (metastaff temporarily disabled)'
         required: false
         default: ''
         type: string
@@ -290,7 +290,7 @@ jobs:
     runs-on: windows-latest
     strategy:
       matrix:
-        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('[]') || fromJSON('["", "qianxin"]') }}
     steps:
       - uses: actions/checkout@v5
 
@@ -1253,7 +1253,7 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=8192
     strategy:
       matrix:
-        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('[]') || fromJSON('["", "qianxin"]') }}
       # one brand's runner flake must not cancel the sibling matrix jobs
       # (cascelling cancel observed on three 12950 runs; other build jobs
       # carry the same fail-fast:false)
@@ -1781,7 +1781,7 @@ jobs:
       # A single-brand smoke failure must not cancel the sibling builds.
       fail-fast: false
       matrix:
-        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('[]') || fromJSON('["", "qianxin"]') }}
         os_version: [ubuntu-24.04, ubuntu-26.04]
     runs-on: ${{ matrix.os_version }}
     steps:
@@ -2059,7 +2059,7 @@ jobs:
       # every arm64 job's log is needed to diagnose GUI startup on arm.
       fail-fast: false
       matrix:
-        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+        brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('[]') || fromJSON('["", "qianxin"]') }}
         os_version: [ubuntu-24.04-arm, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os_version }}
     steps:
@@ -3017,7 +3017,9 @@ jobs:
 
           brand = (os.environ.get("BRAND_FILTER") or "").strip().lower()
           include_all = brand == ""
-          supported_brands = {"", "maclaw", "qianxin", "metastaff"}
+          # metastaff temporarily disabled: its build matrices are empty and
+          # no MetaStaff assets are expected by the release allowlist.
+          supported_brands = {"", "maclaw", "qianxin"}
           if brand not in supported_brands:
               raise SystemExit(f"Unsupported BRAND value for release assets: {brand!r}")
 
@@ -3048,16 +3050,6 @@ jobs:
                   "TigerClaw-Setup.exe",
                   "TigerClaw-Universal.pkg",
               ]
-          if wants("metastaff"):
-              assets += [
-                  "MetaStaff-aarch64-u2404.AppImage",
-                  "MetaStaff-aarch64-u2604.AppImage",
-                  "MetaStaff-x86_64-u2404.AppImage",
-                  "MetaStaff-x86_64-u2604.AppImage",
-                  "MetaStaff-Setup.exe",
-                  "MetaStaff-Universal.pkg",
-              ]
-
           assets += [
               "Ins-maclaw-windows-amd64.exe",
               "Ins-maclaw-windows-arm64.exe",
