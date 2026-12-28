@@ -211,9 +211,10 @@ type InstanceBootstrap struct {
 }
 
 type SessionPendingAsk struct {
-	Question  string   `json:"question,omitempty"`
-	InputType string   `json:"input_type,omitempty"`
-	Options   []string `json:"options,omitempty"`
+	Question   string   `json:"question,omitempty"`
+	InputType  string   `json:"input_type,omitempty"`
+	SecretName string   `json:"secret_name,omitempty"`
+	Options    []string `json:"options,omitempty"`
 	// HandoffAnswers marks a handoff question whose answer set is known:
 	// the person did the step on the computer, or the step is not theirs to
 	// do. The task list turns it into two buttons.

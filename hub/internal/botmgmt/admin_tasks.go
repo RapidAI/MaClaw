@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	adminBotTasksDefaultPageSize = 20
-	adminBotTasksMaxPageSize     = 100
-	adminBotTasksFetchLimit      = 500
+	adminBotTasksDefaultPageSize  = 20
+	adminBotTasksMaxPageSize      = 100
+	adminBotTasksFetchLimit       = 500
+	adminBotTasksMsgBackfillPar   = 4
+	adminRestartNoticeContinue    = "服务刚重启，这项任务接着做。"
 )
 
 // AdminBotTask is one task item shown in the Hub admin MBot tasks dialog.
@@ -52,6 +54,8 @@ type AdminBotTaskList struct {
 
 type adminSrvRunRow struct {
 	ID             string            `json:"id"`
+	SessionID      string            `json:"session_id,omitempty"`
+	UserMessageID  string            `json:"user_message_id,omitempty"`
 	Status         string            `json:"status"`
 	Error          string            `json:"error,omitempty"`
 	WaitingForUser bool              `json:"waiting_for_user,omitempty"`
@@ -60,6 +64,138 @@ type adminSrvRunRow struct {
 	StartedAt      time.Time         `json:"started_at"`
 	CompletedAt    *time.Time        `json:"completed_at,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
+}
+
+type adminSrvMessageRow struct {
+	ID       string            `json:"id"`
+	Role     string            `json:"role"`
+	Content  string            `json:"content"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+type adminRunMsgRef struct {
+	sessionID string
+	messageID string
+}
+
+// backfillAdminTaskTitles is a fallback for older MaClawSrv builds that only
+// backfill bot_task on running runs: load user messages once per session (with
+// bounded concurrency) for paged items that still have no descriptive title.
+func (s *Service) backfillAdminTaskTitles(ctx context.Context, tenantID string, bot Bot, instanceID string, paged []AdminBotTask, msgRefByRun map[string]adminRunMsgRef) {
+	if instanceID == "" || len(msgRefByRun) == 0 || len(paged) == 0 {
+		return
+	}
+	needSessions := map[string]bool{}
+	for _, item := range paged {
+		if !adminTaskNeedsTitle(item) {
+			continue
+		}
+		if ref, ok := msgRefByRun[item.RunID]; ok && ref.sessionID != "" {
+			needSessions[ref.sessionID] = true
+		}
+	}
+	if len(needSessions) == 0 {
+		return
+	}
+	msgsBySession := make(map[string]map[string]adminSrvMessageRow, len(needSessions))
+	sem := make(chan struct{}, adminBotTasksMsgBackfillPar)
+	var (
+		msgMu sync.Mutex
+		msgWG sync.WaitGroup
+	)
+	for sid := range needSessions {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		msgWG.Add(1)
+		sem <- struct{}{}
+		go func(sessionID string) {
+			defer msgWG.Done()
+			defer func() { <-sem }()
+			if msgs, merr := s.srvSessionUserMessages(ctx, tenantID, bot.OwnerUserID, instanceID, sessionID, bot.NodeID); merr == nil {
+				msgMu.Lock()
+				msgsBySession[sessionID] = msgs
+				msgMu.Unlock()
+			}
+		}(sid)
+	}
+	msgWG.Wait()
+	for i := range paged {
+		item := &paged[i]
+		if !adminTaskNeedsTitle(*item) {
+			continue
+		}
+		ref, ok := msgRefByRun[item.RunID]
+		if !ok {
+			continue
+		}
+		msg, ok := msgsBySession[ref.sessionID][ref.messageID]
+		if !ok {
+			continue
+		}
+		if title := adminTaskTitleFromMessage(msg); title != "" {
+			item.Title = title
+		}
+	}
+}
+
+func (s *Service) srvSessionUserMessages(ctx context.Context, tenantID, userID, instanceID, sessionID, nodeID string) (map[string]adminSrvMessageRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Items []adminSrvMessageRow `json:"items"`
+	}
+	path := "/api/v1/instances/" + url.PathEscape(instanceID) +
+		"/sessions/" + url.PathEscape(sessionID) +
+		"/messages?role=user&limit=" + strconv.Itoa(adminBotTasksFetchLimit)
+	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	byID := make(map[string]adminSrvMessageRow, len(out.Items))
+	for _, msg := range out.Items {
+		if id := strings.TrimSpace(msg.ID); id != "" {
+			byID[id] = msg
+		}
+	}
+	return byID, nil
+}
+
+func adminTaskNeedsTitle(item AdminBotTask) bool {
+	if item.RunID == "" {
+		return false
+	}
+	t := strings.TrimSpace(item.Title)
+	return t == "" || t == item.RunID || t == item.ID || t == adminRestartNoticeContinue
+}
+
+func adminTaskTitleFromMessage(msg adminSrvMessageRow) string {
+	if msg.Metadata != nil {
+		if t := desktopTaskBody(strings.TrimSpace(msg.Metadata["bot_task"])); t != "" && t != adminRestartNoticeContinue {
+			return clipDesktopRunes(strings.Join(strings.Fields(t), " "), 160)
+		}
+		if desktopServerRunControlInput(msg.Metadata) {
+			return ""
+		}
+		switch strings.ToLower(strings.TrimSpace(msg.Metadata["desktop_continuation"])) {
+		case "1", "true", "yes":
+			return ""
+		}
+	}
+	body := desktopTaskBody(msg.Content)
+	if strings.HasPrefix(body, "这一轮是例行检查") {
+		if i := strings.Index(body, "\n"); i >= 0 {
+			body = strings.TrimSpace(body[i+1:])
+		}
+	}
+	body = strings.Join(strings.Fields(body), " ")
+	if body == "" || body == adminRestartNoticeContinue {
+		return ""
+	}
+	return clipDesktopRunes(body, 160)
 }
 
 func normalizeAdminTaskStatus(raw, waitReason string, waitingForUser, paused bool) string {
@@ -362,6 +498,7 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 
 	var degraded bool
 	var warnings []string
+	msgRefByRun := map[string]adminRunMsgRef{}
 	instanceID := strings.TrimSpace(bot.InstanceID)
 	if instanceID != "" {
 		var (
@@ -394,6 +531,12 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 				}
 				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != bot.ID {
 					continue
+				}
+				if sid, mid := strings.TrimSpace(run.SessionID), strings.TrimSpace(run.UserMessageID); sid != "" && mid != "" && !desktopServerRunControlInput(run.Metadata) {
+					cont := strings.ToLower(strings.TrimSpace(run.Metadata["desktop_continuation"]))
+					if cont != "1" && cont != "true" && cont != "yes" {
+						msgRefByRun[id] = adminRunMsgRef{sessionID: sid, messageID: mid}
+					}
 				}
 				cmid := strings.TrimSpace(run.Metadata["client_message_id"])
 				if cmid != "" {
@@ -584,6 +727,8 @@ func (s *Service) ListBotTasksAdmin(ctx context.Context, tenantID, botID string,
 	}
 	paged := make([]AdminBotTask, 0, end-start)
 	paged = append(paged, filtered[start:end]...)
+
+	s.backfillAdminTaskTitles(ctx, tenantID, bot, instanceID, paged, msgRefByRun)
 
 	return AdminBotTaskList{
 		BotID:       bot.ID,

@@ -22691,13 +22691,84 @@ func defaultGUICodingRuntimeOptions(task *TaskItem, projectPath string) *guiCodi
 		options.DeclaredWrites = append(options.DeclaredWrites, task.ActualFiles...)
 		options.DeclaredWrites = append(options.DeclaredWrites, task.ActualCreatedFiles...)
 	}
-	options.DeclaredWrites = uniqueSortedSubAgentStrings(options.DeclaredWrites)
+	options.DeclaredWrites = normalizeGUICodingDeclaredWrites(projectPath, options.DeclaredWrites)
 	if len(options.DeclaredWrites) == 0 {
 		if root := guiCodingProjectRootDirectoryClaim(projectPath); root != "" {
 			options.DeclaredWrites = []string{root}
 		}
 	}
 	return options
+}
+
+// normalizeGUICodingDeclaredWrites turns untrusted planner/task file entries
+// into valid local codingruntime write claims. Planner output can legitimately
+// mention the project root without a trailing separator (e.g. "." or the
+// project directory itself), glob patterns (e.g. "pkg/*.go"), or read-only
+// reference paths outside the workspace. Without normalization, PolicyDigest
+// fails closed before the executor even starts.
+func normalizeGUICodingDeclaredWrites(projectPath string, rawPaths []string) []string {
+	cleaned := uniqueSortedSubAgentStrings(rawPaths)
+	if len(cleaned) == 0 {
+		return nil
+	}
+	trimmedProject := strings.TrimSpace(projectPath)
+	if trimmedProject == "" || filepath.Clean(trimmedProject) == "." {
+		return cleaned
+	}
+	rootClaim := guiCodingProjectRootDirectoryClaim(trimmedProject)
+	scope := codingruntime.WriteScope{Mode: "local", ProjectRef: trimmedProject}
+	out := make([]string, 0, len(cleaned))
+	for _, raw := range cleaned {
+		if claim := normalizeGUICodingDeclaredWriteClaim(scope, rootClaim, raw); claim != "" {
+			out = append(out, claim)
+		}
+	}
+	return uniqueSortedSubAgentStrings(out)
+}
+
+func normalizeGUICodingDeclaredWriteClaim(scope codingruntime.WriteScope, rootClaim, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	// Shell expansion cannot be resolved safely into a static claim.
+	if strings.HasPrefix(raw, "~") || strings.Contains(raw, "${") || strings.Contains(raw, "$(") {
+		return ""
+	}
+	// Wildcards (e.g. "pkg/*.go", "internal/**/*.go", "*.go") widen to their
+	// enclosing directory inside the project, or to the project root when the
+	// wildcard is at the top level.
+	if idx := strings.IndexAny(raw, "*?[]"); idx >= 0 {
+		prefix := raw[:idx]
+		sep := strings.LastIndexAny(prefix, `/\`)
+		if sep < 0 {
+			return rootClaim
+		}
+		dirPrefix := prefix[:sep+1]
+		if set, err := codingruntime.NormalizeWriteSet(scope, []string{dirPrefix}); err == nil {
+			if len(set.Claims) == 1 && set.Claims[0].Directory && set.Claims[0].Path == "." && rootClaim != "" {
+				return rootClaim
+			}
+			return dirPrefix
+		}
+		return ""
+	}
+	if _, err := codingruntime.NormalizeWriteSet(scope, []string{raw}); err == nil {
+		return raw
+	}
+	// A bare project-root reference (e.g. "." or the project root path without
+	// a trailing separator) fails NormalizeWriteSet as "cannot claim project
+	// root as a file". Promote it to the explicit root directory claim.
+	if !strings.HasSuffix(raw, "/") && !strings.HasSuffix(raw, `\`) {
+		withSep := raw + string(filepath.Separator)
+		if set, err := codingruntime.NormalizeWriteSet(scope, []string{withSep}); err == nil {
+			if len(set.Claims) == 1 && set.Claims[0].Directory && set.Claims[0].Path == "." && rootClaim != "" {
+				return rootClaim
+			}
+			return withSep
+		}
+	}
+	return ""
 }
 
 func guiCodingProjectRootDirectoryClaim(projectPath string) string {
@@ -22714,6 +22785,9 @@ func guiCodingProjectRootDirectoryClaim(projectPath string) string {
 		// path such as `repo` must not be repeated as a claim (`repo/`), which
 		// would normalize as a sibling path instead of the scope root.
 		return "." + string(filepath.Separator)
+	}
+	if strings.HasSuffix(root, string(filepath.Separator)) {
+		return root
 	}
 	return root + string(filepath.Separator)
 }

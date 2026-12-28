@@ -752,6 +752,7 @@
       + '.bot-task-status-cancelled{background:#f1f5f9;color:#64748b}'
       + '.bot-task-id{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10px;color:#94a3b8}'
       + '.bot-task-title{margin:0;font-size:13px;font-weight:650;line-height:1.4;color:#0f172a;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}'
+      + '.bot-task-title.is-untitled{color:#64748b;font-weight:500}'
       + '.bot-task-summary{margin:0;font-size:12px;line-height:1.45;color:#475569;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}'
       + '.bot-task-error{margin:0;font-size:11.5px;line-height:1.4;color:#b91c1c;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}'
       + '.bot-task-foot{margin-top:auto;padding-top:8px;border-top:1px solid #f1f5f9;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#64748b}'
@@ -2322,7 +2323,10 @@
     var cards = items.map(function (item) {
       var st = String(item && item.status || 'queued').toLowerCase();
       var idText = String(item && (item.run_id || item.commitment_id || item.id) || '').trim();
-      var titleText = String(item && item.title || '').trim() || idText || t.tasksUntitled;
+      var itemId = String(item && item.id || '').trim();
+      var rawTitle = String(item && item.title || '').trim();
+      var isUntitled = !rawTitle || rawTitle === idText || (itemId && rawTitle === itemId);
+      var titleText = isUntitled ? t.tasksUntitled : rawTitle;
       var summaryText = String(item && item.summary || '').trim();
       var errText = String(item && item.error || '').trim();
       var timeRaw = (item && (item.finished_at || item.updated_at || item.started_at)) || '';
@@ -2333,7 +2337,7 @@
         + '<span class="bot-task-status bot-task-status-' + escapeHtml(st) + '">' + escapeHtml(botTaskStatusLabel(st)) + '</span>'
         + (idText ? '<span class="bot-task-id" title="' + escapeHtml(idText) + '">' + escapeHtml(idText) + '</span>' : '')
         + '</div>'
-        + '<p class="bot-task-title" title="' + escapeHtml(titleText) + '">' + escapeHtml(titleText) + '</p>'
+        + '<p class="bot-task-title' + (isUntitled ? ' is-untitled' : '') + '" title="' + escapeHtml(titleText) + '">' + escapeHtml(titleText) + '</p>'
         + (summaryText ? '<p class="bot-task-summary" title="' + escapeHtml(summaryText) + '">' + escapeHtml(summaryText) + '</p>' : '')
         + (errText ? '<p class="bot-task-error" title="' + escapeHtml(errText) + '">' + escapeHtml(errText) + '</p>' : '')
         + '<div class="bot-task-foot">'

@@ -2663,24 +2663,15 @@ func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, insta
 
 func internalTurnClientMessageID(id string) bool {
 	id = strings.TrimSpace(id)
-	if id == "" || strings.HasPrefix(id, "sched-") {
+	if id == "" || strings.HasPrefix(id, "sched-") || strings.HasPrefix(id, "commitment-") {
+		// Every commitment-* turn (including commitment-answer:<cid>:<src>) is
+		// admitted internally by the commitment wakeup worker after Hub already
+		// settled the user's answer request with an ack; no relayed run poll
+		// watches it, so its terminal reply / follow-up ask must be delivered
+		// out-of-band via CommitmentNotificationDeliverer.
 		return true
 	}
-	if strings.HasPrefix(id, "commitment-answer:") {
-		// Format: "commitment-answer:<commitment_id>:<source_msg_id>".
-		// Client-relayed answers and desktop hand-backs carry the client's
-		// own turn id (bot-turn-..., desktop-bot-...) and already deliver
-		// their final reply + screenshots on the relayed run path; sending
-		// the commitment outbox final notice too would double the bubble.
-		if parts := strings.SplitN(id, ":", 3); len(parts) == 3 {
-			src := strings.TrimSpace(parts[2])
-			if strings.HasPrefix(src, "bot-turn-") || strings.HasPrefix(src, "desktop-bot-") {
-				return false
-			}
-		}
-		return true
-	}
-	return strings.HasPrefix(id, "commitment-")
+	return false
 }
 
 // handleCommitmentWakeup owns commitment-internal wakeup kinds and delegates
@@ -4259,6 +4250,7 @@ func attachCommitmentPendingAsk(ctx context.Context, db *SQLiteStore, out *Commi
 	ask.DefaultApplyAt = out.DefaultApplyAt
 	if pendingAskAnswersQuestion(sessionAsk, question) {
 		ask.InputType = sessionAsk.InputType
+		ask.SecretName = sessionAsk.SecretName
 		ask.Options = sessionAsk.Options
 		ask.HandoffAnswers = sessionAsk.HandoffAnswers
 		if ask.Requirement != AnswerRequirementDefaultable {

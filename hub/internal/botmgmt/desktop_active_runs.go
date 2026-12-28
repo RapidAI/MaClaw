@@ -65,6 +65,7 @@ type ActiveDesktopRun struct {
 type ActiveDesktopPendingAsk struct {
 	Question       string   `json:"question,omitempty"`
 	InputType      string   `json:"input_type,omitempty"`
+	SecretName     string   `json:"secret_name,omitempty"`
 	Options        []string `json:"options,omitempty"`
 	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
 	// Requirement / DefaultAnswer / AskedAt / DefaultApplyAt describe how
@@ -100,6 +101,7 @@ type ActiveDesktopRunsReport struct {
 type srvPendingAsk struct {
 	Question       string     `json:"question,omitempty"`
 	InputType      string     `json:"input_type,omitempty"`
+	SecretName     string     `json:"secret_name,omitempty"`
 	Options        []string   `json:"options,omitempty"`
 	HandoffAnswers bool       `json:"handoff_answers,omitempty"`
 	Requirement    string     `json:"requirement,omitempty"`
@@ -572,6 +574,7 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 		ask := &ActiveDesktopPendingAsk{
 			Question:       strings.TrimSpace(c.PendingAsk.Question),
 			InputType:      strings.TrimSpace(c.PendingAsk.InputType),
+			SecretName:     strings.TrimSpace(c.PendingAsk.SecretName),
 			HandoffAnswers: c.PendingAsk.HandoffAnswers,
 			Requirement:    strings.TrimSpace(c.PendingAsk.Requirement),
 			DefaultAnswer:  strings.TrimSpace(c.PendingAsk.DefaultAnswer),

@@ -120,3 +120,14 @@ export function watchMayRevokeGrant(watchStartedAt: number, claimedAt: number): 
     if (!(claimedAt > 0)) return false;
     return watchStartedAt >= claimedAt;
 }
+
+const TRAILING_SAY_TAKEOVER_RE = /(点「接管」|點「接管」|tap Take over|浏览器里完成登录|瀏覽器裡完成登錄)/i;
+
+/**
+ * Reports whether an out-of-band trailing say notification (delivered after a
+ * commitment wakeup) is asking the person to take over the desktop browser.
+ */
+export function trailingSayAsksTakeover(text?: string | null, messageKind?: string | null): boolean {
+    if (String(messageKind || '').trim() !== 'needs_user') return false;
+    return TRAILING_SAY_TAKEOVER_RE.test(String(text || ''));
+}

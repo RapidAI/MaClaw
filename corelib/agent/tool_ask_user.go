@@ -382,11 +382,19 @@ func FormatPendingAskUserAnswerHint(question, answer, context string) string {
 	return hint
 }
 
-// visibleAskUserContext drops the commit-approval ticket. The nonce binds the
-// pending note; it is not part of the question the person or the model sees.
+// visibleAskUserContext drops internal host control prefixes (commit-approval
+// tickets, checkout-approval, and autopay state tags). Those tags bind host
+// state; they must never appear in the visible text shown to the person or
+// replayed to the model.
 func visibleAskUserContext(context string) string {
 	trimmed := strings.TrimSpace(context)
-	for _, prefix := range []string{CommitApprovalContextPrefix, "checkout-approval;"} {
+	for _, prefix := range []string{
+		CommitApprovalContextPrefix,
+		"checkout-approval;",
+		"autopay-confirm;",
+		"autopay-secret;",
+		"autopay-retention;",
+	} {
 		if rest, found := strings.CutPrefix(trimmed, prefix); found {
 			_, after, found := strings.Cut(rest, ";")
 			if !found {
@@ -443,6 +451,9 @@ func FormatAskUserForDisplayLang(req *AskUserRequest, lang string) string {
 				"请输入：选项字母或内容",
 				"請輸入：選項字母或內容"))
 		}
+	case "secret":
+		// Secret inputs use a dedicated secure card so the credential is never
+		// written to chat history; do not tell the person to type it directly.
 	default:
 		// A desktop handoff asks the person to act on the computer screen,
 		// not to type an answer: the phone renders this ask as a takeover

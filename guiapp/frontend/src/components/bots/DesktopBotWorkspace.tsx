@@ -154,7 +154,7 @@ import { splitMaterials as splitAckMaterials } from './desktopBotMaterials';
 import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopContinueSession';
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
 import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, pictureFromWatch } from './desktopViewState';
-import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
+import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, trailingSayAsksTakeover, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
 import { desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
 import { DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
@@ -1811,6 +1811,7 @@ type DesktopBotActiveRunRow = {
     commitment_pending_ask?: {
         question?: string;
         input_type?: string;
+        secret_name?: string;
         options?: string[];
         handoff_answers?: boolean;
         // The waiting contract: whether the task can go on without a reply,
@@ -11458,22 +11459,45 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
     useEffect(() => {
         if (!selected) return;
         const msg = [...messages].reverse().find(item => item.interaction?.kind !== 'native_handoff' && item.askUser && !item.askResolved && item.askUser.secretName && (item.askUser.inputType === 'secret' || item.askUser.inputType === 'secret_fill'));
-        if (!msg?.askUser?.secretName) return;
-        if (secretHandled.current.has(msg.id)) return;
-        secretHandled.current.add(msg.id);
-        const name = msg.askUser.secretName;
-        const fill = msg.phase === 'execute' && msg.askUser.inputType === 'secret_fill';
-        if (!fill) {
-            setSecretPrompt({ botId: selected.id, messageId: msg.id, name, fill: false });
+        if (msg?.askUser?.secretName) {
+            if (secretHandled.current.has(msg.id)) return;
+            secretHandled.current.add(msg.id);
+            const name = msg.askUser.secretName;
+            const fill = msg.phase === 'execute' && msg.askUser.inputType === 'secret_fill';
+            if (!fill) {
+                setSecretPrompt({ botId: selected.id, messageId: msg.id, name, fill: false });
+                return;
+            }
+            void (async () => {
+                let exists = false;
+                try { exists = await RecallBotSecret(name) === true; } catch { exists = false; }
+                if (exists) await fillSaved(selected.id, name, msg.id);
+                else setSecretPrompt({ botId: selected.id, messageId: msg.id, name, fill: true });
+            })();
             return;
         }
-        void (async () => {
-            let exists = false;
-            try { exists = await RecallBotSecret(name) === true; } catch { exists = false; }
-            if (exists) await fillSaved(selected.id, name, msg.id);
-            else setSecretPrompt({ botId: selected.id, messageId: msg.id, name, fill: true });
-        })();
-    }, [selectedId, messages]);
+        // A commitment answer wakeup runs asynchronously on MaClawSrv without a
+        // relayed PostDesktopMessage response, so its follow-up secret ask (e.g.
+        // payment password after enabling auto-pay) arrives via commitment_pending_ask.
+        const waitingSecret = (activeRunsByBot[selected.id] || []).find(row => {
+            const ask = row.commitment_pending_ask;
+            const inputType = String(ask?.input_type || '').trim().toLowerCase();
+            return row.waiting_for_user && Boolean(ask?.secret_name) && (inputType === 'secret' || inputType === 'secret_fill');
+        });
+        if (!waitingSecret?.commitment_pending_ask?.secret_name) {
+            setSecretPrompt(prev => (prev && prev.botId === selected.id && prev.messageId.startsWith('commitment-secret:') ? null : prev));
+            return;
+        }
+        const secretKey = `commitment-secret:${waitingSecret.commitment_id || waitingSecret.run_id}:${waitingSecret.commitment_pending_ask.secret_name}:${waitingSecret.commitment_pending_ask.asked_at || ''}`;
+        if (secretHandled.current.has(secretKey)) return;
+        secretHandled.current.add(secretKey);
+        setSecretPrompt({
+            botId: selected.id,
+            messageId: secretKey,
+            name: waitingSecret.commitment_pending_ask.secret_name,
+            fill: false,
+        });
+    }, [selectedId, messages, activeRunsByBot]);
 
     const continuedPlanRef = useRef<Set<string>>(new Set());
     const confirmMessage = (() => {
@@ -12625,6 +12649,40 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                             ) : null}
                             {collab.features.say ? (
                                 <BotSaidInline items={placedSays.trailing} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
+                            ) : null}
+                            {(() => {
+                                if (!selected || takeoverMessage || takeover || botUsingDesktop(selected.id) || selectedNoComputer) return null;
+                                const waitingHandoff = (activeRunsByBot[selected.id] || []).some(row => row.waiting_for_user && Boolean(row.commitment_pending_ask?.handoff_answers));
+                                const trailingSays = placedSays.trailing;
+                                const lastSay = trailingSays.length > 0 ? trailingSays[trailingSays.length - 1] : null;
+                                const sayAsksTakeover = !handoffSettled && !handoffReturned(selected.id) && trailingSayAsksTakeover(lastSay?.text, lastSay?.message_kind);
+                                if (!waitingHandoff && !sayAsksTakeover) return null;
+                                return (
+                                    <p className="desktop-bot-chat__entry">
+                                        <button
+                                            type="button"
+                                            className="desktop-bot-chat__action"
+                                            data-testid="desktop-bot-take-computer"
+                                            title={text.takeComputerHint(deviceTabLabel)}
+                                            onClick={() => enterTakeover(selected.id)}
+                                        >{text.takeComputer(deviceTabLabel)}</button>
+                                    </p>
+                                );
+                            })()}
+                            {secretForSelected && !messages.some(item => item.id === secretForSelected.messageId) ? (
+                                <div className="desktop-bot-chat__msg desktop-bot-chat__msg--assistant">
+                                    <form className="desktop-bot-chat__secret" data-testid="desktop-bot-secret" onSubmit={event => { event.preventDefault(); void saveSecret(); }}>
+                                        <p>{text.secretHint}</p>
+                                        <label>
+                                            {secretForSelected.name}
+                                            <input type="password" autoComplete="off" data-testid="desktop-bot-secret-input" value={secretDraft} onChange={event => setSecretDraft(event.target.value)} />
+                                        </label>
+                                        <div className="desktop-bot-chat__secret-actions">
+                                            <button type="submit" className="desktop-bot-chat__action" data-testid="desktop-bot-secret-save">{text.secretSave}</button>
+                                            <button type="button" className="desktop-bot-chat__action desktop-bot-chat__action--quiet" data-testid="desktop-bot-secret-cancel" onClick={() => { setSecretPrompt(null); setSecretDraft(''); }}>{text.secretCancel}</button>
+                                        </div>
+                                    </form>
+                                </div>
                             ) : null}
                             </div>
                             </BotTranscriptChipProvider>

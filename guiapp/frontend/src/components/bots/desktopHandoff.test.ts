@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RETURNED_HANDOFF_GRACE_MS, handoffAsksAgain, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, visibleDesktopText, watchMayRevokeGrant } from './desktopHandoff';
+import { RETURNED_HANDOFF_GRACE_MS, handoffAsksAgain, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, trailingSayAsksTakeover, visibleDesktopText, watchMayRevokeGrant } from './desktopHandoff';
 
 describe('desktop handoff', () => {
     it('turns a captcha reason code into a sentence the person can act on', () => {
@@ -81,5 +81,12 @@ describe('desktop handoff', () => {
         expect(watchMayRevokeGrant(1_000, 2_000)).toBe(false);
         expect(watchMayRevokeGrant(2_000, 2_000)).toBe(true);
         expect(watchMayRevokeGrant(3_000, 0)).toBe(false);
+    });
+
+    it('detects out-of-band needs_user takeover notifications without false positives', () => {
+        expect(trailingSayAsksTakeover('这一步需要你在当前桌面的浏览器里完成登录或验证。\n\n请在电脑上完成，或点「接管」继续。', 'needs_user')).toBe(true);
+        expect(trailingSayAsksTakeover('Finish this on the computer, or tap Take over to continue.', 'needs_user')).toBe(true);
+        expect(trailingSayAsksTakeover('请在电脑上完成，或点「接管」继续。', 'outcome')).toBe(false);
+        expect(trailingSayAsksTakeover('v1.0.3 已经发上去了。', 'needs_user')).toBe(false);
     });
 });

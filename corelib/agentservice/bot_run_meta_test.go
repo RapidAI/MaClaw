@@ -122,6 +122,65 @@ func TestListRunsFillsTheTaskFromTheUserMessage(t *testing.T) {
 	}
 }
 
+func TestListRunsFillsTheTaskForCompletedRuns(t *testing.T) {
+	svc, store, principal, inst, sess := setupDeleteInstanceTest(t)
+	defer func() { _ = svc.Close() }()
+	now := time.Now().UTC()
+	msg := Message{
+		ID: "msg_done", SessionID: sess.ID, TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID,
+		Role: MessageRoleUser, Content: "整理本周部署日志并总结异常",
+		Metadata:  map[string]string{"bot_id": "bot_9"},
+		CreatedAt: now,
+	}
+	ctrlMsg := Message{
+		ID: "msg_ctrl", SessionID: sess.ID, TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID,
+		Role: MessageRoleUser, Content: "系统控制指令：不要展示给用户",
+		Metadata:  map[string]string{"bot_id": "bot_9", "control_input": "true"},
+		CreatedAt: now,
+	}
+	if err := store.SaveMessage(msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveMessage(ctrlMsg); err != nil {
+		t.Fatal(err)
+	}
+	doneAt := now.Add(5 * time.Second)
+	if err := store.SaveRun(Run{
+		ID: "run_done", TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID,
+		SessionID: sess.ID, UserMessageID: msg.ID, Status: RunStatusSucceeded, StartedAt: now, CompletedAt: &doneAt,
+		Metadata: map[string]string{"request_id": "req-done"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRun(Run{
+		ID: "run_ctrl", TenantID: principal.TenantID, UserID: principal.UserID, InstanceID: inst.ID,
+		SessionID: sess.ID, UserMessageID: ctrlMsg.ID, Status: RunStatusSucceeded, StartedAt: now, CompletedAt: &doneAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := svc.ListRuns(context.Background(), principal, inst.ID, ListRunsInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Run{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	if byID["run_done"].Metadata["bot_task"] != "整理本周部署日志并总结异常" || byID["run_done"].Metadata["bot_id"] != "bot_9" {
+		t.Fatalf("run_done metadata = %#v", byID["run_done"].Metadata)
+	}
+	if byID["run_ctrl"].Metadata["bot_task"] != "" {
+		t.Fatalf("control instruction leaked into bot_task: %#v", byID["run_ctrl"].Metadata)
+	}
+	stored, err := store.GetRun(principal.TenantID, principal.UserID, inst.ID, "run_done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Metadata["bot_task"] != "" {
+		t.Fatalf("list rewrote completed row: %#v", stored.Metadata)
+	}
+}
+
 func TestStampControlInputNeverLeaksTheInstruction(t *testing.T) {
 	// A machine-injected instruction carries its own short label; the prompt
 	// itself must never become the run title — it is control text, and every

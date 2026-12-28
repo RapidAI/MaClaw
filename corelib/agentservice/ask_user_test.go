@@ -95,3 +95,18 @@ func TestStructuredCheckoutChoiceResolvesToCanonicalAnswer(t *testing.T) {
 		t.Fatalf("choice token B resolved to %q", answer)
 	}
 }
+
+func TestPendingAskUserMetaKeepsSecretName(t *testing.T) {
+	meta := setPendingAskUserMetadata(map[string]string{}, map[string]string{
+		metaAskUserQuestion:   "尚未保存【京东】的支付密码，请通过下方安全卡片输入：",
+		metaAskUserInputType:  "secret",
+		metaAskUserSecretName: "PAYMENT_PASSWORD_JD",
+	})
+	ask := pendingAskOfSession(Session{Metadata: meta})
+	if ask == nil || ask.InputType != "secret" || ask.SecretName != "PAYMENT_PASSWORD_JD" {
+		t.Fatalf("pendingAskOfSession lost secret_name: %#v", ask)
+	}
+	if cleared := clearPendingAskUserMetadata(meta); cleared[sessionMetaPendingAskUserSecretName] != "" {
+		t.Fatalf("secret_name outlived clear: %#v", cleared)
+	}
+}

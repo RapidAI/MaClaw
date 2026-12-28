@@ -53,6 +53,112 @@ func TestDefaultGUICodingRuntimeOptionsDeclareWriterScope(t *testing.T) {
 	}
 }
 
+func TestDefaultGUICodingRuntimeOptionsSanitizeUntrustedTaskFiles(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	rootClaim := guiCodingProjectRootDirectoryClaim(root)
+
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  []string
+	}{
+		{
+			name:  "bare dot promotes to root directory claim",
+			files: []string{"."},
+			want:  []string{rootClaim},
+		},
+		{
+			name:  "bare project root path promotes to root directory claim",
+			files: []string{root},
+			want:  []string{rootClaim},
+		},
+		{
+			name:  "parent traversal collapsing to root promotes to root directory claim",
+			files: []string{"pkg/.."},
+			want:  []string{rootClaim},
+		},
+		{
+			name:  "subdir wildcard widens to directory claim",
+			files: []string{"pkg/*.go", "internal/**/*.go"},
+			want:  []string{"internal/", "pkg/"},
+		},
+		{
+			name:  "top-level wildcard widens to root directory claim",
+			files: []string{"*.go", "./*.go", "pkg/../*.go"},
+			want:  []string{rootClaim},
+		},
+		{
+			name:  "external reference paths are dropped while keeping valid project files",
+			files: []string{filepath.Join(outside, "ref.rs"), "../escape.go", "~/secret", "${HOME}/x", "pkg/clock.go"},
+			want:  []string{"pkg/clock.go"},
+		},
+		{
+			name:  "only external paths falls back to root directory claim",
+			files: []string{filepath.Join(outside, "ref.rs"), "../other/*.go"},
+			want:  []string{rootClaim},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := defaultGUICodingRuntimeOptions(&TaskItem{
+				RequestKind: codingRequestImplementation,
+				Files:       tc.files,
+			}, root)
+			if len(options.DeclaredWrites) != len(tc.want) {
+				t.Fatalf("DeclaredWrites=%#v, want %#v", options.DeclaredWrites, tc.want)
+			}
+			for i := range tc.want {
+				if options.DeclaredWrites[i] != tc.want[i] {
+					t.Fatalf("DeclaredWrites[%d]=%q, want %q (all=%#v)", i, options.DeclaredWrites[i], tc.want[i], options.DeclaredWrites)
+				}
+			}
+			policy := codingruntime.PolicySnapshot{
+				ProjectRoot:                root,
+				Mode:                       "local",
+				FinalWorkspaceGateRequired: options.RequireFinalWorkspaceGate,
+			}
+			for _, p := range options.DeclaredWrites {
+				policy.WriteSet.Claims = append(policy.WriteSet.Claims, codingruntime.WriteClaim{
+					Path:      p,
+					Directory: strings.HasSuffix(p, "/") || strings.HasSuffix(p, `\`),
+				})
+			}
+			if _, err := codingruntime.PolicyDigest(policy); err != nil {
+				t.Fatalf("PolicyDigest(%#v) failed: %v", options.DeclaredWrites, err)
+			}
+		})
+	}
+}
+
+func TestGUILocalCodingLedgerFreezesPolicyWhenTaskFilesContainProjectRoot(t *testing.T) {
+	root := initRecoveryGitFixture(t)
+	options := defaultGUICodingRuntimeOptions(&TaskItem{
+		RequestKind: codingRequestImplementation,
+		Files:       []string{".", root},
+	}, root)
+	result, attempt, err := runGUICodingTaskWithLedgerWithOptions(
+		context.Background(), codingruntime.NewMemoryStore(), "gui:test", "workflow", "phase", root, "resume plan step", nil, nil, options,
+		func() *CodingSubAgentResult {
+			if writeErr := os.WriteFile(filepath.Join(root, "clock.go"), []byte("package main\n"), 0o644); writeErr != nil {
+				t.Fatalf("write clock.go: %v", writeErr)
+			}
+			return &CodingSubAgentResult{
+				Status:              TaskExecPassed,
+				Summary:             "done",
+				FilesCreated:        []string{"clock.go"},
+				QualityStatus:       codingSubAgentQualityPassed,
+				VerificationSummary: "verified",
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("ledger failed: %v", err)
+	}
+	if result == nil || result.Status != TaskExecPassed || attempt == nil || attempt.Status != codingruntime.TaskCompleted {
+		t.Fatalf("result=%#v attempt=%#v", result, attempt)
+	}
+}
+
 func TestGoalExecuteTurnCompletesWithoutWorkspaceChange(t *testing.T) {
 	root := initRecoveryGitFixture(t)
 	task := &TaskItem{

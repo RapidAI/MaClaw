@@ -13,6 +13,7 @@ const (
 	sessionMetaPendingAskUserQuestion        = "pending_ask_user_question"
 	sessionMetaPendingAskUserContext         = "pending_ask_user_context"
 	sessionMetaPendingAskUserInputType       = "pending_ask_user_input_type"
+	sessionMetaPendingAskUserSecretName      = "pending_ask_user_secret_name"
 	sessionMetaPendingAskUserOptions         = "pending_ask_user_options_json"
 	sessionMetaPendingRouteClarification     = "pending_route_clarification"
 	sessionMetaPendingRouteClarificationJSON = "pending_route_candidates_json"
@@ -78,6 +79,7 @@ func pendingAskOfSession(sess Session) *SessionPendingAsk {
 	ask := &SessionPendingAsk{
 		Question:       strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]),
 		InputType:      strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType]),
+		SecretName:     strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserSecretName]),
 		Options:        parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions]),
 		HandoffAnswers: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserHandoffAnswers]) == "1",
 		Requirement:    strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserRequirement]),
@@ -167,6 +169,7 @@ func clearPendingAskUserMetadata(metadata map[string]string) map[string]string {
 	delete(next, sessionMetaPendingAskUserQuestion)
 	delete(next, sessionMetaPendingAskUserContext)
 	delete(next, sessionMetaPendingAskUserInputType)
+	delete(next, sessionMetaPendingAskUserSecretName)
 	delete(next, sessionMetaPendingAskUserOptions)
 	delete(next, sessionMetaPendingAskUserHandoffAnswers)
 	delete(next, sessionMetaPendingRouteClarification)
@@ -189,6 +192,9 @@ func setPendingAskUserMetadata(metadata map[string]string, values map[string]str
 		next[sessionMetaPendingAskUserContext] = context
 	}
 	next[sessionMetaPendingAskUserInputType] = values[metaAskUserInputType]
+	if secretName := strings.TrimSpace(values[metaAskUserSecretName]); secretName != "" {
+		next[sessionMetaPendingAskUserSecretName] = secretName
+	}
 	if options := values[metaAskUserOptionsJSON]; strings.TrimSpace(options) != "" {
 		next[sessionMetaPendingAskUserOptions] = options
 	}

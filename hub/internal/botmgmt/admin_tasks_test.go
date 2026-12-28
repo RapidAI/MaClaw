@@ -209,3 +209,93 @@ func TestListBotTasksAdminDegradesWhenSrvUnavailable(t *testing.T) {
 		t.Fatalf("got = %+v", got)
 	}
 }
+
+func TestListBotTasksAdminBackfillsTitleFromSessionMessages(t *testing.T) {
+	baseTime := time.Date(2026, 11, 4, 0, 59, 0, 0, time.UTC)
+	var msgFetches int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "bearer-alice", "principal": map[string]string{"user_id": "user_alice"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instances/inst_1/runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"id":              "run_legacy",
+						"session_id":      "sess_1",
+						"user_message_id": "msg_1",
+						"status":          "succeeded",
+						"started_at":      baseTime,
+						"completed_at":    baseTime.Add(17 * time.Second),
+						"metadata":        map[string]string{"bot_id": "bot_1"},
+					},
+					{
+						"id":              "run_ctrl",
+						"session_id":      "sess_1",
+						"user_message_id": "msg_ctrl",
+						"status":          "succeeded",
+						"started_at":      baseTime.Add(-time.Minute),
+						"completed_at":    baseTime.Add(-40 * time.Second),
+						"metadata":        map[string]string{"bot_id": "bot_1"},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instances/inst_1/sessions/sess_1/messages":
+			msgFetches++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"id":      "msg_1",
+						"role":    "user",
+						"content": "检查 collab-main 的部署状态并重启异常服务",
+					},
+					{
+						"id":       "msg_ctrl",
+						"role":     "user",
+						"content":  "系统控制指令：不要展示",
+						"metadata": map[string]string{"control_input": "true"},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mem := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "svc-tok",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots: []Bot{
+			{ID: "bot_1", Name: "collab-main", OwnerUserID: "alice", InstanceID: "inst_1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := mem.Set(ctx, storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(mem)
+	got, err := svc.ListBotTasksAdmin(ctx, "tenant-a", "bot_1", 1, 20, "all")
+	if err != nil {
+		t.Fatalf("ListBotTasksAdmin: %v", err)
+	}
+	if msgFetches != 1 {
+		t.Fatalf("expected 1 session message fetch, got %d", msgFetches)
+	}
+	if got.Items[0].Title != "检查 collab-main 的部署状态并重启异常服务" {
+		t.Fatalf("run_legacy title = %q", got.Items[0].Title)
+	}
+	if got.Items[1].Title != "run_ctrl" {
+		t.Fatalf("control_input leaked into run_ctrl title = %q", got.Items[1].Title)
+	}
+}

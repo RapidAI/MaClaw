@@ -419,15 +419,16 @@ func (s *Service) enrichRun(run Run) (Run, error) {
 	return run, nil
 }
 
-// fillBotTask copies the user line onto a running run that was admitted
-// before the run itself stored one. A missing message leaves the row as it is
-// so one gap cannot blank the whole task list.
+// fillBotTask copies the user line onto a run that was admitted before the
+// run itself stored one (both active and historical runs). A missing message
+// leaves the row as it is so one gap cannot blank the whole task list.
 func (s *Service) fillBotTask(run *Run) {
-	if s == nil || run == nil || run.Status != RunStatusRunning {
+	if s == nil || run == nil {
 		return
 	}
 	task := strings.TrimSpace(run.Metadata[botTaskMetaKey])
-	if task != "" && task != restartNoticeContinue && strings.TrimSpace(run.Metadata["bot_id"]) != "" {
+	botID := strings.TrimSpace(run.Metadata["bot_id"])
+	if botID != "" && ((task != "" && task != restartNoticeContinue) || (task == "" && (controlInputMeta(run.Metadata) || desktopContinuationMeta(run.Metadata)))) {
 		return
 	}
 	if strings.TrimSpace(run.UserMessageID) == "" || strings.TrimSpace(run.SessionID) == "" {

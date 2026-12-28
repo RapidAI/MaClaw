@@ -119,6 +119,32 @@ func TestCheckoutApprovalTicketIsHiddenFromAskDisplay(t *testing.T) {
 	}
 }
 
+func TestAutoPayControlTagsAreHiddenFromAskDisplay(t *testing.T) {
+	for _, tag := range []string{"autopay-confirm;", "autopay-secret;", "autopay-retention;"} {
+		ask := &AskUserRequest{
+			Question: "检测到您将在【京东】购物，是否开启本次自动支付？",
+			Context:  tag,
+		}
+		shown := FormatAskUserForDisplay(ask)
+		if strings.Contains(shown, "autopay-") {
+			t.Fatalf("display leaked %q: %s", tag, shown)
+		}
+		if history := FormatAskedUserHistoryResult(ask); strings.Contains(history, "autopay-") {
+			t.Fatalf("history leaked %q: %s", tag, history)
+		}
+	}
+
+	secretAsk := &AskUserRequest{
+		Question:  "尚未保存【京东】的支付密码，请通过下方安全卡片输入（不会写入聊天记录）：",
+		Context:   "autopay-secret;",
+		InputType: "secret",
+	}
+	shown := FormatAskUserForDisplay(secretAsk)
+	if strings.Contains(shown, "请直接输入您的回复") {
+		t.Fatalf("secret ask must not tell user to type reply directly into chat: %s", shown)
+	}
+}
+
 func TestAskUserRefusesPaymentSecretCollection(t *testing.T) {
 	for _, question := range []string{
 		"请输入支付密码",

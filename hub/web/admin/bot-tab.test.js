@@ -1591,7 +1591,7 @@ async function testBotTasksDialogShowsCardsAndPaginates() {
       }
       const items = [];
       for (let i = 1; i <= 20; i += 1) {
-        items.push({ id: 'run_' + i, run_id: 'run_' + i, title: '任务 ' + i, status: i === 1 ? 'running' : 'completed' });
+        items.push({ id: 'run_' + i, run_id: 'run_' + i, title: i === 2 ? 'run_2' : '任务 ' + i, status: i === 1 ? 'running' : 'completed' });
       }
       return Promise.resolve({
         bot_id: 'bot_1', bot_name: '小助手', total: 22, page: 1, page_size: 20, total_pages: 2,
@@ -1612,6 +1612,7 @@ async function testBotTasksDialogShowsCardsAndPaginates() {
   assertIncludes(h.elements.botTasksBody._html, 'bot-tasks-grid', 'tasks render in card grid');
   assertIncludes(h.elements.botTasksBody._html, '进行中', 'running status label shown');
   assertIncludes(h.elements.botTasksBody._html, '已完成', 'completed status label shown');
+  assertIncludes(h.elements.botTasksBody._html, '未命名任务', 'falls back to untitled label instead of duplicating run id');
   assertIncludes(h.elements.botTasksPager._html, 'data-task-page="next"', 'pager shown when total > 20');
   h.elements.botTasksPager.listeners.click[0]({
     target: { getAttribute: function (name) { return name === 'data-task-page' ? 'next' : null; }, parentElement: null }
