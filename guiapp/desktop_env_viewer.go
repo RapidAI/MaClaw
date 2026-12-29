@@ -32,10 +32,11 @@ func writeDesktopEnvViewer(w http.ResponseWriter, page string) {
 func desktopEnvHostViewerHTML() string {
 	return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>电脑画面</title>
-<style>html,body{margin:0;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}</style>
-</head><body><canvas id="frame" tabindex="0"></canvas><p id="hint">正在获取画面…</p><script>
-const view=document.getElementById('frame'), ctx=view.getContext('2d'), hint=document.getElementById('hint');
-const watch=new URLSearchParams(location.search).get('view_only')==='1';
+<style>html,body{margin:0;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}#banner{position:fixed;top:10px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:16px;background:rgba(20,24,32,.88);border:1px solid rgba(255,255,255,.16);color:#fde68a;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:none;z-index:5;pointer-events:none}</style>
+</head><body><canvas id="frame" tabindex="0"></canvas><p id="hint">正在获取画面…</p><div id="banner"></div><script>
+const view=document.getElementById('frame'), ctx=view.getContext('2d'), hint=document.getElementById('hint'), banner=document.getElementById('banner');
+let watch=new URLSearchParams(location.search).get('view_only')==='1', bannerTimer=0;
+function showBanner(text,ms){if(!banner)return;clearTimeout(bannerTimer);banner.textContent=text||'';banner.style.display=text?'block':'none';if(text&&ms>0)bannerTimer=setTimeout(()=>{banner.style.display='none';},ms);}
 let press=null, pressBtn=0, lastClickAt=0, lastClickPt=null, moveTimer=0, pendingMove=null;
 let scale=1, originX=0, originY=0, composing=false, gen=0, ready=false, frameW=0, frameH=0, delay=0;
 let ws=null, wsLive=false, wsFails=0, pollActive=false, paintChain=Promise.resolve(), wheelAcc=[0,0];
@@ -50,6 +51,8 @@ function point(ev){
   return {x:Math.min(w-1,Math.max(0,Math.round((ev.clientX-b.left-ox)/s))),y:Math.min(h-1,Math.max(0,Math.round((ev.clientY-b.top-oy)/s)))};
 }
 function send(body){
+  if(watch)return;
+  showBanner('');
   if(ws&&ws.readyState===1){try{ws.send(JSON.stringify(Object.assign({type:'input'},body)));return;}catch(_){}}
   fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>{});
 }
@@ -210,7 +213,17 @@ function connectStream(){
   base.protocol=location.protocol==='https:'?'wss:':'ws:';
   base.search='w='+wantWidth()+(watch?'&view_only=1':'');
   ws=new WebSocket(base.href);ws.binaryType='arraybuffer';
-  ws.onmessage=ev=>{if(ev.data instanceof ArrayBuffer)onStreamBinary(ev.data);};
+  ws.onmessage=ev=>{
+    if(ev.data instanceof ArrayBuffer){onStreamBinary(ev.data);return;}
+    if(typeof ev.data==='string'){
+      try{
+        const m=JSON.parse(ev.data);
+        if(m.type==='idle_warning'){showBanner('长时间未操作，将在 '+(m.seconds||30)+' 秒后自动交还控制权',0);}
+        else if(m.type==='control_revoked'){watch=true;showBanner(m.reason==='idle_timeout'?'长时间未操作，已自动交还控制权':'控制权已释放',5000);try{parent.postMessage({type:'maclaw-host-control-revoked',reason:m.reason||''},'*');}catch(_){}}
+        else if(m.type==='input_denied'&&m.reason==='bot_active'){showBanner('Bot 正在操作这台电脑，暂不可抢占',2500);}
+      }catch(_){}
+    }
+  };
   ws.onclose=()=>{
     ws=null;wsLive=false;wsFails++;
     if(wsFails>=2)startLiveFallback();

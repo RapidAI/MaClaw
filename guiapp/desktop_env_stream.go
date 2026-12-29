@@ -51,6 +51,17 @@ const (
 	hostStreamTicketRefresh = 30 * time.Second
 )
 
+var (
+	// hostStreamHumanIdleTimeout automatically revokes remote human control
+	// after 3 minutes of zero mouse/keyboard input so forgotten tabs never
+	// block bots from using the hardware computer.
+	hostStreamHumanIdleTimeout    = 3 * time.Minute
+	hostStreamHumanIdleWarnBefore = 30 * time.Second
+	// hostStreamBotActiveWindow prevents remote humans from preempting a bot
+	// that is actively driving the hardware desktop.
+	hostStreamBotActiveWindow = 10 * time.Second
+)
+
 var hostStreamUpgrader = websocket.Upgrader{
 	ReadBufferSize:  8 * 1024,
 	WriteBufferSize: 64 * 1024,
@@ -372,12 +383,16 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 	}
 
 	var (
-		sentSeq  atomic.Uint64
-		ackedSeq atomic.Uint64
-		paused   atomic.Bool
-		done     = make(chan struct{})
-		wakeCh   = make(chan struct{}, 1)
+		sentSeq            atomic.Uint64
+		ackedSeq           atomic.Uint64
+		paused             atomic.Bool
+		humanControlActive atomic.Bool
+		lastInputNano      atomic.Int64
+		done               = make(chan struct{})
+		wakeCh             = make(chan struct{}, 1)
 	)
+	humanControlActive.Store(wantInput)
+	lastInputNano.Store(time.Now().UnixNano())
 	wake := func() {
 		select {
 		case wakeCh <- struct{}{}:
@@ -425,9 +440,15 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 					wake()
 				}
 			case "input":
-				if !wantInput {
+				if !humanControlActive.Load() {
+					_ = writeText(map[string]any{"type": "control_revoked", "reason": "view_only"})
 					continue
 				}
+				if s.botActivelyDriving(item.BotID) {
+					_ = writeText(map[string]any{"type": "input_denied", "reason": "bot_active"})
+					continue
+				}
+				lastInputNano.Store(time.Now().UnixNano())
 				if err := s.applyHostStreamInput(r, item, msg); err == nil {
 					s.slideFrameTicket(r)
 					// Wake the capture loop immediately so the user sees the
@@ -441,6 +462,7 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 	var (
 		enc            hostStreamEncoder
 		stillCount     int
+		idleWarned     bool
 		lastTicketTick = time.Now()
 	)
 	timer := time.NewTimer(0)
@@ -453,6 +475,24 @@ func (s *desktopEnvService) serveHostTicketStream(w http.ResponseWriter, r *http
 		case <-wakeCh:
 			stillCount = 0
 		case <-timer.C:
+		}
+
+		// Human idle auto-revoke (3 min default, 30s advance warning).
+		if humanControlActive.Load() && hostStreamHumanIdleTimeout > 0 {
+			idle := time.Since(time.Unix(0, lastInputNano.Load()))
+			if idle >= hostStreamHumanIdleTimeout {
+				humanControlActive.Store(false)
+				_ = writeText(map[string]any{"type": "control_revoked", "reason": "idle_timeout"})
+			} else if !idleWarned && hostStreamHumanIdleWarnBefore > 0 && idle >= hostStreamHumanIdleTimeout-hostStreamHumanIdleWarnBefore {
+				idleWarned = true
+				rem := int((hostStreamHumanIdleTimeout - idle).Seconds())
+				if rem < 1 {
+					rem = 1
+				}
+				_ = writeText(map[string]any{"type": "idle_warning", "seconds": rem})
+			} else if idleWarned && idle < hostStreamHumanIdleTimeout-hostStreamHumanIdleWarnBefore {
+				idleWarned = false
+			}
 		}
 
 		// Verify the bot still holds the session and slide the ticket periodically.

@@ -496,6 +496,15 @@
       var view = res.data || {};
       state.viewByBot[bot.id] = view;
       updateComputerBar();
+      if (view.desktop_state === "occupied" && !view.novnc_url) {
+        setStageStatusCopy("占用中");
+        setLeaseBadge(bot.id, "");
+        showComputerNote("computer-lock", "");
+        showComputerNote("computer-attention", mbotWatchAttention(view));
+        showStageNote("这台硬件电脑正在被其他任务使用，待其完成后可自动接续");
+        updateComputerBar();
+        return;
+      }
       var kind = mbotDesktopEmptyKind(view.desktop_state);
       if (kind) {
         setStageStatusCopy("");
@@ -647,6 +656,21 @@
     showComputerNote("computer-lock", holding ? "" : mbotReadOnlyCopy());
   }
 
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("message", function (event) {
+      var data = event && event.data;
+      if (!data || data.type !== "maclaw-host-control-revoked") return;
+      var bot = app.selectedBot();
+      if (!bot || !state.controlByBot[bot.id]) return;
+      delete state.controlByBot[bot.id];
+      delete state.leaseByBot[bot.id];
+      stopControlHeartbeat();
+      updateComputerBar();
+      setStageStatusCopy("正在观看桌面");
+      showComputerNote("computer-lock", data.reason === "idle_timeout" ? "长时间未操作，已自动交还控制权" : mbotReadOnlyCopy());
+    });
+  }
+
   function pollFrame(botId) {
     window.clearTimeout(state.frameTimer);
     var gen = pictureGen;
@@ -762,9 +786,27 @@
     var bot = app.selectedBot();
     if (!bot || !app.botHasComputer(bot)) return;
     var botId = bot.id;
+    var view = state.viewByBot[botId] || {};
+    var isHostPage = mbotHandoffPageKind(view.novnc_url, window.location.href) === "page";
+    // 硬件电脑是给 Bot 用的：若当前有 Bot 正在执行，不允许人类直接抢占，
+    // 除非没有 Bot 在用或该任务本身在等待人类介入。
+    var runs = state.runsByBot[botId] || [];
+    if (isHostPage) {
+      var botBusy = false;
+      for (var r = 0; r < runs.length; r++) {
+        if (runs[r] && runs[r].run_id && !runs[r].paused && !runs[r].waiting_for_user) {
+          botBusy = true;
+          break;
+        }
+      }
+      if (botBusy) {
+        setStageStatusCopy("Bot 正在操作，暂不可抢占");
+        showComputerNote("computer-lock", "Bot 正在使用这台硬件电脑，待其操作完成后可接管。");
+        return;
+      }
+    }
     // 机器人在开电脑干活的时候，接管先把它手上的活按住（跟图形界面一样
     // 用 takeover 原因暂停），交还时 Hub 自己发续作消息让它接着跑。
-    var runs = state.runsByBot[botId] || [];
     for (var i = 0; i < runs.length; i++) {
       if (runs[i] && runs[i].run_id && !runs[i].paused) {
         var pause = mbotRunAction(botId, runs[i].run_id, "pause");

@@ -243,34 +243,53 @@ func desktopEnvPlatform(platform string) string {
 }
 
 // DeleteDesktopEnvHandler DELETE /api/v1/self-desktop-env/{node_id}
-// drops the GUI node and releases its occupancy. The caller must own it.
+// drops the GUI node and releases its occupancy. The caller must either
+// authenticate as the owning user (machine bearer) OR authenticate as the
+// node itself via X-Node-Id + Authorization: Bearer <node_secret> (used when
+// a hardware computer registered cross-Hub unregisters itself without sending
+// another Hub's machine token).
 func DeleteDesktopEnvHandler(reg *edgenode.Registry, broker *edgenode.Broker, pool *desktoppool.Pool, bots *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := botMachine(w, r, identity)
-		if !ok {
-			return
-		}
 		if reg == nil || !edgenode.Enabled() {
 			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "edge nodes are disabled")
 			return
 		}
 		nodeID := strings.TrimSpace(r.PathValue("node_id"))
-		node, err := reg.Lookup(r.Context(), nodeID)
-		if err != nil || !desktopEnvOwnedBy(node, principal.UserID) {
-			writeError(w, http.StatusNotFound, "DESKTOP_ENV_GONE", "desktop environment is not registered")
-			return
+		var tenantID, ownerUserID string
+		hdrNodeID := strings.TrimSpace(r.Header.Get("X-Node-Id"))
+		if hdrNodeID != "" && hdrNodeID == nodeID {
+			secret := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			node, err := reg.Authenticate(r.Context(), hdrNodeID, secret)
+			if err != nil {
+				writeError(w, http.StatusUnauthorized, "EDGE_AUTH", "node secret is invalid")
+				return
+			}
+			tenantID = node.TenantID
+			ownerUserID = strings.TrimSpace(node.OwnerUserID)
+		} else {
+			principal, ok := botMachine(w, r, identity)
+			if !ok {
+				return
+			}
+			node, err := reg.Lookup(r.Context(), nodeID)
+			if err != nil || !desktopEnvOwnedBy(node, principal.UserID) {
+				writeError(w, http.StatusNotFound, "DESKTOP_ENV_GONE", "desktop environment is not registered")
+				return
+			}
+			tenantID = principal.TenantID
+			ownerUserID = principal.UserID
 		}
 		if pool != nil {
-			view, viewErr := pool.View(r.Context(), principal.TenantID)
+			view, viewErr := pool.View(r.Context(), tenantID)
 			if viewErr == nil {
 				for _, server := range view.Servers {
 					if server.NodeID == nodeID {
-						_, _ = pool.DetachOwnedServer(r.Context(), principal.TenantID, principal.UserID, server.ID)
+						_, _ = pool.DetachOwnedServer(r.Context(), tenantID, ownerUserID, server.ID)
 					}
 				}
 			}
 		}
-		retireEdgeNodes(r.Context(), reg, broker, bots, principal.TenantID, []string{nodeID})
+		retireEdgeNodes(r.Context(), reg, broker, bots, tenantID, []string{nodeID})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node_id": nodeID, "released": true})
 	}
 }

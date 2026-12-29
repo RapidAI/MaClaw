@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -52,12 +51,14 @@ func TestDesktopEnvDisableClearsCredentialsAndReleases(t *testing.T) {
 	if snap.Enabled || snap.NodeID != "" || snap.Occupied || snap.Status != desktopenv.StatusOffline {
 		t.Fatalf("after disable %+v", snap)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, ".maclaw", "data", desktopEnvStateFile))
-	if err != nil {
-		t.Fatal(err)
+	stored, ok, err := loadDesktopEnvSQLite(svc.dbPath())
+	if err != nil || !ok {
+		t.Fatalf("load sqlite: ok=%v err=%v", ok, err)
 	}
-	if strings.Contains(string(raw), "secret-value") || strings.Contains(string(raw), "desk-token") {
-		t.Fatalf("secrets survived disable: %s", raw)
+	for _, st := range stored.Devices {
+		if st.Creds.NodeSecret == "secret-value" || st.Token == "desk-token" {
+			t.Fatalf("secrets survived disable: %+v", stored.Devices)
+		}
 	}
 	if !sawDelete {
 		t.Fatal("disable did not unregister")
@@ -171,11 +172,17 @@ func TestDesktopEnvEnrollPersistsAndReconnects(t *testing.T) {
 	if !enrolled || !status.Enabled || status.NodeID != "node-9" || status.HubURL != hub.URL {
 		t.Fatalf("enroll status %+v enrolled %v", status, enrolled)
 	}
-	raw, err := os.ReadFile(filepath.Join(app.GetDataDir(), desktopEnvStateFile))
-	if err != nil {
-		t.Fatal(err)
+	stored, ok, err := loadDesktopEnvSQLite(app.desktopEnv().dbPath())
+	if err != nil || !ok {
+		t.Fatalf("load sqlite: ok=%v err=%v", ok, err)
 	}
-	if !strings.Contains(string(raw), "node-secret") {
+	foundSecret := false
+	for _, st := range stored.Devices {
+		if st.Creds.NodeSecret == "node-secret" {
+			foundSecret = true
+		}
+	}
+	if !foundSecret {
 		t.Fatal("credentials were not persisted")
 	}
 	again, err := app.SetDesktopEnvEnabled(true, hub.URL, "")

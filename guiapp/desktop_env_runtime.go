@@ -311,7 +311,7 @@ func (s *desktopEnvService) enrollDeviceDirect(ctx context.Context, hub, account
 // One computer is one node: a second registration of the same computer
 // replaces the old node instead of leaving it behind.
 func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account, kind, name, simulator, key string, creds edgelink.Credentials, spendCode bool) error {
-	dev := s.device(kind)
+	dev := s.deviceForHub(hub, kind)
 	hubKind := ""
 	if spendCode {
 		hubKind = s.hubDeviceKind(kind)
@@ -330,6 +330,7 @@ func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account
 	dev.state = desktopEnvDeviceState{
 		Device:    kind,
 		Name:      name,
+		Account:   strings.TrimSpace(account),
 		Simulator: simulator,
 		Token:     key,
 		Creds:     creds,
@@ -484,6 +485,11 @@ func (s *desktopEnvService) reconnectDevice(ctx context.Context, dev *desktopEnv
 		return errors.New("desktop environment is not enrolled")
 	}
 	runner := newEdgelinkRunner(creds, map[string]string{edgelink.TargetDesktopd: addr})
+	runner.onChange = func(up bool) {
+		if !up {
+			s.scheduleNodeDisconnectCleanup(dev)
+		}
+	}
 	s.mu.Lock()
 	dev.link = runner
 	s.prefs.Enabled = true
@@ -554,6 +560,7 @@ func (s *desktopEnvService) unregister(ctx context.Context, hub, nodeID, secret 
 	if err != nil {
 		return err
 	}
+	authed := false
 	if cfg, loadErr := s.app.LoadConfig(); loadErr == nil {
 		// The hub names a machine by its bearer token together with the
 		// machine id header. Without X-Machine-ID it takes the bearer as a
@@ -565,7 +572,14 @@ func (s *desktopEnvService) unregister(ctx context.Context, hub, nodeID, secret 
 			if machineID := strings.TrimSpace(groupDiscussionAgentID(cfg)); machineID != "" {
 				req.Header.Set("X-Machine-ID", machineID)
 			}
+			authed = true
 		}
+	}
+	// Cross-Hub unregister: never send the signed-in Hub's machine token to
+	// another Hub. Authenticate as the node itself using its own NodeSecret.
+	if !authed && strings.TrimSpace(secret) != "" && strings.TrimSpace(nodeID) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(secret))
+		req.Header.Set("X-Node-Id", strings.TrimSpace(nodeID))
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
@@ -577,7 +591,6 @@ func (s *desktopEnvService) unregister(ctx context.Context, hub, nodeID, secret 
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("unregister failed: %s", resp.Status)
 	}
-	_ = secret
 	return nil
 }
 
@@ -679,14 +692,15 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
+	account, rawBotID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
 	if dev.serves() == iosSimTargetKind {
-		s.writeIOSSimSession(w, account, botID)
+		s.writeIOSSimSession(w, account, rawBotID)
 		return
 	}
-	if botID == "" {
-		botID = "viewer"
+	if rawBotID == "" {
+		rawBotID = "viewer"
 	}
+	botID := scopedBotID(dev, account, rawBotID)
 	attach, hold, granted, err := s.prepare(r.Context(), account, "", botID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -702,9 +716,16 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 	addr := dev.addr()
 	s.mu.Unlock()
 	novnc := ""
+	workspaceDir := ""
 	if granted && addr != "" {
 		ticket := s.mintFrameTicket(dev, botID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
+		workspaceDir = s.botWorkspaceDir(dev, account, rawBotID)
+	}
+	// Do not leak another Hub's bot ID when occupied cross-Hub.
+	visibleHolder := ""
+	if s.holdBelongsToDevice(hold, dev) {
+		visibleHolder = unscopedBotID(hold.BotID)
 	}
 	writeDesktopJSON(w, map[string]any{
 		// This screen has no browser. A fake CDP URL used to make Hub
@@ -715,11 +736,12 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		"desktop_state": stateOf(granted),
 		"desktop_type":  "host",
 		"occupied":      !granted,
-		"holder":        hold.BotID,
+		"holder":        visibleHolder,
 		"queue":         s.lock.QueueDepth(account, session.User, session.ID),
 		"attach_mode":   attach.Mode,
 		"os_user":       attach.Session.User,
 		"os_session":    attach.Session.ID,
+		"workspace_dir": workspaceDir,
 	})
 }
 
@@ -735,28 +757,37 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
+	account, rawBotID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
 	if dev.serves() == iosSimTargetKind {
-		s.writeIOSSimView(w, account, botID)
+		s.writeIOSSimView(w, account, rawBotID)
 		return
 	}
+	botID := scopedBotID(dev, account, rawBotID)
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	s.mu.Lock()
 	addr := dev.addr()
 	s.mu.Unlock()
+	// Cross-Hub / cross-user privacy isolation: only publish a viewer page
+	// when the current hold belongs to this Hub registration (and same account
+	// if specified). Otherwise answer occupied with no picture URL.
+	sameOwnerHold := held && s.holdBelongsToDevice(holder, dev) && (account == "" || holder.Account == "" || holder.Account == account)
 	novnc := ""
-	if held && addr != "" {
+	if sameOwnerHold && addr != "" {
 		ticket := s.hostViewTicket(dev, holder.BotID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html?view_only=1"
+	}
+	visibleHolder := ""
+	if sameOwnerHold {
+		visibleHolder = unscopedBotID(holder.BotID)
 	}
 	writeDesktopJSON(w, map[string]any{
 		"display":       ":gui",
 		"novnc_url":     novnc,
-		"desktop_state": stateOf(held),
+		"desktop_state": stateOf(sameOwnerHold),
 		"desktop_type":  "host",
 		"occupied":      held,
-		"holder":        holder.BotID,
+		"holder":        visibleHolder,
 		"queue":         s.lock.QueueDepth(account, session.User, session.ID),
 	})
 }
@@ -881,21 +912,23 @@ func (s *desktopEnvService) handleOpen(w http.ResponseWriter, r *http.Request) {
 		writeDesktopJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), "", r.Header.Get("X-Bot-Id"))
+	account, rawBotID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), "", r.Header.Get("X-Bot-Id"))
+	botID := scopedBotID(dev, account, rawBotID)
 	session := s.heldSession(account, botID)
 	var holder desktopenv.Hold
 	held := false
 	if s.lock != nil {
 		holder, held = s.lock.Holder(account, session.User, session.ID)
 	}
-	if !held || holder.BotID != botID || botID == "" {
+	if !held || (holder.BotID != botID && holder.BotID != rawBotID) || rawBotID == "" {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	if msg := desktopScreenInputGate.blocksMbot(botID); msg != "" {
+	if msg := desktopScreenInputGate.blocksMbot(holder.BotID); msg != "" {
 		writeDesktopJSONStatus(w, http.StatusConflict, map[string]any{"ok": false, "error": msg})
 		return
 	}
+	s.noteBotActivity(holder.BotID)
 	if err := desktopEnvStartProgram(argv[0], argv[1:]); err != nil {
 		writeDesktopJSONStatus(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -908,13 +941,14 @@ func (s *desktopEnvService) handleOpen(w http.ResponseWriter, r *http.Request) {
 // session; a request that names no bot is the person looking at their
 // own computer through a frame ticket.
 func (s *desktopEnvService) screenshotAllowedFor(r *http.Request, userID, botID string) bool {
-	account, bot := s.sessionIdentity(userID, botID, r.Header.Get("X-Bot-Id"))
-	if bot == "" {
+	account, rawBot := s.sessionIdentity(userID, botID, r.Header.Get("X-Bot-Id"))
+	if rawBot == "" {
 		return s.frameTicketHolds(r)
 	}
+	bot := scopedBotID(s.deviceOf(r), account, rawBot)
 	session := s.heldSession(account, bot)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
-	return held && holder.BotID == bot
+	return held && (holder.BotID == bot || holder.BotID == rawBot)
 }
 
 // desktopEnvScreenshotRequest reads the picture request: who asks for it
@@ -1000,7 +1034,11 @@ func (s *desktopEnvService) handleBotRelease(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "bot id is required", http.StatusBadRequest)
 		return
 	}
-	_, released := s.releaseBot(botID)
+	account, _ := s.sessionIdentity(in.UserID, botID, r.Header.Get("X-Bot-Id"))
+	_, released := s.releaseBot(scopedBotID(s.deviceOf(r), account, botID))
+	if !released {
+		_, released = s.releaseBot(botID)
+	}
 	writeDesktopJSON(w, map[string]any{"released": released, "bot_id": botID})
 }
 
@@ -1131,6 +1169,9 @@ type frameTicket struct {
 	// Device is the computer the ticket was minted on. A frame never
 	// travels to another computer.
 	Device string
+	// NodeID binds the ticket to the originating Hub registration so a
+	// ticket from Hub A can never view or drive Hub B's session.
+	NodeID string
 }
 
 // hostViewTicket returns the viewer ticket already issued for this bot on
@@ -1141,13 +1182,15 @@ type frameTicket struct {
 func (s *desktopEnvService) hostViewTicket(dev *desktopEnvDevice, botID string) string {
 	botID = strings.TrimSpace(botID)
 	kind := ""
+	nodeID := ""
 	if dev != nil {
 		kind = dev.kind
+		nodeID = dev.nodeID()
 	}
 	now := time.Now()
 	s.mu.Lock()
 	for ticket, item := range s.tickets {
-		if item.Device == kind && item.BotID == botID && item.Target == "" && now.Before(item.Until) {
+		if item.Device == kind && item.NodeID == nodeID && item.BotID == botID && item.Target == "" && now.Before(item.Until) {
 			s.mu.Unlock()
 			return ticket
 		}
@@ -1164,10 +1207,12 @@ func (s *desktopEnvService) mintFrameTicket(dev *desktopEnvDevice, botID string)
 	}
 	ticket := hex.EncodeToString(buf[:])
 	kind := ""
+	nodeID := ""
 	if dev != nil {
 		kind = dev.kind
+		nodeID = dev.nodeID()
 	}
-	s.rememberFrameTicket(ticket, frameTicket{Device: kind, BotID: strings.TrimSpace(botID)})
+	s.rememberFrameTicket(ticket, frameTicket{Device: kind, NodeID: nodeID, BotID: strings.TrimSpace(botID)})
 	return ticket
 }
 
@@ -1288,6 +1333,10 @@ func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Req
 		http.Error(w, "this frame belongs to another computer", http.StatusConflict)
 		return
 	}
+	if ok && item.NodeID != "" && dev != nil && dev.nodeID() != "" && item.NodeID != dev.nodeID() {
+		http.Error(w, "this frame belongs to another hub", http.StatusConflict)
+		return
+	}
 	if ok && item.Target == iosSimTargetKind {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/input"):
@@ -1336,6 +1385,10 @@ func (s *desktopEnvService) writeHostTicketInput(w http.ResponseWriter, r *http.
 	}
 	if !held || hold.User == iosSimSessionUser {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
+		return
+	}
+	if s.botActivelyDriving(item.BotID) {
+		http.Error(w, "bot is actively using this desktop", http.StatusConflict)
 		return
 	}
 	var in struct {
@@ -1427,6 +1480,7 @@ func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
 		return hold, false
 	}
 	desktopScreenInputGate.clearMbot(botID)
+	s.clearBotActivity(botID)
 	desktopEnvDropA11y(botID)
 	s.forgetSessionIfFree(hold)
 	return hold, true
@@ -1489,6 +1543,7 @@ func clearHostMbotOccupants(holds []desktopenv.Hold) {
 			continue
 		}
 		desktopScreenInputGate.clearMbot(hold.BotID)
+		clearBotActivityGlobal(hold.BotID)
 		desktopEnvDropA11y(hold.BotID)
 	}
 }

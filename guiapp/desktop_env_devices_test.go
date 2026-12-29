@@ -235,15 +235,21 @@ func TestDesktopEnvDisableDropsTheComputerThatDidUnregister(t *testing.T) {
 	if !snap.Enabled || len(snap.Devices) != 1 || snap.Devices[0].NodeID != "node-macos" {
 		t.Fatalf("the computer that failed to unregister was not the one kept: %+v", snap.Devices)
 	}
-	raw, readErr := os.ReadFile(svc.statePath())
-	if readErr != nil {
-		t.Fatal(readErr)
+	stored, ok, readErr := loadDesktopEnvSQLite(svc.dbPath())
+	if readErr != nil || !ok {
+		t.Fatalf("load sqlite: ok=%v err=%v", ok, readErr)
 	}
-	if strings.Contains(string(raw), "secret-sim") || strings.Contains(string(raw), "node-sim") {
-		t.Fatalf("the unregistered computer was written back: %s", raw)
+	keptMacos := false
+	for _, st := range stored.Devices {
+		if st.Creds.NodeSecret == "secret-sim" || st.Creds.NodeID == "node-sim" {
+			t.Fatalf("the unregistered computer was written back: %+v", stored.Devices)
+		}
+		if st.Creds.NodeID == "node-macos" {
+			keptMacos = true
+		}
 	}
-	if !strings.Contains(string(raw), "node-macos") {
-		t.Fatalf("the computer still on the hub was dropped: %s", raw)
+	if !keptMacos {
+		t.Fatalf("the computer still on the hub was dropped: %+v", stored.Devices)
 	}
 }
 
@@ -332,8 +338,11 @@ func TestDesktopEnvUnregisterKeepsTheMachineTokenOffAnotherHub(t *testing.T) {
 	if err := svc.disable(context.Background()); err == nil {
 		t.Fatal("an unauthorized unregister was reported as success")
 	}
-	if sawAuth != "" {
+	if strings.Contains(sawAuth, "machine-token") {
 		t.Fatalf("the signed-in hub's machine token reached another hub: %q", sawAuth)
+	}
+	if sawAuth != "Bearer secret-other" {
+		t.Fatalf("cross-hub unregister should authenticate with node secret, got %q", sawAuth)
 	}
 	snap := svc.snapshot()
 	if !snap.Enabled || len(snap.Devices) != 1 || snap.Devices[0].NodeID != "node-other" {

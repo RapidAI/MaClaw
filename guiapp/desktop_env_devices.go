@@ -33,21 +33,51 @@ const (
 type desktopEnvDeviceState struct {
 	Device    string               `json:"device"`
 	Name      string               `json:"name,omitempty"`
+	Account   string               `json:"account,omitempty"`
 	Simulator string               `json:"simulator,omitempty"`
 	Token     string               `json:"token,omitempty"`
 	Creds     edgelink.Credentials `json:"creds"`
 }
 
-// desktopEnvDevice is one computer this process serves. Every computer has
-// its own credentials, its own local port and its own hub tunnel, so one
-// GUI process can be several computers on the hub.
+// desktopEnvDevice is one computer registration this process serves. Every
+// registration (hub + device kind) has its own credentials, its own local
+// port and its own hub tunnel, so one GUI process can serve multiple hubs
+// simultaneously while sharing the single physical screen seat lock.
 type desktopEnvDevice struct {
+	key   string
 	kind  string
 	state desktopEnvDeviceState
 
 	ln     net.Listener
 	server *http.Server
 	link   *edgelinkRunner
+}
+
+// regKey is the stable map key for this device registration.
+func (d *desktopEnvDevice) regKey() string {
+	if d == nil {
+		return ""
+	}
+	if d.key != "" {
+		return d.key
+	}
+	return desktopEnvDeviceKind(d.kind)
+}
+
+// nodeID returns the Hub-assigned node ID for this registration.
+func (d *desktopEnvDevice) nodeID() string {
+	if d == nil {
+		return ""
+	}
+	return strings.TrimSpace(d.state.Creds.NodeID)
+}
+
+// hubURL returns the normalized Hub URL for this registration.
+func (d *desktopEnvDevice) hubURL() string {
+	if d == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(d.state.Creds.HubURL), "/")
 }
 
 // serves is the device kind this computer answers for.
@@ -196,9 +226,55 @@ func (s *desktopEnvService) deviceLocked(kind string) *desktopEnvDevice {
 	if dev, ok := s.devices[kind]; ok && dev != nil {
 		return dev
 	}
-	dev := &desktopEnvDevice{kind: kind}
+	dev := &desktopEnvDevice{key: kind, kind: kind}
 	s.devices[kind] = dev
 	return dev
+}
+
+// deviceForHubLocked returns (or creates) the registration slot for a given
+// (hubURL, deviceKind). The default/first Hub uses the legacy plain kind key
+// (e.g. "macos") for backwards compatibility; additional Hubs use
+// "<hubURL>|<kind>" so multiple Hubs coexist without overwriting each other.
+func (s *desktopEnvService) deviceForHubLocked(hub, kind string) *desktopEnvDevice {
+	if s.devices == nil {
+		s.devices = map[string]*desktopEnvDevice{}
+	}
+	kind = desktopEnvDeviceKind(kind)
+	normHub := strings.TrimRight(strings.TrimSpace(hub), "/")
+	if normHub != "" {
+		// Reuse an existing registration already pointing to this exact hub + kind.
+		for _, dev := range s.devices {
+			if dev != nil && desktopEnvDeviceKind(dev.kind) == kind && edgelink.SameHubURL(dev.state.Creds.HubURL, normHub) {
+				return dev
+			}
+		}
+		// If the plain kind slot is empty or unassigned to another hub, use it.
+		if existing, ok := s.devices[kind]; !ok || existing == nil || existing.state.Creds.HubURL == "" {
+			if existing == nil {
+				existing = &desktopEnvDevice{key: kind, kind: kind}
+				s.devices[kind] = existing
+			}
+			return existing
+		}
+		// Otherwise allocate a dedicated multi-Hub slot.
+		regKey := strings.ToLower(normHub) + "|" + kind
+		if dev, ok := s.devices[regKey]; ok && dev != nil {
+			return dev
+		}
+		dev := &desktopEnvDevice{key: regKey, kind: kind}
+		s.devices[regKey] = dev
+		return dev
+	}
+	return s.deviceLocked(kind)
+}
+
+func (s *desktopEnvService) deviceForHub(hub, kind string) *desktopEnvDevice {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deviceForHubLocked(hub, kind)
 }
 
 // deviceList returns every computer in a stable order.
@@ -218,7 +294,12 @@ func (s *desktopEnvService) deviceListLocked() []*desktopEnvDevice {
 			out = append(out, dev)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].kind < out[j].kind })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].kind != out[j].kind {
+			return out[i].kind < out[j].kind
+		}
+		return out[i].regKey() < out[j].regKey()
+	})
 	return out
 }
 

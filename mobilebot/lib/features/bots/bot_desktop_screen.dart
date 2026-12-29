@@ -954,7 +954,11 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                     ? context.S.dtWaking
                     : _error.isNotEmpty
                     ? _error
-                    : context.S.dtNoPicture,
+                    : (_desktop.desktopState.trim() == 'occupied'
+                          ? (isZh
+                                ? '这台硬件电脑正在被其他任务使用，待其完成后可继续'
+                                : 'This hardware computer is currently in use by another task.')
+                          : context.S.dtNoPicture),
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: Colors.white60,

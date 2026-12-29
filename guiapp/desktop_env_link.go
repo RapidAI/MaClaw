@@ -8,13 +8,16 @@ import (
 )
 
 // edgelinkRunner keeps the reverse tunnel up. Secrets stay in creds and are
-// not logged.
+// not logged. onChange, when set, is notified whenever the tunnel transitions
+// between online and offline so the service can release stale holds after a
+// disconnect grace window.
 type edgelinkRunner struct {
-	creds  edgelink.Credentials
-	routes map[string]string
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	up     bool
+	creds    edgelink.Credentials
+	routes   map[string]string
+	onChange func(up bool)
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	up       bool
 }
 
 func newEdgelinkRunner(creds edgelink.Credentials, routes map[string]string) *edgelinkRunner {
@@ -35,8 +38,13 @@ func (r *edgelinkRunner) start(ctx context.Context) {
 	go func() {
 		_ = edgelink.RunLink(runCtx, r.creds, nil, r.routes, func(up bool, err error) {
 			r.mu.Lock()
+			prev := r.up
 			r.up = up
+			cb := r.onChange
 			r.mu.Unlock()
+			if cb != nil && prev != up {
+				cb(up)
+			}
 			_ = err
 		})
 	}()

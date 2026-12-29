@@ -175,19 +175,24 @@ func (s *desktopEnvService) desktopEnvCtlHolder(in desktopEnvCtlRequest, r *http
 	if s == nil || s.lock == nil {
 		return false
 	}
-	account, botID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
-	if botID == "" {
+	account, rawBotID := s.sessionIdentity(in.UserID, in.BotID, r.Header.Get("X-Bot-Id"))
+	if rawBotID == "" {
 		return false
 	}
 	// The simulator is its own seat. A bot that holds only that seat can
 	// ask about it; it still cannot type on this machine's screen.
 	if s.desktopEnvCtlSimulator(r) {
-		hold, held := s.lock.BotHold(botID)
+		hold, held := s.lock.BotHold(rawBotID)
 		return held && hold.Account == account && hold.User == iosSimSessionUser
 	}
+	botID := scopedBotID(s.deviceOf(r), account, rawBotID)
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
-	return held && holder.BotID == botID
+	if held && (holder.BotID == botID || holder.BotID == rawBotID) {
+		s.noteBotActivity(holder.BotID)
+		return true
+	}
+	return false
 }
 
 // desktopEnvCtlSimulator reports whether this computer drives the iOS

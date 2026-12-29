@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -131,12 +130,18 @@ func TestDesktopEnvRetiredNodeIsRemovedWhenTheHubAcceptsIt(t *testing.T) {
 	if second.Error != errDesktopEnvPreviousRegistration.Error() || len(second.Devices) != 1 || second.Devices[0].NodeID != "node-2" {
 		t.Fatalf("second %+v err %v", second.Devices, second.Error)
 	}
-	raw, err := os.ReadFile(app.desktopEnv().statePath())
-	if err != nil {
-		t.Fatal(err)
+	snap1, ok1, err := loadDesktopEnvSQLite(app.desktopEnv().dbPath())
+	if err != nil || !ok1 {
+		t.Fatalf("load sqlite: ok=%v err=%v", ok1, err)
 	}
-	if !strings.Contains(string(raw), "node-1") {
-		t.Fatalf("the old node was not remembered: %s", raw)
+	hasOld1 := false
+	for _, r := range snap1.Retired {
+		if r.NodeID == "node-1" {
+			hasOld1 = true
+		}
+	}
+	if !hasOld1 {
+		t.Fatalf("the old node was not remembered: %+v", snap1.Retired)
 	}
 
 	restarted := &App{testHomeDir: app.testHomeDir, configCacheValid: true, configCache: app.configCache}
@@ -149,12 +154,14 @@ func TestDesktopEnvRetiredNodeIsRemovedWhenTheHubAcceptsIt(t *testing.T) {
 	if got := restarted.GetDesktopEnvStatus(); got.Error != "" {
 		t.Fatalf("the hub accepted the delete and the page still says %q", got.Error)
 	}
-	raw, err = os.ReadFile(restarted.desktopEnv().statePath())
-	if err != nil {
-		t.Fatal(err)
+	snap2, ok2, err := loadDesktopEnvSQLite(restarted.desktopEnv().dbPath())
+	if err != nil || !ok2 {
+		t.Fatalf("load sqlite after retry: ok=%v err=%v", ok2, err)
 	}
-	if strings.Contains(string(raw), "node-1") {
-		t.Fatalf("the old node is still stored: %s", raw)
+	for _, r := range snap2.Retired {
+		if r.NodeID == "node-1" {
+			t.Fatalf("the old node is still stored: %+v", snap2.Retired)
+		}
 	}
 	if len(deleted) != 2 || deleted[0] != "node-1" || deleted[1] != "node-1" {
 		t.Fatalf("deletes %v", deleted)

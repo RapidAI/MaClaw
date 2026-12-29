@@ -2,7 +2,6 @@ package guiapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
-	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
 )
 
@@ -33,6 +31,7 @@ type DesktopEnvStatus struct {
 	Online      bool   `json:"online"`
 	Occupied    bool   `json:"occupied"`
 	Holder      string `json:"holder,omitempty"`
+	HolderHub   string `json:"holder_hub,omitempty"`
 	Queue       int    `json:"queue"`
 	Mode        string `json:"mode"`
 	OS          string `json:"os"`
@@ -91,17 +90,21 @@ type DesktopEnvStatus struct {
 	Devices []DesktopEnvDevice `json:"devices,omitempty"`
 }
 
-// DesktopEnvDevice is one computer this GUI registered on the hub.
+// DesktopEnvDevice is one computer registration this GUI holds on a hub.
 type DesktopEnvDevice struct {
 	// Device is what the computer drives: "macos" or "ios_simulator".
 	Device string `json:"device"`
+	// HubURL is the Hub this registration is connected to.
+	HubURL string `json:"hub_url,omitempty"`
+	// Account is the Hub account that owns this registration.
+	Account string `json:"account,omitempty"`
 	// NodeID is the hub node of this computer.
 	NodeID string `json:"node_id"`
 	// Name is the machine name the owner sees.
 	Name string `json:"name"`
 	// Online is true while the tunnel of this computer is up.
 	Online bool `json:"online"`
-	// Active is true while a bot holds this computer.
+	// Active is true while a bot on this hub holds this computer.
 	Active bool `json:"active"`
 	// Simulator is the booted iOS Simulator this computer drives.
 	Simulator string `json:"simulator,omitempty"`
@@ -264,6 +267,44 @@ func (a *App) VerifyDesktopEnvRegistration(code string) (DesktopEnvStatus, error
 	return svc.snapshot(), nil
 }
 
+// AddDesktopEnvHub registers this computer to an additional Hub without
+// replacing existing Hub registrations. Cross-Hub registrations require a
+// pasted enrollment code and may specify a target Hub account.
+func (a *App) AddDesktopEnvHub(hubURL, account, code, deviceKind string) (DesktopEnvStatus, error) {
+	svc := a.desktopEnv()
+	if svc == nil {
+		return DesktopEnvStatus{}, errors.New("desktop environment is unavailable")
+	}
+	if err := svc.addHub(context.Background(), hubURL, account, code, deviceKind); err != nil {
+		return svc.snapshot(), err
+	}
+	return svc.snapshot(), nil
+}
+
+// RemoveDesktopEnvHub disconnects and unregisters one Hub registration
+// without affecting other connected Hubs.
+func (a *App) RemoveDesktopEnvHub(hubURL, deviceKind string) (DesktopEnvStatus, error) {
+	svc := a.desktopEnv()
+	if svc == nil {
+		return DesktopEnvStatus{}, errors.New("desktop environment is unavailable")
+	}
+	if err := svc.removeHub(context.Background(), hubURL, deviceKind); err != nil {
+		return svc.snapshot(), err
+	}
+	return svc.snapshot(), nil
+}
+
+// ForceReleaseDesktopEnv lets the local machine owner immediately release
+// whoever currently holds the screen (across all Hubs and bots).
+func (a *App) ForceReleaseDesktopEnv() DesktopEnvStatus {
+	svc := a.desktopEnv()
+	if svc == nil {
+		return DesktopEnvStatus{Status: desktopenv.StatusOffline}
+	}
+	svc.releaseAll()
+	return svc.snapshot()
+}
+
 // ResolveDesktopEnvAuth answers an authorization a bot asked the person
 // on this computer for. The person does the privileged action
 // themselves; the GUI only carries the answer back to the bot.
@@ -315,6 +356,8 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		}
 		devices = append(devices, DesktopEnvDevice{
 			Device:    dev.kind,
+			HubURL:    dev.hubURL(),
+			Account:   dev.state.Account,
 			NodeID:    dev.state.Creds.NodeID,
 			Name:      dev.state.Name,
 			Online:    devOnline,
@@ -342,7 +385,8 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		NodeID:            primaryNode,
 		Online:            online,
 		Occupied:          hostHeld,
-		Holder:            host.BotID,
+		Holder:            unscopedBotID(host.BotID),
+		HolderHub:         s.hubForScopedBot(host.BotID),
 		Queue:             s.lock.QueueDepth(queueAccount, queueUser, queueSession),
 		Mode:              s.policy.Mode(),
 		OS:                s.policy.OS,
@@ -465,55 +509,39 @@ func (s *desktopEnvService) statePath() string {
 	return filepath.Join(base, desktopEnvStateFile)
 }
 
-// load reads the state file. A file from before multi-computer
-// registration held one computer; it becomes this computer's own screen.
+// load reads persisted registrations from SQLite (migrating legacy
+// desktop-env.json once if present).
 func (s *desktopEnvService) load() {
-	raw, err := os.ReadFile(s.statePath())
-	if err != nil {
-		return
-	}
-	var stored struct {
-		Prefs   desktopEnvPrefs                  `json:"prefs"`
-		Devices map[string]desktopEnvDeviceState `json:"devices"`
-		Claim   desktopEnvClaimState             `json:"claim"`
-		Retired []desktopEnvRetiredNode          `json:"retired"`
-		Creds   edgelink.Credentials             `json:"creds"`
-		Token   string                           `json:"token"`
-	}
-	if json.Unmarshal(raw, &stored) != nil {
-		return
-	}
-	devices := map[string]desktopEnvDeviceState{}
-	for kind, state := range stored.Devices {
-		if state.Device == "" {
-			state.Device = kind
-		}
-		devices[kind] = state
-	}
-	if len(devices) == 0 && strings.TrimSpace(stored.Creds.NodeID) != "" {
-		devices[desktopEnvDeviceMacOS] = desktopEnvDeviceState{
-			Device: desktopEnvDeviceMacOS,
-			Token:  stored.Token,
-			Creds:  stored.Creds,
+	snap, ok, err := loadDesktopEnvSQLite(s.dbPath())
+	if err != nil || !ok {
+		snap, ok = migrateLegacyDesktopEnvJSON(s.statePath(), s.dbPath())
+		if !ok {
+			return
 		}
 	}
 	names := map[string]string{}
-	for kind := range devices {
-		names[kind] = s.deviceName(kind)
+	for regKey, state := range snap.Devices {
+		kind := desktopEnvDeviceKind(state.Device)
+		names[regKey] = s.deviceName(kind)
 	}
 	s.mu.Lock()
-	s.prefs = stored.Prefs
-	s.claim = stored.Claim
-	s.retired = stored.Retired
+	s.prefs = snap.Prefs
+	s.claim = snap.Claim
+	s.retired = snap.Retired
 	if len(s.retired) > 0 {
 		s.errText = errDesktopEnvPreviousRegistration.Error()
 	}
-	for kind, state := range devices {
-		dev := s.deviceLocked(kind)
-		dev.state = state
-		if strings.TrimSpace(dev.state.Name) == "" {
-			dev.state.Name = names[kind]
+	if s.devices == nil {
+		s.devices = map[string]*desktopEnvDevice{}
+	}
+	for regKey, state := range snap.Devices {
+		kind := desktopEnvDeviceKind(state.Device)
+		state.Device = kind
+		if strings.TrimSpace(state.Name) == "" {
+			state.Name = names[regKey]
 		}
+		dev := &desktopEnvDevice{key: regKey, kind: kind, state: state}
+		s.devices[regKey] = dev
 	}
 	enabled := s.prefs.Enabled
 	retired := len(s.retired)
@@ -534,7 +562,7 @@ func (s *desktopEnvService) load() {
 	}
 }
 
-// writeState keeps every registered computer. One entry is one node.
+// writeState persists every registered computer in normalized SQLite tables.
 func (s *desktopEnvService) writeState() error {
 	if s == nil {
 		return errors.New("desktop environment is unavailable")
@@ -542,33 +570,22 @@ func (s *desktopEnvService) writeState() error {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	s.mu.Lock()
-	payload := struct {
-		Prefs   desktopEnvPrefs                  `json:"prefs"`
-		Devices map[string]desktopEnvDeviceState `json:"devices"`
-		Claim   desktopEnvClaimState             `json:"claim,omitempty"`
-		Retired []desktopEnvRetiredNode          `json:"retired,omitempty"`
-	}{Prefs: s.prefs, Devices: map[string]desktopEnvDeviceState{}, Claim: s.claim, Retired: append([]desktopEnvRetiredNode(nil), s.retired...)}
-	for kind, dev := range s.devices {
+	snap := desktopEnvSnapshotData{
+		Prefs:   s.prefs,
+		Devices: map[string]desktopEnvDeviceState{},
+		Claim:   s.claim,
+		Retired: append([]desktopEnvRetiredNode(nil), s.retired...),
+	}
+	for regKey, dev := range s.devices {
 		if dev == nil {
 			continue
 		}
 		if dev.state.Creds.NodeID == "" && dev.state.Token == "" {
 			continue
 		}
-		payload.Devices[kind] = dev.state
+		snap.Devices[regKey] = dev.state
 	}
-	path := s.statePath()
+	dbPath := s.dbPath()
 	s.mu.Unlock()
-	raw, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return saveDesktopEnvSQLite(dbPath, snap)
 }
