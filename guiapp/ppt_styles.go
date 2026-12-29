@@ -265,7 +265,7 @@ func (a *App) ensureImportedPPTStylePreview(id string) (string, error) {
 		if !ok || strings.TrimSpace(deck.MasterPath) == "" {
 			return "", fmt.Errorf("预览暂不可用")
 		}
-		body, err = renderImportedCover(a.GetDataDir(), deck.MasterPath)
+		body, err = renderImportedCover(a.GetTempSubDir("ppt-import-preview"), deck.MasterPath)
 		if err != nil {
 			return "", err
 		}
@@ -278,8 +278,11 @@ func (a *App) ensureImportedPPTStylePreview(id string) (string, error) {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(body), nil
 }
 
-func renderImportedCover(dataDir, master string) ([]byte, error) {
-	dir, err := os.MkdirTemp(dataDir, "ppt-import-preview-")
+func renderImportedCover(tempRoot, master string) ([]byte, error) {
+	if err := os.MkdirAll(tempRoot, 0o755); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(tempRoot, "ppt-import-preview-")
 	if err != nil {
 		return nil, err
 	}

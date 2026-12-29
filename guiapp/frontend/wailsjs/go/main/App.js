@@ -518,6 +518,10 @@ export function CleanSystemCleanupNow() {
   return window['go']['main']['App']['CleanSystemCleanupNow']();
 }
 
+export function CleanSystemCleanupCategories(arg1) {
+  return window['go']['main']['App']['CleanSystemCleanupCategories'](arg1);
+}
+
 export function CleanupSkillArtifactRegistry(arg1, arg2) {
   return window['go']['main']['App']['CleanupSkillArtifactRegistry'](arg1, arg2);
 }
@@ -2741,6 +2745,10 @@ export function GetTelegramStatus() {
 
 export function GetTempDir() {
   return window['go']['main']['App']['GetTempDir']();
+}
+
+export function GetTempSubDir(arg1) {
+  return window['go']['main']['App']['GetTempSubDir'](arg1);
 }
 
 export function GetThirdPartyGatewayLocalMode() {

@@ -715,14 +715,14 @@ func recordDetailEnabled() bool {
 	return corelib.IsLogDetailEnabled()
 }
 
-// writeRecordDumpIndex writes a small JSON index under ~/.maclaw/record_dump/
+// writeRecordDumpIndex writes a small JSON index under <MaclawBaseDir>/record_dump/
 // pointing at the product WAV (no second full copy of multi-hour audio).
 func writeRecordDumpIndex(meta map[string]interface{}, safeTitle, stamp string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	base := strings.TrimSpace(corelib.MaclawBaseDir())
+	if base == "" {
+		return "", fmt.Errorf("maclaw base directory is empty")
 	}
-	dir := filepath.Join(home, ".maclaw", "record_dump")
+	dir := filepath.Join(base, "record_dump")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

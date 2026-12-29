@@ -26,4 +26,16 @@ func TestDerivedDirsUseEffectiveBaseDir(t *testing.T) {
 	if got := AppOutputsDir(); got != filepath.Join(base, "data", "app-outputs") {
 		t.Fatalf("AppOutputsDir() = %q, want %q", got, filepath.Join(base, "data", "app-outputs"))
 	}
+	if got := TempDir(); got != filepath.Join(base, "temp") {
+		t.Fatalf("TempDir() = %q, want %q", got, filepath.Join(base, "temp"))
+	}
+	if got := TempSubDir("ppt-import-preview"); got != filepath.Join(base, "temp", "ppt-import-preview") {
+		t.Fatalf("TempSubDir() = %q, want %q", got, filepath.Join(base, "temp", "ppt-import-preview"))
+	}
+	if got := TempSubDir("../escape/dir"); got != filepath.Join(base, "temp", "escape-dir") {
+		t.Fatalf("TempSubDir(traversal) = %q, want %q", got, filepath.Join(base, "temp", "escape-dir"))
+	}
+	if got := TempSubDir("///"); got != filepath.Join(base, "temp") {
+		t.Fatalf("TempSubDir(empty-after-sanitize) = %q, want %q", got, filepath.Join(base, "temp"))
+	}
 }

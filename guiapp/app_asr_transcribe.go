@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/asr"
 	"github.com/RapidAI/CodeClaw/corelib/modelmanager"
 	"github.com/RapidAI/CodeClaw/corelib/vad"
@@ -525,14 +526,14 @@ func asrDumpEnabled() bool {
 
 var asrDumpCounter int64
 
-// dumpASRWav saves the WAV data received by the backend to ~/.maclaw/asr_dump/ for debugging.
+// dumpASRWav saves the WAV data received by the backend to <MaclawBaseDir>/asr_dump/ for debugging.
 func dumpASRWav(wavData []byte) {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	base := strings.TrimSpace(corelib.MaclawBaseDir())
+	if base == "" {
 		return
 	}
-	dir := filepath.Join(home, ".maclaw", "asr_dump")
-	os.MkdirAll(dir, 0755)
+	dir := filepath.Join(base, "asr_dump")
+	_ = os.MkdirAll(dir, 0o755)
 
 	asrDumpCounter++
 	ts := fmt.Sprintf("%d", time.Now().UnixMilli())

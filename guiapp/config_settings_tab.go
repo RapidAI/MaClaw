@@ -261,6 +261,7 @@ var settingsTabFieldKeys = map[string][]string{
 		"audio_output_device_id",
 		"data_dir",
 		"tool_cache_maintenance",
+		"system_cleanup",
 		"computer_use_log_keep_newest",
 		"computer_use_log_max_age_days",
 		"computer_use_log_auto_prune",

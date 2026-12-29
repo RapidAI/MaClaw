@@ -12,11 +12,16 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
 
 const (
 	systemCleanupCatToolPackages   = "tool_packages"
 	systemCleanupCatAppTemp        = "app_temp"
+	systemCleanupCatDataStaging    = "data_staging"
+	systemCleanupCatToolResults    = "tool_results"
+	systemCleanupCatDebugDumps     = "debug_dumps"
+	systemCleanupCatIMTempFiles    = "im_temp_files"
 	systemCleanupCatSkillTemp      = "skill_temp"
 	systemCleanupCatSkillStaging   = "skill_staging"
 	systemCleanupCatDocPreview     = "doc_preview"
@@ -35,8 +40,10 @@ const (
 
 	systemCleanupAutoGrace            = 15 * time.Minute
 	systemCleanupSizeCooldownHours    = 1
-	systemCleanupStatusCategoryBudget = 40 * time.Millisecond
-	systemCleanupAutoCategoryBudget   = 150 * time.Millisecond
+	systemCleanupStatusCategoryBudget = 120 * time.Millisecond
+	systemCleanupAutoCategoryBudget   = 500 * time.Millisecond
+	systemCleanupAutoDeepBudget       = 1500 * time.Millisecond
+	systemCleanupAutoDeepTotalBudget  = 4 * time.Second
 	systemCleanupPassTimeout          = 2 * time.Minute
 	systemCleanupSchedulerDelay       = 45 * time.Second
 	systemCleanupSchedulerInterval    = time.Hour
@@ -56,6 +63,12 @@ func systemCleanupCategoryIDs() []string {
 	return []string{
 		systemCleanupCatToolPackages,
 		systemCleanupCatAppTemp,
+		systemCleanupCatDataStaging,
+		systemCleanupCatToolResults,
+		systemCleanupCatDebugDumps,
+		systemCleanupCatIMTempFiles,
+		systemCleanupCatIndex,
+		systemCleanupCatLLMPartials,
 		systemCleanupCatSkillTemp,
 		systemCleanupCatSkillStaging,
 		systemCleanupCatDocPreview,
@@ -63,10 +76,8 @@ func systemCleanupCategoryIDs() []string {
 		systemCleanupCatPreviewBrowser,
 		systemCleanupCatSpilledScripts,
 		systemCleanupCatCodingVerify,
-		systemCleanupCatIndex,
 		systemCleanupCatIntentShadow,
 		systemCleanupCatDemoShots,
-		systemCleanupCatLLMPartials,
 		systemCleanupCatDesktopStaging,
 		systemCleanupCatWebview,
 		systemCleanupCatAudit,
@@ -109,19 +120,27 @@ func filterSystemCleanupCategories(ids []string) []string {
 
 type SystemCleanupCategoryStatus struct {
 	ID              string `json:"id"`
+	Scope           string `json:"scope,omitempty"`
 	SizeBytes       int64  `json:"size_bytes"`
+	ItemCount       int    `json:"item_count,omitempty"`
 	SizeApproximate bool   `json:"size_approximate,omitempty"`
 	Selected        bool   `json:"selected"`
 }
 
 type SystemCleanupStatus struct {
-	AutoEnabled      bool                          `json:"auto_enabled"`
-	IntervalDays     int                           `json:"interval_days"`
-	MaxBytes         int64                         `json:"max_bytes"`
-	LastCleanupAt    string                        `json:"last_cleanup_at,omitempty"`
-	TotalBytes       int64                         `json:"total_bytes"`
-	TotalApproximate bool                          `json:"total_approximate,omitempty"`
-	Categories       []SystemCleanupCategoryStatus `json:"categories"`
+	AutoEnabled        bool                          `json:"auto_enabled"`
+	IntervalDays       int                           `json:"interval_days"`
+	MaxBytes           int64                         `json:"max_bytes"`
+	LastCleanupAt      string                        `json:"last_cleanup_at,omitempty"`
+	TotalBytes         int64                         `json:"total_bytes"`
+	TotalAllBytes      int64                         `json:"total_all_bytes,omitempty"`
+	DataDirBytes       int64                         `json:"data_dir_bytes,omitempty"`
+	DataDirApproximate bool                          `json:"data_dir_approximate,omitempty"`
+	OSTempBytes        int64                         `json:"os_temp_bytes,omitempty"`
+	OSTempApproximate  bool                          `json:"os_temp_approximate,omitempty"`
+	ManagedTempDir     string                        `json:"managed_temp_dir,omitempty"`
+	TotalApproximate   bool                          `json:"total_approximate,omitempty"`
+	Categories         []SystemCleanupCategoryStatus `json:"categories"`
 }
 
 type SystemCleanupResult struct {
@@ -157,11 +176,14 @@ type systemCleanupRoots struct {
 	searchIndexes   []string
 	toolEmbeddings  string
 	intentAnchors   []string
+	debugDumpDirs   []string
+	imTempDirs      []string
 }
 
 type cleanupTarget struct {
-	category string
-	path     string
+	category   string
+	path       string
+	autoMinAge time.Duration
 }
 
 type osTempRule struct {
@@ -171,19 +193,28 @@ type osTempRule struct {
 }
 
 var (
-	// maclaw-vscode is absent on purpose. It stores local-only snapshots of
-	// remote workbench files, and edits there are not uploaded. The workbench
-	// owner already drops snapshots past its own retention and refuses to
-	// remove one that VS Code still has open.
+	// maclaw-vscode and maclaw-cloud-vscode are absent on purpose: they store
+	// local-only snapshots of remote files that may hold unsaved VS Code edits.
+	// maclaw-coding-worktrees, maclaw-worktrees, maclaw-chrome-debug-profile,
+	// maclaw-exclusive-sandbox, and maclaw (browser-profile) are also absent
+	// because they are active runtime workspaces or browser profiles.
 	osTempExact = map[string]string{
-		"maclaw-latex-preview": systemCleanupCatDocPreview,
-		"maclaw-latex-verify":  systemCleanupCatDocPreview,
-		"maclaw-paste":         systemCleanupCatClipboardPaste,
-		"maclaw-verify":        systemCleanupCatCodingVerify,
-		"maclaw-intent-shadow": systemCleanupCatIntentShadow,
-		"maclaw-demo":          systemCleanupCatDemoShots,
-		"maclaw-audit":         systemCleanupCatAudit,
-		"maclaw-skill-runs":    systemCleanupCatSkillStaging,
+		"maclaw-latex-preview":     systemCleanupCatDocPreview,
+		"maclaw-latex-verify":      systemCleanupCatDocPreview,
+		"maclaw-cloud-preview":     systemCleanupCatDocPreview,
+		"maclaw-cloud-open":        systemCleanupCatDocPreview,
+		"maclaw_mobile_originals":  systemCleanupCatDocPreview,
+		"maclaw_meeting_recordings": systemCleanupCatDocPreview,
+		"maclaw-paste":             systemCleanupCatClipboardPaste,
+		"maclaw-verify":            systemCleanupCatCodingVerify,
+		"maclaw-intent-shadow":     systemCleanupCatIntentShadow,
+		"maclaw-demo":              systemCleanupCatDemoShots,
+		"maclaw-audit":             systemCleanupCatAudit,
+		"maclaw-skill-runs":        systemCleanupCatSkillStaging,
+		"maclaw_bg_tasks":          systemCleanupCatSpilledScripts,
+		"maclaw-nnapi":             systemCleanupCatIndex,
+		"maclaw-ragdoll-qa":        systemCleanupCatDebugDumps,
+		"maclaw-buddy.log":         systemCleanupCatDebugDumps,
 	}
 	osTempPrefixes = []osTempRule{
 		{category: systemCleanupCatSkillStaging, prefix: "maclaw-skill-scan-"},
@@ -195,16 +226,55 @@ var (
 		{category: systemCleanupCatSkillStaging, prefix: "maclawsrv-skill-import-"},
 		{category: systemCleanupCatSkillStaging, prefix: "maclaw-skillhub-dl-"},
 		{category: systemCleanupCatSkillStaging, prefix: "maclaw-skillmarket-dl-"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-clawhub-dl-"},
 		{category: systemCleanupCatSkillStaging, prefix: "maclaw_skill_sandbox_"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-app-gui-publish-"},
+		{category: systemCleanupCatSkillStaging, prefix: "expert-skill-package-"},
+		{category: systemCleanupCatSkillStaging, prefix: "expert-skill-archive-"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-plugin-stage-"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-plugin-clone-"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-plugin-sdk-"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-plugintest-"},
+		{category: systemCleanupCatSkillStaging, prefix: "maclaw-dsh-"},
 		{category: systemCleanupCatDocPreview, prefix: "maclaw-attach-pptx-"},
 		{category: systemCleanupCatDocPreview, prefix: "maclaw-pptx-preview-"},
 		{category: systemCleanupCatDocPreview, prefix: "maclaw-chat-pdf-"},
+		{category: systemCleanupCatDocPreview, prefix: "maclaw_mobile_original_"},
+		{category: systemCleanupCatDocPreview, prefix: "maclaw_meeting_"},
+		{category: systemCleanupCatDocPreview, prefix: "maclaw-mobile-office-"},
+		{category: systemCleanupCatDocPreview, prefix: "maclaw-share-"},
+		{category: systemCleanupCatDocPreview, prefix: "maclaw-officeread-"},
+		{category: systemCleanupCatDocPreview, prefix: "semantic-document-"},
+		{category: systemCleanupCatDocPreview, prefix: "docgen-images-"},
+		{category: systemCleanupCatDocPreview, prefix: "ppt-style-preview-"},
+		{category: systemCleanupCatDocPreview, prefix: "companion-render-"},
+		{category: systemCleanupCatDocPreview, prefix: "companion-clip-"},
+		{category: systemCleanupCatDocPreview, prefix: "paper-fig-"},
+		{category: systemCleanupCatDocPreview, prefix: "pet-doc-"},
+		{category: systemCleanupCatClipboardPaste, prefix: "maclaw-clipboard-"},
 		{category: systemCleanupCatPreviewBrowser, prefix: "maclaw-preview-chrome-"},
 		{category: systemCleanupCatSpilledScripts, prefix: "maclaw_script_"},
 		{category: systemCleanupCatSpilledScripts, prefix: "maclaw_shell_"},
+		{category: systemCleanupCatSpilledScripts, prefix: "maclaw-vcvars-"},
+		{category: systemCleanupCatSpilledScripts, prefix: "maclaw-merge-file-"},
+		{category: systemCleanupCatSpilledScripts, prefix: "skill-step-"},
+		{category: systemCleanupCatCodingVerify, prefix: "maclaw-ios-sim-"},
 		{category: systemCleanupCatDesktopStaging, prefix: "maclaw-desktop-supervisor-"},
 		{category: systemCleanupCatDesktopStaging, prefix: "maclaw-desktop-copy-"},
 		{category: systemCleanupCatVRepoAuth, prefix: "maclaw-vrepo-auth-"},
+		{category: systemCleanupCatIntentShadow, prefix: "dal_validate_"},
+		{category: systemCleanupCatIntentShadow, prefix: "dal_ont_"},
+		{category: systemCleanupCatIntentShadow, prefix: "dal_rollback_"},
+		{category: systemCleanupCatIntentShadow, prefix: "dal_ns_"},
+		{category: systemCleanupCatAudit, prefix: "maclaw-session-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-bugreport-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-screen-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw_sc_"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-pw-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-pet-cue-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-host-speech-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-notify-sound-"},
+		{category: systemCleanupCatDebugDumps, prefix: "maclaw-window-icon-"},
 	}
 )
 
@@ -216,6 +286,13 @@ func matchOSTempCategory(name string) string {
 		if strings.HasPrefix(name, rule.prefix) {
 			return rule.category
 		}
+	}
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".tmp-dshconvert") {
+		return systemCleanupCatSkillStaging
+	}
+	if strings.HasPrefix(lower, "dal_") && strings.HasSuffix(lower, ".jsonl") {
+		return systemCleanupCatIntentShadow
 	}
 	return ""
 }
@@ -244,6 +321,14 @@ func (a *App) systemCleanupRootsWithPrompt(prompt string) systemCleanupRoots {
 		toolCache:      filepath.Join(base, "data", "cache"),
 		dataDir:        filepath.Join(base, "data"),
 		toolEmbeddings: filepath.Join(base, "cache", "tool_embeddings.gob"),
+		debugDumpDirs: uniqueCleanupPaths([]string{
+			filepath.Join(base, "asr_dump"),
+			filepath.Join(base, "record_dump"),
+		}),
+		imTempDirs: uniqueCleanupPaths([]string{
+			filepath.Join(base, "im_files"),
+			filepath.Join(base, "data", "im_files"),
+		}),
 	}
 	// Tests must not resolve the real temp dir, workspace, WebView profile,
 	// home search index, or prompt cache. The prompt argument is ignored here.
@@ -267,6 +352,13 @@ func (a *App) systemCleanupRootsWithPrompt(prompt string) systemCleanupRoots {
 		filepath.Join(base, "cache", "intent-anchors"),
 		defaultIntentAnchorPath(),
 	})
+	defaultBase := corelib.MaclawDefaultBaseDir()
+	if defaultBase != "" {
+		roots.debugDumpDirs = uniqueCleanupPaths(append(roots.debugDumpDirs,
+			filepath.Join(defaultBase, "asr_dump"),
+			filepath.Join(defaultBase, "record_dump"),
+		))
+	}
 	roots.promptCache = prompt
 	return roots
 }
@@ -297,22 +389,39 @@ func (a *App) GetSystemCleanupStatus() (SystemCleanupStatus, error) {
 	roots := a.systemCleanupRootsWithPrompt(policyPromptCache(cfg))
 	grouped := listSystemCleanupTargets(roots)
 	status := SystemCleanupStatus{
-		AutoEnabled:   policy.Enabled,
-		IntervalDays:  policy.IntervalDays,
-		MaxBytes:      policy.MaxBytes,
-		LastCleanupAt: policy.LastCleanupAt,
-		Categories:    make([]SystemCleanupCategoryStatus, 0, len(systemCleanupCategoryIDs())),
+		AutoEnabled:    policy.Enabled,
+		IntervalDays:   policy.IntervalDays,
+		MaxBytes:       policy.MaxBytes,
+		LastCleanupAt:  policy.LastCleanupAt,
+		ManagedTempDir: roots.appTempRoot(),
+		Categories:     make([]SystemCleanupCategoryStatus, 0, len(systemCleanupCategoryIDs())),
 	}
 	for _, id := range systemCleanupCategoryIDs() {
-		size, known := measureCleanupTargets(grouped[id], time.Now().Add(systemCleanupStatusCategoryBudget), 0)
+		targets := grouped[id]
+		size, known := measureCleanupTargets(targets, time.Now().Add(systemCleanupStatusCategoryBudget), 0)
 		_, off := disabled[id]
+		scope := systemCleanupCategoryScope(id)
 		item := SystemCleanupCategoryStatus{
 			ID:              id,
+			Scope:           scope,
 			SizeBytes:       size,
+			ItemCount:       len(targets),
 			SizeApproximate: !known,
 			Selected:        !off,
 		}
 		status.Categories = append(status.Categories, item)
+		status.TotalAllBytes += size
+		if scope == systemCleanupScopeDataDir {
+			status.DataDirBytes += size
+			if !known {
+				status.DataDirApproximate = true
+			}
+		} else {
+			status.OSTempBytes += size
+			if !known {
+				status.OSTempApproximate = true
+			}
+		}
 		if item.Selected {
 			status.TotalBytes += size
 			if !known {
@@ -330,10 +439,32 @@ func (a *App) CleanSystemCleanupNow() (SystemCleanupResult, error) {
 	}
 	ctx, cancel := context.WithTimeout(parent, systemCleanupPassTimeout)
 	defer cancel()
-	return a.cleanSystem(ctx, true)
+	return a.cleanSystemTargets(ctx, true, nil)
+}
+
+// CleanSystemCleanupCategories cleans only the requested category IDs on
+// demand. Unknown category IDs are ignored. Targeted cleanup leaves the
+// periodic full-cleanup schedule timestamp unchanged so other categories still
+// run on schedule.
+func (a *App) CleanSystemCleanupCategories(categories []string) (SystemCleanupResult, error) {
+	filtered := filterSystemCleanupCategories(categories)
+	if len(filtered) == 0 {
+		return SystemCleanupResult{Skipped: true, Reason: "no_categories"}, nil
+	}
+	parent := context.Background()
+	if a != nil && a.ctx != nil {
+		parent = a.ctx
+	}
+	ctx, cancel := context.WithTimeout(parent, systemCleanupPassTimeout)
+	defer cancel()
+	return a.cleanSystemTargets(ctx, true, filtered)
 }
 
 func (a *App) cleanSystem(ctx context.Context, manual bool) (SystemCleanupResult, error) {
+	return a.cleanSystemTargets(ctx, manual, nil)
+}
+
+func (a *App) cleanSystemTargets(ctx context.Context, manual bool, onlyCategories []string) (SystemCleanupResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -358,7 +489,22 @@ func (a *App) cleanSystem(ctx context.Context, manual bool) (SystemCleanupResult
 	roots := a.systemCleanupRootsWithPrompt(policyPromptCache(cfg))
 	grouped := listSystemCleanupTargets(roots)
 	disabled := disabledCategorySet(policy.DisabledCategories)
-	selected := selectedTargets(grouped, disabled)
+	targeted := len(onlyCategories) > 0
+	var selected []cleanupTarget
+	if targeted {
+		onlySet := map[string]struct{}{}
+		for _, id := range filterSystemCleanupCategories(onlyCategories) {
+			onlySet[id] = struct{}{}
+		}
+		for _, id := range systemCleanupCategoryIDs() {
+			if _, ok := onlySet[id]; !ok {
+				continue
+			}
+			selected = append(selected, grouped[id]...)
+		}
+	} else {
+		selected = selectedTargets(grouped, disabled)
+	}
 	grace := time.Duration(0)
 	if !manual {
 		should, reason := systemCleanupAutoDue(policy, grouped, disabled)
@@ -384,6 +530,7 @@ func (a *App) cleanSystem(ctx context.Context, manual bool) (SystemCleanupResult
 	var skippedRecent int
 	var skippedBusy int
 	var unfinished bool
+	var cleanedToolResults bool
 	var errorsOut []string
 	lastPercent := 0
 	for i, target := range selected {
@@ -401,9 +548,16 @@ func (a *App) cleanSystem(ctx context.Context, manual bool) (SystemCleanupResult
 			errorsOut = appendCleanupError(errorsOut, statErr)
 			continue
 		}
-		freed, outcome, skipped, stepErr := a.deleteCleanupTarget(ctx, info, target, i, len(selected), result.FreedBytes, now, grace)
+		targetGrace := grace
+		if !manual && target.autoMinAge > targetGrace {
+			targetGrace = target.autoMinAge
+		}
+		freed, outcome, skipped, stepErr := a.deleteCleanupTarget(ctx, info, target, i, len(selected), result.FreedBytes, now, targetGrace)
 		result.FreedBytes += freed
 		skippedRecent += skipped
+		if target.category == systemCleanupCatToolResults && (freed > 0 || outcome == cleanupDeleteRemoved) {
+			cleanedToolResults = true
+		}
 		if stepErr != nil {
 			errorsOut = appendCleanupError(errorsOut, stepErr)
 		}
@@ -431,6 +585,11 @@ func (a *App) cleanSystem(ctx context.Context, manual bool) (SystemCleanupResult
 			break
 		}
 	}
+	if cleanedToolResults {
+		if dataDir := roots.managedDataDir(); dataDir != "" {
+			toolresult.RefreshStoreStats(filepath.Join(dataDir, "tool_results"))
+		}
+	}
 	result.RemovedCount = removed
 	result.SkippedRecent = skippedRecent
 	result.SkippedBusy = skippedBusy
@@ -438,8 +597,9 @@ func (a *App) cleanSystem(ctx context.Context, manual bool) (SystemCleanupResult
 	result.Errors = errorsOut
 	// A cancelled or unfinished pass is partial: leave the timestamp alone so
 	// the next tick retries. An automatic pass that only skipped fresh files
-	// also leaves the timestamp alone.
-	if ctx.Err() == nil && !unfinished && (manual || removed > 0 || skippedRecent == 0) {
+	// also leaves the timestamp alone. A targeted single-category cleanup does
+	// not push out the full periodic cleanup schedule.
+	if !targeted && ctx.Err() == nil && !unfinished && (manual || removed > 0 || skippedRecent == 0) {
 		if stamp, err := a.stampSystemCleanup(); err != nil {
 			log.Printf("[system-cleanup] timestamp save failed: %v", err)
 		} else {
@@ -756,7 +916,9 @@ func (a *App) stampSystemCleanup() (string, error) {
 // run on that first look, so an already-large temp set is not left for a week.
 // Each category has its own measure budget. One shared budget let a slow
 // directory consume the whole window, and a later directory already over the
-// threshold was never seen.
+// threshold was never seen. If a slow category hits its initial budget while
+// total size is still below MaxBytes, it gets one extended deep probe so large
+// dense directories cannot silently hide past the threshold.
 func systemCleanupAutoDue(policy corelib.SystemCleanupConfig, grouped map[string][]cleanupTarget, disabled map[string]struct{}) (bool, string) {
 	policy = policy.WithDefaults()
 	hasHistory := strings.TrimSpace(policy.LastCleanupAt) != ""
@@ -766,19 +928,52 @@ func systemCleanupAutoDue(policy corelib.SystemCleanupConfig, grouped map[string
 	if hasHistory && !cleanupIntervalElapsed(policy.LastCleanupAt, systemCleanupSizeCooldownHours) {
 		return false, "not_due"
 	}
+	now := time.Now()
 	var size int64
+	var timedOutIDs []string
+	timedOutPart := map[string]int64{}
 	for _, id := range systemCleanupCategoryIDs() {
 		if _, off := disabled[id]; off {
 			continue
 		}
 		remaining := policy.MaxBytes - size
-		part, _ := measureCleanupTargets(grouped[id], time.Now().Add(systemCleanupAutoCategoryBudget), remaining)
+		part, known := measureCleanupTargetsEligible(grouped[id], time.Now().Add(systemCleanupAutoCategoryBudget), remaining, now, systemCleanupAutoGrace)
 		size += part
-		// measureCleanupTargets reports a size at or above the stop point only
+		// measureCleanupTargetsEligible reports a size at or above the stop point only
 		// after it has actually reached that point, including when the budget
 		// ends on the same file.
 		if size >= policy.MaxBytes {
 			return true, "size"
+		}
+		if !known {
+			timedOutIDs = append(timedOutIDs, id)
+			timedOutPart[id] = part
+		}
+	}
+	if len(timedOutIDs) > 0 {
+		totalDeadline := time.Now().Add(systemCleanupAutoDeepTotalBudget)
+		for _, id := range timedOutIDs {
+			probeNow := time.Now()
+			if !probeNow.Before(totalDeadline) {
+				break
+			}
+			baseWithoutID := size - timedOutPart[id]
+			remaining := policy.MaxBytes - baseWithoutID
+			if remaining <= 0 {
+				return true, "size"
+			}
+			probeDeadline := probeNow.Add(systemCleanupAutoDeepBudget)
+			if probeDeadline.After(totalDeadline) {
+				probeDeadline = totalDeadline
+			}
+			deepPart, _ := measureCleanupTargetsEligible(grouped[id], probeDeadline, remaining, now, systemCleanupAutoGrace)
+			if deepPart > timedOutPart[id] {
+				size = baseWithoutID + deepPart
+				timedOutPart[id] = deepPart
+			}
+			if size >= policy.MaxBytes {
+				return true, "size"
+			}
 		}
 	}
 	if !hasHistory {
@@ -862,16 +1057,27 @@ func selectedTargets(grouped map[string][]cleanupTarget, disabled map[string]str
 
 func listSystemCleanupTargets(roots systemCleanupRoots) map[string][]cleanupTarget {
 	grouped := map[string][]cleanupTarget{}
+	seen := map[string]struct{}{}
 	add := func(targets []cleanupTarget) {
 		for _, target := range targets {
 			if target.path == "" || target.category == "" {
 				continue
 			}
+			key := cleanupSeenKey(target.path)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
 			grouped[target.category] = append(grouped[target.category], target)
 		}
 	}
-	add(listChildTargets(roots.appTempRoot(), systemCleanupCatAppTemp, appTempSkipNames(roots.appTempRoot())))
+	now := time.Now()
+	add(listAppTempTargets(roots.appTempRoot(), now))
 	add(listChildTargets(roots.toolCacheRoot(), systemCleanupCatToolPackages, nil))
+	add(listDataStagingTargets(roots, now))
+	add(listToolResultTargets(roots, now))
+	add(listDebugDumpTargets(roots))
+	add(listIMTempFileTargets(roots))
 	add(listChildTargets(roots.skillTmpRoot(), systemCleanupCatSkillTemp, map[string]struct{}{skillTmpGitignoreName: {}}))
 	add(listOSTempTargets(roots.osTempRoot()))
 	add(listLLMPartialTargets(roots.promptCacheRoot()))
@@ -969,6 +1175,19 @@ func listWebviewTargets(userData string) []cleanupTarget {
 
 func listIndexTargets(roots systemCleanupRoots) []cleanupTarget {
 	var out []cleanupTarget
+	seen := map[string]struct{}{}
+	appendTarget := func(path string) {
+		if path == "" {
+			return
+		}
+		key := cleanupSeenKey(path)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, cleanupTarget{category: systemCleanupCatIndex, path: path})
+	}
+
 	for _, path := range roots.searchIndexes {
 		if !allowedSearchIndex(path, roots) {
 			continue
@@ -976,11 +1195,11 @@ func listIndexTargets(roots systemCleanupRoots) []cleanupTarget {
 		if _, err := os.Lstat(path); err != nil {
 			continue
 		}
-		out = append(out, cleanupTarget{category: systemCleanupCatIndex, path: path})
+		appendTarget(path)
 	}
 	if allowedToolEmbeddings(roots.toolEmbeddings, roots.base) {
 		if _, err := os.Lstat(roots.toolEmbeddings); err == nil {
-			out = append(out, cleanupTarget{category: systemCleanupCatIndex, path: roots.toolEmbeddings})
+			appendTarget(roots.toolEmbeddings)
 		}
 	}
 	for _, path := range roots.intentAnchors {
@@ -990,7 +1209,14 @@ func listIndexTargets(roots systemCleanupRoots) []cleanupTarget {
 		if _, err := os.Lstat(path); err != nil {
 			continue
 		}
-		out = append(out, cleanupTarget{category: systemCleanupCatIndex, path: path})
+		appendTarget(path)
+	}
+	// Sweep any additional regenerable cache entries placed under <base>/cache
+	// so future caches cannot accumulate untracked.
+	if cacheRoot := roots.baseCacheRoot(); cacheRoot != "" {
+		for _, target := range listChildTargets(cacheRoot, systemCleanupCatIndex, nil) {
+			appendTarget(target.path)
+		}
 	}
 	return out
 }
@@ -1090,23 +1316,6 @@ func cleanupChildPath(root, path string) bool {
 	return sameCleanupPath(parent, root)
 }
 
-// appTempSkipNames are children of the app temp directory that system cleanup
-// does not own. Staged app uploads stay until the app's own 24-hour cleanup.
-// A migration working directory holds a copy of user data until that job
-// finishes. The pending bug-report record and the diagnostics archive it names
-// stay so a failed upload can be retried.
-func appTempSkipNames(root string) map[string]struct{} {
-	skip := map[string]struct{}{
-		appTempPendingUploadName: {},
-		appTempInputsName:        {},
-		appTempMigrationName:     {},
-	}
-	if name := pendingBugReportArchiveName(root); name != "" {
-		skip[name] = struct{}{}
-	}
-	return skip
-}
-
 func pendingBugReportArchiveName(root string) string {
 	root = strings.TrimSpace(root)
 	if root == "" {
@@ -1199,13 +1408,32 @@ func uniqueCleanupPaths(paths []string) []string {
 // stops the walk early; the size is then known only when it already reached
 // stopAt.
 func measureCleanupTargets(targets []cleanupTarget, deadline time.Time, stopAt int64) (int64, bool) {
+	return measureCleanupTargetsEligible(targets, deadline, stopAt, time.Time{}, 0)
+}
+
+// measureCleanupTargetsEligible sums only bytes from files old enough to be
+// deleted by an automatic cleanup pass (respecting both defaultGrace and any
+// stricter per-target autoMinAge). When defaultGrace <= 0, every file is
+// counted.
+func measureCleanupTargetsEligible(targets []cleanupTarget, deadline time.Time, stopAt int64, now time.Time, defaultGrace time.Duration) (int64, bool) {
 	var total int64
 	known := true
 	for _, target := range targets {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return total, stopAt > 0 && total >= stopAt
 		}
-		size, ok := measureCleanupPath(target.path, deadline, stopAt-total)
+		minAge := defaultGrace
+		if minAge > 0 && target.autoMinAge > minAge {
+			minAge = target.autoMinAge
+		}
+		remain := int64(0)
+		if stopAt > 0 {
+			remain = stopAt - total
+			if remain <= 0 {
+				return total, true
+			}
+		}
+		size, ok := measureCleanupPathWithAge(target.path, deadline, remain, now, minAge)
 		total += size
 		if !ok {
 			known = stopAt > 0 && total >= stopAt
@@ -1219,11 +1447,18 @@ func measureCleanupTargets(targets []cleanupTarget, deadline time.Time, stopAt i
 }
 
 func measureCleanupPath(path string, deadline time.Time, stopAt int64) (int64, bool) {
+	return measureCleanupPathWithAge(path, deadline, stopAt, time.Time{}, 0)
+}
+
+func measureCleanupPathWithAge(path string, deadline time.Time, stopAt int64, now time.Time, minAge time.Duration) (int64, bool) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return 0, true
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if minAge > 0 && cleanupModRecent(info.ModTime(), now, minAge) {
+			return 0, true
+		}
 		return info.Size(), true
 	}
 	// A directory junction is not reported as a symlink. Counting through one
@@ -1231,10 +1466,10 @@ func measureCleanupPath(path string, deadline time.Time, stopAt int64) (int64, b
 	// that points back at a directory already counted would never finish.
 	seen := map[string]struct{}{}
 	cleanupMarkSeen(seen, path)
-	return measureCleanupDir(path, path, deadline, stopAt, seen)
+	return measureCleanupDir(path, path, deadline, stopAt, seen, now, minAge)
 }
 
-func measureCleanupDir(root, dir string, deadline time.Time, stopAt int64, seen map[string]struct{}) (int64, bool) {
+func measureCleanupDir(root, dir string, deadline time.Time, stopAt int64, seen map[string]struct{}, now time.Time, minAge time.Duration) (int64, bool) {
 	if cleanupMeasureStopped(deadline) {
 		return 0, false
 	}
@@ -1247,8 +1482,11 @@ func measureCleanupDir(root, dir string, deadline time.Time, stopAt int64, seen 
 		if cleanupMeasureStopped(deadline) {
 			return total, stopAt > 0 && total >= stopAt
 		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		path := filepath.Join(dir, entry.Name())
-		info, err := os.Lstat(path)
+		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
@@ -1256,6 +1494,9 @@ func measureCleanupDir(root, dir string, deadline time.Time, stopAt int64, seen 
 			continue
 		}
 		if !info.IsDir() {
+			if minAge > 0 && cleanupModRecent(info.ModTime(), now, minAge) {
+				continue
+			}
 			total += info.Size()
 			if stopAt > 0 && total >= stopAt {
 				return total, true
@@ -1274,7 +1515,7 @@ func measureCleanupDir(root, dir string, deadline time.Time, stopAt int64, seen 
 				return total, true
 			}
 		}
-		sub, ok := measureCleanupDir(root, path, deadline, remain, seen)
+		sub, ok := measureCleanupDir(root, path, deadline, remain, seen, now, minAge)
 		total += sub
 		if stopAt > 0 && total >= stopAt {
 			return total, true

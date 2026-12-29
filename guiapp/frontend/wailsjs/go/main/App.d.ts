@@ -254,6 +254,8 @@ export function CleanToolCacheNow():Promise<main.ToolCacheCleanupResult>;
 
 export function CleanSystemCleanupNow():Promise<main.SystemCleanupResult>;
 
+export function CleanSystemCleanupCategories(arg1:Array<string>):Promise<main.SystemCleanupResult>;
+
 export function CleanupSkillArtifactRegistry(arg1:number,arg2:boolean):Promise<Record<string, number>>;
 
 export function CleanupStaleNLSkills():Promise<Array<string>>;
@@ -1380,6 +1382,8 @@ export function GetMessengerConnectionError():Promise<string>;
 export function GetTelegramStatus():Promise<string>;
 
 export function GetTempDir():Promise<string>;
+
+export function GetTempSubDir(arg1:string):Promise<string>;
 
 export function GetThirdPartyGatewayLocalMode():Promise<boolean>;
 

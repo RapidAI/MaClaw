@@ -58,6 +58,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/intent/locall3"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	llmcompat "github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 	"github.com/RapidAI/CodeClaw/corelib/permission"
@@ -5488,6 +5489,21 @@ func (a *App) GetTempDir() string {
 	tmp := filepath.Join(a.getMaclawBaseDir(), "temp")
 	_ = os.MkdirAll(tmp, 0o755)
 	return tmp
+}
+
+// GetTempSubDir returns a sanitized namespaced subdirectory under GetTempDir()
+// and ensures it exists. Routing temporary artifacts through this helper keeps
+// them under the data directory's managed temp tree so periodic cleanup never
+// loses track of them.
+func (a *App) GetTempSubDir(namespace string) string {
+	root := a.GetTempDir()
+	clean := maclawpath.SanitizeTempNamespace(namespace)
+	if clean == "" {
+		return root
+	}
+	sub := filepath.Join(root, clean)
+	_ = os.MkdirAll(sub, 0o755)
+	return sub
 }
 
 // getMaclawBaseDir returns the effective maclaw base directory for this App instance.

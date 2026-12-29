@@ -189,3 +189,13 @@ func MaclawRuntimeDir() string {
 func MaclawAppOutputsDir() string {
 	return maclawpath.AppOutputsDir()
 }
+
+// MaclawTempDir returns the managed temporary directory (<MaclawBaseDir>/temp).
+func MaclawTempDir() string {
+	return maclawpath.TempDir()
+}
+
+// MaclawTempSubDir returns a sanitized namespaced subdirectory under MaclawTempDir().
+func MaclawTempSubDir(namespace string) string {
+	return maclawpath.TempSubDir(namespace)
+}

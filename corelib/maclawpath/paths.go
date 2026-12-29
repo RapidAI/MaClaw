@@ -92,6 +92,49 @@ func ToolResultsDir() string {
 	return filepath.Join(DataDir(), "tool_results")
 }
 
+// TempDir returns the managed temporary directory under the effective base dir
+// (<MaclawBaseDir>/temp). Files stored here are automatically tracked by
+// system cleanup.
+func TempDir() string {
+	return filepath.Join(BaseDir(), "temp")
+}
+
+// TempSubDir returns a sanitized namespaced subdirectory under TempDir()
+// (<MaclawBaseDir>/temp/<namespace>) so producers keep temporary files
+// organized under one managed root instead of scattering them across OS temp
+// or data subdirectories.
+func TempSubDir(namespace string) string {
+	clean := SanitizeTempNamespace(namespace)
+	if clean == "" {
+		return TempDir()
+	}
+	return filepath.Join(TempDir(), clean)
+}
+
+// SanitizeTempNamespace normalizes a caller-provided temp namespace into a
+// single safe directory name under <MaclawBaseDir>/temp.
+func SanitizeTempNamespace(namespace string) string {
+	namespace = strings.TrimSpace(namespace)
+	if namespace == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(namespace))
+	for _, r := range namespace {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-_")
+	if out == "" || out == "." || out == ".." {
+		return ""
+	}
+	return out
+}
+
 func resolveBaseDir(configuredDir string) string {
 	dir := strings.TrimSpace(configuredDir)
 	if dir != "" {

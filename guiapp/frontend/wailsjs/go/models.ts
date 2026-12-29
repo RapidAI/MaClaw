@@ -18608,7 +18608,9 @@ export namespace main {
 	}
 	export class SystemCleanupCategoryStatus {
 	    id: string;
+	    scope?: string;
 	    size_bytes: number;
+	    item_count?: number;
 	    size_approximate?: boolean;
 	    selected: boolean;
 	
@@ -18619,7 +18621,9 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
+	        this.scope = source["scope"];
 	        this.size_bytes = source["size_bytes"];
+	        this.item_count = source["item_count"];
 	        this.size_approximate = source["size_approximate"];
 	        this.selected = source["selected"];
 	    }
@@ -18630,6 +18634,12 @@ export namespace main {
 	    max_bytes: number;
 	    last_cleanup_at?: string;
 	    total_bytes: number;
+	    total_all_bytes?: number;
+	    data_dir_bytes?: number;
+	    data_dir_approximate?: boolean;
+	    os_temp_bytes?: number;
+	    os_temp_approximate?: boolean;
+	    managed_temp_dir?: string;
 	    total_approximate?: boolean;
 	    categories?: SystemCleanupCategoryStatus[];
 	
@@ -18644,6 +18654,12 @@ export namespace main {
 	        this.max_bytes = source["max_bytes"];
 	        this.last_cleanup_at = source["last_cleanup_at"];
 	        this.total_bytes = source["total_bytes"];
+	        this.total_all_bytes = source["total_all_bytes"];
+	        this.data_dir_bytes = source["data_dir_bytes"];
+	        this.data_dir_approximate = source["data_dir_approximate"];
+	        this.os_temp_bytes = source["os_temp_bytes"];
+	        this.os_temp_approximate = source["os_temp_approximate"];
+	        this.managed_temp_dir = source["managed_temp_dir"];
 	        this.total_approximate = source["total_approximate"];
 	        this.categories = Array.isArray(source["categories"])
 	            ? source["categories"].map((item: any) => new SystemCleanupCategoryStatus(item))
