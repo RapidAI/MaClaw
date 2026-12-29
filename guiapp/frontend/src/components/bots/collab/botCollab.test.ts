@@ -17,6 +17,10 @@ describe('botCollab helpers', () => {
         expect(stateLabel('needs_login')).not.toBe('needs_login');
         expect(humanPrompt(asg('1', 'a', 'needs_login'), bots)?.title).toBe('小A 需要你登录');
         expect(humanPrompt(asg('1', 'a', 'waiting_human', { last_report: '用哪个标题？' }), bots)?.body).toContain('用哪个标题？');
+        const longReport = '选关页修复与构建已完成。' + '这是一段非常长的技术排障详情说明。'.repeat(20);
+        const compactPrompt = humanPrompt(asg('1', 'a', 'waiting_human', { last_report: longReport }), bots);
+        expect(compactPrompt?.body).toContain('…');
+        expect((compactPrompt?.body || '').length).toBeLessThan(150);
         expect(humanPrompt(asg('1', 'a', 'progress'), bots)).toBeNull();
     });
     it('main chat shows every bot, sub-bot chat only its own', () => {

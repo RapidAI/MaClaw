@@ -13,7 +13,7 @@ describe('BotCollabStatus', () => {
             { id: '3', owner_bot: 'm', target_bot: 'a', task: '改稿', state: 'completed', review: 'returned', review_note: '标题太长', reviewer: 'm', created_at: '' },
         ]} />);
         expect(screen.getByTestId('bot-collab-row').textContent).toContain('小A 正在做：写草稿');
-        expect(screen.getByTestId('bot-collab-prompt-needs_login').textContent).toContain('需要你登录');
+        expect(screen.queryByTestId('bot-collab-prompt-needs_login')).toBeNull();
         fireEvent.click(screen.getByTestId('bot-collab-row'));
         expect(screen.getByTestId('bot-collab-review-3').textContent).toBe('已退回：标题太长');
     });

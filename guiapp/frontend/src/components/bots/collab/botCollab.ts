@@ -138,15 +138,16 @@ export function shorten(text: string, n: number): string {
 /** What the person must do for an assignment that waits on them. */
 export function humanPrompt(a: Assignment, bots: BotRef[], lang = 'zh-Hans'): { title: string; body: string } | null {
     const who = botName(bots, a.target_bot, lang);
+    const brief = a.last_report ? shorten(a.last_report, 96) : '';
     switch (a.state) {
         case 'waiting_human': {
-            const en = (a.last_report ? `Question: ${a.last_report}\n` : '') + `Reply to ${who} in the chat and it will continue.`;
-            const zh = (a.last_report ? `问题：${a.last_report}\n` : '') + `直接在和 ${who} 的对话里回复就行，它收到后会接着做。`;
+            const en = (brief ? `Question: ${brief} ` : '') + `Reply to ${who} in the chat to continue.`;
+            const zh = (brief ? `${brief} ` : '') + `直接在和 ${who} 的对话里回复即可。`;
             return { title: tailText(lang, `${who} is waiting for your answer`, `${who} 在等你回答`), body: tailText(lang, en, zh) };
         }
         case 'needs_login': {
-            const detailEn = a.last_report ? ` (${a.last_report})` : '';
-            const detailZh = a.last_report ? `（${a.last_report}）` : '';
+            const detailEn = brief ? ` (${brief})` : '';
+            const detailZh = brief ? `（${brief}）` : '';
             return {
                 title: tailText(lang, `${who} needs you to sign in`, `${who} 需要你登录`),
                 body: tailText(

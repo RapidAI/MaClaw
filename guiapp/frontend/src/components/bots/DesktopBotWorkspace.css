@@ -7503,7 +7503,11 @@ button.desktop-bot-feed__file { cursor: pointer; }
 .bot-collab__state--completed { background: var(--theme-success-bg); color: var(--theme-success); }
 .bot-collab__state--blocked, .bot-collab__state--failed { background: var(--theme-danger-bg); color: var(--theme-danger); }
 .bot-collab__state--waiting_human, .bot-collab__state--needs_login, .bot-collab__state--held { background: var(--theme-warning-bg); color: var(--theme-warning); }
-.bot-collab__prompt { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--theme-warning-bg); border: 1px solid color-mix(in srgb, var(--theme-warning) 36%, var(--theme-border)); color: var(--theme-text-primary); }
+.bot-collab__prompt { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: var(--radius-md); background: var(--theme-warning-bg); border: 1px solid color-mix(in srgb, var(--theme-warning) 36%, var(--theme-border)); color: var(--theme-text-primary); }
+.bot-collab__prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bot-collab__prompt-close { flex: none; border: 0; background: transparent; color: var(--theme-text-secondary); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; border-radius: var(--radius-sm); }
+.bot-collab__prompt-close:hover { color: var(--theme-text-primary); background: color-mix(in srgb, var(--theme-text-primary) 8%, transparent); }
+.bot-collab__prompt > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bot-said__who { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; opacity: .85; margin-bottom: 2px; }
 .bot-said__who time { opacity: .6; }
 /* 群聊 dialog (BotRoomsDialog): card list, member editor, room chat.

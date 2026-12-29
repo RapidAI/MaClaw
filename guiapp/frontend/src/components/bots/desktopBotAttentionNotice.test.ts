@@ -184,6 +184,28 @@ describe('desktopBotAttentionNotice', () => {
         expect(laterAsk?.key).toBe('msg-ask:bot_1:m_later');
     });
 
+    it('surfaces collab waiting_human/held assignments in the unified dark banner with a compact summary', () => {
+        const notice = pickPendingAskNotice({
+            bots: [{ id: 'bot_1', title: 'Bot 1' }],
+            selectedBotId: 'bot_2',
+            activeRunsByBot: {},
+            messagesByBot: {},
+            collabAssignments: [
+                {
+                    id: 'asg_1',
+                    target_bot: 'bot_1',
+                    state: 'waiting_human',
+                    last_report: '选关页修复与 v1.0.1 构建都已完成，现在卡在最后一步：合并到 main 与发布 GitHub Release 需要主人当面确认。' + '超长技术排障说明。'.repeat(15),
+                },
+            ],
+            dismissedKeys: new Set(),
+        });
+        expect(notice).not.toBeNull();
+        expect(notice?.botId).toBe('bot_1');
+        expect(notice?.question.length).toBeLessThanOrEqual(72);
+        expect(notice?.question.endsWith('…')).toBe(true);
+    });
+
     it('debounces Web Audio chime playback and degrades safely without AudioContext', () => {
         const orig = (window as unknown as { AudioContext?: unknown }).AudioContext;
         try {

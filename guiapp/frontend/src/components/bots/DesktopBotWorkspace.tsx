@@ -11933,10 +11933,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             bots,
             activeRunsByBot,
             messagesByBot,
+            collabAssignments: collab.assignments,
             dismissedKeys: dismissedAskNoticeKeysRef.current,
             chimeKeys: chimePlayedKeysRef.current,
         });
-    }, [bots, activeRunsByBot, messagesByBot]);
+    }, [bots, activeRunsByBot, messagesByBot, collab.assignments]);
 
     const pendingAskNotice: PendingAskNotice | null = useMemo(
         () => pickPendingAskNotice({
@@ -11944,9 +11945,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             selectedBotId: selectedId,
             activeRunsByBot,
             messagesByBot,
+            collabAssignments: collab.assignments,
             dismissedKeys: dismissedAskNoticeKeysRef.current,
         }),
-        [bots, selectedId, activeRunsByBot, messagesByBot, askNoticeDismissTick],
+        [bots, selectedId, activeRunsByBot, messagesByBot, collab.assignments, askNoticeDismissTick],
     );
 
     useEffect(() => {

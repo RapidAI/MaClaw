@@ -37,6 +37,14 @@ export interface PendingAskBotLike {
     title: string;
 }
 
+export interface PendingAskCollabAssignmentLike {
+    id: string;
+    target_bot: string;
+    state: string;
+    task?: string;
+    last_report?: string;
+}
+
 export interface PendingAskNotice {
     key: string;
     questionKey: string;
@@ -72,10 +80,11 @@ export function pruneResolvedNoticeKeys(params: {
     bots: PendingAskBotLike[];
     activeRunsByBot: Record<string, PendingAskRunLike[] | undefined>;
     messagesByBot: Record<string, PendingAskMessageLike[] | undefined>;
+    collabAssignments?: PendingAskCollabAssignmentLike[];
     dismissedKeys: Set<string>;
     chimeKeys: Set<string>;
 }): void {
-    const { bots, activeRunsByBot, messagesByBot, dismissedKeys, chimeKeys } = params;
+    const { bots, activeRunsByBot, messagesByBot, collabAssignments = [], dismissedKeys, chimeKeys } = params;
     const liveQuestionKeys = new Set<string>();
     for (const bot of bots) {
         for (const row of activeRunsByBot[bot.id] || []) {
@@ -100,6 +109,11 @@ export function pruneResolvedNoticeKeys(params: {
             liveQuestionKeys.add(buildQuestionKey(bot.id, displayQuestion));
         }
     }
+    for (const a of collabAssignments) {
+        if (!a || (a.state !== 'waiting_human' && a.state !== 'needs_login' && a.state !== 'held')) continue;
+        const displayQuestion = collabAssignmentQuestion(a);
+        liveQuestionKeys.add(buildQuestionKey(a.target_bot, displayQuestion));
+    }
     for (const target of [dismissedKeys, chimeKeys]) {
         for (const key of Array.from(target)) {
             if (key.startsWith('q:') && !liveQuestionKeys.has(key)) {
@@ -123,6 +137,14 @@ function classifyAskKind(inputType?: string, optionCount = 0, secretName?: strin
     return 'text';
 }
 
+function collabAssignmentQuestion(a: PendingAskCollabAssignmentLike): string {
+    const summary = compactOneLine(a.last_report || a.task || '', 72);
+    if (summary) return summary;
+    if (a.state === 'needs_login') return '需要你在桌面完成登录或验证';
+    if (a.state === 'held') return '需要你确认后再开始执行';
+    return '需要你的回复或确认';
+}
+
 /**
  * Picks the highest-priority pending user confirmation/choice across all MBots
  * that has not been dismissed yet. Skips desktop-takeover handoffs (which use
@@ -133,10 +155,12 @@ export function pickPendingAskNotice(params: {
     selectedBotId: string;
     activeRunsByBot: Record<string, PendingAskRunLike[] | undefined>;
     messagesByBot: Record<string, PendingAskMessageLike[] | undefined>;
+    collabAssignments?: PendingAskCollabAssignmentLike[];
     dismissedKeys: Set<string>;
 }): PendingAskNotice | null {
-    const { bots, selectedBotId, activeRunsByBot, messagesByBot, dismissedKeys } = params;
+    const { bots, selectedBotId, activeRunsByBot, messagesByBot, collabAssignments = [], dismissedKeys } = params;
     const candidates: Array<PendingAskNotice & { priority: number }> = [];
+    const coveredBots = new Set<string>();
 
     for (const bot of bots) {
         const runs = activeRunsByBot[bot.id] || [];
@@ -169,6 +193,7 @@ export function pickPendingAskNotice(params: {
                 priority: bot.id === selectedBotId ? 1 : 2,
             });
             foundForBot = true;
+            coveredBots.add(bot.id);
             break;
         }
         if (foundForBot) continue;
@@ -196,8 +221,31 @@ export function pickPendingAskNotice(params: {
                 kind,
                 priority: bot.id === selectedBotId ? 1 : 2,
             });
+            coveredBots.add(bot.id);
             break;
         }
+    }
+
+    for (const a of collabAssignments) {
+        if (!a || (a.state !== 'waiting_human' && a.state !== 'needs_login' && a.state !== 'held')) continue;
+        if (coveredBots.has(a.target_bot)) continue;
+        const bot = bots.find(item => item.id === a.target_bot);
+        if (!bot) continue;
+        const displayQuestion = collabAssignmentQuestion(a);
+        const key = `collab-ask:${a.id}:${a.state}:${displayQuestion}`;
+        const questionKey = buildQuestionKey(bot.id, displayQuestion);
+        if (dismissedKeys.has(key) || dismissedKeys.has(questionKey)) continue;
+        candidates.push({
+            key,
+            questionKey,
+            botId: bot.id,
+            botTitle: bot.title,
+            question: displayQuestion,
+            optionCount: 0,
+            kind: a.state === 'held' ? 'confirm' : 'text',
+            priority: bot.id === selectedBotId ? 1 : 2,
+        });
+        coveredBots.add(bot.id);
     }
 
     if (candidates.length === 0) return null;

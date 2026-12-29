@@ -1,26 +1,18 @@
 import { useState } from 'react';
 import { isChineseLang } from '../../../i18n/langSelect';
 import { tailText } from '../../../i18n/mnTail';
-import { humanPrompt, needsHuman, shorten, stateLabel, statusRowText, botName, type Assignment, type BotBusy, type BotRef } from './botCollab';
+import { shorten, stateLabel, statusRowText, botName, type Assignment, type BotBusy, type BotRef } from './botCollab';
 
-/** One-line "who is working on what", the prompts that need the person, and the assignment list. */
+/** One-line "who is working on what" and the expandable assignment list.
+ * Human-intervention alerts surface in the unified dark top floating banner
+ * (DesktopBotWorkspace) instead of an inline box that pushes the chat down. */
 export function BotCollabStatus({ assignments, bots, lang = 'zh-Hans', busy = [] }: { assignments: Assignment[]; bots: BotRef[]; lang?: string; busy?: BotBusy[] }) {
     const [open, setOpen] = useState(false);
     const line = statusRowText(assignments, bots, 3, lang, busy);
-    const waiting = assignments.filter(needsHuman);
     const zh = isChineseLang(lang);
-    if (!line && !waiting.length && !assignments.length) return null;
+    if (!line && !assignments.length) return null;
     return (
         <div className="bot-collab" data-testid="bot-collab">
-            {waiting.map(a => {
-                const p = humanPrompt(a, bots, lang);
-                return p ? (
-                    <div key={a.id} className={`bot-collab__prompt bot-collab__prompt--${a.state}`} role="alert" data-testid={`bot-collab-prompt-${a.state}`}>
-                        <strong>{p.title}</strong>
-                        <span>{p.body}</span>
-                    </div>
-                ) : null;
-            })}
             <button type="button" className="bot-collab__row" data-testid="bot-collab-row" aria-expanded={open} onClick={() => setOpen(v => !v)}>
                 <i className={line ? 'is-working' : ''} aria-hidden="true" />
                 <span>{line || tailText(lang, 'No MBots are busy', '没有 MBot 在忙')}</span>
