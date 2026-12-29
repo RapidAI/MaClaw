@@ -196,12 +196,21 @@
       tasksFilterAll: '\u5168\u90e8',
       tasksFilterActive: '\u8fdb\u884c\u4e2d',
       tasksFilterCompleted: '\u5df2\u5b8c\u6210',
+      tasksFilterIncomplete: '\u672a\u5b8c\u6210',
       tasksFilterFailed: '\u5df2\u5931\u8d25',
       tasksFilterCancelled: '\u5df2\u53d6\u6d88',
       tasksStatusRunning: '\u8fdb\u884c\u4e2d',
       tasksStatusQueued: '\u6392\u961f\u4e2d',
       tasksStatusWaiting: '\u7b49\u5f85\u56de\u590d',
       tasksStatusPaused: '\u5df2\u6682\u505c',
+      tasksStatusIncomplete: '\u672a\u5b8c\u6210',
+      tasksOutcomeUnverified: '\u7ed3\u679c\u672a\u901a\u8fc7\u76f4\u63a5\u6838\u9a8c\uff0c\u8bf7\u4ee5\u5b9e\u9645\u8f93\u51fa\u4e3a\u51c6',
+      tasksOutcomeBlocked: '\u6267\u884c\u53d7\u963b\uff0c\u9700\u8981\u4ecb\u5165\u5904\u7406',
+      tasksOutcomeBlockedRetry: '\u6267\u884c\u53d7\u963b\uff0c\u5df2\u89e6\u53d1\u81ea\u52a8\u7eed\u8dd1',
+      tasksOutcomeAwaitingUser: '\u8be5\u8f6e\u5df2\u7ed3\u675f\uff0c\u66fe\u7b49\u5f85\u7528\u6237\u56de\u590d\u6216\u63a5\u624b',
+      tasksOutcomePartial: '\u4ec5\u90e8\u5206\u5b8c\u6210\uff0c\u672a\u5b8c\u5168\u8fbe\u6210\u76ee\u6807',
+      tasksOutcomeUnconfirmed: '\u672a\u6700\u7ec8\u63d0\u4ea4\u6216\u5f85\u786e\u8ba4',
+      tasksOutcomeIncomplete: '\u8be5\u8f6e\u5df2\u7ed3\u675f\uff0c\u672a\u6807\u8bb0\u4e3a\u5df2\u5b8c\u6210',
       tasksStatusCompleted: '\u5df2\u5b8c\u6210',
       tasksStatusFailed: '\u5df2\u5931\u8d25',
       tasksStatusCancelled: '\u5df2\u53d6\u6d88',
@@ -406,12 +415,21 @@
       tasksFilterAll: 'All',
       tasksFilterActive: 'In progress',
       tasksFilterCompleted: 'Completed',
+      tasksFilterIncomplete: 'Incomplete',
       tasksFilterFailed: 'Failed',
       tasksFilterCancelled: 'Cancelled',
       tasksStatusRunning: 'Running',
       tasksStatusQueued: 'Queued',
       tasksStatusWaiting: 'Waiting',
       tasksStatusPaused: 'Paused',
+      tasksStatusIncomplete: 'Incomplete',
+      tasksOutcomeUnverified: 'Output was not directly verified; check actual result.',
+      tasksOutcomeBlocked: 'Blocked and needs attention.',
+      tasksOutcomeBlockedRetry: 'Blocked; automatic continuation triggered.',
+      tasksOutcomeAwaitingUser: 'Turn ended while waiting for user reply or handoff.',
+      tasksOutcomePartial: 'Partially completed.',
+      tasksOutcomeUnconfirmed: 'Not finally submitted or pending confirmation.',
+      tasksOutcomeIncomplete: 'Turn ended without verified completion.',
       tasksStatusCompleted: 'Completed',
       tasksStatusFailed: 'Failed',
       tasksStatusCancelled: 'Cancelled',
@@ -747,6 +765,7 @@
       + '.bot-task-status-queued{background:#f1f5f9;color:#334155}'
       + '.bot-task-status-waiting{background:#fffbeb;color:#b45309}'
       + '.bot-task-status-paused{background:#fefce8;color:#a16207}'
+      + '.bot-task-status-incomplete{background:#fff7ed;color:#c2410c}'
       + '.bot-task-status-completed{background:#ecfdf5;color:#15803d}'
       + '.bot-task-status-failed{background:#fef2f2;color:#dc2626}'
       + '.bot-task-status-cancelled{background:#f1f5f9;color:#64748b}'
@@ -2281,10 +2300,25 @@
       case 'queued': return t.tasksStatusQueued;
       case 'waiting': return t.tasksStatusWaiting;
       case 'paused': return t.tasksStatusPaused;
+      case 'incomplete': return t.tasksStatusIncomplete;
       case 'completed': return t.tasksStatusCompleted;
       case 'failed': return t.tasksStatusFailed;
       case 'cancelled': return t.tasksStatusCancelled;
       default: return String(status || '').trim() || t.tasksStatusQueued;
+    }
+  }
+
+  function botTaskOutcomeFallback(outcome, status) {
+    var t = text();
+    switch (String(outcome || '').toLowerCase()) {
+      case 'unverified': return t.tasksOutcomeUnverified;
+      case 'blocked': return t.tasksOutcomeBlocked;
+      case 'blocked_retry': return t.tasksOutcomeBlockedRetry;
+      case 'awaiting_user': return t.tasksOutcomeAwaitingUser;
+      case 'partial': return t.tasksOutcomePartial;
+      case 'not_submitted':
+      case 'unconfirmed': return t.tasksOutcomeUnconfirmed;
+      default: return status === 'incomplete' ? t.tasksOutcomeIncomplete : '';
     }
   }
 
@@ -2308,6 +2342,7 @@
       { id: 'all', label: t.tasksFilterAll },
       { id: 'active', label: t.tasksFilterActive },
       { id: 'completed', label: t.tasksFilterCompleted },
+      { id: 'incomplete', label: t.tasksFilterIncomplete },
       { id: 'failed', label: t.tasksFilterFailed },
       { id: 'cancelled', label: t.tasksFilterCancelled }
     ];
@@ -2360,7 +2395,7 @@
       var rawTitle = String(item && item.title || '').trim();
       var isUntitled = !rawTitle || rawTitle === idText || (itemId && rawTitle === itemId);
       var titleText = isUntitled ? t.tasksUntitled : rawTitle;
-      var summaryText = String(item && item.summary || '').trim();
+      var summaryText = String(item && item.summary || '').trim() || botTaskOutcomeFallback(item && item.outcome, st);
       var errText = String(item && item.error || '').trim();
       var timeRaw = (item && (item.finished_at || item.updated_at || item.started_at)) || '';
       var timeLabel = timeRaw ? shortTime(timeRaw) : '';
@@ -2840,7 +2875,8 @@
       } else if (item.manual_access_token && !item.key_set) {
         expLabel = ' · 已录入(待保存)';
       }
-      oauthTag = '<span class="bot-llm-tag bot-llm-tag-ok">OAuth · ' + escapeHtml(item.auth_kind) + escapeHtml(expLabel) + '</span>';
+      var autoTag = (item.supports_refresh && item.has_refresh_token) ? ' · 自动保活' : '';
+      oauthTag = '<span class="bot-llm-tag bot-llm-tag-ok">OAuth · ' + escapeHtml(item.auth_kind) + escapeHtml(autoTag) + escapeHtml(expLabel) + '</span>';
     }
     return (inUse ? '<span class="bot-llm-tag bot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
       + '<span class="bot-llm-tag">' + protoLabel + '</span>'
@@ -4002,9 +4038,30 @@
     if (role.mode !== 'pin' || isBotDefaultGroup(role.provider)) return;
     var provider = llmProviderFromID(role.provider);
     var model = roleEffectiveModel(draft, key);
-    if (!provider || !provider.key_set || !model) {
-      showToast(text().llmNeedKey, 'error');
+    if (!provider || !model) {
+      showToast(text().llmNeedModel, 'error');
       return;
+    }
+    var isOAuth = provider.auth_kind && provider.auth_kind !== 'api_key';
+    var hasDraftCred = !!(
+      provider.key_set ||
+      String(provider.key || '').trim() ||
+      (isOAuth && (provider.login_session_id || String(provider.manual_access_token || '').trim() || String(provider.manual_refresh_token || '').trim()))
+    );
+    if (!hasDraftCred) {
+      showToast(isOAuth ? '请先完成 OAuth 授权登录或手工输入 Token' : text().llmNeedKey, 'error');
+      return;
+    }
+    if (!provider.key_set) {
+      var savePromise = saveLLM();
+      if (!savePromise || typeof savePromise.then !== 'function') return;
+      return savePromise.then(function () {
+        var fresh = llmProviderFromID(provider.id);
+        if (!fresh || !fresh.key_set) return;
+        var rec = visionRecord(fresh, model);
+        if (rec && rec.known) return;
+        return detectRoleVision(key);
+      });
     }
     var panel = byID('tab-bots');
     var wanted = String(model).trim();

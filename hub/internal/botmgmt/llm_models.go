@@ -101,6 +101,27 @@ func (s *Service) FetchLLMProviderModels(ctx context.Context, tenantID string, i
 	in.Protocol = strings.ToLower(strings.TrimSpace(in.Protocol))
 	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
 	in.Key = strings.TrimSpace(in.Key)
+	if authCred == nil && providerauth.IsOAuthKind(in.AuthKind) && in.Key != "" {
+		authCred = &providerauth.Credential{
+			AuthKind:    providerauth.NormalizeAuthKind(in.AuthKind),
+			AccessToken: in.Key,
+		}
+	}
+	if authCred != nil && providerauth.IsOAuthKind(authCred.AuthKind) {
+		if native, handled, err := providerauth.ListModels(ctx, *authCred, in.URL); handled {
+			if err != nil {
+				return nil, llmModelListError(err)
+			}
+			items := make([]LLMModelItem, 0, len(native))
+			for _, m := range native {
+				items = append(items, LLMModelItem{ID: m.ID, Name: m.Name})
+			}
+			if len(items) == 0 {
+				return nil, fmt.Errorf("服务商返回了空的模型列表")
+			}
+			return normalizeLLMModelItems(items), nil
+		}
+	}
 	if in.Protocol == "google_interactions" || providerauth.NormalizeAuthKind(in.AuthKind) == providerauth.AuthKindGeminiUltra {
 		models := googleaiultra.DefaultModels()
 		items := make([]LLMModelItem, 0, len(models))

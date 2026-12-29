@@ -19,6 +19,7 @@ import (
 	corecardstore "github.com/RapidAI/CodeClaw/corelib/cardstore"
 	corellm "github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
+	"github.com/RapidAI/CodeClaw/corelib/providerauth"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/cardstore"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/llmservice"
 )
@@ -440,6 +441,25 @@ func adminProbeLLMProviderModels(svc *llmservice.Service, proxyCfg *llmservice.P
 			probeProvider := *existing
 			if agentType != "" {
 				probeProvider.AgentType = agentType
+			}
+			if cred := llmservice.ProviderToCredential(probeProvider); cred != nil && providerauth.IsOAuthKind(cred.AuthKind) {
+				if refreshed, _, rErr := svc.RefreshProviderToken(r.Context(), probeProvider.ID, false, ""); rErr == nil && refreshed != nil {
+					if rc := llmservice.ProviderToCredential(*refreshed); rc != nil {
+						cred = rc
+					}
+				}
+				if native, handled, nErr := providerauth.ListModels(r.Context(), *cred, probeProvider.APIURL); handled {
+					if nErr != nil {
+						writeJSONResp(w, http.StatusBadGateway, map[string]string{"error": nErr.Error()})
+						return
+					}
+					ids := make([]string, 0, len(native))
+					for _, m := range native {
+						ids = append(ids, m.ID)
+					}
+					writeJSONResp(w, http.StatusOK, map[string]any{"models": ids})
+					return
+				}
 			}
 			if proxyCfg != nil && !llmpool.ProviderAllowedOnNode(probeProvider, proxyCfg.NodeID) {
 				models, err = llmservice.ProbeProviderModelsWithScope(r.Context(), proxyCfg, &probeProvider, probeProvider.APIURL, probeProvider.APIKey, probeProvider.Protocol)

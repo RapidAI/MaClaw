@@ -3004,6 +3004,9 @@ if (typeof I18N_ZH !== 'undefined') {
     if (!auth) return '';
     var preset = vendorLoginAuths[auth];
     var label = preset ? (preset.labelKey ? t(preset.labelKey) : (preset.label || auth)) : auth;
+    if (p && p.supports_refresh && p.has_refresh_token) {
+      label += ' · 自动保活';
+    }
     if (p && p.token_expires_at > 0) {
       var remainMin = Math.floor((p.token_expires_at * 1000 - Date.now()) / 60000);
       label += remainMin <= 0 ? ' · 已过期' : (' · ' + (remainMin >= 60 ? Math.floor(remainMin / 60) + 'h' : remainMin + 'm'));
