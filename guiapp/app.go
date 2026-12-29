@@ -3477,6 +3477,10 @@ func (a *App) startup(ctx context.Context) {
 			a.markAIAssistantReady()
 			a.emitEvent("ai-assistant-init-progress", "degraded")
 		}
+		// Bring registered desktop-environment computers back online now.
+		// The service is otherwise created lazily on the first tools-page call,
+		// which left the Hub edge tunnel down after a restart.
+		a.startDesktopEnv()
 		// Unified desktop OAuth/SSO keep-alive loop: proactively renews
 		// expiring tokens for all logged-in OAuth providers so idle grants
 		// do not lapse into requiring a manual re-login.

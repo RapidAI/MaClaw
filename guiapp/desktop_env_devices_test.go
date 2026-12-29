@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,6 +39,32 @@ func desktopEnvTestSimRunner(t *testing.T, udid string) iosSimRunner {
 			return []byte(`{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-17-5":[{"udid":"` + udid + `","name":"iPhone 15","state":"Booted"}]}}`), nil
 		}
 		return []byte("ok"), nil
+	}
+}
+
+// The Hub probes every node's desktopd at /v1/health. A node that only
+// answers /healthz makes the probe 404 and the Hub logs "probe empty".
+func TestDesktopEnvHealthAnswersHubProbe(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	host := desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{})
+	if err := svc.listenDevice(host); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.stopDeviceListen(host) })
+	req, err := http.NewRequest(http.MethodGet, "http://"+host.addr()+"/v1/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer desk-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) || !strings.Contains(string(body), `"version":"gui-desktopd"`) {
+		t.Fatalf("health status %d body %q", resp.StatusCode, string(body))
 	}
 }
 

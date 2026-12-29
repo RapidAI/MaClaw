@@ -185,6 +185,19 @@ func (a *App) desktopEnv() *desktopEnvService {
 	return a.desktopEnvSvc
 }
 
+// startDesktopEnv brings every registered computer back at process start.
+// desktopEnv() is lazy otherwise: after a restart the edge tunnel stayed down
+// until something called GetDesktopEnvStatus, so the Hub saw the node offline
+// and every desktop handoff answered 502 (a black 电脑 tab).
+func (a *App) startDesktopEnv() {
+	if a == nil {
+		return
+	}
+	go func() {
+		_ = a.desktopEnv()
+	}()
+}
+
 // GetDesktopEnvStatus is the tools-page snapshot.
 func (a *App) GetDesktopEnvStatus() DesktopEnvStatus {
 	svc := a.desktopEnv()

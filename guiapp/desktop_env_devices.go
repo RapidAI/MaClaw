@@ -355,6 +355,13 @@ func (s *desktopEnvService) deviceMux(dev *desktopEnvDevice) *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"kind":"gui-desktopd"}`))
 	})
+	// The Hub probes a node's desktopd at /v1/health (desktopdHealth) and
+	// takes ok:true plus a short version from it. Without this route the
+	// GUI node answered 404 and the Hub logged "probe empty" for it.
+	mux.HandleFunc("/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"kind":"gui-desktopd","version":"gui-desktopd"}`))
+	})
 	return mux
 }
 
