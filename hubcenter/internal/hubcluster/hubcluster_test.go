@@ -211,3 +211,72 @@ func TestRecordNodeHeartbeatPreservesPriorityAndStandbyDefault(t *testing.T) {
 	}
 }
 
+func TestBareHostPortDomainAndNonRoutableHeartbeatStatuses(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p, err := sqlitex.NewProvider(sqlitex.Config{
+		DSN: filepath.Join(t.TempDir(), "hc_edge.db"), WAL: true, BusyTimeoutMS: 5000,
+		MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+		DisableCheckpointer: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	st, err := NewStore(ctx, p.Write, p.Read, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bare host:port in ClusterDomains must normalize to clean hostname + https://host:port
+	// so ResolveHubIDByOrigin matches exact scheme+host+port.
+	if err := st.BindClusterRegistration(ctx, ClusterRegistrationBinding{
+		HubID:          "hub_port_1",
+		ClusterID:      "cls_port_1",
+		NodeID:         "n1",
+		BaseURL:        "https://hub1.example.com:8443",
+		ClusterDomains: []string{"hub2.example.com:8443"},
+		Role:           "active",
+	}); err != nil {
+		t.Fatalf("BindClusterRegistration: %v", err)
+	}
+	gotHubID, err := st.ResolveHubIDByOrigin(ctx, "https://hub2.example.com:8443")
+	if err != nil || gotHubID != "hub_port_1" {
+		t.Fatalf("expected bare host:port domain to resolve hub_port_1, got %q err=%v", gotHubID, err)
+	}
+
+	// Isolated / joining / draining nodes reporting QualityScore=0 must NOT have score bumped to 100
+	// and MUST report Routable=false in ListEndpoints!
+	for _, tc := range []NodeHeartbeatInput{
+		{ClusterID: "cls_port_1", NodeID: "n_iso", BaseURL: "https://iso.example.com", Role: "active", Status: "isolated", QualityScore: 0},
+		{ClusterID: "cls_port_1", NodeID: "n_join", BaseURL: "https://join.example.com", Role: "active", Status: "joining", QualityScore: 0},
+		{ClusterID: "cls_port_1", NodeID: "n_drain", BaseURL: "https://drain.example.com", Role: "active", Status: "online", Draining: true, QualityScore: 0},
+	} {
+		if err := st.RecordNodeHeartbeat(ctx, "hub_port_1", tc); err != nil {
+			t.Fatalf("RecordNodeHeartbeat %s: %v", tc.NodeID, err)
+		}
+	}
+	eps, err := st.ListEndpoints(ctx, "hub_port_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]EndpointRecord, len(eps))
+	for _, ep := range eps {
+		byID[ep.NodeID] = ep
+	}
+	for _, id := range []string{"n_iso", "n_join", "n_drain"} {
+		ep := byID[id]
+		if ep.Routable {
+			t.Fatalf("node %s (status=%s draining=%v) must NOT be routable", id, ep.Status, ep.Draining)
+		}
+		if ep.QualityScore != 0 {
+			t.Fatalf("node %s expected preserved quality_score=0, got %d", id, ep.QualityScore)
+		}
+	}
+	if !byID["n1"].Routable {
+		t.Fatalf("healthy active node n1 must remain routable")
+	}
+}
+
+

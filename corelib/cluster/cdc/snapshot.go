@@ -28,14 +28,22 @@ func (d *Domain) ExportOnlineSnapshot(ctx context.Context, dstPath string) (*Onl
 
 	_ = os.Remove(dstPath)
 
-	// Record cutSeq and run VACUUM INTO from the read pool so live writers remain unblocked.
+	// Record cutSeq and run VACUUM INTO under P3SnapshotApply serialization so no concurrent
+	// PromoteDirty / ApplyBatch / CommitQuorumSync can advance cluster_change_log between
+	// reading cutSeq and cutting the physical snapshot, while foreground reads remain unblocked.
+	if err := d.sched.Acquire(ctx, P3SnapshotApply); err != nil {
+		return nil, err
+	}
 	var cutSeq sql.NullInt64
 	if err := d.readDB.QueryRowContext(ctx, `SELECT MAX(seq) FROM cluster_change_log`).Scan(&cutSeq); err != nil {
+		d.sched.Release()
 		return nil, err
 	}
 	escaped := strings.ReplaceAll(dstPath, `'`, `''`)
-	if _, err := d.readDB.ExecContext(ctx, fmt.Sprintf(`VACUUM INTO '%s'`, escaped)); err != nil {
-		return nil, fmt.Errorf("online snapshot vacuum into %s: %w", dstPath, err)
+	_, vacErr := d.readDB.ExecContext(ctx, fmt.Sprintf(`VACUUM INTO '%s'`, escaped))
+	d.sched.Release()
+	if vacErr != nil {
+		return nil, fmt.Errorf("online snapshot vacuum into %s: %w", dstPath, vacErr)
 	}
 	st, err := os.Stat(dstPath)
 	if err != nil {

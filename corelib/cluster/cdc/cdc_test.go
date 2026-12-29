@@ -667,3 +667,101 @@ func TestPromoteDirtyLosslessDeltaBurstBeyondLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestRowFilterOutTombstoneAndEmptyPageSkip(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	p1 := openTestProvider(t, filepath.Join(t.TempDir(), "rf1.db"))
+	p2 := openTestProvider(t, filepath.Join(t.TempDir(), "rf2.db"))
+	initTestBusinessSchema(t, p1.Write, false)
+	initTestBusinessSchema(t, p2.Write, false)
+
+	// Use a value-based RowFilterSQL so an UPDATE can transition a row from replicated -> filtered out.
+	policies := testPolicies()
+	for i := range policies {
+		if policies[i].Table == "system_settings" {
+			policies[i].RowFilterSQL = `NEW.value_text <> 'PRIVATE_SECRET'`
+		}
+	}
+
+	d1, err := NewDomain(ctx, p1.Write, p1.Read, DomainConfig{
+		DBID: "main", NodeID: "n1", ShardID: "shard-0", Policies: policies, Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := NewDomain(ctx, p2.Write, p2.Read, DomainConfig{
+		DBID: "main", NodeID: "n2", ShardID: "shard-0", Policies: policies, Clock: clk, StrictCoverage: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Insert replicated setting -> sync to n2 -> verify present on n2.
+	if _, err := p1.Write.Exec(`INSERT INTO system_settings (key, value_text) VALUES ('k_toggle', 'PUBLIC')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d1.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b1, err := d1.ReadPullBatch(ctx, PlaneGlobal, "shard-0", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d2.ApplyBatch(ctx, b1, P2IncrementalApply); err != nil {
+		t.Fatal(err)
+	}
+	var val string
+	if err := p2.Read.QueryRow(`SELECT value_text FROM system_settings WHERE key = 'k_toggle'`).Scan(&val); err != nil || val != "PUBLIC" {
+		t.Fatalf("expected PUBLIC on n2, got %q err=%v", val, err)
+	}
+	afterSeq := b1.Frames[len(b1.Frames)-1].LocalSeq
+
+	// 2. UPDATE value_text to 'PRIVATE_SECRET' (leaves RowFilterSQL) -> upd_filterout MUST emit OpDelete!
+	clk.Advance(1000)
+	if _, err := p1.Write.Exec(`UPDATE system_settings SET value_text = 'PRIVATE_SECRET' WHERE key = 'k_toggle'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d1.PromoteDirty(ctx); err != nil || n == 0 {
+		t.Fatalf("expected filter-out tombstone promoted, n=%d err=%v", n, err)
+	}
+	b2, err := d1.ReadPullBatch(ctx, PlaneGlobal, "shard-0", afterSeq, 100)
+	if err != nil || len(b2.Frames) != 1 || b2.Frames[0].Op != wire.OpDelete {
+		t.Fatalf("expected 1 OpDelete frame for filtered-out row, got %+v err=%v", b2, err)
+	}
+	if _, err := d2.ApplyBatch(ctx, b2, P2IncrementalApply); err != nil {
+		t.Fatal(err)
+	}
+	var cnt int
+	_ = p2.Read.QueryRow(`SELECT COUNT(*) FROM system_settings WHERE key = 'k_toggle'`).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("filtered-out row must be deleted on peer n2, found %d", cnt)
+	}
+	afterSeq = b2.Frames[0].LocalSeq
+
+	// 3. Inject an entire page of retired/unknown-table rows followed by a live row in cluster_change_log.
+	// ReadPullBatch with limit=2 MUST skip the retired page and return the live row instead of wedging!
+	for i := 0; i < 4; i++ {
+		if _, err := p1.Write.Exec(`
+			INSERT INTO cluster_change_log (plane, shard_id, table_name, sync_key_text, op_kind, op_uid, tx_group_id, hlc_wall_ms, hlc_logical, source_node_id, created_at_ms)
+			VALUES ('global', 'shard-0', 'retired_old_table', ?, 1, X'0102030405060708090a0b0c0d0e0f10', 0, ?, 0, 'n1', ?)
+		`, fmt.Sprintf("'old-%d'", i), clk.NowMilli(), clk.NowMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.Advance(1000)
+	if _, err := p1.Write.Exec(`INSERT INTO system_settings (key, value_text) VALUES ('k_after_retired', 'ALIVE')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d1.PromoteDirty(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b3, err := d1.ReadPullBatch(ctx, PlaneGlobal, "shard-0", afterSeq, 2)
+	if err != nil {
+		t.Fatalf("ReadPullBatch past retired page failed: %v", err)
+	}
+	if len(b3.Frames) != 1 || b3.Frames[0].Table != "system_settings" || b3.Frames[0].SyncKey != "'k_after_retired'" {
+		t.Fatalf("expected ReadPullBatch to advance past retired page to live row, got %+v", b3.Frames)
+	}
+}
+

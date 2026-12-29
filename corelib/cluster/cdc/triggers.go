@@ -256,7 +256,7 @@ func InstallTriggers(ctx context.Context, db *sql.DB, metas map[string]*TableMet
 }
 
 func dropTableTriggersTx(ctx context.Context, tx *sql.Tx, table string) error {
-	suffixes := []string{"ins", "upd", "upd_keymove", "del"}
+	suffixes := []string{"ins", "upd", "upd_keymove", "upd_filterout", "del"}
 	for _, s := range suffixes {
 		trg := fmt.Sprintf(`trg_c_%s_%s`, sanitizeIdent(table), s)
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS "%s"`, trg)); err != nil {
@@ -347,6 +347,18 @@ func buildTriggerSQL(meta *TableMeta) []string {
 			keyMoveTrg, updClause, escapedTbl, whenOld, oldKey, newKey, escapedTblLit, oldKey, wire.OpDelete,
 		))
 
+		// If RowFilterSQL is configured and an UPDATE moves a row from matching (OLD) to
+		// non-matching (NEW), emit a tombstone so peers remove the filtered-out row.
+		if fNew := strings.TrimSpace(meta.Policy.RowFilterSQL); fNew != "" {
+			fOld := strings.ReplaceAll(fNew, "NEW.", "OLD.")
+			filterOutTrg := fmt.Sprintf(`trg_c_%s_upd_filterout`, sanitizeIdent(tbl))
+			stmts = append(stmts, fmt.Sprintf(
+				`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s AND (%s) AND NOT (%s) BEGIN `+
+					`INSERT INTO cluster_dirty_log (table_name, sync_key_text, op_kind) VALUES ('%s', %s, %d); END`,
+				filterOutTrg, escapedTbl, guard, fOld, fNew, escapedTblLit, oldKey, wire.OpDelete,
+			))
+		}
+
 		delTrg := fmt.Sprintf(`trg_c_%s_del`, sanitizeIdent(tbl))
 		stmts = append(stmts, fmt.Sprintf(
 			`CREATE TRIGGER "%s" AFTER DELETE ON "%s" FOR EACH ROW WHEN %s BEGIN `+
@@ -407,6 +419,16 @@ func buildTriggerSQL(meta *TableMeta) []string {
 			`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s BEGIN %s END`,
 			updTrg, escapedTbl, whenNew, updBody.String(),
 		))
+
+		if fNew := strings.TrimSpace(meta.Policy.RowFilterSQL); fNew != "" {
+			fOld := strings.ReplaceAll(fNew, "NEW.", "OLD.")
+			filterOutTrg := fmt.Sprintf(`trg_c_%s_upd_filterout`, sanitizeIdent(tbl))
+			stmts = append(stmts, fmt.Sprintf(
+				`CREATE TRIGGER "%s" AFTER UPDATE ON "%s" FOR EACH ROW WHEN %s AND (%s) AND NOT (%s) BEGIN `+
+					`INSERT INTO cluster_dirty_log (table_name, sync_key_text, op_kind) VALUES ('%s', %s, %d); END`,
+				filterOutTrg, escapedTbl, guard, fOld, fNew, escapedTblLit, oldKey, wire.OpDelete,
+			))
+		}
 
 		delTrg := fmt.Sprintf(`trg_c_%s_del`, sanitizeIdent(tbl))
 		stmts = append(stmts, fmt.Sprintf(

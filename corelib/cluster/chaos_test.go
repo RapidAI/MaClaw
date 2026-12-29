@@ -856,5 +856,166 @@ func TestEngineStopCancelsInFlightSeedJoinAndWitnessNotRoutable(t *testing.T) {
 	eng.Stop()
 }
 
+func TestWitnessNodeRoleIsolationAndHandlerHardening(t *testing.T) {
+	ctx := context.Background()
+	clk := wire.NewFakeClock(1_700_000_000_000)
+	dir := t.TempDir()
+
+	openDB := func(name string) *sqlitex.Provider {
+		p, err := sqlitex.NewProvider(sqlitex.Config{
+			DSN: filepath.Join(dir, name), WAL: true, BusyTimeoutMS: 5000,
+			MaxWriteOpenConns: 1, MaxWriteIdleConns: 1, MaxReadOpenConns: 4, MaxReadIdleConns: 2,
+			DisableCheckpointer: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		return p
+	}
+
+	p1, p2, pw := openDB("d1.db"), openDB("d2.db"), openDB("w3.db")
+	initChaosBusinessSchema(t, p1.Write)
+	initChaosBusinessSchema(t, p2.Write)
+	_, _ = p1.Write.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_uniq ON users(email)`)
+	_, _ = p2.Write.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_uniq ON users(email)`)
+	// Intentionally do NOT register "main" business tables on Witness pw!
+
+	secret := "witness-iso-secret"
+	k1, _ := wire.GenerateEphemeralKeyPair()
+	k2, _ := wire.GenerateEphemeralKeyPair()
+	kw, _ := wire.GenerateEphemeralKeyPair()
+
+	mux1, mux2, muxW := http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
+	srv1, srv2, srvW := httptest.NewServer(mux1), httptest.NewServer(mux2), httptest.NewServer(muxW)
+	t.Cleanup(func() { srv1.Close(); srv2.Close(); srvW.Close() })
+
+	nodeList := []NodeConfig{
+		{NodeID: "d1", NodeName: "d1", ShardID: "shard-0", Role: string(coord.RoleActive), AdvertiseURL: srv1.URL, PublicURL: srv1.URL, Enabled: true},
+		{NodeID: "d2", NodeName: "d2", ShardID: "shard-0", Role: string(coord.RoleStandby), AdvertiseURL: srv2.URL, PublicURL: srv2.URL, Enabled: true},
+		{NodeID: "w3", NodeName: "w3", ShardID: "shard-0", Role: string(coord.RoleWitness), AdvertiseURL: srvW.URL, PublicURL: srvW.URL, Enabled: true},
+	}
+
+	var mu sync.RWMutex
+	cut := make(map[string]bool)
+
+	mk := func(id, role, url string, p *sqlitex.Provider, k *wire.NodeKeyMaterial, mux *http.ServeMux, withBiz bool) *Engine {
+		signer := wire.NewSigner("cls-wit-iso", id, secret, k, clk)
+		signer.SetPeerPublicKey("d1", k1.PublicKey)
+		signer.SetPeerPublicKey("d2", k2.PublicKey)
+		signer.SetPeerPublicKey("w3", kw.PublicKey)
+		tr := &faultInjectTransport{inner: wire.NewHTTPTransport(signer, nil, clk), fromID: id, mu: &mu, cut: cut}
+		eng, err := NewEngine(ctx, p.Write, p.Read, Config{
+			Enabled: true, ClusterID: "cls-wit-iso", ShardID: "shard-0", NodeID: id, NodeName: id,
+			Role: role, AdvertiseURL: url, PublicURL: url, ClusterSecret: secret,
+			Nodes: nodeList, Blob: BlobConfig{RootDir: filepath.Join(dir, "blobs-"+id)},
+		}, EngineOptions{Clock: clk, Transport: tr, Keys: k})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.Signer().SetPeerPublicKey("d1", k1.PublicKey)
+		eng.Signer().SetPeerPublicKey("d2", k2.PublicKey)
+		eng.Signer().SetPeerPublicKey("w3", kw.PublicKey)
+		if withBiz {
+			if _, err := eng.RegisterDatabase(ctx, "main", p.Write, p.Read, chaosPolicies(), true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eng.RegisterRoutes(mux, nil, nil)
+		return eng
+	}
+
+	e1 := mk("d1", string(coord.RoleActive), srv1.URL, p1, k1, mux1, true)
+	e2 := mk("d2", string(coord.RoleStandby), srv2.URL, p2, k2, mux2, true)
+	_ = mk("w3", string(coord.RoleWitness), srvW.URL, pw, kw, muxW, false)
+
+	// 1. Cut d2 completely: d1 + w3 still form 2/3 quorum -> d1 MUST stay StateDegraded (NOT StateIsolated)!
+	mu.Lock()
+	cut["d1->d2"] = true
+	cut["d2->d1"] = true
+	mu.Unlock()
+	if err := e1.SyncOnce(ctx); err != nil {
+		t.Fatalf("SyncOnce with witness alive: %v", err)
+	}
+	if st := e1.Lifecycle().State(); st != coord.StateDegraded {
+		t.Fatalf("expected d1 StateDegraded with live in-cluster witness w3 (2/3 voters), got %s", st)
+	}
+	// Restore d2.
+	mu.Lock()
+	delete(cut, "d1->d2")
+	delete(cut, "d2->d1")
+	mu.Unlock()
+	_ = e1.SyncOnce(ctx)
+
+	// 2. QuorumSync MUST reject commit when the sole data peer quarantines a UNIQUE constraint collision!
+	// Pre-seed email 'dup@x.com' under user 'u_other' on d2 only.
+	if _, err := p2.Write.Exec(`INSERT INTO users (id, tenant_id, email, name) VALUES ('u_other', 't1', 'dup@x.com', 'Existing')`); err != nil {
+		t.Fatal(err)
+	}
+	qErr := e1.CommitQuorumSync(ctx, "main", wire.RowFrame{
+		Table:   "users",
+		SyncKey: "'u_new'",
+		Op:      wire.OpUpsert,
+		Columns: []wire.ColumnValue{
+			{Name: "id", Tag: wire.TagText, Text: "u_new"},
+			{Name: "tenant_id", Tag: wire.TagText, Text: "t1"},
+			{Name: "email", Tag: wire.TagText, Text: "dup@x.com"},
+			{Name: "name", Tag: wire.TagText, Text: "Conflicting"},
+		},
+	})
+	if qErr == nil {
+		t.Fatalf("expected CommitQuorumSync to fail when data peer d2 quarantined UNIQUE collision")
+	}
+	var ghostCnt int
+	_ = p1.Read.QueryRow(`SELECT COUNT(*) FROM users WHERE id = 'u_new'`).Scan(&ghostCnt)
+	if ghostCnt != 0 {
+		t.Fatalf("expected zero local ghost commit on d1 when d2 quarantined frame, got %d", ghostCnt)
+	}
+
+	// 3. Handler hardening:
+	//    a) handleMeshGossip must ignore spoofed OwnerNodeID != authenticated sender.
+	spoofPayload, _ := json.Marshal([]mesh.SoftEntry{
+		{Namespace: "device_presence", Key: "m_spoof", OwnerNodeID: "d2", Epoch: 99, TTLMs: 30000},
+		{Namespace: "device_presence", Key: "m_legit", OwnerNodeID: "d1", Epoch: 1, TTLMs: 30000},
+	})
+	resp, err := e1.transport.Do(ctx, "d2", srv2.URL, http.MethodPost, "/api/internal/cluster/mesh/gossip", spoofPayload, "application/json")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("gossip request failed: status=%v err=%v", resp, err)
+	}
+	if _, ok := e2.SoftState().Get("device_presence", "m_spoof"); ok {
+		t.Fatalf("spoofed OwnerNodeID entry must be rejected by handleMeshGossip")
+	}
+	if owner := e2.SoftState().OwnerNode("device_presence", "m_legit"); owner != "d1" {
+		t.Fatalf("legitimate sender-owned entry should merge, got owner=%q", owner)
+	}
+
+	//    b) handleMembershipJoin must reject invalid role & corrupt PublicKeyDER with 400.
+	badRoleBody, _ := json.Marshal(coord.NodeRecord{
+		ClusterID: "cls-wit-iso", NodeID: "d1", Role: coord.NodeRole("superuser"),
+	})
+	resp, err = e1.transport.Do(ctx, "d2", srv2.URL, http.MethodPost, "/api/internal/cluster/membership/join", badRoleBody, "application/json")
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid role on join, got %+v err=%v", resp, err)
+	}
+	badKeyBody, _ := json.Marshal(coord.NodeRecord{
+		ClusterID: "cls-wit-iso", NodeID: "d1", Role: coord.RoleActive, PublicKeyDER: []byte("not-a-valid-der"),
+	})
+	resp, err = e1.transport.Do(ctx, "d2", srv2.URL, http.MethodPost, "/api/internal/cluster/membership/join", badKeyBody, "application/json")
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for corrupt public_key_der on join, got %+v err=%v", resp, err)
+	}
+
+	//    c) GET-only public endpoints reject POST with 405.
+	httpResp, err := http.Post(srv1.URL+"/api/client/quality", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for POST /api/client/quality, got %d", httpResp.StatusCode)
+	}
+}
+
+
 
 

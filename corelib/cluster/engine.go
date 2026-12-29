@@ -482,7 +482,7 @@ func (e *Engine) blobPeers() []blob.PeerEndpoint {
 	nodes, _ := e.membership.ListNodes(context.Background(), e.cfg.ClusterID)
 	var out []blob.PeerEndpoint
 	for _, n := range nodes {
-		if n.NodeID != e.cfg.NodeID && n.ShardID == e.cfg.ShardID && n.AdvertiseURL != "" {
+		if n.NodeID != e.cfg.NodeID && n.ShardID == e.cfg.ShardID && n.AdvertiseURL != "" && n.Role != coord.RoleWitness {
 			out = append(out, blob.PeerEndpoint{NodeID: n.NodeID, AdvertiseURL: n.AdvertiseURL})
 		}
 	}
@@ -505,6 +505,19 @@ func (e *Engine) allPeers(ctx context.Context) []coord.NodeRecord {
 // replays deferred FKs, and gossips soft-state.
 func (e *Engine) SyncOnce(ctx context.Context) error {
 	return e.syncWithPageBudget(ctx, 20)
+}
+
+func (e *Engine) probeWitnessHealth(ctx context.Context, peerID, baseURL string) bool {
+	resp, err := e.transport.Do(ctx, peerID, baseURL, http.MethodGet, "/api/client/quality", nil, "")
+	if err == nil && resp.StatusCode == http.StatusOK {
+		return true
+	}
+	if err == nil && resp.StatusCode == http.StatusNotFound {
+		if resp2, err2 := e.transport.Do(ctx, peerID, baseURL, http.MethodGet, "/healthz", nil, ""); err2 == nil && resp2.StatusCode == http.StatusOK {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) syncWithPageBudget(ctx context.Context, maxPages int) error {
@@ -550,20 +563,25 @@ func (e *Engine) syncWithPageBudget(ctx context.Context, maxPages int) error {
 				e.exchangeKeyWithPeer(ctx, peer)
 			}
 			peerOK := true
-			for _, dom := range domList {
-				planes := []cdc.Plane{cdc.PlaneGlobal}
-				if peer.ShardID == e.cfg.ShardID {
-					planes = append(planes, cdc.PlaneShard)
-				}
-				for _, plane := range planes {
-					if err := e.pullFromPeer(ctx, dom, peer, plane, maxPages); err != nil {
-						peerOK = false
+			if peer.Role == coord.RoleWitness {
+				// Witness nodes are lightweight lease voters without business CDC domains.
+				peerOK = e.probeWitnessHealth(ctx, peer.NodeID, peer.AdvertiseURL)
+			} else {
+				for _, dom := range domList {
+					planes := []cdc.Plane{cdc.PlaneGlobal}
+					if peer.ShardID == e.cfg.ShardID {
+						planes = append(planes, cdc.PlaneShard)
+					}
+					for _, plane := range planes {
+						if err := e.pullFromPeer(ctx, dom, peer, plane, maxPages); err != nil {
+							peerOK = false
+						}
 					}
 				}
-			}
-			// Gossip soft-state (presence / viewer subs) over memory mesh.
-			if err := e.gossipSoftState(ctx, peer); err != nil {
-				peerOK = false
+				// Gossip soft-state (presence / viewer subs) over memory mesh.
+				if err := e.gossipSoftState(ctx, peer); err != nil {
+					peerOK = false
+				}
 			}
 			e.peerHealthMu.Lock()
 			e.peerHealthy[peer.NodeID] = peerOK
@@ -582,15 +600,8 @@ func (e *Engine) syncWithPageBudget(ctx context.Context, maxPages int) error {
 		peerWG.Add(1)
 		go func() {
 			defer peerWG.Done()
-			resp, err := e.transport.Do(ctx, "witness", wOrigin, http.MethodGet, "/api/client/quality", nil, "")
-			if err == nil && resp.StatusCode == http.StatusOK {
+			if e.probeWitnessHealth(ctx, "witness", wOrigin) {
 				reachableVoters.Add(1)
-				return
-			}
-			if err == nil && resp.StatusCode == http.StatusNotFound {
-				if resp2, err2 := e.transport.Do(ctx, "witness", wOrigin, http.MethodGet, "/healthz", nil, ""); err2 == nil && resp2.StatusCode == http.StatusOK {
-					reachableVoters.Add(1)
-				}
 			}
 		}()
 	}
@@ -654,6 +665,9 @@ func (e *Engine) pullFromPeer(ctx context.Context, dom *cdc.Domain, peer coord.N
 			if lastSeq > newAfterSeq {
 				newAfterSeq = lastSeq
 			}
+		} else if !batch.HasMore && batch.MaxSeq > newAfterSeq {
+			// Trailing skipped entries (e.g. retired tables) reached EOF: advance cursor cleanly.
+			newAfterSeq = batch.MaxSeq
 		}
 		if _, err := dom.UpdatePeerCursor(ctx, peer.NodeID, plane, peer.ShardID, batch.DBIncarnationID, newAfterSeq, gapMsg); err != nil {
 			return err
@@ -704,11 +718,12 @@ func (e *Engine) replicateBatchToShardQuorum(ctx context.Context, dbID string, b
 	peers := e.allPeers(ctx)
 	var shardPeers []coord.NodeRecord
 	for _, p := range peers {
-		if p.ShardID == e.cfg.ShardID && p.Role.IsVoter() && p.State != coord.StateJoining {
+		// Only full data replicas (active/standby) store replicated rows; Witness/Worker/Edge do not.
+		if p.ShardID == e.cfg.ShardID && (p.Role == coord.RoleActive || p.Role == coord.RoleStandby) && p.State != coord.StateJoining {
 			shardPeers = append(shardPeers, p)
 		}
 	}
-	total := len(shardPeers) + 1 // self + shard voter peers
+	total := len(shardPeers) + 1 // self + shard data replica peers
 	quorum := total/2 + 1
 	neededPeers := quorum - 1
 	if neededPeers <= 0 {
@@ -732,6 +747,15 @@ func (e *Engine) replicateBatchToShardQuorum(ctx context.Context, dbID string, b
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				ackCh <- fmt.Errorf("peer %s push status %d", p.NodeID, resp.StatusCode)
 				return
+			}
+			if len(resp.Body) > 0 {
+				var applyRes cdc.ApplyResult
+				if err := json.Unmarshal(resp.Body, &applyRes); err == nil {
+					if applyRes.DLQ > 0 || applyRes.Quarantined > 0 {
+						ackCh <- fmt.Errorf("peer %s rejected quorum frame (dlq=%d quarantined=%d)", p.NodeID, applyRes.DLQ, applyRes.Quarantined)
+						return
+					}
+				}
 			}
 			ackCh <- nil
 		}()
@@ -851,6 +875,9 @@ func (e *Engine) Drain(ctx context.Context, onCloseClientSockets func()) error {
 	globalPeerIDs := make([]string, 0, len(peers))
 	shardPeerIDs := make([]string, 0, len(peers))
 	for _, p := range peers {
+		if p.Role == coord.RoleWitness {
+			continue
+		}
 		globalPeerIDs = append(globalPeerIDs, p.NodeID)
 		if p.ShardID == e.cfg.ShardID {
 			shardPeerIDs = append(shardPeerIDs, p.NodeID)
@@ -878,11 +905,14 @@ func (e *Engine) Drain(ctx context.Context, onCloseClientSockets func()) error {
 					break
 				}
 				path := "/api/internal/cluster/cdc/push?db_id=" + url.QueryEscape(dom.DBID())
-				// Push concurrently to ALL eligible peers because remote ApplyBatch suppresses
+				// Push concurrently to ALL eligible data peers because remote ApplyBatch suppresses
 				// CDC triggers — pushing to only one peer would leave other siblings missing
 				// this draining node's final tail if it stays down or is decommissioned.
 				var targets []coord.NodeRecord
 				for _, p := range peers {
+					if p.Role == coord.RoleWitness {
+						continue
+					}
 					if plane == cdc.PlaneShard && p.ShardID != e.cfg.ShardID {
 						continue
 					}
@@ -932,6 +962,9 @@ func (e *Engine) runMaintenanceOnce(ctx context.Context) {
 	globalPeers := make([]string, 0, len(peers))
 	shardPeers := make([]string, 0, len(peers))
 	for _, p := range peers {
+		if p.Role == coord.RoleWitness {
+			continue
+		}
 		globalPeers = append(globalPeers, p.NodeID)
 		if p.ShardID == e.cfg.ShardID {
 			shardPeers = append(shardPeers, p.NodeID)

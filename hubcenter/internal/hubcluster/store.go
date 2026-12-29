@@ -249,11 +249,12 @@ func (s *Store) BindClusterRegistration(ctx context.Context, in ClusterRegistrat
 		if u == "" {
 			return nil
 		}
+		if !strings.Contains(u, "://") {
+			u = "https://" + strings.TrimLeft(u, "/")
+		}
 		dom := extractHost(u)
 		if dom == "" {
-			// Accept bare domain inputs such as "hub2.example.com".
 			dom = strings.ToLower(strings.TrimSpace(rawURL))
-			u = "https://" + dom
 		}
 		p := 0
 		if primary {
@@ -297,7 +298,7 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 		return errors.New("hub_id and node_id are required")
 	}
 	nowMs := s.clock.NowMilli()
-	status := strings.TrimSpace(in.Status)
+	status := strings.ToLower(strings.TrimSpace(in.Status))
 	if status == "" {
 		status = "online"
 	}
@@ -331,7 +332,7 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, hubID string, in NodeHe
 		maxConns = 10000
 	}
 	qScore := in.QualityScore
-	if qScore <= 0 && status != "offline" {
+	if qScore <= 0 && (status == "online" || status == "active") && !in.Draining && role != "witness" && role != "worker" {
 		qScore = 100
 	}
 	draining := 0
@@ -454,7 +455,9 @@ func (s *Store) ListEndpoints(ctx context.Context, hubID string) ([]EndpointReco
 		if stale {
 			r.Status = "offline"
 		}
-		r.Routable = !stale && !r.Draining && r.Status != "offline" && r.Role != "witness" && r.Role != "worker" && r.BaseURL != ""
+		st := strings.ToLower(strings.TrimSpace(r.Status))
+		liveStatus := st == "online" || st == "active" || st == "degraded"
+		r.Routable = !stale && !r.Draining && liveStatus && r.Role != "witness" && r.Role != "worker" && r.BaseURL != ""
 		out = append(out, r)
 	}
 	return out, rows.Err()

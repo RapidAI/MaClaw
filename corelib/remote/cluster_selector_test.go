@@ -185,3 +185,53 @@ func TestClusterEndpointSelectorActiveOverStandbyPriorityAndFailover(t *testing.
 	}
 }
 
+func TestClusterEndpointSelectorProbeAllDeadActiveFailsOverToStandby(t *testing.T) {
+	activeAlive := true
+	activeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !activeAlive {
+			http.Error(w, "service down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "node_id": "active-1", "shard_id": "shard-0", "role": "active",
+			"quality_score": 100, "routable": true, "active_conns": 10, "max_conns": 1000,
+		})
+	}))
+	defer activeSrv.Close()
+
+	standbySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "node_id": "standby-1", "shard_id": "shard-0", "role": "standby",
+			"quality_score": 100, "routable": true, "active_conns": 0, "max_conns": 1000,
+		})
+	}))
+	defer standbySrv.Close()
+
+	sel := NewClusterEndpointSelector(activeSrv.Client(), []string{activeSrv.URL, standbySrv.URL})
+	sel.SetSeedForTest(11)
+	sel.ProbeAll(context.Background())
+
+	// While both are healthy, active-1 (Priority=100) wins over standby-1 (Role=standby -> Priority=50).
+	if ep, ok := sel.Select("shard-0", ""); !ok || ep.NodeID != "active-1" {
+		t.Fatalf("expected active-1 while healthy, got %+v ok=%v", ep, ok)
+	}
+
+	// Active crashes (returns 503): a single ProbeAll MUST mark active-1 non-routable so
+	// Select fails over to standby-1 immediately despite active-1's higher Priority=100!
+	activeAlive = false
+	sel.ProbeAll(context.Background())
+	if ep, ok := sel.Select("shard-0", ""); !ok || ep.NodeID != "standby-1" {
+		t.Fatalf("expected immediate failover to standby-1 after active-1 probe failed, got %+v ok=%v", ep, ok)
+	}
+
+	// Active recovers: next ProbeAll flips active-1 back to routable and restores priority preference.
+	activeAlive = true
+	sel.ProbeAll(context.Background())
+	if ep, ok := sel.Select("shard-0", ""); !ok || ep.NodeID != "active-1" {
+		t.Fatalf("expected recovery back to active-1 once healthy again, got %+v ok=%v", ep, ok)
+	}
+}
+
+

@@ -596,19 +596,6 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 	var minSeq, maxSeq sql.NullInt64
 	_ = d.readDB.QueryRowContext(ctx, `SELECT MIN(seq), MAX(seq) FROM cluster_change_log WHERE plane = ? AND shard_id = ?`, string(plane), shardID).Scan(&minSeq, &maxSeq)
 
-	// Query limit+1 to detect HasMore and avoid slicing a tx_group_id.
-	rows, err := d.readDB.QueryContext(ctx, `
-		SELECT seq, table_name, sync_key_text, op_kind, op_uid, tx_group_id, hlc_wall_ms, hlc_logical, source_node_id, frame_blob
-		FROM cluster_change_log
-		WHERE plane = ? AND shard_id = ? AND seq > ?
-		ORDER BY seq ASC
-		LIMIT ?
-	`, string(plane), shardID, afterSeq, limit+1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	type logEntry struct {
 		seq       int64
 		table     string
@@ -619,106 +606,142 @@ func (d *Domain) ReadPullBatch(ctx context.Context, plane Plane, shardID string,
 		hlc       wire.HLC
 		frameBlob []byte
 	}
-	var entries []logEntry
-	for rows.Next() {
-		var e logEntry
-		var opInt int
-		var uidBytes []byte
-		if err := rows.Scan(&e.seq, &e.table, &e.syncKey, &opInt, &uidBytes, &e.txGroupID, &e.hlc.WallMs, &e.hlc.Logical, &e.hlc.NodeID, &e.frameBlob); err != nil {
+	type lwwKey struct{ table, syncKey string }
+
+	curAfter := afterSeq
+	var frames []wire.RowFrame
+	var hasMore bool
+
+	for pageGuard := 0; pageGuard < 32; pageGuard++ {
+		// Query limit+1 to detect HasMore and avoid slicing a tx_group_id.
+		rows, err := d.readDB.QueryContext(ctx, `
+			SELECT seq, table_name, sync_key_text, op_kind, op_uid, tx_group_id, hlc_wall_ms, hlc_logical, source_node_id, frame_blob
+			FROM cluster_change_log
+			WHERE plane = ? AND shard_id = ? AND seq > ?
+			ORDER BY seq ASC
+			LIMIT ?
+		`, string(plane), shardID, curAfter, limit+1)
+		if err != nil {
 			return nil, err
 		}
-		e.op = wire.OpKind(opInt)
-		copy(e.opUID[:], uidBytes)
-		entries = append(entries, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 
-	hasMore := false
-	if len(entries) > limit {
-		hasMore = true
-		// Never split a tx_group_id across batches: if the boundary entry shares a tx_group_id
-		// with entries[limit], pull the rest of that tx_group_id or trim back to previous tx boundary.
-		cut := limit
-		boundaryTx := entries[cut-1].txGroupID
-		if boundaryTx != 0 && entries[cut].txGroupID == boundaryTx {
-			// Walk back to before boundaryTx if possible so we stay within limit.
-			trimmed := cut - 1
-			for trimmed > 0 && entries[trimmed-1].txGroupID == boundaryTx {
-				trimmed--
-			}
-			if trimmed > 0 {
-				cut = trimmed
-			} else {
-				// Single tx_group_id larger than limit: extend to include the full tx.
-				for cut < len(entries) && entries[cut].txGroupID == boundaryTx {
-					cut++
-				}
-			}
-		}
-		entries = entries[:cut]
-	}
-
-	// Coalesce duplicate LWW keys within the page while always keeping the last entry (highest seq).
-	type lwwKey struct{ table, syncKey string }
-	lastIdx := make(map[lwwKey]int, len(entries))
-	for i, e := range entries {
-		meta := d.metas[e.table]
-		if meta != nil && meta.Policy.Mode == SyncLWW {
-			lastIdx[lwwKey{e.table, e.syncKey}] = i
-		}
-	}
-
-	frames := make([]wire.RowFrame, 0, len(entries))
-	for i, e := range entries {
-		meta := d.metas[e.table]
-		if meta == nil {
-			continue
-		}
-		if meta.Policy.Mode == SyncLWW && lastIdx[lwwKey{e.table, e.syncKey}] != i && i != len(entries)-1 {
-			continue
-		}
-		if len(e.frameBlob) > 0 {
-			fr, err := wire.DecodeFrame(e.frameBlob)
-			if err != nil {
-				return nil, fmt.Errorf("decode change_log seq=%d: %w", e.seq, err)
-			}
-			fr.LocalSeq = e.seq
-			frames = append(frames, *fr)
-			continue
-		}
-
-		// LWW pointer row: hydrate live columns from business table (or emit Tombstone if deleted).
-		fr := wire.RowFrame{
-			DBID:      d.dbID,
-			Plane:     string(plane),
-			ShardID:   shardID,
-			Table:     e.table,
-			SyncKey:   e.syncKey,
-			Op:        e.op,
-			OpUID:     e.opUID,
-			TxGroupID: e.txGroupID,
-			HLC:       e.hlc,
-			LocalSeq:  e.seq,
-		}
-		if e.op == wire.OpUpsert {
-			cols, found, err := d.readRowDB(ctx, d.readDB, meta, e.syncKey)
-			if err != nil {
+		var entries []logEntry
+		for rows.Next() {
+			var e logEntry
+			var opInt int
+			var uidBytes []byte
+			if err := rows.Scan(&e.seq, &e.table, &e.syncKey, &opInt, &uidBytes, &e.txGroupID, &e.hlc.WallMs, &e.hlc.Logical, &e.hlc.NodeID, &e.frameBlob); err != nil {
+				rows.Close()
 				return nil, err
 			}
-			if !found {
-				// Row was deleted after this log entry; emit tombstone instead.
-				fr.Op = wire.OpDelete
-			} else {
-				cols, err = d.offloadLargeColumns(cols)
+			e.op = wire.OpKind(opInt)
+			copy(e.opUID[:], uidBytes)
+			entries = append(entries, e)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			return nil, rowsErr
+		}
+
+		hasMore = false
+		if len(entries) > limit {
+			hasMore = true
+			// Never split a tx_group_id across batches: if the boundary entry shares a tx_group_id
+			// with entries[limit], pull the rest of that tx_group_id or trim back to previous tx boundary.
+			cut := limit
+			boundaryTx := entries[cut-1].txGroupID
+			if boundaryTx != 0 && entries[cut].txGroupID == boundaryTx {
+				// Walk back to before boundaryTx if possible so we stay within limit.
+				trimmed := cut - 1
+				for trimmed > 0 && entries[trimmed-1].txGroupID == boundaryTx {
+					trimmed--
+				}
+				if trimmed > 0 {
+					cut = trimmed
+				} else {
+					// Single tx_group_id larger than limit: extend to include the full tx.
+					for cut < len(entries) && entries[cut].txGroupID == boundaryTx {
+						cut++
+					}
+				}
+			}
+			entries = entries[:cut]
+		}
+		if len(entries) == 0 {
+			break
+		}
+
+		// Coalesce duplicate LWW keys within the page while always keeping the last entry (highest seq).
+		lastIdx := make(map[lwwKey]int, len(entries))
+		for i, e := range entries {
+			meta := d.metas[e.table]
+			if meta != nil && meta.Policy.Mode == SyncLWW {
+				lastIdx[lwwKey{e.table, e.syncKey}] = i
+			}
+		}
+
+		frames = make([]wire.RowFrame, 0, len(entries))
+		for i, e := range entries {
+			meta := d.metas[e.table]
+			if meta == nil || meta.Policy.Mode == SyncLocalOnly {
+				continue
+			}
+			if meta.Policy.Mode == SyncLWW && lastIdx[lwwKey{e.table, e.syncKey}] != i && i != len(entries)-1 {
+				continue
+			}
+			if len(e.frameBlob) > 0 {
+				fr, err := wire.DecodeFrame(e.frameBlob)
+				if err != nil {
+					return nil, fmt.Errorf("decode change_log seq=%d: %w", e.seq, err)
+				}
+				fr.LocalSeq = e.seq
+				frames = append(frames, *fr)
+				continue
+			}
+
+			// LWW pointer row: hydrate live columns from business table (or emit Tombstone if deleted/filtered out).
+			fr := wire.RowFrame{
+				DBID:      d.dbID,
+				Plane:     string(plane),
+				ShardID:   shardID,
+				Table:     e.table,
+				SyncKey:   e.syncKey,
+				Op:        e.op,
+				OpUID:     e.opUID,
+				TxGroupID: e.txGroupID,
+				HLC:       e.hlc,
+				LocalSeq:  e.seq,
+			}
+			if e.op == wire.OpUpsert {
+				cols, found, err := d.readRowDB(ctx, d.readDB, meta, e.syncKey)
 				if err != nil {
 					return nil, err
 				}
-				fr.Columns = cols
+				if !found {
+					// Row was deleted or transitioned out of RowFilterSQL after this log entry; emit tombstone.
+					fr.Op = wire.OpDelete
+				} else {
+					cols, err = d.offloadLargeColumns(cols)
+					if err != nil {
+						return nil, err
+					}
+					fr.Columns = cols
+				}
 			}
+			frames = append(frames, fr)
 		}
-		frames = append(frames, fr)
+
+		// If every entry on this page was skipped (e.g. table retired to SyncLocalOnly)
+		// and more entries exist, advance past this page so pull cursors never wedge.
+		if len(frames) > 0 || !hasMore {
+			break
+		}
+		lastScanned := entries[len(entries)-1].seq
+		if lastScanned <= curAfter {
+			break
+		}
+		curAfter = lastScanned
 	}
 
 	return &wire.BatchWireFrame{
@@ -1510,6 +1533,9 @@ func (d *Domain) readRowGeneric(ctx context.Context, q rowQuerier, meta *TableMe
 	conds := make([]string, len(meta.SyncKeyCols))
 	for i, c := range meta.SyncKeyCols {
 		conds[i] = fmt.Sprintf(`"%s" = ?`, strings.ReplaceAll(c, `"`, `""`))
+	}
+	if filter := strings.TrimSpace(meta.Policy.RowFilterSQL); filter != "" {
+		conds = append(conds, "("+strings.ReplaceAll(filter, "NEW.", "")+")")
 	}
 	query := fmt.Sprintf(`SELECT %s FROM "%s" WHERE %s LIMIT 1`,
 		strings.Join(colExprs, ", "),

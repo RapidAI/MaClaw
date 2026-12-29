@@ -35,6 +35,7 @@ type clusterQualityWire struct {
 	ClusterID     string `json:"cluster_id,omitempty"`
 	ShardID       string `json:"shard_id,omitempty"`
 	NodeID        string `json:"node_id,omitempty"`
+	Role          string `json:"role,omitempty"`
 	ServiceStatus string `json:"service_status,omitempty"`
 	QualityScore  int    `json:"quality_score"`
 	Routable      bool   `json:"routable"`
@@ -192,6 +193,19 @@ func (s *ClusterEndpointSelector) RecordOutcome(baseURL string, ok bool) {
 	}
 }
 
+func (s *ClusterEndpointSelector) markProbeFailed(ctx context.Context, u string) {
+	if ctx.Err() == nil {
+		s.mu.Lock()
+		if ep := s.endpoints[u]; ep != nil {
+			ep.Routable = false
+			ep.QualityScore = 0
+		}
+		s.probed[u] = true
+		s.mu.Unlock()
+	}
+	s.RecordOutcome(u, false)
+}
+
 // ProbeAll probes /api/client/quality across all known endpoints concurrently and
 // refreshes peer discovery via /api/client/endpoints from the first responsive node
 // whose discovery endpoint succeeds.
@@ -215,22 +229,22 @@ func (s *ClusterEndpointSelector) ProbeAll(ctx context.Context) {
 			start := time.Now()
 			req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u+"/api/client/quality", nil)
 			if err != nil {
-				s.RecordOutcome(u, false)
+				s.markProbeFailed(ctx, u)
 				return
 			}
 			resp, err := s.client.Do(req)
 			if err != nil {
-				s.RecordOutcome(u, false)
+				s.markProbeFailed(ctx, u)
 				return
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				s.RecordOutcome(u, false)
+				s.markProbeFailed(ctx, u)
 				return
 			}
 			var q clusterQualityWire
 			if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&q); err != nil {
-				s.RecordOutcome(u, false)
+				s.markProbeFailed(ctx, u)
 				return
 			}
 			rtt := time.Since(start).Milliseconds()
@@ -243,6 +257,12 @@ func (s *ClusterEndpointSelector) ProbeAll(ctx context.Context) {
 			}
 			ep.NodeID = q.NodeID
 			ep.ShardID = q.ShardID
+			if q.Role != "" {
+				ep.Role = q.Role
+				if strings.EqualFold(q.Role, "standby") && ep.Priority == 100 {
+					ep.Priority = 50
+				}
+			}
 			ep.QualityScore = q.QualityScore
 			ep.Routable = q.Routable
 			ep.ActiveConns = q.ActiveConns

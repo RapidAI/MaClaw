@@ -140,10 +140,23 @@ func (e *Engine) handleCDCPull(w http.ResponseWriter, r *http.Request) {
 		shardID = e.cfg.ShardID
 	}
 	afterSeq := parseInt64Query(q, "after_seq")
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
 	ackSeq := parseInt64Query(q, "ack_seq")
+	if ackSeq < 0 {
+		ackSeq = 0
+	}
 	limit := int(parseInt64Query(q, "limit"))
 	if limit <= 0 {
 		limit = e.cfg.Sync.PullBatchSize
+	}
+	maxLimit := e.cfg.Sync.PullBatchSize * 4
+	if maxLimit < 5000 {
+		maxLimit = 5000
+	}
+	if limit > maxLimit {
+		limit = maxLimit
 	}
 
 	if peerID := strings.TrimSpace(r.Header.Get(wire.HeaderNodeID)); peerID != "" && ackSeq > 0 {
@@ -217,6 +230,17 @@ func (e *Engine) handleMeshGossip(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid gossip payload", http.StatusBadRequest)
 		return
 	}
+	// Bind soft-state ownership to the authenticated peer sender (direct peer ExportLocal
+	// gossip) so a faulty/rogue peer cannot forge or delete another node's device presence.
+	if authNode := strings.TrimSpace(r.Header.Get(wire.HeaderNodeID)); authNode != "" && len(remote) > 0 {
+		filtered := remote[:0]
+		for _, entry := range remote {
+			if entry.OwnerNodeID == authNode {
+				filtered = append(filtered, entry)
+			}
+		}
+		remote = filtered
+	}
 	e.softState.MergeRemote(remote)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(e.softState.ExportLocal())
@@ -240,6 +264,23 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node_id does not match authenticated sender", http.StatusForbidden)
 		return
 	}
+	if rec.Role != "" {
+		switch rec.Role {
+		case coord.RoleActive, coord.RoleStandby, coord.RoleGatewayEdge, coord.RoleWorker, coord.RoleWitness:
+		default:
+			http.Error(w, "invalid node role", http.StatusBadRequest)
+			return
+		}
+	}
+	var parsedPub []byte
+	if len(rec.PublicKeyDER) > 0 {
+		pub, err := wire.ParsePublicKeyDER(rec.PublicKeyDER)
+		if err != nil {
+			http.Error(w, "invalid public_key_der: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		parsedPub = pub
+	}
 	rec.Enabled = true
 	if rec.State == "" {
 		rec.State = coord.StateJoining
@@ -248,10 +289,8 @@ func (e *Engine) handleMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if len(rec.PublicKeyDER) > 0 {
-		if pub, err := wire.ParsePublicKeyDER(rec.PublicKeyDER); err == nil {
-			e.signer.SetPeerPublicKey(rec.NodeID, pub)
-		}
+	if len(parsedPub) > 0 {
+		e.signer.SetPeerPublicKey(rec.NodeID, parsedPub)
 	}
 	nodes, err := e.membership.ListNodes(r.Context(), e.cfg.ClusterID)
 	if err != nil {
@@ -287,16 +326,28 @@ func (e *Engine) handleMembershipLeave(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) handleClientQuality(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(e.QualityView())
 }
 
 func (e *Engine) handleClientEndpoints(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(e.EndpointsView(r.Context()))
 }
 
 func (e *Engine) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(e.AdminStatusView(r.Context()))
 }
