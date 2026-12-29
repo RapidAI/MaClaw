@@ -224,6 +224,51 @@ func TestPPTImportPromptSplitsSampleBodyParagraphs(t *testing.T) {
 	}
 }
 
+func TestBuildPPTImportModelDigestSamplesLargeFinishedDeckAndOmitsChrome(t *testing.T) {
+	slides := make([]pptx.ImportDigestSlide, 0, 30)
+	for i := 0; i < 30; i++ {
+		s := pptx.ImportDigestSlide{
+			Index:      i,
+			Background: "bg_main.jpeg",
+			Shapes: []pptx.ImportDigestShape{
+				{Index: 0, Paragraphs: []string{"页面标题"}},
+				{Index: 1, RepeatedChrome: true, Paragraphs: []string{"© 2026 公司版权所有"}},
+			},
+		}
+		if i == 10 {
+			s.Tables = []pptx.ImportDigestTable{{Index: 0, Rows: 3, Cols: 3}}
+		}
+		if i == 18 {
+			s.Charts = []pptx.ImportDigestChart{{Index: 0, ChartType: "bar"}}
+		}
+		slides = append(slides, s)
+	}
+	got := buildPPTImportModelDigest(pptx.ImportDigest{Slides: slides})
+	if len(got.Slides) != pptImportMaxModelSlides {
+		t.Fatalf("expected %d representative slides, got %d", pptImportMaxModelSlides, len(got.Slides))
+	}
+	if got.Slides[0].Index != 0 || got.Slides[len(got.Slides)-1].Index != 29 {
+		t.Fatalf("cover/closing must be preserved: first=%d last=%d", got.Slides[0].Index, got.Slides[len(got.Slides)-1].Index)
+	}
+	hasTable, hasChart := false, false
+	for _, s := range got.Slides {
+		if s.Index == 10 {
+			hasTable = true
+		}
+		if s.Index == 18 {
+			hasChart = true
+		}
+		for _, sh := range s.Shapes {
+			if sh.RepeatedChrome {
+				t.Fatalf("repeated chrome leaked into model digest on slide %d", s.Index)
+			}
+		}
+	}
+	if !hasTable || !hasChart {
+		t.Fatalf("representative sampling missed table/chart slides: table=%v chart=%v", hasTable, hasChart)
+	}
+}
+
 func TestBuildPPTImportModelDigestTrimsAndKeepsIndices(t *testing.T) {
 	long := strings.Repeat("长", pptImportPromptTextRunes+40)
 	digest := pptx.ImportDigest{

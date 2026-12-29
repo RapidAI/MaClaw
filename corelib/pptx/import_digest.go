@@ -15,7 +15,7 @@ const (
 	importMaxUncompressed int64 = 64 << 20
 	importMaxEntry        int64 = 8 << 20
 	importMaxEntries            = 800
-	importMaxSlides             = 40
+	importMaxSlides             = 120
 	importMaxRatio              = 16
 	importDigestTextRunes       = 400
 )
@@ -72,6 +72,7 @@ type ImportDigestShape struct {
 	Index            int      `json:"index"`
 	Placeholder      string   `json:"placeholder,omitempty"`
 	StockPlaceholder bool     `json:"stock_placeholder,omitempty"`
+	RepeatedChrome   bool     `json:"repeated_chrome,omitempty"`
 	X                int      `json:"x,omitempty"`
 	Y                int      `json:"y,omitempty"`
 	W                int      `json:"w,omitempty"`
@@ -231,7 +232,66 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 	if !replaceable {
 		return ImportDigest{}, importErr("no_text", "这份 PPT 没有可替换的文字，没法做成模板")
 	}
+	markRepeatedChromeShapes(&out)
 	return out, nil
+}
+
+// markRepeatedChromeShapes flags text shapes whose non-empty lines appear on
+// at least half of all slides in a deck (minimum 4 slides). In finished PPTs
+// these are typically repeated footers, copyright lines, URLs, or headers that
+// should stay fixed rather than become fill-in template slots.
+func markRepeatedChromeShapes(digest *ImportDigest) {
+	total := len(digest.Slides)
+	if total < 4 {
+		return
+	}
+	threshold := (total + 1) / 2
+	if threshold < 3 {
+		threshold = 3
+	}
+	textSlideCount := make(map[string]int)
+	for _, slide := range digest.Slides {
+		seen := make(map[string]bool)
+		for _, sh := range slide.Shapes {
+			if sh.StockPlaceholder {
+				continue
+			}
+			for _, p := range sh.Paragraphs {
+				norm := strings.Join(strings.Fields(p), " ")
+				if norm == "" {
+					continue
+				}
+				seen[norm] = true
+			}
+		}
+		for norm := range seen {
+			textSlideCount[norm]++
+		}
+	}
+	for si := range digest.Slides {
+		for shi := range digest.Slides[si].Shapes {
+			sh := &digest.Slides[si].Shapes[shi]
+			if sh.StockPlaceholder {
+				continue
+			}
+			nonEmpty := 0
+			allRepeated := true
+			for _, p := range sh.Paragraphs {
+				norm := strings.Join(strings.Fields(p), " ")
+				if norm == "" {
+					continue
+				}
+				nonEmpty++
+				if textSlideCount[norm] < threshold {
+					allRepeated = false
+					break
+				}
+			}
+			if nonEmpty > 0 && allRepeated {
+				sh.RepeatedChrome = true
+			}
+		}
+	}
 }
 
 func shapeHasReplaceableText(shape *xElem) bool {
@@ -263,15 +323,36 @@ func shapePlaceholder(sp *xElem) string {
 }
 
 func shapeIsStock(sp *xElem) bool {
-	if shapePlaceholder(sp) != "" {
+	ph := strings.ToLower(shapePlaceholder(sp))
+	// Non-content master chrome placeholders stay excluded.
+	switch ph {
+	case "sldnum", "dt", "ftr", "hdr":
 		return true
 	}
-	for _, t := range sp.findAll("t") {
-		if strings.Contains(t.text, "单击此处编辑") {
+	text := strings.TrimSpace(shapeAllText(sp))
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"单击此处编辑", "点击此处编辑", "单击此处添加", "点击此处添加",
+		"click to add", "click to edit",
+	} {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
+	// An empty placeholder carries no replaceable text; a placeholder with
+	// real authored content (as in finished PPTs) is treated as fillable.
+	if ph != "" && text == "" {
+		return true
+	}
 	return false
+}
+
+func shapeAllText(sp *xElem) string {
+	var b strings.Builder
+	for _, t := range sp.findAll("t") {
+		b.WriteString(t.text)
+	}
+	return b.String()
 }
 
 func shapeParagraphs(sp *xElem) []*xElem {

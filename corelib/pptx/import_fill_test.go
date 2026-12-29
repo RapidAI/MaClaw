@@ -901,3 +901,39 @@ func TestFormatDeckStyleCatalogTagsImportedDecks(t *testing.T) {
 		t.Fatalf("expected imported template tag in catalog:\n%s", cat)
 	}
 }
+
+func TestBuildImportDigestSupportsFinishedPPTPlaceholdersAndChrome(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "finished.pptx")
+	phShape := func(id, phType, text string) string {
+		return `<p:sp><p:nvSpPr><p:cNvPr id="` + id + `" name="ph"/><p:cNvSpPr/><p:nvPr><p:ph type="` + phType + `"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>` + xmlPara(text) + `</p:txBody></p:sp>`
+	}
+	footer := textShape("9", xmlPara("© 2026 示例科技 内部资料"))
+	slides := []slideSpec{
+		{part: "slide1.xml", media: "image1.jpeg", body: phShape("2", "ctrTitle", "年度技术总结") + phShape("3", "subTitle", "架构演进") + footer},
+		{part: "slide2.xml", media: "image1.jpeg", body: phShape("2", "title", "背景与目标") + phShape("3", "sldNum", "2") + footer},
+		{part: "slide3.xml", media: "image1.jpeg", body: phShape("2", "title", "核心架构升级") + phShape("3", "body", "拆分微服务并上线灰度") + footer},
+		{part: "slide4.xml", media: "image1.jpeg", body: phShape("2", "title", "单击此处编辑标题") + footer},
+		{part: "slide5.xml", media: "image1.jpeg", body: phShape("2", "title", "谢谢观看") + footer},
+	}
+	writePackage(t, path, slides)
+	digest, err := BuildImportDigest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest.Slides[0].Shapes[0].StockPlaceholder {
+		t.Fatal("authored ctrTitle placeholder must be fillable on finished PPT")
+	}
+	if digest.Slides[1].Shapes[1].StockPlaceholder == false {
+		t.Fatal("sldNum placeholder must stay excluded")
+	}
+	if digest.Slides[3].Shapes[0].StockPlaceholder == false {
+		t.Fatal("untouched instructional placeholder must stay excluded")
+	}
+	if !digest.Slides[2].Shapes[2].RepeatedChrome {
+		t.Fatal("repeated footer appearing on all slides should be flagged RepeatedChrome")
+	}
+	if digest.Slides[2].Shapes[0].RepeatedChrome {
+		t.Fatal("unique slide title must not be flagged RepeatedChrome")
+	}
+}

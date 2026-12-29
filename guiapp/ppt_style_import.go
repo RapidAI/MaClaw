@@ -18,6 +18,7 @@ import (
 
 const pptStyleImportCap = 24
 const pptImportPromptTextRunes = 80
+const pptImportMaxModelSlides = 16
 const pptStyleImportTimeout = 3 * time.Minute
 
 // pptStyleImportHTTPClient keeps Timeout=0 so streaming responses are bounded
@@ -50,7 +51,7 @@ const pptImportSystemPrompt = `你阅读一份 PPT 的结构摘要，把它标�
 label：2 到 16 个字，这套模板的名字
 summary：不超过 80 个字，说明这套模板适合什么场合
 keywords：2 到 8 个词，每个 2 到 16 个字
-slots.slides：要留下的源页，按摘要里的 index（挑最具代表性的封面、目录、章节过渡、正文内容、结尾页；重复或无用页可省略）
+slots.slides：要留下的源页，按摘要里的 index。如果是成品 PPT（页数较多），只挑最具代表性的封面、目录、章节过渡、1–3 页版式清晰的正文内容页（优先选带标题+正文、或带表格/图表/大图的典型页）和结尾页；重复内容页与固定页眉/页脚/版权/页码不要选。
 每一页：
 index：摘要里的页序号
 role：只能是 cover、toc、section、content、closing、fixed。封面、目录、结尾各至多一页。至少一页 content
@@ -222,12 +223,14 @@ func clipPPTImportRunes(s string, max int) string {
 // long sample paragraphs are clipped to pptImportPromptTextRunes to cut latency
 // and tokens.
 func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
+	indices := selectRepresentativeImportSlides(digest.Slides, pptImportMaxModelSlides)
 	out := pptx.ImportDigest{
 		SlideWidthEMU:  digest.SlideWidthEMU,
 		SlideHeightEMU: digest.SlideHeightEMU,
-		Slides:         make([]pptx.ImportDigestSlide, 0, len(digest.Slides)),
+		Slides:         make([]pptx.ImportDigestSlide, 0, len(indices)),
 	}
-	for _, slide := range digest.Slides {
+	for _, idx := range indices {
+		slide := digest.Slides[idx]
 		view := pptx.ImportDigestSlide{
 			Index:      slide.Index,
 			Background: slide.Background,
@@ -242,7 +245,7 @@ func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
 			view.Pictures = append(view.Pictures, pic)
 		}
 		for _, shape := range slide.Shapes {
-			if shape.StockPlaceholder {
+			if shape.StockPlaceholder || shape.RepeatedChrome {
 				continue
 			}
 			clipped := make([]string, len(shape.Paragraphs))
@@ -265,6 +268,81 @@ func buildPPTImportModelDigest(digest pptx.ImportDigest) pptx.ImportDigest {
 	return out
 }
 
+// selectRepresentativeImportSlides keeps all slides when the deck fits within
+// limit, or picks a diverse representative subset (preserving order) for large
+// finished PPTs so the import model stays fast and focused on distinct layouts.
+func selectRepresentativeImportSlides(slides []pptx.ImportDigestSlide, limit int) []int {
+	n := len(slides)
+	if n <= limit || limit <= 0 {
+		out := make([]int, n)
+		for i := range slides {
+			out[i] = i
+		}
+		return out
+	}
+	chosen := make(map[int]bool, limit)
+	add := func(i int) bool {
+		if i < 0 || i >= n || chosen[i] || len(chosen) >= limit {
+			return false
+		}
+		chosen[i] = true
+		return true
+	}
+	// Always keep cover/TOC candidates at the front and closing candidate at the end.
+	add(0)
+	add(1)
+	add(n - 1)
+	// First pass: one slide per distinct layout signature (background + rich slots + shape bucket).
+	seenSig := make(map[string]bool)
+	for i := 2; i < n-1 && len(chosen) < limit; i++ {
+		s := slides[i]
+		hasHero := false
+		for _, pic := range s.Pictures {
+			if pic.Class == "hero" || pic.Class == "other" {
+				hasHero = true
+				break
+			}
+		}
+		contentShapes := 0
+		for _, sh := range s.Shapes {
+			if !sh.StockPlaceholder && !sh.RepeatedChrome {
+				contentShapes++
+			}
+		}
+		sig := fmt.Sprintf("%s|t%v|c%v|p%v|s%d", s.Background, len(s.Tables) > 0, len(s.Charts) > 0, hasHero, contentShapes/3)
+		if !seenSig[sig] {
+			seenSig[sig] = true
+			add(i)
+		}
+	}
+	// Second pass: evenly sample remaining slots if still under limit.
+	if len(chosen) < limit && n > 3 {
+		rem := limit - len(chosen)
+		step := float64(n-3) / float64(rem)
+		for k := 0; k < rem && len(chosen) < limit; k++ {
+			idx := 2 + int(float64(k)*step)
+			if idx >= n-1 {
+				idx = n - 2
+			}
+			if !add(idx) {
+				for offset := 1; offset < n-3; offset++ {
+					cand := 2 + ((idx - 2 + offset) % (n - 3))
+					if add(cand) {
+						break
+					}
+				}
+			}
+		}
+	}
+	out := make([]int, 0, len(chosen))
+	for i := 0; i < n; i++ {
+		if chosen[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
 // normalizePPTImportSlots repairs minor, unambiguous model slips before strict
 // ValidateImportedSlotMap runs so valid templates aren't rejected over formatting.
 func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDigest) pptx.ImportedSlotMap {
@@ -276,7 +354,6 @@ func normalizePPTImportSlots(slots pptx.ImportedSlotMap, digest pptx.ImportDiges
 	out := pptx.ImportedSlotMap{Slides: make([]pptx.ImportedSlideSlot, 0, len(slots.Slides))}
 	for _, slide := range slots.Slides {
 		if slide.Index < 0 || slide.Index >= len(digest.Slides) || seenSlide[slide.Index] {
-			out.Slides = append(out.Slides, slide)
 			continue
 		}
 		seenSlide[slide.Index] = true
