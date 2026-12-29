@@ -422,7 +422,7 @@ func enrichSubAgentFailureError(result *CodingSubAgentResult, errSummary string)
 	}
 	lower := strings.ToLower(errSummary)
 	var evidence []string
-	if failed := unresolvedFailedSubAgentCommands(result.CommandsRun); len(failed) > 0 && !strings.Contains(lower, "failed command evidence") {
+	if failed := dropInspectOnlyInventoryFailures(unresolvedFailedSubAgentCommands(filterPostEditSubAgentCommands(result.CommandsRun, result.lastEditSeq))); len(failed) > 0 && !strings.Contains(lower, "failed command evidence") {
 		evidence = append(evidence, "failed command evidence: "+compactFailedVerificationCommandResults(failed))
 	}
 	if failed := unresolvedFailedSubAgentDynamicTools(result.DynamicToolsRun); len(failed) > 0 && !strings.Contains(lower, "dynamic tool evidence") {

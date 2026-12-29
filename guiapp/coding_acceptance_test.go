@@ -3005,3 +3005,56 @@ func acceptanceDetailHas(acc CodingInteractiveAcceptance, detail string) bool {
 	}
 	return false
 }
+
+func TestApplyCodingInteractiveAcceptanceMultipleExesSilentWithoutBriefOrExcuse(t *testing.T) {
+	lockAcceptanceHooks(t)
+	dir := t.TempDir()
+	exe1 := filepath.Join(dir, "qmrt.exe")
+	exe2 := filepath.Join(dir, "qmstamp_consumer.exe")
+	acceptanceWritePE(t, exe1, acceptanceImageSubsystemCUI)
+	acceptanceWritePE(t, exe2, acceptanceImageSubsystemCUI)
+
+	agent := acceptanceAgent(t, dir, "multi-exe-sdk-user")
+	cb := &codingSubAgentCallbacks{
+		filesCreated: map[string]bool{
+			"qmrt.exe":             true,
+			"qmstamp_consumer.exe": true,
+		},
+	}
+
+	// Ordinary SDK/library summary without an acceptance brief or excuse: keep
+	// the structured skip reason on acc, but do not append noise to summary.
+	baseSummary := "T2 的改动已完成并通过验证。"
+	gotSummary, acc := agent.applyCodingInteractiveAcceptance(nil, baseSummary, cb, "multi-exe-sdk-user", false, false)
+	if acc.Status != acceptanceStatusSkipped || acc.Reason != acceptanceReasonMultiple {
+		t.Fatalf("unexpected acceptance result: %+v", acc)
+	}
+	if gotSummary != baseSummary {
+		t.Fatalf("multi-binary SDK summary should stay clean, got %q", gotSummary)
+	}
+
+	// If the model explicitly made an interactive-testing excuse, still strip
+	// the excuse and surface the skip reason.
+	excuseSummary := "已构建完成，需人工运行交互式终端验证。"
+	gotExcuseSummary, acc2 := agent.applyCodingInteractiveAcceptance(nil, excuseSummary, cb, "multi-exe-sdk-user", false, false)
+	if acc2.Reason != acceptanceReasonMultiple {
+		t.Fatalf("unexpected excuse acceptance result: %+v", acc2)
+	}
+	if !strings.Contains(gotExcuseSummary, acceptanceReasonMultiple) || strings.Contains(gotExcuseSummary, "需人工运行") {
+		t.Fatalf("excuse summary should be rewritten with acceptance reason, got %q", gotExcuseSummary)
+	}
+
+	// If the model explicitly submitted an acceptance brief whose launch target
+	// could not be resolved, keep surfacing the skip reason on summary.
+	cbWithBrief := &codingSubAgentCallbacks{
+		filesCreated:    cb.filesCreated,
+		acceptanceBrief: &codingAcceptanceBrief{Launch: "nonexistent.exe"},
+	}
+	gotBriefSummary, acc3 := agent.applyCodingInteractiveAcceptance(nil, baseSummary, cbWithBrief, "multi-exe-sdk-user", false, false)
+	if acc3.Reason != acceptanceReasonMultiple {
+		t.Fatalf("unexpected brief acceptance result: %+v", acc3)
+	}
+	if !strings.Contains(gotBriefSummary, acceptanceReasonMultiple) {
+		t.Fatalf("explicit brief with ambiguous targets should surface reason, got %q", gotBriefSummary)
+	}
+}

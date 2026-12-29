@@ -346,6 +346,14 @@ func (s *CodingSubAgent) applyCodingInteractiveAcceptance(task *TaskItem, summar
 		if choice.kind == "" && choice.reason == "" && !acceptanceExcusePresent(summary) {
 			return summary, CodingInteractiveAcceptance{}
 		}
+		// Multi-binary builds (for example C++ SDKs with CLI tools, sample
+		// consumers, and tests) are not ambiguous interactive apps when the
+		// model neither submitted an acceptance brief nor claimed it could not
+		// test interactively. Keep the structured skip reason on acc without
+		// appending noise to the user-facing summary.
+		if choice.multiple && brief == nil && !acceptanceExcusePresent(summary) {
+			return summary, acc
+		}
 		if choice.reason == "" && acceptanceExcusePresent(summary) && !choice.guiOnly && !choice.multiple && choice.kind != acceptanceKindRefused {
 			acc.Kind = acceptanceKindNone
 			acc.Status = acceptanceStatusSkipped
