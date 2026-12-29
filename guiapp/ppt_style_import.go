@@ -37,8 +37,15 @@ func newPPTStyleImportHTTPClient() *http.Client {
 }
 
 // completePPTImportModel is the model call ImportPPTStyle uses. Tests replace it.
-var completePPTImportModel = func(a *App, digest string) (string, error) {
-	return a.completePPTImportJSON(digest)
+// Assigned in init(), not as an initializer: a function-typed var with an
+// initializer (or none) makes the init-cycle analysis treat it as depending
+// on completePPTImportJSON, closing a cycle through ImportPPTStyle.
+var completePPTImportModel func(a *App, digest string) (string, error)
+
+func init() {
+	completePPTImportModel = func(a *App, digest string) (string, error) {
+		return a.completePPTImportJSON(digest)
+	}
 }
 
 const pptImportSystemPrompt = `你阅读一份 PPT 的结构摘要，把它标成以后可以填字的模板。摘要里的 shapes 是文字形状（x/y/w/h 为相对页面 0-100 百分比，font_pt 为字号 pt），pictures 是图片（class 含 hero/logo/qr/icon/other，area_pct 为面积占比百分比），tables 是表格，charts 是图表。只输出一个紧凑 JSON 对象，不要解释或 markdown。
@@ -125,7 +132,12 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 
 	a.emitPPTImportProgress("analyzing")
 	llmStart := time.Now()
-	raw, err := completePPTImportModel(a, string(rawDigest))
+	var raw string
+	if completePPTImportModel != nil {
+		raw, err = completePPTImportModel(a, string(rawDigest))
+	} else {
+		raw, err = a.completePPTImportJSON(string(rawDigest))
+	}
 	llmMS := time.Since(llmStart).Milliseconds()
 	if err != nil {
 		log.Printf("[ppt-import] fail category=model pages=%d bytes=%d digest_bytes=%d parse_ms=%d llm_ms=%d err=%v",
@@ -139,10 +151,46 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 			len(digest.Slides), info.Size(), len(rawDigest), len([]rune(raw)), parseMS, llmMS, err)
 		return PPTStyleCard{}, err
 	}
+	return a.saveImportedPPTStyle(path, digest, slots, label, summary, keywords, info.Size(), len(rawDigest), parseMS, llmMS, started)
+}
+
+// ImportPPTStyleWithSlots validates and registers a .pptx using caller-provided
+// slots (for example, after the agent inspected representative slides with
+// preview_pptx), skipping the internal import LLM call.
+func (a *App) ImportPPTStyleWithSlots(path, label, summary string, keywords []string, slots pptx.ImportedSlotMap) (PPTStyleCard, error) {
+	started := time.Now()
+	path = strings.TrimSpace(path)
+	if !strings.EqualFold(filepath.Ext(path), ".pptx") {
+		logPPTImportFail("ext")
+		return PPTStyleCard{}, fmt.Errorf("请选择 .pptx 文件")
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		logPPTImportFail("open")
+		return PPTStyleCard{}, fmt.Errorf("这份 PPT 打不开（可能已加密或已损坏）")
+	}
+	if full, err := a.pptStyleImportFull(); err != nil {
+		logPPTImportFail("open")
+		return PPTStyleCard{}, err
+	} else if full {
+		logPPTImportFail("limit")
+		return PPTStyleCard{}, fmt.Errorf("导入模板已经有 %d 份，先删掉一份再导入", pptStyleImportCap)
+	}
+	parseStart := time.Now()
+	digest, err := pptx.BuildImportDigest(path)
+	if err != nil {
+		logPPTImportFail(importFailCategory(err))
+		return PPTStyleCard{}, err
+	}
+	parseMS := time.Since(parseStart).Milliseconds()
+	return a.saveImportedPPTStyle(path, digest, slots, label, summary, keywords, info.Size(), 0, parseMS, 0, started)
+}
+
+func (a *App) saveImportedPPTStyle(path string, digest pptx.ImportDigest, slots pptx.ImportedSlotMap, label, summary string, keywords []string, fileBytes int64, digestBytes int, parseMS, llmMS int64, started time.Time) (PPTStyleCard, error) {
 	slots = normalizePPTImportSlots(slots, digest)
 	if err := pptx.ValidateImportedSlotMap(slots, digest); err != nil {
 		log.Printf("[ppt-import] fail category=slots pages=%d bytes=%d digest_bytes=%d parse_ms=%d llm_ms=%d err=%v",
-			len(digest.Slides), info.Size(), len(rawDigest), parseMS, llmMS, err)
+			len(digest.Slides), fileBytes, digestBytes, parseMS, llmMS, err)
 		return PPTStyleCard{}, err
 	}
 	label = strings.TrimSpace(label)
@@ -157,6 +205,7 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 	if len([]rune(summary)) > 80 {
 		summary = clipPPTImportRunes(summary, 80)
 	}
+	var err error
 	keywords, err = cleanImportKeywords(keywords, label)
 	if err != nil {
 		logPPTImportFail("validate")
@@ -198,7 +247,7 @@ func (a *App) ImportPPTStyle(path, lang string) (PPTStyleCard, error) {
 		}
 	}
 	log.Printf("[ppt-import] ok id=%s pages=%d bytes=%d digest_bytes=%d content_pages=%d parse_ms=%d llm_ms=%d save_ms=%d total_ms=%d",
-		saved.ID, len(digest.Slides), info.Size(), len(rawDigest), contentPages, parseMS, llmMS, saveMS, time.Since(started).Milliseconds())
+		saved.ID, len(digest.Slides), fileBytes, digestBytes, contentPages, parseMS, llmMS, saveMS, time.Since(started).Milliseconds())
 	return card, nil
 }
 

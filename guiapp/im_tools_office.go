@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/pptx"
 )
 
 // toolOffice dispatches office tool calls by action parameter.
@@ -79,7 +80,28 @@ func (h *IMMessageHandler) toolImportPPTTemplate(args map[string]interface{}) st
 	if lang == "" {
 		lang = h.app.CurrentLanguage
 	}
-	card, err := h.app.ImportPPTStyle(filePath, lang)
+	var (
+		card PPTStyleCard
+		err  error
+	)
+	if dataMap, ok := args["data"].(map[string]interface{}); ok && dataMap["slots"] != nil {
+		var payload struct {
+			Label    string               `json:"label"`
+			Summary  string               `json:"summary"`
+			Keywords []string             `json:"keywords"`
+			Slots    pptx.ImportedSlotMap `json:"slots"`
+		}
+		rawData, merr := json.Marshal(dataMap)
+		if merr != nil {
+			return "office failed: import_ppt_template data 无效: " + merr.Error()
+		}
+		if uerr := json.Unmarshal(rawData, &payload); uerr != nil {
+			return "office failed: import_ppt_template data.slots 无效: " + uerr.Error()
+		}
+		card, err = h.app.ImportPPTStyleWithSlots(filePath, payload.Label, payload.Summary, payload.Keywords, payload.Slots)
+	} else {
+		card, err = h.app.ImportPPTStyle(filePath, lang)
+	}
 	if err != nil {
 		return "office failed: " + err.Error()
 	}

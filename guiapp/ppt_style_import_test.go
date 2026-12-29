@@ -590,3 +590,78 @@ func writeMinimalImportPPTX(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+func TestToolOfficeImportPPTTemplateRegistersDeck(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MACLAW_DATA_DIR", dir)
+	app := &App{CurrentLanguage: "zh-Hans"}
+	t.Cleanup(func() {
+		_ = pptx.SetImportedDecks(nil)
+		_ = pptx.SetCustomStyles(nil)
+	})
+	prev := completePPTImportModel
+	completePPTImportModel = func(_ *App, _ string) (string, error) {
+		return `{"label":"发布会母版","summary":"科技发布会","keywords":["科技","发布会"],"slots":{"slides":[{"index":0,"role":"content","clone":"per_content","texts":[{"shape":0,"paragraph":0,"fill":true,"slot":"title"}]}]}}`, nil
+	}
+	t.Cleanup(func() { completePPTImportModel = prev })
+
+	src := filepath.Join(dir, "sample.pptx")
+	writeMinimalImportPPTX(t, src)
+	h := &IMMessageHandler{app: app}
+
+	missing := h.toolOffice(map[string]interface{}{"action": "import_ppt_template"})
+	if !strings.Contains(missing, "file_path") {
+		t.Fatalf("expected missing file_path error, got %s", missing)
+	}
+
+	raw := h.toolOffice(map[string]interface{}{
+		"action":    "import_ppt_template",
+		"file_path": src,
+	})
+	var resp map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		t.Fatalf("expected JSON result, got %q: %v", raw, err)
+	}
+	id, _ := resp["id"].(string)
+	if id == "" {
+		t.Fatalf("expected registered template id in %v", resp)
+	}
+	if _, ok := pptx.LookupImportedDeck(id); !ok {
+		t.Fatalf("imported deck %q not registered in pptx registry", id)
+	}
+	usage, _ := resp["usage"].(string)
+	if !strings.Contains(usage, id) || !strings.Contains(usage, "write_pptx") {
+		t.Fatalf("unexpected usage hint: %q", usage)
+	}
+
+	// Explicit data.slots path skips the internal import LLM call.
+	completePPTImportModel = func(_ *App, _ string) (string, error) {
+		return "", pptImportTestErr("should not call model when data.slots is supplied")
+	}
+	raw2 := h.toolOffice(map[string]interface{}{
+		"action":    "import_ppt_template",
+		"file_path": src,
+		"data": map[string]interface{}{
+			"label":    "预览提取模板",
+			"summary":  "Agent 预览后注册",
+			"keywords": []string{"预览", "模板"},
+			"slots": map[string]interface{}{
+				"slides": []map[string]interface{}{{
+					"index": 0, "role": "content", "clone": "per_content",
+					"texts": []map[string]interface{}{{"shape": 0, "paragraph": 0, "fill": true, "slot": "title"}},
+				}},
+			},
+		},
+	})
+	var resp2 map[string]interface{}
+	if err := json.Unmarshal([]byte(raw2), &resp2); err != nil {
+		t.Fatalf("expected JSON result for explicit slots, got %q: %v", raw2, err)
+	}
+	id2, _ := resp2["id"].(string)
+	if id2 == "" {
+		t.Fatalf("expected registered template id2 in %v", resp2)
+	}
+	if _, ok := pptx.LookupImportedDeck(id2); !ok {
+		t.Fatalf("imported deck %q not registered in pptx registry", id2)
+	}
+}

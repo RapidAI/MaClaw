@@ -612,7 +612,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"format":       map[string]string{"type": "string", "description": "preview_pptx image format: png (default) or jpeg"},
 			"output_dir":   map[string]string{"type": "string", "description": "preview_pptx image output directory (default: <name>_preview next to the deck)"},
 			"draft":        map[string]string{"type": "boolean", "description": "preview_pptx: draft mode, faster with lower fidelity (default false)"},
-			"data":         map[string]string{"type": "object", "description": "Write payload for write_excel/write_docx/write_pptx"},
+			"data":         map[string]string{"type": "object", "description": "Write payload for write_excel/write_docx/write_pptx; optional {label,summary,keywords,slots} for import_ppt_template"},
 		},
 		Required: []string{"action"},
 		Handler:  extraHandler(deps, "office", "Office document tools are not initialized."),
