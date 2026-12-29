@@ -58,6 +58,11 @@ func PasteChord(sim InputSimulator, text string, keys ...string) error {
 // foreground window. A bad coordinate is not this error.
 var ErrInputDenied = fmt.Errorf("desktop input denied")
 
+// ErrElevatedTarget is returned on Windows when a non-elevated process tries
+// to inject mouse or keyboard input into an elevated (Administrator) window,
+// where Windows UIPI would otherwise silently discard the event.
+var ErrElevatedTarget = fmt.Errorf("target window requires administrator privileges")
+
 // clampToVirtual keeps a click inside the virtual desktop.
 // Origins may be negative when a monitor sits left of or above the primary.
 func clampToVirtual(x, y, originX, originY, width, height int) (int, int) {

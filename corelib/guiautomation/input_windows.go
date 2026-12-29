@@ -5,7 +5,9 @@ package guiautomation
 import (
 	"fmt"
 	"math"
+	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -30,7 +32,15 @@ var (
 	procGetClipboardData           = user32.NewProc("GetClipboardData")
 	procCountClipboardFormats      = user32.NewProc("CountClipboardFormats")
 	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	procWindowFromPoint            = user32.NewProc("WindowFromPoint")
+	procGetForegroundWindow        = user32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
 	kernel32Clip                   = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcess                = kernel32Clip.NewProc("OpenProcess")
+	procCloseHandle                = kernel32Clip.NewProc("CloseHandle")
+	advapi32Input                  = syscall.NewLazyDLL("advapi32.dll")
+	procOpenProcessToken           = advapi32Input.NewProc("OpenProcessToken")
+	procGetTokenInformation        = advapi32Input.NewProc("GetTokenInformation")
 	procGlobalAlloc                = kernel32Clip.NewProc("GlobalAlloc")
 	procGlobalLock                 = kernel32Clip.NewProc("GlobalLock")
 	procGlobalUnlock               = kernel32Clip.NewProc("GlobalUnlock")
@@ -263,7 +273,76 @@ func (w *windowsInputSimulator) DragPath(points [][2]int) error {
 	return sendMouse(mouseEventLeftUp, 0)
 }
 
+var (
+	selfElevationOnce sync.Once
+	selfElevated      bool
+)
+
+func isProcessElevated(handle uintptr) bool {
+	if handle == 0 {
+		return false
+	}
+	var token uintptr
+	const tokenQuery = 0x0008
+	const tokenElevation = 20
+	r, _, _ := procOpenProcessToken.Call(handle, tokenQuery, uintptr(unsafe.Pointer(&token)))
+	if r == 0 || token == 0 {
+		return false
+	}
+	defer procCloseHandle.Call(token)
+	var elev uint32
+	var retLen uint32
+	r, _, _ = procGetTokenInformation.Call(token, tokenElevation, uintptr(unsafe.Pointer(&elev)), 4, uintptr(unsafe.Pointer(&retLen)))
+	return r != 0 && elev != 0
+}
+
+func isSelfElevated() bool {
+	selfElevationOnce.Do(func() {
+		const currentProcessPseudoHandle = ^uintptr(0)
+		selfElevated = isProcessElevated(currentProcessPseudoHandle)
+	})
+	return selfElevated
+}
+
+// targetWindowElevated reports whether the window at (x,y) (or the foreground
+// window when usePoint is false) runs elevated while this process does not,
+// in which case Windows UIPI silently drops SendInput without returning an error.
+func targetWindowElevated(x, y int, usePoint bool) bool {
+	if isSelfElevated() {
+		return false
+	}
+	var hwnd uintptr
+	if usePoint {
+		// On amd64 Windows, POINT (two int32s) is passed packed into a single 64-bit register.
+		pt := uintptr(uint32(int32(x))) | (uintptr(uint32(int32(y))) << 32)
+		hwnd, _, _ = procWindowFromPoint.Call(pt)
+	} else {
+		hwnd, _, _ = procGetForegroundWindow.Call()
+	}
+	if hwnd == 0 {
+		return false
+	}
+	var pid uint32
+	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 || int(pid) == os.Getpid() {
+		return false
+	}
+	const processQueryLimitedInformation = 0x1000
+	hProc, _, err := procOpenProcess.Call(processQueryLimitedInformation, 0, uintptr(pid))
+	if hProc == 0 {
+		if errno, ok := err.(syscall.Errno); ok && errno == syscall.ERROR_ACCESS_DENIED {
+			return true
+		}
+		return false
+	}
+	defer procCloseHandle.Call(hProc)
+	return isProcessElevated(hProc)
+}
+
 func (w *windowsInputSimulator) Click(x, y int) error {
+	if targetWindowElevated(x, y, true) {
+		return ErrElevatedTarget
+	}
 	if err := setCursor(x, y); err != nil {
 		return err
 	}
@@ -271,6 +350,9 @@ func (w *windowsInputSimulator) Click(x, y int) error {
 }
 
 func (w *windowsInputSimulator) RightClick(x, y int) error {
+	if targetWindowElevated(x, y, true) {
+		return ErrElevatedTarget
+	}
 	if err := setCursor(x, y); err != nil {
 		return err
 	}
@@ -278,6 +360,9 @@ func (w *windowsInputSimulator) RightClick(x, y int) error {
 }
 
 func (w *windowsInputSimulator) DoubleClick(x, y int) error {
+	if targetWindowElevated(x, y, true) {
+		return ErrElevatedTarget
+	}
 	if err := setCursor(x, y); err != nil {
 		return err
 	}
@@ -306,6 +391,9 @@ func sendInputs(inputs []winInput) error {
 func (w *windowsInputSimulator) Type(text string) error {
 	if text == "" {
 		return nil
+	}
+	if targetWindowElevated(0, 0, false) {
+		return ErrElevatedTarget
 	}
 	if typeUsesClipboard(text) {
 		if err := w.pasteChord(text, "ctrl", "v"); err == nil {
@@ -439,10 +527,16 @@ func (w *windowsInputSimulator) KeyCombo(keys ...string) error {
 	if err != nil || len(inputs) == 0 {
 		return err
 	}
+	if targetWindowElevated(0, 0, false) {
+		return ErrElevatedTarget
+	}
 	return sendInputs(inputs)
 }
 
 func (w *windowsInputSimulator) Scroll(x, y, deltaX, deltaY int) error {
+	if targetWindowElevated(x, y, true) {
+		return ErrElevatedTarget
+	}
 	if err := setCursor(x, y); err != nil {
 		return err
 	}

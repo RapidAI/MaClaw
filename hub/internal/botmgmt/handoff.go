@@ -46,11 +46,6 @@ func (s *Service) gateDesktopHandoff(raw, desktopKey string) string {
 		log.Printf("[botmgmt] desktop handoff refused undialable origin %q", parsed.Host)
 		return ""
 	}
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return ""
-	}
-	token := hex.EncodeToString(buf[:])
 	bearer := ""
 	if parsed.User != nil {
 		bearer, _ = parsed.User.Password()
@@ -59,18 +54,36 @@ func (s *Service) gateDesktopHandoff(raw, desktopKey string) string {
 	if !ok {
 		return ""
 	}
+	origin := parsed.Scheme + "://" + parsed.Host
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.handoff == nil {
 		s.handoff = map[string]handoffView{}
 	}
+	token := ""
 	for key, view := range s.handoff {
 		if !now.Before(view.until) {
 			delete(s.handoff, key)
+			continue
+		}
+		// Reuse an existing live token for the exact same upstream target so
+		// repeated session/view polls never churn the handoff URL and reload
+		// the viewer iframe (which causes 0.5Hz flickering).
+		if token == "" && view.origin == origin && view.base == base && view.bearer == bearer && view.desktopKey == desktopKey {
+			token = key
+			view.until = now.Add(2 * time.Hour)
+			s.handoff[key] = view
 		}
 	}
-	s.handoff[token] = handoffView{origin: parsed.Scheme + "://" + parsed.Host, base: base, until: now.Add(2 * time.Hour), bearer: bearer, desktopKey: desktopKey}
+	if token == "" {
+		var buf [32]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return ""
+		}
+		token = hex.EncodeToString(buf[:])
+		s.handoff[token] = handoffView{origin: origin, base: base, until: now.Add(2 * time.Hour), bearer: bearer, desktopKey: desktopKey}
+	}
 	// A page that is not a noVNC page - a computer that shows its own screen
 	// as a picture - keeps its own name. The viewer asks for the H.264
 	// stream of a noVNC page, and a picture page has no stream to ask for.

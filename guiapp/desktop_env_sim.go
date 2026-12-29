@@ -458,7 +458,7 @@ func (s *desktopEnvService) writeIOSSimSession(w http.ResponseWriter, account, b
 	s.mu.Unlock()
 	novnc := ""
 	if granted && addr != "" {
-		ticket := s.mintFrameTicketFor(iosSimTargetKind, check.UDID, botID)
+		ticket := s.simViewTicket(check.UDID, botID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
 	}
 	writeDesktopJSON(w, map[string]any{
@@ -496,7 +496,7 @@ func (s *desktopEnvService) writeIOSSimView(w http.ResponseWriter, account, botI
 	s.mu.Unlock()
 	novnc := ""
 	if held && addr != "" {
-		ticket := s.mintFrameTicketFor(iosSimTargetKind, check.UDID, botID)
+		ticket := s.simViewTicket(check.UDID, botID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html?view_only=1"
 	}
 	state := "unavailable"

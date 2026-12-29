@@ -32,7 +32,7 @@ func writeDesktopEnvViewer(w http.ResponseWriter, page string) {
 func desktopEnvHostViewerHTML() string {
 	return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>电脑画面</title>
-<style>html,body{margin:0;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{width:100%;height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}#banner{position:fixed;top:56px;left:50%;transform:translateX(-50%);max-width:min(92vw,680px);text-align:center;padding:6px 14px;border-radius:16px;background:rgba(20,24,32,.92);border:1px solid rgba(255,255,255,.16);color:#fde68a;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:none;z-index:5;pointer-events:none}</style>
+<style>html,body{margin:0;width:100%;height:100%;background:#111;color:#eee;overflow:hidden}body{display:flex;align-items:center;justify-content:center}canvas{width:100%;height:100%;object-fit:contain;touch-action:none;outline:none;display:none}canvas.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em;position:absolute}#banner{position:fixed;top:56px;left:50%;transform:translateX(-50%);max-width:min(92vw,680px);text-align:center;padding:6px 14px;border-radius:16px;background:rgba(20,24,32,.92);border:1px solid rgba(255,255,255,.16);color:#fde68a;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:none;z-index:5;pointer-events:none}.ripple{position:fixed;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;border:2px solid rgba(96,165,250,.9);pointer-events:none;z-index:4;animation:rip .32s ease-out forwards}@keyframes rip{from{transform:scale(.4);opacity:.95}to{transform:scale(1.8);opacity:0}}</style>
 </head><body><canvas id="frame" tabindex="0"></canvas><p id="hint">正在获取画面…</p><div id="banner"></div><script>
 const view=document.getElementById('frame'), ctx=view.getContext('2d'), hint=document.getElementById('hint'), banner=document.getElementById('banner');
 let watch=new URLSearchParams(location.search).get('view_only')==='1', bannerTimer=0;
@@ -62,11 +62,17 @@ function send(body){
   }).catch(()=>{});
 }
 const named={Backspace:'backspace',Delete:'delete',Enter:'enter',Escape:'escape',Tab:'tab',ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Home:'home',End:'end',PageUp:'pageup',PageDown:'pagedown',Insert:'insert'};
+function showRipple(cx,cy){
+  const el=document.createElement('div');
+  el.className='ripple';el.style.left=cx+'px';el.style.top=cy+'px';
+  document.body.appendChild(el);setTimeout(()=>el.remove(),340);
+}
 if(!watch){
 window.__maclawTypeText=function(text){if(text)send({action:'type',text:String(text)});};
 view.addEventListener('contextmenu',ev=>ev.preventDefault());
 view.addEventListener('pointerdown',ev=>{
   view.focus();
+  showRipple(ev.clientX,ev.clientY);
   try{view.setPointerCapture(ev.pointerId);}catch(_){}
   if(frameW){press=point(ev);pressBtn=ev.button||0;}
   ev.preventDefault();
@@ -141,7 +147,7 @@ if(/^F([1-9]|1[0-2])$/.test(ev.key)){ev.preventDefault();send({action:'key',key:
 if(ev.key&&ev.key.length===1){ev.preventDefault();send({action:'type',text:ev.key});}
 });
 }
-function showFrame(){if(ready)return;ready=true;view.classList.add('on');hint.style.display='none';}
+function showFrame(){if(ready)return;ready=true;view.classList.add('on');hint.style.display='none';if(!watch){try{view.focus();}catch(_){}}}
 function ack(seq){if(ws&&ws.readyState===1){try{ws.send(JSON.stringify({type:'frame_ack',seq:seq}));}catch(_){}}}
 function onStreamBinary(buf){
   const dv=new DataView(buf), hl=dv.getUint32(0);
@@ -229,6 +235,7 @@ function connectStream(){
         else if(m.type==='input_denied'){
           const reason=String(m.reason||'');
           if(reason==='bot_active')showBanner('Bot 正在操作这台电脑，暂不可抢占',2500);
+          else if(reason.indexOf('administrator privileges')>=0)showBanner('目标窗口为管理员权限，普通权限的 MaClaw 无法向其输入（请切换到普通窗口，或在被控电脑上以管理员身份运行 MaClaw）',6000);
           else if(reason.indexOf('desktop input denied')>=0)showBanner('输入被目标系统拒绝：目标电脑可能处于锁屏、远程桌面已断开，或前台为管理员窗口（请解锁/保持控制台在线，或以管理员身份运行 MaClaw）',6000);
           else showBanner('输入未生效：'+(reason||'无权限'),3000);
         }

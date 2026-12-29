@@ -1272,6 +1272,22 @@ func (s *desktopEnvService) rememberFrameTicket(ticket string, item frameTicket)
 	s.tickets[ticket] = item
 }
 
+func (s *desktopEnvService) simViewTicket(udid, botID string) string {
+	botID = strings.TrimSpace(botID)
+	now := time.Now()
+	s.mu.Lock()
+	for ticket, item := range s.tickets {
+		if item.Target == iosSimTargetKind && item.UDID == udid && item.BotID == botID && now.Before(item.Until) {
+			item.Until = now.Add(frameTicketTTL)
+			s.tickets[ticket] = item
+			s.mu.Unlock()
+			return ticket
+		}
+	}
+	s.mu.Unlock()
+	return s.mintFrameTicketFor(iosSimTargetKind, udid, botID)
+}
+
 func (s *desktopEnvService) mintFrameTicketFor(target, udid, botID string) string {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
