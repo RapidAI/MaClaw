@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/plugin"
@@ -292,11 +293,7 @@ func finishPluginVisibleResult(toolName string, result tool.SelectionExecutionRe
 				continue
 			}
 			if out.Text != "" {
-				next := out.Text
-				if len(next) > 256*1024 {
-					next = next[:256*1024]
-				}
-				text = next
+				text = clipPluginVisibleUTF8(out.Text, 256*1024)
 			}
 			if ctxText := strings.TrimSpace(out.AdditionalContext); ctxText != "" {
 				extraContexts = append(extraContexts, "["+id+"] "+ctxText)
@@ -307,10 +304,7 @@ func finishPluginVisibleResult(toolName string, result tool.SelectionExecutionRe
 		if err != nil || next == "" {
 			continue
 		}
-		if len(next) > 256*1024 {
-			next = next[:256*1024]
-		}
-		text = next
+		text = clipPluginVisibleUTF8(next, 256*1024)
 	}
 	if len(extraContexts) > 0 {
 		appendix := "\n\n[plugin-context]\n" + strings.Join(extraContexts, "\n")
@@ -320,6 +314,20 @@ func finishPluginVisibleResult(toolName string, result tool.SelectionExecutionRe
 	}
 	result.Result = text
 	return result
+}
+
+func clipPluginVisibleUTF8(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 // evaluatePluginTurnStopping queries turn.steer holders when a turn is about to
