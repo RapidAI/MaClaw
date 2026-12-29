@@ -17,6 +17,82 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     GetPetPackPreviewReel: vi.fn().mockResolvedValue({ frame_ms: 0, frames: [] }),
     GetPetPackStateFrameDataURL: vi.fn().mockResolvedValue(''),
     GetPetPackRuntimeInfo: vi.fn().mockResolvedValue({ pack_id: 'clawmate', variant: 'default', declared_renderer: 'native-character', effective_renderer: 'native-character', degradation_reason: '' }),
+    GetPetCompanionStatus: vi.fn().mockResolvedValue({
+        pack_id: 'ragdoll',
+        bond_level: 1,
+        bond_key: 'lv1_meet',
+        affection_xp: 24,
+        next_level_xp: 100,
+        level_floor_xp: 0,
+        mood_score: 82,
+        mood_tag: 'affectionate',
+        energy_score: 88,
+        streak_days: 2,
+        last_active_day: '2026-12-28',
+        pet_count: 1,
+        feed_count: 0,
+        play_count: 0,
+        nap_count: 0,
+        task_assist_count: 3,
+        rearing_loaded_ms: 120000,
+        rearing_stage_id: '',
+        rearing_next_stage: 'familiar',
+        rearing_next_need_ms: 7080000,
+        active_adornments: [],
+        milestones: [{ key: 'first_care', achieved_unix: 1735380000, progress_val: 1 }],
+        actions: [
+            { action: 'pet', available: true, cooldown_remain_sec: 0 },
+            { action: 'feed', available: true, cooldown_remain_sec: 0 },
+            { action: 'play', available: true, cooldown_remain_sec: 0 },
+            { action: 'nap', available: true, cooldown_remain_sec: 0 },
+        ],
+        greeting: 'morning',
+        perf: { mode: 'character-v3', frame_count: 120, avg_render_ms: 0.45, max_render_ms: 1.1, pose_blends: 4, spring_active_bones: 7, target_fps: 30 },
+    }),
+    PerformPetCareAction: vi.fn().mockResolvedValue({
+        ok: true,
+        action: 'pet',
+        pack_id: 'ragdoll',
+        delta_xp: 12,
+        delta_mood: 14,
+        delta_energy: 2,
+        credit_ms: 10000,
+        leveled_up: false,
+        new_bond_level: 1,
+        message: 'petted',
+        status: {
+            pack_id: 'ragdoll',
+            bond_level: 1,
+            bond_key: 'lv1_meet',
+            affection_xp: 36,
+            next_level_xp: 100,
+            level_floor_xp: 0,
+            mood_score: 96,
+            mood_tag: 'excited',
+            energy_score: 90,
+            streak_days: 2,
+            last_active_day: '2026-12-28',
+            pet_count: 2,
+            feed_count: 0,
+            play_count: 0,
+            nap_count: 0,
+            task_assist_count: 3,
+            rearing_loaded_ms: 130000,
+            rearing_stage_id: '',
+            rearing_next_stage: 'familiar',
+            rearing_next_need_ms: 7070000,
+            active_adornments: [],
+            milestones: [{ key: 'first_care', achieved_unix: 1735380000, progress_val: 1 }],
+            actions: [
+                { action: 'pet', available: false, cooldown_remain_sec: 30, reason: 'cooldown' },
+                { action: 'feed', available: true, cooldown_remain_sec: 0 },
+                { action: 'play', available: true, cooldown_remain_sec: 0 },
+                { action: 'nap', available: true, cooldown_remain_sec: 0 },
+            ],
+            greeting: 'ecstatic',
+            perf: { mode: 'character-v3', frame_count: 150, avg_render_ms: 0.44, max_render_ms: 1.1, pose_blends: 5, spring_active_bones: 7, target_fps: 30 },
+        },
+    }),
     OpenPetPacksDir: vi.fn().mockResolvedValue(undefined),
     GetPetPacksDir: vi.fn().mockResolvedValue('C:\\\\Users\\\\test\\\\.maclaw\\\\pet-packs'),
     GetPetStoreAccount: vi.fn().mockResolvedValue({ uploads: [] }),
@@ -707,5 +783,19 @@ describe('PetSettingsPanel localization', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Import DeepSeek sprite folder' }));
         });
         expect(document.querySelector('.pet-install-notice')).toBeNull();
+    });
+
+    it('renders the companionship nurturing card and dispatches care actions', async () => {
+        await act(async () => { renderPetSettings('zh-Hans', { pet_skin: 'ragdoll' }); });
+        await waitFor(() => expect(screen.getByLabelText('陪伴与养成')).toBeTruthy());
+        expect(screen.getByText('Lv.1')).toBeTruthy();
+        expect(screen.getByText('初见相识')).toBeTruthy();
+        expect(screen.getByText(/character-v3/)).toBeTruthy();
+        expect(screen.getByText(/7 根物理弹簧/)).toBeTruthy();
+
+        const petBtn = screen.getByRole('button', { name: /抚摸/ });
+        await act(async () => { fireEvent.click(petBtn); });
+        await waitFor(() => expect(AppAPI.PerformPetCareAction).toHaveBeenCalledWith('pet'));
+        await waitFor(() => expect(screen.getByText(/36 \/ 100 XP/)).toBeTruthy());
     });
 });

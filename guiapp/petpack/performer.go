@@ -29,6 +29,11 @@ type PerformerBehavior struct {
 	MaxMS      int      `json:"max_ms"`
 	CooldownMS int      `json:"cooldown_ms"`
 	Moods      []string `json:"moods,omitempty"`
+	// Optional per-behavior expression/gaze/secondary overrides so specific idle
+	// actions (e.g. nap, sing, twirl) can show matching facial expressions.
+	Expression string `json:"expression,omitempty"`
+	Gaze       string `json:"gaze,omitempty"`
+	Secondary  string `json:"secondary,omitempty"`
 }
 
 type PerformerState struct {
@@ -47,10 +52,13 @@ type PerformerEvent struct {
 	Interrupt  string `json:"interrupt,omitempty"`
 	Mood       string `json:"mood,omitempty"`
 	CooldownMS int    `json:"cooldown_ms,omitempty"`
+	Expression string `json:"expression,omitempty"`
+	Gaze       string `json:"gaze,omitempty"`
+	Secondary  string `json:"secondary,omitempty"`
 }
 
 // PerformerReaction provides several weighted visual responses for one of the
-// eight fixed runtime events, without expanding the event input surface.
+// fixed runtime events, without expanding the event input surface.
 type PerformerReaction struct {
 	Event      string `json:"event"`
 	Play       string `json:"play"`
@@ -58,6 +66,9 @@ type PerformerReaction struct {
 	Mood       string `json:"mood,omitempty"`
 	CooldownMS int    `json:"cooldown_ms,omitempty"`
 	Weight     int    `json:"weight"`
+	Expression string `json:"expression,omitempty"`
+	Gaze       string `json:"gaze,omitempty"`
+	Secondary  string `json:"secondary,omitempty"`
 }
 
 type PerformerRules struct {
@@ -199,7 +210,15 @@ func (d *PerformanceDirector) SelectEvent(event string, nowMS int64) Performance
 		for _, choice := range choices {
 			reaction := choice.reaction
 			if pick < reaction.Weight {
-				e = PerformerEvent{Play: reaction.Play, Interrupt: reaction.Interrupt, Mood: reaction.Mood, CooldownMS: reaction.CooldownMS}
+				e = PerformerEvent{
+					Play:       reaction.Play,
+					Interrupt:  reaction.Interrupt,
+					Mood:       reaction.Mood,
+					CooldownMS: reaction.CooldownMS,
+					Expression: reaction.Expression,
+					Gaze:       reaction.Gaze,
+					Secondary:  reaction.Secondary,
+				}
 				d.cooldowns["reaction:"+reaction.Play] = nowMS + int64(reaction.CooldownMS)
 				break
 			}
@@ -210,7 +229,16 @@ func (d *PerformanceDirector) SelectEvent(event string, nowMS int64) Performance
 		d.currentMood = e.Mood
 	}
 	d.cooldowns["event:"+event] = nowMS + int64(e.CooldownMS)
-	return PerformanceStep{Body: e.Play, Interrupt: e.Interrupt, DurationMS: clipDuration(d.rig, e.Play), CrossfadeMS: d.performer.Rules.CrossfadeMS, Mood: d.currentMood}
+	return PerformanceStep{
+		Body:        e.Play,
+		Interrupt:   e.Interrupt,
+		Expression:  e.Expression,
+		Gaze:        e.Gaze,
+		Secondary:   e.Secondary,
+		DurationMS:  clipDuration(d.rig, e.Play),
+		CrossfadeMS: d.performer.Rules.CrossfadeMS,
+		Mood:        d.currentMood,
+	}
 }
 
 func (d *PerformanceDirector) selectBehavior(pool []string, nowMS int64, expression, gaze, secondary string) PerformanceStep {
@@ -265,7 +293,10 @@ func (d *PerformanceDirector) selectBehavior(pool []string, nowMS int64, express
 		duration += int(d.seed % uint64(span+1))
 	}
 	entry := firstNonEmpty(b.Enter, b.Loop)
-	return PerformanceStep{Body: entry, Loop: b.Loop, Exit: b.Exit, Expression: expression, Gaze: gaze, Secondary: secondary, EntryMS: clipDuration(d.rig, entry), DwellMS: duration, DurationMS: clipDuration(d.rig, entry), CrossfadeMS: d.performer.Rules.CrossfadeMS, Mood: d.currentMood}
+	expr := firstNonEmpty(b.Expression, expression)
+	gz := firstNonEmpty(b.Gaze, gaze)
+	sec := firstNonEmpty(b.Secondary, secondary)
+	return PerformanceStep{Body: entry, Loop: b.Loop, Exit: b.Exit, Expression: expr, Gaze: gz, Secondary: sec, EntryMS: clipDuration(d.rig, entry), DwellMS: duration, DurationMS: clipDuration(d.rig, entry), CrossfadeMS: d.performer.Rules.CrossfadeMS, Mood: d.currentMood}
 }
 
 func containsRecent(items []string, value string) bool {
@@ -301,20 +332,22 @@ func clipDuration(rig *Rig, name string) int {
 
 const (
 	minCharacterIdleBehaviors = 10
-	// The runtime exposes eight deliberately narrow event types. Richer reaction
-	// variety is authored as additional clips and state transitions, rather than
-	// inventing new event inputs that would expand package privileges.
+	// The runtime exposes fixed narrow event types. Richer reaction variety is
+	// authored as additional clips, layered expressions, and state transitions.
 	minCharacterEvents      = 8
 	minCharacterReactions   = 12
 	minCharacterExpressions = 6
 	minCharacterGazes       = 4
-	maxPerformerBehaviors   = 64
+	maxPerformerBehaviors   = 96
 	maxPerformerEvents      = 32
 	maxPerformerStates      = 16
 )
 
 var allowedPerformerMoods = map[string]bool{
+	// Core 6 moods (required minimum for all v3 packs).
 	"calm": true, "curious": true, "focused": true, "pleased": true, "concerned": true, "tired": true,
+	// Extended expressive companionship moods.
+	"excited": true, "affectionate": true, "sleepy": true, "playful": true, "proud": true, "shy": true,
 }
 var allowedPerformerLayers = map[string]bool{"body": true, "expression": true, "gaze": true, "secondary": true}
 var allowedPerformerStates = map[string]bool{
@@ -371,7 +404,7 @@ func ValidatePerformer(p *Performer, rig *Rig) error {
 	if rig == nil || len(rig.Clips) == 0 {
 		return fmt.Errorf("performer requires a rig with clips")
 	}
-	if err := validatePerformerNames(p.Moods, allowedPerformerMoods, "mood", 6); err != nil {
+	if err := validatePerformerNameRange(p.Moods, allowedPerformerMoods, "mood", 6, len(allowedPerformerMoods)); err != nil {
 		return err
 	}
 	if err := validatePerformerNames(p.Layers, allowedPerformerLayers, "layer", 4); err != nil {
@@ -397,6 +430,9 @@ func ValidatePerformer(p *Performer, rig *Rig) error {
 			return fmt.Errorf("invalid behavior %q", name)
 		}
 		if err := requireRigClips(rig, behavior.Enter, behavior.Loop, behavior.Exit); err != nil {
+			return fmt.Errorf("behavior %q: %w", name, err)
+		}
+		if err := requireOptionalRigClips(rig, behavior.Expression, behavior.Gaze, behavior.Secondary); err != nil {
 			return fmt.Errorf("behavior %q: %w", name, err)
 		}
 		for _, mood := range behavior.Moods {
@@ -478,6 +514,9 @@ func ValidatePerformer(p *Performer, rig *Rig) error {
 		if event.CooldownMS < 0 || event.CooldownMS > 600000 {
 			return fmt.Errorf("event %q has invalid cooldown", name)
 		}
+		if err := requireOptionalRigClips(rig, event.Expression, event.Gaze, event.Secondary); err != nil {
+			return fmt.Errorf("event %q: %w", name, err)
+		}
 	}
 	for name, reaction := range p.Reactions {
 		if !validRigName(name) || !allowedPerformerEvents[reaction.Event] || reaction.Play == "" || !validRigName(reaction.Play) || rig.Clips[reaction.Play].DurationMS < 1 || reaction.Weight < 1 {
@@ -492,6 +531,23 @@ func ValidatePerformer(p *Performer, rig *Rig) error {
 		if reaction.CooldownMS < 0 || reaction.CooldownMS > 600000 {
 			return fmt.Errorf("reaction %q has invalid cooldown", name)
 		}
+		if err := requireOptionalRigClips(rig, reaction.Expression, reaction.Gaze, reaction.Secondary); err != nil {
+			return fmt.Errorf("reaction %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func validatePerformerNameRange(values []string, allowed map[string]bool, label string, minWant, maxWant int) error {
+	if len(values) < minWant || len(values) > maxWant {
+		return fmt.Errorf("performer requires %d-%d %ss", minWant, maxWant, label)
+	}
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		if !allowed[value] || seen[value] {
+			return fmt.Errorf("invalid or duplicate %s %q", label, value)
+		}
+		seen[value] = true
 	}
 	return nil
 }
@@ -547,6 +603,9 @@ func PerformerClipNames(p *Performer) []string {
 		add(behavior.Enter)
 		add(behavior.Loop)
 		add(behavior.Exit)
+		add(behavior.Expression)
+		add(behavior.Gaze)
+		add(behavior.Secondary)
 	}
 	for _, state := range p.States {
 		add(state.Enter)
@@ -558,9 +617,15 @@ func PerformerClipNames(p *Performer) []string {
 	}
 	for _, event := range p.Events {
 		add(event.Play)
+		add(event.Expression)
+		add(event.Gaze)
+		add(event.Secondary)
 	}
 	for _, reaction := range p.Reactions {
 		add(reaction.Play)
+		add(reaction.Expression)
+		add(reaction.Gaze)
+		add(reaction.Secondary)
 	}
 	out := make([]string, 0, len(seen))
 	for name := range seen {

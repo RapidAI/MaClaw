@@ -22,6 +22,18 @@
       "y": -50
     },
     {
+      "name": "ear_l",
+      "parent": "head",
+      "x": -24,
+      "y": -20
+    },
+    {
+      "name": "ear_r",
+      "parent": "head",
+      "x": 24,
+      "y": -20
+    },
+    {
       "name": "braid_l",
       "parent": "head",
       "x": -22,
@@ -46,14 +58,37 @@
       "y": 24
     },
     {
+      "name": "blush",
+      "parent": "head",
+      "y": 10
+    },
+    {
       "name": "eyes",
       "parent": "head",
       "y": -6
     },
     {
+      "name": "brow_l",
+      "parent": "head",
+      "x": -10,
+      "y": -10
+    },
+    {
+      "name": "brow_r",
+      "parent": "head",
+      "x": 10,
+      "y": -10
+    },
+    {
       "name": "mouth",
       "parent": "head",
       "y": 14
+    },
+    {
+      "name": "fx",
+      "parent": "head",
+      "x": 32,
+      "y": -32
     },
     {
       "name": "arm_l",
@@ -156,10 +191,32 @@
       "z": 3
     },
     {
+      "name": "ear_l",
+      "bone": "ear_l",
+      "texture": "rig/ear-l.png",
+      "pivot_x": 0.5,
+      "pivot_y": 0.78,
+      "z": 4
+    },
+    {
+      "name": "ear_r",
+      "bone": "ear_r",
+      "texture": "rig/ear-r.png",
+      "pivot_x": 0.5,
+      "pivot_y": 0.78,
+      "z": 4
+    },
+    {
       "name": "head",
       "bone": "head",
       "texture": "rig/head.png",
       "z": 4
+    },
+    {
+      "name": "blush",
+      "bone": "blush",
+      "texture": "rig/blush.png",
+      "z": 5
     },
     {
       "name": "mouth",
@@ -172,6 +229,25 @@
       "bone": "eyes",
       "texture": "rig/eyes.png",
       "z": 6
+    },
+    {
+      "name": "brow_l",
+      "bone": "brow_l",
+      "texture": "rig/brow.png",
+      "z": 6
+    },
+    {
+      "name": "brow_r",
+      "bone": "brow_r",
+      "texture": "rig/brow.png",
+      "scale_x": -1,
+      "z": 6
+    },
+    {
+      "name": "fx",
+      "bone": "fx",
+      "texture": "rig/fx-empty.png",
+      "z": 8
     },
     {
       "name": "mouse_charm",
@@ -200,6 +276,75 @@
       "bone": "mouse",
       "texture": "rig/mouse-pet.png",
       "z": 7
+    }
+  ],
+  "springs": [
+    {
+      "bone": "ear_l",
+      "stiffness": 220,
+      "damping": 14,
+      "max_angle": 16,
+      "drag_factor": 0.65,
+      "wind_amp": 1.2,
+      "wind_freq": 0.7
+    },
+    {
+      "bone": "ear_r",
+      "stiffness": 220,
+      "damping": 14,
+      "max_angle": 16,
+      "drag_factor": 0.65,
+      "wind_amp": 1.2,
+      "wind_freq": 0.75
+    },
+    {
+      "bone": "braid_l",
+      "stiffness": 130,
+      "damping": 10,
+      "max_angle": 24,
+      "drag_factor": 0.85,
+      "gravity": 0.35,
+      "wind_amp": 1.8,
+      "wind_freq": 0.55
+    },
+    {
+      "bone": "braid_l_tip",
+      "stiffness": 105,
+      "damping": 8,
+      "max_angle": 32,
+      "drag_factor": 1.05,
+      "gravity": 0.4,
+      "wind_amp": 2.6,
+      "wind_freq": 0.65
+    },
+    {
+      "bone": "braid_r",
+      "stiffness": 130,
+      "damping": 10,
+      "max_angle": 24,
+      "drag_factor": 0.85,
+      "gravity": 0.35,
+      "wind_amp": 1.8,
+      "wind_freq": 0.58
+    },
+    {
+      "bone": "braid_r_tip",
+      "stiffness": 105,
+      "damping": 8,
+      "max_angle": 32,
+      "drag_factor": 1.05,
+      "gravity": 0.4,
+      "wind_amp": 2.6,
+      "wind_freq": 0.68
+    },
+    {
+      "bone": "tail",
+      "stiffness": 115,
+      "damping": 9,
+      "max_angle": 26,
+      "drag_factor": 0.8,
+      "wind_amp": 2.2,
+      "wind_freq": 0.5
     }
   ],
   "clips": {
@@ -782,10 +927,177 @@
       },
       "cue": "land"
     },
+    "expr_affectionate": {
+      "duration_ms": 1200,
+      "loop": true,
+      "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.45,
+            "scale_y": 1.38,
+            "alpha": 1
+          },
+          {
+            "at_ms": 600,
+            "scale_x": 1.55,
+            "scale_y": 1.48,
+            "alpha": 1,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "scale_x": 1.45,
+            "scale_y": 1.38,
+            "alpha": 1,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "rotate": -10
+          },
+          {
+            "at_ms": 600,
+            "y": -4,
+            "rotate": -18,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1200,
+            "y": -2,
+            "rotate": -10,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "rotate": 10
+          },
+          {
+            "at_ms": 600,
+            "y": -4,
+            "rotate": 18,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1200,
+            "y": -2,
+            "rotate": 10,
+            "ease": "ease-in-out"
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.02,
+            "scale_y": 1,
+            "texture": "rig/eyes-happy.png"
+          },
+          {
+            "at_ms": 600,
+            "scale_x": 1.08,
+            "scale_y": 1.06,
+            "texture": "rig/eyes-happy.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "scale_x": 1.02,
+            "scale_y": 1,
+            "texture": "rig/eyes-happy.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": 3,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.8,
+            "texture": "rig/fx-heart.png"
+          },
+          {
+            "at_ms": 600,
+            "x": 2,
+            "y": -6,
+            "scale_x": 1.18,
+            "scale_y": 1.18,
+            "alpha": 1,
+            "texture": "rig/fx-heart.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1200,
+            "y": 3,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.8,
+            "texture": "rig/fx-heart.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.08,
+            "scale_y": 1.12,
+            "texture": "rig/mouth-cat.png"
+          },
+          {
+            "at_ms": 600,
+            "scale_x": 1.14,
+            "scale_y": 1.18,
+            "texture": "rig/mouth-cat.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "scale_x": 1.08,
+            "scale_y": 1.12,
+            "texture": "rig/mouth-cat.png",
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
     "expr_calm": {
       "duration_ms": 1400,
       "loop": true,
       "tracks": {
+        "ear_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 700,
+            "rotate": -3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 700,
+            "rotate": 3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -808,6 +1120,96 @@
       "duration_ms": 900,
       "loop": true,
       "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "alpha": 0
+          },
+          {
+            "at_ms": 900,
+            "scale_x": 1,
+            "scale_y": 1,
+            "alpha": 0
+          }
+        ],
+        "brow_l": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": -14
+          },
+          {
+            "at_ms": 450,
+            "y": -2,
+            "rotate": -18,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "y": -1,
+            "rotate": -14,
+            "ease": "ease-in-out"
+          }
+        ],
+        "brow_r": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": 14
+          },
+          {
+            "at_ms": 450,
+            "y": -2,
+            "rotate": 18,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "y": -1,
+            "rotate": 14,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 3,
+            "rotate": 18
+          },
+          {
+            "at_ms": 450,
+            "y": 4,
+            "rotate": 24,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "y": 3,
+            "rotate": 18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 3,
+            "rotate": -18
+          },
+          {
+            "at_ms": 450,
+            "y": 4,
+            "rotate": -24,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "y": 3,
+            "rotate": -18,
+            "ease": "ease-in-out"
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -826,6 +1228,34 @@
             "scale_y": 1.08,
             "ease": "ease-in-out"
           }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "scale_x": 0.9,
+            "scale_y": 0.9,
+            "alpha": 0.9,
+            "texture": "rig/fx-sweat.png"
+          },
+          {
+            "at_ms": 600,
+            "y": 6,
+            "scale_x": 0.95,
+            "scale_y": 1.05,
+            "alpha": 1,
+            "texture": "rig/fx-sweat.png",
+            "ease": "ease-in"
+          },
+          {
+            "at_ms": 900,
+            "y": -2,
+            "scale_x": 0.9,
+            "scale_y": 0.9,
+            "alpha": 0.5,
+            "texture": "rig/fx-sweat.png",
+            "ease": "ease-out"
+          }
         ]
       }
     },
@@ -833,6 +1263,73 @@
       "duration_ms": 1000,
       "loop": true,
       "tracks": {
+        "brow_l": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "rotate": -8
+          },
+          {
+            "at_ms": 500,
+            "y": -3,
+            "rotate": -12,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1000,
+            "y": -2,
+            "rotate": -8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "brow_r": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": 4
+          },
+          {
+            "at_ms": 1000,
+            "y": -1,
+            "rotate": 4
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "rotate": -10
+          },
+          {
+            "at_ms": 500,
+            "y": -3,
+            "rotate": -15,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "y": -2,
+            "rotate": -10,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "rotate": 6
+          },
+          {
+            "at_ms": 500,
+            "y": -1,
+            "rotate": 12,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1000,
+            "rotate": 6,
+            "ease": "ease-in-out"
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -851,6 +1348,181 @@
             "scale_y": 1.12,
             "ease": "ease-in-out"
           }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.85,
+            "texture": "rig/fx-question.png"
+          },
+          {
+            "at_ms": 500,
+            "y": -3,
+            "scale_x": 1.05,
+            "scale_y": 1.05,
+            "alpha": 1,
+            "texture": "rig/fx-question.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "y": 2,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.85,
+            "texture": "rig/fx-question.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "texture": "rig/mouth-cat.png"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 1,
+            "scale_y": 1,
+            "texture": "rig/mouth-cat.png"
+          }
+        ]
+      }
+    },
+    "expr_excited": {
+      "duration_ms": 900,
+      "loop": true,
+      "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.3,
+            "scale_y": 1.25,
+            "alpha": 1
+          },
+          {
+            "at_ms": 900,
+            "scale_x": 1.3,
+            "scale_y": 1.25,
+            "alpha": 1
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": -16
+          },
+          {
+            "at_ms": 450,
+            "y": -6,
+            "rotate": -24,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 900,
+            "y": -4,
+            "rotate": -16,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": 16
+          },
+          {
+            "at_ms": 450,
+            "y": -6,
+            "rotate": 24,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 900,
+            "y": -4,
+            "rotate": 16,
+            "ease": "ease-in-out"
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.06,
+            "scale_y": 1.06,
+            "texture": "rig/eyes-star.png"
+          },
+          {
+            "at_ms": 450,
+            "scale_x": 1.15,
+            "scale_y": 1.15,
+            "texture": "rig/eyes-star.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 900,
+            "scale_x": 1.06,
+            "scale_y": 1.06,
+            "texture": "rig/eyes-star.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "x": -2,
+            "y": 1,
+            "scale_x": 0.9,
+            "scale_y": 0.9,
+            "alpha": 0.9,
+            "texture": "rig/fx-sparkle.png"
+          },
+          {
+            "at_ms": 450,
+            "x": 3,
+            "y": -6,
+            "scale_x": 1.25,
+            "scale_y": 1.25,
+            "alpha": 1,
+            "texture": "rig/fx-sparkle.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 900,
+            "x": -2,
+            "y": 1,
+            "scale_x": 0.9,
+            "scale_y": 0.9,
+            "alpha": 0.9,
+            "texture": "rig/fx-sparkle.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.1,
+            "scale_y": 1.15,
+            "texture": "rig/mouth-open.png"
+          },
+          {
+            "at_ms": 450,
+            "scale_x": 1.18,
+            "scale_y": 1.35,
+            "texture": "rig/mouth-open.png",
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 900,
+            "scale_x": 1.1,
+            "scale_y": 1.15,
+            "texture": "rig/mouth-open.png",
+            "ease": "ease-in-out"
+          }
         ]
       }
     },
@@ -858,6 +1530,68 @@
       "duration_ms": 1200,
       "loop": true,
       "tracks": {
+        "brow_l": [
+          {
+            "at_ms": 0,
+            "y": 1.5,
+            "rotate": 10
+          },
+          {
+            "at_ms": 600,
+            "y": 2,
+            "rotate": 13,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "y": 1.5,
+            "rotate": 10,
+            "ease": "ease-in-out"
+          }
+        ],
+        "brow_r": [
+          {
+            "at_ms": 0,
+            "y": 1.5,
+            "rotate": -10
+          },
+          {
+            "at_ms": 600,
+            "y": 2,
+            "rotate": -13,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "y": 1.5,
+            "rotate": -10,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": -6
+          },
+          {
+            "at_ms": 1200,
+            "y": -1,
+            "rotate": -6
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": 6
+          },
+          {
+            "at_ms": 1200,
+            "y": -1,
+            "rotate": 6
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -879,27 +1613,232 @@
         ]
       }
     },
-    "expr_pleased": {
+    "expr_playful": {
       "duration_ms": 1000,
       "loop": true,
       "tracks": {
-        "eyes": [
+        "ear_l": [
           {
             "at_ms": 0,
-            "scale_x": 0.92,
-            "scale_y": 0.72
+            "y": -2,
+            "rotate": -16
           },
           {
             "at_ms": 500,
-            "scale_x": 0.96,
-            "scale_y": 0.78,
+            "rotate": 8,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "y": -2,
+            "rotate": -16,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "rotate": -8
+          },
+          {
+            "at_ms": 500,
+            "y": -3,
+            "rotate": 18,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "rotate": -8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.08,
+            "scale_y": 1.05
+          },
+          {
+            "at_ms": 500,
+            "scale_x": 1.12,
+            "scale_y": 0.88,
             "ease": "ease-in-out"
           },
           {
             "at_ms": 1000,
-            "scale_x": 0.92,
-            "scale_y": 0.72,
+            "scale_x": 1.08,
+            "scale_y": 1.05,
             "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.85,
+            "texture": "rig/fx-sparkle.png"
+          },
+          {
+            "at_ms": 500,
+            "x": 3,
+            "y": -5,
+            "scale_x": 1.1,
+            "scale_y": 1.1,
+            "alpha": 1,
+            "texture": "rig/fx-sparkle.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.85,
+            "texture": "rig/fx-sparkle.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.12,
+            "scale_y": 1.16,
+            "texture": "rig/mouth-cat.png"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 1.12,
+            "scale_y": 1.16,
+            "texture": "rig/mouth-cat.png"
+          }
+        ]
+      }
+    },
+    "expr_pleased": {
+      "duration_ms": 1000,
+      "loop": true,
+      "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.25,
+            "scale_y": 1.2,
+            "alpha": 1
+          },
+          {
+            "at_ms": 500,
+            "scale_x": 1.35,
+            "scale_y": 1.28,
+            "alpha": 1,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 1.25,
+            "scale_y": 1.2,
+            "alpha": 1,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "rotate": -12
+          },
+          {
+            "at_ms": 500,
+            "y": -4,
+            "rotate": -18,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "y": -2,
+            "rotate": -12,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "rotate": 12
+          },
+          {
+            "at_ms": 500,
+            "y": -4,
+            "rotate": 18,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "y": -2,
+            "rotate": 12,
+            "ease": "ease-in-out"
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "scale_x": 0.96,
+            "scale_y": 0.92,
+            "texture": "rig/eyes-happy.png"
+          },
+          {
+            "at_ms": 500,
+            "scale_x": 1.04,
+            "scale_y": 1,
+            "texture": "rig/eyes-happy.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 0.96,
+            "scale_y": 0.92,
+            "texture": "rig/eyes-happy.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "scale_x": 0.8,
+            "scale_y": 0.8,
+            "alpha": 0.75,
+            "texture": "rig/fx-sparkle.png"
+          },
+          {
+            "at_ms": 500,
+            "x": 2,
+            "y": -4,
+            "scale_x": 1.12,
+            "scale_y": 1.12,
+            "alpha": 1,
+            "texture": "rig/fx-sparkle.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 0.8,
+            "scale_y": 0.8,
+            "alpha": 0.75,
+            "texture": "rig/fx-sparkle.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.05,
+            "scale_y": 1.05,
+            "texture": "rig/mouth-cat.png"
+          },
+          {
+            "at_ms": 1000,
+            "scale_x": 1.05,
+            "scale_y": 1.05,
+            "texture": "rig/mouth-cat.png"
           }
         ]
       }
@@ -908,6 +1847,68 @@
       "duration_ms": 1200,
       "loop": true,
       "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.25,
+            "scale_y": 1.2,
+            "alpha": 1
+          },
+          {
+            "at_ms": 1200,
+            "scale_x": 1.25,
+            "scale_y": 1.2,
+            "alpha": 1
+          }
+        ],
+        "brow_l": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "rotate": 18
+          },
+          {
+            "at_ms": 1200,
+            "y": 2,
+            "rotate": 18
+          }
+        ],
+        "brow_r": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "rotate": -18
+          },
+          {
+            "at_ms": 1200,
+            "y": 2,
+            "rotate": -18
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 5,
+            "rotate": 30
+          },
+          {
+            "at_ms": 1200,
+            "y": 5,
+            "rotate": 30
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 5,
+            "rotate": -30
+          },
+          {
+            "at_ms": 1200,
+            "y": 5,
+            "rotate": -30
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -954,10 +1955,271 @@
         ]
       }
     },
+    "expr_shy": {
+      "duration_ms": 1400,
+      "loop": true,
+      "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.6,
+            "scale_y": 1.5,
+            "alpha": 1
+          },
+          {
+            "at_ms": 700,
+            "scale_x": 1.72,
+            "scale_y": 1.6,
+            "alpha": 1,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "scale_x": 1.6,
+            "scale_y": 1.5,
+            "alpha": 1,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 3,
+            "rotate": 18
+          },
+          {
+            "at_ms": 700,
+            "y": 4,
+            "rotate": 22,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "y": 3,
+            "rotate": 18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 3,
+            "rotate": -18
+          },
+          {
+            "at_ms": 700,
+            "y": 4,
+            "rotate": -22,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "y": 3,
+            "rotate": -18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "x": -2,
+            "y": 1,
+            "scale_x": 0.96,
+            "scale_y": 0.82
+          },
+          {
+            "at_ms": 700,
+            "x": -3,
+            "y": 1.5,
+            "scale_x": 0.94,
+            "scale_y": 0.76,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "x": -2,
+            "y": 1,
+            "scale_x": 0.96,
+            "scale_y": 0.82,
+            "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "scale_x": 0.75,
+            "scale_y": 0.75,
+            "alpha": 0.65,
+            "texture": "rig/fx-heart.png"
+          },
+          {
+            "at_ms": 700,
+            "x": 1,
+            "y": -3,
+            "scale_x": 0.92,
+            "scale_y": 0.92,
+            "alpha": 0.9,
+            "texture": "rig/fx-heart.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "y": 2,
+            "scale_x": 0.75,
+            "scale_y": 0.75,
+            "alpha": 0.65,
+            "texture": "rig/fx-heart.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "texture": "rig/mouth-cat.png"
+          },
+          {
+            "at_ms": 1400,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "texture": "rig/mouth-cat.png"
+          }
+        ]
+      }
+    },
+    "expr_sleepy": {
+      "duration_ms": 2200,
+      "loop": true,
+      "tracks": {
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 5,
+            "rotate": 28
+          },
+          {
+            "at_ms": 1100,
+            "y": 6,
+            "rotate": 32,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 2200,
+            "y": 5,
+            "rotate": 28,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 5,
+            "rotate": -28
+          },
+          {
+            "at_ms": 1100,
+            "y": 6,
+            "rotate": -32,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 2200,
+            "y": 5,
+            "rotate": -28,
+            "ease": "ease-in-out"
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "scale_x": 1,
+            "scale_y": 0.92,
+            "texture": "rig/eyes-sleepy.png"
+          },
+          {
+            "at_ms": 1100,
+            "scale_x": 1,
+            "scale_y": 0.82,
+            "texture": "rig/eyes-sleepy.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 2200,
+            "scale_x": 1,
+            "scale_y": 0.92,
+            "texture": "rig/eyes-sleepy.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": 4,
+            "scale_x": 0.8,
+            "scale_y": 0.8,
+            "alpha": 0.45,
+            "texture": "rig/fx-zzz.png"
+          },
+          {
+            "at_ms": 1100,
+            "x": 4,
+            "y": -6,
+            "scale_x": 1.08,
+            "scale_y": 1.08,
+            "alpha": 0.95,
+            "texture": "rig/fx-zzz.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 2200,
+            "x": 6,
+            "y": -12,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.35,
+            "texture": "rig/fx-zzz.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_y": 0.55
+          },
+          {
+            "at_ms": 1100,
+            "y": 0.6,
+            "scale_y": 0.75,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 2200,
+            "scale_y": 0.55,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
     "expr_speak": {
       "duration_ms": 720,
       "loop": true,
       "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.08,
+            "scale_y": 1.08,
+            "alpha": 1
+          },
+          {
+            "at_ms": 720,
+            "scale_x": 1.08,
+            "scale_y": 1.08,
+            "alpha": 1
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -973,6 +2235,64 @@
             "scale_y": 1,
             "ease": "ease-in-out"
           }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.75,
+            "texture": "rig/fx-note.png"
+          },
+          {
+            "at_ms": 360,
+            "x": 3,
+            "y": -5,
+            "scale_x": 1.05,
+            "scale_y": 1.05,
+            "alpha": 1,
+            "texture": "rig/fx-note.png",
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 720,
+            "y": 2,
+            "scale_x": 0.85,
+            "scale_y": 0.85,
+            "alpha": 0.75,
+            "texture": "rig/fx-note.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 1,
+            "scale_y": 0.85,
+            "texture": "rig/mouth-open.png"
+          },
+          {
+            "at_ms": 240,
+            "scale_x": 1.12,
+            "scale_y": 1.25,
+            "texture": "rig/mouth-open.png",
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 500,
+            "scale_x": 0.95,
+            "scale_y": 0.72,
+            "texture": "rig/mouth-open.png",
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 720,
+            "scale_x": 1,
+            "scale_y": 0.85,
+            "texture": "rig/mouth-open.png",
+            "ease": "ease-in-out"
+          }
         ]
       }
     },
@@ -980,6 +2300,68 @@
       "duration_ms": 1400,
       "loop": true,
       "tracks": {
+        "blush": [
+          {
+            "at_ms": 0,
+            "scale_x": 1,
+            "scale_y": 1,
+            "alpha": 0
+          },
+          {
+            "at_ms": 1400,
+            "scale_x": 1,
+            "scale_y": 1,
+            "alpha": 0
+          }
+        ],
+        "brow_l": [
+          {
+            "at_ms": 0,
+            "y": 1.5,
+            "rotate": 14
+          },
+          {
+            "at_ms": 1400,
+            "y": 1.5,
+            "rotate": 14
+          }
+        ],
+        "brow_r": [
+          {
+            "at_ms": 0,
+            "y": 1.5,
+            "rotate": -14
+          },
+          {
+            "at_ms": 1400,
+            "y": 1.5,
+            "rotate": -14
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 4,
+            "rotate": 24
+          },
+          {
+            "at_ms": 1400,
+            "y": 4,
+            "rotate": 24
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 4,
+            "rotate": -24
+          },
+          {
+            "at_ms": 1400,
+            "y": 4,
+            "rotate": -24
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -1026,10 +2408,163 @@
         ]
       }
     },
+    "expr_surprised": {
+      "duration_ms": 800,
+      "loop": true,
+      "tracks": {
+        "brow_l": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": -14
+          },
+          {
+            "at_ms": 800,
+            "y": -4,
+            "rotate": -14
+          }
+        ],
+        "brow_r": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": 14
+          },
+          {
+            "at_ms": 800,
+            "y": -4,
+            "rotate": 14
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -5,
+            "rotate": -20
+          },
+          {
+            "at_ms": 800,
+            "y": -5,
+            "rotate": -20
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": -5,
+            "rotate": 20
+          },
+          {
+            "at_ms": 800,
+            "y": -5,
+            "rotate": 20
+          }
+        ],
+        "eyes": [
+          {
+            "at_ms": 0,
+            "scale_x": 1.24,
+            "scale_y": 1.24
+          },
+          {
+            "at_ms": 400,
+            "scale_x": 1.3,
+            "scale_y": 1.28,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 800,
+            "scale_x": 1.24,
+            "scale_y": 1.24,
+            "ease": "ease-in-out"
+          }
+        ],
+        "fx": [
+          {
+            "at_ms": 0,
+            "y": -2,
+            "scale_x": 1.1,
+            "scale_y": 1.1,
+            "alpha": 1,
+            "texture": "rig/fx-question.png"
+          },
+          {
+            "at_ms": 400,
+            "y": -6,
+            "scale_x": 1.22,
+            "scale_y": 1.22,
+            "alpha": 1,
+            "texture": "rig/fx-question.png",
+            "ease": "spring"
+          },
+          {
+            "at_ms": 800,
+            "y": -2,
+            "scale_x": 1.1,
+            "scale_y": 1.1,
+            "alpha": 1,
+            "texture": "rig/fx-question.png",
+            "ease": "ease-in-out"
+          }
+        ],
+        "mouth": [
+          {
+            "at_ms": 0,
+            "scale_x": 0.78,
+            "scale_y": 1.18,
+            "texture": "rig/mouth-open.png"
+          },
+          {
+            "at_ms": 800,
+            "scale_x": 0.78,
+            "scale_y": 1.18,
+            "texture": "rig/mouth-open.png"
+          }
+        ]
+      }
+    },
     "expr_tired": {
       "duration_ms": 1800,
       "loop": true,
       "tracks": {
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 4,
+            "rotate": 22
+          },
+          {
+            "at_ms": 900,
+            "y": 5,
+            "rotate": 26,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1800,
+            "y": 4,
+            "rotate": 22,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 4,
+            "rotate": -22
+          },
+          {
+            "at_ms": 900,
+            "y": 5,
+            "rotate": -26,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1800,
+            "y": 4,
+            "rotate": -22,
+            "ease": "ease-in-out"
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -1052,6 +2587,30 @@
       "duration_ms": 1600,
       "loop": true,
       "tracks": {
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "rotate": 12
+          },
+          {
+            "at_ms": 1600,
+            "y": 2,
+            "rotate": 12
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "y": 2,
+            "rotate": -12
+          },
+          {
+            "at_ms": 1600,
+            "y": 2,
+            "rotate": -12
+          }
+        ],
         "eyes": [
           {
             "at_ms": 0,
@@ -2010,6 +3569,302 @@
         ]
       }
     },
+    "idle_ear_twitch_in": {
+      "duration_ms": 320,
+      "tracks": {
+        "braid_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 5.5,
+            "ease": "ease-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 3,
+            "ease": "ease-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 5.5,
+            "ease": "ease-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 3,
+            "ease": "ease-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 160,
+            "y": -3,
+            "rotate": -24,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 320,
+            "y": -1,
+            "rotate": -8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 6,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "y": -1,
+            "rotate": -10,
+            "ease": "ease-out"
+          }
+        ]
+      }
+    },
+    "idle_ear_twitch_loop": {
+      "duration_ms": 1400,
+      "loop": true,
+      "tracks": {
+        "braid_l": [
+          {
+            "at_ms": 0,
+            "rotate": 5.5
+          },
+          {
+            "at_ms": 700,
+            "rotate": 7.7,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "rotate": 5.5,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0,
+            "rotate": 3
+          },
+          {
+            "at_ms": 700,
+            "rotate": 4.2,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "rotate": 3,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0,
+            "rotate": 5.5
+          },
+          {
+            "at_ms": 700,
+            "rotate": 7.7,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "rotate": 5.5,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0,
+            "rotate": 3
+          },
+          {
+            "at_ms": 700,
+            "rotate": 4.2,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "rotate": 3,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": -8
+          },
+          {
+            "at_ms": 320,
+            "y": -4,
+            "rotate": -26,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 620,
+            "y": -1,
+            "rotate": -6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "y": -1,
+            "rotate": -8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "rotate": 6
+          },
+          {
+            "at_ms": 900,
+            "y": -3,
+            "rotate": 24,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": 8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "rotate": 6,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": -10
+          },
+          {
+            "at_ms": 700,
+            "y": -2,
+            "rotate": -14,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "y": -1,
+            "rotate": -10,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
+    "idle_ear_twitch_out": {
+      "duration_ms": 300,
+      "tracks": {
+        "braid_l": [
+          {
+            "at_ms": 0,
+            "rotate": 5.5
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0,
+            "rotate": 3
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0,
+            "rotate": 5.5
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0,
+            "rotate": 3
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": -8
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0,
+            "rotate": 6
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0,
+            "y": -1,
+            "rotate": -10
+          },
+          {
+            "at_ms": 300,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
     "idle_groom_in": {
       "duration_ms": 640,
       "tracks": {
@@ -2885,6 +4740,371 @@
         ]
       }
     },
+    "idle_nap_in": {
+      "duration_ms": 620,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "x": 2,
+            "y": 4,
+            "rotate": 18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "x": -2,
+            "y": 4,
+            "rotate": -18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "rotate": -8.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "rotate": -4.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "rotate": -8.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "rotate": -4.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "x": 2,
+            "y": 5,
+            "rotate": 16,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 260,
+            "y": -4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 620,
+            "y": 18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 620,
+            "rotate": 8,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "yawn"
+    },
+    "idle_nap_loop": {
+      "duration_ms": 3200,
+      "loop": true,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0,
+            "x": 2,
+            "y": 4,
+            "rotate": 18
+          },
+          {
+            "at_ms": 3200,
+            "x": 2,
+            "y": 4,
+            "rotate": 18
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0,
+            "x": -2,
+            "y": 4,
+            "rotate": -18
+          },
+          {
+            "at_ms": 3200,
+            "x": -2,
+            "y": 4,
+            "rotate": -18
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0,
+            "rotate": -8.8
+          },
+          {
+            "at_ms": 1600,
+            "rotate": -11,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "rotate": -8.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -4.8
+          },
+          {
+            "at_ms": 1600,
+            "rotate": -6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "rotate": -4.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0,
+            "rotate": -8.8
+          },
+          {
+            "at_ms": 1600,
+            "rotate": -11,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "rotate": -8.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -4.8
+          },
+          {
+            "at_ms": 1600,
+            "rotate": -6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "rotate": -4.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0,
+            "x": 2,
+            "y": 5,
+            "rotate": 16
+          },
+          {
+            "at_ms": 1600,
+            "x": 3,
+            "y": 7,
+            "rotate": 20,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "x": 2,
+            "y": 5,
+            "rotate": 16,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0,
+            "y": 18
+          },
+          {
+            "at_ms": 1600,
+            "y": 21,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "y": 18,
+            "ease": "ease-in-out"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0,
+            "rotate": 8
+          },
+          {
+            "at_ms": 1600,
+            "rotate": 10,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 3200,
+            "rotate": 8,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
+    "idle_nap_out": {
+      "duration_ms": 520,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0,
+            "x": 2,
+            "y": 4,
+            "rotate": 18
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0,
+            "x": -2,
+            "y": 4,
+            "rotate": -18
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0,
+            "rotate": -8.8
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -4.8
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0,
+            "rotate": -8.8
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -4.8
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0,
+            "x": 2,
+            "y": 5,
+            "rotate": 16
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0,
+            "y": 18
+          },
+          {
+            "at_ms": 280,
+            "y": -4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0,
+            "rotate": 8
+          },
+          {
+            "at_ms": 520,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
     "idle_notice_in": {
       "duration_ms": 520,
       "tracks": {
@@ -3672,6 +5892,389 @@
         ]
       }
     },
+    "idle_twirl_in": {
+      "duration_ms": 360,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 360,
+            "y": -4,
+            "rotate": 108,
+            "ease": "spring"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 360,
+            "y": -4,
+            "rotate": -108,
+            "ease": "spring"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 140,
+            "y": 6,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 360,
+            "y": -10,
+            "ease": "spring"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 360,
+            "rotate": -12,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "play"
+    },
+    "idle_twirl_loop": {
+      "duration_ms": 1200,
+      "loop": true,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": 108
+          },
+          {
+            "at_ms": 600,
+            "y": -6,
+            "rotate": 138,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "y": -4,
+            "rotate": 108,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": -108
+          },
+          {
+            "at_ms": 600,
+            "y": -6,
+            "rotate": -138,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "y": -4,
+            "rotate": -108,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0,
+            "rotate": -3.3
+          },
+          {
+            "at_ms": 300,
+            "rotate": 4.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "rotate": -3.3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "rotate": 4.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": -3.3,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -1.8
+          },
+          {
+            "at_ms": 300,
+            "rotate": 2.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "rotate": -1.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "rotate": 2.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": -1.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0,
+            "rotate": -3.3
+          },
+          {
+            "at_ms": 300,
+            "rotate": 4.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "rotate": -3.3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "rotate": 4.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": -3.3,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -1.8
+          },
+          {
+            "at_ms": 300,
+            "rotate": 2.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "rotate": -1.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "rotate": 2.4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": -1.8,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0,
+            "rotate": 6
+          },
+          {
+            "at_ms": 300,
+            "rotate": -8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "rotate": 6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "rotate": -8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": 6,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0,
+            "y": -10
+          },
+          {
+            "at_ms": 300,
+            "x": 5,
+            "y": -18,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "y": -8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "x": -5,
+            "y": -18,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "y": -10,
+            "ease": "ease-in-out"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0,
+            "rotate": -12
+          },
+          {
+            "at_ms": 300,
+            "rotate": 14,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 600,
+            "rotate": -12,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 900,
+            "rotate": 14,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "rotate": -12,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
+    "idle_twirl_out": {
+      "duration_ms": 380,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": 108
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0,
+            "y": -4,
+            "rotate": -108
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0,
+            "rotate": -3.3
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -1.8
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0,
+            "rotate": -3.3
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0,
+            "rotate": -1.8
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0,
+            "rotate": 6
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0,
+            "y": -10
+          },
+          {
+            "at_ms": 200,
+            "y": 4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0,
+            "rotate": -12
+          },
+          {
+            "at_ms": 380,
+            "ease": "ease-in-out"
+          }
+        ]
+      }
+    },
     "jump_in": {
       "duration_ms": 340,
       "tracks": {
@@ -4222,6 +6825,710 @@
         ]
       }
     },
+    "react_care_feed": {
+      "duration_ms": 1300,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "x": 6,
+            "y": -12,
+            "rotate": 92,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 920,
+            "x": 6,
+            "y": -10,
+            "rotate": 82,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "x": -6,
+            "y": -12,
+            "rotate": -92,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 920,
+            "x": -6,
+            "y": -10,
+            "rotate": -82,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 3.3,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 640,
+            "rotate": -3.3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": 2.2,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 1.8,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 640,
+            "rotate": -1.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": 1.2,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 3.3,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 640,
+            "rotate": -3.3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": 2.2,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 1.8,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 640,
+            "rotate": -1.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": 1.2,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "y": 2,
+            "rotate": -6,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 640,
+            "y": -2,
+            "rotate": 6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 960,
+            "y": 1,
+            "rotate": -4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 200,
+            "y": -14,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 480,
+            "y": 4,
+            "ease": "bounce"
+          },
+          {
+            "at_ms": 820,
+            "y": -10,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1300,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "eat"
+    },
+    "react_care_nap": {
+      "duration_ms": 1500,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "rotate": 136,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "y": 4,
+            "rotate": 16,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "rotate": -136,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "y": 4,
+            "rotate": -16,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "rotate": 4.4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": -8.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "rotate": 2.4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": -4.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "rotate": 4.4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": -8.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "rotate": 2.4,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "rotate": -4.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "y": -2,
+            "rotate": -8,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "x": 2,
+            "y": 5,
+            "rotate": 16,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 380,
+            "y": -12,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 960,
+            "y": 16,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1500,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "yawn"
+    },
+    "react_care_pet": {
+      "duration_ms": 1400,
+      "tracks": {
+        "braid_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 7.7,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 760,
+            "rotate": -6.6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1120,
+            "rotate": 3.3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_l_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 4.2,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 760,
+            "rotate": -3.6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1120,
+            "rotate": 1.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 7.7,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 760,
+            "rotate": -6.6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1120,
+            "rotate": 3.3,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "braid_r_tip": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "rotate": 4.2,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 760,
+            "rotate": -3.6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1120,
+            "rotate": 1.8,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 360,
+            "y": 3,
+            "rotate": 20,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 920,
+            "y": -2,
+            "rotate": -12,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "ear_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 360,
+            "y": 3,
+            "rotate": -20,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 920,
+            "y": -2,
+            "rotate": 12,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "head": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "y": 3,
+            "rotate": -14,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 760,
+            "y": 2,
+            "rotate": 12,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1120,
+            "y": 1,
+            "rotate": -6,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 320,
+            "y": 6,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 760,
+            "y": 4,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "tail": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 300,
+            "rotate": 28,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 640,
+            "rotate": -22,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 980,
+            "rotate": 24,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "purr"
+    },
+    "react_care_play": {
+      "duration_ms": 1360,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 460,
+            "y": -4,
+            "rotate": 146,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 960,
+            "y": -2,
+            "rotate": 118,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1360,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 460,
+            "y": -4,
+            "rotate": -146,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 960,
+            "y": -2,
+            "rotate": -118,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1360,
+            "ease": "ease-in-out"
+          }
+        ],
+        "leg_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 460,
+            "y": -8,
+            "rotate": 24,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 1360,
+            "ease": "ease-in-out"
+          }
+        ],
+        "leg_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 460,
+            "y": -8,
+            "rotate": -24,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 1360,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 180,
+            "y": 8,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 460,
+            "x": 10,
+            "y": -34,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 860,
+            "x": -10,
+            "y": -24,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1120,
+            "y": 6,
+            "ease": "bounce"
+          },
+          {
+            "at_ms": 1360,
+            "ease": "ease-in-out"
+          }
+        ],
+        "torso": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 460,
+            "rotate": 14,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 860,
+            "rotate": -14,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1360,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "play"
+    },
     "react_click_greet": {
       "duration_ms": 980,
       "tracks": {
@@ -4232,7 +7539,7 @@
           {
             "at_ms": 460,
             "rotate": -150,
-            "ease": "ease-out"
+            "ease": "spring"
           },
           {
             "at_ms": 720,
@@ -4327,7 +7634,7 @@
           {
             "at_ms": 460,
             "y": -18,
-            "ease": "ease-out"
+            "ease": "spring"
           },
           {
             "at_ms": 980,
@@ -4417,7 +7724,7 @@
           {
             "at_ms": 200,
             "y": -8,
-            "ease": "ease-out"
+            "ease": "spring"
           },
           {
             "at_ms": 760,
@@ -4694,7 +8001,7 @@
           {
             "at_ms": 420,
             "y": 8,
-            "ease": "ease-in-out"
+            "ease": "bounce"
           },
           {
             "at_ms": 760,
@@ -5377,6 +8684,102 @@
         ]
       }
     },
+    "react_stage_levelup": {
+      "duration_ms": 1400,
+      "tracks": {
+        "arm_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 520,
+            "y": -6,
+            "rotate": 158,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "arm_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 520,
+            "y": -6,
+            "rotate": -158,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "leg_l": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 520,
+            "y": -10,
+            "rotate": 26,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "leg_r": [
+          {
+            "at_ms": 0
+          },
+          {
+            "at_ms": 520,
+            "y": -10,
+            "rotate": -26,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ],
+        "root": [
+          {
+            "at_ms": 0,
+            "y": 4
+          },
+          {
+            "at_ms": 180,
+            "y": 12,
+            "ease": "ease-out"
+          },
+          {
+            "at_ms": 520,
+            "y": -48,
+            "ease": "spring"
+          },
+          {
+            "at_ms": 960,
+            "y": -12,
+            "ease": "ease-in-out"
+          },
+          {
+            "at_ms": 1200,
+            "y": 8,
+            "ease": "bounce"
+          },
+          {
+            "at_ms": 1400,
+            "ease": "ease-in-out"
+          }
+        ]
+      },
+      "cue": "level_up"
+    },
     "react_task_celebrate": {
       "duration_ms": 1100,
       "tracks": {
@@ -5387,7 +8790,7 @@
           {
             "at_ms": 480,
             "rotate": 150,
-            "ease": "ease-out"
+            "ease": "spring"
           },
           {
             "at_ms": 1100,
@@ -5401,7 +8804,7 @@
           {
             "at_ms": 480,
             "rotate": -150,
-            "ease": "ease-out"
+            "ease": "spring"
           },
           {
             "at_ms": 1100,
@@ -5421,7 +8824,7 @@
           {
             "at_ms": 480,
             "y": -40,
-            "ease": "ease-out"
+            "ease": "spring"
           },
           {
             "at_ms": 780,

@@ -25,6 +25,205 @@
     line-height: 1.4;
 }
 
+.pet-nurture-card {
+    margin-top: 12px;
+    padding: 12px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--theme-surface) 92%, var(--theme-primary-soft, transparent));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.pet-nurture-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.pet-nurture-bond {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--font-size-sm);
+    color: var(--theme-text-primary);
+}
+
+.pet-nurture-level-badge {
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--theme-primary);
+    color: #fff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.pet-nurture-mood-pill {
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--theme-border-subtle);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+    font-size: 0.68rem;
+}
+
+.pet-nurture-streak {
+    font-size: 0.7rem;
+    color: var(--theme-text-secondary);
+}
+
+.pet-nurture-greeting {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--theme-text-secondary);
+    line-height: 1.45;
+}
+
+.pet-nurture-xp-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.pet-nurture-meters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.pet-nurture-meter {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.pet-nurture-bar-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.68rem;
+    color: var(--theme-text-secondary);
+}
+
+.pet-nurture-bar-track {
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--theme-surface-muted);
+    overflow: hidden;
+}
+
+.pet-nurture-bar-fill {
+    height: 100%;
+    border-radius: var(--radius-pill);
+    transition: width 240ms ease;
+}
+
+.pet-nurture-bar-fill--xp {
+    background: linear-gradient(90deg, #f472b6, #ec4899);
+}
+
+.pet-nurture-bar-fill--mood {
+    background: linear-gradient(90deg, #fbbf24, #f59e0b);
+}
+
+.pet-nurture-bar-fill--energy {
+    background: linear-gradient(90deg, #34d399, #10b981);
+}
+
+.pet-nurture-actions {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.pet-nurture-action-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 4px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface);
+    color: var(--theme-text-primary);
+    font-size: 0.72rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast), transform 120ms ease;
+}
+
+.pet-nurture-action-btn:hover:not(:disabled) {
+    border-color: var(--theme-primary);
+    background: color-mix(in srgb, var(--theme-primary) 10%, var(--theme-surface));
+    transform: translateY(-1px);
+}
+
+.pet-nurture-action-btn:focus-visible {
+    outline: none;
+    border-color: var(--theme-primary);
+    box-shadow: 0 0 0 2px var(--theme-primary-soft, color-mix(in srgb, var(--theme-primary) 28%, transparent));
+}
+
+.pet-nurture-action-btn:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+}
+
+.pet-nurture-action-btn small {
+    font-size: 0.62rem;
+    color: var(--theme-text-secondary);
+}
+
+.pet-nurture-action-icon {
+    font-size: 0.85rem;
+    line-height: 1;
+}
+
+.pet-nurture-feedback {
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--theme-info-bg, var(--theme-surface-muted));
+    color: var(--theme-text-primary);
+    font-size: 0.7rem;
+    text-align: center;
+}
+
+.pet-nurture-foot-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.68rem;
+    color: var(--theme-text-secondary);
+}
+
+.pet-nurture-milestones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.pet-nurture-milestone-pill {
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--theme-border-subtle);
+    background: var(--theme-surface);
+    color: var(--theme-text-secondary);
+    font-size: 0.64rem;
+}
+
+.pet-nurture-perf {
+    font-size: 0.64rem;
+    color: var(--theme-text-tertiary, var(--theme-text-secondary));
+    border-top: 1px dashed var(--theme-border-subtle);
+    padding-top: 6px;
+}
+
 .pet-config-card {
     display: flex;
     flex-direction: column;

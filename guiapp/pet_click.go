@@ -491,8 +491,14 @@ func (a *App) applyPetClickGesture(packID string, class petClickClass, epoch uin
 	}
 	a.petRearing.loaded += credit
 	stage := a.planPetRearingLocked()
+	a.savePetRearingLocked()
+	companionStatus, companionUpdated := a.notePetCompanionClickLocked(packID, class, stage.stageID, time.Now())
 	a.petRearing.mu.Unlock()
 	a.deliverPetRearing(stage)
+	if companionUpdated {
+		companionStatus.Perf = a.queryPetAnimationPerfSummary()
+		a.emitEvent("pet:companion-updated", companionStatus)
+	}
 	return credit, stage
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // RigRenderer owns decoded texture assets for one resolved pack. Textures and
@@ -37,6 +38,59 @@ type RigRenderer struct {
 	// collarCoverTex is a precomputed top-of-body strip (or nil when unused /
 	// explicit overlay). Built once at load so frames do not re-scan body pixels.
 	collarCoverTex *image.NRGBA
+
+	// Precompiled fast-path tables built once at load (or lazily on first draw
+	// for struct-literal test renderers). Zero per-frame map lookups.
+	compileOnce   sync.Once
+	compiled      *compiledRig
+	renderMetrics renderMetrics
+}
+
+type compiledSlot struct {
+	slot           RigSlot
+	boneIdx        int
+	tex            *premulTexture
+	pivotX, pivotY float64
+	sameBoneAsSlot bool
+	isExprHead     bool
+	isHair         bool
+	isIdleExpr     bool
+	isBodySlot     bool
+	exprState      string
+}
+
+type compiledClip struct {
+	clip            *RigClip
+	boneTracks      [][]RigKeyframe
+	slotTracks      [][]RigKeyframe
+	drivesExprAlpha bool
+}
+
+type compiledRig struct {
+	parentIdx           []int
+	slots               []compiledSlot
+	premulTex           map[string]*premulTexture
+	clips               map[*RigClip]*compiledClip
+	headBoneIdx         int
+	collarCoverPremul   *premulTexture
+	collarOverlayPremul *premulTexture
+}
+
+type rigSlotPose struct {
+	local               rigTransform
+	alpha               float64
+	tintR, tintG, tintB uint8
+	tinted              bool
+	tex                 *premulTexture
+	visible             bool
+}
+
+type rigPose struct {
+	boneCount  int
+	slotCount  int
+	bones      [maxRigBones]rigTransform
+	slots      [maxRigSlots]rigSlotPose
+	exprDriven bool
 }
 
 // effectiveJoin is the resolved join policy after defaults.
@@ -55,7 +109,7 @@ type effectiveJoin struct {
 	headSlots []string // expression head slot names
 }
 
-type rigTransform struct{ x, y, rotation, sx, sy float64 }
+type rigTransform struct{ x, y, rotation, sx, sy, skewX, skewY float64 }
 
 // NewRigRenderer loads the rig plus all declared textures once. Any failure is
 // intentionally recoverable by callers through native/idle fallback frames.
@@ -136,7 +190,147 @@ func NewRigRenderer(resolved *ResolvedPack) (*RigRenderer, error) {
 	if owned := adornmentSlotSet(resolved.Manifest); len(owned) > 0 {
 		rr.adornments.Store(&adornmentView{owned: owned, visible: map[string]bool{}})
 	}
+	rr.ensureCompiled()
 	return rr, nil
+}
+
+// Metrics returns render timing telemetry for this rig renderer.
+func (r *RigRenderer) Metrics() RenderMetricsSnapshot {
+	if r == nil {
+		return RenderMetricsSnapshot{}
+	}
+	return r.renderMetrics.snapshot()
+}
+
+func (r *RigRenderer) ensureCompiled() *compiledRig {
+	if r == nil || r.rig == nil {
+		return nil
+	}
+	r.compileOnce.Do(func() {
+		r.compiled = r.buildCompiledRig()
+	})
+	return r.compiled
+}
+
+func (r *RigRenderer) buildCompiledRig() *compiledRig {
+	if r == nil || r.rig == nil {
+		return nil
+	}
+	boneCount := len(r.rig.Bones)
+	parentIdx := make([]int, boneCount)
+	for i, bone := range r.rig.Bones {
+		if bone.Parent != "" {
+			if idx, ok := r.boneIndex[bone.Parent]; ok {
+				parentIdx[i] = idx
+			} else {
+				parentIdx[i] = -1
+			}
+		} else {
+			parentIdx[i] = -1
+		}
+	}
+	premulTex := make(map[string]*premulTexture, len(r.textures))
+	for k, img := range r.textures {
+		if img != nil {
+			premulTex[safeRel(k)] = newPremulTexture(img)
+		}
+	}
+	cSlots := make([]compiledSlot, len(r.slots))
+	exprKeys := make(map[string]bool, len(r.slots)*2)
+	for i, slot := range r.slots {
+		bIdx, ok := r.boneIndex[slot.Bone]
+		if !ok {
+			bIdx = -1
+		}
+		px, py := slot.PivotX, slot.PivotY
+		if px <= 0 || px > 1 {
+			px = 0.5
+		}
+		if py <= 0 || py > 1 {
+			py = 0.5
+		}
+		isExpr := isExpressionHeadSlot(slot)
+		isHair := isHairSlot(slot)
+		if isExpr && !isHair {
+			if slot.Name != "" {
+				exprKeys[slot.Name] = true
+			}
+			if slot.Bone != "" {
+				exprKeys[slot.Bone] = true
+			}
+		}
+		cSlots[i] = compiledSlot{
+			slot:           slot,
+			boneIdx:        bIdx,
+			tex:            premulTex[safeRel(slot.Texture)],
+			pivotX:         px,
+			pivotY:         py,
+			sameBoneAsSlot: slot.Bone == "" || slot.Bone == slot.Name,
+			isExprHead:     isExpr,
+			isHair:         isHair,
+			isIdleExpr:     isIdleExpressionSlot(slot),
+			isBodySlot:     r.join.enabled && slot.Name == r.join.bodySlot,
+			exprState:      expressionSlotToState(slot.Name),
+		}
+	}
+
+	cClips := make(map[*RigClip]*compiledClip, len(r.clips))
+	for _, clip := range r.clips {
+		if clip == nil {
+			continue
+		}
+		cClips[clip] = compileOneClip(clip, r.rig.Bones, cSlots, exprKeys)
+	}
+	headBoneIdx := -1
+	if r.join.enabled && r.join.headBone != "" {
+		if idx, ok := r.boneIndex[r.join.headBone]; ok {
+			headBoneIdx = idx
+		}
+	}
+	var collarCoverPremul, collarOverlayPremul *premulTexture
+	if r.collarCoverTex != nil {
+		collarCoverPremul = newPremulTexture(r.collarCoverTex)
+	}
+	if r.join.collarOverlay != "" {
+		collarOverlayPremul = premulTex[r.join.collarOverlay]
+	}
+	return &compiledRig{
+		parentIdx:           parentIdx,
+		slots:               cSlots,
+		premulTex:           premulTex,
+		clips:               cClips,
+		headBoneIdx:         headBoneIdx,
+		collarCoverPremul:   collarCoverPremul,
+		collarOverlayPremul: collarOverlayPremul,
+	}
+}
+
+func compileOneClip(clip *RigClip, bones []RigBone, slots []compiledSlot, exprKeys map[string]bool) *compiledClip {
+	cc := &compiledClip{
+		clip:       clip,
+		boneTracks: make([][]RigKeyframe, len(bones)),
+		slotTracks: make([][]RigKeyframe, len(slots)),
+	}
+	if clip == nil || len(clip.Tracks) == 0 {
+		return cc
+	}
+	for i, bone := range bones {
+		if frames := clip.Tracks[bone.Name]; len(frames) > 0 {
+			cc.boneTracks[i] = frames
+		}
+	}
+	for i, cs := range slots {
+		if frames := clip.Tracks[cs.slot.Name]; len(frames) > 0 {
+			cc.slotTracks[i] = frames
+		}
+	}
+	for name, frames := range clip.Tracks {
+		if exprKeys[name] && len(frames) > 0 {
+			cc.drivesExprAlpha = true
+			break
+		}
+	}
+	return cc
 }
 
 // adornmentView is one published set of prop slots. A slot in owned stays
@@ -503,6 +697,11 @@ type CharacterRenderer struct {
 	heldExpression string
 	heldGaze       string
 	heldMood       string
+	// microLife runs procedural spring physics, gaze follow, natural blinking,
+	// speech lip-sync, and timed emotion overlays.
+	microLife     microLifeState
+	microLifeInit bool
+	metrics       renderMetrics
 }
 
 func NewCharacterRenderer(resolved *ResolvedPack) (*CharacterRenderer, error) {
@@ -529,7 +728,157 @@ func NewCharacterRenderer(resolved *ResolvedPack) (*CharacterRenderer, error) {
 		seed ^= uint64(b)
 		seed *= 1099511628211
 	}
-	return &CharacterRenderer{rig: rigRenderer, director: NewPerformanceDirector(performer, rigRenderer.rig, seed)}, nil
+	cr := &CharacterRenderer{
+		rig:           rigRenderer,
+		director:      NewPerformanceDirector(performer, rigRenderer.rig, seed),
+		microLife:     newMicroLifeState(rigRenderer, seed),
+		microLifeInit: true,
+	}
+	return cr, nil
+}
+
+func (r *CharacterRenderer) ensureMicroLifeLocked() {
+	if !r.microLifeInit {
+		r.microLife = newMicroLifeState(r.rig, 1469598103934665603)
+		r.microLifeInit = true
+	}
+}
+
+// SetLookTarget sets the normalized cursor gaze target in [-1..1] relative to
+// the pet center. When active is false, the gaze relaxes back to center.
+func (r *CharacterRenderer) SetLookTarget(nx, ny float64, active bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.ensureMicroLifeLocked()
+	r.microLife.targetLookX = clampFloat(nx, -1, 1)
+	r.microLife.targetLookY = clampFloat(ny, -1, 1)
+	r.microLife.lookActive = active
+	r.mu.Unlock()
+}
+
+// SetExternalVelocity feeds window drag or roaming velocity (design px/sec)
+// into declared spring-damper bones for organic hair/tail/ear inertia.
+func (r *CharacterRenderer) SetExternalVelocity(vx, vy float64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.ensureMicroLifeLocked()
+	r.microLife.extVelX = clampFloat(vx, -1200, 1200)
+	r.microLife.extVelY = clampFloat(vy, -1200, 1200)
+	r.mu.Unlock()
+}
+
+// SetSpeechLevel feeds normalized voice/singing energy [0..1] for real-time
+// mouth lip-sync modulation.
+func (r *CharacterRenderer) SetSpeechLevel(level float64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.ensureMicroLifeLocked()
+	r.microLife.speechLevel = clampFloat(level, 0, 1)
+	r.mu.Unlock()
+}
+
+// SetAutoBlink enables or disables autonomous natural blinking.
+func (r *CharacterRenderer) SetAutoBlink(enabled bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.ensureMicroLifeLocked()
+	r.microLife.blinkEnabled = enabled
+	r.mu.Unlock()
+}
+
+// SetTimedEmotion holds a temporary expression/gaze overlay (e.g. heart blush
+// after petting or sparkles after feeding) until nowMS + durationMS.
+func (r *CharacterRenderer) SetTimedEmotion(expression, gaze string, durationMS, nowMS int64) bool {
+	if r == nil || durationMS <= 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureMicroLifeLocked()
+	if expression != "" && (r.rig == nil || r.rig.Clip(expression) == nil) {
+		expression = ""
+	}
+	if gaze != "" && (r.rig == nil || r.rig.Clip(gaze) == nil) {
+		gaze = ""
+	}
+	if expression == "" && gaze == "" {
+		return false
+	}
+	r.microLife.tempExpr = expression
+	r.microLife.tempGaze = gaze
+	r.microLife.tempUntilMS = nowMS + durationMS
+	// Restart the emotion/FX clip phase at t=0 so repeated care actions always
+	// play their pop-in heart/sparkle/Zzz animation from the beginning.
+	if r.layerSince == nil {
+		r.layerSince = make(map[string]int64)
+	}
+	if expression != "" {
+		r.layerSince[expression] = nowMS
+	}
+	if gaze != "" {
+		r.layerSince[gaze] = nowMS
+	}
+	return true
+}
+
+// Metrics returns lightweight frame timing telemetry for this character renderer.
+func (r *CharacterRenderer) Metrics() RenderMetricsSnapshot {
+	if r == nil {
+		return RenderMetricsSnapshot{}
+	}
+	return r.metrics.snapshot()
+}
+
+// SpringCount returns the number of active spring-damper physics bones.
+func (r *CharacterRenderer) SpringCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	r.ensureMicroLifeLocked()
+	n := len(r.microLife.springs)
+	r.mu.Unlock()
+	return n
+}
+
+// IsLively reports whether the character is currently performing a high-motion
+// sequence (non-idle state, active crossfade, one-shot reaction, timed emotion,
+// or significant external drag velocity) that benefits from 30 FPS cadence.
+func (r *CharacterRenderer) IsLively(nowMS int64) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state != StateIdle && r.state != StateQuiet && r.state != "" {
+		return true
+	}
+	if (r.step.Body != "" && r.step.Loop == "") || !r.looping || r.exiting {
+		return true
+	}
+	if r.previousAt > 0 && nowMS-r.previousAt < 300 {
+		return true
+	}
+	if r.microLifeInit {
+		if r.microLife.tempUntilMS > nowMS {
+			return true
+		}
+		if math.Abs(r.microLife.extVelX) > 25 || math.Abs(r.microLife.extVelY) > 25 {
+			return true
+		}
+		if r.microLife.speechLevel > 0.05 {
+			return true
+		}
+	}
+	return false
 }
 
 // SetCompanionFeel holds a face and an idle mood for as long as the host
@@ -576,10 +925,35 @@ func (r *CharacterRenderer) SetVisibleAdornmentSlots(slots []string) {
 // selected behavior expires, avoiding per-frame randomization and mechanical
 // repetition. Four declared layers are composed in stable order.
 func (r *CharacterRenderer) RenderState(state PetRuntimeState, nowMS int64, size int) *image.NRGBA {
-	if r == nil || r.rig == nil || r.director == nil {
+	return r.RenderStateFlipped(state, nowMS, size, false)
+}
+
+// RenderStateFlipped renders the current state, optionally mirrored horizontally
+// in a single raster pass (avoiding a second full-image allocation for mirror).
+func (r *CharacterRenderer) RenderStateFlipped(state PetRuntimeState, nowMS int64, size int, flipX bool) *image.NRGBA {
+	if r == nil || r.rig == nil || r.director == nil || size <= 0 {
 		return nil
 	}
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	if !r.RenderStateInto(dst, state, nowMS, flipX) {
+		return nil
+	}
+	return dst
+}
+
+// RenderStateInto draws the current character state directly into a caller-owned
+// square NRGBA buffer, eliminating per-frame output image allocation.
+func (r *CharacterRenderer) RenderStateInto(dst *image.NRGBA, state PetRuntimeState, nowMS int64, flipX bool) bool {
+	if r == nil || r.rig == nil || r.director == nil || dst == nil {
+		return false
+	}
+	size := dst.Bounds().Dx()
+	if size <= 0 || dst.Bounds().Dy() != size {
+		return false
+	}
+	startT := time.Now()
 	r.mu.Lock()
+	r.ensureMicroLifeLocked()
 	if state == "" {
 		state = StateIdle
 	}
@@ -625,55 +999,74 @@ func (r *CharacterRenderer) RenderState(state PetRuntimeState, nowMS int64, size
 	// A direct/soft reaction may have replaced a semantic transition above.
 	// Its duration is measured from this frame, so do not immediately advance
 	// the newly installed step through the rest of the state machine.
-	if r.step.Body != "" && r.startedMS == nowMS && !r.exiting {
-		step, started, previous, previousAt, previousElapsed := r.snapshotStepLocked()
-		r.mu.Unlock()
-		return r.renderPerformanceStep(step, started, previous, previousAt, previousElapsed, nowMS, size)
-	}
-	if r.exiting && r.step.DurationMS > 0 && nowMS-r.startedMS >= int64(r.step.DurationMS) {
-		target := r.pending
-		r.pending = nil
-		r.pendingAfterLoop = false
-		r.pendingSinceMS = 0
-		r.exiting = false
-		if target != nil {
-			r.transitionToLocked(*target, nowMS)
+	if !(r.step.Body != "" && r.startedMS == nowMS && !r.exiting) {
+		if r.exiting && r.step.DurationMS > 0 && nowMS-r.startedMS >= int64(r.step.DurationMS) {
+			target := r.pending
+			r.pending = nil
+			r.pendingAfterLoop = false
+			r.pendingSinceMS = 0
+			r.exiting = false
+			if target != nil {
+				r.transitionToLocked(*target, nowMS)
+			}
+		} else if !r.exiting && r.pending != nil && r.pendingAfterLoop && (r.canFinishCurrentStep(nowMS) || r.afterLoopDeadlineReached(nowMS)) {
+			target := *r.pending
+			r.pending = nil
+			r.pendingAfterLoop = false
+			r.pendingSinceMS = 0
+			r.transitionToLocked(target, nowMS)
+		} else if !r.looping && r.step.Loop != "" && nowMS-r.startedMS >= int64(r.step.EntryMS) {
+			r.step.Body = r.step.Loop
+			r.step.DurationMS = r.step.DwellMS
+			r.startedMS = nowMS
+			r.looping = true
+		} else if !r.looping && r.step.Loop == "" && r.step.DurationMS > 0 && nowMS-r.startedMS >= int64(r.step.DurationMS) {
+			// One-shot event reactions settle back into the current semantic state
+			// instead of leaving their final pose on screen indefinitely.
+			r.transitionToLocked(r.director.SelectState(state, nowMS), nowMS)
+		} else if r.looping && state == StateIdle && r.step.DwellMS > 0 && nowMS-r.startedMS >= int64(r.step.DwellMS) && r.idleLoopReadyToExit(nowMS) {
+			// Dwell is a minimum. Exit clips are authored from the loop's rest pose,
+			// so leave on the next seam instead of starting that exit from mid-cycle.
+			r.transitionToLocked(r.director.SelectState(state, nowMS), nowMS)
 		}
-	} else if !r.exiting && r.pending != nil && r.pendingAfterLoop && (r.canFinishCurrentStep(nowMS) || r.afterLoopDeadlineReached(nowMS)) {
-		target := *r.pending
-		r.pending = nil
-		r.pendingAfterLoop = false
-		r.pendingSinceMS = 0
-		r.transitionToLocked(target, nowMS)
-	} else if !r.looping && r.step.Loop != "" && nowMS-r.startedMS >= int64(r.step.EntryMS) {
-		r.step.Body = r.step.Loop
-		r.step.DurationMS = r.step.DwellMS
-		r.startedMS = nowMS
-		r.looping = true
-	} else if !r.looping && r.step.Loop == "" && r.step.DurationMS > 0 && nowMS-r.startedMS >= int64(r.step.DurationMS) {
-		// One-shot event reactions settle back into the current semantic state
-		// instead of leaving their final pose on screen indefinitely.
-		r.transitionToLocked(r.director.SelectState(state, nowMS), nowMS)
-	} else if r.looping && state == StateIdle && r.step.DwellMS > 0 && nowMS-r.startedMS >= int64(r.step.DwellMS) && r.idleLoopReadyToExit(nowMS) {
-		// Dwell is a minimum. Exit clips are authored from the loop's rest pose,
-		// so leave on the next seam instead of starting that exit from mid-cycle.
-		r.transitionToLocked(r.director.SelectState(state, nowMS), nowMS)
+		if state == StateIdle && r.idleSinceMS > 0 && nowMS-r.idleSinceMS >= 20000 && r.pending == nil && !r.exiting && r.canFinishCurrentStep(nowMS) {
+			r.triggerEventLocked("long_idle", nowMS)
+			r.idleSinceMS = nowMS
+		}
 	}
-	if state == StateIdle && r.idleSinceMS > 0 && nowMS-r.idleSinceMS >= 20000 && r.pending == nil && !r.exiting && r.canFinishCurrentStep(nowMS) {
-		r.triggerEventLocked("long_idle", nowMS)
-		r.idleSinceMS = nowMS
+
+	step, started, previous, previousAt, previousElapsed := r.snapshotStepLocked(nowMS)
+	var pose rigPose
+	crossfaded := false
+	ok := r.evaluatePerformancePoseLocked(step, started, previous, previousAt, previousElapsed, nowMS, &pose, &crossfaded)
+	if ok {
+		r.microLife.step(nowMS, &pose, state)
 	}
-	step, started, previous, previousAt, previousElapsed := r.snapshotStepLocked()
 	r.mu.Unlock()
-	return r.renderPerformanceStep(step, started, previous, previousAt, previousElapsed, nowMS, size)
+	if !ok {
+		return false
+	}
+	r.rig.rasterizePoseIntoNRGBA(dst, &pose, flipX)
+	r.metrics.record(time.Since(startT).Nanoseconds(), crossfaded)
+	return true
 }
 
 // snapshotStepLocked copies the step that will be drawn and applies the
-// companionship face. Caller holds r.mu. The stored step keeps the state's
-// own expression, so clearing the hold on the next frame restores it.
-func (r *CharacterRenderer) snapshotStepLocked() (PerformanceStep, int64, PerformanceStep, int64, int64) {
+// companionship face (or active timed care emotion). Caller holds r.mu.
+func (r *CharacterRenderer) snapshotStepLocked(nowMS int64) (PerformanceStep, int64, PerformanceStep, int64, int64) {
 	step := r.step
 	previous := r.previous
+	if r.microLife.tempUntilMS > 0 && nowMS < r.microLife.tempUntilMS {
+		if r.microLife.tempExpr != "" {
+			step.Expression = r.microLife.tempExpr
+			previous.Expression = r.microLife.tempExpr
+		}
+		if r.microLife.tempGaze != "" {
+			step.Gaze = r.microLife.tempGaze
+			previous.Gaze = r.microLife.tempGaze
+		}
+		return step, r.startedMS, previous, r.previousAt, r.previousElapsed
+	}
 	if r.heldExpression != "" {
 		step.Expression = r.heldExpression
 		previous.Expression = r.heldExpression
@@ -757,40 +1150,96 @@ func (r *CharacterRenderer) TakeActionSound(nowMS int64) (cue string, tones []Ri
 }
 
 func (r *CharacterRenderer) renderPerformanceStep(step PerformanceStep, started int64, previous PerformanceStep, previousAt, previousElapsed, nowMS int64, size int) *image.NRGBA {
-	current := r.renderStepFrame(step, int(nowMS-started), nowMS, size)
-	if current == nil || previous.Body == "" || step.CrossfadeMS < 1 || nowMS-previousAt >= int64(step.CrossfadeMS) {
-		return current
+	if r == nil || r.rig == nil || size <= 0 {
+		return nil
 	}
-	old := r.renderStepFrame(previous, int(previousElapsed+nowMS-previousAt), nowMS, size)
-	if old == nil {
-		return current
+	var pose rigPose
+	crossfaded := false
+	r.mu.Lock()
+	ok := r.evaluatePerformancePoseLocked(step, started, previous, previousAt, previousElapsed, nowMS, &pose, &crossfaded)
+	r.mu.Unlock()
+	if !ok {
+		return nil
 	}
-	return blendRigFrames(old, current, float64(nowMS-previousAt)/float64(step.CrossfadeMS))
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	r.rig.rasterizePoseIntoNRGBA(dst, &pose, false)
+	return dst
+}
+
+// evaluatePerformancePoseLocked computes the skeletal pose for step and, when
+// inside a crossfade window, blends previous and current poses in bone/slot
+// space rather than rasterizing twice and alpha-ghosting full frames.
+func (r *CharacterRenderer) evaluatePerformancePoseLocked(step PerformanceStep, started int64, previous PerformanceStep, previousAt, previousElapsed, nowMS int64, out *rigPose, crossfaded *bool) bool {
+	if r == nil || r.rig == nil {
+		return false
+	}
+	var curPose rigPose
+	if !r.evaluateStepPoseLocked(step, int(nowMS-started), nowMS, &curPose) {
+		return false
+	}
+	if previous.Body == "" || step.CrossfadeMS < 1 || nowMS-previousAt >= int64(step.CrossfadeMS) {
+		*out = curPose
+		return true
+	}
+	var prevPose rigPose
+	if !r.evaluateStepPoseLocked(previous, int(previousElapsed+nowMS-previousAt), nowMS, &prevPose) {
+		*out = curPose
+		return true
+	}
+	progress := float64(nowMS-previousAt) / float64(step.CrossfadeMS)
+	lerpRigPose(&prevPose, &curPose, progress, out)
+	if crossfaded != nil {
+		*crossfaded = true
+	}
+	return true
+}
+
+func (r *CharacterRenderer) evaluateStepPoseLocked(step PerformanceStep, bodyElapsed int, nowMS int64, out *rigPose) bool {
+	if r == nil || r.rig == nil {
+		return false
+	}
+	var clipsBuf [4]*RigClip
+	var timesBuf [4]int
+	n := 0
+	if step.Body != "" {
+		if clip := r.rig.clips[step.Body]; clip != nil {
+			clipsBuf[n] = clip
+			timesBuf[n] = rigClipTime(clip, bodyElapsed)
+			n++
+		}
+	}
+	for _, name := range [3]string{step.Expression, step.Gaze, step.Secondary} {
+		if name == "" || name == step.Body {
+			continue
+		}
+		clip := r.rig.clips[name]
+		if clip == nil || len(clip.Tracks) == 0 {
+			continue
+		}
+		clipsBuf[n] = clip
+		timesBuf[n] = rigClipTime(clip, r.layerElapsed(name, nowMS))
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	return r.rig.evaluateClipsPose(clipsBuf[:n], timesBuf[:n], out)
 }
 
 // renderStepFrame samples the body on the phase clock and the expression,
 // gaze, and secondary clips on the clocks started the first time each clip
 // was shown. A body-only reaction leaves those clocks untouched.
 func (r *CharacterRenderer) renderStepFrame(step PerformanceStep, bodyElapsed int, nowMS int64, size int) *image.NRGBA {
-	if r == nil || r.rig == nil {
+	if r == nil || r.rig == nil || size <= 0 {
 		return nil
 	}
-	names := performanceStepClips(r.rig, step)
-	clips := make([]*RigClip, 0, len(names))
-	times := make([]int, 0, len(names))
-	for _, name := range names {
-		clip := r.rig.clips[name]
-		if clip == nil {
-			continue
-		}
-		elapsed := bodyElapsed
-		if name != step.Body {
-			elapsed = r.layerElapsed(name, nowMS)
-		}
-		clips = append(clips, clip)
-		times = append(times, rigClipTime(clip, elapsed))
+	var pose rigPose
+	if !r.evaluateStepPoseLocked(step, bodyElapsed, nowMS, &pose) {
+		return nil
 	}
-	return r.rig.renderClipsTimed(clips, times, size)
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	r.rig.rasterizePoseIntoNRGBA(dst, &pose, false)
+	return dst
 }
 
 // layerElapsed is the time since this layer clip was first shown. Later body
@@ -942,6 +1391,18 @@ func (r *CharacterRenderer) TriggerClip(clip string, nowMS int64) bool {
 	r.deferredEvent = ""
 	r.transitionToLockedWithoutExit(step, nowMS)
 	return true
+}
+
+// ClipCue returns the authored sound cue name for clip, or empty if none.
+func (r *CharacterRenderer) ClipCue(clip string) string {
+	if r == nil || r.rig == nil || clip == "" {
+		return ""
+	}
+	c := r.rig.Clip(clip)
+	if c == nil {
+		return ""
+	}
+	return c.Cue
 }
 
 // PlayingBody is the body clip on screen. The drag hold uses it so a long
@@ -1174,86 +1635,323 @@ func (r *RigRenderer) renderClipsTimed(clips []*RigClip, times []int, size int) 
 	if r == nil || r.rig == nil || size <= 0 || len(clips) == 0 || len(times) != len(clips) {
 		return nil
 	}
-	for _, clip := range clips {
-		if clip == nil {
-			return nil
-		}
+	startT := time.Now()
+	var pose rigPose
+	if !r.evaluateClipsPose(clips, times, &pose) {
+		return nil
 	}
-
-	// Optional per-state head bone offset (from join.state_head_offset).
-	headOff := r.joinHeadOffsetForClips(clips, times)
-
-	bones := make([]rigTransform, len(r.rig.Bones))
-	for _, index := range r.parentOrder {
-		bone := r.rig.Bones[index]
-		local := rigTransform{x: bone.X, y: bone.Y, rotation: bone.Rotate, sx: nonZero(bone.ScaleX), sy: nonZero(bone.ScaleY)}
-		for i, clip := range clips {
-			local = applyRigTrack(local, clip.Tracks[bone.Name], times[i])
-		}
-		if r.join.enabled && r.join.headBone != "" && bone.Name == r.join.headBone {
-			local.x += headOff.X
-			local.y += headOff.Y
-		}
-		if bone.Parent != "" {
-			local = combineRigTransform(bones[r.boneIndex[bone.Parent]], local)
-		}
-		bones[index] = local
-	}
-
-	// When multi-part packs play body-only clips (no expression alpha tracks),
-	// empty trackAlpha defaults to 1.0 and would stack every face/head layer.
-	// If no clip drives expression visibility, show only the idle expression.
-	exprDriven := clipsDriveExpressionAlpha(clips, r.slots)
-
 	out := image.NewNRGBA(image.Rect(0, 0, size, size))
-	var bodyWorld rigTransform
-	var bodyTexture *image.NRGBA
-	var bodyAlpha float64
-	for _, slot := range r.slots {
-		bone, ok := r.boneIndex[slot.Bone]
-		if !ok {
-			continue
-		}
-		if view := r.adornments.Load(); view != nil && view.owned[slot.Name] && !view.visible[slot.Name] {
-			continue
-		}
-		texture := r.textures[safeRel(slot.Texture)]
-		if texture == nil {
-			continue
-		}
-		local := rigTransform{x: slot.X, y: slot.Y, rotation: slot.Rotate, sx: nonZero(slot.ScaleX), sy: nonZero(slot.ScaleY)}
-		alpha := 1.0
-		for i, clip := range clips {
-			// Slot tracks may key either the slot name (slot_h_idle) or the bone
-			// name (h_idle). Multi-part packs author expression alpha on bones.
-			local = applyRigTrack(local, clip.Tracks[slot.Name], times[i])
-			if slot.Bone != "" && slot.Bone != slot.Name {
-				local = applyRigTrack(local, clip.Tracks[slot.Bone], times[i])
-			}
-			alpha *= trackAlpha(clip.Tracks[slot.Name], times[i])
-			if slot.Bone != "" && slot.Bone != slot.Name {
-				alpha *= trackAlpha(clip.Tracks[slot.Bone], times[i])
-			}
-		}
-		// Body-only multi-head: hide non-idle expression layers (hair stays).
-		if r.multiHead && !exprDriven && isExpressionHeadSlot(slot) && !isHairSlot(slot) && !isIdleExpressionSlot(slot) {
-			continue
-		}
-		if alpha < 0.02 {
-			continue // skip fully hidden expression heads
-		}
-		world := combineRigTransform(bones[bone], local)
-		if r.join.enabled && slot.Name == r.join.bodySlot {
-			bodyWorld, bodyTexture, bodyAlpha = world, texture, alpha
-		}
-		drawRigTexture(out, texture, world, alpha)
+	r.rasterizePoseIntoNRGBA(out, &pose, false)
+	r.renderMetrics.record(time.Since(startT).Nanoseconds(), false)
+	return out
+}
+
+// evaluateClipsPose evaluates bone local transforms and slot states into a
+// stack-allocated rigPose using precompiled clip track indices (zero map
+// lookups and zero heap allocations per frame).
+func (r *RigRenderer) evaluateClipsPose(clips []*RigClip, times []int, out *rigPose) bool {
+	if r == nil || r.rig == nil || out == nil || len(clips) == 0 || len(times) != len(clips) {
+		return false
 	}
+	cr := r.ensureCompiled()
+	if cr == nil {
+		return false
+	}
+	boneCount := len(r.rig.Bones)
+	slotCount := len(cr.slots)
+	if boneCount > maxRigBones {
+		boneCount = maxRigBones
+	}
+	if slotCount > maxRigSlots {
+		slotCount = maxRigSlots
+	}
+
+	var cClipsBuf [8]*compiledClip
+	n := len(clips)
+	if n > len(cClipsBuf) {
+		n = len(cClipsBuf)
+	}
+	exprDriven := false
+	for i := 0; i < n; i++ {
+		clip := clips[i]
+		if clip == nil {
+			return false
+		}
+		cc := cr.clips[clip]
+		if cc == nil {
+			// Rare fallback for dynamically synthesized clips not in r.clips.
+			cc = compileOneClip(clip, r.rig.Bones, cr.slots, nil)
+		}
+		cClipsBuf[i] = cc
+		if cc.drivesExprAlpha {
+			exprDriven = true
+		}
+	}
+	cClips := cClipsBuf[:n]
+
+	out.boneCount = boneCount
+	out.slotCount = slotCount
+	out.exprDriven = exprDriven
+
+	// 1. Evaluate bone local transforms (prior to parent hierarchy combination,
+	// so pose-space crossfade and micro-life springs operate cleanly in local space).
+	for i := 0; i < boneCount; i++ {
+		bone := r.rig.Bones[i]
+		local := rigTransform{x: bone.X, y: bone.Y, rotation: bone.Rotate, sx: nonZero(bone.ScaleX), sy: nonZero(bone.ScaleY)}
+		for ci := 0; ci < n; ci++ {
+			if frames := cClips[ci].boneTracks[i]; len(frames) > 0 {
+				local = applyRigTrack(local, frames, times[ci])
+			}
+		}
+		out.bones[i] = local
+	}
+
+	// 2. Evaluate slot local transforms, alphas, tints, and optional texture swaps.
+	adorn := r.adornments.Load()
+	bestHeadAlpha := 0.0
+	bestHeadState := ""
+	needHeadOff := r.join.enabled && len(r.join.stateHeadOffset) > 0 && cr.headBoneIdx >= 0
+
+	for i := 0; i < slotCount; i++ {
+		cs := &cr.slots[i]
+		sp := &out.slots[i]
+		sp.visible = false
+		if cs.boneIdx < 0 || cs.boneIdx >= boneCount || cs.tex == nil {
+			continue
+		}
+		if adorn != nil && adorn.owned[cs.slot.Name] && !adorn.visible[cs.slot.Name] {
+			continue
+		}
+		if r.multiHead && !exprDriven && cs.isExprHead && !cs.isHair && !cs.isIdleExpr {
+			continue
+		}
+
+		local := rigTransform{x: cs.slot.X, y: cs.slot.Y, rotation: cs.slot.Rotate, sx: nonZero(cs.slot.ScaleX), sy: nonZero(cs.slot.ScaleY)}
+		alpha := 1.0
+		tintR, tintG, tintB := uint8(255), uint8(255), uint8(255)
+		tinted := false
+		tex := cs.tex
+
+		for ci := 0; ci < n; ci++ {
+			cc := cClips[ci]
+			tAt := times[ci]
+			if frames := cc.slotTracks[i]; len(frames) > 0 {
+				local, alpha, tintR, tintG, tintB, tinted, tex = applySlotTrack(local, alpha, tintR, tintG, tintB, tinted, tex, frames, tAt, cr.premulTex)
+			}
+			if !cs.sameBoneAsSlot {
+				if frames := cc.boneTracks[cs.boneIdx]; len(frames) > 0 {
+					local, alpha, tintR, tintG, tintB, tinted, tex = applySlotTrack(local, alpha, tintR, tintG, tintB, tinted, tex, frames, tAt, cr.premulTex)
+				}
+			}
+		}
+		if needHeadOff && cs.isExprHead && !cs.isHair && cs.exprState != "" && alpha > bestHeadAlpha {
+			bestHeadAlpha = alpha
+			bestHeadState = cs.exprState
+		}
+		sp.local = local
+		sp.alpha = alpha
+		sp.tintR = tintR
+		sp.tintG = tintG
+		sp.tintB = tintB
+		sp.tinted = tinted
+		sp.tex = tex
+		sp.visible = alpha >= 0.02
+	}
+
+	if needHeadOff && bestHeadAlpha >= 0.5 && bestHeadState != "" {
+		if off, ok := r.join.stateHeadOffset[bestHeadState]; ok {
+			out.bones[cr.headBoneIdx].x += off.X
+			out.bones[cr.headBoneIdx].y += off.Y
+		}
+	}
+	return true
+}
+
+// lerpRigPose blends two evaluated local poses in bone/slot space using a
+// smooth ease-in-out curve and shortest-path angular interpolation.
+func lerpRigPose(prev, cur *rigPose, progress float64, out *rigPose) {
+	t := easeRig(progress, "ease-in-out")
+	out.boneCount = cur.boneCount
+	out.slotCount = cur.slotCount
+	out.exprDriven = cur.exprDriven || prev.exprDriven
+
+	for i := 0; i < cur.boneCount; i++ {
+		if i < prev.boneCount {
+			a, b := prev.bones[i], cur.bones[i]
+			out.bones[i] = rigTransform{
+				x:        lerp(a.x, b.x, t),
+				y:        lerp(a.y, b.y, t),
+				rotation: lerpAngleDeg(a.rotation, b.rotation, t),
+				sx:       lerp(a.sx, b.sx, t),
+				sy:       lerp(a.sy, b.sy, t),
+				skewX:    lerp(a.skewX, b.skewX, t),
+				skewY:    lerp(a.skewY, b.skewY, t),
+			}
+		} else {
+			out.bones[i] = cur.bones[i]
+		}
+	}
+	for i := 0; i < cur.slotCount; i++ {
+		b := cur.slots[i]
+		if i >= prev.slotCount {
+			out.slots[i] = b
+			continue
+		}
+		a := prev.slots[i]
+		if !a.visible && !b.visible {
+			out.slots[i].visible = false
+			continue
+		}
+		aa, ba := a.alpha, b.alpha
+		if !a.visible {
+			aa = 0
+		}
+		if !b.visible {
+			ba = 0
+		}
+		alpha := lerp(aa, ba, t)
+		if alpha < 0.02 {
+			out.slots[i].visible = false
+			continue
+		}
+		var sp rigSlotPose
+		if !a.visible {
+			sp = b
+			sp.alpha = alpha
+		} else if !b.visible {
+			sp = a
+			sp.alpha = alpha
+		} else {
+			sp.local = rigTransform{
+				x:        lerp(a.local.x, b.local.x, t),
+				y:        lerp(a.local.y, b.local.y, t),
+				rotation: lerpAngleDeg(a.local.rotation, b.local.rotation, t),
+				sx:       lerp(a.local.sx, b.local.sx, t),
+				sy:       lerp(a.local.sy, b.local.sy, t),
+				skewX:    lerp(a.local.skewX, b.local.skewX, t),
+				skewY:    lerp(a.local.skewY, b.local.skewY, t),
+			}
+			sp.alpha = alpha
+			if a.tinted || b.tinted {
+				sp.tinted = true
+				sp.tintR = uint8(lerp(float64(a.tintR), float64(b.tintR), t) + 0.5)
+				sp.tintG = uint8(lerp(float64(a.tintG), float64(b.tintG), t) + 0.5)
+				sp.tintB = uint8(lerp(float64(a.tintB), float64(b.tintB), t) + 0.5)
+			} else {
+				sp.tintR, sp.tintG, sp.tintB = 255, 255, 255
+			}
+			if t < 0.5 && a.tex != nil {
+				sp.tex = a.tex
+			} else {
+				sp.tex = b.tex
+			}
+		}
+		sp.visible = true
+		out.slots[i] = sp
+	}
+}
+
+func lerpAngleDeg(a, b, t float64) float64 {
+	delta := b - a
+	for delta > 180 {
+		delta -= 360
+	}
+	for delta < -180 {
+		delta += 360
+	}
+	return a + delta*t
+}
+
+// rasterizePoseIntoNRGBA combines the bone hierarchy once and composites every
+// visible slot onto a pooled premultiplied canvas before unpacking into dst.
+func (r *RigRenderer) rasterizePoseIntoNRGBA(dst *image.NRGBA, pose *rigPose, flipX bool) {
+	if r == nil || dst == nil || pose == nil {
+		return
+	}
+	cr := r.ensureCompiled()
+	if cr == nil {
+		return
+	}
+	size := dst.Bounds().Dx()
+	if size <= 0 || dst.Bounds().Dy() != size {
+		return
+	}
+
+	var worldBones [maxRigBones]rigTransform
+	for _, index := range r.parentOrder {
+		if index < 0 || index >= pose.boneCount {
+			continue
+		}
+		local := pose.bones[index]
+		if p := cr.parentIdx[index]; p >= 0 && p < pose.boneCount {
+			local = combineRigTransform(worldBones[p], local)
+		}
+		worldBones[index] = local
+	}
+
+	poolPtr, premul := borrowPremulCanvas(size)
+	defer releasePremulCanvas(poolPtr)
+
+	var bodyWorld rigTransform
+	var bodyAlpha float64
+	var bodyPivotX, bodyPivotY float64
+	haveBody := false
+
+	dirtyMinX, dirtyMinY := size, size
+	dirtyMaxX, dirtyMaxY := 0, 0
+	anyDrew := false
+	expandDirty := func(x0, y0, x1, y1 int, ok bool) {
+		if !ok {
+			return
+		}
+		anyDrew = true
+		if x0 < dirtyMinX {
+			dirtyMinX = x0
+		}
+		if y0 < dirtyMinY {
+			dirtyMinY = y0
+		}
+		if x1 > dirtyMaxX {
+			dirtyMaxX = x1
+		}
+		if y1 > dirtyMaxY {
+			dirtyMaxY = y1
+		}
+	}
+
+	for i := 0; i < pose.slotCount; i++ {
+		sp := &pose.slots[i]
+		if !sp.visible || sp.tex == nil || sp.alpha < 0.02 {
+			continue
+		}
+		cs := &cr.slots[i]
+		world := combineRigTransform(worldBones[cs.boneIdx], sp.local)
+		if cs.isBodySlot {
+			bodyWorld = world
+			bodyAlpha = sp.alpha
+			bodyPivotX, bodyPivotY = cs.pivotX, cs.pivotY
+			haveBody = true
+		}
+		expandDirty(drawPremulTexture(premul, size, size, sp.tex, world, cs.pivotX, cs.pivotY, sp.alpha, sp.tintR, sp.tintG, sp.tintB, sp.tinted, flipX))
+	}
+
 	// Collar cover: re-draw upper body (or explicit overlay) on top of heads so
 	// clothing hides residual neck plugs — the #1 multi-part failure mode.
-	if r.join.enabled && r.join.collarCover {
-		r.drawCollarCover(out, bodyWorld, bodyTexture, bodyAlpha)
+	if r.join.enabled && r.join.collarCover && haveBody && bodyAlpha > 0 {
+		cover := cr.collarOverlayPremul
+		if cover == nil {
+			cover = cr.collarCoverPremul
+		}
+		if cover != nil {
+			expandDirty(drawPremulTexture(premul, size, size, cover, bodyWorld, bodyPivotX, bodyPivotY, bodyAlpha, 255, 255, 255, false, flipX))
+		}
 	}
-	return out
+
+	if !anyDrew {
+		clear(dst.Pix)
+		return
+	}
+	premulToNRGBARect(dst.Pix, premul, size, dirtyMinX, dirtyMinY, dirtyMaxX, dirtyMaxY)
 }
 
 // joinHeadOffsetForClips returns a head bone offset when exactly one expression
@@ -1530,7 +2228,42 @@ func combineRigTransform(parent, local rigTransform) rigTransform {
 	cos, sin := math.Cos(radians), math.Sin(radians)
 	x := local.x * parent.sx
 	y := local.y * parent.sy
-	return rigTransform{x: parent.x + x*cos - y*sin, y: parent.y + x*sin + y*cos, rotation: parent.rotation + local.rotation, sx: parent.sx * local.sx, sy: parent.sy * local.sy}
+	return rigTransform{
+		x:        parent.x + x*cos - y*sin,
+		y:        parent.y + x*sin + y*cos,
+		rotation: parent.rotation + local.rotation,
+		sx:       parent.sx * local.sx,
+		sy:       parent.sy * local.sy,
+		skewX:    parent.skewX + local.skewX,
+		skewY:    parent.skewY + local.skewY,
+	}
+}
+
+func findKeyframeSpan(frames []RigKeyframe, at int) (before, after RigKeyframe) {
+	n := len(frames)
+	if at >= frames[n-1].AtMS {
+		last := frames[n-1]
+		return last, last
+	}
+	if n <= 8 {
+		for i := 1; i < n; i++ {
+			if frames[i].AtMS >= at {
+				return frames[i-1], frames[i]
+			}
+		}
+		last := frames[n-1]
+		return last, last
+	}
+	lo, hi := 1, n-1
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if frames[mid].AtMS < at {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return frames[lo-1], frames[lo]
 }
 
 func applyRigTrack(base rigTransform, frames []RigKeyframe, at int) rigTransform {
@@ -1544,15 +2277,11 @@ func applyRigTrack(base rigTransform, frames []RigKeyframe, at int) rigTransform
 		base.rotation += first.Rotate
 		base.sx *= nonZero(first.ScaleX)
 		base.sy *= nonZero(first.ScaleY)
+		base.skewX += first.SkewX
+		base.skewY += first.SkewY
 		return base
 	}
-	before, after := frames[0], frames[len(frames)-1]
-	for i := 1; i < len(frames); i++ {
-		if frames[i].AtMS >= at {
-			before, after = frames[i-1], frames[i]
-			break
-		}
-	}
+	before, after := findKeyframeSpan(frames, at)
 	t := 0.0
 	if after.AtMS > before.AtMS {
 		t = float64(at-before.AtMS) / float64(after.AtMS-before.AtMS)
@@ -1563,7 +2292,117 @@ func applyRigTrack(base rigTransform, frames []RigKeyframe, at int) rigTransform
 	base.rotation += lerp(before.Rotate, after.Rotate, t)
 	base.sx *= nonZero(lerp(nonZero(before.ScaleX), nonZero(after.ScaleX), t))
 	base.sy *= nonZero(lerp(nonZero(before.ScaleY), nonZero(after.ScaleY), t))
+	base.skewX += lerp(before.SkewX, after.SkewX, t)
+	base.skewY += lerp(before.SkewY, after.SkewY, t)
 	return base
+}
+
+func lookupSwapTex(texMap map[string]*premulTexture, name string) *premulTexture {
+	if texMap == nil || name == "" {
+		return nil
+	}
+	if swap := texMap[name]; swap != nil {
+		return swap
+	}
+	return texMap[safeRel(name)]
+}
+
+// applySlotTrack evaluates transform, alpha, tint, and texture swap in a single
+// keyframe lookup pass per track.
+func applySlotTrack(
+	base rigTransform,
+	alpha float64,
+	tintR, tintG, tintB uint8,
+	tinted bool,
+	tex *premulTexture,
+	frames []RigKeyframe,
+	at int,
+	texMap map[string]*premulTexture,
+) (rigTransform, float64, uint8, uint8, uint8, bool, *premulTexture) {
+	if len(frames) == 0 {
+		return base, alpha, tintR, tintG, tintB, tinted, tex
+	}
+	if at <= frames[0].AtMS {
+		first := frames[0]
+		base.x += first.X
+		base.y += first.Y
+		base.rotation += first.Rotate
+		base.sx *= nonZero(first.ScaleX)
+		base.sy *= nonZero(first.ScaleY)
+		base.skewX += first.SkewX
+		base.skewY += first.SkewY
+		if first.Alpha != nil {
+			alpha *= math.Max(0, math.Min(1, *first.Alpha))
+		}
+		if first.Tint != "" {
+			if r, g, b, ok := parseHexTint(first.Tint); ok {
+				tintR, tintG, tintB = mulTint(tintR, r), mulTint(tintG, g), mulTint(tintB, b)
+				tinted = true
+			}
+		}
+		if swap := lookupSwapTex(texMap, first.Texture); swap != nil {
+			tex = swap
+		}
+		return base, alpha, tintR, tintG, tintB, tinted, tex
+	}
+	before, after := findKeyframeSpan(frames, at)
+	rawT := 0.0
+	if after.AtMS > before.AtMS {
+		rawT = float64(at-before.AtMS) / float64(after.AtMS-before.AtMS)
+	}
+	t := easeRig(rawT, after.Ease)
+	base.x += lerp(before.X, after.X, t)
+	base.y += lerp(before.Y, after.Y, t)
+	base.rotation += lerp(before.Rotate, after.Rotate, t)
+	base.sx *= nonZero(lerp(nonZero(before.ScaleX), nonZero(after.ScaleX), t))
+	base.sy *= nonZero(lerp(nonZero(before.ScaleY), nonZero(after.ScaleY), t))
+	base.skewX += lerp(before.SkewX, after.SkewX, t)
+	base.skewY += lerp(before.SkewY, after.SkewY, t)
+
+	if before.Alpha != nil || after.Alpha != nil {
+		a, b := 1.0, 1.0
+		if before.Alpha != nil {
+			a = *before.Alpha
+		}
+		if after.Alpha != nil {
+			b = *after.Alpha
+		}
+		alpha *= math.Max(0, math.Min(1, lerp(a, b, t)))
+	}
+	if before.Tint != "" || after.Tint != "" {
+		r1, g1, b1 := uint8(255), uint8(255), uint8(255)
+		r2, g2, b2 := uint8(255), uint8(255), uint8(255)
+		ok1, ok2 := false, false
+		if before.Tint != "" {
+			r1, g1, b1, ok1 = parseHexTint(before.Tint)
+		}
+		if after.Tint != "" {
+			r2, g2, b2, ok2 = parseHexTint(after.Tint)
+		}
+		if ok1 || ok2 {
+			mr := uint8(clampFloat(lerp(float64(r1), float64(r2), t)+0.5, 0, 255))
+			mg := uint8(clampFloat(lerp(float64(g1), float64(g2), t)+0.5, 0, 255))
+			mb := uint8(clampFloat(lerp(float64(b1), float64(b2), t)+0.5, 0, 255))
+			tintR, tintG, tintB = mulTint(tintR, mr), mulTint(tintG, mg), mulTint(tintB, mb)
+			tinted = true
+		}
+	}
+	if (before.Texture != "" || after.Texture != "") && texMap != nil {
+		pick := before.Texture
+		if rawT >= 1 && after.Texture != "" {
+			pick = after.Texture
+		} else if pick == "" && rawT >= 0.5 {
+			pick = after.Texture
+		}
+		if swap := lookupSwapTex(texMap, pick); swap != nil {
+			tex = swap
+		}
+	}
+	return base, alpha, tintR, tintG, tintB, tinted, tex
+}
+
+func mulTint(a, b uint8) uint8 {
+	return uint8((uint32(a)*uint32(b) + 127) / 255)
 }
 
 func trackAlpha(frames []RigKeyframe, at int) float64 {
@@ -1576,13 +2415,7 @@ func trackAlpha(frames []RigKeyframe, at int) float64 {
 		}
 		return 1
 	}
-	before, after := frames[0], frames[len(frames)-1]
-	for i := 1; i < len(frames); i++ {
-		if frames[i].AtMS >= at {
-			before, after = frames[i-1], frames[i]
-			break
-		}
-	}
+	before, after := findKeyframeSpan(frames, at)
 	a, b := 1.0, 1.0
 	if before.Alpha != nil {
 		a = *before.Alpha
@@ -1599,12 +2432,52 @@ func trackAlpha(frames []RigKeyframe, at int) float64 {
 
 func easeRig(t float64, mode string) float64 {
 	t = math.Max(0, math.Min(1, t))
-	switch strings.ToLower(mode) {
+	switch mode {
+	case "", "linear":
+		return t
+	case "ease-in":
+		return t * t * t
 	case "ease-out":
-		return 1 - math.Pow(1-t, 3)
+		u := 1 - t
+		return 1 - u*u*u
 	case "ease-in-out":
 		return t * t * (3 - 2*t)
+	case "spring":
+		// Damped harmonic overshoot: smooth arrival with lively follow-through.
+		if t <= 0 {
+			return 0
+		}
+		if t >= 1 {
+			return 1
+		}
+		return 1.0 - math.Exp(-6.0*t)*math.Cos(2.5*math.Pi*t)
+	case "bounce":
+		// Elastic settle curve suited for jumps, hops, and cheerful pops.
+		const n1 = 7.5625
+		const d1 = 2.75
+		switch {
+		case t < 1/d1:
+			return n1 * t * t
+		case t < 2/d1:
+			u := t - 1.5/d1
+			return n1*u*u + 0.75
+		case t < 2.5/d1:
+			u := t - 2.25/d1
+			return n1*u*u + 0.9375
+		default:
+			u := t - 2.625/d1
+			return n1*u*u + 0.984375
+		}
+	case "step":
+		if t >= 1 {
+			return 1
+		}
+		return 0
 	default:
+		lower := strings.ToLower(mode)
+		if lower != mode {
+			return easeRig(t, lower)
+		}
 		return t
 	}
 }

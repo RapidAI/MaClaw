@@ -41,10 +41,26 @@ assets:
       - rig/arm-l.png
       - rig/arm-r.png
       - rig/head.png
+      - rig/ear-l.png
+      - rig/ear-r.png
       - rig/braid.png
       - rig/braid-tip.png
+      - rig/brow.png
+      - rig/blush.png
       - rig/mouth.png
+      - rig/mouth-open.png
+      - rig/mouth-cat.png
       - rig/eyes.png
+      - rig/eyes-happy.png
+      - rig/eyes-star.png
+      - rig/eyes-sleepy.png
+      - rig/fx-empty.png
+      - rig/fx-heart.png
+      - rig/fx-sparkle.png
+      - rig/fx-note.png
+      - rig/fx-zzz.png
+      - rig/fx-question.png
+      - rig/fx-sweat.png
       - rig/mouse-charm.png
       - rig/slipper.png
       - rig/mouse-pet.png
@@ -77,10 +93,26 @@ variants:
           - rig/arm-l.png
           - rig/arm-r.png
           - rig/head.png
+          - rig/ear-l.png
+          - rig/ear-r.png
           - rig/braid.png
           - rig/braid-tip.png
+          - rig/brow.png
+          - rig/blush.png
           - rig/mouth.png
+          - rig/mouth-open.png
+          - rig/mouth-cat.png
           - rig/eyes.png
+          - rig/eyes-happy.png
+          - rig/eyes-star.png
+          - rig/eyes-sleepy.png
+          - rig/fx-empty.png
+          - rig/fx-heart.png
+          - rig/fx-sparkle.png
+          - rig/fx-note.png
+          - rig/fx-zzz.png
+          - rig/fx-question.png
+          - rig/fx-sweat.png
           - rig/mouse-charm.png
           - rig/slipper.png
           - rig/mouse-pet.png

@@ -1078,6 +1078,31 @@ func (a *App) GetPetPackRuntimeInfo() PetPackRuntimeInfo {
 	return info
 }
 
+// GetPetCompanionStatus returns the companionship & nurturing snapshot (bond
+// level, XP, mood, energy, streak, rearing stage, milestones, cooldowns, and
+// animation engine perf telemetry) for the given pack (or active pet if empty).
+func (a *App) GetPetCompanionStatus(packID string) PetCompanionStatus {
+	if a == nil {
+		return PetCompanionStatus{}
+	}
+	return a.getPetCompanionStatusAt(packID, time.Now())
+}
+
+// PerformPetCareAction executes one nurturing care interaction ("pet", "feed",
+// "play", "nap"), updates SQLite companionship state and rearing progress,
+// plays the corresponding animation + timed emotion + cue on the live desktop
+// pet, and notifies any open settings panel.
+func (a *App) PerformPetCareAction(action string) PetCareActionResult {
+	if a == nil {
+		return PetCareActionResult{OK: false, Action: action, Message: "unavailable"}
+	}
+	res := a.performPetCareActionAt("", action, time.Now())
+	if res.OK {
+		a.emitEvent("pet:companion-updated", res.Status)
+	}
+	return res
+}
+
 // EnsurePetPackRegistryScanned forces registry init before config sanitize paths that need allowlist.
 func EnsurePetPackRegistryScanned() {
 	_ = petpack.EnsureGlobal()

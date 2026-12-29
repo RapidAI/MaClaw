@@ -36,6 +36,13 @@ var actionCues = map[string][]RigTone{
 	// sing is a short melody, distinct from the two-note speak blip. It is the
 	// one action cue the Windows host still plays while the pet is speaking.
 	"sing": {{Hz: 523, Ms: 80}, {Hz: 659, Ms: 70}, {Hz: 784, Ms: 80}, {Hz: 1046, Ms: 100}},
+	// Companion & nurturing interaction cues.
+	"purr":     {{Hz: 330, Ms: 45}, {Hz: 392, Ms: 55}, {Hz: 330, Ms: 45}},
+	"eat":      {{Hz: 659, Ms: 26}, {Hz: 784, Ms: 26}, {Hz: 988, Ms: 38}},
+	"play":     {{Hz: 880, Ms: 28}, {Hz: 1174, Ms: 32}, {Hz: 1568, Ms: 44}},
+	"yawn":     {{Hz: 587, Ms: 65}, {Hz: 440, Ms: 85}},
+	"sparkle":  {{Hz: 1318, Ms: 24}, {Hz: 1568, Ms: 28}, {Hz: 1976, Ms: 40}},
+	"level_up": {{Hz: 523, Ms: 36}, {Hz: 659, Ms: 36}, {Hz: 784, Ms: 40}, {Hz: 1046, Ms: 72}},
 }
 
 // ClampActionToneHz limits a host beep to the range ValidateRig accepts.

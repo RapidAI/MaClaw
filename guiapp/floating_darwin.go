@@ -14,6 +14,7 @@ import "C"
 import (
 	_ "embed"
 	"fmt"
+	"image"
 	"log"
 	"os"
 	"os/exec"
@@ -56,6 +57,7 @@ type darwinFloatingWindow struct {
 	paintGen             uint64
 	configGen            uint64
 	painting             int32
+	frameBuf             *image.NRGBA
 	lastFrameSig         uint64
 	haveFrameSig         bool
 	lastFaceLeft         bool
@@ -220,7 +222,12 @@ func (w *darwinFloatingWindow) stopAnimationLocked() {
 }
 
 func (w *darwinFloatingWindow) animationLoop(stop <-chan struct{}) {
-	ticker := time.NewTicker(50 * time.Millisecond)
+	const (
+		activeInterval = 33 * time.Millisecond
+		idleInterval   = 50 * time.Millisecond
+	)
+	curInterval := idleInterval
+	ticker := time.NewTicker(curInterval)
 	defer ticker.Stop()
 	w.paintAnimatedFrame()
 	for {
@@ -229,6 +236,14 @@ func (w *darwinFloatingWindow) animationLoop(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 			w.paintAnimatedFrame()
+			nextInterval := idleInterval
+			if w.anim.WantsHighCadence(time.Now()) {
+				nextInterval = activeInterval
+			}
+			if nextInterval != curInterval {
+				curInterval = nextInterval
+				ticker.Reset(curInterval)
+			}
 			select {
 			case <-ticker.C:
 			default:
@@ -288,7 +303,12 @@ func (w *darwinFloatingWindow) paintOnce() bool {
 	var frameW, frameH, frameStride int
 	var frameOK bool
 	if !skipRender {
-		framePix, frameW, frameH, frameStride, frameOK = nrgbaBytes(w.anim.Render(now))
+		// paintOnce is serialized by atomic.CompareAndSwapInt32(&w.painting, 0, 1),
+		// so reusing w.frameBuf here eliminates per-frame 230KB-920KB allocations.
+		if pixels > 0 && (w.frameBuf == nil || w.frameBuf.Bounds().Dx() != pixels || w.frameBuf.Bounds().Dy() != pixels) {
+			w.frameBuf = image.NewNRGBA(image.Rect(0, 0, pixels, pixels))
+		}
+		framePix, frameW, frameH, frameStride, frameOK = nrgbaBytes(w.anim.RenderInto(w.frameBuf, now, false))
 	}
 	w.mu.Lock()
 	stale := !w.created || w.paintGen != gen || w.configGen != cfg
@@ -732,6 +752,42 @@ func (w *darwinFloatingWindow) PlayPetClickClip(clip string) {
 	if w.anim.TriggerClip(clip, time.Now()) {
 		w.invalidateFrameLocked()
 	}
+}
+
+func (w *darwinFloatingWindow) PlayPetCareReaction(clip, expression, gaze, cue string, holdMS int64) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.petQuietMode || w.petReducedMotion || !w.petMotionEnabled {
+		w.mu.Unlock()
+		return
+	}
+	soundOn := w.petMotionSound
+	quiet := w.petQuietMode
+	reduced := w.petReducedMotion
+	state := w.petRuntimeState
+	w.mu.Unlock()
+
+	if w.anim.TriggerCareReaction(clip, expression, gaze, holdMS, time.Now()) {
+		w.mu.Lock()
+		w.invalidateFrameLocked()
+		w.mu.Unlock()
+	}
+	if cue != "" && actionSoundAllowed(soundOn, quiet, reduced, state, cue) {
+		w.playActionSound(cue)
+	}
+}
+
+func (w *darwinFloatingWindow) PetAnimationPerf() PetAnimationPerfSummary {
+	if w == nil {
+		return PetAnimationPerfSummary{}
+	}
+	targetFPS := 20
+	if w.anim.WantsHighCadence(time.Now()) {
+		targetFPS = 30
+	}
+	return w.anim.AnimationPerf(targetFPS)
 }
 
 //export maclawDarwinPetDragged

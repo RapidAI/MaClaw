@@ -23,10 +23,25 @@ type Rig struct {
 	Version int `json:"version"`
 	// Join controls multi-part neck/shoulder compositing aids. Optional and
 	// ignored by packs that do not use body+expression-head paper-dolls.
-	Join  *RigJoin           `json:"join,omitempty"`
-	Bones []RigBone          `json:"bones"`
-	Slots []RigSlot          `json:"slots"`
-	Clips map[string]RigClip `json:"clips"`
+	Join    *RigJoin           `json:"join,omitempty"`
+	Bones   []RigBone          `json:"bones"`
+	Slots   []RigSlot          `json:"slots"`
+	Springs []RigSpring        `json:"springs,omitempty"`
+	Clips   map[string]RigClip `json:"clips"`
+}
+
+// RigSpring declares declarative 2nd-order spring-damper secondary motion on a
+// bone (e.g. hair strands, ears, tail, hanging charms). It is pure numeric
+// data with bounded parameters — no scripts or external state.
+type RigSpring struct {
+	Bone       string  `json:"bone"`
+	Stiffness  float64 `json:"stiffness,omitempty"`   // 20..500 (default 140)
+	Damping    float64 `json:"damping,omitempty"`     // 1..60 (default 12)
+	MaxAngle   float64 `json:"max_angle,omitempty"`   // 1..65 deg (default 24)
+	DragFactor float64 `json:"drag_factor,omitempty"` // 0..3.0 inertia coupling (default 0.6)
+	Gravity    float64 `json:"gravity,omitempty"`     // -1..1 settle bias
+	WindAmp    float64 `json:"wind_amp,omitempty"`    // 0..15 ambient sway deg
+	WindFreq   float64 `json:"wind_freq,omitempty"`   // 0.1..4.0 Hz (default 0.6)
 }
 
 // RigJoin is the engine-side neck join contract for multi-part characters.
@@ -92,7 +107,11 @@ type RigSlot struct {
 	Rotate  float64 `json:"rotate,omitempty"`
 	ScaleX  float64 `json:"scale_x,omitempty"`
 	ScaleY  float64 `json:"scale_y,omitempty"`
-	Z       int     `json:"z,omitempty"`
+	// PivotX and PivotY set the normalized texture anchor in (0..1].
+	// Omitted or 0 defaults to 0.5 (geometric center) for backward compatibility.
+	PivotX float64 `json:"pivot_x,omitempty"`
+	PivotY float64 `json:"pivot_y,omitempty"`
+	Z      int     `json:"z,omitempty"`
 }
 
 type RigClip struct {
@@ -132,26 +151,35 @@ type RigKeyframe struct {
 	Rotate float64  `json:"rotate,omitempty"`
 	ScaleX float64  `json:"scale_x,omitempty"`
 	ScaleY float64  `json:"scale_y,omitempty"`
+	SkewX  float64  `json:"skew_x,omitempty"`
+	SkewY  float64  `json:"skew_y,omitempty"`
 	Alpha  *float64 `json:"alpha,omitempty"`
-	Ease   string   `json:"ease,omitempty"`
+	// Tint is an optional #RRGGBB color multiplier for expressive lighting or blush.
+	Tint string `json:"tint,omitempty"`
+	// Texture optionally swaps a slot's declared texture at this keyframe
+	// (e.g. eye expressions, mouth shapes, emotion micro-FX).
+	Texture string `json:"texture,omitempty"`
+	Ease    string `json:"ease,omitempty"`
 }
 
 const (
-	maxRigBones     = 24
-	maxRigSlots     = 32
-	maxRigTextures  = 32
-	maxRigKeyframes = 240
-	// A full-body action library (walk, run, jump, bend, plus idle phases)
-	// does not fit in the original 1,200-keyframe cap. 4,800 is still a hard
-	// budget: per-track 240 and the texture caps are unchanged.
-	maxRigTotalKeyframes = 4800
+	maxRigBones     = 48
+	maxRigSlots     = 64
+	maxRigTextures  = 64
+	maxRigKeyframes = 360
+	maxRigSprings   = 16
+	// Rich multi-part rigs (separate ears, brows, facial expressions, emotion FX,
+	// and full-body choreography) need headroom beyond 4,800 keyframes while
+	// staying strictly bounded for safety and fast load times.
+	maxRigTotalKeyframes = 16000
 	maxRigTravelX        = 256
 	maxRigSoundTones     = 4
-	// A pet is rendered at 56–136px. These bounds keep an apparently small,
+	maxRigSkewDeg        = 45
+	// A pet is rendered at 56–240px. These bounds keep an apparently small,
 	// compressed image from expanding into an unreasonable amount of memory.
 	maxRigTextureBytes   = 512 * 1024
 	maxRigTextureEdge    = 1024
-	maxRigTexturePixels  = 4 * 1024 * 1024
+	maxRigTexturePixels  = 8 * 1024 * 1024
 	maxStaticFrameBytes  = 512 * 1024
 	maxStaticFrameEdge   = 1024
 	maxStaticFramePixels = 4 * 1024 * 1024
@@ -289,6 +317,15 @@ func ValidateRig(rig *Rig, assets *PetPackRigAssets) error {
 		if !textures[safeRel(slot.Texture)] {
 			return fmt.Errorf("slot %q references undeclared texture", slot.Name)
 		}
+		if math.IsNaN(slot.PivotX) || math.IsInf(slot.PivotX, 0) || slot.PivotX < 0 || slot.PivotX > 1 {
+			return fmt.Errorf("slot %q pivot_x must be in 0..1", slot.Name)
+		}
+		if math.IsNaN(slot.PivotY) || math.IsInf(slot.PivotY, 0) || slot.PivotY < 0 || slot.PivotY > 1 {
+			return fmt.Errorf("slot %q pivot_y must be in 0..1", slot.Name)
+		}
+	}
+	if err := validateRigSprings(rig.Springs, bones); err != nil {
+		return err
 	}
 	totalKeyframes := 0
 	for clipName, clip := range rig.Clips {
@@ -314,8 +351,22 @@ func ValidateRig(rig *Rig, assets *PetPackRigAssets) error {
 				if frame.AtMS < 0 || frame.AtMS > clip.DurationMS || frame.AtMS <= last {
 					return fmt.Errorf("clip %q track %q keyframes must be strictly increasing", clipName, track)
 				}
-				if frame.Ease != "" && frame.Ease != "linear" && frame.Ease != "ease-out" && frame.Ease != "ease-in-out" {
+				if !isValidRigEase(frame.Ease) {
 					return fmt.Errorf("clip %q track %q has unsupported easing", clipName, track)
+				}
+				if math.IsNaN(frame.SkewX) || math.IsInf(frame.SkewX, 0) || math.Abs(frame.SkewX) > maxRigSkewDeg ||
+					math.IsNaN(frame.SkewY) || math.IsInf(frame.SkewY, 0) || math.Abs(frame.SkewY) > maxRigSkewDeg {
+					return fmt.Errorf("clip %q track %q skew exceeds ±%d degrees", clipName, track, maxRigSkewDeg)
+				}
+				if frame.Tint != "" {
+					if _, _, _, ok := parseHexTint(frame.Tint); !ok {
+						return fmt.Errorf("clip %q track %q has invalid tint %q", clipName, track, frame.Tint)
+					}
+				}
+				if frame.Texture != "" {
+					if !textures[safeRel(frame.Texture)] {
+						return fmt.Errorf("clip %q track %q references undeclared texture %q", clipName, track, frame.Texture)
+					}
 				}
 				last = frame.AtMS
 			}
@@ -323,6 +374,71 @@ func ValidateRig(rig *Rig, assets *PetPackRigAssets) error {
 	}
 	if err := validateRigJoin(rig.Join, textures); err != nil {
 		return err
+	}
+	return nil
+}
+
+func isValidRigEase(mode string) bool {
+	switch strings.ToLower(mode) {
+	case "", "linear", "ease-in", "ease-out", "ease-in-out", "spring", "bounce", "step":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseHexTint(s string) (r, g, b uint8, ok bool) {
+	if len(s) != 7 || s[0] != '#' {
+		return 255, 255, 255, false
+	}
+	var vals [6]uint8
+	for i := 0; i < 6; i++ {
+		c := s[i+1]
+		switch {
+		case c >= '0' && c <= '9':
+			vals[i] = c - '0'
+		case c >= 'a' && c <= 'f':
+			vals[i] = c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			vals[i] = c - 'A' + 10
+		default:
+			return 255, 255, 255, false
+		}
+	}
+	return (vals[0] << 4) | vals[1], (vals[2] << 4) | vals[3], (vals[4] << 4) | vals[5], true
+}
+
+func validateRigSprings(springs []RigSpring, bones map[string]bool) error {
+	if len(springs) > maxRigSprings {
+		return fmt.Errorf("rig exceeds %d springs", maxRigSprings)
+	}
+	seen := make(map[string]bool, len(springs))
+	for _, sp := range springs {
+		if !bones[sp.Bone] || seen[sp.Bone] {
+			return fmt.Errorf("invalid or duplicate spring bone %q", sp.Bone)
+		}
+		seen[sp.Bone] = true
+		if sp.Stiffness != 0 && (math.IsNaN(sp.Stiffness) || sp.Stiffness < 20 || sp.Stiffness > 500) {
+			return fmt.Errorf("spring %q stiffness must be in 20..500", sp.Bone)
+		}
+		if sp.Damping != 0 && (math.IsNaN(sp.Damping) || sp.Damping < 1 || sp.Damping > 60) {
+			return fmt.Errorf("spring %q damping must be in 1..60", sp.Bone)
+		}
+		if sp.MaxAngle != 0 && (math.IsNaN(sp.MaxAngle) || sp.MaxAngle < 1 || sp.MaxAngle > 65) {
+			return fmt.Errorf("spring %q max_angle must be in 1..65", sp.Bone)
+		}
+		if sp.DragFactor != 0 && (math.IsNaN(sp.DragFactor) || sp.DragFactor < 0 || sp.DragFactor > 3.0) {
+			return fmt.Errorf("spring %q drag_factor must be in 0..3", sp.Bone)
+		}
+		if math.IsNaN(sp.Gravity) || sp.Gravity < -1 || sp.Gravity > 1 {
+			return fmt.Errorf("spring %q gravity must be in -1..1", sp.Bone)
+		}
+		if sp.WindAmp != 0 && (math.IsNaN(sp.WindAmp) || sp.WindAmp < 0 || sp.WindAmp > 15) {
+			return fmt.Errorf("spring %q wind_amp must be in 0..15", sp.Bone)
+		}
+		if sp.WindFreq != 0 && (math.IsNaN(sp.WindFreq) || sp.WindFreq < 0.1 || sp.WindFreq > 4.0) {
+			return fmt.Errorf("spring %q wind_freq must be in 0.1..4", sp.Bone)
+		}
 	}
 	return nil
 }

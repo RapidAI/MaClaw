@@ -6,7 +6,13 @@
     "focused",
     "pleased",
     "concerned",
-    "tired"
+    "tired",
+    "excited",
+    "affectionate",
+    "sleepy",
+    "playful",
+    "proud",
+    "shy"
   ],
   "layers": [
     "body",
@@ -78,8 +84,24 @@
       "cooldown_ms": 14000,
       "moods": [
         "calm",
-        "tired"
+        "tired",
+        "sleepy"
       ]
+    },
+    "idle_ear_twitch": {
+      "enter": "idle_ear_twitch_in",
+      "loop": "idle_ear_twitch_loop",
+      "exit": "idle_ear_twitch_out",
+      "weight": 2,
+      "min_ms": 1600,
+      "max_ms": 3000,
+      "cooldown_ms": 10000,
+      "moods": [
+        "calm",
+        "curious",
+        "focused"
+      ],
+      "expression": "expr_curious"
     },
     "idle_groom": {
       "enter": "idle_groom_in",
@@ -91,8 +113,10 @@
       "cooldown_ms": 16000,
       "moods": [
         "calm",
-        "tired"
-      ]
+        "tired",
+        "affectionate"
+      ],
+      "expression": "expr_affectionate"
     },
     "idle_jump": {
       "enter": "jump_in",
@@ -104,8 +128,11 @@
       "cooldown_ms": 18000,
       "moods": [
         "pleased",
-        "calm"
-      ]
+        "calm",
+        "excited",
+        "playful"
+      ],
+      "expression": "expr_excited"
     },
     "idle_look_left": {
       "enter": "idle_look_left_in",
@@ -135,6 +162,21 @@
         "tired"
       ]
     },
+    "idle_nap": {
+      "enter": "idle_nap_in",
+      "loop": "idle_nap_loop",
+      "exit": "idle_nap_out",
+      "weight": 1,
+      "min_ms": 3200,
+      "max_ms": 6000,
+      "cooldown_ms": 22000,
+      "moods": [
+        "tired",
+        "sleepy",
+        "calm"
+      ],
+      "expression": "expr_sleepy"
+    },
     "idle_notice": {
       "enter": "idle_notice_in",
       "loop": "idle_notice_loop",
@@ -146,7 +188,8 @@
       "moods": [
         "calm",
         "curious"
-      ]
+      ],
+      "expression": "expr_curious"
     },
     "idle_rest": {
       "enter": "rest_in",
@@ -158,8 +201,10 @@
       "cooldown_ms": 20000,
       "moods": [
         "tired",
-        "calm"
-      ]
+        "calm",
+        "sleepy"
+      ],
+      "expression": "expr_sleepy"
     },
     "idle_run": {
       "enter": "run_in",
@@ -171,8 +216,11 @@
       "cooldown_ms": 22000,
       "moods": [
         "pleased",
-        "calm"
-      ]
+        "calm",
+        "excited",
+        "playful"
+      ],
+      "expression": "expr_playful"
     },
     "idle_shift": {
       "enter": "idle_shift_in",
@@ -197,8 +245,11 @@
       "cooldown_ms": 12000,
       "moods": [
         "pleased",
-        "calm"
-      ]
+        "calm",
+        "affectionate",
+        "proud"
+      ],
+      "expression": "expr_pleased"
     },
     "idle_stretch": {
       "enter": "stretch_in",
@@ -210,8 +261,26 @@
       "cooldown_ms": 14000,
       "moods": [
         "tired",
-        "calm"
-      ]
+        "calm",
+        "sleepy"
+      ],
+      "expression": "expr_sleepy"
+    },
+    "idle_twirl": {
+      "enter": "idle_twirl_in",
+      "loop": "idle_twirl_loop",
+      "exit": "idle_twirl_out",
+      "weight": 2,
+      "min_ms": 1800,
+      "max_ms": 3200,
+      "cooldown_ms": 15000,
+      "moods": [
+        "calm",
+        "pleased",
+        "playful",
+        "excited"
+      ],
+      "expression": "expr_playful"
     },
     "idle_walk": {
       "enter": "walk_in",
@@ -223,7 +292,8 @@
       "cooldown_ms": 8000,
       "moods": [
         "calm",
-        "curious"
+        "curious",
+        "playful"
       ]
     }
   },
@@ -266,7 +336,10 @@
         "idle_drift",
         "idle_groom",
         "idle_attend",
-        "idle_notice"
+        "idle_notice",
+        "idle_twirl",
+        "idle_nap",
+        "idle_ear_twitch"
       ],
       "mood": "calm",
       "expression": "expr_calm",
@@ -315,55 +388,64 @@
       "play": "react_click_greet",
       "interrupt": "soft",
       "mood": "pleased",
-      "cooldown_ms": 2800
+      "cooldown_ms": 2800,
+      "expression": "expr_affectionate"
     },
     "drag_end": {
       "play": "react_drag_release",
       "interrupt": "soft",
       "mood": "calm",
-      "cooldown_ms": 800
+      "cooldown_ms": 800,
+      "expression": "expr_shy"
     },
     "drag_start": {
       "play": "react_drag_brace",
       "interrupt": "soft",
       "mood": "concerned",
-      "cooldown_ms": 800
+      "cooldown_ms": 800,
+      "expression": "expr_surprised"
     },
     "hover": {
       "play": "react_hover_peek",
       "interrupt": "soft",
       "mood": "curious",
-      "cooldown_ms": 4000
+      "cooldown_ms": 4000,
+      "expression": "expr_curious"
     },
     "long_idle": {
       "play": "react_long_idle_rest",
       "interrupt": "after_loop",
       "mood": "tired",
-      "cooldown_ms": 20000
+      "cooldown_ms": 20000,
+      "expression": "expr_sleepy"
     },
     "task_done": {
       "play": "react_task_celebrate",
       "interrupt": "soft",
       "mood": "pleased",
-      "cooldown_ms": 6000
+      "cooldown_ms": 6000,
+      "expression": "expr_excited"
     },
     "task_failed": {
       "play": "react_task_concern",
       "interrupt": "soft",
       "mood": "concerned",
-      "cooldown_ms": 6000
+      "cooldown_ms": 6000,
+      "expression": "expr_concerned"
     },
     "task_needs_you": {
       "play": "react_task_listen",
       "interrupt": "soft",
       "mood": "curious",
-      "cooldown_ms": 4000
+      "cooldown_ms": 4000,
+      "expression": "expr_curious"
     },
     "task_started": {
       "play": "react_task_focus",
       "interrupt": "soft",
       "mood": "focused",
-      "cooldown_ms": 4000
+      "cooldown_ms": 4000,
+      "expression": "expr_focus"
     }
   },
   "reactions": {
@@ -373,7 +455,8 @@
       "interrupt": "soft",
       "mood": "pleased",
       "cooldown_ms": 2800,
-      "weight": 4
+      "weight": 4,
+      "expression": "expr_affectionate"
     },
     "click_notice": {
       "event": "click",
@@ -381,7 +464,8 @@
       "interrupt": "soft",
       "mood": "curious",
       "cooldown_ms": 2800,
-      "weight": 2
+      "weight": 2,
+      "expression": "expr_playful"
     },
     "drag_brace": {
       "event": "drag_start",
@@ -389,7 +473,8 @@
       "interrupt": "soft",
       "mood": "concerned",
       "cooldown_ms": 800,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_surprised"
     },
     "drag_release": {
       "event": "drag_end",
@@ -397,7 +482,8 @@
       "interrupt": "soft",
       "mood": "calm",
       "cooldown_ms": 800,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_shy"
     },
     "hover_blink": {
       "event": "hover",
@@ -405,7 +491,8 @@
       "interrupt": "soft",
       "mood": "calm",
       "cooldown_ms": 4500,
-      "weight": 1
+      "weight": 1,
+      "expression": "expr_shy"
     },
     "hover_peek": {
       "event": "hover",
@@ -413,7 +500,8 @@
       "interrupt": "soft",
       "mood": "curious",
       "cooldown_ms": 4000,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_curious"
     },
     "long_idle_rest": {
       "event": "long_idle",
@@ -421,7 +509,8 @@
       "interrupt": "after_loop",
       "mood": "tired",
       "cooldown_ms": 20000,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_sleepy"
     },
     "task_celebrate": {
       "event": "task_done",
@@ -429,7 +518,8 @@
       "interrupt": "soft",
       "mood": "pleased",
       "cooldown_ms": 6000,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_excited"
     },
     "task_cheer": {
       "event": "task_done",
@@ -437,7 +527,8 @@
       "interrupt": "soft",
       "mood": "pleased",
       "cooldown_ms": 6000,
-      "weight": 1
+      "weight": 1,
+      "expression": "expr_excited"
     },
     "task_concern": {
       "event": "task_failed",
@@ -445,7 +536,8 @@
       "interrupt": "soft",
       "mood": "concerned",
       "cooldown_ms": 6000,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_concerned"
     },
     "task_focus": {
       "event": "task_started",
@@ -453,7 +545,8 @@
       "interrupt": "soft",
       "mood": "focused",
       "cooldown_ms": 4000,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_focus"
     },
     "task_listen": {
       "event": "task_needs_you",
@@ -461,7 +554,8 @@
       "interrupt": "soft",
       "mood": "curious",
       "cooldown_ms": 4000,
-      "weight": 3
+      "weight": 3,
+      "expression": "expr_curious"
     }
   },
   "rules": {

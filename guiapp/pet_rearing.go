@@ -296,6 +296,9 @@ func (a *App) planPetRearingLocked() rearingWindow {
 	refresh := changed && a.petRearing.observed
 	a.petRearing.announced = stageID
 	a.petRearing.observed = true
+	if changed && stageID != "" {
+		a.unlockPetMilestoneLocked(a.petRearing.pack, "rearing_"+stageID, 1, time.Now())
+	}
 	if changed || !a.petRearing.savedValid || a.petRearing.savedPack != a.petRearing.pack {
 		a.savePetRearingLocked()
 	}
@@ -546,6 +549,11 @@ func (a *App) openPetRearingDBLocked() {
 		updated_unix INTEGER NOT NULL
 	)`); err != nil {
 		log.Printf("[pet-rearing] schema: %v", err)
+		_ = db.Close()
+		return
+	}
+	if err := ensurePetNurtureSchema(db); err != nil {
+		log.Printf("[pet-nurture] schema: %v", err)
 		_ = db.Close()
 		return
 	}

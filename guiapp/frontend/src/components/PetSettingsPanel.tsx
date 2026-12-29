@@ -33,6 +33,7 @@ import {
 import { motionSoundPresetOptionIds, normalizeMotionSoundPreset, type MotionSoundPreset } from './petMotionSounds';
 import { useDialog } from './CustomDialog';
 import { PetStoreDialog } from './PetStoreDialog';
+import { PetCompanionNurtureCard } from './PetCompanionNurtureCard';
 import { useProviderDialogDeepLink } from './remote/useProviderDialogDeepLink';
 import { normalizeLang } from '../i18n/langSelect';
 import { petMn } from '../i18n/mnPet';
@@ -1305,6 +1306,7 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpe
                             </span>
                         ) : null}
                     </div>
+                    <PetCompanionNurtureCard packId={selectedSkinOption.id} lang={lang} />
                 </section>
 
 				<section className="pet-config-card">

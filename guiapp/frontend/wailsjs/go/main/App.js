@@ -2483,6 +2483,14 @@ export function GetPetPackRuntimeInfo() {
   return window['go']['main']['App']['GetPetPackRuntimeInfo']();
 }
 
+export function GetPetCompanionStatus(arg1) {
+  return window['go']['main']['App']['GetPetCompanionStatus'](arg1);
+}
+
+export function PerformPetCareAction(arg1) {
+  return window['go']['main']['App']['PerformPetCareAction'](arg1);
+}
+
 export function GetPetPackStateFrameDataURL(arg1, arg2, arg3) {
   return window['go']['main']['App']['GetPetPackStateFrameDataURL'](arg1, arg2, arg3);
 }

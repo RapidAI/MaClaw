@@ -514,6 +514,9 @@ func (a *App) notePetDutyWithLine(id, status, fact string, action, hydrate bool)
 	if decision.Unchanged && !decision.LineChanged {
 		return
 	}
+	if !hydrate && decision.Event == "task_done" {
+		a.notePetCompanionTaskDone(time.Now())
+	}
 	a.pushPetDuty(decision)
 }
 

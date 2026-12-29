@@ -253,6 +253,52 @@ func (a *petDesktopAnimator) TriggerDuty(event string, now time.Time) (cue strin
 	return cue, true
 }
 
+// RenderInto renders directly into a reusable square NRGBA buffer when using
+// a v3 character pack, avoiding per-frame image allocation and separate mirror
+// passes. Falls back to Render for skeleton or static packs.
+func (a *petDesktopAnimator) RenderInto(dst *image.NRGBA, now time.Time, faceLeft bool) *image.NRGBA {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	skin := a.skin
+	if skin == "" {
+		skin = petpack.DefaultPackID
+	}
+	variant := petpack.ResolveVariantForRuntime(a.variant)
+	state := petpack.NormalizeState(a.state)
+	if a.quiet {
+		state = petpack.StateQuiet
+	}
+	sz := a.pixelSize
+	if sz < minPetSize {
+		sz = defaultPetSize
+	}
+	if a.staticLocked() {
+		frame := a.staticFrameLocked(skin, variant, string(state), sz)
+		a.mu.Unlock()
+		return frame
+	}
+	a.still = nil
+	if renderer := a.characterRendererLocked(skin, variant); renderer != nil {
+		a.mu.Unlock()
+		if dst == nil || dst.Bounds().Dx() != sz || dst.Bounds().Dy() != sz {
+			return renderer.RenderStateFlipped(state, now.UnixMilli(), sz, faceLeft)
+		}
+		if renderer.RenderStateInto(dst, state, now.UnixMilli(), faceLeft) {
+			return dst
+		}
+		return nil
+	}
+	if renderer, elapsed := a.rigRendererLocked(skin, variant, now); renderer != nil {
+		a.mu.Unlock()
+		return renderer.Render(state, elapsed, sz)
+	}
+	frame := tryLoadPackFrame(skin, variant, string(state), sz, a.cache)
+	a.mu.Unlock()
+	return frame
+}
+
 // TriggerClip forces one body clip. Packs that do not ship the clip return
 // false so the host can still count the gesture.
 func (a *petDesktopAnimator) TriggerClip(clip string, now time.Time) bool {
@@ -266,6 +312,112 @@ func (a *petDesktopAnimator) TriggerClip(clip string, now time.Time) bool {
 		return false
 	}
 	return renderer.TriggerClip(clip, now.UnixMilli())
+}
+
+// TriggerCareReaction starts a nurturing body clip paired with a timed emotion
+// overlay (e.g. affectionate hearts, excited sparkles, playful grin, sleepy Zzz).
+func (a *petDesktopAnimator) TriggerCareReaction(clip, expression, gaze string, holdMS int64, now time.Time) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	renderer := a.characterRendererLocked(a.skin, a.variant)
+	a.mu.Unlock()
+	if renderer == nil {
+		return false
+	}
+	nowMS := now.UnixMilli()
+	changed := false
+	if holdMS > 0 && (expression != "" || gaze != "") {
+		if renderer.SetTimedEmotion(expression, gaze, holdMS, nowMS) {
+			changed = true
+		}
+	}
+	if clip != "" && renderer.TriggerClip(clip, nowMS) {
+		changed = true
+	}
+	return changed
+}
+
+func (a *petDesktopAnimator) SetLookTarget(nx, ny float64, active bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	renderer := a.character
+	a.mu.Unlock()
+	if renderer != nil {
+		renderer.SetLookTarget(nx, ny, active)
+	}
+}
+
+func (a *petDesktopAnimator) SetExternalVelocity(vx, vy float64) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	renderer := a.character
+	a.mu.Unlock()
+	if renderer != nil {
+		renderer.SetExternalVelocity(vx, vy)
+	}
+}
+
+func (a *petDesktopAnimator) SetSpeechLevel(level float64) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	renderer := a.character
+	a.mu.Unlock()
+	if renderer != nil {
+		renderer.SetSpeechLevel(level)
+	}
+}
+
+func (a *petDesktopAnimator) WantsHighCadence(now time.Time) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	if a.staticLocked() {
+		a.mu.Unlock()
+		return false
+	}
+	renderer := a.character
+	a.mu.Unlock()
+	if renderer == nil {
+		return false
+	}
+	return renderer.IsLively(now.UnixMilli())
+}
+
+func (a *petDesktopAnimator) AnimationPerf(targetFPS int) PetAnimationPerfSummary {
+	if a == nil {
+		return PetAnimationPerfSummary{}
+	}
+	a.mu.Lock()
+	renderer := a.character
+	hasRig := a.rig != nil
+	static := a.staticLocked()
+	a.mu.Unlock()
+	if renderer == nil {
+		mode := "static"
+		if !static && hasRig {
+			mode = "skeleton"
+		}
+		return PetAnimationPerfSummary{Mode: mode, TargetFPS: targetFPS}
+	}
+	snap := renderer.Metrics()
+	return PetAnimationPerfSummary{
+		Mode:              "character-v3",
+		FrameCount:        snap.FramesRendered,
+		AvgRenderMS:       float64(int(snap.AvgRenderUS/10+0.5)) / 100.0,
+		MaxRenderMS:       float64(snap.PeakRenderUS) / 1000.0,
+		PoseBlends:        snap.PoseCrossfades,
+		SpringActiveBones: renderer.SpringCount(),
+		TargetFPS:         targetFPS,
+	}
 }
 
 func (a *petDesktopAnimator) characterRendererLocked(skin, variant string) *petpack.CharacterRenderer {

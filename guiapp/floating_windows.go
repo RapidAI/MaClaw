@@ -13,6 +13,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -78,9 +79,15 @@ const (
 	menuIdOpenMain    = 1004
 	menuIdOpenPetChat = 1005
 	menuIdPin         = 1006
+	menuIdCarePet     = 1010
+	menuIdCareFeed    = 1011
+	menuIdCarePlay    = 1012
+	menuIdCareNap     = 1013
 
-	// Timer ID for halo animation
-	timerIdHalo = 1
+	// Timer ID for halo & character animation
+	timerIdHalo        = 1
+	petTimerActiveMS   = 33 // 30 FPS when lively/interacting/transitioning
+	petTimerCalmIdleMS = 50 // 20 FPS during calm idle
 )
 
 // Win32 API bindings
@@ -204,12 +211,18 @@ type windowsFloatingWindow struct {
 	size       int
 
 	// Drag state (accessed only from the message loop goroutine)
-	dragging     bool
-	dragStartX   int32
-	dragStartY   int32
-	windowStartX int
-	windowStartY int
-	dragMoved    bool
+	dragging       bool
+	dragStartX     int32
+	dragStartY     int32
+	lastDragMoveX  int32
+	lastDragMoveY  int32
+	lastDragMoveAt time.Time
+	windowStartX   int
+	windowStartY   int
+	dragMoved      bool
+	// Adaptive animation pacing & throttled cursor gaze tracking.
+	timerIntervalMS  uint32
+	lastGazeSampleMS atomic.Int64
 	// releasingCapture is set only while button-up calls ReleaseCapture.
 	// That call reenters WM_CAPTURECHANGED on this thread; it is not a stolen grab.
 	releasingCapture bool
@@ -571,10 +584,12 @@ func (w *windowsFloatingWindow) Create(x, y, width, height int) error {
 		// Render initial frame.
 		w.renderFrame()
 
-		// The skeleton compositor draws five textured layers in software. Twenty
-		// FPS is visually continuous at this compact desktop size while avoiding
-		// needless CPU/GDI work from a 60 FPS timer.
-		procSetTimer.Call(hwnd, timerIdHalo, 50, 0)
+		// Start at 20 FPS calm idle cadence; renderFrame dynamically upgrades
+		// to 30 FPS (33ms) during lively actions, transitions, or dragging.
+		w.mu.Lock()
+		w.timerIntervalMS = petTimerCalmIdleMS
+		w.mu.Unlock()
+		procSetTimer.Call(hwnd, timerIdHalo, petTimerCalmIdleMS, 0)
 
 		errCh <- nil
 
@@ -1381,6 +1396,185 @@ func (w *windowsFloatingWindow) PlayPetClickClip(clip string) {
 	w.triggerCharacterClip(clip)
 }
 
+// PlayPetCareReaction plays a nurturing body clip, applies a timed emotional
+// expression overlay (hearts/sparkles/sleepy), clears any absence complaint,
+// and triggers the corresponding companion sound cue.
+func (w *windowsFloatingWindow) PlayPetCareReaction(clip, expression, gaze, cue string, holdMS int64) {
+	if w == nil {
+		return
+	}
+	w.notePetInteraction()
+	w.mu.Lock()
+	if !w.petEnabled || w.petQuietMode || w.petReducedMotion || !w.petMotionEnabled {
+		w.mu.Unlock()
+		return
+	}
+	skin := w.petSkin
+	variant := petAppearanceVariant(w.petVariant, w.petRearingVariant)
+	soundEnabled := w.petMotionSound
+	quiet := w.petQuietMode
+	reduced := w.petReducedMotion
+	state := w.petRuntimeState
+	packPitch := w.packPitch
+	w.renderDirty = true
+	w.mu.Unlock()
+
+	clipHasCue := false
+	if renderer := w.ensureCharacterRenderer(skin, variant); renderer != nil {
+		nowMS := petCharacterFrameNow()
+		if holdMS > 0 && (expression != "" || gaze != "") {
+			renderer.SetTimedEmotion(expression, gaze, holdMS, nowMS)
+		}
+		if clip != "" && renderer.TriggerClip(clip, nowMS) {
+			// If the triggered clip already declares a cue, renderFrame's
+			// TakeActionSound will play it once; do not double-play here.
+			clipHasCue = renderer.ClipCue(clip) != ""
+		}
+	}
+	if !clipHasCue && cue != "" && actionSoundAllowed(soundEnabled, quiet, reduced, state, cue) {
+		w.playActionSound(cue, nil, packPitch)
+	}
+}
+
+// PetAnimationPerf reports real-time animation render telemetry for the active
+// Windows desktop pet.
+func (w *windowsFloatingWindow) PetAnimationPerf() PetAnimationPerfSummary {
+	if w == nil {
+		return PetAnimationPerfSummary{}
+	}
+	w.mu.Lock()
+	skin := w.petSkin
+	if skin == "" {
+		skin = petpack.DefaultPackID
+	}
+	variant := petAppearanceVariant(w.petVariant, w.petRearingVariant)
+	key := skin + "\x00" + variant
+	renderer := w.characterRenderers[key]
+	hasRig := w.rigRenderers[key] != nil
+	intervalMS := w.timerIntervalMS
+	staticOnly := w.petQuietMode || w.petReducedMotion || !w.petMotionEnabled
+	w.mu.Unlock()
+
+	targetFPS := 20
+	if intervalMS > 0 && intervalMS <= petTimerActiveMS {
+		targetFPS = 30
+	}
+	if staticOnly {
+		targetFPS = 0
+	}
+	if renderer == nil {
+		mode := "static"
+		if !staticOnly && hasRig {
+			mode = "skeleton"
+		}
+		return PetAnimationPerfSummary{Mode: mode, TargetFPS: targetFPS}
+	}
+	snap := renderer.Metrics()
+	return PetAnimationPerfSummary{
+		Mode:              "character-v3",
+		FrameCount:        snap.FramesRendered,
+		AvgRenderMS:       float64(int(snap.AvgRenderUS/10+0.5)) / 100.0,
+		MaxRenderMS:       float64(snap.PeakRenderUS) / 1000.0,
+		PoseBlends:        snap.PoseCrossfades,
+		SpringActiveBones: renderer.SpringCount(),
+		TargetFPS:         targetFPS,
+	}
+}
+
+// adaptWindowsTimerCadence switches between 30 FPS (lively) and 20 FPS (calm
+// idle) only when the target interval actually changes.
+func (w *windowsFloatingWindow) adaptWindowsTimerCadence(hwnd uintptr, lively bool) {
+	if hwnd == 0 {
+		return
+	}
+	desired := uint32(petTimerCalmIdleMS)
+	if lively {
+		desired = petTimerActiveMS
+	}
+	w.mu.Lock()
+	prev := w.timerIntervalMS
+	if prev == desired {
+		w.mu.Unlock()
+		return
+	}
+	w.timerIntervalMS = desired
+	w.mu.Unlock()
+	procSetTimer.Call(hwnd, timerIdHalo, uintptr(desired), 0)
+}
+
+// updatePetGazeTarget feeds throttled (~15 Hz) normalized cursor coordinates
+// into the character renderer's procedural gaze-follow channel.
+func (w *windowsFloatingWindow) updatePetGazeTarget(hwnd uintptr, renderer *petpack.CharacterRenderer, faceLeft bool, sz int) {
+	if w == nil || hwnd == 0 || renderer == nil || sz <= 0 {
+		return
+	}
+	nowMS := time.Now().UnixMilli()
+	prevMS := w.lastGazeSampleMS.Load()
+	if prevMS > 0 && nowMS-prevMS < 66 {
+		return
+	}
+	if !w.lastGazeSampleMS.CompareAndSwap(prevMS, nowMS) {
+		return
+	}
+
+	var pt point
+	r1, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if r1 == 0 {
+		return
+	}
+	var rc rectW
+	r2, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	if r2 == 0 {
+		return
+	}
+	cx := float64(rc.Left+rc.Right) * 0.5
+	cy := float64(rc.Top+rc.Bottom) * 0.5
+	dx := float64(pt.X) - cx
+	dy := float64(pt.Y) - cy
+	dist := math.Hypot(dx, dy)
+	const maxLookDist = 640.0
+	if dist > maxLookDist {
+		renderer.SetLookTarget(0, 0, false)
+		return
+	}
+	// Normalize against a comfortable 280px radius so gentle cursor approaches
+	// produce smooth eye & ear tracking without snapping to extremes.
+	nx := dx / 280.0
+	ny := dy / 280.0
+	if faceLeft {
+		nx = -nx
+	}
+	renderer.SetLookTarget(nx, ny, true)
+}
+
+// feedPetDragVelocity translates user drag speed into design-pixel velocity
+// so declared spring bones (ears, braids, tail) react physically.
+func (w *windowsFloatingWindow) feedPetDragVelocity(dx, dy int32, dt time.Duration, sz int) {
+	if w == nil || dt <= 0 || sz <= 0 {
+		return
+	}
+	w.mu.Lock()
+	skin := w.petSkin
+	variant := petAppearanceVariant(w.petVariant, w.petRearingVariant)
+	faceLeft := w.petFaceLeft
+	w.mu.Unlock()
+	renderer := w.characterRenderer(skin, variant)
+	if renderer == nil {
+		return
+	}
+	sec := dt.Seconds()
+	if sec < 0.004 {
+		sec = 0.004
+	}
+	scale := 256.0 / float64(sz)
+	vx := (float64(dx) * scale) / sec
+	vy := (float64(dy) * scale) / sec
+	if faceLeft {
+		vx = -vx
+	}
+	renderer.SetExternalVelocity(vx, vy)
+}
+
 func (w *windowsFloatingWindow) setPetRuntimeStateLocked(state string, ttlMs int) {
 	if state != w.petRuntimeState {
 		w.petPreviousState = w.petRuntimeState
@@ -1678,7 +1872,13 @@ func copyNRGBAToPremulBGRA(dst, src []byte) {
 	if len(dst) < n {
 		n = len(dst)
 	}
-	for si := 0; si+3 < n; si += 4 {
+	n &= ^3
+	if n == 0 {
+		return
+	}
+	_ = dst[n-1]
+	_ = src[n-1]
+	for si := 0; si < n; si += 4 {
 		a := src[si+3]
 		if a == 0 {
 			dst[si+0] = 0
@@ -1694,10 +1894,14 @@ func copyNRGBAToPremulBGRA(dst, src []byte) {
 			dst[si+3] = 255
 			continue
 		}
-		a16 := uint16(a)
-		dst[si+0] = byte(uint16(src[si+2]) * a16 / 255)
-		dst[si+1] = byte(uint16(src[si+1]) * a16 / 255)
-		dst[si+2] = byte(uint16(src[si+0]) * a16 / 255)
+		// Exact rounded division by 255 without hardware DIV instructions.
+		a32 := uint32(a)
+		tb := uint32(src[si+2])*a32 + 128
+		tg := uint32(src[si+1])*a32 + 128
+		tr := uint32(src[si+0])*a32 + 128
+		dst[si+0] = byte((tb + (tb >> 8)) >> 8)
+		dst[si+1] = byte((tg + (tg >> 8)) >> 8)
+		dst[si+2] = byte((tr + (tr >> 8)) >> 8)
 		dst[si+3] = a
 	}
 }
@@ -2849,51 +3053,65 @@ func (w *windowsFloatingWindow) renderFrame() {
 		}
 		var petFrame *image.NRGBA
 		nativeCharacter := false
+		renderedDirect := false
 		if staticOnly {
 			petFrame = w.cachedStaticPetFrame(sz, petSkin, petVariant, petState)
+			w.adaptWindowsTimerCadence(hwnd, false)
+		} else if renderer := w.ensureCharacterRenderer(petSkin, petVariant); renderer != nil {
+			nativeCharacter = true
+			nowMS := petCharacterFrameNow()
+			normState := petpack.NormalizeState(petState)
+			faceLeft := w.petFacesLeft()
+			w.updatePetGazeTarget(hwnd, renderer, faceLeft, sz)
+			if normState == petpack.StateSpeaking {
+				// Smooth organic speech syllable envelope for lip-sync modulation.
+				tSec := float64(nowMS) / 1000.0
+				lvl := 0.38 + 0.34*math.Abs(math.Sin(tSec*9.5)) + 0.22*math.Abs(math.Sin(tSec*15.2))
+				renderer.SetSpeechLevel(lvl)
+			} else {
+				renderer.SetSpeechLevel(0)
+			}
+			// Zero-alloc direct raster into frame with native horizontal mirror.
+			renderedDirect = renderer.RenderStateInto(frame, normState, nowMS, faceLeft)
+			if !petDragging {
+				vx, vy := renderer.DesktopTravelDesignPerMS(nowMS)
+				w.stepPetLocomotion(vx, vy, sz)
+				if renderedDirect && w.petFacesLeft() != faceLeft {
+					petpack.MirrorNRGBAInPlace(frame)
+				}
+			}
+			cue, tones := renderer.TakeActionSound(nowMS)
+			suppressed := cue != "" && cue == dutySuppressCue && time.Now().Before(dutySuppressUntil)
+			if !suppressed && actionSoundAllowed(petMotionSound, petQuietMode, petReducedMotion, petState, cue) && (cue != "" || len(tones) > 0) {
+				w.playActionSound(cue, tones, packPitch)
+			}
+			w.adaptWindowsTimerCadence(hwnd, petDragging || renderer.IsLively(nowMS))
 		} else {
 			petFrame = w.cachedPetFrame(sz, petSkin, petVariant, petState, petInteractionMode, phase)
 			nativeCharacter = w.hasActiveCharacterRenderer(petSkin, petVariant)
+			w.adaptWindowsTimerCadence(hwnd, false)
 		}
-		previousPetFrame := (*image.NRGBA)(nil)
-		stateTransition := 1.0
-		if nativeCharacter {
-			// The v3 renderer owns authored bone motion and its internal crossfade.
-			// Applying legacy sine-wave and a second state blend would turn the
-			// performance back into the mechanical wobble this version replaces.
-			petScale, petXOffset, petYOffset = 1, 0, 0
-		} else if !staticOnly && petPreviousState != "" && petPreviousState != petState && !petStateChangedAt.IsZero() {
-			stateTransition = math.Min(1, time.Since(petStateChangedAt).Seconds()/0.28)
-			if stateTransition < 1 {
-				previousPetFrame = w.cachedPetFrame(sz, petSkin, petVariant, petPreviousState, petInteractionMode, phase)
-			}
-		}
-		stateScale, stateXOffset, stateYOffset := 1.0, 0.0, 0.0
-		if !nativeCharacter {
-			stateScale, stateXOffset, stateYOffset = petStateTransitionPose(petState, stateTransition, sz, petMotionAmplitude)
-			if playPetSound && !petReducedMotion {
-				w.playPetMotionSound(petInteractionMode, petSkin, petSoundPreset, packPitch, soundGeneration)
-			}
-		} else if !staticOnly {
-			// Authored clips own both the pose and the cue. The legacy halo beep
-			// would stack a second, unrelated tone on every action.
-			if renderer := w.characterRenderer(petSkin, petVariant); renderer != nil {
-				nowMS := time.Now().UnixMilli()
-				if !petDragging {
-					vx, vy := renderer.DesktopTravelDesignPerMS(nowMS)
-					w.stepPetLocomotion(vx, vy, sz)
-				}
-				cue, tones := renderer.TakeActionSound(nowMS)
-				suppressed := cue != "" && cue == dutySuppressCue && time.Now().Before(dutySuppressUntil)
-				if !suppressed && actionSoundAllowed(petMotionSound, petQuietMode, petReducedMotion, petState, cue) && (cue != "" || len(tones) > 0) {
-					w.playActionSound(cue, tones, packPitch)
-				}
-				if w.petFacesLeft() && petFrame != nil {
-					petFrame = mirrorPetFrame(petFrame)
+		if !renderedDirect {
+			previousPetFrame := (*image.NRGBA)(nil)
+			stateTransition := 1.0
+			if nativeCharacter {
+				// The v3 renderer owns authored bone motion and its internal crossfade.
+				petScale, petXOffset, petYOffset = 1, 0, 0
+			} else if !staticOnly && petPreviousState != "" && petPreviousState != petState && !petStateChangedAt.IsZero() {
+				stateTransition = math.Min(1, time.Since(petStateChangedAt).Seconds()/0.28)
+				if stateTransition < 1 {
+					previousPetFrame = w.cachedPetFrame(sz, petSkin, petVariant, petPreviousState, petInteractionMode, phase)
 				}
 			}
+			stateScale, stateXOffset, stateYOffset := 1.0, 0.0, 0.0
+			if !nativeCharacter {
+				stateScale, stateXOffset, stateYOffset = petStateTransitionPose(petState, stateTransition, sz, petMotionAmplitude)
+				if playPetSound && !petReducedMotion {
+					w.playPetMotionSound(petInteractionMode, petSkin, petSoundPreset, packPitch, soundGeneration)
+				}
+			}
+			renderAnimatedPetFrame(frame, petFrame, previousPetFrame, petScale*stateScale, petXOffset+stateXOffset, petYOffset+stateYOffset, stateTransition)
 		}
-		renderAnimatedPetFrame(frame, petFrame, previousPetFrame, petScale*stateScale, petXOffset+stateXOffset, petYOffset+stateYOffset, stateTransition)
 	} else {
 		copy(frame.Pix, base.Pix)
 	}
@@ -3106,8 +3324,12 @@ func floatingWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmTimer:
 		if w != nil && wParam == timerIdHalo {
 			w.mu.Lock()
-			// 2π / 40: keep the intended two-second ambient cycle at 20 FPS.
-			w.haloPhase += 2 * math.Pi / 40
+			interval := w.timerIntervalMS
+			if interval == 0 {
+				interval = petTimerCalmIdleMS
+			}
+			// Keep the two-second ambient halo cycle consistent across 20/30 FPS.
+			w.haloPhase += 2 * math.Pi * float64(interval) / 2000.0
 			if w.haloPhase > 2*math.Pi {
 				w.haloPhase -= 2 * math.Pi
 			}
@@ -3126,6 +3348,9 @@ func floatingWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		w.dragMoved = false
 		w.dragStartX = pt.X
 		w.dragStartY = pt.Y
+		w.lastDragMoveX = pt.X
+		w.lastDragMoveY = pt.Y
+		w.lastDragMoveAt = time.Now()
 		// SetCapture cancels leave tracking and can post WM_MOUSELEAVE for
 		// that cancellation before it returns. dragging is already set, so
 		// that notice does not end the visit. The request itself is dead.
@@ -3171,9 +3396,16 @@ func floatingWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				return 0
 			}
 		}
+		now := time.Now()
+		sz := w.currentSize()
+		if !w.lastDragMoveAt.IsZero() {
+			w.feedPetDragVelocity(pt.X-w.lastDragMoveX, pt.Y-w.lastDragMoveY, now.Sub(w.lastDragMoveAt), sz)
+		}
+		w.lastDragMoveX = pt.X
+		w.lastDragMoveY = pt.Y
+		w.lastDragMoveAt = now
 		newX := w.windowStartX + int(dx)
 		newY := w.windowStartY + int(dy)
-		sz := w.currentSize()
 		movePetWindow(hwnd, newX, newY, sz)
 		return 0
 
@@ -3267,6 +3499,17 @@ func floatingWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			break
 		}
 
+		// Quick companionship care actions
+		carePetText, _ := syscall.UTF16PtrFromString("\u629a\u6478\u5979")
+		careFeedText, _ := syscall.UTF16PtrFromString("\u5582\u5c0f\u96f6\u98df")
+		carePlayText, _ := syscall.UTF16PtrFromString("\u966a\u5979\u73a9")
+		careNapText, _ := syscall.UTF16PtrFromString("\u5c0f\u61a9\u4e00\u4e0b")
+		procAppendMenuW.Call(hMenu, uintptr(mfString), uintptr(menuIdCarePet), uintptr(unsafe.Pointer(carePetText)))
+		procAppendMenuW.Call(hMenu, uintptr(mfString), uintptr(menuIdCareFeed), uintptr(unsafe.Pointer(careFeedText)))
+		procAppendMenuW.Call(hMenu, uintptr(mfString), uintptr(menuIdCarePlay), uintptr(unsafe.Pointer(carePlayText)))
+		procAppendMenuW.Call(hMenu, uintptr(mfString), uintptr(menuIdCareNap), uintptr(unsafe.Pointer(careNapText)))
+		procAppendMenuW.Call(hMenu, uintptr(mfSeparator), 0, 0)
+
 		// "音效关闭" — checkable menu item
 		soundOffText, _ := syscall.UTF16PtrFromString("\u97f3\u6548\u5173\u95ed")
 		pinText, _ := syscall.UTF16PtrFromString("\u5b9a\u4f4f")
@@ -3300,6 +3543,30 @@ func floatingWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		cmd, _, _ := procTrackPopupMenu.Call(hMenu, uintptr(tpmReturncmd), uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
 		procDestroyMenu.Call(hMenu)
 		switch cmd {
+		case menuIdCarePet:
+			go func() {
+				if w.app != nil {
+					_ = w.app.PerformPetCareAction(PetCareActionPet)
+				}
+			}()
+		case menuIdCareFeed:
+			go func() {
+				if w.app != nil {
+					_ = w.app.PerformPetCareAction(PetCareActionFeed)
+				}
+			}()
+		case menuIdCarePlay:
+			go func() {
+				if w.app != nil {
+					_ = w.app.PerformPetCareAction(PetCareActionPlay)
+				}
+			}()
+		case menuIdCareNap:
+			go func() {
+				if w.app != nil {
+					_ = w.app.PerformPetCareAction(PetCareActionNap)
+				}
+			}()
 		case menuIdSoundOff:
 			go func() {
 				if w.app == nil {

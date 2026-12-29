@@ -16109,6 +16109,160 @@ export namespace main {
 	        this.degradation_reason = source["degradation_reason"];
 	    }
 	}
+	export class PetCompanionMilestone {
+	    key: string;
+	    achieved_unix: number;
+	    progress_val: number;
+
+	    static createFrom(source: any = {}) {
+	        return new PetCompanionMilestone(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.achieved_unix = source["achieved_unix"];
+	        this.progress_val = source["progress_val"];
+	    }
+	}
+	export class PetCompanionActionState {
+	    action: string;
+	    available: boolean;
+	    cooldown_remain_sec: number;
+	    reason?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new PetCompanionActionState(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.action = source["action"];
+	        this.available = source["available"];
+	        this.cooldown_remain_sec = source["cooldown_remain_sec"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class PetAnimationPerfSummary {
+	    mode: string;
+	    frame_count: number;
+	    avg_render_ms: number;
+	    max_render_ms: number;
+	    pose_blends: number;
+	    spring_active_bones: number;
+	    target_fps: number;
+
+	    static createFrom(source: any = {}) {
+	        return new PetAnimationPerfSummary(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.frame_count = source["frame_count"];
+	        this.avg_render_ms = source["avg_render_ms"];
+	        this.max_render_ms = source["max_render_ms"];
+	        this.pose_blends = source["pose_blends"];
+	        this.spring_active_bones = source["spring_active_bones"];
+	        this.target_fps = source["target_fps"];
+	    }
+	}
+	export class PetCompanionStatus {
+	    pack_id: string;
+	    bond_level: number;
+	    bond_key: string;
+	    affection_xp: number;
+	    next_level_xp: number;
+	    level_floor_xp: number;
+	    mood_score: number;
+	    mood_tag: string;
+	    energy_score: number;
+	    streak_days: number;
+	    last_active_day: string;
+	    pet_count: number;
+	    feed_count: number;
+	    play_count: number;
+	    nap_count: number;
+	    task_assist_count: number;
+	    rearing_loaded_ms: number;
+	    rearing_stage_id: string;
+	    rearing_next_stage: string;
+	    rearing_next_need_ms: number;
+	    active_adornments: string[];
+	    milestones: PetCompanionMilestone[];
+	    actions: PetCompanionActionState[];
+	    greeting: string;
+	    perf: PetAnimationPerfSummary;
+
+	    static createFrom(source: any = {}) {
+	        return new PetCompanionStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pack_id = source["pack_id"];
+	        this.bond_level = source["bond_level"];
+	        this.bond_key = source["bond_key"];
+	        this.affection_xp = source["affection_xp"];
+	        this.next_level_xp = source["next_level_xp"];
+	        this.level_floor_xp = source["level_floor_xp"];
+	        this.mood_score = source["mood_score"];
+	        this.mood_tag = source["mood_tag"];
+	        this.energy_score = source["energy_score"];
+	        this.streak_days = source["streak_days"];
+	        this.last_active_day = source["last_active_day"];
+	        this.pet_count = source["pet_count"];
+	        this.feed_count = source["feed_count"];
+	        this.play_count = source["play_count"];
+	        this.nap_count = source["nap_count"];
+	        this.task_assist_count = source["task_assist_count"];
+	        this.rearing_loaded_ms = source["rearing_loaded_ms"];
+	        this.rearing_stage_id = source["rearing_stage_id"];
+	        this.rearing_next_stage = source["rearing_next_stage"];
+	        this.rearing_next_need_ms = source["rearing_next_need_ms"];
+	        this.active_adornments = source["active_adornments"] || [];
+	        this.milestones = (source["milestones"] || []).map((m: any) => new PetCompanionMilestone(m));
+	        this.actions = (source["actions"] || []).map((a: any) => new PetCompanionActionState(a));
+	        this.greeting = source["greeting"];
+	        this.perf = new PetAnimationPerfSummary(source["perf"] || {});
+	    }
+	}
+	export class PetCareActionResult {
+	    ok: boolean;
+	    action: string;
+	    pack_id: string;
+	    delta_xp: number;
+	    delta_mood: number;
+	    delta_energy: number;
+	    credit_ms: number;
+	    leveled_up: boolean;
+	    new_bond_level: number;
+	    unlocked_milestone?: string;
+	    cooldown_remain_sec?: number;
+	    message: string;
+	    status: PetCompanionStatus;
+
+	    static createFrom(source: any = {}) {
+	        return new PetCareActionResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.action = source["action"];
+	        this.pack_id = source["pack_id"];
+	        this.delta_xp = source["delta_xp"];
+	        this.delta_mood = source["delta_mood"];
+	        this.delta_energy = source["delta_energy"];
+	        this.credit_ms = source["credit_ms"];
+	        this.leveled_up = source["leveled_up"];
+	        this.new_bond_level = source["new_bond_level"];
+	        this.unlocked_milestone = source["unlocked_milestone"];
+	        this.cooldown_remain_sec = source["cooldown_remain_sec"];
+	        this.message = source["message"];
+	        this.status = new PetCompanionStatus(source["status"] || {});
+	    }
+	}
 	export class PetPreviewReel {
 	    frame_ms: number;
 	    frames: string[];

@@ -1251,6 +1251,10 @@ export function GetPetPackPreviewReel(arg1:string,arg2:string,arg3:string):Promi
 
 export function GetPetPackRuntimeInfo():Promise<main.PetPackRuntimeInfo>;
 
+export function GetPetCompanionStatus(arg1:string):Promise<main.PetCompanionStatus>;
+
+export function PerformPetCareAction(arg1:string):Promise<main.PetCareActionResult>;
+
 export function GetPetPackStateFrameDataURL(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function GetPetCompanionTranscript():Promise<string>;
