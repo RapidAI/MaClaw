@@ -294,10 +294,15 @@ func TestDesktopEnvViewerScriptsParse(t *testing.T) {
 			t.Fatalf("%s viewer page has no inline script", name)
 		}
 		joined := strings.Join(scripts, "\n")
-		for _, want := range []string{"function tick(", "frame.png"} {
+		// Until the first frame arrives the picture element must stay hidden:
+		// an empty <img alt> paints a broken-image icon instead of the screen.
+		for _, want := range []string{"function tick(", "frame.png", "classList.add('on')"} {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("%s viewer script is missing %q", name, want)
 			}
+		}
+		if !strings.Contains(page, "display:none}img.on{display:block}") {
+			t.Fatalf("%s viewer page shows the picture before its first frame arrives", name)
 		}
 		if nodeErr != nil {
 			t.Logf("node is not installed, skipping the syntax check: %v", nodeErr)

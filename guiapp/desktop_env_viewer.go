@@ -32,9 +32,9 @@ func writeDesktopEnvViewer(w http.ResponseWriter, page string) {
 func desktopEnvHostViewerHTML() string {
 	return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><title>电脑画面</title>
-<style>html,body{margin:0;height:100%;background:#111;color:#eee}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none}</style>
-</head><body><img id="frame" alt="电脑画面" tabindex="0"><script>
-const img=document.getElementById('frame');
+<style>html,body{margin:0;height:100%;background:#111;color:#eee}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain;touch-action:none;outline:none;display:none}img.on{display:block}#hint{margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2;letter-spacing:.02em}</style>
+</head><body><img id="frame" alt="电脑画面" tabindex="0"><p id="hint">正在获取画面…</p><script>
+const img=document.getElementById('frame'), hint=document.getElementById('hint');
 const watch=new URLSearchParams(location.search).get('view_only')==='1';
 let press=null, url='', scale=1, originX=0, originY=0, composing=false;
 function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height))};}
@@ -64,7 +64,7 @@ if(/^F([1-9]|1[0-2])$/.test(ev.key)){ev.preventDefault();send({action:'key',key:
 if(ev.key&&ev.key.length===1){ev.preventDefault();send({action:'type',text:ev.key});}
 });
 }
-async function tick(){try{const res=await fetch('frame.png?ts='+Date.now());if(!res.ok)return;const sc=parseFloat(res.headers.get('X-Desktop-Shot-Scale'));if(sc>0)scale=sc;const region=(res.headers.get('X-Desktop-Shot-Region')||'').split(',');if(region.length===4){originX=+region[0]||0;originY=+region[1]||0;}const blob=await res.blob();const next=URL.createObjectURL(blob);img.onload=()=>{if(url)URL.revokeObjectURL(url);url=next;};img.src=next;}catch(e){}}
+async function tick(){try{const res=await fetch('frame.png?ts='+Date.now());if(!res.ok){if(!img.classList.contains('on'))hint.textContent='暂时取不到画面（HTTP '+res.status+'），正在重试…';return;}const sc=parseFloat(res.headers.get('X-Desktop-Shot-Scale'));if(sc>0)scale=sc;const region=(res.headers.get('X-Desktop-Shot-Region')||'').split(',');if(region.length===4){originX=+region[0]||0;originY=+region[1]||0;}const blob=await res.blob();const next=URL.createObjectURL(blob);img.onload=()=>{if(url)URL.revokeObjectURL(url);url=next;img.classList.add('on');hint.style.display='none';};img.src=next;}catch(e){if(!img.classList.contains('on'))hint.textContent='正在获取画面…';}}
 (function loop(){tick().finally(()=>setTimeout(loop,500));})();
 </script></body></html>`
 }

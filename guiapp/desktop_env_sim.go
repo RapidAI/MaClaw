@@ -634,8 +634,8 @@ func headerBot(r *http.Request) string {
 func iosSimViewerHTML() string {
 	return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><title>iOS Simulator</title>
-<style>html,body{margin:0;height:100%;background:#111;color:#eee}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;touch-action:none}p{position:fixed;left:8px;bottom:8px;margin:0}</style>
-</head><body><img id="frame" alt="iOS Simulator"><p id="note"></p><script>
+<style>html,body{margin:0;height:100%;background:#111;color:#eee}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;touch-action:none;display:none}img.on{display:block}p{position:fixed;left:8px;bottom:8px;margin:0;font:13px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa4b2}</style>
+</head><body><img id="frame" alt="iOS Simulator"><p id="note">正在获取画面…</p><script>
 const img=document.getElementById('frame'), note=document.getElementById('note');
 const watch=new URLSearchParams(location.search).get('view_only')==='1';
 let press=null, url='';
@@ -645,7 +645,7 @@ if(!watch){
 img.addEventListener('pointerdown',ev=>{if(img.naturalWidth)press=point(ev);});
 img.addEventListener('pointerup',ev=>{if(!press)return;const end=point(ev),start=press;press=null;const dx=end.x-start.x,dy=end.y-start.y;if(dx*dx+dy*dy<144)send({action:'click',x:start.x,y:start.y});else send({action:'scroll',x:start.x,y:start.y,dy:start.y-end.y});});
 }
-async function tick(){try{const res=await fetch('frame.png?ts='+Date.now());if(!res.ok){note.textContent=await res.text();return;}const blob=await res.blob();const next=URL.createObjectURL(blob);img.onload=()=>{if(url)URL.revokeObjectURL(url);url=next;};img.src=next;note.textContent='';}catch(err){note.textContent=String(err);}}
+async function tick(){try{const res=await fetch('frame.png?ts='+Date.now());if(!res.ok){note.textContent=await res.text();return;}const blob=await res.blob();const next=URL.createObjectURL(blob);img.onload=()=>{if(url)URL.revokeObjectURL(url);url=next;img.classList.add('on');};img.src=next;note.textContent='';}catch(err){note.textContent=String(err);}}
 (function loop(){tick().finally(()=>setTimeout(loop,500));})();
 </script></body></html>`
 }
