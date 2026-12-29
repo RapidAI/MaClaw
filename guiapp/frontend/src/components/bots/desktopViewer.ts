@@ -114,3 +114,13 @@ export function desktopStreamPageURL(url: string): string {
 export function desktopViewerSrc(vncSrc: string, viewer: DesktopViewer, stream?: DesktopStreamSpec): string {
     return viewer === 'h264' ? h264FrameSrc(vncSrc, stream) : vncSrc;
 }
+
+// desktopViewerFor settles which player owns a source. Only a noVNC or H.264
+// page has an H.264 stream; a computer that publishes its own picture page
+// (view.html) has none, so that page must stay in the iframe even when the
+// saved preference is H.264. Without this the in-document player opens a
+// websocket to a page that answers no stream and the stage paints nothing.
+export function desktopViewerFor(src: string, preferred: DesktopViewer): DesktopViewer {
+    if (preferred !== 'h264') return 'vnc';
+    return desktopStreamPageURL(src) ? 'h264' : 'vnc';
+}

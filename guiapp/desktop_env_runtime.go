@@ -555,7 +555,17 @@ func (s *desktopEnvService) unregister(ctx context.Context, hub, nodeID, secret 
 		return err
 	}
 	if cfg, loadErr := s.app.LoadConfig(); loadErr == nil {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.RemoteMachineToken))
+		// The hub names a machine by its bearer token together with the
+		// machine id header. Without X-Machine-ID it takes the bearer as a
+		// viewer token and answers 401 for a machine token, so unregistering
+		// this computer's own node could never succeed. Only the hub this
+		// GUI is signed in to issued that token; another hub gets none.
+		if token := strings.TrimSpace(cfg.RemoteMachineToken); token != "" && edgelink.SameHubURL(cfg.RemoteHubURL, hub) {
+			req.Header.Set("Authorization", "Bearer "+token)
+			if machineID := strings.TrimSpace(groupDiscussionAgentID(cfg)); machineID != "" {
+				req.Header.Set("X-Machine-ID", machineID)
+			}
+		}
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)

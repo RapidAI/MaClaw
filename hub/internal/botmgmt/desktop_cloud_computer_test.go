@@ -103,6 +103,33 @@ func TestCloudBotPictureIgnoresOwnerNodePin(t *testing.T) {
 	}
 }
 
+// The fast wake read of a phone must ask the computer its bot drives too:
+// an unpinned read can see another machine running and skip the session open.
+func TestDesktopPictureAndroidWakeReadsTheBotsOwnComputer(t *testing.T) {
+	svc := seedPinnedOwner(t, []Bot{{
+		ID: "bot_phone", Name: "phone", InstanceID: "inst_phone", OwnerUserID: "alice",
+		ComputerNodeID: "node-phone", DesktopMode: desktop.BotDesktopModeIsolated,
+		DesktopType: desktop.BotDesktopTypeAndroidPhone,
+	}})
+	desk := &pinningDesktop{}
+	svc.Desktop = desk
+	_, _, state, err := svc.DesktopPicture(context.Background(), "tenant-a", "alice", "bot_phone", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != DesktopStateRunning {
+		t.Fatalf("state = %q, want running", state)
+	}
+	if len(desk.nodes) == 0 {
+		t.Fatal("fast wake never asked a computer")
+	}
+	for _, node := range desk.nodes {
+		if node != "node-phone" {
+			t.Fatalf("fast wake pinned %q, want node-phone; all=%v", node, desk.nodes)
+		}
+	}
+}
+
 func TestBotNodeStillPinsItsOwnComputer(t *testing.T) {
 	svc := seedPinnedOwner(t, []Bot{{
 		ID: "bot_local", Name: "lab", InstanceID: "inst_local", OwnerUserID: "alice",
@@ -113,5 +140,34 @@ func TestBotNodeStillPinsItsOwnComputer(t *testing.T) {
 	}
 	if got := svc.desktopComputerFor(context.Background(), "tenant-a", "alice", Bot{NodeID: " node-local ", OwnerUserID: "alice"}); got != "node-local" {
 		t.Fatalf("desktop computer = %q", got)
+	}
+}
+
+// A bot pinned to its own computer reads that computer's screen. The typed
+// picture read used to run unpinned and resolve the account's default
+// assignment instead, so a desktop-environment computer answered from
+// another machine and the 电脑 tab showed no picture.
+func TestDesktopPictureReadsTheBotsOwnComputer(t *testing.T) {
+	svc := seedPinnedOwner(t, []Bot{{
+		ID: "bot_gui", Name: "duty", InstanceID: "inst_gui", OwnerUserID: "alice",
+		ComputerNodeID: "node-gui", DesktopMode: desktop.BotDesktopModeIsolated,
+	}})
+	desk := &pinningDesktop{url: "http://desktopd.node-gui.node.invalid/v1/desktops/frame/tkt-abc/view.html"}
+	svc.Desktop = desk
+	ctx := context.Background()
+	_, _, state, err := svc.DesktopPicture(ctx, "tenant-a", "alice", "bot_gui", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != DesktopStateRunning {
+		t.Fatalf("state = %q, want running", state)
+	}
+	if len(desk.nodes) == 0 {
+		t.Fatal("picture read never asked a computer")
+	}
+	for _, node := range desk.nodes {
+		if node != "node-gui" {
+			t.Fatalf("picture read pinned %q, want node-gui; all=%v", node, desk.nodes)
+		}
 	}
 }

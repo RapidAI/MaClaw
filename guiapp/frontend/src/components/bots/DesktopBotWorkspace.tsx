@@ -155,7 +155,7 @@ import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopCo
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
 import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, pictureFromWatch } from './desktopViewState';
 import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, trailingSayAsksTakeover, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
-import { desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
+import { desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerFor, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
 import { DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
 import { wakeFailureReason } from './desktopWake';
@@ -5832,10 +5832,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
         return page ? h264FrameSrc(page) : '';
     }, [androidDeviceURL]);
 
+    // A computer that publishes its own picture page (view.html) has no
+    // H.264 stream. The saved H.264 preference must not turn that page into
+    // the in-document player's URL, which would paint nothing.
+    const stageViewer = useMemo<DesktopViewer>(() => desktopViewerFor(shownDesktopUrl, desktopViewer), [shownDesktopUrl, desktopViewer]);
     const desktopFrameSource = useMemo(() => {
         const stream = { w: desktopStageStreamWidth(false), ...(stageInteractive ? {} : { fps: 10 }) };
-        return desktopViewerSrc(desktopFrameSrc(shownDesktopUrl, stageInteractive), desktopViewer, stream);
-    }, [shownDesktopUrl, stageInteractive, desktopViewer]);
+        return desktopViewerSrc(desktopFrameSrc(shownDesktopUrl, stageInteractive), stageViewer, stream);
+    }, [shownDesktopUrl, stageInteractive, stageViewer]);
     // A hidden window keeps the stream's WebSocket and decoder burning
     // renderer memory for a picture nobody can see. Quick task switches keep
     // the frame; after a dwell it unmounts and reconnects on return. A live
@@ -5934,13 +5938,13 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
             : ownPictureDown ? 'picture'
             : stagePoppedOut ? 'popped'
             : streamHidden ? 'hidden'
-            : (desktopViewer === 'h264' ? 'page:' : 'frame:') + frameMode + ':' + desktopViewer;
+            : (stageViewer === 'h264' ? 'page:' : 'frame:') + frameMode + ':' + stageViewer;
         if (stageBranchRef.current === branch) return;
         stageBranchRef.current = branch;
         try {
             void Promise.resolve(LogFrontendDiagnostic({ tag: 'desktop-bot-stage', ev: 'branch', branch, src: !!desktopFrameSource })).catch(() => undefined);
         } catch { /* diagnostics never block the layout */ }
-    }, [shownDesktopUrl, ownPictureDown, stagePoppedOut, streamHidden, frameMode, desktopViewer, desktopFrameSource]);
+    }, [shownDesktopUrl, ownPictureDown, stagePoppedOut, streamHidden, frameMode, stageViewer, desktopFrameSource]);
     const [stagePopOutSupported, setStagePopOutSupported] = useState(false);
     const stagePopOutCloseRequestedRef = useRef(false);
     const stagePopOutURLRef = useRef('');
@@ -13552,7 +13556,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                                 {localizeText(lang, 'Desktop is open in the native window.', '桌面已在独立窗口打开。', '桌面已在獨立視窗開啟。')}
                                             </div>
                                         ) : null}
-                                        {streamHidden || stagePoppedOut ? null : desktopViewer === 'h264' ? (
+                                        {streamHidden || stagePoppedOut ? null : stageViewer === 'h264' ? (
                                         <DesktopBotH264Player
                                             key={frameMode}
                                             url={desktopFrameSource}
@@ -13586,13 +13590,13 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                         />
                                         ) : (
                                         <iframe
-                                            key={frameMode + ':' + desktopViewer}
+                                            key={frameMode + ':' + stageViewer}
                                             ref={handoffRef}
                                             className="desktop-bot-chat__handoff"
                                             data-testid="desktop-bot-handoff"
                                             data-input={frameMode}
                                             title="desktop"
-                                            data-viewer={desktopViewer}
+                                            data-viewer={stageViewer}
                                             allow="clipboard-read; clipboard-write"
                                             src={desktopFrameSource}
                                             tabIndex={screenExpanded && !stageInteractive ? -1 : undefined}
@@ -13640,6 +13644,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                                 {text.takeControl}
                                             </button>
                                         </div>
+                                        {desktopStreamPageURL(shownDesktopUrl) ? (
                                         <button
                                             type="button"
                                             className="desktop-bot-stage__mode-btn desktop-bot-stage__viewer"
@@ -13647,10 +13652,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false, statu
                                             title={text.viewerHint}
                                             onClick={switchDesktopViewer}
                                         >
-                                            <span className={'desktop-bot-stage__viewer-opt' + (desktopViewer === 'h264' ? ' is-on' : '')}>{text.viewerH264}</span>
+                                            <span className={'desktop-bot-stage__viewer-opt' + (stageViewer === 'h264' ? ' is-on' : '')}>{text.viewerH264}</span>
                                             <span className="desktop-bot-stage__viewer-sep" aria-hidden="true">/</span>
-                                            <span className={'desktop-bot-stage__viewer-opt' + (desktopViewer === 'vnc' ? ' is-on' : '')}>{text.viewerVnc}</span>
+                                            <span className={'desktop-bot-stage__viewer-opt' + (stageViewer === 'vnc' ? ' is-on' : '')}>{text.viewerVnc}</span>
                                         </button>
+                                        ) : null}
                                         {stagePopOutSupported && !screenExpanded ? (
                                             <button
                                                 type="button"

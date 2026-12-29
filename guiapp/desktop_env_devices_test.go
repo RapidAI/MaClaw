@@ -220,6 +220,100 @@ func TestDesktopEnvDisableDropsTheComputerThatDidUnregister(t *testing.T) {
 	}
 }
 
+// The hub authenticates a machine token by the bearer token AND the machine
+// id header together. Without X-Machine-ID it treats the bearer as a viewer
+// token and answers 401, which used to make 取消注册 fail forever.
+func TestDesktopEnvUnregisterSendsTheMachineIdentity(t *testing.T) {
+	gotAuth, gotMachine := "", ""
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || !strings.HasPrefix(r.URL.Path, "/api/v1/self-desktop-env/") {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotMachine = r.Header.Get("X-Machine-ID")
+		if gotAuth != "Bearer machine-token" || gotMachine != "machine-1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"MACHINE_UNAUTHORIZED","message":"machine authorization required"}`))
+			return
+		}
+		// The computer was already deleted on the hub. A missing node is a
+		// finished unregister, not a failure.
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":"DESKTOP_ENV_GONE","message":"desktop environment is not registered"}`))
+	}))
+	defer hub.Close()
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+		RemoteHubURL: hub.URL, RemoteUserID: "alice",
+		RemoteMachineID: "machine-1", RemoteMachineToken: "machine-token",
+	}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.prefs.Enabled = true
+	svc.mu.Unlock()
+	desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{
+		NodeID: "node-gone", NodeSecret: "secret-gone", HubURL: hub.URL,
+	})
+	if err := svc.disable(context.Background()); err != nil {
+		t.Fatalf("unregistering a computer already gone on the hub failed: %v", err)
+	}
+	if gotAuth != "Bearer machine-token" || gotMachine != "machine-1" {
+		t.Fatalf("unregister sent Authorization=%q X-Machine-ID=%q", gotAuth, gotMachine)
+	}
+	snap := svc.snapshot()
+	if snap.Enabled || snap.NodeID != "" || len(snap.Devices) != 0 || snap.Error != "" {
+		t.Fatalf("after unregistering a gone computer %+v", snap)
+	}
+}
+
+// The machine token belongs to the hub this GUI is signed in to. A node
+// registered to another hub must not receive it; the hub there answers 401
+// and that computer stays kept, as any refused delete does.
+func TestDesktopEnvUnregisterKeepsTheMachineTokenOffAnotherHub(t *testing.T) {
+	sawAuth := ""
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			sawAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer other.Close()
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+		RemoteHubURL: "https://signed-in.example", RemoteUserID: "alice",
+		RemoteMachineID: "machine-1", RemoteMachineToken: "machine-token",
+	}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.prefs.Enabled = true
+	svc.mu.Unlock()
+	desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{
+		NodeID: "node-other", NodeSecret: "secret-other", HubURL: other.URL,
+	})
+	t.Cleanup(func() {
+		for _, dev := range svc.deviceList() {
+			svc.stopDeviceListen(dev)
+			svc.mu.Lock()
+			link := dev.link
+			svc.mu.Unlock()
+			if link != nil {
+				link.stop()
+			}
+		}
+	})
+	if err := svc.disable(context.Background()); err == nil {
+		t.Fatal("an unauthorized unregister was reported as success")
+	}
+	if sawAuth != "" {
+		t.Fatalf("the signed-in hub's machine token reached another hub: %q", sawAuth)
+	}
+	snap := svc.snapshot()
+	if !snap.Enabled || len(snap.Devices) != 1 || snap.Devices[0].NodeID != "node-other" {
+		t.Fatalf("the computer that could not unregister was dropped: %+v", snap)
+	}
+}
+
 func TestDesktopEnvDeviceNameTellsTheComputersApart(t *testing.T) {
 	if got := desktopEnvTrimName(strings.Repeat("x", 120)); len([]rune(got)) != desktopEnvNameLimit {
 		t.Fatalf("the name limit is not kept: %d", len([]rune(got)))

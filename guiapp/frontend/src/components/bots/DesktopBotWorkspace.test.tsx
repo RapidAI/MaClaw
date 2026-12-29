@@ -5683,6 +5683,24 @@ describe('DesktopBotWorkspace', () => {
         expect(localStorage.getItem('maclaw.desktop.viewer')).toBe('vnc');
     });
 
+
+    it('keeps a computer picture page (view.html) in the iframe instead of the H.264 player', async () => {
+        localStorage.removeItem('maclaw.desktop.viewer');
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '本机屏幕', instance_id: 'inst_1' }]);
+        const picture = 'http://hub.example/api/v1/desktop-handoff/abc/view.html';
+        getScreen.mockResolvedValue({ novnc_url: picture, user_control: false, desktop_mode: 'shared' });
+        watchBot.mockResolvedValue({ novnc_url: picture, user_control: false, desktop_mode: 'shared', desktop_state: 'running' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        const frame = await screen.findByTestId('desktop-bot-handoff');
+        expect(frame.tagName).toBe('IFRAME');
+        expect(frame.getAttribute('data-viewer')).toBe('vnc');
+        expect(frame.getAttribute('src')).toBe(picture + '?view_only=1');
+        // A picture page has no H.264 stream, so the viewer switch is not offered.
+        expect(screen.queryByTestId('desktop-bot-viewer-switch')).toBeNull();
+    });
+
     it('re-arms the H.264 player when the fallen-back URL is replaced', async () => {
         localStorage.removeItem('maclaw.desktop.viewer');
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);

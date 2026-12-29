@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
@@ -84,14 +84,20 @@ func liveDesktopPicture(url, state string) (string, string) {
 // tablet answers running with no page: its viewer polls the frame route.
 func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID string, wake bool) (string, bool, string, error) {
 	ctx = withViewMemo(ctx)
-	desktopUser, botKind, botOrientation := s.botDesktopBindingFor(ctx, tenantID, userID, botID)
-	android := desktop.BotDesktopTypeIsAndroid(botKind)
-	if android {
-		if botKind != "" {
-			ctx = withDesktopKind(ctx, botKind)
-		}
-		if botOrientation != "" {
-			ctx = withDesktopOrientation(ctx, botOrientation)
+	desktopUser, bot, found := s.botDesktopBindingFor(ctx, tenantID, userID, botID)
+	android := found && botDesktopIsAndroid(bot)
+	// Every typed picture read below pins the computer this bot drives (and
+	// its device class). An unpinned read resolves the user's default
+	// assignment, which is a different machine when the bot named its own
+	// computer or when several computers are registered: its answer would
+	// paint the wrong state or no picture.
+	pictureCtx := ctx
+	if found {
+		ctx = withBotDesktopKind(ctx, bot)
+		// A wake of a non-phone screen returns without a typed read, so it
+		// does not pay for resolving the computer here.
+		if !wake || android {
+			pictureCtx = desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, userID, bot))
 		}
 	}
 	// Fast wake path: a phone whose adb session is already up needs no
@@ -101,7 +107,7 @@ func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID st
 	// merely up is not running, so a failed or cancelled connect retries
 	// OpenSession instead of skipping it.
 	if wake && android {
-		if state, _, known := s.askDesktopViewState(ctx, tenantID, desktopUser); known && state == DesktopStateRunning {
+		if state, _, known := s.askDesktopViewState(pictureCtx, tenantID, desktopUser); known && state == DesktopStateRunning {
 			return "", false, DesktopStateRunning, nil
 		}
 	}
@@ -140,7 +146,7 @@ func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID st
 	if !android && strings.TrimSpace(url) == "" && s.desktopRecoverCooling(tenantID, desktopUser) {
 		return "", false, DesktopStateUnavailable, nil
 	}
-	reported, live, known := s.askDesktopViewState(ctx, tenantID, desktopUser)
+	reported, live, known := s.askDesktopViewState(pictureCtx, tenantID, desktopUser)
 	if !known {
 		if strings.TrimSpace(url) == "" {
 			return "", false, DesktopStateAsleep, nil
@@ -169,27 +175,24 @@ func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID st
 }
 
 // botDesktopBindingFor resolves, in one record read, the desktop user whose
-// state this bot's picture belongs to, its bound device class
-// (android_tablet/android_phone, empty for the shared Linux desktop) and the
-// last rotation.
-func (s *Service) botDesktopBindingFor(ctx context.Context, tenantID, userID, botID string) (string, string, string) {
+// state this bot's picture belongs to and the bot record itself, so the
+// caller can pin its reads to the same computer without loading again.
+// found is false when the record cannot be read or holds no such bot; the
+// user id then falls back to the caller's.
+func (s *Service) botDesktopBindingFor(ctx context.Context, tenantID, userID, botID string) (string, Bot, bool) {
 	if s == nil {
-		return userID, "", ""
+		return userID, Bot{}, false
 	}
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
-		return userID, "", ""
+		return userID, Bot{}, false
 	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 {
-		return userID, "", ""
+		return userID, Bot{}, false
 	}
 	bot := rec.Bots[index]
-	desktopUser := desktopUserForBot(userID, bot)
-	if !botDesktopIsAndroid(bot) {
-		return desktopUser, "", ""
-	}
-	return desktopUser, bot.DesktopType, strings.TrimSpace(bot.Orientation)
+	return desktopUserForBot(userID, bot), bot, true
 }
 
 func (s *Service) askDesktopViewState(ctx context.Context, tenantID, desktopUser string) (string, string, bool) {

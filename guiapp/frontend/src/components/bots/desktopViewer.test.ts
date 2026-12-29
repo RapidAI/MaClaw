@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DESKTOP_VIEWER_KEY, desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer } from './desktopViewer';
+import { DESKTOP_VIEWER_KEY, desktopStreamPageURL, desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerFor, desktopViewerSrc, h264FrameSrc, loadDesktopViewer, saveDesktopViewer } from './desktopViewer';
 
 describe('desktop viewer', () => {
     afterEach(() => localStorage.removeItem(DESKTOP_VIEWER_KEY));
@@ -49,6 +49,17 @@ describe('desktop viewer', () => {
         expect(desktopStreamPageURL('127.0.0.1:28006')).toBe('');
         expect(desktopStreamPageURL('http://x/other.html?a=1')).toBe('');
         expect(desktopStreamPageURL('')).toBe('');
+    });
+
+
+    it('keeps a picture page on the iframe even when H.264 is preferred', () => {
+        const picture = 'http://hub.example/api/v1/desktop-handoff/abc/view.html';
+        expect(desktopViewerFor(picture, 'h264')).toBe('vnc');
+        expect(desktopViewerFor(picture + '?view_only=1', 'h264')).toBe('vnc');
+        expect(desktopViewerFor('http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1', 'h264')).toBe('h264');
+        expect(desktopViewerFor('http://hub.example/api/v1/desktop-handoff/abc/h264.html', 'h264')).toBe('h264');
+        expect(desktopViewerFor('http://hub.example/api/v1/desktop-handoff/abc/vnc.html', 'vnc')).toBe('vnc');
+        expect(desktopViewerSrc(picture + '?view_only=1', 'h264', { w: 800, fps: 10 })).toBe(picture + '?view_only=1');
     });
 
     it('normalizes the native surface width to an even bounded encoder width', () => {
