@@ -240,10 +240,7 @@ func (s *GoModuleSupervisor) RewriteResultFull(ctx context.Context, name, toolNa
 	}
 	out := RewriteResultOutcome{
 		Text:              clipToolText(resp.Text),
-		AdditionalContext: strings.TrimSpace(resp.AdditionalContext),
-	}
-	if len(out.AdditionalContext) > maxAdditionalContext {
-		out.AdditionalContext = out.AdditionalContext[:maxAdditionalContext]
+		AdditionalContext: clipUTF8Bytes(strings.TrimSpace(resp.AdditionalContext), maxAdditionalContext),
 	}
 	return out, nil
 }
@@ -256,10 +253,7 @@ func (s *GoModuleSupervisor) TurnStopping(ctx context.Context, name string, ev H
 	if ev.Phase == "" {
 		ev.Phase = "stopping"
 	}
-	clipped := assistantText
-	if len(clipped) > 16*1024 {
-		clipped = clipped[:16*1024]
-	}
+	clipped := clipUTF8Bytes(assistantText, 16*1024)
 	resp, ok, err := s.grantedRequest(ctx, name, "turn.steer", ProtocolMessage{
 		Method: "hook_turn_stopping",
 		Event:  &ev,
@@ -268,12 +262,9 @@ func (s *GoModuleSupervisor) TurnStopping(ctx context.Context, name string, ev H
 	if !ok || err != nil || !resp.OK || !resp.Steer {
 		return SteerOutcome{}, err
 	}
-	msg := strings.TrimSpace(resp.Text)
+	msg := clipUTF8Bytes(strings.TrimSpace(resp.Text), maxSteerMessage)
 	if msg == "" {
 		return SteerOutcome{}, nil
-	}
-	if len(msg) > maxSteerMessage {
-		msg = msg[:maxSteerMessage]
 	}
 	return SteerOutcome{Steer: true, Message: msg}, nil
 }

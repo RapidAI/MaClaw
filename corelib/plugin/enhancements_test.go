@@ -481,4 +481,19 @@ func TestTrustStoreTargetedWritesPreserveOtherInstances(t *testing.T) {
 	}
 }
 
+func TestClipUTF8BytesPreservesRunes(t *testing.T) {
+	s := strings.Repeat("中文", 10) // 60 bytes, 3 bytes per rune
+	got := clipUTF8Bytes(s, 7)
+	if got != "中文" {
+		t.Fatalf("expected 2 intact runes ('中文'), got %q (len=%d)", got, len(got))
+	}
+	if clipUTF8Bytes("abc", 10) != "abc" {
+		t.Fatal("short string should remain unchanged")
+	}
+	if clipUTF8Bytes("abc", 0) != "" {
+		t.Fatal("max<=0 should return empty string")
+	}
+}
+
+
 

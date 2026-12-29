@@ -243,7 +243,7 @@ func (s *Session) readLoop(r io.Reader) {
 			cb := s.onProgress
 			s.mu.Unlock()
 			if cb != nil {
-				go cb(msg.CallID, msg.Text, msg.Percent)
+				cb(msg.CallID, msg.Text, msg.Percent)
 			}
 			continue
 		case "host_call":

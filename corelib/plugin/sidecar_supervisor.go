@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -969,18 +970,29 @@ const (
 	maxToolError      = 4 * 1024
 )
 
+func clipUTF8Bytes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
 func clipToolText(s string) string {
 	if len(s) <= maxToolText {
 		return s
 	}
-	return s[:maxToolText] + "\n…[truncated]"
+	return clipUTF8Bytes(s, maxToolText) + "\n…[truncated]"
 }
 
 func clipToolError(s string) string {
-	if len(s) <= maxToolError {
-		return s
-	}
-	return s[:maxToolError]
+	return clipUTF8Bytes(s, maxToolError)
 }
 
 func runtimeEnv(man *PluginManifest) []string {
