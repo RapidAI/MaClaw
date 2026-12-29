@@ -197,6 +197,12 @@ function createHarness(options) {
       if (!opts.nodes) return Promise.reject(new Error('edge disabled'));
       return Promise.resolve({ nodes: opts.nodes });
     }
+    if (url === '/api/admin/bots/nodes/codes' && request && request.method === 'POST') {
+      return Promise.resolve({ code: opts.issuedCode || 'F3FEC6CA7765B5FB' });
+    }
+    if (url.indexOf('/api/admin/bots/nodes/') === 0 && url.slice(-5) === '/code' && request && request.method === 'POST') {
+      return Promise.resolve({ code: opts.rotatedCode || 'AABBCCDD11223344' });
+    }
     if (url.indexOf('/api/admin/desktop-services/') === 0 && url.slice(-6) === '/probe' && request && request.method === 'POST') {
       if (opts.probeError) return Promise.reject(new Error(opts.probeError));
       return Promise.resolve(opts.probe || {
@@ -1323,6 +1329,76 @@ async function testNodeSettingsReportsNodeIsolationState() {
   assertEqual(save && JSON.stringify(JSON.parse(save.body)), JSON.stringify({ name: 'bare', owner_user_id: '', direct_base: '' }), 'the save does not invent an isolation field');
 }
 
+async function testIntranetNodeCodeUsesReadonlyInputAndCopyButton() {
+  console.log('  Test: intranet registration code displays in a read-only input with a copy button');
+  const copied = [];
+  const harness = createHarness({
+    nodes: [{ id: 'n1', name: '177-win', online: true, has_desktopd: true, has_srv: false }],
+    issuedCode: 'F3FEC6CA7765B5FB',
+    rotatedCode: '9988776655443322'
+  });
+  harness.context.navigator = {
+    clipboard: {
+      writeText: function (val) {
+        copied.push(val);
+        return Promise.resolve();
+      }
+    }
+  };
+  harness.mount();
+  await harness.load();
+  const hostHtml = harness.elements.botDesktopHost.innerHTML;
+  assertIncludes(hostHtml, 'id="desktopNodeCodeValue"', 'a dedicated input element is mounted for the code');
+  assertIncludes(hostHtml, 'readonly', 'the registration code input is read-only');
+  assertIncludes(hostHtml, 'id="desktopNodeCodeCopy"', 'a copy button is mounted next to the code');
+  assertIncludes(hostHtml, 'id="desktopNodeCodeOut" hidden', 'code output starts hidden in markup');
+  harness.elements.desktopNodeCodeOut.hidden = true;
+
+  harness.elements.desktopNodeName.value = '177-win';
+  harness.fire(harness.elements.desktopNodeCode, 'click');
+  await flush();
+  assertEqual(harness.elements.desktopNodeCodeOut.hidden, false, 'code output becomes visible after issuing');
+  assertEqual(harness.elements.desktopNodeCodeValue.value, 'F3FEC6CA7765B5FB', 'issued code is placed into the read-only input');
+  assertEqual(harness.elements.desktopNodeCodeCopy.textContent, '\u590d\u5236', 'copy button shows Copy label');
+
+  let selected = 0;
+  harness.elements.desktopNodeCodeValue.select = function () { selected += 1; };
+  harness.fire(harness.elements.desktopNodeCodeValue, 'click');
+  assertEqual(selected, 1, 'clicking the read-only input selects its text for manual copy');
+
+  harness.fire(harness.elements.desktopNodeCodeCopy, 'click');
+  await flush();
+  assertEqual(copied.length, 1, 'clicking copy writes to clipboard');
+  assertEqual(copied[0], 'F3FEC6CA7765B5FB', 'clipboard receives the exact registration code');
+  assertEqual(harness.elements.desktopNodeCodeCopy.textContent, '\u5df2\u590d\u5236', 'copy button reflects copied state');
+  assert(harness.toasts.some(function (t) { return t.kind === 'success' && t.msg === '\u6ce8\u518c\u7801\u5df2\u590d\u5236'; }), 'success toast confirms copy');
+
+  // Rotating a node secret populates the same read-only input and resets the copy label.
+  const rotateBtn = { getAttribute: function (k) { return k === 'data-node-rotate' ? 'n1' : null; } };
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: rotateBtn });
+  await flush();
+  assertEqual(harness.elements.desktopNodeCodeValue.value, '9988776655443322', 'rotated code replaces the input value');
+  assertEqual(harness.elements.desktopNodeCodeCopy.textContent, '\u590d\u5236', 'copy button label resets for the new code');
+
+  // Fallback path when navigator.clipboard rejects or is unavailable uses execCommand('copy').
+  harness.context.navigator = {
+    clipboard: {
+      writeText: function () { return Promise.reject(new Error('denied')); }
+    }
+  };
+  let execCopied = 0;
+  harness.context.document.execCommand = function (cmd) {
+    if (cmd === 'copy') { execCopied += 1; return true; }
+    return false;
+  };
+  harness.fire(harness.elements.desktopNodeCodeCopy, 'click');
+  await flush();
+  assertEqual(execCopied, 1, 'fallback copies via execCommand when clipboard API rejects');
+  // Re-issue to clear the pending button-label reset timer so Node exits immediately.
+  harness.fire(harness.elements.desktopNodeCode, 'click');
+  await flush();
+}
+
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
@@ -1338,6 +1414,7 @@ Promise.resolve()
   .then(testNodeRowNamesItsDesktopService)
   .then(testIntranetNodesStayHiddenUntilTheFeatureIsOn)
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)
+  .then(testIntranetNodeCodeUsesReadonlyInputAndCopyButton)
   .then(testIntranetNodeNamesTheRegistrant)
   .then(testNodeSettingsEditsNameAndOwnership)
   .then(testNodeSettingsTurnsTheNodeSrvIntoTheServiceNode)

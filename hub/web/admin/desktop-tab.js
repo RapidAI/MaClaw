@@ -100,6 +100,10 @@
       needNodeName: '\u8bf7\u586b\u5199\u8282\u70b9\u540d\u79f0',
       nodeCode: '\u751f\u6210\u5185\u7f51\u6ce8\u518c\u7801',
       nodeCodeReady: '\u628a\u6ce8\u518c\u7801\u4ea4\u7ed9\u5185\u7f51 agent\uff0c3 \u5c0f\u65f6\u5185\u6709\u6548\uff0c\u53ea\u80fd\u7528\u4e00\u6b21\uff1a',
+      nodeCodeCopy: '\u590d\u5236',
+      nodeCodeCopied: '\u5df2\u590d\u5236',
+      nodeCodeCopyDone: '\u6ce8\u518c\u7801\u5df2\u590d\u5236',
+      nodeCodeCopyFailed: '\u590d\u5236\u5931\u8d25\uff0c\u8bf7\u624b\u52a8\u590d\u5236',
       nodesTitle: 'MBot \u8282\u70b9',
       nodesHint: '\u516c\u7f51\u8282\u70b9\u7528\u4e0b\u9762\u7684\u670d\u52a1\u5730\u5740\u6dfb\u52a0\u3002\u5185\u7f51\u8282\u70b9\u53ea\u53d1\u6ce8\u518c\u7801\u3002',
       nodeEmpty: '\u8fd8\u6ca1\u6709\u5185\u7f51\u8282\u70b9\u3002',
@@ -260,6 +264,10 @@
       needNodeName: 'Enter a node name',
       nodeCode: 'Issue an intranet code',
       nodeCodeReady: 'Give this code to the intranet agent. It works once, for 3 hours:',
+      nodeCodeCopy: 'Copy',
+      nodeCodeCopied: 'Copied',
+      nodeCodeCopyDone: 'Registration code copied',
+      nodeCodeCopyFailed: 'Copy failed, please copy manually',
       nodesTitle: 'MBot nodes',
       nodesHint: 'Add a public node with the service address below. An intranet node only gets a code. Give that code to the agent; do not type it into a service URL.',
       nodeEmpty: 'No intranet nodes yet.',
@@ -397,6 +405,11 @@
     setLabel('desktopNodeDocLabel', t.nodeDoc);
     setLabel('desktopNodeNameLabel', t.nodeName);
     setLabel('desktopNodeCode', t.nodeCode);
+    setLabel('desktopNodeCodeHint', t.nodeCodeReady);
+    var copyBtn = byID('desktopNodeCodeCopy');
+    if (copyBtn) {
+      copyBtn.textContent = copyBtn.dataset && copyBtn.dataset.copied === '1' ? t.nodeCodeCopied : t.nodeCodeCopy;
+    }
     applyNodeSettingsI18n();
     var nodeDoc = byID('desktopNodeDoc');
     if (nodeDoc && global.location) {
@@ -441,7 +454,12 @@
       + '<div class="bot-field"><label id="desktopNodeNameLabel" for="desktopNodeName"></label>'
       + '<div class="bot-node-enroll"><input id="desktopNodeName" maxlength="80" autocomplete="off">'
       + '<button type="button" class="btn-secondary" id="desktopNodeCode"></button></div></div>'
-      + '<p class="bot-hint" id="desktopNodeCodeOut" hidden></p>'
+      + '<div class="bot-hint bot-node-code-out" id="desktopNodeCodeOut" hidden>'
+      + '<span class="bot-node-code-hint" id="desktopNodeCodeHint"></span>'
+      + '<div class="bot-node-code-row">'
+      + '<input type="text" id="desktopNodeCodeValue" class="bot-node-code-input" readonly spellcheck="false" autocomplete="off" aria-labelledby="desktopNodeCodeHint">'
+      + '<button type="button" class="btn-secondary bot-node-code-copy" id="desktopNodeCodeCopy"></button>'
+      + '</div></div>'
       + '<div id="desktopNodeList"></div></section>'
       + '<section class="item bot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('services') : '') + '<div><h3 class="item-title" id="desktopServersTitle"></h3><p class="item-meta" id="desktopHint"></p></div></div>'
@@ -465,6 +483,9 @@
       + '<div class="bot-actions"><button type="button" class="btn-secondary" id="desktopStart"></button><button type="button" class="btn-secondary" id="desktopStop"></button><button type="button" class="btn-secondary" id="desktopView"></button></div><p id="desktopRunStatus"></p></section>';
     byID('desktopAdd').addEventListener('click', openServiceAdd);
     byID('desktopNodeCode').addEventListener('click', issueNodeCode);
+    byID('desktopNodeCodeCopy').addEventListener('click', copyNodeCode);
+    byID('desktopNodeCodeValue').addEventListener('focus', selectNodeCodeInput);
+    byID('desktopNodeCodeValue').addEventListener('click', selectNodeCodeInput);
     byID('desktopNodeList').addEventListener('click', onNodeListClick);
     byID('desktopAssign').addEventListener('click', addAssignment);
     byID('desktopServer').addEventListener('change', relayHint);
@@ -1382,10 +1403,7 @@
     var rotate = button && button.getAttribute && button.getAttribute('data-node-rotate');
     if (rotate) {
       api('/api/admin/bots/nodes/' + encodeURIComponent(rotate) + '/code', { method: 'POST', body: '{}' }).then(function (out) {
-        var el = byID('desktopNodeCodeOut');
-        if (!el) return;
-        el.hidden = false;
-        el.innerHTML = escapeHtml(text().nodeCodeReady) + ' <code>' + escapeHtml(out && out.code ? out.code : '') + '</code>';
+        showNodeCode(out && out.code ? out.code : '');
       }).catch(function (err) { showToast(messageOf(err), 'error'); });
       return;
     }
@@ -1885,6 +1903,95 @@
     return body;
   }
 
+  var nodeCodeCopyTimer = null;
+
+  function showNodeCode(code) {
+    var el = byID('desktopNodeCodeOut');
+    if (!el) return;
+    var textCode = String(code || '').trim();
+    setLabel('desktopNodeCodeHint', text().nodeCodeReady);
+    var input = byID('desktopNodeCodeValue');
+    if (input) input.value = textCode;
+    var copyBtn = byID('desktopNodeCodeCopy');
+    if (nodeCodeCopyTimer) {
+      clearTimeout(nodeCodeCopyTimer);
+      nodeCodeCopyTimer = null;
+    }
+    if (copyBtn) {
+      if (copyBtn.dataset) copyBtn.dataset.copied = '';
+      copyBtn.textContent = text().nodeCodeCopy;
+      copyBtn.disabled = !textCode;
+    }
+    el.hidden = false;
+  }
+
+  function selectNodeCodeInput() {
+    var input = byID('desktopNodeCodeValue');
+    if (!input) return;
+    if (typeof input.select === 'function') input.select();
+    if (typeof input.setSelectionRange === 'function') {
+      input.setSelectionRange(0, String(input.value || '').length);
+    }
+  }
+
+  function copyNodeCode() {
+    var input = byID('desktopNodeCodeValue');
+    var value = input ? String(input.value || '').trim() : '';
+    if (!value) return;
+    var done = function () {
+      showToast(text().nodeCodeCopyDone, 'success');
+      var cur = byID('desktopNodeCodeValue');
+      if (cur && String(cur.value || '').trim() !== value) return;
+      var copyBtn = byID('desktopNodeCodeCopy');
+      if (copyBtn) {
+        if (copyBtn.dataset) copyBtn.dataset.copied = '1';
+        copyBtn.textContent = text().nodeCodeCopied;
+        if (nodeCodeCopyTimer) clearTimeout(nodeCodeCopyTimer);
+        nodeCodeCopyTimer = setTimeout(function () {
+          nodeCodeCopyTimer = null;
+          var btn = byID('desktopNodeCodeCopy');
+          if (!btn) return;
+          if (btn.dataset) btn.dataset.copied = '';
+          btn.textContent = text().nodeCodeCopy;
+        }, 1800);
+      }
+    };
+    var fail = function () {
+      showToast(text().nodeCodeCopyFailed, 'error');
+    };
+    var fallback = function () {
+      try {
+        if (input && typeof input.focus === 'function') input.focus();
+        selectNodeCodeInput();
+        if (typeof document.execCommand === 'function' && document.execCommand('copy')) {
+          done();
+          return;
+        }
+      } catch (err) {
+        // Fall through to temporary textarea fallback.
+      }
+      var area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      if (typeof area.select === 'function') area.select();
+      try {
+        if (typeof document.execCommand === 'function' && document.execCommand('copy')) done();
+        else fail();
+      } catch (err) {
+        fail();
+      }
+      document.body.removeChild(area);
+    };
+    if (global.navigator && global.navigator.clipboard && typeof global.navigator.clipboard.writeText === 'function') {
+      global.navigator.clipboard.writeText(value).then(done, fallback);
+      return;
+    }
+    fallback();
+  }
+
   function issueNodeCode() {
     var name = byID('desktopNodeName').value.trim();
     if (!name) {
@@ -1895,10 +2002,7 @@
     var button = byID('desktopNodeCode');
     if (button) button.disabled = true;
     api('/api/admin/bots/nodes/codes', { method: 'POST', body: JSON.stringify({ name: name }) }).then(function (out) {
-      var el = byID('desktopNodeCodeOut');
-      if (!el) return;
-      el.hidden = false;
-      el.innerHTML = escapeHtml(text().nodeCodeReady) + ' <code>' + escapeHtml(out && out.code ? out.code : '') + '</code>';
+      showNodeCode(out && out.code ? out.code : '');
     }).catch(function (err) {
       showToast(messageOf(err), 'error');
     }).then(function () {

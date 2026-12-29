@@ -832,7 +832,11 @@
       + '#tab-bots .bot-desktop-probe{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px;font-size:11px;line-height:1.5;color:#64748b}'
       + '#tab-bots .bot-node-enroll{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}'
       + '#tab-bots .bot-node-enroll button{height:36px;min-height:36px;padding:0 14px;font-size:12px;white-space:nowrap}'
-      + '#tab-bots #desktopNodeCodeOut code{padding:2px 8px;border-radius:6px;background:#eef5ff;color:#1d4ed8;font:700 13px/1.4 Consolas,monospace;letter-spacing:.08em;user-select:all}'
+      + '#tab-bots .bot-node-code-out{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+      + '#tab-bots .bot-node-code-out[hidden]{display:none}'
+      + '#tab-bots .bot-node-code-row{display:inline-flex;align-items:center;gap:8px;flex:1 1 240px;min-width:0;max-width:420px}'
+      + '#tab-bots .bot-node-code-row input:not([type=checkbox]):not([type=radio]){flex:1 1 180px;width:auto;min-width:0;height:32px;min-height:32px;margin:0;padding:0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#eef5ff;color:#1d4ed8;font:700 13px/1.4 Consolas,monospace;letter-spacing:.08em}'
+      + '#tab-bots .bot-node-code-copy{height:32px;min-height:32px;padding:0 12px;font-size:12px;white-space:nowrap;flex:0 0 auto}'
       /* Docker service sections mount here as cards that match the rest of the page. */
       + '#tab-bots #botDesktopHost{display:grid;gap:14px}'
       + '#tab-bots #botDesktopHost > section{display:grid;gap:12px;align-content:start;padding:15px 17px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;box-shadow:0 6px 18px rgba(23,34,54,.035)}'
