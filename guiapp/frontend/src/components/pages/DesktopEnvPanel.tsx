@@ -4,6 +4,8 @@ import { startVisibleInterval } from '../../utils/visibleInterval';
 
 type DesktopEnvDevice = {
     device?: string;
+    hub_url?: string;
+    account?: string;
     node_id?: string;
     name?: string;
     online?: boolean;
@@ -21,6 +23,7 @@ type DesktopEnvStatus = {
     online?: boolean;
     occupied?: boolean;
     holder?: string;
+    holder_hub?: string;
     queue?: number;
     mode?: string;
     os?: string;
@@ -238,6 +241,9 @@ type DesktopEnvApp = {
     RegisterDesktopEnv?: (hubURL: string, account: string, devices: string[]) => Promise<DesktopEnvStatus>;
     VerifyDesktopEnvRegistration?: (code: string) => Promise<DesktopEnvStatus>;
     ResolveDesktopEnvAuth?: (requestID: string, granted: boolean) => Promise<DesktopEnvStatus>;
+    AddDesktopEnvHub?: (hubURL: string, account: string, code: string, deviceKind: string) => Promise<DesktopEnvStatus>;
+    RemoveDesktopEnvHub?: (hubURL: string, deviceKind: string) => Promise<DesktopEnvStatus>;
+    ForceReleaseDesktopEnv?: () => Promise<DesktopEnvStatus>;
 };
 
 function desktopEnvApp(): DesktopEnvApp | null {
@@ -419,6 +425,32 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
         if (ok) setVerifyCode('');
     };
 
+    const addHub = async () => {
+        const addFn = desktopEnvApp()?.AddDesktopEnvHub;
+        if (!addFn) {
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+            return;
+        }
+        const kind = selectedDevices[0] || DESKTOP_ENV_MACOS;
+        const ok = await run(() => addFn(hub.trim(), account.trim(), code.trim(), kind), { status: 'online' });
+        if (ok) setCode('');
+    };
+
+    const removeHub = async (hubURL: string, deviceKind: string) => {
+        const removeFn = desktopEnvApp()?.RemoveDesktopEnvHub;
+        if (!removeFn) {
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
+            return;
+        }
+        await run(() => removeFn(hubURL, deviceKind), { status: 'offline' });
+    };
+
+    const forceRelease = async () => {
+        const releaseFn = desktopEnvApp()?.ForceReleaseDesktopEnv;
+        if (!releaseFn) return;
+        await run(() => releaseFn(), { status: 'online', occupied: false, holder: '' });
+    };
+
     /* The person does the privileged action themselves; the GUI only
      * carries the answer back to the bot. */
     const resolveAuth = async (requestID: string, granted: boolean) => {
@@ -431,6 +463,13 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     };
 
     const enabled = Boolean(status.enabled);
+    const hasAddHubBinding = Boolean(desktopEnvApp()?.AddDesktopEnvHub);
+    const hasRemoveHubBinding = Boolean(desktopEnvApp()?.RemoveDesktopEnvHub);
+    const hasForceReleaseBinding = Boolean(desktopEnvApp()?.ForceReleaseDesktopEnv);
+    const hubAlreadyRegistered = Boolean(
+        typedHub && (status.devices || []).some((d) => d.hub_url && sameHubAddress(d.hub_url, typedHub)),
+    );
+    const canAddAnotherHub = enabled && hasAddHubBinding && crossHub && !hubAlreadyRegistered;
     const modeText = status.mode === 'parallel'
         ? tailText(lang, 'Same account can run in parallel on different system users. One interactive session is never shared.', '同帐号可在不同系统用户上并行。同一交互会话不会被两个 Bot 同时占用。')
         : tailText(lang, 'Same account queues on this machine. Windows Home and a single foreground session only queue.', '同帐号在这台机器上排队。Windows 家庭版和只有一个前台会话时只排队。');
@@ -681,6 +720,17 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                             {tailText(lang, 'Register with Hub', '注册到 Hub')}
                         </button>
                     )}
+                    {canAddAnotherHub ? (
+                        <button
+                            type="button"
+                            className="utilities-btn utilities-btn--primary"
+                            data-testid="desktop-env-add-hub"
+                            disabled={busy}
+                            onClick={() => { void addHub(); }}
+                        >
+                            {tailText(lang, 'Add this Hub', '添加到此 Hub')}
+                        </button>
+                    ) : null}
                     {enabled ? (
                         <button
                             type="button"
@@ -722,9 +772,25 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                 {hasSession ? (
                     <div className="utilities-devenv-rows">
                         {status.occupied ? (
-                            <div className="utilities-devenv-row">
+                            <div className="utilities-devenv-row" data-testid="desktop-env-holder-row">
                                 <span className="utilities-devenv-row__label">{tailText(lang, 'Held by', '占用者')}</span>
-                                <span className="utilities-devenv-row__value">{status.holder || '—'}</span>
+                                <span className="utilities-devenv-row__value utilities-devenv-row__value--status">
+                                    <span>
+                                        {status.holder || '—'}
+                                        {status.holder_hub ? ` (${status.holder_hub})` : ''}
+                                    </span>
+                                    {hasForceReleaseBinding ? (
+                                        <button
+                                            type="button"
+                                            className="utilities-btn utilities-btn--ghost"
+                                            data-testid="desktop-env-force-release"
+                                            disabled={busy}
+                                            onClick={() => { void forceRelease(); }}
+                                        >
+                                            {tailText(lang, 'Force release', '强制释放')}
+                                        </button>
+                                    ) : null}
+                                </span>
                             </div>
                         ) : null}
                         {status.queue ? (
@@ -749,17 +815,35 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                 ) : null}
                 {status.devices && status.devices.length ? (
                     <div className="utilities-devenv-rows" data-testid="desktop-env-devices">
-                        {status.devices.map((dev) => (
-                            <div className="utilities-devenv-row" key={dev.device || dev.node_id || 'device'}>
-                                <span className="utilities-devenv-row__label">{deviceKindLabel(lang, dev.device || '', status.os)}</span>
-                                <span className="utilities-devenv-row__value utilities-devenv-row__value--status" data-testid={`desktop-env-device-${dev.device || 'device'}`}>
-                                    <span>{dev.name || dev.node_id || '—'}</span>
-                                    <span className="utilities-devenv-online" data-online={dev.online ? '1' : '0'}>
-                                        {deviceOnlineLabel(lang, Boolean(dev.online))}
+                        {status.devices.map((dev) => {
+                            const rowKey = `${dev.hub_url || ''}|${dev.device || ''}|${dev.node_id || ''}`;
+                            const meta = [dev.hub_url, dev.account].filter(Boolean).join(' · ');
+                            return (
+                                <div className="utilities-devenv-row" key={rowKey}>
+                                    <span className="utilities-devenv-row__label">{deviceKindLabel(lang, dev.device || '', status.os)}</span>
+                                    <span className="utilities-devenv-row__value utilities-devenv-row__value--status" data-testid={`desktop-env-device-${dev.device || 'device'}`}>
+                                        <span>
+                                            {dev.name || dev.node_id || '—'}
+                                            {meta ? ` (${meta})` : ''}
+                                        </span>
+                                        <span className="utilities-devenv-online" data-online={dev.online ? '1' : '0'}>
+                                            {deviceOnlineLabel(lang, Boolean(dev.online))}
+                                        </span>
+                                        {hasRemoveHubBinding && dev.hub_url ? (
+                                            <button
+                                                type="button"
+                                                className="utilities-btn utilities-btn--ghost"
+                                                data-testid="desktop-env-remove-hub"
+                                                disabled={busy}
+                                                onClick={() => { void removeHub(dev.hub_url || '', dev.device || DESKTOP_ENV_MACOS); }}
+                                            >
+                                                {tailText(lang, 'Remove', '移除')}
+                                            </button>
+                                        ) : null}
                                     </span>
-                                </span>
-                            </div>
-                        ))}
+                                </div>
+                            );
+                        })}
                     </div>
                 ) : null}
                 {simulatorStatusVisible(status) ? (

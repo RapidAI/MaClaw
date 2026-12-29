@@ -8,6 +8,9 @@ type AppMock = {
     SetDesktopEnvEnabled: ReturnType<typeof vi.fn>;
     RegisterDesktopEnv: ReturnType<typeof vi.fn>;
     VerifyDesktopEnvRegistration: ReturnType<typeof vi.fn>;
+    AddDesktopEnvHub: ReturnType<typeof vi.fn>;
+    RemoveDesktopEnvHub: ReturnType<typeof vi.fn>;
+    ForceReleaseDesktopEnv: ReturnType<typeof vi.fn>;
 };
 
 function appMock(): AppMock {
@@ -40,6 +43,34 @@ describe('desktop environment panel', () => {
                     VerifyDesktopEnvRegistration: vi.fn().mockResolvedValue({
                         enabled: true,
                         status: 'online',
+                    }),
+                    AddDesktopEnvHub: vi.fn().mockResolvedValue({
+                        enabled: true,
+                        status: 'online',
+                        default_hub: 'https://connected.example',
+                        devices: [
+                            { device: 'macos', hub_url: 'https://connected.example', account: 'alice@example.com', node_id: 'node-1', name: 'MyPC', online: true },
+                            { device: 'macos', hub_url: 'https://hub-b.example', account: 'bob@hub-b.example', node_id: 'node-2', name: 'MyPC', online: true },
+                        ],
+                    }),
+                    RemoveDesktopEnvHub: vi.fn().mockResolvedValue({
+                        enabled: true,
+                        status: 'online',
+                        default_hub: 'https://connected.example',
+                        devices: [
+                            { device: 'macos', hub_url: 'https://connected.example', account: 'alice@example.com', node_id: 'node-1', name: 'MyPC', online: true },
+                        ],
+                    }),
+                    ForceReleaseDesktopEnv: vi.fn().mockResolvedValue({
+                        enabled: true,
+                        status: 'online',
+                        default_hub: 'https://connected.example',
+                        occupied: false,
+                        holder: '',
+                        holder_hub: '',
+                        devices: [
+                            { device: 'macos', hub_url: 'https://connected.example', account: 'alice@example.com', node_id: 'node-1', name: 'MyPC', online: true },
+                        ],
                     }),
                 },
             },
@@ -330,6 +361,52 @@ describe('desktop environment panel', () => {
         expect(screen.getByTestId('desktop-env-device-ios_simulator').textContent).toContain('离线');
         fireEvent.click(screen.getByTestId('desktop-env-unregister'));
         await waitFor(() => expect(appMock().SetDesktopEnvEnabled).toHaveBeenCalledWith(false, 'https://connected.example', ''));
+    });
+
+    it('adds a second Hub, removes a single Hub, and force-releases an active holder', async () => {
+        appMock().GetDesktopEnvStatus.mockResolvedValue({
+            enabled: true,
+            status: 'occupied',
+            hub_url: 'https://connected.example',
+            default_hub: 'https://connected.example',
+            account: 'alice@example.com',
+            occupied: true,
+            holder: 'bot-alpha',
+            holder_hub: 'https://connected.example',
+            devices: [
+                { device: 'macos', hub_url: 'https://connected.example', account: 'alice@example.com', node_id: 'node-1', name: 'MyPC', online: true },
+            ],
+            mode: 'queue',
+        });
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+
+        // Holder row shows both bot and hub, plus force-release button.
+        const holderRow = await screen.findByTestId('desktop-env-holder-row');
+        expect(holderRow.textContent || '').toContain('bot-alpha');
+        expect(holderRow.textContent || '').toContain('https://connected.example');
+        fireEvent.click(screen.getByTestId('desktop-env-force-release'));
+        await waitFor(() => expect(appMock().ForceReleaseDesktopEnv).toHaveBeenCalledTimes(1));
+
+        // Typing another Hub URL reveals enroll code + Add this Hub button.
+        const hubInput = screen.getByTestId('desktop-env-hub');
+        const acctInput = screen.getByTestId('desktop-env-account');
+        fireEvent.change(hubInput, { target: { value: 'https://hub-b.example' } });
+        fireEvent.change(acctInput, { target: { value: 'bob@hub-b.example' } });
+        const codeInput = await screen.findByTestId('desktop-env-code');
+        fireEvent.change(codeInput, { target: { value: 'CODE-HUB-B' } });
+        fireEvent.click(screen.getByTestId('desktop-env-add-hub'));
+        await waitFor(() => expect(appMock().AddDesktopEnvHub).toHaveBeenCalledWith(
+            'https://hub-b.example',
+            'bob@hub-b.example',
+            'CODE-HUB-B',
+            'macos',
+        ));
+
+        // Both Hubs appear in the device list with per-Hub Remove buttons.
+        const removeButtons = await screen.findAllByTestId('desktop-env-remove-hub');
+        expect(removeButtons.length).toBe(2);
+        fireEvent.click(removeButtons[1]);
+        await waitFor(() => expect(appMock().RemoveDesktopEnvHub).toHaveBeenCalledWith('https://hub-b.example', 'macos'));
     });
 
 });
