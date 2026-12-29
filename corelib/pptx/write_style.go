@@ -589,7 +589,11 @@ func FormatDeckStyleCatalog() string {
 		if spec.labelEn != "" {
 			name = spec.label + " / " + spec.labelEn
 		}
-		fmt.Fprintf(&b, "%d. `%s` %s — %s\n", i+1, spec.id, name, spec.summary)
+		tag := ""
+		if _, ok := LookupImportedDeck(spec.id); ok {
+			tag = " [导入模板]"
+		}
+		fmt.Fprintf(&b, "%d. `%s` %s%s — %s\n", i+1, spec.id, name, tag, spec.summary)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

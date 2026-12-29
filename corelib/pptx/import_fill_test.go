@@ -82,9 +82,13 @@ func TestImportDigestAndFillClonesABrandedDeck(t *testing.T) {
 	if !strings.Contains(section, "01") || !strings.Contains(section, "第一章") {
 		t.Fatalf("section = %s", section)
 	}
-	content := string(got["ppt/slides/slide7.xml"])
+	content := string(got["ppt/slides/slide4.xml"])
 	if !strings.Contains(content, "第一章正文") || !strings.Contains(content, "要点一") || !strings.Contains(content, "KEEPME") {
 		t.Fatalf("content = %s", content)
+	}
+	section2 := string(got["ppt/slides/slide5.xml"])
+	if !strings.Contains(section2, "02") || !strings.Contains(section2, "第二章") {
+		t.Fatalf("section2 = %s", section2)
 	}
 	closing := string(got["ppt/slides/slide11.xml"])
 	if !strings.Contains(closing, "谢谢") {
@@ -94,19 +98,19 @@ func TestImportDigestAndFillClonesABrandedDeck(t *testing.T) {
 	if !bytes.Equal(got["ppt/slides/_rels/slide3.xml.rels"], src["ppt/slides/_rels/slide3.xml.rels"]) {
 		t.Fatal("section background relationship changed")
 	}
-	if !bytes.Equal(got["ppt/slides/_rels/slide7.xml.rels"], src["ppt/slides/_rels/slide4.xml.rels"]) {
+	if !bytes.Equal(got["ppt/slides/_rels/slide4.xml.rels"], src["ppt/slides/_rels/slide4.xml.rels"]) {
 		t.Fatal("content background relationship changed")
 	}
-	if bg(got["ppt/slides/slide7.xml"]) == "" || bg(got["ppt/slides/slide7.xml"]) != bg(src["ppt/slides/slide4.xml"]) {
-		t.Fatalf("content p:bg changed\nsrc=%s\ngot=%s", bg(src["ppt/slides/slide4.xml"]), bg(got["ppt/slides/slide7.xml"]))
+	if bg(got["ppt/slides/slide4.xml"]) == "" || bg(got["ppt/slides/slide4.xml"]) != bg(src["ppt/slides/slide4.xml"]) {
+		t.Fatalf("content p:bg changed\nsrc=%s\ngot=%s", bg(src["ppt/slides/slide4.xml"]), bg(got["ppt/slides/slide4.xml"]))
 	}
-	if !bytes.Contains(got["ppt/slides/_rels/slide7.xml.rels"], []byte("image3.jpeg")) {
+	if !bytes.Contains(got["ppt/slides/_rels/slide4.xml.rels"], []byte("image3.jpeg")) {
 		t.Fatal("content slide lost its background media")
 	}
 	if !bytes.Contains(got["ppt/presentation.xml"], []byte(`cx="12192000"`)) || !bytes.Contains(got["ppt/presentation.xml"], []byte(`cy="6858000"`)) {
 		t.Fatal("slide size changed")
 	}
-	if bytes.Contains(got["ppt/slides/slide7.xml"], []byte("FILLME")) {
+	if bytes.Contains(got["ppt/slides/slide4.xml"], []byte("FILLME")) {
 		t.Fatal("sample body text survived")
 	}
 }
@@ -134,9 +138,13 @@ func TestFillImportedDeckClonesOneBodyPagePerSection(t *testing.T) {
 	if !strings.Contains(toc, "第一章") || !strings.Contains(toc, "第二章") {
 		t.Fatalf("toc = %s", toc)
 	}
-	body := string(got["ppt/slides/slide5.xml"])
+	body := string(got["ppt/slides/slide4.xml"])
 	if !strings.Contains(body, "第一章") {
 		t.Fatalf("first body = %s", body)
+	}
+	sec2 := string(got["ppt/slides/slide5.xml"])
+	if !strings.Contains(sec2, "02") || !strings.Contains(sec2, "第二章") {
+		t.Fatalf("second section = %s", sec2)
 	}
 }
 
@@ -707,4 +715,189 @@ func writeChartPackage(t *testing.T, path string) (contentRels, chartRels string
 	files["_rels/.rels"] = []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
 	writeZipBytes(t, path, files)
 	return contentRels, chartRels
+}
+
+func TestFillImportedDeckDuplicatesTagsAndDropsClonedNotes(t *testing.T) {
+	dir := t.TempDir()
+	master := filepath.Join(dir, "tagged.pptx")
+	coverRels := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+		`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag1.xml"/>` +
+		`</Relationships>`
+	contentRels := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+		`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag2.xml"/>` +
+		`<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag3.xml"/>` +
+		`<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>` +
+		`</Relationships>`
+	notesRels := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+		`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide2.xml"/>` +
+		`</Relationships>`
+	files := map[string][]byte{
+		"ppt/slides/slide1.xml":                     []byte(slideXML(textShape("2", xmlPara("封面样例")))),
+		"ppt/slides/slide2.xml":                     []byte(slideXML(textShape("2", xmlPara("内容样例")))),
+		"ppt/slides/_rels/slide1.xml.rels":          []byte(coverRels),
+		"ppt/slides/_rels/slide2.xml.rels":          []byte(contentRels),
+		"ppt/tags/tag1.xml":                         []byte(`<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+		"ppt/tags/tag2.xml":                         []byte(`<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+		"ppt/tags/tag3.xml":                         []byte(`<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+		"ppt/notesSlides/notesSlide1.xml":           []byte(`<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+		"ppt/notesSlides/_rels/notesSlide1.xml.rels": []byte(notesRels),
+		"ppt/_rels/presentation.xml.rels": []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+			`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>` +
+			`<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>` +
+			`</Relationships>`),
+		"ppt/presentation.xml": []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+			`<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
+			`<p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`),
+		"[Content_Types].xml": []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+			`<Default Extension="xml" ContentType="application/xml"/>` +
+			`<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
+			`<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>` +
+			`<Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>` +
+			`<Override PartName="/ppt/tags/tag1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tags+xml"/>` +
+			`<Override PartName="/ppt/tags/tag2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tags+xml"/>` +
+			`<Override PartName="/ppt/tags/tag3.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tags+xml"/>` +
+			`<Override PartName="/ppt/notesSlides/notesSlide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>` +
+			`</Types>`),
+		"_rels/.rels": []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`),
+	}
+	writeZipBytes(t, master, files)
+	slots := ImportedSlotMap{Slides: []ImportedSlideSlot{
+		{Index: 0, Role: "cover", Clone: "once", Texts: []ImportedTextSlot{{Shape: 0, Paragraph: 0, Fill: true, Slot: "title"}}},
+		{Index: 1, Role: "content", Clone: "per_content", Texts: []ImportedTextSlot{{Shape: 0, Paragraph: 0, Fill: true, Slot: "title"}}},
+	}}
+	dst := filepath.Join(dir, "out.pptx")
+	err := FillImportedDeck(dst, master, slots, Outline{
+		Title: "封面",
+		Slides: []OutlineSlide{
+			{Title: "内容一", Layout: "bullets", Bullets: []string{"A"}},
+			{Title: "内容二", Layout: "bullets", Bullets: []string{"B"}},
+			{Title: "内容三", Layout: "bullets", Bullets: []string{"C"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readZip(t, dst)
+	seenTag := map[string]string{}
+	notesOwners := 0
+	ct := string(got["[Content_Types].xml"])
+	for i := 1; i <= 4; i++ {
+		relName := "ppt/slides/_rels/slide" + itoa(i) + ".xml.rels"
+		root, err := documentElement(got[relName])
+		if err != nil {
+			t.Fatalf("%s parse: %v", relName, err)
+		}
+		for _, rel := range root.findAll("Relationship") {
+			typ := rel.attr("Type")
+			target := resolvePart("ppt/slides", rel.attr("Target"))
+			if strings.HasSuffix(typ, "/tags") {
+				if prev, dup := seenTag[target]; dup {
+					t.Fatalf("tag %s shared by %s and %s", target, prev, relName)
+				}
+				seenTag[target] = relName
+				if len(got[target]) == 0 {
+					t.Fatalf("missing tag part %s", target)
+				}
+				if !strings.Contains(ct, `PartName="/`+target+`"`) {
+					t.Fatalf("[Content_Types].xml missing override for %s", target)
+				}
+			}
+			if strings.HasSuffix(typ, "/notesSlide") {
+				notesOwners++
+			}
+		}
+	}
+	if len(seenTag) != 7 {
+		t.Fatalf("expected 7 distinct tag parts (1 cover + 3*2 content), got %d: %v", len(seenTag), seenTag)
+	}
+	if notesOwners != 1 {
+		t.Fatalf("expected exactly 1 notesSlide owner, got %d", notesOwners)
+	}
+}
+
+func TestFillImportedDeckDeduplicatesCoverAndInterleavesSections(t *testing.T) {
+	dir := t.TempDir()
+	master := filepath.Join(dir, "master.pptx")
+	writeBrandedPackage(t, master)
+	dst := filepath.Join(dir, "out.pptx")
+	outline := Outline{
+		Title:    "大模型 RAG 工程化实践",
+		Subtitle: "从 Demo 到生产",
+		Slides: []OutlineSlide{
+			{Title: "大模型 RAG 工程化实践", Layout: "auto", Bullets: []string{"从 Demo 到生产"}},
+			{Title: "目录", Layout: "agenda", Bullets: []string{"背景", "架构"}},
+			{Title: "为什么需要 RAG", Layout: "section"},
+			{Title: "痛点拆解", Layout: "bullets", Bullets: []string{"幻觉", "时效"}},
+			{Title: "核心架构", Layout: "section"},
+			{Title: "混合检索", Layout: "bullets", Bullets: []string{"BM25", "向量"}},
+			{Title: "谢谢", Layout: "closing"},
+		},
+	}
+	if err := FillImportedDeck(dst, master, brandedSlots(), outline); err != nil {
+		t.Fatal(err)
+	}
+	got := readZip(t, dst)
+	// Cover + TOC + Sec1 + Content1 + Sec2 + Content2 + Closing = 7 slides (duplicate cover dropped).
+	if len(slideParts(got)) != 7 {
+		t.Fatalf("expected 7 slides after cover dedup, got %d: %v", len(slideParts(got)), slideParts(got))
+	}
+	checks := []struct {
+		slide int
+		want  string
+	}{
+		{1, "从 Demo 到生产"},
+		{2, "背景"},
+		{3, "为什么需要 RAG"},
+		{4, "痛点拆解"},
+		{5, "核心架构"},
+		{6, "混合检索"},
+		{7, "谢谢"},
+	}
+	for _, tc := range checks {
+		xml := string(got["ppt/slides/slide"+itoa(tc.slide)+".xml"])
+		if !strings.Contains(xml, tc.want) {
+			t.Fatalf("slide %d expected %q, got %s", tc.slide, tc.want, xml)
+		}
+	}
+
+	// An explicit layout=bullets content slide that happens to share the deck
+	// title must NOT be dropped as a duplicate cover.
+	explicit := filepath.Join(dir, "explicit.pptx")
+	if err := FillImportedDeck(explicit, master, brandedSlots(), Outline{
+		Title: "同题内容",
+		Slides: []OutlineSlide{
+			{Title: "同题内容", Layout: "bullets", Bullets: []string{"保留正文"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	egot := readZip(t, explicit)
+	// Cover + TOC + Content + Closing = 4 slides (explicit bullets slide kept).
+	if len(slideParts(egot)) != 4 {
+		t.Fatalf("explicit bullets slide should be kept (4 slides), got %d", len(slideParts(egot)))
+	}
+	if !strings.Contains(string(egot["ppt/slides/slide3.xml"]), "保留正文") {
+		t.Fatalf("explicit bullets body missing: %s", string(egot["ppt/slides/slide3.xml"]))
+	}
+}
+
+func TestFormatDeckStyleCatalogTagsImportedDecks(t *testing.T) {
+	style := sampleCustomStyle()
+	style.ID = "corp-demo"
+	style.Label = "科技发布会模板"
+	style.Summary = "用于发布会演示"
+	if err := SetCustomStyles([]CustomStyle{style}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = SetCustomStyles(nil)
+		_ = SetImportedDecks(nil)
+	})
+	if err := SetImportedDecks([]ImportedDeck{{ID: "corp-demo"}}); err != nil {
+		t.Fatal(err)
+	}
+	cat := FormatDeckStyleCatalog()
+	if !strings.Contains(cat, "`corp-demo` 科技发布会模板 [导入模板]") {
+		t.Fatalf("expected imported template tag in catalog:\n%s", cat)
+	}
 }

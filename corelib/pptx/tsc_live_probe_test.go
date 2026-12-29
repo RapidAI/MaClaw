@@ -269,3 +269,87 @@ func clipProbe(s string) string {
 	}
 	return s
 }
+
+func TestFillTSCExemplarMultiSectionClonesCleanly(t *testing.T) {
+	path := os.Getenv("MACLAW_TSC_PPTX")
+	if path == "" {
+		home, _ := os.UserHomeDir()
+		cand := filepath.Join(home, ".maclaw", "data", "ppt_style_sources", "ppt.pptx")
+		if _, err := os.Stat(cand); err == nil {
+			path = cand
+		} else {
+			path = `F:\AI驱动的超级开发团队打造\2026 TSC ppt模版-专场名称-讲者姓名-题目.pptx`
+		}
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Skip(err)
+	}
+	dst := filepath.Join(os.TempDir(), "tsc-multi-filled.pptx")
+	outline := Outline{
+		Title:    "大模型 RAG 工程化实践",
+		Subtitle: "从 Demo 到生产",
+		Slides: []OutlineSlide{
+			{Title: "大模型 RAG 工程化实践", Layout: "auto", Bullets: []string{"从 Demo 到生产"}},
+			{Title: "目录", Layout: "agenda", Bullets: []string{"为什么需要 RAG", "检索质量", "可信生成", "工程化落地"}},
+			{Title: "为什么需要 RAG", Layout: "section"},
+			{Title: "Demo 与生产的差距", Layout: "bullets", Bullets: []string{"十万级文档与权限隔离", "检索召回决定上限"}, Tables: []OutlineTable{{Headers: []string{"维度", "Demo", "生产"}, Rows: [][]string{{"文档规模", "10 篇", "10 万+"}, {"权限", "无", "多租户隔离"}}}}},
+			{Title: "检索质量决定上限", Layout: "section"},
+			{Title: "混合检索显著提升召回", Layout: "bullets", Bullets: []string{"BM25 补齐型号与错误码", "RRF 融合 + 重排"}, Charts: []OutlineChart{{ChartType: "bar", Title: "Recall@10 对比", Categories: []string{"纯向量", "纯BM25", "混合+重排"}, Series: []OutlineChartSeries{{Name: "Recall@10(%)", Values: []float64{68, 62, 89}}}}}},
+			{Title: "让生成可信可控", Layout: "section"},
+			{Title: "引用溯源与拒答机制", Layout: "bullets", Bullets: []string{"强制附带来源编号", "证据不足时明确拒答"}},
+			{Title: "工程化落地路径", Layout: "section"},
+			{Title: "四阶段演进路线", Layout: "bullets", Bullets: []string{"单库跑通", "混合检索", "多租户隔离", "Agent 编排"}},
+			{Title: "谢谢交流", Layout: "closing"},
+		},
+	}
+	if err := FillImportedDeck(dst, path, tscExemplarSlots(), outline); err != nil {
+		t.Fatal(err)
+	}
+	got := readZip(t, dst)
+	slides, _, _, err := slideOrder(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cover + TOC + 4*(Section + Content) + Closing = 11 slides (duplicate cover dropped).
+	if len(slides) != 11 {
+		t.Fatalf("expected 11 slides, got %d", len(slides))
+	}
+	// Verify zero shared tag or notesSlide parts across all 11 slides.
+	seenTag := map[string]string{}
+	seenNotes := map[string]string{}
+	for _, s := range slides {
+		root, err := documentElement(got[s.rels])
+		if err != nil {
+			t.Fatalf("%s parse: %v", s.rels, err)
+		}
+		for _, rel := range root.findAll("Relationship") {
+			typ := rel.attr("Type")
+			target := resolvePart("ppt/slides", rel.attr("Target"))
+			if strings.HasSuffix(typ, "/tags") {
+				if prev, dup := seenTag[target]; dup {
+					t.Fatalf("tag %s shared by %s and %s", target, prev, s.rels)
+				}
+				seenTag[target] = s.rels
+			}
+			if strings.HasSuffix(typ, "/notesSlide") {
+				if prev, dup := seenNotes[target]; dup {
+					t.Fatalf("notesSlide %s shared by %s and %s", target, prev, s.rels)
+				}
+				seenNotes[target] = s.rels
+			}
+		}
+	}
+	// Verify interleaved order: slide3=Sec01, slide4=Content1, slide5=Sec02, slide6=Content2.
+	if !strings.Contains(string(got[slides[2].part]), "为什么需要 RAG") {
+		t.Fatalf("slide 3 should be section 1, got %s", clipProbe(string(got[slides[2].part])))
+	}
+	if !strings.Contains(string(got[slides[3].part]), "Demo 与生产的差距") {
+		t.Fatalf("slide 4 should be content 1, got %s", clipProbe(string(got[slides[3].part])))
+	}
+	if !strings.Contains(string(got[slides[4].part]), "检索质量决定上限") {
+		t.Fatalf("slide 5 should be section 2, got %s", clipProbe(string(got[slides[4].part])))
+	}
+	if !strings.Contains(string(got[slides[5].part]), "混合检索显著提升召回") {
+		t.Fatalf("slide 6 should be content 2, got %s", clipProbe(string(got[slides[5].part])))
+	}
+}

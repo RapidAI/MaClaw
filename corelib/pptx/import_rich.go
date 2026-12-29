@@ -1059,54 +1059,61 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 	band := region
 	var edits []xmlEdit
 	if len(bodies) > 0 {
-		bandH := region.h * 45 / 100
-		if bandH < emuIn(1.4) {
-			bandH = emuIn(1.4)
-		}
-		if bandH > region.h-emuIn(0.6) {
-			bandH = region.h / 2
-		}
-		if bandH < emuIn(0.5) {
-			return nil, fmt.Errorf("pptx_slide_rich_no_room")
-		}
-		band = contentBox{x: region.x, y: region.y + region.h - bandH, w: region.w, h: bandH}
-		gap := emuIn(0.12)
-		shrunk := false
-		for _, b := range bodies {
-			if b.y+b.cy <= band.y-gap {
-				continue // wholly above the band: nothing to shrink
+		if len(bodies) == 1 && strings.TrimSpace(values.body) == "" {
+			// Visual-only content slide (single empty body box, no bullets):
+			// let injected charts, tables, or images use the full body region
+			// instead of leaving half the slide blank above them.
+			band = region
+		} else {
+			bandH := region.h * 45 / 100
+			if bandH < emuIn(1.4) {
+				bandH = emuIn(1.4)
 			}
-			if b.y >= band.y-gap {
-				// The body starts inside the band and cannot be shortened
-				// upward without moving it; placing the band here covers it.
+			if bandH > region.h-emuIn(0.6) {
+				bandH = region.h / 2
+			}
+			if bandH < emuIn(0.5) {
 				return nil, fmt.Errorf("pptx_slide_rich_no_room")
 			}
-			newH := band.y - gap - b.y
-			if newH < emuIn(0.3) || newH >= b.cy {
+			band = contentBox{x: region.x, y: region.y + region.h - bandH, w: region.w, h: bandH}
+			gap := emuIn(0.12)
+			shrunk := false
+			for _, b := range bodies {
+				if b.y+b.cy <= band.y-gap {
+					continue // wholly above the band: nothing to shrink
+				}
+				if b.y >= band.y-gap {
+					// The body starts inside the band and cannot be shortened
+					// upward without moving it; placing the band here covers it.
+					return nil, fmt.Errorf("pptx_slide_rich_no_room")
+				}
+				newH := band.y - gap - b.y
+				if newH < emuIn(0.3) || newH >= b.cy {
+					return nil, fmt.Errorf("pptx_slide_rich_no_room")
+				}
+				extEl := firstTransformExt(b.sp)
+				if extEl == nil {
+					return nil, fmt.Errorf("pptx_slide_rich_no_room")
+				}
+				newLocalH := newH
+				if b.localCY > 0 && b.localCY != b.cy {
+					// Group scaling maps local ext cy to slide space; shrink the
+					// local extent by the same ratio so the slide-space bottom
+					// clears the injection band.
+					newLocalH = newH * b.localCY / b.cy
+				}
+				if newLocalH < 1 {
+					return nil, fmt.Errorf("pptx_slide_rich_no_room")
+				}
+				newTag := replaceTagAttr(raw[extEl.start:extEl.innerStart], "cy", strconv.FormatInt(newLocalH, 10))
+				edits = append(edits, xmlEdit{start: extEl.start, end: extEl.innerStart, repl: newTag})
+				shrunk = true
+			}
+			// Without a shrink the band would sit on top of the body text: a
+			// cramped template has no room to inject rich content alongside it.
+			if !shrunk {
 				return nil, fmt.Errorf("pptx_slide_rich_no_room")
 			}
-			extEl := firstTransformExt(b.sp)
-			if extEl == nil {
-				return nil, fmt.Errorf("pptx_slide_rich_no_room")
-			}
-			newLocalH := newH
-			if b.localCY > 0 && b.localCY != b.cy {
-				// Group scaling maps local ext cy to slide space; shrink the
-				// local extent by the same ratio so the slide-space bottom
-				// clears the injection band.
-				newLocalH = newH * b.localCY / b.cy
-			}
-			if newLocalH < 1 {
-				return nil, fmt.Errorf("pptx_slide_rich_no_room")
-			}
-			newTag := replaceTagAttr(raw[extEl.start:extEl.innerStart], "cy", strconv.FormatInt(newLocalH, 10))
-			edits = append(edits, xmlEdit{start: extEl.start, end: extEl.innerStart, repl: newTag})
-			shrunk = true
-		}
-		// Without a shrink the band would sit on top of the body text: a
-		// cramped template has no room to inject rich content alongside it.
-		if !shrunk {
-			return nil, fmt.Errorf("pptx_slide_rich_no_room")
 		}
 	}
 	type richItem struct {

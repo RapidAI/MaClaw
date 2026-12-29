@@ -68,7 +68,7 @@ var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"web_search", "Search the public web.", "information.search.web"},
 	{"web_fetch", "Fetch the content of one web page.", tool.CapabilityInformationFetchWeb},
 	{"generate_pdf", "Render current facts as a PDF and deliver it, including public or local images written as Markdown.", "document.generate.file"},
-	{"office", "Write a basic Word document (.docx: headings/paragraphs/bullets only), spreadsheet (.xlsx), or presentation (.pptx) into the workspace.", tool.CapabilityDocumentWriteOffice},
+	{"office", "Read or generate Office/PDF documents: designed or template-filled presentations (.pptx with themes, imported templates, charts, tables, images, and slide preview), Word documents (.docx), spreadsheets (.xlsx), and PDFs.", tool.CapabilityDocumentWriteOffice},
 	{"bash", "Run one local command in the bound workspace.", tool.CapabilityShellExecuteLocal},
 	{"delegate_task", "Delegate one self-contained subtask to the coding agent.", tool.CapabilityAgentDelegateSubtask},
 	{"send_file", "Deliver the produced file to the current channel.", "artifact.deliver.current_channel"},

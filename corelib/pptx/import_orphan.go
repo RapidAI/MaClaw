@@ -83,6 +83,12 @@ func isPrunableAssetPart(name string) bool {
 		return true
 	case strings.HasPrefix(name, "ppt/embeddings/"):
 		return true
+	case strings.HasPrefix(name, "ppt/tags/"):
+		return true
+	case strings.HasPrefix(name, "ppt/notesSlides/"):
+		return true
+	case strings.HasPrefix(name, "ppt/comments/"):
+		return true
 	default:
 		return false
 	}

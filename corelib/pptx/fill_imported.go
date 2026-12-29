@@ -307,7 +307,7 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 	var relIDs []string
 	relsPath := "ppt/_rels/presentation.xml.rels"
 	nextRel := nextRelationshipID(files[relsPath])
-	claimedCharts := map[string]bool{}
+	claimedParts := map[string]bool{}
 	var orphanParts []string
 	for i, plan := range plans {
 		part := pkg.slides[plan.source].part
@@ -329,8 +329,10 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 			return err
 		}
 		orphanParts = append(orphanParts, dropped...)
+		relBytes, droppedParts := duplicateSharedSlideParts(files, relBytes, slidePart, claimedParts)
+		orphanParts = append(orphanParts, droppedParts...)
 		files[slidePart] = edited
-		files[relName] = duplicateSharedCharts(files, relBytes, claimedCharts)
+		files[relName] = relBytes
 		relIDs = append(relIDs, fmt.Sprintf("rId%d", nextRel+i))
 	}
 	files[relsPath] = rewriteRelationships(files[relsPath], relIDs)
@@ -366,21 +368,38 @@ type fillValues struct {
 func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 	ordered := append([]ImportedSlideSlot(nil), slots.Slides...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Index < ordered[j].Index })
-	agenda, sections, contents, closing := classifyOutline(outline)
+	hasCover := false
+	var sectionSpecs, contentSpecs []ImportedSlideSlot
+	for _, slide := range ordered {
+		switch slide.Role {
+		case "cover":
+			hasCover = true
+		case "section":
+			sectionSpecs = append(sectionSpecs, slide)
+		case "content":
+			contentSpecs = append(contentSpecs, slide)
+		}
+	}
+	agenda, flow, sections, contents, closing, fallbackSubtitle := classifyOutline(outline, hasCover)
 	toc := agenda
 	if len(toc) == 0 {
 		for _, section := range sections {
 			toc = append(toc, section.title)
 		}
 	}
+	subtitle := strings.TrimSpace(outline.Subtitle)
+	if subtitle == "" {
+		subtitle = fallbackSubtitle
+	}
 	base := fillValues{
 		date:     importedFillNow().Format("2006-01-02"),
-		speaker:  strings.TrimSpace(outline.Subtitle),
+		speaker:  subtitle,
 		toc:      toc,
 		title:    strings.TrimSpace(outline.Title),
-		subtitle: strings.TrimSpace(outline.Subtitle),
+		subtitle: subtitle,
 	}
 	var plans []importedPlan
+	bodyEmitted := false
 	for _, slide := range ordered {
 		switch slide.Role {
 		case "cover", "fixed":
@@ -400,38 +419,120 @@ func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 				values.body = strings.Join(closing.bullets, "\n")
 			}
 			plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
-		case "section":
-			for i, section := range sections {
-				values := base
-				values.title = section.title
-				values.kicker = section.kicker
-				values.sectionTitle = section.title
-				values.sectionIndex = fmt.Sprintf("%02d", i+1)
-				values.body = ""
-				plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+		case "section", "content":
+			if bodyEmitted {
+				continue
 			}
-		case "content":
+			bodyEmitted = true
 			if len(contents) > 0 {
-				for _, page := range contents {
-					values := base
-					values.title = page.title
-					values.kicker = page.kicker
-					values.body = strings.Join(page.bullets, "\n")
-					values.page = page
-					plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+				secIdx := 0
+				contentIdx := 0
+				for _, item := range flow {
+					switch item.kind {
+					case "section":
+						if len(sectionSpecs) == 0 {
+							continue
+						}
+						secIdx++
+						spec := sectionSpecs[(secIdx-1)%len(sectionSpecs)]
+						values := base
+						values.title = item.page.title
+						values.kicker = item.page.kicker
+						values.sectionTitle = item.page.title
+						values.sectionIndex = fmt.Sprintf("%02d", secIdx)
+						values.body = ""
+						plans = append(plans, importedPlan{source: spec.Index, spec: spec, values: values})
+					case "content":
+						if len(contentSpecs) == 0 {
+							continue
+						}
+						spec := pickContentSlot(contentSpecs, item.page, contentIdx)
+						contentIdx++
+						values := base
+						values.title = item.page.title
+						values.kicker = item.page.kicker
+						values.body = strings.Join(item.page.bullets, "\n")
+						values.page = item.page
+						plans = append(plans, importedPlan{source: spec.Index, spec: spec, values: values})
+					}
 				}
 				continue
 			}
-			for _, section := range sections {
-				values := base
-				values.title = section.title
-				values.kicker = ""
-				values.body = section.title
-				plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
+			for i, section := range sections {
+				if len(sectionSpecs) > 0 {
+					spec := sectionSpecs[i%len(sectionSpecs)]
+					values := base
+					values.title = section.title
+					values.kicker = section.kicker
+					values.sectionTitle = section.title
+					values.sectionIndex = fmt.Sprintf("%02d", i+1)
+					values.body = ""
+					plans = append(plans, importedPlan{source: spec.Index, spec: spec, values: values})
+				}
+				if len(contentSpecs) > 0 {
+					spec := contentSpecs[i%len(contentSpecs)]
+					values := base
+					values.title = section.title
+					values.kicker = ""
+					values.body = section.title
+					plans = append(plans, importedPlan{source: spec.Index, spec: spec, values: values})
+				}
 			}
 		}
 	}
 	return plans
+}
+
+func pickContentSlot(specs []ImportedSlideSlot, page outlinePage, ordinal int) ImportedSlideSlot {
+	if len(specs) == 1 {
+		return specs[0]
+	}
+	bestIdx := ordinal % len(specs)
+	bestScore := -1
+	for i, spec := range specs {
+		score := contentSlotMatchScore(spec, page)
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestScore > 0 {
+		return specs[bestIdx]
+	}
+	return specs[ordinal%len(specs)]
+}
+
+func contentSlotMatchScore(spec ImportedSlideSlot, page outlinePage) int {
+	var fillTables, fillCharts, fillPics int
+	for _, t := range spec.Tables {
+		if t.Fill {
+			fillTables++
+		}
+	}
+	for _, c := range spec.Charts {
+		if c.Fill {
+			fillCharts++
+		}
+	}
+	for _, p := range spec.Pictures {
+		if p.Fill {
+			fillPics++
+		}
+	}
+	score := 0
+	if len(page.tables) > 0 && fillTables > 0 {
+		score += 4
+	}
+	if len(page.charts) > 0 && fillCharts > 0 {
+		score += 4
+	}
+	if len(page.images) > 0 && fillPics > 0 {
+		score += 4
+	}
+	if len(page.tables)+len(page.charts)+len(page.images) == 0 && fillTables+fillCharts+fillPics == 0 {
+		score += 2
+	}
+	return score
 }
 
 type outlinePage struct {
@@ -442,8 +543,48 @@ type outlinePage struct {
 	tables        []OutlineTable
 }
 
-func classifyOutline(outline Outline) (agenda []string, sections, contents []outlinePage, closing *outlinePage) {
-	for _, spec := range outline.Slides {
+type outlineFlowItem struct {
+	kind string // "section" or "content"
+	page outlinePage
+}
+
+func isRedundantCoverSlide(spec OutlineSlide, outline Outline) bool {
+	layout := strings.ToLower(strings.TrimSpace(spec.Layout))
+	if layout == "cover" {
+		return true
+	}
+	if layout != "" && layout != "auto" {
+		return false
+	}
+	if len(spec.Charts) > 0 || len(spec.Tables) > 0 || len(spec.Images) > 0 {
+		return false
+	}
+	deckTitle := strings.TrimSpace(outline.Title)
+	slideTitle := strings.TrimSpace(spec.Title)
+	if deckTitle == "" || !strings.EqualFold(deckTitle, slideTitle) {
+		return false
+	}
+	bullets := nonemptyBullets(spec.Bullets)
+	if len(bullets) == 0 {
+		return true
+	}
+	if len(bullets) == 1 {
+		sub := strings.TrimSpace(outline.Subtitle)
+		if sub == "" || strings.EqualFold(sub, strings.TrimSpace(bullets[0])) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyOutline(outline Outline, hasCover bool) (agenda []string, flow []outlineFlowItem, sections, contents []outlinePage, closing *outlinePage, fallbackSubtitle string) {
+	for i, spec := range outline.Slides {
+		if i == 0 && hasCover && isRedundantCoverSlide(spec, outline) {
+			if bullets := nonemptyBullets(spec.Bullets); len(bullets) == 1 {
+				fallbackSubtitle = strings.TrimSpace(bullets[0])
+			}
+			continue
+		}
 		page := outlinePage{
 			title:   strings.TrimSpace(spec.Title),
 			kicker:  strings.TrimSpace(spec.Kicker),
@@ -455,6 +596,7 @@ func classifyOutline(outline Outline) (agenda []string, sections, contents []out
 		switch effectiveLayout(spec) {
 		case "section":
 			sections = append(sections, page)
+			flow = append(flow, outlineFlowItem{kind: "section", page: page})
 		case "closing":
 			if closing == nil {
 				cp := page
@@ -466,9 +608,10 @@ func classifyOutline(outline Outline) (agenda []string, sections, contents []out
 			}
 		default:
 			contents = append(contents, page)
+			flow = append(flow, outlineFlowItem{kind: "content", page: page})
 		}
 	}
-	return agenda, sections, contents, closing
+	return agenda, flow, sections, contents, closing, fallbackSubtitle
 }
 
 func fillSlideXML(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte, error) {
@@ -759,44 +902,78 @@ func isGeneratedSlidePart(name string) bool {
 	return false
 }
 
-// duplicateSharedCharts gives each later output page its own chart file.
-// The first page that references a chart keeps the original part and the
-// original relationship bytes. A later page that would reuse that part gets
-// a deep copy. Image and media targets are not retargeted. When nothing is
-// duplicated the original slice is returned unchanged.
-func duplicateSharedCharts(files map[string][]byte, rels []byte, claimed map[string]bool) []byte {
-	if len(rels) == 0 || !bytes.Contains(rels, []byte("chart")) {
-		return rels
+// duplicateSharedSlideParts ensures single-owner slide relationship parts
+// (charts, tags, comments, notesSlides) are never shared by two output slides.
+// PowerPoint refuses to open a deck where two slides reference the same tags,
+// chart, comment, or notesSlide part. The first output slide that references a
+// part keeps the original part and relationship bytes; each later cloned slide
+// gets a deep copy (for charts, tags, comments) or drops the stale notesSlide
+// relationship (since notesSlides carry a 1:1 back-link to one slide).
+func duplicateSharedSlideParts(files map[string][]byte, rels []byte, slidePart string, claimed map[string]bool) ([]byte, []string) {
+	if len(rels) == 0 {
+		return rels, nil
 	}
 	root, err := documentElement(rels)
 	if err != nil || root.local != "Relationships" {
-		return rels
+		return rels, nil
 	}
-	var parts []string
-	targets := map[string][]string{}
+	var dupParts []string
+	dupTargets := map[string][]string{}
+	var dropRelIDs []string
+	var droppedParts []string
 	for _, rel := range root.findAll("Relationship") {
-		part, raw, ok := slideChartPart(rel, files)
-		if !ok {
+		if strings.EqualFold(rel.attr("TargetMode"), "External") {
 			continue
 		}
-		if _, seen := targets[part]; !seen {
-			parts = append(parts, part)
+		typ := strings.TrimSpace(rel.attr("Type"))
+		raw := rel.attr("Target")
+		part := resolvePart("ppt/slides", raw)
+		if part == "" {
+			continue
 		}
-		targets[part] = appendUnique(targets[part], raw)
+		if _, exists := files[part]; !exists {
+			continue
+		}
+		if isNotesSlideRelType(typ) {
+			if claimed[part] {
+				if id := rel.attr("Id"); id != "" {
+					dropRelIDs = append(dropRelIDs, id)
+					droppedParts = append(droppedParts, part)
+				}
+				continue
+			}
+			claimed[part] = true
+			retargetNotesSlideBackLink(files, part, slidePart)
+			continue
+		}
+		if !isSingleOwnerSlideRelType(typ, part) {
+			continue
+		}
+		if _, seen := dupTargets[part]; !seen {
+			dupParts = append(dupParts, part)
+		}
+		dupTargets[part] = appendUnique(dupTargets[part], raw)
 	}
 	out := rels
 	changed := false
-	for _, part := range parts {
+	for _, id := range dropRelIDs {
+		next := removeRelationship(out, id)
+		if !bytes.Equal(next, out) {
+			out = next
+			changed = true
+		}
+	}
+	for _, part := range dupParts {
 		if !claimed[part] {
 			claimed[part] = true
 			continue
 		}
-		dest, ok := duplicateChartPart(files, part)
+		dest, ok := copyPackagePart(files, part, 0, map[string]string{})
 		if !ok {
 			continue
 		}
 		newTarget := relativeZipTarget("ppt/slides", dest)
-		for _, raw := range targets[part] {
+		for _, raw := range dupTargets[part] {
 			next := replaceExactTarget(out, raw, newTarget)
 			if !bytes.Equal(next, out) {
 				out = next
@@ -805,27 +982,58 @@ func duplicateSharedCharts(files map[string][]byte, rels []byte, claimed map[str
 		}
 	}
 	if !changed {
-		return rels
+		return rels, droppedParts
 	}
-	return out
+	return out, droppedParts
 }
 
-func slideChartPart(rel *xElem, files map[string][]byte) (part, raw string, ok bool) {
-	if rel == nil || strings.EqualFold(rel.attr("TargetMode"), "External") {
-		return "", "", false
+func isNotesSlideRelType(typ string) bool {
+	return strings.HasSuffix(typ, "/notesSlide")
+}
+
+func isSingleOwnerSlideRelType(typ, part string) bool {
+	switch {
+	case isChartRelType(typ):
+		return isChartPackagePart(part)
+	case strings.HasSuffix(typ, "/tags"):
+		return strings.HasPrefix(filepath.ToSlash(part), "ppt/tags/")
+	case strings.HasSuffix(typ, "/comments"):
+		return strings.HasPrefix(filepath.ToSlash(part), "ppt/comments/")
+	default:
+		return false
 	}
-	if !isChartRelType(rel.attr("Type")) {
-		return "", "", false
+}
+
+// retargetNotesSlideBackLink keeps a notesSlide's reverse relationship pointed
+// at the output slidePart when the slide's number changed during fill.
+func retargetNotesSlideBackLink(files map[string][]byte, notesPart, slidePart string) {
+	relName := slideRelsName(notesPart)
+	raw := files[relName]
+	if len(raw) == 0 {
+		return
 	}
-	raw = rel.attr("Target")
-	part = resolvePart("ppt/slides", raw)
-	if !isChartPackagePart(part) {
-		return "", "", false
+	root, err := documentElement(raw)
+	if err != nil || root.local != "Relationships" {
+		return
 	}
-	if _, exists := files[part]; !exists {
-		return "", "", false
+	notesDir := path.Dir(filepath.ToSlash(notesPart))
+	want := relativeZipTarget(notesDir, slidePart)
+	out := raw
+	for _, rel := range root.findAll("Relationship") {
+		if strings.EqualFold(rel.attr("TargetMode"), "External") {
+			continue
+		}
+		if !strings.HasSuffix(strings.TrimSpace(rel.attr("Type")), "/slide") {
+			continue
+		}
+		oldTarget := rel.attr("Target")
+		if oldTarget != "" && oldTarget != want {
+			out = replaceExactTarget(out, oldTarget, want)
+		}
 	}
-	return part, raw, true
+	if !bytes.Equal(out, raw) {
+		files[relName] = out
+	}
 }
 
 func isChartRelType(typ string) bool {
@@ -873,10 +1081,6 @@ func allDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-func duplicateChartPart(files map[string][]byte, src string) (string, bool) {
-	return copyPackagePart(files, src, 0, map[string]string{})
 }
 
 // copyPackagePart copies src to a new package name. depth caps how far a
